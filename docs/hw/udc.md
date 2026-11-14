@@ -229,6 +229,21 @@ configuration, before the pull; GPIO14 fell at 1.3 s with the cable in,
 so it isn't it), and the drive layout (the PC took the serial-only
 fallback).
 
+**The X50v's cable and power pins (2026-11-13, `rp-storfast` C9 with
+`RP_STORFAST_CABLE`, storfast-0002 on its cards; reads only):**
+- **GPIO11 is the external power:** it went 0 -> 1 when the owner unplugged
+  the cradle's power with the X50v left in, and back to 0 when he plugged
+  it in again. 0 means power in. Nothing else moved.
+- **GPIO14, 86 and 87 follow the cradle:** when the X50v was lifted out of
+  its cradle (USB, power and serial gone at once), all three went 0 -> 1,
+  as did GPIO11; when it went back in, all went back to 0. GPIO14 is the
+  X51v's cable pin with the **opposite polarity**: 0 means connected. That
+  is why the loader's band said `cable 0` on the X50v. The loader now reads
+  it inverted on a unit that `board::unit` names the X50v. GPIO86 and 87
+  are most likely the cradle's own presence or serial pair; not settled.
+- Not told apart yet: USB alone against the cradle (the owner can't reach
+  the USB plug at the PC; a bare sync cable would separate them).
+
 **The handover's stale configuration error (2026-11-13, X50v, loader-0002
 and -0003):** Windows Mobile 2003 in its cradle with ActiveSync connected
 hands over `UDCCR` `0x808`: EMCE set by its own session. The loader's

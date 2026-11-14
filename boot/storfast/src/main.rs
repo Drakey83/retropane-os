@@ -107,6 +107,10 @@ mod image {
     /// `RP_STORFAST_CF_ONLY`: the CF part alone (a card swapped in for a
     /// quick check; the SD card isn't touched).
     const CF_ONLY: bool = option_env!("RP_STORFAST_CF_ONLY").is_some();
+    /// `RP_STORFAST_CABLE`: C9 alone, every GPIO level and the CPLD's status
+    /// registers while the owner pulls the USB cable and plugs it back
+    /// (R193: the X50v's cable pin; reads only, no board bit written).
+    const CABLE: bool = option_env!("RP_STORFAST_CABLE").is_some();
     const CF_READY: u8 = 84;
 
     /// The test's folder and files: nothing outside them is written.
@@ -243,6 +247,11 @@ mod image {
             "C0 MSC2 {:#010x} (the CPLD's bus, CS4 the low half)",
             rp_hal_pxa27x::diag::msc2()
         );
+        if CABLE {
+            // Before any CPLD write: the X50v's latches aren't the X51v's.
+            cable_watch(screen, &mut gpio, &mut cpld);
+            return;
+        }
         // The CPLD doesn't read back: keep what the loader keeps on.
         cpld.set_backlight_enable(true);
         cpld.set_sd_power(true);
@@ -1282,6 +1291,73 @@ mod image {
         }
         log!("C8 done: {changes} changes in {secs} s");
         screen.say(format_args!("Done with the CF card."));
+    }
+
+    /// C9 (R193): every GPIO level (`GPLR0-3`) and the CPLD's status
+    /// registers each millisecond while the owner unplugs the cradle's power
+    /// alone, then lifts the X50v out of its cradle: the pins that follow each.
+    /// Pins that change often (clocks, busy lines) are dropped after
+    /// `rp_hal_x51v::bootlog::NOISY` changes, so the quiet ones' every
+    /// change is logged with its time and level. Reads only.
+    fn cable_watch(screen: &mut Screen<'_>, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
+        use rp_hal_x51v::bootlog::{self, Pins, Text};
+        const REGS: [usize; 4] = [0x00, 0x04, 0x06, 0x14];
+        let secs: u32 = if quick() { 2 } else { 100 };
+        let read_cpld = |cpld: &mut BoardCpld| REGS.map(|r| cpld.read(r));
+        screen.say(format_args!(
+            "
+STEP 1 of 2 (now): unplug the CRADLE'S POWER (the Axim stays in), wait 10 s, plug it back."
+        ));
+        screen.say(format_args!(
+            "STEP 2 of 2 (after step 1): lift the Axim OUT of its cradle, wait 10 s, put it back. ({secs} s in all)"
+        ));
+        let start = gpio.levels();
+        let mut pins = Pins::new(start);
+        let mut regs = read_cpld(cpld);
+        log!(
+            "C9 at the start: GPLR {:08x} {:08x} {:08x} {:08x}, CPLD 00={:04x} 04={:04x} 06={:04x} 14={:04x}",
+            start[0],
+            start[1],
+            start[2],
+            start[3],
+            regs[0],
+            regs[1],
+            regs[2],
+            regs[3]
+        );
+        let t0 = rt::ticks();
+        while rt::ticks().wrapping_sub(t0) < secs * rt::TICK_HZ {
+            rt::delay_us(1_000);
+            rt::check_in();
+            let levels = gpio.levels();
+            let c = pins.look(levels);
+            if !c.none() {
+                let mut line = Text::<200>::new();
+                let _ = bootlog::pins_line(&mut line, &c, &levels);
+                log!(
+                    "C9 +{} ms: {}",
+                    ms(rt::ticks().wrapping_sub(t0)),
+                    core::str::from_utf8(line.bytes()).unwrap_or("?")
+                );
+            }
+            let now = read_cpld(cpld);
+            if now != regs {
+                log!(
+                    "C9 +{} ms: CPLD 00={:04x} 04={:04x} 06={:04x} 14={:04x}",
+                    ms(rt::ticks().wrapping_sub(t0)),
+                    now[0],
+                    now[1],
+                    now[2],
+                    now[3]
+                );
+                regs = now;
+            }
+        }
+        log!(
+            "C9 done after {secs} s: {} noisy pins dropped",
+            pins.noisy()
+        );
+        screen.say(format_args!("Done with the cable."));
     }
 
     /// The image's put-back step: the socket at Windows Mobile's timing.
