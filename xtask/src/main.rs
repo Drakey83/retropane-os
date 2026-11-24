@@ -5,6 +5,7 @@
 
 mod adrs;
 mod app_mockups;
+mod appskit;
 mod calib;
 mod cc;
 mod design_v3;
@@ -133,6 +134,11 @@ commands:
             in the emulator
             (downloads it if needed)
   qemu      build the emulator locally in WSL from ../retropane-qemu (fast loop)
+  apps-kit  the organiser apps' device test kit (target/apps-kit): the
+            image with the chime at 5%, the test files read back by the
+            device's parsers, the numbered steps (--stage: put the files on
+            the card and in the PC's Documents folder, RetroPane: a device
+            action, on a go)
   sdkit     SD card kit for the real X51v: HaRET + raw image (target/sdkit)
             (--serve: also serve it over Wi-Fi for the device's browser)
   axim      who is using the docked Axim, if anyone: every command that
@@ -560,6 +566,17 @@ fn main() -> ExitCode {
         | "emu-format"
         | "mutants"
         | "qemu" => run_step(&cmd),
+        "apps-kit" => {
+            eprintln!("==> apps-kit {flag}");
+            if flag == "--stage" {
+                appskit::stage(&workspace_root())
+            } else {
+                // The images built with `RP_KIT_QUIET` (rp-today's chime at
+                // the test level): a child build with it in its environment
+                // alone.
+                appskit::quiet_cross().and_then(|()| appskit::build(&workspace_root()))
+            }
+        }
         "sdkit" => {
             eprintln!("==> sdkit");
             cross()

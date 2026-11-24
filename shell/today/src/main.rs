@@ -244,8 +244,12 @@ mod image {
     }
 
     /// The reminder's chime ([`rp_audio::chime::REMINDER`]): its level
-    /// (0-100), each note's amplitude and the bytes of its DMA ring.
-    const CHIME_LEVEL: u32 = 70;
+    /// (0-100), each note's amplitude and the bytes of its DMA ring. A test
+    /// kit's build (`cargo xtask apps-kit` sets `RP_KIT_QUIET`) plays at the
+    /// owner's test level, 5% of full amplitude (the codec's taper: level 22
+    /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
+    /// at 5%); his own builds at 70.
+    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() { 22 } else { 70 };
     const CHIME_AMPLITUDE: u16 = 12_000;
     const CHIME_RING: usize = 8192;
 
@@ -2178,7 +2182,7 @@ mod image {
         };
         let _ = writeln!(
             RunLog,
-            "sound: {}",
+            "sound: {} (level {CHIME_LEVEL})",
             if audio.is_some() {
                 "the reminder's chime is ready (nothing powered until it sounds)"
             } else {
