@@ -2412,6 +2412,68 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-kernel-gamemode", "a_chain_that_splits_past_the_kernels_room_is_refused"]),
     },
     Mutant {
+        name: "mm: write-allocate's X bit not written on a section",
+        file: "kernel/mm/src/arm.rs",
+        from: "            Cache::WriteAllocate => SECTION_X | self.cb(),",
+        to: "            Cache::WriteAllocate => self.cb(),",
+        check: Check::Host(&["-p", "rp-kernel-mm", "write_allocate_sets_the_x_bit_on_sections_only"]),
+    },
+    Mutant {
+        name: "mm: a section's X bit read as write-allocate whatever its C and B",
+        file: "kernel/mm/src/arm.rs",
+        from: "            Cache::WriteBack if d & SECTION_X != 0 => Cache::WriteAllocate,",
+        to: "            _ if d & SECTION_X != 0 => Cache::WriteAllocate,",
+        check: Check::Host(&["-p", "rp-kernel-mm", "x_without_c_and_b_is_not_write_allocate"]),
+    },
+    Mutant {
+        name: "mm: sections switched to a policy that isn't write-back",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "        if !cache.write_back() {
+            return None;
+        }
+        let mut changed = 0;
+        let end",
+        to: "        let mut changed = 0;
+        let end",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "mm: a device section switched to write-allocate",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "                && attrs.cache.write_back()
+                && attrs.cache != cache",
+        to: "                && attrs.cache != cache",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "gamemode: a clock profile faster than the session's allowed",
+        file: "kernel/gamemode/src/clock.rs",
+        from: "        Some(c) if c.core_khz() > found_khz => None,",
+        to: "        Some(c) if c.core_khz() > found_khz + 1_000 => None,",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "never_faster_than_the_session_ran"]),
+    },
+    Mutant {
+        name: "gamemode: CS3's RRR read with RBUFF's bit",
+        file: "kernel/gamemode/src/clock.rs",
+        from: "(msc1 >> 28) & 0x7)",
+        to: "(msc1 >> 28) & 0xF)",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "cs3_fields_read_back_from_msc1"]),
+    },
+    Mutant {
+        name: "gamemode: a profile drain written past the game's buffer",
+        file: "kernel/gamemode/src/profile.rs",
+        from: "        let n = if bytes < room { bytes } else { room };",
+        to: "        let n = bytes;",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "drains_follow_each_other_and_the_rest_is_counted"]),
+    },
+    Mutant {
+        name: "gamemode: an unaligned profile buffer taken",
+        file: "kernel/gamemode/src/profile.rs",
+        from: "        if !va.is_multiple_of(4) || len == 0",
+        to: "        if len == 0",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_buffer_is_whole_samples_in_the_address_space"]),
+    },
+    Mutant {
         name: "mode: the watchdog asks a millisecond late",
         file: "services/mode/src/lib.rs",
         from: "if !*asking && now.wrapping_sub(*last) >= *deadline {",

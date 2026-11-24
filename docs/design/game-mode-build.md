@@ -485,7 +485,156 @@ emulator, 8 of 8 refused; `emu-kernel-loader` passes. Kernel 147,564 B
 (+4.0 KB, inside the approved 152 KiB). **Still open in G7a-2:** the
 game's second thread (created by a call, and every thread of the game
 ended on its way out), the clock-profile call, write-allocate sections,
-the profiler; then the device run.
+the profiler (all built in the second batch, below); then the device
+run.
+
+**G7a-2, second batch: the rule 0 sheets (written before the code,
+2026-11-23).** Each: what others do (a finding), ours, why ours wins.
+
+- **The game's second thread (`SYS_THREAD`).** *Others:* the bare runner
+  pumps the screen from the OS timer's interrupt (`rt::set_tick_hook`,
+  `PUMP_HZ`), game code in interrupt mode with every other interrupt
+  masked; Windows Mobile's `CreateThread` gives any process any number of
+  threads, each with a kernel stack allocated per call, and `ExitProcess`
+  walks them; Linux's `exit_group` signals each thread to die at its next
+  kernel entry. *Ours:* a game thread at an address in its own slot,
+  one step more urgent than the game's first (as the timer interrupt
+  pre-empted the frame), on one of two kernel stacks set aside for games
+  (reused by every game: nothing allocated per call, nothing to fail
+  mid-game); at most two threads a game. The game's way out ends every
+  thread of it at once, wherever each is (asleep, ready, running), in the
+  kernel's own context, with no signal to wait for: the scheduler drops
+  it, the IPC side forgets it, its media state goes. Every way out takes
+  that path: the report, `SYS_EXIT`, and now a fault in any game thread
+  (which until now stopped the whole test kernel). *Why it wins:* no game
+  code ever runs in interrupt mode, the pump keeps its pre-emption
+  (it is the more urgent thread), the kernel stacks are fixed and proven
+  by the stack check, and Linux's deferred exit (a thread can run on until
+  its next kernel entry) can't happen: a game that left has no thread left.
+- **The clock profile (`SYS_CLOCK`).** *Others:* the bare runner calls
+  `clocks::change` and writes CS3's timing (`diag::set_cs3_vlio`) itself;
+  Windows Mobile's games got the clock only through the power manager's
+  coarse states, and its 2700G driver wrote CS3 from inside the game's
+  process; Linux's cpufreq lets a privileged user pick any frequency in
+  the table. *Ours:* the game names a profile, never a register: `Full`
+  (the session's clocks back), `Game` (Dell's 624 MHz point, CS3 at
+  Windows Mobile's tier for the ladder's rungs from 99.67 MHz up),
+  `GpuMoving` (624, CS3's long tier, safe at any 2700G clock: what
+  `clock::step` sets while the 2700G's PLL moves) and `Quiet` (208 MHz:
+  a menu or a pause at a third of the core's power, the bus and memory
+  clocks unchanged, so CS3 needs nothing). ADR-0031's points only, never
+  past 624 MHz (that waits for the per-device self-test, R71), and never
+  a point faster than the one the session ran (the kernel doesn't drive
+  the core voltage: the point found carries the voltage it set); a
+  profile faster than that keeps the session's point (first written as a
+  refusal; the emulator's session runs at 520 MHz, where a refusal would
+  have left a game slower than it could run, so it became a cap). The
+  call answers with the core clock it got. The
+  clocks found are saved at the first call and put back on every way out.
+  The table is pure (`rp-kernel-gamemode::clock`), host-tested, with
+  mutants. *Why it wins:* the game keeps the bare runner's speed with no
+  register of its own, a crashed game can't leave CS3 long or the core
+  slow, and the quiet profile is a power saving neither the bare runner
+  nor Windows Mobile's games had. *Left for G7b (R390):* the 2700G's own
+  PLL is in the game's granted register page, so a game could still write
+  an unproven 2700G clock; whether the call takes the 2700G's rung too
+  (the kernel writing `COREPLL` through its own mapping) is G7b's, with
+  the runner's guard.
+- **Write-allocate sections (`SYS_LARGE_CACHE`).** *Others:* the bare
+  image sets the XScale's X bit on its sections at start
+  (`rt::write_allocate_sections`, measured a gain on the X51v); Linux
+  picks write-allocate for all of memory at boot (`CONFIG_CPU_DCACHE_
+  WRITETHROUGH` off, `L_PTE_MT_WRITEALLOC`) with no per-program choice;
+  Windows Mobile never set it. *Ours:* a cache policy in
+  `rp-kernel-mm::arm`, `WriteAllocate`, encoded and decoded for sections
+  only (a small page's bit 12 is its address: a page's descriptor writes
+  it as write-back), and `PageTables::set_sections_cache` switching a
+  range's sections between the two write-back policies only (no cache
+  maintenance needed between them; a device or uncached policy is
+  refused). The game asks for it on its large region, and can turn it off.
+  *Why it wins:* the measured gain stays, per program and switchable (a
+  streaming write that never reads back can turn it off), and the policy
+  is in the page tables' own encoding, host-tested, not a bit flipped
+  behind the memory manager's back.
+- **The profiler (`SYS_PROFILE`).** *Others:* the bare runner samples
+  from the OS timer's match 1 (`rt::start_sampling`) or the performance
+  monitor's overflow (`start_event_sampling`) straight into its own
+  buffer, privileged; Linux's `perf` writes samples into a ring buffer
+  mapped into the profiler's process, which reads a head pointer;
+  Windows Mobile had no sampling profiler on the device (Platform
+  Builder's needed a kernel build). *Ours:* the kernel samples the game's
+  PC (and caller) on the OS timer's match 2, free in the kernel (match 1
+  is the scheduler's tickless alarm, which the HAL's sampler would have
+  broken), or on a performance-monitor event, into a 4 KiB page set aside
+  at start (512 samples); the game drains it into its own memory with one
+  call (each frame, say) and stops it with the same call. The samples are
+  copied through the kernel's identity map with the game's lines written
+  back and dropped first (VIVT), so the game reads exactly what was
+  taken. The sampler stops on every way out, before the game's memory is
+  unmapped. *Why it wins:* the bare image's profiles survive the move to
+  user mode at one call a frame, the game's buffer can be as large as its
+  large region (perf's ring is fixed when mapped), and no sample can ever
+  land in memory the game no longer holds.
+
+**As built (G7a-2, second batch, 2026-11-23):** all four, each checked by
+`rp-game-probe` in `emu-kernel` and `emu-kernel-loader` (rp-v0.34.0).
+
+- **The second thread:** `SYS_THREAD` starts a game thread at an address
+  in its slot, priority 99 against the first's 100, on the second of two
+  kernel stacks set aside for games; a third is refused. `end_game` now
+  takes the report, `SYS_EXIT` and a fault in any game thread, and ends
+  every thread of the game first (the IPC side, the media unit, the
+  scheduler, wherever each is), then the profiler, the channel, the
+  I-cache lock, the clocks, the memory. The probe's second thread counts
+  1 ms sleeps in a large-region word (the target has no atomics; one
+  writer) while the first spins 20 ms with no call: 18 sleeps counted in
+  the emulator (pre-empted as the bare image's timer interrupt did); both
+  threads ended, no sleep counted in the 5 ms after.
+- **The clock profile:** `SYS_CLOCK` with `Full`, `Game`, `GpuMoving`
+  and `Quiet` (`rp-kernel-gamemode::clock`: 4 host tests, 2 mutants
+  caught). The emulator's session runs at 520 MHz: `Quiet` gave 208 MHz,
+  `Game` the session's 520 (capped, as the sheet now says), `GpuMoving`
+  set CS3's long tier; the kernel put the found point and `MSC1` back and
+  read both back equal. On the X51v under Windows Mobile's 624 point,
+  `Game` is 624.
+- **Write-allocate sections:** `Cache::WriteAllocate` in
+  `rp-kernel-mm::arm` (the X bit, sections only; a page writes it as
+  write-back), `PageTables::set_sections_cache` (the two write-back
+  policies only; device sections and paged megabytes left alone), the
+  regions' 2-bit cache code 3. `SYS_LARGE_CACHE` switches the game's 4
+  sections on, off and on (left on, so the way out unmaps write-allocate
+  sections); every word read back. 3 host tests, 4 mutants caught. The
+  gain itself is the X51v's to measure (QEMU has no cache model): G7d.
+- **The profiler:** `rt::start_spare_sampling` (OS timer match 2, so the
+  scheduler's tickless alarm on match 1 is left alone), `drain_samples`
+  and `stop_kernel_sampling` in the HAL; the kernel's sample page (4 KiB,
+  512 samples) taken off the pool's top at start. `SYS_PROFILE` starts it
+  on the timer (10 Hz to 10 kHz) or a performance-monitor event (at least
+  every 1,000), drains into the game's large-region buffer
+  (`rp-kernel-gamemode::profile::Sink`: 2 host tests, 2 mutants caught)
+  and stops; `end_game` stops it before the game's memory goes. In the
+  emulator: 20 samples at 2 kHz over the 20 ms spin, every one a PC, some
+  in the game's code. The event sampler's start traps in the emulator
+  (the fork has no `PMN3` at CP14 c3, c2: R391), so the probe checks only
+  its refusal; it runs on the X51v in the runner's event profiles today.
+- **Six more refusals** (14 in all): a third thread, an unknown clock
+  profile, a timer rate below 10 Hz, a buffer outside the large region,
+  an event start with no event, a drain with nothing started.
+- **Size:** the kernel went 147,564 -> 159,180 B with the four, over the
+  152 KiB budget, so trimmed first: `with_vm`, generic, had copied the
+  VM's assembly (~600 B) into each of its ~40 callers; it is now a shim
+  over one `#[inline(never)]` body, which took the kernel to 146,008 B
+  loaded (-1.6 KB against the first batch, with all four in). Zeroed RAM
+  128,108 B (budget 128 KiB). The closest kernel stack keeps 251 words
+  never written (128 needed). The probe 2,264 B (budget ratcheted to
+  2,624 B, a test image).
+- **Set aside (reminders):** R390, the 2700G's own PLL is in the game's
+  granted register page (G7b decides whether the clock call takes the
+  2700G's rung too); R391, the emulator's fork has no `PMN3`; R392, the
+  game's kernel stacks are handed to `thread::prepare` for good, so a
+  second game in one boot has none (the test kernel runs one; G6's mode
+  manager runs many); R393, the lock between the game's threads that the
+  bare image's masked sections become (G7b, with the runner's pump).
 
 ### G8. The full tier
 

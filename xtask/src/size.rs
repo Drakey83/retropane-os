@@ -189,6 +189,11 @@ pub const BUDGETS: &[Budget] = &[
         // one copy of the chain splitter; the channel kept out of `RUN`, so
         // that record went back to `.bss`. 130,176 B before (138ddc6f),
         // 143,592 B measured. Measured 140.2 KiB + ~8%.
+        // G7a-2 (2026-11-23) inside it: 147,564 B after its first batch;
+        // its second (the game's second thread, clock profiles,
+        // write-allocate sections, the profiler) measured 159,180 B, so
+        // trimmed first: `with_vm` a shim over one non-generic body (it was
+        // copied into each of ~40 callers): 146,008 B with all of it.
         max_load: 152 * 1024,
         // Raised 100 -> 112 KiB with the load budget (approved by the owner):
         // the 12 KiB compression buffers live here, not on a kernel stack
@@ -225,9 +230,13 @@ pub const BUDGETS: &[Budget] = &[
     // Raised 1088 -> 1536 B on 2026-11-23 (a test image, ratcheted freely):
     // G7a-2's checks (the media unit, a timed sleep, the I-cache lock, four
     // more refusals). 1,396 B measured + ~10%.
+    // Raised 1536 -> 2624 B on 2026-11-23 (a test image, ratcheted
+    // freely): G7a-2's second batch (the second thread, the clock
+    // profiles, write-allocate sections, the profiler's drain and its
+    // samples checked, six more refusals). 2,384 B measured + ~10%.
     Budget {
         image: "rp-game-probe",
-        max_load: 1536,
+        max_load: 2624,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },

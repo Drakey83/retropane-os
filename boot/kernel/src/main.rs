@@ -69,6 +69,7 @@ mod image {
 
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_api::DmaEngine;
+    use rp_hal_pxa27x::clocks::{self, POINTS, Point};
     use rp_hal_pxa27x::dma::Dma;
     use rp_hal_pxa27x::dma_map;
     use rp_hal_pxa27x::mmu::{Memory, X51V_BRINGUP};
@@ -81,13 +82,15 @@ mod image {
     use rp_hal_pxa27x::user::{self, Frame};
     use rp_hal_pxa27x::{Mmio, cpu, devmap, diag, iwmmxt, thread};
     use rp_hal_user::{
-        Device, ICACHE_LOCK_MOST, SYS_CACHE, SYS_DMA, SYS_ICACHE, SYS_IRQ_WAIT, SYS_REPORT,
-        SYS_SLEEP,
+        Device, GAME_THREADS, ICACHE_LOCK_MOST, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP,
+        PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_ICACHE, SYS_IRQ_WAIT, SYS_LARGE_CACHE,
+        SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD,
     };
     use rp_hal_x51v::devices::take_trace_area;
     use rp_hal_x51v::devices::{RAM_POOL_BASE, RAM_POOL_SIZE, take_ram_pool};
     use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
     use rp_kernel_gamemode::tier::{Card, CardError, RUN_FRAMES, TierMap};
+    use rp_kernel_gamemode::{clock as gclock, profile as gprofile};
     use rp_kernel_ipc::{Error as IpcError, Handle, HandlePages, Ipc, PortId, Rights};
     use rp_kernel_mm::arm::{self, Ap, Attrs, Cache};
     use rp_kernel_mm::domains::{self, Domains};
@@ -325,7 +328,11 @@ mod image {
     const CLIENTS: usize = 2;
     /// Kernel stacks taken off the top of the pool (4 KiB each): the idle
     /// thread's and the clients'; the boot thread keeps its own.
-    const KSTACKS: usize = 1 + CLIENTS + SPAWN_STACKS + DISPLAY_THREADS + 1;
+    const KSTACKS: usize = 1 + CLIENTS + SPAWN_STACKS + DISPLAY_THREADS + GAME_KSTACKS + 1;
+    /// Kernel stacks set aside for the game's threads (G7a-2), and after
+    /// them the profiler's sample page (the last of `KSTACKS`).
+    const GAME_KSTACKS: usize = GAME_THREADS as usize;
+    const _: () = assert!(rp_hal_pxa27x::rt::SAMPLE_BYTES as u32 == gprofile::SAMPLE_BYTES);
     /// The display host's thread, its client, the fault-test thread.
     const DISPLAY_THREADS: usize = 3;
     /// A short quantum (~150 us) so the clients are preempted many times,
@@ -542,8 +549,20 @@ mod image {
         /// The test game's entry, kernel stack, DMA channel (taken once,
         /// lent to each game) and report.
         game_entry: u32,
-        game_stack: Option<&'static mut [u32]>,
+        game_stacks: [Option<&'static mut [u32]>; GAME_KSTACKS],
         game_report: Option<[u32; 4]>,
+        /// The game's threads (G7a-2: its first, then the one `SYS_THREAD`
+        /// started), the second's argument, its sleeps, and the threads its
+        /// way out ended.
+        game_threads: [Option<Tid>; GAME_KSTACKS],
+        game_arg: u32,
+        game_pumps: u32,
+        game_ended: u32,
+        /// The clocks on the game's way out: 1 put back as found, 2 not
+        /// (0: it never moved them).
+        game_clock_back: u32,
+        /// The session's core clock (kHz) the game found.
+        game_clock_found: u32,
     }
 
     static RUN: Global<Run> = Global::new(Run {
@@ -579,8 +598,14 @@ mod image {
         button: Eid(0),
         display_dirty: false,
         game_entry: 0,
-        game_stack: None,
+        game_stacks: [None, None],
         game_report: None,
+        game_threads: [None, None],
+        game_arg: 0,
+        game_pumps: 0,
+        game_ended: 0,
+        game_clock_back: 0,
+        game_clock_found: 0,
     });
 
     /// The power button's interrupt line (granted to the display host).
@@ -687,8 +712,22 @@ mod image {
     type KernelVm<'a> = Vm<'a, Mem<'a>, Frames<POOL_FRAMES>, XscaleMmu, RamFile>;
 
     /// Runs `f` with the VM assembled from the three globals (taken in a
-    /// fixed order: frames, tables, state).
+    /// fixed order: frames, tables, state). A shim over one body
+    /// (`vm_body`): generic, the assembly was copied into each of its ~40
+    /// callers (~600 B each, G7a-2's trim).
     fn with_vm<R>(f: impl FnOnce(&mut KernelVm<'_>, &mut State) -> R) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        vm_body(&mut |vm, s| {
+            if let Some(f) = f.take() {
+                out = Some(f(vm, s));
+            }
+        });
+        out.unwrap_or_else(|| unreachable!())
+    }
+
+    #[inline(never)]
+    fn vm_body(f: &mut dyn FnMut(&mut KernelVm<'_>, &mut State)) {
         FRAMES.with(|frames| {
             TABLES.with(|tables| {
                 ZPOOL.with(|zpool| {
@@ -1508,7 +1547,12 @@ mod image {
                 *slot = kstacks.next();
             }
         });
-        RUN.with(|r| r.game_stack = kstacks.next());
+        RUN.with(|r| {
+            for st in &mut r.game_stacks {
+                *st = kstacks.next();
+            }
+        });
+        GAME_SAMPLES.with(|g| g.page = kstacks.next().map(rp_hal_mem::words_as_bytes_mut));
         // The display host's grants: PWM0's clock on (a user process can't
         // reach the clock unit) and the power button's interrupt, signalled
         // to its event.
@@ -2180,15 +2224,25 @@ mod image {
                 // The new process's thread is more urgent: it runs now.
                 reschedule();
             }
+            // The game's every way out is its own (G7a-2): all its threads.
+            SYS_EXIT if is_game() => end_game(me, [f.arg(0), 0, 0, 0]),
             SYS_EXIT => exit_process(me, f.arg(0)),
             SYS_DONE => done(me, f),
             SYS_IRQ_WAIT => irq_wait(me, f),
-            SYS_REPORT if is_game() => end_game(me, f),
+            SYS_REPORT if is_game() => end_game(me, [f.r[0], f.r[1], f.r[2], f.r[3]]),
             SYS_REPORT => display_report(me, f),
             SYS_CACHE => f.set_result(game_cache(f.arg(0), f.arg(1), f.arg(2))),
             SYS_DMA => f.set_result(game_dma(f.arg(0), f.arg(1), f.arg(2))),
-            SYS_SLEEP => f.set_result(sleep_call(f.arg(0))),
+            SYS_SLEEP => f.set_result(sleep_call(me, f.arg(0))),
             SYS_ICACHE => f.set_result(game_icache(f.arg(0), f.arg(1), f.arg(2))),
+            SYS_THREAD => {
+                f.set_result(game_thread(f.arg(0), f.arg(1)));
+                // The new thread is more urgent: it runs now.
+                reschedule();
+            }
+            SYS_CLOCK => f.set_result(game_clock(f.arg(0))),
+            SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
+            SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
             _ => f.set_result(ERR | 0xFF),
         }
     }
@@ -2233,6 +2287,10 @@ mod image {
         } else if supervised {
             own_thread_fault(f, me, slot);
             return;
+        } else if is_game() {
+            // A game thread's fault is the game's way out (G7a-2): every
+            // thread of it ended, everything it held taken back.
+            end_game(me, [ERR_FAULT, addr, f.pc, 0]);
         }
         rp_image::fault(kind, addr)
     }
@@ -3140,11 +3198,17 @@ mod image {
     /// every system call's body (`on_syscall`'s frame is held at each level
     /// of a migrating call).
     #[inline(never)]
-    fn sleep_call(ticks: u32) -> u32 {
+    fn sleep_call(me: Tid, ticks: u32) -> u32 {
         if ticks == 0 || ticks > 3_250_000 {
             return ERR_BAD_CALL;
         }
         nap(ticks);
+        // The game's second thread's sleeps (its pump's beats), counted.
+        RUN.with(|r| {
+            if r.game_threads[1] == Some(me) {
+                r.game_pumps += 1;
+            }
+        });
         0
     }
 
@@ -3208,15 +3272,29 @@ mod image {
         });
     }
 
-    /// The test game's report (`SYS_REPORT`) is its way out: everything it
-    /// held taken back (G6's revoke: its channel stopped, its large region,
-    /// grants and slot unmapped), the report kept, its thread ended.
-    /// Its own frame: inlined, its locals would sit in `on_syscall`'s frame,
-    /// which every nested migrating call keeps on a 4 KiB kernel stack (G7a,
-    /// 2026-11-23: 744 B a level overflowed it in the emulator).
+    /// The game's way out (G7a-2: its report, `SYS_EXIT` or a fault in any
+    /// of its threads): every thread of it ended, wherever each is (asleep,
+    /// ready), then everything it held taken back (G6's revoke: its
+    /// profiler stopped before its memory goes, its channel stopped, its
+    /// locked code unlocked, the session's clocks back, its large region,
+    /// grants and slot unmapped), the report kept, and the calling thread
+    /// ended last. Its own frame: inlined, its locals would sit in
+    /// `on_syscall`'s frame, which every nested migrating call keeps on a
+    /// 4 KiB kernel stack (G7a, 2026-11-23: 744 B a level overflowed it in
+    /// the emulator).
     #[inline(never)]
-    fn end_game(me: Tid, f: &mut Frame) -> ! {
-        let report = [f.r[0], f.r[1], f.r[2], f.r[3]];
+    fn end_game(me: Tid, report: [u32; 4]) -> ! {
+        let others = RUN.with(|r| core::mem::replace(&mut r.game_threads, [None; GAME_KSTACKS]));
+        for t in others.into_iter().flatten().filter(|&t| t != me) {
+            let _ = IPC.with(|i| i.ipc.thread_exit(t.0));
+            iwmmxt::release(t.index());
+            let _ = SCHED.with(|s| s.exit(t));
+            RUN.with(|r| {
+                r.slots[t.index()] = 0;
+                r.game_ended += 1;
+            });
+        }
+        GAME_SAMPLES.with(GameSamples::stop);
         GAME_DMA.with(|g| {
             if g.chain.take().is_some()
                 && let Some(d) = g.channel.as_mut()
@@ -3228,6 +3306,7 @@ mod image {
         if GAME_ICACHE.with(|l| core::mem::replace(l, 0)) != 0 {
             cpu::unlock_icache();
         }
+        clock_put_back();
         let slot = with_vm(|vm, s| {
             let _ = vm.unmap(&mut s.game_large, layout::LARGE_BASE, GAME_LARGE);
             s.game_large = AddressSpace::large(domains::PARKED);
@@ -3238,8 +3317,234 @@ mod image {
         RUN.with(|r| {
             r.slots[me.index()] = 0;
             r.game_report = Some(report);
+            r.game_ended += 1;
         });
         exit_thread(me, |_| {})
+    }
+
+    /// `SYS_THREAD` from the game: its second thread at `entry` (in its own
+    /// slot), `arg` in its `r0`, one step more urgent than its first, on a
+    /// kernel stack set aside for games. At most `GAME_THREADS` a game.
+    #[inline(never)]
+    fn game_thread(entry: u32, arg: u32) -> u32 {
+        if !is_game() {
+            return ERR_NOT_YOURS;
+        }
+        if entry >= layout::SLOT_SIZE || !entry.is_multiple_of(4) {
+            return ERR_BAD_CALL;
+        }
+        let slot = STATE.with(|s| s.game);
+        let free = RUN.with(|r| r.game_threads.iter().position(Option::is_none));
+        let stack = free.and_then(|i| RUN.with(|r| r.game_stacks[i].take()));
+        let (Some(i), Some(stack)) = (free, stack) else {
+            return ERR_BAD_CALL;
+        };
+        let Some(t) = SCHED.with(|s| s.create(slot as u8, 99).ok()) else {
+            return ERR_BAD_CALL;
+        };
+        RUN.with(|r| {
+            r.slots[t.index()] = slot as u8;
+            r.game_threads[i] = Some(t);
+            r.game_arg = arg;
+        });
+        thread::prepare(t.index(), stack, game_thread_start, entry as usize);
+        0
+    }
+
+    /// A game's second thread's start: user mode at its entry, its argument
+    /// in `r0`, on its own user stack.
+    extern "C" fn game_thread_start(entry: usize) -> ! {
+        let (me, slot, arg) = RUN.with(|r| (r.current, r.slots[r.current.index()], r.game_arg));
+        switch_to(u32::from(slot));
+        user::enter_user_at(entry as u32, stack_top(me, 0), arg)
+    }
+
+    /// The clocks and CS3's timing as the game found them (saved at its
+    /// first `SYS_CLOCK`, put back on its way out).
+    static GAME_CLOCK: Global<Option<(clocks::Raw, u32)>> = Global::new(None);
+
+    /// `SYS_CLOCK` from the game: run profile `n` (`gclock::want`: never a
+    /// register, never past 624 MHz or the session's clock). The core clock
+    /// in kHz after it.
+    #[inline(never)]
+    fn game_clock(n: u32) -> u32 {
+        if !is_game() {
+            return ERR_NOT_YOURS;
+        }
+        let (found, msc1) =
+            GAME_CLOCK.with(|c| *c.get_or_insert_with(|| (clocks::read(), diag::msc1())));
+        let Some(w) = gclock::want(n, found.point().core_khz()) else {
+            return ERR_BAD_CALL;
+        };
+        let moved = match w.cpu {
+            Some(c) => clocks::change(Point {
+                l: c.l,
+                n2: c.n2,
+                turbo: c.turbo,
+                ..POINTS[6].1
+            }),
+            None => clocks::restore(found),
+        };
+        let (rdf, rdn, rrr) = w.cs3.unwrap_or(gclock::cs3_of(msc1));
+        if !moved || diag::set_cs3_vlio(rdf, rdn, rrr).is_none() {
+            return ERR_BAD_CALL;
+        }
+        clocks::read().point().core_khz()
+    }
+
+    /// The session's clocks and CS3's timing back, if the game moved them.
+    fn clock_put_back() {
+        if let Some((found, msc1)) = GAME_CLOCK.with(Option::take) {
+            let _ = clocks::restore(found);
+            let (rdf, rdn, rrr) = gclock::cs3_of(msc1);
+            let _ = diag::set_cs3_vlio(rdf, rdn, rrr);
+            let back = clocks::read().point() == found.point() && diag::msc1() == msc1;
+            RUN.with(|r| {
+                r.game_clock_back = if back { 1 } else { 2 };
+                r.game_clock_found = found.point().core_khz();
+            });
+        }
+    }
+
+    /// `SYS_LARGE_CACHE` from the game: its large region's sections
+    /// write-allocate (`on` 1) or write-back (0). The sections switched.
+    #[inline(never)]
+    fn game_large_cache(on: u32) -> u32 {
+        if !is_game() {
+            return ERR_NOT_YOURS;
+        }
+        let cache = match on {
+            0 => Cache::WriteBack,
+            1 => Cache::WriteAllocate,
+            _ => return ERR_BAD_CALL,
+        };
+        with_vm(|vm, _| {
+            vm.tables
+                .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_BASE, GAME_LARGE, cache)
+        })
+        .unwrap_or(ERR_BAD_CALL)
+    }
+
+    /// The game's profiler (G7a-2): the kernel's sample page (lent to the
+    /// HAL's sampler while it runs) and where the samples go in the game.
+    struct GameSamples {
+        page: Option<&'static mut [u8]>,
+        sink: Option<gprofile::Sink>,
+    }
+    static GAME_SAMPLES: Global<GameSamples> = Global::new(GameSamples {
+        page: None,
+        sink: None,
+    });
+
+    impl GameSamples {
+        /// The sampler stopped (its page back) and the sink forgotten: on
+        /// every way out, before the game's memory goes.
+        fn stop(&mut self) {
+            if let Some((page, _, _)) = rt::stop_kernel_sampling() {
+                self.page = Some(page);
+            }
+            self.sink = None;
+        }
+    }
+
+    /// `SYS_PROFILE` from the game: start (on the timer at `arg` Hz, or
+    /// every `arg` events of event `op >> 8`) into its buffer at `va`,
+    /// `len` bytes; drain; stop. Start: 0; drain and stop: the samples in
+    /// its buffer so far.
+    #[inline(never)]
+    fn game_profile(op: u32, va: u32, len: u32, arg: u32) -> u32 {
+        if !is_game() {
+            return ERR_NOT_YOURS;
+        }
+        match op & 0xFF {
+            PROFILE_TIMER | PROFILE_EVENT => profile_start(op, va, len, arg),
+            PROFILE_DRAIN | PROFILE_STOP if op >> 8 == 0 => {
+                let Some(mut sink) = GAME_SAMPLES.with(|g| g.sink) else {
+                    return ERR_BAD_CALL;
+                };
+                let slot = STATE.with(|s| s.game);
+                let _ = rt::drain_samples(&mut |taken| copy_samples(&mut sink, slot, taken));
+                GAME_SAMPLES.with(|g| {
+                    g.sink = Some(sink);
+                    if op == PROFILE_STOP {
+                        g.stop();
+                    }
+                });
+                sink.samples()
+            }
+            _ => ERR_BAD_CALL,
+        }
+    }
+
+    /// Starts the profiler: the buffer must be in the game's large region
+    /// (written later by drains, never by the sampler; each page checked
+    /// writable as it is written).
+    fn profile_start(op: u32, va: u32, len: u32, arg: u32) -> u32 {
+        let in_large = va >= layout::LARGE_BASE
+            && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_BASE + GAME_LARGE);
+        let Some(sink) = gprofile::Sink::new(va, len).filter(|_| in_large) else {
+            return ERR_NOT_YOURS;
+        };
+        let event = (op >> 8) as u8;
+        let ok_arg = if op & 0xFF == PROFILE_TIMER {
+            op >> 8 == 0 && gprofile::HZ_RANGE.contains(&arg)
+        } else {
+            arg >= gprofile::EVERY_LEAST && event != 0 && op >> 16 == 0
+        };
+        if !ok_arg {
+            return ERR_BAD_CALL;
+        }
+        GAME_SAMPLES.with(|g| {
+            let Some(page) = g.page.take() else {
+                return ERR_BUSY;
+            };
+            if op & 0xFF == PROFILE_TIMER {
+                if !rt::start_spare_sampling(page, arg) {
+                    return ERR_BUSY;
+                }
+            } else {
+                // It turns IRQs on; the call's own state put back.
+                let was = rt::irqs_enabled_now();
+                rt::start_event_sampling(page, event, arg);
+                if !was {
+                    rt::irq_disable();
+                }
+            }
+            g.sink = Some(sink);
+            0
+        })
+    }
+
+    /// Copies `taken` (whole samples) to the game's buffer after what is
+    /// there, a page at a time through the identity map: the game's lines
+    /// for those bytes written back and dropped first (VIVT: the game reads
+    /// them at its own address), the kernel's after (`with_page`). A page
+    /// that isn't the game's and writable ends the copy (counted dropped).
+    fn copy_samples(sink: &mut gprofile::Sink, slot: u32, taken: &[u8]) {
+        let (mut to, n) = sink.place(taken.len() as u32);
+        let mut from = &taken[..n as usize];
+        while !from.is_empty() {
+            let room = (4096 - (to & 0xFFF)) as usize;
+            let (part, rest) = from.split_at(room.min(from.len()));
+            let ok = with_vm(|vm, _| {
+                let pa = GameView { vm: &mut *vm, slot }.phys(to, true);
+                let Some(pa) = pa else {
+                    return false;
+                };
+                cpu::clean_invalidate_range(to, part.len() as u32);
+                let off = (pa & 0xFFF) as usize;
+                vm.mem.with_page(pa & !0xFFF, |p| {
+                    p[off..off + part.len()].copy_from_slice(part);
+                });
+                true
+            });
+            if !ok {
+                sink.dropped += (from.len() as u32) / gprofile::SAMPLE_BYTES;
+                return;
+            }
+            to += part.len() as u32;
+            from = rest;
+        }
     }
 
     /// Game Mode's one program (G7a): the test game (`ports/game-probe`)
@@ -3291,7 +3596,7 @@ mod image {
             s.game = slot;
             Some((slot, sections))
         });
-        let stack = RUN.with(|r| r.game_stack.take());
+        let stack = RUN.with(|r| r.game_stacks[0].take());
         // The game's channel, taken when a game first starts (the kernel
         // holds it only for games; it is lent to each one and stopped when
         // it ends).
@@ -3306,7 +3611,10 @@ mod image {
             let _ = writeln!(uart, "GAMEMODE game program FAIL: not started");
             return false;
         };
-        RUN.with(|r| r.slots[t.index()] = slot as u8);
+        RUN.with(|r| {
+            r.slots[t.index()] = slot as u8;
+            r.game_threads[0] = Some(t);
+        });
         thread::prepare(t.index(), stack, process_thread, entry as usize);
         // Its report within ~2 s.
         let mut waited = 0;
@@ -3318,26 +3626,52 @@ mod image {
             let _ = writeln!(uart, "GAMEMODE game program FAIL: no report");
             return false;
         };
+        // Its second thread ended with it: no sleep counted after (5 ms).
+        let pumps = RUN.with(|r| r.game_pumps);
+        nap(16_250);
+        let (ended, pumps_after, clock_back, found_mhz) = RUN.with(|r| {
+            (
+                r.game_ended,
+                r.game_pumps,
+                r.game_clock_back,
+                r.game_clock_found / 1000,
+            )
+        });
         let cached = STATE.with(|s| s.file.game.iter().filter(|&&p| p != 0).count() as u32);
         let free = FRAMES.with(|f| f.free_frames() as u32);
         let (pieces, refused, slept) = (ran & 0xFF, ran >> 8 & 0xFF, ran >> 16);
+        let (copy, samples) = (copy & 0xFFFF, copy >> 16);
+        // The game profile's clock: 624 MHz, or the session's if slower.
+        let (drains, game_mhz) = (drains & 0xFFFF, drains >> 16);
         let back = free + cached == free0;
         let locked = GAME_ICACHE.with(|l| *l);
         let pass = fail == 0
             && back
             && sections == 4
             && pieces >= 16
-            && refused == 8
+            && refused == 14
             && locked == 0
-            && iwmmxt::traps() > 0;
+            && iwmmxt::traps() > 0
+            && ended == 2
+            && pumps > 0
+            && pumps_after == pumps
+            && clock_back == 1
+            && game_mhz == found_mhz.min(624)
+            && samples > 0;
         let _ = writeln!(
             uart,
-            "GAMEMODE game program {}: user mode in slot {slot}, 4 MiB large region in {sections} sections; {} ns a cache call; 64 KiB by DMA across a megabyte edge in {} us, {pieces} descriptors for the game's 16; a 10 ms sleep took {} us; the media unit lent ({} traps); its code locked and unlocked; {refused} of 8 refused; failed checks {fail:#x}; {}",
+            "GAMEMODE game program {}: user mode in slot {slot}, 4 MiB large region in {sections} sections; {} ns a cache call; 64 KiB by DMA across a megabyte edge in {} us, {pieces} descriptors for the game's 16; a 10 ms sleep took {} us; the media unit lent ({} traps); its code locked and unlocked; its second thread slept {pumps} times, {ended} threads ended with it ({} sleeps after); the game profile at {game_mhz} MHz (the session's {found_mhz}), clocks {}; write-allocate sections; {samples} profile samples; {refused} of 14 refused; failed checks {fail:#x}; {}",
             if pass { "OK" } else { "FAIL" },
             drains * 4000 / 13 / 256,
             copy * 4 / 13,
             slept * 100,
             iwmmxt::traps(),
+            pumps_after - pumps,
+            match clock_back {
+                1 => "put back as found",
+                2 => "NOT put back",
+                _ => "never moved",
+            },
             if back {
                 "every frame back"
             } else {

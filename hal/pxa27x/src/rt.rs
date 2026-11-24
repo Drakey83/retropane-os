@@ -1546,6 +1546,98 @@ pub fn start_sampling(buf: &'static mut [u8], hz: u32) {
     start_tick(hz);
 }
 
+/// The spare-timer sampler's period in OS timer ticks
+/// ([`start_spare_sampling`]); 0 while it isn't running.
+static mut SPARE_PERIOD: u32 = 0;
+
+/// [`start_sampling`] on OS timer match 2, the spare channel, instead of
+/// match 1: for a kernel, whose scheduler's tickless alarm is match 1 (the
+/// tick would have replaced it). Each match takes a sample and sets the
+/// next one `period` after it (not after the interrupt, so the rate holds).
+/// IRQs are left as they were. False (nothing started, `buf` dropped) if
+/// the spare channel is taken ([`take_spare_timer`]) or a sampler runs.
+/// [`stop_sampling`] stops it and gives the channel and the buffer back;
+/// [`drain_samples`] reads what it took meanwhile.
+pub fn start_spare_sampling(buf: &'static mut [u8], hz: u32) -> bool {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't read these meanwhile; the
+    // spare channel's flag is shared with `take_spare_timer` (single core).
+    let ok = unsafe {
+        let busy = !core::ptr::addr_of!(SAMPLE_BUF).read().is_null();
+        if busy || core::ptr::addr_of_mut!(SPARE_TIMER_TAKEN).replace(true) {
+            false
+        } else {
+            let period = TICK_HZ / hz.clamp(1, TICK_HZ);
+            core::ptr::addr_of_mut!(SAMPLE_CAP).write((buf.len() / SAMPLE_BYTES) as u32);
+            core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+            core::ptr::addr_of_mut!(SAMPLE_FULL).write(0);
+            core::ptr::addr_of_mut!(SAMPLE_BUF).write(buf.as_mut_ptr());
+            core::ptr::addr_of_mut!(SPARE_PERIOD).write(period);
+            true
+        }
+    };
+    if ok {
+        ensure_intc();
+        let mut t = spare();
+        t.quiesce();
+        let at = t.now().wrapping_add(TICK_HZ / hz.clamp(1, TICK_HZ));
+        t.arm(at);
+        intc().enable(crate::soc::irq::OST2);
+    }
+    irq_restore(was);
+    ok
+}
+
+/// The spare channel's registers (match 2), for the sampler.
+fn spare() -> crate::soc::SpareTimer<Mmio> {
+    // SAFETY: the OS timer's register window; only channel 2's match,
+    // status and enable bits are touched (OIER read-modify-written with
+    // IRQs masked), and only while the sampler owns the channel.
+    crate::soc::SpareTimer(unsafe {
+        Mmio::new(NonNull::new_unchecked(va(OST_BASE) as *mut u32), 0x20)
+    })
+}
+
+/// The spare-timer sampler's match: acknowledged, the next set `period`
+/// after this one (or after now, if that has passed), and a sample.
+fn spare_sample(frame: *const u32) {
+    // SAFETY: the IRQ handler; written only with IRQs masked.
+    let period = unsafe { core::ptr::addr_of!(SPARE_PERIOD).read() };
+    let mut t = spare();
+    let now = t.now();
+    let mut at = t.0.read32(crate::soc::ost_reg::OSMR2).wrapping_add(period);
+    if at.wrapping_sub(now).wrapping_sub(1) >= period {
+        at = now.wrapping_add(period);
+    }
+    t.arm(at);
+    sample(frame);
+}
+
+/// Hands the samples taken since the start or the last drain to `f` (the
+/// filled part of the buffer, [`SAMPLE_BYTES`] each), then starts the
+/// buffer over, the sampler running on; IRQs masked meanwhile. Returns how
+/// many samples found the buffer full since the last drain (lost), or
+/// `None` if no sampler runs.
+pub fn drain_samples(f: &mut dyn FnMut(&[u8])) -> Option<u32> {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't write the buffer or the
+    // counts meanwhile; `SAMPLE_BUF` is the `&'static mut [u8]` a start
+    // was given, `SAMPLE_N` samples of it written.
+    let full = unsafe {
+        let buf = core::ptr::addr_of!(SAMPLE_BUF).read();
+        if buf.is_null() {
+            None
+        } else {
+            let n = core::ptr::addr_of!(SAMPLE_N).read_volatile() as usize;
+            f(core::slice::from_raw_parts(buf, n * SAMPLE_BYTES));
+            core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+            Some(core::ptr::addr_of_mut!(SAMPLE_FULL).replace(0))
+        }
+    };
+    irq_restore(was);
+    full
+}
+
 /// Samples where the program is every `every` events `event` (an XScale
 /// event number, `pmu::Event`) into `buf`, as [`start_sampling`] does on
 /// the tick: `PMN0` counts the event from `-every` up and its overflow
@@ -1803,10 +1895,33 @@ pub fn samples_taken() -> u32 {
 /// Stops the sampler, its tick, and IRQs (as before it started): the
 /// buffer back, the samples in it, and the ticks that found it full.
 /// `None` when it was not running.
-#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn stop_sampling() -> Option<(&'static mut [u8], u32, u32)> {
+    stop_sampler(true)
+}
+
+/// [`stop_sampling`] for a kernel: the spare-timer or event sampler
+/// stopped, the tick (match 1, the scheduler's alarm) left alone, and IRQs
+/// as they were.
+pub fn stop_kernel_sampling() -> Option<(&'static mut [u8], u32, u32)> {
+    let was = irq_save();
+    let r = stop_sampler(false);
+    irq_restore(was);
+    r
+}
+
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+fn stop_sampler(tick: bool) -> Option<(&'static mut [u8], u32, u32)> {
     irq_disable();
-    stop_tick();
+    // SAFETY: IRQs masked: the spare sampler's period read and cleared,
+    // its channel quiesced and given back.
+    if unsafe { core::ptr::addr_of_mut!(SPARE_PERIOD).replace(0) } != 0 {
+        intc().disable(crate::soc::irq::OST2);
+        spare().quiesce();
+        // SAFETY: as above.
+        unsafe { core::ptr::addr_of_mut!(SPARE_TIMER_TAKEN).write(false) };
+    } else if tick {
+        stop_tick();
+    }
     // SAFETY: IRQs masked: the event sampler's overflow interrupt off at
     // the counter (INTEN 0) and at the controller, its period cleared.
     #[cfg(feature = "event-sampling")]
@@ -2063,6 +2178,13 @@ fn rp_irq(frame: *const u32) {
             h();
         }
     }
+    // The spare-timer sampler's match (only while it runs: otherwise match
+    // 2's interrupt belongs to whoever took the spare timer).
+    // SAFETY: a word only written with IRQs masked.
+    let spare_sampling = unsafe { core::ptr::addr_of!(SPARE_PERIOD).read() } != 0;
+    if spare_sampling && pending & (1 << crate::soc::irq::OST2) != 0 {
+        spare_sample(frame);
+    }
     // Everything else: mask and signal its owner, or mask and record it as
     // unclaimed (ADR-0007). No driver code runs here. That includes the
     // shared OS timer line when it isn't the run limit (channels 5-11 as an
@@ -2072,7 +2194,12 @@ fn rp_irq(frame: *const u32) {
     if pending & (1 << crate::soc::irq::PMU) != 0 {
         event_sample(frame);
     }
-    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU);
+    let mine = if spare_sampling {
+        1 << crate::soc::irq::OST2
+    } else {
+        0
+    };
+    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);
     if other != 0 {
         // SAFETY: we're in the IRQ handler with IRQs masked, and main code
         // only touches DISPATCH with IRQs masked, so this access is exclusive.

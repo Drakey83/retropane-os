@@ -210,6 +210,7 @@ fn cache_code(c: Cache) -> u32 {
         Cache::WriteBack => 0,
         Cache::WriteCombine => 1,
         Cache::Device => 2,
+        Cache::WriteAllocate => 3,
     }
 }
 
@@ -217,7 +218,8 @@ fn cache_of(code: u32) -> Cache {
     match code {
         0 => Cache::WriteBack,
         1 => Cache::WriteCombine,
-        _ => Cache::Device,
+        2 => Cache::Device,
+        _ => Cache::WriteAllocate,
     }
 }
 

@@ -53,6 +53,50 @@ pub const SYS_SLEEP: u32 = 11;
 /// own code at `r1`, `r2` bytes (at most [`ICACHE_LOCK_MOST`] in all);
 /// 1 unlocks them all. The kernel unlocks them on every way out.
 pub const SYS_ICACHE: u32 = 12;
+/// Game Mode's game only (G7a-2): start the game's second thread at `r0`
+/// (an address in its own code: `extern "C" fn(u32) -> !`), `r1` passed in
+/// its `r0`. It runs one step more urgent than the game's first thread (a
+/// screen pump woken by [`SYS_SLEEP`] pre-empts the frame, as the bare
+/// image's timer interrupt did); a game has at most [`GAME_THREADS`]. The
+/// kernel ends every thread of the game on its way out. 0 or an error code.
+pub const SYS_THREAD: u32 = 13;
+/// Threads a game may have (its first included).
+pub const GAME_THREADS: u32 = 2;
+/// Game Mode's game only (G7a-2): run the clock profile `r0` ([`CLOCK_FULL`]
+/// and the rest): never a register, never past 624 MHz or the clock the
+/// session ran. The core clock in kHz after it, or an error code. The
+/// kernel puts the session's clocks back on every way out.
+pub const SYS_CLOCK: u32 = 14;
+/// The session's clocks and CS3 timing, as the game found them.
+pub const CLOCK_FULL: u32 = 0;
+/// Dell's 624 MHz, CS3 at Windows Mobile's tier (the 2700G on a rung of
+/// ADR-0035's ladder).
+pub const CLOCK_GAME: u32 = 1;
+/// 624 MHz with CS3's long tier: while the game moves its 2700G's clock.
+pub const CLOCK_GPU_MOVING: u32 = 2;
+/// 208 MHz: a menu or a pause.
+pub const CLOCK_QUIET: u32 = 3;
+/// Game Mode's game only (G7a-2): `r0` 1 maps its large region's sections
+/// write-allocate (the XScale's X bit), 0 write-back again. The sections
+/// switched, or an error code.
+pub const SYS_LARGE_CACHE: u32 = 15;
+/// Game Mode's game only (G7a-2): the kernel's profiler of the game's PC.
+/// `r0` [`PROFILE_TIMER`] starts it at `r3` Hz (10 to 10,000) into the
+/// game's buffer at `r1`, `r2` bytes (in its large region, written only by
+/// a drain); [`PROFILE_EVENT`] | event << 8 starts it every `r3` events
+/// (at least 1,000) of a performance-monitor event; [`PROFILE_DRAIN`]
+/// copies the samples taken since into the buffer; [`PROFILE_STOP`] drains
+/// and stops. Drain and stop return the samples in the buffer so far.
+/// Each sample is 8 bytes: the PC, then its caller.
+pub const SYS_PROFILE: u32 = 16;
+/// [`SYS_PROFILE`]: stop (after a last drain).
+pub const PROFILE_STOP: u32 = 0;
+/// [`SYS_PROFILE`]: start on the timer.
+pub const PROFILE_TIMER: u32 = 1;
+/// [`SYS_PROFILE`]: start on an event (`| event << 8`).
+pub const PROFILE_EVENT: u32 = 2;
+/// [`SYS_PROFILE`]: drain.
+pub const PROFILE_DRAIN: u32 = 3;
 /// The most code a game may keep locked in the I-cache: half of its 32 KiB
 /// (a set keeps at most 28 of 32 lines locked; the rest stays for the
 /// game's other code and the kernel's).
@@ -169,6 +213,34 @@ pub fn sleep(ticks: u32) -> u32 {
 #[must_use]
 pub fn icache(op: u32, addr: u32, len: u32) -> u32 {
     arch::syscall(SYS_ICACHE, op, addr, len, 0)
+}
+
+/// Starts this game's second thread at `entry` with `arg` ([`SYS_THREAD`]);
+/// 0 or an error code.
+#[must_use]
+pub fn thread(entry: extern "C" fn(u32) -> !, arg: u32) -> u32 {
+    arch::syscall(SYS_THREAD, entry as usize as u32, arg, 0, 0)
+}
+
+/// Runs clock profile `profile` ([`SYS_CLOCK`]): the core clock in kHz
+/// after it, or an error code.
+#[must_use]
+pub fn clock(profile: u32) -> u32 {
+    arch::syscall(SYS_CLOCK, profile, 0, 0, 0)
+}
+
+/// Maps the large region write-allocate (`on`) or write-back
+/// ([`SYS_LARGE_CACHE`]): the sections switched, or an error code.
+#[must_use]
+pub fn large_cache(on: bool) -> u32 {
+    arch::syscall(SYS_LARGE_CACHE, u32::from(on), 0, 0, 0)
+}
+
+/// The profiler ([`SYS_PROFILE`]): `op`, the buffer at `addr`, `len`
+/// bytes, and the rate or period `arg`.
+#[must_use]
+pub fn profile(op: u32, addr: u32, len: u32, arg: u32) -> u32 {
+    arch::syscall(SYS_PROFILE, op, addr, len, arg)
 }
 
 /// The XScale's media unit (iWMMXt) from user mode: `v` written to the

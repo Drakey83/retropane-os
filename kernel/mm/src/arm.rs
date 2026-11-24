@@ -30,14 +30,33 @@ pub enum Cache {
     WriteCombine,
     /// Uncached, unbuffered: device registers.
     Device,
+    /// Write-back that also allocates a line on a write miss: the XScale's
+    /// X bit with C and B set (Intel XScale Core Developer's Manual, "Cache
+    /// attributes": X = 1, C = 1, B = 1). **Sections only:** a small or
+    /// large page's descriptor has no X bit (its bit 12 is the address), so
+    /// a page's encoders write this as [`Cache::WriteBack`] and a page
+    /// never decodes as it. Game Mode's large region (G7a-2), as the bare
+    /// test image's `rt::write_allocate_sections` measured a gain.
+    WriteAllocate,
 }
+
+/// The XScale's X bit in a section descriptor (TEX bit 0, bit 12).
+pub const SECTION_X: u32 = 1 << 12;
 
 impl Cache {
     const fn cb(self) -> u32 {
         match self {
-            Cache::WriteBack => 0b11 << 2,
+            Cache::WriteBack | Cache::WriteAllocate => 0b11 << 2,
             Cache::WriteCombine => 0b01 << 2,
             Cache::Device => 0,
+        }
+    }
+
+    /// The section descriptor's cache bits: C, B and the X bit.
+    const fn section_bits(self) -> u32 {
+        match self {
+            Cache::WriteAllocate => SECTION_X | self.cb(),
+            _ => self.cb(),
         }
     }
 
@@ -47,6 +66,24 @@ impl Cache {
             0b01 => Cache::WriteCombine,
             _ => Cache::Device,
         }
+    }
+
+    /// A section's policy from its descriptor: [`Cache::WriteAllocate`]
+    /// only for X, C and B all set (X with other C and B is the mini data
+    /// cache or unbuffered coalescing, never written by RetroPane).
+    const fn from_section(d: u32) -> Self {
+        match Self::from_cb((d >> 2) & 0b11) {
+            Cache::WriteBack if d & SECTION_X != 0 => Cache::WriteAllocate,
+            c => c,
+        }
+    }
+
+    /// Whether the policy is one of the two write-back ones (a switch
+    /// between them needs no cache maintenance: the lines stay valid and
+    /// dirty lines are written back either way).
+    #[must_use]
+    pub const fn write_back(self) -> bool {
+        matches!(self, Cache::WriteBack | Cache::WriteAllocate)
     }
 }
 
@@ -109,7 +146,11 @@ pub const fn l1_coarse(table_phys: u32, domain: u32) -> u32 {
 pub const fn l1_section(phys: u32, domain: u32, attrs: Attrs) -> u32 {
     debug_assert!(phys & 0xF_FFFF == 0, "sections are 1 MiB aligned");
     debug_assert!(domain < DOMAINS, "no such domain");
-    (phys & 0xFFF0_0000) | ((attrs.ap as u32) << 10) | (domain << 5) | attrs.cache.cb() | 0b10
+    (phys & 0xFFF0_0000)
+        | ((attrs.ap as u32) << 10)
+        | (domain << 5)
+        | attrs.cache.section_bits()
+        | 0b10
 }
 
 /// A decoded first-level descriptor.
@@ -153,7 +194,7 @@ pub const fn l1_decode(d: u32) -> L1 {
             domain,
             attrs: Attrs {
                 ap: Ap::from_bits(d >> 10),
-                cache: Cache::from_cb((d >> 2) & 0b11),
+                cache: Cache::from_section(d),
             },
         },
         _ => L1::Fine,
@@ -360,7 +401,12 @@ mod tests {
     #[test]
     fn decode_round_trips_every_attribute() {
         for ap in [Ap::None, Ap::Kernel, Ap::UserRead, Ap::UserWrite] {
-            for cache in [Cache::WriteBack, Cache::WriteCombine, Cache::Device] {
+            for cache in [
+                Cache::WriteBack,
+                Cache::WriteCombine,
+                Cache::Device,
+                Cache::WriteAllocate,
+            ] {
                 let a = Attrs { ap, cache };
                 assert_eq!(
                     l1_decode(l1_section(0x1230_0000, 7, a)),
@@ -370,17 +416,81 @@ mod tests {
                         attrs: a
                     }
                 );
+                // Pages have no X bit: write-allocate reads back as
+                // write-back.
+                let page = if cache == Cache::WriteAllocate {
+                    Attrs {
+                        cache: Cache::WriteBack,
+                        ..a
+                    }
+                } else {
+                    a
+                };
                 assert_eq!(
                     l2_decode(l2_small(0x1234_5000, a)),
                     L2::Small {
                         phys: 0x1234_5000,
-                        attrs: a
+                        attrs: page
                     }
                 );
             }
         }
         assert_eq!(l1_decode(0), L1::Fault);
         assert_eq!(l2_decode(0), L2::Fault);
+    }
+
+    #[test]
+    fn write_allocate_sets_the_x_bit_on_sections_only() {
+        let wa = Attrs {
+            ap: Ap::UserWrite,
+            cache: Cache::WriteAllocate,
+        };
+        let wb = Attrs {
+            cache: Cache::WriteBack,
+            ..wa
+        };
+        let s = l1_section(0x1230_0000, 7, wa);
+        assert_eq!(s, l1_section(0x1230_0000, 7, wb) | SECTION_X);
+        assert_eq!(s & 0b1100, 0b1100, "C and B set");
+        for cache in [Cache::WriteBack, Cache::WriteCombine, Cache::Device] {
+            let d = l1_section(0x1230_0000, 7, Attrs { cache, ..wa });
+            assert_eq!(d & SECTION_X, 0, "{cache:?} has no X bit");
+        }
+        // A page's bit 12 is its address: written as write-back.
+        assert_eq!(l2_small(0x1234_5000, wa), l2_small(0x1234_5000, wb));
+        assert_eq!(l2_large(0x1234_0000, wa), l2_large(0x1234_0000, wb));
+        assert_eq!(
+            l2_decode(l2_small(0x1234_4000, wa)),
+            L2::Small {
+                phys: 0x1234_4000,
+                attrs: wb
+            },
+            "a page never decodes as write-allocate"
+        );
+    }
+
+    #[test]
+    fn x_without_c_and_b_is_not_write_allocate() {
+        // X with C=1 B=0 (the mini data cache) and X with C=0 B=1 are
+        // never written; read, they keep their C and B meaning.
+        let base = 0x1230_0000 | 0b10;
+        assert_eq!(
+            l1_decode(base | SECTION_X | 0b1000),
+            L1::Section {
+                phys: 0x1230_0000,
+                domain: 0,
+                attrs: Attrs {
+                    ap: Ap::None,
+                    cache: Cache::Device
+                }
+            }
+        );
+        let L1::Section { attrs, .. } = l1_decode(base | SECTION_X | 0b0100) else {
+            panic!("a section");
+        };
+        assert_eq!(attrs.cache, Cache::WriteCombine);
+        assert!(Cache::WriteAllocate.write_back() && Cache::WriteBack.write_back());
+        assert!(!Cache::WriteCombine.write_back() && !Cache::Device.write_back());
     }
 
     #[test]

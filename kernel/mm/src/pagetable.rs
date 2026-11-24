@@ -13,7 +13,7 @@
 //! clear the descriptor, then invalidate its TLB entry ([`Mmu`]). New
 //! mappings need no maintenance: ARMv5 TLBs never hold faulting entries.
 
-use crate::arm::{self, Ap, Attrs, L1, L2};
+use crate::arm::{self, Ap, Attrs, Cache, L1, L2};
 use crate::frames::Frames;
 
 /// Physical memory as the kernel sees it.
@@ -349,6 +349,53 @@ impl PageTables {
             mmu.invalidate_tlb_all();
         }
         changed
+    }
+
+    /// Switches every section wholly inside `mva..mva + len` between the
+    /// two write-back policies ([`Cache::write_back`]): to `cache`, which
+    /// must be one of them (`None`, nothing changed, otherwise). Sections
+    /// of any other policy (a device window) and megabytes mapped by pages
+    /// are left as they are; a page has no write-allocate encoding. No
+    /// cache maintenance is needed: the lines stay valid under either, and
+    /// dirty ones are written back under either. The changed sections'
+    /// TLB entries are dropped. Returns how many sections changed (G7a-2:
+    /// Game Mode's large region, asked for by the game).
+    pub fn set_sections_cache(
+        &mut self,
+        mem: &mut impl PhysMem,
+        mmu: &mut impl Mmu,
+        mva: u32,
+        len: u32,
+        cache: Cache,
+    ) -> Option<u32> {
+        if !cache.write_back() {
+            return None;
+        }
+        let mut changed = 0;
+        let end = u64::from(mva) + u64::from(len);
+        let mut sec = mva.next_multiple_of(MIB);
+        while u64::from(sec) + u64::from(MIB) <= end {
+            let idx = (sec >> 20) as usize;
+            if let L1::Section {
+                phys,
+                domain,
+                attrs,
+            } = arm::l1_decode(mem.l1()[idx])
+                && attrs.cache.write_back()
+                && attrs.cache != cache
+            {
+                mem.l1()[idx] = arm::l1_section(phys, domain, Attrs { cache, ..attrs });
+                let at = mem.l1_phys() + idx as u32 * 4;
+                mem.sync(at, 4);
+                mmu.invalidate_tlb(sec);
+                changed += 1;
+            }
+            let Some(next) = sec.checked_add(MIB) else {
+                break;
+            };
+            sec = next;
+        }
+        Some(changed)
     }
 
     /// Unmaps every page in `mva..mva + len`, reporting each one to
@@ -849,7 +896,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{Log, Ram};
     use super::*;
-    use crate::arm::{Ap, Cache};
+    use crate::arm::Ap;
 
     const RW: Attrs = Attrs {
         ap: Ap::UserWrite,
@@ -1235,6 +1282,91 @@ mod tests {
                 k
             ),
             Err(MapError::Conflict)
+        );
+    }
+
+    #[test]
+    fn sections_switch_between_the_write_back_policies_only() {
+        let (mut pt, mut ram, mut fr) = setup();
+        let wb = Attrs {
+            ap: Ap::UserWrite,
+            cache: Cache::WriteBack,
+        };
+        let dev = Attrs {
+            cache: Cache::Device,
+            ..wb
+        };
+        let wa = Attrs {
+            cache: Cache::WriteAllocate,
+            ..wb
+        };
+        // Three sections, a device section, then a megabyte of pages.
+        for k in 0..3 {
+            pt.map_section(
+                &mut ram,
+                0x7800_0000 + k * MIB,
+                0xA810_0000 + k * MIB,
+                5,
+                wb,
+            )
+            .unwrap();
+        }
+        pt.map_section(&mut ram, 0x7830_0000, 0x4000_0000, 5, dev)
+            .unwrap();
+        pt.map_small(&mut ram, &mut fr, 0x7840_0000, phys(9), 5, wb)
+            .unwrap();
+        let mut mmu = Log::default();
+        // Not a write-back policy: refused, nothing changed.
+        for c in [Cache::Device, Cache::WriteCombine] {
+            assert_eq!(
+                pt.set_sections_cache(&mut ram, &mut mmu, 0x7800_0000, 5 * MIB, c),
+                None
+            );
+        }
+        assert!(mmu.0.is_empty());
+        // The range's first megabyte is cut short (only wholly inside
+        // sections change): 0x7800_1000.. covers sections 1 and 2.
+        assert_eq!(
+            pt.set_sections_cache(
+                &mut ram,
+                &mut mmu,
+                0x7800_1000,
+                5 * MIB - 0x1000,
+                Cache::WriteAllocate
+            ),
+            Some(2)
+        );
+        assert_eq!(mmu.0, ["tlb 0x78100000", "tlb 0x78200000"]);
+        assert_eq!(pt.translate(&mut ram, 0x7800_0000), Some((0xA810_0000, wb)));
+        assert_eq!(pt.translate(&mut ram, 0x7810_0004), Some((0xA820_0004, wa)));
+        assert_eq!(pt.translate(&mut ram, 0x7820_0000), Some((0xA830_0000, wa)));
+        assert_eq!(ram.l1[0x782] & arm::SECTION_X, arm::SECTION_X);
+        // The device section and the pages are left alone.
+        assert_eq!(
+            pt.translate(&mut ram, 0x7830_0000),
+            Some((0x4000_0000, dev))
+        );
+        assert_eq!(pt.translate(&mut ram, 0x7840_0000), Some((phys(9), wb)));
+        // Again: nothing to do. Then back to write-back, all three.
+        assert_eq!(
+            pt.set_sections_cache(
+                &mut ram,
+                &mut mmu,
+                0x7810_0000,
+                2 * MIB,
+                Cache::WriteAllocate
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            pt.set_sections_cache(&mut ram, &mut mmu, 0x7800_0000, 5 * MIB, Cache::WriteBack),
+            Some(2)
+        );
+        assert_eq!(ram.l1[0x782] & arm::SECTION_X, 0);
+        // A range to the top of the address space ends (no wrap).
+        assert_eq!(
+            pt.set_sections_cache(&mut ram, &mut mmu, 0xFFF0_0000, MIB, Cache::WriteBack),
+            Some(0)
         );
     }
 
