@@ -288,11 +288,16 @@ Each step: do it, then answer yes or no (and what you saw if no).
 13. Weather > Settings > Clock: switch to 24-hour. Do Calendar and Tasks show
     14:00-style times? Switch back. (R383)
 14. Calculator: 12.5 x 4 =. One clear answer, nothing clipped? (R219, R229)
-15. Back to the loader from the Start menu. Done.
+15. App transitions: from Today tap Calendar, wait for it to open; then
+    from Calendar press Tasks; then Start > Contacts. Does each window grow
+    (out of what you touched, or over from the right edge) smoothly, with
+    no stutter, flash or wallpaper showing? (R395)
+16. Back to the loader from the Start menu. Done.
 
 After the run Claude reads the card log for: the sound line (level 22),
 the wallpaper unpack time (R386), the frame times of steps 9 and 12 (R381,
-R378), the card files lines (R369 4) and any input ignored (R203).
+R378), the open: lines of step 15 beside motion-cost's prices (R395),
+the card files lines (R369 4) and any input ignored (R203).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
