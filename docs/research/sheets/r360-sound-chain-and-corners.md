@@ -570,3 +570,58 @@ Overlap without glitches would need the chip's progress (no register,
 runs 357a/358a) or Dell's whole bit 9 sequence; neither is open, so the
 chip-wait share of a frame (~7% in run 316) is not a lever now, and the
 frame rate has to come from the CPU's side.
+
+**After run 360a: what in free overlap spoils a play (runs 361-366,
+2026-11-24, hands-free).** The owner (2026-11-24): "Free overlap gets us
+over 40 fps for a lot of the play, dont drop it just make it work
+correctly, rule 0 it and figure out what about it making it break". So
+free overlap stays; the question is the cause. Rule 0: Dell's queue
+never runs the two stages together, and its GLES treats event bit 9 as a
+lost scene (`libGLES_CL` `0x02270558`: with the event's flag set it calls
+`0x0227038c`, which ends the TA's scene early with `0xF0000000` under
+`0x85C` bit 7, waits for the TA, writes `0x834` = 1, waits for bits 6 and
+7, and returns an error the feed starts again from). A vendor reading
+would answer every event that way. Ours measures first whether the
+event, or the overlap at all, spoils a picture, with three probes built
+for it (runner switches, off by default):
+
+- `-rpspoil`: every render's picture sampled (2,400 words, one in each
+  16 x 8 cell) as the next render starts, into the frame log.
+- `-rptexwait`: every texture write by the game after the chip has
+  finished everything it holds.
+- `-rpredraw`: each scene drawn a second time with the chip otherwise
+  idle the moment its render ends, both pictures sampled; a difference is
+  a render spoiled by what ran beside it, whatever the game's timing.
+
+| Run | Scene | Order | Pictures checked | Differ | Of them with an event / a TA beside |
+|---|---|---|---|---|---|
+| 361a | menu text, `-rpspoil` | strict | 2,731 | 0 | - |
+| 361b | menu text, `-rpspoil` | free | 2,732 | 12, one picture every ~326 frames (the runner's 5 s note) | 2,722 events in the run, none spoiling |
+| 365a | fight, `-rpredraw` | strict | 632 | 1 (frame 4, the start) | 0 / 0 |
+| 365b | fight, `-rpredraw` | free | 632 | 2 (frames 1 and 4, the start) | 0 / 630 beside, 0 spoiled |
+| 365c | menu text, `-rpredraw` | free | 2,050 | 0 | 2,035 with an event, 2,049 beside: 0 spoiled |
+| 366a | `-rpplay` hands-free, 5 min, `-rpredraw` | free | 2,341 | 0 | 2,340 beside: 0 spoiled |
+
+(Runs 362-364, the fight sampled with `-rpspoil` across runs, are no
+measure: the fight's pictures depend on its frames' timing, strict
+against strict with `-rptexwait` 236 differ, so a picture compared across
+runs says nothing; `-rpredraw` compares within the run.) The manager's
+block in run 366a's snapshots: the ring whole and in page order (1,279
+pages, 0 links out of order, 0 missing) at frame 300 and at the end.
+
+**What it means:** a render with the next frame's TA beside it draws the
+same picture as the scene drawn alone, in 5,000+ checks, with or without
+event bit 9 (thousands of them in the menu): **the overlap does not
+spoil a frame by itself, and the event is not the fault.** Dell's answer
+to the event is not the fix. What run 360a has that these runs lack: the
+owner's own play over the map (scenes to 162 pages, against 54-118
+here), and from about frame 1,250 its page measure gone wrong (a scene
+"took" 1,252-1,277 of 1,279 pages: `ring_dist` of a cursor that moved
+backwards; the frames' TAs were 5-16 ms, far too short to fill the
+memory) until the stall at frame 2,508, sane again (140) after the
+rebuild; 159-385 frames an interval held back on that false measure. So
+the play's trouble starts with the manager's cursor moving where the
+ring says it cannot, in free play only. Next: the moment caught in the
+owner's play (each arm's and TA done's cursor in the frame log, the
+manager's block and the frame log kept at the first backwards cursor,
+`-rpredraw` on one frame in 16 to tell a spoiled render from a fine one).

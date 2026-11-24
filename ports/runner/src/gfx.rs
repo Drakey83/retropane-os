@@ -59,6 +59,28 @@ pub use regprobe::{FILE as REG_PROBE_FILE, ROOM as REG_PROBE_ROOM, RegProbe};
 /// R340's probe ([`RegProbe`], `-rpprobe`): the core's registers read
 /// through a few renders.
 pub static REG_PROBE: rt::Global<Option<RegProbe>> = rt::Global::new(None);
+
+/// R340's spoil test (`-rpspoil`): which frames the chip drew wrong. Run
+/// 360a (the owner's play, free overlap): checkerboards and texture
+/// glitches came back where the core's event bit 9 came in bursts; the
+/// frame log shows each such event at the end of a render the next
+/// frame's TA was still running beside, and Dell's GLES treats the event
+/// as its scene's loss (`libGLES_CL` `0x02270558` returns an error after
+/// `0x0227038c` ends the scene and resets the manager). Before a fix is
+/// built on that reading, a scene that draws the same picture every
+/// frame (the menu's text) is drawn under the overlap and every picture
+/// sampled: a frame drawn wrong is one whose sample differs from the
+/// scene's steady ones, and the log says whether each such frame came
+/// with an event. The sample is read as each render starts (the screen
+/// then holds the render before it, whole): 2,400 words, one at a
+/// varying place in each 16 x 8 cell, ~3 ms over the bus.
+pub static SPOIL: rt::Global<bool> = rt::Global::new(false);
+/// `-rptexwait`: the program's every texture write after the chip is idle
+/// (a probe for the spoil test, slow).
+pub static TEXWAIT: rt::Global<bool> = rt::Global::new(false);
+/// `-rpredraw`: on; a scene drawn since the open (the first has none
+/// before it).
+pub static REDRAW: rt::Global<(bool, bool)> = rt::Global::new((false, false));
 pub const fn regprobe_renders() -> usize {
     regprobe::RENDERS
 }
@@ -3044,6 +3066,20 @@ impl Open {
         cpu::drain_write_buffer();
     }
 
+    /// `-rpspoil`'s sample of the screen ([`SPOIL`]).
+    fn screen_sample(&self) -> u32 {
+        let mut h = 0x811C_9DC5u32;
+        for row in 0..H / 8 {
+            let y = row * 8 + row * 3 % 8;
+            for col in 0..W / 16 {
+                let x = col * 16 + (row * 5 + col * 3) % 14;
+                let at = ((y * W + x) * 2) as usize & !3;
+                h = (h ^ load32_volatile(self.vram, at).unwrap_or(0)).wrapping_mul(0x0100_0193);
+            }
+        }
+        h
+    }
+
     /// Bit k set: `MARKS[k]` no longer reads as the mark.
     fn marks_drawn(&self) -> u32 {
         let mut m = 0;
@@ -3124,6 +3160,19 @@ impl Open {
             if self.pm_frame >= PM_SNAP_FROM {
                 pm_snap(Moment::RenderDoneOverlap, regs, self, 0, self.pm_log);
             }
+            // R340's redraw test (`-rpredraw`): the scene just drawn
+            // drawn again with the chip otherwise idle (its TA's region
+            // array and parameter pages untouched since: the next scene
+            // went into the other array, further round the ring), both
+            // pictures sampled; a difference is a render spoiled by what
+            // ran beside it, whatever the game's timing
+            if REDRAW.with(|r| core::mem::replace(&mut r.1, true) && r.0) {
+                let h1 = self.screen_sample();
+                self.start_render(regs);
+                let _ = self.wait_render(regs);
+                let h2 = self.screen_sample();
+                frame_ev(FrameKind::Hash, self.pm_frame, h1, h2);
+            }
             self.pending = None;
             self.render_b = b;
             self.start_render(regs);
@@ -3132,6 +3181,11 @@ impl Open {
 
     /// Starts the 3D stage on the TA's region array, into the screen.
     fn start_render(&mut self, regs: &mut Mmio) {
+        if SPOIL.with(|s| *s) {
+            let t0 = rt::ticks();
+            let h = self.screen_sample();
+            frame_ev(FrameKind::Hash, self.pm_frame, h, us_since(t0));
+        }
         if self.marking {
             self.put_marks();
         }
@@ -4129,6 +4183,21 @@ impl Screen for Chip {
         if self.counts.rebuild_owed {
             QUIET.with(|q| q.skipped += 1);
             return false;
+        }
+        // R340's spoil test (`-rptexwait`, run 362's next): every write
+        // after the chip has finished all it holds, so no render can read
+        // a word as it changes; spoiled frames that stay name the chip's
+        // own memory, not the program's writes
+        if hold && TEXWAIT.with(|t| *t) {
+            self.settle();
+            if let (Some(o), Some(regs)) = (self.open.as_mut(), self.regs.as_mut()) {
+                let _ = o.wait_render(regs);
+                if o.pending.is_some() {
+                    o.start_pending(regs);
+                    let _ = o.wait_render(regs);
+                }
+            }
+            return !self.counts.rebuild_owed;
         }
         let Some(s) = QUIET.with(|q| q.hold_s).filter(|_| hold) else {
             return true;

@@ -34,6 +34,9 @@ pub enum Kind {
     /// A frame's chain built at the frame call, its arm put off: words,
     /// 1 if a render runs (the moment a rule would arm it beside).
     Prepare = 6,
+    /// `-rpspoil`: the last render's picture sampled (2,400 words, one
+    /// a 16 x 8 cell) as a render starts: the hash, the microseconds.
+    Hash = 7,
 }
 
 /// The file's header (`RPGFXF1\0`, then events kept, the ring's size).

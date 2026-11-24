@@ -2109,6 +2109,36 @@ mod image {
         }
         if args[..arg_count]
             .iter()
+            .any(|a| a.to_bytes() == b"-rpredraw")
+        {
+            super::gfx::REDRAW.with(|r| r.0 = true);
+            let _ = writeln!(
+                uart,
+                "runner: R340 -rpredraw: each scene drawn again with the chip idle, both pictures sampled (a test)"
+            );
+        }
+        if args[..arg_count]
+            .iter()
+            .any(|a| a.to_bytes() == b"-rptexwait")
+        {
+            super::gfx::TEXWAIT.with(|t| *t = true);
+            let _ = writeln!(
+                uart,
+                "runner: R340 -rptexwait: every texture write after the chip is idle (a probe)"
+            );
+        }
+        if args[..arg_count]
+            .iter()
+            .any(|a| a.to_bytes() == b"-rpspoil")
+        {
+            super::gfx::SPOIL.with(|s| *s = true);
+            let _ = writeln!(
+                uart,
+                "runner: R340 -rpspoil: every render's picture sampled as the next starts (the frame log)"
+            );
+        }
+        if args[..arg_count]
+            .iter()
             .any(|a| a.to_bytes() == b"-rpnoholdend")
         {
             super::gfx::HOLD_END.with(|h| h.on = false);
