@@ -547,3 +547,26 @@ read (R340, run 297), a hazard the lightmap ring removed in run 338
 (after the strict order was chosen). Whether free overlap is now clean
 in play is a play's question: the owner's eye on a 10-minute play with
 `-rpnoholdend` (and the bit 9, stall and reset counts beside run 316's).
+
+**Run 360a (2026-11-24, the owner's 10-minute play on c2a5f, free overlap
+`-rpnoholdend`, every fix since run 316):** the owner: "the texture
+glitching, major slowdowns, and checkerboards are all back, that played
+terrible this time especially at the end". The counts agree with his
+eye: bit 9 came back in play (328 in the frame log's last 130 s, 120 in
+one 10 s stretch; run 316 had 1 in the whole play), one full reset that
+brought the TA back (R344), 750 frames of 50 ms or more in the sampled
+first ~6 minutes (run 316: 290). The frame rate: 37.4 fps in the 5 s
+notes of the log's first ~2 minutes (run 316 the same notes: 32.8); about
+34 fps over the whole play (~20,630 frames in 600 s); 30.8 fps in the
+last 130 s. Of the slow frames only 7 were long renders (63-162 ms); the
+rest were the CPU's.
+
+What it means: the lightmap ring (run 338) did not remove the play's
+glitches under overlap; a render ending under a TA spoils frames in
+play even where the menu scene (batch 359) showed none. Free overlap is
+out for play; the strict order stays the default (it is: `-rpnoholdend`
+was this kit's switch only). The hypothesis above is closed as wrong.
+Overlap without glitches would need the chip's progress (no register,
+runs 357a/358a) or Dell's whole bit 9 sequence; neither is open, so the
+chip-wait share of a frame (~7% in run 316) is not a lever now, and the
+frame rate has to come from the CPU's side.
