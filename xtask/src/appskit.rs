@@ -346,16 +346,10 @@ fn says_quiet(dep_info: &str) -> bool {
 /// level 70 because a size check rebuilt it in between), checked, then
 /// loaded with the relay. A device action: only on the owner's go.
 pub fn load(root: &Path) -> Result<(), String> {
-    quiet_cross()?;
-    let release = crate::arm_release(root);
-    if !built_quiet(&release)? {
-        return Err("rp-today isn't the kit's quiet build (its build record has no                     RP_KIT_QUIET=1): not loaded"
-            .into());
-    }
-    eprintln!(
-        "    rp-today: the kit's quiet build (chime at level {})",
-        crate::xashkit::TEST_LEVEL
-    );
+    // The load's own build is the quiet one, checked as the image is sent
+    // (`usb::KIT_QUIET`): a check here, before the load built it again
+    // ordinary, let runs today-0012 and today-0013 go out at level 70.
+    crate::usb::KIT_QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
     crate::usb::load(root, "rp-today", false)
 }
 

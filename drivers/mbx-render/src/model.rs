@@ -87,6 +87,12 @@ pub struct Bus {
     line: u32,
     /// The scan line each `GSCADR` write fell on.
     pub flip_lines: Vec<u32>,
+    /// A busy engine: command words are queued, not run, until
+    /// [`Self::run_held`] (the X51v's engine is still working when the
+    /// CPU first polls a frame's fence; the model otherwise finishes at
+    /// once and hides a caller that waits wrongly: R395, run today-0013).
+    pub hold: bool,
+    held: Vec<u32>,
 }
 
 impl Bus {
@@ -110,6 +116,17 @@ impl Bus {
             scan_step: 0,
             line: 0,
             flip_lines: Vec::new(),
+            hold: false,
+            held: Vec::new(),
+        }
+    }
+
+    /// Runs the command words held while [`Self::hold`] was set (the
+    /// engine catching up), and stops holding.
+    pub fn run_held(&mut self) {
+        self.hold = false;
+        for w in core::mem::take(&mut self.held) {
+            self.command(w);
         }
     }
 
@@ -355,7 +372,11 @@ impl RegisterBus for Bus {
             self.flip_lines.push(line);
         }
         if (PORT..PORT + PORT_SIZE).contains(&offset) {
-            self.command(value);
+            if self.hold {
+                self.held.push(value);
+            } else {
+                self.command(value);
+            }
         } else {
             self.regs.insert(offset, value);
         }

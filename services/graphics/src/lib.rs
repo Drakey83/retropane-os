@@ -1443,9 +1443,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             Job::Flip { since } => self.flip_2d(since, clock),
             Job::TwoD => {
                 let Some(at) = self.two_d.landed() else {
-                    let _ = self.two_d.poll();
+                    let done = self.two_d.poll();
                     return if self.two_d.landed().is_some() {
                         self.poll_job(clock)
+                    } else if done {
+                        // The engine is done and nothing landed to show: a
+                        // frame captured into the renderer's layer B (an
+                        // app's opening, a zoom), or one dropped. Its job
+                        // ends here; waiting for a landing froze the
+                        // screen with the loop running (R395, the apps kit
+                        // run today-0013 on the X51v: every frame after
+                        // the opening's first refused as busy).
+                        self.job = Job::None;
+                        Step::Idle
                     } else {
                         Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
                     };

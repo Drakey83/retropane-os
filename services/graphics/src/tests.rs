@@ -2587,3 +2587,55 @@ fn a_scene_after_an_idle_frame_on_screen_1_flips_back_to_screen_0() {
         "the quad"
     );
 }
+
+#[test]
+fn a_frame_that_lands_nothing_on_screen_ends_its_job() {
+    // The apps kit run today-0013 on the X51v (2026-11-24, R395): an app's
+    // opening captured its first frame into the 2D renderer's layer B (no
+    // flip), the job waited for a frame landed on screen that never came,
+    // and every frame after was refused as busy: the screen froze with
+    // the loop still running. A captured frame (and a dropped one) shows
+    // nothing: its job ends when the engine is done, and the next frames
+    // go on.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)), Step::Shown);
+    for part in 0..4 {
+        let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+        f.push(Cmd::Layers {
+            op: LayerOp::Capture { part, of: 4 },
+        });
+        // The engine still at it when the frame is queued, as on the X51v.
+        r.g.two_d().parts().0.regs.two.hold = true;
+        let step = r.g.frame(&f, &mut r.clock).unwrap();
+        assert!(matches!(step, Step::Wait(_)), "part {part}: {step:?}");
+        assert!(r.g.busy());
+        r.g.two_d().parts().0.regs.two.run_held();
+        let mut step = r.g.poll(&mut r.clock);
+        for _ in 0..100 {
+            let Step::Wait(t) = step else { break };
+            r.clock.set(t);
+            step = r.g.poll(&mut r.clock);
+        }
+        assert!(!r.g.busy(), "part {part}: the job ended ({step:?})");
+        assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "nothing shown");
+    }
+    // The steps and the landing show, and ordinary frames go on.
+    let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+    f.push(Cmd::Layers {
+        op: LayerOp::Show {
+            card: Rect::new(0, 36, 480, 604),
+            from: Rect::new(0, 36, 480, 604),
+            arriving_in_card: true,
+            band: 36,
+        },
+    });
+    assert_eq!(r.frame(&f), Step::Shown);
+    assert_eq!(r.on_screen(5, 300), BLUE & 0xFF_FFFF);
+    let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+    f.push(Cmd::Layers { op: LayerOp::Land });
+    assert_eq!(r.frame(&f), Step::Shown);
+    assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
+    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF);
+    assert!(!r.g.busy());
+}

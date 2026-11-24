@@ -712,6 +712,13 @@ fn log_wait_secs() -> u32 {
 
 /// The wait when `RETROPANE_LOG_WAIT_SECS` isn't given: [`LOG_WAIT_SECS`],
 /// or [`SHELL_WAIT_SECS`] once a load says its image is the shell.
+/// The apps kit's load (`appskit::load`): the image's own build in the
+/// load is the kit's quiet one (`RP_KIT_QUIET`), checked after it, just
+/// before the image is sent. The load built it ordinary at level 70 after
+/// the kit's check had passed: runs today-0012 and today-0013 (2026-11-23,
+/// 2026-11-24) went out loud, against the owner's 5% rule.
+pub static KIT_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static LONG_RUN_WAIT: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(LOG_WAIT_SECS);
 
@@ -931,7 +938,21 @@ fn image_frame(root: &Path, what: &str) -> Result<(Vec<u8>, std::path::PathBuf, 
     let bin = if what.ends_with(".bin") {
         Path::new(what).to_path_buf()
     } else {
-        crate::cross()?;
+        if KIT_QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::appskit::quiet_cross()?;
+            if !crate::appskit::built_quiet(&crate::arm_release(root))? {
+                return Err(
+                    "rp-today isn't the kit's quiet build (its build record has no                      RP_KIT_QUIET=1): not loaded"
+                        .into(),
+                );
+            }
+            eprintln!(
+                "    rp-today: the kit's quiet build (chime at level {}), checked as sent",
+                crate::xashkit::TEST_LEVEL
+            );
+        } else {
+            crate::cross()?;
+        }
         let out = root.join("target/load");
         std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         let bin = out.join(format!("{what}.bin"));
