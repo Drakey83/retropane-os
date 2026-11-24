@@ -177,9 +177,9 @@ pub const BUDGETS: &[Budget] = &[
         // back with every link checked, handles rehomed) and its emulator
         // check with a RAM stand-in for the card. 128,984 B measured
         // (121,328 after G4). Measured 126.0 KiB + ~8%.
-        // Raised 136 -> 152 KiB on 2026-11-23, G7a: **+13.4 KB in one step,
-        // over the standing rule's 8 KB, so the owner's yes is asked for
-        // (R388); until he answers, this raise is provisional.** Game Mode's
+        // Raised 136 -> 152 KiB on 2026-11-23, G7a: +13.4 KB in one step,
+        // over the standing rule's 8 KB, **approved by the owner** (R388:
+        // "Yes, keep it"). Game Mode's
         // one program, its cache and DMA calls (a chain read from the game's
         // own memory, checked, split and translated, the channel started;
         // the game's way out taking it all back), the embedded test game
