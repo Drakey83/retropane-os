@@ -463,8 +463,29 @@ other causes, R385 and R387, both closed by rerunning them with the fix).
 The game's calls now keep their own frames, `rp-hal-pxa27x::thread` fills
 every prepared stack with a guard word (checked at each switch, and the
 depth read back), and `emu-kernel` fails unless the closest stack keeps
-128 words never written (275 measured). **Still open:** G7a-2, then the
-device run.
+128 words never written (275 measured). The owner approved the
+kernel's +13.4 KB for this step (R388).
+
+**As built (G7a-2, first batch, 2026-11-23):** the media unit (iWMMXt):
+the HAL's lazy switch (ADR-0010 rule 3) turned on in the kernel, so a
+thread's first media instruction traps once and the unit is lent to it,
+and a thread's state is released when it exits; Windows Mobile saved the
+unit on every switch of a thread that ever used it, ours costs nothing
+until a thread uses it and one trap then. `SYS_SLEEP` (1 tick to a
+second of the OS timer): the screen pump's timed wait in place of the
+bare image's timer interrupt. `SYS_ICACHE`: the game locks its own code's
+lines (at most 16 KiB, half the cache, since a set keeps at most 28 of
+32 lines locked) and unlocks them; the kernel unlocks them on every way
+out, so no game leaves the cache locked for the next. The test game
+checks each (the media register read back across a sleep, a 10 ms sleep
+timed, its own code locked and unlocked) and four more refusals (sleeps
+of 0 and over a second, a lock of the kernel's memory, a lock past
+16 KiB). `emu-kernel`: one media trap, a 10 ms sleep 11.8 ms in the
+emulator, 8 of 8 refused; `emu-kernel-loader` passes. Kernel 147,564 B
+(+4.0 KB, inside the approved 152 KiB). **Still open in G7a-2:** the
+game's second thread (created by a call, and every thread of the game
+ended on its way out), the clock-profile call, write-allocate sections,
+the profiler; then the device run.
 
 ### G8. The full tier
 

@@ -222,9 +222,12 @@ pub const BUDGETS: &[Budget] = &[
     // there as Game Mode's one program. First budget = measured + ~10%
     // (992 B of code, no data; its stack and large region are the kernel's
     // mappings, not the image's).
+    // Raised 1088 -> 1536 B on 2026-11-23 (a test image, ratcheted freely):
+    // G7a-2's checks (the media unit, a timed sleep, the I-cache lock, four
+    // more refusals). 1,396 B measured + ~10%.
     Budget {
         image: "rp-game-probe",
-        max_load: 1088,
+        max_load: 1536,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },

@@ -45,6 +45,18 @@ pub const SYS_CACHE: u32 = 9;
 /// The descriptors the channel runs (a descriptor splits where its pages
 /// aren't physically contiguous), or an error code.
 pub const SYS_DMA: u32 = 10;
+/// Sleep `r0` ticks of the OS timer (3.25 MHz, at most one second): a
+/// thread's timed wait (G7a-2: the screen pump a bare image ran from a
+/// timer interrupt).
+pub const SYS_SLEEP: u32 = 11;
+/// Game Mode's game only (G7a-2): `r0` 0 locks the I-cache lines of its
+/// own code at `r1`, `r2` bytes (at most [`ICACHE_LOCK_MOST`] in all);
+/// 1 unlocks them all. The kernel unlocks them on every way out.
+pub const SYS_ICACHE: u32 = 12;
+/// The most code a game may keep locked in the I-cache: half of its 32 KiB
+/// (a set keeps at most 28 of 32 lines locked; the rest stays for the
+/// game's other code and the kernel's).
+pub const ICACHE_LOCK_MOST: u32 = 16 * 1024;
 
 /// A DMA descriptor as a game writes it for [`SYS_DMA`]: its own source
 /// and target addresses (a device side: an address in its granted window)
@@ -144,6 +156,45 @@ pub fn dma(channel: u32, chain: &[DmaDesc]) -> u32 {
         chain.len() as u32,
         0,
     )
+}
+
+/// Sleeps `ticks` of the OS timer ([`SYS_SLEEP`]); 0 or an error code.
+#[must_use]
+pub fn sleep(ticks: u32) -> u32 {
+    arch::syscall(SYS_SLEEP, ticks, 0, 0, 0)
+}
+
+/// Locks (`op` 0) this game's code at `addr`, `len` bytes, in the I-cache,
+/// or unlocks it all (`op` 1) ([`SYS_ICACHE`]); 0 or an error code.
+#[must_use]
+pub fn icache(op: u32, addr: u32, len: u32) -> u32 {
+    arch::syscall(SYS_ICACHE, op, addr, len, 0)
+}
+
+/// The XScale's media unit (iWMMXt) from user mode: `v` written to the
+/// general control register `wCGR0` and read back. The kernel switches the
+/// unit lazily (a thread's first media instruction traps once), so a
+/// thread that uses it pays nothing until it does.
+#[must_use]
+pub fn media_roundtrip(v: u32) -> u32 {
+    #[cfg(target_os = "none")]
+    {
+        let r: u32;
+        // SAFETY: coprocessor 1's `wCGR0` (TMCR then TMRC), a register
+        // of this thread's own media state; no memory is touched.
+        unsafe {
+            core::arch::asm!(
+                "mcr p1, 0, {v}, c8, c0, 0",
+                "mrc p1, 0, {r}, c8, c0, 0",
+                v = in(reg) v,
+                r = out(reg) r,
+                options(nomem, nostack)
+            );
+        }
+        r
+    }
+    #[cfg(not(target_os = "none"))]
+    v
 }
 
 /// Ends the process.

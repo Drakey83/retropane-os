@@ -64,8 +64,18 @@ pub const FAIL_DMA_DATA: u32 = 1 << 5;
 pub const FAIL_REFUSALS: u32 = 1 << 6;
 /// A cache call on the game's own memory failed.
 pub const FAIL_CACHE: u32 = 1 << 7;
+/// The media unit's register didn't read back what was written.
+pub const FAIL_MEDIA: u32 = 1 << 8;
+/// A 10 ms sleep was refused, or took under 10 ms or over 110 ms.
+pub const FAIL_SLEEP: u32 = 1 << 9;
+/// Locking or unlocking its own code in the I-cache was refused.
+pub const FAIL_ICACHE: u32 = 1 << 10;
+/// The sleep: 10 ms of the OS timer's 3.25 MHz.
+pub const SLEEP_TICKS: u32 = 32_500;
+/// The code locked: 256 bytes from the entry.
+pub const LOCK_LEN: u32 = 256;
 /// Refusals expected.
-pub const REFUSALS: u32 = 4;
+pub const REFUSALS: u32 = 8;
 
 /// The word the copy's source holds at byte `off`.
 #[must_use]
@@ -89,7 +99,10 @@ pub const DCSR_BUSERR: u32 = 1 << 0;
 mod game {
     use super::*;
     use rp_hal_api::RegisterBus;
-    use rp_hal_user::{Device, DmaDesc, Large, Window, cache, dma, is_err, report};
+    use rp_hal_user::{
+        Device, DmaDesc, ICACHE_LOCK_MOST, Large, Window, cache, dma, icache, is_err,
+        media_roundtrip, report, sleep,
+    };
 
     rp_hal_user::entry!(main);
 
@@ -187,10 +200,54 @@ mod game {
         refused += u32::from(is_err(dma(CHANNEL + 5, &chain[..1])));
         refused += u32::from(is_err(cache(0, 0xA800_8000, 64)));
         refused += u32::from(is_err(cache(7, big.addr(0), 64)));
+        refused += u32::from(is_err(sleep(0)));
+        refused += u32::from(is_err(sleep(3_250_001)));
+        refused += u32::from(is_err(icache(0, 0xA800_8000, 64)));
+        refused += u32::from(is_err(icache(
+            0,
+            main as usize as u32,
+            ICACHE_LOCK_MOST + 32,
+        )));
         if refused != REFUSALS {
             fail |= FAIL_REFUSALS;
         }
-        report(fail, drains, copy, ran & 0xFF | refused << 8)
+        // 6. The media unit: its first use traps once into the kernel,
+        // which lends it to this thread; the value comes back.
+        for v in [0x5A5A_1234, 0x0F1E_2D3C] {
+            if media_roundtrip(v) != v {
+                fail |= FAIL_MEDIA;
+            }
+        }
+
+        // 7. A timed sleep (the screen pump's wait).
+        let t0 = ost.read32(OSCR);
+        let slept = if sleep(SLEEP_TICKS) == 0 {
+            ost.read32(OSCR).wrapping_sub(t0)
+        } else {
+            0
+        };
+        if !(SLEEP_TICKS..SLEEP_TICKS + 325_000).contains(&slept) {
+            fail |= FAIL_SLEEP;
+        }
+        // The media unit's value survives the sleep (other threads ran).
+        if media_roundtrip(0x0F1E_2D3C) != 0x0F1E_2D3C {
+            fail |= FAIL_MEDIA;
+        }
+
+        // 8. Its own code locked in the I-cache, then unlocked.
+        if icache(0, main as usize as u32, LOCK_LEN) != 0 || icache(1, 0, 0) != 0 {
+            fail |= FAIL_ICACHE;
+        }
+
+        // The sleep in units of 100 us, beside the copy's pieces and the
+        // refusals.
+        let slept_100us = (slept / 325).min(0xFFFF);
+        report(
+            fail,
+            drains,
+            copy,
+            ran & 0xFF | refused << 8 | slept_100us << 16,
+        )
     }
 }
 

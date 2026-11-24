@@ -79,8 +79,11 @@ mod image {
         self, SYS_CALL, SYS_DONE, SYS_EXIT, SYS_GRANT, SYS_RETURN, SYS_SPAWN,
     };
     use rp_hal_pxa27x::user::{self, Frame};
-    use rp_hal_pxa27x::{Mmio, cpu, devmap, diag, thread};
-    use rp_hal_user::{Device, SYS_CACHE, SYS_DMA, SYS_IRQ_WAIT, SYS_REPORT};
+    use rp_hal_pxa27x::{Mmio, cpu, devmap, diag, iwmmxt, thread};
+    use rp_hal_user::{
+        Device, ICACHE_LOCK_MOST, SYS_CACHE, SYS_DMA, SYS_ICACHE, SYS_IRQ_WAIT, SYS_REPORT,
+        SYS_SLEEP,
+    };
     use rp_hal_x51v::devices::take_trace_area;
     use rp_hal_x51v::devices::{RAM_POOL_BASE, RAM_POOL_SIZE, take_ram_pool};
     use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -1514,6 +1517,10 @@ mod image {
         BUTTON.with(|b| *b = rt::take_gpio_irq(POWER_BUTTON_GPIO, Edge::Both));
         user::set_syscall_handler(on_syscall);
         user::set_user_fault_handler(on_user_fault);
+        // The media unit (iWMMXt) switched lazily (ADR-0010 rule 3): off
+        // for every thread until its first media instruction traps once, so
+        // only a thread that uses it (a game, G7a-2) pays for its state.
+        iwmmxt::enable_lazy();
         rt::set_preempt_hook(reschedule);
         let _ = writeln!(uart, "IPC {CLIENTS} clients starting (handle {})", h.0);
         ok &= freeze_clients(&mut uart);
@@ -2028,6 +2035,8 @@ mod image {
     /// scheduler reuses thread numbers, so the two exits always pair here.
     fn exit_thread(me: Tid, last: impl FnOnce(&mut Scheduler)) -> ! {
         let _ = IPC.with(|i| i.ipc.thread_exit(me.0));
+        // Its media state, if it had any, goes with it.
+        iwmmxt::release(me.index());
         let _ = SCHED.with(|s| {
             last(s);
             s.exit(me)
@@ -2178,6 +2187,8 @@ mod image {
             SYS_REPORT => display_report(me, f),
             SYS_CACHE => f.set_result(game_cache(f.arg(0), f.arg(1), f.arg(2))),
             SYS_DMA => f.set_result(game_dma(f.arg(0), f.arg(1), f.arg(2))),
+            SYS_SLEEP => f.set_result(sleep_call(f.arg(0))),
+            SYS_ICACHE => f.set_result(game_icache(f.arg(0), f.arg(1), f.arg(2))),
             _ => f.set_result(ERR | 0xFF),
         }
     }
@@ -3124,6 +3135,61 @@ mod image {
         started.unwrap_or_else(|e| e)
     }
 
+    /// `SYS_SLEEP`: the calling thread sleeps `ticks` of the OS timer (1 to
+    /// 3,250,000: up to a second), other threads running. Its own frame, as
+    /// every system call's body (`on_syscall`'s frame is held at each level
+    /// of a migrating call).
+    #[inline(never)]
+    fn sleep_call(ticks: u32) -> u32 {
+        if ticks == 0 || ticks > 3_250_000 {
+            return ERR_BAD_CALL;
+        }
+        nap(ticks);
+        0
+    }
+
+    /// Bytes of the game's code locked in the I-cache now (G7a-2).
+    static GAME_ICACHE: Global<u32> = Global::new(0);
+
+    /// `SYS_ICACHE` from the game: lock its own code's lines in the I-cache
+    /// (`op` 0, at most `ICACHE_LOCK_MOST` bytes in all) or unlock them all
+    /// (`op` 1). Locking is the kernel's (CP15 c9), so a game can neither
+    /// lock another's code nor leave its own locked: `end_game` unlocks.
+    #[inline(never)]
+    fn game_icache(op: u32, va: u32, len: u32) -> u32 {
+        if !is_game() {
+            return ERR_NOT_YOURS;
+        }
+        match op {
+            1 => {
+                cpu::unlock_icache();
+                GAME_ICACHE.with(|l| *l = 0);
+                0
+            }
+            0 => {
+                let slot = STATE.with(|s| s.game);
+                let total = GAME_ICACHE.with(|l| *l);
+                if len == 0 || total.saturating_add(len) > ICACHE_LOCK_MOST {
+                    return ERR_BAD_CALL;
+                }
+                let mine = with_vm(|vm, _| {
+                    gdma::check_range(&mut GameView { vm, slot }, CacheOp::Clean, va, len)
+                });
+                let Some(mva) = game_mva(va, slot).filter(|_| mine) else {
+                    return ERR_NOT_YOURS;
+                };
+                let mut line = mva & !(cpu::LINE - 1);
+                while line < mva + len {
+                    cpu::lock_icache_line(line);
+                    line += cpu::LINE;
+                }
+                GAME_ICACHE.with(|l| *l = total + len);
+                0
+            }
+            _ => ERR_BAD_CALL,
+        }
+    }
+
     /// A process's slot given up: its ports and handles closed, its whole
     /// address space unmapped (every frame and page-cache reference back),
     /// its region pages, domain and record freed.
@@ -3158,6 +3224,10 @@ mod image {
                 d.abort();
             }
         });
+        // Its locked code goes too (it may be another game's next).
+        if GAME_ICACHE.with(|l| core::mem::replace(l, 0)) != 0 {
+            cpu::unlock_icache();
+        }
         let slot = with_vm(|vm, s| {
             let _ = vm.unmap(&mut s.game_large, layout::LARGE_BASE, GAME_LARGE);
             s.game_large = AddressSpace::large(domains::PARKED);
@@ -3250,15 +3320,24 @@ mod image {
         };
         let cached = STATE.with(|s| s.file.game.iter().filter(|&&p| p != 0).count() as u32);
         let free = FRAMES.with(|f| f.free_frames() as u32);
-        let (pieces, refused) = (ran & 0xFF, ran >> 8 & 0xFF);
+        let (pieces, refused, slept) = (ran & 0xFF, ran >> 8 & 0xFF, ran >> 16);
         let back = free + cached == free0;
-        let pass = fail == 0 && back && sections == 4 && pieces >= 16 && refused == 4;
+        let locked = GAME_ICACHE.with(|l| *l);
+        let pass = fail == 0
+            && back
+            && sections == 4
+            && pieces >= 16
+            && refused == 8
+            && locked == 0
+            && iwmmxt::traps() > 0;
         let _ = writeln!(
             uart,
-            "GAMEMODE game program {}: user mode in slot {slot}, 4 MiB large region in {sections} sections; {} ns a cache call; 64 KiB by DMA across a megabyte edge in {} us, {pieces} descriptors for the game's 16; {refused} of 4 refused; failed checks {fail:#x}; {}",
+            "GAMEMODE game program {}: user mode in slot {slot}, 4 MiB large region in {sections} sections; {} ns a cache call; 64 KiB by DMA across a megabyte edge in {} us, {pieces} descriptors for the game's 16; a 10 ms sleep took {} us; the media unit lent ({} traps); its code locked and unlocked; {refused} of 8 refused; failed checks {fail:#x}; {}",
             if pass { "OK" } else { "FAIL" },
             drains * 4000 / 13 / 256,
             copy * 4 / 13,
+            slept * 100,
+            iwmmxt::traps(),
             if back {
                 "every frame back"
             } else {
