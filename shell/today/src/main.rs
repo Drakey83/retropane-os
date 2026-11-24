@@ -1773,8 +1773,8 @@ mod image {
             u32,
             u32,
         )> = None;
-        let mut sky_gap = rp_today::logpace::FIRST_MS;
-        let mut sky_pace = 0u32;
+        let mut sky_log_gap = rp_today::logpace::FIRST_MS;
+        let mut sky_log_pace = 0u32;
         let mut no_band_room = false;
         let mut pages_lent = 0u8;
         let mut spans_shown = [None; rp_today::rain::BANDS];
@@ -3784,17 +3784,17 @@ mod image {
                     sky.words
                 );
                 sky_logged = Some((key, now_ms, sky.steps, sky.moved));
-                sky_gap = rp_today::logpace::FIRST_MS;
+                sky_log_gap = rp_today::logpace::FIRST_MS;
             } else if let Some((k, at, steps, moved)) = sky_logged
                 && sky.live
-                && now_ms.wrapping_sub(at) >= sky_gap
+                && now_ms.wrapping_sub(at) >= sky_log_gap
             {
                 let pace = rp_today::logpace::per_minute(
                     sky.steps.wrapping_sub(steps),
                     now_ms.wrapping_sub(at),
                 );
-                sky_gap = rp_today::logpace::next_gap(sky_gap, sky_pace, pace);
-                sky_pace = pace;
+                sky_log_gap = rp_today::logpace::next_gap(sky_log_gap, sky_log_pace, pace);
+                sky_log_pace = pace;
                 let _ = writeln!(
                     RunLog,
                     "sky: {} steps, {} of them moved something, in {} ms",
@@ -4111,11 +4111,24 @@ mod image {
                     pages_lent &= !(1 << i);
                     pages_check |= pages_lent != 0;
                 }
-                // No map of the place yet, or Radar closed: the wallpaper.
-                let (changed, want) = (false, None);
-                if changed || want != backdrop_shown {
+                // Radar closed: the wallpaper. Radar open with no map of
+                // the place yet (read from the card or fetched, seconds on
+                // the first open): its window round the look's water, the
+                // page's loading chip over it, the map drawn in where it
+                // lands; never the wallpaper under a full-screen app (the
+                // owner on the X51v, 2026-11-24: "the wallpaper pops up for
+                // a few second before going back to being a full screen
+                // app, this looks very sloppy"; R214, R239).
+                let want = look;
+                if want != backdrop_shown {
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     let t0 = rt::ticks();
+                    if let Some(l) = want {
+                        radar_view_map.fill(rp_weather::maplayers::water(l));
+                        // Whatever it held is gone: the map is coloured
+                        // into it again when it lands.
+                        coloured = None;
+                    }
                     rp_today::show_backdrop(
                         gfx.two_d(),
                         wallpaper,
@@ -4127,7 +4140,7 @@ mod image {
                         RunLog,
                         "backdrop: {} in {} us",
                         if want.is_some() {
-                            "radar map"
+                            "the radar's window, its map still coming"
                         } else {
                             "wallpaper"
                         },

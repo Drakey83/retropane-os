@@ -201,6 +201,14 @@ struct Palette {
     lines: [(u32, u32); 6],
 }
 
+/// A look's water as a pixel (opaque ARGB): what the radar's window shows
+/// where its map isn't in yet (the owner, 2026-11-24: "the wallpaper pops
+/// up for a few seconds before going back to being a full screen app").
+#[must_use]
+pub const fn water(look: Look) -> u32 {
+    0xFF00_0000 | palette(look).water
+}
+
 const fn palette(look: Look) -> Palette {
     match look {
         // The Night map of the mock-ups (radar_basemaps.py), its roads
