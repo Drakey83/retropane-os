@@ -171,9 +171,115 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
             }
         );
     }
+    worst_moving = worst_moving.max(app_opens(&wall, &out)?);
     println!(
         "motion-cost: worst frame priced {:.1} ms (the price runs high: device times owed)",
         f64::from(worst_moving) / 1000.0
     );
     Ok(())
+}
+
+/// An app opening out of Today, and one app switched to from another (the
+/// owner on the X51v, 2026-11-24: "when switching between apps the
+/// transition animations seemed very slow and choppy"): each step of the
+/// window growing (or coming over from the right edge) priced as drawn,
+/// planes on as on the device. The worst frame priced.
+fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
+    let mem = model::memory();
+    let mut gpu = Mbx2dRenderer::new(
+        Bus::new(mem.clone()),
+        Mem(mem.clone()),
+        Layout::X51V,
+        || 0,
+        1,
+    );
+    gpu.set_pics(crate::emu::preview_pics());
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.use_backdrops(true);
+    shell.use_planes(true);
+    shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+    crate::app_mockups::sample_week(&mut shell);
+    crate::app_mockups::sample_tasks(&mut shell);
+    shell.give_pics(crate::emu::preview_pics());
+    let mut frame = Frame::new();
+    let mut shown = None;
+    let mut now = 1000u32;
+    let mut shot = 0;
+    let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>, file: &str| {
+        crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
+        shell.frame(&mut frame);
+        gpu.draw(&frame);
+        while !gpu.poll() {}
+        let _ = file;
+        shot += 1;
+        (price(&gpu.last), gpu.last.blits)
+    };
+    let _ = out;
+    for _ in 0..3 {
+        shell.settle();
+        draw(&mut shell, &mut gpu, "today");
+    }
+    let mut worst_all = 0;
+    let report = |name: &str, frames: &[(u32, u32)]| {
+        let worst = frames.iter().map(|f| f.0).max().unwrap_or(0);
+        let sum: u32 = frames.iter().map(|f| f.0).sum();
+        let line: Vec<String> = frames
+            .iter()
+            .map(|(us, b)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
+            .collect();
+        println!("{name}:");
+        println!(
+            "    {} frames, priced ms/blits: {}",
+            frames.len(),
+            line.join(", ")
+        );
+        println!(
+            "    worst {:.1} ms, all {:.0} ms: {}",
+            f64::from(worst) / 1000.0,
+            f64::from(sum) / 1000.0,
+            if worst <= crate::lookcheck::BUDGET_US {
+                "inside the 33 ms rule"
+            } else {
+                "OVER the 33 ms rule"
+            }
+        );
+        worst
+    };
+    for (k, name) in [
+        "app open: Calendar out of Today",
+        "app switch: Tasks over Calendar",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if k == 0 {
+            let c = rp_app_calendar::Calendar::new(&crate::app_mockups::CALS, 19_723);
+            shell.open_program(Box::leak(Box::new(c)));
+        } else {
+            let mut t = rp_app_tasks::Tasks::new(&crate::app_mockups::LISTS);
+            t.show(rp_app_tasks::View::Home);
+            shell.open_program(Box::leak(Box::new(t)));
+        }
+        // A tick every 16 ms (the image's pace while something moves)
+        // until the window is whole.
+        let mut frames = Vec::new();
+        for _ in 0..40 {
+            now += 16;
+            let _ = shell.tick(now);
+            let open = shell.prog_window().is_some();
+            frames.push(draw(&mut shell, &mut gpu, name));
+            if !open {
+                break;
+            }
+        }
+        worst_all = worst_all.max(report(name, &frames));
+        for _ in 0..3 {
+            now += 100;
+            let _ = shell.tick(now);
+            shell.settle();
+            draw(&mut shell, &mut gpu, "settled");
+        }
+    }
+    Ok(worst_all)
 }

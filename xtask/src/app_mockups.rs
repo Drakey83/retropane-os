@@ -337,7 +337,7 @@ fn contacts(view: rp_app_contacts::View) -> Contacts {
     c
 }
 
-static LISTS: [List; 4] = [
+pub(crate) static LISTS: [List; 4] = [
     List {
         name: b"Home",
         colour: IDENTITY[2],
