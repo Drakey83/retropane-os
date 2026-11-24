@@ -93,6 +93,7 @@ pub mod cardfiles;
 pub mod clock;
 pub mod fonts;
 pub mod kept;
+pub mod logpace;
 pub mod look;
 pub mod organiser;
 pub mod program;

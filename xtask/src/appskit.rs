@@ -246,7 +246,8 @@ RetroPane apps test kit - steps for the X51v
 
 Before the run (Claude does these on your go): the kit image is built with
 the reminder chime at 5%; the card files go in the SD card's root, the PC
-files in Documents\\RetroPane; then `cargo xtask load rp-today`.
+files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
+builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
  1. Today screen. Is the calendar panel on top with TODAY and, on the right
@@ -312,6 +313,47 @@ pub fn quiet_cross() -> Result<(), String> {
     }
 }
 
+/// Whether the rp-today in `release` was built with `RP_KIT_QUIET` set:
+/// rustc records every `option_env!` it read in the build's dep-info
+/// (`# env-dep:RP_KIT_QUIET=1`; no `=` when it was unset). The newest
+/// record is the build that made the binary.
+pub fn built_quiet(release: &Path) -> Result<bool, String> {
+    let dir = release.join("build").join("rp-today");
+    let newest = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .map(|d| d.path().join("out").join("rp_today.d"))
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()
+        .ok_or("no rp-today build record: build the kit first")?;
+    let text = std::fs::read_to_string(&newest.1).map_err(|e| format!("{e}"))?;
+    Ok(says_quiet(&text))
+}
+
+fn says_quiet(dep_info: &str) -> bool {
+    dep_info
+        .lines()
+        .any(|l| l.trim() == "# env-dep:RP_KIT_QUIET=1")
+}
+
+/// The kit's run: the quiet build again (cargo rebuilds rp-today if an
+/// ordinary build replaced it: run today-0012 on 2026-11-23 went out at
+/// level 70 because a size check rebuilt it in between), checked, then
+/// loaded with the relay. A device action: only on the owner's go.
+pub fn load(root: &Path) -> Result<(), String> {
+    quiet_cross()?;
+    let release = crate::arm_release(root);
+    if !built_quiet(&release)? {
+        return Err("rp-today isn't the kit's quiet build (its build record has no                     RP_KIT_QUIET=1): not loaded"
+            .into());
+    }
+    eprintln!(
+        "    rp-today: the kit's quiet build (chime at level {})",
+        crate::xashkit::TEST_LEVEL
+    );
+    crate::usb::load(root, "rp-today", false)
+}
+
 /// Builds the kit's files (each read back) and its steps.
 pub fn build(root: &Path) -> Result<(), String> {
     let out = dir(root);
@@ -375,15 +417,40 @@ mod tests {
     /// from rp-today's source, which xtask can't link.
     #[test]
     fn the_kits_chime_plays_at_the_test_level() {
-        let src = include_str!("../../shell/today/src/main.rs");
-        let want = format!(
+        // Whitespace aside (rustfmt lays the line out as it likes).
+        let flat = |s: &str| s.split_whitespace().collect::<String>();
+        let src = flat(include_str!("../../shell/today/src/main.rs"));
+        let want = flat(&format!(
             "option_env!(\"RP_KIT_QUIET\").is_some() {{ {} }}",
             crate::xashkit::TEST_LEVEL
-        );
+        ));
         assert!(
             src.contains(&want),
             "rp-today's CHIME_LEVEL must say {want}"
         );
+    }
+
+    #[test]
+    fn only_a_build_that_read_the_variable_set_counts_as_quiet() {
+        assert!(says_quiet(
+            "x.rs:
+# env-dep:RP_KIT_QUIET=1
+"
+        ));
+        assert!(
+            !says_quiet(
+                "x.rs:
+# env-dep:RP_KIT_QUIET
+"
+            ),
+            "unset"
+        );
+        assert!(!says_quiet(
+            "x.rs:
+# env-dep:RP_KIT_QUIET=0
+"
+        ));
+        assert!(!says_quiet(""));
     }
 
     #[test]

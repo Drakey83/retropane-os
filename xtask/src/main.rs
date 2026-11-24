@@ -570,6 +570,8 @@ fn main() -> ExitCode {
             eprintln!("==> apps-kit {flag}");
             if flag == "--stage" {
                 appskit::stage(&workspace_root())
+            } else if flag == "--load" {
+                appskit::load(&workspace_root())
             } else {
                 // The images built with `RP_KIT_QUIET` (rp-today's chime at
                 // the test level): a child build with it in its environment

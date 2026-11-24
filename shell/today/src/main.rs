@@ -249,7 +249,11 @@ mod image {
     /// owner's test level, 5% of full amplitude (the codec's taper: level 22
     /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
     /// at 5%); his own builds at 70.
-    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() { 22 } else { 70 };
+    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
+        22
+    } else {
+        70
+    };
     const CHIME_AMPLITUDE: u16 = 12_000;
     const CHIME_RING: usize = 8192;
 
@@ -1759,7 +1763,9 @@ mod image {
         // The frame being composed, a step a pass; whether the background
         // composing waits for room; the pages whose pictures Radar holds.
         let mut radar_job: Option<Job> = None;
-        // The living sky's last logged state, when, and its counts then.
+        // The living sky's last logged state, when, and its counts then;
+        // the gap to its next counts line and the pace of the last
+        // (rp_today::logpace: doubling while the pace holds).
         #[allow(clippy::type_complexity)]
         let mut sky_logged: Option<(
             (bool, &'static str, u8, bool, u8, u8),
@@ -1767,6 +1773,8 @@ mod image {
             u32,
             u32,
         )> = None;
+        let mut sky_gap = rp_today::logpace::FIRST_MS;
+        let mut sky_pace = 0u32;
         let mut no_band_room = false;
         let mut pages_lent = 0u8;
         let mut spans_shown = [None; rp_today::rain::BANDS];
@@ -3755,7 +3763,8 @@ mod image {
             // over it.
             // The living sky in the log (the owner, 2026-11-06: "it doesnt
             // do the animation at all"): when it starts or stops and why,
-            // and while it runs its steps and moves every 5 s.
+            // and while it runs its steps and moves: 5 s apart at first and
+            // after any change of pace, doubling to 5 min while it holds.
             let sky = shell.sky_report();
             let key = (sky.live, sky.why, sky.test, sky.moving, sky.wmo, sky.cover);
             if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
@@ -3775,10 +3784,17 @@ mod image {
                     sky.words
                 );
                 sky_logged = Some((key, now_ms, sky.steps, sky.moved));
+                sky_gap = rp_today::logpace::FIRST_MS;
             } else if let Some((k, at, steps, moved)) = sky_logged
                 && sky.live
-                && now_ms.wrapping_sub(at) >= 5000
+                && now_ms.wrapping_sub(at) >= sky_gap
             {
+                let pace = rp_today::logpace::per_minute(
+                    sky.steps.wrapping_sub(steps),
+                    now_ms.wrapping_sub(at),
+                );
+                sky_gap = rp_today::logpace::next_gap(sky_gap, sky_pace, pace);
+                sky_pace = pace;
                 let _ = writeln!(
                     RunLog,
                     "sky: {} steps, {} of them moved something, in {} ms",
