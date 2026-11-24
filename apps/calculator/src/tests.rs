@@ -383,3 +383,58 @@ fn the_answer_is_large_and_the_sum_s_line_stays_clear_of_it() {
         .unwrap();
     assert!(above + 6 <= big - 53, "sum at {above}, answer at {big}");
 }
+
+/// The display's texts as drawn, top to bottom.
+fn drawn(c: &mut Calculator) -> std::vec::Vec<std::string::String> {
+    use rp_app::Cmd;
+    let mut f = Box::new(Frame::new());
+    c.draw(&mut f, &ctx());
+    let d = c.display_rect();
+    f.cmds()
+        .filter_map(|k| match *k {
+            Cmd::Text { baseline, text, .. } if baseline > d.y && baseline <= d.bottom() => {
+                Some(std::string::String::from_utf8_lossy(f.text_of(text)).into_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_display_shows_what_was_typed_a_trailing_point_and_zeros_included() {
+    // The owner on the X51v, 2026-11-24 (run today-0014, kit step 14):
+    // "pressing "." doesnt work, it clears the number field". The large
+    // line showed the live answer, and "12." alone is no whole number,
+    // so it went blank; "12.50" lost its zero and "0.0" read "0" the
+    // same way. A number being typed is shown as typed.
+    for (keys, want) in [
+        (&[&b"1"[..], b"2", b"."][..], "12."),
+        (&[b"1", b"2", b".", b"5", b"0"], "12.50"),
+        (&[b"0", b".", b"0"], "0.0"),
+        (&[b"."], "."),
+        (&[b"1", b"2", b"3", b"4", b"."], "1,234."),
+    ] {
+        let mut c = Calculator::new(Mode::Basic, 19_723);
+        for k in keys {
+            c.press(k);
+        }
+        let t = drawn(&mut c);
+        assert!(t.iter().any(|s| s == want), "{want}: drew {t:?}");
+    }
+    // In a sum the number being typed shows on the sum's line as typed,
+    // and the large line keeps the answer of the sum so far ("12.5 x 4."
+    // still reads 50, never blank).
+    let mut c = Calculator::new(Mode::Basic, 19_723);
+    for k in [&b"1"[..], b"2", b".", b"5", b"x", b"4", b"."] {
+        c.press(k);
+    }
+    let t = drawn(&mut c);
+    assert!(t.iter().any(|s| s == "12.5 x 4."), "the sum: {t:?}");
+    assert!(t.iter().any(|s| s == "50"), "the answer so far: {t:?}");
+    // An operator just pressed: the large line keeps 12.5.
+    let mut c = Calculator::new(Mode::Basic, 19_723);
+    for k in [&b"1"[..], b"2", b".", b"5", b"x"] {
+        c.press(k);
+    }
+    assert!(drawn(&mut c).iter().any(|s| s == "12.5"), "12.5");
+}

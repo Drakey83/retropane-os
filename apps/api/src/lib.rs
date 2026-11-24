@@ -391,6 +391,14 @@ pub struct NetAsk {
     pub arg: Text<64>,
 }
 
+/// The body of a failed answer ([`Program::net_answer`] `ok` false) when
+/// there was no link at all: the question was never sent. The shell holds
+/// the app's next question and sends it when the link comes back, so an
+/// app can ask again at once and be answered then (Contacts' map, R398);
+/// any other failure (the service refused, no answer in time) comes with
+/// an empty body, and asking again at once would only fail again.
+pub const NO_LINK: &[u8] = b"no link";
+
 /// A map a program wants shown (Contacts' address: contacts-rule0.md
 /// "Where they are"): the radar's own map (docs/design/radar-maps.md: the
 /// layers the dock's relay draws from Natural Earth, coloured on the device
@@ -448,7 +456,7 @@ pub trait Program {
         None
     }
     /// The answer to the app's last question (`ok` false: no connection or
-    /// the service refused).
+    /// the service refused; the body [`NO_LINK`] when there was no link).
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         let _ = (ok, body, cx);
         Reply::Nothing

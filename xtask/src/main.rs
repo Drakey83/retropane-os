@@ -23,6 +23,7 @@ mod module;
 mod motion_cost;
 mod mutants;
 mod perf;
+mod picture_mockups;
 mod policy;
 mod profile;
 mod reminders;

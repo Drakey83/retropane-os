@@ -986,6 +986,11 @@ impl Contacts {
         };
         if !ok {
             page.status = map::Status::Offline;
+            // No link at all: asked again at once, and the shell holds the
+            // question until the link is back, so the map comes by itself
+            // as its page promises (R398). A refusal or no answer in time
+            // is not asked again (it would only fail again, in a loop).
+            page.asked = body != rp_app::NO_LINK;
             return Reply::Redraw;
         }
         let mut found = [rp_pim::net::Place::EMPTY; 5];
@@ -2844,7 +2849,7 @@ impl Program for Contacts {
     fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
         // The map page's address, asked once when its place isn't kept.
         if let (View::Map(i), Some(page)) = (self.view, self.map.as_mut())
-            && page.status == map::Status::Finding
+            && matches!(page.status, map::Status::Finding | map::Status::Offline)
             && !page.asked
         {
             page.asked = true;

@@ -90,6 +90,15 @@ const fn bit(a: Ask) -> u16 {
     1 << a as u8
 }
 
+/// The open program's question as sent: its line and its `PUT` body's
+/// length (kept to send again, [`Shell::net_retry`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    line: [u8; 96],
+    n: usize,
+    stream: usize,
+}
+
 /// A question ready to send: the line (ending in a newline) and, for
 /// Save, the record that follows it.
 pub struct Question {
@@ -201,48 +210,20 @@ impl Shell {
         if self.asking.is_some() {
             return None;
         }
-        // The open program's question, when the Weather app has none.
-        if self.wants == 0
-            && let Some(ask) = self.program.borrow_mut().as_mut().and_then(|p| p.net_ask())
+        // The open program's question first: it is what the owner is
+        // looking at, and Weather's are refreshes behind it (it went only
+        // when Weather wanted nothing, so it waited behind Weather's
+        // start-up questions: R398). Turn about while both want, so a
+        // program's run of questions (a file in pieces) never stops
+        // Weather's for long either.
+        if (self.wants == 0 || !self.prog_turn)
+            && let Some(q) = self.program_question()
         {
-            let mut q = Question {
-                ask: Ask::Program,
-                line: [0; 96],
-                n: 0,
-                body: None,
-                tile: None,
-                // `PUT <length> <name>`: the program's body follows the
-                // line ([`Shell::program_body`]).
-                stream: if ask.what == b"PUT" {
-                    ask.arg
-                        .get()
-                        .split(|&c| c == b' ')
-                        .next()
-                        .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
-                        .unwrap_or(0)
-                } else {
-                    0
-                },
-            };
-            q.push(b"RPNET ");
-            // Its name and argument as the relay checks them: letters (of
-            // any script), digits, a few signs.
-            q.push(ask.what);
-            q.push(b" ");
-            q.push_arg(ask.arg.get());
-            // The line's end, as every question has: without it the relay
-            // read no line until Weather's next question ended it, and
-            // refused the two run together (the load of 2026-11-15:
-            // "ASKED ADDR", "REFUSED 400 not an address"; no address,
-            // money rate or calendar was ever answered on the X51v).
-            q.push(
-                b"
-",
-            );
-            q.line[q.n] = 0;
+            self.prog_turn = true;
             self.asking = Some(Ask::Program);
             return Some(q);
         }
+        self.prog_turn = false;
         // The radar's questions first while it is open (run today-0055:
         // its frames waited 4.4 s behind the station's history, which
         // nothing on screen waits for).
@@ -387,6 +368,92 @@ impl Shell {
         Some(q)
     }
 
+    /// The open program's question: the one held (sent before and not
+    /// answered, or asked while there was no link), else its next.
+    fn program_question(&mut self) -> Option<Question> {
+        let h = match self.prog_held {
+            Some(h) => h,
+            None => {
+                let h = self.take_program_ask()?;
+                self.prog_held = Some(h);
+                h
+            }
+        };
+        Some(Question {
+            ask: Ask::Program,
+            line: h.line,
+            n: h.n,
+            body: None,
+            tile: None,
+            stream: h.stream,
+        })
+    }
+
+    /// The open program's next question, as the relay reads it.
+    fn take_program_ask(&mut self) -> Option<Held> {
+        let ask = self.program.borrow_mut().as_mut().and_then(|p| p.net_ask())?;
+        let mut q = Question {
+            ask: Ask::Program,
+            line: [0; 96],
+            n: 0,
+            body: None,
+            tile: None,
+            // `PUT <length> <name>`: the program's body follows the line
+            // ([`Shell::program_body`]).
+            stream: if ask.what == b"PUT" {
+                ask.arg
+                    .get()
+                    .split(|&c| c == b' ')
+                    .next()
+                    .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            },
+        };
+        q.push(b"RPNET ");
+        // Its name and argument as the relay checks them: letters (of any
+        // script), digits, a few signs.
+        q.push(ask.what);
+        q.push(b" ");
+        q.push_arg(ask.arg.get());
+        // The line's end, as every question has: without it the relay read
+        // no line until Weather's next question ended it, and refused the
+        // two run together (the load of 2026-11-15: "ASKED ADDR", "REFUSED
+        // 400 not an address"; no address, money rate or calendar was ever
+        // answered on the X51v).
+        q.push(b"
+");
+        Some(Held {
+            line: q.line,
+            n: q.n,
+            stream: q.stream,
+        })
+    }
+
+    /// The link to the PC is up (`true`) or has been down a while: the
+    /// device's loop says so each pass. Down, the open program's first
+    /// question of the outage is answered "no connection" at once (the
+    /// contact's map said "Finding the address..." for good with no link,
+    /// R398) and its later ones are held for the link; up again, the next
+    /// outage tells it again.
+    pub fn net_link(&mut self, up: bool) {
+        if up {
+            self.offline_told = false;
+            return;
+        }
+        if self.offline_told || self.asking.is_some() {
+            return;
+        }
+        if self.prog_held.is_none() {
+            self.prog_held = self.take_program_ask();
+        }
+        if self.prog_held.take().is_some() {
+            self.offline_told = true;
+            self.program_net(false, rp_app::NO_LINK);
+        }
+    }
+
     /// Wants the default icon pack's file from byte `off` (the device
     /// keeps the answer).
     pub fn want_pack(&mut self, off: u32) {
@@ -410,7 +477,12 @@ impl Shell {
     /// The question in flight wasn't heard (the port closed under it):
     /// wanted again, nothing else changes.
     pub fn net_retry(&mut self) {
-        if let Some(a) = self.asking.take() {
+        // A program's question stays held, sent again as it was; a bit
+        // for it was never cleared (it is in no order of Weather's), so
+        // no program asked again for the rest of the run (R398).
+        if let Some(a) = self.asking.take()
+            && a != Ask::Program
+        {
             self.want(a);
         }
     }
@@ -433,6 +505,7 @@ impl Shell {
     pub fn net_answer(&mut self, ok: bool, body: &[u8]) {
         let Some(a) = self.asking.take() else { return };
         if a == Ask::Program {
+            self.prog_held = None;
             self.program_net(ok, body);
             return;
         }

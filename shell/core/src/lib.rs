@@ -1034,6 +1034,16 @@ pub struct Shell {
     /// The dock's questions wanted (bits of [`Ask`]) and the one in flight.
     wants: u16,
     asking: Option<Ask>,
+    /// The open program's question taken from it and not yet answered:
+    /// kept to send again when the port closed under it, or to send when
+    /// the link comes back (R398: it became a wanted bit no question
+    /// clears, and no program asked again for the rest of the run).
+    prog_held: Option<weather_net::Held>,
+    /// The last question sent was the open program's (Weather's next).
+    prog_turn: bool,
+    /// The program was told this link outage that there is no link (once
+    /// an outage: its later questions are held for the link).
+    offline_told: bool,
     /// The hour Hourly's card shows.
     hour_pick: u8,
     /// The header's place menu is open.
@@ -1255,6 +1265,9 @@ macro_rules! shell_start {
             // The stored settings first, then the forecast they name.
             wants: 1 << Ask::Load as u16,
             asking: None,
+            prog_held: None,
+            prog_turn: false,
+            offline_told: false,
             hour_pick: 0,
             place_menu: false,
             alerts: @each rp_weather::alerts::Alert::NONE,
@@ -2377,6 +2390,7 @@ impl Shell {
         if self.screen == Screen::Program {
             self.left_app = true;
             *self.program.borrow_mut() = None;
+            self.prog_held = None;
             // What it asked the picture store for goes with it.
             if let Some(pics) = self.app_pics {
                 pics.free_owned(PROGRAM_PICS);
@@ -2671,6 +2685,7 @@ impl Shell {
         self.shapes.forget();
         self.prog_map_closed();
         *self.program.borrow_mut() = Some(p);
+        self.prog_held = None;
         self.screen = Screen::Program;
         self.prog_field = None;
         self.program_keyboard();

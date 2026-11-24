@@ -109,10 +109,13 @@ const GCHUNK: usize = 2048;
 /// 2026-11-10: 279 KiB of glyphs for every pair on the look route, at most
 /// 64 KiB more part-filled).
 const GCHUNKS: usize = 192;
-/// Glyphs a font may have.
-// 130: the largest shipped font has 129 (BIG; UI and LABEL 97), and every
-// slot's table is this long (32 slots: the RAM is the slots' tables).
-const GLYPHS: usize = 130;
+/// Glyphs a font may have (a font with more draws nothing on the engine:
+/// rp-today checks every shipped font against this as it builds).
+// 133: the largest shipped font has 133 (BIG, 0x2C to 0xB0, since the
+// calculator's point, comma and minus joined the clock's digits, R399; UI
+// and LABEL 97), and every slot's table is this long (32 slots: the RAM is
+// the slots' tables, 6 bytes more each than at 130).
+pub const GLYPHS: usize = 133;
 /// Areas kept in the cache at once.
 const CACHED: usize = 8;
 /// Keys of areas drawn recently: an area is kept the second time it's

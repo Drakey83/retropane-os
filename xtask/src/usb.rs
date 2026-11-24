@@ -94,6 +94,17 @@ fn load_script_opts(frame: &Path, wait_log: bool, frames: usize, relay: Option<&
             )
         },
     );
+    // The image sent: the relay may restart the device entry from now on
+    // (`relay_wait`), never under the send.
+    let mark_sent = relay.map_or_else(String::new, |f| {
+        format!(
+            "New-Item -ItemType File -Force -Path '{}' | Out-Null\n",
+            f.with_file_name("image-sent")
+                .display()
+                .to_string()
+                .replace('\'', "''")
+        )
+    });
     let path = frame.display().to_string().replace('\'', "''");
     let stop = if wait_log { "" } else { "exit 0\n" };
     let early = frames.saturating_sub(1);
@@ -122,7 +133,7 @@ while ((Get-Date) -lt $deadline) {{
 }}
 try {{ $sp.Close() }} catch {{ }}
 if ($reply -like 'RPL ERR*') {{ exit 0 }}
-{stop}# No reply read is normal too: the device disconnects to run the image
+{mark_sent}{stop}# No reply read is normal too: the device disconnects to run the image
 # within half a second of saying OK, and the port may go away first.
 # The device disconnects to run the image. If the image returns to the
 # loader, it reconnects and sends the run log: reopen the port and read it.
@@ -1001,6 +1012,12 @@ pub fn start(root: &Path, what: &str) -> Result<std::time::Instant, String> {
     Ok(at)
 }
 
+/// The file the load's script writes once the image is sent: the relay
+/// may restart the Axim's device entry only after it ([`relay_wait`]).
+fn image_sent_flag(root: &Path) -> std::path::PathBuf {
+    root.join("target").join("load").join("image-sent")
+}
+
 pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     // An image that never returns would run into the watchdog on the
     // device (found 2026-10-12: rp-bench reset the Axim into Dell's
@@ -1028,6 +1045,7 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     }
     let relay_flag = root.join("target").join("load").join("relay-up");
     let _ = std::fs::remove_file(&relay_flag);
+    let _ = std::fs::remove_file(image_sent_flag(root));
     let relay = (what == "rp-today").then(|| {
         let root = root.to_path_buf();
         let flag = relay_flag.clone();
@@ -1036,7 +1054,8 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
         let _ = std::fs::create_dir_all(root.join("target").join("load"));
         let _ = std::fs::write(&flag, b"the dock's relay has the image's port\n");
         std::thread::spawn(move || {
-            let r = net_for(&root, false, wait);
+            let sent = image_sent_flag(&root);
+            let r = net_for(&root, false, wait, Some(&sent));
             let _ = std::fs::remove_file(&flag);
             r
         })
@@ -1737,6 +1756,24 @@ mod tests {
         assert!(src.contains(&["if ($null -eq $q) {{ Refuse 400 'not an ", "address'"].concat()));
     }
 
+    /// The load's relay and its wait for the run hand the port over both
+    /// ways (R398: runs today-0013 and today-0014 linked at 329 s or never,
+    /// and the wait never saw the loader come back). The relay lets go
+    /// the moment the loader speaks on the port; it restarts the device
+    /// entry itself while no image port shows (the wait leaves that to it
+    /// while it runs), and only after the load's script says the image is
+    /// sent. Checked in the source (running PowerShell here would pass by
+    /// the device lock's guard).
+    #[test]
+    fn the_relay_hands_the_port_back_and_finds_the_image_s_port() {
+        let src = include_str!("usb.rs");
+        assert!(src.contains(&["$line -eq 'RPL LOG' -or $line -like 'RPLO", "AD1*'"].concat()));
+        assert!(src.contains(&["\"LOADER BACK: $line\"; ", "break"].concat()));
+        assert!(src.contains(&["let _ = powershell(&kick", "_task());"].concat()));
+        assert!(src.contains(&["{mark_sent}", "{stop}"].concat()));
+        assert!(src.contains(&["sent.is_some_and(Path::", "exists)"].concat()));
+    }
+
     /// The relay takes every frame number RainViewer's two hours give
     /// (R184 step 2: 13 frames; a one-digit check refused 10-12 and the
     /// newest frames showed dry, run today-0054), and keeps all of them.
@@ -2184,13 +2221,18 @@ mod format_tests {
 /// then the body. `--canned` answers from the recorded samples. It ends
 /// when the port goes. Prints what it did, never the key.
 pub fn net(root: &std::path::Path, canned: bool) -> Result<(), String> {
-    net_for(root, canned, 60)
+    net_for(root, canned, 60, None)
 }
 
 /// [`net`], looking for the image's port for up to `wait_secs` (a load's
 /// relay looks as long as the load waits for the run: the image comes up
 /// after the image is sent and started, often past a minute).
-fn net_for(root: &std::path::Path, canned: bool, wait_secs: u64) -> Result<(), String> {
+fn net_for(
+    root: &std::path::Path,
+    canned: bool,
+    wait_secs: u64,
+    sent: Option<&Path>,
+) -> Result<(), String> {
     // The Tempest key (optional: without it Tempest questions are
     // refused), the settings kept between runs, the recorded answers
     // `--canned` gives.
@@ -2205,6 +2247,20 @@ fn net_for(root: &std::path::Path, canned: bool, wait_secs: u64) -> Result<(), S
     } else {
         let _ = std::fs::remove_file(&pack);
     }
+    let script = relay_script(root, canned, &key, &store, &pack);
+    relay_wait(&script, wait_secs, sent)
+}
+
+/// The relay's PowerShell script (its own function so a test parses it:
+/// a script that doesn't parse runs not at all, and the relay was gone for
+/// a whole device run twice, 6c23bd21 and R398).
+fn relay_script(
+    root: &std::path::Path,
+    canned: bool,
+    key: &std::path::Path,
+    store: &std::path::Path,
+    pack: &std::path::Path,
+) -> String {
     let data = root
         .join("shell")
         .join("weather")
@@ -2213,7 +2269,7 @@ fn net_for(root: &std::path::Path, canned: bool, wait_secs: u64) -> Result<(), S
     // The image's own port: its serial-only entry (no `MI_` interface in
     // the device id, unlike the loader's composite one), present now. The
     // first entry with the id was the loader's stale COM4 once (2026-10-31).
-    let script = open_port().replace(
+    open_port().replace(
         "$_.PNPDeviceID -like",
         "$_.Status -eq 'OK' -and $_.PNPDeviceID -notlike '*MI_*' -and $_.PNPDeviceID -like",
     ) + &format!(
@@ -2338,6 +2394,12 @@ while ($true) {{
         if (-not (Reopen)) {{ 'PORT GONE'; break }}
         continue
     }}
+    # The loader back on the port (the image ended and the port the
+    # relay reopened is the loader's): let go at once, so the load's wait
+    # opens it and reads the run (it never did while the relay held the
+    # port, ignoring the loader's lines: runs today-0013 and today-0014,
+    # R398).
+    if ($line -eq 'RPL LOG' -or $line -like 'RPLOAD1*') {{ "LOADER BACK: $line"; break }}
     $w = $line.Split(' ')
     if ($w[0] -ne 'RPNET') {{ continue }}
     "ASKED $($w[1])"
@@ -2769,7 +2831,7 @@ while ($true) {{
         }}
     }}
 }}
-$sp.Close()
+try {{ $sp.Close() }} catch {{ }}
 "#,
         key = key.display(),
         store = store.display(),
@@ -2793,11 +2855,43 @@ $sp.Close()
         store_len = rp_weather::store::LEN,
         canned = if canned { "$true" } else { "$false" },
         CANNED = CANNED_FORECAST,
-    );
+    )
+}
+
+/// How long the relay waits for the image's port, once the image is sent,
+/// before it asks Windows to re-find the Axim (and again as often while
+/// none shows): the image's port showed in about 17 s in every run to
+/// 2026-11-15, and not for 329 s or ever in runs today-0014 and today-0013
+/// (R398), while nothing restarted the device entry: the load's wait leaves
+/// that to the relay while it runs, and the relay never did it.
+const RELAY_KICK_SECS: u64 = 25;
+
+/// Runs the relay's script until it finds the image's port (a second a
+/// try, up to `wait_secs`) and then for as long as the port lasts. `sent`:
+/// a file the load writes once the image is sent: only after it may the
+/// device entry be restarted (never under the image's send).
+fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let mut sent_at: Option<std::time::Instant> = None;
+    let mut kicked_at: Option<std::time::Instant> = None;
     // The image's port comes up a moment after the loader's goes: waited
     // for, a second a try.
     for _ in 0..wait_secs {
-        let out = powershell(&script)?;
+        if sent_at.is_none() && sent.is_some_and(Path::exists) {
+            sent_at = Some(std::time::Instant::now());
+        }
+        if let Some(t) = sent_at
+            && t.elapsed().as_secs() >= RELAY_KICK_SECS
+            && kicked_at.is_none_or(|k| k.elapsed().as_secs() >= RELAY_KICK_SECS)
+        {
+            eprintln!(
+                "    net: no image port {} s after the image was sent: asking Windows to re-find the Axim",
+                t.elapsed().as_secs()
+            );
+            let _ = powershell(&kick_task());
+            kicked_at = Some(std::time::Instant::now());
+        }
+        let out = powershell(script)?;
         let text = String::from_utf8_lossy(&out.stdout);
         let err = String::from_utf8_lossy(&out.stderr);
         // The port held past the script's own 5 s of retries (Windows
@@ -2809,6 +2903,10 @@ $sp.Close()
         if refused {
             eprintln!("    net: the image's port is held; trying again");
         } else if !text.contains("NOPORT") {
+            eprintln!(
+                "    net: the relay found the image's port {} s after it started",
+                start.elapsed().as_secs()
+            );
             eprintln!("{text}{err}");
             return Ok(());
         }

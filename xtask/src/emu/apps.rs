@@ -337,6 +337,34 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.extend(tap(rp_shell::START));
     steps.push(Input::Key(Key::Contacts));
     at.push(("contacts-button".into(), steps.len()));
+    // The apps kit's steps 7, 8, 11 and 12 walked as their text says,
+    // each tap named as its screen labels it (R400: the owner could not
+    // follow them on the X51v in run today-0014): the screens they lead
+    // to, checked against the model like every screen here.
+    let right_softkey = rp_draw::Rect::new(rp_today::W as u16 - 160, rp_today::H as u16 - 40, 160, 40);
+    // 7: the three dots beside the search: "Import and export".
+    steps.extend(tap(rp_app_contacts::io::TOOLS_KEY));
+    at.push(("kit7-import-and-export".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 8: Calendar, Agenda along the bottom, CALENDARS at the top right.
+    steps.push(Input::Key(Key::Calendar));
+    steps.extend(tap(rp_app::kit::foot_tab(5, 1)));
+    steps.extend(tap(rp_app_calendar::CALENDARS_KEY_FOR_KIT));
+    at.push(("kit8-calendars".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 11: Tasks, New, the add line (its keyboard up).
+    steps.extend(tap(rp_shell::START));
+    steps.extend(tap(Shell::menu_entry(3)));
+    steps.extend(tap(right_softkey));
+    steps.extend(tap(rp_app_tasks::ADD_LINE));
+    at.push(("kit11-add-line".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 12: Notes, New, Menu: the row with IMPORT and EXPORT.
+    steps.extend(tap(rp_shell::START));
+    steps.extend(tap(Shell::menu_entry(4)));
+    steps.extend(tap(right_softkey));
+    steps.extend(tap(right_softkey));
+    at.push(("kit12-menu".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     let prepare = |s: &mut Shell| {
         s.give_pics(preview_pics());
@@ -344,6 +372,18 @@ pub fn apps(root: &Path) -> Result<(), String> {
         empty_organiser(s);
     };
     let all = today_screens(&wall, map.as_deref(), &steps, true, None, &prepare);
+    // `RP_APPS_SHOTS=1`: each checked screen as a PNG (the model's, which
+    // the emulator's must equal), to read a walk by eye (R400).
+    if std::env::var("RP_APPS_SHOTS").is_ok_and(|v| v == "1") {
+        let out = root.join("target").join("emu-apps-shots");
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        for (name, k) in &at {
+            let png = crate::ui_preview::png_rgb(rp_today::W as u32, rp_today::H as u32, &all[*k]);
+            let f = out.join(format!("{name}.png"));
+            std::fs::write(&f, png).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+        eprintln!("    apps: the checked screens in {}", out.display());
+    }
     // The first screen that differs, kept while the run still goes back
     // to the loader, so its log (what the image said about each program)
     // comes back with the failure.

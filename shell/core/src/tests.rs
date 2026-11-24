@@ -5185,3 +5185,116 @@ fn the_clock_row_switches_the_24_hour_clock_and_only_it() {
     s.wset.next_region();
     assert!(s.wset.clock12);
 }
+
+/// A program asking like Contacts' map: once, and again at once after a
+/// "no link" answer; the answers it heard kept.
+type Heard = std::rc::Rc<core::cell::RefCell<std::vec::Vec<(bool, std::vec::Vec<u8>)>>>;
+
+struct MapAsker {
+    asks: std::rc::Rc<core::cell::Cell<u32>>,
+    pending: bool,
+    heard: Heard,
+}
+
+impl rp_app::Program for MapAsker {
+    fn title(&self) -> &'static str {
+        "Map"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        if !core::mem::replace(&mut self.pending, false) {
+            return None;
+        }
+        self.asks.set(self.asks.get() + 1);
+        Some(rp_app::NetAsk {
+            what: b"ADDR",
+            arg: rp_app::Text::of(b"Unter den Linden 1 Berlin"),
+        })
+    }
+    fn net_answer(&mut self, ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.heard.borrow_mut().push((ok, body.to_vec()));
+        self.pending = body == rp_app::NO_LINK;
+        rp_app::Reply::Redraw
+    }
+}
+
+fn map_asker() -> &'static mut MapAsker {
+    Box::leak(Box::new(MapAsker {
+        asks: std::rc::Rc::default(),
+        pending: true,
+        heard: std::rc::Rc::default(),
+    }))
+}
+
+const ADDR_LINE: &[u8] = b"RPNET ADDR Unter den Linden 1 Berlin\n";
+
+#[test]
+fn a_program_question_lost_to_a_closed_port_is_sent_again_and_none_starve() {
+    // Run today-0014 (R398): "RPNET PHOTOS 0" was asked, the port closed
+    // under it (the PC's load reading the log), and `net_retry` made it a
+    // wanted bit that no question clears: Weather's questions still went,
+    // but no program asked again for the rest of the run, so the
+    // contact's map never asked its address.
+    let mut s = shell(true);
+    while let Some(_q) = s.next_ask() {
+        s.net_answer(false, b"");
+    }
+    s.open_program(map_asker());
+    let q = s.next_ask().expect("the map's question");
+    assert_eq!(q.line(), ADDR_LINE);
+    s.net_retry();
+    let q = s.next_ask().expect("asked again when the port opens");
+    assert_eq!(q.line(), ADDR_LINE, "the same question, whole");
+    s.net_answer(true, b"[]");
+    // And nothing stuck: Weather's next question still goes, and so does
+    // a program's after it.
+    s.want(Ask::Forecast);
+    assert!(s.next_ask().is_some());
+    s.net_answer(false, b"");
+    assert!(s.next_ask().is_none(), "nothing wanted is left over");
+}
+
+#[test]
+fn the_open_program_asks_before_weather_s_queue_then_they_take_turns() {
+    // R398: a program's question went only when Weather wanted nothing,
+    // so it waited behind Weather's start-up questions (queued while there
+    // was no link). The open program's goes first, then turn about.
+    let mut s = shell(true);
+    s.open_program(map_asker());
+    s.want(Ask::Forecast);
+    s.want(Ask::Alerts);
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.line(), ADDR_LINE, "the program first, over Load");
+    s.net_answer(false, b"");
+    assert_ne!(s.next_ask().unwrap().ask, Ask::Program, "then Weather's");
+}
+
+#[test]
+fn with_no_link_the_program_hears_so_once_and_is_answered_when_it_comes() {
+    // R398: with no link the map said "Finding the address..." for good.
+    // Down past the grace, its question is answered NO_LINK at once (its
+    // page says no connection); it asks again and that question is held,
+    // never answered "no link" twice in one outage, and sent when the
+    // link is back.
+    let mut s = shell(true);
+    let m = map_asker();
+    let (asks, log) = (m.asks.clone(), m.heard.clone());
+    s.open_program(m);
+    let heard = || log.borrow().clone();
+    for _ in 0..3 {
+        s.net_link(false);
+    }
+    assert_eq!(heard(), [(false, rp_app::NO_LINK.to_vec())]);
+    s.net_link(true);
+    let q = s.next_ask().expect("the question asked again goes");
+    assert_eq!(q.line(), ADDR_LINE);
+    s.net_answer(true, b"[]");
+    assert_eq!(heard().len(), 2);
+    assert_eq!(asks.get(), 2);
+}

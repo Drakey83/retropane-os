@@ -861,18 +861,8 @@ impl Calculator {
             kit::right(f, d.right() - 12, d.y + 22, cx.fonts.ui, DIM, &shown[..sn]);
         }
         let mut ans = [0u8; 32];
-        let an = match self.value() {
-            Some(v) => {
-                let n = v.show(b',', &mut ans);
-                Self::regional(&mut ans[..n], cx.us);
-                n
-            }
-            None if self.n == 0 => {
-                ans[0] = b'0';
-                1
-            }
-            None => 0,
-        };
+        let an = self.large(&mut ans);
+        Self::regional(&mut ans[..an], cx.us);
         // The answer large, always (the room check before this took the
         // large number away altogether: the owner on the X51v,
         // 2026-11-15); a long one in the smaller numerals so it never
@@ -883,6 +873,75 @@ impl Calculator {
             cx.fonts.num
         };
         kit::right(f, d.right() - 12, d.y + 86, font, TEXT, &ans[..an]);
+    }
+
+    /// The large line, in `Dec::show`'s marks: its length. A number
+    /// alone is shown as typed, grouped (a trailing point and zeros
+    /// kept: "12." showed "12" and "0.0" showed "0", as the live value,
+    /// so the point looked dead: the owner on the X51v, R399); a sum
+    /// shows its answer, and while its tail is unfinished ("12.5 x") the
+    /// answer of the whole part before it, so the line never goes blank
+    /// (a phone's calculator blanks or shows only the last number; ours
+    /// keeps the running answer in view as the sum grows).
+    fn large(&self, out: &mut [u8; 32]) -> usize {
+        if !self.is_sum() {
+            return Self::as_typed(&self.expr[..self.n], out);
+        }
+        if let Some(v) = self.value() {
+            return v.show(b',', out);
+        }
+        // The longest whole start of the sum, its open brackets closed.
+        let mut buf = [0u8; 96];
+        for end in (1..self.n).rev() {
+            let head = &self.expr[..end];
+            let opens = head.iter().fold(0i32, |k, &c| match c {
+                b'(' => k + 1,
+                b')' => k - 1,
+                _ => k,
+            });
+            let closes = opens.max(0) as usize;
+            if end + closes > buf.len() {
+                continue;
+            }
+            buf[..end].copy_from_slice(head);
+            buf[end..end + closes].fill(b')');
+            if let Ok(v) = expr::eval(&buf[..end + closes], self.radians) {
+                return v.show(b',', out);
+            }
+        }
+        0
+    }
+
+    /// A number alone as typed (`~` its minus), its whole part grouped in
+    /// threes: its length; "0" for nothing typed.
+    fn as_typed(t: &[u8], out: &mut [u8; 32]) -> usize {
+        if t.is_empty() {
+            out[0] = b'0';
+            return 1;
+        }
+        let mut n = 0;
+        let mut put = |c: u8, n: &mut usize| {
+            if *n < out.len() {
+                out[*n] = c;
+                *n += 1;
+            }
+        };
+        let neg = t.iter().filter(|&&c| c == b'~').count() % 2 == 1;
+        let t_end = t.len();
+        let digits = |c: &u8| c.is_ascii_digit() || *c == b'.';
+        let start = t.iter().position(digits).unwrap_or(t_end);
+        let body = &t[start..];
+        let whole = body.iter().position(|&c| c == b'.').unwrap_or(body.len());
+        if neg {
+            put(b'-', &mut n);
+        }
+        for (k, &c) in body.iter().enumerate() {
+            if k < whole && k > 0 && (whole - k) % 3 == 0 {
+                put(b',', &mut n);
+            }
+            put(c, &mut n);
+        }
+        n
     }
 
     /// Whether what is typed is a sum to work (it holds an operator, a

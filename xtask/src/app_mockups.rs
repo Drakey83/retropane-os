@@ -865,6 +865,23 @@ fn base() -> Vec<Mock> {
             what: "Half-Life's default controls in landscape, B: the pad moves and steps sideways, the stylus turns and looks",
             prepare: Box::new(|s| open(s, crate::hl_mockups::HlControls { strafe: true })),
         },
+        // R397: three ways to see a picture before it is taken
+        // (picture_mockups.rs), for the owner's pick.
+        Mock {
+            name: "r397-picture-a-grid",
+            what: "Contacts' picture chooser, A: a grid of thumbnails (12 a page), a tap tries one in the person's disc, USE PICTURE keeps it",
+            prepare: Box::new(|s| open(s, crate::picture_mockups::PickGrid::default())),
+        },
+        Mock {
+            name: "r397-picture-b-strip",
+            what: "Contacts' picture chooser, B: the picture large beside its round disc, a strip of thumbnails to step through, USE THIS PICTURE",
+            prepare: Box::new(|s| open(s, crate::picture_mockups::PickStrip::default())),
+        },
+        Mock {
+            name: "r397-picture-c-list",
+            what: "Contacts' picture chooser, C: today's list with a thumbnail on each row, a tap tries it in the disc and lights the row's USE",
+            prepare: Box::new(|s| open(s, crate::picture_mockups::PickList::default())),
+        },
         // Design language version 3: the concept homes (design_v3.rs).
         Mock {
             name: "v3-calendar",

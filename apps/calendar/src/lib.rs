@@ -21,6 +21,9 @@ use rp_pim::store::{Kind, tag};
 mod files;
 pub mod motion;
 
+/// The CALENDARS key over the Agenda, Day, Week and Month views (the
+/// emulator's walk of the apps kit's step 8 taps it, R400).
+pub const CALENDARS_KEY_FOR_KIT: Rect = CALENDARS_KEY;
 /// The calendars' screen's Import and Export keys (the previews tap them).
 pub const IMPORT_KEY_FOR_PREVIEW: Rect = files::IMPORT_KEY;
 /// See [`IMPORT_KEY_FOR_PREVIEW`].

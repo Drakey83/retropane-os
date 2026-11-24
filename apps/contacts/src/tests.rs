@@ -1482,6 +1482,17 @@ fn the_map_key_shows_the_address_kept_found_once_and_never_stale() {
     // No connection: said so, nothing asked again.
     c.net_answer(false, b"", &cx);
     assert_eq!(c.map.unwrap().status, map::Status::Offline);
+    assert!(c.net_ask().is_none(), "a refusal is not asked again");
+    // No link at all (R398: it said "Finding the address..." for good):
+    // the page says no connection and asks again at once; the shell holds
+    // that question until the link is back.
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    c.open_map(0, &cx);
+    c.net_ask().unwrap();
+    c.net_answer(false, rp_app::NO_LINK, &cx);
+    assert_eq!(c.map.unwrap().status, map::Status::Offline);
+    assert!(c.net_ask().is_some(), "asked again for the link");
+    assert!(c.net_ask().is_none(), "once");
     // Again with a connection: the first place found is kept on the record.
     c.event(Event::Key(Key::SoftLeft), &cx);
     c.open_map(0, &cx);

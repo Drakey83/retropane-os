@@ -16,8 +16,9 @@ use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, T
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
 
-/// The add line under a list's title.
-const ADD_LINE: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 40);
+/// The add line under a list's title (public for the emulator's walk of
+/// the apps kit's step 11, R400).
+pub const ADD_LINE: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 40);
 
 /// Tasks a view holds.
 pub const MAX: usize = 64;

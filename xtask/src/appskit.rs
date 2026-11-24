@@ -264,27 +264,41 @@ Each step: do it, then answer yes or no (and what you saw if no).
     picture show at once (the camera's thumbnail)? (R369 2, R236, R241)
  6. Open Zoe Muller's card, then Map. Does the map show a pin in Berlin?
     Open Ada Kit's map too (Seattle). (R382, R381 map page)
- 7. Contacts > Export everyone to the card and to the PC. On the PC, open
-    the .vcf in Outlook or the Contacts app: are the people and Ada's
-    picture there? (R369 1, R370)
- 8. Calendar > calendars screen > Import .ics: kit-calendar.ics (card) and
-    kit-outlook.ics (PC). Is Kit stand-up on Mondays and Wednesdays at
-    9:00 AM New York time shown in your own time (6:00 AM if you are on
-    Pacific time), and Kit review on Wed the 25th at 2:00 PM Seattle time
-    in yours? (R369 3, R375)
+ 7. Contacts: tap the key with three dots at the top right, beside the
+    search. The screen says \"Import and export\". Under EXPORT EVERYONE
+    tap \"Save to the card\" (it says \"Saved in the card's RetroPane
+    folder\"), then \"Save to your PC\" (\"Saved in Documents\\RetroPane
+    on your PC\"). Leave FORMAT at vCard 3.0. On the PC, open the folder
+    Documents\\RetroPane and double-click \"Contacts\" and today's date
+    (.vcf): Outlook or the Contacts app opens it. Are the people there,
+    with Ada Kit's picture? (R369 1, R370)
+ 8. Calendar: tap Agenda in the row along the bottom, then CALENDARS at
+    the top right. Tap \"Import .ics\", then the row kit-calendar.ics
+    (marked CARD at its right). Tap \"Import .ics\" again, then
+    kit-outlook.ics (marked PC). Tap Back (left softkey), then Week along
+    the bottom. Is Kit stand-up on Monday and Wednesday at 8:00 AM (9:00 AM
+    New York time, shown in your Central time), and Kit review on
+    Wednesday the 25th at 4:00 PM (2:00 PM Seattle time)? (R369 3, R375)
  9. Calendar: drag the week strip under the title left and right, then tap
     a day in Month and back. Smooth, no flashes? (R381)
 10. Make an appointment 3 minutes from now with an alert \"at the start\".
     Go back to Today and wait. Does the banner come up over the screen and
     a soft chime sound (5%)? Snooze 5 MIN, then DISMISS when it returns.
     (R245, R224, R373 banner, R302)
-11. Tasks: add \"Kit task\" due today at a time you type to the minute, set
-    it to repeat every weekday, tick it. Does it move to the next weekday?
-    (R242, R244, R231)
-12. Notes > Import kit-note.md. Does it open as a note with the tick
-    boxes? Write a few words with the pen, slow circles and fast words:
-    does the ink follow the pen closely, thicker when slow? Export it as
-    Markdown and the ink as PNG. (R378, R215, R216, R206, R380)
+11. Tasks: tap New (right softkey). Tap the line \"+ Add a task: Pay rent
+    fri 3pm !\" and type:  Kit task every weekday  then tap Add (right
+    softkey). Tap \"Kit task\" in the list: a TIME row opens under it. Tap
+    SET TIME, type a time a few minutes from now (4:37 PM is 4, 3, 7, PM),
+    tap Set (right softkey). Then tap the circle at the left of Kit task.
+    Does it move on to tomorrow, Wednesday, with its time kept? (R242,
+    R244, R231)
+12. Notes: tap New (right softkey): an empty note opens. Tap Menu (right
+    softkey), then IMPORT in the row that opens, then kit-note.md. Does
+    the note fill with its text and tick boxes? Write a few words on the
+    paper with the stylus (PEN is chosen at the bottom), slow circles and
+    fast words: does the ink follow the pen closely, thicker when slow?
+    Then Menu, EXPORT, MARKDOWN; and Menu, EXPORT, PNG. Does each say
+    \"SAVED IN RETROPANE ON THE CARD\"? (R378, R215, R216, R206, R380)
 13. Weather > Settings > Clock: switch to 24-hour. Do Calendar and Tasks show
     14:00-style times? Switch back. (R383)
 14. Calculator: 12.5 x 4 =. One clear answer, nothing clipped? (R219, R229)

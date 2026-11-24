@@ -92,6 +92,19 @@ const _: () = assert!({
 pub mod cardfiles;
 pub mod clock;
 pub mod fonts;
+
+// Every shipped font within the engine's glyph tables: a font longer than
+// `rp_mbx_render::GLYPHS` is refused by the GPU renderer and its text drawn
+// by nothing (BIG grew to 133 for the calculator's point, comma and minus,
+// R399; the GPU check caught Today's big text gone).
+const _: () = {
+    let fonts = [&fonts::UI, &fonts::LABEL, &fonts::BIG, &fonts::NUM, &fonts::TITLE];
+    let mut k = 0;
+    while k < fonts.len() {
+        assert!(fonts[k].glyphs.len() <= rp_mbx_render::GLYPHS);
+        k += 1;
+    }
+};
 pub mod kept;
 pub mod logpace;
 pub mod look;
@@ -2165,8 +2178,11 @@ mod tests {
         assert!(s.menu_open());
         s.frame(&mut f);
         assert!(!f.overflowed());
-        // The big font has the clock's digits and the degree sign.
-        for c in b"0123456789:\xb0" {
+        // The big font has the clock's digits and the degree sign, and
+        // every sign the calculator's large answer and a below-zero
+        // temperature draw (the point, comma and minus were missing: the
+        // answer drew "12.5" as "125", R399).
+        for c in b"0123456789:\xb0.,-" {
             assert!(
                 fonts::BIG.glyph(*c).is_some_and(|g| g.w > 0),
                 "{}",

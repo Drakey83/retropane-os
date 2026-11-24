@@ -25,7 +25,10 @@ SIZES = [
     # Latin-1 range, and the shell needs only these two extras.
     ("UI", 18, 0x20, 0x80, 0, None),
     ("LABEL", 15, 0x20, 0x80, 2, None),
-    ("BIG", 76, 0x30, 0xB0, 0, "0123456789:°"),
+    # The clock's digits and the degree sign, and the calculator's large
+    # answer: its point, thousands comma and minus (the answer drew
+    # "12.5" as "125" with them missing: R399, run today-0014).
+    ("BIG", 76, 0x2C, 0xB0, 0, "0123456789:°.,-"),
     # The calculator's display and keys (docs/design/calculator-rule0.md):
     # numerals with the signs a sum needs, at half the clock's size.
     ("NUM", 36, 0x25, 0x78, 0, "0123456789.,-+x/=%"),

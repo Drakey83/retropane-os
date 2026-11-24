@@ -1513,6 +1513,12 @@ mod image {
     /// several).
     const NET_TIMEOUT_MS: u64 = 20_000;
 
+    /// How long the link is down before the open program hears there is
+    /// none (`Shell::net_link`): past a port's blink (the PC's `load`
+    /// opening it to read the log), well before anyone gives up on a
+    /// "Finding..." page (R398).
+    const LINK_GRACE_MS: u64 = 3_000;
+
     /// The relay link: the port, the question being sent (line and Save's
     /// record) and how much of it went, whether an answer is awaited and
     /// since when, the answer's header so far, its length and bytes in.
@@ -2224,6 +2230,9 @@ mod image {
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
         let mut net: Option<Net> = None;
+        // Since when the link to the PC has been down (`LINK_GRACE_MS`).
+        let mut link_down_since: Option<u64> = None;
+        let mut link_configured = false;
         // The dock's dev relay: USB up as a serial port (unplugged first,
         // so the PC sees a fresh device), asked once the PC opens it.
         if NET {
@@ -3474,6 +3483,14 @@ mod image {
                 // Closed before an answer (another program had the port,
                 // `load` reading the log say): asked again on the next open.
                 if n.waiting && !n.udc.host_open() {
+                    // Said in the log: a question lost this way went
+                    // without a word (run today-0014: "RPNET PHOTOS 0" at
+                    // 528 s, then no program question for the rest of the
+                    // run, R398).
+                    let _ = writeln!(
+                        RunLog,
+                        "net: the port closed under the question at {now_ms} ms: asked again when it opens"
+                    );
                     shell.net_retry();
                     n.reset();
                 }
@@ -3728,6 +3745,27 @@ mod image {
                     shell.net_answer(false, &[]);
                     n.reset();
                 }
+            }
+            // The link's state for the open program: up, or down past the
+            // grace (no relay yet, the cable out, no USB at all).
+            let configured = net.as_ref().is_some_and(|n| n.udc.configured());
+            // When the PC first took the port as a device (enumerated it):
+            // runs today-0013 and today-0014 showed only "USB serial up"
+            // and a first question at 329 s or never, with nothing to say
+            // whether Windows never saw the port or no program opened it
+            // (R398).
+            if configured && !link_configured {
+                link_configured = true;
+                let _ = writeln!(RunLog, "net: the PC configured the port at {now_ms} ms");
+            }
+            let link_up = configured && net.as_ref().is_some_and(|n| n.udc.host_open());
+            if link_up {
+                if link_down_since.take().is_some() {
+                    let _ = writeln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
+                }
+                shell.net_link(true);
+            } else if now_ms.wrapping_sub(*link_down_since.get_or_insert(now_ms)) > LINK_GRACE_MS {
+                shell.net_link(false);
             }
 
             // A look change (Settings' Appearance, or Auto at sunrise or
