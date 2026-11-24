@@ -2080,6 +2080,9 @@ mod image {
                 let _ = writeln!(RunLog, "plane path: off (a page picture failed)");
             }
         }
+        // The 2D renderer keeps two layers: an app's window opens on them
+        // (R395).
+        shell.use_layers(true);
         let _ = writeln!(
             RunLog,
             "plane path: {}",
@@ -2315,6 +2318,10 @@ mod image {
         let mut missed_lines = 0u32;
         let mut overflow_logged = false;
         let mut draw_us_worst = 0u32;
+        // An app's window opening on the renderer's layers (R395): when it
+        // began (ms), its frames and the worst wait for the frame before
+        // it (the engine's time; a slow frame's CPU has its own line).
+        let mut app_open: Option<(u64, u32, u32)> = None;
         // When the worst frame was drawn and on what (R171: the budget's
         // failures name their frame).
         let mut draw_worst_at = (0u64, rp_shell::Screen::Today, 0u8, false);
@@ -5029,6 +5036,29 @@ mod image {
                         RunLog,
                         "compare: the whole screen redrawn over it: CPU {us} us"
                     );
+                }
+                // An app's window opening (R395): one line when it lands,
+                // the device's times for `cargo xtask motion-cost`'s prices.
+                {
+                    let wait = gfx.two_d().last.wait_us;
+                    let landed = frame.cmds().any(|c| {
+                        matches!(c, rp_draw::Cmd::Layers { op: rp_draw::LayerOp::Land })
+                    });
+                    if shell.opening_app() || landed {
+                        let o = app_open.get_or_insert((now_ms, 0, 0));
+                        o.1 += 1;
+                        o.2 = o.2.max(wait);
+                    }
+                    if !shell.opening_app()
+                        && let Some((t0, n, wait)) = app_open.take()
+                    {
+                        let _ = writeln!(
+                            RunLog,
+                            "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us",
+                            if landed { "landed" } else { "ended early, drawn whole" },
+                            now_ms - t0
+                        );
+                    }
                 }
                 if us > draw_us_worst {
                     draw_worst_at = (

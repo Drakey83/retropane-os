@@ -606,9 +606,18 @@ pub const BUDGETS: &[Budget] = &[
     // light gel keys (six panel arts, ~13 KB), the window backdrop's
     // painter and the renderers' floor; 913,936 B measured with them. The
     // image area holds 950,272 B.
+    // 912 -> 916 KiB on 2026-11-24 (test image): an app's window opening
+    // on the 2D engine's layers (R395: the shell's capture, steps and
+    // landing, the renderer's plain card copy, band and record of what a
+    // show left, a capture in any number of parts, the run log's "open:"
+    // line): 923,484 B plain (+4,408 over 919,076), its look-check variant
+    // ~935.0 KB, past 912 KiB. Cut first: `Show`'s band a row count (a
+    // rectangle grew every frame's command slots, +2 KiB zeroed RAM), the
+    // list check a plain comparison (no second `changed_areas`), the
+    // renderer's rectangle checks out of line.
     Budget {
         image: "rp-today",
-        max_load: 912 * 1024,
+        max_load: 916 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -679,9 +688,16 @@ pub const BUDGETS: &[Budget] = &[
     // as two 16-bit copies, Calendar's zoom D), 193,760 B (189.2 KiB)
     // measured; 191 KiB with the capture in two parts (one a frame inside
     // the budget), 194,748 B (190.2 KiB) measured.
+    // Then load 191 -> 194 KiB (2026-11-24, test image): an app's window
+    // opening on the layers (R395): a show's plain 1:1 copy, its title-bar
+    // band and the per-screen record of what a show left (the whole layer
+    // copied only when the back picture lacks it), a capture in any
+    // number of parts and taking the kept screen: 198,068 B (193.4 KiB)
+    // measured, 3,276 B over 194,792. Zeroed RAM +40 B (the record): `Show`'s band is a row
+    // count, not a rectangle, so no frame's command slots grew.
     Budget {
         image: "rp-scene",
-        max_load: 191 * 1024,
+        max_load: 194 * 1024,
         max_zero: 53 * 1024,
         device: OnDevice::Returns,
     },

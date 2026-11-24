@@ -1111,13 +1111,14 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
             }
             Cmd::Layers { op } => {
                 mix(11 + u32::from(op == rp_draw::LayerOp::Land));
-                if let rp_draw::LayerOp::Capture { part } = op {
-                    mix(u32::from(part));
+                if let rp_draw::LayerOp::Capture { part, of } = op {
+                    mix(u32::from(part) | u32::from(of) << 8);
                 }
                 if let rp_draw::LayerOp::Show {
                     card,
                     from,
                     arriving_in_card,
+                    band,
                 } = op
                 {
                     mix(rect(card));
@@ -1125,6 +1126,7 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                     mix(rect(from));
                     mix(size(from));
                     mix(u32::from(arriving_in_card));
+                    mix(u32::from(band));
                 }
             }
             Cmd::Pic16 { x, y, pic } => {

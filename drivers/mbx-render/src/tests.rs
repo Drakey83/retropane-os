@@ -1789,7 +1789,7 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
         let mut f = Frame::new();
         scene(&mut f, 2);
         f.push(Cmd::Layers {
-            op: LayerOp::Capture { part: 0 },
+            op: LayerOp::Capture { part: 0, of: 2 },
         });
         f.damage(Rect::new(0, 36, W, 564));
         r.draw(&f);
@@ -1800,7 +1800,7 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
         let mut f = Frame::new();
         scene(&mut f, 2);
         f.push(Cmd::Layers {
-            op: LayerOp::Capture { part: 1 },
+            op: LayerOp::Capture { part: 1, of: 2 },
         });
         r.draw(&f);
         assert!(r.poll());
@@ -1821,6 +1821,7 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
                     card,
                     from: content,
                     arriving_in_card: zoom_in,
+                    band: 0,
                 }),
             ));
             assert!(r.poll());
@@ -1876,9 +1877,9 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
     let (mut r, mem) = gpu();
     r.draw(&frame(1, None));
     assert!(r.poll());
-    r.draw(&frame(2, Some(LayerOp::Capture { part: 0 })));
+    r.draw(&frame(2, Some(LayerOp::Capture { part: 0, of: 2 })));
     assert!(r.poll());
-    r.draw(&frame(2, Some(LayerOp::Capture { part: 1 })));
+    r.draw(&frame(2, Some(LayerOp::Capture { part: 1, of: 2 })));
     assert!(r.poll());
     r.draw(&frame(
         2,
@@ -1886,6 +1887,7 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
             card: Rect::new(46, 111, 239, 264),
             from: Rect::new(0, 36, W, 564),
             arriving_in_card: true,
+            band: 0,
         }),
     ));
     assert!(r.poll());
@@ -1895,5 +1897,120 @@ fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
         r.draw(&f);
         assert!(r.poll());
         assert_eq!(shown(&mut r, &mem), day);
+    }
+}
+
+/// An app's window opening on the layers (R395): each step shows B's part
+/// of the window as it is (no scale word) and the title bar beside it, over
+/// A; the whole of A is copied only while the back picture doesn't already
+/// hold it round the last window (the first step), so a growing window
+/// costs its window, one copy; a shrinking one copies A whole again. Right
+/// pixel for pixel every step.
+#[test]
+fn an_opening_window_shows_its_part_of_b_and_copies_only_what_grew() {
+    use rp_draw::LayerOp;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 10 + i * 70, 30 + i * 3, 25),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f
+    };
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        let mut f = frame(k, None);
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        shown(&mut r, &mem)
+    };
+    let (today, app) = (plain(1), plain(2));
+    let (mut r, mem) = gpu();
+    let mut f = frame(1, None);
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    for part in 0..4 {
+        let mut f = frame(2, Some(LayerOp::Capture { part, of: 4 }));
+        if part == 0 {
+            f.damage(Rect::new(0, 0, W, H));
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), today, "the screen as it was");
+    }
+    let title = Rect::new(0, 0, W, 36);
+    let screen = u32::from(W) * u32::from(H);
+    let mut held = false;
+    for (i, card) in [
+        Rect::new(52, 252, 96, 96),
+        Rect::new(40, 200, 200, 200),
+        Rect::new(10, 100, 400, 450),
+        Rect::new(0, 36, W, H - 36),
+        // Smaller again (not an opening's, but the picture must be right).
+        Rect::new(100, 300, 50, 50),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r.draw(&frame(
+            2,
+            Some(LayerOp::Show {
+                card,
+                from: card,
+                arriving_in_card: true,
+                band: 36,
+            }),
+        ));
+        assert!(r.poll());
+        let got = shown(&mut r, &mem);
+        for (y, x) in (0..H)
+            .step_by(3)
+            .flat_map(|y| (0..W).step_by(3).map(move |x| (y, x)))
+        {
+            let k = usize::from(y) * usize::from(W) + usize::from(x);
+            let want = if card.contains_point(x, y) || title.contains_point(x, y) {
+                app[k]
+            } else {
+                today[k]
+            };
+            assert_eq!(got[k], want, "step {i}: {card:?} at ({x}, {y})");
+        }
+        let window = u32::from(card.w) * u32::from(card.h) + u32::from(W) * 36;
+        // Steps 0 and 1 copy A whole (neither picture holds it round a
+        // window yet: step 1's back is the screen captured, A exactly, so
+        // only step 0 must); step 4 shrank.
+        let whole = r.last.px_copy == screen + window;
+        assert!(whole || r.last.px_copy == window, "step {i}: {}", r.last.px_copy);
+        match i {
+            0 | 4 => assert!(whole, "step {i}: A whole"),
+            _ => {
+                assert!(!whole, "step {i}: only the window");
+                held = true;
+            }
+        }
+    }
+    assert!(held);
+    // Landed: the app, then ordinary frames go on from it, right.
+    r.draw(&frame(2, Some(LayerOp::Land)));
+    assert!(r.poll());
+    assert_eq!(shown(&mut r, &mem), app);
+    for _ in 0..2 {
+        r.draw(&frame(2, None));
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), app);
     }
 }

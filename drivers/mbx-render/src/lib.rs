@@ -590,6 +590,12 @@ pub struct Mbx2dRenderer<R, M> {
     /// shell can see). A box, not the list: the views a zoom joins differ
     /// almost everywhere, and rp-today's zeroed RAM had 48 bytes left.
     capture_damage: Rect,
+    /// Per screen picture, what a layer show left in it (R395): the layer
+    /// it holds whole (true: A) except inside its card and band, so the
+    /// next show into it whose card and band hold those copies the card
+    /// and band alone, not the whole layer again. Cleared by every frame
+    /// that is not a show (an ordinary frame draws over the layers' rooms).
+    layer_held: [Option<(bool, Rect, Rect)>; 2],
     /// Cached areas: (key, rectangle, address).
     cached: [(u32, Rect, usize); CACHED],
     cached_n: usize,
@@ -715,6 +721,7 @@ macro_rules! renderer_start {
             pending_whole: false,
             pending_hidden: false,
             capture_damage: Rect::new(0, 0, 0, 0),
+            layer_held: [None; 2],
             cached: [(0, Rect::new(0, 0, 0, 0), 0); CACHED],
             cached_n: 0,
             cache_top: 0,
@@ -1107,6 +1114,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.pending = None;
         self.vsync_due = false;
         self.bg_hash = None;
+        self.layer_held = [None; 2];
         let mut buf = [0u32; CHUNK];
         for y in 0..4 {
             for x0 in (0..usize::from(W)).step_by(CHUNK) {
@@ -2151,35 +2159,62 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// engine's scale word (nearest pixel, `s = 32 x source / destination`
     /// each way: rp-mbx-blend B9 on the X51v), both 16-bit to 16-bit (no
     /// work picture, dither or conversion: a full-screen copy 5.0 ms, the
-    /// scaled one at half that speed a pixel, B9). With no card
-    /// (`LayerOp::Land`): layer B whole, the captured frame now the
+    /// scaled one at half that speed a pixel, B9). A card the size of its
+    /// `from` is a plain copy, no scale word (an app's window opening,
+    /// R395: the scaler's half speed bought nothing at 1:1), and the
+    /// `band` is copied in place beside it. The whole layer is copied only
+    /// when the picture drawn into doesn't hold it already round a card
+    /// and band this frame's cover (`layer_held`): a window that only
+    /// grows costs its window, one copy, from its second frame on. With no
+    /// card (`LayerOp::Land`): layer B whole, the captured frame now the
     /// screen's, so drawing goes on from it (the other picture brought
     /// forward whole next frame, one copy) with nothing drawn again; a zoom
     /// left before it lands has the screens drawn whole.
     #[inline(never)]
-    fn show_layers(&mut self, card: Option<(Rect, Rect, bool)>, t0: u32) -> Drawn {
+    fn show_layers(&mut self, card: Option<(Rect, Rect, bool, Rect)>, t0: u32) -> Drawn {
         let (a, b) = (self.l.work, self.l.cache.0);
-        let (whole, inner) = match card {
-            Some((_, _, true)) => (a, b),
-            _ => (b, a),
-        };
+        let a_whole = matches!(card, Some((_, _, true, _)));
+        let (whole, inner) = if a_whole { (a, b) } else { (b, a) };
         let back = 1 - self.front;
         let dst = self.l.screens[back];
-        self.copy_as(narrow(dst), narrow(whole), SCREEN);
-        if let Some((card, from, _)) = card
-            && let (card, from) = (card.intersect(&SCREEN), from.intersect(&SCREEN))
-            && !card.is_empty()
-            && !from.is_empty()
-        {
-            let s = |src: u16, to: u16| (u32::from(src) * 32 / u32::from(to)).clamp(1, 0x3FF);
-            self.submit(&[cmd::scale(s(from.w, card.w), s(from.h, card.h))]);
-            self.last.px_copy += u32::from(card.w) * u32::from(card.h) * 2;
+        let held = self.layer_held[back].take();
+        // The card on screen, once (its `from` only for the scale).
+        let (card_on, from, band_on) = card.map_or(
+            (Rect::default(), Rect::default(), Rect::default()),
+            |(c, f, _, band)| (c.intersect(&SCREEN), f.intersect(&SCREEN), band.intersect(&SCREEN)),
+        );
+        // Out of line: inlined, these rectangle checks doubled the
+        // function (R395).
+        #[inline(never)]
+        fn holds(outer: Rect, inner: Rect) -> bool {
+            inner.is_empty()
+                || inner.x >= outer.x
+                    && inner.y >= outer.y
+                    && inner.right() <= outer.right()
+                    && inner.bottom() <= outer.bottom()
+        }
+        let covered = card.is_some()
+            && held.is_some_and(|(held_a, c, band)| {
+                held_a == a_whole && holds(card_on, c) && holds(band_on, band)
+            });
+        if !covered {
+            self.copy_as(narrow(dst), narrow(whole), SCREEN);
+        }
+        if !card_on.is_empty() && !from.is_empty() {
+            let plain = (from.w, from.h) == (card_on.w, card_on.h);
+            if !plain {
+                let s = |src: u16, to: u16| (u32::from(src) * 32 / u32::from(to)).clamp(1, 0x3FF);
+                self.submit(&[cmd::scale(s(from.w, card_on.w), s(from.h, card_on.h))]);
+                // (At half a copy's speed a pixel: B9.)
+                self.last.px_copy += u32::from(card_on.w) * u32::from(card_on.h);
+            }
+            self.last.px_copy += u32::from(card_on.w) * u32::from(card_on.h);
             self.last.blits += 1;
             match cmd::blit(
                 narrow(dst),
                 narrow(inner),
                 (from.x, from.y),
-                Self::coords(card),
+                Self::coords(card_on),
                 ROP_SRCCOPY,
                 0,
                 0,
@@ -2187,7 +2222,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 Some((w, n)) => self.submit(&w[..n]),
                 None => self.refused += 1,
             }
-            self.submit(&[cmd::SCALE_1_TO_1]);
+            if !plain {
+                self.submit(&[cmd::SCALE_1_TO_1]);
+            }
+        }
+        if !band_on.is_empty() {
+            self.copy_as(narrow(dst), narrow(inner), band_on);
         }
         let n = self.e.next_fence();
         let fence = cmd::fence(self.l.fence, n);
@@ -2196,6 +2236,11 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
         self.pending = Some((back, n, (self.now)()));
         let landing = card.is_none();
+        // What the picture holds once this lands (nothing after a frame
+        // cut short; a landing's frame forgot both already, in `draw`).
+        self.layer_held[back] = card
+            .filter(|_| !self.dropping)
+            .map(|_| (a_whole, card_on, band_on));
         self.pending_whole = landing;
         self.pending_dropped = self.dropping;
         // Landed: the front picture is the captured frame, whole; the other
@@ -2240,6 +2285,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                 }
                 self.fresh = 2;
                 self.bg_hash = None;
+                self.layer_held = [None; 2];
                 self.e.reset(self.delay_us);
                 break;
             }
@@ -2262,15 +2308,20 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             card,
             from,
             arriving_in_card,
+            band,
         }) = op
         {
-            return self.show_layers(Some((card, from, arriving_in_card)), t0);
+            let band = LayerOp::band_rect(band, W);
+            return self.show_layers(Some((card, from, arriving_in_card, band)), t0);
         }
+        // Any other frame draws over the layers' rooms, or into a screen:
+        // what a show left in the screens is no longer known.
+        self.layer_held = [None; 2];
         if op == Some(LayerOp::Land) {
             return self.show_layers(None, t0);
         }
         let part = match op {
-            Some(LayerOp::Capture { part }) => Some(part),
+            Some(LayerOp::Capture { part, of }) => Some((part, of.max(1))),
             _ => None,
         };
         let capture = part.is_some();
@@ -2441,7 +2492,9 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         let capture_seeded = capture && !unknown;
         if let Some(part) = part {
             // Part 0's damage (the whole screen while the screens' contents
-            // are unknown) kept for part 1; each part its own half of it.
+            // are unknown) kept for the parts after; each part its own band
+            // of rows of it.
+            let (part, of) = part;
             if part == 0 {
                 self.capture_damage = if capture_seeded {
                     frame
@@ -2455,8 +2508,9 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     SCREEN
                 };
             }
-            let half = Rect::new(0, if part == 0 { 0 } else { H / 2 }, W, H / 2);
-            let r = self.capture_damage.intersect(&half);
+            let row = |k: u8| (u32::from(H) * u32::from(k.min(of)) / u32::from(of)) as u16;
+            let band = Rect::new(0, row(part), W, row(part + 1) - row(part));
+            let r = self.capture_damage.intersect(&band);
             if !r.is_empty() {
                 rects[0] = r;
                 n = 1;
@@ -2528,8 +2582,12 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         let work = self.l.work;
         // The screen shown into the kept picture, ahead of everything this
         // frame draws (it reads the picture on screen, which this frame
-        // doesn't write).
-        if !capture && core::mem::take(&mut self.keep_next) {
+        // doesn't write). A captured frame too: an app opening out of Today
+        // on the layers (R395) leaves Today on the screen until it lands, so
+        // the first frame after leaving is a capture, and Today is what is
+        // kept, by its middle part (the screen shown is the same in every
+        // part; the first draws the most and the last copies layer A).
+        if part.is_none_or(|(k, of)| k == of / 2) && core::mem::take(&mut self.keep_next) {
             if self.bands.2.iter().all(Option::is_none) {
                 self.copy_as(narrow(self.l.kept), narrow(shown), SCREEN);
                 self.kept = Some((self.wall_gen, self.wall_id, false));
@@ -2543,7 +2601,10 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.copy_as(narrow(dst), narrow(self.l.kept), SCREEN);
             drawn.pixels += u64::from(W) * u64::from(H);
         }
-        if part == Some(0) {
+        // The screen shown under the capture, where its damage won't draw
+        // (none of it when the whole screen is damaged: an app opening out
+        // of Today, R395, where the copy was 9.6 ms for nothing).
+        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN {
             self.copy_as(narrow(dst), narrow(shown), SCREEN);
             drawn.pixels += u64::from(W) * u64::from(H);
         }
@@ -2613,13 +2674,15 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                 self.keep(dst, clip, key);
             }
         }
-        if part == Some(1) {
+        if part.is_some_and(|(k, of)| k + 1 >= of) {
             // The screen as shown into layer A (the work picture's room,
             // free between frames: nothing composes until the zoom ends),
             // behind the frame in the engine's queue. The screens are as
             // they were: their bookkeeping holds.
             self.copy_as(narrow(work), narrow(shown), SCREEN);
             self.cached_n = 0;
+            // The screen shown is layer A, card and band none.
+            self.layer_held[self.front] = Some((true, Rect::default(), Rect::default()));
         }
         self.last.rects = n as u32;
         self.last.forward = nf as u32;

@@ -2267,7 +2267,7 @@ impl Calendar {
         // Frames 0 and 1 capture (a part each), 2 to FRAMES + 1 show the
         // motion's frames 1 to FRAMES, then the landing.
         let op = if k < 2 {
-            rp_app::LayerOp::Capture { part: k }
+            rp_app::LayerOp::Capture { part: k, of: 2 }
         } else if k > motion::FRAMES + 1 {
             rp_app::LayerOp::Land
         } else {
@@ -2280,6 +2280,7 @@ impl Calendar {
                 },
                 from: page,
                 arriving_in_card: deeper,
+                band: 0,
             }
         };
         f.push(rp_app::Cmd::Layers { op });

@@ -144,18 +144,20 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
             }
             Cmd::Layers { op } => {
                 h.u32(11 + u32::from(op == crate::LayerOp::Land));
-                if let crate::LayerOp::Capture { part } = op {
-                    h.u32(u32::from(part));
+                if let crate::LayerOp::Capture { part, of } = op {
+                    h.u32(u32::from(part) | u32::from(of) << 8);
                 }
                 if let crate::LayerOp::Show {
                     card,
                     from,
                     arriving_in_card,
+                    band,
                 } = op
                 {
                     h.rect(card);
                     h.rect(from);
                     h.u32(u32::from(arriving_in_card));
+                    h.u32(u32::from(band));
                 }
             }
             Cmd::Pic16 { x, y, pic } => {

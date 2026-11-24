@@ -859,6 +859,48 @@ const SWIPE_TURN: i32 = 60;
 /// the band halves the pen's travel past an end).
 const PULL_REFRESH: i32 = 56;
 
+/// The frames an opening app is captured in (`LayerOp::Capture`'s `of`):
+/// four bands of rows, each a quarter of the app's whole draw (Calendar's
+/// Day out of Today priced 52.4 and 39.2 ms in two halves, over the 33 ms
+/// rule; its zoom keeps two, its views drawing less).
+pub const CAPTURE_PARTS: u8 = 4;
+
+/// An app's window opening on the renderer's layers (R395; ADR-0023 rule
+/// 3's `Layers`): the frame the next one is.
+///
+/// Iterate, don't imitate (rule 0):
+/// - **Theirs.** Windows Mobile 5 opened a program with no motion at all;
+///   iOS and Android zoom a window out of its icon on a GPU compositor,
+///   the app's first frame drawn once into a surface and only the
+///   surface moved. Our first take drew the app again inside its growing
+///   window every step (a clip): Calendar out of Today 35 steps rising
+///   from 3 to 72.9 ms, 1,120 ms of drawing for a 540 ms motion (priced,
+///   `cargo xtask motion-cost`), the owner's "very slow and choppy".
+/// - **Ours.** The compositor's way on the 2D engine we have, with no
+///   memory added: the arriving app captured once into layer B, a quarter a
+///   frame (the screen as it was kept in layer A), then each step the
+///   window's part of B copied as it is (no scale word: half the scaler's
+///   price), over a back picture that already holds A round the last
+///   window, so a step costs its window, one copy; a last frame lands B as
+///   the screen, nothing drawn again (where the clip's way drew the whole
+///   app once more at the end). The look is the agreed one: the window
+///   grows from what was touched, or comes over from the right edge.
+/// - **Why it wins.** Every step priced under 33 ms (`cargo xtask
+///   motion-cost`), the same frames the eye saw, and nothing in the app
+///   drawn while it moves. Anything that changes under it (a tap, the
+///   clock's minute) ends it at once, the screen drawn whole: never a
+///   stale picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenStep {
+    /// The app drawn into layer B, a band of rows a frame, top first
+    /// ([`CAPTURE_PARTS`]).
+    Capture(u8),
+    /// The growing window shows B's part of it over A.
+    Show,
+    /// B landed as the screen.
+    Land,
+}
+
 /// The shell's state.
 pub struct Shell {
     /// The organiser apps' state ([`apps`]).
@@ -889,6 +931,12 @@ pub struct Shell {
     tap: Option<(u16, u16)>,
     /// The opening has not had its first step yet.
     prog_fresh: bool,
+    /// The opening's use of the renderer's two layers (R395): which frame
+    /// comes next ([`OpenStep`]); `None` when nothing opens.
+    prog_step: Option<OpenStep>,
+    /// The renderer keeps two layers (`rp_draw::LayerOp`): an app opens on
+    /// them, else at once.
+    layers: bool,
     /// The Start menu's sheet an app was picked from (what its window
     /// opens out of), and whether an app was left with no frame drawn
     /// since (it is still on the screen): another opened now comes over
@@ -1142,6 +1190,8 @@ macro_rules! shell_start {
             intent: 0,
             prog_anim: None,
             prog_open: None,
+            prog_step: None,
+            layers: false,
             tap: None,
             prog_fresh: false,
             open_from: None,
@@ -1296,19 +1346,48 @@ impl Shell {
         self.reveal().filter(|_| self.screen == Screen::Weather)
     }
 
+    /// The renderer keeps two layers (`rp_draw::LayerOp`, the X51v's 2D
+    /// engine): an app's window opens on them (R395). Without, an app
+    /// opens at once.
+    pub fn use_layers(&mut self, on: bool) {
+        self.layers = on;
+    }
+
+    /// An app's window is opening (its capture, its steps or its landing
+    /// still to come).
+    #[must_use]
+    pub fn opening_app(&self) -> bool {
+        self.prog_open.is_some() || self.prog_step.is_some()
+    }
+
+    /// The opening's next frame ([`OpenStep`]).
+    #[must_use]
+    pub fn open_step(&self) -> Option<OpenStep> {
+        self.prog_step
+    }
+
+    /// Ends an opening at once, the screen drawn whole (what the layers
+    /// hold is no longer the app).
+    fn end_opening(&mut self) {
+        if self.prog_open.take().is_some() | self.prog_step.take().is_some() {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
     /// Whether something moves by itself (a page's entrance, a fling or a
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.scroll.moving() || self.prog_open.is_some()
+        self.anim.is_some() || self.scroll.moving() || self.opening_app()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
     /// preview; the device lets it run).
     pub fn settle(&mut self) {
-        if self.anim.take().is_some() | self.prog_open.take().is_some() {
+        if self.anim.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
+        self.end_opening();
         if self.scroll.moving() {
             let at = self.scroll.offset().clamp(0, self.scroll.max());
             self.scroll.set(at);
@@ -1988,21 +2067,33 @@ impl Shell {
         self.net_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
+        if self.prog_step.is_some() && self.screen != Screen::Program {
+            self.end_opening();
+            return Action::Redraw;
+        }
         if let Some((start, from, ms)) = self.prog_open {
-            // It begins at the first step after the program was read from
-            // the card (0.14 s on the X51v), not at the touch.
+            // Captured first (four frames, the screen as it was), the clock
+            // not running yet.
+            if matches!(self.prog_step, Some(OpenStep::Capture(_))) {
+                self.restate();
+                return Action::Redraw;
+            }
+            // It begins at the first step after the capture, not at the
+            // touch.
             let start = if core::mem::take(&mut self.prog_fresh) {
                 self.prog_open = Some((now_ms, from, ms));
                 now_ms
             } else {
                 start
             };
-            if now_ms.wrapping_sub(start) >= ms || self.screen != Screen::Program {
+            if now_ms.wrapping_sub(start) >= ms {
+                // Whole: one frame more lands it.
                 self.prog_open = None;
-                self.dirty(Rect::new(0, 0, W, H));
-            } else if let Some(w) = self.prog_window() {
-                self.dirty(w);
+                self.prog_step = Some(OpenStep::Land);
             }
+            // (The step is the frame's layers, not its list: nothing in it
+            // changed.)
+            self.restate();
             return Action::Redraw;
         }
         // A program's motion: its next step when due.
@@ -2568,7 +2659,10 @@ impl Shell {
                 96,
             )
         };
-        let opening = (self.screen == Screen::Today || from_app) && self.planes;
+        // On the renderer's layers (R395), with the lists kept that tell
+        // whether anything changed under it; else at once.
+        let opening =
+            (self.screen == Screen::Today || from_app) && self.layers && self.shown.is_some();
         self.set_menu(false);
         // Its pictures are its own from here, given back when it closes.
         if let Some(pics) = self.app_pics {
@@ -2582,26 +2676,23 @@ impl Shell {
         self.program_keyboard();
         self.pressed = None;
         self.focus = None;
+        self.prog_open = None;
+        self.prog_step = None;
         if opening {
-            // The title and the window's first step; the rest as it grows.
-            // (Over another app in half the time: a switch, not an
-            // entrance.)
+            // Captured into layer B over four frames, then the window grows
+            // over the screen as it was (layer A) to the whole window, then
+            // B lands ([`OpenStep`]). (Over another app in half the time:
+            // a switch, not an entrance.)
             let ms = if from_app {
                 weather_app::ANIM_MS / 2
             } else {
                 weather_app::ANIM_MS
             };
             self.prog_open = Some((self.now, from, ms));
+            self.prog_step = Some(OpenStep::Capture(0));
             self.prog_fresh = true;
-            // (What is on the screen stays round the window: nothing
-            // else is drawn again until it is open.)
-            self.damaged = 0;
-            self.dirty(TITLE);
-            self.dirty(from);
-        } else {
-            self.prog_open = None;
-            self.dirty(Rect::new(0, 0, W, H));
         }
+        self.dirty(Rect::new(0, 0, W, H));
     }
 
     /// While an app opens out of Today: the window it shows through so
@@ -2609,7 +2700,13 @@ impl Shell {
     #[must_use]
     pub fn prog_window(&self) -> Option<Rect> {
         let (start, from, ms) = self.prog_open.filter(|_| self.screen == Screen::Program)?;
-        let t = i64::from(self.now.wrapping_sub(start).min(ms)) * 1024 / i64::from(ms);
+        // (Where it began until its first step: the clock starts after
+        // the capture.)
+        let t = if self.prog_fresh {
+            0
+        } else {
+            i64::from(self.now.wrapping_sub(start).min(ms)) * 1024 / i64::from(ms)
+        };
         let left = (1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024)) as i32;
         let lerp =
             |a: u16, b: u16| (i32::from(b) + (i32::from(a) - i32::from(b)) * left / 1024) as u16;
@@ -2875,9 +2972,7 @@ impl Shell {
         // Its own window, no wallpaper behind: the renderer's floor
         // ([`Self::floor`]).
         let start = f.len();
-        f.clip(Some(
-            self.prog_window().map_or(area, |w| w.intersect(&area)),
-        ));
+        f.clip(Some(area));
         self.owning(|| p.draw(f, &cx));
         f.clip(None);
         if light {
@@ -3412,6 +3507,10 @@ impl Shell {
             && was.is_some_and(|s| s != Screen::Today)
             && self.today_kept_n.is_some()
             && self.shown.is_some();
+        // An opening app (R395): anything marked since its capture began
+        // changed what the layers hold.
+        let marked = self.damaged > 0;
+        let card = self.prog_window();
         f.clear();
         if !from_kept {
             for d in &self.damage[..self.damaged] {
@@ -3423,8 +3522,7 @@ impl Shell {
         // it came, went or changed, everything under it is new (not on the
         // way back to Today's kept picture, already right).
         let floor = self.floor();
-        // (An app opening: its window's steps are marked as it grows.)
-        if floor != self.floor_was && !from_kept && self.prog_open.is_none() {
+        if floor != self.floor_was && !from_kept {
             f.damage(Rect::new(0, 0, W, H));
         }
         self.floor_was = floor;
@@ -3460,6 +3558,7 @@ impl Shell {
             if restated {
                 f.damage(Rect::new(0, 0, W, H));
             }
+            // (An opening needs the lists: it never began.)
             return;
         };
         let (lo, hi) = shown.split_at_mut(LIST_WORDS);
@@ -3498,6 +3597,54 @@ impl Shell {
                     });
                 }
                 _ => f.damage(Rect::new(0, 0, W, H)),
+            }
+        }
+        // An app's window opening on the renderer's layers ([`OpenStep`]):
+        // the frame's use of them, after its list (the list is the app's
+        // whole, the same every frame; the op is not in it, so the frame
+        // after the landing differs from it nowhere). After the capture's
+        // first frame the list must not change: what changed would not be
+        // in layer B, so the opening ends and the screen is drawn whole.
+        if let Some(step) = self.prog_step {
+            let still = step == OpenStep::Capture(0)
+                || !marked
+                    && match (self.shown_n, n) {
+                        // The same keys: nothing in the list changed (a
+                        // plain comparison, no second walk of the lists).
+                        (Some(m), Some(n)) => last[..m * k] == now[..n * k],
+                        _ => false,
+                    };
+            let op = match step {
+                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture {
+                    part,
+                    of: CAPTURE_PARTS,
+                }),
+                OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
+                    card,
+                    from: card,
+                    arriving_in_card: true,
+                    // The arriving app's title bar with its window's
+                    // first step, as the window grows.
+                    band: TITLE.h as u8,
+                }),
+                OpenStep::Land => Some(rp_draw::LayerOp::Land),
+            };
+            match op.filter(|_| still) {
+                Some(op) => {
+                    f.push(Cmd::Layers { op });
+                    self.prog_step = match step {
+                        OpenStep::Capture(k) if k + 1 < CAPTURE_PARTS => {
+                            Some(OpenStep::Capture(k + 1))
+                        }
+                        OpenStep::Capture(_) | OpenStep::Show => Some(OpenStep::Show),
+                        OpenStep::Land => None,
+                    };
+                }
+                None => {
+                    self.prog_open = None;
+                    self.prog_step = None;
+                    f.damage(Rect::new(0, 0, W, H));
+                }
             }
         }
         self.shown_at ^= 1;
@@ -3624,13 +3771,9 @@ impl Shell {
                 (mix(left, tint, k, 100), mix(right, tint, k, 100))
             }
         };
-        // The whole screen (the light look's glass bars too), or the
-        // window an app opens through.
-        Some((
-            self.prog_window().unwrap_or(Rect::new(0, 0, W, H)),
-            left,
-            right,
-        ))
+        // The whole screen (the light look's glass bars too; an opening
+        // app is drawn whole into its layer).
+        Some((Rect::new(0, 0, W, H), left, right))
     }
 
     fn glass(&self, f: &mut Frame, r: Rect, left: Argb, right: Argb) {
@@ -3904,10 +4047,7 @@ impl Shell {
             Screen::KeyEntry => self.key_scene(f),
             Screen::Station => self.station_scene(f),
             Screen::Alert => self.alert_scene(f),
-            Screen::Program => {
-                f.clip(self.prog_window());
-                self.program_scene(f);
-            }
+            Screen::Program => self.program_scene(f),
         }
         if self.chart.is_some() {
             f.clip(None);
@@ -3924,7 +4064,7 @@ impl Shell {
 
         // Softkeys and the notice between them.
         self.softkey_bar(f, self.softkeys());
-        if reveal.is_some() || self.prog_window().is_some() {
+        if reveal.is_some() {
             f.clip(None);
         }
         if let Some(n) = self.notice() {

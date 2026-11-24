@@ -323,18 +323,23 @@ pub enum Cmd {
 /// that view, both screen pictures (whole, at the screen's depth).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LayerOp {
-    /// The frame is drawn into layer B, in two parts on two frames (part
-    /// 0 the screen's top half, then part 1 its bottom half: each inside
-    /// the frame budget where a whole view's draw is not), starting from the
+    /// The frame is drawn into layer B, in `of` parts on as many frames
+    /// (part k the screen's k-th band of rows, top first: each inside the
+    /// frame budget where a whole view's draw is not; Calendar's zoom in
+    /// two, an app's window opening in four, R395), starting from the
     /// picture on screen and drawing only where part 0's frame differs from
     /// it; the picture on screen is kept in layer A; nothing is shown (the
     /// screen stays as it was).
     Capture {
-        /// 0, then 1.
+        /// 0, then 1, up to `of - 1`.
         part: u8,
+        /// How many parts (2 or more).
+        of: u8,
     },
     /// The frame shows one layer whole and the other's content area
-    /// (`from`) scaled into `card`; nothing else of the frame is drawn.
+    /// (`from`) scaled into `card` (copied as it is when the two are the
+    /// same size: an app's window opening, R395); nothing else of the
+    /// frame is drawn.
     /// `arriving_in_card`: B in the card over A (zooming in), else A in the
     /// card over B (zooming out).
     Show {
@@ -344,10 +349,25 @@ pub enum LayerOp {
         from: Rect,
         /// B in the card (else A).
         arriving_in_card: bool,
+        /// The screen's top rows of the card's layer shown in place as
+        /// well, unscaled (an opening app's title bar: R395); 0 for none.
+        /// Rows, not a rectangle: the band is always the top's, and a
+        /// rectangle here grew every command slot of every frame by 8
+        /// bytes (2 KiB of zeroed RAM a frame).
+        band: u8,
     },
     /// Layer B shown whole: the frame captured becomes the screen's (the
     /// zoom's end), and drawing goes on from it with nothing drawn again.
     Land,
+}
+
+impl LayerOp {
+    /// A show's band (`Show::band`, rows from the top) as a rectangle
+    /// `w` wide (empty for 0).
+    #[must_use]
+    pub const fn band_rect(rows: u8, w: u16) -> Rect {
+        Rect::new(0, 0, if rows == 0 { 0 } else { w }, rows as u16)
+    }
 }
 
 /// A panel's pre-rendered art (made offline, e.g.
@@ -490,7 +510,13 @@ impl Cmd {
             // the whole screen again when it left the list).
             Cmd::Layers { op } => match op {
                 LayerOp::Capture { .. } | LayerOp::Land => Rect::new(0, 0, 0, 0),
-                LayerOp::Show { card, .. } => card,
+                LayerOp::Show { card, band, .. } => {
+                    if band == 0 {
+                        card
+                    } else {
+                        card.union(&LayerOp::band_rect(band, card.right()))
+                    }
+                }
             },
             Cmd::Image { x, y, img } => Rect::new(x, y, img.w, img.h),
             Cmd::Pic { x, y, pic } => {

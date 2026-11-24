@@ -1466,9 +1466,9 @@ fn zooms_run_their_frames_and_land_on_the_view() {
             _ => None,
         })
     };
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0 }));
+    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0, of: 2 }));
     assert_eq!(c.event(Event::Tick, &cx), Reply::Animate);
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 1 }));
+    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 1, of: 2 }));
     let mut last = cell;
     for k in 1..=motion::FRAMES {
         assert_eq!(c.event(Event::Tick, &cx), Reply::Animate, "frame {k}");
@@ -1476,6 +1476,7 @@ fn zooms_run_their_frames_and_land_on_the_view() {
             card,
             from,
             arriving_in_card,
+            ..
         }) = op(&mut c)
         else {
             panic!("frame {k} shows the layers");
@@ -1499,7 +1500,7 @@ fn zooms_run_their_frames_and_land_on_the_view() {
         y: r.y + 4,
     };
     assert_eq!(c.event(up, &cx), Reply::Animate);
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0 }));
+    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0, of: 2 }));
     for _ in 0..motion::FRAMES {
         c.event(Event::Tick, &cx);
     }

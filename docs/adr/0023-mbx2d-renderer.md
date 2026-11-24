@@ -169,6 +169,26 @@ on the engine, not the CPU, and only where something changed.
      left before it lands has the screens drawn whole. Every frame priced
      under 33 ms (`cargo xtask motion-cost`, R381 for the device's times);
      host-checked against the scaler's arithmetic and the CPU reference.
+     *(Extended 2026-11-24, R395: an app's window opening out of Today,
+     or one app coming over another, runs on the same layers. Its `Show`
+     card is the window and its `from` the same rectangle, so the card is
+     a plain copy with no scale word (the scaler's half speed bought
+     nothing at 1:1), and its `band`, the arriving app's title bar, is
+     copied in place beside it. The renderer remembers, per screen
+     picture, which layer a show left in it whole and round what card and
+     band; a show whose card and band hold those copies only them, not the
+     whole layer again (any other frame, a landing, a stall or a dropped
+     frame forgets it). A growing window so costs its window, one copy,
+     from its second frame; the first copies A whole. `Capture` names its
+     parts (`of`: Calendar's zoom two, an opening four, a band of rows
+     each), skips the copy of the screen under it when its damage is the
+     whole screen (nothing of it would show), and its middle part takes
+     the kept screen (R191) when one is asked for, so leaving Today by an
+     opening keeps Today, not the app. Calendar out of Today priced 35
+     steps rising to 72.9 ms drawn through a clip; on the layers four
+     capture frames of 16.4 to 25.2 ms, then steps of 0.8 to 10.4 ms,
+     1,120 ms of drawing down to 258; guarded by
+     `an_opening_window_shows_its_part_of_b_and_copies_only_what_grew`.)*
    Nothing in today's shell needs the CPU to draw pixels; the trait's
    "which commands did you take" (ADR-0022) stays for later commands.
 4. **2700G memory layout** (a table in docs/memory-budget.md): two

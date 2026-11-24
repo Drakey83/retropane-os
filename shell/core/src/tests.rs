@@ -4291,72 +4291,121 @@ fn every_question_is_one_whole_line() {
     assert!(asked, "the program's question was sent");
 }
 
+/// The frame's use of the renderer's layers, if any.
+fn layer_op(f: &Frame) -> Option<rp_draw::LayerOp> {
+    f.cmds().find_map(|c| match *c {
+        Cmd::Layers { op } => Some(op),
+        _ => None,
+    })
+}
+
+/// An opening's frames after its capture, ticked every 16 ms from `t`:
+/// each Show's card (its `from` the card, the title bar beside it, and
+/// nothing marked to draw), until the landing frame.
+fn opening_steps(s: &mut Shell, t: u32) -> std::vec::Vec<Rect> {
+    let mut cards = std::vec::Vec::new();
+    for ms in (t..t + 2 * weather_app::ANIM_MS).step_by(16) {
+        assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+        let f = drawn(s);
+        match layer_op(&f) {
+            Some(rp_draw::LayerOp::Show {
+                card,
+                from,
+                arriving_in_card,
+                band,
+            }) => {
+                assert!(arriving_in_card && from == card && u16::from(band) == TITLE.h);
+                assert!(f.dirty().is_empty(), "nothing drawn: {:?}", f.dirty());
+                cards.push(card);
+            }
+            Some(rp_draw::LayerOp::Land) => {
+                assert!(f.dirty().is_empty(), "nothing drawn to land");
+                return cards;
+            }
+            op => panic!("{op:?} at {ms} ms"),
+        }
+    }
+    panic!("never landed");
+}
+
 #[test]
-fn an_app_opens_out_of_today_as_weather_does() {
-    // The owner on the X51v, 2026-11-15: "entering full screen app with
-    // animation doesnt happen with these apps like how it does for the
-    // weather app". On the device's path the window grows from the touch
-    // to the whole window, only ever larger, drawing only itself; then
-    // the app is whole. Off it (the previews) an app is whole at once.
+fn an_app_opens_out_of_today_on_the_layers() {
+    use rp_draw::LayerOp;
+    // The owner on the X51v, 2026-11-15: an app opens out of Today as
+    // Weather does, its window growing from the touch; 2026-11-24: "the
+    // transition animations seemed very slow and choppy" (every step drew
+    // the app again: R395). Now: the app captured into layer B in two
+    // frames (the screen as it was kept in A, nothing shown), then the
+    // window grows showing B's part of it, nothing drawn, then B lands.
+    // A renderer without layers: the app at once.
     let mut s = shell(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
     s.open_program(Box::leak(Box::new(Plain)));
-    assert_eq!(s.prog_window(), None, "whole at once off the device's path");
+    assert!(!s.opening_app(), "at once without layers");
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)), "whole");
     let mut s = shell(true);
-    s.use_planes(true);
+    s.use_layers(true);
     s.tick(1_000);
     let _ = drawn(&mut s);
     s.input(Input::PenUp { x: 100, y: 300 });
     s.open_program(Box::leak(Box::new(Plain)));
     let first = s.prog_window().expect("opening");
     assert_eq!(first, Rect::new(52, 252, 96, 96));
-    assert_eq!(s.floor().map(|f| f.0), Some(first));
-    let mut last = first;
-    let mut steps = 0;
-    for ms in (1_000..1_000 + weather_app::ANIM_MS).step_by(16) {
-        assert_eq!(s.tick(ms), Action::Redraw);
-        let w = s.prog_window().expect("still opening");
-        assert_eq!(w.union(&last), w, "the window only grows");
-        let mut f = Box::new(Frame::new());
-        s.frame(&mut f);
-        // Nothing drawn outside the title bar and the window.
-        for d in f.dirty() {
-            assert!(
-                d.union(&w) == w || d.union(&TITLE) == TITLE,
-                "{d:?} outside {w:?}"
-            );
-        }
-        last = w;
-        steps += 1;
-    }
-    assert!(steps > 20);
-    s.tick(1_000 + weather_app::ANIM_MS);
-    assert_eq!(s.prog_window(), None);
+    // Drawn whole into its layer: the floor is the whole screen's.
     assert_eq!(s.floor().map(|f| f.0), Some(Rect::new(0, 0, W, H)));
-    let mut f = Box::new(Frame::new());
-    s.frame(&mut f);
-    assert!(
-        f.dirty().iter().any(|d| *d == Rect::new(0, 0, W, H)),
-        "then whole"
+    // The capture: the whole app, a band of rows a frame from the top, the
+    // clock not running (the window where it began).
+    let f = drawn(&mut s);
+    let of = CAPTURE_PARTS;
+    assert_eq!(layer_op(&f), Some(LayerOp::Capture { part: 0, of }));
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
+    assert!(s.animating());
+    for part in 1..of {
+        assert_eq!(s.tick(1_100 + u32::from(part) * 100), Action::Redraw);
+        let f = drawn(&mut s);
+        assert_eq!(layer_op(&f), Some(LayerOp::Capture { part, of }));
+        assert!(f.dirty().is_empty(), "the same list: nothing of its own");
+        assert_eq!(s.prog_window(), Some(first));
+    }
+    assert_eq!(s.open_step(), Some(OpenStep::Show));
+    // The steps: from the touch, only ever larger, to the whole window.
+    let cards = opening_steps(&mut s, 1_516);
+    assert!(cards.len() > 20, "{} steps", cards.len());
+    assert_eq!(cards[0], first, "the first step where it began");
+    for w in cards.windows(2) {
+        assert_eq!(w[1].union(&w[0]), w[1], "the window only grows");
+    }
+    assert_eq!(
+        *cards.last().unwrap(),
+        Rect::new(0, TITLE.h, W, H - TITLE.h).union(&cards[cards.len() - 1]),
     );
+    // Landed: nothing more, and the next frame draws nothing again.
+    assert!(!s.opening_app() && !s.animating());
+    assert_eq!(s.prog_window(), None);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().is_empty(), "nothing drawn again: {:?}", f.dirty());
 }
 
 #[test]
 fn one_app_comes_over_another_from_the_right_edge() {
+    use rp_draw::LayerOp;
     // The owner on the X51v, 2026-11-15: "the switching animation from
     // one full screen app to another needs to make more sense". An app's
     // button pressed in another app: the new one's window is the screen's
-    // right edge growing left, its right side never leaving the edge, and
-    // nothing but the title bar and the window is drawn until it is open
-    // (the old app stays on the screen round it).
+    // right edge growing left, its right side never leaving the edge, over
+    // the old app (layer A) until it is open, in half the time.
     let mut s = shell(true);
-    s.use_planes(true);
+    s.use_layers(true);
     s.use_programs(true);
     s.tick(1_000);
     s.open_program(Box::leak(Box::new(Plain)));
-    s.tick(1_000);
-    s.tick(1_000 + weather_app::ANIM_MS);
+    s.settle();
     let _ = drawn(&mut s);
-    assert_eq!(s.prog_window(), None);
+    assert!(!s.opening_app());
     s.tick(5_000);
     assert!(matches!(
         s.input(Input::Key(Key::Calendar)),
@@ -4365,24 +4414,28 @@ fn one_app_comes_over_another_from_the_right_edge() {
     s.open_program(Box::leak(Box::new(Plain)));
     let first = s.prog_window().expect("opening");
     assert_eq!(first, Rect::new(W - 8, TITLE.h, 8, H - TITLE.h));
-    for ms in (5_000..5_000 + weather_app::ANIM_MS / 2).step_by(16) {
-        s.tick(ms);
-        let w = s.prog_window().expect("still opening");
-        assert_eq!((w.right(), w.y, w.h), (W, TITLE.h, H - TITLE.h));
-        let mut f = Box::new(Frame::new());
-        s.frame(&mut f);
-        for d in f.dirty() {
-            assert!(
-                d.union(&w) == w || d.union(&TITLE) == TITLE,
-                "{d:?} outside {w:?}"
-            );
+    let of = CAPTURE_PARTS;
+    for part in 0..of {
+        if part > 0 {
+            s.tick(5_000 + u32::from(part) * 16);
         }
+        assert_eq!(
+            layer_op(&drawn(&mut s)),
+            Some(LayerOp::Capture { part, of })
+        );
     }
-    s.tick(5_000 + weather_app::ANIM_MS / 2);
-    assert_eq!(s.prog_window(), None, "open in half the time");
+    let cards = opening_steps(&mut s, 5_100);
+    for w in &cards {
+        assert_eq!((w.right(), w.y, w.h), (W, TITLE.h, H - TITLE.h));
+    }
+    let n = cards.len() as u32;
+    assert!(
+        n * 16 <= weather_app::ANIM_MS / 2 + 16,
+        "open in half the time: {n} steps"
+    );
     // From the Start menu an app opens out of the menu's sheet.
     let mut s = shell(true);
-    s.use_planes(true);
+    s.use_layers(true);
     s.use_programs(true);
     s.tick(1_000);
     let _ = drawn(&mut s);
@@ -4399,6 +4452,90 @@ fn one_app_comes_over_another_from_the_right_edge() {
     assert!(matches!(a, Action::OpenProgram(_)), "{a:?}");
     s.open_program(Box::leak(Box::new(Plain)));
     assert_eq!(s.prog_window(), Some(sheet));
+}
+
+/// A program that changes what it draws when touched.
+struct Toggle(bool);
+
+impl rp_app::Program for Toggle {
+    fn title(&self) -> &'static str {
+        "Toggle"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: if self.0 { 0xFF80_4040 } else { 0xFF40_4080 },
+        });
+    }
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        if matches!(e, rp_app::Event::PenUp { .. }) {
+            self.0 = !self.0;
+            rp_app::Reply::Redraw
+        } else {
+            rp_app::Reply::Nothing
+        }
+    }
+}
+
+#[test]
+fn an_opening_that_anything_changes_under_ends_drawn_whole() {
+    // What the layers hold is the app as captured: a change under it (a
+    // tap the app answers, the clock's minute in the title bar) would never
+    // show if the opening went on and landed B. It ends at once instead,
+    // the screen drawn whole, never a stale picture; the pen never waits.
+    let opened = |s: &mut Shell| {
+        s.use_layers(true);
+        s.tick(1_000);
+        let _ = drawn(s);
+        s.open_program(Box::leak(Box::new(Toggle(false))));
+        let _ = drawn(s);
+        for part in 1..=CAPTURE_PARTS {
+            s.tick(1_000 + u32::from(part) * 16);
+            let _ = drawn(s);
+        }
+        s.tick(1_100);
+        let f = drawn(s);
+        assert!(matches!(layer_op(&f), Some(rp_draw::LayerOp::Show { .. })));
+    };
+    // A tap the app answers.
+    let mut s = shell(true);
+    opened(&mut s);
+    s.input(Input::PenDown { x: 240, y: 300 });
+    s.input(Input::PenUp { x: 240, y: 300 });
+    s.tick(1_116);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None, "the opening ended");
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)), "drawn whole");
+    assert!(!s.opening_app());
+    // The clock's minute (the title bar is in layer B too).
+    let mut s = shell(true);
+    opened(&mut s);
+    s.set_time(Time {
+        hour: 11,
+        minute: 7,
+        weekday: 1,
+        day: 13,
+        month: 10,
+    });
+    s.tick(1_116);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
+    // Mid-capture too, and settled: the app whole at once.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Toggle(false))));
+    let _ = drawn(&mut s);
+    s.settle();
+    assert!(!s.opening_app());
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
 }
 
 #[test]

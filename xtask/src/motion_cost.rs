@@ -198,6 +198,7 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
     shell.use_backdrops(true);
     shell.use_planes(true);
+    shell.use_layers(true);
     shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
     crate::app_mockups::sample_week(&mut shell);
     crate::app_mockups::sample_tasks(&mut shell);
@@ -264,10 +265,11 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         // A tick every 16 ms (the image's pace while something moves)
         // until the window is whole.
         let mut frames = Vec::new();
-        for _ in 0..40 {
+        for _ in 0..60 {
             now += 16;
             let _ = shell.tick(now);
-            let open = shell.prog_window().is_some();
+            // (Its capture, steps and landing: R395.)
+            let open = shell.opening_app();
             frames.push(draw(&mut shell, &mut gpu, name));
             if !open {
                 break;
