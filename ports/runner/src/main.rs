@@ -2112,6 +2112,8 @@ mod image {
             .any(|a| a.to_bytes() == b"-rpredraw")
         {
             super::gfx::REDRAW.with(|r| r.0 = true);
+            let every = seconds_after(&args[..arg_count], b"-rpredraw").unwrap_or(1);
+            super::gfx::REDRAW_EVERY.with(|e| e.0 = every.max(1));
             let _ = writeln!(
                 uart,
                 "runner: R340 -rpredraw: each scene drawn again with the chip idle, both pictures sampled (a test)"

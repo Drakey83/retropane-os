@@ -37,6 +37,8 @@ pub enum Kind {
     /// `-rpspoil`: the last render's picture sampled (2,400 words, one
     /// a 16 x 8 cell) as a render starts: the hash, the microseconds.
     Hash = 7,
+    /// A TA done's page cursors: at its arm, at its done.
+    Cursor = 8,
 }
 
 /// The file's header (`RPGFXF1\0`, then events kept, the ring's size).
@@ -53,6 +55,9 @@ pub const FILE: &str = "gfx-frames.bin";
 pub struct FrameLog {
     mem: &'static mut [u8],
     n: u32,
+    /// The ring stops at this count (a moment kept: the events before it
+    /// and some after); `u32::MAX`: never.
+    stop: u32,
 }
 
 impl FrameLog {
@@ -62,17 +67,32 @@ impl FrameLog {
         mem[..HEAD].fill(0);
         mem[..8].copy_from_slice(MAGIC);
         mem[12..16].copy_from_slice(&(EVENTS as u32).to_le_bytes());
-        Some(Self { mem, n: 0 })
+        Some(Self {
+            mem,
+            n: 0,
+            stop: u32::MAX,
+        })
     }
 
     /// One event at `ticks` (the 3.25 MHz clock).
     pub fn put(&mut self, k: Kind, frame: u32, ticks: u32, a: u32, b: u32) {
+        if self.n >= self.stop {
+            return;
+        }
         let at = HEAD + (self.n as usize % EVENTS) * 16;
         let w = [(frame << 8) | k as u32, ticks, a, b];
         for (i, v) in w.iter().enumerate() {
             self.mem[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
         }
         self.n = self.n.wrapping_add(1);
+    }
+
+    /// The ring kept from `after` more events on (the first call only):
+    /// the moment just met stays in it with what led up to it.
+    pub fn stop_after(&mut self, after: u32) {
+        if self.stop == u32::MAX {
+            self.stop = self.n.saturating_add(after);
+        }
     }
 
     /// The file's bytes (the header's count set).

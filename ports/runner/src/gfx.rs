@@ -81,6 +81,10 @@ pub static TEXWAIT: rt::Global<bool> = rt::Global::new(false);
 /// `-rpredraw`: on; a scene drawn since the open (the first has none
 /// before it).
 pub static REDRAW: rt::Global<(bool, bool)> = rt::Global::new((false, false));
+/// `-rpredraw N`: one render in N checked (1: every one).
+pub static REDRAW_EVERY: rt::Global<(u32, u32)> = rt::Global::new((1, 0));
+/// R340: TA dones whose cursor stood behind its arm's, since the open.
+static PM_ODD: rt::Global<u32> = rt::Global::new(0);
 pub const fn regprobe_renders() -> usize {
     regprobe::RENDERS
 }
@@ -1735,6 +1739,10 @@ struct Counts {
     pages_most: u32,
     live_most: u32,
     held_for_room: u32,
+    /// R340 (run 360a): TA dones whose page cursor stood more than half
+    /// the ring from its arm's (a scene that big can't be: a 5-16 ms TA
+    /// writes a few hundred pages at most), kept out of the fits check.
+    pm_odd: u32,
 }
 
 /// The screen while the program has it.
@@ -1937,6 +1945,7 @@ impl Chip {
                 pages_most: 0,
                 live_most: 0,
                 held_for_room: 0,
+                pm_odd: 0,
             },
             since: 0,
             opened: 0,
@@ -2128,9 +2137,33 @@ impl Chip {
                     && let Some(h1) = pm_cursor(o)
                 {
                     let pages = ring_dist(h0, h1);
-                    o.scene_pages[usize::from(o.armed_b)] = pages;
-                    o.pages_recent = pages.max(o.pages_recent - o.pages_recent / 64);
-                    c.pages_most = c.pages_most.max(pages);
+                    frame_ev(FrameKind::Cursor, o.pm_frame, h0, h1);
+                    if pages > PM_PAGES / 2 {
+                        // R340 (run 360a, frames 1,250-2,508: 159-385
+                        // frames an interval held back on such readings):
+                        // the cursor stood behind its arm's, no scene's
+                        // size; counted, the moment kept, never weighed
+                        c.pm_odd += 1;
+                        PM_ODD.with(|n| {
+                            *n += 1;
+                            if *n == 1 {
+                                log(format_args!(
+                                    "rp-gfx: R340: the manager's cursor stood behind its arm's at a TA's done (frame {}, armed at 0x{h0:x}, done at 0x{h1:x}): the frame log kept around it, the manager's block taken",
+                                    o.pm_frame
+                                ));
+                                FRAME_LOG.with(|l| {
+                                    if let Some(l) = l.as_mut() {
+                                        l.stop_after(framelog::EVENTS as u32 / 3);
+                                    }
+                                });
+                                pm_snap(Moment::Failed, regs, o, 0, log);
+                            }
+                        });
+                    } else {
+                        o.scene_pages[usize::from(o.armed_b)] = pages;
+                        o.pages_recent = pages.max(o.pages_recent - o.pages_recent / 64);
+                        c.pages_most = c.pages_most.max(pages);
+                    }
                 }
                 if o.pm_frame >= PM_SNAP_FROM {
                     let m = if !o.overlap {
@@ -2416,10 +2449,14 @@ impl Chip {
                 "rp-gfx: R340 -rpmemback: 0x804 = 1 after {mb} renders since the open"
             ));
         }
-        if c.pages_most > 0 || c.held_for_room > 0 {
+        if c.pages_most > 0 || c.held_for_room > 0 || c.pm_odd > 0 {
             (self.log)(format_args!(
-                "rp-gfx: R340 fits: a scene took {} pages at most, the chip held {} at once at most (of {PM_PAGES}), {} frames held back for room",
-                c.pages_most, c.live_most, c.held_for_room
+                "rp-gfx: R340 fits: a scene took {} pages at most, the chip held {} at once at most (of {PM_PAGES}), {} frames held back for room; {} TA dones with the cursor behind its arm's ({} since the open)",
+                c.pages_most,
+                c.live_most,
+                c.held_for_room,
+                c.pm_odd,
+                PM_ODD.with(|n| *n)
             ));
         }
         // R340's measure: the manager's block every report
@@ -3166,7 +3203,12 @@ impl Open {
             // went into the other array, further round the ring), both
             // pictures sampled; a difference is a render spoiled by what
             // ran beside it, whatever the game's timing
-            if REDRAW.with(|r| core::mem::replace(&mut r.1, true) && r.0) {
+            if REDRAW.with(|r| core::mem::replace(&mut r.1, true) && r.0)
+                && REDRAW_EVERY.with(|e| {
+                    e.1 = e.1.wrapping_add(1);
+                    e.1 % e.0.max(1) == 0
+                })
+            {
                 let h1 = self.screen_sample();
                 self.start_render(regs);
                 let _ = self.wait_render(regs);
