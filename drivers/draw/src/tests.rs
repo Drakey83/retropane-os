@@ -190,3 +190,57 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
     // A dirty area left of the pen still meets it.
     assert!(!Rect::new(250, 90, 30, 30).intersect(&b).is_empty());
 }
+
+/// R414: taking the moving list out drops its own commands (only those),
+/// keeps the `Moving` as a clip, cuts its window out of the damage, and
+/// leaves a frame without one untouched.
+#[test]
+fn taking_the_moving_list_out_leaves_the_rest() {
+    let mut f = Frame::new();
+    let win = Rect::new(0, 100, 480, 300);
+    f.damage(Rect::new(0, 50, 480, 500));
+    f.damage(Rect::new(0, 600, 100, 10));
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 0, 480, 100),
+        color: 1,
+    });
+    f.push(Cmd::Moving { r: win, offset: 33 });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 120, 480, 50),
+        color: 2,
+    });
+    f.text(10, 140, &FONT, 3, b"A");
+    f.push(Cmd::Clip { r: NO_CLIP });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 420, 480, 50),
+        color: 4,
+    });
+    let before = f.cmds().count();
+    assert_eq!(f.take_moving(), Some((win, 33)));
+    assert_eq!(f.cmds().count(), before - 2);
+    let colours: Vec<Argb> = f
+        .cmds()
+        .filter_map(|c| match *c {
+            Cmd::Fill { color, .. } => Some(color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colours, [1, 4]);
+    let mut d: Vec<Rect> = f.dirty().to_vec();
+    d.sort_by_key(|r| (r.y, r.x));
+    assert_eq!(
+        d,
+        [
+            Rect::new(0, 50, 480, 50),
+            Rect::new(0, 400, 480, 150),
+            Rect::new(0, 600, 100, 10)
+        ]
+    );
+    assert!(f.dirty().iter().all(|r| r.intersect(&win).is_empty()));
+    // Nothing to take: nothing changes.
+    let mut g = Frame::new();
+    g.damage(win);
+    g.push(Cmd::Fill { r: win, color: 9 });
+    assert_eq!(g.take_moving(), None);
+    assert_eq!((g.cmds().count(), g.dirty()), (1, &[win][..]));
+}

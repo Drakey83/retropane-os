@@ -851,6 +851,52 @@ impl Frame {
         &self.dirty[..self.dn]
     }
 
+    /// Takes the frame's moving list out (its first [`Cmd::Moving`], R414)
+    /// for a renderer that composes the list's window another way (the 3D
+    /// core over the rows ring, drawn from this frame first): the list's
+    /// own commands are dropped (up to the next `Clip`, the `Moving` kept
+    /// as the clip it is) and the window cut out of the damage, so the 2D
+    /// frame draws nothing inside it ("not drawn under", ADR-0030's later
+    /// B). Should the damage's pieces outgrow [`MAX_DIRTY`] and merge
+    /// back over the window, the 2D frame draws some of it and the
+    /// compose, landing after it (G2), writes over it: the same pixels.
+    /// Returns the window and offset; `None` (nothing changed) without one.
+    pub fn take_moving(&mut self) -> Option<(Rect, i32)> {
+        let mut found = None;
+        let mut inside = false;
+        for slot in self.cmds[..self.n].iter_mut() {
+            match *slot {
+                Some(Cmd::Moving { r, offset }) if found.is_none() => {
+                    found = Some((r, offset));
+                    inside = true;
+                }
+                Some(Cmd::Moving { .. } | Cmd::Clip { .. }) => inside = false,
+                Some(_) if inside => *slot = None,
+                _ => {}
+            }
+        }
+        let (win, _) = found?;
+        let old = self.dirty;
+        let dn = self.dn;
+        self.dn = 0;
+        for d in &old[..dn] {
+            let i = d.intersect(&win);
+            if i.is_empty() {
+                add_damage(&mut self.dirty, &mut self.dn, *d);
+                continue;
+            }
+            for piece in [
+                Rect::new(d.x, d.y, d.w, i.y - d.y),
+                Rect::new(d.x, i.bottom(), d.w, d.bottom() - i.bottom()),
+                Rect::new(d.x, i.y, i.x - d.x, i.h),
+                Rect::new(i.right(), i.y, d.right() - i.right(), i.h),
+            ] {
+                add_damage(&mut self.dirty, &mut self.dn, piece);
+            }
+        }
+        found
+    }
+
     /// Whether commands or text were dropped because the frame was full.
     #[must_use]
     pub const fn overflowed(&self) -> bool {

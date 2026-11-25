@@ -3225,3 +3225,45 @@ fn a_quad_off_the_screen_stores_nothing_until_it_shows() {
     g.frame();
     assert_eq!(g.px(100, 100), BLUE);
 }
+
+/// R414: the rows ring holds content row y in texel row y mod 512,
+/// twiddled; a strip crossing the ring's bottom wraps to its top, pairs
+/// and lone rows alike, and nothing else in the ring changes.
+#[test]
+fn the_rows_ring_wraps_its_strips_twiddled() {
+    let mut g = rig(480, 640);
+    let t = ring(&mut g.pool, &mut g.mem).unwrap();
+    assert_eq!((t.side(), t.bytes()), (512, 1 << 20));
+    assert_eq!(
+        (u32::from(t.u_mode), u32::from(t.v_mode)),
+        (address::CLAMP, address::WRAP)
+    );
+    for i in 0..4096 {
+        let (x, y) = untwiddle(i);
+        assert_eq!(twiddle(x, y), i);
+    }
+    let texel = |g: &Rig, x: u32, y: u32| g.mem.load((t.at + 4 * twiddle(x, y)) as usize).unwrap();
+    // Content rows 1021..1028: texel rows 509, 510, 511, 0, 1, 2, 3 (odd
+    // start: a lone row, then pairs, a lone row at the end).
+    let w = 480;
+    let strip: Vec<u32> = (0..7 * w).map(|i| 0x8000_0000 | i).collect();
+    for y in [508, 4] {
+        g.mem
+            .store((t.at + 4 * twiddle(0, y)) as usize, &[0x1234_5678]);
+    }
+    assert!(ring_store(&mut g.mem, &t, 1021, &strip, w));
+    for k in 0..7u32 {
+        let y = (1021 + k) % 512;
+        for x in [0, 1, 2, 239, 478, 479] {
+            assert_eq!(texel(&g, x, y), 0x8000_0000 | (k * w + x), "row {k} x {x}");
+        }
+    }
+    assert_eq!(texel(&g, 0, 508), 0x1234_5678, "above the strip");
+    assert_eq!(texel(&g, 0, 4), 0x1234_5678, "below it");
+    // Negative content rows (a list pulled down) wrap the other way.
+    assert!(ring_store(&mut g.mem, &t, -1, &strip[..w as usize], w));
+    assert_eq!(texel(&g, 5, 511), 0x8000_0005);
+    // Refused: too wide, short.
+    assert!(!ring_store(&mut g.mem, &t, 0, &[0; 513], 513));
+    assert!(!ring_store(&mut g.mem, &t, 0, &strip[..w as usize + 1], w));
+}

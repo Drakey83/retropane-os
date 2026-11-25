@@ -1135,6 +1135,87 @@ pub fn upload32<M: LocalMem>(
     Some(Texture { at, ..t })
 }
 
+/// Texel `(x, y)`'s place in a twiddled texture ([`untwiddle`]'s inverse:
+/// y in the even bits, x in the odd).
+#[must_use]
+pub const fn twiddle(x: u32, y: u32) -> u32 {
+    let (mut i, mut b) = (0, 0);
+    while b < 16 {
+        i |= ((y >> b) & 1) << (2 * b) | ((x >> b) & 1) << (2 * b + 1);
+        b += 1;
+    }
+    i
+}
+
+/// The rows ring's side code (`8 << 6` = 512 texels).
+pub const RING_CODE: u8 = 6;
+/// The rows ring's side (texels): a moving list's content row `y` is
+/// held in texel row `y mod RING`.
+pub const RING: u32 = 8 << RING_CODE;
+
+/// A moving list's rows ring (R414, `docs/design/list-3d-compose.md`): a
+/// 512 x 512 ARGB8888 texture (1 MiB) from `pool`, clamped across and
+/// wrapped down (`address::WRAP`), so a quad's V running past the bottom
+/// reads the top: content row `y` sits in texel row `y mod 512`, and a
+/// list that moved by `dy` needs only its `dy` new rows written
+/// ([`ring_store`]). Point sampled: texel for pixel, exact. Its contents
+/// are whatever the block held until written. Its alpha in blending is
+/// untested on the X51v (R419, `upload32`'s note): never trusted before
+/// that device check.
+pub fn ring<M: LocalMem>(pool: &mut Pool, _mem: &mut M) -> Option<Texture> {
+    let t = texture(RING_CODE, tex::ARGB8888).with_modes(tex::CLAMP, tex::WRAP);
+    let at = pool.alloc(t.bytes(), 128)?;
+    Some(Texture { at, ..t })
+}
+
+/// Writes `rows` (a strip `w` texels wide, row after row, `0xAARRGGBB`:
+/// the CPU renderer's `draw_moving`) into ring `t` as content rows
+/// `first..`, each at texel row `first mod 512` on, twiddled by the CPU
+/// (ADR-0034 C1). A pair of rows sharing a twiddled 2 x 2 block goes in
+/// one 4-word store a block; a lone row a word a texel. `false` (nothing
+/// written) for a strip wider than the ring, taller than it, or short.
+pub fn ring_store<M: LocalMem>(mem: &mut M, t: &Texture, first: i32, rows: &[u32], w: u32) -> bool {
+    if t.format as u32 != tex::ARGB8888 || t.side() != RING || w > RING || w == 0 {
+        return false;
+    }
+    let h = rows.len() as u32 / w;
+    if h > RING || rows.len() as u32 != h * w {
+        return false;
+    }
+    let ty = |k: u32| (first + k as i32).rem_euclid(RING as i32) as u32;
+    let mut k = 0;
+    while k < h {
+        let y = ty(k);
+        // Rows y and y + 1 of one block (y even) both in the strip.
+        let pair = y % 2 == 0 && k + 1 < h;
+        if pair {
+            let (a, b) = (&rows[(k * w) as usize..], &rows[((k + 1) * w) as usize..]);
+            let mut x = 0;
+            while x < w {
+                let at = t.at + 4 * twiddle(x, y);
+                if x + 1 < w && x % 2 == 0 {
+                    let i = x as usize;
+                    mem.store(at as usize, &[a[i], b[i], a[i + 1], b[i + 1]]);
+                    x += 2;
+                } else {
+                    let i = x as usize;
+                    mem.store(at as usize, &[a[i], b[i]]);
+                    x += 1;
+                }
+            }
+            k += 2;
+        } else {
+            for x in 0..w {
+                let at = t.at + 4 * twiddle(x, y);
+                mem.store(at as usize, &[rows[(k * w + x) as usize]]);
+            }
+            k += 1;
+        }
+    }
+    mem.sync();
+    true
+}
+
 /// Uploads a PVRTC texture (`format` [`format::PVRTC4`] or
 /// [`format::PVRTC2`]) of side `8 << code` as compressed on the PC: its
 /// 64-bit blocks as pairs of words, the modulation word first (version 24:
