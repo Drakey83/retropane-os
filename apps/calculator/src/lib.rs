@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, TEXT, tint};
+use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Program, Rect, Reply, Text, W, WIDE};
 use rp_pim::calc::Dec;
 use rp_pim::store::{Kind, tag};
@@ -46,8 +47,17 @@ const MODE_LIST: [Mode; 6] = [
     Mode::Tip,
     Mode::Dates,
 ];
-const CHIPS: Rect = Rect::new(8, 42, W - 16, 30);
-const TOP: u16 = 80;
+/// The mode chips, left of the three-dot key (R412).
+const CHIPS: Rect = Rect::new(8, 42, W - 16 - 60, 30);
+
+/// Calculator's settings (R412's one page).
+const SETTINGS: [Setting; 1] = [Setting {
+    section: b"OPENING",
+    word: b"Opens in",
+    options: &[b"Basic", b"The mode last used"],
+    tone: false,
+}];
+const TOP: u16 = 88;
 const BOTTOM: u16 = 596;
 
 /// A key: its face, what it types (or does), and its kind (0 digit, 1
@@ -226,6 +236,15 @@ pub struct Calculator {
     /// The D-pad's target (R203): every key, chip and tape line a
     /// stylus can tap.
     focus: kit::Focus,
+    /// The three-dot menu (R412), the Settings or About page shown, the
+    /// settings (one byte each and the mode last used, read once), their
+    /// rows and the D-pad's row on the page.
+    menu: Menu,
+    page: Option<menu::Pick>,
+    prefs: [u8; SETTINGS.len() + 1],
+    prefs_read: bool,
+    set_rows: [Rect; SETTINGS.len()],
+    set_focus: Option<usize>,
     /// The stylus on the tape: where it went down, the scroll then, the
     /// line under it, whether it moved and the ticks it has been held.
     pen: Option<TapePen>,
@@ -276,6 +295,12 @@ impl Calculator {
             n_tape: 0,
             back: 0,
             focus: kit::Focus::default(),
+            menu: Menu::new(),
+            page: None,
+            prefs: [0; SETTINGS.len() + 1],
+            prefs_read: false,
+            set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            set_focus: None,
             pen: None,
             copied: None,
             memory: None,
@@ -644,6 +669,8 @@ impl Calculator {
                 CHIPS.h,
             ));
         }
+        // The three-dot key, right of the chips (R412).
+        add(menu::MORE);
         let pad = |add: &mut dyn FnMut(Rect)| {
             for r in 0..3 {
                 for c in 0..4 {
@@ -1375,10 +1402,48 @@ impl Program for Calculator {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.page.is_some() {
+            return ("Back", "");
+        }
         ("Back", "Copy")
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        if !self.prefs_read {
+            self.prefs_read = true;
+            menu::load(cx, b"Calculator", &mut self.prefs);
+            if self.prefs[0] == 1 {
+                self.mode = MODE_LIST[usize::from(self.prefs[1]).min(5)];
+            }
+        }
+        match self.page {
+            Some(menu::Pick::About) => {
+                return menu::about(
+                    f,
+                    cx,
+                    b"Calculator",
+                    tint::CALCULATOR,
+                    &[
+                        b"Calculator, version 2 (calculator-rule0.md)",
+                        b"Exact decimals: no rounding surprises",
+                        b"Money rates: the European Central Bank's, over the dock",
+                    ],
+                );
+            }
+            Some(_) => {
+                return menu::settings_page(
+                    f,
+                    cx,
+                    b"Calculator",
+                    tint::CALCULATOR,
+                    &SETTINGS,
+                    &self.prefs,
+                    self.set_focus,
+                    &mut self.set_rows,
+                );
+            }
+            None => {}
+        }
         let chosen = MODE_LIST.iter().position(|&m| m == self.mode).unwrap_or(0);
         kit::chips(f, cx, CHIPS, &MODES, chosen, tint::CALCULATOR);
         match self.mode {
@@ -1399,6 +1464,8 @@ impl Program for Calculator {
         }
         let (t, n) = self.targets();
         self.focus.ring(f, t[..n].iter().copied());
+        self.menu.key(f, cx);
+        self.menu.draw(f, cx, &[], b"Calculator");
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
@@ -1407,6 +1474,87 @@ impl Program for Calculator {
         if matches!(e, Event::PenDown { .. }) {
             self.focus.clear();
         }
+        if self.page.is_some() {
+            return self.settings_event(e, cx);
+        }
+        let mode = self.mode;
+        let reply = match self.menu.event(e) {
+            menu::Answer::Not => self.event_in(e, cx),
+            menu::Answer::Nothing => Reply::Nothing,
+            menu::Answer::Redraw => Reply::Redraw,
+            menu::Answer::Picked(p) => {
+                self.page = Some(p);
+                self.set_focus = None;
+                Reply::Redraw
+            }
+        };
+        // The mode last used, kept when Settings says to open in it.
+        if self.mode != mode && self.prefs[0] == 1 {
+            self.prefs[1] = MODE_LIST.iter().position(|&m| m == self.mode).unwrap_or(0) as u8;
+            let _ = menu::save(cx, b"Calculator", &self.prefs);
+        }
+        reply
+    }
+
+    fn keyboard(&self) -> Option<Field> {
+        None
+    }
+
+    /// Money with no rates: the ECB's file, over whatever connection.
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        if self.mode != Mode::Money || !self.want_rates {
+            return None;
+        }
+        self.want_rates = false;
+        Some(rp_app::NetAsk {
+            what: b"RATES",
+            arg: Text::EMPTY,
+        })
+    }
+
+    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        if ok && self.set_rates_from(body) {
+            self.keep_rates(cx);
+            return Reply::Redraw;
+        }
+        Reply::Nothing
+    }
+}
+
+impl Calculator {
+    /// The Settings and About pages' events: a row's tap steps it (kept at
+    /// once), Back to the calculator.
+    fn settings_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let on_settings = self.page == Some(menu::Pick::Settings);
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.page = None;
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if on_settings => Some((x, y)),
+            Event::Key(Key::Enter) => self
+                .set_focus
+                .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
+            Event::Key(Key::Down | Key::Up) if on_settings => {
+                self.set_focus = Some(0);
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        if menu::settings_tap(&SETTINGS, &mut self.prefs, &self.set_rows, x, y).is_none() {
+            return Reply::Nothing;
+        }
+        self.prefs[1] = MODE_LIST.iter().position(|&m| m == self.mode).unwrap_or(0) as u8;
+        let _ = menu::save(cx, b"Calculator", &self.prefs);
+        Reply::Redraw
+    }
+
+    /// The calculator's own events (past the menu).
+    #[allow(clippy::too_many_lines)]
+    fn event_in(&mut self, e: Event, cx: &Ctx) -> Reply {
         match e {
             Event::Key(Key::SoftLeft) => Reply::Close,
             // Copy: the answer (or the money, tip or dates result typed).
@@ -1678,30 +1826,6 @@ impl Program for Calculator {
             }
             _ => Reply::Nothing,
         }
-    }
-
-    fn keyboard(&self) -> Option<Field> {
-        None
-    }
-
-    /// Money with no rates: the ECB's file, over whatever connection.
-    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
-        if self.mode != Mode::Money || !self.want_rates {
-            return None;
-        }
-        self.want_rates = false;
-        Some(rp_app::NetAsk {
-            what: b"RATES",
-            arg: Text::EMPTY,
-        })
-    }
-
-    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        if ok && self.set_rates_from(body) {
-            self.keep_rates(cx);
-            return Reply::Redraw;
-        }
-        Reply::Nothing
     }
 }
 

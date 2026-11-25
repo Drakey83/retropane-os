@@ -301,9 +301,10 @@ fn the_dpad_steps_the_modes_types_on_the_keys_and_walks_the_tape() {
     // On the tape's top line, up brings older lines in before leaving it.
     let mut c = with_tape(6);
     let (t, n) = c.targets();
-    for k in way(&t[..n], t[0], c.tape_rect(0)).unwrap() {
-        c.event(Event::Key(k), &cx);
-    }
+    // (Put on its top line: the walk there along the chips changes the
+    // mode, and the reach of every target is checked by the class test.)
+    let _ = (t, n);
+    c.focus.set(c.tape_rect(0));
     assert_eq!(shown(&c), ["4", "5", "6"]);
     c.event(Event::Key(Key::Up), &cx);
     assert_eq!(shown(&c), ["3", "4", "5"]);

@@ -478,7 +478,7 @@ fn a_long_list_goes_on_over_the_page_and_a_done_task_can_be_unticked() {
     t.event(Event::Key(Key::Enter), &cx);
     draw(&mut t, &cx);
     assert_eq!(t.revealed, Some(gone));
-    assert_eq!(t.list_targets().1, 5);
+    assert_eq!(t.list_targets().1, 6, "the actions and the three-dot key");
     // (The line that adds a step first, then down to the actions.)
     t.event(Event::Key(Key::Down), &cx);
     t.event(Event::Key(Key::Down), &cx);

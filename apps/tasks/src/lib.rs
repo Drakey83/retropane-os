@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, LATE, TEXT, tint};
+use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, WIDE};
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
@@ -124,6 +125,28 @@ pub enum View {
     Lists,
 }
 
+/// Tasks' settings (R412's one page; R411's ring and sound for a task's
+/// time).
+const SETTINGS: [Setting; 2] = [
+    Setting {
+        section: b"A TASK'S TIME",
+        word: b"Rings",
+        options: &menu::RING_OPTIONS,
+        tone: false,
+    },
+    Setting {
+        section: b"A TASK'S TIME",
+        word: b"Sound",
+        options: &menu::TONE_NAMES,
+        tone: true,
+    },
+];
+/// The three-dot menu's actions (R412), before Settings and About.
+const ACTIONS: [menu::Action; 2] = [
+    menu::Action::new(b"Lists", b"make, rename, recolor"),
+    menu::Action::new(b"Find", b"across every list"),
+];
+
 /// The Tasks program.
 pub struct Tasks {
     lists: [ListRow; 8],
@@ -164,6 +187,16 @@ pub struct Tasks {
     hits: kit::Hits<Hit, 24>,
     /// The D-pad's place among what is drawn.
     focus: kit::Focus,
+    /// The three-dot menu (R412), the Settings or About page shown, the
+    /// settings ([`SETTINGS`], read once), their rows, the D-pad's row on
+    /// the page, a tone to play.
+    menu: Menu,
+    page: Option<menu::Pick>,
+    prefs: [u8; SETTINGS.len()],
+    prefs_read: bool,
+    set_rows: [Rect; SETTINGS.len()],
+    set_focus: Option<usize>,
+    sound: Option<u8>,
     /// A list's page: the list it is of, the first task of it, the pages
     /// before it, the task after its last, how many the list shows;
     /// whether the done ones are shown under the open ones, the row that
@@ -199,6 +232,8 @@ pub struct Tasks {
 /// everything drawn answers the stylus; the version 2 home answered none).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
+    /// The three-dot key (R412: the menu takes its taps first).
+    More,
     /// The lists' own screen opened.
     Lists,
     /// The search across every list opened.
@@ -298,6 +333,13 @@ impl Tasks {
             gauge: None,
             hits: kit::Hits::new(),
             focus: kit::Focus::default(),
+            menu: Menu::new(),
+            page: None,
+            prefs: [0; SETTINGS.len()],
+            prefs_read: false,
+            set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            set_focus: None,
+            sound: None,
             listed: None,
             first: 0,
             pages: [0; 12],
@@ -496,6 +538,69 @@ impl Tasks {
             self.line_n = 0;
         }
         ok
+    }
+
+    /// A pick in the three-dot menu (R412).
+    fn picked(&mut self, p: menu::Pick) -> Reply {
+        self.focus.clear();
+        match p {
+            menu::Pick::Action(0) => {
+                self.view = View::Lists;
+                self.line_n = 0;
+                self.typing = false;
+                self.renaming = None;
+                self.ask_delete = None;
+            }
+            menu::Pick::Action(_) => {
+                self.find = true;
+                self.typing = true;
+                self.line_n = 0;
+                self.listed = None;
+                self.view = View::List(None);
+            }
+            page => {
+                self.page = Some(page);
+                self.set_focus = None;
+            }
+        }
+        Reply::Redraw
+    }
+
+    /// The Settings and About pages' events: a row's tap steps it (kept at
+    /// once), Back to the view under them.
+    fn settings_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let n = SETTINGS.len();
+        let on_settings = self.page == Some(menu::Pick::Settings);
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.page = None;
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if on_settings => Some((x, y)),
+            Event::Key(Key::Enter) => self
+                .set_focus
+                .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
+            Event::Key(Key::Down) if on_settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| (k + 1).min(n - 1)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Up) if on_settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| k.saturating_sub(1)));
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        let Some(k) = menu::settings_tap(&SETTINGS, &mut self.prefs, &self.set_rows, x, y) else {
+            return Reply::Nothing;
+        };
+        if SETTINGS[k].tone {
+            self.sound = Some(self.prefs[k]);
+        }
+        let _ = menu::save(cx, b"Tasks", &self.prefs);
+        Reply::Redraw
     }
 
     /// The line with its repeat phrase ("every" and the words
@@ -1689,6 +1794,10 @@ impl Program for Tasks {
         "Tasks"
     }
 
+    fn sound(&mut self) -> Option<u8> {
+        self.sound.take()
+    }
+
     fn log(&mut self, out: &mut [u8]) -> usize {
         let said = core::mem::take(&mut self.said).as_bytes();
         let n = said.len().min(out.len());
@@ -1699,6 +1808,7 @@ impl Program for Tasks {
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
             _ if self.pad.is_some() => ("Cancel", "Set"),
+            _ if self.page.is_some() => ("Back", ""),
             View::Home => ("Back", "New"),
             View::List(_) if self.find => ("Back", "Find"),
             View::List(_) => ("Back", "Add"),
@@ -1712,6 +1822,37 @@ impl Program for Tasks {
         if let Some((_, pad)) = &self.pad {
             pad.draw(f, cx, b"TIME");
             return;
+        }
+        if !self.prefs_read {
+            self.prefs_read = true;
+            menu::load(cx, b"Tasks", &mut self.prefs);
+        }
+        match self.page {
+            Some(menu::Pick::About) => {
+                return menu::about(
+                    f,
+                    cx,
+                    b"Tasks",
+                    tint::TASKS,
+                    &[
+                        b"Tasks, version 2 (tasks-rule0.md)",
+                        b"Quick add reads dates, times, repeats, #lists, !priority",
+                    ],
+                );
+            }
+            Some(_) => {
+                return menu::settings_page(
+                    f,
+                    cx,
+                    b"Tasks",
+                    tint::TASKS,
+                    &SETTINGS,
+                    &self.prefs,
+                    self.set_focus,
+                    &mut self.set_rows,
+                );
+            }
+            None => {}
         }
         match self.view {
             View::Home => {
@@ -1728,9 +1869,16 @@ impl Program for Tasks {
                 self.focus.ring(
                     f,
                     core::iter::once(ADD_LINE)
-                        .chain(self.list_keys[..self.n_keys].iter().map(|k| k.0)),
+                        .chain(self.list_keys[..self.n_keys].iter().map(|k| k.0))
+                        .chain(core::iter::once(menu::MORE)),
                 );
             }
+        }
+        if !self.typing {
+            // The key is a target too (the home screen's D-pad walks hits).
+            self.hits.add(menu::MORE, Hit::More);
+            self.menu.key(f, cx);
+            self.menu.draw(f, cx, &ACTIONS, b"Tasks");
         }
     }
 
@@ -1755,6 +1903,17 @@ impl Program for Tasks {
                 Answer::Nothing => Reply::Nothing,
             };
         }
+        if self.page.is_some() {
+            return self.settings_event(e, cx);
+        }
+        if !self.typing {
+            match self.menu.event(e) {
+                menu::Answer::Not => {}
+                menu::Answer::Nothing => return Reply::Nothing,
+                menu::Answer::Redraw => return Reply::Redraw,
+                menu::Answer::Picked(p) => return self.picked(p),
+            }
+        }
         if self.view == View::Lists {
             return self.lists_event(e, cx);
         }
@@ -1765,9 +1924,13 @@ impl Program for Tasks {
         {
             let list = matches!(self.view, View::List(_));
             let (t, n) = self.list_targets();
+            // The first arrow lands on the screen's own things, not the
+            // three-dot key above them (up from them reaches it, R412).
+            let first = self.focus.rect().is_none();
+            let not_more = |r: &Rect| !(first && *r == menu::MORE);
             let moved = match self.view {
-                View::Home => self.focus.step(k, self.hits.rects()),
-                _ => self.focus.step(k, t[..n].iter().copied()),
+                View::Home => self.focus.step(k, self.hits.rects().filter(not_more)),
+                _ => self.focus.step(k, t[..n].iter().copied().filter(not_more)),
             };
             if moved {
                 return Reply::Redraw;
@@ -1942,6 +2105,10 @@ impl Program for Tasks {
                 Reply::Redraw
             }
             (Event::PenUp { x, y }, View::Home) => match self.hits.at(x, y) {
+                Some(Hit::More) => {
+                    self.menu.open();
+                    Reply::Redraw
+                }
                 Some(Hit::Lists) => {
                     self.view = View::Lists;
                     self.line_n = 0;
@@ -2039,6 +2206,9 @@ impl Tasks {
                 n += 1;
             }
         };
+        if !self.typing {
+            add(menu::MORE);
+        }
         if self.revealed.is_some() {
             add(ADD_LINE);
             self.actions.iter().for_each(|&r| add(r));
@@ -2077,6 +2247,9 @@ impl Tasks {
         }
         let at = (date::start_of(day) + u32::from(m)).to_le_bytes();
         self.set_field(cx, id, tag::REMIND_AT, Some(&at));
+        // How it rings, from Settings (R411).
+        self.set_field(cx, id, tag::RING, Some(&[self.prefs[0]]));
+        self.set_field(cx, id, tag::TONE, Some(&[self.prefs[1]]));
     }
 
     /// The list's next page, if there is one.
