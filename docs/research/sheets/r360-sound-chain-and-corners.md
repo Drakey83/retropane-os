@@ -625,3 +625,28 @@ ring says it cannot, in free play only. Next: the moment caught in the
 owner's play (each arm's and TA done's cursor in the frame log, the
 manager's block and the frame log kept at the first backwards cursor,
 `-rpredraw` on one frame in 16 to tell a spoiled render from a fine one).
+
+## After runs 367a-376a: what the owner sees in free play
+
+- **Run 367a** (the capture play): the manager's ring broke once (frame
+  14,881: page 0x323 linked back to 0x2c4, a 96-page loop over the scene
+  still rendering) and the TA wrote over a render's pages for 2.5 s until
+  the chip stalled. Fixed by the ring guard (0163b6d2): before each arm the
+  stretch the TA will take is checked, the manager set up again on a break.
+  Run 368a: one mend in 10 minutes, the ring whole throughout.
+- **Run 368a**: Gordon turned in circles: the input queue dropped its
+  oldest event when full (a drag fills 32 in ~130 ms), a turn's release
+  among them. Fixed (632b1f5e): a full queue gives up stylus moves only.
+- **Run 372a** (texture writes held while the TA and a render work
+  together, c4ab160f; the play recorded as a demo, 22d88cb2): the owner saw
+  no checkerboards and no model glitches, still texture glitching and
+  slowdowns to 4 fps; the hold acted twice in 10 minutes.
+- **Runs 373a-375a** (his demo replayed on the X51v, hands-free): the
+  replay shows his glitches. Redraw check: 652 of 657 renders equal to a
+  redraw with the chip idle. The both-ways pairs (9878fb5b) and bursts of
+  consecutive pictures show no wrong texture: every saved picture is read
+  after its render. The cause found in the code: the 3D core draws into
+  the shown picture, row of tiles by row, and a render takes 20-130 ms
+  against a 16.6 ms refresh: the panel shows frames half drawn. The plan:
+  R423 (renders started behind the scan, band by band for long frames; a
+  second picture is impossible at the game's clock, G21).

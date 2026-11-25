@@ -2054,6 +2054,13 @@ mod image {
         };
         // R341: the backlight for the game (the loader puts the board
         // back after every image, a crash's included: audit C39)
+        if args[..arg_count].iter().any(|a| a.to_bytes() == b"-rpscan") {
+            super::gfx::SCAN_ON.with(|g| *g = true);
+            let _ = writeln!(
+                uart,
+                "runner: R352 -rpscan: each render started behind the display's scan (a test: faults when the pump starts a render, R415)"
+            );
+        }
         if args[..arg_count]
             .iter()
             .any(|a| a.to_bytes() == b"-rpnotexhold")

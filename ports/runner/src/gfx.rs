@@ -176,6 +176,87 @@ pub static RING_GUARD: rt::Global<bool> = rt::Global::new(true);
 /// (frame, page, its link).
 static RING_MENDS: rt::Global<(u32, Option<(u32, u32, u32)>)> = rt::Global::new((0, None));
 
+/// R352 after run 375a (the owner's replayed play: walls flashing bright
+/// and back, wrong pictures, checkerboards, models too; every picture the
+/// runner saved was clean, because each was read after the render): the
+/// 3D core draws straight into the shown picture, row of tiles by row
+/// (the region array's raster order), and a frame takes 20-130 ms against
+/// a 16.6 ms refresh, so the panel showed most frames half drawn. Rule 0:
+/// Dell and the textbook draw into a second picture and flip in the
+/// blanking, but at the game's clock the core draws wrong outside the
+/// die's 704 KiB (G21: 0 of 20 at 99.67 and 133.25 / 1) and the display
+/// must read the die while it draws (ADR-0034 P), which holds one screen;
+/// ours starts each render where R20's scheduler (`scan`, proven
+/// tear-free on the X51v for the shell, GC2CZ 120 of 120) says the rows
+/// stay behind the scan in this refresh and are all done before it comes
+/// round: `-rpscan` (off by default: run 376a faulted in its 64-bit
+/// division when a render was started from the 1 ms pump's interrupt, and
+/// a wait of up to a refresh does not belong there; the build moves the
+/// hold out of the interrupt, see R415). A render longer than the plan
+/// allows (past ~33 ms) starts at once, counted.
+pub static SCAN_ON: rt::Global<bool> = rt::Global::new(false);
+/// The scheduler's recent render times, the last frame recorded, and the
+/// counts: starts behind the scan, those that waited and the time waited,
+/// starts with no tear-free line (too long), waits given up.
+pub struct ScanCounts {
+    sched: rp_mbx3d_render::scan::Schedule,
+    recorded: u32,
+    behind: u32,
+    waited: u32,
+    wait_us: u32,
+    long: u32,
+    late: u32,
+}
+pub static SCAN: rt::Global<ScanCounts> = rt::Global::new(ScanCounts {
+    sched: rp_mbx3d_render::scan::Schedule::new(),
+    recorded: u32::MAX,
+    behind: 0,
+    waited: 0,
+    wait_us: 0,
+    long: 0,
+    late: 0,
+});
+
+/// R352: the render held until the scan is where its rows stay behind it
+/// ([`SCAN_ON`]); `rows` the target's height. At most a refresh and a
+/// half of waiting (then started, counted late).
+fn scan_hold(regs: &mut Mmio, frame: u32, last_us: u32, rows: u32) {
+    use rp_mbx3d_render::scan::X51V_60HZ;
+    let window = SCAN.with(|s| {
+        if last_us > 0 && s.recorded != frame {
+            s.sched.record(last_us);
+            s.recorded = frame;
+        }
+        s.sched.window(&X51V_60HZ, true, (0, rows))
+    });
+    let Some((e, l)) = window else {
+        SCAN.with(|s| s.long += 1);
+        return;
+    };
+    let line = |r: &mut Mmio| r.read32(rp_drv_mbx_display::reg::DVLNUM) & 0xFFF;
+    let t0 = rt::ticks();
+    let mut waited = false;
+    loop {
+        let n = line(regs);
+        if (e..=l).contains(&n) {
+            break;
+        }
+        waited = true;
+        if us_since(t0) > 26_000 {
+            SCAN.with(|s| s.late += 1);
+            break;
+        }
+    }
+    let us = us_since(t0);
+    SCAN.with(|s| {
+        s.behind += 1;
+        if waited {
+            s.waited += 1;
+            s.wait_us = s.wait_us.wrapping_add(us);
+        }
+    });
+}
+
 /// The guard's stretch: the next scene's pages and room to spare.
 fn guard_pages(o: &Open) -> u32 {
     (o.pages_recent * 2 + PM_MARGIN).min(PM_PAGES)
@@ -2507,6 +2588,13 @@ impl Chip {
                 "rp-gfx: R340 -rpmemback: 0x804 = 1 after {mb} renders since the open"
             ));
         }
+        let (behind, waited, wait_ms, long, late) =
+            SCAN.with(|s| (s.behind, s.waited, s.wait_us / 1000, s.long, s.late));
+        if behind + long > 0 {
+            (self.log)(format_args!(
+                "rp-gfx: R352 renders behind the scan: {behind} started behind it ({waited} waited, {wait_ms} ms in all, {late} gave up), {long} too long for a tear-free start"
+            ));
+        }
         let (mends, first) = RING_MENDS.with(|m| *m);
         if mends > 0 {
             let (f, p, l) = first.unwrap_or((0, 0, 0));
@@ -3338,14 +3426,17 @@ impl Open {
             self.checker_n += 1;
             from.regions = CHK_REGIONS;
         }
-        self.rendering = Some(rt::ticks());
-        frame_ev(FrameKind::RenderStart, self.pm_frame, 0, 0);
-        self.render_writes = QUIET.with(|q| q.calls);
         let target = if self.lay.ta.height < H {
             SCREEN_BAR
         } else {
             SCREEN
         };
+        if SCAN_ON.with(|s| *s) {
+            scan_hold(regs, self.pm_frame, self.render_us, self.lay.ta.height);
+        }
+        self.rendering = Some(rt::ticks());
+        frame_ev(FrameKind::RenderStart, self.pm_frame, 0, 0);
+        self.render_writes = QUIET.with(|q| q.calls);
         for (off, v) in binner::start_table(&from, target) {
             let words = if self.words_on { self.words } else { NONE };
             let v = words.iter().find(|w| w.0 == off).map_or(v, |w| w.1);
