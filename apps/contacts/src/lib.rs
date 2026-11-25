@@ -224,6 +224,8 @@ const DETAILS: usize = 20;
 /// The search field, the home's first line (design-language.md version
 /// 3: people first; the count is its hint, no title band above it).
 const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE - 60, 40);
+/// The list's window under the search, left of the letter strip (R414).
+const LIST_VIEW: Rect = Rect::new(0, SEARCH.y + SEARCH.h + 6, W - MARGIN - 26, 596 - (SEARCH.y + SEARCH.h + 6));
 const STRIP: Rect = Rect::new(W - MARGIN - 22, 120, 26, 470);
 
 /// Whether `hay` holds `needle`, ignoring case.
@@ -346,6 +348,8 @@ pub struct Contacts {
     /// pages before it, the one after its last, how many are shown; where
     /// the stylus went down (a drag turns the page).
     first_row: u8,
+    /// The list's kinetic scroll (R414: the kit's one list).
+    rows_scroll: rp_app::scroll::List,
     pages: [u8; 12],
     n_pages: usize,
     next_row: u8,
@@ -484,6 +488,7 @@ macro_rules! contacts_start {
             n_form: 0,
             places: [None; 5],
             first_row: 0,
+            rows_scroll: rp_app::scroll::List::new(),
             pages: [0; 12],
             n_pages: 0,
             next_row: 0,
@@ -1238,9 +1243,20 @@ impl Contacts {
     fn first_page(&mut self) {
         self.first_row = 0;
         self.n_pages = 0;
+        self.rows_scroll.top();
+    }
+
+    /// The list moved: drawn, and frames kept coming while it flies.
+    fn list_moved(&self) -> Reply {
+        if self.rows_scroll.moving() {
+            Reply::Animate
+        } else {
+            Reply::Redraw
+        }
     }
 
     /// The list's next page, if there is one.
+    #[allow(dead_code)]
     fn page_on(&mut self) -> bool {
         if self.next_row >= self.total || self.next_row <= self.first_row {
             return false;
@@ -1254,6 +1270,7 @@ impl Contacts {
     }
 
     /// The page before, if there is one.
+    #[allow(dead_code)]
     fn page_back(&mut self) -> bool {
         if self.n_pages == 0 {
             if self.first_row == 0 {
@@ -1527,13 +1544,26 @@ impl Contacts {
         } else {
             kit::text(f, field.x + 16, field.y + 27, cx.fonts.ui, TEXT, q);
         }
-        let mut y = SEARCH.y + SEARCH.h + 6;
-        // (A later page is the people only, as a search's is.)
-        let searching = !q.is_empty() || self.jump.is_some() || self.first_row > 0;
+        // One continuous list under the search (R414: it turned pages),
+        // moved by the stylus and flung: everything below drawn at the
+        // list's offset, clipped to its window, the rows outside it
+        // skipped.
+        let view = LIST_VIEW;
+        let top = i32::from(view.y);
+        let bottom = i32::from(view.y + view.h);
+        let mut y = top - self.rows_scroll.offset();
+        let vis = |y: i32, h: i32| y + h > top && y < bottom;
+        let outer = f.clip_now();
+        f.push(rp_app::Cmd::Clip {
+            r: Rect::new(0, view.y, W, view.h).intersect(&outer),
+        });
+        let searching = !q.is_empty() || self.jump.is_some();
         // The favourites grid: large discs with initials, three across
         // (not while searching: the matches come first).
         if !searching {
-            kit::section(f, cx, y, b"FAVORITES", tint::CONTACTS);
+            if vis(y, 22) && y >= 0 {
+                kit::section(f, cx, y as u16, b"FAVORITES", tint::CONTACTS);
+            }
             y += 22;
             let mut col = 0u16;
             for &i in &idx[..n] {
@@ -1543,32 +1573,33 @@ impl Contacts {
                 if !p.favourite || col == 4 {
                     continue;
                 }
-                let cell = Rect::new(MARGIN + col * 104, y, 104, 100);
-                let mut nm = [0u8; 64];
-                let nn = name(&p, &mut nm);
-                let disc = self.big_for(&nm[..nn]);
-                self.avatar(
-                    f,
-                    cx,
-                    Some(p.id),
-                    disc,
-                    (cell.x + 20, cell.y + 2),
-                    64,
-                    cx.fonts.title,
-                    &nm[..nn],
-                );
-                kit::centred(f, cell, cell.y + 90, cx.fonts.ui, TEXT, p.first.get());
-                // A favourite opens its card (drawn, so a target: the
-                // version 2 favourites answered no tap).
-                if self.n_rows < self.rows_at.len() {
-                    self.rows_at[self.n_rows] = (cell, i);
-                    self.n_rows += 1;
+                if vis(y, 100) && y >= 0 {
+                    let cell = Rect::new(MARGIN + col * 104, y as u16, 104, 100);
+                    let mut nm = [0u8; 64];
+                    let nn = name(&p, &mut nm);
+                    let disc = self.big_for(&nm[..nn]);
+                    self.avatar(
+                        f,
+                        cx,
+                        Some(p.id),
+                        disc,
+                        (cell.x + 20, cell.y + 2),
+                        64,
+                        cx.fonts.title,
+                        &nm[..nn],
+                    );
+                    kit::centred(f, cell, cell.y + 90, cx.fonts.ui, TEXT, p.first.get());
+                    // A favourite opens its card (drawn, so a target).
+                    if self.n_rows < self.rows_at.len() {
+                        self.rows_at[self.n_rows] = (cell.intersect(&view), i);
+                        self.n_rows += 1;
+                    }
                 }
                 col += 1;
             }
             y += 104;
         }
-        // Everyone, by letter.
+        // Everyone, by letter: each letter's people on one glass card.
         let initial_of = |p: &Person| {
             p.last
                 .get()
@@ -1577,33 +1608,40 @@ impl Contacts {
                 .unwrap_or(b'#')
                 .to_ascii_uppercase()
         };
-        let mut at = usize::from(self.first_row);
+        let mut at = 0;
         while at < n {
             let Some(first) = self.people[usize::from(idx[at])] else {
                 at += 1;
                 continue;
             };
             let l = initial_of(&first);
-            // The letter's people, as many as fit under it.
             let mut group = 1;
             while at + group < n
                 && self.people[usize::from(idx[at + group])].is_some_and(|p| initial_of(&p) == l)
             {
                 group += 1;
             }
-            if y + 22 + 54 > 596 {
-                break;
+            if vis(y, 22) && y >= 0 {
+                kit::section(f, cx, y as u16, &[l], DIM);
             }
-            kit::section(f, cx, y, &[l], DIM);
             y += 22;
-            let fit = usize::from((596 - y) / 54).min(group);
-            let card = Rect::new(MARGIN, y, WIDE - 24, fit as u16 * 54);
-            kit::panel(f, cx, card);
-            for (k, &i) in idx[at..at + fit].iter().enumerate() {
+            let h = group as i32 * 54;
+            if vis(y, h) {
+                // The card from the window's top at most (its rows past
+                // the top are not drawn).
+                let cy = y.max(top - 8);
+                let ch = (y + h - cy).min(bottom + 8 - cy).max(0);
+                kit::panel(f, cx, Rect::new(MARGIN, cy as u16, WIDE - 24, ch as u16));
+            }
+            for (k, &i) in idx[at..at + group].iter().enumerate() {
+                let ry = y + k as i32 * 54;
+                if !vis(ry, 54) || ry < 0 {
+                    continue;
+                }
                 let Some(p) = self.people[usize::from(i)] else {
                     continue;
                 };
-                let r = Rect::new(card.x, y + k as u16 * 54, card.w, 54);
+                let r = Rect::new(MARGIN, ry as u16, WIDE - 24, 54);
                 if k > 0 {
                     f.push(rp_app::Cmd::Fill {
                         r: Rect::new(r.x + 62, r.y, r.w - 76, 1),
@@ -1611,7 +1649,7 @@ impl Contacts {
                     });
                 }
                 if self.n_rows < self.rows_at.len() {
-                    self.rows_at[self.n_rows] = (r, i);
+                    self.rows_at[self.n_rows] = (r.intersect(&view), i);
                     self.n_rows += 1;
                 }
                 let mut nm = [0u8; 64];
@@ -1644,49 +1682,18 @@ impl Contacts {
                     kit::right(f, r.right() - 14, r.y + 24, cx.fonts.ui, DIM, ph.get());
                 }
             }
-            y += card.h + 4;
-            // A letter with more people than fit goes on over the page
-            // (they were cut off, out of the stylus's reach and the
-            // D-pad's).
-            at += fit;
-            if fit < group {
-                break;
-            }
+            y += h + 4;
+            at += group;
         }
-        self.next_row = at as u8;
-        if usize::from(self.next_row) < n || self.first_row > 0 {
-            // Where this page sits: said in the search field's right.
-            let mut s = [0u8; 16];
-            let mut k = 0;
-            let parts: [(usize, &[u8]); 3] = [
-                (usize::from(self.first_row) + 1, b"-"),
-                (at, b" of "),
-                (n, b""),
-            ];
-            for (v, sep) in parts {
-                if v >= 10 {
-                    s[k] = b'0' + (v / 10) as u8;
-                    k += 1;
-                }
-                s[k] = b'0' + (v % 10) as u8;
-                k += 1;
-                for &c in sep {
-                    s[k] = c;
-                    k += 1;
-                }
-            }
-            kit::right(
-                f,
-                SEARCH.right() - 14,
-                SEARCH.y + 26,
-                cx.fonts.label,
-                DIM,
-                &s[..k],
-            );
+        if n == 0 && vis(y, 30) && y >= 0 {
+            kit::text(f, MARGIN + 8, y as u16 + 24, cx.fonts.ui, DIM, b"No one matches");
         }
-        if n == 0 {
-            kit::text(f, MARGIN + 8, y + 24, cx.fonts.ui, DIM, b"No one matches");
-        }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        // The content's length: how far it scrolls (a little room under the
+        // last card).
+        let content = (y + self.rows_scroll.offset() - top + 8).clamp(0, i32::from(u16::MAX)) as u16;
+        self.rows_scroll.fit(content, view.h);
+        self.next_row = n as u8;
         // The letter strip; the letter under the pen large beside it.
         let strip = STRIP;
         for (k, c) in (b'A'..=b'Z').enumerate() {
@@ -2454,11 +2461,15 @@ impl Program for Contacts {
             if moved {
                 return Reply::Redraw;
             }
-            if self.view == View::List
-                && ((k == Key::Down && self.page_on()) || (k == Key::Up && self.page_back()))
-            {
-                self.focus.clear();
-                return Reply::Redraw;
+            // Past the rows shown: the list moves a row (R414), and the
+            // next arrow finds the row that came in.
+            if self.view == View::List && matches!(k, Key::Down | Key::Up) {
+                let off = self.rows_scroll.offset();
+                let to = if k == Key::Down { off + 54 } else { off - 54 };
+                self.rows_scroll.scroll.set(to);
+                if self.rows_scroll.offset() != off {
+                    return Reply::Redraw;
+                }
             }
             // A card of more lines than fit: its next page, or the first.
             if matches!(self.view, View::Card(_))
@@ -2576,29 +2587,24 @@ impl Program for Contacts {
                 self.first_page();
                 Reply::Redraw
             }
-            (Event::PenDown { y, .. }, View::List) => {
-                self.down_y = Some(y);
-                Reply::Nothing
+            // The list follows the stylus and flies on (R414).
+            (Event::PenDown { .. } | Event::PenMove { .. } | Event::Tick, View::List)
+                if !self.searching =>
+            {
+                match self.rows_scroll.event(e, LIST_VIEW, cx.ms) {
+                    rp_app::scroll::Answer::Moved => self.list_moved(),
+                    _ => Reply::Nothing,
+                }
             }
             (Event::PenUp { x, y }, View::List) => {
                 if self.bubble.take().is_some() {
                     return Reply::Redraw;
                 }
-                // A drag up or down turns the page.
-                if let Some(y0) = self.down_y.take()
-                    && y0.abs_diff(y) > 48
-                {
-                    let turned = if y < y0 {
-                        self.page_on()
-                    } else {
-                        self.page_back()
-                    };
-                    return if turned {
-                        Reply::Redraw
-                    } else {
-                        Reply::Nothing
-                    };
-                }
+                let (x, y) = match self.rows_scroll.event(e, LIST_VIEW, cx.ms) {
+                    rp_app::scroll::Answer::Moved => return self.list_moved(),
+                    rp_app::scroll::Answer::Tap(x, y) => (x, y),
+                    _ => (x, y),
+                };
                 if SEARCH.contains_point(x, y) {
                     self.searching = true;
                     return Reply::Redraw;

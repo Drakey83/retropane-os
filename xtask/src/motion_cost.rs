@@ -171,6 +171,7 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
             }
         );
     }
+    worst_moving = worst_moving.max(contacts_scroll(&wall)?);
     worst_moving = worst_moving.max(app_opens(&wall, &out)?);
     println!(
         "motion-cost: worst frame priced {:.1} ms (the price runs high: device times owed)",
@@ -284,4 +285,91 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         }
     }
     Ok(worst_all)
+}
+
+/// Contacts' list under the stylus (R414): sixty people, a drag up of
+/// 300 px over ten moves, its lift flung, the fling's frames until it
+/// stops; each priced. Drawn as the week strip is (the list's window
+/// redrawn at its offset, the draw-list difference keeping the rest).
+fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
+    use rp_pim::store::{Kind, tag};
+    let mem = model::memory();
+    let mut gpu = Mbx2dRenderer::new(
+        Bus::new(mem.clone()),
+        Mem(mem.clone()),
+        Layout::X51V,
+        || 0,
+        1,
+    );
+    gpu.set_pics(crate::emu::preview_pics());
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.use_backdrops(true);
+    shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+    crate::app_mockups::sample_week(&mut shell);
+    if let Some(s) = shell.pim() {
+        for k in 0..60u8 {
+            let first = [b'A' + k % 26, b'a' + k / 26];
+            let last = [b'A' + ((u16::from(k) * 7) % 26) as u8, b'k'];
+            let _ = s.put(
+                Kind::Contact,
+                None,
+                &[
+                    (tag::FIRST, &first),
+                    (tag::LAST, &last),
+                    (tag::MOBILE, b"+12065550142"),
+                    (tag::COMPANY, b"RetroPane Test"),
+                ],
+            );
+        }
+    }
+    shell.give_pics(crate::emu::preview_pics());
+    shell.open_program(Box::leak(Box::new(rp_app_contacts::Contacts::new())));
+    let mut frame = Frame::new();
+    let mut shown = None;
+    let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
+        crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
+        shell.frame(&mut frame);
+        gpu.draw(&frame);
+        while !gpu.poll() {}
+        (price(&gpu.last), gpu.last.blits)
+    };
+    for _ in 0..3 {
+        shell.settle();
+        draw(&mut shell, &mut gpu);
+    }
+    let mut now = 1000u32;
+    let mut frames = Vec::new();
+    let mut steps = vec![Input::PenDown { x: 200, y: 500 }];
+    steps.extend((1..=10).map(|k| Input::PenMove { x: 200, y: 500 - k * 30 }));
+    steps.push(Input::PenUp { x: 200, y: 200 });
+    for e in steps {
+        let _ = shell.input(e);
+        now += 16;
+        let _ = shell.tick(now);
+        frames.push(draw(&mut shell, &mut gpu));
+    }
+    for _ in 0..30 {
+        now += 33;
+        let _ = shell.tick(now);
+        frames.push(draw(&mut shell, &mut gpu));
+    }
+    let line: Vec<String> = frames
+        .iter()
+        .filter(|(us, _)| *us > 0)
+        .map(|(us, b)| format!("{:.1} ms/{b}", f64::from(*us) / 1000.0))
+        .collect();
+    let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
+    println!("contacts: the list dragged up 300 px and flung (R414):");
+    println!("    frames (priced ms / blits): {}", line.join(", "));
+    println!(
+        "    worst {:.1} ms: {}",
+        f64::from(worst) / 1000.0,
+        if worst <= crate::lookcheck::BUDGET_US {
+            "inside the 33 ms rule"
+        } else {
+            "OVER the 33 ms rule"
+        }
+    );
+    Ok(worst)
 }

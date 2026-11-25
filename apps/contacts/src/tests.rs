@@ -564,13 +564,27 @@ fn a_letter_with_more_people_than_fit_goes_on_over_the_page() {
         }
         draw(&mut c, &cx);
     }
-    assert_eq!(c.first_row, 0);
+    assert_eq!(c.rows_scroll.offset(), 0);
+    // The stylus moves it 1:1 (R414: it turned pages), no row opened by
+    // the drag, and it comes back the other way.
     c.event(Event::PenDown { x: 200, y: 400 }, &cx);
+    c.event(Event::PenMove { x: 200, y: 350 }, &cx);
+    c.event(Event::PenMove { x: 200, y: 300 }, &cx);
+    assert_eq!(c.rows_scroll.offset(), 100);
     c.event(Event::PenUp { x: 200, y: 300 }, &cx);
-    assert!(c.first_row > 0);
+    assert_eq!(c.view, View::List, "a drag opens no one");
     c.event(Event::PenDown { x: 200, y: 300 }, &cx);
+    c.event(Event::PenMove { x: 200, y: 350 }, &cx);
+    c.event(Event::PenMove { x: 200, y: 400 }, &cx);
     c.event(Event::PenUp { x: 200, y: 400 }, &cx);
-    assert_eq!(c.first_row, 0);
+    assert!(c.rows_scroll.offset() <= 0);
+    // A still touch on a row opens it.
+    draw(&mut c, &cx);
+    let r = c.rows_at[c.n_rows - 1].0;
+    let (x, y) = (r.x + 40, r.y + r.h / 2);
+    c.event(Event::PenDown { x, y }, &cx);
+    c.event(Event::PenUp { x, y }, &cx);
+    assert!(matches!(c.view, View::Card(_)));
 }
 
 #[test]
