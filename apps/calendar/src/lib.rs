@@ -22,9 +22,6 @@ use rp_pim::store::{Kind, tag};
 mod files;
 pub mod motion;
 
-/// The CALENDARS key over the Agenda, Day, Week and Month views (the
-/// emulator's walk of the apps kit's step 8 taps it, R400).
-pub const CALENDARS_KEY_FOR_KIT: Rect = CALENDARS_KEY;
 /// The calendars' screen's Import and Export keys (the previews tap them).
 pub const IMPORT_KEY_FOR_PREVIEW: Rect = files::IMPORT_KEY;
 /// See [`IMPORT_KEY_FOR_PREVIEW`].
@@ -318,8 +315,6 @@ const fn edit_keys(read_only: bool) -> (Rect, Option<Rect>) {
     }
 }
 
-/// The key on the title band that opens the calendars.
-const CALENDARS_KEY: Rect = Rect::new(W - MARGIN - 128, 46, 128, 30);
 /// The search's field.
 const FIND_FIELD: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 38);
 /// The calendars screen's "Get calendars" key.

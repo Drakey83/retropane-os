@@ -157,6 +157,21 @@ fn forecast(shell: &mut rp_shell::Shell) {
 }
 
 /// The look is the mock's ([`mocks`] sets it, both looks drawn).
+/// The kit's three-dot key tapped through the shell (R412).
+fn tap_more(s: &mut rp_shell::Shell) {
+    tap_at(s, rp_app::menu::MORE);
+}
+
+/// A tap at a rectangle's middle, through the shell.
+fn tap_at(s: &mut rp_shell::Shell, r: rp_app::Rect) {
+    // Drawn first: a screen's targets are where it last drew them.
+    let mut f = rp_draw::Frame::new();
+    s.frame(&mut f);
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    s.input(rp_shell::Input::PenDown { x, y });
+    s.input(rp_shell::Input::PenUp { x, y });
+}
+
 fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
@@ -915,6 +930,60 @@ fn base() -> Vec<Mock> {
             name: "r411-alarm-ringing",
             what: "An alarm ringing over any screen: the time, what it is, STOP and three snoozes",
             prepare: Box::new(|s| open(s, crate::menu_mockups::AlarmRinging)),
+        },
+        // R412 built: the kit's three-dot menu open in each app, drawn by
+        // the apps themselves (the key tapped through the shell).
+        Mock {
+            name: "r412-built-contacts-menu",
+            what: "Contacts with the kit's three-dot menu open: Import, Export everyone, Find doubles, Settings, About",
+            prepare: Box::new(|s| {
+                open(s, contacts(rp_app_contacts::View::List));
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r412-built-calendar-menu",
+            what: "Calendar's Agenda with the three-dot menu open: Calendars, Find, Time zone, Settings, About",
+            prepare: Box::new(|s| {
+                let mut c = Calendar::new(&CALS, TODAY);
+                c.show(rp_app_calendar::View::Agenda);
+                open(s, c);
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r412-built-tasks-menu",
+            what: "Tasks' home with the three-dot menu open: Lists, Find, Settings, About",
+            prepare: Box::new(|s| {
+                open(s, tasks(rp_app_tasks::View::Home, b""));
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r412-built-notes-menu",
+            what: "Notes' home with the three-dot menu open: Settings, About",
+            prepare: Box::new(|s| {
+                open(s, Notes::new(&[]));
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r412-built-calculator-menu",
+            what: "Calculator with the three-dot menu open: Settings, About",
+            prepare: Box::new(|s| {
+                open(s, Calculator::new(Mode::Basic, TODAY));
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r412-built-contacts-settings",
+            what: "Contacts' own Settings page (the kit's layout), reached by its menu",
+            prepare: Box::new(|s| {
+                open(s, contacts(rp_app_contacts::View::List));
+                tap_more(s);
+                let r = rp_app::menu::Menu::row(3, 3);
+                tap_at(s, r);
+            }),
         },
         // Design language version 3: the concept homes (design_v3.rs).
         Mock {

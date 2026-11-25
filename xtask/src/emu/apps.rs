@@ -321,10 +321,11 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // Group D (notes-rule0.md, Export): the note written as Markdown,
     // then its ink as SVG, through the image's own file step on the card
     // (rp_today::cardfiles, CARDPUT); the files are read off the card after the run.
-    let menu = rp_draw::Rect::new(rp_today::W as u16 - 160, rp_today::H as u16 - 40, 160, 40);
+    // (The note's actions are the kit's three-dot menu since R412: Export
+    // there opens the strip's formats.)
     for format in [1, 2] {
-        steps.extend(tap(menu));
-        steps.extend(tap(rp_app_notes::menu_key(3, 6)));
+        steps.extend(tap(rp_app::menu::MORE));
+        steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
         steps.extend(tap(rp_app_notes::menu_key(format, 4)));
     }
     steps.push(Input::Key(Key::Calendar));
@@ -341,15 +342,19 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // each tap named as its screen labels it (R400: the owner could not
     // follow them on the X51v in run today-0014): the screens they lead
     // to, checked against the model like every screen here.
-    let right_softkey = rp_draw::Rect::new(rp_today::W as u16 - 160, rp_today::H as u16 - 40, 160, 40);
-    // 7: the three dots beside the search: "Import and export".
-    steps.extend(tap(rp_app_contacts::io::TOOLS_KEY));
+    let right_softkey =
+        rp_draw::Rect::new(rp_today::W as u16 - 160, rp_today::H as u16 - 40, 160, 40);
+    // 7: the three dots beside the search (the kit's menu, R412), then
+    // "Export everyone": the import and export screen.
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(3, 1)));
     at.push(("kit7-import-and-export".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
-    // 8: Calendar, Agenda along the bottom, CALENDARS at the top right.
+    // 8: Calendar, Agenda along the bottom, the three dots, Calendars.
     steps.push(Input::Key(Key::Calendar));
     steps.extend(tap(rp_app::kit::foot_tab(5, 1)));
-    steps.extend(tap(rp_app_calendar::CALENDARS_KEY_FOR_KIT));
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(3, 0)));
     at.push(("kit8-calendars".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     // 11: Tasks, New, the add line (its keyboard up).
@@ -363,7 +368,9 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.extend(tap(rp_shell::START));
     steps.extend(tap(Shell::menu_entry(4)));
     steps.extend(tap(right_softkey));
-    steps.extend(tap(right_softkey));
+    // 12: in the new note, the three dots and Export: the strip's formats.
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
     at.push(("kit12-menu".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     let prepare = |s: &mut Shell| {

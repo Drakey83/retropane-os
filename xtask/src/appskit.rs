@@ -265,12 +265,30 @@ out of the cradle is fine: the PC link comes back when it is docked again.
     type once, with the big key above the pen as you pressed it, and was
     the task added with the keyboard gone? (R416: every key now types on
     the lift, so this rechecks run today-0016's passed step 7, R409)
- 4. Back to the loader from the Start menu. Done.
+ 4. Contacts: the three dots at the top right. Does a menu drop under
+    them with Import contacts, Export everyone, Find doubles, then
+    Settings and About? Tap Settings, then Sound: do you hear the tone
+    each time you tap it? Back. (R412, R411, new)
+ 5. Contacts' list: drag it up and down with the stylus. Does it follow
+    the pen, keep going after a flick and spring back at the ends? Does a
+    plain tap on a person still open them? (R414, new: smooth is still
+    owed, about 20 frames a second priced; the next step makes it faster)
+ 6. Calendar, Tasks, Notes and Calculator: does each have the same three
+    dots at the top right, its own menu ending in Settings and About? In
+    a note, three dots > Export: are the formats there (the Menu softkey
+    is gone)? (R412, new)
+ 7. Calendar: New, type  Kit alarm  and a time two minutes from now, Add.
+    Open it, tap the orange words right of ALERTS (\"CHIME, GLASS CHIME\"):
+    choose AS AN ALARM and Morning bells (heard as you tap), Done, Done.
+    At its time, does the alarm card come up with the time large, ringing
+    soft then louder, STOP and 5, 10, 15 MIN? Tap STOP: quiet? (R411, new)
+ 8. Back to the loader from the Start menu. Done.
 
 After the run Claude reads the card log for the lines
 \"keyboard: DONE to Contacts, down x,y up x,y: ...\" (where each DONE
 landed and lifted, and what Contacts did: \"changes kept to record n\" or
-why not), and the sound line (level 22).
+why not), the sound lines (\"sound: tone n at p%\": the alarm's rising
+levels), and the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
