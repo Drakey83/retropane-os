@@ -1541,9 +1541,20 @@ mod image {
         /// program writes it a piece at a time, `Shell::program_body`).
         stream: usize,
         streamed: usize,
+        /// The question in flight is the link's ping (R406), answered
+        /// here and never given to the shell.
+        ping: bool,
+        /// When the relay last answered anything (R406, `rp_today::link`).
+        heard: rp_today::link::Heard,
     }
 
     impl Net {
+        /// The relay heard recently, or a question sent while it was is
+        /// still being answered (a slow web fetch keeps the link up).
+        fn heard(&self, now_ms: u64) -> bool {
+            self.heard.up(now_ms, self.waiting && !self.ping)
+        }
+
         /// Ready for the next question.
         fn reset(&mut self) {
             self.out_n = 0;
@@ -1556,6 +1567,7 @@ mod image {
             self.pack = false;
             self.stream = 0;
             self.streamed = 0;
+            self.ping = false;
         }
     }
 
@@ -2233,6 +2245,7 @@ mod image {
         // Since when the link to the PC has been down (`LINK_GRACE_MS`).
         let mut link_down_since: Option<u64> = None;
         let mut link_configured = false;
+        let mut link_said_down = false;
         // The dock's dev relay: USB up as a serial port (unplugged first,
         // so the PC sees a fresh device), asked once the PC opens it.
         if NET {
@@ -2263,6 +2276,8 @@ mod image {
                             pack: false,
                             stream: 0,
                             streamed: 0,
+                            ping: false,
+                            heard: rp_today::link::Heard::new(),
                         });
                     }
                     Err(e) => {
@@ -3160,8 +3175,22 @@ mod image {
             // import's list of files, a file, an export written), answered
             // here with no dock, in the RAM pool while no network answer
             // is coming into it. Logged after the card is let go.
+            // The card never waits for the dock (R407: run today-0015's
+            // card lists and picture pieces waited out the PC's 20 s
+            // timeouts): answered while a network question is out as long
+            // as none of its answer is in the buffer yet (the port's bytes
+            // wait in the controller while the card is read) and it isn't
+            // the program's own.
             if still
-                && net.as_ref().is_none_or(|n| !n.waiting)
+                && net.as_ref().is_none_or(|n| {
+                    !n.waiting
+                        || (n.hn == 0
+                            && n.len.is_none()
+                            && n.got == 0
+                            && !n.ping
+                            && !shell.program_asking())
+                        || (n.ping && n.hn == 0)
+                })
                 && let Some((what, arg, len)) = shell.card_ask()
             {
                 if !card_tried {
@@ -3494,9 +3523,23 @@ mod image {
                     shell.net_retry();
                     n.reset();
                 }
+                // The link's ping (R406): nothing in flight and the relay not
+                // heard for a while. Unanswered, the link is down within
+                // `link::PING_TIMEOUT_MS` and the open program is told at once.
+                if !n.waiting && n.udc.configured() && n.udc.host_open() && n.heard.ping_due(now_ms)
+                {
+                    let line = rp_today::link::PING;
+                    n.out[..line.len()].copy_from_slice(line);
+                    n.out_n = line.len();
+                    n.out_at = 0;
+                    n.waiting = true;
+                    n.ping = true;
+                    n.asked_ms = now_ms;
+                }
                 if !n.waiting
                     && n.udc.configured()
                     && n.udc.host_open()
+                    && n.heard(now_ms)
                     && let Some(q) = shell.next_ask()
                 {
                     let line = q.line();
@@ -3554,6 +3597,14 @@ mod image {
                         match n.len {
                             None => {
                                 if b == b'\n' {
+                                    n.heard.answered(now_ms);
+                                    // The ping's answer: the relay is there,
+                                    // whatever it said (an older relay
+                                    // refuses the word, and is there too).
+                                    if n.ping {
+                                        n.reset();
+                                        continue;
+                                    }
                                     // "RPNET <status> <length>"
                                     let h = core::str::from_utf8(&n.header[..n.hn]).unwrap_or("");
                                     let mut f = h.split(' ');
@@ -3739,6 +3790,15 @@ mod image {
                     );
                     n.reset();
                 }
+                // The ping unanswered: the relay isn't there (said once an
+                // outage, by the link's line below).
+                if n.waiting
+                    && n.ping
+                    && now_ms.wrapping_sub(n.asked_ms) > rp_today::link::PING_TIMEOUT_MS
+                {
+                    n.heard.lost();
+                    n.reset();
+                }
                 // No answer in time: the shell decides what still matters.
                 if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
                     let _ = writeln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
@@ -3758,13 +3818,26 @@ mod image {
                 link_configured = true;
                 let _ = writeln!(RunLog, "net: the PC configured the port at {now_ms} ms");
             }
-            let link_up = configured && net.as_ref().is_some_and(|n| n.udc.host_open());
+            // Up only while the relay is heard (R406), not from the port's
+            // DTR alone.
+            let link_up = configured
+                && net
+                    .as_ref()
+                    .is_some_and(|n| n.udc.host_open() && n.heard(now_ms));
             if link_up {
                 if link_down_since.take().is_some() {
                     let _ = writeln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
                 }
+                link_said_down = false;
                 shell.net_link(true);
             } else if now_ms.wrapping_sub(*link_down_since.get_or_insert(now_ms)) > LINK_GRACE_MS {
+                if !link_said_down {
+                    link_said_down = true;
+                    let _ = writeln!(
+                        RunLog,
+                        "net: no relay heard at {now_ms} ms: the link is down"
+                    );
+                }
                 shell.net_link(false);
             }
 
@@ -5080,7 +5153,12 @@ mod image {
                 {
                     let wait = gfx.two_d().last.wait_us;
                     let landed = frame.cmds().any(|c| {
-                        matches!(c, rp_draw::Cmd::Layers { op: rp_draw::LayerOp::Land })
+                        matches!(
+                            c,
+                            rp_draw::Cmd::Layers {
+                                op: rp_draw::LayerOp::Land
+                            }
+                        )
                     });
                     if shell.opening_app() || landed {
                         let o = app_open.get_or_insert((now_ms, 0, 0));
@@ -5093,7 +5171,11 @@ mod image {
                         let _ = writeln!(
                             RunLog,
                             "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us",
-                            if landed { "landed" } else { "ended early, drawn whole" },
+                            if landed {
+                                "landed"
+                            } else {
+                                "ended early, drawn whole"
+                            },
                             now_ms - t0
                         );
                     }

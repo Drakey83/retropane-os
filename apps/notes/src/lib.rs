@@ -777,6 +777,11 @@ const INK_H: u16 = kit::INK_SHEET.1;
 const INK_AT: (u16, u16) = (PAPER.x + 8, PAPER.y + 56);
 /// Points a stroke being written keeps.
 const LIVE: usize = 200;
+/// The card's text files the import list holds: all the device lists
+/// (`rp_today::cardfiles::LIST_MAX`).
+const FILES_MAX: usize = 40;
+/// The import list's rows a page.
+const FILE_ROWS: usize = 8;
 
 /// The Notes program.
 pub struct Notes {
@@ -892,9 +897,12 @@ pub struct Notes {
     job: Job,
     /// The files offered for import, and each one's number in the card's
     /// list (a file is asked for by number, never by path).
-    files: [Text<64>; 8],
-    file_no: [u8; 8],
+    files: [Text<64>; FILES_MAX],
+    file_no: [u8; FILES_MAX],
     n_files: usize,
+    /// The page of the import list shown ([`FILE_ROWS`] a page, MORE
+    /// turns it).
+    file_page: usize,
     /// What the tray says after a file step.
     said: &'static [u8],
     reader: import::Reader,
@@ -1372,9 +1380,10 @@ macro_rules! notes_start {
             menu_row: 0,
             asking: None,
             job: Job::None,
-            files: [Text::EMPTY; 8],
-            file_no: [0; 8],
+            files: [Text::EMPTY; FILES_MAX],
+            file_no: [0; FILES_MAX],
             n_files: 0,
+            file_page: 0,
             said: b"",
             reader: import::Reader::new(),
             png: export::PngWork::new(),
@@ -2363,7 +2372,9 @@ impl Notes {
                     },
                 );
             }
-            for (k, name) in self.files[..self.n_files].iter().enumerate() {
+            let first = self.file_page * FILE_ROWS;
+            let shown = &self.files[first.min(self.n_files)..self.n_files.min(first + FILE_ROWS)];
+            for (k, name) in shown.iter().enumerate() {
                 let r = Rect::new(list.x + 8, list.y + 40 + k as u16 * 40, list.w - 16, 36);
                 kit::key(f, cx, r, kit::KeyState::Rest);
                 kit::fitted(
@@ -2383,6 +2394,9 @@ impl Notes {
     fn menu_words(&self, note: &Row) -> [&'static [u8]; 6] {
         match self.menu_row {
             1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"", b""],
+            // MORE once the card has more than a page (R408: the list
+            // stopped at eight, and the owner's kit-note.md was past it).
+            2 if self.n_files > FILE_ROWS => [b"BACK", b"MORE", b"", b"", b"", b""],
             2 => [b"BACK", b"", b"", b"", b"", b""],
             _ => [
                 if note.pinned { b"UNPIN" } else { b"PIN" },
@@ -3583,10 +3597,10 @@ impl Notes {
             (Event::PenUp { x, y }, View::Note(_))
                 if self.menu
                     && self.menu_row == 2
-                    && (160..160 + 40 * 8).contains(&y)
+                    && (160..160 + 40 * FILE_ROWS as u16).contains(&y)
                     && !STRIP.contains_point(x, y) =>
             {
-                let k = usize::from((y - 160) / 40);
+                let k = self.file_page * FILE_ROWS + usize::from((y - 160) / 40);
                 if let (Some(id), true) = (id, k < self.n_files) {
                     let file = self.file_no[k];
                     self.job = Job::Read {
@@ -3623,6 +3637,10 @@ impl Notes {
                         self.menu = false;
                         self.menu_row = 0;
                     }
+                    (2, 1) => {
+                        self.file_page =
+                            (self.file_page + 1) % self.n_files.div_ceil(FILE_ROWS).max(1);
+                    }
                     (2, _) => self.menu_row = 0,
                     (_, 0) => self.set_num(cx, row.id, tag::PINNED, (!row.pinned).then_some(1)),
                     (_, 1) => {
@@ -3639,6 +3657,7 @@ impl Notes {
                     (_, 4) => {
                         self.menu_row = 2;
                         self.n_files = 0;
+                        self.file_page = 0;
                         self.job = Job::List;
                         self.asking = Some(rp_app::NetAsk {
                             what: b"CARDFILES",

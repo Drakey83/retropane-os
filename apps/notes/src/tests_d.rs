@@ -1044,3 +1044,74 @@ fn notes_made_in_its_slot_starts_as_notes_made_whole() {
         assert!(made.caps_next);
     }
 }
+
+/// The import list reaches every file the card lists, a page of eight at a
+/// time (R408: run today-0015 stopped at eight and kit-note.md was past it).
+#[test]
+fn the_import_list_reaches_every_file_by_its_pages() {
+    let pim = store();
+    new_note(pim, b"Kept");
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Note(0));
+    draw(&mut n, &cx);
+    n.event(Event::Key(Key::SoftRight), &cx);
+    let r = menu_key(4, 6);
+    n.event(
+        Event::PenUp {
+            x: r.x + 9,
+            y: r.y + 9,
+        },
+        &cx,
+    );
+    n.card_ask().expect("a list asked");
+    let mut list = std::string::String::new();
+    for k in 0..12 {
+        list += &std::format!("{k}|file{k}.txt\n");
+    }
+    n.net_answer(true, list.as_bytes(), &cx);
+    assert_eq!(n.n_files, 12, "all twelve kept");
+    // MORE in the strip: the second page, then back to the first.
+    let more = menu_key(1, 2);
+    n.event(
+        Event::PenUp {
+            x: more.x + 9,
+            y: more.y + 9,
+        },
+        &cx,
+    );
+    assert_eq!(n.file_page, 1);
+    draw(&mut n, &cx);
+    // The second page's first row is file 8.
+    n.event(Event::PenUp { x: 100, y: 170 }, &cx);
+    let ask = n.card_ask().expect("a read asked");
+    assert_eq!(ask.arg.get(), b"8 txt 0");
+    // The pages wrap.
+    n.job = Job::None;
+    n.event(Event::Key(Key::SoftRight), &cx);
+    n.event(
+        Event::PenUp {
+            x: r.x + 9,
+            y: r.y + 9,
+        },
+        &cx,
+    );
+    n.card_ask().unwrap();
+    n.net_answer(true, list.as_bytes(), &cx);
+    assert_eq!(n.file_page, 0, "a new list starts at its first page");
+    n.event(
+        Event::PenUp {
+            x: more.x + 9,
+            y: more.y + 9,
+        },
+        &cx,
+    );
+    n.event(
+        Event::PenUp {
+            x: more.x + 9,
+            y: more.y + 9,
+        },
+        &cx,
+    );
+    assert_eq!(n.file_page, 0, "MORE from the last page: the first");
+}

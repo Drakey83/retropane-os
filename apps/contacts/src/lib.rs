@@ -414,7 +414,7 @@ macro_rules! contacts_start {
             card_more: false,
             work: rp_pim::vcard::Card::new(),
             scratch: rp_pim::vcard::Scratch::new(),
-            io: io::Io::new(),
+            io: @with io::Io::new_in,
             recount: false,
             dec: rp_pim::jpeg::Decoder::new(),
             pic_buf: [0; 2048],
@@ -2597,6 +2597,11 @@ impl Program for Contacts {
             View::Edit(E::Website) => Some(Field::Link),
             _ => None,
         }
+    }
+
+    fn keyboard_next(&self) -> bool {
+        // A phone's own label: DONE moves on to its number (R410).
+        matches!(self.view, View::Edit(EditField::Label(_)))
     }
 
     fn suggestions(&self) -> [&[u8]; 3] {

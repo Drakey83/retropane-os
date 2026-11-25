@@ -1605,3 +1605,53 @@ fn the_map_key_shows_the_address_kept_found_once_and_never_stale() {
     c.keep(&cx);
     assert_eq!(kept(pim), Some((38_887_100, -77_094_700)), "picked: kept");
 }
+
+/// The import list reaches every file, a page at a time with the kit's
+/// MORE key (R408: it stopped at ten).
+#[test]
+fn the_import_list_reaches_every_file_by_its_pages() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.ask_import();
+    c.card_ask().expect("the card's list asked");
+    let mut list = std::string::String::new();
+    for k in 0..12 {
+        list += &std::format!("{k}|card{k}.vcf\n");
+    }
+    c.net_answer(true, list.as_bytes(), &cx);
+    if c.net_ask().is_some() {
+        c.net_answer(true, b"0|pc0.vcf\n", &cx);
+    }
+    draw(&mut c, &cx);
+    let rows = |c: &Contacts| c.io.rows_at[..c.io.n_at].to_vec();
+    let first = rows(&c);
+    assert_eq!(first.len(), 10, "nine files and MORE");
+    assert_eq!(first[9].1, u8::MAX);
+    tap_rect(&mut c, &cx, first[9].0);
+    draw(&mut c, &cx);
+    let second = rows(&c);
+    assert_eq!(second[0].1, 9, "the second page starts at the tenth");
+    assert_eq!(second.last().unwrap().1, u8::MAX, "MORE again");
+    let n_files = second.len() - 1;
+    assert_eq!(9 + n_files, c.io.n_rows, "every file on a page");
+    // The tenth chosen: the card's file 9.
+    tap_rect(&mut c, &cx, second[0].0);
+    let ask = c.card_ask().expect("the file asked");
+    assert_eq!(ask.arg.get(), b"9 vcf");
+}
+
+/// The keyboard's last key says NEXT on a phone's own label (DONE there
+/// moves on to its number and keeps nothing yet), DONE everywhere else
+/// (R410: the owner's first DONEs "didn't save").
+#[test]
+fn the_keyboard_says_next_where_done_moves_on() {
+    let mut c = Contacts::new();
+    c.view = View::Edit(EditField::Label(0));
+    assert!(c.keyboard_next());
+    for f in [EditField::First, EditField::Extra(0), EditField::Last] {
+        c.view = View::Edit(f);
+        assert!(!c.keyboard_next(), "{f:?}");
+    }
+}

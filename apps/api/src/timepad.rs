@@ -303,6 +303,14 @@ impl TimePad {
                 }
                 self.typed = 0;
             }
+            // DEL with the minutes empty (the hour typed moved on to them
+            // by itself): back over the colon into the hour, as a phone's
+            // time entry deletes the last digit typed whatever the field
+            // (R409: run today-0015's DEL after "4" seemed to do nothing).
+            31 if self.mode == Mode::Clock && self.part == 1 && self.b == 0 && self.typed == 0 => {
+                self.part = 0;
+                return self.press(31);
+            }
             31 => {
                 // Back a digit.
                 match (self.mode, self.part) {
@@ -311,11 +319,12 @@ impl TimePad {
                     (Mode::Clock, _) => self.b /= 10,
                     (Mode::Before, _) => self.a /= 10,
                 }
-                // (A first digit left that can take a second: waiting for it.)
+                // (A first digit left that can take a second: waiting for
+                // it; the minutes' first digit always can: 37, DEL, 5 is 35.)
                 self.typed = u8::from(
                     self.mode == Mode::Clock
-                        && self.part == 0
-                        && (self.a == 1 || (self.h24 && self.a <= 2)),
+                        && ((self.part == 0 && (self.a == 1 || (self.h24 && self.a <= 2)))
+                            || (self.part == 1 && self.b != 0)),
                 );
             }
             30 => self.digit(0),
@@ -603,6 +612,36 @@ mod tests {
             assert_eq!(TimePad::clock(Some(m), true).value(), u32::from(m));
             assert_eq!(TimePad::clock(Some(m), false).value(), u32::from(m));
         }
+    }
+
+    /// DEL takes back the last digit typed, over the colon too (R409).
+    #[test]
+    fn del_takes_back_the_last_digit_typed_across_the_colon() {
+        // 4, 3, 7 (4:37); DEL, 5: 4:35.
+        let mut p = TimePad::clock(Some(600), true);
+        tap(&mut p, 23);
+        assert_eq!(p.part, 1, "the hour moved on to the minutes");
+        tap(&mut p, 22);
+        tap(&mut p, 26);
+        assert_eq!(p.value() % 60, 37);
+        tap(&mut p, 31);
+        assert_eq!(p.value() % 60, 3);
+        tap(&mut p, 24);
+        assert_eq!(p.value() % 60, 35, "the digit after DEL appends");
+        // DEL, DEL: the minutes empty; DEL again takes the hour's 4.
+        tap(&mut p, 31);
+        tap(&mut p, 31);
+        assert_eq!((p.part, p.b), (1, 0));
+        tap(&mut p, 31);
+        assert_eq!((p.part, p.a), (0, 12), "back in the hour, nothing typed");
+        // 2: the hour typed again, the minutes next.
+        tap(&mut p, 21);
+        assert_eq!((p.part, p.a), (1, 2));
+        // Straight after the hour: DEL takes the hour back.
+        let mut p = TimePad::clock(Some(600), true);
+        tap(&mut p, 23);
+        tap(&mut p, 31);
+        assert_eq!((p.part, p.a), (0, 12));
     }
 
     #[test]

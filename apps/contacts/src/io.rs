@@ -78,8 +78,11 @@ struct PicJob {
     pic: Pic,
 }
 
-/// The files' rows a screen lists.
-const ROWS: usize = 10;
+/// The files' rows a page lists (MORE after them turns the page).
+const ROWS: usize = 9;
+/// The files kept from the card's and the PC's lists: every one each
+/// lists (40 a side, R408: the list stopped at ten).
+const LIST: usize = 80;
 /// Doubles found at most.
 const PAIRS: usize = 12;
 /// The pairs "Keep both" remembers (a `Kind::Data` record "apart").
@@ -90,12 +93,43 @@ pub const TOOLS_KEY: Rect = Rect::new(MARGIN + WIDE - 52, 44, 52, 40);
 const MERGE_KEY: Rect = Rect::new(MARGIN, 532, WIDE / 2 - 4, 52);
 const APART_KEY: Rect = Rect::new(MARGIN + WIDE / 2 + 4, 532, WIDE / 2 - 4, 52);
 
+/// The import and export state's one field list (`rp_hal_mem::in_place!`):
+/// [`Io::new`] and [`Io::new_in`].
+macro_rules! io_start {
+    ($($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Io {
+                rows: @each (From::Card, 0, Text::EMPTY),
+                page: 0,
+                n_rows: 0,
+                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 1],
+                n_at: 0,
+                tools_at: [(Rect::new(0, 0, 0, 0), Tool::Import); 6],
+                n_tools: 0,
+                want_card: None,
+                want_pc: None,
+                card_asked: None,
+                pc_asked: None,
+                chosen: Text::EMPTY,
+                export: None,
+                v4: false,
+                status: Text::EMPTY,
+                pairs: [(0, 0); PAIRS],
+                n_pairs: 0,
+                card_pics: [(0, Text::EMPTY); 8],
+                n_card_pics: 0,
+                job: None,
+        })
+    };
+}
+
 /// The tools', the files' and the merge screen's state.
 pub struct Io {
-    rows: [(From, u8, Text<40>); ROWS],
-    n_rows: usize,
-    rows_at: [(Rect, u8); ROWS],
-    n_at: usize,
+    rows: [(From, u8, Text<40>); LIST],
+    /// The page of the files shown.
+    page: usize,
+    pub(crate) n_rows: usize,
+    pub(crate) rows_at: [(Rect, u8); ROWS + 1],
+    pub(crate) n_at: usize,
     tools_at: [(Rect, Tool); 6],
     n_tools: usize,
     want_card: Option<Want>,
@@ -120,27 +154,13 @@ impl Io {
     /// Nothing under way.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            rows: [(From::Card, 0, Text::EMPTY); ROWS],
-            n_rows: 0,
-            rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS],
-            n_at: 0,
-            tools_at: [(Rect::new(0, 0, 0, 0), Tool::Import); 6],
-            n_tools: 0,
-            want_card: None,
-            want_pc: None,
-            card_asked: None,
-            pc_asked: None,
-            chosen: Text::EMPTY,
-            export: None,
-            v4: false,
-            status: Text::EMPTY,
-            pairs: [(0, 0); PAIRS],
-            n_pairs: 0,
-            card_pics: [(0, Text::EMPTY); 8],
-            n_card_pics: 0,
-            job: None,
-        }
+        io_start!(value)
+    }
+
+    /// [`Io::new`] made in its slot (its lists stay off the stack: the
+    /// stack rule, R408).
+    pub fn new_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        io_start!(slot,)
     }
 
     /// Whether the answer coming is the files' (the card's, or the PC's).
@@ -302,6 +322,7 @@ impl Contacts {
     /// The import's files asked for, as its key does (the previews).
     pub fn ask_import(&mut self) {
         self.io.n_rows = 0;
+        self.io.page = 0;
         self.io.want_card = Some(Want::List);
         self.io.want_pc = Some(Want::List);
         self.io.status = Text::of(b"Looking on the card and your PC...");
@@ -451,7 +472,7 @@ impl Contacts {
             b".vcf files on the card and your PC",
             tint::CONTACTS,
         ) + 8;
-        for k in 0..self.io.n_rows {
+        for k in kit::page_rows(self.io.n_rows, ROWS, self.io.page) {
             let (from, _, name) = self.io.rows[k];
             let r = Rect::new(MARGIN, y, WIDE, 46);
             kit::panel(f, cx, r);
@@ -476,6 +497,13 @@ impl Contacts {
                 },
             );
             self.io.rows_at[self.io.n_at] = (r, k as u8);
+            self.io.n_at += 1;
+            y += 50;
+        }
+        if self.io.n_rows > ROWS {
+            let r = Rect::new(MARGIN, y, WIDE, 46);
+            kit::more_key(f, cx, r, self.io.page, kit::pages(self.io.n_rows, ROWS));
+            self.io.rows_at[self.io.n_at] = (r, u8::MAX);
             self.io.n_at += 1;
             y += 50;
         }
@@ -543,6 +571,11 @@ impl Contacts {
                 else {
                     return Reply::Nothing;
                 };
+                // The MORE key: the next page (the first after the last).
+                if k == u8::MAX {
+                    self.io.page = (self.io.page + 1) % kit::pages(self.io.n_rows, ROWS);
+                    return Reply::Redraw;
+                }
                 let (from, n, name) = self.io.rows[usize::from(k)];
                 self.io.chosen = name;
                 match from {
@@ -694,7 +727,7 @@ impl Contacts {
             }) else {
                 continue;
             };
-            if self.io.n_rows < ROWS {
+            if self.io.n_rows < LIST {
                 self.io.rows[self.io.n_rows] = (from, n, Text::of(&line[bar + 1..]));
                 self.io.n_rows += 1;
             }

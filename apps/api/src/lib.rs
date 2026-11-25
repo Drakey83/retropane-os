@@ -441,6 +441,13 @@ pub trait Program {
     fn keyboard(&self) -> Option<Field> {
         None
     }
+    /// Whether the keyboard's last key moves on to another field (the
+    /// shell labels it NEXT) rather than finishing (DONE). R410: Contacts'
+    /// DONE on a phone's label moved to its number and kept nothing, so
+    /// the owner's first presses "didn't save".
+    fn keyboard_next(&self) -> bool {
+        false
+    }
     /// The keyboard strip's suggestions for the field being typed.
     fn suggestions(&self) -> [&[u8]; 3] {
         [&[], &[], &[]]

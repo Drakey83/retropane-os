@@ -98,7 +98,13 @@ pub mod fonts;
 // by nothing (BIG grew to 133 for the calculator's point, comma and minus,
 // R399; the GPU check caught Today's big text gone).
 const _: () = {
-    let fonts = [&fonts::UI, &fonts::LABEL, &fonts::BIG, &fonts::NUM, &fonts::TITLE];
+    let fonts = [
+        &fonts::UI,
+        &fonts::LABEL,
+        &fonts::BIG,
+        &fonts::NUM,
+        &fonts::TITLE,
+    ];
     let mut k = 0;
     while k < fonts.len() {
         assert!(fonts[k].glyphs.len() <= rp_mbx_render::GLYPHS);
@@ -106,6 +112,7 @@ const _: () = {
     }
 };
 pub mod kept;
+pub mod link;
 pub mod logpace;
 pub mod look;
 pub mod organiser;

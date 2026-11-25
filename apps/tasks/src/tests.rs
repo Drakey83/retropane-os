@@ -739,9 +739,8 @@ fn a_task_s_steps_are_added_ticked_and_go_with_it() {
     typed(&mut t, &cx, b"Pack for the trip today");
     draw(&mut t, &cx);
     let id = t.rows_at[0].1;
-    // Its actions shown (the centre on its row, the keyboard put away
-    // first): the line adds steps.
-    t.event(Event::Key(Key::SoftLeft), &cx);
+    // Its actions shown (the centre on its row; DONE put the keyboard
+    // away): the line adds steps.
     t.event(Event::Key(Key::Down), &cx);
     t.event(Event::Key(Key::Down), &cx);
     t.event(Event::Key(Key::Enter), &cx);
@@ -836,7 +835,6 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     t.show(View::List(None));
     draw(&mut t, &cx);
     typed(&mut t, &cx, b"Call the bank today");
-    t.event(Event::Key(Key::SoftLeft), &cx);
     draw(&mut t, &cx);
     let me = |t: &Tasks| *t.tasks.iter().flatten().next().unwrap();
     assert_eq!(me(&t).time, None);
@@ -908,7 +906,6 @@ fn a_touch_on_a_task_opens_its_time_keys() {
     t.show(View::List(None));
     draw(&mut t, &cx);
     typed(&mut t, &cx, b"Call the bank");
-    t.event(Event::Key(Key::SoftLeft), &cx);
     draw(&mut t, &cx);
     let id = t.tasks.iter().flatten().next().unwrap().id;
     assert_eq!(t.revealed, None);
@@ -1061,4 +1058,31 @@ fn the_done_log_keeps_the_newest_days() {
         log = Log::of(&b[..n]);
     }
     assert!(log.has(1039) && log.has(1008) && !log.has(1007));
+}
+
+/// The keyboard's DONE adds the task and puts the keyboard away; the Add
+/// softkey adds and keeps it up for the next (R409).
+#[test]
+fn done_adds_and_puts_the_keyboard_away_add_keeps_it() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(None));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"first");
+    assert_eq!(tasks(pim).len(), 1);
+    assert!(t.keyboard().is_none(), "DONE: the keyboard put away");
+    t.event(
+        Event::PenUp {
+            x: ADD_LINE.x + 20,
+            y: ADD_LINE.y + 10,
+        },
+        &cx,
+    );
+    for &c in b"second" {
+        t.event(Event::Char(c), &cx);
+    }
+    t.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(tasks(pim).len(), 2);
+    assert!(t.keyboard().is_some(), "Add: still typing");
 }

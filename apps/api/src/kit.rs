@@ -309,6 +309,48 @@ pub enum KeyState {
     On,
 }
 
+/// The rows of a list's page `page`, `rows` a page, of `n` (R408: every
+/// app's file list reaches every file the same way; Notes stopped at eight
+/// and Contacts and Calendar at ten).
+#[must_use]
+pub fn page_rows(n: usize, rows: usize, page: usize) -> core::ops::Range<usize> {
+    let first = (page * rows).min(n);
+    first..(first + rows).min(n)
+}
+
+/// The pages of `n` rows, `rows` a page (one at least).
+#[must_use]
+pub fn pages(n: usize, rows: usize) -> usize {
+    n.div_ceil(rows.max(1)).max(1)
+}
+
+/// A list's MORE key, the row after its page: "MORE", and which page of
+/// how many shows (from the last page it turns back to the first).
+pub fn more_key(f: &mut Frame, cx: &Ctx, r: Rect, page: usize, pages: usize) {
+    key(f, cx, r, KeyState::Rest);
+    let mut t = [0u8; 24];
+    let mut k = 0;
+    for &b in b"MORE   " {
+        t[k] = b;
+        k += 1;
+    }
+    for v in [page + 1, pages] {
+        if v >= 10 {
+            t[k] = b'0' + (v / 10 % 10) as u8;
+            k += 1;
+        }
+        t[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        if v == page + 1 {
+            for &b in b" OF " {
+                t[k] = b;
+                k += 1;
+            }
+        }
+    }
+    centred(f, r, r.y + r.h / 2 + 6, cx.fonts.label, TEXT, &t[..k]);
+}
+
 /// A row's colour bar: 4 px on its left edge.
 pub fn colour_bar(f: &mut Frame, r: Rect, c: Argb) {
     f.push(Cmd::Fill {
@@ -1070,5 +1112,31 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+}
+
+#[cfg(test)]
+mod pager_tests {
+    use super::{page_rows, pages};
+
+    #[test]
+    fn page_rows_cover_every_row_once() {
+        for n in 0..30 {
+            for rows in 1..10 {
+                let mut seen = 0;
+                for p in 0..pages(n, rows) {
+                    let r = page_rows(n, rows, p);
+                    assert_eq!(r.start, seen);
+                    assert!(r.len() <= rows);
+                    seen = r.end;
+                }
+                assert_eq!(seen, n);
+                assert!(
+                    page_rows(n, rows, pages(n, rows)).is_empty(),
+                    "past the last: none"
+                );
+            }
+        }
+        assert_eq!(pages(0, 8), 1, "an empty list is one page");
     }
 }

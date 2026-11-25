@@ -1774,6 +1774,36 @@ mod tests {
         assert!(src.contains(&["sent.is_some_and(Path::", "exists)"].concat()));
     }
 
+    /// The relay's script parses in Windows PowerShell (a script that
+    /// doesn't parse runs not at all: the relay was gone for a whole device
+    /// run twice, 6c23bd21 and R398), with the link's ping answered at once
+    /// and the cradle waited out (R406, run today-0015).
+    #[cfg(windows)]
+    #[test]
+    fn the_relay_script_parses_and_waits_out_the_cradle() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let p = std::path::Path::new("x");
+        let script = relay_script(&root, false, p, p, p);
+        assert!(script.contains("'PING'"));
+        assert!(script.contains("out of the cradle"));
+        let file = std::env::temp_dir().join(format!("rp-relay-parse-{}.ps1", std::process::id()));
+        std::fs::write(&file, &script).unwrap();
+        let check = format!(
+            "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e | ForEach-Object {{ $_.Message }}; exit $e.Count",
+            file.display()
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &check])
+            .output()
+            .expect("Windows PowerShell");
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            out.status.success(),
+            "the relay's script doesn't parse: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+
     /// The relay takes every frame number RainViewer's two hours give
     /// (R184 step 2: 13 frames; a one-digit check refused 10-12 and the
     /// newest frames showed dry, run today-0054), and keeps all of them.
@@ -2308,12 +2338,23 @@ function Reopen {{
     try {{ $sp.Dispose() }} catch {{ }}
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
-    $away = 0
-    for ($i = 0; $i -lt 240 -and $away -lt 30; $i++) {{
+    # Out of the cradle (the owner takes the X51v out mid-run and docks it
+    # again, run today-0015: the relay gave up after 15 s away, "PORT
+    # GONE", and no PC question was answered after): waited for as long as
+    # no port of the Axim shows, up to two hours. It ends only when the
+    # loader's own port is back (the image ended) or the image's port has
+    # refused to open for two minutes.
+    $refused = 0
+    for ($i = 0; $i -lt 14400 -and $refused -lt 240; $i++) {{
         Start-Sleep -Milliseconds 500
-        $d = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -notlike '*MI_*' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' }} | Select-Object -First 1
-        if (-not $d) {{ $away++; continue }}
-        $away = 0
+        $all = @(Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' }})
+        if ($all | Where-Object {{ $_.PNPDeviceID -like '*MI_*' }}) {{ 'LOADER BACK (its port)'; return $false }}
+        $d = $all | Select-Object -First 1
+        if (-not $d) {{
+            if ($i % 120 -eq 0) {{ "PORT AWAY $([int]($i / 2)) s (out of the cradle?)" }}
+            continue
+        }}
+        $refused++
         $p = [regex]::Match($d.Name, 'COM\d+').Value
         try {{
             $n = New-Object System.IO.Ports.SerialPort $p, 115200
@@ -2402,6 +2443,9 @@ while ($true) {{
     if ($line -eq 'RPL LOG' -or $line -like 'RPLOAD1*') {{ "LOADER BACK: $line"; break }}
     $w = $line.Split(' ')
     if ($w[0] -ne 'RPNET') {{ continue }}
+    # The device's link check (R406): answered at once and not logged
+    # (it comes every 1.5 s while nothing else is asked).
+    if ($w[1] -eq 'PING') {{ Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 200 0`n")); continue }}
     "ASKED $($w[1])"
     try {{
         switch ($w[1]) {{
@@ -2914,9 +2958,23 @@ fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), S
         // no station and no Station button): tried again, as a port not
         // there yet, until the wait ends.
         let refused = err.contains("UnauthorizedAccess") || err.contains("is denied");
+        // Found means the port opened ("RELAY on"), nothing less: run
+        // today-0015 (2026-11-24) listed COM3, then Windows said "The port
+        // 'COM3' does not exist" for the script's 5 s of retries, and that
+        // counted as found: the relay ended and no PC question was
+        // answered all run. Any open that failed is tried again.
+        let opened = text.contains("RELAY on");
         if refused {
             eprintln!("    net: the image's port is held; trying again");
-        } else if !text.contains("NOPORT") {
+        } else if !opened && !text.contains("NOPORT") {
+            eprintln!(
+                "    net: the image's port didn't open ({}); trying again",
+                err.lines()
+                    .next()
+                    .unwrap_or("no reason given")
+                    .trim()
+            );
+        } else if opened {
             eprintln!(
                 "    net: the relay found the image's port {} s after it started",
                 start.elapsed().as_secs()

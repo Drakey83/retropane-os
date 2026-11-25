@@ -139,7 +139,8 @@ pub mod asm {
 /// `&mut MaybeUninit<Type>` gives `&mut Type`; `in_place!(value Type {
 /// ... })` is the plain struct literal (for a `new` that returns the
 /// value, so one field list serves both). `field: @each value` fills an
-/// array field with `value` an element at a time. Every field is named, as in a
+/// array field with `value` an element at a time; `field: @with maker` makes
+/// a part in place with its own maker. Every field is named, as in a
 /// struct literal: a closure that is never called holds the same literal,
 /// so leaving a field out fails to compile.
 #[macro_export]
@@ -166,12 +167,25 @@ macro_rules! in_place {
     }};
     (@value $v:expr) => { $v };
     (@value $v:expr, each) => { [$v; _] };
+    (@value $v:expr, with) => {{
+        let mut m = core::mem::MaybeUninit::uninit();
+        $v(&mut m);
+        // SAFETY: `$v` is a maker in place, which writes every field.
+        unsafe { m.assume_init() }
+    }};
     (@write $field:ident, $v:expr) => {
         $field.write($v);
     };
     // `field: @each value`: an array, an element at a time (a repeat
     // expression is made whole on the stack first: the shell's 3.8 KB
     // alerts list was).
+    // `field: @with maker`: a part made in place by its own maker
+    // (`fn(&mut MaybeUninit<F>) -> &mut F`, itself an `in_place!`): a big
+    // part made whole first would be on the stack (Contacts' import list,
+    // R408).
+    (@write $field:ident, $v:expr, with) => {
+        $v($field);
+    };
     (@write $field:ident, $v:expr, each) => {
         for e in $crate::uninit_elems($field) {
             e.write($v);

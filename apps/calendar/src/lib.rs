@@ -665,7 +665,7 @@ macro_rules! calendar_start {
             drag: None,
             strip_at: None,
             ring_slices: [None; 4],
-            io: files::Io::new(),
+            io: @with files::Io::new_in,
             status_text: Text::EMPTY,
         })
     };

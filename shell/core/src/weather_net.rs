@@ -199,6 +199,13 @@ impl Shell {
         self.wants |= bit(a);
     }
 
+    /// Whether the question in flight is the open program's (its card
+    /// question then waits: one program, one answer at a time).
+    #[must_use]
+    pub fn program_asking(&self) -> bool {
+        self.asking == Some(Ask::Program)
+    }
+
     /// Whether `a` is wanted or on its way.
     #[must_use]
     pub fn wants(&self, a: Ask) -> bool {

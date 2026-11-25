@@ -2866,8 +2866,9 @@ impl Shell {
                 words[k][..n].copy_from_slice(&w[..n]);
                 lens[k] = n;
             }
-            p.keyboard()
+            (p.keyboard(), p.keyboard_next())
         };
+        let (typing, next) = typing;
         if typing.is_some() {
             let pressed = match self.pressed {
                 Some(Target::Cap(i)) => Some(i),
@@ -2883,7 +2884,7 @@ impl Shell {
                 pressed,
                 focus,
                 FOCUS,
-                b"DONE",
+                if next { b"NEXT" } else { b"DONE" },
             );
             for (k, w) in words.iter().enumerate() {
                 // The suggestion keys sit at a different index on the pad.

@@ -1909,6 +1909,13 @@ impl Program for Tasks {
                     self.typing = false;
                 } else {
                     self.add_typed(cx);
+                    // The keyboard's DONE puts it away, as its word says
+                    // (R409: run today-0015's DONE added the task and left
+                    // the keyboard up, so it seemed to do nothing); the Add
+                    // softkey keeps it up for the next task.
+                    if e == Event::Done {
+                        self.typing = false;
+                    }
                 }
                 Reply::Redraw
             }

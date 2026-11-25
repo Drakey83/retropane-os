@@ -250,73 +250,46 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
- 1. Today screen. Is the calendar panel on top with TODAY and, on the right
-    of that line, the tasks count (\"N TASKS DUE\")? (R374 pick A)
- 2. Contacts > three dots beside the search > Import. Pick kit-people.vcf
-    (the card). Did it say 4 people read, and offer \"Alan Kit\" twice as
-    one merge? Take Merge into one. (R369 1)
- 3. Import again: kit-people4.vcf (the card) and kit-outlook.vcf (the PC).
-    Do Grace Kit (birthday 12 Apr, no year) and Edsger Kit appear? (R369 1)
- 4. Open Ada Kit's card. Is her picture there (from the vCard), her Cabin
-    number, birthday with age, and the website? Edit, + Add a phone with a
-    label of your own, Done: kept? (R369 2, R226, R371)
- 5. Open Alan Kit's card and tap his round picture (his initials) at the
-    top left. The picture screen shows a grid of squares, each marked
-    CARD or PC. Does kit-photo.jpg (the first marked CARD) show as a
-    picture, and do your PC's pictures fill in their squares? Tap it: is
-    it in the round picture at the top, its name under Alan Kit? Tap USE
-    PICTURE: back on his card with that picture? (R397 pick A, R369 2,
-    R236, R241)
- 6. Open Zoe Muller's card, then Map. Does the map show a pin in Berlin?
-    Open Ada Kit's map too (Seattle). (R382, R381 map page)
- 7. Contacts: tap the key with three dots at the top right, beside the
-    search. The screen says \"Import and export\". Under EXPORT EVERYONE
-    tap \"Save to the card\" (it says \"Saved in the card's RetroPane
-    folder\"), then \"Save to your PC\" (\"Saved in Documents\\RetroPane
-    on your PC\"). Leave FORMAT at vCard 3.0. On the PC, open the folder
-    Documents\\RetroPane and double-click \"Contacts\" and today's date
-    (.vcf): Outlook or the Contacts app opens it. Are the people there,
-    with Ada Kit's picture? (R369 1, R370)
- 8. Calendar: tap Agenda in the row along the bottom, then CALENDARS at
-    the top right. Tap \"Import .ics\", then the row kit-calendar.ics
-    (marked CARD at its right). Tap \"Import .ics\" again, then
-    kit-outlook.ics (marked PC). Tap Back (left softkey), then Week along
-    the bottom. Is Kit stand-up on Monday and Wednesday at 8:00 AM (9:00 AM
-    New York time, shown in your Central time), and Kit review on
-    Wednesday the 25th at 4:00 PM (2:00 PM Seattle time)? (R369 3, R375)
- 9. Calendar: drag the week strip under the title left and right, then tap
-    a day in Month and back. Smooth, no flashes? (R381)
-10. Make an appointment 3 minutes from now with an alert \"at the start\".
-    Go back to Today and wait. Does the banner come up over the screen and
-    a soft chime sound (5%)? Snooze 5 MIN, then DISMISS when it returns.
-    (R245, R224, R373 banner, R302)
-11. Tasks: tap New (right softkey). Tap the line \"+ Add a task: Pay rent
-    fri 3pm !\" and type:  Kit task every weekday  then tap Add (right
-    softkey). Tap \"Kit task\" in the list: a TIME row opens under it. Tap
-    SET TIME, type a time a few minutes from now (4:37 PM is 4, 3, 7, PM),
-    tap Set (right softkey). Then tap the circle at the left of Kit task.
-    Does it move on to tomorrow, Wednesday, with its time kept? (R242,
-    R244, R231)
-12. Notes: tap New (right softkey): an empty note opens. Tap Menu (right
-    softkey), then IMPORT in the row that opens, then kit-note.md. Does
-    the note fill with its text and tick boxes? Write a few words on the
-    paper with the stylus (PEN is chosen at the bottom), slow circles and
-    fast words: does the ink follow the pen closely, thicker when slow?
-    Then Menu, EXPORT, MARKDOWN; and Menu, EXPORT, PNG. Does each say
-    \"SAVED IN RETROPANE ON THE CARD\"? (R378, R215, R216, R206, R380)
-13. Weather > Settings > Clock: switch to 24-hour. Do Calendar and Tasks show
-    14:00-style times? Switch back. (R383)
-14. Calculator: 12.5 x 4 =. One clear answer, nothing clipped? (R219, R229)
-15. App transitions: from Today tap Calendar, wait for it to open; then
-    from Calendar press Tasks; then Start > Contacts. Does each window grow
-    (out of what you touched, or over from the right edge) smoothly, with
-    no stutter, flash or wallpaper showing? (R395)
-16. Back to the loader from the Start menu. Done.
+Only what failed in run today-0015 or is new (the owner, 2026-11-24: never
+retest what passed unless a change could have broken it). Taking the X51v
+out of the cradle is fine: the PC link comes back when it is docked again.
 
-After the run Claude reads the card log for: the sound line (level 22),
-the wallpaper unpack time (R386), the frame times of steps 9 and 12 (R381,
-R378), the open: lines of step 15 beside motion-cost's prices (R395),
-the card files lines (R369 4) and any input ignored (R203).
+ 1. Contacts > three dots beside the search > Import. Do files marked CARD
+    and PC show within a few seconds (not stuck on \"Looking on the card
+    and your PC\")? Pick kit-outlook.vcf (PC): does Edsger Kit appear?
+    (R405, R406, R407; the list's paging is new, R408)
+ 2. Open Ada Kit's card, Edit, + Add a phone. Type a label of your own: the
+    keyboard's last key says NEXT. Tap it, type a number: the key says
+    DONE. Tap DONE: back on her card with the phone kept, first time?
+    (R410)
+ 3. Open Alan Kit's card and tap his round picture. Do the squares fill
+    with pictures within a few seconds (CARD and your PC's)? Tap
+    kit-photo.jpg: in the round picture at the top? Tap USE PICTURE: on
+    his card? (R397 pick A, R407)
+ 4. Open Zoe Muller's card, then Map. A pin in Berlin? (R382)
+ 5. Take the X51v out of the cradle for half a minute, put it back, wait
+    five seconds. Contacts > three dots > \"Save to your PC\": does it say
+    \"Saved in Documents\\RetroPane on your PC\"? (the cradle, R405, R406)
+ 6. Calendar > Agenda > CALENDARS > Import .ics: is kit-outlook.ics
+    (marked PC) there? Import it and kit-calendar.ics (CARD). Week: Kit
+    stand-up Monday and Wednesday at 8:00 AM, Kit review Wednesday the
+    25th at 4:00 PM? (R369 3, R375)
+ 7. Tasks: New, tap \"+ Add a task\", type  Kit task every weekday  and tap
+    the keyboard's DONE: is the task added and the keyboard gone? Tap Kit
+    task, SET TIME: type 4 then DEL: is the hour back to empty? Type a time
+    a few minutes from now, then DEL: is only the last digit gone? Type it
+    again and Set (right softkey). (R409)
+ 8. Notes: New, Menu, IMPORT. Is there a MORE key beside BACK (when the
+    card has more than eight text files)? Find kit-note.md and tap it: does
+    the note fill with its text and tick boxes? Write a few words with the
+    pen, then Menu, EXPORT, MARKDOWN and PNG: \"SAVED IN RETROPANE ON THE
+    CARD\" each? (R408, R378, R215)
+ 9. Back to the loader from the Start menu. Done.
+
+After the run Claude reads the card log for: the link's lines (no relay
+heard, up again after the cradle: R406), no \"no answer in 20000 ms\" while
+docked, the card files lines beside the PC's (R407), and the sound line
+(level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
