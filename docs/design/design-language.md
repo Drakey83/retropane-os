@@ -385,6 +385,30 @@ done this since about 2010; Windows Mobile did none of it.
   pictures at their size; a word is used where no mark is the convention.
 - State is a badge over a base icon (a check, a warning).
 
+## One way into every app's menu and settings (R412, the owner's ruling 2026-11-25)
+
+The owner picked design A (ui-preview `r412-menu-a-drop`) and the rest of
+the recommendations, "universal across all the apps". Survey and reasons:
+`xtask/src/menu_mockups.rs` (Windows Mobile's Menu softkey, Android's
+three dots, iOS's "...", Windows 11's See more).
+
+- **The three-dot key**: one kit glass key at the top right of every app
+  and every screen, `Rect(MARGIN + WIDE - 52, 44, 52, 40)` (where
+  Contacts' tools key is). Reached by the D-pad like any key.
+- **Its menu** drops under the key as a glass sheet of rows (a word and a
+  line under it): the screen's own actions first, then always
+  **Settings**, then **About**, last. The screen behind is dimmed; a tap
+  outside or Back closes it. The softkeys keep their Windows Mobile jobs.
+- Every app's old way in moves onto it: Contacts' bare dots, Notes' Menu
+  softkey, Calendar's CALENDARS word; Tasks and Calculator get one.
+- **Settings**: one kit page layout for every app (ui-preview
+  `r412-settings-page`): a large title, sections in spaced capitals, rows
+  of name, value and chevron, applied as they change (no Save).
+- **About**: the app's version and credits, the same layout.
+- **Lists** (R414): one kit kinetic list in every app, following the
+  stylus 1:1, flung and rubber-banded (the shell's motion.rs feel), moved
+  on the 2700G with only the newly shown rows drawn.
+
 ## What an app must not do
 
 - Draw its own title bar, softkey bar or keyboard.

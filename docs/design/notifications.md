@@ -85,6 +85,23 @@ colour never alone).
 | B. Strip (not picked, taken out) | 84 px: the words left, 5 MIN, 15 MIN and OPEN right, an X to dismiss | Covers least | Title cut sooner (about 210 px of it); a small X |
 | C. Bottom (not picked, taken out) | Card A over the bottom of the app, above the softkeys | Near the hand; the app's title stays in view | Covers the foot tabs, and the keyboard when it is up |
 
+## Alarms: Chime or Alarm per alert (R411, the owner's ruling 2026-11-25)
+
+The owner approved both screens as drawn (ui-preview `r411-alarm-pick`,
+`r411-alarm-ringing`; survey in `xtask/src/menu_mockups.rs`: Windows
+Mobile's repeat-the-sound setting, iOS and Android alarm-style reminders).
+
+- Every alert chooses **Chime once** or **As an alarm**, in Calendar,
+  Tasks and Contacts' birthdays alike. Each app's Settings holds its
+  default; any one alert may differ.
+- **As an alarm**: starts soft and rises over about 30 s, rings until
+  STOP or SNOOZE (5, 10 or 15 minutes), the notification light flashing;
+  after 5 minutes unanswered it stops by itself and says the alarm was
+  missed.
+- **Six tones**, synthesized by `rp_audio::chime` (no sound files, 0 bytes
+  stored), each played as it is tapped in the picker.
+- Test kits still ring at 5% volume.
+
 ## Build list
 
 | Item | Status | Code |
