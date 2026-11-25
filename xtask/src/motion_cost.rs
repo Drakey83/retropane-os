@@ -32,10 +32,44 @@ fn price(s: &rp_mbx_render::FrameStats) -> u32 {
         + px(s.px_convert, 32)
 }
 
+/// The same frame's damage composed by the 3D core instead (R414's route
+/// (a): the window's backdrop and its rows as two textures, blended in
+/// the tile buffer and dithered on output), priced from run LIM on the
+/// X51v (`docs/hw/2700g.md`, 16-bit target): ~16 us a render, each listed
+/// 8 x 16 tile 5.20 us bare, a textured layer 5.6 more, a translucent
+/// layer 5.18 more; the rows are a second, translucent *textured* layer,
+/// whose own texture fetch LIM didn't separate, so the price is a range:
+/// low 16.0 us a tile (the 5.18 taken to include it), high 21.6 (another
+/// 5.6 for it). Then amendment P's copy of the area between the screens
+/// (16-bit, 600 KiB in 5.0 ms: G20, ~61 Mpx/s). Microseconds, (low,
+/// high); not built, so a price, never a measurement.
+fn price_3d(frame: &Frame) -> (u32, u32) {
+    let mut tiles = std::collections::BTreeSet::new();
+    let mut px = 0u32;
+    for r in frame.dirty() {
+        px += u32::from(r.w) * u32::from(r.h);
+        for ty in r.y / 16..r.bottom().div_ceil(16) {
+            for tx in r.x / 8..r.right().div_ceil(8) {
+                tiles.insert((tx, ty));
+            }
+        }
+    }
+    if tiles.is_empty() {
+        return (0, 0);
+    }
+    let n = tiles.len() as u32;
+    let copy = px * 10 / 610;
+    (16 + n * 160 / 10 + copy, 16 + n * 216 / 10 + copy)
+}
+
 /// With `RP_MOTION_DETAIL` set, a frame's pixel work, one line (R414).
 fn detail(l: &rp_mbx_render::FrameStats, frame: &Frame) {
     if std::env::var("RP_MOTION_DETAIL").is_ok() {
-        let area: u32 = frame.dirty().iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
+        let area: u32 = frame
+            .dirty()
+            .iter()
+            .map(|r| u32::from(r.w) * u32::from(r.h))
+            .sum();
         println!(
             "      damage {} rects {area} px; bg {} px; copy {} blend {} text {} dither {} convert {}; blits {}",
             frame.dirty().len(),
@@ -191,9 +225,18 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
     }
     worst_moving = worst_moving.max(contacts_scroll(&wall)?);
     for (name, app) in [
-        ("tasks: a list of 40 dragged up 300 px and flung (R414)", 0u8),
-        ("notes: the home's 23 sheets dragged up 300 px and flung (R414)", 1),
-        ("calendar: the agenda's days dragged up 300 px and flung (R414)", 2),
+        (
+            "tasks: a list of 40 dragged up 300 px and flung (R414)",
+            0u8,
+        ),
+        (
+            "notes: the home's 23 sheets dragged up 300 px and flung (R414)",
+            1,
+        ),
+        (
+            "calendar: the agenda's days dragged up 300 px and flung (R414)",
+            2,
+        ),
     ] {
         worst_moving = worst_moving.max(list_scroll(&wall, name, app)?);
     }
@@ -358,7 +401,7 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
         gpu.draw(&frame);
         while !gpu.poll() {}
         detail(&gpu.last, &frame);
-        (price(&gpu.last), gpu.last.blits)
+        (price(&gpu.last), gpu.last.blits, price_3d(&frame))
     };
     for _ in 0..3 {
         shell.settle();
@@ -367,7 +410,10 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     let mut now = 1000u32;
     let mut frames = Vec::new();
     let mut steps = vec![Input::PenDown { x: 200, y: 500 }];
-    steps.extend((1..=10).map(|k| Input::PenMove { x: 200, y: 500 - k * 30 }));
+    steps.extend((1..=10).map(|k| Input::PenMove {
+        x: 200,
+        y: 500 - k * 30,
+    }));
     steps.push(Input::PenUp { x: 200, y: 200 });
     for e in steps {
         let _ = shell.input(e);
@@ -382,8 +428,8 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     }
     let line: Vec<String> = frames
         .iter()
-        .filter(|(us, _)| *us > 0)
-        .map(|(us, b)| format!("{:.1} ms/{b}", f64::from(*us) / 1000.0))
+        .filter(|(us, _, _)| *us > 0)
+        .map(|(us, b, _)| format!("{:.1} ms/{b}", f64::from(*us) / 1000.0))
         .collect();
     let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
     println!("contacts: the list dragged up 300 px and flung (R414):");
@@ -397,6 +443,7 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
             "OVER the 33 ms rule"
         }
     );
+    print_3d(&frames);
     Ok(worst)
 }
 
@@ -425,12 +472,18 @@ fn list_scroll(wall: &[u8], name: &str, app: u8) -> Result<u32, String> {
             match app {
                 0 => {
                     let due = (today as u32).to_le_bytes();
-                    let _ = s.put(Kind::Task, None, &[(tag::TITLE, title.as_bytes()), (tag::DUE, &due)]);
+                    let _ = s.put(
+                        Kind::Task,
+                        None,
+                        &[(tag::TITLE, title.as_bytes()), (tag::DUE, &due)],
+                    );
                 }
                 1 if k < 23 => {
-                    let text = format!("Kit note {k}
+                    let text = format!(
+                        "Kit note {k}
 A line of it
-Another");
+Another"
+                    );
                     let _ = s.put(Kind::Note, None, &[(tag::TEXT, text.as_bytes())]);
                 }
                 2 => {
@@ -472,7 +525,7 @@ Another");
         gpu.draw(&frame);
         while !gpu.poll() {}
         detail(&gpu.last, &frame);
-        (price(&gpu.last), gpu.last.blits)
+        (price(&gpu.last), gpu.last.blits, price_3d(&frame))
     };
     for _ in 0..3 {
         shell.settle();
@@ -481,7 +534,10 @@ Another");
     let mut now = 1000u32;
     let mut frames = Vec::new();
     let mut steps = vec![Input::PenDown { x: 200, y: 500 }];
-    steps.extend((1..=10).map(|k| Input::PenMove { x: 200, y: 500 - k * 30 }));
+    steps.extend((1..=10).map(|k| Input::PenMove {
+        x: 200,
+        y: 500 - k * 30,
+    }));
     steps.push(Input::PenUp { x: 200, y: 200 });
     for e in steps {
         let _ = shell.input(e);
@@ -494,10 +550,11 @@ Another");
         let _ = shell.tick(now);
         frames.push(draw(&mut shell, &mut gpu));
     }
-    let moving: Vec<&(u32, u32)> = frames.iter().filter(|(us, _)| *us > 1000).collect();
+    let moving: Vec<&(u32, u32, (u32, u32))> =
+        frames.iter().filter(|(us, _, _)| *us > 1000).collect();
     let line: Vec<String> = moving
         .iter()
-        .map(|(us, b)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
+        .map(|(us, b, _)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
         .collect();
     let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
     let median = {
@@ -506,7 +563,11 @@ Another");
         v.get(v.len() / 2).copied().unwrap_or(0)
     };
     println!("{name}:");
-    println!("    {} moving frames, priced ms/blits: {}", moving.len(), line.join(", "));
+    println!(
+        "    {} moving frames, priced ms/blits: {}",
+        moving.len(),
+        line.join(", ")
+    );
     println!(
         "    median {:.1} ms (~{} fps), worst {:.1} ms: {}",
         f64::from(median) / 1000.0,
@@ -518,5 +579,35 @@ Another");
             "OVER the 33 ms rule"
         }
     );
+    print_3d(&frames);
     Ok(worst)
+}
+
+/// The moving frames' 3D-core price ([`price_3d`]): median and worst, low
+/// and high.
+fn print_3d(frames: &[(u32, u32, (u32, u32))]) {
+    let mut lo: Vec<u32> = frames
+        .iter()
+        .filter(|f| f.0 > 1000)
+        .map(|f| f.2.0)
+        .collect();
+    let mut hi: Vec<u32> = frames
+        .iter()
+        .filter(|f| f.0 > 1000)
+        .map(|f| f.2.1)
+        .collect();
+    lo.sort_unstable();
+    hi.sort_unstable();
+    let mid = |v: &[u32]| v.get(v.len() / 2).copied().unwrap_or(0);
+    let ms = |us: u32| f64::from(us) / 1000.0;
+    let fps = |us: u32| 1_000_000u32.checked_div(us).unwrap_or(0);
+    println!(
+        "    3D core instead (priced from run LIM, not built): median {:.1}-{:.1} ms (~{}-{} fps), worst {:.1}-{:.1} ms",
+        ms(mid(&lo)),
+        ms(mid(&hi)),
+        fps(mid(&hi)),
+        fps(mid(&lo)),
+        ms(lo.last().copied().unwrap_or(0)),
+        ms(hi.last().copied().unwrap_or(0)),
+    );
 }
