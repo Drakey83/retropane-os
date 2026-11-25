@@ -239,7 +239,8 @@ void RP_EmitInit( void )
 {
 	rp_emit = gEngfuncs.Cvar_Get( "rp_emit", "0", 0, "ref_rp: 1 the TA's words into RAM, no pixels (step 1); 2 the world drawn by the 2700G (step 3)" );
 	rp_both_var = gEngfuncs.Cvar_Get( "rp_both", "0", 0, "ref_rp: 1 asks for a frame drawn both ways (the test's end shot), 2 once written" );
-	rp_gpu = gEngfuncs.Cvar_Get( "rp_gpu", "0", 0, "ref_rp: 1 while the 2700G draws the frames" );
+	gEngfuncs.Cvar_Get( "rp_bothn", "0", 0, "ref_rp: a frame drawn both ways kept as pair N (-rpbothevery), 0 the end shot's names" );
+	rp_gpu = gEngfuncs.Cvar_Get( "rp_gpu", "0", 0,"ref_rp: 1 while the 2700G draws the frames" );
 	rp_fan = gEngfuncs.Cvar_Get( "rp_fan", "1", 0, "ref_rp: 1 a model's fans as the TA's fans, 0 as strips" );
 	rp_fixed = gEngfuncs.Cvar_Get( "rp_fixed", "1", 0, "ref_rp: 1 vertices in integers, each worked once a frame (steps 4b, 4d); 0 the float path" );
 	if( gEngfuncs.Sys_CheckParm( "-rptex2plain" ))
@@ -6383,10 +6384,10 @@ static void RP_ChipShotTo( const char *path )
    blit makes it (`vid.screen` a pixel), where the test's end shot goes. */
 #define RP_SOFT_SHOT "/rp-xash/frame.565"
 
-static void RP_SoftShot( void )
+static void RP_SoftShotTo( const char *path )
 {
 	static uint16_t row[RP_GAME_W];
-	FILE *f = fopen( RP_SOFT_SHOT, "wb" );
+	FILE *f = fopen( path, "wb" );
 
 	if( !f )
 	{
@@ -6402,7 +6403,7 @@ static void RP_SoftShot( void )
 		fwrite( row, sizeof( row ), 1, f );
 	}
 	fclose( f );
-	fprintf( stderr, "rp-emit: the software renderer's picture of the frame drawn both ways, the last, written to %s\n", RP_SOFT_SHOT );
+	fprintf( stderr, "rp-emit: the software renderer's picture of the frame drawn both ways, the last, written to %s\n", path );
 }
 
 /* The frame's end (R_BlitScreen): its whole primitives to the 2700G. */
@@ -6455,8 +6456,28 @@ void RP_EmitSubmit( void )
 	}
 	if( rp_both )
 	{
-		RP_ChipShot();
-		RP_SoftShot();
+		/* R352 after run 373a (the owner's replayed play: walls and more
+		   flashing bright and back, wrong pictures; 652 of 657 renders the
+		   same as a redraw with the chip idle, so the chip draws what it is
+		   given): -rpbothevery numbers each pair (rp_bothn), the PC diffs
+		   the 2700G's picture against the software renderer's of the same
+		   view */
+		int n = (int)gEngfuncs.pfnGetCvarFloat( "rp_bothn" );
+
+		if( n > 0 )
+		{
+			char path[40];
+
+			snprintf( path, sizeof( path ), "/rp-xash/both-%d-gpu.565", n );
+			RP_ChipShotTo( path );
+			snprintf( path, sizeof( path ), "/rp-xash/both-%d-soft.565", n );
+			RP_SoftShotTo( path );
+		}
+		else
+		{
+			RP_ChipShot();
+			RP_SoftShotTo( RP_SOFT_SHOT );
+		}
 		rp_both = 0;
 		gEngfuncs.Cvar_SetValue( "rp_both", 2.0f );
 	}

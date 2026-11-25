@@ -697,6 +697,31 @@ static void RP_End( void )
 			fprintf( stderr, "rp-step: 4/5 The map plays.|Its frame rate is|below, new every|5 seconds. It does|not end by itself:|soft reset to stop.\n" );
 	}
 
+	/* -rpbothevery S (R352 after run 373a): every S seconds of play a
+	   frame drawn both ways, the 2700G's and the software renderer's
+	   pictures kept as a numbered pair (r_emit.c), for the PC to find the
+	   faces the chip was given wrong; at most 40 pairs */
+	if( state == 1 )
+	{
+		static uint     every, n;
+		static uint64_t next;
+		static int      read;
+
+		if( !read )
+		{
+			read = 1;
+			every = RP_Seconds( "-rpbothevery" );
+			next = now + (uint64_t)every * 1000000u;
+		}
+		if( every && n < 40 && now >= next && Cvar_VariableValue( "rp_both" ) != 1.0f )
+		{
+			n++;
+			Cvar_SetValue( "rp_bothn", (float)n );
+			Cvar_SetValue( "rp_both", 1.0f );
+			next = now + (uint64_t)every * 1000000u;
+		}
+	}
+
 	/* -rpmenu (R340, run 300: the game fell back to its menu, and there
 	   the 2700G's event bit 9 came about once a frame, 1,932 in under a
 	   minute, with a stall among them; no texture written, no model, no
