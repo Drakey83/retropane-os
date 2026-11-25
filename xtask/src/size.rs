@@ -618,9 +618,20 @@ pub const BUDGETS: &[Budget] = &[
     // 916 -> 920 KiB on 2026-11-25 (test image): the 2D renderer skips
     // what a later fill or panel's clear writes over (R414, Notes' paper):
     // 940,408 B plain measured, +2,424 over 916 KiB.
+    // 920 -> 928 KiB, the image area itself, on 2026-11-25 (test image):
+    // the apps' moving lists composed by the 3D core (R414 build step 4,
+    // docs/design/list-3d-compose.md): the compose (rows ring, tile kinds,
+    // the per-tile objects) and the 3D renderer's set-up and slot code
+    // this 2D-only image never linked, ~+24 KB with the scene's room kept
+    // for reuse. Cut first (ADR-0005 rule 8, cold code for size): the
+    // graphics service (control code), the touch calibration's fit, and
+    // the image's `main` (start-up and the loop's glue), map keeping and
+    // page building at size, ~-18 KB: 947,240 B measured (3.0 KB inside
+    // the area). Its look-check variant (+13.9 KB) was already past the
+    // area before this step (~954 KB): a follow-up.
     Budget {
         image: "rp-today",
-        max_load: 920 * 1024,
+        max_load: 928 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -630,8 +641,12 @@ pub const BUDGETS: &[Budget] = &[
         // renderer remembers the last frame's glass by key (48 of them,
         // 192 B) so moving glass is drawn in place, not rebuilt into the
         // background every frame (R414: a dragged list's frames 66 ->
-        // ~45 ms priced); 103,584 B measured.
-        max_zero: 102 * 1024,
+        // ~45 ms priced); 103,584 B measured. 109 KiB on 2026-11-25 (test
+        // image): the service's 3D state lent (R414 step 4: the scene, the
+        // texture blocks, the tile kinds and the compose's state, 7,528 B;
+        // the compose's ~50 KB of rows and keys are in the RAM pool);
+        // 111,128 B measured.
+        max_zero: 109 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -707,10 +722,14 @@ pub const BUDGETS: &[Budget] = &[
     // paper, two crossing fills a sheet over its binding, copied 2.1 and
     // blended 1.7 times its damage a frame), its pieces joined where they
     // share an edge: 201,456 B (196.7 KiB) measured, +3,280 over 198,176.
+    // Zeroed RAM 53 -> 55 KiB (2026-11-25, test image): the 3D state's
+    // tile kinds (the renderer's per-tile selection, 600 B) and the 3D
+    // compose's state (R414 step 3, ~400 B): 55,256 B measured; its load
+    // 3 KB smaller (the graphics service built for size, ADR-0005 rule 8).
     Budget {
         image: "rp-scene",
         max_load: 198 * 1024,
-        max_zero: 53 * 1024,
+        max_zero: 55 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),

@@ -276,7 +276,8 @@ out of the cradle is fine: the PC link comes back when it is docked again.
     the row? A sideways swipe on a task still ticks it? (R414, new; this
     kit still draws them with the 2D engine, priced Agenda ~33 a second,
     Tasks ~27, Notes ~23, Contacts ~22, so say how each feels; the 3D
-    core's compose, priced 30 or better for every list, isn't in it yet)
+    core's compose is built but stays off until an emulator mismatch is
+    fixed)
  6. Calendar, Tasks, Notes and Calculator: does each have the same three
     dots at the top right, its own menu ending in Settings and About? In
     a note, three dots > Export: are the formats there (the Menu softkey

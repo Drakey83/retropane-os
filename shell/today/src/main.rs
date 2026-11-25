@@ -2,6 +2,7 @@
 //! documentation): input, the tickless loop, the latency log.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
@@ -40,7 +41,7 @@ mod image {
     use rp_fat::AnyVolume;
     use rp_gfx::layer::{Layer, PlaneFormat};
     use rp_gfx::render::CpuRenderer;
-    use rp_graphics::{ClientId, Graphics, Handle, LayerState, Source, Step, Window};
+    use rp_graphics::{ClientId, Graphics, Handle, LayerState, Source, Step, ThreeD, Window};
     use rp_hal_mem::{load32_volatile, store32_volatile};
     use rp_hal_pxa27x::soc::irq;
     use rp_hal_pxa27x::{Mmio, cpu, pmu, rt};
@@ -105,6 +106,9 @@ mod image {
     // and an older build overflowed its stack (2026-10-17).
     static TWO_D: rt::Slot<Mbx2dRenderer<Mmio, Vram>> = rt::Slot::new();
     static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
+    /// The service's 3D state (~6 KiB): lent for the apps' moving lists,
+    /// composed by the 3D core (R414, `docs/design/list-3d-compose.md`).
+    static THREE_D: rt::Slot<ThreeD> = rt::Slot::new();
     static SHELL: rt::Slot<Shell> = rt::Slot::new();
     static FRAME: rt::Slot<Frame> = rt::Slot::new();
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
@@ -200,6 +204,13 @@ mod image {
     /// `LOOK WRONG`.
     const LOOK_CHECK: bool = option_env!("RP_TODAY_LOOK_CHECK").is_some();
 
+    /// The apps' moving lists composed by the 3D core (R414 steps 3-4,
+    /// `RP_TODAY_LIST_3D`): built and host-tested on both engine models,
+    /// but emu-apps' kit11 screen came out wrong in the emulator
+    /// (2026-11-25, 108,000 pixels, cause not yet found): off by default
+    /// until that is proven and fixed, the lists drawn by the 2D path.
+    const LIST_3D: bool = option_env!("RP_TODAY_LIST_3D").is_some();
+
     /// The profile (`RP_TODAY_PROFILE`, with the replay; R81 item 1, the
     /// owner's "measure first"): the performance monitor around each hot
     /// path ([`Zone`]), where its cycles go (work, waiting on data, full
@@ -294,7 +305,10 @@ mod image {
     /// Page `tab` drawn once by the CPU, band by band, into its layer in
     /// SDRAM (straight alpha) and out as ARGB4444 with the shipped dither
     /// (V3), then written into a new picture of the pages' client: the
-    /// picture and its draw list's key; the times logged.
+    /// picture and its draw list's key; the times logged. Built for size
+    /// (ADR-0005 rule 8): glue around the CPU renderer and the uploads,
+    /// once a page's list changes.
+    #[optimize(size)]
     fn build_page(
         gfx: &mut Graphics<'static, Mmio, Vram>,
         pc: ClientId,
@@ -745,6 +759,9 @@ mod image {
     /// go (a log line mid-read would send the card log's sector).
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
+    // Card reads and writes a step at a time (cold): built for size
+    // (ADR-0005 rule 8).
+    #[optimize(size)]
     fn kept_map_pass(
         shell: &mut rp_shell::Shell,
         kept: &mut KeptMap,
@@ -1611,6 +1628,11 @@ mod image {
         })
     }
 
+    // Built for size (ADR-0005 rule 8): the start-up (cold, once) and the
+    // loop's glue around the shell's frames and the renderers (each in
+    // its own crate, at its own level): 73 KB at opt-level 3, room for the
+    // 3D-composed lists (R414) inside the image area.
+    #[optimize(size)]
     fn main() -> ! {
         rt::init_mmu();
         // The image's start, for the start-to-screen time (the sheet's
@@ -1686,6 +1708,9 @@ mod image {
         let (trace_words, rest) = rest.split_at_mut(TRACE * 10);
         // The relay's answer (the dock's dev relay).
         let (net_words, rest) = rest.split_at_mut(NET_BUF / 4);
+        // The 3D compose of the apps' moving lists (R414): its strip, the
+        // rows ring's keys and classes, ~50 KB.
+        let (compose_words, rest) = rest.split_at_mut(rp_graphics::compose::WORDS);
         // The reminder's sound: the ring its samples go out through (DMA).
         let (ring_words, rest) = rest.split_at_mut(CHIME_RING / 4);
         // The shell's last two draw lists' keys (R191: a picture or an
@@ -1832,11 +1857,23 @@ mod image {
                 let _ = writeln!(RunLog, "probe: the engine didn't finish the 16-bit copy");
             }
         }
-        // The graphics service (ADR-0030) owns the engines from here; 2D
-        // only, so no 3D state is lent (ThreeD: ~5 KiB).
-        let Some(gfx) = GFX.put_with(|| Graphics::new(two_d, Pool::new(POOL), None)) else {
+        // The graphics service (ADR-0030) owns the engines from here; the
+        // 3D state is lent for the apps' moving lists (R414: the 3D core
+        // composes a list's window from its rows ring and the backdrop).
+        let three_d = if LIST_3D {
+            let Some(t) = THREE_D.put_in(ThreeD::new_in) else {
+                crash(format_args!("started twice"))
+            };
+            Some(t)
+        } else {
+            None
+        };
+        let Some(gfx) = GFX.put_with(|| Graphics::new(two_d, Pool::new(POOL), three_d)) else {
             crash(format_args!("started twice"))
         };
+        if LIST_3D && !gfx.lend_rows(compose_words) {
+            crash(format_args!("the 3D compose's RAM"))
+        }
         let mut gclock = TickClock {
             last: rt::ticks(),
             us: 0,
@@ -1848,6 +1885,8 @@ mod image {
         );
         // The comparison's frame after a depth switch: its time is logged.
         let mut compare_frame = false;
+        // The 3D compose's counts last logged: (frames skipped, composed).
+        let mut compose_seen = (0u32, 0u32);
         // The pictures unpacked once into the RAM pool (SDRAM outside the
         // image area, unused by this image): R129, the lean rule.
         let Some(pics) = PICS.put_in(|m| rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES))
@@ -5137,8 +5176,25 @@ mod image {
                         }
                         r
                     }
-                    _ => gfx.frame(frame, &mut gclock),
+                    _ => gfx.frame_moving(frame, &mut gclock),
                 });
+                // The 3D-composed lists (R414): a line when a list stops
+                // going by the 3D core, and every 256 frames it composed.
+                if let Some(st) = gfx.compose_stats()
+                    && (st.skipped != compose_seen.0 || st.frames >= compose_seen.1 + 256)
+                {
+                    compose_seen = (st.skipped, st.frames);
+                    let t = st.tiles;
+                    let _ = writeln!(
+                        RunLog,
+                        "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}, {} still; {} by 2D (last {:?})",
+                        st.frames,
+                        st.rows,
+                        st.still,
+                        st.skipped,
+                        st.why.map(|w| w as u8)
+                    );
+                }
                 // A frame refused draws nothing, yet the shell keeps its list
                 // as drawn (the base the next frame's changes, a return to
                 // Today's among them, are found against): the next frame is
