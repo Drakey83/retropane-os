@@ -273,9 +273,10 @@ out of the cradle is fine: the PC link comes back when it is docked again.
     people, Tasks' list, Notes' home, Calendar's Agenda, and an import
     list's files). Does each follow the pen, keep going after a flick and
     spring back at the ends, with no MORE key? Does a plain tap still open
-    the row? A sideways swipe on a task still ticks it? (R414, new; the
-    frame rate priced: Agenda ~33 a second, Tasks ~27, Notes ~23,
-    Contacts ~22, so say how each feels)
+    the row? A sideways swipe on a task still ticks it? (R414, new; this
+    kit still draws them with the 2D engine, priced Agenda ~33 a second,
+    Tasks ~27, Notes ~23, Contacts ~22, so say how each feels; the 3D
+    core's compose, priced 30 or better for every list, isn't in it yet)
  6. Calendar, Tasks, Notes and Calculator: does each have the same three
     dots at the top right, its own menu ending in Settings and About? In
     a note, three dots > Export: are the formats there (the Menu softkey
