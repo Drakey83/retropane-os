@@ -621,42 +621,52 @@ fn the_home_leads_with_the_pinned_sheet_and_its_tabs_filter() {
 
 #[test]
 fn every_note_is_within_reach_a_page_at_a_time() {
-    // The grid left out what did not fit, with no way to it but search.
+    // The grid left out what did not fit, with no way to it but search;
+    // then it turned pages. R414: one list the stylus moves, every sheet
+    // reached by dragging it up; the D-pad keeps its sheet in view.
     let pim = store();
     many(pim, 23);
     let cx = ctx(pim);
     let mut n = opened(19_723);
     let mut seen = [false; 23];
-    let mut pages = 0;
-    loop {
+    for _ in 0..40 {
         draw(&mut n, &cx);
         assert!(n.n_cards > 0);
         for &(_, place) in &n.cards[..n.n_cards] {
-            assert!(!seen[usize::from(place)], "note {place} on two pages");
             seen[usize::from(place)] = true;
         }
-        pages += 1;
-        // A drag up turns the page; the last page stays.
+        let before = n.home_scroll.offset();
         n.event(Event::PenDown { x: 240, y: 400 }, &cx);
-        if n.event(Event::PenUp { x: 240, y: 300 }, &cx) == Reply::Nothing {
+        n.event(Event::PenMove { x: 240, y: 350 }, &cx);
+        n.event(Event::PenMove { x: 240, y: 300 }, &cx);
+        n.event(Event::PenUp { x: 240, y: 300 }, &cx);
+        if n.home_scroll.offset() == before {
             break;
         }
     }
     assert!(seen.iter().all(|&s| s), "{seen:?}");
-    assert!(pages > 2);
-    // And back to the first, a drag down a page; the keys turn pages too.
-    for _ in 1..pages {
-        n.event(Event::PenDown { x: 240, y: 300 }, &cx);
-        assert_eq!(n.event(Event::PenUp { x: 240, y: 400 }, &cx), Reply::Redraw);
+    assert!(n.home_scroll.offset() > 0);
+    // Back to the top by dragging down.
+    for _ in 0..40 {
+        n.event(Event::PenDown { x: 240, y: 200 }, &cx);
+        n.event(Event::PenMove { x: 240, y: 300 }, &cx);
+        n.event(Event::PenMove { x: 240, y: 400 }, &cx);
+        n.event(Event::PenUp { x: 240, y: 400 }, &cx);
+        if n.home_scroll.offset() <= 0 {
+            break;
+        }
     }
-    assert_eq!(n.first, 0);
+    assert!(n.home_scroll.offset() <= 0);
+    // The D-pad to the last sheet: it is brought into view.
     draw(&mut n, &cx);
-    let page = n.next;
-    for _ in 0..=page {
+    for _ in 0..30 {
         n.event(Event::Key(Key::Down), &cx);
         draw(&mut n, &cx);
     }
-    assert_eq!((n.first, n.sel), (page, page));
+    assert_eq!(usize::from(n.sel), usize::from(n.next) - 1);
+    let (t, h) = n.home_at[usize::from(n.sel)];
+    let off = n.home_scroll.offset();
+    assert!(t >= off && t + i32::from(h) <= off + i32::from(n.home_view.h), "in view");
 }
 
 #[test]

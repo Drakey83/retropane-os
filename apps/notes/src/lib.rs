@@ -795,6 +795,11 @@ const FILE_ROWS: usize = 8;
 /// The Notes program.
 pub struct Notes {
     rows: [Option<Row>; 24],
+    /// The home's kinetic scroll, its window, and each sheet's place in it
+    /// (top from the list's top, height), by its place in the order (R414).
+    home_scroll: rp_app::scroll::List,
+    home_view: Rect,
+    home_at: [(i32, u16); 24],
     /// The note's tool and pen colour; the stroke being written; where the
     /// ink panel lies on screen; the checklist rows on screen; typing.
     tool: Tool,
@@ -1374,6 +1379,9 @@ macro_rules! notes_start {
             cards: [(Rect::new(0, 0, 0, 0), 0); 12],
             n_cards: 0,
             rows: [None; 24],
+            home_scroll: rp_app::scroll::List::new(),
+            home_view: Rect::new(0, 0, 0, 0),
+            home_at: [(0, 0); 24],
             seen: None,
             view: View::Home,
             ink: [None; kit::INK_LAYERS as usize],
@@ -1715,36 +1723,7 @@ impl Notes {
         self.first = 0;
         self.n_pages = 0;
         self.sel = 0;
-    }
-
-    /// The next page of the home, if there is one.
-    fn page_on(&mut self) -> bool {
-        let (_, no) = self.order();
-        if usize::from(self.next) >= no || self.next <= self.first {
-            return false;
-        }
-        if self.n_pages < self.pages.len() {
-            self.pages[self.n_pages] = self.first;
-            self.n_pages += 1;
-        }
-        self.first = self.next;
-        self.sel = self.first;
-        true
-    }
-
-    /// The page before, if there is one.
-    fn page_back(&mut self) -> bool {
-        if self.n_pages == 0 {
-            if self.first == 0 {
-                return false;
-            }
-            self.first = 0;
-        } else {
-            self.n_pages -= 1;
-            self.first = self.pages[self.n_pages];
-        }
-        self.sel = self.first;
-        true
+        self.home_scroll.top();
     }
 
     /// The miniature of note `id`'s ink: painted the first time a page
@@ -1863,8 +1842,21 @@ impl Notes {
             kit::text(f, field.x + 14, field.y + 25, cx.fonts.ui, TEXT, q);
         }
         let bottom = kit::FOOT.y - 6;
-        let mut y = SEARCH.y + SEARCH.h + 8;
-        let mut at = usize::from(self.first);
+        // One continuous list of sheets (R414: it turned pages), drawn at
+        // the list's offset and clipped to its window; sheets wholly
+        // outside it skipped.
+        let top = SEARCH.y + SEARCH.h + 8;
+        let view = Rect::new(0, top, W, bottom - top);
+        self.home_view = view;
+        let off = self.home_scroll.offset();
+        let outer = f.clip_now();
+        f.push(rp_app::Cmd::Clip {
+            r: view.intersect(&outer),
+        });
+        let shown = |y: i32, h: u16| y + i32::from(h) > i32::from(top) && y < i32::from(bottom) && y >= 0;
+        let mut y = top;
+        let mut at = 0usize;
+        let base = i32::from(top) - off;
         let focus = |f: &mut Frame, r: Rect| {
             f.push(rp_app::Cmd::Outline {
                 r: Rect::new(r.x - 2, r.y - 2, r.w + 4, r.h + 4),
@@ -1872,11 +1864,14 @@ impl Notes {
             });
         };
         // The pinned note leads the first page as a whole sheet.
-        if at == 0
-            && no > 0
+        if no > 0
             && let Some(note) = self.rows[usize::from(order[0])].filter(|n| n.pinned)
+            && {
+                self.home_at[0] = (0, 154);
+                shown(base, 154)
+            }
         {
-            let r = Rect::new(MARGIN, y, WIDE, 154);
+            let r = Rect::new(MARGIN, base as u16, WIDE, 154);
             let sheet = kit::keep(0xFFC8_C0AA);
             // Its binding in the note's colour, the sheet's rounded edge.
             kit::round_rect(
@@ -1938,38 +1933,38 @@ impl Notes {
             if self.keys && self.sel == 0 {
                 focus(f, r);
             }
-            self.card_hit(r, order[0]);
-            y += r.h + 8;
+            self.card_hit(r.intersect(&view), order[0]);
+        }
+        if no > 0 && self.rows[usize::from(order[0])].is_some_and(|n| n.pinned) {
+            y += 154 + 8;
             at = 1;
         }
-        // The rest, each on its own paper.
-        let mut col_y = [y, y];
+        // The rest, each on its own paper, two columns (tops from the
+        // list's top).
+        let mut col_y = [i32::from(y - top), i32::from(y - top)];
         let mut next = at;
         for (k, &place) in order[..no].iter().enumerate().skip(at) {
             let Some(note) = self.rows[usize::from(place)] else {
                 continue;
             };
             let c = usize::from(col_y[1] < col_y[0]);
-            let mut ink = note.has_ink();
-            let mut lines = note.lines[..note.n]
+            let ink = note.has_ink();
+            let lines = note.lines[..note.n]
                 .iter()
                 .filter(|l| !matches!(l, Line::Ink))
                 .count()
                 .min(3) as u16;
-            let mut h = 42 + lines * 22 + if ink { kit::INK_MINI.1 + 4 } else { 0 };
-            if col_y[c] + h > bottom {
-                // The page's last sheet is cut to the room left (its
-                // title and the lines that fit, its drawing on the note
-                // itself) rather than leave the room empty.
-                let room = bottom.saturating_sub(col_y[c]);
-                if room < 64 {
-                    break;
-                }
-                ink = false;
-                lines = lines.min((room - 42) / 22);
-                h = 42 + lines * 22;
+            let h = 42 + lines * 22 + if ink { kit::INK_MINI.1 + 4 } else { 0 };
+            if k < self.home_at.len() {
+                self.home_at[k] = (col_y[c], h);
             }
-            let r = Rect::new(MARGIN + c as u16 * 228, col_y[c], 220, h);
+            let sy = base + col_y[c];
+            col_y[c] += i32::from(h) + 8;
+            next = k + 1;
+            if !shown(sy, h) {
+                continue;
+            }
+            let r = Rect::new(MARGIN + c as u16 * 228, sy as u16, 220, h);
             let paper = paper_of(note.colour);
             kit::round_rect(f, cx, r, paper);
             // A fold of shade along the foot: a sheet, not a tile.
@@ -2021,10 +2016,11 @@ impl Notes {
             if self.keys && usize::from(self.sel) == k {
                 focus(f, r);
             }
-            self.card_hit(r, place);
-            col_y[c] += h + 8;
-            next = k + 1;
+            self.card_hit(r.intersect(&view), place);
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        let content = col_y[0].max(col_y[1]) + 8;
+        self.home_scroll.fit(content.clamp(0, 60_000) as u16, view.h);
         self.next = next as u8;
         if no == 0 {
             kit::centred(
@@ -3789,7 +3785,37 @@ impl Notes {
             // be able to long press ... on any of the notes, and delete
             // them"; Windows Mobile's tap-and-hold menu, ours one key on
             // the sheet itself).
+            // The sheets follow the stylus and fly on (R414); a drag is no
+            // hold.
+            (Event::PenMove { .. }, View::Home)
+                if self.home_scroll.event(e, self.home_view, cx.ms)
+                    == rp_app::scroll::Answer::Moved =>
+            {
+                self.hold = None;
+                if self.home_scroll.moving() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                }
+            }
+            (Event::Tick, View::Home) if self.home_scroll.moving() => {
+                let _ = self.home_scroll.event(e, self.home_view, cx.ms);
+                Reply::Animate
+            }
+            (Event::PenUp { .. }, View::Home)
+                if self.home_scroll.event(e, self.home_view, cx.ms)
+                    == rp_app::scroll::Answer::Moved =>
+            {
+                self.down_y = None;
+                self.hold = None;
+                if self.home_scroll.moving() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                }
+            }
             (Event::PenDown { x, y }, View::Home) => {
+                let _ = self.home_scroll.event(e, self.home_view, cx.ms);
                 self.down_y = Some(y);
                 self.hold = self.cards[..self.n_cards]
                     .iter()
@@ -3841,18 +3867,6 @@ impl Notes {
                 }
                 Reply::Redraw
             }
-            // A drag up or down turns the page.
-            (Event::PenUp { y, .. }, View::Home)
-                if self.down_y.is_some_and(|y0| y0.abs_diff(y) > 48) =>
-            {
-                let up = self.down_y.take().is_some_and(|y0| y < y0);
-                let turned = if up { self.page_on() } else { self.page_back() };
-                if turned {
-                    Reply::Redraw
-                } else {
-                    Reply::Nothing
-                }
-            }
             (Event::PenUp { x, y }, View::Home) if kit::FOOT.contains_point(x, y) => {
                 self.down_y = None;
                 if let Some(i) = (0..FILTERS.len())
@@ -3878,16 +3892,20 @@ impl Notes {
                 } else if k == Key::Down {
                     if self.sel + 1 < self.next {
                         self.sel += 1;
-                    } else if !self.page_on() {
+                    } else {
                         return Reply::Nothing;
                     }
-                } else if self.sel > self.first {
+                } else if self.sel > 0 {
                     self.sel -= 1;
-                } else if !self.page_back() {
+                } else {
                     // Nothing higher: the three-dot key (R412), then the
                     // shell's Start.
                     self.on_more = true;
                     self.keys = false;
+                }
+                // The chosen sheet brought into view (R414).
+                if let Some(&(t, h)) = self.home_at.get(usize::from(self.sel)) {
+                    self.home_scroll.show(t, i32::from(h), i32::from(self.home_view.h));
                 }
                 Reply::Redraw
             }
