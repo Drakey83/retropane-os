@@ -257,6 +257,49 @@ fn scan_hold(regs: &mut Mmio, frame: u32, last_us: u32, rows: u32) {
     });
 }
 
+/// R423 after run 375a (the owner: "it's not tearing, it's glitching";
+/// his glitch times fall on seconds the chip drew 0-6 frames, so the
+/// picture sat still on the screen most of each): the panel's own record.
+/// Rule 0: Dell and the textbook judge a picture from memory (every shot
+/// we took, all clean); the display's output signature (`DSIG`, R20's
+/// proven meter, `rp_drv_mbx_display::sig`: one value a refresh, holding
+/// for a still picture) judges what the panel was actually sent. While the
+/// core is idle and the screen untouched, a refresh whose signature
+/// differs from the still picture's is a glitch the panel showed; a sample
+/// of the screen's memory then says which: memory unchanged (the display
+/// read it wrong) or changed (something wrote it). The display's underrun
+/// flag (`DINTRS` bit 4) is counted (and cleared, Dell's way) each pump.
+/// Cost: two register reads a pump; a 600-word sample at a still's start
+/// and at a differing refresh.
+pub struct StillCounts {
+    /// Microseconds the picture was watched still.
+    still_us: u32,
+    stills: u32,
+    /// Refreshes differing from the still picture: memory unchanged, and
+    /// memory changed.
+    glitches: u32,
+    written: u32,
+    underruns: u32,
+    /// The first ones already logged.
+    said: u32,
+    /// The first few, for the log: (frame, ms into the still, still's
+    /// signature, the refresh's).
+    first: [(u32, u32, u32, u32); 8],
+}
+pub static STILL: rt::Global<StillCounts> = rt::Global::new(StillCounts {
+    still_us: 0,
+    stills: 0,
+    glitches: 0,
+    written: 0,
+    underruns: 0,
+    said: 0,
+    first: [(0, 0, 0, 0); 8],
+});
+/// A picture is still this long after the core went idle: the refresh
+/// in progress at the render's end mixes two pictures, the next is whole,
+/// and its signature is published once the one after begins (GC2DB).
+const STILL_AFTER_US: u32 = 40_000;
+
 /// The guard's stretch: the next scene's pages and room to spare.
 fn guard_pages(o: &Open) -> u32 {
     (o.pages_recent * 2 + PM_MARGIN).min(PM_PAGES)
@@ -1985,6 +2028,12 @@ struct Open {
     /// seconds after the open, then on (one run, both ways, the manager
     /// watched in each); `None`: as [`Self::overlap`] says from the start.
     overlap_from: Option<u32>,
+    /// R423's still watch ([`STILL`]): when the core went idle (ticks),
+    /// the still picture's signature, memory sample, start and last look
+    /// (ticks), the last signature read.
+    idle_t0: Option<u32>,
+    still: Option<(u32, u32, u32, u32)>,
+    last_sig: u32,
 }
 
 /// The 2700G as `rp_port`'s [`Screen`].
@@ -2595,6 +2644,19 @@ impl Chip {
                 "rp-gfx: R352 renders behind the scan: {behind} started behind it ({waited} waited, {wait_ms} ms in all, {late} gave up), {long} too long for a tear-free start"
             ));
         }
+        let st = STILL.with(|s| (s.stills, s.still_us / 1000, s.glitches, s.written, s.underruns, s.first));
+        if st.0 + st.4 > 0 {
+            (self.log)(format_args!(
+                "rp-gfx: R423 the panel while the picture held still: {} still pictures watched {} ms in all; {} refreshes sent other than the screen's memory, {} with the memory written meanwhile; display underruns {}",
+                st.0, st.1, st.2, st.3, st.4
+            ));
+            let said = STILL.with(|s| core::mem::replace(&mut s.said, st.2.min(8)));
+            for (f, ms, want, got) in st.5.iter().take(st.2.min(8) as usize).skip(said as usize) {
+                (self.log)(format_args!(
+                    "rp-gfx: R423 glitch at frame {f}, {ms} ms into the still picture: signature 0x{want:x}, the refresh 0x{got:x}"
+                ));
+            }
+        }
         let (mends, first) = RING_MENDS.with(|m| *m);
         if mends > 0 {
             let (f, p, l) = first.unwrap_or((0, 0, 0));
@@ -3189,6 +3251,7 @@ impl Open {
     /// The marks into the screen (the CPU's stores drained before the
     /// render starts).
     fn put_marks(&mut self) {
+        self.screen_written();
         for &(x, y) in &MARKS {
             let _ = store32_volatile(self.vram, Self::mark_at(x, y), MARK);
         }
@@ -3202,6 +3265,7 @@ impl Open {
         if us < 1_000_000 {
             return;
         }
+        self.screen_written();
         if self.curve.is_some() {
             self.draw_band(false);
             return;
@@ -3246,6 +3310,7 @@ impl Open {
         let Some(k) = self.curve.map(|v| if self.comparing { 0 } else { v.0 }) else {
             return;
         };
+        self.screen_written();
         let at = (PICK_H * W * 2) as usize;
         let Some(rows) = self.vram.get_mut(at..at + (PICK_ROWS * W * 2) as usize) else {
             return;
@@ -3296,6 +3361,88 @@ impl Open {
             }
         }
         h
+    }
+
+    /// R423's memory sample for the still watch: 600 words (every 16th
+    /// line, 15 a line), ~0.6 ms of bus reads.
+    fn still_sample(&self) -> u32 {
+        let mut h = 0x811C_9DC5u32;
+        for row in 0..H / 16 {
+            let y = row * 16 + row * 7 % 16;
+            for col in 0..15 {
+                let x = col * 32 + (row * 5 + col * 11) % 30;
+                let at = ((y * W + x) * 2) as usize & !3;
+                h = (h ^ load32_volatile(self.vram, at).unwrap_or(0)).wrapping_mul(0x0100_0193);
+            }
+        }
+        h
+    }
+
+    /// R423: the CPU wrote the screen (the bar, the marks): the still
+    /// picture starts again.
+    fn screen_written(&mut self) {
+        self.idle_t0 = None;
+        self.still = None;
+    }
+
+    /// R423's still watch, from the pump ([`STILL`]): no waiting, two
+    /// register reads, 32-bit sums only (the pump's interrupt).
+    fn watch_still(&mut self, regs: &mut Mmio, log: fn(Arguments<'_>)) {
+        use rp_drv_mbx_display::reg::DINTRS;
+        let ints = regs.read32(DINTRS);
+        if ints & GFX_UNDERRUN != 0 {
+            let _ = underrun_take(regs);
+            frame_ev(FrameKind::Underrun, self.pm_frame, ints, 0);
+            STILL.with(|s| s.underruns += 1);
+        }
+        if self.rendering.is_some() || self.pending.is_some() {
+            self.idle_t0 = None;
+            self.still = None;
+            return;
+        }
+        let now = rt::ticks();
+        let t0 = *self.idle_t0.get_or_insert(now);
+        let sig = regs.read32(rp_drv_mbx_display::sig::DSIG);
+        let fresh = sig != self.last_sig;
+        self.last_sig = sig;
+        match self.still {
+            None => {
+                if us_since(t0) >= STILL_AFTER_US {
+                    self.still = Some((sig, self.still_sample(), now, now));
+                    STILL.with(|s| s.stills += 1);
+                }
+            }
+            Some((want, h0, start, since)) => {
+                if fresh && sig != want {
+                    let ms = us_since(start) / 1000;
+                    if self.still_sample() == h0 {
+                        frame_ev(FrameKind::Glitch, self.pm_frame, want, sig);
+                        STILL.with(|s| {
+                            if let Some(f) = s.first.get_mut(s.glitches as usize) {
+                                *f = (self.pm_frame, ms, want, sig);
+                            }
+                            s.glitches += 1;
+                            if s.glitches == 1 {
+                                log(format_args!(
+                                    "rp-gfx: R423: the panel sent a picture other than the screen's memory at frame {} ({ms} ms into a still picture: signature 0x{want:x}, the refresh 0x{sig:x})",
+                                    self.pm_frame
+                                ));
+                            }
+                        });
+                    } else {
+                        // something wrote the screen: a new still picture
+                        STILL.with(|s| s.written += 1);
+                        self.still = None;
+                        self.idle_t0 = Some(now);
+                    }
+                }
+                // (32 bits of ticks: about 22 minutes of still time)
+                STILL.with(|s| s.still_us = s.still_us.wrapping_add(us_since(since)));
+                if let Some(st) = self.still.as_mut() {
+                    st.3 = now;
+                }
+            }
+        }
     }
 
     /// Bit k set: `MARKS[k]` no longer reads as the mark.
@@ -3699,6 +3846,9 @@ impl Screen for Chip {
             defer_t0: None,
             defer_us: None,
             pages_recent: 0,
+            idle_t0: None,
+            still: None,
+            last_sig: 0,
         });
         if let (Some(o), Some(regs)) = (self.open.as_ref(), self.regs.as_mut()) {
             pm_snap(Moment::SetUp, regs, o, 0, self.log);
@@ -4378,6 +4528,7 @@ impl Screen for Chip {
         if o.pending.is_some() {
             o.start_pending(regs);
         }
+        o.watch_still(regs, self.log);
     }
 
     fn look(&mut self, level: u8) -> bool {

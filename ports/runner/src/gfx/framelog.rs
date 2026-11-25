@@ -43,11 +43,17 @@ pub enum Kind {
     Mend = 9,
     /// R340: a texture write held for the render (a = the microseconds).
     Held = 10,
+    /// R423: a refresh the panel was sent other than the still picture in
+    /// the screen's memory (a = the still's signature, b = the refresh's).
+    Glitch = 11,
+    /// R423: the display's underrun flag found set (a = `DINTRS`).
+    Underrun = 12,
 }
 
 /// The file's header (`RPGFXF2\0`, then events kept, the ring's size);
-/// after the ring, the seconds block (`RPSECS1\0`, seconds kept, 0, then
-/// a record a second).
+/// after the ring, the seconds block (`RPSECS2\0`, seconds kept, 0, then
+/// a record a second; R423's `2`: the last word's high half holds the
+/// still watch's glitches and the display's underruns).
 const MAGIC: &[u8; 8] = b"RPGFXF2\0";
 const HEAD: usize = 16;
 /// R340 after run 367a (the owner saw 10-11 fps where no log reached: the
@@ -76,7 +82,7 @@ pub struct FrameLog {
     /// arms; seconds kept.
     sec_t0: Option<u32>,
     sec_first: u32,
-    sec: [u32; 8],
+    sec: [u32; 10],
     secs: u32,
 }
 
@@ -93,7 +99,7 @@ impl FrameLog {
             stop: u32::MAX,
             sec_t0: None,
             sec_first: 0,
-            sec: [0; 8],
+            sec: [0; 10],
             secs: 0,
         })
     }
@@ -114,7 +120,8 @@ impl FrameLog {
 
     /// The seconds block: `k` summed into its second; a second ended
     /// written as a record (renders | texture writes held and ring mends << 8 | the second since the first event << 16, the mean render us,
-    /// the mean TA us | the longest render ms << 16, the mean words).
+    /// the mean TA us | the longest render ms << 16, the mean words | R423's
+    /// glitches << 16 | underruns << 24).
     fn second(&mut self, k: Kind, ticks: u32, a: u32) {
         if self.sec_t0.is_none() {
             self.sec_first = ticks;
@@ -130,7 +137,7 @@ impl FrameLog {
                         | s[0].min(0xFF),
                     per(s[1], s[0]),
                     per(s[3], s[4]).min(0xFFFF) | (s[2] / 1000).min(0xFFFF) << 16,
-                    per(s[5], s[6]),
+                    per(s[5], s[6]).min(0xFFFF) | s[8].min(0xFF) << 16 | s[9].min(0xFF) << 24,
                 ];
                 let at = HEAD + (EVENTS + 1 + self.secs as usize) * 16;
                 for (i, v) in w.iter().enumerate() {
@@ -138,7 +145,7 @@ impl FrameLog {
                 }
             }
             self.secs = self.secs.saturating_add(1);
-            self.sec = [0; 8];
+            self.sec = [0; 10];
             // a long stall: the next second starts at this event
             let next = t0.wrapping_add(SEC_TICKS);
             self.sec_t0 = Some(if ticks.wrapping_sub(next) >= SEC_TICKS {
@@ -162,6 +169,8 @@ impl FrameLog {
                 self.sec[6] += 1;
             }
             Kind::Held | Kind::Mend => self.sec[7] += 1,
+            Kind::Glitch => self.sec[8] += 1,
+            Kind::Underrun => self.sec[9] += 1,
             _ => {}
         }
     }
@@ -180,7 +189,7 @@ impl FrameLog {
         self.mem[8..12].copy_from_slice(&n.to_le_bytes());
         let at = HEAD + EVENTS * 16;
         let kept = self.secs.min(SECS as u32);
-        self.mem[at..at + 8].copy_from_slice(b"RPSECS1\0");
+        self.mem[at..at + 8].copy_from_slice(b"RPSECS2\0");
         self.mem[at + 8..at + 12].copy_from_slice(&kept.to_le_bytes());
         self.mem[at + 12..at + 16].fill(0);
         &self.mem[..at + 16 + 16 * kept as usize]

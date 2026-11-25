@@ -722,6 +722,51 @@ static void RP_End( void )
 		}
 	}
 
+	/* -rpburstat a,b,... (R423 after run 375a: the owner's glitch times,
+	   lined up with the run's seconds record, fall on seconds the chip
+	   drew 0-6 frames; the 45 s bursts never landed there): a burst of 8
+	   frames' 2700G pictures at each listed second of play (at most 16),
+	   so the pictures are taken where he saw the glitches */
+	if( state == 1 )
+	{
+		static uint at[16];
+		static int  n = -1, next, left;
+
+		if( n < 0 )
+		{
+			char        list[96];
+			const char *p = list;
+
+			n = 0;
+			if( Sys_GetParmFromCmdLine( "-rpburstat", list ))
+			{
+				while( *p && n < 16 )
+				{
+					int s = Q_atoi( p );
+
+					if( s > 0 )
+						at[n++] = (uint)s;
+					p = Q_strchr( p, ',' );
+					if( !p )
+						break;
+					p++;
+				}
+				fprintf( stderr, "rp-burst: %d bursts of 8 pictures at the listed seconds of play (-rpburstat)\n", n );
+			}
+		}
+		if( !left && next < n && now - played_from >= (uint64_t)at[next] * 1000000u )
+		{
+			fprintf( stderr, "rp-burst: burst %d at %u s of play\n", next + 1, (uint)(( now - played_from ) / 1000000u ));
+			next++;
+			left = 8;
+		}
+		if( left )
+		{
+			left--;
+			Cvar_SetValue( "rp_shot", 1.0f );
+		}
+	}
+
 	/* -rpmenu (R340, run 300: the game fell back to its menu, and there
 	   the 2700G's event bit 9 came about once a frame, 1,932 in under a
 	   minute, with a stall among them; no texture written, no model, no
