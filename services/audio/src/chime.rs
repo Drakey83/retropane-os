@@ -43,6 +43,38 @@ pub const REMINDER: [Note; 2] = [
     },
 ];
 
+/// A note's slot left empty (a tone of fewer than four notes): never
+/// sounds.
+const REST: Note = Note {
+    hz: 1000,
+    at_ms: 0,
+    ms: 0,
+};
+
+const fn n(hz: u32, at_ms: u32, ms: u32) -> Note {
+    Note { hz, at_ms, ms }
+}
+
+/// The six tones an alert may ring with (R411, docs/design/notifications.md
+/// "Alarms"), in `rp_app::menu::TONE_NAMES`' order. Phones and Windows
+/// Mobile ship each tone as a recorded file (tens of KB each); these are
+/// made as they play from four notes at most, 0 bytes kept, every note in
+/// the speaker's loud band (1.3-2.1 kHz, docs/hw/audio.md).
+pub const TONES: [[Note; 4]; 6] = [
+    // Glass chime: the reminder's rising fourth.
+    [REMINDER[0], REMINDER[1], REST, REST],
+    // Morning bells: a falling peal, C7 G6 E6 then C7 again.
+    [n(2093, 0, 360), n(1568, 180, 360), n(1319, 360, 360), n(2093, 560, 520)],
+    // Soft marimba: E6 G6 C7, quick and round.
+    [n(1319, 0, 180), n(1568, 140, 180), n(2093, 280, 320), REST],
+    // Rising pulse: four steps up to C7.
+    [n(1568, 0, 120), n(1760, 180, 120), n(1976, 360, 120), n(2093, 540, 300)],
+    // Old phone: a bell's trill.
+    [n(1760, 0, 90), n(2093, 100, 90), n(1760, 200, 90), n(2093, 300, 120)],
+    // Classic beep: three pips.
+    [n(2093, 0, 120), n(2093, 220, 120), n(2093, 440, 160), REST],
+];
+
 /// The rise, ms.
 const ATTACK_MS: u32 = 4;
 /// The fade at a note's end, ms.
@@ -181,6 +213,18 @@ mod tests {
         assert!(peak(ms(15), ms(25)) > peak(ms(135), ms(145)) * 3 / 2);
         assert!(v.iter().all(|x| x.abs() <= 32767));
         assert!(peak(0, v.len()) > 10_000, "loud enough");
+    }
+
+    #[test]
+    fn every_tone_starts_and_ends_at_silence_and_never_clips() {
+        for (k, t) in TONES.iter().enumerate() {
+            let c = Chime::new(t, 44_100, 14_000);
+            assert!(c.frames() > 44_100 / 4, "tone {k} lasts");
+            let v: std::vec::Vec<i32> = c.map(|f| i32::from(f as u16 as i16)).collect();
+            assert_eq!(v[0], 0, "tone {k}");
+            assert!(v.last().unwrap().abs() < 300, "tone {k}");
+            assert!(v.iter().any(|x| x.abs() > 8_000), "tone {k} heard");
+        }
     }
 
     #[test]

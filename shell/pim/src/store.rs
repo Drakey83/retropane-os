@@ -197,6 +197,14 @@ pub mod tag {
     /// address so its map's pin shows with no connection; dropped when
     /// the address changes (contacts-rule0.md "Where they are").
     pub const GEO: u8 = 70;
+
+    // R411's (80-81): how an alert rings (docs/design/notifications.md
+    // "Alarms"). Absent: the app's default from its Settings.
+    /// Appointment or task: 0 a chime once, 1 an alarm (rising, until
+    /// STOP or a snooze, missed after 5 minutes).
+    pub const RING: u8 = 80;
+    /// Appointment or task: its tone, 0-5 (`rp_audio::chime::TONES`).
+    pub const TONE: u8 = 81;
 }
 
 /// A record as stored: read-only.

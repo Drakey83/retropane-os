@@ -25,6 +25,7 @@
 pub mod aurora;
 pub mod clock;
 pub mod kit;
+pub mod menu;
 pub mod timepad;
 
 pub use rp_draw::pics::{Pic, Pics};
