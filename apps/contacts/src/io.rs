@@ -293,15 +293,9 @@ fn doubles(store: &Store<'_>, out: &mut [(u32, u32); PAIRS]) -> usize {
 impl Contacts {
     // ---- The tools ---------------------------------------------------
 
-    /// The list's key that opens the tools: three dots on an Aero key.
+    /// The list's three-dot key: the kit's, the same in every app (R412).
     pub(crate) fn tools_key(&self, f: &mut Frame, cx: &Ctx) {
-        kit::key(f, cx, TOOLS_KEY, kit::KeyState::Rest);
-        for k in 0..3u16 {
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(TOOLS_KEY.x + 16 + k * 8, TOOLS_KEY.y + 18, 4, 4),
-                color: TEXT,
-            });
-        }
+        self.menu.key(f, cx);
     }
 
     /// The tools opened: the doubles counted afresh.

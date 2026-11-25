@@ -6,6 +6,7 @@ extern crate std;
 
 use super::tests::{ctx, draw, store, stroke};
 use super::*;
+use super::tests::soft_right;
 use rp_pim::store::Store;
 use std::vec::Vec;
 
@@ -111,7 +112,7 @@ fn typing_goes_on_past_two_thousand_bytes_in_the_app() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     n.event(
@@ -183,7 +184,7 @@ fn ink_text_and_lists_go_in_any_order_each_stroke_in_its_block() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     let (ix, iy) = INK_AT;
@@ -801,7 +802,7 @@ fn the_app_imports_into_the_note_and_takes_a_damaged_file_back_out() {
     n.show(View::Note(0));
     draw(&mut n, &cx);
     // The menu's IMPORT lists the folder; a .txt among others is offered.
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     let r = menu_key(4, 6);
     n.event(
         Event::PenUp {
@@ -1055,7 +1056,7 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     let mut n = opened(19_723);
     n.show(View::Note(0));
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     let r = menu_key(4, 6);
     n.event(
         Event::PenUp {
@@ -1088,7 +1089,7 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     assert_eq!(ask.arg.get(), b"8 txt 0");
     // The pages wrap.
     n.job = Job::None;
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     n.event(
         Event::PenUp {
             x: r.x + 9,

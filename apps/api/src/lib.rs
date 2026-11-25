@@ -498,6 +498,11 @@ pub trait Program {
         let _ = out;
         0
     }
+    /// A tone to play now (its index in `rp_audio::chime::TONES`: a
+    /// Settings page's Sound row tapped, R411 "tap to hear"), taken.
+    fn sound(&mut self) -> Option<u8> {
+        None
+    }
     /// The keyboard strip's suggestions for the field being typed.
     fn suggestions(&self) -> [&[u8]; 3] {
         [&[], &[], &[]]

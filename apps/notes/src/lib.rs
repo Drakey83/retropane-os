@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, TEXT, tint};
+use rp_app::menu::{self, Menu, Setting};
 use rp_app::{
     Argb, Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, W, WIDE,
 };
@@ -716,7 +717,7 @@ enum Tool {
 }
 
 /// The home's search field, and its filters (the foot's tabs).
-const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE, 36);
+const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE - 60, 36);
 const FILTERS: [&[u8]; 4] = [b"All", b"Pinned", b"Lists", b"Ink"];
 /// Ink on paper: the same in both looks.
 const INK: Argb = kit::keep(0xFF20_2A38);
@@ -770,6 +771,14 @@ const REDO_ROOM: usize = 1200;
 /// the home offers Delete.
 const HOLD_TICKS: u8 = 16;
 const PAPER: Rect = Rect::new(8, 40, W - 16, 404);
+
+/// Notes' settings (R412's one page).
+const SETTINGS: [Setting; 1] = [Setting {
+    section: b"NEW NOTES",
+    word: b"Paper",
+    options: &[b"Ruled", b"Plain", b"Grid"],
+    tone: false,
+}];
 /// The ink panel's size (the store's coordinates).
 const INK_W: u16 = kit::INK_SHEET.0;
 const INK_H: u16 = kit::INK_SHEET.1;
@@ -839,6 +848,17 @@ pub struct Notes {
     /// The D-pad's target in an open note (R203): its tools, colours,
     /// sizes and tick boxes, or the menu's keys.
     focus: kit::Focus,
+    /// The three-dot menu (R412: Notes' Menu softkey moved onto it), the
+    /// Settings or About page shown over the view, the settings
+    /// ([`SETTINGS`], read once), their rows, the D-pad's row on the page,
+    /// and the D-pad on the key (the home screen's).
+    more: Menu,
+    page: Option<menu::Pick>,
+    prefs: [u8; SETTINGS.len()],
+    prefs_read: bool,
+    set_rows: [Rect; SETTINGS.len()],
+    set_focus: Option<usize>,
+    on_more: bool,
     keys: bool,
     down_y: Option<u16>,
     menu: bool,
@@ -1340,6 +1360,13 @@ macro_rules! notes_start {
             redo_n: 0,
             redo_of: None,
             focus: kit::Focus::default(),
+            more: Menu::new(),
+            page: None,
+            prefs: [0; SETTINGS.len()],
+            prefs_read: false,
+            set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            set_focus: None,
+            on_more: false,
             keys: false,
             down_y: None,
             menu: false,
@@ -2868,11 +2895,17 @@ impl Notes {
         let mut guard = cell.try_borrow_mut().ok()?;
         let store = guard.as_mut()?;
         let colour = 1u32.to_le_bytes();
+        // The paper chosen in Settings (R412).
+        let paper = u32::from(self.prefs[0]).to_le_bytes();
         let id = store
             .put(
                 Kind::Note,
                 None,
-                &[(tag::TEXT, &[INK_LINE]), (tag::COLOUR, &colour)],
+                &[
+                    (tag::TEXT, &[INK_LINE]),
+                    (tag::COLOUR, &colour),
+                    (tag::PAPER, if self.prefs[0] == 0 { &[] } else { &paper }),
+                ],
             )
             .ok()?;
         self.opened();
@@ -3316,7 +3349,8 @@ impl Program for Notes {
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
             View::Home => ("Back", "New"),
-            View::Note(_) => ("Back", "Menu"),
+            _ if self.page.is_some() => ("Back", ""),
+            View::Note(_) => ("Back", ""),
         }
     }
 
@@ -3335,6 +3369,37 @@ impl Program for Notes {
             }
         }
         self.paint(cx);
+        if !self.prefs_read {
+            self.prefs_read = true;
+            menu::load(cx, b"Notes", &mut self.prefs);
+        }
+        match self.page {
+            Some(menu::Pick::About) => {
+                return menu::about(
+                    f,
+                    cx,
+                    b"Notes",
+                    tint::NOTES,
+                    &[
+                        b"Notes, version 2 (notes-rule0.md)",
+                        b"Ink kept as strokes; export as text, Markdown, SVG, PNG",
+                    ],
+                );
+            }
+            Some(_) => {
+                return menu::settings_page(
+                    f,
+                    cx,
+                    b"Notes",
+                    tint::NOTES,
+                    &SETTINGS,
+                    &self.prefs,
+                    self.set_focus,
+                    &mut self.set_rows,
+                );
+            }
+            None => {}
+        }
         match self.view {
             View::Home => self.home(f, cx),
             View::Note(i) => {
@@ -3343,9 +3408,52 @@ impl Program for Notes {
                 self.focus.ring(f, t[..n].iter().copied());
             }
         }
+        if !self.typing {
+            self.more.key(f, cx);
+            if self.on_more && !self.more.is_open() {
+                f.push(rp_app::Cmd::Outline {
+                    r: menu::MORE,
+                    color: kit::FOCUS,
+                });
+            }
+            let mut pin = [0u8; 24];
+            let actions = self.more_actions(&mut pin);
+            self.more.draw(f, cx, &actions[..self.n_more_actions()], b"Notes");
+        }
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        if self.page.is_some() {
+            return self.settings_event(e, cx);
+        }
+        if !self.typing {
+            // The home screen's D-pad: up from the first card reaches the
+            // key, down goes back, the centre opens it.
+            if self.on_more && !self.more.is_open() {
+                match e {
+                    Event::Key(Key::Enter) => {
+                        self.more.open();
+                        return Reply::Redraw;
+                    }
+                    Event::Key(Key::Down) => {
+                        self.on_more = false;
+                        return Reply::Redraw;
+                    }
+                    Event::Key(Key::Up) => {
+                        self.on_more = false;
+                        self.keys = false;
+                        return Reply::Redraw;
+                    }
+                    _ => self.on_more = false,
+                }
+            }
+            match self.more.event(e) {
+                menu::Answer::Not => {}
+                menu::Answer::Nothing => return Reply::Nothing,
+                menu::Answer::Redraw => return Reply::Redraw,
+                menu::Answer::Picked(p) => return self.picked(p, cx),
+            }
+        }
         let id = self.open_id();
         // The stylus takes over from the D-pad (the centre key's tap is
         // a lift only).
@@ -3359,7 +3467,11 @@ impl Program for Notes {
         // but the softkeys.
         if let (Event::Key(k), View::Note(_)) = (e, self.view) {
             let (t, n) = self.note_targets();
-            if self.focus.step(k, t[..n].iter().copied()) {
+            // The first arrow lands on the writing tools, not the
+            // three-dot key above the paper (up from them reaches it).
+            let first = self.focus.rect().is_none();
+            let walk = t[..n].iter().copied().filter(|&r| !(first && r == menu::MORE));
+            if self.focus.step(k, walk) {
                 return Reply::Redraw;
             }
             if k == Key::Enter
@@ -3586,13 +3698,7 @@ impl Notes {
                 }
                 Reply::Redraw
             }
-            (Event::Key(Key::SoftRight), View::Note(_)) => {
-                self.menu = !self.menu;
-                self.menu_row = 0;
-                self.confirm_delete = false;
-                self.focus.clear();
-                Reply::Redraw
-            }
+            (Event::Key(Key::SoftRight), View::Note(_)) => Reply::Nothing,
             // A file to import, from the list over the paper.
             (Event::PenUp { x, y }, View::Note(_))
                 if self.menu
@@ -3778,9 +3884,10 @@ impl Notes {
                 } else if self.sel > self.first {
                     self.sel -= 1;
                 } else if !self.page_back() {
-                    // Nothing higher: the shell takes the arrow (Start).
+                    // Nothing higher: the three-dot key (R412), then the
+                    // shell's Start.
+                    self.on_more = true;
                     self.keys = false;
-                    return Reply::Nothing;
                 }
                 Reply::Redraw
             }
@@ -3993,6 +4100,9 @@ impl Notes {
                 n += 1;
             }
         };
+        if !self.typing {
+            add(menu::MORE);
+        }
         if self.menu {
             let k = match self.menu_row {
                 1 => 4,
@@ -4017,6 +4127,103 @@ impl Notes {
             }
         }
         (t, n)
+    }
+}
+
+impl Notes {
+    /// The three-dot menu's actions for the screen up (R412): a note's
+    /// (what its Menu softkey's strip held), none on the home screen.
+    fn more_actions<'a>(&self, pin: &'a mut [u8; 24]) -> [menu::Action<'a>; 6] {
+        let none = menu::Action::new(b"", b"");
+        let row = match self.view {
+            View::Note(i) => self.rows.get(usize::from(i)).copied().flatten(),
+            View::Home => None,
+        };
+        let Some(row) = row else {
+            return [none; 6];
+        };
+        let p: &[u8] = if row.pinned { b"Unpin" } else { b"Pin" };
+        pin[..p.len()].copy_from_slice(p);
+        let paper: &'static [u8] = [&b"Ruled paper"[..], b"Plain paper", b"Grid paper"]
+            [usize::from(row.paper).min(2)];
+        [
+            menu::Action::new(&pin[..p.len()], b"keep it first in the list"),
+            menu::Action::new(b"Color", b"the next of eight"),
+            menu::Action::new(b"Paper", paper),
+            menu::Action::new(b"Export", b"text, Markdown, SVG or PNG to the card"),
+            menu::Action::new(b"Import", b"a text file from the card"),
+            menu::Action::new(b"Delete", b"asks once more"),
+        ]
+    }
+
+    fn n_more_actions(&self) -> usize {
+        if matches!(self.view, View::Note(_)) { 6 } else { 0 }
+    }
+
+    /// A pick in the three-dot menu: a note's action as its strip's key
+    /// did it (Export and Import go on to the strip's next row), or a page.
+    fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
+        match p {
+            menu::Pick::Action(k) => {
+                self.menu = true;
+                self.menu_row = 0;
+                self.confirm_delete = false;
+                if k == 5 {
+                    // Delete asks: the strip's DELETE? confirms it.
+                    self.confirm_delete = true;
+                    return Reply::Redraw;
+                }
+                let r = menu_key(u16::from(k), 6);
+                let id = self.open_id();
+                let reply = self.event_in(
+                    Event::PenUp {
+                        x: r.x + r.w / 2,
+                        y: r.y + r.h / 2,
+                    },
+                    cx,
+                    id,
+                );
+                if k <= 2 {
+                    self.menu = false;
+                }
+                reply
+            }
+            page => {
+                self.page = Some(page);
+                self.set_focus = None;
+                Reply::Redraw
+            }
+        }
+    }
+
+    /// The Settings and About pages' events: a row's tap steps it (kept at
+    /// once), Back to where the menu was opened.
+    fn settings_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let n = SETTINGS.len();
+        let on_settings = self.page == Some(menu::Pick::Settings);
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.page = None;
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if on_settings => Some((x, y)),
+            Event::Key(Key::Enter) => self
+                .set_focus
+                .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
+            Event::Key(Key::Down | Key::Up) if on_settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| k.min(n - 1)));
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        if menu::settings_tap(&SETTINGS, &mut self.prefs, &self.set_rows, x, y).is_none() {
+            return Reply::Nothing;
+        }
+        let _ = menu::save(cx, b"Notes", &self.prefs);
+        Reply::Redraw
     }
 }
 

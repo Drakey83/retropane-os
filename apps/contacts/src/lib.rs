@@ -15,6 +15,7 @@
 
 use rp_app::Text;
 use rp_app::kit::{self, DIM, TEXT, tint};
+use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, W, WIDE};
 use rp_pim::contact::{Address, Day};
 use rp_pim::phone;
@@ -153,11 +154,48 @@ pub enum View {
     Map(u8),
     /// Import, export and the doubles ([`io`]).
     Tools,
+    /// Contacts' own Settings page (the kit's layout, R412).
+    Settings,
+    /// About Contacts.
+    About,
     /// A .vcf file chosen to import.
     Files,
     /// A double offered as one.
     Merge,
 }
+
+/// Contacts' settings (R412's one page, R411's ring for birthdays).
+const SETTINGS: [Setting; 4] = [
+    Setting {
+        section: b"IMPORT AND EXPORT",
+        word: b"vCard version",
+        options: &[b"3.0 (Outlook, every phone)", b"4.0 (newer programs)"],
+        tone: false,
+    },
+    Setting {
+        section: b"BIRTHDAY REMINDERS",
+        word: b"Remind me",
+        options: &[b"Off", b"On the day, 9:00 AM", b"The day before, 9:00 AM"],
+        tone: false,
+    },
+    Setting {
+        section: b"BIRTHDAY REMINDERS",
+        word: b"Rings",
+        options: &menu::RING_OPTIONS,
+        tone: false,
+    },
+    Setting {
+        section: b"BIRTHDAY REMINDERS",
+        word: b"Sound",
+        options: &menu::TONE_NAMES,
+        tone: true,
+    },
+];
+/// The settings' first values: vCard 3.0, birthdays the day before at
+/// 9:00 AM with one chime of the glass tone.
+const PREFS: [u8; SETTINGS.len()] = [0, 2, 0, 0];
+/// [`SETTINGS`]' byte for the vCard version.
+const SET_V4: usize = 0;
 
 /// Where the form's first row lies.
 const FORM_Y: u16 = 36 + kit::TITLE_BAND + 6;
@@ -359,6 +397,15 @@ pub struct Contacts {
     n_rows: usize,
     /// The D-pad's place among the people drawn.
     focus: kit::Focus,
+    /// The three-dot menu (R412), the settings ([`SETTINGS`], one byte
+    /// each, read once), their rows and the D-pad's row on the page.
+    menu: Menu,
+    prefs: [u8; SETTINGS.len()],
+    prefs_read: bool,
+    set_rows: [Rect; SETTINGS.len()],
+    set_focus: Option<usize>,
+    /// A tone to play (the Sound row tapped), for the shell.
+    sound: Option<u8>,
     /// The avatars: one disc per identity colour at 40 px, the card's 96 px.
     discs: [Option<Pic>; 8],
     /// The favourites' big glossy discs, one an identity colour.
@@ -468,6 +515,12 @@ macro_rules! contacts_start {
             rows_at: [(Rect::new(0, 0, 0, 0), 0); 16],
             n_rows: 0,
             focus: kit::Focus::default(),
+            menu: Menu::new(),
+            prefs: PREFS,
+            prefs_read: false,
+            set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            set_focus: None,
+            sound: None,
             discs: [None; 8],
             bigs: [None; 8],
             big: None,
@@ -2214,6 +2267,10 @@ impl Program for Contacts {
         "Contacts"
     }
 
+    fn sound(&mut self) -> Option<u8> {
+        self.sound.take()
+    }
+
     fn log(&mut self, out: &mut [u8]) -> usize {
         use core::fmt::Write as _;
         let said = core::mem::replace(&mut self.said, Said::Nothing);
@@ -2241,7 +2298,9 @@ impl Program for Contacts {
             View::Edit(_) => ("Cancel", "Done"),
             View::Photo(_) => ("Back", self.pick_soft()),
             View::Map(_) => ("Back", ""),
-            View::Tools | View::Files | View::Merge => ("Back", ""),
+            View::Tools | View::Files | View::Merge | View::Settings | View::About => {
+                ("Back", "")
+            }
         }
     }
 
@@ -2254,6 +2313,12 @@ impl Program for Contacts {
         if core::mem::take(&mut self.recount) {
             self.count_doubles(cx);
         }
+        if !self.prefs_read {
+            self.prefs_read = true;
+            menu::load(cx, b"Contacts", &mut self.prefs);
+            self.io.v4 = self.prefs[SET_V4] == 1;
+        }
+        self.prefs[SET_V4] = u8::from(self.io.v4);
         match self.view {
             View::List => {
                 self.list(f, cx);
@@ -2289,6 +2354,29 @@ impl Program for Contacts {
                 self.tools_view(f, cx);
                 self.focus.ring(f, self.targets());
             }
+            View::Settings => {
+                menu::settings_page(
+                    f,
+                    cx,
+                    b"Contacts",
+                    tint::CONTACTS,
+                    &SETTINGS,
+                    &self.prefs,
+                    self.set_focus,
+                    &mut self.set_rows,
+                );
+            }
+            View::About => menu::about(
+                f,
+                cx,
+                b"Contacts",
+                tint::CONTACTS,
+                &[
+                    b"Contacts, version 2 (contacts-rule0.md)",
+                    b"Address suggestions: Photon, OpenStreetMap contributors",
+                    b"Maps: Natural Earth",
+                ],
+            ),
             View::Files => {
                 self.files_view(f, cx);
                 self.focus.ring(f, self.targets());
@@ -2298,6 +2386,15 @@ impl Program for Contacts {
                 self.focus.ring(f, self.targets());
             }
         }
+        // The three-dot menu over the list and a card (R412).
+        match self.view {
+            View::List => self.menu.draw(f, cx, &LIST_ACTIONS, b"Contacts"),
+            View::Card(_) => {
+                self.menu.key(f, cx);
+                self.menu.draw(f, cx, &CARD_ACTIONS, b"Contacts");
+            }
+            _ => {}
+        }
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
@@ -2305,6 +2402,17 @@ impl Program for Contacts {
         // a lift only).
         if matches!(e, Event::PenDown { .. }) {
             self.focus.clear();
+        }
+        if matches!(self.view, View::List | View::Card(_)) && !self.searching {
+            match self.menu.event(e) {
+                menu::Answer::Not => {}
+                menu::Answer::Nothing => return Reply::Nothing,
+                menu::Answer::Redraw => return Reply::Redraw,
+                menu::Answer::Picked(p) => return self.picked(p, cx),
+            }
+        }
+        if matches!(self.view, View::Settings | View::About) {
+            return self.settings_event(e, cx);
         }
         if let View::Map(i) = self.view
             && e != Event::Key(Key::App)
@@ -2495,9 +2603,9 @@ impl Program for Contacts {
                     self.searching = true;
                     return Reply::Redraw;
                 }
-                if io::TOOLS_KEY.contains_point(x, y) {
+                if menu::MORE.contains_point(x, y) {
                     self.searching = false;
-                    self.open_tools(cx);
+                    self.menu.open();
                     return Reply::Redraw;
                 }
                 match self.rows_at[..self.n_rows]
@@ -2834,7 +2942,79 @@ impl Program for Contacts {
     }
 }
 
+/// The list's actions in its three-dot menu (R412), before Settings and
+/// About.
+const LIST_ACTIONS: [menu::Action; 3] = [
+    menu::Action::new(b"Import contacts", b".vcf from the card or your PC"),
+    menu::Action::new(b"Export everyone", b"to the card or your PC"),
+    menu::Action::new(b"Find doubles", b"the same number or e-mail"),
+];
+/// A card's.
+const CARD_ACTIONS: [menu::Action; 1] = [menu::Action::new(b"Edit", b"this person's details")];
+
 impl Contacts {
+    /// A pick in the three-dot menu.
+    fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
+        use menu::Pick;
+        match (p, self.view) {
+            (Pick::Action(0), View::List) => self.ask_import(),
+            (Pick::Action(1), View::List) => self.open_tools(cx),
+            (Pick::Action(2), View::List) => {
+                self.count_doubles(cx);
+                if self.io.n_pairs > 0 {
+                    self.go(View::Merge);
+                } else {
+                    self.open_tools(cx);
+                }
+            }
+            (Pick::Action(0), View::Card(i)) => self.open_edit(i, cx),
+            (Pick::Settings, _) => {
+                self.set_focus = None;
+                self.go(View::Settings);
+            }
+            (Pick::About, _) => self.go(View::About),
+            _ => {}
+        }
+        Reply::Redraw
+    }
+
+    /// The Settings and About pages' events: a row's tap steps it (kept at
+    /// once), Back to the list.
+    fn settings_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let n = SETTINGS.len();
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.go(View::List);
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if self.view == View::Settings => Some((x, y)),
+            Event::Key(Key::Enter) => self
+                .set_focus
+                .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
+            Event::Key(Key::Down) if self.view == View::Settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| (k + 1).min(n - 1)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Up) if self.view == View::Settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| k.saturating_sub(1)));
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        let Some(k) = menu::settings_tap(&SETTINGS, &mut self.prefs, &self.set_rows, x, y) else {
+            return Reply::Nothing;
+        };
+        self.io.v4 = self.prefs[SET_V4] == 1;
+        if SETTINGS[k].tone {
+            self.sound = Some(self.prefs[k]);
+        }
+        let _ = menu::save(cx, b"Contacts", &self.prefs);
+        Reply::Redraw
+    }
+
     /// Everything on the screen a stylus can tap, for the D-pad: the
     /// list's search and people, a card's lines and its Copy key.
     fn targets(&self) -> impl Iterator<Item = Rect> + '_ {
@@ -2842,8 +3022,8 @@ impl Contacts {
         let card = matches!(self.view, View::Card(_));
         let choosing = matches!(self.view, View::Photo(_));
         core::iter::once(SEARCH)
-            .chain(core::iter::once(io::TOOLS_KEY))
             .filter(move |_| list)
+            .chain(core::iter::once(menu::MORE).filter(move |_| list || card))
             .chain(
                 self.rows_at[..self.n_rows]
                     .iter()

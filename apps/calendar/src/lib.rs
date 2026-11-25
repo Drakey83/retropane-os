@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::kit::{self, DIM, TEXT, tint};
+use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, W, WIDE};
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
@@ -137,6 +138,10 @@ pub enum View {
     /// A calendar file chosen to import, or where to export (".ics import
     /// and export").
     Files,
+    /// Calendar's own Settings page (the kit's layout, R412).
+    Settings,
+    /// About Calendar.
+    About,
 }
 
 /// The editor's text field being typed.
@@ -366,6 +371,14 @@ pub struct Calendar {
     hits: kit::Hits<Hit, 96>,
     /// The D-pad's target among them (R203).
     focus: kit::Focus,
+    /// The three-dot menu (R412), the settings ([`SETTINGS`], read once),
+    /// their rows, the D-pad's row on the page, a tone to play.
+    menu: Menu,
+    prefs: [u8; SETTINGS.len()],
+    prefs_read: bool,
+    set_rows: [Rect; SETTINGS.len()],
+    set_focus: Option<usize>,
+    sound: Option<u8>,
     /// The search: what is typed, whether the keyboard is up, the rows
     /// on screen with their appointments, the first match shown and how
     /// many there are.
@@ -501,6 +514,45 @@ const WEEK_X0: u16 = MARGIN + 36;
 const WEEK_SLIM: u16 = 40;
 
 /// The views along the foot, and their words.
+/// Calendar's settings (R412's one page; R411's ring and sound are the
+/// default for a new appointment's alert).
+const SETTINGS: [Setting; 3] = [
+    Setting {
+        section: b"NEW APPOINTMENTS",
+        word: b"Alert",
+        options: &[
+            b"At the start",
+            b"10 minutes before",
+            b"1 hour before",
+            b"1 day before",
+            b"None",
+        ],
+        tone: false,
+    },
+    Setting {
+        section: b"NEW APPOINTMENTS",
+        word: b"Rings",
+        options: &menu::RING_OPTIONS,
+        tone: false,
+    },
+    Setting {
+        section: b"NEW APPOINTMENTS",
+        word: b"Sound",
+        options: &menu::TONE_NAMES,
+        tone: true,
+    },
+];
+/// At the start (as quick add always did), one chime, the glass tone.
+const PREFS: [u8; SETTINGS.len()] = [0, 0, 0];
+/// The Alert setting's lead, minutes (its last value: none).
+const ALERT_LEADS: [u32; 4] = [0, 10, 60, 1440];
+/// The tab views' three-dot menu (R412), before Settings and About.
+const ACTIONS: [menu::Action; 3] = [
+    menu::Action::new(b"Calendars", b"show or hide; import, export, online"),
+    menu::Action::new(b"Find", b"any appointment, whenever it is"),
+    menu::Action::new(b"Time zone", b"where this device is"),
+];
+
 const TABS: [View; 5] = [View::Home, View::Agenda, View::Day, View::Week, View::Month];
 const LABELS: [&[u8]; 5] = [b"Today", b"Agenda", b"Day", b"Week", b"Month"];
 /// Where a view's content ends: the foot tabs' top.
@@ -637,6 +689,12 @@ macro_rules! calendar_start {
             n_rows: 0,
             hits: kit::Hits::new(),
             focus: kit::Focus::default(),
+            menu: Menu::new(),
+            prefs: PREFS,
+            prefs_read: false,
+            set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
+            set_focus: None,
+            sound: None,
             find: [0; 32],
             find_n: 0,
             find_typing: false,
@@ -1893,15 +1951,29 @@ impl Calendar {
         let minutes = u32::from(q.minutes.unwrap_or(60));
         let cal = self.cals[0].id;
         let n = |v: u32| v.to_le_bytes();
-        let (s, m, a, rmd, c) = (n(start), n(minutes), n(all_day), n(0), n(cal));
-        let mut fields: [(u8, &[u8]); 6] = [
+        // The alert, ring and tone from Settings (R411, R412).
+        let lead = ALERT_LEADS.get(usize::from(self.prefs[0])).copied();
+        let (s, m, a, rmd, c) = (
+            n(start),
+            n(minutes),
+            n(all_day),
+            n(lead.unwrap_or(0)),
+            n(cal),
+        );
+        let (ring, tone) = ([self.prefs[1]], [self.prefs[2]]);
+        let mut fields: [(u8, &[u8]); 8] = [
             (tag::TITLE, &title[..tn]),
             (tag::START, &s),
             (tag::MINUTES, &m),
             (tag::REMIND, &rmd),
             (tag::ALL_DAY, &[]),
             (tag::CAL, &[]),
+            (tag::RING, &ring),
+            (tag::TONE, &tone),
         ];
+        if lead.is_none() {
+            fields[3].1 = &[];
+        }
         if all_day == 1 {
             fields[4].1 = &a;
         }
@@ -1929,6 +2001,67 @@ impl Calendar {
             self.line_n = 0;
         }
         ok
+    }
+
+    /// A pick in the three-dot menu (R412).
+    fn picked(&mut self, p: menu::Pick) -> Reply {
+        use menu::Pick;
+        self.focus.clear();
+        match p {
+            Pick::Action(0) => self.view = View::Calendars,
+            Pick::Action(1) => {
+                self.view = View::Find;
+                self.find_typing = true;
+                self.find_first = 0;
+            }
+            Pick::Action(_) => {
+                // As the calendars' screen's time zone row opens it.
+                let r = files::ZONE_ROW;
+                self.files_tap(r.x + 1, r.y + 1);
+            }
+            Pick::Settings => {
+                self.set_focus = None;
+                self.view = View::Settings;
+            }
+            Pick::About => self.view = View::About,
+        }
+        Reply::Redraw
+    }
+
+    /// The Settings and About pages' events: a row's tap steps it (kept at
+    /// once), Back to the Agenda.
+    fn settings_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let n = SETTINGS.len();
+        let tap = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.view = View::Agenda;
+                return Reply::Redraw;
+            }
+            Event::PenUp { x, y } if self.view == View::Settings => Some((x, y)),
+            Event::Key(Key::Enter) => self
+                .set_focus
+                .map(|k| (self.set_rows[k].x + 4, self.set_rows[k].y + 4)),
+            Event::Key(Key::Down) if self.view == View::Settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| (k + 1).min(n - 1)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Up) if self.view == View::Settings => {
+                self.set_focus = Some(self.set_focus.map_or(0, |k| k.saturating_sub(1)));
+                return Reply::Redraw;
+            }
+            _ => None,
+        };
+        let Some((x, y)) = tap else {
+            return Reply::Nothing;
+        };
+        let Some(k) = menu::settings_tap(&SETTINGS, &mut self.prefs, &self.set_rows, x, y) else {
+            return Reply::Nothing;
+        };
+        if SETTINGS[k].tone {
+            self.sound = Some(self.prefs[k]);
+        }
+        let _ = menu::save(cx, b"Calendar", &self.prefs);
+        Reply::Redraw
     }
 
     /// Shows `view`.
@@ -2400,15 +2533,7 @@ impl Calendar {
             self.home(f, cx);
         } else {
             let under = self.title(f, cx);
-            kit::key(f, cx, CALENDARS_KEY, kit::KeyState::Rest);
-            kit::centred(
-                f,
-                CALENDARS_KEY,
-                CALENDARS_KEY.y + 21,
-                cx.fonts.label,
-                TEXT,
-                b"CALENDARS",
-            );
+            self.menu.key(f, cx);
             let y = under + 6;
             match shown {
                 View::Day => {
@@ -3363,6 +3488,10 @@ impl Program for Calendar {
         "Calendar"
     }
 
+    fn sound(&mut self) -> Option<u8> {
+        self.sound.take()
+    }
+
     fn log(&mut self, out: &mut [u8]) -> usize {
         let said = core::mem::take(&mut self.said).as_bytes();
         let n = said.len().min(out.len());
@@ -3375,7 +3504,7 @@ impl Program for Calendar {
             _ if self.pad.is_some() => ("Cancel", "Set"),
             View::New => ("Cancel", "Add"),
             View::Calendars | View::Files => ("Back", ""),
-            View::Zones => ("Back", ""),
+            View::Zones | View::Settings | View::About => ("Back", ""),
             View::Find => ("Back", "Find"),
             View::Edit if self.edit.is_some_and(|e| e.read_only) => ("Back", ""),
             View::Edit => ("Cancel", "Done"),
@@ -3413,6 +3542,37 @@ impl Program for Calendar {
             self.focus.ring(f, self.targets());
             return;
         }
+        if !self.prefs_read {
+            self.prefs_read = true;
+            menu::load(cx, b"Calendar", &mut self.prefs);
+        }
+        if self.view == View::Settings {
+            menu::settings_page(
+                f,
+                cx,
+                b"Calendar",
+                tint::CALENDAR,
+                &SETTINGS,
+                &self.prefs,
+                self.set_focus,
+                &mut self.set_rows,
+            );
+            return;
+        }
+        if self.view == View::About {
+            menu::about(
+                f,
+                cx,
+                b"Calendar",
+                tint::CALENDAR,
+                &[
+                    b"Calendar, version 3 (calendar-rule0.md)",
+                    b"Time zones: the IANA tz database",
+                    b"Weather on the days: the Weather app's forecast",
+                ],
+            );
+            return;
+        }
         if self.view == View::Find {
             self.find_view(f, cx);
             self.focus.ring(f, self.targets());
@@ -3433,9 +3593,26 @@ impl Program for Calendar {
             self.new_sheet(f, cx);
         }
         self.focus.ring(f, self.targets());
+        if self.motion.is_none() && TABS.contains(&self.view) {
+            if self.view == View::Home {
+                self.menu.key(f, cx);
+            }
+            self.menu.draw(f, cx, &ACTIONS, b"Calendar");
+        }
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        if TABS.contains(&self.view) && self.motion.is_none() && self.pad.is_none() {
+            match self.menu.event(e) {
+                menu::Answer::Not => {}
+                menu::Answer::Nothing => return Reply::Nothing,
+                menu::Answer::Redraw => return Reply::Redraw,
+                menu::Answer::Picked(p) => return self.picked(p),
+            }
+        }
+        if matches!(self.view, View::Settings | View::About) {
+            return self.settings_event(e, cx);
+        }
         // The files' and zones' screens: the D-pad walks their rows, the
         // centre takes one; the rest is theirs.
         if matches!(self.view, View::Files | View::Zones) {
@@ -3777,11 +3954,9 @@ impl Program for Calendar {
                 return Reply::Redraw;
             }
             Event::PenUp { x, y }
-                if self.view != View::New
-                    && self.view != View::Home
-                    && CALENDARS_KEY.contains_point(x, y) =>
+                if TABS.contains(&self.view) && menu::MORE.contains_point(x, y) =>
             {
-                self.view = View::Calendars;
+                self.menu.open();
                 return Reply::Redraw;
             }
             _ => {}
@@ -3939,7 +4114,7 @@ impl Calendar {
             .iter()
             .filter(move |r| r.2 && view == View::Agenda)
             .map(|r| r.0);
-        let key = once(CALENDARS_KEY).filter(move |_| tabs && view != View::Home);
+        let key = once(menu::MORE).filter(move |_| tabs);
         let cals = self.cal_rows[..self.n_cal_rows]
             .iter()
             .map(|r| r.0)

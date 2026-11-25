@@ -96,7 +96,7 @@ fn new_then_write_a_stroke_then_undo_it() {
     let mut n = opened(19_723);
     draw(&mut n, &cx);
     // New: a note opens, its ink panel ready.
-    assert_eq!(n.event(Event::Key(Key::SoftRight), &cx), Reply::Redraw);
+    assert_eq!(soft_right(&mut n, &cx), Reply::Redraw);
     assert!(matches!(n.view, View::Note(0)));
     draw(&mut n, &cx);
     let (ix, iy) = n.ink_at.expect("an ink panel on screen");
@@ -185,7 +185,7 @@ fn typing_a_list_adds_items_and_return_starts_the_next() {
     let pim = store();
     let cx = ctx(pim);
     let mut n = opened(19_723);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     // LIST, then "Eggs", Return, "Tea".
     n.event(
@@ -275,7 +275,7 @@ fn search_finds_by_title_and_text_and_the_menu_pins_papers_and_deletes() {
         &cx,
     );
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     n.event(
         Event::PenUp {
             x: STRIP.x + 20,
@@ -393,7 +393,7 @@ fn the_palette_picks_colour_and_size_and_a_stroke_keeps_both() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     // The third well (red), the bold size: one tap each.
     let (w, k) = (well(2), size_key(2));
@@ -487,7 +487,7 @@ fn ink_goes_on_past_one_record_and_a_full_note_says_so() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let (ix, iy) = n.ink_at.expect("an ink panel on screen");
     // Zigzags: nothing for the thinning to drop, some 60 bytes a stroke.
@@ -536,7 +536,7 @@ fn ink_goes_on_past_one_record_and_a_full_note_says_so() {
     assert!(!n.ink_full);
     assert_eq!(strokes_kept(pim).0, count - 1);
     // Deleted, its pages go with it.
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     for _ in 0..2 {
         n.event(
             Event::PenUp {
@@ -665,7 +665,7 @@ fn the_dpad_reaches_an_open_note_s_tools_colours_sizes_and_menu() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     assert!(matches!(n.view, View::Note(_)));
     // Every target is within the arrows' reach of the first.
@@ -689,7 +689,8 @@ fn the_dpad_reaches_an_open_note_s_tools_colours_sizes_and_menu() {
         (seen.len(), k)
     };
     let (seen, all) = reach(&n);
-    assert_eq!((seen, all), (16, 16));
+    // The tools, wells and sizes, and the three-dot key (R412).
+    assert_eq!((seen, all), (17, 17));
     // The first arrow lands on the first colour well; right, and the
     // centre: the pen takes the second colour.
     n.event(Event::Key(Key::Down), &cx);
@@ -707,8 +708,8 @@ fn the_dpad_reaches_an_open_note_s_tools_colours_sizes_and_menu() {
         n.tool
     );
     // The menu's keys take the arrows while it is up: PIN by the centre.
-    n.event(Event::Key(Key::SoftRight), &cx);
-    assert_eq!(reach(&n), (6, 6));
+    soft_right(&mut n, &cx);
+    assert_eq!(reach(&n), (7, 7), "the strip and the three-dot key");
     n.event(Event::Key(Key::Down), &cx);
     n.event(Event::Key(Key::Enter), &cx);
     let g = pim.borrow();
@@ -730,7 +731,7 @@ fn redo_puts_back_what_undo_took_strokes_and_typing() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     let (ix, iy) = n.ink_at.expect("an ink panel on screen");
@@ -818,7 +819,7 @@ fn the_marker_takes_a_colour_and_stays_the_marker() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let tap = |n: &mut Notes, r: Rect| {
         n.event(
@@ -870,7 +871,7 @@ fn a_note_full_of_ink_still_takes_typing() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     let (ix, iy) = n.ink_at.expect("an ink panel on screen");
@@ -1098,7 +1099,7 @@ fn the_whole_sheet_takes_ink_a_layer_a_colour() {
     let cx = ctx(pim);
     let mut n = opened(19_723);
     draw(&mut n, &cx);
-    n.event(Event::Key(Key::SoftRight), &cx);
+    soft_right(&mut n, &cx);
     draw(&mut n, &cx);
     let id = n.open_id().unwrap();
     let (ix, iy) = n.ink_at.expect("the sheet");
@@ -1180,4 +1181,69 @@ fn the_whole_sheet_takes_ink_a_layer_a_colour() {
         "{:?}",
         std::string::String::from_utf8_lossy(&text)
     );
+}
+
+/// The right softkey as the tests knew it: in a note, its actions' strip
+/// (since R412 reached by the three-dot menu, whose picks open the same
+/// strip; [`the_three_dot_menu_opens_a_notes_actions`] checks that road).
+pub(crate) fn soft_right(n: &mut Notes, cx: &Ctx) -> Reply {
+    if matches!(n.view, View::Note(_)) {
+        n.menu = !n.menu;
+        n.menu_row = 0;
+        n.confirm_delete = false;
+        n.focus.clear();
+        return Reply::Redraw;
+    }
+    n.event(Event::Key(Key::SoftRight), cx)
+}
+
+#[test]
+fn the_three_dot_menu_opens_a_notes_actions() {
+    // R412: Notes' Menu softkey moved onto the kit's three-dot key; its
+    // picks do what the strip's keys did.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.event(Event::Key(Key::SoftRight), &cx);
+    draw(&mut n, &cx);
+    assert!(matches!(n.view, View::Note(_)));
+    let tap = |n: &mut Notes, r: Rect| {
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        n.event(Event::PenDown { x, y }, &cx);
+        n.event(Event::PenUp { x, y }, &cx)
+    };
+    tap(&mut n, rp_app::menu::MORE);
+    assert!(n.more.is_open());
+    draw(&mut n, &cx);
+    // Pin, the first action.
+    tap(&mut n, rp_app::menu::Menu::row(6, 0));
+    draw(&mut n, &cx);
+    let pinned = pim
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .all(Kind::Note)
+        .next()
+        .unwrap()
+        .num(tag::PINNED);
+    assert_eq!(pinned, Some(1));
+    assert!(!n.menu, "the strip stays closed for a pin");
+    // Export goes on to the strip's formats.
+    tap(&mut n, rp_app::menu::MORE);
+    draw(&mut n, &cx);
+    tap(&mut n, rp_app::menu::Menu::row(6, 3));
+    assert!(n.menu && n.menu_row == 1);
+    // Settings: the paper of new notes, kept.
+    soft_right(&mut n, &cx);
+    tap(&mut n, rp_app::menu::MORE);
+    draw(&mut n, &cx);
+    tap(&mut n, rp_app::menu::Menu::row(6, 6));
+    assert_eq!(n.page, Some(rp_app::menu::Pick::Settings));
+    draw(&mut n, &cx);
+    let r = n.set_rows[0];
+    tap(&mut n, r);
+    assert_eq!(n.prefs[0], 1);
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(n.page, None);
 }

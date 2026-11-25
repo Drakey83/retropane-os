@@ -1012,7 +1012,7 @@ fn a_vcard_file_is_imported_with_its_picture_and_its_double_offered_as_one() {
     let mut c = Contacts::new();
     draw(&mut c, &cx);
     // The tools, from the key beside the search.
-    tap_rect(&mut c, &cx, io::TOOLS_KEY);
+    tools_by_menu(&mut c, &cx);
     assert_eq!(c.view, View::Tools);
     draw(&mut c, &cx);
     assert_eq!(c.io.n_pairs, 0);
@@ -1095,7 +1095,7 @@ fn keep_both_is_remembered_and_never_asked_again() {
     let cx = ctx(pim);
     let mut c = Contacts::new();
     draw(&mut c, &cx);
-    tap_rect(&mut c, &cx, io::TOOLS_KEY);
+    tools_by_menu(&mut c, &cx);
     draw(&mut c, &cx);
     assert_eq!(c.io.n_pairs, 1, "a shared home number");
     let doubles = c.io_tool_for_test(5);
@@ -1108,7 +1108,7 @@ fn keep_both_is_remembered_and_never_asked_again() {
     assert_eq!(c.io.n_pairs, 0);
     // Opened again: still none to ask about; both kept.
     c.go(View::List);
-    tap_rect(&mut c, &cx, io::TOOLS_KEY);
+    tools_by_menu(&mut c, &cx);
     assert_eq!(c.io.n_pairs, 0);
     assert_eq!(pim.borrow().as_ref().unwrap().all(Kind::Contact).count(), 2);
 }
@@ -1187,7 +1187,7 @@ fn everyone_is_exported_a_piece_at_a_time_and_reads_back() {
     }
     let mut c = Contacts::new();
     draw(&mut c, &cx);
-    tap_rect(&mut c, &cx, io::TOOLS_KEY);
+    tools_by_menu(&mut c, &cx);
     draw(&mut c, &cx);
     for (k, v4) in [(4usize, true), (3, false)] {
         let fmt = c.io_tool_for_test(k);
@@ -1775,4 +1775,46 @@ fn the_map_asks_wider_when_the_whole_address_finds_nothing() {
     }
     assert_eq!(c.map.unwrap().status, map::Status::NotFound);
     assert!(c.net_ask().is_none());
+}
+
+/// The tools screen through the three-dot menu (R412): its key, then
+/// "Export everyone".
+fn tools_by_menu(c: &mut Contacts, cx: &Ctx) {
+    tap_rect(c, cx, rp_app::menu::MORE);
+    assert!(c.menu.is_open(), "the key opens the menu");
+    draw(c, cx);
+    tap_rect(c, cx, rp_app::menu::Menu::row(3, 1));
+    assert!(!c.menu.is_open());
+}
+
+#[test]
+fn the_three_dot_menu_reaches_settings_and_a_setting_is_kept() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, rp_app::menu::MORE);
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(3, 3));
+    assert_eq!(c.view, View::Settings);
+    draw(&mut c, &cx);
+    // vCard version: 3.0 to 4.0, kept in the store and read back.
+    let r = c.set_rows[0];
+    tap_rect(&mut c, &cx, r);
+    assert!(c.io.v4);
+    // The sound row plays the tone chosen.
+    let r = c.set_rows[3];
+    tap_rect(&mut c, &cx, r);
+    assert_eq!(rp_app::Program::sound(&mut c), Some(1));
+    let mut again = Contacts::new();
+    draw(&mut again, &cx);
+    assert!(again.io.v4, "read back from the store");
+    // Back to the list; About from the menu.
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!(c.view, View::List);
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, rp_app::menu::MORE);
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(3, 4));
+    assert_eq!(c.view, View::About);
 }

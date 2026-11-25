@@ -273,10 +273,8 @@ impl Menu {
                 }
                 _ => Answer::Nothing,
             },
+            // A lift alone counts (the D-pad's centre taps as a lift).
             Event::PenUp { x, y } => {
-                if !self.down {
-                    return Answer::Nothing;
-                }
                 self.down = false;
                 match self.row_at(x, y) {
                     Some(k) => {
@@ -477,6 +475,64 @@ pub const TONE_NAMES: [&[u8]; 6] = [
     b"Old phone",
     b"Classic beep",
 ];
+
+/// One setting of an app's Settings page: its section, its name and the
+/// values a tap steps through (its byte in the app's settings is the
+/// value's index).
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    /// The section it is listed under ("BIRTHDAY REMINDERS").
+    pub section: &'static [u8],
+    /// Its name ("Rings").
+    pub word: &'static [u8],
+    /// Its values, in the order a tap steps them.
+    pub options: &'static [&'static [u8]],
+    /// A tone's setting: a tap plays the tone chosen (R411: tap to hear).
+    pub tone: bool,
+}
+
+/// The Ring setting's values (R411).
+pub const RING_OPTIONS: [&[u8]; 2] = [b"Chime once", b"As an alarm, until I stop it"];
+
+/// An app's Settings page: one layout for every app. Its rows' rectangles
+/// go into `rows` (one a setting, for taps and the D-pad), `focus` the row
+/// the D-pad is on.
+// Every app's page is these eight: the layout's inputs, none grouped
+// elsewhere.
+#[allow(clippy::too_many_arguments)]
+pub fn settings_page(
+    f: &mut Frame,
+    cx: &Ctx,
+    app: &[u8],
+    tint: crate::Argb,
+    list: &[Setting],
+    vals: &[u8],
+    focus: Option<usize>,
+    rows: &mut [Rect],
+) {
+    let mut y = settings_title(f, cx, app, tint);
+    let mut section: &[u8] = b"";
+    for (k, s) in list.iter().enumerate().take(rows.len()) {
+        if s.section != section {
+            section = s.section;
+            y = setting_section(f, cx, y, section, tint);
+        }
+        let v = usize::from(vals.get(k).copied().unwrap_or(0)).min(s.options.len() - 1);
+        rows[k] = setting_row(f, cx, y, s.word, s.options[v], focus == Some(k));
+        y += ROW_STEP;
+    }
+}
+
+/// A tap on the Settings page at (`x`, `y`): the setting tapped stepped to
+/// its next value. Which one, if any.
+pub fn settings_tap(list: &[Setting], vals: &mut [u8], rows: &[Rect], x: u16, y: u16) -> Option<usize> {
+    let k = rows.iter().take(list.len()).position(|r| r.contains_point(x, y))?;
+    let n = list[k].options.len() as u8;
+    if let Some(v) = vals.get_mut(k) {
+        *v = (*v + 1) % n.max(1);
+    }
+    Some(k)
+}
 
 #[cfg(test)]
 mod tests {
