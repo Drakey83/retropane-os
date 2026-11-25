@@ -681,6 +681,14 @@ static void RP_End( void )
 	{
 		state = 1;
 		played_from = now;
+		/* -rprecord (R340 after run 368a): the owner's play kept as the
+		   engine's own demo (rpplay.dem, held in RAM by the port's files
+		   until the run quits: no card write while he plays), so the PC
+		   can play his very route back on the X51v, hands-free, with each
+		   switch: his glitches came only in his plays, never in a
+		   scripted one */
+		if( RP_Parm( "-rprecord" ))
+			Cbuf_AddText( "record rpplay\n" );
 		if( end )
 			fprintf( stderr, "rp-step: 4/5 The map plays.|Its frame rate is|below, new every|5 seconds. The run|ends by itself|after %u s of play.\n", end );
 		else if( limit )
