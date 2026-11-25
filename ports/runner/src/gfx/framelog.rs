@@ -43,14 +43,23 @@ pub enum Kind {
     Mend = 9,
 }
 
-/// The file's header (`RPGFXF1\0`, then events kept, the ring's size).
-const MAGIC: &[u8; 8] = b"RPGFXF1\0";
+/// The file's header (`RPGFXF2\0`, then events kept, the ring's size);
+/// after the ring, the seconds block (`RPSECS1\0`, seconds kept, 0, then
+/// a record a second).
+const MAGIC: &[u8; 8] = b"RPGFXF2\0";
 const HEAD: usize = 16;
+/// R340 after run 367a (the owner saw 10-11 fps where no log reached: the
+/// run log full at 2:22, the ring only the last ~100 s): every second of
+/// the whole run as one 16-byte record (renders started, their mean and
+/// longest time, the TA's mean, the mean words a scene), ~17 minutes.
+pub const SECS: usize = 1023;
 /// Events kept (16 bytes each: kind and frame, the time in ticks, two
 /// values): the last ~3,000 frames of a run.
-pub const EVENTS: usize = 16_384;
-/// The room the runner gives it.
-pub const ROOM: usize = HEAD + EVENTS * 16;
+pub const EVENTS: usize = 16_384 - SECS - 1;
+/// The room the runner gives it (the same as before the seconds).
+pub const ROOM: usize = HEAD + (EVENTS + 1 + SECS) * 16;
+/// Ticks a second (the 3.25 MHz clock).
+const SEC_TICKS: u32 = 3_250_000;
 /// The card file.
 pub const FILE: &str = "gfx-frames.bin";
 
@@ -60,6 +69,13 @@ pub struct FrameLog {
     /// The ring stops at this count (a moment kept: the events before it
     /// and some after); `u32::MAX`: never.
     stop: u32,
+    /// The second being summed: its first tick; renders started, render
+    /// microseconds and the longest, TA microseconds and dones, words and
+    /// arms; seconds kept.
+    sec_t0: Option<u32>,
+    sec_first: u32,
+    sec: [u32; 7],
+    secs: u32,
 }
 
 impl FrameLog {
@@ -73,11 +89,16 @@ impl FrameLog {
             mem,
             n: 0,
             stop: u32::MAX,
+            sec_t0: None,
+            sec_first: 0,
+            sec: [0; 7],
+            secs: 0,
         })
     }
 
     /// One event at `ticks` (the 3.25 MHz clock).
     pub fn put(&mut self, k: Kind, frame: u32, ticks: u32, a: u32, b: u32) {
+        self.second(k, ticks, a);
         if self.n >= self.stop {
             return;
         }
@@ -87,6 +108,57 @@ impl FrameLog {
             self.mem[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
         }
         self.n = self.n.wrapping_add(1);
+    }
+
+    /// The seconds block: `k` summed into its second; a second ended
+    /// written as a record (renders | the second since the first event << 16, the mean render us,
+    /// the mean TA us | the longest render ms << 16, the mean words).
+    fn second(&mut self, k: Kind, ticks: u32, a: u32) {
+        if self.sec_t0.is_none() {
+            self.sec_first = ticks;
+        }
+        let t0 = *self.sec_t0.get_or_insert(ticks);
+        if ticks.wrapping_sub(t0) >= SEC_TICKS {
+            let s = self.sec;
+            if (self.secs as usize) < SECS {
+                let per = |sum: u32, n: u32| sum.checked_div(n).unwrap_or(0);
+                let w = [
+                    (t0.wrapping_sub(self.sec_first) / SEC_TICKS) << 16 | s[0].min(0xFFFF),
+                    per(s[1], s[0]),
+                    per(s[3], s[4]).min(0xFFFF) | (s[2] / 1000).min(0xFFFF) << 16,
+                    per(s[5], s[6]),
+                ];
+                let at = HEAD + (EVENTS + 1 + self.secs as usize) * 16;
+                for (i, v) in w.iter().enumerate() {
+                    self.mem[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            self.secs = self.secs.saturating_add(1);
+            self.sec = [0; 7];
+            // a long stall: the next second starts at this event
+            let next = t0.wrapping_add(SEC_TICKS);
+            self.sec_t0 = Some(if ticks.wrapping_sub(next) >= SEC_TICKS {
+                ticks
+            } else {
+                next
+            });
+        }
+        match k {
+            Kind::RenderStart => self.sec[0] += 1,
+            Kind::RenderDone => {
+                self.sec[1] = self.sec[1].wrapping_add(a);
+                self.sec[2] = self.sec[2].max(a);
+            }
+            Kind::TaDone => {
+                self.sec[3] = self.sec[3].wrapping_add(a);
+                self.sec[4] += 1;
+            }
+            Kind::Arm => {
+                self.sec[5] = self.sec[5].wrapping_add(a);
+                self.sec[6] += 1;
+            }
+            _ => {}
+        }
     }
 
     /// The ring kept from `after` more events on (the first call only):
@@ -101,7 +173,11 @@ impl FrameLog {
     pub fn bytes(&mut self) -> &[u8] {
         let n = self.n;
         self.mem[8..12].copy_from_slice(&n.to_le_bytes());
-        let used = HEAD + 16 * (n as usize).min(EVENTS);
-        &self.mem[..used]
+        let at = HEAD + EVENTS * 16;
+        let kept = self.secs.min(SECS as u32);
+        self.mem[at..at + 8].copy_from_slice(b"RPSECS1\0");
+        self.mem[at + 8..at + 12].copy_from_slice(&kept.to_le_bytes());
+        self.mem[at + 12..at + 16].fill(0);
+        &self.mem[..at + 16 + 16 * kept as usize]
     }
 }
