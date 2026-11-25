@@ -894,13 +894,32 @@ fn pieces_around_a_hole_cover_the_rest_exactly() {
     // A hole missing it keeps it; one covering it leaves nothing.
     assert_eq!(p.minus(Rect::new(200, 0, 5, 5)).unwrap(), p);
     assert_eq!(p.minus(Rect::new(0, 0, 100, 60)).unwrap().n, 0);
-    // Too many pieces: refused.
+    // Too many pieces, none sharing an edge: refused.
     let mut many = Pieces::default();
     for (i, r) in many.r.iter_mut().enumerate() {
-        *r = Rect::new(i as u16 * 10, 0, 10, 10);
+        *r = Rect::new(i as u16 * 10, 0, 5, 10);
     }
     many.n = UNDER;
-    assert_eq!(many.minus(Rect::new(3, 3, 2, 2)), None);
+    assert_eq!(many.minus(Rect::new(1, 3, 2, 2)), None);
+    // Pieces sharing a whole edge are joined to make room (R414): a
+    // column of slivers cut at each card's top and bottom.
+    let mut col = Pieces::default();
+    for (i, r) in col.r.iter_mut().enumerate() {
+        *r = Rect::new(0, i as u16 * 10, 8, 10);
+    }
+    col.n = UNDER;
+    let q = col.minus(Rect::new(4, 3, 2, 2)).unwrap();
+    let area: u32 = q
+        .all()
+        .iter()
+        .map(|r| u32::from(r.w) * u32::from(r.h))
+        .sum();
+    assert_eq!(area, 8 * 10 * UNDER as u32 - 4);
+    for (i, a) in q.all().iter().enumerate() {
+        for b in &q.all()[i + 1..] {
+            assert!(a.intersect(b).is_empty());
+        }
+    }
 }
 
 /// [`scene`] at 0, damaged whole.
@@ -2145,6 +2164,79 @@ fn a_dragged_list_copies_only_what_it_must() {
             "frame {k}: {} px copied for {drawn} drawn",
             r.last.px_copy
         );
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+    }
+}
+
+/// R414: Notes' paper, each sheet a rounded rectangle (two crossing opaque
+/// fills) over a binding drawn under it, a translucent strip half under
+/// the next sheet and text the next sheet hides: every pixel is written
+/// once, not once a fill (the binding and the first fill only where the
+/// second leaves them; the text under a sheet not drawn), same pixels.
+#[test]
+fn opaque_paper_is_drawn_once_not_once_a_fill() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let window = Rect::new(20, 100, 420, 400);
+    let sheets = |f: &mut Frame, off: u16| {
+        f.clear();
+        f.push(Cmd::Clip { r: window });
+        for k in 0..5u16 {
+            let y = 104 + k * 80 - off;
+            // The binding, peeking out above the sheet.
+            f.push(Cmd::Fill {
+                r: Rect::new(60, y, 340, 12),
+                color: 0xFF60_5040,
+            });
+            // A translucent strip, its lower half under the sheet.
+            f.push(Cmd::Fill {
+                r: Rect::new(30, y + 2, 400, 16),
+                color: 0x8020_6080,
+            });
+            // Text the sheet hides whole.
+            f.text(80, y + 30, &FONT, 0xFF10_1010, b"AB");
+            // The sheet: a rounded rectangle, two crossing fills.
+            f.push(Cmd::Fill {
+                r: Rect::new(34, y + 10, 392, 70),
+                color: 0xFFF0_E8D0,
+            });
+            f.push(Cmd::Fill {
+                r: Rect::new(30, y + 14, 400, 62),
+                color: 0xFFF0_E8D0,
+            });
+            f.text(50, y + 40, &FONT, 0xFF20_2020, b"AB");
+        }
+    };
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let mut f = Frame::new();
+    sheets(&mut f, 0);
+    f.damage(SCREEN);
+    r.draw(&f);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
+    for (k, off) in [4u16, 9, 15, 22].into_iter().enumerate() {
+        sheets(&mut f, off);
+        f.damage(window);
+        r.draw(&f);
+        assert!(r.poll());
+        // Each pixel of the window copied (background or opaque fill) at
+        // most once (frame 0 follows a whole one: the screen comes forward);
+        // the strips blended only where no sheet covers them
+        // (8 rows of 400 a sheet, and the 4 x 4 of each end beside the
+        // sheet's narrower fill).
+        assert!(
+            k == 0 || r.last.px_copy <= area(&window),
+            "frame {k}: {} px copied for a {} px window",
+            r.last.px_copy,
+            area(&window)
+        );
+        assert!(
+            r.last.px_blend <= 5 * (400 * 8 + 4 * 8),
+            "frame {k}: {} px blended",
+            r.last.px_blend
+        );
+        // The hidden text of each sheet in the window, not drawn.
+        assert!(r.last.hidden >= 4, "frame {k}: {} hidden", r.last.hidden);
         same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
     }
 }

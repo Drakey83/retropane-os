@@ -2812,9 +2812,23 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "2D renderer: the background copied under fills that write over it (R414)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "                every.cut(r.intersect(&within));",
-        to: "                every.cut(Rect::default());",
+        from: "                [r.intersect(&within), Rect::default(), Rect::default()]",
+        to: "                [Rect::default(), Rect::default(), Rect::default()]",
         check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
+    },
+    Mutant {
+        name: "2D renderer: fills drawn whole under the fills that write over them (R414, Notes' paper)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)",
+        to: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p).filter(|_| false)",
+        check: Check::Host(&["-p", "rp-mbx-render", "opaque_paper_is_drawn_once_not_once_a_fill"]),
+    },
+    Mutant {
+        name: "2D renderer: pieces sharing an edge never joined, a column of cards splits the background past its pieces (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                    out.merge();",
+        to: "                    let _ = &out;",
+        check: Check::Host(&["-p", "rp-mbx-render", "opaque_paper_is_drawn_once_not_once_a_fill"]),
     },
     Mutant {
         name: "2D renderer: moving glass hoisted at first sight, the background rebuilt every frame (R414)",

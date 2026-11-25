@@ -276,13 +276,22 @@ struct RowKey {
 /// The most pieces an area splits into around panels' bodies (a rect
 /// over a panel: its four corners and up to four sides outside it; a
 /// list of cards a few more each, [`background_pieces`]).
-const UNDER: usize = 16;
+const UNDER: usize = 48;
 
 /// Disjoint pieces of an area ([`under_panel`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pieces {
     r: [Rect; UNDER],
     n: usize,
+}
+
+impl Default for Pieces {
+    fn default() -> Self {
+        Self {
+            r: [Rect::new(0, 0, 0, 0); UNDER],
+            n: 0,
+        }
+    }
 }
 
 impl Pieces {
@@ -307,6 +316,9 @@ impl Pieces {
                 if r.is_empty() {
                     continue;
                 }
+                if out.n == UNDER {
+                    out.merge();
+                }
                 let Some(slot) = out.r.get_mut(out.n) else {
                     return false;
                 };
@@ -316,6 +328,30 @@ impl Pieces {
         }
         *self = out;
         true
+    }
+
+    /// Joins pieces that share a whole edge into one (the slivers beside a
+    /// column of cards, cut again at each card's top and bottom: R414,
+    /// Notes' sheets split the background past [`UNDER`] pieces). The area
+    /// is the same.
+    #[inline(never)]
+    fn merge(&mut self) {
+        let mut k = 0;
+        while k < self.n {
+            let a = self.r[k];
+            let joins = |b: &Rect| {
+                (a.x == b.x && a.w == b.w && (a.bottom() == b.y || b.bottom() == a.y))
+                    || (a.y == b.y && a.h == b.h && (a.right() == b.x || b.right() == a.x))
+            };
+            if let Some(j) = (k + 1..self.n).find(|&j| joins(&self.r[j])) {
+                self.r[k] = a.union(&self.r[j]);
+                self.n -= 1;
+                self.r[j] = self.r[self.n];
+                // (`k` again: the larger piece may join another.)
+            } else {
+                k += 1;
+            }
+        }
     }
 
     /// [`Self::cut`] as a new set (`None` if they don't fit).
@@ -330,6 +366,7 @@ impl Pieces {
     }
 
     /// `r` as one piece.
+    #[inline(never)]
     fn one(r: Rect) -> Self {
         let mut p = Self::default();
         p.r[0] = r;
@@ -338,6 +375,7 @@ impl Pieces {
     }
 
     /// These pieces less every one of `holes` (`None` if they don't fit).
+    #[inline(never)]
     fn less(mut self, holes: &[Rect]) -> Option<Self> {
         holes.iter().all(|&h| self.cut(h)).then_some(self)
     }
@@ -369,13 +407,15 @@ fn clears(r: Rect, art: &rp_draw::PanelArt, within: Rect) -> Option<[Rect; 3]> {
 /// the pieces only, the background copied only there; the pixels are
 /// the same. `None`: no panel clears any of `clip`, or the pieces
 /// don't fit (drawn as before). Second: where the background shows at
-/// all, outside every panel's clears and fill drawn there.
+/// all, outside every panel's clears and fill drawn there. Into `covers`:
+/// those clears and fills, in order ([`Covers`]).
 #[inline(never)]
 fn under_panel(
     frame: &Frame,
     cmds: usize,
     clip: Rect,
     hoisted: &[bool],
+    covers: &mut Covers,
 ) -> (Option<(usize, Pieces)>, Pieces) {
     let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
     let mut best: Option<(usize, u32, [Rect; 3])> = None;
@@ -388,9 +428,10 @@ fn under_panel(
     // background under each opaque row (~135k). A hole that would split
     // it past [`UNDER`] pieces is left out (copied under, as before).
     let mut every = Pieces::one(clip);
+    covers.n = 0;
     for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
         let within = own.intersect(&clip);
-        match *c {
+        let holes = match *c {
             Cmd::Panel { r, art } => {
                 let Some(clears) = clears(r, art, within) else {
                     continue;
@@ -400,20 +441,74 @@ fn under_panel(
                 if a > 0 && best.is_none_or(|(_, b, _)| a >= b) {
                     best = Some((i, a, clears));
                 }
-                for h in clears {
-                    every.cut(h);
-                }
+                clears
             }
             Cmd::Fill { r, .. } | Cmd::HGradient { r, .. } if !hoisted[i] => {
-                every.cut(r.intersect(&within));
+                [r.intersect(&within), Rect::default(), Rect::default()]
             }
-            _ => {}
+            _ => continue,
+        };
+        for h in holes {
+            if h.is_empty() {
+                continue;
+            }
+            every.cut(h);
+            if let Some(slot) = covers.r.get_mut(covers.n) {
+                *slot = (i, h);
+                covers.n += 1;
+            }
         }
     }
     let Some((p, _, clears)) = best else {
         return (None, every);
     };
     (Pieces::one(clip).less(&clears).map(|q| (p, q)), every)
+}
+
+/// The most fills and clears a drawn area remembers as covering what came
+/// before them ([`Covers`]); past it, the later ones cover nothing.
+const COVERS: usize = 32;
+
+/// The fills, gradients and panels' clears drawn in an area (not in the
+/// background), each with its command's index and the part of the area
+/// it writes, in order ([`under_panel`]). Each writes every pixel of its
+/// part whatever was under it (an opaque fill its colour; a see-through
+/// one or a clear the wallpaper first, `command`), so nothing drawn there
+/// before it is ever seen.
+struct Covers {
+    r: [(usize, Rect); COVERS],
+    n: usize,
+}
+
+impl Covers {
+    /// Those after command `i`.
+    fn after(&self, i: usize) -> &[(usize, Rect)] {
+        let all = &self.r[..self.n];
+        &all[all.partition_point(|&(j, _)| j <= i)..]
+    }
+}
+
+/// What of command `c` drawn in `t` (where it shows: `seen`) is left to
+/// draw once the fills and clears after it (`later`) are written over it:
+/// a fill or gradient split into the pieces they leave (R414: Notes'
+/// paper, each rounded sheet two crossing fills and the binding under it,
+/// copied 2.1 and blended 1.7 times its damage a frame); any other
+/// command none if they hide all it shows. `None`: draw all of `t` (not
+/// hidden, or the pieces don't fit). The pixels are the same.
+#[inline(never)]
+fn left_of(c: &Cmd, t: Rect, seen: Rect, later: &[(usize, Rect)]) -> Option<Pieces> {
+    let mut p = Pieces::one(seen);
+    let mut cut = false;
+    for &(_, h) in later {
+        if !h.intersect(&seen).is_empty() {
+            if !p.cut(h) {
+                return None;
+            }
+            cut = true;
+        }
+    }
+    let fill = matches!(c, Cmd::Fill { .. } | Cmd::HGradient { .. });
+    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)
 }
 
 /// What one frame cost, for the run log (microseconds).
@@ -2751,7 +2846,11 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // Under a panel's body nothing before it shows: the background
             // and the commands before it go only where it leaves them.
             let bg = self.l.background;
-            let (under, every) = under_panel(frame, cmds, clip, &self.hoist[..cmds]);
+            let mut covers = Covers {
+                r: [(0, Rect::default()); COVERS],
+                n: 0,
+            };
+            let (under, every) = under_panel(frame, cmds, clip, &self.hoist[..cmds], &mut covers);
             for &q in every.all() {
                 self.copy(work, bg, q);
             }
@@ -2765,11 +2864,18 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     Some((p, pieces)) if i < *p => pieces.all(),
                     _ => &whole[..],
                 };
+                // What a later fill or clear writes over is never seen.
+                let later = covers.after(i);
                 let mut any = false;
                 for q in parts {
                     let t = own.intersect(q);
-                    if !self.bounds[i].intersect(&t).is_empty() {
-                        self.command(frame, c, t, work);
+                    let seen = self.bounds[i].intersect(&t);
+                    if seen.is_empty() {
+                        continue;
+                    }
+                    let left = left_of(c, t, seen, later);
+                    for &u in left.as_ref().map_or(&[t][..], Pieces::all) {
+                        self.command(frame, c, u, work);
                         any = true;
                     }
                 }

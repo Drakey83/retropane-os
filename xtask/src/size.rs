@@ -615,9 +615,12 @@ pub const BUDGETS: &[Budget] = &[
     // rectangle grew every frame's command slots, +2 KiB zeroed RAM), the
     // list check a plain comparison (no second `changed_areas`), the
     // renderer's rectangle checks out of line.
+    // 916 -> 920 KiB on 2026-11-25 (test image): the 2D renderer skips
+    // what a later fill or panel's clear writes over (R414, Notes' paper):
+    // 940,408 B plain measured, +2,424 over 916 KiB.
     Budget {
         image: "rp-today",
-        max_load: 916 * 1024,
+        max_load: 920 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -699,9 +702,14 @@ pub const BUDGETS: &[Budget] = &[
     // number of parts and taking the kept screen: 198,068 B (193.4 KiB)
     // measured, 3,276 B over 194,792. Zeroed RAM +40 B (the record): `Show`'s band is a row
     // count, not a rectangle, so no frame's command slots grew.
+    // Then load 194 -> 198 KiB (2026-11-25, test image): the 2D renderer
+    // skips what a later fill or panel's clear writes over (R414: Notes'
+    // paper, two crossing fills a sheet over its binding, copied 2.1 and
+    // blended 1.7 times its damage a frame), its pieces joined where they
+    // share an edge: 201,456 B (196.7 KiB) measured, +3,280 over 198,176.
     Budget {
         image: "rp-scene",
-        max_load: 194 * 1024,
+        max_load: 198 * 1024,
         max_zero: 53 * 1024,
         device: OnDevice::Returns,
     },
