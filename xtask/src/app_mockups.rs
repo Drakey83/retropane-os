@@ -1073,20 +1073,10 @@ fn base() -> Vec<Mock> {
         },
         Mock {
             name: "v2-contacts-picture",
-            what: "Contacts: a person's picture chosen from the photos folder on the PC",
+            what: "Contacts: a person's picture chosen from a grid of the card's and the PC's (R397 design A, as built), the third tried in the disc",
             prepare: Box::new(|s| {
                 sample_people(s);
-                let mut c = contacts(rp_app_contacts::View::Photo(0));
-                c.set_pictures_from(
-                    b"0|Grace at the lab
-1|Grace 1984
-2|Navy portrait
-3|Conference
-4|Family 2
-",
-                    0,
-                );
-                open(s, c);
+                open(s, crate::picture_mockups::RealGrid::new());
             }),
         },
         Mock {

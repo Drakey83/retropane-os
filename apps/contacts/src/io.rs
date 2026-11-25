@@ -70,11 +70,10 @@ struct Export {
     day: i32,
 }
 
-/// A card picture being read into a person's: the person, the card's
-/// file and how far into it, the picture slot the square adds up in.
+/// A card picture being read into the chooser's grid: the card's file
+/// and the picture slot the square adds up in.
 #[derive(Clone, Copy, Debug)]
 struct PicJob {
-    id: u32,
     n: u8,
     pic: Pic,
 }
@@ -675,6 +674,7 @@ impl Contacts {
                         }
                     }
                 }
+                self.card_listed();
             }
             Want::Pic(_, at) => self.pic_piece(ok, body, at, cx),
         }
@@ -1154,28 +1154,39 @@ impl Contacts {
         self.io.want_card = Some(Want::Pics);
     }
 
-    /// Card picture `k` (of the chooser's) chosen for person `id`.
-    pub(crate) fn pick_card_pic(&mut self, cx: &Ctx, id: u32, k: usize) {
-        let Some(&(n, _)) = self.io.card_pics[..self.io.n_card_pics].get(k) else {
-            return;
-        };
-        let Some(pics) = cx.pics else { return };
+    /// Whether the card is free for the chooser's next thumbnail.
+    pub(crate) const fn card_idle(&self) -> bool {
+        self.io.job.is_none() && self.io.want_card.is_none() && self.io.card_asked.is_none()
+    }
+
+    /// Card picture `n` read for the chooser's grid (its Exif thumbnail
+    /// where it has one, else its own pixels at the size needed), in the
+    /// decoder's 96 px slot: whether it started.
+    pub(crate) fn start_card_thumb(&mut self, cx: &Ctx, n: u8) -> bool {
+        let Some(pics) = cx.pics else { return false };
         if let Some(old) = self.io.job.take() {
             pics.free(old.pic);
         }
-        let Some(pic) = pics.alloc(jpeg::SIDE as u16, jpeg::SIDE as u16) else {
-            self.photo_note = b"No room to read the picture";
-            return;
+        let side = jpeg::SIDE as u16;
+        let pic = match pics.alloc(side, side) {
+            Some(p) => p,
+            None => {
+                self.drop_big_faces(cx);
+                let Some(p) = pics.alloc(side, side) else {
+                    return false;
+                };
+                p
+            }
         };
         pics.write(pic, |px| px.fill(0));
         self.dec = Decoder::new();
-        self.io.job = Some(PicJob { id, n, pic });
+        self.io.job = Some(PicJob { n, pic });
         self.io.want_card = Some(Want::Pic(n, 0));
-        self.photo_note = b"Reading the picture...";
+        true
     }
 
     /// A piece of the card's picture: decoded on, the next piece asked,
-    /// or the picture kept.
+    /// or the square handed to the chooser's grid.
     fn pic_piece(&mut self, ok: bool, body: &[u8], at: u64, cx: &Ctx) {
         let (Some(job), Some(pics)) = (self.io.job, cx.pics) else {
             return;
@@ -1183,7 +1194,8 @@ impl Contacts {
         let fail = |this: &mut Self, why: &'static [u8]| {
             pics.free(job.pic);
             this.io.job = None;
-            this.photo_note = why;
+            this.card_thumb_failed(job.n, why);
+            this.pick_pump(cx);
         };
         let (Some(size), true) = (body.get(..4), ok) else {
             return fail(self, b"The card's picture couldn't be read");
@@ -1200,54 +1212,13 @@ impl Contacts {
             }
             Ok(Progress::More(_)) => fail(self, b"The picture ends too soon"),
             Ok(Progress::Done) => {
-                let kept = self.keep_decoded(cx, job.id, job.pic);
+                self.card_thumb_done(cx, job.n, job.pic);
                 pics.free(job.pic);
                 self.io.job = None;
-                if kept {
-                    self.seen = None;
-                    if let View::Photo(i) = self.view {
-                        self.go(View::Card(i));
-                    }
-                } else {
-                    self.photo_note = b"No room left to keep it";
-                }
+                self.pick_pump(cx);
             }
-            Err(_) => fail(self, b"Not a picture this can read (JPEG only)"),
+            Err(_) => fail(self, b"That picture can't be read (JPEG only)"),
         }
-    }
-
-    /// The decoded square in `pic` kept as person `id`'s picture.
-    fn keep_decoded(&mut self, cx: &Ctx, id: u32, pic: Pic) -> bool {
-        let Some(pics) = cx.pics else { return false };
-        Self::photo_drop(cx, id);
-        let Some(mut guard) = cx.pim.and_then(|c| c.try_borrow_mut().ok()) else {
-            return false;
-        };
-        let Some(store) = guard.as_mut() else {
-            return false;
-        };
-        let dec = &self.dec;
-        let mut kept = false;
-        pics.write(pic, |px| {
-            let get = |x: usize, y: usize| {
-                let (r, g, b) = dec.rgb(px, x, y);
-                (i32::from(r), i32::from(g), i32::from(b))
-            };
-            kept = photo::encode_with(&get, |page| {
-                store
-                    .put(
-                        Kind::Ink,
-                        None,
-                        &[(tag::PARENT, &id.to_le_bytes()), (tag::INK, page)],
-                    )
-                    .is_ok()
-            });
-        });
-        drop(guard);
-        if !kept {
-            Self::photo_drop(cx, id);
-        }
-        kept
     }
 }
 

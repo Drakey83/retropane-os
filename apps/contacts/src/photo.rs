@@ -31,7 +31,7 @@ pub const PAGE: usize = 1_900;
 const VERSION: u8 = 1;
 
 /// The pixels of row `y` inside the disc: from, to (exclusive).
-fn span(y: usize) -> (usize, usize) {
+pub(crate) fn span(y: usize) -> (usize, usize) {
     let dy = 2 * y as i32 - (SIDE as i32 - 1);
     let mut x0 = 0usize;
     while x0 < HALF {

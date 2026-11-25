@@ -20,6 +20,7 @@ use rp_pim::contact::{Address, Day};
 use rp_pim::phone;
 use rp_pim::store::{Kind, tag};
 
+pub mod chooser;
 pub mod form;
 pub mod io;
 pub mod map;
@@ -33,8 +34,6 @@ pub const MAX: usize = 48;
 /// Pictures drawn and kept at once (a page of the list, its favourites
 /// and a card).
 const FACES: usize = 20;
-/// The PC's pictures a page of the chooser offers.
-const PICKS: usize = 8;
 /// A picture's pages in the store (as a note's ink: `Kind::Ink` records
 /// naming the person), and the bytes one holds.
 const PHOTO_PAGES: usize = 6;
@@ -42,10 +41,6 @@ const PHOTO_PAGES: usize = 6;
 const PICTURE: u8 = 9;
 /// The card's Map key (group E: the address on the radar's map).
 const MAP_KEY: u8 = 6;
-/// The chooser's keys past its rows, and its card pictures' rows.
-const MORE: u8 = 100;
-const REMOVE: u8 = 101;
-const CARD_PIC: u8 = 200;
 
 /// What the network is asked for, or was.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -341,16 +336,9 @@ pub struct Contacts {
     /// give up its place.
     faces: [(u32, u8, Option<Pic>); FACES],
     face_next: usize,
-    /// The chooser: the PC's pictures offered (their numbers and names),
-    /// whether more follow, the first one's number, the rows and keys on
-    /// screen, what to ask next, what was asked, and its line of status.
-    picks: [(u8, Text<28>); PICKS],
-    n_picks: usize,
-    more: bool,
-    pick_from: u8,
-    pick_at: [(Rect, u8); PICKS + 6],
-    n_pick_at: usize,
-    want: Want,
+    /// The picture chooser ([`chooser`]), what the network was asked, and
+    /// the chooser's line of status.
+    pick: chooser::Chooser,
     asked_for: Want,
     photo_note: &'static [u8],
 }
@@ -450,13 +438,7 @@ macro_rules! contacts_start {
             has_photo: @each false,
             faces: @each (0, 0, None),
             face_next: 0,
-            picks: [(0, Text::of(b"")); PICKS],
-            n_picks: 0,
-            more: false,
-            pick_from: 0,
-            pick_at: [(Rect::new(0, 0, 0, 0), 0); PICKS + 6],
-            n_pick_at: 0,
-            want: Want::Nothing,
+            pick: chooser::Chooser::new(),
             asked_for: Want::Nothing,
             photo_note: b"",
         })
@@ -538,35 +520,6 @@ impl Contacts {
         }
     }
 
-    /// The PC's answer `raw` kept as person `id`'s picture (in place of
-    /// any before): `None` if it is not a picture, else whether the store
-    /// took it all.
-    fn photo_keep(&mut self, cx: &Ctx, id: u32, raw: &[u8]) -> Option<bool> {
-        if raw.len() != photo::RAW {
-            return None;
-        }
-        Self::photo_drop(cx, id);
-        let kept = {
-            let mut guard = cx.pim.and_then(|c| c.try_borrow_mut().ok())?;
-            let store = guard.as_mut()?;
-            photo::encode(raw, |page| {
-                store
-                    .put(
-                        Kind::Ink,
-                        None,
-                        &[(tag::PARENT, &id.to_le_bytes()), (tag::INK, page)],
-                    )
-                    .is_ok()
-            })?
-        };
-        if !kept {
-            // Never half a picture.
-            Self::photo_drop(cx, id);
-        }
-        self.seen = None;
-        Some(kept)
-    }
-
     /// Person `id`'s picture as a disc `size` pixels across, drawn once
     /// and kept while there is room (`None`: no picture, or no room).
     fn face(&mut self, cx: &Ctx, id: u32, size: u8) -> Option<Pic> {
@@ -631,17 +584,6 @@ impl Contacts {
         } else {
             kit::avatar(f, disc, at.0, at.1, u16::from(size), font, name);
         }
-    }
-
-    /// The chooser of person `i`'s picture, asking the PC for its list.
-    fn open_photo(&mut self, i: u8) {
-        self.go(View::Photo(i));
-        self.n_picks = 0;
-        self.more = false;
-        self.pick_from = 0;
-        self.want = Want::List(0);
-        self.photo_note = b"Looking on the card and your PC...";
-        self.ask_card_pics();
     }
 
     /// What is typed in field `at` (nothing for a switch or a key).
@@ -1247,37 +1189,6 @@ impl Contacts {
         self.put(EditField::Street, street);
     }
 
-    /// The chooser's page from the PC's answer (`from`: the number its
-    /// list starts at; the previews call it too).
-    pub fn set_pictures_from(&mut self, body: &[u8], from: u8) {
-        // "number|name" a line; one more than a page: more follow.
-        let mut n = 0;
-        self.more = false;
-        for line in body.split(|&c| c == b'\n') {
-            let Some(bar) = line.iter().position(|&c| c == b'|') else {
-                continue;
-            };
-            let number = line[..bar].iter().try_fold(0u8, |v, &c| {
-                c.is_ascii_digit()
-                    .then(|| v.checked_mul(10)?.checked_add(c - b'0'))
-                    .flatten()
-            });
-            let Some(number) = number else { continue };
-            if n == PICKS {
-                self.more = true;
-                break;
-            }
-            self.picks[n] = (number, Text::of(&line[bar + 1..]));
-            n += 1;
-        }
-        self.n_picks = n;
-        self.photo_note = match (n, from) {
-            (0, 0) => b"No pictures in Pictures on your PC",
-            (0, _) => b"No more pictures",
-            _ => b"Choose one",
-        };
-    }
-
     /// Suggestions read from an address service's answer (Photon's
     /// GeoJSON): the network's answer, and the previews' canned one.
     pub fn set_places_from(&mut self, answer: &[u8]) {
@@ -1664,102 +1575,6 @@ impl Contacts {
             );
             kit::key(f, cx, r, kit::KeyState::On);
             kit::centred(f, r, r.y + 50, cx.fonts.title, TEXT, &[c]);
-        }
-    }
-
-    /// Person `i`'s picture chosen: the pictures in the photos folder on
-    /// the PC, by name, a page at a time.
-    fn chooser(&mut self, f: &mut Frame, cx: &Ctx, i: u8) {
-        self.n_pick_at = 0;
-        let Some(p) = self.people.get(usize::from(i)).copied().flatten() else {
-            return;
-        };
-        let mut nm = [0u8; 64];
-        let nn = name(&p, &mut nm);
-        kit::panel(f, cx, Rect::new(8, 40, W - 16, 128));
-        let big = self.big;
-        self.avatar(
-            f,
-            cx,
-            Some(p.id),
-            big,
-            (24, 56),
-            96,
-            cx.fonts.title,
-            &nm[..nn],
-        );
-        kit::text(f, 136, 76, cx.fonts.label, tint::CONTACTS, b"PICTURE");
-        kit::fitted(f, 136, 108, cx.fonts.title, TEXT, &nm[..nn], 320);
-        kit::text(f, 136, 134, cx.fonts.ui, DIM, self.photo_note);
-        kit::text(
-            f,
-            136,
-            154,
-            cx.fonts.label,
-            DIM,
-            b"FROM THE CARD AND THE PICTURES FOLDER ON YOUR PC",
-        );
-        let mut y = 178;
-        // The card's pictures first (no dock needed), four at most.
-        for k in 0..self.io.n_card_pics.min(4) {
-            let r = Rect::new(MARGIN, y, WIDE, 40);
-            kit::panel(f, cx, r);
-            kit::fitted(
-                f,
-                r.x + 14,
-                r.y + 26,
-                cx.fonts.ui,
-                TEXT,
-                self.io.card_pics[k].1.get(),
-                WIDE - 90,
-            );
-            kit::right(
-                f,
-                r.right() - 14,
-                r.y + 26,
-                cx.fonts.label,
-                tint::CONTACTS,
-                b"CARD",
-            );
-            self.pick_at[self.n_pick_at] = (r, CARD_PIC + k as u8);
-            self.n_pick_at += 1;
-            y += 44;
-        }
-        for k in 0..self.n_picks {
-            if y + 44 > 540 {
-                break;
-            }
-            let r = Rect::new(MARGIN, y, WIDE, 40);
-            kit::panel(f, cx, r);
-            kit::fitted(
-                f,
-                r.x + 14,
-                r.y + 26,
-                cx.fonts.ui,
-                TEXT,
-                self.picks[k].1.get(),
-                WIDE - 28,
-            );
-            self.pick_at[self.n_pick_at] = (r, k as u8);
-            self.n_pick_at += 1;
-            y += 44;
-        }
-        let mut key = |r: Rect, word: &[u8], kind: u8, this: &mut Self| {
-            kit::key(f, cx, r, kit::KeyState::Rest);
-            kit::centred(f, r, r.y + 23, cx.fonts.label, TEXT, word);
-            this.pick_at[this.n_pick_at] = (r, kind);
-            this.n_pick_at += 1;
-        };
-        if self.more {
-            key(Rect::new(MARGIN, y + 2, 120, 36), b"MORE", MORE, self);
-        }
-        if self.has_photo[usize::from(i)] {
-            key(
-                Rect::new(W - MARGIN - 180, y + 2, 180, 36),
-                b"REMOVE PICTURE",
-                REMOVE,
-                self,
-            );
         }
     }
 
@@ -2319,7 +2134,8 @@ impl Program for Contacts {
             View::List => ("Back", "New"),
             View::Card(_) => ("Back", "Edit"),
             View::Edit(_) => ("Cancel", "Done"),
-            View::Photo(_) | View::Map(_) => ("Back", ""),
+            View::Photo(_) => ("Back", self.pick_soft()),
+            View::Map(_) => ("Back", ""),
             View::Tools | View::Files | View::Merge => ("Back", ""),
         }
     }
@@ -2327,6 +2143,9 @@ impl Program for Contacts {
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.paint(cx);
         self.refresh(cx);
+        if !matches!(self.view, View::Photo(_)) {
+            self.pick_release(cx);
+        }
         if core::mem::take(&mut self.recount) {
             self.count_doubles(cx);
         }
@@ -2602,37 +2421,16 @@ impl Program for Contacts {
                 self.searching = false;
                 Reply::Redraw
             }
-            // The chooser: a picture's row asks the PC for it, MORE for
-            // the next page of names, REMOVE takes the picture kept.
+            // The chooser (chooser.rs): a cell tries its picture, USE
+            // PICTURE keeps it, MORE turns the page, REMOVE takes the kept.
             (Event::PenUp { x, y }, View::Photo(i)) => {
-                let hit = self.pick_at[..self.n_pick_at]
-                    .iter()
-                    .find(|(r, _)| r.contains_point(x, y))
-                    .map(|t| t.1);
-                match hit {
-                    Some(k) if k >= CARD_PIC => {
-                        if let Some(p) = self.people.get(usize::from(i)).copied().flatten() {
-                            self.pick_card_pic(cx, p.id, usize::from(k - CARD_PIC));
-                        }
-                    }
-                    Some(MORE) => {
-                        self.pick_from = self.pick_from.saturating_add(PICKS as u8);
-                        self.want = Want::List(self.pick_from);
-                        self.photo_note = b"Asking your PC for its pictures...";
-                    }
-                    Some(REMOVE) => {
-                        if let Some(p) = self.people.get(usize::from(i)).copied().flatten() {
-                            Self::photo_drop(cx, p.id);
-                            self.seen = None;
-                        }
-                        self.go(View::Card(i));
-                    }
-                    Some(k) if usize::from(k) < self.n_picks => {
-                        self.want = Want::Photo(self.picks[usize::from(k)].0);
-                        self.photo_note = b"Getting the picture...";
-                    }
-                    _ => return Reply::Nothing,
+                if !self.pick_press(cx, i, x, y) {
+                    return Reply::Nothing;
                 }
+                Reply::Redraw
+            }
+            (Event::Key(Key::SoftRight), View::Photo(i)) => {
+                self.pick_soft_use(cx, i);
                 Reply::Redraw
             }
             (Event::Key(Key::SoftLeft), View::Photo(i)) => {
@@ -2863,21 +2661,9 @@ impl Program for Contacts {
         if let Some(a) = self.io_net_ask() {
             return Some(a);
         }
-        // The chooser's questions: the PC's pictures, or one of them.
+        // The chooser's questions: the PC's pictures, then each thumbnail.
         if let View::Photo(_) = self.view {
-            let want = core::mem::replace(&mut self.want, Want::Nothing);
-            let (what, n): (&'static [u8], u8) = match want {
-                Want::List(from) => (b"PHOTOS", from),
-                Want::Photo(n) => (b"PHOTO", n),
-                _ => return None,
-            };
-            self.asked_for = want;
-            let d = [b'0' + n / 100, b'0' + n / 10 % 10, b'0' + n % 10];
-            let from = d.iter().position(|&c| c != b'0').unwrap_or(2);
-            return Some(rp_app::NetAsk {
-                what,
-                arg: Text::of(&d[from..]),
-            });
+            return self.pick_net_ask();
         }
         if self.view != View::Edit(EditField::Street) || self.val(EditField::Street).len() < 3 {
             return None;
@@ -2902,31 +2688,11 @@ impl Program for Contacts {
         match core::mem::replace(&mut self.asked_for, Want::Nothing) {
             Want::Geo => return self.geo_found(ok, body, cx),
             Want::List(from) => {
-                if !ok {
-                    self.photo_note = b"No connection (Wi-Fi or the dock)";
-                    return Reply::Redraw;
-                }
-                self.set_pictures_from(body, from);
+                self.pick_list_answer(ok, body, from);
                 return Reply::Redraw;
             }
-            Want::Photo(_) => {
-                let View::Photo(i) = self.view else {
-                    return Reply::Nothing;
-                };
-                let id = self
-                    .people
-                    .get(usize::from(i))
-                    .copied()
-                    .flatten()
-                    .map(|p| p.id);
-                let kept = id
-                    .filter(|_| ok)
-                    .and_then(|id| self.photo_keep(cx, id, body));
-                match kept {
-                    Some(true) => self.go(View::Card(i)),
-                    Some(false) => self.photo_note = b"No room left to keep it",
-                    None => self.photo_note = b"The PC sent no picture",
-                }
+            Want::Photo(n) => {
+                self.pick_photo_answer(ok, body, n, cx);
                 return Reply::Redraw;
             }
             Want::Addr | Want::Nothing => {}
@@ -2974,7 +2740,7 @@ impl Contacts {
                     .map(|t| t.0),
             )
             .chain(
-                self.pick_at[..self.n_pick_at]
+                self.pick.keys[..self.pick.n_keys]
                     .iter()
                     .filter(move |_| choosing)
                     .map(|t| t.0),

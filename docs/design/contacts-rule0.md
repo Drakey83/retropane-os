@@ -138,8 +138,14 @@ fixed 0adbd838).
   each picture as a baseline JPEG of the kept disc (about 4 KB, read a
   pixel at a time from its pages: `rp_pim::jpeg_out`), so a picture
   survives a round trip through any phone or Outlook.
-- **Pictures:** from a vCard's PHOTO and from a JPEG on the card (the
-  chooser lists the card's pictures beside the PC's), read with
+- **Pictures:** chosen from a grid of thumbnails, twelve a page, the
+  card's and the PC's together and badged (R397 design A, the owner's
+  pick 2026-11-24): a tap tries the picture in the person's disc as the
+  card will show it, USE PICTURE keeps it, packed from the thumbnail with
+  nothing fetched again (a thumbnail is the 96 px square kept); the
+  thumbnails are one 16-bit atlas in the program's map slot, no new
+  picture memory (`apps/contacts/src/chooser.rs`). From a vCard's PHOTO
+  and from a JPEG on the card, read with
   `rp_pim::jpeg`: a camera's own Exif thumbnail when it covers the
   square (a 12-megapixel photo without reading its 4 MB), else decoded
   straight to the size needed from the DCT's lowest frequencies,

@@ -1741,6 +1741,70 @@ fn a_16_bit_picture_draws_as_its_widened_pixels_from_half_the_bytes() {
     }
 }
 
+/// One cell of a 16-bit atlas drawn through a clip, the picture placed so
+/// the cell lands in the clip (Contacts' picture chooser, R397: twelve
+/// thumbnails in the program's map slot, each its own clipped `Pic16`):
+/// inside the clip the cell's pixels exactly, outside it the screen as it
+/// was.
+#[test]
+fn a_clipped_16_bit_picture_shows_one_cell_of_its_atlas() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 8 * 8].into_boxed_slice()),
+        &[(8, 8, 1)],
+    )));
+    // Sixteen pixels by eight: cells of 4, four across, two down.
+    let p565 = |x: usize, y: usize| ((x * 2 + y) as u16) << 11 | ((y * 8 + x) as u16) << 5 | 7;
+    let atlas = pics.alloc(8, 8).unwrap();
+    assert!(pics.write(atlas, |w| {
+        for (i, word) in w.iter_mut().enumerate() {
+            let (y, x) = (i / 8, (i % 8) * 2);
+            *word = u32::from(p565(x, y)) | u32::from(p565(x + 1, y)) << 16;
+        }
+    }));
+    let frame = |cell: Option<(u16, u16, usize, usize)>| {
+        let (mut r, mem) = gpu();
+        r.set_pics(pics);
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(90, 190, 30, 30),
+            color: 0xFF20_6080,
+        });
+        if let Some((x, y, ox, oy)) = cell {
+            f.clip(Some(Rect::new(x, y, 4, 4)));
+            f.push(Cmd::Pic16 {
+                x: x - ox as u16,
+                y: y as i16 - oy as i16,
+                pic: atlas,
+            });
+            f.clip(None);
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 0);
+        shown(&mut r, &mem)
+    };
+    let before = frame(None);
+    // Cell 6 (third across, second down), at an odd x on the screen.
+    for (x, y) in [(101u16, 201u16), (100, 200)] {
+        let got = frame(Some((x, y, 8, 4)));
+        for sy in 185..225u16 {
+            for sx in 85..125u16 {
+                let at = usize::from(sy) * usize::from(W) + usize::from(sx);
+                let inside = (x..x + 4).contains(&sx) && (y..y + 4).contains(&sy);
+                let want = if inside {
+                    let (cx, cy) = (usize::from(sx - x) + 8, usize::from(sy - y) + 4);
+                    model::widen(p565(cx, cy)) & 0x00FF_FFFF
+                } else {
+                    before[at]
+                };
+                assert_eq!(got[at], want, "({sx}, {sy}) with the cell at ({x}, {y})");
+            }
+        }
+    }
+}
+
 /// A zoom's layers (`Cmd::Layers`, Calendar's zoom D): a captured frame is
 /// drawn whole into layer B and the screen shown kept in layer A, the
 /// screen untouched; a shown frame is A whole with B's content scaled into
@@ -1994,7 +2058,11 @@ fn an_opening_window_shows_its_part_of_b_and_copies_only_what_grew() {
         // window yet: step 1's back is the screen captured, A exactly, so
         // only step 0 must); step 4 shrank.
         let whole = r.last.px_copy == screen + window;
-        assert!(whole || r.last.px_copy == window, "step {i}: {}", r.last.px_copy);
+        assert!(
+            whole || r.last.px_copy == window,
+            "step {i}: {}",
+            r.last.px_copy
+        );
         match i {
             0 | 4 => assert!(whole, "step {i}: A whole"),
             _ => {

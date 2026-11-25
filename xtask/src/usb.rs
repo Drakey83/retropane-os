@@ -2444,13 +2444,17 @@ while ($true) {{
             }}
             'PHOTOS' {{
                 # The pictures the owner put in local\photos (never
-                # committed), by name, nine from the number asked: a
-                # person's picture is chosen from them (Contacts).
+                # committed), by name, thirteen from the number asked (a
+                # page of Contacts' chooser, twelve, and one more: more
+                # follow). The folders are walked once a list, here, and
+                # PHOTO takes its numbers from that walk (R397: a page's
+                # twelve thumbnails walked them twelve times).
                 $from = 0
                 if ($w.Length -ge 3 -and $w[2] -match '^[0-9]{{1,3}}$') {{ $from = [int]$w[2] }}
                 $out = ''
-                $all = @(Photo-Files)
-                for ($i = $from; $i -lt $all.Count -and $i -lt $from + 9 -and $i -lt 250; $i++) {{
+                $script:photoList = @(Photo-Files)
+                $all = $script:photoList
+                for ($i = $from; $i -lt $all.Count -and $i -lt $from + 13 -and $i -lt 250; $i++) {{
                     $n = ($all[$i].BaseName -replace '[^A-Za-z0-9 _.()-]', '')
                     if ($n.Length -gt 28) {{ $n = $n.Substring(0, 28) }}
                     $out += "$i|$n`n"
@@ -2461,40 +2465,50 @@ while ($true) {{
             'PHOTO' {{
                 # Picture n as the device keeps it from: its middle square
                 # at 96 x 96, turned as the camera held it, RGB565 row by
-                # row (18,432 bytes). The file's name and place never cross
-                # the cable.
+                # row (18,432 bytes): Contacts' chooser shows it as the
+                # picture's thumbnail and keeps it as it is (R397). The
+                # file's name and place never cross the cable. Drawn
+                # straight into a 16-bit bitmap and copied out whole (a
+                # pixel at a time took most of a second a picture), and
+                # kept for the relay's run by file and time.
                 if ($w.Length -lt 3 -or $w[2] -notmatch '^[0-9]{{1,3}}$') {{ Refuse 400 'not a picture number'; continue }}
-                $all = @(Photo-Files)
+                if ($null -eq $script:photoList) {{ $script:photoList = @(Photo-Files) }}
+                $all = $script:photoList
                 if ([int]$w[2] -ge $all.Count) {{ Refuse 404 'no such picture'; continue }}
-                $src = [Drawing.Image]::FromFile($all[[int]$w[2]].FullName)
-                try {{
-                    if ($src.PropertyIdList -contains 0x112) {{
-                        switch ($src.GetPropertyItem(0x112).Value[0]) {{
-                            3 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate180FlipNone) }}
-                            6 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate90FlipNone) }}
-                            8 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate270FlipNone) }}
+                $file = $all[[int]$w[2]]
+                $key = "$($file.FullName)|$($file.LastWriteTimeUtc.Ticks)"
+                if ($null -eq $script:squares) {{ $script:squares = @{{}} }}
+                $b = $script:squares[$key]
+                if ($null -eq $b) {{
+                    $src = [Drawing.Image]::FromFile($file.FullName)
+                    try {{
+                        if ($src.PropertyIdList -contains 0x112) {{
+                            switch ($src.GetPropertyItem(0x112).Value[0]) {{
+                                3 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate180FlipNone) }}
+                                6 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate90FlipNone) }}
+                                8 {{ $src.RotateFlip([Drawing.RotateFlipType]::Rotate270FlipNone) }}
+                            }}
                         }}
-                    }}
-                    $side = [math]::Min($src.Width, $src.Height)
-                    $bmp = New-Object Drawing.Bitmap 96, 96
-                    $g = [Drawing.Graphics]::FromImage($bmp)
-                    $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $at = New-Object Drawing.Rectangle 0, 0, 96, 96
-                    $g.DrawImage($src, $at, [int](($src.Width - $side) / 2), [int](($src.Height - $side) / 2), $side, $side, [Drawing.GraphicsUnit]::Pixel)
-                    $g.Dispose()
-                    $b = New-Object byte[] (96 * 96 * 2)
-                    for ($y = 0; $y -lt 96; $y++) {{
-                        for ($x = 0; $x -lt 96; $x++) {{
-                            $c = $bmp.GetPixel($x, $y)
-                            # (As integers: a byte shifted left stays a byte, and red was lost.)
-                            $v = (([int]$c.R -shr 3) -shl 11) -bor (([int]$c.G -shr 2) -shl 5) -bor ([int]$c.B -shr 3)
-                            $b[($y * 96 + $x) * 2] = $v -band 255
-                            $b[($y * 96 + $x) * 2 + 1] = $v -shr 8
-                        }}
-                    }}
-                    $bmp.Dispose()
-                }} finally {{ $src.Dispose() }}
+                        $side = [math]::Min($src.Width, $src.Height)
+                        $bmp = New-Object Drawing.Bitmap 96, 96, ([Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+                        $g = [Drawing.Graphics]::FromImage($bmp)
+                        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                        $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                        $at = New-Object Drawing.Rectangle 0, 0, 96, 96
+                        $g.DrawImage($src, $at, [int](($src.Width - $side) / 2), [int](($src.Height - $side) / 2), $side, $side, [Drawing.GraphicsUnit]::Pixel)
+                        $g.Dispose()
+                        $data = $bmp.LockBits($at, [Drawing.Imaging.ImageLockMode]::ReadOnly, [Drawing.Imaging.PixelFormat]::Format16bppRgb565)
+                        try {{
+                            # Rows 192 bytes, as the device reads them (a
+                            # stride of more is copied a row at a time).
+                            $b = New-Object byte[] (96 * 96 * 2)
+                            for ($y = 0; $y -lt 96; $y++) {{
+                                [Runtime.InteropServices.Marshal]::Copy([IntPtr]::Add($data.Scan0, $y * $data.Stride), $b, $y * 192, 192)
+                            }}
+                        }} finally {{ $bmp.UnlockBits($data); $bmp.Dispose() }}
+                    }} finally {{ $src.Dispose() }}
+                    $script:squares[$key] = $b
+                }}
                 "PHOTO $($w[2]): $($b.Length) bytes"
                 Answer $b
             }}

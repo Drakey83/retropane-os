@@ -3,6 +3,7 @@
 extern crate std;
 
 use super::*;
+use chooser::Src;
 use rp_app::{Argb, Fonts, Frame, Look, Now, Shapes};
 use rp_draw::{Font, Image};
 use rp_pim::store::Store;
@@ -687,86 +688,40 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     // which asks the PC for its pictures.
     let (face, kind) = c.card_at[0];
     assert_eq!(kind, PICTURE);
-    c.event(
-        Event::PenDown {
-            x: face.x + 40,
-            y: face.y + 40,
-        },
-        &cx,
-    );
-    c.event(
-        Event::PenUp {
-            x: face.x + 40,
-            y: face.y + 40,
-        },
-        &cx,
-    );
+    tap_rect(&mut c, &cx, face);
     assert_eq!(c.view, View::Photo(0));
-    let ask = c.net_ask().expect("the list asked for");
+    // The card is asked first (no dock needed); none here.
+    let ask = c.card_ask().expect("the card's pictures asked");
+    assert_eq!((ask.what, ask.arg.get()), (&b"CARDFILES"[..], &b"pic"[..]));
+    assert!(c.net_ask().is_none(), "the PC waits for the card's list");
+    c.net_answer(false, b"no card", &cx);
+    let ask = c.net_ask().expect("the PC's list asked");
     assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"0"[..]));
     assert!(c.net_ask().is_none(), "asked once");
-    // Nine names: eight shown and MORE.
+    // Thirteen names: a page of twelve, and MORE.
     let mut list = std::string::String::new();
-    for k in 0..9 {
-        list += &std::format!(
-            "{k}|Picture {k}
-"
-        );
+    for k in 0..13 {
+        list += &std::format!("{k}|Picture {k}\n");
     }
     c.net_answer(true, list.as_bytes(), &cx);
     draw(&mut c, &cx);
-    assert_eq!((c.n_picks, c.more), (PICKS, true));
-    assert_eq!(c.picks[3].1.get(), b"Picture 3");
-    let kinds: std::vec::Vec<u8> = c.pick_at[..c.n_pick_at].iter().map(|t| t.1).collect();
-    assert_eq!(
-        kinds,
-        [0, 1, 2, 3, 4, 5, 6, 7, MORE],
-        "no REMOVE with none kept"
-    );
-    // In the D-pad's reach.
-    assert_eq!(c.targets().count(), 9);
-    // MORE asks from the ninth on.
-    let more = c.pick_at[8].0;
-    c.event(
-        Event::PenUp {
-            x: more.x + 5,
-            y: more.y + 5,
-        },
-        &cx,
-    );
+    assert!(c.pick.more);
+    assert_eq!(c.pick_cell(3).map(|x| (x.0, x.1)), Some((Src::Pc, 3)));
+    assert_eq!(c.pick_cell(3).unwrap().2.get(), b"Picture 3");
+    let kinds: Vec<u8> = c.pick.keys[..c.pick.n_keys].iter().map(|t| t.1).collect();
+    let mut want: Vec<u8> = (0..12).collect();
+    want.extend([chooser::MORE, chooser::USE]);
+    assert_eq!(kinds, want, "no REMOVE with none kept");
+    assert_eq!(c.targets().count(), 14, "all in the D-pad's reach");
+    assert_eq!(c.softkeys().1, "", "nothing tried, nothing to use");
+    // USE with nothing tried says so.
+    tap_rect(&mut c, &cx, chooser::USE_KEY);
+    assert_eq!(c.photo_note, b"Tap a picture first");
+    // A tap on a picture not come yet: read first, tried as it comes.
+    tap_rect(&mut c, &cx, chooser::cell_rect(5));
+    assert_eq!(c.photo_note, b"Getting the picture...");
     let ask = c.net_ask().unwrap();
-    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"8"[..]));
-    c.net_answer(
-        true,
-        b"8|Picture 8
-",
-        &cx,
-    );
-    draw(&mut c, &cx);
-    assert_eq!((c.n_picks, c.more, c.picks[0].0), (1, false, 8));
-    // Its row asks for the picture; the answer is kept and shown.
-    let row = c.pick_at[0].0;
-    c.event(
-        Event::PenUp {
-            x: row.x + 5,
-            y: row.y + 5,
-        },
-        &cx,
-    );
-    let ask = c.net_ask().unwrap();
-    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"8"[..]));
-    // No picture sent: said, nothing kept.
-    c.net_answer(true, b"short", &cx);
-    assert_eq!(c.view, View::Photo(0));
-    assert_eq!(c.photo_note, b"The PC sent no picture");
-    c.event(
-        Event::PenUp {
-            x: row.x + 5,
-            y: row.y + 5,
-        },
-        &cx,
-    );
-    c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"5"[..]));
     let mut raw = vec![0u8; photo::RAW];
     for (i, p) in raw.chunks_mut(2).enumerate() {
         let v: u16 = if (i % photo::SIDE) < 48 {
@@ -777,6 +732,61 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
         p.copy_from_slice(&v.to_le_bytes());
     }
     c.net_answer(true, &raw, &cx);
+    assert_eq!(c.pick.thumbs[5], chooser::Thumb::Shown);
+    assert_eq!(c.pick.tried, Some((Src::Pc, 5)), "tried as it came");
+    assert_eq!(c.softkeys().1, "Use");
+    // The header's disc as the card will show it: red left, blue right,
+    // clear at the corner.
+    let head = c.pick.head.expect("the header's disc");
+    pics.read(head, |px| {
+        let at = |x: usize, y: usize| px[y * 96 + x];
+        assert_eq!(at(0, 0), 0);
+        let (l, r) = (at(24, 48), at(72, 48));
+        assert!((l >> 16) & 255 > 200 && l & 255 < 60, "{l:08X}");
+        assert!(r & 255 > 200 && (r >> 16) & 255 < 60, "{r:08X}");
+    })
+    .unwrap();
+    // The others in order; one the PC can't send is drawn by its name.
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"0"[..]));
+    c.net_answer(true, b"short", &cx);
+    assert_eq!(c.pick.thumbs[0], chooser::Thumb::Failed);
+    draw(&mut c, &cx);
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"1"[..]));
+    c.net_answer(true, &raw, &cx);
+    assert_eq!(c.pick.thumbs[1], chooser::Thumb::Shown);
+    assert_eq!(
+        c.pick.tried,
+        Some((Src::Pc, 5)),
+        "a thumbnail coming tries nothing"
+    );
+    // MORE turns the page; FIRST comes back from the last.
+    tap_rect(&mut c, &cx, chooser::MORE_KEY);
+    assert_eq!((c.pick.page, c.pick.tried), (1, None));
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"12"[..]));
+    c.net_answer(true, b"12|Picture 12\n", &cx);
+    draw(&mut c, &cx);
+    assert!(!c.pick.more);
+    assert_eq!(c.pick_cell(0).map(|x| x.1), Some(12));
+    assert!(c.pick_cell(1).is_none());
+    tap_rect(&mut c, &cx, chooser::MORE_KEY);
+    assert_eq!(c.pick.page, 0);
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"0"[..]));
+    c.net_answer(true, list.as_bytes(), &cx);
+    draw(&mut c, &cx);
+    // Tried, then USE PICTURE: kept from its thumbnail, nothing fetched
+    // again, and back on the card.
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"0"[..]));
+    c.net_answer(true, &raw, &cx);
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, chooser::cell_rect(0));
+    assert_eq!(c.pick.tried, Some((Src::Pc, 0)));
+    draw(&mut c, &cx);
+    tap_rect(&mut c, &cx, chooser::USE_KEY);
     assert_eq!(c.view, View::Card(0), "back on the card");
     let pages = |pim: &core::cell::RefCell<Option<Store<'static>>>| {
         let g = pim.borrow();
@@ -793,13 +803,17 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     let mut f = Box::new(Frame::new());
     c.draw(&mut f, &cx);
     assert!(c.has_photo[0]);
+    assert!(
+        c.pick.atlas.is_none() && c.pick.head.is_none(),
+        "given back"
+    );
+    assert!(c.big.is_some(), "the initials disc made again");
     let shown = c
         .faces
         .iter()
         .find(|x| x.0 == id && x.1 == 96)
         .and_then(|x| x.2)
         .expect("drawn");
-    // Red on its left, blue on its right, clear at the corner.
     pics.read(shown, |px| {
         let at = |x: usize, y: usize| px[y * 96 + x];
         assert_eq!(at(0, 0), 0);
@@ -816,72 +830,54 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
             .iter()
             .any(|x| x.0 == id && x.1 == 40 && x.2.is_some())
     );
-    // A second picture replaces the first (no pages left behind).
+    // The chooser opens on the kept picture in its disc; a second one
+    // replaces it (no pages left behind).
     let before = pages(pim);
     c.view = View::Card(0);
     c.draw(&mut f, &cx);
-    c.open_photo(0);
-    c.net_ask().unwrap();
-    c.net_answer(
-        true, b"0|One
-", &cx,
-    );
-    draw(&mut c, &cx);
-    let row = c.pick_at[0].0;
-    c.event(
-        Event::PenUp {
-            x: row.x + 5,
-            y: row.y + 5,
-        },
-        &cx,
-    );
-    c.net_ask().unwrap();
-    c.net_answer(true, &raw, &cx);
+    let choose = |c: &mut Contacts| {
+        c.open_photo(0);
+        c.card_ask().unwrap();
+        c.net_answer(false, b"no card", &cx);
+        c.net_ask().unwrap();
+        c.net_answer(true, b"0|One\n", &cx);
+        draw(c, &cx);
+        c.net_ask().unwrap();
+        c.net_answer(true, &raw, &cx);
+        draw(c, &cx);
+    };
+    choose(&mut c);
+    assert_eq!(c.pick.shows, chooser::Head::Kept);
+    tap_rect(&mut c, &cx, chooser::cell_rect(0));
+    tap_rect(&mut c, &cx, chooser::USE_KEY);
+    assert_eq!(c.view, View::Card(0));
     assert_eq!(pages(pim), before);
     // REMOVE takes it; the initials are back.
     c.draw(&mut f, &cx);
     c.open_photo(0);
     draw(&mut c, &cx);
-    let remove = c.pick_at[..c.n_pick_at]
+    let remove = c.pick.keys[..c.pick.n_keys]
         .iter()
-        .find(|t| t.1 == REMOVE)
+        .find(|t| t.1 == chooser::REMOVE)
         .expect("REMOVE")
         .0;
-    c.event(
-        Event::PenUp {
-            x: remove.x + 5,
-            y: remove.y + 5,
-        },
-        &cx,
-    );
+    tap_rect(&mut c, &cx, remove);
     assert_eq!(c.view, View::Card(0));
     assert_eq!(pages(pim), 0);
     c.draw(&mut f, &cx);
     assert!(!c.has_photo[0]);
     // A person deleted takes their picture along.
-    c.open_photo(0);
-    c.net_ask().unwrap();
-    c.net_answer(
-        true, b"0|One
-", &cx,
-    );
-    draw(&mut c, &cx);
-    let row = c.pick_at[0].0;
-    c.event(
-        Event::PenUp {
-            x: row.x + 5,
-            y: row.y + 5,
-        },
-        &cx,
-    );
-    c.net_ask().unwrap();
-    c.net_answer(true, &raw, &cx);
+    choose(&mut c);
+    assert_eq!(c.pick.shows, chooser::Head::Initials);
+    tap_rect(&mut c, &cx, chooser::cell_rect(0));
+    // The right soft key keeps it too.
+    c.event(Event::Key(Key::SoftRight), &cx);
     assert!(pages(pim) > 0);
     c.draw(&mut f, &cx);
     c.open_edit(0, &cx);
     assert!(c.delete(&cx));
     assert_eq!(pages(pim), 0);
-    // No connection: said.
+    // No connection: said, and asked again once there is a link.
     let mut c = Contacts::new();
     {
         let mut g = pim.borrow_mut();
@@ -892,9 +888,46 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     }
     draw(&mut c, &cx);
     c.open_photo(0);
+    c.card_ask().unwrap();
+    c.net_answer(false, b"no card", &cx);
     c.net_ask().unwrap();
-    c.net_answer(false, b"", &cx);
+    c.net_answer(false, rp_app::NO_LINK, &cx);
     assert_eq!(c.photo_note, b"No connection (Wi-Fi or the dock)");
+    let ask = c.net_ask().expect("asked again (the shell holds it)");
+    assert_eq!(ask.what, b"PHOTOS");
+    c.net_answer(false, b"refused", &cx);
+    assert!(c.net_ask().is_none(), "a refusal is final");
+}
+
+/// The chooser's atlas is the program's map slot: the map's lent picture
+/// is given back for it, and the atlas given back on leaving (R397).
+#[test]
+fn the_chooser_takes_the_map_slot_and_gives_it_back() {
+    let pim = store();
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::Contact, None, &[(tag::FIRST, b"Ada")])
+        .unwrap();
+    let mut cx = ctx(pim);
+    with_pics(&mut cx);
+    let pics = cx.pics.unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let (w, h) = rp_app::kit::MAP_PIC;
+    let lent = pics.alloc(w / 2, h).expect("the map slot");
+    c.mock_map(0, (0, 0), Some(lent));
+    assert!(pics.alloc(w / 2, h).is_none(), "one map slot");
+    c.open_photo(0);
+    draw(&mut c, &cx);
+    assert!(c.pick.atlas.is_some(), "the atlas in the map's slot");
+    assert!(!pics.is_live(lent));
+    assert!(c.map.as_ref().unwrap().pic.is_none());
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    draw(&mut c, &cx);
+    assert!(c.pick.atlas.is_none());
+    let again = pics.alloc(w / 2, h).expect("free for the map again");
+    pics.free(again);
 }
 
 // ---- Import, export, doubles and card pictures (io.rs) ----------------
@@ -1263,14 +1296,12 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
     let ask = c.card_ask().expect("the card's pictures asked");
     assert_eq!((ask.what, ask.arg.get()), (&b"CARDFILES"[..], &b"pic"[..]));
     c.net_answer(true, b"0|CAMERA.JPG\n", &cx);
+    // The PC asked too; its list says none (the card's still show).
+    c.net_ask().unwrap();
+    c.net_answer(true, b"", &cx);
     draw(&mut c, &cx);
-    let row = c.pick_at[..c.n_pick_at]
-        .iter()
-        .find(|t| t.1 == CARD_PIC)
-        .unwrap()
-        .0;
-    tap_rect(&mut c, &cx, row);
-    // The camera's file in pieces of 4 KB, as the device would answer.
+    assert_eq!(c.pick_cell(0).map(|x| (x.0, x.1)), Some((Src::Card, 0)));
+    // Its thumbnail read in pieces of 4 KB, as the device would answer.
     let file = include_bytes!("../../../shell/pim/src/jpeg_fixtures/restart.jpg");
     let mut asks = 0;
     while let Some(ask) = c.card_ask() {
@@ -1284,6 +1315,12 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
         assert!(asks < 100);
     }
     assert!(asks > 1, "read in pieces");
+    assert_eq!(c.pick.thumbs[0], chooser::Thumb::Shown);
+    draw(&mut c, &cx);
+    // Tried, kept, back on the card.
+    tap_rect(&mut c, &cx, chooser::cell_rect(0));
+    assert_eq!(c.pick.tried, Some((Src::Card, 0)));
+    tap_rect(&mut c, &cx, chooser::USE_KEY);
     assert_eq!(c.view, View::Card(0), "kept: back on the card");
     let g = pim.borrow();
     assert!(

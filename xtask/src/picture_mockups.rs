@@ -310,7 +310,13 @@ impl Program for PickStrip {
             let p = self.cache.get(cx, &all, k, 64, false);
             pic(f, p, r.x + 4, r.y + 10);
         }
-        kit::gel(f, cx, Rect::new(16, 480, 448, 52), b"USE THIS PICTURE", true);
+        kit::gel(
+            f,
+            cx,
+            Rect::new(16, 480, 448, 52),
+            b"USE THIS PICTURE",
+            true,
+        );
         kit::gel(f, cx, Rect::new(16, 544, 216, 40), b"REMOVE PICTURE", false);
         kit::gel(f, cx, Rect::new(248, 544, 216, 40), b"ALL PICTURES", false);
     }
@@ -366,12 +372,83 @@ impl Program for PickList {
                 if card { b"CARD" } else { b"PC" },
             );
             if k == tried {
-                kit::gel(f, cx, Rect::new(r.right() - 88, r.y + 18, 80, 36), b"USE", true);
+                kit::gel(
+                    f,
+                    cx,
+                    Rect::new(r.right() - 88, r.y + 18, 80, 36),
+                    b"USE",
+                    true,
+                );
             }
         }
         kit::gel(f, cx, Rect::new(16, 556, 120, 36), b"MORE", false);
     }
     fn event(&mut self, _e: rp_app::Event, _cx: &Ctx) -> rp_app::Reply {
         rp_app::Reply::Nothing
+    }
+}
+
+/// Picture `k` as the relay sends a thumbnail: 96 x 96, RGB565, little
+/// endian.
+fn raw565(all: &[u8], k: usize) -> Vec<u8> {
+    scaled(all, k, 96, false)
+        .iter()
+        .flat_map(|&p| {
+            let (r, g, b) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
+            let v = ((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)) as u16;
+            v.to_le_bytes()
+        })
+        .collect()
+}
+
+/// The chooser as built (design A, R397), with the sample pictures as its
+/// thumbnails: three on the card, nine on the PC and more, the third tried.
+pub struct RealGrid {
+    c: rp_app_contacts::Contacts,
+    fed: bool,
+}
+
+impl RealGrid {
+    /// Person 0's chooser.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut c = rp_app_contacts::Contacts::new();
+        c.show(rp_app_contacts::View::Photo(0));
+        let cards: Vec<&[u8]> = NAMES.iter().filter(|n| n.1).map(|n| n.0).collect();
+        c.preview_cards(&cards);
+        let mut list = Vec::new();
+        for (j, (name, _)) in NAMES.iter().filter(|n| !n.1).enumerate() {
+            list.extend_from_slice(format!("{j}|").as_bytes());
+            list.extend_from_slice(name);
+            list.push(b'\n');
+        }
+        list.extend_from_slice(b"9|One more\n");
+        c.set_pictures_from(&list, 0);
+        Self { c, fed: false }
+    }
+}
+
+impl Program for RealGrid {
+    fn title(&self) -> &'static str {
+        self.c.title()
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        self.c.softkeys()
+    }
+    fn accent(&self) -> Option<Argb> {
+        self.c.accent()
+    }
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        if !self.fed {
+            self.fed = true;
+            let all = thumbs();
+            for k in 0..N {
+                self.c.preview_thumb(cx, k, &raw565(&all, k), k == 2);
+            }
+        }
+        self.c.draw(f, cx);
+    }
+    fn event(&mut self, e: rp_app::Event, cx: &Ctx) -> rp_app::Reply {
+        self.c.event(e, cx)
     }
 }

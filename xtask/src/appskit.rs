@@ -260,8 +260,13 @@ Each step: do it, then answer yes or no (and what you saw if no).
  4. Open Ada Kit's card. Is her picture there (from the vCard), her Cabin
     number, birthday with age, and the website? Edit, + Add a phone with a
     label of your own, Done: kept? (R369 2, R226, R371)
- 5. Pick a picture for Alan Kit from the card: kit-photo.jpg. Does a
-    picture show at once (the camera's thumbnail)? (R369 2, R236, R241)
+ 5. Open Alan Kit's card and tap his round picture (his initials) at the
+    top left. The picture screen shows a grid of squares, each marked
+    CARD or PC. Does kit-photo.jpg (the first marked CARD) show as a
+    picture, and do your PC's pictures fill in their squares? Tap it: is
+    it in the round picture at the top, its name under Alan Kit? Tap USE
+    PICTURE: back on his card with that picture? (R397 pick A, R369 2,
+    R236, R241)
  6. Open Zoe Muller's card, then Map. Does the map show a pin in Berlin?
     Open Ada Kit's map too (Seattle). (R382, R381 map page)
  7. Contacts: tap the key with three dots at the top right, beside the
