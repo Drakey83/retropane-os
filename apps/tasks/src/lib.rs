@@ -1530,7 +1530,7 @@ impl Tasks {
                 || (!done_said && t.done);
             let extra = if self.revealed == Some(t.id) { 94 } else { 0 };
             let h = 50 + if head { 22 } else { 0 } + extra;
-            if at + h <= i32::from(view_top) || at >= 556 || at < 0 {
+            if at + h <= i32::from(view_top) || !(0..556).contains(&at) {
                 if !late_said && !t.done && t.due.is_some_and(|d| d < today) {
                     late_said = true;
                 }
