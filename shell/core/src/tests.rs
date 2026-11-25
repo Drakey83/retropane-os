@@ -4584,7 +4584,7 @@ fn a_reminder_made_after_its_time_shows_at_once_and_once() {
     put(&mut s, b"Dentist", 15, 0, 15);
     s.set_time(at(14, 50));
     assert!(s.reminder_shown(), "reminded at the next minute");
-    assert!(s.take_chime(), "with its sound");
+    assert!(s.take_chime().is_some(), "with its sound");
     tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
     assert!(!s.reminder_shown());
     // Another record made: the one answered stays away; one whose alert
@@ -4593,14 +4593,14 @@ fn a_reminder_made_after_its_time_shows_at_once_and_once() {
     put(&mut s, b"Over", 13, 0, 0);
     s.set_time(at(14, 51));
     assert!(!s.reminder_shown());
-    assert!(!s.take_chime());
+    assert!(s.take_chime().is_none());
     // One at its start, to the minute.
     put(&mut s, b"Alarm", 14, 53, 0);
     s.set_time(at(14, 52));
     assert!(!s.reminder_shown());
     s.set_time(at(14, 53));
     assert!(s.reminder_shown());
-    assert!(s.take_chime());
+    assert!(s.take_chime().is_some());
 }
 
 #[test]
@@ -4884,11 +4884,11 @@ fn several_alerts_on_one_appointment_each_sound_once() {
     assert!(!s.reminder_shown());
     s.set_time(clock(14, 0));
     assert!(s.reminder_shown(), "an hour before");
-    assert!(s.take_chime());
+    assert!(s.take_chime().is_some());
     s.set_time(clock(14, 30));
-    assert!(!s.take_chime(), "nothing between the alerts");
+    assert!(s.take_chime().is_none(), "nothing between the alerts");
     s.set_time(clock(14, 45));
-    assert!(s.take_chime(), "15 minutes before, sounded again");
+    assert!(s.take_chime().is_some(), "15 minutes before, sounded again");
     assert_eq!(s.apps.n_due, 1, "one card for the appointment");
     tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
     assert!(!s.reminder_shown());
@@ -4896,7 +4896,7 @@ fn several_alerts_on_one_appointment_each_sound_once() {
     assert!(!s.reminder_shown());
     s.set_time(clock(15, 0));
     assert!(s.reminder_shown(), "at its start");
-    assert!(s.take_chime());
+    assert!(s.take_chime().is_some());
     tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
     s.set_time(clock(15, 30));
     assert!(!s.reminder_shown());
@@ -4920,7 +4920,7 @@ fn snooze_fifteen_and_the_next_wake() {
     assert!(!s.reminder_shown());
     s.set_time(clock(14, 45));
     assert!(s.reminder_shown(), "back after fifteen minutes");
-    assert!(s.take_chime());
+    assert!(s.take_chime().is_some());
 }
 
 /// A weekly appointment reminds on each week's day, with that day's time
@@ -5422,4 +5422,186 @@ fn a_refused_keep_is_said_on_the_form_and_in_the_log() {
     assert!(s.prog_field.is_some(), "still typing");
     let log = log_of(&mut s);
     assert!(log.contains("not kept: no name"), "{log}");
+}
+
+/// An organiser with its store loaded at 14:49 on 1 January 2024.
+fn organiser_at(h: u8, m: u8) -> Shell {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    s.set_time(Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    s
+}
+
+#[test]
+fn an_alarm_rings_rising_until_stopped_and_rings_out_as_missed() {
+    // R411: an appointment set to ring as an alarm: soft at first, louder
+    // each ring to full at 30 s, STOP takes it away; unanswered for five
+    // minutes it stops by itself and the banner says it was missed.
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    let put = |s: &mut Shell, ring: u8, tone: u8| {
+        s.pim()
+            .unwrap()
+            .put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, b"Dentist"),
+                    (tag::START, &start),
+                    (tag::REMIND, &10u32.to_le_bytes()),
+                    (tag::RING, &[ring]),
+                    (tag::TONE, &[tone]),
+                ],
+            )
+            .unwrap()
+    };
+    put(&mut s, 1, 1);
+    s.tick(1_000);
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown());
+    let first = s.take_chime().expect("it rings");
+    assert_eq!((first.tone, first.level), (1, 20), "soft at first");
+    let (card, keys) = s.banner_layout();
+    assert!(card.h > 300, "the ringing card");
+    // Rings again every 2.5 s, louder, full by 30 s.
+    s.tick(3_600);
+    let second = s.take_chime().expect("again");
+    assert!(second.level > 20 && second.level < 100, "{second:?}");
+    s.tick(40_000);
+    assert_eq!(s.take_chime().map(|c| c.level), Some(100));
+    // STOP: gone, quiet.
+    tap(&mut s, keys[0]);
+    assert!(!s.reminder_shown());
+    s.tick(45_000);
+    assert!(s.take_chime().is_none());
+    // Another, never answered: missed after five minutes.
+    let mut s = organiser_at(14, 49);
+    put(&mut s, 1, 0);
+    s.tick(1_000);
+    s.set_time(at(14, 50));
+    let _ = s.take_chime();
+    s.tick(1_000 + 5 * 60_000 + 10);
+    assert!(s.reminder_shown(), "still on the banner");
+    assert_eq!(s.banner_layout().0.h, 124, "the plain banner, saying it was missed");
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|t| t.starts_with(b"MISSED ALARM")));
+    s.tick(1_000 + 6 * 60_000);
+    assert!(s.take_chime().is_none(), "quiet once missed");
+}
+
+#[test]
+fn a_chime_alert_sounds_once_and_an_alarm_snoozes_for_ten_minutes() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Call"),
+                (tag::START, &start),
+                (tag::REMIND, &10u32.to_le_bytes()),
+                (tag::RING, &[1]),
+            ],
+        )
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 14,
+        minute: 50,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    let _ = s.take_chime();
+    let (_, keys) = s.banner_layout();
+    // 10 MIN: gone now, back at 15:00.
+    tap(&mut s, keys[2]);
+    assert!(!s.reminder_shown());
+    assert_eq!(s.next_reminder(), Some(date::start_of(day) + 15 * 60));
+}
+
+#[test]
+fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(8, 59);
+    let born = rp_pim::contact::Day {
+        year: Some(1815),
+        month: 1,
+        day: 2,
+    }
+    .field()
+    .unwrap();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[(tag::FIRST, b"Ada"), (tag::LAST, b"Kit"), (tag::BIRTHDAY, &born)],
+        )
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 9,
+        minute: 0,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    assert!(s.reminder_shown(), "the day before, 9:00 AM");
+    assert!(s.take_chime().is_some());
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|t| t.starts_with(b"BIRTHDAY")));
+    assert!(shown.iter().any(|t| t == b"Ada Kit"));
+    // Off in Contacts' Settings: none next year.
+    let off = [0u8, 0, 0, 0];
+    let mut s = organiser_at(8, 59);
+    s.pim()
+        .unwrap()
+        .put(Kind::Data, None, &[(tag::NAME, b"settings:Contacts"), (tag::TEXT, &off)])
+        .unwrap();
+    s.pim()
+        .unwrap()
+        .put(Kind::Contact, None, &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)])
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 9,
+        minute: 0,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    assert!(!s.reminder_shown());
 }

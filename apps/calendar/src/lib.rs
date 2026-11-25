@@ -187,6 +187,9 @@ struct Edit {
     kept: [u8; 4 * rp_pim::remind::LEADS_MAX],
     kept_n: u8,
     alerts_changed: bool,
+    /// How its alerts ring (R411): 0 a chime once, 1 an alarm; its tone.
+    ring: u8,
+    tone: u8,
     cal: usize,
     /// From a calendar link: shown, not changed.
     read_only: bool,
@@ -281,6 +284,11 @@ const E_LEN: u16 = 304;
 const E_REPEAT: u16 = 360;
 const E_ALERT: u16 = 412;
 const E_CAL: u16 = 464;
+/// The editor's line that opens the alert picker (R411): right of the
+/// ALERTS label.
+const RING_LINE: Rect = Rect::new(W / 2 - 40, E_ALERT - 8, W / 2 + 40 - MARGIN, 22);
+/// The alert picker's When chips: the editor's own alerts 1-4.
+const PICK_WHEN: [&[u8]; 4] = [b"AT START", b"15 MIN", b"1 HOUR", b"1 DAY"];
 const E_DELETE: u16 = 520;
 /// The editor's rows for the D-pad: each one's top and height.
 const EDIT_ROWS: [(u16, u16); 9] = [
@@ -374,6 +382,9 @@ pub struct Calendar {
     /// The three-dot menu (R412), the settings ([`SETTINGS`], read once),
     /// their rows, the D-pad's row on the page, a tone to play.
     menu: Menu,
+    /// The alert picker over the editor (R411), and where its parts are.
+    alert_pick: bool,
+    pick_at: menu::AlertRects,
     prefs: [u8; SETTINGS.len()],
     prefs_read: bool,
     set_rows: [Rect; SETTINGS.len()],
@@ -690,6 +701,13 @@ macro_rules! calendar_start {
             hits: kit::Hits::new(),
             focus: kit::Focus::default(),
             menu: Menu::new(),
+            alert_pick: false,
+            pick_at: menu::AlertRects {
+                when: Rect::new(0, 0, 0, 0),
+                when_n: 0,
+                rings: Rect::new(0, 0, 0, 0),
+                tones: [Rect::new(0, 0, 0, 0); 6],
+            },
             prefs: PREFS,
             prefs_read: false,
             set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
@@ -1024,6 +1042,8 @@ impl Calendar {
             kept: [0; 4 * rp_pim::remind::LEADS_MAX],
             kept_n: 0,
             alerts_changed: true,
+            ring: self.prefs[1],
+            tone: self.prefs[2],
             cal: 0,
             read_only: false,
             typing: None,
@@ -1070,6 +1090,12 @@ impl Calendar {
                 });
                 e.kept_rule = rule.map(|r| (r, e.repeat));
                 e.load_alerts(&r);
+                if let Some(&v) = r.text(tag::RING).first() {
+                    e.ring = v.min(1);
+                }
+                if let Some(&v) = r.text(tag::TONE).first() {
+                    e.tone = v.min(5);
+                }
                 let cal = r.num(tag::CAL);
                 e.cal = cal
                     .and_then(|c| self.cals[..self.n_cals].iter().position(|x| x.id == c))
@@ -1151,7 +1177,10 @@ impl Calendar {
             alert[..n].copy_from_slice(&e.kept[..n]);
             n
         };
-        let mut fields: [(u8, &[u8]); 9] = [
+        let (ring, tone) = ([e.ring], [e.tone]);
+        let mut fields: [(u8, &[u8]); 11] = [
+            (tag::RING, &ring),
+            (tag::TONE, &tone),
             (tag::TITLE, &e.title[..e.title_n]),
             (tag::PLACE, &e.place[..e.place_n]),
             (tag::START, &st),
@@ -1163,16 +1192,16 @@ impl Calendar {
             (tag::ZONE, if e.all_day { &[] } else { e.zone.get() }),
         ];
         if self.cals[e.cal.min(self.n_cals - 1)].id != 0 {
-            fields[4].1 = &cal;
+            fields[6].1 = &cal;
         }
         if e.all_day {
-            fields[5].1 = &one;
+            fields[7].1 = &one;
         }
         if let Some(r) = &rule {
-            fields[6].1 = r;
+            fields[8].1 = r;
         }
         if alert_n > 0 {
-            fields[7].1 = &alert[..alert_n];
+            fields[9].1 = &alert[..alert_n];
         }
         let Some(cell) = cx.pim else { return false };
         let Ok(mut guard) = cell.try_borrow_mut() else {
@@ -1415,6 +1444,25 @@ impl Calendar {
         // Several on at once (each lit), NONE lit when none is; the
         // D-pad's chip ringed while the row is chosen.
         kit::text(f, MARGIN + 4, E_ALERT + 10, cx.fonts.label, DIM, b"ALERTS");
+        // How they ring, and the way into the picker (R411).
+        let mut rings = Buf::<48>::new();
+        rings
+            .s(if e.ring == 1 { b"ALARM, " } else { b"CHIME, " })
+            .s(menu::TONE_NAMES[usize::from(e.tone.min(5))])
+            .s(b"  >");
+        let mut up = [0u8; 48];
+        let n = rings.get().len();
+        for (o, c) in up.iter_mut().zip(rings.get()) {
+            *o = c.to_ascii_uppercase();
+        }
+        kit::right(
+            f,
+            RING_LINE.right(),
+            E_ALERT + 10,
+            cx.fonts.label,
+            tint::CALENDAR,
+            &up[..n],
+        );
         let row = Rect::new(MARGIN, E_ALERT + 14, WIDE, 30);
         for (k, word) in alerts.iter().enumerate() {
             let on = if k == 0 {
@@ -1599,6 +1647,10 @@ impl Calendar {
         let hit = |top: u16, h: u16| y >= top && y < top + h;
         let chip = |n: usize| usize::from((x.saturating_sub(MARGIN)) * n as u16 / WIDE).min(n - 1);
         let (made, delete) = edit_keys(e.read_only);
+        if !e.read_only && RING_LINE.contains_point(x, y) {
+            self.alert_pick = true;
+            return Reply::Redraw;
+        }
         if e.id.is_some() && made.contains_point(x, y) {
             e.confirm_delete = false;
             if !e.task_made {
@@ -2001,6 +2053,35 @@ impl Calendar {
             self.line_n = 0;
         }
         ok
+    }
+
+    /// The alert picker's events (R411): its chips and tones change the
+    /// appointment being edited; Back or Done goes back to the editor.
+    fn pick_event(&mut self, e: Event) -> Reply {
+        match e {
+            Event::Key(Key::SoftLeft | Key::SoftRight | Key::App) => {
+                self.alert_pick = false;
+                Reply::Redraw
+            }
+            Event::PenUp { x, y } => {
+                let Some(t) = self.pick_at.at(x, y) else {
+                    return Reply::Nothing;
+                };
+                let Some(ed) = self.edit.as_mut() else {
+                    return Reply::Nothing;
+                };
+                match t {
+                    menu::AlertTap::When(k) => ed.toggle_alert(usize::from(k) + 1),
+                    menu::AlertTap::Ring(r) => ed.ring = r,
+                    menu::AlertTap::Tone(k) => {
+                        ed.tone = k;
+                        self.sound = Some(k);
+                    }
+                }
+                Reply::Redraw
+            }
+            _ => Reply::Nothing,
+        }
     }
 
     /// A pick in the three-dot menu (R412).
@@ -3505,6 +3586,7 @@ impl Program for Calendar {
             View::New => ("Cancel", "Add"),
             View::Calendars | View::Files => ("Back", ""),
             View::Zones | View::Settings | View::About => ("Back", ""),
+            View::Edit if self.alert_pick => ("Back", "Done"),
             View::Find => ("Back", "Find"),
             View::Edit if self.edit.is_some_and(|e| e.read_only) => ("Back", ""),
             View::Edit => ("Cancel", "Done"),
@@ -3519,6 +3601,23 @@ impl Program for Calendar {
         self.hits.clear();
         if let Some((which, pad)) = &self.pad {
             pad.draw(f, cx, if *which == 0 { b"STARTS" } else { b"ALERT" });
+            return;
+        }
+        if self.view == View::Edit && self.alert_pick {
+            if let Some(e) = self.edit {
+                let on = (e.alerts >> 1) & 0x0F;
+                let mut what = Buf::<64>::new();
+                what.s(&e.title[..e.title_n]);
+                self.pick_at = menu::alert_page(
+                    f,
+                    cx,
+                    tint::CALENDAR,
+                    what.get(),
+                    Some((&PICK_WHEN, on)),
+                    e.ring,
+                    e.tone,
+                );
+            }
             return;
         }
         if self.view == View::Edit {
@@ -3612,6 +3711,9 @@ impl Program for Calendar {
         }
         if matches!(self.view, View::Settings | View::About) {
             return self.settings_event(e, cx);
+        }
+        if self.view == View::Edit && self.alert_pick {
+            return self.pick_event(e);
         }
         // The files' and zones' screens: the D-pad walks their rows, the
         // centre takes one; the rest is theirs.

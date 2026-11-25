@@ -2989,13 +2989,17 @@ mod image {
             // its mixer; ours makes the notes as they go out, in the
             // speaker's loudest band, no file and no mixer
             // (rp_audio::chime).
-            if shell.take_chime()
+            if let Some(sound) = shell.take_chime()
                 && let Some((a, dma)) = audio.as_mut()
             {
                 let rate = rp_audio::LINK_RATE.hz();
                 let t0 = rt::ticks();
-                let mut chime =
-                    rp_audio::chime::Chime::new(&rp_audio::chime::REMINDER, rate, CHIME_AMPLITUDE);
+                // The alert's own tone at its level (an alarm rises from a
+                // fifth to full over 30 s, R411), under the image's level.
+                let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100)) / 100)
+                    .max(1) as u16;
+                let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
+                let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
                 let frames = chime.frames();
                 let played = a
                     .play(
@@ -3010,7 +3014,9 @@ mod image {
                     .is_ok();
                 let _ = writeln!(
                     RunLog,
-                    "sound: a reminder's chime {} at {now_ms} ms, {} us in all",
+                    "sound: tone {} at {}% {} at {now_ms} ms, {} us in all",
+                    sound.tone,
+                    sound.level,
                     if played { "played" } else { "FAILED" },
                     rt::ticks().wrapping_sub(t0) / 13 * 4
                 );

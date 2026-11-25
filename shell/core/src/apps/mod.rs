@@ -62,6 +62,52 @@ const LAYOUT: Layout = Layout {
     ],
 };
 
+/// An alarm (R411, docs/design/notifications.md "Alarms"): its tone again
+/// every this many ms, starting this soft (percent of the sound's level)
+/// and reaching full over [`RISE_MS`]; unanswered after [`MISSED_MS`] it
+/// stops and says it was missed.
+const RING_EVERY_MS: u32 = 2_500;
+const RISE_FROM: u32 = 20;
+const RISE_MS: u32 = 30_000;
+const MISSED_MS: u32 = 5 * 60_000;
+/// An alarm's snoozes, minutes (the owner's pick, `r411-alarm-ringing`).
+pub const ALARM_SNOOZE_MIN: [u32; 3] = [5, 10, 15];
+/// A birthday's reminder, minutes after midnight (9:00 AM).
+const BIRTHDAY_AT: u32 = 9 * 60;
+
+/// The ringing card (`r411-alarm-ringing`): the time large, what it is
+/// for, STOP wide, and the three snoozes under it.
+const ALARM: Layout = Layout {
+    card: Rect::new(16, 120, W - 32, 360),
+    keys: [
+        Rect::new(32, 358, W - 64, 54),
+        Rect::new(32, 424, 132, 40),
+        Rect::new(32 + 142, 424, 132, 40),
+        Rect::new(32 + 284, 424, 132, 40),
+    ],
+};
+
+/// A sound for the image to play ([`Shell::take_chime`]): which of
+/// `rp_audio::chime::TONES`, and how loud (percent of the chime's level).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sound {
+    /// The tone, 0-5.
+    pub tone: u8,
+    /// Percent of the level, 1-100.
+    pub level: u8,
+}
+
+/// An alarm ringing (or rung out unanswered) for the banner's first alert.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Ringing {
+    id: u32,
+    at: u32,
+    tone: u8,
+    since: u32,
+    last: u32,
+    missed: bool,
+}
+
 /// The previews' and tests' names for the banner's keys.
 pub mod preview {
     use super::LAYOUT;
@@ -113,9 +159,15 @@ pub(crate) struct Apps {
     /// Snoozed alerts and the minute each comes back.
     snoozed: [(Due, u32); DUE_MAX],
     n_snoozed: u8,
-    /// An alert has just come up (or come back from a snooze): the image
-    /// sounds it once ([`Shell::take_chime`]).
-    chime: bool,
+    /// An alert has just come up (or come back from a snooze), or an
+    /// alarm's next ring is due: the image sounds it once
+    /// ([`Shell::take_chime`]).
+    chime: Option<Sound>,
+    /// The banner's first alert ringing as an alarm (R411).
+    ringing: Option<Ringing>,
+    /// An alert's sound has just come up: worked out by the shell (it
+    /// needs the record and the apps' settings).
+    sound_due: bool,
     /// The banner's key under the pen (0-3), and whether the pen went
     /// down on the banner (its lift is the banner's, wherever it is).
     press: Option<u8>,
@@ -135,7 +187,9 @@ impl Apps {
             gone: [(0, 0); 4],
             snoozed: [(NO_DUE, 0); DUE_MAX],
             n_snoozed: 0,
-            chime: false,
+            chime: None,
+            ringing: None,
+            sound_due: false,
             press: None,
             down_on_banner: false,
         }
@@ -264,6 +318,12 @@ impl Shell {
                     next = next.min(at);
                 }
             }
+            let (before, on) = birthday_rule(s);
+            for r in s.all(Kind::Contact).filter(|_| on) {
+                remind::birthdays(&r, after, next, before, BIRTHDAY_AT, &mut |a| {
+                    next = next.min(a.at);
+                });
+            }
         }
         // With none within the week, looked for again then.
         self.apps.next_due = Some(next);
@@ -281,7 +341,7 @@ impl Shell {
                 self.apps.snoozed[k] = self.apps.snoozed[last];
                 self.apps.n_snoozed -= 1;
                 if self.apps.show(d) {
-                    self.apps.chime = true;
+                    self.apps.sound_due = true;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
             } else {
@@ -326,6 +386,20 @@ impl Shell {
         let mut n = 0;
         if let Some(s) = self.apps.store.borrow().as_ref() {
             let gone = &self.apps.gone;
+            let (before, on) = birthday_rule(s);
+            for r in s.all(Kind::Contact).filter(|_| on) {
+                remind::birthdays(&r, from, now, before, BIRTHDAY_AT, &mut |a| {
+                    if (a.at > after || !gone.contains(&(a.id, a.at))) && a.end > now && n < DUE_MAX
+                    {
+                        fresh[n] = Due {
+                            id: a.id,
+                            at: a.at,
+                            start: a.start,
+                        };
+                        n += 1;
+                    }
+                });
+            }
             for r in s.all(Kind::Appointment).chain(s.all(Kind::Task)) {
                 remind::alerts(&r, from, now, &mut |a| {
                     // Due since the last look (or missed by a change and
@@ -349,8 +423,11 @@ impl Shell {
         self.apps.checked = Some(now);
         self.reminders_plan();
         if new {
-            self.apps.chime = true;
+            self.apps.sound_due = true;
             self.dirty(Rect::new(0, 0, W, H));
+        }
+        if core::mem::take(&mut self.apps.sound_due) {
+            self.alert_sounds();
         }
     }
 
@@ -361,12 +438,18 @@ impl Shell {
     fn reminders_prune(&mut self) {
         let store = self.apps.store.borrow();
         let Some(s) = store.as_ref() else { return };
+        let (before, on) = birthday_rule(s);
         let still = |d: &Due| {
             s.get(d.id).is_some_and(|r| {
                 let mut ok = false;
                 remind::alerts(&r, d.at.saturating_sub(1), d.at, &mut |a| {
                     ok |= a.start == d.start;
                 });
+                if on {
+                    remind::birthdays(&r, d.at.saturating_sub(1), d.at, before, BIRTHDAY_AT, &mut |a| {
+                        ok |= a.start == d.start;
+                    });
+                }
                 ok
             })
         };
@@ -424,8 +507,94 @@ impl Shell {
     /// image plays its sound once for it (the owner, 2026-11-15: "we need
     /// an audible alarm for when the task is set to be done, a
     /// notification system"; the banner was silent).
-    pub fn take_chime(&mut self) -> bool {
-        core::mem::take(&mut self.apps.chime)
+    pub fn take_chime(&mut self) -> Option<Sound> {
+        self.apps.chime.take()
+    }
+
+    /// A program's Sound row tapped (R411 "tap to hear"): its tone once,
+    /// at the chime's level.
+    pub(crate) fn play_tone(&mut self, tone: u8) {
+        self.apps.chime = Some(Sound {
+            tone: tone.min(5),
+            level: 100,
+        });
+    }
+
+    /// The banner's first alert came up: one chime, or an alarm that rings
+    /// rising until answered (the record's own choice, else its app's
+    /// Settings, R411).
+    fn alert_sounds(&mut self) {
+        if self.apps.n_due == 0 {
+            return;
+        }
+        let d = self.apps.due[0];
+        let (alarm, tone) = {
+            let store = self.apps.store.borrow();
+            match store.as_ref().and_then(|s| s.get(d.id).map(|r| ring_of(s, &r))) {
+                Some(rt) => rt,
+                None => return,
+            }
+        };
+        if alarm {
+            self.apps.ringing = Some(Ringing {
+                id: d.id,
+                at: d.at,
+                tone,
+                since: self.now,
+                last: self.now,
+                missed: false,
+            });
+            self.apps.chime = Some(Sound {
+                tone,
+                level: RISE_FROM as u8,
+            });
+        } else {
+            self.apps.ringing = None;
+            self.apps.chime = Some(Sound { tone, level: 100 });
+        }
+    }
+
+    /// The alarm's next ring, louder, until it is answered or rings out
+    /// (missed after five minutes: the banner says so and is quiet).
+    pub(crate) fn alarm_tick(&mut self) {
+        let Some(mut r) = self.apps.ringing else {
+            return;
+        };
+        if r.missed {
+            return;
+        }
+        let first = self.apps.due[..usize::from(self.apps.n_due)].first();
+        if first.is_none_or(|d| d.id != r.id || d.at != r.at) {
+            self.apps.ringing = None;
+            return;
+        }
+        let rung = self.now.wrapping_sub(r.since);
+        if rung >= MISSED_MS {
+            r.missed = true;
+            self.apps.ringing = Some(r);
+            self.dirty(Rect::new(0, 0, W, H));
+            return;
+        }
+        if self.now.wrapping_sub(r.last) >= RING_EVERY_MS {
+            r.last = self.now;
+            let level = RISE_FROM + (100 - RISE_FROM) * rung.min(RISE_MS) / RISE_MS;
+            self.apps.chime = Some(Sound {
+                tone: r.tone,
+                level: level as u8,
+            });
+            self.apps.ringing = Some(r);
+        }
+    }
+
+    /// Whether the banner's first alert is an alarm ringing now (the card
+    /// with STOP; rung out, it is the plain banner saying it was missed).
+    fn alarm_up(&self) -> bool {
+        self.apps.ringing.is_some_and(|r| !r.missed) && self.apps.n_due > 0
+    }
+
+    /// The banner's layout for what it shows.
+    fn layout(&self) -> Layout {
+        if self.alarm_up() { ALARM } else { LAYOUT }
     }
 
     /// Whether a reminder is showing.
@@ -441,7 +610,7 @@ impl Shell {
     /// touch isn't the banner's.
     pub(crate) fn banner_input(&mut self, e: super::Input) -> Option<Action> {
         use super::Input;
-        let lay = LAYOUT;
+        let lay = self.layout();
         let key = |x: u16, y: u16| lay.keys.iter().position(|k| k.contains_point(x, y));
         match e {
             Input::PenDown { x, y } => {
@@ -482,6 +651,18 @@ impl Shell {
     /// first alert.
     fn banner_key(&mut self, k: usize) -> Action {
         let d = self.apps.due[0];
+        // The ringing card's keys: STOP (as DISMISS), then 5, 10 and 15
+        // minutes' snooze.
+        let alarm = self.alarm_up();
+        self.apps.ringing = None;
+        let (k, snooze) = if alarm {
+            match k {
+                0 => (2, None),
+                k => (0, ALARM_SNOOZE_MIN.get(k - 1).copied()),
+            }
+        } else {
+            (k, SNOOZE_MIN.get(k).copied())
+        };
         // Open goes to its app: Calendar, or Tasks for a task.
         let task = self
             .apps
@@ -494,13 +675,17 @@ impl Shell {
         self.apps.n_due -= 1;
         self.apps.gone.copy_within(..3, 1);
         self.apps.gone[0] = (d.id, d.at);
-        if let Some(&m) = SNOOZE_MIN.get(k)
+        if let Some(m) = snooze
             && usize::from(self.apps.n_snoozed) < DUE_MAX
         {
             self.apps.snoozed[usize::from(self.apps.n_snoozed)] = (d, self.minute_now() + m);
             self.apps.n_snoozed += 1;
         }
         self.dirty(Rect::new(0, 0, W, H));
+        // The next waiting alert, if any, rings in its own way.
+        if self.apps.n_due > 0 && alarm {
+            self.alert_sounds();
+        }
         if k == 3 && self.programs {
             Action::OpenProgram(if task { 2 } else { 0 })
         } else {
@@ -518,6 +703,9 @@ impl Shell {
         let Some(s) = store.as_ref() else { return };
         let Some(r) = s.get(d.id) else { return };
         let (ui, label) = (self.fonts.ui, self.fonts.label);
+        if self.alarm_up() {
+            return self.alarm_scene(f, s, &r, d);
+        }
         let lay = LAYOUT;
         let card = lay.card;
         // Solid under the glass: it must read over any screen.
@@ -533,10 +721,20 @@ impl Shell {
             color: colour_of(s, &r),
         });
         let task = r.kind == Kind::Task;
+        let person = r.kind == Kind::Contact;
         let now = self.minute_now();
         let x = card.x + 28;
         // The head: the app, when it starts in words, how many wait.
-        let mut head = Line::new().push(if task { b"TASKS  " } else { b"CALENDAR  " });
+        let missed = self.apps.ringing.is_some_and(|g| g.missed && g.id == d.id);
+        let mut head = Line::new().push(if missed {
+            &b"MISSED ALARM  "[..]
+        } else if person {
+            b"BIRTHDAY  "
+        } else if task {
+            b"TASKS  "
+        } else {
+            b"CALENDAR  "
+        });
         head = if d.start > now {
             let m = d.start - now;
             if m < 60 {
@@ -566,7 +764,12 @@ impl Shell {
             FOCUS,
             fit(label, head.as_bytes(), right - x),
         );
-        let title = r.text(tag::TITLE);
+        let mut who = [0u8; 64];
+        let title = if person {
+            person_name(&r, &mut who)
+        } else {
+            r.text(tag::TITLE)
+        };
         let title = if title.is_empty() && task {
             &b"Task"[..]
         } else if title.is_empty() {
@@ -583,7 +786,7 @@ impl Shell {
             let wd = date::WEEKDAYS[usize::from(date::weekday(day)) % 7].as_bytes();
             when = when.push(wd).push(b" ");
         }
-        if !task && r.num(tag::ALL_DAY) == Some(1) {
+        if person || (!task && r.num(tag::ALL_DAY) == Some(1)) {
             when = when.push(b"All day");
         } else {
             when = when.push(
@@ -638,6 +841,185 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// The ringing card (`r411-alarm-ringing`, the owner's pick): its
+    /// app and when, the time large, what it is, its tone getting louder,
+    /// STOP wide and the three snoozes.
+    fn alarm_scene(&self, f: &mut Frame, s: &Store<'_>, r: &Rec<'_>, d: Due) {
+        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let card = ALARM.card;
+        f.push(Cmd::Fill {
+            r: card,
+            color: super::APP_TITLE_LEFT,
+        });
+        panel::draw(f, card, self.light());
+        f.push(Cmd::Fill {
+            r: Rect::new(card.x + 18, card.y + 18, 5, 44),
+            color: colour_of(s, r),
+        });
+        let x = card.x + 34;
+        let right = card.x + card.w - 18;
+        let task = r.kind == Kind::Task;
+        let person = r.kind == Kind::Contact;
+        let head = Line::new().push(b"ALARM - ").push(if person {
+            &b"BIRTHDAY"[..]
+        } else if task {
+            b"TASKS"
+        } else {
+            b"CALENDAR"
+        });
+        f.text(x, card.y + 36, label, FOCUS, fit(label, head.as_bytes(), right - x));
+        let m = d.start % DAY_MIN;
+        let start = self.region.time((m / 60) as u8, (m % 60) as u8, true);
+        let now = self.minute_now();
+        let mut when = Line::new();
+        when = if person {
+            when.push(b"Birthday")
+        } else if d.start > now {
+            let left = d.start - now;
+            if left < 60 {
+                when.push(b"In ").num(left as i32).push(b" min, ")
+            } else {
+                when.push(b"In ").num(left.div_ceil(60) as i32).push(b" h, ")
+            }
+            .push(start.as_bytes())
+        } else {
+            when.push(b"Now, ").push(start.as_bytes())
+        };
+        f.text(x, card.y + 60, ui, DIM, fit(ui, when.as_bytes(), right - x));
+        // The time now, large.
+        let t = self.time;
+        let clock = self.region.time(t.hour, t.minute, false);
+        let big = self.fonts.big;
+        let w = big.width(clock.as_bytes());
+        f.text(
+            card.x + card.w.saturating_sub(w) / 2,
+            card.y + 150,
+            big,
+            TEXT,
+            clock.as_bytes(),
+        );
+        let mut who = [0u8; 64];
+        let title = if person {
+            person_name(r, &mut who)
+        } else {
+            r.text(tag::TITLE)
+        };
+        let title: &[u8] = if title.is_empty() { b"Alarm" } else { title };
+        let title = fit(self.fonts.title, title, card.w - 40);
+        let tw = self.fonts.title.width(title);
+        f.text(
+            card.x + card.w.saturating_sub(tw) / 2,
+            card.y + 196,
+            self.fonts.title,
+            TEXT,
+            title,
+        );
+        let tone = self.apps.ringing.map_or(0, |g| g.tone);
+        let sub = Line::new()
+            .push(rp_app::menu::TONE_NAMES[usize::from(tone).min(5)])
+            .push(b", getting louder");
+        let sw = label.width(sub.as_bytes());
+        f.text(
+            card.x + card.w.saturating_sub(sw) / 2,
+            card.y + 222,
+            label,
+            DIM,
+            sub.as_bytes(),
+        );
+        let look = self.program_look();
+        let names: [&[u8]; 4] = [b"STOP", b"5 MIN", b"10 MIN", b"15 MIN"];
+        for (k, (rr, word)) in ALARM.keys.iter().zip(names).enumerate() {
+            let down = self.apps.press == Some(k as u8);
+            let art = if k == 0 {
+                look.on
+            } else if down {
+                look.key_down
+            } else {
+                look.key
+            };
+            f.push(Cmd::Panel { r: *rr, art });
+            if k == 0 && down {
+                f.push(Cmd::Outline {
+                    r: *rr,
+                    color: TEXT,
+                });
+            }
+            let w = label.width(word);
+            f.text(
+                rr.x + rr.w.saturating_sub(w) / 2,
+                rr.y + rr.h / 2 + 5,
+                label,
+                if k == 0 {
+                    super::keyboard::DONE_TEXT
+                } else {
+                    TEXT
+                },
+                word,
+            );
+        }
+    }
+}
+
+/// An app's settings bytes from the store (`rp_app::menu::save`'s record).
+fn app_settings<const N: usize>(s: &Store<'_>, app: &[u8]) -> Option<[u8; N]> {
+    let mut name = [0u8; 32];
+    let n = rp_app::menu::settings_name(app, &mut name);
+    let r = s.all(Kind::Data).find(|r| r.text(tag::NAME) == &name[..n])?;
+    let t = r.text(tag::TEXT);
+    let mut out = [0u8; N];
+    let k = t.len().min(N);
+    out[..k].copy_from_slice(&t[..k]);
+    Some(out)
+}
+
+/// Contacts' birthday rule (R411): how many days ahead, and whether on.
+/// Its Settings' "Remind me": 0 off, 1 on the day, 2 the day before (the
+/// day before when never set, as the page shows).
+fn birthday_rule(s: &Store<'_>) -> (u32, bool) {
+    let when = app_settings::<4>(s, b"Contacts").map_or(2, |v| v[1]);
+    (u32::from(when == 2), when != 0)
+}
+
+/// How `r` rings: an alarm or not, and its tone. Its own `RING` and `TONE`,
+/// else its app's Settings (Calendar's, Tasks', Contacts' birthdays).
+fn ring_of(s: &Store<'_>, r: &Rec<'_>) -> (bool, u8) {
+    let own = (
+        r.text(tag::RING).first().copied(),
+        r.text(tag::TONE).first().copied(),
+    );
+    let app = match r.kind {
+        Kind::Task => app_settings::<2>(s, b"Tasks").map(|v| (v[0], v[1])),
+        Kind::Contact => app_settings::<4>(s, b"Contacts").map(|v| (v[2], v[3])),
+        _ => app_settings::<3>(s, b"Calendar").map(|v| (v[1], v[2])),
+    }
+    .unwrap_or((0, 0));
+    let ring = own.0.unwrap_or(app.0);
+    let tone = own.1.unwrap_or(app.1).min(5);
+    (rp_app::menu::Ring::of(ring) == rp_app::menu::Ring::Alarm, tone)
+}
+
+/// A person's name, first then last, into `out`.
+fn person_name<'a>(r: &Rec<'_>, out: &'a mut [u8; 64]) -> &'a [u8] {
+    let mut n = 0;
+    for part in [r.text(tag::FIRST), r.text(tag::LAST)] {
+        if part.is_empty() {
+            continue;
+        }
+        if n > 0 && n < out.len() {
+            out[n] = b' ';
+            n += 1;
+        }
+        for &c in part {
+            if n < out.len() {
+                out[n] = c;
+                n += 1;
+            }
+        }
+    }
+    &out[..n]
+}
+
 #[cfg(test)]
 impl Shell {
     /// The first waiting alert's occurrence start (the tests').
@@ -647,6 +1029,7 @@ impl Shell {
 
     /// The banner's card and keys (the tests').
     pub(crate) fn banner_layout(&self) -> (Rect, [Rect; 4]) {
-        (LAYOUT.card, LAYOUT.keys)
+        let l = self.layout();
+        (l.card, l.keys)
     }
 }

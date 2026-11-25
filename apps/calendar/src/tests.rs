@@ -1466,9 +1466,15 @@ fn zooms_run_their_frames_and_land_on_the_view() {
             _ => None,
         })
     };
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0, of: 2 }));
+    assert_eq!(
+        op(&mut c),
+        Some(rp_app::LayerOp::Capture { part: 0, of: 2 })
+    );
     assert_eq!(c.event(Event::Tick, &cx), Reply::Animate);
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 1, of: 2 }));
+    assert_eq!(
+        op(&mut c),
+        Some(rp_app::LayerOp::Capture { part: 1, of: 2 })
+    );
     let mut last = cell;
     for k in 1..=motion::FRAMES {
         assert_eq!(c.event(Event::Tick, &cx), Reply::Animate, "frame {k}");
@@ -1500,7 +1506,10 @@ fn zooms_run_their_frames_and_land_on_the_view() {
         y: r.y + 4,
     };
     assert_eq!(c.event(up, &cx), Reply::Animate);
-    assert_eq!(op(&mut c), Some(rp_app::LayerOp::Capture { part: 0, of: 2 }));
+    assert_eq!(
+        op(&mut c),
+        Some(rp_app::LayerOp::Capture { part: 0, of: 2 })
+    );
     for _ in 0..motion::FRAMES {
         c.event(Event::Tick, &cx);
     }
@@ -1779,4 +1788,42 @@ fn the_week_chip_and_hour_labels_follow_the_region_and_clock() {
             "{t:?}"
         );
     }
+}
+
+#[test]
+fn an_appointment_s_alert_picker_keeps_its_ring_and_tone() {
+    // R411 (the owner's pick r411-alarm-pick): the editor's RINGS line
+    // opens the picker; As an alarm and a tone are kept with the record,
+    // the tone played as it is tapped.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    c.line[..7].copy_from_slice(b"Dentist");
+    c.line_n = 7;
+    c.open_edit(&cx, None);
+    c.view = View::Edit;
+    draw(&mut c, &cx);
+    tap(&mut c, &cx, super::RING_LINE);
+    assert!(c.alert_pick);
+    draw(&mut c, &cx);
+    let rings = c.pick_at.rings;
+    tap(&mut c, &cx, Rect::new(rings.x + rings.w / 2, rings.y, rings.w / 2, rings.h));
+    let tone = c.pick_at.tones[3];
+    tap(&mut c, &cx, tone);
+    assert_eq!(rp_app::Program::sound(&mut c), Some(3), "tap to hear");
+    let e = c.edit.unwrap();
+    assert_eq!((e.ring, e.tone), (1, 3));
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert!(!c.alert_pick, "Done: back to the editor");
+    c.event(Event::Key(Key::SoftRight), &cx);
+    let g = pim.borrow();
+    let r = g
+        .as_ref()
+        .unwrap()
+        .all(rp_pim::store::Kind::Appointment)
+        .find(|r| r.text(rp_pim::store::tag::TITLE) == b"Dentist")
+        .expect("kept");
+    assert_eq!(r.text(rp_pim::store::tag::RING), [1]);
+    assert_eq!(r.text(rp_pim::store::tag::TONE), [3]);
 }

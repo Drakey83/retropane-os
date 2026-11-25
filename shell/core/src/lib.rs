@@ -2092,6 +2092,8 @@ impl Shell {
     pub fn tick(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
         self.net_tick();
+        // An alarm rings again, louder, until answered (R411).
+        self.alarm_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
         if self.prog_step.is_some() && self.screen != Screen::Program {
@@ -3112,6 +3114,11 @@ impl Shell {
                 None => rp_app::Reply::Nothing,
             }
         };
+        // A Settings page's Sound row tapped: its tone (R411).
+        let tone = self.program.borrow_mut().as_mut().and_then(|p| p.sound());
+        if let Some(t) = tone {
+            self.play_tone(t);
+        }
         self.program_keyboard();
         self.reminders_follow();
         self.program_caps();

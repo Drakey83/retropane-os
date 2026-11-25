@@ -843,7 +843,7 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     t.revealed = Some(id);
     draw(&mut t, &cx);
     let (ts, n) = t.list_targets();
-    assert!(t.time_keys.iter().all(|k| ts[..n].contains(k)));
+    assert!(t.time_keys.iter().filter(|k| k.w > 0).all(|k| ts[..n].contains(k)));
     // A touch on the time row brings the pad; 3, 0, 7 and PM by the
     // keyboard's digits and the pad's keys; the softkey sets it.
     let row = t.time_keys[0];
@@ -1085,4 +1085,39 @@ fn done_adds_and_puts_the_keyboard_away_add_keeps_it() {
     t.event(Event::Key(Key::SoftRight), &cx);
     assert_eq!(tasks(pim).len(), 2);
     assert!(t.keyboard().is_some(), "Add: still typing");
+}
+
+#[test]
+fn a_task_s_alert_picker_keeps_its_ring_and_tone() {
+    // R411: a task with a time chooses Chime once or As an alarm and its
+    // tone (r411-alarm-pick, no When row: the time is the task's own).
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(None));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"Pack for the trip today");
+    draw(&mut t, &cx);
+    let id = t.rows_at[0].1;
+    t.set_time(&cx, id, Some(17 * 60));
+    t.revealed = Some(id);
+    draw(&mut t, &cx);
+    let key = t.time_keys[1];
+    assert!(key.w > 0, "the ring key beside SET TIME");
+    let (x, y) = (key.x + 4, key.y + 4);
+    t.event(Event::PenDown { x, y }, &cx);
+    t.event(Event::PenUp { x, y }, &cx);
+    assert_eq!(t.alert_pick, Some(id));
+    draw(&mut t, &cx);
+    let r = t.pick_at.rings;
+    t.event(Event::PenUp { x: r.x + r.w - 4, y: r.y + 4 }, &cx);
+    let k = t.pick_at.tones[4];
+    t.event(Event::PenUp { x: k.x + 4, y: k.y + 4 }, &cx);
+    assert_eq!(rp_app::Program::sound(&mut t), Some(4));
+    t.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(t.alert_pick, None);
+    let g = pim.borrow();
+    let rec = g.as_ref().unwrap().get(id).unwrap();
+    assert_eq!(rec.text(tag::RING), [1]);
+    assert_eq!(rec.text(tag::TONE), [4]);
 }

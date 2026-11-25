@@ -171,7 +171,10 @@ pub struct Tasks {
     actions: [Rect; 3],
     /// The time row of the task whose actions show (a touch sets its
     /// time), and the pad setting a task's time, if it is up.
-    time_keys: [Rect; 1],
+    time_keys: [Rect; 2],
+    /// The alert picker (R411) for this task, and where its parts are.
+    alert_pick: Option<u32>,
+    pick_at: menu::AlertRects,
     pad: Option<(u32, rp_app::timepad::TimePad)>,
     ticking: Option<(u32, u8)>,
     view: View,
@@ -321,7 +324,14 @@ impl Tasks {
             press: None,
             revealed: None,
             actions: [Rect::new(0, 0, 0, 0); 3],
-            time_keys: [Rect::new(0, 0, 0, 0); 1],
+            time_keys: [Rect::new(0, 0, 0, 0); 2],
+            alert_pick: None,
+            pick_at: menu::AlertRects {
+                when: Rect::new(0, 0, 0, 0),
+                when_n: 0,
+                rings: Rect::new(0, 0, 0, 0),
+                tones: [Rect::new(0, 0, 0, 0); 6],
+            },
             pad: None,
             ticking: None,
             view: View::Home,
@@ -1616,6 +1626,30 @@ impl Tasks {
                 kit::key(f, cx, a, kit::KeyState::Rest);
                 kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"SET TIME");
                 self.time_keys[0] = tr;
+                // How it rings, beside it: the alert picker (R411).
+                self.time_keys[1] = Rect::new(0, 0, 0, 0);
+                if t.time.is_some() {
+                    let b = Rect::new(a.x - 104, a.y, 96, 32);
+                    let alarm = cx
+                        .pim
+                        .and_then(|c| c.try_borrow().ok())
+                        .and_then(|g| {
+                            g.as_ref()
+                                .and_then(|s| s.get(t.id))
+                                .map(|r| r.text(tag::RING).first() == Some(&1))
+                        })
+                        .unwrap_or(self.prefs[0] == 1);
+                    kit::key(f, cx, b, kit::KeyState::Rest);
+                    kit::centred(
+                        f,
+                        b,
+                        b.y + 21,
+                        cx.fonts.label,
+                        TEXT,
+                        if alarm { b"ALARM" } else { b"CHIME" },
+                    );
+                    self.time_keys[1] = b;
+                }
                 y += 44;
                 // Its steps, each with its own circle (the row said "2 of
                 // 5" and there was no way to make or tick one); the line
@@ -1809,6 +1843,7 @@ impl Program for Tasks {
         match self.view {
             _ if self.pad.is_some() => ("Cancel", "Set"),
             _ if self.page.is_some() => ("Back", ""),
+            _ if self.alert_pick.is_some() => ("Back", "Done"),
             View::Home => ("Back", "New"),
             View::List(_) if self.find => ("Back", "Find"),
             View::List(_) => ("Back", "Add"),
@@ -1821,6 +1856,22 @@ impl Program for Tasks {
         self.refresh(cx);
         if let Some((_, pad)) = &self.pad {
             pad.draw(f, cx, b"TIME");
+            return;
+        }
+        if let Some(id) = self.alert_pick {
+            let (title, ring, tone) = {
+                let g = cx.pim.and_then(|c| c.try_borrow().ok());
+                let r = g.as_ref().and_then(|g| g.as_ref()).and_then(|s| s.get(id));
+                let mut t = Text::<64>::EMPTY;
+                let (mut ring, mut tone) = (self.prefs[0], self.prefs[1]);
+                if let Some(r) = r {
+                    t = Text::of(r.text(tag::TITLE));
+                    ring = r.text(tag::RING).first().copied().unwrap_or(ring);
+                    tone = r.text(tag::TONE).first().copied().unwrap_or(tone);
+                }
+                (t, ring, tone.min(5))
+            };
+            self.pick_at = menu::alert_page(f, cx, tint::TASKS, title.get(), None, ring, tone);
             return;
         }
         if !self.prefs_read {
@@ -1905,6 +1956,27 @@ impl Program for Tasks {
         }
         if self.page.is_some() {
             return self.settings_event(e, cx);
+        }
+        if let Some(id) = self.alert_pick {
+            return match e {
+                Event::Key(Key::SoftLeft | Key::SoftRight | Key::App) => {
+                    self.alert_pick = None;
+                    Reply::Redraw
+                }
+                Event::PenUp { x, y } => match self.pick_at.at(x, y) {
+                    Some(menu::AlertTap::Ring(r)) => {
+                        self.set_field(cx, id, tag::RING, Some(&[r]));
+                        Reply::Redraw
+                    }
+                    Some(menu::AlertTap::Tone(k)) => {
+                        self.set_field(cx, id, tag::TONE, Some(&[k]));
+                        self.sound = Some(k);
+                        Reply::Redraw
+                    }
+                    _ => Reply::Nothing,
+                },
+                _ => Reply::Nothing,
+            };
         }
         if !self.typing {
             match self.menu.event(e) {
@@ -2002,6 +2074,10 @@ impl Program for Tasks {
                     }
                     if ADD_LINE.contains_point(x, y) {
                         self.typing = true;
+                        return Reply::Redraw;
+                    }
+                    if self.time_keys[1].contains_point(x, y) {
+                        self.alert_pick = Some(id);
                         return Reply::Redraw;
                     }
                     if self.time_keys[0].contains_point(x, y) {
@@ -2212,7 +2288,7 @@ impl Tasks {
         if self.revealed.is_some() {
             add(ADD_LINE);
             self.actions.iter().for_each(|&r| add(r));
-            self.time_keys.iter().for_each(|&r| add(r));
+            self.time_keys.iter().filter(|r| r.w > 0).for_each(|&r| add(r));
             self.steps_at[..self.n_steps].iter().for_each(|r| add(r.0));
         } else {
             add(ADD_LINE);

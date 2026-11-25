@@ -144,6 +144,49 @@ pub fn alerts(r: &Rec<'_>, from: u32, to: u32, f: &mut impl FnMut(Alert)) {
     }
 }
 
+/// A contact's birthday alerts in (`from`, `to`] (R411: Contacts'
+/// Settings "Remind me"): `before` days ahead of the day at `at_min`
+/// minutes after midnight (9:00 AM is 540). A birthday on 29 February
+/// reminds on the 28th in a year without one. Windows Mobile's Contacts
+/// had no birthday alert (only Outlook's yearly appointment); phones make a
+/// calendar event per contact. Ours reads the one field, nothing copied.
+pub fn birthdays(
+    r: &Rec<'_>,
+    from: u32,
+    to: u32,
+    before: u32,
+    at_min: u32,
+    f: &mut impl FnMut(Alert),
+) {
+    if to <= from || r.kind != Kind::Contact {
+        return;
+    }
+    let Some(b) = crate::contact::Day::of_field(r.text(tag::BIRTHDAY)) else {
+        return;
+    };
+    let lead = before * DAY_MIN;
+    let first = date::date_of(date::day_of(from)).year;
+    let last = date::date_of(date::day_of(to.saturating_add(lead))).year;
+    for year in first..=last {
+        let day = b.day.min(date::days_in_month(year, b.month));
+        let d = date::days_from(date::Date {
+            year,
+            month: b.month,
+            day,
+        });
+        let start = date::start_of(d);
+        let at = (start + at_min).saturating_sub(lead);
+        if at > from && at <= to {
+            f(Alert {
+                id: r.id,
+                at,
+                start,
+                end: start + DAY_MIN,
+            });
+        }
+    }
+}
+
 /// The first alert of `r` after `after`, looking no further than `to`.
 #[must_use]
 pub fn next(r: &Rec<'_>, after: u32, to: u32) -> Option<u32> {
@@ -159,6 +202,56 @@ pub fn next(r: &Rec<'_>, after: u32, to: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_birthday_reminds_the_day_before_at_nine_every_year() {
+        let mut s = store();
+        let born = crate::contact::Day {
+            year: Some(1815),
+            month: 12,
+            day: 10,
+        }
+        .field()
+        .unwrap();
+        let id = s
+            .put(Kind::Contact, None, &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)])
+            .unwrap();
+        let r = s.get(id).unwrap();
+        let mut got = std::vec::Vec::new();
+        let y2024 = date::start_of(DAY);
+        birthdays(&r, y2024, y2024 + 2 * 366 * DAY_MIN, 1, 540, &mut |a| got.push(a));
+        assert_eq!(got.len(), 2, "2024 and 2025");
+        let dec9 = date::start_of(date::days_from(date::Date {
+            year: 2024,
+            month: 12,
+            day: 9,
+        })) + 540;
+        assert_eq!(got[0].at, dec9);
+        assert_eq!(got[0].start, dec9 - 540 + DAY_MIN);
+        // A leap day in a year without one: the 28th.
+        let leap = crate::contact::Day {
+            year: None,
+            month: 2,
+            day: 29,
+        }
+        .field()
+        .unwrap();
+        let id = s.put(Kind::Contact, None, &[(tag::BIRTHDAY, &leap)]).unwrap();
+        let r = s.get(id).unwrap();
+        let mut at = None;
+        let y2025 = date::start_of(date::days_from(date::Date {
+            year: 2025,
+            month: 1,
+            day: 1,
+        }));
+        birthdays(&r, y2025, y2025 + 300 * DAY_MIN, 0, 540, &mut |a| at = Some(a.start));
+        let feb28 = date::start_of(date::days_from(date::Date {
+            year: 2025,
+            month: 2,
+            day: 28,
+        }));
+        assert_eq!(at, Some(feb28));
+    }
     use crate::repeat::Every;
     use crate::store::Store;
 

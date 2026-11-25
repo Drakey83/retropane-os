@@ -534,6 +534,114 @@ pub fn settings_tap(list: &[Setting], vals: &mut [u8], rows: &[Rect], x: u16, y:
     Some(k)
 }
 
+/// Where the alert picker's parts are, as drawn ([`alert_page`]): the
+/// When chips (if shown), the two Rings chips, the six tones.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AlertRects {
+    /// The When row (empty when not shown).
+    pub when: Rect,
+    /// How many When chips.
+    pub when_n: u8,
+    /// The Rings row.
+    pub rings: Rect,
+    /// The tones' keys.
+    pub tones: [Rect; 6],
+}
+
+/// What a tap on the alert picker hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AlertTap {
+    /// When chip `k`.
+    When(u8),
+    /// Rings: 0 a chime once, 1 an alarm.
+    Ring(u8),
+    /// Tone `k` (play it).
+    Tone(u8),
+}
+
+impl AlertRects {
+    /// What a tap at (`x`, `y`) hits.
+    #[must_use]
+    pub fn at(&self, x: u16, y: u16) -> Option<AlertTap> {
+        if self.when_n > 0 && self.when.contains_point(x, y) {
+            let k = (x.saturating_sub(self.when.x)) * u16::from(self.when_n) / self.when.w.max(1);
+            return Some(AlertTap::When((k as u8).min(self.when_n - 1)));
+        }
+        if self.rings.contains_point(x, y) {
+            return Some(AlertTap::Ring(u8::from(x >= self.rings.x + self.rings.w / 2)));
+        }
+        self.tones
+            .iter()
+            .position(|r| r.contains_point(x, y))
+            .map(|k| AlertTap::Tone(k as u8))
+    }
+}
+
+/// One alert's picker (R411, the owner's pick `r411-alarm-pick`): what it
+/// is for under the title, When (chips, several on, when the app has
+/// them), Rings (Chime once or As an alarm) and the six tones, each played
+/// as it is tapped.
+pub fn alert_page(
+    f: &mut Frame,
+    cx: &Ctx,
+    tint: crate::Argb,
+    what: &[u8],
+    when: Option<(&[&[u8]], u8)>,
+    ring: u8,
+    tone: u8,
+) -> AlertRects {
+    let mut out = AlertRects::default();
+    let mut y = kit::large_title(f, cx, 36, b"Alert", what, tint) + 12;
+    if let Some((words, on)) = when {
+        kit::section(f, cx, y, b"WHEN", tint);
+        y += 26;
+        let r = Rect::new(MARGIN, y, WIDE, 44);
+        for (k, w) in words.iter().enumerate() {
+            kit::gel(f, cx, kit::chip(r, words.len(), k), w, on & (1 << k) != 0);
+        }
+        out.when = r;
+        out.when_n = words.len() as u8;
+        y += 60;
+    }
+    kit::section(f, cx, y, b"RINGS", tint);
+    y += 26;
+    let r = Rect::new(MARGIN, y, WIDE, 44);
+    kit::chips(f, cx, r, &[b"CHIME ONCE", b"AS AN ALARM"], usize::from(ring.min(1)), tint);
+    out.rings = r;
+    kit::text(
+        f,
+        MARGIN + 4,
+        y + 66,
+        cx.fonts.label,
+        DIM,
+        if ring == 1 {
+            b"SOFT, THEN LOUDER, UNTIL STOP OR SNOOZE"
+        } else {
+            b"ONE CHIME, THEN THE BANNER WAITS"
+        },
+    );
+    y += 84;
+    kit::section(f, cx, y, b"SOUND (TAP TO HEAR)", tint);
+    y += 26;
+    for (k, name) in TONE_NAMES.iter().enumerate() {
+        let (col, row) = ((k % 2) as u16, (k / 2) as u16);
+        let r = Rect::new(MARGIN + col * (WIDE / 2 + 4), y + row * 54, WIDE / 2 - 4, 46);
+        kit::key(
+            f,
+            cx,
+            r,
+            if k == usize::from(tone) {
+                KeyState::On
+            } else {
+                KeyState::Rest
+            },
+        );
+        kit::text(f, r.x + 14, r.y + 29, cx.fonts.ui, TEXT, name);
+        out.tones[k] = r;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
