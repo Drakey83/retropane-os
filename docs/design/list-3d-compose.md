@@ -1,6 +1,6 @@
 # A moving list composed by the 3D core (R414 route (a))
 
-Status: **build steps 1-4 done and host-tested on both engine models; off in rp-today by default (`RP_TODAY_LIST_3D`) until emu-apps' kit11 mismatch in the emulator is found and fixed; not yet run on the X51v** (R419: the 32-bit texel's alpha in blending is untested there) (2026-11-25).
+Status: **build steps 1-4 done; on in rp-today by default (`RP_TODAY_LIST_2D` turns it off), emu-apps pixel-exact on rp-v0.35.0; not yet run on the X51v** (R419: the 32-bit texel's alpha in blending is untested there). Contacts' letter strip is composed as the list's overlay (R420) (2026-11-25).
 Ruled by the starting session for the owner: build it in full, pixel-exact
 against today's 2D look; the video plane is not an option (a look change).
 
@@ -204,6 +204,47 @@ RGB565 step of the 2D path, outside the area identical; a move of 13
 drew 13 rows, a recolour its 30. rp-today: +~24 KB load, made room by
 building cold code for size (ADR-0005 rule 8), 947,240 B of the
 950,272 B area; zeroed RAM +7.5 KB (the lent 3D state).
+
+### The emulator mismatch (2026-11-25)
+
+With the compose on, emu-apps' kit11 screen differed in 108,000 pixels
+(x 0-479, y 164-388, the list window's area). Proven before any fix: every
+one of the 54,000 pixel pairs there read as one ARGB8888 word (alpha
+0xFF) whose colour is within 4 (median; 21 at the 99th percentile) of the
+wanted backdrop nearby. The 3D core computed the right colours and wrote
+them 32 bits a pixel into the RGB565 screen: rp-v0.34.0's `m3_render`
+wrote only `0x650` layouts 1, 3 and 6, and the screens' target is 9
+(RGB565 with run P2's dither, `Picture::screen`). The host model writes
+every layout, so the host guard passed. Fixed as a class in the fork
+(rp-v0.35.0, `mbx-3d-writeout`): the model's whole write-out ported (every
+layout, the dither, `0x644`'s halving). emu-apps refuses an emulator
+without it and requires a `3d list:` line with frames composed.
+
+**What emu-apps and motion-cost show the compose does:** motion-cost's
+drags, by `eligible`: Tasks 23 of 23 frames by the 3D core, Notes 23 of
+23, Calendar's agenda 23 of 23, **Contacts 0 of 23 (`Covered`)**: its A-Z
+letter strip (26 glyphs at x 443-466) is drawn after the list, inside the
+window. emu-apps (taps, few drags): 4 frames composed, 129 by 2D, the
+last for `Covered`.
+
+### The overlay (R420, 2026-11-25)
+
+- **Vendor / textbook:** Android's fast scroller and Windows Mobile's index
+  strip are painted over the list by the window's own paint each frame; a
+  GPU compositor makes such an overlay a layer of its own.
+- **Ours:** the commands after the list's that draw inside the area
+  (`Frame::over_cmds`, one definition for the key, the check and the CPU)
+  are drawn once by the CPU into an overlay texture (texel = the area's
+  pixel, ring-shaped), again only when their key changes
+  (`changes::over_key`), and composed as one quad over their box of tiles
+  in the scene's 64th slot. Every tile kind allows it and the selection
+  lists a quad only in the tiles it touches, so only those ~93 tiles pay
+  (~0.5 ms a frame, where leaving the strip's columns to 2D was ~3.8 ms).
+- **What it can't be:** a fill or gradient sets its pixels to itself over
+  the floor (the look's rule, `set_columns`), which a layer laid over the
+  rows can't; so the overlay takes text and pictures only, and a fill over
+  the list keeps the 2D path (`Covered`). Precomposing fills over the
+  floor's rows was exact but cost ~3.5 KB of rp-today's full image area.
 
 ## Checked against each rule
 

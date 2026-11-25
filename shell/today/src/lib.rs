@@ -614,6 +614,8 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 /// below the map through two fixes that only the PC's previews ran (the
 /// owner, 2026-11-15, three times: "radar is still not a full window
 /// app"; the emulator's radar screen showed the sunset in those rows).
+// Once a radar opening: built for size (ADR-0005 rule 8).
+#[optimize(size)]
 pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     window: Option<(u32, bool)>,

@@ -8,6 +8,8 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+// Cold code built for size on the device (ADR-0005 rule 8).
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod blendtest;
 pub mod clock;

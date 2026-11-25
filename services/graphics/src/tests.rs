@@ -2689,6 +2689,14 @@ mod moving {
     /// opaque rows, a translucent gradient and text over glass: content,
     /// gaps: bare), chrome above and below it.
     fn list(offset: i32, odd: Option<i32>) -> Frame {
+        list_with(offset, odd, false, None)
+    }
+
+    /// [`list`], with chrome under the list in its area (`under`: drawn
+    /// before it), and with a letter strip over it (`strip`: the letter
+    /// in the focus colour), as Contacts' (R420): its app clip set back
+    /// after the list, 26 letters down the right.
+    fn list_with(offset: i32, odd: Option<i32>, under: bool, strip: Option<u16>) -> Frame {
         let mut f = Frame::new();
         f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
         f.set_floor_picture(true);
@@ -2697,6 +2705,12 @@ mod moving {
             r: Rect::new(0, 0, 480, 100),
             color: WHITE,
         });
+        if under {
+            f.push(Cmd::Fill {
+                r: Rect::new(400, 480, 40, 40),
+                color: BLUE,
+            });
+        }
         f.push(Cmd::Moving { r: WIN, offset });
         for k in 0..60 {
             let y = 102 + 34 * k - offset;
@@ -2740,6 +2754,16 @@ mod moving {
                         );
                     }
                 }
+            }
+        }
+        if let Some(hl) = strip {
+            f.push(Cmd::Clip {
+                r: Rect::new(0, 36, 480, 564),
+            });
+            for k in 0..26u16 {
+                let c = [b"A", b"B", b"C"][usize::from(k % 3)];
+                let col = if k == hl { 0xFF20_90F0 } else { 0xB0E0_E0F0 };
+                f.text(447, 124 + 18 * k, &FONT, col, c);
             }
         }
         f.push(Cmd::Clip { r: NO_CLIP });
@@ -2865,8 +2889,19 @@ mod moving {
         assert_eq!(compose::area_of(Rect::new(0, 0, 480, 15)), None);
         assert_eq!(compose::area_of(Rect::new(0, 2, 7, 100)), None);
         assert_eq!(compose::eligible(&list(0, None)).map(|e| e.2), Ok(AREA));
-        // Chrome over the list's area: the 2D path.
-        let mut f = list(0, None);
+        // Chrome under the list in its area: the 2D path.
+        assert_eq!(
+            compose::eligible(&list_with(0, None, true, None)),
+            Err(compose::Why::Covered)
+        );
+        // Text over it (after it: Contacts' letter strip, R420): its
+        // overlay, composed; a fill over it (a fill sets its pixels over
+        // the floor, which no layer over the rows can): the 2D path.
+        assert_eq!(
+            compose::eligible(&list_with(0, None, false, Some(3))).map(|e| e.2),
+            Ok(AREA)
+        );
+        let mut f = list_with(0, None, false, Some(3));
         f.push(Cmd::Fill {
             r: Rect::new(400, 480, 40, 40),
             color: BLUE,
@@ -2944,6 +2979,65 @@ mod moving {
         assert!(st.still > 0, "bare tiles left alone: {st:?}");
     }
 
+    /// R420: a list with Contacts' letter strip over it composed by the 3D
+    /// core, the strip its overlay: held to the reference and the 2D path
+    /// as the list moves, its highlight moves, and the strip goes.
+    #[test]
+    fn a_list_with_a_strip_over_it_is_composed_with_the_strip_as_its_overlay() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let frames = [
+            (0, Some(0)),
+            (13, Some(0)),
+            (13, Some(7)),
+            (61, Some(7)),
+            (-9, None),
+            (20, Some(25)),
+        ];
+        for (n, (offset, hl)) in frames.into_iter().enumerate() {
+            let mut f = list_with(offset, None, false, hl);
+            let want = reference(&f, &back);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "frame {n}: {st:?}");
+            let got = r.scene_32();
+            // At 32 bits: the reference within 2, as the rows' own guard,
+            // but where the overlay's text blends over the rows: two of the
+            // core's blends stacked (each rounding once), within 4.
+            let mut over2 = 0;
+            for y in 0..400u32 {
+                for x in 0..480u32 {
+                    let g = got[(y * 480 + x) as usize];
+                    let w = want[((y + 104) * 480 + x) as usize];
+                    assert!(near(g, w, 4), "frame {n} ({x}, {}): {g:08x} vs {w:08x}", y + 104);
+                    if !near(g, w, 2) {
+                        assert!(x >= 440, "frame {n} ({x}, {}): off the strip", y + 104);
+                        over2 += 1;
+                    }
+                }
+            }
+            assert!(over2 < 40, "frame {n}: {over2} pixels past 2");
+            two.frame(&list_with(offset, None, false, hl));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
+        // The overlay's texture given back with the list's others.
+        let c = r.g.three_d.as_deref().unwrap().compose.client.unwrap();
+        assert!(r.g.used(c) >= 5 << 19);
+        let mut f = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.used(c), 0);
+    }
+
     #[test]
     fn without_its_state_or_with_chrome_over_it_the_list_goes_by_the_2d_path() {
         let back = backdrop();
@@ -2953,19 +3047,14 @@ mod moving {
         let mut f = list(7, None);
         assert_eq!(r.frame_moving(&mut f), Step::Shown);
         assert_eq!(r.g.compose_stats().unwrap().frames, 0);
-        // Composed, then chrome over it: the scene closes, 2D draws it.
+        // Composed, then chrome under it: the scene closes, 2D draws it.
         let mut r = rig_moving(&back);
         let mut f = list(7, None);
         r.frame_moving(&mut f);
         assert!(r.g.open().is_some());
-        let mut f = list(7, None);
-        f.push(Cmd::Fill {
-            r: Rect::new(400, 480, 40, 40),
-            color: BLUE,
-        });
+        let mut f = list_with(7, None, true, None);
         r.frame_moving(&mut f);
         assert!(r.g.open().is_none());
-        assert_eq!(r.on_screen(410, 490), 0x0000_00FF);
         assert_eq!(
             r.g.compose_stats().unwrap().why,
             Some(compose::Why::Covered)

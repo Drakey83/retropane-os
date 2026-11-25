@@ -5,6 +5,8 @@
 //! be confirmed on the device before a driver relies on them.
 
 #![no_std]
+// Cold code built for size on the device (ADR-0005 rule 8).
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod atags;
 pub mod board;

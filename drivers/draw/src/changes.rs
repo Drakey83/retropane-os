@@ -121,6 +121,28 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
     ])
 }
 
+/// The key of the moving list's overlay in `area` ([`Frame::over_cmds`],
+/// R420): its commands hashed in drawing order, each with its clip cut to
+/// `area`, and the bounds they draw in there; `None` without one. Two
+/// frames with the same key draw the same overlay: a renderer keeping it
+/// drawn (the 3D core's overlay texture) draws it again only when it
+/// changes.
+#[must_use]
+#[inline(never)]
+pub fn over_key(f: &Frame, area: Rect) -> Option<(u64, Rect)> {
+    let mut h = Hash::new();
+    h.rect(area);
+    let mut bounds: Option<Rect> = None;
+    f.over_cmds(area, &mut |c, clip| {
+        if let Some(k) = hash(f, c, Some(clip), 0) {
+            h.bytes(&k.to_le_bytes());
+            let b = c.bounds(f).intersect(&clip);
+            bounds = Some(bounds.map_or(b, |u| u.union(&b)));
+        }
+    });
+    bounds.map(|b| (h.0, b))
+}
+
 /// The keys of the frame's moving list's rows (R414,
 /// `docs/design/list-3d-compose.md`): two words a row (low, high),
 /// `out[2 * i..2 * i + 2]` for content row `first +

@@ -538,6 +538,7 @@ mod image {
     /// three of 48 bands (every band of 13 frames), each smaller if the
     /// pool can't give it (halved down to 6 bands); logged.
     #[inline(never)]
+    #[optimize(size)]
     fn take_band_pics(gfx: &mut Graphics<'static, Mmio, Vram>, rc: ClientId, pool: &mut Bands) {
         use rp_today::rain::{BAND_H, PICS, SLOTS, SLOTS_PER_PIC};
         let mut want = SLOTS;
@@ -1141,6 +1142,7 @@ mod image {
     /// condition and its picture (its key, and whether the store still
     /// holds it), or "none" (R181: a card drawn without its icon said
     /// nothing).
+    #[optimize(size)]
     fn cards_line(shell: &rp_shell::Shell, pics: &rp_draw::pics::Pics<'_>) {
         let _ = write!(RunLog, "today cards:");
         for (id, pic) in shell.today_cards() {
@@ -1278,6 +1280,7 @@ mod image {
     /// on (no command sent: the log keeps writing through the same
     /// controller between the image's reads, `cardsink::settle` first),
     /// else started fresh; and its first partition's start.
+    #[optimize(size)]
     fn take_card() -> Option<(Card, u32)> {
         let id = rp_hal_x51v::cardsink::current().map(|s| Identity {
             rca: s.sd.rca as u16,

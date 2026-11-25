@@ -323,7 +323,10 @@ fn finished(state: &mut State, unit: usize, ok: bool) {
 /// Puts the stream not yet on a card onto one: the sector holding the
 /// first byte not written, then each after it, until the cards hold the
 /// whole stream (or neither can take more). Notes a move to the other
-/// card, a pause and a full file in the stream itself, once each.
+/// card, a pause and a full file in the stream itself, once each. Built
+/// for size (ADR-0005 rule 8: a card write's time is the card's, not this
+/// code's).
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn sync(state: &mut State, io: &mut dyn Io, sector: &mut [u8; SECTOR]) {
     if !state.valid() || state.busy != 0 {
         return;

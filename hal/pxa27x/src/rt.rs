@@ -1383,6 +1383,8 @@ impl<T> Slot<T> {
     /// the rest of the run; `None` if the slot was filled already this
     /// start. Not inlined, so any temporary `make` needs is in this call's
     /// frame, gone once it returns, not in the caller's for the whole run.
+    /// (Not built for size: at size `make`'s value went through a 5 KB
+    /// stack temporary, past the stack rule.)
     #[inline(never)]
     pub fn put_with(&'static self, make: impl FnOnce() -> T) -> Option<&'static mut T> {
         let was = irq_save();
@@ -1403,7 +1405,10 @@ impl<T> Slot<T> {
     /// through the `MaybeUninit` and returns it), for objects too big to
     /// be made on the stack and moved (the shell, 7.6 KB: `put_with` took
     /// a 15.8 KB frame for it); `None` if the slot was filled already.
+    /// Built for size (ADR-0005 rule 8): it runs once a start (the shell's
+    /// was 6.4 KB at opt-level 3, R420's room).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn put_in(
         &'static self,
         init: impl FnOnce(&'static mut core::mem::MaybeUninit<T>) -> &'static mut T,

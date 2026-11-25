@@ -273,11 +273,13 @@ out of the cradle is fine: the PC link comes back when it is docked again.
     people, Tasks' list, Notes' home, Calendar's Agenda, and an import
     list's files). Does each follow the pen, keep going after a flick and
     spring back at the ends, with no MORE key? Does a plain tap still open
-    the row? A sideways swipe on a task still ticks it? (R414, new; this
-    kit still draws them with the 2D engine, priced Agenda ~33 a second,
-    Tasks ~27, Notes ~23, Contacts ~22, so say how each feels; the 3D
-    core's compose is built but stays off until an emulator mismatch is
-    fixed)
+    the row? A sideways swipe on a task still ticks it? Do the rows look
+    the same while they move as when still, the aurora behind them
+    staying put, no stripes or odd colours? In Contacts, do the A-Z
+    letters on the right stay crisp and still while the people move under
+    them? (R414, R420, new; every list is now drawn by the 3D core, priced
+    Contacts ~31, Tasks ~40, Notes ~32, Agenda ~48 a second, its first
+    run on the X51v (R419), so say how each feels)
  6. Calendar, Tasks, Notes and Calculator: does each have the same three
     dots at the top right, its own menu ending in Settings and About? In
     a note, three dots > Export: are the formats there (the Menu softkey

@@ -58,6 +58,8 @@
 
 #![cfg_attr(not(any(test, feature = "model")), no_std)]
 #![forbid(unsafe_code)]
+// Cold code built for size on the device (ADR-0005 rule 8).
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 #[cfg(any(test, feature = "model"))]
 pub mod model;
@@ -1856,7 +1858,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The slot of the pair drawn with longest ago that this frame doesn't
     /// draw with (the engine is done with the frames before: `draw` waits
-    /// for them), never `keep`.
+    /// for them), never `keep`. Built for size (ADR-0005 rule 8): it runs
+    /// only when an atlas pair must be taken back.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn oldest_atlas(&self, keep: Option<usize>) -> Option<usize> {
         let now = self.frame_no;
         self.atlases

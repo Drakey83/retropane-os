@@ -312,6 +312,26 @@ impl<'a> CpuRenderer<'a> {
         found
     }
 
+    /// The moving list's overlay in `area` ([`Frame::over_cmds`], R420:
+    /// what lies over the list, Contacts' letter strip) drawn alone into
+    /// the layer's `rows`, over clear: `area` cleared there, then each of
+    /// its commands in its clip. Its commands draw over what is there (text
+    /// and pictures: `compose::eligible` takes no other), so laid over the
+    /// window composed without it, it gives [`Renderer::draw`]'s pixels
+    /// within rounding. Nothing goes to the plane.
+    pub fn draw_over(&mut self, frame: &Frame, rows: Rect, area: rp_draw::Rect) {
+        let floor = self.floor.take();
+        let a = rect(area).intersect(&rows).intersect(&self.layer.bounds());
+        self.layer.fill(a, CLEAR);
+        frame.over_cmds(area, &mut |cmd, clip| {
+            let clip = rect(clip).intersect(&a);
+            if !clip.is_empty() {
+                self.command(frame, cmd, clip);
+            }
+        });
+        self.floor = floor;
+    }
+
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.

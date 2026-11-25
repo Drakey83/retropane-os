@@ -35,7 +35,7 @@
 //! (R419): this path is built and host-tested, never claimed to work on
 //! the device before that check.
 
-use rp_draw::changes::content_keys;
+use rp_draw::changes::{content_keys, over_key};
 use rp_draw::{Cmd, Frame, NO_CLIP, Rect};
 use rp_gfx::layer::{Layer, PlaneFormat};
 use rp_gfx::render::CpuRenderer;
@@ -72,20 +72,25 @@ const BACK: usize = 0;
 const ROWS: usize = 1;
 const SOLID: usize = 2;
 const BAND: usize = 3;
-const _: () = assert!(BAND + COLS <= r3d::MAX_SLOTS);
+/// The overlay (R420): what lies over the list in its area (Contacts'
+/// letter strip), one quad over its box of tiles, drawn last. Every kind
+/// allows it; the selection lists it only in the tiles it touches.
+const OVER: usize = BAND + COLS;
+const _: () = assert!(OVER < r3d::MAX_SLOTS);
 /// Tile kinds and the objects each lists (drawn in slot order).
 const CONTENT: u8 = 0;
 const BANDED: u8 = 1;
 const OPAQUE: u8 = 2;
 const BARE: u8 = 3;
 const ALLOW: [u64; KINDS] = [
-    1 << BACK | 1 << ROWS,
-    1 << BACK | ((1 << COLS) - 1) << BAND,
-    1 << SOLID,
-    1 << BACK,
+    1 << BACK | 1 << ROWS | 1 << OVER,
+    1 << BACK | ((1 << COLS) - 1) << BAND | 1 << OVER,
+    1 << SOLID | 1 << OVER,
+    1 << BACK | 1 << OVER,
 ];
-/// The ring and the backdrop (1 MiB and 512 KiB of the 2700G's pool).
-const QUOTA: u32 = 3 << 19;
+/// The ring, the backdrop and the overlay (1 MiB, 512 KiB and 1 MiB of
+/// the 2700G's pool; the overlay only while a list has one).
+const QUOTA: u32 = 5 << 19;
 /// The backdrop texture's side code (512).
 const BACK_CODE: u8 = 6;
 
@@ -102,7 +107,8 @@ pub enum Why {
     Small,
     /// The window's floor isn't the backdrop picture.
     Floor,
-    /// Something other than the list draws inside the area.
+    /// Something drawn before the list (under it) draws inside the area,
+    /// or after it something that sets its pixels (a fill: no overlay).
     Covered,
     /// Another client's scene is open.
     Scene,
@@ -136,6 +142,9 @@ pub(crate) struct State {
     /// The backdrop's block, and the floor picture (place, generation)
     /// and area it was copied from.
     back: Option<(Handle, (usize, u32), Rect)>,
+    /// The overlay's block (R420), and the key and box (tiles, in the
+    /// area's co-ordinates) it holds drawn.
+    over: Option<(Handle, Option<(u64, Rect)>)>,
     /// The last frame composed: its area, and its bare tiles (a bit a
     /// column) each tile row.
     last: Option<(Rect, [u64; TILE_ROWS])>,
@@ -147,6 +156,7 @@ impl State {
         client: None,
         ring: None,
         back: None,
+        over: None,
         last: None,
         stats: Stats {
             frames: 0,
@@ -175,8 +185,12 @@ pub fn area_of(win: Rect) -> Option<Rect> {
 /// Whether `frame`'s list can be composed by the 3D core, read from the
 /// frame alone (no GPU): its window, offset and area, or why not. The
 /// floor must be the backdrop picture over the whole area, and nothing
-/// but the list may draw inside the area (a command before it would be
-/// under the backdrop, one after it under the render).
+/// drawn before the list may draw inside the area (it would be under the
+/// backdrop). What is drawn after it there is its overlay (R420,
+/// [`Frame::over_cmds`]), composed over the rows by the core, when it only
+/// draws over what is there (text and pictures): a fill or gradient sets
+/// its pixels to itself over the floor (the look's rule), which a layer
+/// laid over the rows can't (the 2D path then, `Covered`).
 pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
     let (win, offset) = frame.moving().ok_or(Why::NoList)?;
     let area = area_of(win).ok_or(Why::Small)?;
@@ -187,25 +201,28 @@ pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
     {
         return Err(Why::Floor);
     }
-    let (mut first, mut inside, mut clip) = (true, false, NO_CLIP);
+    let mut clip = NO_CLIP;
     for c in frame.cmds() {
         match *c {
-            Cmd::Moving { r, .. } => {
-                inside = first;
-                first = false;
-                clip = r;
-            }
-            Cmd::Clip { r } => {
-                inside = false;
-                clip = r;
-            }
-            _ if inside => {}
+            // The list and its overlay: composed.
+            Cmd::Moving { .. } => break,
+            Cmd::Clip { r } => clip = r,
             _ => {
                 if !c.bounds(frame).intersect(&clip).intersect(&area).is_empty() {
                     return Err(Why::Covered);
                 }
             }
         }
+    }
+    let mut over_ok = true;
+    frame.over_cmds(area, &mut |c, _| {
+        over_ok &= matches!(
+            c,
+            Cmd::Text { .. } | Cmd::Image { .. } | Cmd::Pic { .. } | Cmd::Cover { .. }
+        );
+    });
+    if !over_ok {
+        return Err(Why::Covered);
     }
     Ok((win, offset, area))
 }
@@ -229,13 +246,15 @@ const fn kind(k: &[u64; 3], tx: usize) -> u8 {
 }
 
 /// The frame's list drawn alone into `strip` (rows of [`MAX_W`], the
-/// screen's rows from `y0`) by the CPU renderer: the rows' own pixels.
+/// screen's rows from `y0`) by the CPU renderer: the rows' own pixels; or,
+/// with `over` (its box on the screen), its overlay alone (R420).
 #[inline(never)]
 fn draw_strip(
     strip: &mut [u32],
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
     frame: &Frame,
     y0: u32,
+    over: Option<Rect>,
 ) -> Result<(), Why> {
     let rows = (strip.len() / MAX_W) as u32;
     let layer = Layer::new(strip, MAX_W as u32, rows, MAX_W)
@@ -246,8 +265,22 @@ fn draw_strip(
     if let Some(p) = pics {
         cpu.set_pics(p);
     }
-    cpu.draw_moving(frame, rp_gfx::Rect::new(0, y0, MAX_W as u32, rows));
+    let r = rp_gfx::Rect::new(0, y0, MAX_W as u32, rows);
+    match over {
+        Some(b) => cpu.draw_over(frame, r, b),
+        None => {
+            cpu.draw_moving(frame, r);
+        }
+    }
     Ok(())
+}
+
+/// The overlay's part in a frame ([`Graphics::overlay`]).
+struct Over {
+    /// Its texture and box (whole tiles, the area's co-ordinates).
+    tex: Option<(Texture, Rect)>,
+    /// Tiles to render again for it (the area's co-ordinates).
+    redo: Option<Rect>,
 }
 
 /// A row's 8-pixel columns: all opaque, all clear, all one colour (a bit
@@ -296,6 +329,15 @@ fn layer(w: u16, h: u16, tex: Texture, u: (i32, i32), v0: i32) -> Draw {
             tint: 0xFFFF_FFFF,
         },
     )
+}
+
+/// `d` moved `(x, y)` pixels.
+fn moved(mut d: Draw, x: i32, y: i32) -> Draw {
+    for p in &mut d.corners {
+        p.x += x * r3d::SUB;
+        p.y += y * r3d::SUB;
+    }
+    d
 }
 
 /// Copies the floor picture's `area` (RGB565 at `at`, the screen's
@@ -403,7 +445,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         if why == Why::NoList {
             let st = &mut t.compose;
-            let blocks = [st.ring.take(), st.back.take().map(|b| b.0)];
+            let blocks = [
+                st.ring.take(),
+                st.back.take().map(|b| b.0),
+                st.over.take().map(|o| o.0),
+            ];
             for h in blocks.into_iter().flatten() {
                 let _ = self.free(c, h);
             }
@@ -463,8 +509,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let back = self.back_texture(c, floor, area)?;
         let c0 = i32::from(area.y) - i32::from(win.y) + offset;
         let kinds = self.draw_rows(frame, ring, area, c0)?;
-        self.place(frame, area, c0, (ring, back), &kinds)?;
+        let over = self.overlay(frame, c, area)?;
+        self.place(frame, area, c0, (ring, back), &kinds, over)?;
         Ok(Some(area))
+    }
+
+    /// A block shaped as the ring (512 x 512 ARGB8888, its alpha blended):
+    /// the ring's, or the overlay's (R420).
+    #[inline(never)]
+    fn ring_block(&mut self, c: ClientId) -> Result<Handle, Why> {
+        self.upload_with(c, r3d::RING_CODE, r3d::format::ARGB8888, 1, |pool, _| {
+            r3d::ring(pool)
+        })
+        .map_err(|_| Why::Memory)
     }
 
     /// The ring's texture, made (and every row forgotten) if none.
@@ -473,11 +530,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let h = match held {
             Some(h) => h,
             None => {
-                let h = self
-                    .upload_with(c, r3d::RING_CODE, r3d::format::ARGB8888, 1, |pool, _| {
-                        r3d::ring(pool)
-                    })
-                    .map_err(|_| Why::Memory)?;
+                let h = self.ring_block(c)?;
                 if let Some(w) = self.rows.as_deref_mut() {
                     w[KEYS..NOW].fill(0);
                 }
@@ -521,6 +574,70 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.texture(c, h).map_err(|_| Why::Memory)
     }
 
+    /// The list's overlay in `area` (R420, [`Frame::over_cmds`]): drawn by
+    /// the CPU into the overlay texture (texel = the area's pixel) when its
+    /// key changed, over its box rounded out to whole tiles. Returns its
+    /// texture and box (area co-ordinates), if any, and the tiles to render
+    /// again for it (the old box and the new, when it changed).
+    #[inline(never)]
+    fn overlay(&mut self, frame: &Frame, c: ClientId, area: Rect) -> Result<Over, Why> {
+        let now = over_key(frame, area).map(|(k, b)| {
+            let (x0, y0) = ((b.x - area.x) & !7, (b.y - area.y) & !15);
+            let x1 = (b.right() - area.x).next_multiple_of(8).min(area.w);
+            let y1 = (b.bottom() - area.y).next_multiple_of(16).min(area.h);
+            (k, Rect::new(x0, y0, x1 - x0, y1 - y0))
+        });
+        let held = self.three_d.as_deref().and_then(|t| t.compose.over);
+        let Some((key, b)) = now else {
+            // None now: the old box's tiles render again without it.
+            if let Some(t) = self.three_d.as_deref_mut() {
+                t.compose.over = held.map(|(h, _)| (h, None));
+            }
+            return Ok(Over {
+                tex: None,
+                redo: held.and_then(|(_, k)| k).map(|(_, b)| b),
+            });
+        };
+        let (h, drawn) = match held {
+            Some(o) => o,
+            None => (self.ring_block(c)?, None),
+        };
+        let tex = self.texture(c, h).map_err(|_| Why::Memory)?;
+        let mut redo = None;
+        if drawn != Some((key, b)) {
+            let pics = self.two_d.pics();
+            let (_, mem) = self.two_d.parts();
+            let w = self.rows.as_deref_mut().ok_or(Why::No3d)?;
+            let screen = Rect::new(area.x + b.x, area.y + b.y, b.w, b.h);
+            let (sx, n) = (usize::from(screen.x), usize::from(b.w));
+            let mut y = 0;
+            while y < b.h {
+                let rows = (b.h - y).min(STRIP_ROWS as u16);
+                let strip = &mut w[..MAX_W * usize::from(rows)];
+                draw_strip(strip, pics, frame, u32::from(screen.y + y), Some(screen))?;
+                let ok = r3d::store_rows(
+                    mem,
+                    &tex,
+                    (u32::from(b.x), i32::from(b.y + y)),
+                    &strip[sx..],
+                    (n as u32, MAX_W, u32::from(rows)),
+                );
+                if !ok {
+                    return Err(Why::Memory);
+                }
+                y += rows;
+            }
+            redo = Some(drawn.map_or(b, |(_, old)| old.union(&b)));
+        }
+        if let Some(t) = self.three_d.as_deref_mut() {
+            t.compose.over = Some((h, Some((key, b))));
+        }
+        Ok(Over {
+            tex: Some((tex, b)),
+            redo,
+        })
+    }
+
     /// Draws into the ring the area's rows (content rows `c0..`) whose
     /// keys changed, sorting each drawn row's 8-pixel columns into the
     /// class bits; then gives each tile its kind. Returns each tile row's
@@ -555,7 +672,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             }
             let rows = i - start;
             let y0 = u32::from(area.y) + start as u32;
-            draw_strip(&mut w[..MAX_W * rows], pics, frame, y0)?;
+            draw_strip(&mut w[..MAX_W * rows], pics, frame, y0, None)?;
             for j in 0..rows {
                 let m = classes(&w[j * MAX_W + ax..j * MAX_W + ax + 8 * cols]);
                 let t = ring_row(start + j);
@@ -611,6 +728,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         c0: i32,
         (ring, back): (Texture, Texture),
         kinds: &Kinds,
+        over: Over,
     ) -> Result<(), Why> {
         let (_, mem) = self.two_d.parts();
         let Some(t) = self.three_d.as_deref_mut() else {
@@ -622,21 +740,23 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let v0 = c0.rem_euclid(RING as i32) * texel;
         let wide = (0, i32::from(w) * texel);
         let cols = u32::from(w) / 8;
-        for slot in 0..BAND + COLS {
+        for slot in 0..=OVER {
             let c = slot.wrapping_sub(BAND) as u32;
             let d = match slot {
                 BACK => Some(layer(w, h, back, wide, 0)),
                 ROWS => Some(layer(w, h, ring, wide, v0).over()),
                 SOLID => Some(layer(w, h, ring, wide, v0)),
+                // The overlay over its box, texel for pixel (R420).
+                OVER => over.tex.map(|(tex, b)| {
+                    let (x0, y0) = (i32::from(b.x), i32::from(b.y));
+                    let u = (x0 * texel, (x0 + i32::from(b.w)) * texel);
+                    moved(layer(b.w, b.h, tex, u, y0 * texel).over(), x0, y0)
+                }),
                 _ if c < cols => {
                     // The column's texel centre: every pixel of a row
                     // reads it.
                     let u = (16 * c as i32 + 1) * (texel / 2);
-                    let mut band = layer(8, h, ring, (u, u), v0).over();
-                    for p in &mut band.corners {
-                        p.x += 8 * c as i32 * r3d::SUB;
-                    }
-                    Some(band)
+                    Some(moved(layer(8, h, ring, (u, u), v0).over(), 8 * c as i32, 0))
                 }
                 _ => None,
             };
@@ -665,6 +785,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let mut bare = [0u64; TILE_ROWS];
         for (b, [a, z, _]) in bare.iter_mut().zip(kinds) {
             *b = z & !a;
+        }
+        // Tiles under the overlay are never left alone as bare (R420).
+        if let Some((_, b)) = over.tex {
+            let cols_mask = ((1u64 << (b.w / 8)) - 1) << (b.x / 8);
+            for row in bare.iter_mut().skip(usize::from(b.y / 16)).take(usize::from(b.h / 16)) {
+                *row &= !cols_mask;
+            }
+        }
+        if let Some(r) = over.redo {
+            s.r.invalidate(i32::from(r.x), i32::from(r.y), i32::from(r.w), i32::from(r.h));
         }
         for k in marked.iter() {
             let (tx, ty) = (k as u32 % cols, k / cols as usize);

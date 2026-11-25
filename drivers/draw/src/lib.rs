@@ -845,6 +845,38 @@ impl Frame {
             .flatten()
     }
 
+    /// The moving list's overlay in `area` (R420): every drawing command
+    /// after the list's own (its first [`Cmd::Moving`] up to the next
+    /// `Clip`) that draws inside `area`, given to `each` with its clip cut
+    /// to `area`, in drawing order: what lies over the list (Contacts'
+    /// letter strip), drawn after it and so over it. Commands before the
+    /// list aren't here (they lie under it). Nothing without a list. One
+    /// walk, not generic: its two users (the key, the CPU's drawing) share
+    /// it (rp-today's image area).
+    #[inline(never)]
+    pub fn over_cmds(&self, area: Rect, each: &mut dyn FnMut(&Cmd, Rect)) {
+        // 0 before the list, 1 in it, 2 after it.
+        let (mut at, mut clip) = (0u8, NO_CLIP);
+        for c in self.cmds() {
+            match *c {
+                Cmd::Moving { .. } if at == 0 => at = 1,
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => {
+                    if at > 0 {
+                        at = 2;
+                    }
+                    clip = r;
+                }
+                _ if at < 2 => {}
+                _ => {
+                    let cut = clip.intersect(&area);
+                    if !c.bounds(self).intersect(&cut).is_empty() {
+                        each(c, cut);
+                    }
+                }
+            }
+        }
+    }
+
     /// The changed rectangles.
     #[must_use]
     pub fn dirty(&self) -> &[Rect] {

@@ -1212,10 +1212,22 @@ pub fn ring_store<M: LocalMem>(
     rows: &[u32],
     (w, stride, h): (u32, usize, u32),
 ) -> bool {
+    store_rows(mem, t, (0, first), rows, (w, stride, h))
+}
+
+/// [`ring_store`] from texel column `x0` (R420: the overlay's box, its
+/// columns only): `x0 + w` at most the ring's side.
+pub fn store_rows<M: LocalMem>(
+    mem: &mut M,
+    t: &Texture,
+    (x0, first): (u32, i32),
+    rows: &[u32],
+    (w, stride, h): (u32, usize, u32),
+) -> bool {
     if t.format as u32 != tex::ARGB8888
         || t.side() != RING
-        || w > RING
         || w == 0
+        || x0.saturating_add(w) > RING
         || (w as usize) > stride
         || h > RING
         || (h > 0 && rows.len() < (h as usize - 1) * stride + w as usize)
@@ -1235,13 +1247,13 @@ pub fn ring_store<M: LocalMem>(
             );
             let mut x = 0;
             while x < w {
-                let at = t.at + 4 * twiddle(x, y);
-                if x + 1 < w && x % 2 == 0 {
-                    let i = x as usize;
+                let tx = x0 + x;
+                let at = t.at + 4 * twiddle(tx, y);
+                let i = x as usize;
+                if x + 1 < w && tx % 2 == 0 {
                     mem.store(at as usize, &[a[i], b[i], a[i + 1], b[i + 1]]);
                     x += 2;
                 } else {
-                    let i = x as usize;
                     mem.store(at as usize, &[a[i], b[i]]);
                     x += 1;
                 }
@@ -1249,7 +1261,7 @@ pub fn ring_store<M: LocalMem>(
             k += 2;
         } else {
             for x in 0..w {
-                let at = t.at + 4 * twiddle(x, y);
+                let at = t.at + 4 * twiddle(x0 + x, y);
                 mem.store(at as usize, &[rows[k as usize * stride + x as usize]]);
             }
             k += 1;
