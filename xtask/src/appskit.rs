@@ -250,46 +250,27 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what failed in run today-0015 or is new (the owner, 2026-11-24: never
+Only what failed in run today-0016 or is new (the owner, 2026-11-24: never
 retest what passed unless a change could have broken it). Taking the X51v
 out of the cradle is fine: the PC link comes back when it is docked again.
 
- 1. Contacts > three dots beside the search > Import. Do files marked CARD
-    and PC show within a few seconds (not stuck on \"Looking on the card
-    and your PC\")? Pick kit-outlook.vcf (PC): does Edsger Kit appear?
-    (R405, R406, R407; the list's paging is new, R408)
- 2. Open Ada Kit's card, Edit, + Add a phone. Type a label of your own: the
-    keyboard's last key says NEXT. Tap it, type a number: the key says
-    DONE. Tap DONE: back on her card with the phone kept, first time?
-    (R410)
- 3. Open Alan Kit's card and tap his round picture. Do the squares fill
-    with pictures within a few seconds (CARD and your PC's)? Tap
-    kit-photo.jpg: in the round picture at the top? Tap USE PICTURE: on
-    his card? (R397 pick A, R407)
- 4. Open Zoe Muller's card, then Map. A pin in Berlin? (R382)
- 5. Take the X51v out of the cradle for half a minute, put it back, wait
-    five seconds. Contacts > three dots > \"Save to your PC\": does it say
-    \"Saved in Documents\\RetroPane on your PC\"? (the cradle, R405, R406)
- 6. Calendar > Agenda > CALENDARS > Import .ics: is kit-outlook.ics
-    (marked PC) there? Import it and kit-calendar.ics (CARD). Week: Kit
-    stand-up Monday and Wednesday at 8:00 AM, Kit review Wednesday the
-    25th at 4:00 PM? (R369 3, R375)
- 7. Tasks: New, tap \"+ Add a task\", type  Kit task every weekday  and tap
-    the keyboard's DONE: is the task added and the keyboard gone? Tap Kit
-    task, SET TIME: type 4 then DEL: is the hour back to empty? Type a time
-    a few minutes from now, then DEL: is only the last digit gone? Type it
-    again and Set (right softkey). (R409)
- 8. Notes: New, Menu, IMPORT. Is there a MORE key beside BACK (when the
-    card has more than eight text files)? Find kit-note.md and tap it: does
-    the note fill with its text and tick boxes? Write a few words with the
-    pen, then Menu, EXPORT, MARKDOWN and PNG: \"SAVED IN RETROPANE ON THE
-    CARD\" each? (R408, R378, R215)
- 9. Back to the loader from the Start menu. Done.
+ 1. Contacts: open Ada Kit's card, Edit, tap her mobile number. DEL its
+    last digit and type a different one, then tap the keyboard's DONE the
+    way you did last time: back on her card with the new number, first
+    time? (R416: run today-0016's DONE landed on the space key just above
+    it and slid onto DONE; keys now type where the pen lifts)
+ 2. Edit her again, tap the number, press 1 and slide the pen up off the
+    keyboard before lifting: nothing typed? Then Cancel. (R416, new)
+ 3. Tasks: \"+ Add a task\", type  Kit check  and tap DONE. Did each letter
+    type once, with the big key above the pen as you pressed it, and was
+    the task added with the keyboard gone? (R416: every key now types on
+    the lift, so this rechecks run today-0016's passed step 7, R409)
+ 4. Back to the loader from the Start menu. Done.
 
-After the run Claude reads the card log for: the link's lines (no relay
-heard, up again after the cradle: R406), no \"no answer in 20000 ms\" while
-docked, the card files lines beside the PC's (R407), and the sound line
-(level 22).
+After the run Claude reads the card log for the lines
+\"keyboard: DONE to Contacts, down x,y up x,y: ...\" (where each DONE
+landed and lifted, and what Contacts did: \"changes kept to record n\" or
+why not), and the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
