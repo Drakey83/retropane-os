@@ -1655,3 +1655,124 @@ fn the_keyboard_says_next_where_done_moves_on() {
         assert!(!c.keyboard_next(), "{f:?}");
     }
 }
+
+/// The kit's Ada (run today-0016, step 2: "done from the keyboard isn't
+/// locking in"): imported, edited with a phone of her own, kept by the
+/// keyboard's DONE the first time.
+#[test]
+fn the_kits_ada_is_kept_by_the_keyboards_done() {
+    use EditField as E;
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.ask_import();
+    c.card_ask().unwrap();
+    c.net_answer(true, b"0|kit-people.vcf\n", &cx);
+    if c.net_ask().is_some() {
+        c.net_answer(true, b"", &cx);
+    }
+    draw(&mut c, &cx);
+    let row = c.io_row_for_test(0).expect("a row");
+    tap_rect(&mut c, &cx, row);
+    c.card_ask().expect("the file asked");
+    let ada = b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Kit;Ada;;;\r\nFN:Ada Kit\r\nORG:RetroPane Test\r\n\
+TITLE:Programmer\r\nTEL;TYPE=CELL:(206) 555-0142\r\nitem1.TEL:(360) 555-0199\r\n\
+item1.X-ABLabel:Cabin\r\nEMAIL;TYPE=HOME:ada.kit@example.com\r\n\
+ADR;TYPE=HOME:;;12 St James Sq;Seattle;WA;98101;USA\r\nBDAY:1815-12-10\r\n\
+URL:https://ada.example\r\nEND:VCARD\r\n";
+    c.net_answer(true, ada, &cx);
+    c.go(View::List);
+    draw(&mut c, &cx);
+    let (id, _) = kept(pim, b"Ada").expect("imported");
+    c.open_edit(0, &cx);
+    draw(&mut c, &cx);
+    // Kept as it is: DONE straight away keeps and closes.
+    let rowf = |c: &Contacts, f: E| c.form_at[..c.n_form].iter().find(|t| t.1 == f).map(|t| t.0);
+    down_to(&mut c, &cx, E::AddPhone);
+    c.event(Event::Key(Key::Enter), &cx);
+    let j = match c.view {
+        View::Edit(E::Extra(j)) => j,
+        v => panic!("{v:?}"),
+    };
+    type_in(&mut c, &cx, b"5095550100");
+    draw(&mut c, &cx);
+    let _ = rowf;
+    c.event(Event::Done, &cx);
+    assert_eq!(c.bad_day, None, "the imported birthday reads back");
+    assert_eq!(c.view, View::List, "kept by the first DONE (extra {j})");
+    let _ = id;
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    let vals: std::vec::Vec<std::vec::Vec<u8>> = c.extras[..c.n_extras]
+        .iter()
+        .map(|e| e.value[..e.value_n].to_vec())
+        .collect();
+    assert!(
+        vals.iter()
+            .any(|v| v.windows(10).any(|w| w == b"5095550100")
+                || v.windows(8).any(|w| w == b"555-0100")),
+        "the new number kept: {:?}",
+        vals.iter()
+            .map(|v| std::string::String::from_utf8_lossy(v).into_owned())
+            .collect::<std::vec::Vec<_>>()
+    );
+}
+
+/// An address the map service can't find whole is asked again without its
+/// street, then its town's first part; a pin found so is shown near the
+/// place and never kept (R415: run today-0016's Ada, "12 St James Sq,
+/// Seattle", a London street in Seattle, said "wasn't found").
+#[test]
+fn the_map_asks_wider_when_the_whole_address_finds_nothing() {
+    let pim = store();
+    let cx = ctx(pim);
+    let id = pim
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, b"Ada"),
+                (tag::ADDRESS, b"12 St James Sq\nSeattle\nWA\n98101\nUSA"),
+            ],
+        )
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.open_map(0, &cx);
+    let none = br#"{"features":[]}"#;
+    let q = c.net_ask().unwrap();
+    assert_eq!(q.arg.get(), b"12 St James Sq, Seattle, WA 98101, USA");
+    c.net_answer(true, none, &cx);
+    assert_eq!(c.map.unwrap().status, map::Status::Finding, "asked wider");
+    let q = c.net_ask().expect("asked again");
+    assert_eq!(q.arg.get(), b"Seattle, WA 98101, USA");
+    let seattle = br#"{"features":[{"properties":{"name":"Seattle","city":"Seattle","state":"Washington","country":"United States"},"geometry":{"coordinates":[-122.3321,47.6062]}}]}"#;
+    c.net_answer(true, seattle, &cx);
+    let page = c.map.unwrap();
+    assert_eq!(page.status, map::Status::Drawing);
+    assert_eq!(page.wider, 1);
+    assert_eq!(page.at, Some((47_606_200, -122_332_100)));
+    let geo = pim
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .text(tag::GEO)
+        .to_vec();
+    assert!(geo.is_empty(), "a near pin is never kept");
+    draw(&mut c, &cx);
+    // Nothing anywhere: asked twice wider, then said not found.
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    c.open_map(0, &cx);
+    for _ in 0..3 {
+        c.net_ask().expect("asked");
+        c.net_answer(true, none, &cx);
+    }
+    assert_eq!(c.map.unwrap().status, map::Status::NotFound);
+    assert!(c.net_ask().is_none());
+}

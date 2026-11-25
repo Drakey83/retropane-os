@@ -1786,6 +1786,16 @@ mod tests {
         let script = relay_script(&root, false, p, p, p);
         assert!(script.contains("'PING'"));
         assert!(script.contains("out of the cradle"));
+        // Reopen answers true or false only: its lines go through Say (a
+        // bare string inside it joined its answer, and the relay read a
+        // closed port 404 times after run today-0016 ended).
+        let reopen = &script[script.find("function Reopen").unwrap()..script.find("function Answer").unwrap()];
+        for l in reopen.lines() {
+            let t = l.trim_start();
+            let bare = t.starts_with('"') || t.starts_with('\'') || t.contains("{ '") || t.contains("{ \"");
+            assert!(!bare, "a bare string in Reopen: {l}");
+        }
+        assert!(!script.contains("-not (Reopen)"), "Reopen's answer read as its last value");
         let file = std::env::temp_dir().join(format!("rp-relay-parse-{}.ps1", std::process::id()));
         std::fs::write(&file, &script).unwrap();
         let check = format!(
@@ -2322,6 +2332,11 @@ Add-Type -Path '{rain_cs}' -ReferencedAssemblies System.Drawing, System.Net.Http
 $ua = 'RetroPaneOS-dev/0.1 (github.com/Drakey83/retropane-os)'
 "RELAY on $port"
 function Send-Bytes($b) {{ $sp.Write($b, 0, $b.Length) }}
+# A line to the relay's output from inside a function: a bare string
+# there is part of the function's answer, so Reopen's "LOADER BACK" made
+# its $false a true and the relay read a closed port 404 times after run
+# today-0016 ended (its "PORT BACK" never showed either).
+function Say($t) {{ [Console]::Out.WriteLine($t) }}
 # The port lost mid-run (Windows closed it under an answer, 2026-11-15:
 # "The port is closed", and the relay died with it: no question was
 # answered for the rest of the owner's session): found and opened again,
@@ -2348,10 +2363,10 @@ function Reopen {{
     for ($i = 0; $i -lt 14400 -and $refused -lt 240; $i++) {{
         Start-Sleep -Milliseconds 500
         $all = @(Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' }})
-        if ($all | Where-Object {{ $_.PNPDeviceID -like '*MI_*' }}) {{ 'LOADER BACK (its port)'; return $false }}
+        if ($all | Where-Object {{ $_.PNPDeviceID -like '*MI_*' }}) {{ Say 'LOADER BACK (its port)'; return $false }}
         $d = $all | Select-Object -First 1
         if (-not $d) {{
-            if ($i % 120 -eq 0) {{ "PORT AWAY $([int]($i / 2)) s (out of the cradle?)" }}
+            if ($i % 120 -eq 0) {{ Say "PORT AWAY $([int]($i / 2)) s (out of the cradle?)" }}
             continue
         }}
         $refused++
@@ -2364,10 +2379,10 @@ function Reopen {{
             $n.NewLine = "`n"
             $n.Open()
             $script:sp = $n
-            "PORT BACK on $p"
+            Say "PORT BACK on $p"
             return $true
         }} catch {{
-            if ($i % 20 -eq 0) {{ "PORT REFUSED: $($_.Exception.Message)" }}
+            if ($i % 20 -eq 0) {{ Say "PORT REFUSED: $($_.Exception.Message)" }}
         }}
     }}
     return $false
@@ -2432,7 +2447,7 @@ while ($true) {{
     catch [System.TimeoutException] {{ continue }}
     catch {{
         "PORT LOST: $($_.Exception.Message)"
-        if (-not (Reopen)) {{ 'PORT GONE'; break }}
+        if (@(Reopen)[-1] -ne $true) {{ 'PORT GONE'; break }}
         continue
     }}
     # The loader back on the port (the image ended and the port the
@@ -2885,7 +2900,7 @@ while ($true) {{
         try {{ Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 502 0`n")) }}
         catch {{
             'PORT LOST'
-            if (-not (Reopen)) {{ 'PORT GONE'; break }}
+            if (@(Reopen)[-1] -ne $true) {{ 'PORT GONE'; break }}
         }}
     }}
 }}

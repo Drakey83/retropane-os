@@ -88,6 +88,10 @@ pub struct MapPage {
     pub pin: Option<(Pic, u32)>,
     /// Ticks the address card's COPIED mark has left.
     pub copied: u8,
+    /// The address's leading parts left out of the question (R415): the
+    /// whole address found nothing, so it is asked again without its
+    /// street (then its city); a pin found so is near, not at, the place.
+    pub wider: u8,
 }
 
 impl MapPage {
@@ -107,6 +111,7 @@ impl MapPage {
             asked: false,
             pin: None,
             copied: 0,
+            wider: 0,
         }
     }
 
@@ -155,6 +160,26 @@ pub fn address_line(lines: &[rp_app::Text<40>; 2]) -> rp_app::Text<96> {
     }
     rp_app::Text::of(&b[..n])
 }
+
+/// The address line without its first `k` parts (", " apart): what is
+/// asked when the whole address found nothing (R415: run today-0016's
+/// "12 St James Sq, Seattle, WA 98101, USA", a London street in Seattle,
+/// found nothing and the page gave up). `None` when no part would be left
+/// beyond the country.
+#[must_use]
+pub fn wider(line: &[u8], k: u8) -> Option<&[u8]> {
+    let mut rest = line;
+    for _ in 0..k {
+        let at = rest.windows(2).position(|w| w == b", ")?;
+        rest = &rest[at + 2..];
+    }
+    // At least a town and something after it.
+    rest.windows(2).any(|w| w == b", ").then_some(rest)
+}
+
+/// How many leading parts the page may leave out before it says the
+/// address wasn't found (the street, then the town's first part).
+pub const WIDER_MAX: u8 = 2;
 
 /// A place as the record keeps it ([`rp_pim::store::tag::GEO`]): latitude
 /// then longitude, millionths, little-endian.
@@ -381,6 +406,17 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
         city,
         mw - 28,
     );
+    // Found without its street (R415): said on the card, never kept.
+    if page.wider > 0 && page.copied == 0 {
+        kit::right(
+            f,
+            strip.right() - 14,
+            strip.y + 26,
+            cx.fonts.label,
+            tint::CONTACTS,
+            b"STREET NOT FOUND: NEAR",
+        );
+    }
     if page.copied > 0 {
         kit::right(
             f,
@@ -396,6 +432,17 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wider_leaves_out_the_street_then_stops_at_the_country() {
+        let a = b"12 St James Sq, Seattle, WA 98101, USA";
+        assert_eq!(wider(a, 0), Some(&a[..]));
+        assert_eq!(wider(a, 1), Some(&b"Seattle, WA 98101, USA"[..]));
+        assert_eq!(wider(a, 2), Some(&b"WA 98101, USA"[..]));
+        assert_eq!(wider(a, 3), None, "the country alone is no place");
+        assert_eq!(wider(b"Seattle", 0), None, "one part: nothing to widen");
+        assert_eq!(wider(b"", 1), None);
+    }
 
     #[test]
     fn a_kept_place_reads_back_and_damage_is_no_place() {

@@ -923,6 +923,16 @@ impl Contacts {
     /// The place found for the map page's address (Photon's first answer
     /// with one), kept on the record.
     fn geo_found(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        // The page's address (its person's), for asking it wider (R415).
+        let line = match self.view {
+            View::Map(i) => self
+                .people
+                .get(usize::from(i))
+                .copied()
+                .flatten()
+                .map(|p| map::address_line(&p.address)),
+            _ => None,
+        };
         let Some(page) = self.map.as_mut() else {
             return Reply::Nothing;
         };
@@ -938,11 +948,27 @@ impl Contacts {
         let mut found = [rp_pim::net::Place::EMPTY; 5];
         let n = rp_pim::net::photon(body, &mut found);
         let Some(at) = found[..n].iter().find_map(|p| p.at) else {
+            // Nothing for the whole address: asked again without its
+            // street, then its town's first part (R415), before it is said
+            // not found.
+            if page.wider < map::WIDER_MAX
+                && line.is_some_and(|l| map::wider(l.get(), page.wider + 1).is_some())
+            {
+                page.wider += 1;
+                page.asked = false;
+                page.status = map::Status::Finding;
+                return Reply::Redraw;
+            }
             page.status = map::Status::NotFound;
             return Reply::Redraw;
         };
         page.at = Some(at);
         page.status = map::Status::Drawing;
+        // Near, not at, the place: shown, never kept (a stale or wrong pin
+        // on the record is worse than asking again).
+        if page.wider > 0 {
+            return Reply::Redraw;
+        }
         let id = page.id;
         if let Some(cell) = cx.pim
             && let Ok(mut g) = cell.try_borrow_mut()
@@ -2658,9 +2684,15 @@ impl Program for Contacts {
             page.asked = true;
             let p = self.people.get(usize::from(i)).copied().flatten()?;
             self.asked_for = Want::Geo;
+            let line = map::address_line(&p.address);
+            let asked = if page.wider == 0 {
+                line.get()
+            } else {
+                map::wider(line.get(), page.wider).unwrap_or(line.get())
+            };
             return Some(rp_app::NetAsk {
                 what: b"ADDR",
-                arg: Text::of(map::address_line(&p.address).get()),
+                arg: Text::of(asked),
             });
         }
         if let Some(a) = self.io_net_ask() {

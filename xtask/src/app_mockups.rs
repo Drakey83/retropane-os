@@ -882,6 +882,39 @@ fn base() -> Vec<Mock> {
             what: "Contacts' picture chooser, C: today's list with a thumbnail on each row, a tap tries it in the disc and lights the row's USE",
             prepare: Box::new(|s| open(s, crate::picture_mockups::PickList::default())),
         },
+        // R412: one way into every app's menu and settings, three ways it
+        // could open, and the shared Settings page; R411: an alert that
+        // rings as an alarm with a sound picked (menu_mockups.rs).
+        Mock {
+            name: "r412-menu-a-drop",
+            what: "Every app's menu, A: the three-dot key at the top right opens its rows under it; Settings and About always last",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::MenuDrop)),
+        },
+        Mock {
+            name: "r412-menu-b-foot",
+            what: "Every app's menu, B: the same three-dot key, its rows rising from the foot, full width",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::MenuFoot)),
+        },
+        Mock {
+            name: "r412-menu-c-softkey",
+            what: "Every app's menu, C: Windows Mobile's way, the right softkey is Menu in every app",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::MenuSoftkey)),
+        },
+        Mock {
+            name: "r412-settings-page",
+            what: "Every app's own Settings page, one layout: sections of rows, applied as changed (Contacts' shown)",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::AppSettings)),
+        },
+        Mock {
+            name: "r411-alarm-pick",
+            what: "An alert's ring and sound: chime once or ring as an alarm (soft, rising, until stopped), six synthesized tones",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::AlarmPick)),
+        },
+        Mock {
+            name: "r411-alarm-ringing",
+            what: "An alarm ringing over any screen: the time, what it is, STOP and three snoozes",
+            prepare: Box::new(|s| open(s, crate::menu_mockups::AlarmRinging)),
+        },
         // Design language version 3: the concept homes (design_v3.rs).
         Mock {
             name: "v3-calendar",
