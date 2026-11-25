@@ -269,10 +269,13 @@ out of the cradle is fine: the PC link comes back when it is docked again.
     them with Import contacts, Export everyone, Find doubles, then
     Settings and About? Tap Settings, then Sound: do you hear the tone
     each time you tap it? Back. (R412, R411, new)
- 5. Contacts' list: drag it up and down with the stylus. Does it follow
-    the pen, keep going after a flick and spring back at the ends? Does a
-    plain tap on a person still open them? (R414, new: smooth is still
-    owed, about 20 frames a second priced; the next step makes it faster)
+ 5. Lists in every app: drag each up and down with the stylus (Contacts'
+    people, Tasks' list, Notes' home, Calendar's Agenda, and an import
+    list's files). Does each follow the pen, keep going after a flick and
+    spring back at the ends, with no MORE key? Does a plain tap still open
+    the row? A sideways swipe on a task still ticks it? (R414, new; the
+    frame rate priced: Agenda ~30 a second, Tasks ~24, Contacts ~20,
+    Notes ~15, so say how each feels)
  6. Calendar, Tasks, Notes and Calculator: does each have the same three
     dots at the top right, its own menu ending in Settings and About? In
     a note, three dots > Export: are the formats there (the Menu softkey
