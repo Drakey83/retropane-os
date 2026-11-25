@@ -377,6 +377,11 @@ pub struct Calendar {
     /// The three-dot menu (R412), the settings ([`SETTINGS`], read once),
     /// their rows, the D-pad's row on the page, a tone to play.
     menu: Menu,
+    /// The agenda's kinetic scroll, its window and the day it starts from
+    /// (R414: the kit's one list; a new day starts it at the top).
+    agenda_scroll: rp_app::scroll::List,
+    agenda_view: Rect,
+    agenda_day: i32,
     /// The alert picker over the editor (R411), and where its parts are.
     alert_pick: bool,
     pick_at: menu::AlertRects,
@@ -696,6 +701,9 @@ macro_rules! calendar_start {
             hits: kit::Hits::new(),
             focus: kit::Focus::default(),
             menu: Menu::new(),
+            agenda_scroll: rp_app::scroll::List::new(),
+            agenda_view: Rect::new(0, 0, 0, 0),
+            agenda_day: 0,
             alert_pick: false,
             pick_at: menu::AlertRects {
                 when: Rect::new(0, 0, 0, 0),
@@ -2973,12 +2981,28 @@ impl Calendar {
     #[inline(never)]
     fn agenda(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
         self.n_rows = 0;
-        let mut y = top;
         let bottom = BOTTOM;
+        // The next 30 days as one list (R414), drawn at the list's offset
+        // and clipped to its window; what lies wholly outside is skipped.
+        if self.agenda_day != self.day {
+            self.agenda_day = self.day;
+            self.agenda_scroll.top();
+        }
+        let view = Rect::new(0, top, W, bottom - top);
+        self.agenda_view = view;
+        let outer = f.clip_now();
+        f.push(rp_app::Cmd::Clip {
+            r: view.intersect(&outer),
+        });
+        let vis = |y: i32, h: i32| y + h > i32::from(top) && y < i32::from(bottom) && y >= 0;
+        let mut at: i32 = i32::from(top) - self.agenda_scroll.offset();
         let mut day = self.day;
-        while y + 82 < bottom && day < self.day + 30 {
+        while day < self.day + 30 {
             let (list, n) = self.on(day);
-            if n > 0 {
+            if n > 0 && !vis(at, 26) {
+                at += 26;
+            } else if n > 0 {
+                let y = at as u16;
                 let mut l = Buf::<32>::new();
                 if day == cx.now.day {
                     l.s(b"TODAY");
@@ -3011,18 +3035,24 @@ impl Calendar {
                         });
                     }
                 }
-                y += 26;
+                at += 26;
+            }
+            if n > 0 {
                 for a in &list[..n] {
-                    if y + 52 > bottom {
-                        return;
+                    if !vis(at, 52) {
+                        at += 56;
+                        continue;
                     }
+                    let y = at as u16;
                     let r = Rect::new(MARGIN, y, WIDE, 52);
+                    // Its target: the part inside the window.
+                    let hit = r.intersect(&view);
                     if self.n_rows < self.rows_at.len() {
-                        self.rows_at[self.n_rows] = (r, a.id, a.task);
+                        self.rows_at[self.n_rows] = (hit, a.id, a.task);
                         self.n_rows += 1;
                     }
                     if !a.task {
-                        self.hits.add(r, Hit::Appt(a.id));
+                        self.hits.add(hit, Hit::Appt(a.id));
                     }
                     kit::panel(f, cx, r);
                     kit::colour_bar(f, r, self.colour(a));
@@ -3068,12 +3098,15 @@ impl Calendar {
                             WIDE - 130,
                         );
                     }
-                    y += 56;
+                    at += 56;
                 }
-                y += 4;
+                at += 4;
             }
             day += 1;
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        let content = at + self.agenda_scroll.offset() - i32::from(top) + 8;
+        self.agenda_scroll.fit(content.clamp(0, 60_000) as u16, view.h);
     }
 
     #[inline(never)]
@@ -3706,6 +3739,18 @@ impl Program for Calendar {
         }
         if matches!(self.view, View::Settings | View::About) {
             return self.settings_event(e, cx);
+        }
+        // The agenda follows the stylus up and down and flies on (R414).
+        if self.view == View::Agenda
+            && self.motion.is_none()
+            && self.pad.is_none()
+            && self.agenda_scroll.event(e, self.agenda_view, cx.ms) == rp_app::scroll::Answer::Moved
+        {
+            return if self.agenda_scroll.moving() {
+                Reply::Animate
+            } else {
+                Reply::Redraw
+            };
         }
         if self.view == View::Edit && self.alert_pick {
             return self.pick_event(e);

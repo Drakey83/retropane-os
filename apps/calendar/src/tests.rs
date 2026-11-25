@@ -1828,3 +1828,44 @@ fn an_appointment_s_alert_picker_keeps_its_ring_and_tone() {
     assert_eq!(r.text(rp_pim::store::tag::RING), [1]);
     assert_eq!(r.text(rp_pim::store::tag::TONE), [3]);
 }
+
+#[test]
+fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
+    // R414: the agenda stopped at the screen's foot; now its 30 days are
+    // one list dragged 1:1.
+    use rp_pim::store::{Kind, tag};
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for d in 0..12u32 {
+            let at = (rp_pim::date::start_of(19_723 + d as i32) + 9 * 60).to_le_bytes();
+            s.put(
+                Kind::Appointment,
+                None,
+                &[(tag::TITLE, b"Stand-up"), (tag::START, &at), (tag::MINUTES, &30u32.to_le_bytes())],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Agenda;
+    draw(&mut c, &cx);
+    assert!(c.agenda_scroll.scroll.max() > 0, "more than a screen");
+    let drag = |c: &mut Calendar, y0: u16, y1: u16| {
+        c.event(Event::PenDown { x: 200, y: y0 }, &cx);
+        c.event(Event::PenMove { x: 200, y: (y0 + y1) / 2 }, &cx);
+        c.event(Event::PenMove { x: 200, y: y1 }, &cx);
+        c.event(Event::PenUp { x: 200, y: y1 }, &cx);
+    };
+    drag(&mut c, 450, 250);
+    assert_eq!(c.agenda_scroll.offset(), 200);
+    assert_eq!(c.view, View::Agenda, "a drag opens nothing");
+    draw(&mut c, &cx);
+    let r = c.rows_at[0].0;
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    c.event(Event::PenDown { x, y }, &cx);
+    c.event(Event::PenUp { x, y }, &cx);
+    assert_eq!(c.view, View::Edit, "a still tap opens the appointment");
+}
