@@ -2056,6 +2056,16 @@ mod image {
         // back after every image, a crash's included: audit C39)
         if args[..arg_count]
             .iter()
+            .any(|a| a.to_bytes() == b"-rpnotexhold")
+        {
+            super::gfx::QUIET.with(|q| q.hold_s = None);
+            let _ = writeln!(
+                uart,
+                "runner: R340 -rpnotexhold: the program's texture writes go in whatever the chip is doing (the old way)"
+            );
+        }
+        if args[..arg_count]
+            .iter()
             .any(|a| a.to_bytes() == b"-rptexhold")
         {
             // (the bare word: the whole run; the line holds 63 words)

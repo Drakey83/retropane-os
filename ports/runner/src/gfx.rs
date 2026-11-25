@@ -1153,7 +1153,12 @@ pub static MEM_BACK: rt::Global<(bool, u32)> = rt::Global::new((false, 0));
 pub struct Quiet {
     /// `-rptexhold S`: the program's texture writes held while the TA and
     /// a render are both at work, for the first S seconds after the open
-    /// (0: the whole run); `None`: never held.
+    /// (0: the whole run); `None`: never held. On for the whole run
+    /// unless `-rpnotexhold` (R340 after run 368a: the owner's glitches
+    /// come only with free overlap, and the strict order that cured them
+    /// guaranteed one thing for the program's writes, that the chip never
+    /// drew and built at once while they went in; run 368a's bus read
+    /// time-outs, 14, say the chip's memory is crowded then).
     pub hold_s: Option<u32>,
     /// Writes that waited for the render, and the time waited.
     held: u32,
@@ -1173,7 +1178,7 @@ pub struct Quiet {
     calls: u32,
 }
 pub static QUIET: rt::Global<Quiet> = rt::Global::new(Quiet {
-    hold_s: None,
+    hold_s: Some(0),
     held: 0,
     held_us: 0,
     looks: 0,
