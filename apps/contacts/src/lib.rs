@@ -2438,6 +2438,17 @@ impl Program for Contacts {
                 let mut focus = self.focus;
                 let moved = focus.step(k, self.targets());
                 self.focus = focus;
+                // Past the files shown: the list moves a row (R414).
+                if !moved && self.view == View::Files && matches!(k, Key::Up | Key::Down) {
+                    let off = self.io.scroll.offset();
+                    self.io
+                        .scroll
+                        .scroll
+                        .set(if k == Key::Down { off + 50 } else { off - 50 });
+                    if self.io.scroll.offset() != off {
+                        return Reply::Redraw;
+                    }
+                }
                 return if moved { Reply::Redraw } else { Reply::Nothing };
             }
             if e == Event::Key(Key::Enter)

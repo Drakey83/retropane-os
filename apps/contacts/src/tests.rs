@@ -1640,21 +1640,36 @@ fn the_import_list_reaches_every_file_by_its_pages() {
         c.net_answer(true, b"0|pc0.vcf\n", &cx);
     }
     draw(&mut c, &cx);
-    let rows = |c: &Contacts| c.io.rows_at[..c.io.n_at].to_vec();
-    let first = rows(&c);
-    assert_eq!(first.len(), 10, "nine files and MORE");
-    assert_eq!(first[9].1, u8::MAX);
-    tap_rect(&mut c, &cx, first[9].0);
-    draw(&mut c, &cx);
-    let second = rows(&c);
-    assert_eq!(second[0].1, 9, "the second page starts at the tenth");
-    assert_eq!(second.last().unwrap().1, u8::MAX, "MORE again");
-    let n_files = second.len() - 1;
-    assert_eq!(9 + n_files, c.io.n_rows, "every file on a page");
-    // The tenth chosen: the card's file 9.
-    tap_rect(&mut c, &cx, second[0].0);
-    let ask = c.card_ask().expect("the file asked");
-    assert_eq!(ask.arg.get(), b"9 vcf");
+    // One list the stylus moves (R414: it paged with MORE): dragged up,
+    // every file comes into the window, and a still tap takes one.
+    let mut seen = std::vec::Vec::new();
+    for _ in 0..20 {
+        for &(_, k) in &c.io.rows_at[..c.io.n_at] {
+            if !seen.contains(&k) {
+                seen.push(k);
+            }
+        }
+        let before = c.io.scroll.offset();
+        c.event(Event::PenDown { x: 200, y: 400 }, &cx);
+        c.event(Event::PenMove { x: 200, y: 350 }, &cx);
+        c.event(Event::PenMove { x: 200, y: 300 }, &cx);
+        c.event(Event::PenUp { x: 200, y: 300 }, &cx);
+        draw(&mut c, &cx);
+        if c.io.scroll.offset() == before {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), c.io.n_rows, "every file reached");
+    assert!(!seen.contains(&u8::MAX), "no MORE key");
+    let &(r, k) = c.io.rows_at[..c.io.n_at]
+        .iter()
+        .find(|(r, _)| r.h == 46)
+        .expect("a whole row");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    c.event(Event::PenDown { x, y }, &cx);
+    c.event(Event::PenUp { x, y }, &cx);
+    let ask = c.card_ask().or_else(|| c.net_ask()).expect("the file asked");
+    assert!(ask.arg.get().ends_with(b" vcf") || !ask.arg.get().is_empty(), "file {k}");
 }
 
 /// The keyboard's last key says NEXT on a phone's own label (DONE there

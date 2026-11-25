@@ -791,6 +791,8 @@ const LIVE: usize = 200;
 const FILES_MAX: usize = 40;
 /// The import list's rows a page.
 const FILE_ROWS: usize = 8;
+/// The import list's window over the paper (R414).
+const FILES_VIEW: Rect = Rect::new(PAPER.x + 16, 160, PAPER.w - 32, 40 * FILE_ROWS as u16);
 
 /// The Notes program.
 pub struct Notes {
@@ -928,6 +930,8 @@ pub struct Notes {
     /// The page of the import list shown ([`FILE_ROWS`] a page, MORE
     /// turns it).
     file_page: usize,
+    /// The import list's kinetic scroll (R414: it paged with MORE).
+    files_scroll: rp_app::scroll::List,
     /// What the tray says after a file step.
     said: &'static [u8],
     reader: import::Reader,
@@ -1419,6 +1423,7 @@ macro_rules! notes_start {
             file_no: [0; FILES_MAX],
             n_files: 0,
             file_page: 0,
+            files_scroll: rp_app::scroll::List::new(),
             said: b"",
             reader: import::Reader::new(),
             png: export::PngWork::new(),
@@ -2395,10 +2400,21 @@ impl Notes {
                     },
                 );
             }
-            let first = self.file_page * FILE_ROWS;
-            let shown = &self.files[first.min(self.n_files)..self.n_files.min(first + FILE_ROWS)];
-            for (k, name) in shown.iter().enumerate() {
-                let r = Rect::new(list.x + 8, list.y + 40 + k as u16 * 40, list.w - 16, 36);
+            // Every file in one list the stylus moves, clipped to its
+            // window (R414: it paged with the strip's MORE).
+            let outer = f.clip_now();
+            f.push(rp_app::Cmd::Clip {
+                r: FILES_VIEW.intersect(&outer),
+            });
+            self.files_scroll
+                .fit((self.n_files as u16).saturating_mul(40), FILES_VIEW.h);
+            let base = i32::from(FILES_VIEW.y) - self.files_scroll.offset();
+            for (k, name) in self.files[..self.n_files].iter().enumerate() {
+                let at = base + k as i32 * 40;
+                if at + 36 <= i32::from(FILES_VIEW.y) || at >= i32::from(FILES_VIEW.y + FILES_VIEW.h) || at < 0 {
+                    continue;
+                }
+                let r = Rect::new(list.x + 8, at as u16, list.w - 16, 36);
                 kit::key(f, cx, r, kit::KeyState::Rest);
                 kit::fitted(
                     f,
@@ -2410,6 +2426,7 @@ impl Notes {
                     r.w - 24,
                 );
             }
+            f.push(rp_app::Cmd::Clip { r: outer });
         }
     }
 
@@ -2419,7 +2436,6 @@ impl Notes {
             1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"", b""],
             // MORE once the card has more than a page (R408: the list
             // stopped at eight, and the owner's kit-note.md was past it).
-            2 if self.n_files > FILE_ROWS => [b"BACK", b"MORE", b"", b"", b"", b""],
             2 => [b"BACK", b"", b"", b"", b"", b""],
             _ => [
                 if note.pinned { b"UNPIN" } else { b"PIN" },
@@ -3678,6 +3694,21 @@ impl Notes {
     /// The events, past the D-pad's walk.
     #[allow(clippy::too_many_lines)]
     fn event_in(&mut self, e: Event, cx: &Ctx, id: Option<u32>) -> Reply {
+        // The import list follows the stylus and flies on (R414); a still
+        // tap takes a file below.
+        if self.menu && self.menu_row == 2 && matches!(self.view, View::Note(_)) {
+            match self.files_scroll.event(e, FILES_VIEW, cx.ms) {
+                rp_app::scroll::Answer::Moved => {
+                    return if self.files_scroll.moving() {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
+                rp_app::scroll::Answer::Nothing => return Reply::Nothing,
+                _ => {}
+            }
+        }
         match (e, self.view) {
             (Event::Key(Key::SoftLeft), View::Home) => Reply::Close,
             (Event::Key(Key::SoftLeft), _) => {
@@ -3699,10 +3730,13 @@ impl Notes {
             (Event::PenUp { x, y }, View::Note(_))
                 if self.menu
                     && self.menu_row == 2
-                    && (160..160 + 40 * FILE_ROWS as u16).contains(&y)
+                    && FILES_VIEW.contains_point(x, y)
                     && !STRIP.contains_point(x, y) =>
             {
-                let k = self.file_page * FILE_ROWS + usize::from((y - 160) / 40);
+                let k = usize::try_from(
+                    (i32::from(y - FILES_VIEW.y) + self.files_scroll.offset()) / 40,
+                )
+                .unwrap_or(usize::MAX);
                 if let (Some(id), true) = (id, k < self.n_files) {
                     let file = self.file_no[k];
                     self.job = Job::Read {

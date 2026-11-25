@@ -80,6 +80,8 @@ struct PicJob {
 
 /// The files' rows a page lists (MORE after them turns the page).
 const ROWS: usize = 9;
+/// The files' list window's foot: the words under it start here.
+const FILES_FOOT: u16 = 520;
 /// The files kept from the card's and the PC's lists: every one each
 /// lists (40 a side, R408: the list stopped at ten).
 const LIST: usize = 80;
@@ -100,8 +102,10 @@ macro_rules! io_start {
         rp_hal_mem::in_place!($($how)* Io {
                 rows: @each (From::Card, 0, Text::EMPTY),
                 page: 0,
+                scroll: rp_app::scroll::List::new(),
+                view: Rect::new(0, 0, 0, 0),
                 n_rows: 0,
-                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 1],
+                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 2],
                 n_at: 0,
                 tools_at: [(Rect::new(0, 0, 0, 0), Tool::Import); 6],
                 n_tools: 0,
@@ -125,10 +129,13 @@ macro_rules! io_start {
 /// The tools', the files' and the merge screen's state.
 pub struct Io {
     rows: [(From, u8, Text<40>); LIST],
-    /// The page of the files shown.
+    /// The page of the files shown (R414: one list now, always 0).
     page: usize,
+    /// The files' kinetic scroll and its window (R414).
+    pub(crate) scroll: rp_app::scroll::List,
+    pub(crate) view: Rect,
     pub(crate) n_rows: usize,
-    pub(crate) rows_at: [(Rect, u8); ROWS + 1],
+    pub(crate) rows_at: [(Rect, u8); ROWS + 2],
     pub(crate) n_at: usize,
     tools_at: [(Rect, Tool); 6],
     n_tools: usize,
@@ -466,9 +473,25 @@ impl Contacts {
             b".vcf files on the card and your PC",
             tint::CONTACTS,
         ) + 8;
-        for k in kit::page_rows(self.io.n_rows, ROWS, self.io.page) {
+        // Every file in one list the stylus moves (R414: it paged with a
+        // MORE key), clipped to its window; the words under it.
+        let view = Rect::new(0, y, rp_app::W, FILES_FOOT - y);
+        self.io.view = view;
+        let outer = f.clip_now();
+        f.push(rp_app::Cmd::Clip {
+            r: view.intersect(&outer),
+        });
+        let base = i32::from(y) - self.io.scroll.offset();
+        for k in 0..self.io.n_rows {
+            let at = base + k as i32 * 50;
+            if at + 46 <= i32::from(view.y) || at >= i32::from(FILES_FOOT) || at < 0 {
+                continue;
+            }
+            if self.io.n_at >= self.io.rows_at.len() {
+                break;
+            }
             let (from, _, name) = self.io.rows[k];
-            let r = Rect::new(MARGIN, y, WIDE, 46);
+            let r = Rect::new(MARGIN, at as u16, WIDE, 46);
             kit::panel(f, cx, r);
             kit::fitted(
                 f,
@@ -490,17 +513,13 @@ impl Contacts {
                     From::Pc => b"PC",
                 },
             );
-            self.io.rows_at[self.io.n_at] = (r, k as u8);
+            self.io.rows_at[self.io.n_at] = (r.intersect(&view), k as u8);
             self.io.n_at += 1;
-            y += 50;
         }
-        if self.io.n_rows > ROWS {
-            let r = Rect::new(MARGIN, y, WIDE, 46);
-            kit::more_key(f, cx, r, self.io.page, kit::pages(self.io.n_rows, ROWS));
-            self.io.rows_at[self.io.n_at] = (r, u8::MAX);
-            self.io.n_at += 1;
-            y += 50;
-        }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        let content = (self.io.n_rows as u16).saturating_mul(50);
+        self.io.scroll.fit(content, view.h);
+        y += content.min(view.h);
         if self.io.n_rows == 0 && self.io.want_pc.is_none() && self.io.pc_asked.is_none() {
             for (k, l) in [
                 &b"No .vcf file on the card or the PC yet."[..],
@@ -529,6 +548,20 @@ impl Contacts {
     // ---- Events on the new screens -----------------------------------
 
     pub(crate) fn io_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        // The files' list follows the stylus and flies on (R414).
+        if self.view == View::Files {
+            match self.io.scroll.event(e, self.io.view, cx.ms) {
+                rp_app::scroll::Answer::Moved => {
+                    return if self.io.scroll.moving() {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
+                rp_app::scroll::Answer::Nothing => return Reply::Nothing,
+                _ => {}
+            }
+        }
         let Event::PenUp { x, y } = e else {
             if e == Event::Key(Key::SoftLeft) {
                 match self.view {

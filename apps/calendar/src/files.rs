@@ -71,6 +71,8 @@ pub struct Export {
 /// The rows a files' screen lists.
 /// The files' rows a page lists (MORE after them turns the page).
 const ROWS: usize = 9;
+/// The files' list window's foot: the words under it start here.
+const FILES_FOOT: u16 = 520;
 /// The files kept from the card's and the PC's lists: every one each
 /// lists (40 a side, R408: the list stopped at ten).
 const LIST: usize = 80;
@@ -95,8 +97,10 @@ macro_rules! io_start {
                 mode: Mode::Import,
                 rows: @each (From::Card, 0, Text::EMPTY),
                 page: 0,
+                scroll: rp_app::scroll::List::new(),
+                view: Rect::new(0, 0, 0, 0),
                 n_rows: 0,
-                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 1],
+                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 2],
                 n_at: 0,
                 want_card: None,
                 want_pc: None,
@@ -122,10 +126,13 @@ macro_rules! io_start {
 pub struct Io {
     pub mode: Mode,
     rows: [(From, u8, Text); LIST],
-    /// The page of the files shown.
+    /// The page of the files shown (R414: one list now, always 0).
     page: usize,
+    /// The files' kinetic scroll and its window (R414).
+    scroll: rp_app::scroll::List,
+    view: Rect,
     n_rows: usize,
-    rows_at: [(Rect, u8); ROWS + 1],
+    rows_at: [(Rect, u8); ROWS + 2],
     n_at: usize,
     want_card: Option<Want>,
     want_pc: Option<Want>,
@@ -332,9 +339,25 @@ impl Calendar {
         );
         let mut y = FIELD.y;
         if import {
-            for k in kit::page_rows(self.io.n_rows, ROWS, self.io.page) {
+            // Every file in one list the stylus moves (R414: it paged with
+            // a MORE key), clipped to its window.
+            let view = Rect::new(0, y, rp_app::W, FILES_FOOT - y);
+            self.io.view = view;
+            let outer = f.clip_now();
+            f.push(rp_app::Cmd::Clip {
+                r: view.intersect(&outer),
+            });
+            let base = i32::from(y) - self.io.scroll.offset();
+            for k in 0..self.io.n_rows {
+                let at = base + k as i32 * 50;
+                if at + 46 <= i32::from(view.y) || !(0..i32::from(FILES_FOOT)).contains(&at) {
+                    continue;
+                }
+                if self.io.n_at >= self.io.rows_at.len() {
+                    break;
+                }
                 let (from, _, name) = self.io.rows[k];
-                let r = Rect::new(MARGIN, y, WIDE, 46);
+                let r = Rect::new(MARGIN, at as u16, WIDE, 46);
                 kit::panel(f, cx, r);
                 kit::fitted(
                     f,
@@ -356,17 +379,13 @@ impl Calendar {
                         From::Pc => b"PC",
                     },
                 );
-                self.io.rows_at[self.io.n_at] = (r, k as u8);
+                self.io.rows_at[self.io.n_at] = (r.intersect(&view), k as u8);
                 self.io.n_at += 1;
-                y += 50;
             }
-            if self.io.n_rows > ROWS {
-                let r = Rect::new(MARGIN, y, WIDE, 46);
-                kit::more_key(f, cx, r, self.io.page, kit::pages(self.io.n_rows, ROWS));
-                self.io.rows_at[self.io.n_at] = (r, u8::MAX);
-                self.io.n_at += 1;
-                y += 50;
-            }
+            f.push(rp_app::Cmd::Clip { r: outer });
+            let content = (self.io.n_rows as u16).saturating_mul(50);
+            self.io.scroll.fit(content, view.h);
+            y += content.min(view.h);
             if self.io.n_rows == 0 && self.io.want_card.is_none() && self.io.card_asked.is_none() {
                 kit::text(
                     f,
@@ -447,6 +466,20 @@ impl Calendar {
     pub(crate) fn files_event(&mut self, e: Event, cx: &Ctx) -> Reply {
         if self.view == View::Zones {
             return self.zones_event(e, cx);
+        }
+        // The files' list follows the stylus and flies on (R414).
+        if self.io.mode != Mode::Export {
+            match self.io.scroll.event(e, self.io.view, cx.ms) {
+                rp_app::scroll::Answer::Moved => {
+                    return if self.io.scroll.moving() {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
+                rp_app::scroll::Answer::Nothing => return Reply::Nothing,
+                _ => {}
+            }
         }
         match e {
             Event::Key(Key::SoftLeft) => {

@@ -1072,47 +1072,26 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     }
     n.net_answer(true, list.as_bytes(), &cx);
     assert_eq!(n.n_files, 12, "all twelve kept");
-    // MORE in the strip: the second page, then back to the first.
-    let more = menu_key(1, 2);
-    n.event(
-        Event::PenUp {
-            x: more.x + 9,
-            y: more.y + 9,
-        },
-        &cx,
-    );
-    assert_eq!(n.file_page, 1);
+    // One list the stylus moves (R414: the strip's MORE paged it): dragged
+    // up 320 px, file 8 is where file 0 was.
     draw(&mut n, &cx);
-    // The second page's first row is file 8.
+    n.event(Event::PenDown { x: 100, y: 460 }, &cx);
+    n.event(Event::PenMove { x: 100, y: 300 }, &cx);
+    n.event(Event::PenMove { x: 100, y: 140 }, &cx);
+    n.event(Event::PenUp { x: 100, y: 140 }, &cx);
+    // Pulled past the end it gives way, then springs back to it.
+    assert!(n.files_scroll.offset() > 160);
+    let mut ms = 0;
+    while n.files_scroll.moving() && ms < 5_000 {
+        ms += 30;
+        let cx = rp_app::Ctx { ms, ..cx };
+        n.event(Event::Tick, &cx);
+    }
+    assert_eq!(n.files_scroll.offset(), 160, "as far as the twelve go");
+    draw(&mut n, &cx);
+    // A still tap on the window's first row: file 4 (160 px down: four rows).
+    n.event(Event::PenDown { x: 100, y: 170 }, &cx);
     n.event(Event::PenUp { x: 100, y: 170 }, &cx);
     let ask = n.card_ask().expect("a read asked");
-    assert_eq!(ask.arg.get(), b"8 txt 0");
-    // The pages wrap.
-    n.job = Job::None;
-    soft_right(&mut n, &cx);
-    n.event(
-        Event::PenUp {
-            x: r.x + 9,
-            y: r.y + 9,
-        },
-        &cx,
-    );
-    n.card_ask().unwrap();
-    n.net_answer(true, list.as_bytes(), &cx);
-    assert_eq!(n.file_page, 0, "a new list starts at its first page");
-    n.event(
-        Event::PenUp {
-            x: more.x + 9,
-            y: more.y + 9,
-        },
-        &cx,
-    );
-    n.event(
-        Event::PenUp {
-            x: more.x + 9,
-            y: more.y + 9,
-        },
-        &cx,
-    );
-    assert_eq!(n.file_page, 0, "MORE from the last page: the first");
+    assert_eq!(ask.arg.get(), b"4 txt 0");
 }
