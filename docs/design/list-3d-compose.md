@@ -1,6 +1,6 @@
 # A moving list composed by the 3D core (R414 route (a))
 
-Status: **design, checked against its ADRs; build step 1 done (tile kinds counted and priced), `Cmd::Moving` and the CPU strip renderer built** (2026-11-25).
+Status: **build steps 1-4 done and host-tested on both engine models; off in rp-today by default (`RP_TODAY_LIST_3D`) until emu-apps' kit11 mismatch in the emulator is found and fixed; not yet run on the X51v** (R419: the 32-bit texel's alpha in blending is untested there) (2026-11-25).
 Ruled by the starting session for the owner: build it in full, pixel-exact
 against today's 2D look; the video plane is not an option (a look change).
 
@@ -119,6 +119,91 @@ blend). Owed: the device's own rates (R419) and frame times (R381).
    tests); dithered by the same matrix (`DITHER_3D` = the model's
    `DITHER`, run P2). The guard test composes a list on both models and
    holds both to the reference.
+
+## Build step 3: the two blockers, rule 0 first (2026-11-25)
+
+Reading `drivers/mbx3d-render` before building found two things the
+design's table didn't settle.
+
+**(1) A tile lists every quad that touches it, and the scene holds 64.**
+Per-tile kinds need each tile to list only its own layers.
+
+- **Vendor / textbook:** Dell's GLES driver bins each triangle into every
+  tile its bounds touch (the tile accelerator); so do today's tilers
+  (PowerVR Rogue, Mali, Adreno). Something drawn only in some tiles is
+  split into per-tile geometry or masked by stencil or depth. Here that
+  would be a quad per run of tiles a kind, per tile row, per layer, or
+  a flat quad per run of rows for banded glass: hundreds a frame, past
+  the 64 slots and ~25 words each rewritten every frame.
+- **Modern, the best today's tools allow:** we write the region array
+  and the object lists ourselves (ADR-0026 D1 A, no tile accelerator), so
+  a tile's list can be **any subset** of the scene's objects, not the ones
+  its geometry touches: the list is the lever, not the geometry.
+- **Ours:** few whole-window objects, each tile choosing its own:
+  the backdrop texture (opaque), the rows ring translucent at 1:1, the
+  ring opaque at 1:1, and **one band object per 8-pixel column that
+  samples the ring at a constant U** (that column's texel centre, point
+  sampled): a banded tile's rows are each one colour, so every pixel of
+  a row reads that row's own texel, exact. The ring already holds every
+  row's colour, so this is the band texture for nothing: no second
+  texture, no upload, and 16 distinct texels a tile instead of 128 (the
+  texture cache holds them). 3 + 60 = 63 objects, under 64. Each tile's
+  kind comes from per-row class bits (all opaque, all clear, one colour)
+  for each 8-pixel column, worked out as the rows are drawn into the
+  ring, then ANDed over the tile's 16 rows: opaque lists the opaque ring;
+  banded the backdrop and its column's band; content the backdrop and the
+  ring; bare the backdrop. The renderer gains a selection (`Select`:
+  four column masks a tile row, each with the objects it allows) and
+  lists, for each tile, the objects that touch it **and** its kind
+  allows; the list cache keys by the result, so at most ~63 distinct
+  lists. A one-colour or vertical-gradient tile is banded; a horizontal
+  gradient goes as content (exact, the fetch's cost): Gouraud quads per
+  tile would need a slot each.
+
+**(2) A rendered tile is written whole, and windows aren't on the tile
+grid.** The core also dithers from the target's first pixel.
+
+- **Vendor:** Dell renders the whole surface; a window off the grid is a
+  scissor inside a full-size buffer, which the compositor then copies.
+- **Modern:** an off-screen layer rounded up to whole tiles, then the
+  exact window copied into the screen (Android HWUI's layers): here a
+  second copy of the window, ~3.7 ms for Contacts.
+- **Ours:** the target starts at the window's top left rounded **in** to
+  the 4-pixel grid (the core's dither runs from the target's first pixel;
+  the 2D frame's from the screen's: a target off the grid would shift
+  the matrix, a seam), and is **sized down** to whole tiles (and at most
+  512 rows, the ring's). The window's leftover edge (at most 3 rows at
+  the top, 15 at the bottom, 7 columns at the right; none across for a
+  full-width list) stays in the 2D frame's damage with the list's
+  commands, drawn by its normal path in the same frame (G2: 2D first,
+  then the render, which writes only inside the window). Nothing outside
+  the window is written, no copy is added; the edge costs at most ~18
+  rows of 2D compose (~1.6 ms at 0.19 us a pixel, usually less).
+
+**Which rows the ring must draw.** Rows are redrawn only when what draws
+them changed: each content row gets a key, the list's commands' own keys
+(`rp_draw::changes`, the damage keys) in content co-ordinates folded in
+drawing order over the rows each touches, with the row's number. A row
+whose key matches the ring's is not drawn; a fling draws only its newly
+shown rows, a pressed row only its own (Android's display-list diff, per
+row). An app skipping rows outside its window changes no key of a row
+inside it.
+
+### Built (steps 3-4, 2026-11-25)
+
+`services/graphics/src/compose.rs`: `Graphics::frame_moving` (rp-today's
+frame call), `lend_rows` (~50 KB of the RAM pool), `eligible` (the list
+must be the only thing drawing in the area over a floor picture; else
+the 2D path, logged with its reason). Renderer: `set_select`/`set_kind`
+(per-tile objects), `set_quiet`, `reset` (the scene's room kept and made
+again in place: no 6 KiB renderer on a deep stack), Morton `twiddle`.
+Guard (`services/graphics` tests `moving`): over five frames (a move of
+13, a row recoloured in place, a move of 48, a pull past the top) the 3D
+path at 32 bits is within 2 of the CPU reference, on screen within one
+RGB565 step of the 2D path, outside the area identical; a move of 13
+drew 13 rows, a recolour its 30. rp-today: +~24 KB load, made room by
+building cold code for size (ADR-0005 rule 8), 947,240 B of the
+950,272 B area; zeroed RAM +7.5 KB (the lent 3D state).
 
 ## Checked against each rule
 

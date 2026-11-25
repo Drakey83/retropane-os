@@ -88,6 +88,8 @@ pub const UV_ONE: i32 = 1 << 16;
 pub const MAX_SLOTS: usize = 64;
 /// The 3D clock goes off this long after the last render (D8).
 pub const CLOCK_IDLE_US: u32 = 100_000;
+/// Tile kinds a selection tells apart ([`Renderer::set_select`]).
+pub const KINDS: usize = 4;
 
 /// Texel formats (TEX0 bits 15-13, version 18).
 pub mod format {
@@ -179,6 +181,11 @@ pub struct Texture {
     /// Mip levels, the base included (1: none). Each level follows the
     /// larger one, the base first (version 25).
     pub levels: u8,
+    /// A 32-bit texture's alpha blended (TEX2's alpha word, as ARGB4444's),
+    /// or drawn opaque (`upload32`'s default). **Untested on the X51v**
+    /// (R419: version 24 drew alpha 0x80 as 0xFF under Dell's opaque
+    /// word); only the rows ring sets it ([`ring`]).
+    pub alpha32: bool,
 }
 
 impl Texture {
@@ -232,7 +239,11 @@ impl Texture {
     /// Whether its texels carry alpha.
     #[must_use]
     pub const fn has_alpha(&self) -> bool {
-        matches!(self.format as u32, tex::ARGB1555 | tex::ARGB4444)
+        match self.format as u32 {
+            tex::ARGB1555 | tex::ARGB4444 => true,
+            tex::ARGB8888 => self.alpha32,
+            _ => false,
+        }
     }
 
     /// TEX0, TEX1 and TEX2. A mipmapped texture: TEX0 bits 12-9 its
@@ -951,6 +962,7 @@ const fn texture(code: u8, format: u32) -> Texture {
         v_mode: tex::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
     }
 }
 
@@ -1136,15 +1148,22 @@ pub fn upload32<M: LocalMem>(
 }
 
 /// Texel `(x, y)`'s place in a twiddled texture ([`untwiddle`]'s inverse:
-/// y in the even bits, x in the odd).
+/// y in the even bits, x in the odd). Each co-ordinate's bits spread apart
+/// by four mask-and-shift steps (the Morton code's), not a step a bit:
+/// ~10 instructions where the loop took ~100 (the CPU twiddles the rows
+/// ring's strips, R414).
 #[must_use]
 pub const fn twiddle(x: u32, y: u32) -> u32 {
-    let (mut i, mut b) = (0, 0);
-    while b < 16 {
-        i |= ((y >> b) & 1) << (2 * b) | ((x >> b) & 1) << (2 * b + 1);
-        b += 1;
-    }
-    i
+    spread(y) | spread(x) << 1
+}
+
+/// `v`'s low 16 bits moved to the even bits.
+const fn spread(v: u32) -> u32 {
+    let v = v & 0xFFFF;
+    let v = (v | v << 8) & 0x00FF_00FF;
+    let v = (v | v << 4) & 0x0F0F_0F0F;
+    let v = (v | v << 2) & 0x3333_3333;
+    (v | v << 1) & 0x5555_5555
 }
 
 /// The rows ring's side code (`8 << 6` = 512 texels).
@@ -1162,24 +1181,45 @@ pub const RING: u32 = 8 << RING_CODE;
 /// are whatever the block held until written. Its alpha in blending is
 /// untested on the X51v (R419, `upload32`'s note): never trusted before
 /// that device check.
-pub fn ring<M: LocalMem>(pool: &mut Pool, _mem: &mut M) -> Option<Texture> {
-    let t = texture(RING_CODE, tex::ARGB8888).with_modes(tex::CLAMP, tex::WRAP);
+pub fn ring(pool: &mut Pool) -> Option<Texture> {
+    let t = blank(pool, RING_CODE, tex::ARGB8888)?.with_modes(tex::CLAMP, tex::WRAP);
+    Some(Texture { alpha32: true, ..t })
+}
+
+/// A square texture of side `8 << code` in `format` ([`format`]) from
+/// `pool`, its texels whatever the block held (the caller writes them
+/// twiddled: [`ring_store`], or its own rows). Clamped, point sampled.
+pub fn blank(pool: &mut Pool, code: u8, format: u32) -> Option<Texture> {
+    if code > 7 {
+        return None;
+    }
+    let t = texture(code, format);
     let at = pool.alloc(t.bytes(), 128)?;
     Some(Texture { at, ..t })
 }
 
-/// Writes `rows` (a strip `w` texels wide, row after row, `0xAARRGGBB`:
-/// the CPU renderer's `draw_moving`) into ring `t` as content rows
+/// Writes `h` rows of `rows` (each `w` texels of `0xAARRGGBB`, `stride`
+/// apart: the CPU renderer's `draw_moving`) into ring `t` as content rows
 /// `first..`, each at texel row `first mod 512` on, twiddled by the CPU
 /// (ADR-0034 C1). A pair of rows sharing a twiddled 2 x 2 block goes in
 /// one 4-word store a block; a lone row a word a texel. `false` (nothing
-/// written) for a strip wider than the ring, taller than it, or short.
-pub fn ring_store<M: LocalMem>(mem: &mut M, t: &Texture, first: i32, rows: &[u32], w: u32) -> bool {
-    if t.format as u32 != tex::ARGB8888 || t.side() != RING || w > RING || w == 0 {
-        return false;
-    }
-    let h = rows.len() as u32 / w;
-    if h > RING || rows.len() as u32 != h * w {
+/// written) for a strip wider than the ring or its stride, taller than
+/// the ring, or short.
+pub fn ring_store<M: LocalMem>(
+    mem: &mut M,
+    t: &Texture,
+    first: i32,
+    rows: &[u32],
+    (w, stride, h): (u32, usize, u32),
+) -> bool {
+    if t.format as u32 != tex::ARGB8888
+        || t.side() != RING
+        || w > RING
+        || w == 0
+        || (w as usize) > stride
+        || h > RING
+        || (h > 0 && rows.len() < (h as usize - 1) * stride + w as usize)
+    {
         return false;
     }
     let ty = |k: u32| (first + k as i32).rem_euclid(RING as i32) as u32;
@@ -1189,7 +1229,10 @@ pub fn ring_store<M: LocalMem>(mem: &mut M, t: &Texture, first: i32, rows: &[u32
         // Rows y and y + 1 of one block (y even) both in the strip.
         let pair = y % 2 == 0 && k + 1 < h;
         if pair {
-            let (a, b) = (&rows[(k * w) as usize..], &rows[((k + 1) * w) as usize..]);
+            let (a, b) = (
+                &rows[k as usize * stride..],
+                &rows[(k + 1) as usize * stride..],
+            );
             let mut x = 0;
             while x < w {
                 let at = t.at + 4 * twiddle(x, y);
@@ -1207,7 +1250,7 @@ pub fn ring_store<M: LocalMem>(mem: &mut M, t: &Texture, first: i32, rows: &[u32
         } else {
             for x in 0..w {
                 let at = t.at + 4 * twiddle(x, y);
-                mem.store(at as usize, &[rows[(k * w + x) as usize]]);
+                mem.store(at as usize, &[rows[k as usize * stride + x as usize]]);
             }
             k += 1;
         }
@@ -1346,6 +1389,12 @@ pub struct Renderer {
     flat_xor: (usize, u32),
     /// How each quad goes to the core ([`Objects`]).
     objects: Objects,
+    /// The objects each tile kind may list ([`Self::set_select`]), or
+    /// every one that touches it.
+    select: Option<[u64; KINDS]>,
+    /// Each tile's kind, two bits a tile in row order
+    /// ([`Self::set_kind`]).
+    kinds: [u8; MAX_TILES / 4],
 }
 
 /// The order the tiles are listed for the core in (the picture is the same
@@ -1442,19 +1491,7 @@ impl Renderer {
         params: Region,
         pm_table: Region,
     ) -> Option<Self> {
-        let (cols, rows) = (u32::from(w) / m3::TILE_W, u32::from(h) / m3::TILE_H);
-        if w == 0
-            || h == 0
-            || !u32::from(w).is_multiple_of(m3::TILE_W)
-            || !u32::from(h).is_multiple_of(m3::TILE_H)
-            || cols > 128
-            || rows > 128
-            || (cols * rows) as usize > MAX_TILES
-            || params.size < ARENA_AT + 4 * LIST_MAX as u32
-            || params.at as usize + params.size as usize > m3::PM_REACH
-        {
-            return None;
-        }
+        let (cols, rows) = Self::grid_of(w, h, params)?;
         let regions = pool.alloc(cols * rows * 8, 64)?;
         let mut dirty = Tiles::new();
         dirty.add_first((cols * rows) as usize);
@@ -1504,7 +1541,75 @@ impl Renderer {
             vertex_rotate: 0,
             flat_xor: (0, 0),
             objects: Objects::Quads,
+            select: None,
+            kinds: [0; MAX_TILES / 4],
         })
+    }
+
+    /// The tile grid of `w` x `h` targets, if the renderer can draw them
+    /// with `params`.
+    fn grid_of(w: u16, h: u16, params: Region) -> Option<(u32, u32)> {
+        let (cols, rows) = (u32::from(w) / m3::TILE_W, u32::from(h) / m3::TILE_H);
+        let ok = w != 0
+            && h != 0
+            && u32::from(w).is_multiple_of(m3::TILE_W)
+            && u32::from(h).is_multiple_of(m3::TILE_H)
+            && cols <= 128
+            && rows <= 128
+            && (cols * rows) as usize <= MAX_TILES
+            && params.size >= ARENA_AT + 4 * LIST_MAX as u32
+            && params.at as usize + params.size as usize <= m3::PM_REACH;
+        ok.then_some((cols, rows))
+    }
+
+    /// Made again where it lies, as [`Self::new_in`] makes a new one, for
+    /// targets of `w` x `h` (its old region array given back first with
+    /// [`Self::release_in_place`]): an owner keeping one renderer's room
+    /// (~6 KiB) opens scene after scene without a renderer on the stack
+    /// (R414: a renderer made and moved in took a 12 KiB frame). `false`
+    /// (nothing changed) if the size or the pool refuses.
+    pub fn reset(
+        &mut self,
+        pool: &mut Pool,
+        (w, h): (u16, u16),
+        params: Region,
+        pm_table: Region,
+    ) -> bool {
+        let Some((cols, rows)) = Self::grid_of(w, h, params) else {
+            return false;
+        };
+        let Some(regions) = pool.alloc(cols * rows * 8, 64) else {
+            return false;
+        };
+        (self.params, self.pm_table, self.regions) = (params, pm_table, regions);
+        (self.w, self.h, self.cols, self.rows) = (w, h, cols, rows);
+        self.shadow = Shadow::new();
+        self.gate = Gate::new(CLOCK_IDLE_US);
+        (self.ready, self.background, self.bg_stale) = (false, Some(0xFF00_0000), true);
+        (self.underlay, self.under_kind) = (false, Kind::Empty);
+        (self.overlay, self.over_kind) = (false, Kind::Empty);
+        self.slots.fill(Slot::default());
+        self.dirty.clear();
+        self.dirty.add_first((cols * rows) as usize);
+        self.other.clear();
+        self.targets = [None; 2];
+        self.lists.fill(List::default());
+        (self.nlists, self.last, self.hand) = (0, 0, 0);
+        self.buckets.fill(NO_LIST);
+        self.lists_changed.clear();
+        (self.regions_full, self.spill, self.spills) = (None, None, 0);
+        self.arena = ARENA_AT;
+        (self.pending, self.staged) = (None, None);
+        (self.mem_words, self.resets, self.pace) = (0, 0, 256);
+        self.clock_policy = ClockPolicy::KeepAll;
+        (self.irq, self.irq_stale) = (false, false);
+        self.tile_order = TileOrder::Rows;
+        (self.header_xor, self.tsp_or, self.flat_xor) = ([0; 5], 0, (0, 0));
+        (self.diagonal_flip, self.vertex_rotate) = (false, 0);
+        self.objects = Objects::Quads;
+        self.select = None;
+        self.kinds.fill(0);
+        true
     }
 
     /// Another renderer has used the 3D core since this one's last frame:
@@ -1618,6 +1723,13 @@ impl Renderer {
         pool.free(self.regions, self.cols * self.rows * 8)
     }
 
+    /// [`Self::release`] where the renderer lies (not moved out: it is
+    /// ~6 KiB), for an owner that drops it in place next. Not to be
+    /// rendered with after.
+    pub fn release_in_place(&mut self, pool: &mut Pool) -> bool {
+        pool.free(self.regions, self.cols * self.rows * 8)
+    }
+
     /// The size of the targets it renders.
     #[must_use]
     pub const fn size(&self) -> (u16, u16) {
@@ -1722,6 +1834,31 @@ impl Renderer {
         slot: usize,
         draw: Option<&Draw>,
     ) -> Result<(), Error> {
+        self.put(mem, slot, draw, true)
+    }
+
+    /// [`Self::set`] marking no tile to render: for a caller that marks
+    /// the tiles whose pixels change itself (a moving list's layers
+    /// follow its offset every frame, but a tile showing only the
+    /// backdrop before and after is the same, R414). Tiles already marked
+    /// keep their marks.
+    pub fn set_quiet<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        slot: usize,
+        draw: Option<&Draw>,
+    ) -> Result<(), Error> {
+        self.put(mem, slot, draw, false)
+    }
+
+    #[inline(never)]
+    fn put<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        slot: usize,
+        draw: Option<&Draw>,
+        mark: bool,
+    ) -> Result<(), Error> {
         if self.pending.is_some() {
             return Err(Error::Busy);
         }
@@ -1771,8 +1908,10 @@ impl Renderer {
                 }
             }
         }
-        self.dirty.add_rect(old.tiles, self.cols);
-        self.dirty.add_rect(new.tiles, self.cols);
+        if mark {
+            self.dirty.add_rect(old.tiles, self.cols);
+            self.dirty.add_rect(new.tiles, self.cols);
+        }
         self.lists_changed.add_rect(old.tiles, self.cols);
         self.lists_changed.add_rect(new.tiles, self.cols);
         self.slots[slot] = new;
@@ -1793,6 +1932,33 @@ impl Renderer {
     pub fn invalidate(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let r = TileRect::of_pixels(x, y, x + w, y + h, self.cols, self.rows);
         self.dirty.add_rect(r, self.cols);
+    }
+
+    /// Tile selection (R414, `docs/design/list-3d-compose.md`): with
+    /// `Some(allow)`, a tile of kind `k` ([`Self::set_kind`]) lists only
+    /// the quads that touch it **and** are in `allow[k]` (bit `s` slot
+    /// `s`), so whole-target objects can be layered differently tile by
+    /// tile (the region array and lists are ours: ADR-0026 D1 A); `None`
+    /// lists every quad that touches a tile (the default). Marks nothing:
+    /// the caller invalidates the tiles whose lists change.
+    pub fn set_select(&mut self, allow: Option<[u64; KINDS]>) {
+        self.select = allow;
+    }
+
+    /// Tile `(x, y)`'s kind (0 to 3; see [`Self::set_select`]). Marks
+    /// nothing. Tiles outside the grid are ignored.
+    pub fn set_kind(&mut self, x: u32, y: u32, kind: u8) {
+        if x < self.cols && y < self.rows {
+            let k = (y * self.cols + x) as usize;
+            let sh = 2 * (k % 4);
+            let b = &mut self.kinds[k / 4];
+            *b = (*b & !(3 << sh)) | (kind & 3) << sh;
+        }
+    }
+
+    /// Tile `k`'s kind (row order).
+    fn kind_of(&self, k: usize) -> usize {
+        usize::from(self.kinds[k / 4] >> (2 * (k % 4)) & 3)
     }
 
     /// Marks every tile to be rendered again.
@@ -2357,7 +2523,8 @@ impl Renderer {
         let (cols, rows) = (self.cols, self.rows);
         let order = self.tile_order;
         let full = todo.count() == cols * rows;
-        let reuse = full && self.regions_full == Some(order);
+        // A selection changes lists without changing quads: no reuse.
+        let reuse = full && self.regions_full == Some(order) && self.select.is_none();
         // The last tile's entry is in `buf` (it carries the end bit).
         let mut last_in_buf = false;
         let changed = core::mem::take(&mut self.lists_changed);
@@ -2386,6 +2553,9 @@ impl Renderer {
                 if x >= u32::from(t.x0) && x < u32::from(t.x1) {
                     mask |= 1 << s;
                 }
+            }
+            if let Some(allow) = self.select {
+                mask &= allow[self.kind_of(k)];
             }
             let (at, new, q, c) = self.list_for(mem, mask)?;
             quads += q;

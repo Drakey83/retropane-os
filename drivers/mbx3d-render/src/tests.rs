@@ -702,6 +702,7 @@ fn no_quad_sets_a_tsp_bit_that_hangs_the_core() {
         v_mode: 0,
         linear: false,
         levels: 1,
+        alpha32: false,
     };
     let paints = [
         Paint::Flat(RED),
@@ -1158,6 +1159,7 @@ fn texels_a_pixel_follow_the_quads_size_and_its_textures_span() {
         v_mode: address::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
     };
     let full = [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)];
     let at = |w, h, uv| {
@@ -1502,6 +1504,7 @@ fn mipmaps_as_measured() {
     let mut g = rig(480, 640);
     let mut t = Texture {
         levels: 7,
+        alpha32: false,
         ..upload(&mut g.pool, &mut g.mem, 3, format::RGB565, &[0; 4096]).unwrap()
     };
     let at = g.pool.alloc(t.bytes(), 128).unwrap();
@@ -1833,6 +1836,7 @@ fn rectangular_textures_draw_as_the_device_did() {
         v_mode: address::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
     };
     g.set(0, Some(Draw::rect(64, 64, 64, 32, Paint::texture(t))));
     // TEX0 as the renderer built it (64 x 64), its height code made 2.
@@ -3232,7 +3236,7 @@ fn a_quad_off_the_screen_stores_nothing_until_it_shows() {
 #[test]
 fn the_rows_ring_wraps_its_strips_twiddled() {
     let mut g = rig(480, 640);
-    let t = ring(&mut g.pool, &mut g.mem).unwrap();
+    let t = ring(&mut g.pool).unwrap();
     assert_eq!((t.side(), t.bytes()), (512, 1 << 20));
     assert_eq!(
         (u32::from(t.u_mode), u32::from(t.v_mode)),
@@ -3251,7 +3255,7 @@ fn the_rows_ring_wraps_its_strips_twiddled() {
         g.mem
             .store((t.at + 4 * twiddle(0, y)) as usize, &[0x1234_5678]);
     }
-    assert!(ring_store(&mut g.mem, &t, 1021, &strip, w));
+    assert!(ring_store(&mut g.mem, &t, 1021, &strip, (w, w as usize, 7)));
     for k in 0..7u32 {
         let y = (1021 + k) % 512;
         for x in [0, 1, 2, 239, 478, 479] {
@@ -3261,9 +3265,114 @@ fn the_rows_ring_wraps_its_strips_twiddled() {
     assert_eq!(texel(&g, 0, 508), 0x1234_5678, "above the strip");
     assert_eq!(texel(&g, 0, 4), 0x1234_5678, "below it");
     // Negative content rows (a list pulled down) wrap the other way.
-    assert!(ring_store(&mut g.mem, &t, -1, &strip[..w as usize], w));
+    assert!(ring_store(
+        &mut g.mem,
+        &t,
+        -1,
+        &strip[..w as usize],
+        (w, w as usize, 1)
+    ));
     assert_eq!(texel(&g, 5, 511), 0x8000_0005);
-    // Refused: too wide, short.
-    assert!(!ring_store(&mut g.mem, &t, 0, &[0; 513], 513));
-    assert!(!ring_store(&mut g.mem, &t, 0, &strip[..w as usize + 1], w));
+    // A narrower strip of a wider buffer: its stride kept.
+    assert!(ring_store(
+        &mut g.mem,
+        &t,
+        600,
+        &strip[3..],
+        (8, w as usize, 2)
+    ));
+    assert_eq!(texel(&g, 0, 88), 0x8000_0003);
+    assert_eq!(texel(&g, 7, 89), 0x8000_0000 | (w + 10));
+    // Refused: too wide, short, a stride under the width.
+    assert!(!ring_store(&mut g.mem, &t, 0, &[0; 513], (513, 513, 1)));
+    assert!(!ring_store(
+        &mut g.mem,
+        &t,
+        0,
+        &strip[..w as usize + 1],
+        (w, w as usize, 2)
+    ));
+    assert!(!ring_store(&mut g.mem, &t, 0, &strip, (w, 8, 2)));
+}
+
+#[test]
+fn a_selection_lists_each_tile_only_the_objects_its_kind_allows() {
+    // Two whole-target quads; kinds 0 red only, 1 blue only, 2 both
+    // (blue over red), 3 neither (the background).
+    let mut g = rig(32, 32);
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(RED))));
+    g.set(1, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(BLUE))));
+    g.r.set_select(Some([0b01, 0b10, 0b11, 0]));
+    for (x, k) in [(0, 0), (1, 1), (2, 2), (3, 3)] {
+        g.r.set_kind(x, 0, k);
+        g.r.set_kind(x, 1, 3 - k);
+    }
+    let s = g.frame_into(Target {
+        picture: SCREEN,
+        x: 0,
+        y: 0,
+    });
+    assert_eq!(s.tiles, 8);
+    for (x, want) in [(0, RED), (1, BLUE), (2, BLUE), (3, 0xFF00_0000)] {
+        assert_eq!(g.px(x * 8 + 3, 5), want, "row 0 tile {x}");
+    }
+    for (x, want) in [(0, 0xFF00_0000), (1, BLUE), (2, BLUE), (3, RED)] {
+        assert_eq!(g.px(x * 8 + 3, 20), want, "row 1 tile {x}");
+    }
+    // Kinds alone mark nothing; a tile invalidated takes its new list.
+    g.r.set_kind(0, 0, 3);
+    assert_eq!(g.r.dirty(), 0);
+    g.r.invalidate(0, 0, 8, 16);
+    g.frame_into(FULL);
+    assert_eq!(g.px(3, 5), 0xFF00_0000);
+    assert_eq!(g.px(11, 5), BLUE, "untouched");
+    // A quiet set marks nothing; off again, every touching quad.
+    g.r.set_quiet(&mut g.mem, 1, None).unwrap();
+    assert_eq!(g.r.dirty(), 0);
+    g.r.set_select(None);
+    g.r.invalidate_all();
+    g.frame_into(FULL);
+    assert_eq!(g.px(3, 5), RED);
+}
+
+#[test]
+fn the_rings_texels_blend_by_their_own_alpha() {
+    // The ring sets alpha32 (TEX2's alpha word): its texel alpha blends,
+    // where `upload32`'s textures stay opaque (R419: the device's answer
+    // is owed; this is the model's).
+    let mut g = rig(32, 32);
+    let t = ring(&mut g.pool).unwrap();
+    assert!(t.has_alpha() && t.alpha32);
+    let strip = [0x8000_00FFu32; 32 * 2];
+    assert!(ring_store(&mut g.mem, &t, 0, &strip, (32, 32, 2)));
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(RED))));
+    let uv = [
+        (0, 0),
+        (UV_ONE / 16, 0),
+        (UV_ONE / 16, UV_ONE / 256),
+        (0, UV_ONE / 256),
+    ];
+    g.set(
+        1,
+        Some(
+            Draw::rect(
+                0,
+                0,
+                32,
+                2,
+                Paint::Texture {
+                    tex: t,
+                    uv,
+                    tint: 0xFFFF_FFFF,
+                },
+            )
+            .over(),
+        ),
+    );
+    g.frame();
+    // 0x80 of blue over red: (255 x 128 >> 8) each way, alpha blended
+    // too (the device's 0xBF7F007F for this pair, the model's note).
+    assert_eq!(g.px(5, 1), 0xBF7F_007F);
+    let opaque = upload32(&mut g.pool, &mut g.mem, 0, &[0x8000_00FF; 64]).unwrap();
+    assert!(!opaque.has_alpha());
 }

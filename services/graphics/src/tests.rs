@@ -931,8 +931,9 @@ fn the_service_stays_small() {
     // only by programs that use 3D. Host sizes (64-bit) bound the device's.
     // 1,032 since 2026-11-14: the renderer's floor (an app's own window,
     // its backdrop picture) and the floor picture's slot, 40 bytes.
+    // 1,056 since 2026-11-25: the 3D compose's lent RAM (R414), a slice.
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
-    assert!(size <= 1040, "{size} bytes");
+    assert!(size <= 1056, "{size} bytes");
 }
 
 #[test]
@@ -2599,7 +2600,10 @@ fn a_frame_that_lands_nothing_on_screen_ends_its_job() {
     // go on.
     use rp_draw::LayerOp;
     let mut r = rig();
-    assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)), Step::Shown);
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)),
+        Step::Shown
+    );
     for part in 0..4 {
         let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
         f.push(Cmd::Layers {
@@ -2638,4 +2642,339 @@ fn a_frame_that_lands_nothing_on_screen_ends_its_job() {
     assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
     assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF);
     assert!(!r.g.busy());
+}
+
+mod moving {
+    //! R414 build step 3: a moving list composed by the 3D core, on both
+    //! engines' models, held to the CPU renderer (the look's reference)
+    //! and to the 2D path's own screen.
+
+    use super::*;
+    use rp_draw::{Font, Glyph, NO_CLIP};
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    use std::vec::Vec;
+
+    static DOT: Glyph = Glyph {
+        w: 3,
+        h: 5,
+        left: 0,
+        top: 5,
+        advance: 4,
+        cover: &[
+            255, 128, 40, 200, 255, 90, 10, 60, 255, 180, 70, 30, 255, 255, 255,
+        ],
+    };
+    static FONT: Font = Font {
+        line: 10,
+        ascent: 8,
+        first: b'A',
+        glyphs: &[DOT, DOT, DOT],
+    };
+
+    /// The list's window: off the 4-pixel grid at the top, an odd height.
+    const WIN: Rect = Rect::new(0, 102, 480, 403);
+    /// What the 3D core composes of it.
+    const AREA: Rect = Rect::new(0, 104, 480, 400);
+
+    /// The backdrop picture: every channel moving (RGB565).
+    fn backdrop() -> Vec<u16> {
+        (0..480 * 640u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
+            .collect()
+    }
+
+    /// A list at `offset` (rows skipped outside the window, as apps do),
+    /// row `odd` recoloured: every tile kind (banded glass a fill a row,
+    /// opaque rows, a translucent gradient and text over glass: content,
+    /// gaps: bare), chrome above and below it.
+    fn list(offset: i32, odd: Option<i32>) -> Frame {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 100),
+            color: WHITE,
+        });
+        f.push(Cmd::Moving { r: WIN, offset });
+        for k in 0..60 {
+            let y = 102 + 34 * k - offset;
+            if y + 30 <= 102 || y >= 505 {
+                continue;
+            }
+            let tint = if Some(k) == odd { 0x30 } else { 0 };
+            match k % 4 {
+                0 => {
+                    for j in 0..30 {
+                        let yy = y + j;
+                        if (102..505).contains(&yy) {
+                            f.push(Cmd::Fill {
+                                r: Rect::new(16, yy as u16, 448, 1),
+                                color: 0x7000_4080 | (j as u32 * 6 + tint) << 16,
+                            });
+                        }
+                    }
+                }
+                1 => f.push(Cmd::Fill {
+                    r: Rect::new(0, y.max(0) as u16, 480, 30),
+                    color: 0xFF20_6040 | tint,
+                }),
+                2 => f.push(Cmd::HGradient {
+                    r: Rect::new(8, y.max(0) as u16, 464, 30),
+                    left: 0x9030_10F0,
+                    right: 0x40F0_8010 | tint,
+                }),
+                _ => {
+                    f.push(Cmd::Fill {
+                        r: Rect::new(24, y.max(0) as u16, 432, 30),
+                        color: 0x50FF_FFFF,
+                    });
+                    if y > 0 {
+                        f.text(
+                            40 + tint as u16,
+                            (y + 20) as u16,
+                            &FONT,
+                            0xFF10_1010,
+                            b"ABCAB",
+                        );
+                    }
+                }
+            }
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 560, 480, 80),
+            color: 0xFF80_4020,
+        });
+        f
+    }
+
+    /// The CPU reference's pixels of `f` over the backdrop (32 bits).
+    fn reference(f: &Frame, back: &[u16]) -> Vec<u32> {
+        let (mut px, mut plane) = (std::vec![0; 480 * 640], std::vec![0u8; 0]);
+        let layer = Layer::new(&mut px, 480, 640, 480).unwrap();
+        let mut cpu = CpuRenderer::new(layer, &mut plane, 0, PlaneFormat::Argb8888);
+        cpu.set_floor_picture(Some(back));
+        rp_draw::Renderer::draw(&mut cpu, f);
+        let _ = cpu;
+        px
+    }
+
+    /// A rig whose screens are dithered as on the device, the backdrop
+    /// picture in its pool, the 3D compose lent its RAM.
+    fn rig_moving(back: &[u16]) -> Rig {
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let at = r.g.pool.alloc(480 * 640 * 2, 128).unwrap() as usize;
+        {
+            let mut m = r.mem.borrow_mut();
+            for (i, p) in back.iter().enumerate() {
+                m[at + 2 * i..at + 2 * i + 2].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+        r.g.two_d().set_floor_picture(Some(at));
+        let words =
+            std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+        assert!(r.g.lend_rows(words));
+        r
+    }
+
+    impl Rig {
+        fn frame_moving(&mut self, f: &mut Frame) -> Step {
+            let mut step = self.g.frame_moving(f, &mut self.clock).unwrap();
+            for _ in 0..10_000 {
+                match step {
+                    Step::Wait(t) => {
+                        self.clock.set(t);
+                        step = self.g.poll(&mut self.clock);
+                    }
+                    s => return s,
+                }
+            }
+            panic!("never finished");
+        }
+
+        /// The scene rendered whole again into a 32-bit picture: the 3D
+        /// path's own pixels before the dither.
+        fn scene_32(&mut self) -> Vec<u32> {
+            let at = self.g.pool.alloc(480 * 400 * 4, 128).unwrap();
+            let pic = Picture::packed(at, 480, 400, rp_mbx3d_render::PixelFormat::Argb8888);
+            let s = self
+                .g
+                .three_d
+                .as_deref_mut()
+                .unwrap()
+                .scene
+                .as_mut()
+                .unwrap();
+            s.r.invalidate_all();
+            let (e, mem) = self.g.two_d.parts();
+            let t = r3d::Target {
+                picture: pic,
+                x: 0,
+                y: 0,
+            };
+            let due =
+                s.r.render(&mut e.regs, mem, &mut self.clock, t)
+                    .unwrap()
+                    .unwrap();
+            self.clock.set(due);
+            loop {
+                match s.r.poll(&mut e.regs, mem, &mut self.clock) {
+                    Poll::Done(_) => break,
+                    Poll::Wait(t) => self.clock.set(t),
+                    p => panic!("{p:?}"),
+                }
+            }
+            let px = (0..480 * 400)
+                .map(|i| self.px(pic, i % 480, i / 480))
+                .collect();
+            assert!(self.g.pool.free(at, 480 * 400 * 4));
+            px
+        }
+    }
+
+    fn near(a: u32, b: u32, tol: u32) -> bool {
+        [0, 8, 16]
+            .iter()
+            .all(|&s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= tol)
+    }
+
+    /// Within a step of RGB565 in each channel (widened pixels).
+    fn near565(a: u32, b: u32) -> bool {
+        [(16, 3), (8, 2), (0, 3)]
+            .iter()
+            .all(|&(s, k)| ((a >> s & 0xFF) >> k).abs_diff((b >> s & 0xFF) >> k) <= 1)
+    }
+
+    #[test]
+    fn the_cores_dither_is_the_2d_frames() {
+        for (y, row) in rp_mbx_render::DITHER_3D.iter().enumerate() {
+            assert_eq!(row[..], rp_mbx3d_render::model::DITHER[4 * y..4 * y + 4]);
+        }
+    }
+
+    #[test]
+    fn the_area_is_the_windows_whole_tiles_on_the_dither_grid() {
+        assert_eq!(compose::area_of(WIN), Some(AREA));
+        assert_eq!(
+            compose::area_of(Rect::new(3, 0, 480, 640)),
+            Some(Rect::new(4, 0, 472, 512))
+        );
+        assert_eq!(compose::area_of(Rect::new(0, 0, 480, 15)), None);
+        assert_eq!(compose::area_of(Rect::new(0, 2, 7, 100)), None);
+        assert_eq!(compose::eligible(&list(0, None)).map(|e| e.2), Ok(AREA));
+        // Chrome over the list's area: the 2D path.
+        let mut f = list(0, None);
+        f.push(Cmd::Fill {
+            r: Rect::new(400, 480, 40, 40),
+            color: BLUE,
+        });
+        assert_eq!(compose::eligible(&f), Err(compose::Why::Covered));
+        let mut f = list(0, None);
+        f.set_floor_picture(false);
+        assert_eq!(compose::eligible(&f), Err(compose::Why::Floor));
+        assert_eq!(
+            compose::eligible(&fill(AREA, BLUE)),
+            Err(compose::Why::NoList)
+        );
+    }
+
+    #[test]
+    fn a_moving_list_composed_by_the_3d_core_is_the_references_and_the_2d_paths() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let frames = [
+            (0, None),
+            (13, None),
+            (13, Some(5)),
+            (61, Some(5)),
+            (-9, None),
+        ];
+        for (n, (offset, odd)) in frames.into_iter().enumerate() {
+            let rows0 = r.g.compose_stats().unwrap().rows;
+            let mut f = list(offset, odd);
+            let want = reference(&f, &back);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            let drawn = st.rows - rows0;
+            std::println!("frame {n}: {drawn} rows drawn, {st:?}");
+            match n {
+                // Everything first; in place, one row recoloured: its rows.
+                0 => assert_eq!(drawn, 400),
+                2 => assert_eq!(drawn, 30),
+                _ => assert!(drawn < 400),
+            }
+            // At 32 bits the 3D path is the reference within 2.
+            let got = r.scene_32();
+            for y in 0..400u32 {
+                for x in 0..480u32 {
+                    let g = got[(y * 480 + x) as usize];
+                    let w = want[((y + 104) * 480 + x) as usize];
+                    assert!(
+                        near(g, w, 2),
+                        "frame {n} ({x}, {}): {g:08x} vs {w:08x}",
+                        y + 104
+                    );
+                }
+            }
+            // On screen (RGB565, both dithered by the one matrix): the 2D
+            // path's frame within a step, and the same pixels outside.
+            two.frame(&list(offset, odd));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
+        let st = r.g.compose_stats().unwrap();
+        assert!(st.tiles.iter().all(|&t| t > 0), "every kind drawn: {st:?}");
+        assert!(st.still > 0, "bare tiles left alone: {st:?}");
+    }
+
+    #[test]
+    fn without_its_state_or_with_chrome_over_it_the_list_goes_by_the_2d_path() {
+        let back = backdrop();
+        // No RAM lent: 2D.
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let mut f = list(7, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 0);
+        // Composed, then chrome over it: the scene closes, 2D draws it.
+        let mut r = rig_moving(&back);
+        let mut f = list(7, None);
+        r.frame_moving(&mut f);
+        assert!(r.g.open().is_some());
+        let mut f = list(7, None);
+        f.push(Cmd::Fill {
+            r: Rect::new(400, 480, 40, 40),
+            color: BLUE,
+        });
+        r.frame_moving(&mut f);
+        assert!(r.g.open().is_none());
+        assert_eq!(r.on_screen(410, 490), 0x0000_00FF);
+        assert_eq!(
+            r.g.compose_stats().unwrap().why,
+            Some(compose::Why::Covered)
+        );
+        // No list: the ring and backdrop given back.
+        let c = r.g.three_d.as_deref().unwrap().compose.client.unwrap();
+        assert!(r.g.used(c) >= 3 << 19);
+        let mut f = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.used(c), 0);
+    }
 }

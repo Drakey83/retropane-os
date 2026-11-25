@@ -30,6 +30,7 @@ fn rendered(at_screen: bool) -> std::vec::Vec<std::vec::Vec<u32>> {
         v_mode: address::WRAP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
     };
     tex.at = pool.alloc(tex.bytes(), 128).expect("texture memory");
     for i in 0..tex.bytes() / 4 {

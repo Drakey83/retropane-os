@@ -876,11 +876,32 @@ impl Frame {
             }
         }
         let (win, _) = found?;
+        self.cut_damage(win);
+        found
+    }
+
+    /// The frame's moving list (its first [`Cmd::Moving`], R414): its
+    /// window and offset, or `None`.
+    #[must_use]
+    pub fn moving(&self) -> Option<(Rect, i32)> {
+        self.cmds().find_map(|c| match *c {
+            Cmd::Moving { r, offset } => Some((r, offset)),
+            _ => None,
+        })
+    }
+
+    /// Cuts `area` out of the frame's damage (the pieces around it kept):
+    /// a renderer that draws `area` another way (the 3D core composing
+    /// a moving list's window, R414) leaves the 2D frame nothing there.
+    /// Should the pieces outgrow [`MAX_DIRTY`] and merge back over it, the
+    /// 2D frame draws some of it, and the other renderer, landing after
+    /// it (G2), writes over it: the same pixels.
+    pub fn cut_damage(&mut self, area: Rect) {
         let old = self.dirty;
         let dn = self.dn;
         self.dn = 0;
         for d in &old[..dn] {
-            let i = d.intersect(&win);
+            let i = d.intersect(&area);
             if i.is_empty() {
                 add_damage(&mut self.dirty, &mut self.dn, *d);
                 continue;
@@ -894,7 +915,6 @@ impl Frame {
                 add_damage(&mut self.dirty, &mut self.dn, piece);
             }
         }
-        found
     }
 
     /// Whether commands or text were dropped because the frame was full.

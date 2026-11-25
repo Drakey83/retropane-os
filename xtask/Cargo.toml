@@ -20,6 +20,7 @@ rp-drv-mbx-display = { path = "../drivers/mbx-display" }
 rp-drv-mbx3d = { path = "../drivers/mbx3d" }
 rp-draw = { path = "../drivers/draw" }
 rp-gfx = { path = "../drivers/gfx" }
+rp-graphics = { path = "../services/graphics" }
 rp-shell = { path = "../shell/core" }
 rp-pim = { path = "../shell/pim" }
 rp-today = { path = "../shell/today" }

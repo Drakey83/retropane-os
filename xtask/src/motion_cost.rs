@@ -88,6 +88,10 @@ struct Kinds {
     bare: u32,
     /// Damage outside the list's window (px): the 2D frame's.
     outside_px: u32,
+    /// Frames the built compose would leave to the 2D path
+    /// (`rp_graphics::compose::eligible`), and the last reason.
+    by_2d: u32,
+    why: Option<rp_graphics::compose::Why>,
 }
 
 impl Kinds {
@@ -99,6 +103,8 @@ impl Kinds {
         self.still += o.still;
         self.bare += o.bare;
         self.outside_px += o.outside_px;
+        self.by_2d += o.by_2d;
+        self.why = o.why.or(self.why);
     }
 
     /// The frame priced (us, low and high) from its kinds at run LIM's
@@ -159,6 +165,10 @@ impl Sorter {
         let rows = cpu.layer();
         let last = &self.last;
         let mut k = Kinds::default();
+        if let Err(why) = rp_graphics::compose::eligible(frame) {
+            k.by_2d = 1;
+            k.why = Some(why);
+        }
         let mut tiles = std::collections::BTreeSet::new();
         for d in frame.dirty() {
             let d = rp_gfx::render::rect(*d);
@@ -810,9 +820,16 @@ fn print_3d(frames: &[Priced]) {
         sum.still / n,
         sum.outside_px / n,
     );
+    println!(
+        "    the built compose (rp_graphics::compose::eligible): {} of {n} frames by the 3D core{}",
+        n - sum.by_2d,
+        sum.why.map_or(String::new(), |w| format!(
+            ", the rest by the 2D path ({w:?})"
+        ))
+    );
     let worst = hi.last().copied().unwrap_or(0);
     println!(
-        "    3D core, per-tile layers (priced, not built): median {:.1}-{:.1} ms (~{}-{} fps), worst {:.1} ms: {}",
+        "    3D core, per-tile layers (priced; built, host-tested, not run on the X51v): median {:.1}-{:.1} ms (~{}-{} fps), worst {:.1} ms: {}",
         ms(mid(&lo)),
         ms(mid(&hi)),
         fps(mid(&hi)),

@@ -170,7 +170,10 @@ fn one(
 ) {
     let mut pool = Pool::new(POOL);
     let (w, h) = size;
-    let Some(mut rr) = Renderer::new_in(&mut pool, w, h, PARAMS, PM_TABLE) else {
+    // Held in its Option (taking it out made a second ~6 KiB copy in this
+    // frame: the image's stack rule, 2026-11-25).
+    let mut made = Renderer::new_in(&mut pool, w, h, PARAMS, PM_TABLE);
+    let Some(rr) = made.as_mut() else {
         r.check(name, false, "no renderer");
         return;
     };
@@ -189,7 +192,7 @@ fn one(
         x: 0,
         y: 0,
     };
-    frame(&mut rr, &mut mem, &mut clock, t);
+    frame(rr, &mut mem, &mut clock, t);
     let mut seed = 2;
     r.run(name, 4, &mut || {
         if moving {
@@ -201,7 +204,7 @@ fn one(
         } else {
             rr.invalidate_all();
         }
-        frame(&mut rr, &mut mem, &mut clock, t);
+        frame(rr, &mut mem, &mut clock, t);
     });
 }
 
@@ -210,7 +213,8 @@ fn one(
 #[inline(never)]
 fn button(r: &mut Runner) {
     let mut pool = Pool::new(POOL);
-    let Some(mut rr) = Renderer::new_in(&mut pool, 480, 640, PARAMS, PM_TABLE) else {
+    let mut made = Renderer::new_in(&mut pool, 480, 640, PARAMS, PM_TABLE);
+    let Some(rr) = made.as_mut() else {
         r.check("r3d_button", false, "no renderer");
         return;
     };
@@ -225,13 +229,13 @@ fn button(r: &mut Runner) {
         x: 0,
         y: 0,
     };
-    frame(&mut rr, &mut mem, &mut clock, t);
+    frame(rr, &mut mem, &mut clock, t);
     let mut c = 0u32;
     r.run("r3d_button", 20, &mut || {
         c = c.wrapping_add(0x0001_0203);
         let d = Draw::rect(200, 300, 64, 32, Paint::Flat(0xFF00_0000 | (c & 0xFF_FFFF)));
         let _ = rr.set(&mut mem, 40, Some(&d));
-        frame(&mut rr, &mut mem, &mut clock, t);
+        frame(rr, &mut mem, &mut clock, t);
     });
 }
 
@@ -246,6 +250,7 @@ pub fn render3d(r: &mut Runner) {
         v_mode: rp_mbx3d_render::address::WRAP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
     };
     let (vga, half) = ((480, 640), (480, 320));
     let (tris, quads) = (Objects::Triangles, Objects::Quads);

@@ -59,6 +59,7 @@ use rp_mbx3d_render::{
 };
 use rp_vram_map::Pool;
 
+pub mod compose;
 mod layer;
 pub mod route;
 pub use layer::{Commits, LayerState, PICTURES, Source, Window};
@@ -211,6 +212,10 @@ struct Scene {
     h: u16,
     /// Its renderer's core resets already passed on to the 2D engine.
     resets: u32,
+    /// Open; closed, the renderer's room is kept for the next scene
+    /// (its renderer made again in place: R414, no 6 KiB renderer on the
+    /// stack of the frame that opens it).
+    live: bool,
 }
 
 /// Tests: run on the 2D renderer just before a copy between the screens.
@@ -390,6 +395,8 @@ const TIMED_COPY_PX: u32 = scan::SCREEN_PX / 8;
 pub struct ThreeD {
     scene: Option<Scene>,
     blocks: [Block; BLOCKS],
+    /// The 3D compose of moving lists (R414, [`compose`]).
+    compose: compose::State,
 }
 
 impl ThreeD {
@@ -399,6 +406,7 @@ impl ThreeD {
         Self {
             scene: None,
             blocks: [NO_BLOCK; BLOCKS],
+            compose: compose::State::NEW,
         }
     }
 
@@ -409,6 +417,7 @@ impl ThreeD {
         rp_hal_mem::in_place!(slot, ThreeD {
             scene: None,
             blocks: @each NO_BLOCK,
+            compose: compose::State::NEW,
         })
     }
 }
@@ -426,6 +435,8 @@ impl Default for ThreeD {
 pub struct Graphics<'a, R, M> {
     two_d: &'a mut Mbx2dRenderer<R, M>,
     three_d: Option<&'a mut ThreeD>,
+    /// The 3D compose's RAM ([`Self::lend_rows`]).
+    rows: Option<&'a mut [u32]>,
     pool: Pool,
     clients: [ClientRec; CLIENTS],
     job: Job,
@@ -476,6 +487,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Self {
             two_d,
             three_d,
+            rows: None,
             pool,
             clients: [ClientRec::default(); CLIENTS],
             job: Job::None,
@@ -851,12 +863,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
 
     /// The open scene, if any.
     fn open(&self) -> Option<&Scene> {
-        self.three_d.as_deref()?.scene.as_ref()
+        self.three_d.as_deref()?.scene.as_ref().filter(|s| s.live)
     }
 
     /// The open scene, if any, to change.
     fn open_mut(&mut self) -> Option<&mut Scene> {
-        self.three_d.as_deref_mut()?.scene.as_mut()
+        self.three_d
+            .as_deref_mut()?
+            .scene
+            .as_mut()
+            .filter(|s| s.live)
     }
 
     /// The 2D renderer (wallpaper, showing the picture: the service's own
@@ -1007,6 +1023,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             v_mode: 0,
             linear: false,
             levels,
+            alpha32: false,
         }
         .bytes();
         let three_d = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
@@ -1078,31 +1095,78 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             return Err(Error::Scene(r3d::Error::BadTarget));
         }
-        // One renderer built (it is large: two in one frame doubled the
-        // stack's depth), its lists on die or in SDRAM.
         let params = if self.lists_on_die {
             rp_vram_map::LISTS_ON_DIE
         } else {
             rp_vram_map::PARAMS
         };
-        let mut r = r3d::Renderer::new_in(&mut self.pool, w, h, params, rp_vram_map::PM_TABLE)
-            .ok_or(Error::NoMemory)?;
-        if self.lists_on_die {
+        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
+            self.scene_room()?;
+        }
+        self.reopen(c, Rect::new(x, y, w, h), params)
+    }
+
+    /// The scene's room made (once: one renderer, ~6 KiB, built on this
+    /// frame's stack and moved in), closed; every scene after reuses it
+    /// ([`Self::reopen`]). Called where the stack is shallow: at
+    /// [`Self::lend_rows`], or the first [`Self::open_scene`].
+    #[inline(never)]
+    fn scene_room(&mut self) -> Result<(), Error> {
+        let t = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
+        let r = r3d::Renderer::new_in(
+            &mut self.pool,
+            8,
+            16,
+            rp_vram_map::PARAMS,
+            rp_vram_map::PM_TABLE,
+        )
+        .ok_or(Error::NoMemory)?;
+        let s = t.scene.insert(Scene {
+            owner: 0,
+            r,
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 16,
+            resets: 0,
+            live: false,
+        });
+        let freed = s.r.release_in_place(&mut self.pool);
+        debug_assert!(freed, "the scene's regions not in the pool");
+        Ok(())
+    }
+
+    /// Opens client `c`'s scene over `area` in the kept room (its renderer
+    /// made again in place), its lists in `params`. The caller has checked
+    /// that none is open and nothing is in flight.
+    fn reopen(
+        &mut self,
+        c: ClientId,
+        area: Rect,
+        params: rp_vram_map::Region,
+    ) -> Result<(), Error> {
+        let spill = self.lists_on_die;
+        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+            return Err(Error::No3d);
+        };
+        if !s.r.reset(
+            &mut self.pool,
+            (area.w, area.h),
+            params,
+            rp_vram_map::PM_TABLE,
+        ) {
+            return Err(Error::NoMemory);
+        }
+        (s.owner, s.x, s.y, s.w, s.h) = (c.0, area.x, area.y, area.w, area.h);
+        (s.resets, s.live) = (0, true);
+        if spill {
             // A frame whose lists outgrow the on die moves them to SDRAM
             // once, counted (`list_spills`).
-            r.set_spill(Some(rp_vram_map::PARAMS))
-                .map_err(Error::Scene)?;
-        }
-        if let Some(t) = self.three_d.as_deref_mut() {
-            t.scene = Some(Scene {
-                owner: c.0,
-                r,
-                x,
-                y,
-                w,
-                h,
-                resets: 0,
-            });
+            if let Err(e) = s.r.set_spill(Some(rp_vram_map::PARAMS)) {
+                let _ = s.r.release_in_place(&mut self.pool);
+                s.live = false;
+                return Err(Error::Scene(e));
+            }
         }
         Ok(())
     }
@@ -1116,9 +1180,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return Err(Error::Busy);
         }
-        if let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.take()) {
-            let freed = s.r.release(&mut self.pool);
+        if let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        {
+            let freed = s.r.release_in_place(&mut self.pool);
             debug_assert!(freed, "the scene's regions not in the pool");
+            s.live = false;
         }
         self.two_d.invalidate_all();
         Ok(())
@@ -1187,7 +1256,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return Err(Error::Busy);
         }
-        let s = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+        let s = match self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        {
             Some(s) if s.owner == c.0 => s,
             _ => return Err(Error::NotYourScene),
         };
@@ -1294,7 +1367,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Idle;
         };
         let safe = self.two_d.screens()[0];
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return Step::Idle;
         };
         Self::cures(s, false);
@@ -1322,7 +1399,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         clock: &mut C,
     ) -> Step {
         let on = self.screen1_cures();
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return Step::Idle;
         };
         Self::cures(s, on);
@@ -1478,7 +1559,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let under = drawn[..n].iter().any(|r| !r.intersect(&area).is_empty());
                 if under
                     && !opaque
-                    && let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut())
+                    && let Some(s) = self
+                        .three_d
+                        .as_deref_mut()
+                        .and_then(|t| t.scene.as_mut().filter(|s| s.live))
                 {
                     for r in &drawn[..n] {
                         s.r.invalidate(
@@ -1617,7 +1701,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     return Step::Wait(self.when_line(from, clock));
                 }
                 let safe = self.two_d.screens()[0];
-                let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+                let Some(s) = self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                else {
                     self.job = Job::None;
                     return Step::Shown;
                 };
@@ -1649,7 +1737,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
             }
             Job::Aside { held, from, to } => {
-                let p = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+                let p = match self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                {
                     Some(s) => {
                         let (e, mem) = self.two_d.parts();
                         s.r.poll(&mut e.regs, mem, clock)
@@ -1714,7 +1806,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
             }
             Job::ThreeD => {
-                let (p, area) = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+                let (p, area) = match self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                {
                     Some(s) => {
                         let (e, mem) = self.two_d.parts();
                         (
@@ -1751,7 +1847,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// The 2D engine's stream restarts after a reset the 3D renderer made
     /// (the reset is the whole MBX's).
     fn after_3d(&mut self) {
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return;
         };
         if s.r.core_resets() != s.resets {
@@ -1765,7 +1865,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return false;
         }
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return false;
         };
         let (e, _) = self.two_d.parts();

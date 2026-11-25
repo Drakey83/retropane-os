@@ -779,6 +779,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// whether this frame's floor is it ([`Self::set_floor_picture`]).
     floor_pic: Option<usize>,
     floor_is_pic: bool,
+    /// Counts [`Self::set_floor_picture`] calls: new pixels, maybe at the
+    /// same place (R414: the 3D compose's backdrop copy follows it).
+    floor_gen: u32,
     /// Where the floor came or went since the last frame: the background
     /// made again there, the screen only where the frame says (a screen
     /// kept from before, Today's, is still right).
@@ -898,6 +901,7 @@ macro_rules! renderer_start {
             floor: None,
             floor_pic: None,
             floor_is_pic: false,
+            floor_gen: 0,
             floor_box: None,
             kept: None,
             wall_id: None,
@@ -1019,6 +1023,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// (another app's backdrop painted into it); `None` gives it back.
     pub fn set_floor_picture(&mut self, at: Option<usize>) {
         self.floor_pic = at;
+        self.floor_gen = self.floor_gen.wrapping_add(1);
         // What was drawn over the old picture is stale.
         if let Some((r, _, _)) = self.floor {
             let r = r.intersect(&SCREEN);
@@ -1260,6 +1265,21 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// The picture store `Cmd::Pic` reads from.
     pub fn set_pics(&mut self, pics: &'static rp_draw::pics::Pics<'static>) {
         self.pics = Some(pics);
+    }
+
+    /// The picture store, if set (R414: the 3D compose's rows are drawn
+    /// by the CPU renderer from the same store).
+    #[must_use]
+    pub fn pics(&self) -> Option<&'static rp_draw::pics::Pics<'static>> {
+        self.pics
+    }
+
+    /// The window backdrop picture ([`Self::set_floor_picture`]): where
+    /// it is (RGB565, the screen's layout) and its generation (another
+    /// each time it is set, new pixels or not).
+    #[must_use]
+    pub fn floor_picture(&self) -> Option<(usize, u32)> {
+        self.floor_pic.map(|at| (at, self.floor_gen))
     }
 
     /// The register window and memory (the image's own use).

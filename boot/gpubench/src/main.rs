@@ -1141,6 +1141,7 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels,
+            alpha32: false,
         };
         t.at = g.pool.alloc(t.bytes(), 128)?;
         let bits = u32::from(code) + 3;
@@ -1158,6 +1159,7 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.side() * t.side();
@@ -1187,6 +1189,7 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.bytes() / 4;
@@ -1360,6 +1363,7 @@ mod image {
                 v_mode: address::CLAMP as u8,
                 linear: false,
                 levels: 1,
+                alpha32: false,
             };
             let (x0, y0) = if w == 480 { (0, 0) } else { (64, 64) };
             // The uv: (w / 2^bu, h / 2^bv) of the texture, 1:1.
@@ -2089,6 +2093,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let base = t.words()[0];
         let quarter = UV_ONE / 4;
@@ -2489,6 +2494,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         })
     }
 
@@ -6348,6 +6354,7 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let bytes = 512 * 512;
         let Some(at) = g.pool.alloc(bytes, 128) else {
@@ -24553,6 +24560,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let opaque = tex.words()[2];
         let target = Target {
@@ -25087,6 +25095,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let opaque = tex.words()[2];
         // Rows (bit 0), 512 down (code 5 -> 6), the width as stride (TEX1
@@ -25611,6 +25620,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -25859,6 +25869,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -29076,6 +29087,7 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
         };
         let cards = (card(at16, format::RGB565), card(at32, format::ARGB8888));
         let Some(mut r) = Renderer::new(&mut g.pool, 32, 32) else {

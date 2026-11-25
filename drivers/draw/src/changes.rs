@@ -111,34 +111,100 @@ pub fn same_keys(f: &Frame, keys: &[u32]) -> bool {
 
 /// One command's key (`None`: a `Clip`, folded into the commands after it).
 fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
+    let h = hash(f, c, Some(clip), 0)?;
+    let b = c.bounds(f).intersect(&clip);
+    Some([
+        h as u32,
+        (h >> 32) as u32,
+        u32::from(b.x) | u32::from(b.y) << 16,
+        u32::from(b.w) | u32::from(b.h) << 16,
+    ])
+}
+
+/// The keys of the frame's moving list's rows (R414,
+/// `docs/design/list-3d-compose.md`): two words a row (low, high),
+/// `out[2 * i..2 * i + 2]` for content row `first +
+/// i`, from the list's own commands (its first [`Cmd::Moving`] up to the
+/// next `Clip`), each hashed as [`cmd_keys`] does but in content
+/// co-ordinates (content row = screen row - window top + offset) and
+/// without the window's clip, folded in drawing order into every row it
+/// touches, with the row's number and the window's columns. Two frames
+/// give a row the same key when the same commands draw it the same way at
+/// the same content place, wherever the list has moved: a renderer
+/// keeping the rows drawn (the 3D core's ring) draws again only rows
+/// whose key changed. Returns the window and offset; `None` (and `out`
+/// untouched) without a list.
+pub fn content_keys(f: &Frame, first: i32, out: &mut [u32]) -> Option<(Rect, i32)> {
+    let (win, offset) = f.moving()?;
+    let dy = offset - i32::from(win.y);
+    let (out, _) = out.as_chunks_mut::<2>();
+    for (i, k) in out.iter_mut().enumerate() {
+        let mut h = Hash::new();
+        h.u32((first + i as i32).cast_unsigned());
+        h.u32(u32::from(win.x) | u32::from(win.w) << 16);
+        *k = [h.0 as u32, (h.0 >> 32) as u32];
+    }
+    let mut inside = false;
+    for c in f.cmds() {
+        match *c {
+            Cmd::Moving { .. } if !inside => inside = true,
+            Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
+            _ if inside => {
+                let Some(h) = hash(f, c, None, dy) else {
+                    continue;
+                };
+                let b = c.bounds(f);
+                let top = i32::from(b.y) + dy - first;
+                let (lo, hi) = (top.max(0), (top + i32::from(b.h)).min(out.len() as i32));
+                for k in out.iter_mut().take(hi.max(0) as usize).skip(lo as usize) {
+                    let v = ((u64::from(k[1]) << 32 | u64::from(k[0])) ^ h)
+                        .wrapping_mul(0x0000_0100_0000_01B3);
+                    *k = [v as u32, (v >> 32) as u32];
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((win, offset))
+}
+
+/// A command's hash: everything it draws with (its fields, its text's
+/// bytes, `clip` if given), its rows moved down by `dy` (a list's content
+/// co-ordinates). `None` for a clip.
+fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
     {
         let mut h = Hash::new();
-        h.rect(clip);
+        if let Some(clip) = clip {
+            h.rect(clip);
+        }
+        // A row moved down (wrapping: only equality matters).
+        let at_y = |y: u16| y.wrapping_add(dy as u16);
+        let at = |r: Rect| Rect { y: at_y(r.y), ..r };
         match *c {
             Cmd::Fill { r, color } => {
                 h.u32(1);
-                h.rect(r);
+                h.rect(at(r));
                 h.u32(color);
             }
             Cmd::Outline { r, color } => {
                 h.u32(2);
-                h.rect(r);
+                h.rect(at(r));
                 h.u32(color);
             }
             Cmd::HGradient { r, left, right } => {
                 h.u32(3);
-                h.rect(r);
+                h.rect(at(r));
                 h.u32(left);
                 h.u32(right);
             }
             Cmd::Image { x, y, img } => {
                 h.u32(4);
-                h.u32(u32::from(x) | u32::from(y) << 16);
+                h.u32(u32::from(x) | u32::from(at_y(y)) << 16);
                 h.addr(img);
             }
             Cmd::Pic { x, y, pic } => {
                 h.u32(5);
-                h.u32(u32::from(x) | u32::from(y.cast_unsigned()) << 16);
+                h.u32(u32::from(x) | u32::from(at_y(y.cast_unsigned())) << 16);
                 h.u32(pic.key());
                 h.u32(u32::from(pic.w) | u32::from(pic.h) << 16);
             }
@@ -162,13 +228,13 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
             }
             Cmd::Pic16 { x, y, pic } => {
                 h.u32(10);
-                h.u32(u32::from(x) | u32::from(y.cast_unsigned()) << 16);
+                h.u32(u32::from(x) | u32::from(at_y(y.cast_unsigned())) << 16);
                 h.u32(pic.key());
                 h.u32(u32::from(pic.w) | u32::from(pic.h) << 16);
             }
             Cmd::Cover { x, y, pic, color } => {
                 h.u32(9);
-                h.u32(u32::from(x) | u32::from(y.cast_unsigned()) << 16);
+                h.u32(u32::from(x) | u32::from(at_y(y.cast_unsigned())) << 16);
                 h.u32(pic.key());
                 h.u32(u32::from(pic.w) | u32::from(pic.h) << 16);
                 h.u32(color);
@@ -181,7 +247,7 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
                 text,
             } => {
                 h.u32(6);
-                h.u32(u32::from(x) | u32::from(baseline) << 16);
+                h.u32(u32::from(x) | u32::from(at_y(baseline)) << 16);
                 h.addr(font);
                 h.u32(color);
                 let t = f.text_of(text);
@@ -190,19 +256,13 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
             }
             Cmd::Panel { r, art } => {
                 h.u32(7);
-                h.rect(r);
+                h.rect(at(r));
                 h.addr(art);
             }
             // Folded into the commands after it by `cmds_clipped`.
             Cmd::Clip { .. } | Cmd::Moving { .. } => return None,
         }
-        let b = c.bounds(f).intersect(&clip);
-        Some([
-            h.0 as u32,
-            (h.0 >> 32) as u32,
-            u32::from(b.x) | u32::from(b.y) << 16,
-            u32::from(b.w) | u32::from(b.h) << 16,
-        ])
+        Some(h.0)
     }
 }
 
@@ -347,5 +407,82 @@ mod tests {
             marked(&a, &b),
             [Rect::new(0, 0, 5, 5), Rect::new(0, 0, 10, 10)]
         );
+    }
+
+    /// A list at `offset` in a window at rows 100..300: rows of 20 at
+    /// content rows `20 * k`, those meeting the window only (as apps skip
+    /// the rest), row `odd` in another colour.
+    fn list(offset: i32, odd: Option<i32>) -> Frame {
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 100),
+            color: 7,
+        });
+        let win = Rect::new(0, 100, 480, 200);
+        f.push(Cmd::Moving { r: win, offset });
+        for k in 0..100 {
+            let y = 100 + 20 * k - offset;
+            if y + 20 <= 100 || y >= 300 {
+                continue;
+            }
+            let color = if Some(k) == odd {
+                0xFF00_00FF
+            } else {
+                0xFF00_FF00
+            };
+            f.push(Cmd::Fill {
+                r: Rect::new(0, y as u16, 480, 18),
+                color,
+            });
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f
+    }
+
+    #[test]
+    fn content_keys_follow_the_rows_not_the_screen() {
+        let keys = |f: &Frame, first: i32| {
+            let mut w = [0u32; 800];
+            assert_eq!(
+                content_keys(f, first, &mut w).map(|(_, o)| o),
+                f.moving().map(|(_, o)| o)
+            );
+            let mut k = [0u64; 400];
+            for (i, k) in k.iter_mut().enumerate() {
+                *k = u64::from(w[2 * i + 1]) << 32 | u64::from(w[2 * i]);
+            }
+            k
+        };
+        let (a, b) = (list(0, None), list(37, None));
+        let (ka, kb) = (keys(&a, 0), keys(&b, 0));
+        // Rows both frames draw whole (content 40..200; 20..40 and 200..220
+        // held rows the window cut in one frame and not the other) match.
+        assert_eq!(ka[40..200], kb[40..200]);
+        // Rows only one frame shows: the other's commands skipped them.
+        assert_ne!(ka[237..240], kb[237..240]);
+        // Each row its own key; the gap rows too (by their number).
+        assert_ne!(ka[40], ka[60]);
+        assert_ne!(ka[58], ka[59]);
+        // A row recoloured changes only its own rows' keys.
+        let kc = keys(&list(37, Some(5)), 0);
+        for r in 40..200 {
+            assert_eq!(kc[r] == kb[r], !(100..118).contains(&r), "row {r}");
+        }
+        // The window's columns are part of it; `first` places `out`.
+        assert_eq!(keys(&b, 60)[0], kb[60]);
+        let mut c = Frame::new();
+        c.push(Cmd::Moving {
+            r: Rect::new(8, 100, 400, 200),
+            offset: 37,
+        });
+        c.push(Cmd::Fill {
+            r: Rect::new(0, 103, 480, 18),
+            color: 0xFF00_FF00,
+        });
+        assert_ne!(keys(&c, 0)[40], kb[40]);
+        // No list: nothing.
+        let mut k = [9u32; 4];
+        assert_eq!(content_keys(&Frame::new(), 0, &mut k), None);
+        assert_eq!(k, [9; 4]);
     }
 }

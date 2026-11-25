@@ -404,7 +404,7 @@ const LIST_MAX: u32 = 16_384;
 /// The 3D core's dither (`0x650` bit 3, `rp-gpubench` run P2 on the
 /// X51v): a 4 x 4 ordered matrix from the target's first pixel, in
 /// sixteenths of a step; 16 never rounds up.
-const DITHER: [u32; 16] = [11, 3, 9, 1, 7, 15, 5, 13, 10, 2, 12, 4, 6, 14, 8, 16];
+pub const DITHER: [u32; 16] = [11, 3, 9, 1, 7, 15, 5, 13, 10, 2, 12, 4, 6, 14, 8, 16];
 
 /// An 8-bit channel `v` to `bits`: truncated, or one step up where the
 /// dropped fraction reaches threshold `t` (sixteenths of a step; run P2:
