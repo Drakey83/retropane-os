@@ -172,6 +172,13 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
         );
     }
     worst_moving = worst_moving.max(contacts_scroll(&wall)?);
+    for (name, app) in [
+        ("tasks: a list of 40 dragged up 300 px and flung (R414)", 0u8),
+        ("notes: the home's 23 sheets dragged up 300 px and flung (R414)", 1),
+        ("calendar: the agenda's days dragged up 300 px and flung (R414)", 2),
+    ] {
+        worst_moving = worst_moving.max(list_scroll(&wall, name, app)?);
+    }
     worst_moving = worst_moving.max(app_opens(&wall, &out)?);
     println!(
         "motion-cost: worst frame priced {:.1} ms (the price runs high: device times owed)",
@@ -378,6 +385,126 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     println!("    frames (priced ms / blits): {}", line.join(", "));
     println!(
         "    worst {:.1} ms: {}",
+        f64::from(worst) / 1000.0,
+        if worst <= crate::lookcheck::BUDGET_US {
+            "inside the 33 ms rule"
+        } else {
+            "OVER the 33 ms rule"
+        }
+    );
+    Ok(worst)
+}
+
+/// Another app's list dragged and flung (R414), as Contacts' is priced:
+/// 0 Tasks' Today list, 1 Notes' home, 2 Calendar's agenda.
+fn list_scroll(wall: &[u8], name: &str, app: u8) -> Result<u32, String> {
+    use rp_pim::store::{Kind, tag};
+    let mem = model::memory();
+    let mut gpu = Mbx2dRenderer::new(
+        Bus::new(mem.clone()),
+        Mem(mem.clone()),
+        Layout::X51V,
+        || 0,
+        1,
+    );
+    gpu.set_pics(crate::emu::preview_pics());
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.use_backdrops(true);
+    shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+    crate::app_mockups::sample_week(&mut shell);
+    let today = 19_723i32;
+    if let Some(s) = shell.pim() {
+        for k in 0..40u32 {
+            let title = format!("Kit item {k}");
+            match app {
+                0 => {
+                    let due = (today as u32).to_le_bytes();
+                    let _ = s.put(Kind::Task, None, &[(tag::TITLE, title.as_bytes()), (tag::DUE, &due)]);
+                }
+                1 if k < 23 => {
+                    let text = format!("Kit note {k}
+A line of it
+Another");
+                    let _ = s.put(Kind::Note, None, &[(tag::TEXT, text.as_bytes())]);
+                }
+                2 => {
+                    let at = (rp_pim::date::start_of(today + (k / 2) as i32) + 9 * 60 + k * 30)
+                        .to_le_bytes();
+                    let _ = s.put(
+                        Kind::Appointment,
+                        None,
+                        &[
+                            (tag::TITLE, title.as_bytes()),
+                            (tag::START, &at),
+                            (tag::MINUTES, &30u32.to_le_bytes()),
+                        ],
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    shell.give_pics(crate::emu::preview_pics());
+    match app {
+        0 => {
+            let mut t = rp_app_tasks::Tasks::new(&crate::app_mockups::LISTS);
+            t.show(rp_app_tasks::View::List(None));
+            shell.open_program(Box::leak(Box::new(t)));
+        }
+        1 => shell.open_program(Box::leak(Box::new(rp_app_notes::Notes::new(&[])))),
+        _ => {
+            let mut c = rp_app_calendar::Calendar::new(&crate::app_mockups::CALS, today);
+            c.show(rp_app_calendar::View::Agenda);
+            shell.open_program(Box::leak(Box::new(c)));
+        }
+    }
+    let mut frame = Frame::new();
+    let mut shown = None;
+    let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
+        crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
+        shell.frame(&mut frame);
+        gpu.draw(&frame);
+        while !gpu.poll() {}
+        (price(&gpu.last), gpu.last.blits)
+    };
+    for _ in 0..3 {
+        shell.settle();
+        draw(&mut shell, &mut gpu);
+    }
+    let mut now = 1000u32;
+    let mut frames = Vec::new();
+    let mut steps = vec![Input::PenDown { x: 200, y: 500 }];
+    steps.extend((1..=10).map(|k| Input::PenMove { x: 200, y: 500 - k * 30 }));
+    steps.push(Input::PenUp { x: 200, y: 200 });
+    for e in steps {
+        let _ = shell.input(e);
+        now += 16;
+        let _ = shell.tick(now);
+        frames.push(draw(&mut shell, &mut gpu));
+    }
+    for _ in 0..30 {
+        now += 33;
+        let _ = shell.tick(now);
+        frames.push(draw(&mut shell, &mut gpu));
+    }
+    let moving: Vec<&(u32, u32)> = frames.iter().filter(|(us, _)| *us > 1000).collect();
+    let line: Vec<String> = moving
+        .iter()
+        .map(|(us, b)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
+        .collect();
+    let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
+    let median = {
+        let mut v: Vec<u32> = moving.iter().map(|m| m.0).collect();
+        v.sort_unstable();
+        v.get(v.len() / 2).copied().unwrap_or(0)
+    };
+    println!("{name}:");
+    println!("    {} moving frames, priced ms/blits: {}", moving.len(), line.join(", "));
+    println!(
+        "    median {:.1} ms (~{} fps), worst {:.1} ms: {}",
+        f64::from(median) / 1000.0,
+        if median > 0 { 1_000_000 / median } else { 0 },
         f64::from(worst) / 1000.0,
         if worst <= crate::lookcheck::BUDGET_US {
             "inside the 33 ms rule"
