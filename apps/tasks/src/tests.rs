@@ -394,13 +394,18 @@ fn a_long_list_goes_on_over_the_page_and_a_done_task_can_be_unticked() {
         }
         draw(&mut t, &cx);
     }
-    assert_eq!(t.first, 0);
+    assert_eq!(t.rows_scroll.offset(), 0);
+    // The stylus moves the list 1:1 (R414: it turned pages), and back.
     t.event(Event::PenDown { x: 300, y: 500 }, &cx);
+    t.event(Event::PenMove { x: 300, y: 440 }, &cx);
+    t.event(Event::PenMove { x: 300, y: 380 }, &cx);
+    assert_eq!(t.rows_scroll.offset(), 120);
     t.event(Event::PenUp { x: 300, y: 380 }, &cx);
-    assert!(t.first > 0);
     t.event(Event::PenDown { x: 300, y: 380 }, &cx);
+    t.event(Event::PenMove { x: 300, y: 440 }, &cx);
+    t.event(Event::PenMove { x: 300, y: 500 }, &cx);
     t.event(Event::PenUp { x: 300, y: 500 }, &cx);
-    assert_eq!(t.first, 0);
+    assert!(t.rows_scroll.offset() <= 0);
     draw(&mut t, &cx);
     // A row's box by the D-pad (left of its row), the centre ticks it.
     let on_box = |t: &Tasks| {
@@ -441,7 +446,10 @@ fn a_long_list_goes_on_over_the_page_and_a_done_task_can_be_unticked() {
         if t.rows_at[..t.n_rows].iter().any(|r| r.1 == id) {
             break;
         }
-        assert!(t.page_on());
+        // Down the list a row at a time (R414: no pages).
+        let off = t.rows_scroll.offset();
+        t.rows_scroll.scroll.set(off + 50);
+        assert!(t.rows_scroll.offset() > off, "more to see");
         draw(&mut t, &cx);
     }
     let (b, _) = *t.boxes[..t.n_boxes]

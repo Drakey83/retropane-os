@@ -13,7 +13,7 @@
 
 use rp_app::kit::{self, DIM, LATE, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
-use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, WIDE};
+use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, W, WIDE};
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
 
@@ -207,7 +207,9 @@ pub struct Tasks {
     /// or down turns the page).
     listed: Option<Option<u8>>,
     first: u8,
-    pages: [u8; 12],
+    /// A list's kinetic scroll and its window (R414: the kit's one list).
+    rows_scroll: rp_app::scroll::List,
+    list_view: Rect,
     n_pages: usize,
     next: u8,
     total: u8,
@@ -352,8 +354,9 @@ impl Tasks {
             sound: None,
             listed: None,
             first: 0,
-            pages: [0; 12],
             n_pages: 0,
+            rows_scroll: rp_app::scroll::List::new(),
+            list_view: Rect::new(0, 0, 0, 0),
             next: 0,
             total: 0,
             show_done: false,
@@ -1387,6 +1390,7 @@ impl Tasks {
             self.first = 0;
             self.n_pages = 0;
             self.show_done = false;
+            self.rows_scroll.top();
         }
         let (name, colour): (&[u8], u32) = match which {
             Some(i) => self
@@ -1503,20 +1507,40 @@ impl Tasks {
             self.n_pages = 0;
         }
         self.total = n as u8;
-        let mut next = n;
+        let next = n;
         let mut late_said = false;
         let mut done_said = false;
-        for (j, &k) in open[..n].iter().enumerate().skip(usize::from(self.first)) {
+        // One continuous list under the add line (R414: it turned pages),
+        // moved by the stylus and flung; rows drawn at the list's offset,
+        // clipped to its window, the rows far outside it skipped.
+        let view_top = y;
+        let view = Rect::new(0, view_top, W, 556 - view_top);
+        self.list_view = view;
+        let outer = f.clip_now();
+        f.push(rp_app::Cmd::Clip {
+            r: view.intersect(&outer),
+        });
+        let mut at: i32 = i32::from(view_top) - self.rows_scroll.offset();
+        for &k in &open[..n] {
             let Some(t) = self.tasks[usize::from(k)] else {
                 continue;
             };
             let t = &t;
             let head = (!late_said && !t.done && t.due.is_some_and(|d| d < today))
                 || (!done_said && t.done);
-            if y + 50 + if head { 22 } else { 0 } > 556 {
-                next = j;
-                break;
+            let extra = if self.revealed == Some(t.id) { 94 } else { 0 };
+            let h = 50 + if head { 22 } else { 0 } + extra;
+            if at + h <= i32::from(view_top) || at >= 556 || at < 0 {
+                if !late_said && !t.done && t.due.is_some_and(|d| d < today) {
+                    late_said = true;
+                }
+                if !done_said && t.done {
+                    done_said = true;
+                }
+                at += h;
+                continue;
             }
+            let mut y = at as u16;
             if !late_said && !t.done && t.due.is_some_and(|d| d < today) {
                 kit::section(f, cx, y, b"LATE", LATE);
                 y += 22;
@@ -1748,7 +1772,11 @@ impl Tasks {
                 });
             }
             y += 50;
+            at = i32::from(y);
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        let content = (at + self.rows_scroll.offset() - i32::from(view_top) + 8).clamp(0, 60_000);
+        self.rows_scroll.fit(content as u16, view.h);
         self.next = next as u8;
         // The foot: how many are done (a tap shows or folds them away),
         // and where this page sits.
@@ -2007,11 +2035,16 @@ impl Program for Tasks {
             if moved {
                 return Reply::Redraw;
             }
-            // Past a list's last row or its first: the next page, or the
-            // one before.
-            if list && ((k == Key::Down && self.page_on()) || (k == Key::Up && self.page_back())) {
-                self.focus.clear();
-                return Reply::Redraw;
+            // Past the rows shown: the list moves a row (R414), and the
+            // next arrow finds the row that came in.
+            if list && matches!(k, Key::Down | Key::Up) {
+                let off = self.rows_scroll.offset();
+                self.rows_scroll
+                    .scroll
+                    .set(if k == Key::Down { off + 50 } else { off - 50 });
+                if self.rows_scroll.offset() != off {
+                    return Reply::Redraw;
+                }
             }
             // The centre on a task's row shows its actions (as a swipe
             // left does), which then take the arrows; on anything else it
@@ -2035,7 +2068,20 @@ impl Program for Tasks {
             }
         }
         match (e, self.view) {
+            // The list follows the stylus up and down and flies on (R414);
+            // a sideways swipe stays the row's.
+            (Event::PenMove { .. } | Event::Tick, View::List(_))
+                if self.rows_scroll.event(e, self.list_view, cx.ms)
+                    == rp_app::scroll::Answer::Moved =>
+            {
+                if self.rows_scroll.moving() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                }
+            }
             (Event::PenDown { x, y }, View::List(_)) => {
+                let _ = self.rows_scroll.event(e, self.list_view, cx.ms);
                 self.focus.clear();
                 self.down_y = Some(y);
                 self.press = self.rows_at[..self.n_rows]
@@ -2057,6 +2103,16 @@ impl Program for Tasks {
                 None => Reply::Nothing,
             },
             (Event::PenUp { x, y }, View::List(_)) => {
+                if self.rows_scroll.event(e, self.list_view, cx.ms) == rp_app::scroll::Answer::Moved
+                {
+                    self.press = None;
+                    self.down_y = None;
+                    return if self.rows_scroll.moving() {
+                        Reply::Animate
+                    } else {
+                        Reply::Redraw
+                    };
+                }
                 let press = self.press.take();
                 // A revealed row's actions.
                 if let Some(id) = self.revealed {
@@ -2098,22 +2154,7 @@ impl Program for Tasks {
                     }
                     return Reply::Redraw;
                 }
-                // A drag up or down turns the page (a swipe is sideways).
-                if let Some(y0) = self.down_y.take()
-                    && y0.abs_diff(y) > 48
-                    && press.is_none_or(|(x0, _)| x.abs_diff(x0) < 70)
-                {
-                    let turned = if y < y0 {
-                        self.page_on()
-                    } else {
-                        self.page_back()
-                    };
-                    return if turned {
-                        Reply::Redraw
-                    } else {
-                        Reply::Nothing
-                    };
-                }
+                self.down_y = None;
                 // The done ones shown, or folded away.
                 if self.done_row.is_some_and(|r| r.contains_point(x, y)) {
                     self.show_done = !self.show_done;
@@ -2326,33 +2367,6 @@ impl Tasks {
         // How it rings, from Settings (R411).
         self.set_field(cx, id, tag::RING, Some(&[self.prefs[0]]));
         self.set_field(cx, id, tag::TONE, Some(&[self.prefs[1]]));
-    }
-
-    /// The list's next page, if there is one.
-    fn page_on(&mut self) -> bool {
-        if self.next >= self.total || self.next <= self.first {
-            return false;
-        }
-        if self.n_pages < self.pages.len() {
-            self.pages[self.n_pages] = self.first;
-            self.n_pages += 1;
-        }
-        self.first = self.next;
-        true
-    }
-
-    /// The page before, if there is one.
-    fn page_back(&mut self) -> bool {
-        if self.n_pages == 0 {
-            if self.first == 0 {
-                return false;
-            }
-            self.first = 0;
-        } else {
-            self.n_pages -= 1;
-            self.first = self.pages[self.n_pages];
-        }
-        true
     }
 }
 

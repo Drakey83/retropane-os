@@ -293,7 +293,9 @@ impl List {
             }
             Event::PenMove { x, y } if self.down.is_some() => {
                 let (x0, y0) = self.down.unwrap_or((x, y));
-                if !self.dragging && (y.abs_diff(y0) > DRAG_PX || x.abs_diff(x0) > DRAG_PX) {
+                // Up and down only: a sideways swipe stays the row's (Tasks'
+                // tick and actions).
+                if !self.dragging && y.abs_diff(y0) > DRAG_PX && y.abs_diff(y0) >= x.abs_diff(x0) {
                     self.dragging = true;
                 }
                 if self.dragging {
