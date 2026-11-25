@@ -139,8 +139,12 @@ pub trait Events {
 }
 
 /// Events kept until the game polls: a second of presses and a long drag
-/// at 30 frames a second. When full the oldest is dropped (and counted):
-/// what a late game needs is what is held now, not what was.
+/// at 30 frames a second. When full a stylus move is given up, never a
+/// press or a release (run 368a: the owner's Gordon turned in circles;
+/// a stroke's moves fill the queue in ~130 ms, so a long frame dropped
+/// the oldest event, which may be a button's release, and the game held
+/// the turn for good). Moves carry where the stylus is, so the game's
+/// sum of them loses nothing when one between two others goes.
 pub const QUEUE: usize = 32;
 
 /// The pad is read no more often than this (a stylus reading takes about
@@ -480,7 +484,23 @@ impl<P: Pad> Input<P> {
 
     fn push(&mut self, e: Event) {
         if self.len == QUEUE {
-            self.first = (self.first + 1) % QUEUE;
+            let is_move = |e: &Event| e.kind == event::PEN && e.code == event::PEN_MOVE;
+            let last = (self.first + self.len - 1) % QUEUE;
+            if is_move(&e) && is_move(&self.queue[last]) {
+                // the newest place stands for both
+                self.queue[last] = e;
+                self.dropped += 1;
+                return;
+            }
+            // the oldest move given up (the later ones still say where
+            // the stylus went), else the oldest event: a queue of 32
+            // presses and releases unread
+            let gone = (0..self.len)
+                .find(|&i| is_move(&self.queue[(self.first + i) % QUEUE]))
+                .unwrap_or(0);
+            for i in gone..self.len - 1 {
+                self.queue[(self.first + i) % QUEUE] = self.queue[(self.first + i + 1) % QUEUE];
+            }
             self.len -= 1;
             self.dropped += 1;
         }
@@ -895,6 +915,40 @@ pub(crate) mod tests {
                 "never back: {w:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_queue_gives_up_stylus_moves_never_a_press_or_a_release() {
+        // run 368a: a turn's release lost behind a drag held the turn
+        let mut i = input();
+        assert_eq!(i.open(Turn::None, 0), Ok(()));
+        i.push(Event::key(event::KEY_LEFT, true, 1));
+        i.push(Event::pen(event::PEN_DOWN, 10, 10, 2));
+        i.push(Event::key(event::KEY_LEFT, false, 3));
+        for n in 0..100i16 {
+            i.push(Event::pen(event::PEN_MOVE, 10 + n, 20, 10 + n as u64));
+            if n == 50 {
+                i.push(Event::key(event::KEY_RIGHT, true, 500));
+            }
+        }
+        i.push(Event::pen(event::PEN_UP, 109, 20, 1_000));
+        let got = drain(&mut i, 0);
+        assert!(got.len() <= QUEUE);
+        let keys: Vec<_> = got.iter().filter(|e| e.kind == event::KEY).collect();
+        assert_eq!(keys.len(), 3, "every press and release kept: {got:?}");
+        assert_eq!(*keys[1], Event::key(event::KEY_LEFT, false, 3));
+        assert_eq!(*keys[2], Event::key(event::KEY_RIGHT, true, 500));
+        assert_eq!(got[1], Event::pen(event::PEN_DOWN, 10, 10, 2));
+        assert_eq!(
+            got[got.len() - 1],
+            Event::pen(event::PEN_UP, 109, 20, 1_000)
+        );
+        // the stylus's last place before it lifted is still there
+        assert_eq!(
+            got[got.len() - 2],
+            Event::pen(event::PEN_MOVE, 109, 20, 109)
+        );
+        assert!(i.dropped() > 0);
     }
 
     #[test]
