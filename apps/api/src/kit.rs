@@ -781,7 +781,16 @@ impl Focus {
     /// An arrow `k` among `rects`: the nearest target that way (the first
     /// press: the topmost, leftmost). False when `k` is no arrow or
     /// nothing lies that way (the focus stays).
-    pub fn step(&mut self, k: crate::Key, rects: impl Iterator<Item = Rect>) -> bool {
+    pub fn step(&mut self, k: crate::Key, mut rects: impl Iterator<Item = Rect>) -> bool {
+        self.step_in(k, &mut rects)
+    }
+
+    /// [`Self::step`]'s one copy: the targets read through `dyn`, so an
+    /// app's long chain of target lists isn't compiled into the search
+    /// (Calendar's was 6.5 KB of step and ring, its program past the
+    /// shell's 192 KiB buffer, R414, 2026-11-25).
+    #[inline(never)]
+    fn step_in(&mut self, k: crate::Key, rects: &mut dyn Iterator<Item = Rect>) -> bool {
         use crate::Key;
         if !matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
             return false;
@@ -803,7 +812,10 @@ impl Focus {
             )
         };
         let mut best: Option<(i32, Rect)> = None;
-        for r in rects.filter(|r| r.w > 0 && r.h > 0 && Some(*r) != self.0) {
+        for r in rects
+            .into_iter()
+            .filter(|r| r.w > 0 && r.h > 0 && Some(*r) != self.0)
+        {
             let (x, y) = mid(r);
             let score = match self.0 {
                 None => y * 4 + x,
@@ -853,8 +865,14 @@ impl Focus {
     /// The focus ring round the focused target, while it is one of
     /// `rects` (none once the screen changed under it).
     pub fn ring(&self, f: &mut Frame, mut rects: impl Iterator<Item = Rect>) {
+        self.ring_in(f, &mut rects);
+    }
+
+    /// [`Self::ring`]'s one copy (as [`Self::step_in`]).
+    #[inline(never)]
+    fn ring_in(&self, f: &mut Frame, rects: &mut dyn Iterator<Item = Rect>) {
         let Some(r) = self.0 else { return };
-        if rects.any(|q| q == r) {
+        if Iterator::any(&mut { rects }, |q| q == r) {
             for grow in [1u16, 2] {
                 f.push(Cmd::Outline {
                     r: Rect::new(

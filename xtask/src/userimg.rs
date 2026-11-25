@@ -255,6 +255,16 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
         let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
+        // The shell reads a program whole into one buffer: a file past it
+        // never opens (R414, 2026-11-25: Calendar at 197,120 bytes was
+        // only caught by emu-apps, as "no file on the card").
+        if pe.len() > rp_today::program::FILE {
+            return Err(format!(
+                "{name}.pe is {} bytes, past the shell's {}-byte program buffer (rp_today::program::FILE)",
+                pe.len(),
+                rp_today::program::FILE
+            ));
+        }
         let out = release.join(format!("{name}.pe"));
         std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
         eprintln!("    {name}.pe: {} bytes", pe.len());

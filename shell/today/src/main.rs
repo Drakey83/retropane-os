@@ -1316,6 +1316,16 @@ mod image {
                 break;
             }
         }
+        if over {
+            // Never silent (R414, 2026-11-25: Calendar grew past the
+            // program buffer and the shell said "no file on the card").
+            let _ = writeln!(
+                RunLog,
+                "card: {} is {at} bytes, past its {}-byte buffer",
+                core::str::from_utf8(&stem).unwrap_or("?"),
+                out.len()
+            );
+        }
         (!over && at > 0).then_some(at)
     }
 
