@@ -4264,9 +4264,12 @@ pub(crate) fn variant_images_gpubench(
             (0, 0, 0),
         ),
         // Run P (the 3D core's target formats): every code tried and
-        // decoded. The fork writes 32-bit pixels for every code but 1 and
-        // 3 (the others aren't measured yet: emulator.md), so all 52 read
-        // back in place and none hangs; the device's answer is the run's.
+        // decoded, as the X51v wrote them (rp-v0.35.0's `mbx-3d-writeout`:
+        // all 52 tries' words are the device's, local/rp-gpubench-runP.txt).
+        // The dithered ARGB4444 codes (10 and 15: tries 11 and 16) read
+        // 544 of 1024 in place, as on the device, so 50 decode; the
+        // device's 48 also missed code 4 (tries 5 and 13), its words the
+        // same: that run's older 24-bit decoder.
         (
             "run P",
             &run_p,
@@ -4275,19 +4278,25 @@ pub(crate) fn variant_images_gpubench(
                 "  P3 try 2 0x650 0x00000001",
                 "    565 rows (the picture's stride): 1024/1024 pixels in place",
                 "    1555 rows (the picture's stride): 1024/1024 pixels in place",
+                "    888 rows (the picture's stride): 1024/1024 pixels in place",
                 "    8888 rows (the picture's stride): 1024/1024 pixels in place",
+                "    4444 rows (the picture's stride): 544/1024 pixels in place",
+                "    words: f10af00a f20af10a f30af20a f40af30a f50af40a f60af50a f70af60a f80af70a",
                 "  P3 try 52 0x650 0x80000006",
-                "P3: 52 tries, 52 decoded (9 in 10 pixels in place at least), 0 hung, 0 wrote nothing",
+                "P3: 52 tries, 50 decoded (9 in 10 pixels in place at least), 0 hung, 0 wrote nothing",
                 "everything given back: true",
                 "RETROPANE-GPUBENCH: done",
             ],
             true,
             (0, 0, 0),
         ),
-        // Run P2 (run P's follow-up): every part runs. The fork writes
-        // codes 1 and 3 as RGB565 and ARGB1555 and the rest as ARGB8888,
-        // undithered (emulator.md), so both shapes decode in every code
-        // and RGB565's ramp truncates; the device's answers are the run's.
+        // Run P2 (run P's follow-up): every part runs, as the X51v ran it
+        // (local/rp-gpubench-runP2.txt; rp-v0.35.0's `mbx-3d-writeout`):
+        // both shapes decode in every code, code 1 truncates and the
+        // dithered codes round up at the matrix's thresholds (1792 of the
+        // ramp's red), and `0x644` bits 0 and 1 are the two flips that
+        // change the target. Its P2c lines match the device's but the
+        // blends at alpha 255 (the model one step low: emulator.md).
         (
             "run P2",
             &run_p2,
@@ -4297,9 +4306,10 @@ pub(crate) fn variant_images_gpubench(
                 "  P2a 32 x 16: 8 of 8 decoded",
                 "  P2b code 1",
                 "    red (5 bits): 0 rounded up, 0 other, 0 of 64 places not a threshold",
+                "    red (5 bits): 1792 rounded up, 0 other, 0 of 64 places not a threshold",
                 "  P2b code 15",
-                "  P2c code 6: as drawn",
-                "  P2d: 192 tries, 0 hung, 0 not plain ARGB8888 rows",
+                "  P2c code 6: as drawn c08040 55c08040 aac08040 ffc08040",
+                "  P2d: 192 tries, 0 hung, 2 not plain ARGB8888 rows",
                 "P2: 232 tries, 0 hung",
                 "everything given back: true",
                 "RETROPANE-GPUBENCH: done",

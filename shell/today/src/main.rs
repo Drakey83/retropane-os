@@ -204,12 +204,13 @@ mod image {
     /// `LOOK WRONG`.
     const LOOK_CHECK: bool = option_env!("RP_TODAY_LOOK_CHECK").is_some();
 
-    /// The apps' moving lists composed by the 3D core (R414 steps 3-4,
-    /// `RP_TODAY_LIST_3D`): built and host-tested on both engine models,
-    /// but emu-apps' kit11 screen came out wrong in the emulator
-    /// (2026-11-25, 108,000 pixels, cause not yet found): off by default
-    /// until that is proven and fixed, the lists drawn by the 2D path.
-    const LIST_3D: bool = option_env!("RP_TODAY_LIST_3D").is_some();
+    /// The apps' moving lists composed by the 3D core (R414 steps 3-4):
+    /// on, held pixel-exact by emu-apps (from rp-v0.35.0, whose 3D core
+    /// writes the dithered RGB565 target as the X51v does; rp-v0.34.0 wrote
+    /// it as 32-bit pixels, 2026-11-25). `RP_TODAY_LIST_2D` draws the lists
+    /// by the 2D path (a comparison build). The 32-bit texel's alpha on the
+    /// X51v is R419's device check, not yet run.
+    const LIST_3D: bool = option_env!("RP_TODAY_LIST_2D").is_none();
 
     /// The profile (`RP_TODAY_PROFILE`, with the replay; R81 item 1, the
     /// owner's "measure first"): the performance monitor around each hot
@@ -5179,9 +5180,12 @@ mod image {
                     _ => gfx.frame_moving(frame, &mut gclock),
                 });
                 // The 3D-composed lists (R414): a line when a list stops
-                // going by the 3D core, and every 256 frames it composed.
+                // going by the 3D core, at its first composed frame, and
+                // every 256 frames it composed (emu-apps requires one).
                 if let Some(st) = gfx.compose_stats()
-                    && (st.skipped != compose_seen.0 || st.frames >= compose_seen.1 + 256)
+                    && (st.skipped != compose_seen.0
+                        || st.frames >= compose_seen.1 + 256
+                        || (st.frames != 0 && compose_seen.1 == 0))
                 {
                     compose_seen = (st.skipped, st.frames);
                     let t = st.tiles;

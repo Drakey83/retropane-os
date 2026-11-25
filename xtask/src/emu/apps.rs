@@ -274,6 +274,16 @@ fn notes_exported(sd: &Path) -> Result<(), String> {
 
 /// `cargo xtask emu-apps`.
 pub fn apps(root: &Path) -> Result<(), String> {
+    // The apps' lists are composed by the 3D core into the RGB565 screen
+    // (R414, target `0x650` 9: run P2's dither). An emulator whose 3D core
+    // writes only layouts 1, 3 and 6 (before rp-v0.35.0) put them out as
+    // 32-bit pixels: 108,000 wrong pixels on kit11 (2026-11-25). Said
+    // plainly here rather than as a picture mismatch.
+    if !device_has(root, "intel-2700g", "mbx-3d-writeout") {
+        return Err(format!(
+            "apps: the emulator's 3D core lacks mbx-3d-writeout (every 0x650 target layout and its dither, from rp-v0.35.0): the 3D-composed lists can't be checked on it (pinned {QEMU_RELEASE})"
+        ));
+    }
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -454,8 +464,29 @@ pub fn apps(root: &Path) -> Result<(), String> {
     for l in log.lines().filter(|l| l.contains("program:")) {
         eprintln!("    {}", l.trim());
     }
+    // The 3D compose's counts, the last line (one comes each time a list
+    // frame goes by 2D instead).
+    if let Some(l) = log.lines().rfind(|l| l.contains("3d list:")) {
+        eprintln!("    {}", l.trim());
+    }
     if let Some(e) = failed.borrow().clone() {
         return Err(e);
+    }
+    // The lists' 3D compose (R414) must have composed frames here, or the
+    // pixel checks above said nothing about it (a list always gone by 2D
+    // passes them too). Not for a build with the 2D lists asked for.
+    if std::env::var_os("RP_TODAY_LIST_2D").is_none() {
+        let composed = log
+            .lines()
+            .filter_map(|l| l.split("3d list: ").nth(1))
+            .filter_map(|r| r.split(' ').next()?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        if composed == 0 {
+            return Err(format!(
+                "apps: no list frame was composed by the 3D core (no `3d list:` line with frames):{log}"
+            ));
+        }
     }
     notes_exported(&sd)?;
     // The stack's depth is required, not only checked when present: a run
