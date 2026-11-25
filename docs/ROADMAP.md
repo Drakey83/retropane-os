@@ -337,6 +337,7 @@ gathered in [design/README.md](design/README.md).
 - [ ] X25519, ChaCha20-Poly1305 and list signing in `rp-crypto`; the transport-agnostic frame codec and Noise handshakes (no RNG needed)
 - [ ] Sending to the device and installing (needs Phase 4's CAB installer)
 - [ ] RAPI (L3), time, Explore, backup; then sync and pass-through
+- [ ] **Sync in every app, and the link secured first** (R417, the owner 2026-11-24): the plan and its five choices for the owner in [design/sync-plan.md](design/sync-plan.md): one sync engine on the device per app, the PC carrying bytes over the paired link (not keeping accounts), Wi-Fi later with no change; order `rp-crypto`, the generator, the link, then Calendar, Contacts, Tasks, Notes (a Markdown folder recommended), Outlook on the PC
 
 ## After everything else: the Field Kit pack
 **Idea recorded, specifics later** (ADR-0020, owner's initial ideas, 2026-10-13). The last thing built, after the browser and the rest of the roadmap: a pack of client-only network and utility tools (terminal, hex editor, password manager, encryption and hashes, serial console, crash log viewer; then SSH, IRC, network diagnostics, Wi-Fi scanner), each a separate program run one at a time from the card.
