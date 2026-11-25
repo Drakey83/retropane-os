@@ -1789,15 +1789,34 @@ mod tests {
         // Reopen answers true or false only: its lines go through Say (a
         // bare string inside it joined its answer, and the relay read a
         // closed port 404 times after run today-0016 ended).
-        let reopen = &script[script.find("function Reopen").unwrap()..script.find("function Answer").unwrap()];
+        let reopen = &script
+            [script.find("function Reopen").unwrap()..script.find("function Answer").unwrap()];
         for l in reopen.lines() {
             let t = l.trim_start();
-            let bare = t.starts_with('"') || t.starts_with('\'') || t.contains("{ '") || t.contains("{ \"");
+            let bare = t.starts_with('"')
+                || t.starts_with('\'')
+                || t.contains("{ '")
+                || t.contains("{ \"");
             assert!(!bare, "a bare string in Reopen: {l}");
         }
-        assert!(!script.contains("-not (Reopen)"), "Reopen's answer read as its last value");
+        assert!(
+            !script.contains("-not (Reopen)"),
+            "Reopen's answer read as its last value"
+        );
+        let errors = parse_only_powershell(&script);
+        assert!(
+            errors.is_empty(),
+            "the relay's script doesn't parse: {errors}"
+        );
+    }
+
+    /// Windows PowerShell's parser over a script, run nowhere: the one
+    /// PowerShell here besides `fn powershell`, and the device lock's guard
+    /// (`devlock.rs`) holds it to the parser alone (no port, no device).
+    #[cfg(windows)]
+    fn parse_only_powershell(script: &str) -> String {
         let file = std::env::temp_dir().join(format!("rp-relay-parse-{}.ps1", std::process::id()));
-        std::fs::write(&file, &script).unwrap();
+        std::fs::write(&file, script).unwrap();
         let check = format!(
             "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e | ForEach-Object {{ $_.Message }}; exit $e.Count",
             file.display()
@@ -1807,11 +1826,11 @@ mod tests {
             .output()
             .expect("Windows PowerShell");
         let _ = std::fs::remove_file(&file);
-        assert!(
-            out.status.success(),
-            "the relay's script doesn't parse: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
+        if out.status.success() {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&out.stdout).into_owned() + " "
+        }
     }
 
     /// The relay takes every frame number RainViewer's two hours give
@@ -2984,10 +3003,7 @@ fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), S
         } else if !opened && !text.contains("NOPORT") {
             eprintln!(
                 "    net: the image's port didn't open ({}); trying again",
-                err.lines()
-                    .next()
-                    .unwrap_or("no reason given")
-                    .trim()
+                err.lines().next().unwrap_or("no reason given").trim()
             );
         } else if opened {
             eprintln!(

@@ -494,7 +494,20 @@ mod tests {
                 + text.matches("Command::new(\"pwsh").count();
             let ports = text.matches("System.IO.Ports").count();
             if name == "usb.rs" {
-                assert_eq!(spawns, 1, "usb.rs: PowerShell only from fn powershell");
+                // Besides fn powershell, only the test's parser check (the
+                // relay's script parsed, never run): it names no port and
+                // runs the parser alone.
+                let parse = text.split("fn parse_only_powershell(").nth(1).unwrap();
+                let parse = &parse[..parse.find("\n    }").unwrap()];
+                assert!(parse.contains("Command::new(\"powershell"));
+                assert!(parse.contains("Language.Parser]::ParseFile("));
+                assert!(
+                    !parse.contains("Ports") && !parse.contains("& {") && !parse.contains("Invoke")
+                );
+                assert_eq!(
+                    spawns, 2,
+                    "usb.rs: PowerShell only from fn powershell (and the parser check)"
+                );
                 let body = text.split("fn powershell(").nth(1).unwrap();
                 let body = &body[..body.find("\n}").unwrap()];
                 assert!(
