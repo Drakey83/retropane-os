@@ -449,7 +449,12 @@ def owner_and_spawns(transcript):
             c = (o.get("message") or {}).get("content")
             if o.get("type") == "assistant" and isinstance(c, list):
                 for x in c:
-                    if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in SPAWN_TOOLS:
+                    if (
+                        isinstance(x, dict)
+                        and x.get("type") == "tool_use"
+                        and x.get("name") in SPAWN_TOOLS
+                        and not is_card(x.get("name"), x.get("input"))
+                    ):
                         started[x.get("id")] = True
                 continue
             if o.get("type") != "user" or o.get("isMeta"):
@@ -508,6 +513,21 @@ def last_owner_message(transcript):
     return owner_and_spawns(transcript)[0]
 
 
+def is_card(tool, tool_input):
+    """A session proposal card: `start_session` with initiation
+    `own_initiative` starts nothing; the owner clicks it to start (his click
+    is his go). The owner, 2026-11-20: "give me that card with the option to
+    click on start when its time for a new session", and 2026-11-24, the card
+    refused by this gate: "I told you to change the rule about new
+    sessions". A card is always allowed and never counted."""
+    return (
+        tool == "mcp__ccd_session__start_session"
+        and isinstance(tool_input, dict)
+        and tool_input.get("initiation") == "own_initiative"
+        and not tool_input.get("proposal_id")
+    )
+
+
 def spawn_verdict(message, started=0, question=""):
     """`question`: what his message answers (answered_question). The owner,
     2026-11-17 and again 2026-11-18: "if I tell you to start a new session do
@@ -561,6 +581,8 @@ def resolve(rev):
 def hook(mode):
     data = json.load(sys.stdin)
     if mode == "spawn":
+        if is_card(data.get("tool_name"), data.get("tool_input")):
+            return
         try:
             msg, started = owner_and_spawns(data.get("transcript_path") or "")
             question = answered_question(data.get("transcript_path") or "")
@@ -753,6 +775,18 @@ def self_test():
     if spawn_verdict("start a new session", SPAWN_MAX - 1) is not None:
         bad += 1
         print("WRONG spawn: the fifth start refused")
+    card = {"initiation": "own_initiative", "title": "x", "prompt": "y"}
+    if not is_card("mcp__ccd_session__start_session", card):
+        bad += 1
+        print("WRONG spawn: a proposal card held back")
+    for tool, inp in [
+        ("mcp__ccd_session__start_session", {"initiation": "user_asked"}),
+        ("mcp__ccd_session__start_session", {"initiation": "own_initiative", "proposal_id": "t1"}),
+        ("Agent", card),
+    ]:
+        if is_card(tool, inp):
+            bad += 1
+            print("WRONG spawn: a real start taken for a card:", tool, inp)
     if spawn_verdict("start a new session", SPAWN_MAX) is None:
         bad += 1
         print("WRONG spawn: a sixth start allowed without a fresh yes")
