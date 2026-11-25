@@ -145,6 +145,13 @@ impl FrameLog {
                 }
             }
             self.secs = self.secs.saturating_add(1);
+            // R423 after run 378a (the owner's video froze ~4 s where the
+            // record shows TA dones and no render at play second 291, as
+            // in run 375a): the first second with scenes taken and none
+            // drawn keeps the ring around it, so the run says why
+            if s[0] == 0 && s[4] > 0 {
+                self.stop_after(EVENTS as u32 / 3);
+            }
             self.sec = [0; 10];
             // a long stall: the next second starts at this event
             let next = t0.wrapping_add(SEC_TICKS);
