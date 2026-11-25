@@ -41,6 +41,8 @@ pub enum Kind {
     Cursor = 8,
     /// R340: the ring guard mended (a = the page, b = its link).
     Mend = 9,
+    /// R340: a texture write held for the render (a = the microseconds).
+    Held = 10,
 }
 
 /// The file's header (`RPGFXF2\0`, then events kept, the ring's size);
@@ -74,7 +76,7 @@ pub struct FrameLog {
     /// arms; seconds kept.
     sec_t0: Option<u32>,
     sec_first: u32,
-    sec: [u32; 7],
+    sec: [u32; 8],
     secs: u32,
 }
 
@@ -91,7 +93,7 @@ impl FrameLog {
             stop: u32::MAX,
             sec_t0: None,
             sec_first: 0,
-            sec: [0; 7],
+            sec: [0; 8],
             secs: 0,
         })
     }
@@ -111,7 +113,7 @@ impl FrameLog {
     }
 
     /// The seconds block: `k` summed into its second; a second ended
-    /// written as a record (renders | the second since the first event << 16, the mean render us,
+    /// written as a record (renders | texture writes held and ring mends << 8 | the second since the first event << 16, the mean render us,
     /// the mean TA us | the longest render ms << 16, the mean words).
     fn second(&mut self, k: Kind, ticks: u32, a: u32) {
         if self.sec_t0.is_none() {
@@ -123,7 +125,9 @@ impl FrameLog {
             if (self.secs as usize) < SECS {
                 let per = |sum: u32, n: u32| sum.checked_div(n).unwrap_or(0);
                 let w = [
-                    (t0.wrapping_sub(self.sec_first) / SEC_TICKS) << 16 | s[0].min(0xFFFF),
+                    (t0.wrapping_sub(self.sec_first) / SEC_TICKS) << 16
+                        | s[7].min(0xFF) << 8
+                        | s[0].min(0xFF),
                     per(s[1], s[0]),
                     per(s[3], s[4]).min(0xFFFF) | (s[2] / 1000).min(0xFFFF) << 16,
                     per(s[5], s[6]),
@@ -134,7 +138,7 @@ impl FrameLog {
                 }
             }
             self.secs = self.secs.saturating_add(1);
-            self.sec = [0; 7];
+            self.sec = [0; 8];
             // a long stall: the next second starts at this event
             let next = t0.wrapping_add(SEC_TICKS);
             self.sec_t0 = Some(if ticks.wrapping_sub(next) >= SEC_TICKS {
@@ -157,6 +161,7 @@ impl FrameLog {
                 self.sec[5] = self.sec[5].wrapping_add(a);
                 self.sec[6] += 1;
             }
+            Kind::Held | Kind::Mend => self.sec[7] += 1,
             _ => {}
         }
     }

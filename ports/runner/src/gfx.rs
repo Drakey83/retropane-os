@@ -4358,9 +4358,11 @@ impl Screen for Chip {
         // (a render that hung is reset there, as a frame's wait does: the
         // write goes on either way)
         let _ = o.wait_render(regs);
+        let us = us_since(t0);
+        frame_ev(FrameKind::Held, o.pm_frame, us, 0);
         QUIET.with(|q| {
             q.held += 1;
-            q.held_us = q.held_us.wrapping_add(us_since(t0));
+            q.held_us = q.held_us.wrapping_add(us);
         });
         true
     }
