@@ -2121,6 +2121,16 @@ mod image {
         }
         if args[..arg_count]
             .iter()
+            .any(|a| a.to_bytes() == b"-rpnoringguard")
+        {
+            super::gfx::RING_GUARD.with(|g| *g = false);
+            let _ = writeln!(
+                uart,
+                "runner: R340 -rpnoringguard: the page ring not checked before each arm (the old way)"
+            );
+        }
+        if args[..arg_count]
+            .iter()
             .any(|a| a.to_bytes() == b"-rptexwait")
         {
             super::gfx::TEXWAIT.with(|t| *t = true);

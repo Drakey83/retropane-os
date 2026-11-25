@@ -39,6 +39,8 @@ pub enum Kind {
     Hash = 7,
     /// A TA done's page cursors: at its arm, at its done.
     Cursor = 8,
+    /// R340: the ring guard mended (a = the page, b = its link).
+    Mend = 9,
 }
 
 /// The file's header (`RPGFXF1\0`, then events kept, the ring's size).

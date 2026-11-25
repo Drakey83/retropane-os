@@ -160,6 +160,58 @@ fn ring_dist(a: u32, b: u32) -> u32 {
     (b + PM_PAGES - a) % PM_PAGES
 }
 
+/// R340 (run 367a): the ring guard, on unless `-rpnoringguard`. A
+/// healthy ring is in page order (every snapshot of runs 286-367: each
+/// link the next page). Under free overlap the chip now and then writes a
+/// link out of order (run 367a, frame 14,881: page 0x323 linked back to
+/// 0x2c4, a 96-page loop over the scene still rendering): the next TA
+/// walks into it and writes over pages a render reads (the checkerboards
+/// and the model and texture flashes) until the chip stalls. Dell's answer
+/// is a manager set-up after every event bit 9 (~4.6 ms each, 2,000 a
+/// minute in the menu); ours reads the stretch the next TA will take
+/// before each arm and sets the manager up again only when a link there
+/// is out of order.
+pub static RING_GUARD: rt::Global<bool> = rt::Global::new(true);
+/// The guard's mends since the start, and the first break it found
+/// (frame, page, its link).
+static RING_MENDS: rt::Global<(u32, Option<(u32, u32, u32)>)> = rt::Global::new((0, None));
+
+/// The guard's stretch: the next scene's pages and room to spare.
+fn guard_pages(o: &Open) -> u32 {
+    (o.pages_recent * 2 + PM_MARGIN).min(PM_PAGES)
+}
+
+/// R340: the first link out of page order in the `n` pages from the
+/// cursor, as (page, its link); `None` if all are in order (or the cursor
+/// is not on the ring: just after a set-up it reads 1). About `n / 2`
+/// word reads.
+fn ring_break(o: &Open, n: u32) -> Option<(u32, u32)> {
+    let last = PM_FIRST + PM_PAGES - 1;
+    let mut p = pm_cursor(o)?;
+    if !(PM_FIRST..=last).contains(&p) {
+        return None;
+    }
+    let table = o.lay.pm.table as usize;
+    let mut word = (u32::MAX, 0);
+    for _ in 0..n {
+        let at = p / 2;
+        if word.0 != at {
+            word = (at, load32_volatile(o.vram, table + 4 * at as usize)?);
+        }
+        let q = if p & 1 == 0 {
+            word.1 & 0xFFFF
+        } else {
+            word.1 >> 16
+        };
+        let want = if p == last { PM_FIRST } else { p + 1 };
+        if q != want {
+            return Some((p, q));
+        }
+        p = want;
+    }
+    None
+}
+
 /// R340: snapshots of a game's steady frames, not the loading screens'.
 const PM_SNAP_FROM: u32 = 300;
 pub use chain::{CHAIN_BYTES, Chain};
@@ -2078,6 +2130,7 @@ impl Chip {
             h.held_us = h.held_us.wrapping_add(d);
         });
         o.defer_us = Some(d);
+        o.guard_ring(regs);
         o.arm_cursor = pm_cursor(o);
         frame_ev(
             FrameKind::Arm,
@@ -2447,6 +2500,13 @@ impl Chip {
         if mb_on {
             (self.log)(format_args!(
                 "rp-gfx: R340 -rpmemback: 0x804 = 1 after {mb} renders since the open"
+            ));
+        }
+        let (mends, first) = RING_MENDS.with(|m| *m);
+        if mends > 0 {
+            let (f, p, l) = first.unwrap_or((0, 0, 0));
+            (self.log)(format_args!(
+                "rp-gfx: R340 ring guard: {mends} mends since the start (the first at frame {f}: page 0x{p:x} linked to 0x{l:x})"
             ));
         }
         if c.pages_most > 0 || c.held_for_room > 0 || c.pm_odd > 0 {
@@ -2823,6 +2883,34 @@ impl Open {
                 CLOCK,
             )
             .is_ok()
+    }
+
+    /// R340's ring guard (run 367a, [`RING_GUARD`]): before an arm, the
+    /// stretch the TA will take checked; on a link out of order every
+    /// scene the chip holds is drawn first (their pages go back to the
+    /// ring they came from), then the manager set up again (the core
+    /// reset and the set-up, ~4.6 ms; the chip's memory kept). Whether it
+    /// mended.
+    fn guard_ring(&mut self, regs: &mut Mmio) -> bool {
+        if !self.overlap || !RING_GUARD.with(|g| *g) {
+            return false;
+        }
+        let Some((page, link)) = ring_break(self, guard_pages(self)) else {
+            return false;
+        };
+        let _ = self.wait_render(regs);
+        if self.pending.is_some() {
+            self.start_pending(regs);
+            let _ = self.wait_render(regs);
+        }
+        let frame = self.pm_frame;
+        RING_MENDS.with(|m| {
+            m.0 += 1;
+            m.1.get_or_insert((frame, page, link));
+        });
+        frame_ev(FrameKind::Mend, frame, page, link);
+        self.recover(regs);
+        true
     }
 
     /// R344/R340: the 2700G's full reset and rebuild (run Z,
@@ -3903,6 +3991,7 @@ impl Screen for Chip {
                     }
                 }
             }
+            o.guard_ring(regs);
             o.arm_cursor = pm_cursor(o);
             // kit 63: the TA's memory cleared by the chain itself
             let into = o.overlap && o.next_b;
