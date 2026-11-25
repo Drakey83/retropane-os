@@ -504,7 +504,7 @@ Another");
     println!(
         "    median {:.1} ms (~{} fps), worst {:.1} ms: {}",
         f64::from(median) / 1000.0,
-        if median > 0 { 1_000_000 / median } else { 0 },
+        1_000_000u32.checked_div(median).unwrap_or(0),
         f64::from(worst) / 1000.0,
         if worst <= crate::lookcheck::BUDGET_US {
             "inside the 33 ms rule"
