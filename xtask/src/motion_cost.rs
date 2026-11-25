@@ -32,6 +32,24 @@ fn price(s: &rp_mbx_render::FrameStats) -> u32 {
         + px(s.px_convert, 32)
 }
 
+/// With `RP_MOTION_DETAIL` set, a frame's pixel work, one line (R414).
+fn detail(l: &rp_mbx_render::FrameStats, frame: &Frame) {
+    if std::env::var("RP_MOTION_DETAIL").is_ok() {
+        let area: u32 = frame.dirty().iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
+        println!(
+            "      damage {} rects {area} px; bg {} px; copy {} blend {} text {} dither {} convert {}; blits {}",
+            frame.dirty().len(),
+            l.background_px,
+            l.px_copy,
+            l.px_blend,
+            l.px_text,
+            l.px_dither,
+            l.px_convert,
+            l.blits
+        );
+    }
+}
+
 /// One motion: its name (and its frames' file names), the view it starts
 /// on, and what starts it.
 struct Scene {
@@ -339,20 +357,7 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
-        if std::env::var("RP_MOTION_DETAIL").is_ok() {
-            let l = &gpu.last;
-            let area: u32 = frame.dirty().iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
-            println!(
-                "      damage {} rects {area} px; bg {} px; copy {} blend {} text {} dither {} convert {}",
-                frame.dirty().len(),
-                l.background_px,
-                l.px_copy,
-                l.px_blend,
-                l.px_text,
-                l.px_dither,
-                l.px_convert
-            );
-        }
+        detail(&gpu.last, &frame);
         (price(&gpu.last), gpu.last.blits)
     };
     for _ in 0..3 {
@@ -466,6 +471,7 @@ Another");
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
+        detail(&gpu.last, &frame);
         (price(&gpu.last), gpu.last.blits)
     };
     for _ in 0..3 {

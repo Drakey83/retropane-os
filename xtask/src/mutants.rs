@@ -2794,13 +2794,34 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "2D renderer: the commands under a panel's body drawn again (R191 Start menu, ruling (b) 2026-11-12)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "    let (p, _, clears) = best?;",
-        to: "    let (p, _, clears) = best.filter(|_| false)?;",
+        from: "    let Some((p, _, clears)) = best else {",
+        to: "    let Some((p, _, clears)) = best.filter(|_| false) else {",
         check: Check::Host(&[
             "-p",
             "rp-mbx-render",
             "a_panel_opened_over_the_screen_draws_nothing_under_its_body",
         ]),
+    },
+    Mutant {
+        name: "2D renderer: last frame's damage brought forward whole where this frame's covers most of it (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                match Pieces::one(r).less(&rects[..n]) {",
+        to: "                match Pieces::one(r).less(&rects[..n]).filter(|_| false) {",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
+    },
+    Mutant {
+        name: "2D renderer: the background copied under fills that write over it (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                every.cut(r.intersect(&within));",
+        to: "                every.cut(Rect::default());",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
+    },
+    Mutant {
+        name: "2D renderer: moving glass hoisted at first sight, the background rebuilt every frame (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                    self.glass_seen[..self.glass_n].contains(&key)",
+        to: "                    true",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
     },
     Mutant {
         name: "2D renderer: nothing drawn through a panel's corners (R191 Start menu, ruling (b) 2026-11-12)",

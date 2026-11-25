@@ -623,8 +623,12 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
         // from the store (shell/core/src/today_feed.rs, ~170 B) so the
         // records are walked once a change, not once a frame; 102,464 B
-        // measured with it.
-        max_zero: 101 * 1024,
+        // measured with it. 102 KiB on 2026-11-25 (test image): the 2D
+        // renderer remembers the last frame's glass by key (48 of them,
+        // 192 B) so moving glass is drawn in place, not rebuilt into the
+        // background every frame (R414: a dragged list's frames 66 ->
+        // ~45 ms priced); 103,584 B measured.
+        max_zero: 102 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

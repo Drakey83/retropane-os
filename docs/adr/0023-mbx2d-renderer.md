@@ -145,6 +145,14 @@ on the engine, not the CPU, and only where something changed.
      command (pixel-checked against the reference); the Start menu over
      Today no longer draws Today's commands under its glass (run
      today-0140, frame 191: 38.6 ms, 610 blits).
+     *(Refined 2026-11-25, R414, same pixels: the background copy goes
+     only outside every panel's clears and every fill drawn in the
+     rectangle, since each writes its whole rectangle; last frame's
+     damage comes forward (rule 2) only where this frame's misses it;
+     glass goes into the background the second frame it stays in place,
+     and a frame that draws nothing leaves the background as it is. A
+     dragged list's frames: Contacts 54.7 -> 47.7 ms worst, Notes 66.5 ->
+     57.5 ms median, priced by `cargo xtask motion-cost`.)*
    - `Pic16` *(added 2026-11-23, group E: a program's map)*: an opaque
      picture at 16 bits (RGB565, two pixels a word, the first in the low
      half) from the RAM store, uploaded to the image cache as its words

@@ -554,14 +554,22 @@ fn glass_goes_in_the_background_once() {
     r.draw(&f);
     assert!(r.poll());
     assert!(r.last.background, "first frame builds it");
-    // Same glass, new text: no rebuild.
+    // Same glass, new text: the glass seen twice goes in (R414: glass is
+    // hoisted the second frame it stays, so moving glass never is).
+    scene(&mut f, 0);
+    f.text(300, 400, &FONT, 0xFFFF_FFFF, b"AB");
+    f.damage(Rect::new(290, 390, 40, 20));
+    r.draw(&f);
+    assert!(r.poll());
+    assert!(r.last.background);
+    // And again: no rebuild.
     scene(&mut f, 0);
     f.text(300, 400, &FONT, 0xFFFF_FFFF, b"AB");
     f.damage(Rect::new(290, 390, 40, 20));
     r.draw(&f);
     assert!(r.poll());
     assert!(!r.last.background);
-    // The glass moves: rebuilt.
+    // The glass moves: its old place rebuilt (it left).
     scene(&mut f, 9);
     f.damage(Rect::new(0, 50, 300, 140));
     r.draw(&f);
@@ -866,19 +874,9 @@ fn a_panel_opened_over_the_screen_draws_nothing_under_its_body() {
 #[test]
 fn pieces_around_a_hole_cover_the_rest_exactly() {
     let c = Rect::new(0, 0, 100, 60);
-    let p = Pieces {
-        r: [
-            c,
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-        ],
-        n: 1,
-    };
+    let mut p = Pieces::default();
+    p.r[0] = c;
+    p.n = 1;
     let q = p.minus(Rect::new(10, 10, 20, 20)).unwrap();
     assert_eq!(q.n, 4);
     let area: u32 = q
@@ -966,10 +964,11 @@ fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
 }
 
 /// Glass sliding sideways (the Weather page's entrance, a dragged list):
-/// the background is made again only where the moved panel was and is,
-/// the frame after isn't drawn whole, and every frame matches the
-/// reference (2026-10-30: each such frame rebuilt the whole screen's
-/// background and forced two whole frames, 53-58 ms of CPU on the X51v).
+/// moving glass is drawn in place, the background made again only where
+/// glass settles or leaves, the frame after isn't drawn whole, and every
+/// frame matches the reference (2026-10-30: each such frame rebuilt the
+/// whole screen's background and forced two whole frames, 53-58 ms of CPU
+/// on the X51v; R414: then still its old and new places every frame).
 #[test]
 fn moving_glass_rebuilds_only_its_old_and_new_places() {
     let (mut r, mem) = gpu();
@@ -986,9 +985,13 @@ fn moving_glass_rebuilds_only_its_old_and_new_places() {
         f.damage(Rect::new(0, 50, 300, 140));
         r.draw(&f);
         assert!(r.poll());
-        let moved = k != 3;
-        assert_eq!(r.last.background, moved, "frame {k}");
-        if moved {
+        // Frame 0: the still glass (seen twice now) goes in; the moving
+        // panel is drawn in place while it moves, never rebuilt under it
+        // (R414); it goes in when it stays (3) and its place is rebuilt
+        // when it leaves (4).
+        let rebuilt = [true, false, false, true, true, false][k];
+        assert_eq!(r.last.background, rebuilt, "frame {k}");
+        if rebuilt {
             // The fill and the outline, old and new: well under a screen.
             assert!(
                 r.last.background_px > 0 && r.last.background_px < 80_000,
@@ -2080,5 +2083,68 @@ fn an_opening_window_shows_its_part_of_b_and_copies_only_what_grew() {
         r.draw(&frame(2, None));
         assert!(r.poll());
         assert_eq!(shown(&mut r, &mem), app);
+    }
+}
+
+/// A list dragged (R414): rows of opaque and see-through fills redrawn at
+/// a new offset each frame. Last frame's damage comes forward only where
+/// this frame's misses it (a corner, not the whole window again), no
+/// background is copied under a fill (each writes its whole rectangle),
+/// glass moving every frame never rebuilds the background, and every
+/// frame matches the reference.
+#[test]
+fn a_dragged_list_copies_only_what_it_must() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let window = Rect::new(20, 100, 420, 400);
+    let list = |f: &mut Frame, off: u16| {
+        f.clear();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 40),
+            color: 0xFF20_3040,
+        });
+        f.push(Cmd::Clip { r: window });
+        for k in 0..9u16 {
+            let y = 100 + k * 50 - off;
+            f.push(Cmd::Fill {
+                r: Rect::new(20, y, 420, 40),
+                color: if k % 2 == 0 { 0xFF30_4050 } else { 0x9040_5060 },
+            });
+            f.text(40, y + 28, &FONT, 0xFFFF_FFFF, b"AB");
+        }
+    };
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let mut f = Frame::new();
+    list(&mut f, 0);
+    f.damage(SCREEN);
+    r.draw(&f);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
+    // The window whole, then all of it but its lower right corner (a
+    // damage that misses 20 x 200 of the frame before's).
+    let corner = [Rect::new(20, 100, 420, 200), Rect::new(20, 300, 400, 200)];
+    for (k, off) in [3u16, 7, 12, 18, 25].into_iter().enumerate() {
+        list(&mut f, off);
+        if k % 2 == 0 {
+            f.damage(window);
+        } else {
+            for d in corner {
+                f.damage(d);
+            }
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        let drawn: u32 = f.dirty().iter().map(area).sum();
+        // (Frame 0: the still bar, seen twice, goes in.)
+        assert_eq!(r.last.background, k == 0, "frame {k}: background");
+        // Drawn: the fills' pixels and the gaps between them, plus what
+        // comes forward (the corner at most; frame 0 follows a whole frame
+        // and brings the whole screen forward).
+        assert!(
+            k == 0 || r.last.px_copy <= drawn + 20 * 200,
+            "frame {k}: {} px copied for {drawn} drawn",
+            r.last.px_copy
+        );
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
     }
 }

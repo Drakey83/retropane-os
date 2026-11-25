@@ -124,6 +124,9 @@ const SEEN: usize = 16;
 /// Areas smaller than this (pixels) are drawn, not cached: the copy saves
 /// little.
 const CACHE_MIN_PX: u32 = 16 * 1024;
+/// Glass commands a frame remembers for the next ([`Mbx2dRenderer`]'s
+/// `glass_seen`): Notes' home 40, Calendar's agenda 23.
+const SEEN_GLASS: usize = 48;
 
 /// Where everything lives in 2700G local memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,9 +273,10 @@ struct RowKey {
     w: u16,
 }
 
-/// The most pieces an area splits into around a panel's body (a rect
-/// over a panel: its four corners and up to four sides outside it).
-const UNDER: usize = 8;
+/// The most pieces an area splits into around panels' bodies (a rect
+/// over a panel: its four corners and up to four sides outside it; a
+/// list of cards a few more each, [`background_pieces`]).
+const UNDER: usize = 16;
 
 /// Disjoint pieces of an area ([`under_panel`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -282,36 +286,75 @@ struct Pieces {
 }
 
 impl Pieces {
-    /// These pieces less `hole`, each split into at most four around it:
-    /// `None` if they don't fit.
+    /// These pieces less `hole`, each split into at most four around it;
+    /// false, and left as they were, if they don't fit.
     #[inline(never)]
-    fn minus(&self, hole: Rect) -> Option<Self> {
+    fn cut(&mut self, hole: Rect) -> bool {
         let mut out = Self::default();
-        let mut push = |r: Rect| {
-            if r.is_empty() {
-                return Some(());
-            }
-            *out.r.get_mut(out.n)? = r;
-            out.n += 1;
-            Some(())
-        };
         for q in &self.r[..self.n] {
             let t = q.intersect(&hole);
-            if t.is_empty() {
-                push(*q)?;
-                continue;
+            let parts = if t.is_empty() {
+                [*q, Rect::default(), Rect::default(), Rect::default()]
+            } else {
+                [
+                    Rect::new(q.x, q.y, q.w, t.y - q.y),
+                    Rect::new(q.x, t.bottom(), q.w, q.bottom() - t.bottom()),
+                    Rect::new(q.x, t.y, t.x - q.x, t.h),
+                    Rect::new(t.right(), t.y, q.right() - t.right(), t.h),
+                ]
+            };
+            for r in parts {
+                if r.is_empty() {
+                    continue;
+                }
+                let Some(slot) = out.r.get_mut(out.n) else {
+                    return false;
+                };
+                *slot = r;
+                out.n += 1;
             }
-            push(Rect::new(q.x, q.y, q.w, t.y - q.y))?;
-            push(Rect::new(q.x, t.bottom(), q.w, q.bottom() - t.bottom()))?;
-            push(Rect::new(q.x, t.y, t.x - q.x, t.h))?;
-            push(Rect::new(t.right(), t.y, q.right() - t.right(), t.h))?;
         }
-        Some(out)
+        *self = out;
+        true
+    }
+
+    /// [`Self::cut`] as a new set (`None` if they don't fit).
+    #[cfg(test)]
+    fn minus(&self, hole: Rect) -> Option<Self> {
+        let mut p = *self;
+        p.cut(hole).then_some(p)
     }
 
     fn all(&self) -> &[Rect] {
         &self.r[..self.n]
     }
+
+    /// `r` as one piece.
+    fn one(r: Rect) -> Self {
+        let mut p = Self::default();
+        p.r[0] = r;
+        p.n = 1;
+        p
+    }
+
+    /// These pieces less every one of `holes` (`None` if they don't fit).
+    fn less(mut self, holes: &[Rect]) -> Option<Self> {
+        holes.iter().all(|&h| self.cut(h)).then_some(self)
+    }
+}
+
+/// `panel_cmds`' clears of panel `r` in `art`, inside `within` (`None`:
+/// a panel smaller than its corners, drawn without them).
+fn clears(r: Rect, art: &rp_draw::PanelArt, within: Rect) -> Option<[Rect; 3]> {
+    let k = art.radius;
+    (r.w >= 2 * k + 2 && r.h >= 2 * k + 2).then(|| {
+        [
+            Rect::new(r.x + k, r.y, r.w - 2 * k, k),
+            Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
+            Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
+        ]
+        .map(|q| q.intersect(&within))
+    })
 }
 
 /// The panel that hides the most of `clip`, and the pieces of `clip`
@@ -325,40 +368,52 @@ impl Pieces {
 /// (run today-0140, frame 191). Commands before the panel are drawn in
 /// the pieces only, the background copied only there; the pixels are
 /// the same. `None`: no panel clears any of `clip`, or the pieces
-/// don't fit (drawn as before).
+/// don't fit (drawn as before). Second: where the background shows at
+/// all, outside every panel's clears and fill drawn there.
 #[inline(never)]
-fn under_panel(frame: &Frame, cmds: usize, clip: Rect) -> Option<(usize, Pieces)> {
+fn under_panel(
+    frame: &Frame,
+    cmds: usize,
+    clip: Rect,
+    hoisted: &[bool],
+) -> (Option<(usize, Pieces)>, Pieces) {
     let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
     let mut best: Option<(usize, u32, [Rect; 3])> = None;
+    // Where the background is needed at all: outside every panel's clears
+    // and every fill drawn here (each writes its whole rectangle, the
+    // wallpaper first where it is see-through, so the background under
+    // one is never seen). R414: a list of letter cards copied the
+    // background under all but the largest card's body and then the
+    // wallpaper over it again (~70k pixels a frame), and Tasks' rows the
+    // background under each opaque row (~135k). A hole that would split
+    // it past [`UNDER`] pieces is left out (copied under, as before).
+    let mut every = Pieces::one(clip);
     for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
-        let Cmd::Panel { r, art } = *c else {
-            continue;
-        };
-        let k = art.radius;
-        if r.w < 2 * k + 2 || r.h < 2 * k + 2 {
-            continue;
-        }
-        // `panel_cmds`' clears, in the panel's own clip.
-        let clears = [
-            Rect::new(r.x + k, r.y, r.w - 2 * k, k),
-            Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
-            Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
-        ]
-        .map(|q| q.intersect(&own).intersect(&clip));
-        // (The three don't overlap.)
-        let a = clears.iter().map(area).sum::<u32>();
-        if a > 0 && best.is_none_or(|(_, b, _)| a >= b) {
-            best = Some((i, a, clears));
+        let within = own.intersect(&clip);
+        match *c {
+            Cmd::Panel { r, art } => {
+                let Some(clears) = clears(r, art, within) else {
+                    continue;
+                };
+                // (The three don't overlap.)
+                let a = clears.iter().map(area).sum::<u32>();
+                if a > 0 && best.is_none_or(|(_, b, _)| a >= b) {
+                    best = Some((i, a, clears));
+                }
+                for h in clears {
+                    every.cut(h);
+                }
+            }
+            Cmd::Fill { r, .. } | Cmd::HGradient { r, .. } if !hoisted[i] => {
+                every.cut(r.intersect(&within));
+            }
+            _ => {}
         }
     }
-    let (p, _, clears) = best?;
-    let mut pieces = Pieces::default();
-    pieces.r[0] = clip;
-    pieces.n = 1;
-    for hole in clears {
-        pieces = pieces.minus(hole)?;
-    }
-    Some((p, pieces))
+    let Some((p, _, clears)) = best else {
+        return (None, every);
+    };
+    (Pieces::one(clip).less(&clears).map(|q| (p, q)), every)
 }
 
 /// What one frame cost, for the run log (microseconds).
@@ -564,6 +619,15 @@ pub struct Mbx2dRenderer<R, M> {
     bg_n: usize,
     /// Per command: its key if hoisted (scratch for `draw`).
     keys: [u32; MAX_CMDS],
+    /// The last frame's glass, each one's own key (its first [`SEEN_GLASS`];
+    /// past them glass is hoisted at first sight, as before R414). Glass
+    /// goes into the background the second frame it is seen in place:
+    /// moving glass rebuilt the background under it every frame (R414:
+    /// Notes' sheets dragged, 204k pixels rebuilt and drawn again, ~25 ms
+    /// a frame; a 256-bit set of them still matched ~14% falsely, 23-57k
+    /// pixels rebuilt a frame).
+    glass_seen: [u32; SEEN_GLASS],
+    glass_n: usize,
     /// What each row of the ring holds, kept across frames so a row of
     /// the same colours is written once ([`RowKey`]), and the use stamp
     /// that says whether the engine may still read it.
@@ -716,6 +780,8 @@ macro_rules! renderer_start {
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
             keys: [0; MAX_CMDS],
+            glass_seen: [0; SEEN_GLASS],
+            glass_n: 0,
             row_keys: [None; ROWS],
             row_used: [0; ROWS],
             epoch: 1,
@@ -2338,6 +2404,8 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // The previous frame has landed: no row of the ring is read now.
         self.epoch = self.epoch.wrapping_add(1);
         let mut cmds = 0;
+        let mut seen = [0u32; SEEN_GLASS];
+        let mut ns = 0;
         for (i, (c, clip)) in frame.cmds_clipped().take(MAX_CMDS).enumerate() {
             cmds = i + 1;
             let b = c.bounds(frame).intersect(&clip);
@@ -2348,8 +2416,8 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             );
             let covers_earlier =
                 (0..i).any(|j| !self.hoist[j] && !self.bounds[j].intersect(&b).is_empty());
-            self.hoist[i] = glass && !covers_earlier && !b.is_empty();
-            if self.hoist[i] {
+            self.hoist[i] = false;
+            if glass && !b.is_empty() {
                 let (kind, a, b2, r) = match *c {
                     Cmd::Fill { color, r } => (1, color, 0, r),
                     Cmd::HGradient { left, right, r } => (2, left, right, r),
@@ -2368,15 +2436,31 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                 ] {
                     key = fnv(key, w);
                 }
-                // Order matters only where hoisted glass overlaps.
-                for j in 0..i {
-                    if self.hoist[j] && !self.bounds[j].intersect(&b).is_empty() {
-                        key = fnv(key, self.keys[j]);
+                // Seen in place last frame, by its own key (any glass,
+                // under other glass or not: a stack settles in one frame).
+                let stays = if ns < SEEN_GLASS {
+                    seen[ns] = key;
+                    ns += 1;
+                    self.glass_seen[..self.glass_n].contains(&key)
+                } else {
+                    true
+                };
+                if !covers_earlier {
+                    // Order matters only where hoisted glass overlaps.
+                    for j in 0..i {
+                        if self.hoist[j] && !self.bounds[j].intersect(&b).is_empty() {
+                            key = fnv(key, self.keys[j]);
+                        }
                     }
+                    self.keys[i] = key;
+                    // Hoisted once seen in place twice, or already held.
+                    self.hoist[i] =
+                        stays || self.bg_keys[..self.bg_n].iter().any(|&(k, _)| k == key);
                 }
-                self.keys[i] = key;
             }
         }
+        self.glass_seen = seen;
+        self.glass_n = ns;
         let mut state = [0u32; 6];
         state[0] = cmd::SCALE_1_TO_1;
         state[1..4].copy_from_slice(&cmd::key(0, 0));
@@ -2394,10 +2478,18 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             core::mem::replace(&mut self.wall_box, ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0));
         let wall_box = &boxes[..if whole { 0 } else { nb }];
         let floor_box = self.floor_box.take().filter(|_| !whole);
+        // A frame that draws nothing leaves the background as it is
+        // (R414: the frame a dragging pen paused on rebuilt 193k pixels
+        // under glass that then moved on).
+        let idle = !capture
+            && self.fresh == 0
+            && frame.dirty().is_empty()
+            && wall_box.is_empty()
+            && floor_box.is_none();
         if whole {
             redo[0] = SCREEN;
             nr = 1;
-        } else {
+        } else if !idle {
             let mut add = |r: Rect| {
                 let mut r = r.intersect(&SCREEN);
                 let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
@@ -2491,7 +2583,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         self.last.seeded = seeded;
         let mut rects = [Rect::default(); MAX_DIRTY];
         let mut n = 0;
-        let mut forward = [Rect::default(); MAX_DIRTY];
+        let mut forward = [Rect::default(); FORWARD];
         let mut nf = 0;
         // A captured frame starts from the screen shown (copied into layer
         // B below) and draws only where its list differs from it (the
@@ -2544,15 +2636,28 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // (Nothing more to bring forward when it's all coming, or the
             // kept picture is the base.)
             let prev = if nf == 0 && !seeded { self.prev_n } else { 0 };
-            // (Not what this frame draws anyway: covered by its damage,
-            // one rectangle or several together. R414: a list dragged
-            // redrew its window and first copied last frame's pieces of it
-            // forward, 220k pixels copied for nothing every frame.)
-            for r in &self.prev[..prev] {
+            // (Not what this frame draws anyway: only the pieces its
+            // damage leaves, one rectangle or several together. R414: a
+            // list dragged redrew its window and first copied last frame's
+            // pieces of it forward, 220k pixels copied for nothing every
+            // frame; then, its damage a few rectangles that missed a
+            // 20 x 130 corner of last frame's 444 x 448, all 199k of it.)
+            for (k, r) in self.prev[..prev].iter().enumerate() {
                 let r = r.intersect(&SCREEN);
-                if !r.is_empty() && !covered(r, &rects[..n]) {
-                    forward[nf] = r;
-                    nf += 1;
+                if r.is_empty() {
+                    continue;
+                }
+                // Room kept for the rest whole (each at most one).
+                let room = FORWARD - nf - (prev - 1 - k);
+                match Pieces::one(r).less(&rects[..n]) {
+                    Some(left) if left.n <= room => {
+                        forward[nf..nf + left.n].copy_from_slice(left.all());
+                        nf += left.n;
+                    }
+                    _ => {
+                        forward[nf] = r;
+                        nf += 1;
+                    }
                 }
             }
         }
@@ -2646,14 +2751,9 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // Under a panel's body nothing before it shows: the background
             // and the commands before it go only where it leaves them.
             let bg = self.l.background;
-            let under = under_panel(frame, cmds, clip);
-            match &under {
-                Some((_, pieces)) => {
-                    for &q in pieces.all() {
-                        self.copy(work, bg, q);
-                    }
-                }
-                None => self.copy(work, bg, clip),
+            let (under, every) = under_panel(frame, cmds, clip, &self.hoist[..cmds]);
+            for &q in every.all() {
+                self.copy(work, bg, q);
             }
             for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
                 if self.hoist[i] || self.bounds[i].intersect(&clip).is_empty() {
@@ -2774,51 +2874,14 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
     }
 }
 
-/// Whether `r` lies wholly inside the union of `by` (each rectangle of
-/// `by` taken out of what is left of `r`; left pieces past a few: not
-/// covered, the copy made as before).
+/// Rectangles a frame copies forward at most: its own last damage's
+/// leftovers, a few pieces each.
+const FORWARD: usize = 3 * MAX_DIRTY;
+
+/// Whether `r` lies wholly inside the union of `by`.
+#[cfg(test)]
 fn covered(r: Rect, by: &[Rect]) -> bool {
-    let mut left = [Rect::default(); 16];
-    left[0] = r;
-    let mut n = 1;
-    for d in by {
-        let mut next = [Rect::default(); 16];
-        let mut m = 0;
-        for p in &left[..n] {
-            let i = p.intersect(d);
-            if i.is_empty() {
-                if m == next.len() {
-                    return false;
-                }
-                next[m] = *p;
-                m += 1;
-                continue;
-            }
-            // What of `p` lies outside `i`: above, below, left, right.
-            let pieces = [
-                Rect::new(p.x, p.y, p.w, i.y - p.y),
-                Rect::new(p.x, i.y + i.h, p.w, (p.y + p.h) - (i.y + i.h)),
-                Rect::new(p.x, i.y, i.x - p.x, i.h),
-                Rect::new(i.x + i.w, i.y, (p.x + p.w) - (i.x + i.w), i.h),
-            ];
-            for q in pieces {
-                if q.is_empty() {
-                    continue;
-                }
-                if m == next.len() {
-                    return false;
-                }
-                next[m] = q;
-                m += 1;
-            }
-        }
-        left = next;
-        n = m;
-        if n == 0 {
-            return true;
-        }
-    }
-    n == 0
+    Pieces::one(r).less(by).is_some_and(|p| p.n == 0)
 }
 
 #[cfg(test)]
