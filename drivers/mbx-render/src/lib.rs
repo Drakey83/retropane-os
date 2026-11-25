@@ -2184,7 +2184,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         // The card on screen, once (its `from` only for the scale).
         let (card_on, from, band_on) = card.map_or(
             (Rect::default(), Rect::default(), Rect::default()),
-            |(c, f, _, band)| (c.intersect(&SCREEN), f.intersect(&SCREEN), band.intersect(&SCREEN)),
+            |(c, f, _, band)| {
+                (
+                    c.intersect(&SCREEN),
+                    f.intersect(&SCREEN),
+                    band.intersect(&SCREEN),
+                )
+            },
         );
         // Out of line: inlined, these rectangle checks doubled the
         // function (R395).
@@ -2538,9 +2544,13 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // (Nothing more to bring forward when it's all coming, or the
             // kept picture is the base.)
             let prev = if nf == 0 && !seeded { self.prev_n } else { 0 };
+            // (Not what this frame draws anyway: covered by its damage,
+            // one rectangle or several together. R414: a list dragged
+            // redrew its window and first copied last frame's pieces of it
+            // forward, 220k pixels copied for nothing every frame.)
             for r in &self.prev[..prev] {
                 let r = r.intersect(&SCREEN);
-                if !r.is_empty() && !rects[..n].iter().any(|d| d.intersect(&r) == r) {
+                if !r.is_empty() && !covered(r, &rects[..n]) {
                     forward[nf] = r;
                     nf += 1;
                 }
@@ -2764,5 +2774,74 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
     }
 }
 
+/// Whether `r` lies wholly inside the union of `by` (each rectangle of
+/// `by` taken out of what is left of `r`; left pieces past a few: not
+/// covered, the copy made as before).
+fn covered(r: Rect, by: &[Rect]) -> bool {
+    let mut left = [Rect::default(); 16];
+    left[0] = r;
+    let mut n = 1;
+    for d in by {
+        let mut next = [Rect::default(); 16];
+        let mut m = 0;
+        for p in &left[..n] {
+            let i = p.intersect(d);
+            if i.is_empty() {
+                if m == next.len() {
+                    return false;
+                }
+                next[m] = *p;
+                m += 1;
+                continue;
+            }
+            // What of `p` lies outside `i`: above, below, left, right.
+            let pieces = [
+                Rect::new(p.x, p.y, p.w, i.y - p.y),
+                Rect::new(p.x, i.y + i.h, p.w, (p.y + p.h) - (i.y + i.h)),
+                Rect::new(p.x, i.y, i.x - p.x, i.h),
+                Rect::new(i.x + i.w, i.y, (p.x + p.w) - (i.x + i.w), i.h),
+            ];
+            for q in pieces {
+                if q.is_empty() {
+                    continue;
+                }
+                if m == next.len() {
+                    return false;
+                }
+                next[m] = q;
+                m += 1;
+            }
+        }
+        left = next;
+        n = m;
+        if n == 0 {
+            return true;
+        }
+    }
+    n == 0
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod covered_tests {
+    use super::{Rect, covered};
+
+    #[test]
+    fn a_rectangle_is_covered_by_pieces_that_tile_it_and_not_by_a_gap() {
+        let r = Rect::new(10, 10, 100, 100);
+        assert!(covered(r, &[Rect::new(0, 0, 200, 60), Rect::new(0, 60, 200, 60)]));
+        assert!(!covered(r, &[Rect::new(0, 0, 200, 60), Rect::new(0, 61, 200, 60)]));
+        assert!(covered(r, &[Rect::new(10, 10, 100, 100)]));
+        assert!(!covered(r, &[]));
+        assert!(covered(
+            r,
+            &[
+                Rect::new(10, 10, 50, 100),
+                Rect::new(60, 10, 50, 50),
+                Rect::new(60, 60, 50, 50)
+            ]
+        ));
+    }
+}

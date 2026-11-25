@@ -332,6 +332,20 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
+        if std::env::var("RP_MOTION_DETAIL").is_ok() {
+            let l = &gpu.last;
+            let area: u32 = frame.dirty().iter().map(|r| u32::from(r.w) * u32::from(r.h)).sum();
+            println!(
+                "      damage {} rects {area} px; bg {} px; copy {} blend {} text {} dither {} convert {}",
+                frame.dirty().len(),
+                l.background_px,
+                l.px_copy,
+                l.px_blend,
+                l.px_text,
+                l.px_dither,
+                l.px_convert
+            );
+        }
         (price(&gpu.last), gpu.last.blits)
     };
     for _ in 0..3 {
