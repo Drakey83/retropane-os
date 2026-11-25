@@ -166,28 +166,31 @@ pub struct LayerView<'a> {
     w: u32,
     h: u32,
     stride: usize,
+    /// The screen row its first row is ([`Layer::at_row`]).
+    oy: u32,
 }
 
 impl<'a> LayerView<'a> {
     /// The whole view.
     #[must_use]
     pub fn bounds(&self) -> Rect {
-        Rect::new(0, 0, self.w, self.h)
+        Rect::new(0, self.oy, self.w, self.h)
     }
 
     /// Row `y` (its `w` pixels).
     ///
     /// # Panics
-    /// If `y` is past the bottom.
+    /// If `y` is above the top or past the bottom.
     #[must_use]
     pub fn row(&self, y: u32) -> &'a [Argb] {
-        let at = y as usize * self.stride;
+        let at = (y - self.oy) as usize * self.stride;
         &self.px[at..at + self.w as usize]
     }
 
     /// The pixel at `(x, y)`.
     #[must_use]
     pub fn get(&self, x: u32, y: u32) -> Option<Argb> {
+        let y = y.checked_sub(self.oy)?;
         (x < self.w && y < self.h).then(|| self.px[y as usize * self.stride + x as usize])
     }
 }
@@ -221,6 +224,8 @@ pub struct Layer<'a> {
     w: u32,
     h: u32,
     stride: usize,
+    /// The screen row its first row is ([`Self::at_row`]).
+    oy: u32,
 }
 
 impl<'a> Layer<'a> {
@@ -228,7 +233,22 @@ impl<'a> Layer<'a> {
     /// short or `stride < w`.
     #[must_use]
     pub fn new(px: &'a mut [Argb], w: u32, h: u32, stride: usize) -> Option<Self> {
-        fits(px.len(), w, h, stride).then_some(Self { px, w, h, stride })
+        fits(px.len(), w, h, stride).then_some(Self {
+            px,
+            w,
+            h,
+            stride,
+            oy: 0,
+        })
+    }
+
+    /// The same layer holding screen rows `oy..oy + h` (a strip: a moving
+    /// list's newly shown rows drawn at their own screen places into a
+    /// buffer that tall, R414): every draw lands on the strip's own rows,
+    /// [`Self::bounds`] starts at row `oy`.
+    #[must_use]
+    pub fn at_row(self, oy: u32) -> Self {
+        Self { oy, ..self }
     }
 
     /// The pixels and the row stride, to paint what commands can't (Hourly's
@@ -247,7 +267,7 @@ impl<'a> Layer<'a> {
     /// The whole layer.
     #[must_use]
     pub fn bounds(&self) -> Rect {
-        Rect::new(0, 0, self.w, self.h)
+        Rect::new(0, self.oy, self.w, self.h)
     }
 
     /// A read-only view of it.
@@ -258,6 +278,7 @@ impl<'a> Layer<'a> {
             w: self.w,
             h: self.h,
             stride: self.stride,
+            oy: self.oy,
         }
     }
 
@@ -269,7 +290,7 @@ impl<'a> Layer<'a> {
 
     /// Row `y`, columns `x..x + w` (already clipped by the caller).
     fn span(&mut self, x: u32, y: u32, w: u32) -> &mut [Argb] {
-        let at = y as usize * self.stride + x as usize;
+        let at = (y - self.oy) as usize * self.stride + x as usize;
         &mut self.px[at..at + w as usize]
     }
 

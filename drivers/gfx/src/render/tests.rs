@@ -324,3 +324,72 @@ fn a_16_bit_picture_draws_as_its_pixels_widened() {
     assert_eq!(from565(0), 0xFF00_0000);
     assert_eq!(from565(0xFFFF), 0xFFFF_FFFF);
 }
+
+/// R414: a moving list's rows drawn alone ([`CpuRenderer::draw_moving`]),
+/// in a strip at the rows' own screen places, then laid over the window's
+/// backdrop, give the frame's own pixels within 2 a channel (the 3D
+/// compose's reference; `over` is associative up to its rounding), and
+/// nothing outside the window or the strip is touched.
+#[test]
+fn a_moving_lists_rows_over_the_backdrop_are_the_frames_pixels() {
+    use rp_draw::Rect as R;
+    // A backdrop with every channel moving (RGB565).
+    let back: Vec<u16> = (0..W * H)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
+        .collect();
+    let mut f = Frame::new();
+    f.set_floor(Some((
+        R::new(0, 0, W as u16, H as u16),
+        0xFF10_2030,
+        0xFF30_2010,
+    )));
+    f.set_floor_picture(true);
+    f.damage(R::new(0, 0, W as u16, H as u16));
+    // Outside the list: must not be drawn by draw_moving.
+    f.push(Cmd::Fill {
+        r: R::new(0, 0, W as u16, 4),
+        color: 0xFFFF_0000,
+    });
+    f.push(Cmd::Moving {
+        r: R::new(0, 4, W as u16, 24),
+        offset: 7,
+    });
+    scene(&mut f, 9);
+    f.push(Cmd::Fill {
+        r: R::new(4, 14, 20, 6),
+        color: 0x6040_80C0,
+    });
+    f.push(Cmd::Clip {
+        r: rp_draw::NO_CLIP,
+    });
+    // After the list: not its own.
+    f.push(Cmd::Fill {
+        r: R::new(0, 28, W as u16, 4),
+        color: 0xFF00_FF00,
+    });
+    let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+    let mut reference = renderer(&mut px, &mut plane);
+    reference.set_floor_picture(Some(&back));
+    reference.draw(&f);
+    // The strip: screen rows 9..21, a buffer 12 rows tall.
+    let mut strip = vec![0x1234_5678; (W * 12) as usize];
+    let layer = Layer::new(&mut strip, W, 12, W as usize).unwrap().at_row(9);
+    let mut rows = CpuRenderer::new(layer, &mut [], 0, PlaneFormat::Argb8888);
+    let got = rows.draw_moving(&f, Rect::new(0, 0, W, H));
+    assert_eq!(got, Some((R::new(0, 4, W as u16, 24), 7)));
+    for y in 9..21 {
+        for x in 0..W {
+            let mine = rows.layer().get(x, y).unwrap();
+            let laid = layer::over(mine, from565(back[(y * W + x) as usize]));
+            let want = reference.layer().get(x, y).unwrap();
+            for s in [0, 8, 16, 24] {
+                let (a, b) = ((laid >> s) & 0xFF, (want >> s) & 0xFF);
+                assert!(a.abs_diff(b) <= 2, "({x}, {y}) {laid:08x} vs {want:08x}");
+            }
+        }
+    }
+    // A frame without a list draws nothing.
+    let mut none = Frame::new();
+    scene(&mut none, 1);
+    assert_eq!(rows.draw_moving(&none, Rect::new(0, 0, W, H)), None);
+}

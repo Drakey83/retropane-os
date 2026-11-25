@@ -1854,11 +1854,9 @@ impl Notes {
         let view = Rect::new(0, top, W, bottom - top);
         self.home_view = view;
         let off = self.home_scroll.offset();
-        let outer = f.clip_now();
-        f.push(rp_app::Cmd::Clip {
-            r: view.intersect(&outer),
-        });
-        let shown = |y: i32, h: u16| y + i32::from(h) > i32::from(top) && y < i32::from(bottom) && y >= 0;
+        let outer = self.home_scroll.window(f, view);
+        let shown =
+            |y: i32, h: u16| y + i32::from(h) > i32::from(top) && y < i32::from(bottom) && y >= 0;
         let mut y = top;
         let mut at = 0usize;
         let base = i32::from(top) - off;
@@ -2025,7 +2023,8 @@ impl Notes {
         }
         f.push(rp_app::Cmd::Clip { r: outer });
         let content = col_y[0].max(col_y[1]) + 8;
-        self.home_scroll.fit(content.clamp(0, 60_000) as u16, view.h);
+        self.home_scroll
+            .fit(content.clamp(0, 60_000) as u16, view.h);
         self.next = next as u8;
         if no == 0 {
             kit::centred(
@@ -2402,16 +2401,16 @@ impl Notes {
             }
             // Every file in one list the stylus moves, clipped to its
             // window (R414: it paged with the strip's MORE).
-            let outer = f.clip_now();
-            f.push(rp_app::Cmd::Clip {
-                r: FILES_VIEW.intersect(&outer),
-            });
             self.files_scroll
                 .fit((self.n_files as u16).saturating_mul(40), FILES_VIEW.h);
+            let outer = self.files_scroll.window(f, FILES_VIEW);
             let base = i32::from(FILES_VIEW.y) - self.files_scroll.offset();
             for (k, name) in self.files[..self.n_files].iter().enumerate() {
                 let at = base + k as i32 * 40;
-                if at + 36 <= i32::from(FILES_VIEW.y) || at >= i32::from(FILES_VIEW.y + FILES_VIEW.h) || at < 0 {
+                if at + 36 <= i32::from(FILES_VIEW.y)
+                    || at >= i32::from(FILES_VIEW.y + FILES_VIEW.h)
+                    || at < 0
+                {
                     continue;
                 }
                 let r = Rect::new(list.x + 8, at as u16, list.w - 16, 36);
@@ -3430,7 +3429,8 @@ impl Program for Notes {
             }
             let mut pin = [0u8; 24];
             let actions = self.more_actions(&mut pin);
-            self.more.draw(f, cx, &actions[..self.n_more_actions()], b"Notes");
+            self.more
+                .draw(f, cx, &actions[..self.n_more_actions()], b"Notes");
         }
     }
 
@@ -3482,7 +3482,10 @@ impl Program for Notes {
             // The first arrow lands on the writing tools, not the
             // three-dot key above the paper (up from them reaches it).
             let first = self.focus.rect().is_none();
-            let walk = t[..n].iter().copied().filter(|&r| !(first && r == menu::MORE));
+            let walk = t[..n]
+                .iter()
+                .copied()
+                .filter(|&r| !(first && r == menu::MORE));
             if self.focus.step(k, walk) {
                 return Reply::Redraw;
             }
@@ -3939,7 +3942,8 @@ impl Notes {
                 }
                 // The chosen sheet brought into view (R414).
                 if let Some(&(t, h)) = self.home_at.get(usize::from(self.sel)) {
-                    self.home_scroll.show(t, i32::from(h), i32::from(self.home_view.h));
+                    self.home_scroll
+                        .show(t, i32::from(h), i32::from(self.home_view.h));
                 }
                 Reply::Redraw
             }
@@ -4196,8 +4200,8 @@ impl Notes {
         };
         let p: &[u8] = if row.pinned { b"Unpin" } else { b"Pin" };
         pin[..p.len()].copy_from_slice(p);
-        let paper: &'static [u8] = [&b"Ruled paper"[..], b"Plain paper", b"Grid paper"]
-            [usize::from(row.paper).min(2)];
+        let paper: &'static [u8] =
+            [&b"Ruled paper"[..], b"Plain paper", b"Grid paper"][usize::from(row.paper).min(2)];
         [
             menu::Action::new(&pin[..p.len()], b"keep it first in the list"),
             menu::Action::new(b"Color", b"the next of eight"),
@@ -4209,7 +4213,11 @@ impl Notes {
     }
 
     fn n_more_actions(&self) -> usize {
-        if matches!(self.view, View::Note(_)) { 6 } else { 0 }
+        if matches!(self.view, View::Note(_)) {
+            6
+        } else {
+            0
+        }
     }
 
     /// A pick in the three-dot menu: a note's action as its strip's key

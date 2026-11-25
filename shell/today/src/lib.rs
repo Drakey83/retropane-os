@@ -1182,6 +1182,12 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                 mix(rect(r));
                 mix(size(r));
             }
+            Cmd::Moving { r, offset } => {
+                mix(14);
+                mix(offset.cast_unsigned());
+                mix(rect(r));
+                mix(size(r));
+            }
         }
     }
     h

@@ -62,6 +62,165 @@ fn price_3d(frame: &Frame) -> (u32, u32) {
     (16 + n * 160 / 10 + copy, 16 + n * 216 / 10 + copy)
 }
 
+/// A frame's moving list sorted into the tile kinds of the 3D compose
+/// (R414 build step 1, `docs/design/list-3d-compose.md` "per-tile
+/// layers"), read from the list's own pixels as the CPU renderer draws
+/// them alone (`CpuRenderer::draw_moving`: the rows texture's content and
+/// alpha). Tiles are the core's 8 x 16, those the frame's damage meets
+/// inside the list's window.
+#[derive(Clone, Copy, Default, Debug)]
+struct Kinds {
+    /// The rows opaque over the whole tile: the rows texture alone.
+    opaque: u32,
+    /// Glass of one colour, or a gradient across or down, no content:
+    /// the backdrop texture and one flat or Gouraud translucent quad.
+    flat: u32,
+    /// Glass whose rows are each one colour (a panel's body, its rim's
+    /// rows), no content: the backdrop texture and a flat translucent quad
+    /// for each run of rows of one colour (one translucent layer over the
+    /// tile's pixels, exact: the same blend as the rows texture's).
+    banded: u32,
+    /// Glass with content (text, icons, edges): both textures.
+    content: u32,
+    /// No rows here and none last frame: unchanged, not listed.
+    still: u32,
+    /// No rows here, some last frame: the backdrop texture alone.
+    bare: u32,
+    /// Damage outside the list's window (px): the 2D frame's.
+    outside_px: u32,
+}
+
+impl Kinds {
+    fn add(&mut self, o: &Kinds) {
+        self.opaque += o.opaque;
+        self.flat += o.flat;
+        self.banded += o.banded;
+        self.content += o.content;
+        self.still += o.still;
+        self.bare += o.bare;
+        self.outside_px += o.outside_px;
+    }
+
+    /// The frame priced (us, low and high) from its kinds at run LIM's
+    /// rates (see [`price_3d`]): a render 16 us; a listed tile 5.20 bare,
+    /// a textured layer 5.6, a translucent layer 5.18 (the rows' own
+    /// texture fetch 0 to 5.6 more); amendment P's copy of the listed
+    /// tiles between the screens (~61 Mpx/s); the damage outside the
+    /// window composed by the 2D engine (copy, blend, dither, convert:
+    /// 3/16 us a pixel at its measured rates, `price`).
+    fn price(&self) -> (u32, u32) {
+        let listed = self.opaque + self.flat + self.banded + self.content + self.bare;
+        if listed == 0 && self.outside_px == 0 {
+            return (0, 0);
+        }
+        // Tenths of a microsecond.
+        let one = 52 + 56;
+        let base = 160
+            + (self.opaque + self.bare) * one
+            + (self.flat + self.banded) * (one + 52)
+            + listed * 128 * 10 / 610
+            + self.outside_px * 30 / 16;
+        (
+            (base + self.content * (one + 52)) / 10,
+            (base + self.content * (one + 52 + 56)) / 10,
+        )
+    }
+}
+
+/// The CPU renderer's picture of a frame's moving list, this frame's and
+/// the last (whether a tile without rows was one with them).
+struct Sorter {
+    now: Vec<u32>,
+    last: Vec<u32>,
+}
+
+impl Sorter {
+    fn new() -> Self {
+        Self {
+            now: vec![0; 480 * 640],
+            last: vec![0; 480 * 640],
+        }
+    }
+
+    /// `frame`'s list sorted into [`Kinds`]; `None` without a list.
+    fn sort(&mut self, frame: &Frame) -> Option<Kinds> {
+        use rp_gfx::Rect as R;
+        std::mem::swap(&mut self.now, &mut self.last);
+        let layer = rp_gfx::layer::Layer::new(&mut self.now, 480, 640, 480)?;
+        let mut cpu = rp_gfx::render::CpuRenderer::new(
+            layer,
+            &mut [],
+            0,
+            rp_gfx::layer::PlaneFormat::Argb8888,
+        );
+        cpu.set_pics(crate::emu::preview_pics());
+        let (win, _) = cpu.draw_moving(frame, R::new(0, 0, 480, 640))?;
+        let win = rp_gfx::render::rect(win);
+        let rows = cpu.layer();
+        let last = &self.last;
+        let mut k = Kinds::default();
+        let mut tiles = std::collections::BTreeSet::new();
+        for d in frame.dirty() {
+            let d = rp_gfx::render::rect(*d);
+            k.outside_px += d.w * d.h - d.intersect(&win).w * d.intersect(&win).h;
+            let d = d.intersect(&win);
+            for ty in d.y / 16..(d.y + d.h).div_ceil(16) {
+                for tx in d.x / 8..(d.x + d.w).div_ceil(8) {
+                    if d.h > 0 && d.w > 0 {
+                        tiles.insert((tx, ty));
+                    }
+                }
+            }
+        }
+        for (tx, ty) in tiles {
+            let t = R::new(tx * 8, ty * 16, 8, 16).intersect(&win);
+            let px = |x: u32, y: u32| rows.get(x, y).unwrap_or(0);
+            let mut alphas = (true, true);
+            let mut was_bare = true;
+            for y in t.y..t.y + t.h {
+                for x in t.x..t.x + t.w {
+                    let a = px(x, y) >> 24;
+                    alphas.0 &= a == 255;
+                    alphas.1 &= a == 0;
+                    was_bare &= last[(y * 480 + x) as usize] >> 24 == 0;
+                }
+            }
+            match alphas {
+                (true, _) => k.opaque += 1,
+                (_, true) if was_bare => k.still += 1,
+                (_, true) => k.bare += 1,
+                _ if linear(&t, &px) => k.flat += 1,
+                _ if (t.y..t.y + t.h).all(|y| (t.x..t.x + t.w).all(|x| px(x, y) == px(t.x, y))) => {
+                    k.banded += 1;
+                }
+                _ => k.content += 1,
+            }
+        }
+        Some(k)
+    }
+}
+
+/// Whether tile `t`'s pixels are one flat or Gouraud quad's: every row
+/// the same and each row linear across, or every column the same and
+/// linear down (within 1 a channel of the line between its ends).
+fn linear(t: &rp_gfx::Rect, px: &impl Fn(u32, u32) -> u32) -> bool {
+    let line = |n: u32, at: &dyn Fn(u32) -> u32| {
+        let (a, b) = (at(0), at(n - 1));
+        (0..n).all(|i| {
+            [0, 8, 16, 24].iter().all(|&s| {
+                let (a, b, c) = ((a >> s) & 0xFF, (b >> s) & 0xFF, (at(i) >> s) & 0xFF);
+                let want = (a * (n - 1 - i) + b * i) as f64 / f64::from((n - 1).max(1));
+                (f64::from(c) - want).abs() <= 1.0
+            })
+        })
+    };
+    let across = (t.y..t.y + t.h).all(|y| (t.x..t.x + t.w).all(|x| px(x, y) == px(x, t.y)))
+        && line(t.w, &|i| px(t.x + i, t.y));
+    let down = (t.x..t.x + t.w).all(|x| (t.y..t.y + t.h).all(|y| px(x, y) == px(t.x, y)))
+        && line(t.h, &|i| px(t.x, t.y + i));
+    across || down
+}
+
 /// With `RP_MOTION_DETAIL` set, a frame's pixel work, one line (R414).
 fn detail(l: &rp_mbx_render::FrameStats, frame: &Frame) {
     if std::env::var("RP_MOTION_DETAIL").is_ok() {
@@ -395,13 +554,19 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     shell.open_program(Box::leak(Box::new(rp_app_contacts::Contacts::new())));
     let mut frame = Frame::new();
     let mut shown = None;
+    let mut sorter = Sorter::new();
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
         detail(&gpu.last, &frame);
-        (price(&gpu.last), gpu.last.blits, price_3d(&frame))
+        (
+            price(&gpu.last),
+            gpu.last.blits,
+            price_3d(&frame),
+            sorter.sort(&frame),
+        )
     };
     for _ in 0..3 {
         shell.settle();
@@ -428,8 +593,8 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     }
     let line: Vec<String> = frames
         .iter()
-        .filter(|(us, _, _)| *us > 0)
-        .map(|(us, b, _)| format!("{:.1} ms/{b}", f64::from(*us) / 1000.0))
+        .filter(|(us, ..)| *us > 0)
+        .map(|(us, b, ..)| format!("{:.1} ms/{b}", f64::from(*us) / 1000.0))
         .collect();
     let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
     println!("contacts: the list dragged up 300 px and flung (R414):");
@@ -519,13 +684,19 @@ Another"
     }
     let mut frame = Frame::new();
     let mut shown = None;
+    let mut sorter = Sorter::new();
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
         detail(&gpu.last, &frame);
-        (price(&gpu.last), gpu.last.blits, price_3d(&frame))
+        (
+            price(&gpu.last),
+            gpu.last.blits,
+            price_3d(&frame),
+            sorter.sort(&frame),
+        )
     };
     for _ in 0..3 {
         shell.settle();
@@ -550,11 +721,10 @@ Another"
         let _ = shell.tick(now);
         frames.push(draw(&mut shell, &mut gpu));
     }
-    let moving: Vec<&(u32, u32, (u32, u32))> =
-        frames.iter().filter(|(us, _, _)| *us > 1000).collect();
+    let moving: Vec<&Priced> = frames.iter().filter(|(us, ..)| *us > 1000).collect();
     let line: Vec<String> = moving
         .iter()
-        .map(|(us, b, _)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
+        .map(|(us, b, ..)| format!("{:.1}/{b}", f64::from(*us) / 1000.0))
         .collect();
     let worst = frames.iter().map(|m| m.0).max().unwrap_or(0);
     let median = {
@@ -585,7 +755,7 @@ Another"
 
 /// The moving frames' 3D-core price ([`price_3d`]): median and worst, low
 /// and high.
-fn print_3d(frames: &[(u32, u32, (u32, u32))]) {
+fn print_3d(frames: &[Priced]) {
     let mut lo: Vec<u32> = frames
         .iter()
         .filter(|f| f.0 > 1000)
@@ -610,4 +780,52 @@ fn print_3d(frames: &[(u32, u32, (u32, u32))]) {
         ms(lo.last().copied().unwrap_or(0)),
         ms(hi.last().copied().unwrap_or(0)),
     );
+    // Per-tile layers (R414 build step 1): each tile only the layers its
+    // kind needs, unchanged empty tiles not listed.
+    let sorted: Vec<&Kinds> = frames
+        .iter()
+        .filter(|f| f.0 > 1000)
+        .filter_map(|f| f.3.as_ref())
+        .collect();
+    if sorted.is_empty() {
+        println!("    per-tile layers: no moving list in these frames");
+        return;
+    }
+    let mut sum = Kinds::default();
+    for k in &sorted {
+        sum.add(k);
+    }
+    let n = sorted.len() as u32;
+    let mut lo: Vec<u32> = sorted.iter().map(|k| k.price().0).collect();
+    let mut hi: Vec<u32> = sorted.iter().map(|k| k.price().1).collect();
+    lo.sort_unstable();
+    hi.sort_unstable();
+    println!(
+        "    tiles a frame (mean of {n}): opaque {}, flat glass {}, banded glass {}, content {}, bare {}, still (not listed) {}; outside the window {} px",
+        sum.opaque / n,
+        sum.flat / n,
+        sum.banded / n,
+        sum.content / n,
+        sum.bare / n,
+        sum.still / n,
+        sum.outside_px / n,
+    );
+    let worst = hi.last().copied().unwrap_or(0);
+    println!(
+        "    3D core, per-tile layers (priced, not built): median {:.1}-{:.1} ms (~{}-{} fps), worst {:.1} ms: {}",
+        ms(mid(&lo)),
+        ms(mid(&hi)),
+        fps(mid(&hi)),
+        fps(mid(&lo)),
+        ms(worst),
+        if mid(&hi) <= 33_333 {
+            "30 fps or better"
+        } else {
+            "UNDER 30 fps"
+        }
+    );
 }
+
+/// A moving frame: its 2D price (us), blits, the two-layer 3D price
+/// ([`price_3d`]) and its list's tile kinds ([`Sorter::sort`]).
+type Priced = (u32, u32, (u32, u32), Option<Kinds>);

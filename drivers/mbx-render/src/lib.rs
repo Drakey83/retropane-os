@@ -1984,7 +1984,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 h = fnv(h, w);
             }
             let words: [u32; 5] = match *c {
-                Cmd::Clip { .. } | Cmd::Layers { .. } => continue,
+                Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => continue,
                 Cmd::Fill { r, color } => {
                     let [a, b] = rect(r);
                     [1, a, b, color, 0]
@@ -2128,7 +2128,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     fn command(&mut self, frame: &Frame, c: &Cmd, clip: Rect, dst: usize) {
         match *c {
             // (A frame's layers are the frame's, `draw`.)
-            Cmd::Clip { .. } | Cmd::Layers { .. } => {}
+            Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => {}
             // Its fills and images (ADR-0023 rule 3): the wallpaper copied
             // once under its body (the clears), then its rows and rim only
             // blended over it, not each a copy and a blend (R176); the
@@ -3000,8 +3000,14 @@ mod covered_tests {
     #[test]
     fn a_rectangle_is_covered_by_pieces_that_tile_it_and_not_by_a_gap() {
         let r = Rect::new(10, 10, 100, 100);
-        assert!(covered(r, &[Rect::new(0, 0, 200, 60), Rect::new(0, 60, 200, 60)]));
-        assert!(!covered(r, &[Rect::new(0, 0, 200, 60), Rect::new(0, 61, 200, 60)]));
+        assert!(covered(
+            r,
+            &[Rect::new(0, 0, 200, 60), Rect::new(0, 60, 200, 60)]
+        ));
+        assert!(!covered(
+            r,
+            &[Rect::new(0, 0, 200, 60), Rect::new(0, 61, 200, 60)]
+        ));
         assert!(covered(r, &[Rect::new(10, 10, 100, 100)]));
         assert!(!covered(r, &[]));
         assert!(covered(

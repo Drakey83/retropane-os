@@ -306,6 +306,21 @@ pub enum Cmd {
         /// Where later commands may draw.
         r: Rect,
     },
+    /// A [`Cmd::Clip`] round a list that moves (R414,
+    /// `docs/design/list-3d-compose.md`): every later command until the
+    /// next `Clip` is drawn only inside `r`, as a clip's, and is the list's
+    /// content, drawn `offset` px up from its own place (content row `y`
+    /// is screen row `y - offset` of the window's top `r.y`: content row
+    /// `screen_y - r.y + offset`). A renderer that composes the window
+    /// another way (the 3D core over a ring of the content drawn once)
+    /// takes it from here; any other draws it as the clip it is, the same
+    /// pixels.
+    Moving {
+        /// The list's window.
+        r: Rect,
+        /// How far up the content is drawn (px; negative: pulled down).
+        offset: i32,
+    },
     /// A panel drawn from pre-rendered art ([`PanelArt`]): one command, the
     /// renderer draws it as the fills and images [`panel_cmds`] gives (a
     /// glass box of any size with rounded corners and a shaded body, no
@@ -502,7 +517,7 @@ impl Cmd {
             | Cmd::HGradient { r, .. }
             | Cmd::Outline { r, .. }
             | Cmd::Panel { r, .. } => r,
-            Cmd::Clip { .. } => Rect::new(0, 0, 0, 0),
+            Cmd::Clip { .. } | Cmd::Moving { .. } => Rect::new(0, 0, 0, 0),
             // What it changes on screen: nothing while captured (the
             // damage is the frame's other commands'), the card when shown;
             // landed, the screen is the frame's own list's picture, so
@@ -694,6 +709,7 @@ impl Frame {
                 | Cmd::Layers { .. }
                 | Cmd::Cover { .. }
                 | Cmd::Clip { .. }
+                | Cmd::Moving { .. }
                 | Cmd::Panel { .. } => {}
             }
         }
@@ -805,7 +821,7 @@ impl Frame {
     pub fn clip_now(&self) -> Rect {
         self.cmds()
             .filter_map(|c| match *c {
-                Cmd::Clip { r } => Some(r),
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => Some(r),
                 _ => None,
             })
             .last()
@@ -819,7 +835,7 @@ impl Frame {
         self.cmds()
             .scan(NO_CLIP, |clip, c| {
                 Some(match *c {
-                    Cmd::Clip { r } => {
+                    Cmd::Clip { r } | Cmd::Moving { r, .. } => {
                         *clip = r;
                         None
                     }

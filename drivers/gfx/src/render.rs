@@ -276,6 +276,42 @@ impl<'a> CpuRenderer<'a> {
         self.plane
     }
 
+    /// The frame's moving list (its first [`Cmd::Moving`], R414) drawn
+    /// alone: its window's part on screen rows `rows` (clipped to the
+    /// window and the layer, which may be a strip: [`Layer::at_row`])
+    /// cleared to [`CLEAR`], then the list's own commands over it with no
+    /// floor: the rows' pixels with their alpha, the content a compositor
+    /// (the 3D core) lays over the window's backdrop. Over that backdrop
+    /// they give [`Renderer::draw`]'s pixels within rounding (straight
+    /// alpha's `over` is associative up to it: a fill over the floor and
+    /// text over that, against text over the fill laid over the floor).
+    /// Returns the window and its offset; `None` (nothing drawn) when the
+    /// frame has no moving list. Nothing goes to the plane.
+    pub fn draw_moving(&mut self, frame: &Frame, rows: Rect) -> Option<(rp_draw::Rect, i32)> {
+        let floor = self.floor.take();
+        let mut found = None;
+        let mut clip = Rect::default();
+        for cmd in frame.cmds() {
+            match *cmd {
+                Cmd::Moving { r, offset } if found.is_none() => {
+                    found = Some((r, offset));
+                    clip = rect(r).intersect(&rows).intersect(&self.layer.bounds());
+                    self.layer.fill(clip, CLEAR);
+                }
+                // The list ends at the next clip (or a second list).
+                Cmd::Moving { .. } | Cmd::Clip { .. } => clip = Rect::default(),
+                _ if clip.is_empty() => {}
+                _ => {
+                    if !rect(cmd.bounds(frame)).intersect(&clip).is_empty() {
+                        self.command(frame, cmd, clip);
+                    }
+                }
+            }
+        }
+        self.floor = floor;
+        found
+    }
+
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.
@@ -288,7 +324,7 @@ impl<'a> CpuRenderer<'a> {
             Cmd::Fill { r, color } => self.layer.fill(rect(r).intersect(&clip), color),
             // No layers here: the frame's other commands hold the arriving
             // view whole (the change made at once).
-            Cmd::Clip { .. } | Cmd::Layers { .. } => {}
+            Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => {}
             Cmd::HGradient { r, left, right } => {
                 let full = rect(r);
                 let to = full.intersect(&clip);

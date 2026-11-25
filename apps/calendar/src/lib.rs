@@ -2990,10 +2990,7 @@ impl Calendar {
         }
         let view = Rect::new(0, top, W, bottom - top);
         self.agenda_view = view;
-        let outer = f.clip_now();
-        f.push(rp_app::Cmd::Clip {
-            r: view.intersect(&outer),
-        });
+        let outer = self.agenda_scroll.window(f, view);
         let vis = |y: i32, h: i32| y + h > i32::from(top) && y < i32::from(bottom) && y >= 0;
         let mut at: i32 = i32::from(top) - self.agenda_scroll.offset();
         let mut day = self.day;
@@ -3106,7 +3103,8 @@ impl Calendar {
         }
         f.push(rp_app::Cmd::Clip { r: outer });
         let content = at + self.agenda_scroll.offset() - i32::from(top) + 8;
-        self.agenda_scroll.fit(content.clamp(0, 60_000) as u16, view.h);
+        self.agenda_scroll
+            .fit(content.clamp(0, 60_000) as u16, view.h);
     }
 
     #[inline(never)]

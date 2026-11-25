@@ -323,6 +323,21 @@ impl List {
         }
     }
 
+    /// Opens the list's window `view` in `f` (inside the clip already
+    /// there): the commands after it, up to the next `Clip`, are its rows,
+    /// drawn at `view.y - offset` (R414: `Cmd::Moving`, so a renderer may
+    /// compose the window from its content drawn once). Returns the clip
+    /// to put back after the rows (`Cmd::Clip { r: outer }`).
+    pub fn window(&self, f: &mut crate::Frame, view: crate::Rect) -> crate::Rect {
+        let outer = f.clip_now();
+        let r = view.intersect(&outer);
+        // Content row c is drawn at view.y - offset + c: from the
+        // window's own top, offset + (r.y - view.y).
+        let offset = self.offset() + i32::from(r.y) - i32::from(view.y);
+        f.push(crate::Cmd::Moving { r, offset });
+        outer
+    }
+
     /// Brings rows `top..top + h` of the content into a window `view_h`
     /// tall (the D-pad's row), moving only as far as needed.
     pub fn show(&mut self, top: i32, h: i32, view_h: i32) {
@@ -352,14 +367,30 @@ mod list_tests {
     fn a_drag_moves_it_one_to_one_a_still_touch_is_a_tap_and_a_flick_flies_on() {
         let mut l = List::new();
         l.fit(2000, 400);
-        assert_eq!(l.event(Event::PenDown { x: 100, y: 300 }, VIEW, 0), Answer::Nothing);
-        assert_eq!(l.event(Event::PenUp { x: 101, y: 302 }, VIEW, 80), Answer::Tap(101, 302));
+        assert_eq!(
+            l.event(Event::PenDown { x: 100, y: 300 }, VIEW, 0),
+            Answer::Nothing
+        );
+        assert_eq!(
+            l.event(Event::PenUp { x: 101, y: 302 }, VIEW, 80),
+            Answer::Tap(101, 302)
+        );
         l.event(Event::PenDown { x: 100, y: 400 }, VIEW, 100);
         for k in 1..=10u32 {
-            l.event(Event::PenMove { x: 100, y: (400 - k * 20) as u16 }, VIEW, 100 + k * 8);
+            l.event(
+                Event::PenMove {
+                    x: 100,
+                    y: (400 - k * 20) as u16,
+                },
+                VIEW,
+                100 + k * 8,
+            );
         }
         assert_eq!(l.offset(), 200, "1:1");
-        assert_eq!(l.event(Event::PenUp { x: 100, y: 200 }, VIEW, 182), Answer::Moved);
+        assert_eq!(
+            l.event(Event::PenUp { x: 100, y: 200 }, VIEW, 182),
+            Answer::Moved
+        );
         assert!(l.moving(), "flung");
         let mut ms = 182;
         while l.moving() && ms < 10_000 {
@@ -377,5 +408,26 @@ mod list_tests {
         assert_eq!(l.offset(), 554);
         l.show(100, 54, 400);
         assert_eq!(l.offset(), 100);
+    }
+
+    /// R414: the window is marked `Moving` inside the clip already set,
+    /// its offset counted from the marked window's own top (content row
+    /// `screen_y - r.y + offset`), and the old clip comes back to put back.
+    #[test]
+    fn the_window_is_marked_with_its_contents_offset() {
+        let mut l = List::new();
+        l.fit(2000, 400);
+        l.scroll.set(120);
+        let mut f = crate::Frame::new();
+        f.clip(Some(Rect::new(0, 150, 480, 600)));
+        let outer = l.window(&mut f, VIEW);
+        assert_eq!(outer, Rect::new(0, 150, 480, 600));
+        let Some(&crate::Cmd::Moving { r, offset }) = f.cmds().last() else {
+            panic!("no Moving");
+        };
+        assert_eq!(r, Rect::new(0, 150, 480, 350));
+        // Content row 170 is drawn at 100 - 120 + 170 = 150, r's top.
+        assert_eq!(offset, 170);
+        assert_eq!(f.clip_now(), r, "it clips as a Clip does");
     }
 }

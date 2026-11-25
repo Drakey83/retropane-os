@@ -194,7 +194,7 @@ fn key(f: &Frame, c: &Cmd, clip: Rect) -> Option<[u32; KEY_WORDS]> {
                 h.addr(art);
             }
             // Folded into the commands after it by `cmds_clipped`.
-            Cmd::Clip { .. } => return None,
+            Cmd::Clip { .. } | Cmd::Moving { .. } => return None,
         }
         let b = c.bounds(f).intersect(&clip);
         Some([

@@ -225,7 +225,12 @@ const DETAILS: usize = 20;
 /// 3: people first; the count is its hint, no title band above it).
 const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE - 60, 40);
 /// The list's window under the search, left of the letter strip (R414).
-const LIST_VIEW: Rect = Rect::new(0, SEARCH.y + SEARCH.h + 6, W - MARGIN - 26, 596 - (SEARCH.y + SEARCH.h + 6));
+const LIST_VIEW: Rect = Rect::new(
+    0,
+    SEARCH.y + SEARCH.h + 6,
+    W - MARGIN - 26,
+    596 - (SEARCH.y + SEARCH.h + 6),
+);
 const STRIP: Rect = Rect::new(W - MARGIN - 22, 120, 26, 470);
 
 /// Whether `hay` holds `needle`, ignoring case.
@@ -1553,10 +1558,7 @@ impl Contacts {
         let bottom = i32::from(view.y + view.h);
         let mut y = top - self.rows_scroll.offset();
         let vis = |y: i32, h: i32| y + h > top && y < bottom;
-        let outer = f.clip_now();
-        f.push(rp_app::Cmd::Clip {
-            r: Rect::new(0, view.y, W, view.h).intersect(&outer),
-        });
+        let outer = self.rows_scroll.window(f, Rect::new(0, view.y, W, view.h));
         let searching = !q.is_empty() || self.jump.is_some();
         // The favourites grid: large discs with initials, three across
         // (not while searching: the matches come first).
@@ -1686,12 +1688,20 @@ impl Contacts {
             at += group;
         }
         if n == 0 && vis(y, 30) && y >= 0 {
-            kit::text(f, MARGIN + 8, y as u16 + 24, cx.fonts.ui, DIM, b"No one matches");
+            kit::text(
+                f,
+                MARGIN + 8,
+                y as u16 + 24,
+                cx.fonts.ui,
+                DIM,
+                b"No one matches",
+            );
         }
         f.push(rp_app::Cmd::Clip { r: outer });
         // The content's length: how far it scrolls (a little room under the
         // last card).
-        let content = (y + self.rows_scroll.offset() - top + 8).clamp(0, i32::from(u16::MAX)) as u16;
+        let content =
+            (y + self.rows_scroll.offset() - top + 8).clamp(0, i32::from(u16::MAX)) as u16;
         self.rows_scroll.fit(content, view.h);
         self.next_row = n as u8;
         // The letter strip; the letter under the pen large beside it.
@@ -2305,9 +2315,7 @@ impl Program for Contacts {
             View::Edit(_) => ("Cancel", "Done"),
             View::Photo(_) => ("Back", self.pick_soft()),
             View::Map(_) => ("Back", ""),
-            View::Tools | View::Files | View::Merge | View::Settings | View::About => {
-                ("Back", "")
-            }
+            View::Tools | View::Files | View::Merge | View::Settings | View::About => ("Back", ""),
         }
     }
 

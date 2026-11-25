@@ -1516,10 +1516,7 @@ impl Tasks {
         let view_top = y;
         let view = Rect::new(0, view_top, W, 556 - view_top);
         self.list_view = view;
-        let outer = f.clip_now();
-        f.push(rp_app::Cmd::Clip {
-            r: view.intersect(&outer),
-        });
+        let outer = self.rows_scroll.window(f, view);
         let mut at: i32 = i32::from(view_top) - self.rows_scroll.offset();
         for &k in &open[..n] {
             let Some(t) = self.tasks[usize::from(k)] else {
@@ -2329,7 +2326,10 @@ impl Tasks {
         if self.revealed.is_some() {
             add(ADD_LINE);
             self.actions.iter().for_each(|&r| add(r));
-            self.time_keys.iter().filter(|r| r.w > 0).for_each(|&r| add(r));
+            self.time_keys
+                .iter()
+                .filter(|r| r.w > 0)
+                .for_each(|&r| add(r));
             self.steps_at[..self.n_steps].iter().for_each(|r| add(r.0));
         } else {
             add(ADD_LINE);

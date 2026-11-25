@@ -477,10 +477,7 @@ impl Contacts {
         // MORE key), clipped to its window; the words under it.
         let view = Rect::new(0, y, rp_app::W, FILES_FOOT - y);
         self.io.view = view;
-        let outer = f.clip_now();
-        f.push(rp_app::Cmd::Clip {
-            r: view.intersect(&outer),
-        });
+        let outer = self.io.scroll.window(f, view);
         let base = i32::from(y) - self.io.scroll.offset();
         for k in 0..self.io.n_rows {
             let at = base + k as i32 * 50;

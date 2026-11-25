@@ -1,6 +1,6 @@
 # A moving list composed by the 3D core (R414 route (a))
 
-Status: **design, checked against its ADRs; not built** (2026-11-25).
+Status: **design, checked against its ADRs; build step 1 done (tile kinds counted and priced), `Cmd::Moving` and the CPU strip renderer built** (2026-11-25).
 Ruled by the starting session for the owner: build it in full, pixel-exact
 against today's 2D look; the video plane is not an option (a look change).
 
@@ -53,13 +53,47 @@ write). Per tile, from the rows texture's alpha at this frame's offset
 |---|---|---|
 | Rows opaque over the whole tile (Notes' paper, opaque rows) | the rows texture alone, no blend | 10.8 us |
 | Glass of one colour or a horizontal gradient, no content | backdrop texture + a flat or Gouraud translucent quad (exactly what LIM measured) | 16.0 us |
+| Glass whose rows are each one colour (a panel's body), no content | backdrop texture + a flat translucent quad per run of rows of one colour | 16.0 us |
 | Glass with content (text, icons) | backdrop + rows texture translucent | 16.0-21.6 us |
 | No rows (gaps, past the list's end) and unchanged since last frame | none (not listed) | 0 |
 | No rows, changed | backdrop texture alone | 10.8 us |
 
-Owed before the build is trusted: the classification's tile counts per
-app (a host count from the CPU layer, added to motion-cost as the first
-build step), then the device's own rates (R381's device run).
+### Counted (build step 1, 2026-11-25)
+
+`cargo xtask motion-cost` now sorts each moving frame's tiles from the
+list's own pixels (`CpuRenderer::draw_moving`, the rows texture's content
+and alpha) and prices the frame from the kinds. Mean tiles a frame:
+
+| List | opaque | flat | banded | content | bare | still | priced median (worst) |
+|---|---|---|---|---|---|---|---|
+| Contacts | 24 | 0 | 942 | 578 | 31 | 55 | 28.3-31.9 ms (32.3) |
+| Tasks | 0 | 0 | 977 | 300 | 0 | 0 | 22.7-24.5 ms (24.6) |
+| Notes | 4 | 666 | 243 | 607 | 12 | 0 | 27.2-30.9 ms (31.0) |
+| agenda | 0 | 0 | 679 | 343 | 46 | 0 | 18.8-20.8 ms (21.5) |
+
+The first count (flat = one colour or a linear gradient only) put almost
+every glass tile in "content": Contacts 1,521 a frame, 28.3-37.7 ms, under
+30 fps at the high rate. **Rule 0 again, before building on:**
+
+- **Vendor / textbook:** a compositor (Core Animation, SurfaceFlinger, a
+  Wayland compositor) blends each layer's whole texture over the next in
+  every pixel it covers; the GPU pays a texture fetch per layer per pixel.
+- **Modern, the best today's tools allow:** the content's own pixels decide
+  what each tile needs, read offline from the reference renderer: the
+  glass is a panel's body, a colour per row (`PanelArt::rows`), so most
+  glass tiles are rows of one colour each with no text.
+- **Ours:** such a tile ("banded") is drawn as flat translucent quads, one
+  per run of rows of one colour, over the backdrop texture: one
+  translucent layer over the tile's pixels with no rows-texture fetch, and
+  exact (the core's blend of a flat colour is the rows texture's blend of
+  the same texel). Only tiles with text, icons or edges ("content") fetch
+  the rows texture. Contacts' content tiles fall from 1,521 to 578 a frame.
+
+Every list now prices at 30 fps or better at both ends of the range
+(the rows' texture fetch 0 or 5.6 us a tile). 60 fps (16.7 ms) is not
+reached by any: the floor is the listed tiles' 5.20 us bare cost and the
+backdrop texture's 5.6 (Contacts: ~1,575 listed tiles, ~17 ms before any
+blend). Owed: the device's own rates (R419) and frame times (R381).
 
 ## The design
 
