@@ -421,6 +421,46 @@ pub struct MapAsk {
 /// [`Opening::intent`]: start something new at once.
 pub const INTENT_NEW: u8 = 1;
 
+/// Text written into a byte buffer with `write!` ([`Program::log`]'s
+/// lines): no allocation, cut short rather than overrun.
+pub struct Bytes<'a> {
+    out: &'a mut [u8],
+    n: usize,
+}
+
+impl<'a> Bytes<'a> {
+    /// Writing from the start of `out`.
+    pub const fn new(out: &'a mut [u8]) -> Self {
+        Self { out, n: 0 }
+    }
+
+    /// The bytes written.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Nothing written yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// `s` added, as much as fits.
+    pub fn push(&mut self, s: &[u8]) {
+        let k = s.len().min(self.out.len() - self.n);
+        self.out[self.n..self.n + k].copy_from_slice(&s[..k]);
+        self.n += k;
+    }
+}
+
+impl core::fmt::Write for Bytes<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push(s.as_bytes());
+        Ok(())
+    }
+}
+
 /// An app program.
 pub trait Program {
     /// The name in the title bar.
@@ -447,6 +487,15 @@ pub trait Program {
     /// the owner's first presses "didn't save".
     fn keyboard_next(&self) -> bool {
         false
+    }
+    /// What the program did with the event just sent, when it is worth a
+    /// run-log line (the keyboard's DONE: "kept Ada Kit", or why not),
+    /// written into `out`; how many bytes (0: nothing to say). Asked once,
+    /// right after the event. R416: the owner's DONE "isn't locking in"
+    /// left no line saying whether a keep was even tried.
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        let _ = out;
+        0
     }
     /// The keyboard strip's suggestions for the field being typed.
     fn suggestions(&self) -> [&[u8]; 3] {

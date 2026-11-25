@@ -673,6 +673,10 @@ const SOFT_LEFT: Rect = Rect::new(0, H - 40, 160, 40);
 const SOFT_RIGHT: Rect = Rect::new(W - 160, H - 40, 160, 40);
 /// Where the "Not yet" notice and the title clock sit.
 const NOTICE: Rect = Rect::new(160, H - 40, 160, 40);
+
+/// The run-log lines kept between two looks by the loop (a few DONEs).
+const LOG_BYTES: usize = 384;
+
 /// The title bar's clock and status (depends on the time).
 pub const TITLE_CLOCK: Rect = Rect::new(W - 170, 0, 170, 36);
 /// The quick buttons (docs/design/ui.md "A PDA, proudly").
@@ -947,6 +951,13 @@ pub struct Shell {
     /// character typed (the automatic capitals).
     prog_field: Option<rp_app::Field>,
     prog_last: u8,
+    /// A touch that went down on the program's keyboard, and where (its
+    /// key is typed on the lift: R416).
+    kb_touch: Option<(u16, u16)>,
+    /// Lines for the run log ([`Shell::take_log`]): each keyboard key a
+    /// program was sent that ends a field, and what the program did.
+    log: [u8; LOG_BYTES],
+    log_n: usize,
     /// The picture store programs paint their avatars and marks into.
     app_pics: Option<&'static rp_draw::pics::Pics<'static>>,
     /// The forecast by day, lent to programs (the calendar's days).
@@ -1208,6 +1219,9 @@ macro_rules! shell_start {
             left_app: false,
             prog_field: None,
             prog_last: b' ',
+            kb_touch: None,
+            log: [0; LOG_BYTES],
+            log_n: 0,
             app_pics: None,
             forecast: [rp_app::DayWeather {
                 day: 0,
@@ -3135,28 +3149,125 @@ impl Shell {
             return None;
         }
         self.program_keyboard();
-        // The key shown large goes with the stylus, wherever it lifts.
-        if matches!(e, Input::PenUp { .. }) && matches!(self.pressed, Some(Target::Cap(_))) {
-            self.set_pressed(None);
-        }
         let field = self.prog_field;
         let typing = field.is_some();
+        // The keyboard's touch, from its landing to its lift (R416): the
+        // key under the stylus is shown large above it as it goes down and
+        // follows it as it slides, and the key under it when it lifts is
+        // the one typed. The touch filter reports a landing at its first
+        // steady sample, 11 ms in, and refines the place with the samples
+        // after (drivers/touch-cal); typing on the landing took a place
+        // still settling: run today-0016 went down at 414,536 (the space
+        // key) and lifted at 414,565 (DONE), so a space was typed and the
+        // number never kept. iOS and Android type on the lift too; Windows
+        // Mobile's SIP typed on the touch. A slide off the keyboard types
+        // nothing.
+        if let Some(down) = self.kb_touch {
+            let at = match e {
+                Input::PenMove { x, y } | Input::PenUp { x, y } => Some((x, y)),
+                _ => None,
+            };
+            if let Some((x, y)) = at {
+                let on = typing && keyboard::PANEL.contains_point(x, y);
+                let under = if on { self.cap_at(x, y) } else { None };
+                // Between two keys the one shown stays; off the panel, none.
+                let cap = match (on, under, self.pressed) {
+                    (false, ..) => None,
+                    (true, Some(i), _) => Some(i),
+                    (true, None, Some(Target::Cap(i))) => Some(i),
+                    (true, None, _) => None,
+                };
+                if let Input::PenUp { .. } = e {
+                    self.kb_touch = None;
+                    self.set_pressed(None);
+                    let Some(i) = cap else {
+                        return Some(Action::Redraw);
+                    };
+                    return Some(self.type_cap(i, down, (x, y)));
+                }
+                self.set_pressed(cap.map(Target::Cap));
+                return Some(Action::Redraw);
+            }
+        }
         let area = |x: u16, y: u16| {
             rp_app::CONTENT.contains_point(x, y)
                 && !(typing && keyboard::PANEL.contains_point(x, y))
         };
         match e {
             Input::PenDown { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
-                let cap = (0..keyboard::CAPS)
-                    .find(|&i| self.kb.cap(i).is_some_and(|(_, r)| r.contains_point(x, y)));
-                let cap = cap.and_then(|i| self.kb.cap(i).map(|c| (i, c.0)))?;
+                self.kb_touch = Some((x, y));
                 // The key under the stylus shown large above it while it
-                // is down, as in Weather's settings (an app's keyboard
-                // types on the touch and never said which key was pressed:
-                // the owner on the X51v, 2026-11-15, "it used to show up
-                // in a box above the key ... i liked that and now its
-                // gone").
-                self.set_pressed(Some(Target::Cap(cap.0)));
+                // is down, as in Weather's settings (the owner on the
+                // X51v, 2026-11-15, "it used to show up in a box above the
+                // key ... i liked that and now its gone").
+                self.set_pressed(self.cap_at(x, y).map(Target::Cap));
+                Some(Action::Redraw)
+            }
+            Input::PenUp { x, y } | Input::PenMove { x, y }
+                if typing && keyboard::PANEL.contains_point(x, y) =>
+            {
+                Some(Action::Nothing)
+            }
+            Input::PenDown { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenDown { x, y }))
+            }
+            Input::PenMove { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenMove { x, y }))
+            }
+            Input::PenUp { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenUp { x, y }))
+            }
+            // The Start key from inside an app (the owner on the X51v,
+            // 2026-11-15: "you cannot select the start menu with the
+            // dpad"): the app has the arrows, so Start was out of their
+            // reach. Up, where the app has nothing higher to go to, lands
+            // on Start; there the centre opens the menu and down gives the
+            // arrows back to the app.
+            Input::Key(k) if self.focus == Some(Target::Start) => Some(match k {
+                Key::Enter => self.activate(Target::Start),
+                Key::Down => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            Input::Key(Key::Up) => {
+                let a = self.program_event(rp_app::Event::Key(rp_app::Key::Up));
+                if a == Action::Nothing && self.prog_field.is_none() {
+                    self.set_focus(Some(Target::Start));
+                    return Some(Action::Redraw);
+                }
+                Some(a)
+            }
+            Input::Key(k) => {
+                let k = match k {
+                    Key::Up => rp_app::Key::Up,
+                    Key::Down => rp_app::Key::Down,
+                    Key::Left => rp_app::Key::Left,
+                    Key::Right => rp_app::Key::Right,
+                    Key::Enter => rp_app::Key::Enter,
+                    Key::Home | Key::Calendar | Key::Contacts | Key::Record => return None,
+                };
+                Some(self.program_event(rp_app::Event::Key(k)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The program keyboard's key at a point, if any.
+    fn cap_at(&self, x: u16, y: u16) -> Option<u8> {
+        (0..keyboard::CAPS).find(|&i| self.kb.cap(i).is_some_and(|(_, r)| r.contains_point(x, y)))
+    }
+
+    /// Key `i` of the program's keyboard typed (the touch went down at
+    /// `down` and lifted at `up`, for the run log).
+    fn type_cap(&mut self, i: u8, down: (u16, u16), up: (u16, u16)) -> Action {
+        let field = self.prog_field;
+        let Some(cap) = self.kb.cap(i).map(|c| (i, c.0)) else {
+            return Action::Redraw;
+        };
+        {
+            {
                 let before = self.kb;
                 let ev = match self.kb.press(cap.1) {
                     keyboard::Cap::Char(c) => {
@@ -3204,54 +3315,80 @@ impl Shell {
                 if before.shift != self.kb.shift || before.symbols != self.kb.symbols {
                     self.dirty(keyboard::PANEL);
                 }
-                Some(ev.map_or(Action::Redraw, |ev| self.program_event(ev)))
-            }
-            Input::PenUp { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
-                Some(Action::Nothing)
-            }
-            Input::PenDown { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenDown { x, y }))
-            }
-            Input::PenMove { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenMove { x, y }))
-            }
-            Input::PenUp { x, y } if area(x, y) => {
-                Some(self.program_event(rp_app::Event::PenUp { x, y }))
-            }
-            // The Start key from inside an app (the owner on the X51v,
-            // 2026-11-15: "you cannot select the start menu with the
-            // dpad"): the app has the arrows, so Start was out of their
-            // reach. Up, where the app has nothing higher to go to, lands
-            // on Start; there the centre opens the menu and down gives the
-            // arrows back to the app.
-            Input::Key(k) if self.focus == Some(Target::Start) => Some(match k {
-                Key::Enter => self.activate(Target::Start),
-                Key::Down => {
-                    self.set_focus(None);
-                    Action::Redraw
-                }
-                _ => Action::Nothing,
-            }),
-            Input::Key(Key::Up) => {
-                let a = self.program_event(rp_app::Event::Key(rp_app::Key::Up));
-                if a == Action::Nothing && self.prog_field.is_none() {
-                    self.set_focus(Some(Target::Start));
-                    return Some(Action::Redraw);
-                }
-                Some(a)
-            }
-            Input::Key(k) => {
-                let k = match k {
-                    Key::Up => rp_app::Key::Up,
-                    Key::Down => rp_app::Key::Down,
-                    Key::Left => rp_app::Key::Left,
-                    Key::Right => rp_app::Key::Right,
-                    Key::Enter => rp_app::Key::Enter,
-                    Key::Home | Key::Calendar | Key::Contacts | Key::Record => return None,
+                let Some(ev) = ev else {
+                    return Action::Redraw;
                 };
-                Some(self.program_event(rp_app::Event::Key(k)))
+                let done = ev == rp_app::Event::Done;
+                let next = done
+                    && self
+                        .program
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.keyboard_next());
+                let a = self.program_event(ev);
+                // DONE and NEXT in the run log with the program's answer
+                // (R416: nothing named the owner's DONE, so the log could
+                // not say whether it reached Contacts or what keep did).
+                if done {
+                    self.log_done(next, down, up);
+                }
+                a
             }
-            _ => None,
+        }
+    }
+
+    /// One run-log line for the keyboard's DONE (or NEXT): where the
+    /// touch went down and lifted, the key the landing was on when it was
+    /// another (the case R416 found), and what the program said it did.
+    fn log_done(&mut self, next: bool, down: (u16, u16), up: (u16, u16)) {
+        let mut said = [0u8; 96];
+        let (title, n) = match self.program.borrow_mut().as_mut() {
+            Some(p) => (p.title(), p.log(&mut said)),
+            None => ("no program", 0),
+        };
+        let landed = match self.cap_at(down.0, down.1).and_then(|i| self.kb.cap(i)) {
+            Some((keyboard::Cap::Done, _)) => "",
+            Some(_) => " (landed on another key)",
+            None => " (landed between keys)",
+        };
+        let mut buf = [0u8; 192];
+        let mut line = rp_app::Bytes::new(&mut buf[..191]);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "keyboard: {} to {title}, down {},{} up {},{}{landed}: ",
+                if next { "NEXT" } else { "DONE" },
+                down.0,
+                down.1,
+                up.0,
+                up.1
+            ),
+        );
+        line.push(if n == 0 {
+            b"(the program said nothing)"
+        } else {
+            &said[..n.min(said.len())]
+        });
+        // The newline always fits: the line was cut one byte short.
+        let n = line.len();
+        buf[n] = b'\n';
+        self.push_log(&buf[..=n]);
+    }
+
+    fn push_log(&mut self, l: &[u8]) {
+        let room = LOG_BYTES - self.log_n;
+        if l.len() <= room {
+            self.log[self.log_n..self.log_n + l.len()].copy_from_slice(l);
+            self.log_n += l.len();
+        }
+    }
+
+    /// The lines for the run log since the last call (whole lines, each
+    /// ending in a newline), handed to `f` and forgotten.
+    pub fn take_log(&mut self, f: impl FnOnce(&[u8])) {
+        if self.log_n > 0 {
+            f(&self.log[..self.log_n]);
+            self.log_n = 0;
         }
     }
 

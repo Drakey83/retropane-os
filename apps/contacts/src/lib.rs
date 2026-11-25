@@ -108,6 +108,36 @@ impl Person {
 /// The editor's avatar (a touch on a kept person's chooses a picture).
 const EDIT_FACE: Rect = Rect::new(W - MARGIN - 52, 44, 40, 40);
 
+/// What the last keyboard DONE (or softkey Done) did, for the run log.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Said {
+    Nothing,
+    /// Kept as record `id`; `true`: a change to one already kept.
+    Kept(u32, bool),
+    NoName,
+    BadDay,
+    /// On to the next field (a label's NEXT).
+    Next,
+    NoStore,
+    Busy,
+    Refused(rp_pim::store::Error),
+}
+
+impl Said {
+    /// The words under the form's title for a refusal.
+    const fn words(self) -> &'static [u8] {
+        use rp_pim::store::Error as E;
+        match self {
+            Self::Refused(E::Full) => b"Not kept: the card's contacts are full",
+            Self::Refused(E::TooLong) => b"Not kept: a field is too long",
+            Self::Refused(E::Loading) => b"Not kept yet: the card is still reading",
+            Self::Refused(E::NotFound) => b"Not kept: the contact was removed",
+            Self::Busy => b"Not kept: busy, press Done again",
+            _ => b"Not kept: no card",
+        }
+    }
+}
+
 /// The views.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -265,6 +295,11 @@ pub struct Contacts {
     confirm_delete: bool,
     /// Done was pressed with no name typed: the form says so.
     need_name: bool,
+    /// What the last keep did, for the run log ([`Program::log`], taken),
+    /// and its refusal shown under the form's title until the next try
+    /// (R416: a keep the store refused went back to the form in silence).
+    said: Said,
+    refused: Option<&'static [u8]>,
     form_at: [(Rect, EditField); 16],
     n_form: usize,
     /// Suggestions for the street (from the network service).
@@ -396,6 +431,8 @@ macro_rules! contacts_start {
             fav: false,
             confirm_delete: false,
             need_name: false,
+            said: Said::Nothing,
+            refused: None,
             form_at: [(Rect::new(0, 0, 0, 0), EditField::First); 16],
             n_form: 0,
             places: [None; 5],
@@ -718,6 +755,7 @@ impl Contacts {
     fn go(&mut self, view: View) {
         self.view = view;
         self.need_name = false;
+        self.refused = None;
         self.focus.clear();
         self.confirm_delete = false;
         self.copied = None;
@@ -825,6 +863,7 @@ impl Contacts {
     /// isn't one keeps nothing and says so on its row.
     fn keep(&mut self, cx: &Ctx) -> bool {
         use EditField as E;
+        self.refused = None;
         if self.val(E::First).is_empty()
             && self.val(E::Last).is_empty()
             && self.val(E::Company).is_empty()
@@ -832,6 +871,7 @@ impl Contacts {
             // Said, not refused in silence: back to the name's row.
             self.need_name = true;
             self.view = View::Edit(E::First);
+            self.said = Said::NoName;
             return false;
         }
         let mut days = [None; 2];
@@ -841,6 +881,7 @@ impl Contacts {
                 None => {
                     self.bad_day = Some(f);
                     self.view = View::Edit(f);
+                    self.said = Said::BadDay;
                     return false;
                 }
             }
@@ -853,12 +894,14 @@ impl Contacts {
             days,
             &mut self.work,
         );
-        let Some(cell) = cx.pim else { return false };
+        let Some(cell) = cx.pim else {
+            return self.refuse(Said::NoStore);
+        };
         let Ok(mut guard) = cell.try_borrow_mut() else {
-            return false;
+            return self.refuse(Said::Busy);
         };
         let Some(store) = guard.as_mut() else {
-            return false;
+            return self.refuse(Said::NoStore);
         };
         // The note isn't the form's: kept as it is.
         if let Some(r) = self.editing.and_then(|id| store.get(id)) {
@@ -871,12 +914,20 @@ impl Contacts {
         all[..rp_pim::vcard::FIELDS].copy_from_slice(&f);
         all[rp_pim::vcard::FIELDS] = (tag::FAVOURITE, if self.fav { &one } else { &[] });
         let kept = match self.editing {
-            Some(id) => store.change(id, &all).ok().map(|_| id),
-            None => store.put(Kind::Contact, None, &all).ok(),
+            Some(id) => store.change(id, &all).map(|_| id),
+            None => store.put(Kind::Contact, None, &all),
         };
-        if let Some(id) = kept {
-            self.keep_geo(store, id);
-        }
+        let kept = match kept {
+            Ok(id) => {
+                self.keep_geo(store, id);
+                self.said = Said::Kept(id, self.editing.is_some());
+                Some(id)
+            }
+            Err(e) => {
+                drop(guard);
+                return self.refuse(Said::Refused(e));
+            }
+        };
         let ok = kept.is_some();
         if ok {
             self.seen = None;
@@ -885,6 +936,14 @@ impl Contacts {
             self.editing = None;
         }
         ok
+    }
+
+    /// A keep the store could not take: said under the form's title and
+    /// in the run log; the form stays as typed.
+    fn refuse(&mut self, why: Said) -> bool {
+        self.refused = Some(why.words());
+        self.said = why;
+        false
     }
 
     /// The address's place with the person (map.rs): the suggestion's when
@@ -1921,7 +1980,7 @@ impl Contacts {
             } else {
                 b"New contact"
             },
-            b"Typed fields format themselves",
+            self.refused.unwrap_or(b"Typed fields format themselves"),
             tint::CONTACTS,
         );
         let ini = Text::<48>::of(self.val(EditField::First));
@@ -2153,6 +2212,26 @@ impl Program for Contacts {
 
     fn title(&self) -> &'static str {
         "Contacts"
+    }
+
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        use core::fmt::Write as _;
+        let said = core::mem::replace(&mut self.said, Said::Nothing);
+        let mut w = rp_app::Bytes::new(out);
+        let _ = match said {
+            Said::Nothing => return 0,
+            Said::Kept(id, true) => write!(w, "changes kept to record {id}"),
+            Said::Kept(id, false) => write!(w, "kept as new record {id}"),
+            Said::NoName => write!(w, "not kept: no name (the form says so)"),
+            Said::BadDay => write!(w, "not kept: a day that isn't one (the row says so)"),
+            Said::Next => write!(w, "on to the number"),
+            Said::NoStore | Said::Busy | Said::Refused(_) => write!(
+                w,
+                "not kept ({said:?}): {}",
+                core::str::from_utf8(said.words()).unwrap_or("")
+            ),
+        };
+        w.len()
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
@@ -2568,6 +2647,7 @@ impl Program for Contacts {
             // The label typed: on to its value.
             (Event::Done, View::Edit(EditField::Label(j))) => {
                 self.view = View::Edit(EditField::Extra(j));
+                self.said = Said::Next;
                 Reply::Redraw
             }
             (Event::Suggestion(k), View::Edit(EditField::First)) => {

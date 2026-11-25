@@ -347,6 +347,8 @@ pub struct Calendar {
     /// Online calendars: the links to read next (their numbers on the PC),
     /// whether to ask for the list, what was asked, and what to say.
     queue: [u8; 8],
+    /// What the last DONE added, for the run log ([`Program::log`]).
+    said: &'static str,
     n_queue: usize,
     /// The pad setting the appointment's start (0) or its alert's lead
     /// (1), if it is up.
@@ -623,6 +625,7 @@ macro_rules! calendar_start {
     ($rows:expr, $n_cals:expr, $today:expr; $($how:tt)*) => {
         rp_hal_mem::in_place!($($how)* Calendar {
             queue: [0; 8],
+            said: "",
             n_queue: 0,
             cal_rows: [(Rect::new(0, 0, 0, 0), 0); 8],
             pad: None,
@@ -1881,6 +1884,7 @@ impl Calendar {
         let mut title = [0u8; rp_pim::quick::TITLE_MAX];
         let (q, tn) = rp_pim::quick::parse(line, cx.now.day, cx.us, &mut title);
         if tn == 0 {
+            self.said = "nothing added: no title typed";
             return false;
         }
         let day = q.day.unwrap_or(cx.now.day);
@@ -1904,14 +1908,21 @@ impl Calendar {
         if cal != 0 {
             fields[5].1 = &c;
         }
+        self.said = "not added: no store (the card not read)";
         let Some(cell) = cx.pim else { return false };
         let Ok(mut guard) = cell.try_borrow_mut() else {
+            self.said = "not added: the store busy";
             return false;
         };
         let Some(store) = guard.as_mut() else {
             return false;
         };
         let ok = store.put(Kind::Appointment, None, &fields).is_ok();
+        self.said = if ok {
+            "added"
+        } else {
+            "not added: the store refused it (full, or still reading the card)"
+        };
         if ok {
             self.day = day;
             self.seen = None;
@@ -3350,6 +3361,13 @@ impl Program for Calendar {
 
     fn title(&self) -> &'static str {
         "Calendar"
+    }
+
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        let said = core::mem::take(&mut self.said).as_bytes();
+        let n = said.len().min(out.len());
+        out[..n].copy_from_slice(&said[..n]);
+        n
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {

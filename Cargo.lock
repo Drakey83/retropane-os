@@ -1138,6 +1138,7 @@ name = "rp-shell"
 version = "0.0.0"
 dependencies = [
  "rp-app",
+ "rp-app-contacts",
  "rp-draw",
  "rp-gfx",
  "rp-hal-mem",

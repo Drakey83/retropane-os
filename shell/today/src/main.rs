@@ -2596,6 +2596,12 @@ mod image {
                 );
             }
 
+            // The shell's own lines (R416: the keyboard's DONE and what
+            // the program did with it).
+            shell.take_log(|l| {
+                let _ = RunLog.write_str(core::str::from_utf8(l).unwrap_or("(log line not text)\n"));
+            });
+
             // The clock: once a minute.
             let minute = start_min + (now_ms / 60_000) as i64;
             if minute != minute_shown {

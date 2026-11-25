@@ -5298,3 +5298,128 @@ fn with_no_link_the_program_hears_so_once_and_is_answered_when_it_comes() {
     assert_eq!(heard().len(), 2);
     assert_eq!(asks.get(), 2);
 }
+
+/// The real Contacts behind the shell, its store on.
+fn contacts_shell() -> Shell {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(rp_app_contacts::Contacts::new())));
+    drawn(&mut s);
+    s
+}
+
+/// The program keyboard's key that is `cap`.
+fn cap_rect(s: &Shell, cap: keyboard::Cap) -> Rect {
+    (0..keyboard::CAPS)
+        .find_map(|i| s.kb.cap(i).filter(|(c, _)| *c == cap).map(|(_, r)| r))
+        .expect("the key")
+}
+
+/// A new person typed through the shell's keyboard, on to the mobile
+/// number's pad.
+fn ada_to_her_number(s: &mut Shell) {
+    tap(s, SOFT_RIGHT);
+    drawn(s);
+    assert_eq!(s.prog_field, Some(rp_app::Field::Name), "the name typed first");
+    // The name field starts with Shift on: its A, then "da".
+    let a = s.kb.cap_of(b'A').expect("Shift on for a name");
+    tap_t(s, Target::Cap(a));
+    type_keys(s, b"da");
+    for _ in 0..8 {
+        if s.kb.pad {
+            break;
+        }
+        s.input(Input::Key(Key::Down));
+        drawn(s);
+    }
+    assert!(s.kb.pad, "the phone pad up");
+    type_keys(s, b"5095550100");
+    drawn(s);
+}
+
+/// Each kept person's mobile number, its digits only.
+fn kept_numbers(s: &mut Shell) -> std::vec::Vec<std::vec::Vec<u8>> {
+    use rp_pim::store::{Kind, tag};
+    let p = s.pim().unwrap();
+    p.all(Kind::Contact)
+        .map(|r| r.text(tag::MOBILE).iter().copied().filter(u8::is_ascii_digit).collect())
+        .collect()
+}
+
+fn log_of(s: &mut Shell) -> std::string::String {
+    let mut out = std::string::String::new();
+    s.take_log(|l| out.push_str(core::str::from_utf8(l).unwrap()));
+    out
+}
+
+#[test]
+fn the_phone_pads_done_keeps_the_number_where_the_pen_lifts() {
+    // R416, run today-0016: the pen went down at 414,536, on the space key
+    // just above DONE, and lifted at 414,565 on DONE. The key was typed on
+    // the landing: a space went into the number and nothing was kept. The
+    // key under the lift is the one typed.
+    let mut s = contacts_shell();
+    ada_to_her_number(&mut s);
+    let space = cap_rect(&s, keyboard::Cap::Char(b' '));
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    let (x, y0) = (done.x + done.w / 2, space.y + space.h - 6);
+    let y1 = done.y + done.h / 2;
+    s.input(Input::PenDown { x, y: y0 });
+    assert_eq!(s.pressed, Some(Target::Cap(s.cap_at(x, y0).unwrap())), "shown at once");
+    s.input(Input::PenMove { x, y: y1 });
+    s.input(Input::PenUp { x, y: y1 });
+    drawn(&mut s);
+    assert_eq!(s.prog_field, None, "the keyboard closed: the person kept");
+    let kept = kept_numbers(&mut s);
+    assert_eq!(kept.len(), 1);
+    // Kept in full form (+1, the US plan).
+    assert_eq!(kept[0], b"15095550100");
+    let log = log_of(&mut s);
+    assert!(log.starts_with("keyboard: DONE to Contacts, down "), "{log}");
+    assert!(log.contains("(landed on another key)"), "{log}");
+    assert!(log.contains("kept as new record"), "{log}");
+    assert!(log.ends_with('\n'));
+    // Taken: said once.
+    assert!(log_of(&mut s).is_empty());
+}
+
+#[test]
+fn a_key_types_once_on_the_lift_and_a_slide_off_the_keyboard_types_nothing() {
+    let mut s = contacts_shell();
+    ada_to_her_number(&mut s);
+    let one = cap_rect(&s, keyboard::Cap::Char(b'1'));
+    let (x, y) = (one.x + one.w / 2, one.y + one.h / 2);
+    // Down: shown, nothing typed yet; the lift types it.
+    s.input(Input::PenDown { x, y });
+    s.input(Input::PenUp { x, y });
+    // Down on 1, slid off the keyboard into the form: nothing typed, and
+    // the form under the lift isn't tapped.
+    s.input(Input::PenDown { x, y });
+    s.input(Input::PenMove { x, y: 200 });
+    assert_eq!(s.pressed, None, "off the keyboard: no key shown");
+    s.input(Input::PenUp { x, y: 200 });
+    assert!(s.kb.pad, "still typing the number");
+    // DONE pressed where it is: kept with the one 1 added.
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    tap(&mut s, done);
+    assert_eq!(kept_numbers(&mut s), [b"150955501001".to_vec()]);
+    let log = log_of(&mut s);
+    assert!(!log.contains("landed"), "a clean press: {log}");
+}
+
+#[test]
+fn a_refused_keep_is_said_on_the_form_and_in_the_log() {
+    // A keep with no name: the form says so, the log says why, the
+    // keyboard stays.
+    let mut s = contacts_shell();
+    tap(&mut s, SOFT_RIGHT);
+    drawn(&mut s);
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    tap(&mut s, done);
+    assert!(s.prog_field.is_some(), "still typing");
+    let log = log_of(&mut s);
+    assert!(log.contains("not kept: no name"), "{log}");
+}

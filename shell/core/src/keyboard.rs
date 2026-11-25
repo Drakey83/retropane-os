@@ -11,6 +11,14 @@
 //! fingertip keys here. Ours keeps the phone keyboard's layout and feedback
 //! at stylus size, and adds From PC: docked, the PC's clipboard comes
 //! across, so a 36-character token is pasted, never typed.
+//!
+//! A key types on the lift (R416), as iOS's and Android's do; Windows
+//! Mobile's SIP typed on the touch. The press shows the key large at once
+//! and follows the stylus as it slides; the key under it when it lifts is
+//! typed, and a slide off the panel types nothing. Our touch filter reports
+//! a landing at its first steady sample and refines the place with the
+//! samples after, so the lift is where the stylus came to rest: run
+//! today-0016 landed on the space key and lifted on DONE.
 
 use rp_draw::{Argb, Cmd, Font, Frame, Rect};
 

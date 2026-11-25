@@ -127,6 +127,8 @@ pub enum View {
 /// The Tasks program.
 pub struct Tasks {
     lists: [ListRow; 8],
+    /// What the last DONE added, for the run log ([`Program::log`]).
+    said: &'static str,
     n_lists: usize,
     tasks: [Option<Task>; MAX],
     /// The store's change count the lists and tasks were copied at.
@@ -272,6 +274,7 @@ impl Tasks {
         }
         Self {
             lists: rows,
+            said: "",
             n_lists: lists.len().clamp(1, 8),
             tasks: [None; MAX],
             seen: None,
@@ -430,6 +433,7 @@ impl Tasks {
         }
         let cn = cn.saturating_sub(1);
         if cn == 0 {
+            self.said = "nothing added: no title typed";
             return false;
         }
         let n = |v: u32| v.to_le_bytes();
@@ -461,8 +465,10 @@ impl Tasks {
         if list_id != 0 {
             fields[3].1 = &li;
         }
+        self.said = "not added: no store (the card not read)";
         let Some(cell) = cx.pim else { return false };
         let Ok(mut guard) = cell.try_borrow_mut() else {
+            self.said = "not added: the store busy";
             return false;
         };
         let Some(store) = guard.as_mut() else {
@@ -479,6 +485,11 @@ impl Tasks {
                 )
                 .is_ok(),
             None => store.put(Kind::Task, None, &fields).is_ok(),
+        };
+        self.said = if ok {
+            "added"
+        } else {
+            "not added: the store refused it (full, or still reading the card)"
         };
         if ok {
             self.seen = None;
@@ -1676,6 +1687,13 @@ impl Program for Tasks {
 
     fn title(&self) -> &'static str {
         "Tasks"
+    }
+
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        let said = core::mem::take(&mut self.said).as_bytes();
+        let n = said.len().min(out.len());
+        out[..n].copy_from_slice(&said[..n]);
+        n
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
