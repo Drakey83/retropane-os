@@ -74,6 +74,7 @@ pub(super) fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> 
         shapes: Box::leak(Box::new(Shapes::new())),
         clip: Box::leak(Box::new(core::cell::RefCell::new(rp_app::Text::EMPTY))),
         pim: Some(pim),
+        ms: 0,
     }
 }
 

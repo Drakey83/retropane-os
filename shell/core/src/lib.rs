@@ -2972,6 +2972,7 @@ impl Shell {
             shapes: &self.shapes,
             clip: &self.clip,
             pim: Some(&self.apps.store),
+            ms: self.now,
         };
         let mut p = self.program.borrow_mut();
         let Some(p) = p.as_mut() else { return };
@@ -3030,6 +3031,7 @@ impl Shell {
                 shapes: &self.shapes,
                 clip: &self.clip,
                 pim: Some(&self.apps.store),
+                ms: self.now,
             };
             let mut p = self.program.borrow_mut();
             match p.as_mut() {
@@ -3060,6 +3062,7 @@ impl Shell {
             shapes: &self.shapes,
             clip: &self.clip,
             pim: Some(&self.apps.store),
+            ms: self.now,
         };
         let mut p = self.program.borrow_mut();
         p.as_mut().map_or(0, |p| p.net_body(at, out, &cx))
@@ -3107,6 +3110,7 @@ impl Shell {
                 shapes: &self.shapes,
                 clip: &self.clip,
                 pim: Some(&self.apps.store),
+                ms: self.now,
             };
             let mut p = self.program.borrow_mut();
             match p.as_mut() {

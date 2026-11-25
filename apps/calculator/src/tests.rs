@@ -59,6 +59,7 @@ fn ctx() -> Ctx<'static> {
         shapes: Box::leak(Box::new(Shapes::new())),
         clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
         pim: None,
+        ms: 0,
     }
 }
 

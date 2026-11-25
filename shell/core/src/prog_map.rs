@@ -300,6 +300,7 @@ impl Shell {
             shapes: &self.shapes,
             clip: &self.clip,
             pim: Some(&self.apps.store),
+            ms: self.now,
         }
     }
 

@@ -26,6 +26,7 @@ pub mod aurora;
 pub mod clock;
 pub mod kit;
 pub mod menu;
+pub mod scroll;
 pub mod timepad;
 
 pub use rp_draw::pics::{Pic, Pics};
@@ -116,6 +117,9 @@ pub struct Ctx<'a> {
     /// The organiser's one store (docs/design/pim-store.md), when it is
     /// given and loaded: read while drawing, changed while answering.
     pub pim: Option<&'a core::cell::RefCell<Option<rp_pim::store::Store<'static>>>>,
+    /// The shell's milliseconds (wrapping): when an event came, for what
+    /// moves by time (a list flung by the stylus, R414).
+    pub ms: u32,
 }
 
 /// One day of the forecast, in the units the user chose.
