@@ -239,7 +239,7 @@ impl Program for AppSettings {
             b"Contacts: applied as you change them",
             tint::CONTACTS,
         ) + 12;
-        kit::section(f, cx, y + 20, b"THE LIST", tint::CONTACTS);
+        kit::section(f, cx, y, b"THE LIST", tint::CONTACTS);
         y += 26;
         for (word, value) in [
             (&b"Sort by"[..], &b"First name"[..]),
@@ -248,7 +248,7 @@ impl Program for AppSettings {
             row(f, cx, y, word, value);
             y += 56;
         }
-        kit::section(f, cx, y + 20, b"BIRTHDAY REMINDERS", tint::CONTACTS);
+        kit::section(f, cx, y, b"BIRTHDAY REMINDERS", tint::CONTACTS);
         y += 26;
         for (word, value) in [
             (&b"Remind me"[..], &b"The day before, 9:00 AM"[..]),
@@ -258,7 +258,7 @@ impl Program for AppSettings {
             row(f, cx, y, word, value);
             y += 56;
         }
-        kit::section(f, cx, y + 20, b"IMPORT AND EXPORT", tint::CONTACTS);
+        kit::section(f, cx, y, b"IMPORT AND EXPORT", tint::CONTACTS);
         y += 26;
         row(f, cx, y, b"vCard version", b"3.0 (Outlook, every phone)");
     }
@@ -301,7 +301,7 @@ impl Program for AlarmPick {
             b"Dentist, Thursday 10:30 AM",
             tint::CALENDAR,
         ) + 12;
-        kit::section(f, cx, y + 20, b"WHEN", tint::CALENDAR);
+        kit::section(f, cx, y, b"WHEN", tint::CALENDAR);
         y += 26;
         kit::chips(
             f,
@@ -312,7 +312,7 @@ impl Program for AlarmPick {
             tint::CALENDAR,
         );
         y += 60;
-        kit::section(f, cx, y + 20, b"RINGS", tint::CALENDAR);
+        kit::section(f, cx, y, b"RINGS", tint::CALENDAR);
         y += 26;
         kit::chips(
             f,
@@ -331,7 +331,7 @@ impl Program for AlarmPick {
             b"SOFT, THEN LOUDER, UNTIL STOP OR SNOOZE",
         );
         y += 84;
-        kit::section(f, cx, y + 20, b"SOUND (TAP TO HEAR)", tint::CALENDAR);
+        kit::section(f, cx, y, b"SOUND (TAP TO HEAR)", tint::CALENDAR);
         y += 26;
         let tones: [&[u8]; 6] = [
             b"Glass chime",
