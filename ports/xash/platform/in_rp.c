@@ -731,6 +731,36 @@ static void RP_End( void )
 			next = now + (uint64_t)every * 1000000u;
 		}
 	}
+	/* -rpburst S (R352 after run 374a: the owner's flicker is a face bright
+	   one frame and back the next, which no single picture shows): every S
+	   seconds of play the next 8 frames' 2700G pictures kept
+	   (shot-<frame>.565, ref_rp's rp_shot), at most 12 bursts, for the PC
+	   to find what changes between neighbours while the view barely moves */
+	if( state == 1 )
+	{
+		static uint     every, bursts, left;
+		static uint64_t next;
+		static int      read;
+
+		if( !read )
+		{
+			read = 1;
+			every = RP_Seconds( "-rpburst" );
+			next = now + (uint64_t)every * 1000000u;
+		}
+		if( every && !left && bursts < 12 && now >= next )
+		{
+			bursts++;
+			left = 8;
+			next = now + (uint64_t)every * 1000000u;
+		}
+		/* (ref_rp clears it after each picture: asked again a frame) */
+		if( left )
+		{
+			left--;
+			Cvar_SetValue( "rp_shot", 1.0f );
+		}
+	}
 
 	/* -rpburstat a,b,... (R423 after run 375a: the owner's glitch times,
 	   lined up with the run's seconds record, fall on seconds the chip
