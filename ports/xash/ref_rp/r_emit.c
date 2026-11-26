@@ -2211,6 +2211,99 @@ static inline uint32_t RP_TexBlend( const pixel_t *src, int sw, int x0, int x1, 
 static int  rp_borrowed; /* the menu's picture has two pages of this room (RP_BorrowPicture) */
 static void RP_BorrowReturn( void );
 
+/* R425 (the owner's c2a5g tower climb: frames of 300-420 ms, 60-65% of
+   each placing textures, the view more than the pool's ~2 MiB holds, so
+   the pool emptied and every texture was placed again each frame; the
+   owner, comparing c2a5g's walls: "Same, build it"). Rule 0: Dell and the
+   textbook keep every texture as 16-bit texels built on the device; ours
+   stores the WADs' textures as PVRTC 4 bpp compressed on the PC
+   (tools/pvrtc/pack.py: each colour truncated to RGB565 as R_TexLevel
+   makes it, the two colour images solved by least squares, 34-39 dB from
+   today's), so the pool holds four times the textures, the chip fetches a
+   quarter of the bytes (run T13: drawn right, no slower), and placing one
+   is a card read and a copy, not a conversion and a chain built on the
+   CPU. Textures not in the card's file (the map's own, see-through,
+   water, sky) are placed as before; -rpnopvrtc: all as before. */
+typedef struct
+{
+	char     name[16];
+	uint16_t side;
+	uint8_t  levels, pad;
+	uint32_t at, bytes, r0, r1;
+} rp_pvr_t;
+
+static FILE     *rp_pvr_file;
+static rp_pvr_t *rp_pvr;
+static uint32_t  rp_pvr_n, rp_pvr_placed, rp_pvr_kib;
+static int       rp_pvr_tried;
+
+static void RP_PvrOpen( void )
+{
+	char head[16];
+
+	rp_pvr_tried = 1;
+	if( gEngfuncs.Sys_CheckParm( "-rpnopvrtc" ))
+		return;
+	rp_pvr_file = fopen( "/rp-xash/tex-pvrtc.bin", "rb" );
+	if( !rp_pvr_file )
+		return;
+	if( fread( head, 1, 16, rp_pvr_file ) != 16 || memcmp( head, "RPPVR1\0\0", 8 ))
+	{
+		fclose( rp_pvr_file );
+		rp_pvr_file = NULL;
+		return;
+	}
+	memcpy( &rp_pvr_n, head + 8, 4 );
+	rp_pvr = rp_pvr_n ? malloc( rp_pvr_n * sizeof( rp_pvr_t )) : NULL;
+	if( !rp_pvr || fread( rp_pvr, sizeof( rp_pvr_t ), rp_pvr_n, rp_pvr_file ) != rp_pvr_n )
+	{
+		free( rp_pvr );
+		rp_pvr = NULL;
+		rp_pvr_n = 0;
+		fclose( rp_pvr_file );
+		rp_pvr_file = NULL;
+		return;
+	}
+	fprintf( stderr, "rp-emit: R425: %u PVRTC textures on the card (tex-pvrtc.bin)\n", rp_pvr_n );
+}
+
+/* The card's entry for a WAD texture (its image named "#wad/name.mip"),
+   or NULL: a map's own texture ("#map:name.mip") or not in the file. */
+static const rp_pvr_t *RP_PvrFind( const image_t *image )
+{
+	const char *slash, *dot;
+	char        key[16];
+	size_t      len;
+	uint32_t    lo = 0, hi;
+
+	if( !rp_pvr_tried )
+		RP_PvrOpen( );
+	if( !rp_pvr_n || !image || strchr( image->name, ':' ) || !( slash = strrchr( image->name, '/' )))
+		return NULL;
+	slash++;
+	dot = strrchr( slash, '.' );
+	len = dot ? (size_t)( dot - slash ) : strlen( slash );
+	if( len == 0 || len > 15 )
+		return NULL;
+	memset( key, 0, sizeof( key ));
+	for( size_t i = 0; i < len; i++ )
+		key[i] = (char)( slash[i] >= 'A' && slash[i] <= 'Z' ? slash[i] + 32 : slash[i] );
+	hi = rp_pvr_n;
+	while( lo < hi )
+	{
+		uint32_t mid = ( lo + hi ) / 2;
+		int      c = memcmp( key, rp_pvr[mid].name, 16 );
+
+		if( !c )
+			return &rp_pvr[mid];
+		if( c < 0 )
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return NULL;
+}
+
 static rp_tex_t *RP_TexPlace( const image_t *image, int sky )
 {
 	uint32_t  h = (uint32_t)(( image ? image->rp_serial : 0u ) * 2654435761u ) >> 23;
@@ -2237,6 +2330,41 @@ static rp_tex_t *RP_TexPlace( const image_t *image, int sky )
 	}
 	if( !t || rp_tex_full || !image || !R_TexLoaded( image ) || image->width < 1 || image->height < 1 )
 		return NULL;
+	if( !sky )
+	{
+		const rp_pvr_t *pe = RP_PvrFind( image );
+
+		if( pe && pe->levels && pe->bytes <= sizeof( rp_scratch_buf.more ))
+		{
+			uint32_t code = (uint32_t)( 31 - __builtin_clz((uint32_t)pe->side ) - 3 );
+
+			at = ( rp_tex_used + 127u ) & ~127u;
+			if( at + pe->bytes > rp_tex_room )
+			{
+				rp_tex_full = 1;
+				return NULL;
+			}
+			if( fseek( rp_pvr_file, (long)pe->at, SEEK_SET ) == 0
+				&& fread( rp_scratch_buf.more, 1, pe->bytes, rp_pvr_file ) == pe->bytes )
+			{
+				if( RP_ChipWrite( ))
+					memcpy((uint8_t *)rp_g.tex + (size_t)rp_pages * RP_PAGE_BYTES + at, rp_scratch_buf.more, pe->bytes );
+				rp_tex_used = at + pe->bytes;
+				t->serial = image->rp_serial;
+				t->gen = rp_tex_gen;
+				t->sky = 0;
+				/* wrap both ways, square, PVRTC 4 bpp (code 28), the chain's last level */
+				t->tex0 = code << 24 | code << 20 | 28u << 13 | (uint32_t)( pe->levels - 1 ) << 9;
+				at += rp_g.tex_at + (uint32_t)rp_pages * RP_PAGE_BYTES;
+				t->tex1 = pe->levels > 1 ? RP_TEX1_MIP( at ) : RP_TEX1_LINEAR( at );
+				rp_count.tex_built++;
+				rp_count.tex_kib += pe->bytes >> 10;
+				rp_pvr_placed++;
+				rp_pvr_kib += pe->bytes >> 10;
+				return t;
+			}
+		}
+	}
 	W = RP_Pow2( image->width );
 	H = RP_Pow2( image->height );
 	if( W < 8 )

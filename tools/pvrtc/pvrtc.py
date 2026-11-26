@@ -133,6 +133,27 @@ def _solve(img, wmap, a, b, iters=25):
     return x
 
 
+def pack_blocks(qa, qb, mod):
+    """The 2700G's words: each block's modulation word, then its colour
+    word (run T13: that order), blocks in twiddled order (x in the odd
+    bits, run T13b), a texel's 2 bits at 2 * (4 y + x) in its block."""
+    bh, bw = qa.shape[:2]
+    words = np.zeros(2 * bh * bw, np.uint32)
+    m = mod.reshape(bh, 4, bw, 4).transpose(0, 2, 1, 3).reshape(bh, bw, 16).astype(np.uint64)
+    modw = (m << (2 * np.arange(16, dtype=np.uint64))).sum(-1)
+    a = (1 << 15) | qa[..., 0] << 10 | qa[..., 1] << 5 | qa[..., 2] << 1
+    b = (1 << 31) | qb[..., 0] << 26 | qb[..., 1] << 21 | qb[..., 2] << 16
+    colw = (a | b).astype(np.uint64)
+    for by in range(bh):
+        for bx in range(bw):
+            idx = 0
+            for k in range(8):
+                idx |= ((by >> k) & 1) << (2 * k) | ((bx >> k) & 1) << (2 * k + 1)
+            words[2 * idx] = modw[by, bx]
+            words[2 * idx + 1] = colw[by, bx]
+    return words
+
+
 def encode(img, passes=4):
     """An (h, w, 3) uint8 texture (square, a power of two, 8 or more a side)
     to quantised A, B and the modulation."""
