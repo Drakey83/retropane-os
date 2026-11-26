@@ -152,7 +152,15 @@ def kit_key(valve, cache):
     here = os.path.dirname(os.path.abspath(__file__))
     for tool in ('pack.py', 'pvrtc.py', 'hltex.py'):
         key.update(_sha(os.path.join(here, tool)).encode() + b'\n')
-    files = sorted(glob.glob(os.path.join(valve, '*.wad'))) + sorted(glob.glob(os.path.join(valve, 'maps', '*.bsp')))
+    wads = sorted(glob.glob(os.path.join(valve, '*.wad')))
+    maps = sorted(glob.glob(os.path.join(valve, 'maps', '*.bsp')))
+    if not wads or not maps:
+        # an unmounted card or a wrong folder: never an empty file (run
+        # 2026-11-26: the card reader gone, a 0-texture file built, which
+        # would have brought back R425's 2-3 fps climb unseen)
+        sys.exit('pack.py --kit: %s has %d WADs and %d maps: not the game folder (is the card there?)' % (
+            valve, len(wads), len(maps)))
+    files = wads + maps
     fresh = {}
     hashed = 0
     for path in files:

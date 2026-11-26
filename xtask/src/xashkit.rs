@@ -575,6 +575,13 @@ pub fn pvrtc_checked(bytes: &[u8]) -> Result<String, String> {
         ));
     }
     let n = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if n == 0 {
+        // a game folder not there (the card reader unmounted) packs nothing;
+        // the game would place every wall 16-bit again (R425's 2-3 fps climb)
+        return Err(format!(
+            "{PVRTC_FILE}: no textures in it (was the game folder readable?)"
+        ));
+    }
     let index = n * ENTRY;
     if index > PVRTC_MAX_INDEX || 16 + index > bytes.len() {
         return Err(format!(
@@ -963,6 +970,12 @@ engine c
         magic[5] = b'2';
         assert!(pvrtc_checked(&magic).is_err());
         assert!(pvrtc_checked(&[]).is_err());
+        // what the packer made with the card reader unmounted: no textures
+        assert!(
+            pvrtc_checked(&pvr_file(&[]))
+                .unwrap_err()
+                .contains("no textures")
+        );
     }
 
     #[test]
