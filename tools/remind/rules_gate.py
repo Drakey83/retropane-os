@@ -133,9 +133,26 @@ def files_in(command):
         paths.update(git("ls-files", "--modified", "--others", "--exclude-standard", "--", *args))
         paths.update(git("diff", "--name-only", "--", *args))
         paths.update(git("diff", "--cached", "--name-only", "--", *args))
-    if re.search(r"\scommit\b[^;&|]*\s-[a-zA-Z]*a", command):
+    if commits_all(command):
         paths.update(git("diff", "--name-only"))
     return paths
+
+
+def commits_all(command):
+    """True when the command's `git commit` has `-a`/`--all` among its
+    flags. Only the words before its message count (`-m`, `-F`,
+    `--message`, `--file`): a message word such as `-rphalfmodels` read as
+    an `-a` once held every tracked change in the commit, another
+    session's code with it (2026-11-26, a docs-only commit refused)."""
+    for m in re.finditer(r"\scommit\b([^;&|]*)", command):
+        for word in m.group(1).split():
+            if word == "--all" or re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", word):
+                return True
+            if word.startswith(("--message", "--file")) or re.fullmatch(r"-[a-zA-Z]*[mF]", word):
+                break  # the message follows: its words are not flags
+            if not word.startswith("-"):
+                break  # a path or the message's start: no flags after it
+    return False
 
 
 def areas():
@@ -660,6 +677,23 @@ def self_test():
         if got != allow:
             bad += 1
             print("WRONG commit:", repr(cmd[:60]), paths, "allowed" if got else "refused")
+    # `-a` only among the flags before the message (2026-11-26: the word
+    # `-rphalfmodels` in a docs commit's message was read as `-a`)
+    for cmd, want in [
+        ('git commit -q -m "x -rphalfmodels y"', False),
+        ('git commit -m "runs -a lot"', False),
+        ('git commit -q --message="-a"', False),
+        ("git commit -q -F - <<EOF", False),
+        ("git commit --amend -m x", False),
+        ('git commit -am "msg"', True),
+        ('git commit -a -m "msg"', True),
+        ("git commit --all -m msg", True),
+        ("git commit -qa -F f.txt", True),
+        ("echo; git commit -v -a", True),
+    ]:
+        if commits_all(" " + cmd) != want:
+            bad += 1
+            print("WRONG -a:", cmd)
     for cmd in ['grep -n "git commit" notes.txt', "ls", "git status"]:
         if COMMIT.search(cmd) or PUSH.search(cmd):
             bad += 1
