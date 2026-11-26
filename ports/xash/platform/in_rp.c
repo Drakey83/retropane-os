@@ -1051,8 +1051,22 @@ static void RP_End( void )
 		ms = game0 < 0.0 ? 0.0 : ( cl.time - game0 ) * 1000.0;
 		if( stage == 0 && ms > 2000.0 )
 		{
+			char start[64], cmd[128];
+
 			stage = 1;
-			Cbuf_AddText( "sv_cheats 1\ngod\nimpulse 101\nrp_setpos 450 400 -1730 10 -60\n" );
+			/* R425 (the owner: "start me off walking into that area", no
+			   more 10-minute plays): -rpstart x,y,z,pitch,yaw puts the
+			   player there instead of the fight's spot */
+			if( Sys_GetParmFromCmdLine( "-rpstart", start ))
+			{
+				for( char *c = start; *c; c++ )
+					if( *c == ',' )
+						*c = ' ';
+			}
+			else
+				Q_strncpy( start, "450 400 -1730 10 -60", sizeof( start ));
+			Q_snprintf( cmd, sizeof( cmd ), "sv_cheats 1\ngod\nimpulse 101\nrp_setpos %s\n", start );
+			Cbuf_AddText( cmd );
 		}
 		else if( stage == 1 && ms > 4000.0 )
 		{
