@@ -1993,8 +1993,9 @@ struct Open {
     bar_hangs: u32,
     /// Kit 113 (ref-rp.md): the TA takes frame N + 1 while the 3D stage
     /// draws frame N, the two scenes in two tail buffers and region
-    /// arrays ([`TAIL_B`]); `-rpnooverlap` the old way (each frame's TA
-    /// after the last render).
+    /// arrays ([`TAIL_B`]), with `-rpoverlap` only (R423: off by default,
+    /// each frame's TA after the last render, the owner's ruling
+    /// 2026-11-25 after runs 378a-380a).
     overlap: bool,
     /// The scene the next chain goes into (true: the second), the one the
     /// chain in flight went into, the one the render in flight (or the
@@ -2068,7 +2069,7 @@ pub struct Chip {
     /// hashed, then the chain's, compared; kit 63's check that the chain's
     /// own clear and scene start draw what the CPU's do).
     chain_check: u32,
-    /// Kit 113's overlap asked for (off with `-rpnooverlap`).
+    /// Kit 113's overlap asked for (`-rpoverlap`; off by default, R423).
     overlap: bool,
     /// R340's measure (`-rpoverlapat S`): the overlap from S seconds on.
     overlap_at: Option<u32>,
@@ -2171,7 +2172,7 @@ impl Chip {
     }
 
     /// Kit 113: the TA and the 3D stage at work on two frames at once
-    /// (`false`: `-rpnooverlap`).
+    /// (`true`: `-rpoverlap`; the default `false` since R423).
     #[must_use]
     pub const fn with_overlap(mut self, on: bool) -> Self {
         self.overlap = on;

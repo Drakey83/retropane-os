@@ -188,8 +188,16 @@ mod image {
     /// then by the chain, both pictures hashed and compared (the chain's
     /// own clear and scene start against the CPU's).
     const CHAIN_CHECK_WORD: &[u8] = b"-rpchaincheck";
-    /// Kit 113: the TA after each render, as before (the TA and the 3D
-    /// stage at work on two frames at once is the default).
+    /// R423 after runs 378a-380a (the owner, his play with the overlap
+    /// off: "there is now almost no glitching and i never saw a
+    /// checkerboard, nor did it seem to slow down"; his ruling 2026-11-25,
+    /// "make it default"): the TA after each render is the default. Kit
+    /// 113's overlap (the TA and the 3D stage at work on two frames at
+    /// once) brought the one-frame wrong pictures and a ~3 s freeze at the
+    /// same point of his demo, for ~5% of speed; `-rpoverlap` turns it on
+    /// for the test that finds its fault (`-rpnooverlap`, the old word,
+    /// still says off).
+    const OVERLAP_WORD: &[u8] = b"-rpoverlap";
     const NO_OVERLAP_WORD: &[u8] = b"-rpnooverlap";
     const CHAIN_CHECK_FRAMES: u32 = 32;
     const WALLOC_TO: u32 = 0xA9A0_0000;
@@ -2266,9 +2274,12 @@ mod image {
                 .with_probe(probe)
                 .with_chain(chain)
                 .with_overlap(
-                    !args[..arg_count]
+                    args[..arg_count]
                         .iter()
-                        .any(|a| a.to_bytes() == NO_OVERLAP_WORD),
+                        .any(|a| a.to_bytes() == OVERLAP_WORD)
+                        && !args[..arg_count]
+                            .iter()
+                            .any(|a| a.to_bytes() == NO_OVERLAP_WORD),
                 )
                 .with_chain_check(
                     if args[..arg_count]
