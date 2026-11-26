@@ -508,6 +508,108 @@ pub fn sram_ranges(elf: &Path) -> Result<Option<(Vec<u8>, String)>, String> {
     )))
 }
 
+/// R425/R429: the wall textures as PVRTC 4 bpp, compressed on the PC,
+/// that `ref_rp`'s `RP_PvrOpen` reads from `/rp-xash/tex-pvrtc.bin`.
+pub const PVRTC_FILE: &str = "tex-pvrtc.bin";
+/// The most the file may be: the owner's every map came to 20.3 MiB
+/// (1,295 textures; 319 more stay 16-bit); the card is shared, so a pack that grows past this
+/// (a tool change gone wrong, a mod's WADs) is refused at build.
+pub const PVRTC_MAX_BYTES: usize = 48 << 20;
+/// The most its index may be: `RP_PvrOpen` holds it whole on the C heap
+/// (36 bytes a texture, 45 KiB for every map, against run 391a's
+/// ~10 MiB of the heap never used).
+pub const PVRTC_MAX_INDEX: usize = 128 << 10;
+
+/// `tex-pvrtc.bin` for every map in `valve` (R429): built by
+/// `tools/pvrtc/pack.py --kit` into `target/pvrtc`, or that one reused
+/// when the tools, the WADs and the maps hash the same as when it was
+/// built (a file is hashed again only when its size or time changed).
+/// Rule 0: the hand-copied file of R425 held one map's textures and
+/// went stale unseen; this one is the kit's own, keyed by content, and
+/// listed and checked on the X51v like the modules.
+///
+/// # Errors
+/// No Python, or the packer failed.
+fn pvrtc(root: &Path, valve: &Path) -> Result<Vec<u8>, String> {
+    let cache = root.join("target").join("pvrtc");
+    let script = root.join("tools").join("pvrtc").join("pack.py");
+    for python in ["python", "python3"] {
+        match std::process::Command::new(python)
+            .arg("-I")
+            .arg(&script)
+            .arg("--kit")
+            .arg(valve)
+            .arg(&cache)
+            .current_dir(root)
+            .status()
+        {
+            Ok(st) if st.success() => {
+                let file = cache.join(PVRTC_FILE);
+                return std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()));
+            }
+            Ok(st) => return Err(format!("tools/pvrtc/pack.py --kit: {st}")),
+            Err(_) => continue,
+        }
+    }
+    Err("no python found to run tools/pvrtc/pack.py (the kit's PVRTC textures, R429)".into())
+}
+
+/// What `tex-pvrtc.bin` holds, said in a line, or `Err` when `RP_PvrOpen`
+/// would refuse it (not `RPPVR1`, an index past the file or past
+/// [`PVRTC_MAX_INDEX`], an entry's chain outside the file, names out of
+/// the order its binary search needs) or the file is past
+/// [`PVRTC_MAX_BYTES`].
+///
+/// # Errors
+/// As above, naming what is wrong.
+pub fn pvrtc_checked(bytes: &[u8]) -> Result<String, String> {
+    const ENTRY: usize = 36;
+    if bytes.len() < 16 || &bytes[..8] != b"RPPVR1\0\0" {
+        return Err(format!("{PVRTC_FILE}: not an RPPVR1 file"));
+    }
+    if bytes.len() > PVRTC_MAX_BYTES {
+        return Err(format!(
+            "{PVRTC_FILE}: {} KiB, more than the {} KiB the shared card is given",
+            bytes.len() >> 10,
+            PVRTC_MAX_BYTES >> 10
+        ));
+    }
+    let n = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let index = n * ENTRY;
+    if index > PVRTC_MAX_INDEX || 16 + index > bytes.len() {
+        return Err(format!(
+            "{PVRTC_FILE}: an index of {n} textures ({index} bytes) past the file or the {} KiB the game's heap is given",
+            PVRTC_MAX_INDEX >> 10
+        ));
+    }
+    let mut last: Option<&[u8]> = None;
+    for k in 0..n {
+        let e = &bytes[16 + k * ENTRY..16 + (k + 1) * ENTRY];
+        let name = &e[..16];
+        let word =
+            |at: usize| u32::from_le_bytes([e[at], e[at + 1], e[at + 2], e[at + 3]]) as usize;
+        let (at, len) = (word(20), word(24));
+        let side = u16::from_le_bytes([e[16], e[17]]);
+        if name[15] != 0 || name[0] == 0 || !side.is_power_of_two() || side < 8 || e[18] == 0 {
+            return Err(format!("{PVRTC_FILE}: entry {k} is not a texture"));
+        }
+        if at < 16 + index || at.checked_add(len).is_none_or(|end| end > bytes.len()) {
+            return Err(format!("{PVRTC_FILE}: entry {k}'s chain outside the file"));
+        }
+        if last.is_some_and(|l| l >= name) {
+            return Err(format!(
+                "{PVRTC_FILE}: entry {k} out of name order (the game's search needs them sorted)"
+            ));
+        }
+        last = Some(name);
+    }
+    Ok(format!(
+        "{PVRTC_FILE}: {n} PVRTC textures, {} KiB (index {} KiB)",
+        bytes.len() >> 10,
+        index >> 10
+    ))
+}
+
 /// Lays the kit out in `target/xash-kit`: `runner` (the linked image) as
 /// a raw binary, the card's files under `card/`, and `kit.txt`.
 /// `game` is the folder that holds the owner's `valve` (read only: the
@@ -595,6 +697,9 @@ pub fn lay_out(
         eprintln!("    the game has no menu background in pieces: none in the kit");
     }
     let mut card = card_files(modules, background);
+    let pvr = pvrtc(root, &game.join("valve"))?;
+    eprintln!("    {}", pvrtc_checked(&pvr)?);
+    card.push((format!("{FOLDER}/{PVRTC_FILE}"), pvr));
     let kib = match std::env::var(LOCK_KIB) {
         Ok(v) => v
             .trim()
@@ -812,6 +917,72 @@ engine c
         assert!(!BINDS.lines().any(|l| l.starts_with("bind MOUSE1")));
         // The stylus turns half a circle across the long side (run 46).
         assert!(BINDS.lines().any(|l| l == "sensitivity 12.8"));
+    }
+
+    /// An RPPVR1 file of `names` (each one 8 x 8 level, 32 bytes) as
+    /// tools/pvrtc/pack.py writes it.
+    fn pvr_file(names: &[&str]) -> Vec<u8> {
+        let mut f = b"RPPVR1\0\0".to_vec();
+        f.extend((names.len() as u32).to_le_bytes());
+        f.extend(0u32.to_le_bytes());
+        let mut at = 16 + 36 * names.len() as u32;
+        for name in names {
+            let mut e = [0u8; 36];
+            e[..name.len()].copy_from_slice(name.as_bytes());
+            e[16..18].copy_from_slice(&8u16.to_le_bytes());
+            e[18] = 1;
+            e[20..24].copy_from_slice(&at.to_le_bytes());
+            e[24..28].copy_from_slice(&32u32.to_le_bytes());
+            f.extend(e);
+            at += 32;
+        }
+        f.extend(std::iter::repeat_n(0u8, 32 * names.len()));
+        f
+    }
+
+    #[test]
+    fn the_pvrtc_file_is_checked_as_the_game_reads_it() {
+        let good = pvr_file(&["c1a4tnnl1", "generic012", "out_pav3"]);
+        assert!(pvrtc_checked(&good).unwrap().contains("3 PVRTC textures"));
+        // out of order: the game's binary search would miss names
+        assert!(pvrtc_checked(&pvr_file(&["out_pav3", "generic012"])).is_err());
+        assert!(pvrtc_checked(&pvr_file(&["a", "a"])).is_err());
+        // a chain past the file's end
+        let mut short = good.clone();
+        short.truncate(good.len() - 1);
+        assert!(pvrtc_checked(&short).is_err());
+        // a count whose index runs past the file
+        let mut big = good.clone();
+        big[8..12].copy_from_slice(&1000u32.to_le_bytes());
+        assert!(pvrtc_checked(&big).is_err());
+        // a chain pointing into the index
+        let mut into = good.clone();
+        into[16 + 20..16 + 24].copy_from_slice(&16u32.to_le_bytes());
+        assert!(pvrtc_checked(&into).is_err());
+        let mut magic = good;
+        magic[5] = b'2';
+        assert!(pvrtc_checked(&magic).is_err());
+        assert!(pvrtc_checked(&[]).is_err());
+    }
+
+    #[test]
+    fn the_pvrtc_file_s_limits_hold_every_map_with_room() {
+        // the owner's every map: 1,295 textures, 20.3 MiB (R429), with room
+        // for every WAD texture (2,551, ~35 MiB before the 32 dB cut)
+        const _: () = assert!(2551 * 36 <= PVRTC_MAX_INDEX);
+        const _: () = assert!((35 << 20) <= PVRTC_MAX_BYTES);
+        let too_many = PVRTC_MAX_INDEX / 36 + 1;
+        let mut f = b"RPPVR1\0\0".to_vec();
+        f.extend((too_many as u32).to_le_bytes());
+        f.extend(vec![0u8; 4 + too_many * 36]);
+        assert!(pvrtc_checked(&f).unwrap_err().contains("heap"));
+    }
+
+    #[test]
+    fn the_kit_s_pvrtc_file_lands_where_the_game_opens_it() {
+        let game = include_str!("../../ports/xash/ref_rp/r_emit.c");
+        assert!(game.contains(&format!("fopen( \"/{FOLDER}/{PVRTC_FILE}\", \"rb\" )")));
+        assert!(game.contains("\"RPPVR1\\0\\0\""));
     }
 
     #[test]

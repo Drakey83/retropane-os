@@ -1,6 +1,17 @@
 """R425: the card's PVRTC textures (rp-xash/tex-pvrtc.bin), compressed on
 the PC from the owner's WADs for the maps given. Usage:
 python tools/pvrtc/pack.py <valve folder> <out file> <map glob> [...]
+python tools/pvrtc/pack.py --kit <valve folder> <cache folder>
+
+--kit (R429, what `cargo xtask xash-kit` runs): every map in the valve
+folder's maps, into <cache folder>/tex-pvrtc.bin, built only when its key
+changed: the SHA-256 of these tools and of every WAD and map. Rule 0: the
+textbook build keys on file times alone (make) or hashes every input every
+time; ours hashes a file again only when its size or time changed
+(stamps.json), so a kit over the card reader (6 min 42 s to hash and
+pack every WAD and map, ~1.3 MB/s) reads nothing (0.5 s) when nothing
+changed, and an edit that keeps the time still can't slip through a
+content key unseen once its size moves. Prints the file's path last.
 
 The file (little endian): "RPPVR1\\0\\0", the count, 0; then a 36-byte entry
 a texture, sorted by name (name[16] lower case, side u16, levels u8, 0,
@@ -13,6 +24,8 @@ the compressed walls aim at exactly what the game draws today.
 """
 
 import glob
+import hashlib
+import json
 import os
 import struct
 import sys
@@ -76,16 +89,22 @@ def one(job):
     return name, side, levels, b''.join(chain), err[0]
 
 
-def main():
-    valve, out, *maps = sys.argv[1:]
-    wads = hltex.wad_textures(valve)
+def pack(valve, out, maps):
+    conflicts = set()
+    wads = hltex.wad_textures(valve, conflicts)
     want = set()
+    nmaps = 0
     for pattern in maps:
-        for path in glob.glob(os.path.join(valve, 'maps', pattern + '.bsp')):
+        for path in sorted(glob.glob(os.path.join(valve, 'maps', pattern + '.bsp'))):
             used, _ = hltex.map_textures(path)
             want |= {n for n, _ in used}
-    jobs = sorted((n, wads[n]) for n in want if n in wads and not n.startswith(SKIP_PREFIX))
-    print('%d textures from %d maps' % (len(jobs), len(maps)), flush=True)
+            nmaps += 1
+    if conflicts & want:
+        print('%d named alike in two WADs with different texels stay 16-bit: %s' % (
+            len(conflicts & want), ', '.join(sorted(conflicts & want))), flush=True)
+    jobs = sorted((n, wads[n]) for n in want
+                  if n in wads and n not in conflicts and not n.startswith(SKIP_PREFIX))
+    print('%d textures from %d maps' % (len(jobs), nmaps), flush=True)
     with Pool() as pool:
         done = pool.map(one, jobs, chunksize=1)
     # each texture on its measured quality: one PVRTC can't hold within
@@ -100,13 +119,88 @@ def main():
         entries.append(struct.pack('<16sHBBIIII', name.encode('latin1')[:15].ljust(16, b'\0'), side, levels, 0, at, len(chain), 0, 0))
         data.append(chain)
         at += len(chain)
-    with open(out, 'wb') as f:
+    tmp = out + '.part'
+    with open(tmp, 'wb') as f:
         f.write(b'RPPVR1\0\0' + struct.pack('<II', len(done), 0))
         f.write(b''.join(entries))
         f.write(b''.join(data))
+    os.replace(tmp, out)
     worst = sorted(done, key=lambda d: d[4])[:5]
-    print('%s: %d textures, %d KiB; worst base levels: %s' % (
-        out, len(done), at >> 10, ', '.join('%s %.1f dB' % (d[0], d[4]) for d in worst)))
+    print('%s: %d textures, %d KiB (index %d KiB); worst base levels: %s' % (
+        out, len(done), at >> 10, (ENTRY * len(done)) >> 10, ', '.join('%s %.1f dB' % (d[0], d[4]) for d in worst)))
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def kit_key(valve, cache):
+    """The key of the textures the kit needs: these tools' bytes and every
+    WAD's and map's SHA-256, each hashed again only when its size or time
+    changed since stamps.json."""
+    stamps_path = os.path.join(cache, 'stamps.json')
+    try:
+        with open(stamps_path, encoding='utf-8') as f:
+            stamps = json.load(f)
+    except (OSError, ValueError):
+        stamps = {}
+    key = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for tool in ('pack.py', 'pvrtc.py', 'hltex.py'):
+        key.update(_sha(os.path.join(here, tool)).encode() + b'\n')
+    files = sorted(glob.glob(os.path.join(valve, '*.wad'))) + sorted(glob.glob(os.path.join(valve, 'maps', '*.bsp')))
+    fresh = {}
+    hashed = 0
+    for path in files:
+        rel = os.path.relpath(path, valve).replace(os.sep, '/').lower()
+        st = os.stat(path)
+        old = stamps.get(rel)
+        if old and old[0] == st.st_size and old[1] == st.st_mtime_ns:
+            sha = old[2]
+        else:
+            sha = _sha(path)
+            hashed += 1
+        fresh[rel] = [st.st_size, st.st_mtime_ns, sha]
+        key.update(('%s %d %s\n' % (rel, st.st_size, sha)).encode())
+    if fresh != stamps:
+        with open(stamps_path, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(fresh, f, indent=0, sort_keys=True)
+    return key.hexdigest(), len(files), hashed
+
+
+def kit(valve, cache):
+    os.makedirs(cache, exist_ok=True)
+    out = os.path.join(cache, 'tex-pvrtc.bin')
+    key_path = os.path.join(cache, 'key.txt')
+    key, files, hashed = kit_key(valve, cache)
+    try:
+        with open(key_path, encoding='utf-8') as f:
+            old = f.read().strip()
+    except OSError:
+        old = ''
+    if old == key and os.path.isfile(out):
+        print('tex-pvrtc.bin reused: %d WADs and maps unchanged (%d hashed again)' % (files, hashed), flush=True)
+    else:
+        if os.path.exists(key_path):
+            os.remove(key_path)
+        print('tex-pvrtc.bin built: %d WADs and maps (%d hashed), every map' % (files, hashed), flush=True)
+        pack(valve, out, ['*'])
+        with open(key_path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(key + '\n')
+    print(out)
+
+
+def main():
+    if sys.argv[1:2] == ['--kit']:
+        valve, cache = sys.argv[2:4]
+        kit(valve, cache)
+    else:
+        valve, out, *maps = sys.argv[1:]
+        pack(valve, out, maps)
 
 
 if __name__ == '__main__':

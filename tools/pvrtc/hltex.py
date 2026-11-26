@@ -45,10 +45,14 @@ def map_textures(bsp_path):
     return count.most_common(), embedded
 
 
-def wad_textures(folder):
-    """{name: bytes of the miptex} from every WAD3 in the game folder."""
+def wad_textures(folder, conflicts=None):
+    """{name: bytes of the miptex} from every WAD3 in the game folder (the
+    first WAD's, in name order). A name two WADs hold with different
+    texels (the owner's halflife.wad and xeno.wad: black, sunbeam) goes
+    into `conflicts` when one is given: which one the engine draws
+    depends on the map's WAD list, which a file keyed by name can't."""
     out = {}
-    for path in glob.glob(os.path.join(folder, '*.wad')):
+    for path in sorted(glob.glob(os.path.join(folder, '*.wad'))):
         d = open(path, 'rb').read()
         if d[:4] != b'WAD3':
             continue
@@ -58,7 +62,10 @@ def wad_textures(folder):
             pos, disk, size, typ, comp = struct.unpack('<iiibb', e[:14])
             name = e[16:32].split(b'\0')[0].decode('latin1').lower()
             if typ == 0x43 and comp == 0:
-                out.setdefault(name, d[pos:pos + disk])
+                m = d[pos:pos + disk]
+                if conflicts is not None and name in out and out[name][16:] != m[16:]:
+                    conflicts.add(name)
+                out.setdefault(name, m)
     return out
 
 

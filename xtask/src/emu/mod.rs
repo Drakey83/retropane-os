@@ -1737,7 +1737,10 @@ pub fn boot_xash_kit(
         .iter()
         .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
         .sum();
-    let card_bytes = (bytes + files.len() as u64 * 4096 + (64 << 20)).next_power_of_two();
+    // the kit's own files too: R429's tex-pvrtc.bin alone is ~20 MiB
+    let kit_bytes: u64 = kit.card.iter().map(|(_, b)| b.len() as u64 + 4096).sum();
+    let card_bytes =
+        (bytes + kit_bytes + files.len() as u64 * 4096 + (64 << 20)).next_power_of_two();
     eprintln!(
         "    a {} MiB card with {} game files ({} MiB) and the kit's {} ...",
         card_bytes >> 20,
