@@ -186,6 +186,7 @@ static struct
 	uint64_t upload_us;
 } rp_count;
 static uint32_t rp_skins_total; /* step 4a: skins written since the start */
+static uint32_t rp_pvr_n, rp_pvr_placed, rp_pvr_kib, rp_pvr_missed; /* R425: the card's PVRTC textures and their use */
 
 /* R425 (the owner: the bomb section of c2a5f at 4-5 fps; run 380a's
    seconds record: its scenes at or past 65,535 words, 10,000-25,000
@@ -533,6 +534,9 @@ static void RP_EmitReport( void )
 		fprintf( stderr, "rp-emit: R297 B (rp_lm %d): %u faces a frame as texture and lightmap, %u lightmaps written a frame (%u for a dynamic light), %u second-pass words a frame, %u faces with no second-pass room; %u textures written (%u KiB), the texture pool %u of %u KiB, %u pool resets\n",
 			rp_lm_on, rp_count.lm_faces / f, rp_count.lm_built / f, rp_count.lm_dlit / f, rp_count.lm_words / f, rp_count.lm_full / f,
 			rp_count.tex_built, rp_count.tex_kib, rp_tex_used >> 10, rp_tex_room >> 10, rp_count.tex_resets );
+	if( rp_emit_on == 2 )
+		fprintf( stderr, "rp-emit: R425: PVRTC: %u textures on the card, %u placed from it since the start (%u KiB), %u looked up and not there\n",
+			rp_pvr_n, rp_pvr_placed, rp_pvr_kib, rp_pvr_missed );
 	if( rp_emit_on == 2 )
 		fprintf( stderr, "rp-emit: R352: %u faces drawn the other way than the frame before (option B against the lit surface: a flash); faces left option B for a decal %u, no texture room %u, no lightmap room %u; %u pages dropped in all, %u of them after a wait for the frames in flight; %u decals drawn over their faces (%u of them cut at the near plane, %u lit by their wall's lightmap; %u built, the rest kept from before; %u arena restarts)\n",
 			rp_count.path_flips, rp_count.why_decal, rp_count.why_tex, rp_count.why_lm, rp_count.evicted, rp_count.evict_waits, rp_count.decals, rp_count.decal_cut, rp_count.decals_lit, rp_count.decals_built, rp_count.decal_arena_resets );
@@ -2234,7 +2238,6 @@ typedef struct
 
 static FILE     *rp_pvr_file;
 static rp_pvr_t *rp_pvr;
-static uint32_t  rp_pvr_n, rp_pvr_placed, rp_pvr_kib;
 static int       rp_pvr_tried;
 
 static void RP_PvrOpen( void )
@@ -2246,9 +2249,13 @@ static void RP_PvrOpen( void )
 		return;
 	rp_pvr_file = fopen( "/rp-xash/tex-pvrtc.bin", "rb" );
 	if( !rp_pvr_file )
+	{
+		fprintf( stderr, "rp-emit: R425: tex-pvrtc.bin not opened (errno %d): every texture 16-bit\n", errno );
 		return;
+	}
 	if( fread( head, 1, 16, rp_pvr_file ) != 16 || memcmp( head, "RPPVR1\0\0", 8 ))
 	{
+		fprintf( stderr, "rp-emit: R425: tex-pvrtc.bin's header not read or not RPPVR1: every texture 16-bit\n" );
 		fclose( rp_pvr_file );
 		rp_pvr_file = NULL;
 		return;
@@ -2257,6 +2264,7 @@ static void RP_PvrOpen( void )
 	rp_pvr = rp_pvr_n ? malloc( rp_pvr_n * sizeof( rp_pvr_t )) : NULL;
 	if( !rp_pvr || fread( rp_pvr, sizeof( rp_pvr_t ), rp_pvr_n, rp_pvr_file ) != rp_pvr_n )
 	{
+		fprintf( stderr, "rp-emit: R425: tex-pvrtc.bin's index of %u not read: every texture 16-bit\n", rp_pvr_n );
 		free( rp_pvr );
 		rp_pvr = NULL;
 		rp_pvr_n = 0;
@@ -2301,6 +2309,7 @@ static const rp_pvr_t *RP_PvrFind( const image_t *image )
 		else
 			lo = mid + 1;
 	}
+	rp_pvr_missed++;
 	return NULL;
 }
 

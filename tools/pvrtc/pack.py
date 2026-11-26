@@ -2,7 +2,7 @@
 the PC from the owner's WADs for the maps given. Usage:
 python tools/pvrtc/pack.py <valve folder> <out file> <map glob> [...]
 
-The file (little endian): "RPPVR1\\0\\0", the count, 0; then a 32-byte entry
+The file (little endian): "RPPVR1\\0\\0", the count, 0; then a 36-byte entry
 a texture, sorted by name (name[16] lower case, side u16, levels u8, 0,
 offset u32 from the file's start, bytes u32, 0 u32 x2); then each
 texture's chain, the base first and each smaller level after (the 2700G's
@@ -26,6 +26,9 @@ import hltex  # noqa: E402
 import pvrtc  # noqa: E402
 
 MIN_DB = 32.0
+# one index entry: name[16], side u16, levels u8, 0 u8, offset, bytes, 0, 0 (u32 each)
+ENTRY = struct.calcsize('<16sHBBIIII')
+assert ENTRY == 36
 SKIP_PREFIX = ('{', '!', '+', '-', 'sky', 'aaatrigger', 'clip', 'null', 'origin', 'hint', 'skip')
 
 
@@ -91,7 +94,7 @@ def main():
     left = sorted(done, key=lambda d: d[4])[:len(done) - len(kept)]
     print('%d under %.0f dB stay 16-bit: %s' % (len(left), MIN_DB, ', '.join('%s %.1f' % (d[0], d[4]) for d in left)), flush=True)
     done = kept
-    head = 16 + 32 * len(done)
+    head = 16 + ENTRY * len(done)
     entries, data, at = [], [], head
     for name, side, levels, chain, p in done:
         entries.append(struct.pack('<16sHBBIIII', name.encode('latin1')[:15].ljust(16, b'\0'), side, levels, 0, at, len(chain), 0, 0))
