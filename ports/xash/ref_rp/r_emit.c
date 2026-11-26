@@ -184,6 +184,35 @@ static struct
 } rp_count;
 static uint32_t rp_skins_total; /* step 4a: skins written since the start */
 
+/* R425 (the owner: the bomb section of c2a5f at 4-5 fps; run 380a's
+   seconds record: its scenes at or past 65,535 words, 10,000-25,000
+   elsewhere, renders of 57-149 ms): which kind of drawing fills a scene.
+   Rule 0: the textbook profiles where the CPU spends its time; the 2700G's
+   cost here is the scene's words (the TA bins them, the core draws every
+   tile they touch), so ours counts each frame's words by the kind that
+   wrote them, attributed at the moment the drawing changes kind (one
+   compare a call, no clock read), keeps each second's heaviest frame, and
+   writes the table to the card once, at the run's end (rp_partsave, set by
+   in_rp.c): /rp-xash/scene-parts.txt. */
+enum { RPK_WORLD, RPK_DECAL, RPK_LM, RPK_MODEL, RPK_SPRITE, RPK_BEAM, RPK_TRI, RPK_2D, RPK_SKY, RPK_N };
+static const char *const rp_kind_names[RPK_N] = { "world", "decals", "lightmaps", "models", "sprites", "beams", "particles+tri", "hud", "sky" };
+static int      rp_kind = -1, rp_kind_next = RPK_TRI;
+static uint32_t rp_kind_mark, rp_kind_w[RPK_N];
+#define RP_KIND_SECS 720
+static uint32_t rp_kind_sec[RP_KIND_SECS][2 + RPK_N]; /* frames, the heaviest frame's words, its kinds */
+static uint64_t rp_kind_t0;
+static cvar_t  *rp_partsave;
+
+static void RP_Kind( int k )
+{
+	if( k == rp_kind )
+		return;
+	if( rp_kind >= 0 && rp_n > rp_kind_mark )
+		rp_kind_w[rp_kind] += rp_n - rp_kind_mark;
+	rp_kind_mark = rp_n;
+	rp_kind = k;
+}
+
 static void RP_FixedInit( void );
 static int      rp_lm_on;
 /* rp_lit as read at the frame's start; its check (2): the one-pass words
@@ -278,6 +307,7 @@ void RP_EmitInit( void )
 	rp_shot = gEngfuncs.Cvar_Get( "rp_shot", "0", 0, "ref_rp: R352: 1 writes this frame's 2700G picture to the card (shot-N.565) and logs its decals" );
 	rp_picture = gEngfuncs.Cvar_Get( "rp_picture", "4", FCVAR_ARCHIVE, "ref_rp: R343: the picture's brightness, 0 (the game's own dark look) to 8 (daylight), 4 the default: the screen's curve and the light together" );
 	rp_near = gEngfuncs.Cvar_Get( "rp_near", "1", 0, "ref_rp: R347: the near plane in units, 1 to 8 (1 ref_rp's own, 4 Half-Life GL's); a ladder's look" );
+	rp_partsave = gEngfuncs.Cvar_Get( "rp_partsave", "0", 0, "ref_rp: R425: 1 writes each second's heaviest scene by kind to the card (in_rp.c at the run's end)" );
 	rp_report = gEngfuncs.Cvar_Get( "rp_report", "0", 0, "ref_rp: 1 the counts reported at the next frame (a yardstick's window; kit 80)" );
 	RP_FixedInit();
 }
@@ -803,6 +833,9 @@ void RP_EmitFrame( void )
 	rp_upload_left = rp_map_frames++ < RP_FIRST_VIEW ? 0x7FFFFFFF : RP_UPLOAD_BUDGET;
 	rp_n = 0;
 	rp_good = 0;
+	rp_kind = -1;
+	rp_kind_mark = 0;
+	memset( rp_kind_w, 0, sizeof( rp_kind_w ));
 	rp_lit_bytes = rp_block_bytes = 0;
 	rp_state = NULL;
 	RP_EmitReport();
@@ -3550,6 +3583,7 @@ is nearer than a unit (the float path clips it).
 */
 static int RP_ChipFaceFixed( msurface_t *fa, const int32_t m[3][3], const int32_t o[3], int serial )
 {
+	RP_Kind( RPK_WORLD );
 	const mtexinfo_t   *tex = fa->texinfo;
 	const rp_wcorner_t *wc = &rp_wc[fa->firstedge];
 	uint32_t           zis[RP_MAX_CORNERS];
@@ -5976,6 +6010,7 @@ void RP_StudioLitCheck( int step )
 
 void RP_StudioCmd( int fan, int n, const rp_svert_t *v )
 {
+	RP_Kind( RPK_MODEL );
 	uint32_t( *c )[RP_VERTEX_WORDS] = rp_sc;
 	int32_t( *cq )[3] = rp_scq, ( *cst )[2] = rp_scst, ( *cxy )[2] = rp_scxy;
 	const rp_skin_t *e = rp_cur_skin;
@@ -6250,6 +6285,7 @@ part, sends the command the staged way.
 */
 int RP_StudioCmdLit( int fan, int n, const short *cmd, const byte ( *ncol )[3], const int ( *chrome )[2] )
 {
+	RP_Kind( RPK_MODEL );
 	uint32_t( *c )[RP_VERTEX_WORDS] = rp_sc;
 	int32_t( *cxy )[2] = rp_scxy;
 	const rp_skin_t *e = rp_cur_skin;
@@ -6406,6 +6442,61 @@ static void RP_SoftShotTo( const char *path )
 	fprintf( stderr, "rp-emit: the software renderer's picture of the frame drawn both ways, the last, written to %s\n", path );
 }
 
+/* R425: the frame's words by kind into its second (the heaviest frame
+   kept), and the table written to the card when in_rp.c asks (once). */
+static void RP_KindFrame( uint32_t sky )
+{
+	uint64_t now = rp_time_us( );
+	uint32_t total = 0, sec;
+
+	RP_Kind( -1 );
+	rp_kind_w[RPK_SKY] = sky;
+	rp_kind_w[RPK_LM] = 0;
+	for( int i = 0; i < rp_nparts; i++ )
+		rp_kind_w[RPK_LM] += rp_parts[i].count;
+	for( int k = 0; k < RPK_N; k++ )
+		total += rp_kind_w[k];
+	if( !rp_kind_t0 )
+		rp_kind_t0 = now;
+	sec = (uint32_t)(( now - rp_kind_t0 ) / 1000000u );
+	if( sec < RP_KIND_SECS )
+	{
+		uint32_t *row = rp_kind_sec[sec];
+
+		row[0]++;
+		if( total > row[1] )
+		{
+			row[1] = total;
+			memcpy( &row[2], rp_kind_w, sizeof( rp_kind_w ));
+		}
+	}
+	if( rp_partsave && rp_partsave->value == 1.0f )
+	{
+		FILE *f = fopen( "/rp-xash/scene-parts.txt", "w" );
+
+		gEngfuncs.Cvar_SetValue( "rp_partsave", 2.0f );
+		if( !f )
+			return;
+		fprintf( f, "# R425: each second's heaviest scene, words by kind (second since the first frame, frames that second, words)" );
+		for( int k = 0; k < RPK_N; k++ )
+			fprintf( f, " %s", rp_kind_names[k] );
+		fprintf( f, "\n" );
+		for( uint32_t t = 0; t < RP_KIND_SECS; t++ )
+		{
+			const uint32_t *row = rp_kind_sec[t];
+
+			if( !row[0] )
+				continue;
+			fprintf( f, "%u %u %u", t, row[0], row[1] );
+			for( int k = 0; k < RPK_N; k++ )
+				fprintf( f, " %u", row[2 + k] );
+			fprintf( f, "\n" );
+		}
+		fclose( f );
+		fprintf( stderr, "rp-emit: R425: each second's heaviest scene by kind written to /rp-xash/scene-parts.txt\n" );
+	}
+}
+
 /* The frame's end (R_BlitScreen): its whole primitives to the 2700G. */
 void RP_EmitSubmit( void )
 {
@@ -6423,8 +6514,10 @@ void RP_EmitSubmit( void )
 		uint32_t sky = rp_n, end;
 		int      k = 0;
 
+		RP_Kind( -1 );
 		if( rp_sky_seen )
 			RP_SkyBox();
+		RP_KindFrame( rp_n - sky );
 		end = sky <= rp_good ? sky : rp_good;
 		if( rp_good > sky )
 		{
@@ -7093,6 +7186,7 @@ static int RP_BorrowPicture( const image_t *pic, int pw, int ph )
 
 void RP_EmitPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, const image_t *pic )
 {
+	RP_Kind( RPK_2D );
 	int            fmt, pw, ph, tile;
 	float          S1, T1, S2, T2;
 
@@ -7392,6 +7486,8 @@ static int     rp_tv_mode, rp_tv_n, rp_tv_count;
 
 void RP_TriBegin( int mode )
 {
+	RP_Kind( rp_kind_next );
+	rp_kind_next = RPK_TRI;
 	rp_tv_mode = mode;
 	rp_tv_n = rp_tv_count = 0;
 	RP_ViewFixed();
@@ -7757,6 +7853,7 @@ static const rp_dcorner_t *RP_DecalCorners( decal_t *d, const msurface_t *fa, co
 
 static void RP_FaceDecals( msurface_t *fa, const int32_t m[3][3], const int32_t o[3] )
 {
+	RP_Kind( RPK_DECAL );
 	const int      mode_was = vid.rendermode;
 	const uint32_t colour_was = rp_2d_colour;
 	const image_t *image_was = rp_tri_image;
@@ -7950,6 +8047,7 @@ void RP_SpriteCorners( const float org[3], const float vu[3], const float vr[3],
 {
 	int32_t s16 = RP_Fix16( scale ), e[4], o[3], u[3], r[3];
 
+	rp_kind_next = RPK_SPRITE;
 	for( int i = 0; i < 4; i++ ) /* down, up, left, right */
 		e[i] = (int32_t)(( (int64_t)RP_Fix16( ext[i] ) * s16 ) >> 16 );
 	for( int j = 0; j < 3; j++ )
@@ -7978,6 +8076,8 @@ void RP_TriVertex( float x, float y, float z, int s, int t )
 /* Kit 78: a beam walked in 16.16 (0), out of the visible set (1) or off the screen (2), counted. */
 void RP_BeamNote( int culled )
 {
+	if( !culled )
+		rp_kind_next = RPK_BEAM;
 	if( culled == 2 )
 		rp_count.beams_off++;
 	else if( culled )
@@ -8032,6 +8132,7 @@ void RP_TriVertexFix( const int32_t p[3], int s, int t )
 /* Draw_Fill: a rectangle in the colour the engine set (CL_FillRGBA's). */
 void RP_EmitFill( int x, int y, int w, int h )
 {
+	RP_Kind( RPK_2D );
 	float u, v;
 
 	if( rp_emit_on != 2 || w <= 0 || h <= 0 )

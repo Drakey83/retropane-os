@@ -654,6 +654,16 @@ static void RP_End( void )
 		Cbuf_AddText( "quit\n" );
 		return;
 	}
+	if( state == 4 )
+	{
+		// R425: the scene table written by ref_rp's next frame (or 2 s)
+		if( Cvar_VariableValue( "rp_partsave" ) != 2.0f && now - asked < 2000000u )
+			return;
+		state = 2;
+		RP_LastShot();
+		Cbuf_AddText( "quit\n" );
+		return;
+	}
 	/* The owner, run 316 ("one or two major hitches"; runs 314 and 316: the
 	   first opening of the menu a frame of 1.8 s, the heap 3 MiB larger
 	   after it): the menu makes its fonts and loads its pictures the first
@@ -1152,6 +1162,9 @@ static void RP_End( void )
 
 	state = 2;
 	fprintf( stderr, "rp-step: 5/5 Ending by itself:|%s.|The engine shuts|down, then back to|the loader.\n", why );
+	/* R425: ref_rp writes each second's heaviest scene by kind (the
+	   both-ways frame below or the frames before the quit) */
+	Cvar_SetValue( "rp_partsave", 1.0f );
 	/* R356 (run 315: the both-ways frame's software pass faulted in
 	   R_RenderFace after the play was over): a played run (-rpplay) ends
 	   without that frame until R356 is fixed, so the owner's play never
@@ -1163,8 +1176,8 @@ static void RP_End( void )
 		state = 3;
 		return;
 	}
-	RP_LastShot();
-	Cbuf_AddText( "quit\n" );
+	asked = now;
+	state = 4;
 }
 
 void Platform_RunEvents( void )
