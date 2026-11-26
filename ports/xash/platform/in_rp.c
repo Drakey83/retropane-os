@@ -998,7 +998,24 @@ static void RP_End( void )
 			else if( RP_Parm( "-rpfloorshot" ))
 				Cbuf_AddText( "sv_cheats 1\ngod\nimpulse 101\nnoclip\nrp_setpos 450 400 -1730 50 -60\n" );
 			else
-			Cbuf_AddText("sv_cheats 1\ngod\nimpulse 101\nnoclip\nrp_setpos 450 400 -1730 10 -60\n" );
+			{
+				/* R428 (run 428c: the fight's own spot sends ~180 model
+				   triangles a frame, its soldiers around and behind):
+				   -rpstart x,y,z,pitch,yaw puts the same fixed fight where
+				   a crowd is in view (run 381a's c2a5f entrance) */
+				char start[64], cmd[128];
+
+				if( Sys_GetParmFromCmdLine( "-rpstart", start ))
+				{
+					for( char *c = start; *c; c++ )
+						if( *c == ',' )
+							*c = ' ';
+				}
+				else
+					Q_strncpy( start, "450 400 -1730 10 -60", sizeof( start ));
+				Q_snprintf( cmd, sizeof( cmd ), "sv_cheats 1\ngod\nimpulse 101\nnoclip\nrp_setpos %s\n", start );
+				Cbuf_AddText( cmd );
+			}
 		}
 		else if( stage == 1 && ms > 4000.0 )
 		{
