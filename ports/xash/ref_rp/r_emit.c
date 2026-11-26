@@ -6619,18 +6619,13 @@ static void RP_KindFrame( uint32_t sky )
 			memcpy( &row[2], rp_kind_w, sizeof( rp_kind_w ));
 		}
 	}
-	/* also every 20 s of play (run 382a: the end drew no frame, so the
-	   table asked for there was never written) */
-	{
-		static uint64_t written;
-		int             ask = rp_partsave && rp_partsave->value == 1.0f;
-
-		if( !ask && ( !written ? now - rp_kind_t0 < 20000000u : now - written < 20000000u ))
-			return;
-		written = now;
-		if( ask )
-			gEngfuncs.Cvar_SetValue( "rp_partsave", 2.0f );
-	}
+	/* only when asked, at the run's end (in_rp.c waits for it: run 389a
+	   wrote its last second). The every-20-s write it replaced cost a
+	   ~405 ms frame each time (run 389a: frames 6560 and 7481, 20 s apart,
+	   the only frames over 50 ms in their windows) */
+	if( !rp_partsave || rp_partsave->value != 1.0f )
+		return;
+	gEngfuncs.Cvar_SetValue( "rp_partsave", 2.0f );
 	{
 		FILE *f = fopen( "/rp-xash/scene-parts.txt", "w" );
 
