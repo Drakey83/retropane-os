@@ -3343,21 +3343,32 @@ fn rows_stored_from_a_column_land_there_and_nowhere_else() {
     let t = ring(&mut g.pool).unwrap();
     let texel = |g: &Rig, x: u32, y: u32| g.mem.load((t.at + 4 * twiddle(x, y)) as usize).unwrap();
     for (x, y) in [(440, 6), (447, 6), (469, 8), (443, 3)] {
-        g.mem.store((t.at + 4 * twiddle(x, y)) as usize, &[0x1234_5678]);
+        g.mem
+            .store((t.at + 4 * twiddle(x, y)) as usize, &[0x1234_5678]);
     }
     let (w, stride) = (26u32, 480usize);
     let strip: Vec<u32> = (0..5 * stride as u32).map(|i| 0x8000_0000 | i).collect();
     assert!(store_rows(&mut g.mem, &t, (443, 4), &strip, (w, stride, 5)));
     for k in 0..5u32 {
         for x in 0..w {
-            assert_eq!(texel(&g, 443 + x, 4 + k), 0x8000_0000 | (k * stride as u32 + x), "row {k} x {x}");
+            assert_eq!(
+                texel(&g, 443 + x, 4 + k),
+                0x8000_0000 | (k * stride as u32 + x),
+                "row {k} x {x}"
+            );
         }
     }
     assert_eq!(texel(&g, 440, 6), 0x1234_5678, "left of the box");
     assert_eq!(texel(&g, 469, 8), 0x1234_5678, "right of it");
     assert_eq!(texel(&g, 443, 3), 0x1234_5678, "above it");
     // Past the side: refused, nothing written.
-    assert!(!store_rows(&mut g.mem, &t, (500, 0), &strip, (13, stride, 1)));
+    assert!(!store_rows(
+        &mut g.mem,
+        &t,
+        (500, 0),
+        &strip,
+        (13, stride, 1)
+    ));
 }
 
 #[test]

@@ -27,10 +27,16 @@ pub struct Step {
 /// The packed recording.
 pub static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/replay.bin"));
 
-/// The steps of a packed recording, in order.
+/// The steps of a packed recording, in order: 7 bytes each, little-endian,
+/// the wait in 16 bits, then x, y and z1 in 12 bits each (the build
+/// script's `pack_replay`).
 pub fn steps(data: &'static [u8]) -> impl Iterator<Item = Step> {
-    data.as_chunks::<8>().0.iter().map(|c| {
-        let v = |i: usize| u16::from_le_bytes([c[2 * i], c[2 * i + 1]]);
+    data.as_chunks::<7>().0.iter().map(|c| {
+        let word = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], 0]);
+        let v = |i: usize| match i {
+            0 => word as u16,
+            _ => (word >> (4 + 12 * i)) as u16 & 0xFFF,
+        };
         Step {
             wait_ms: v(0),
             sample: (v(3) != 0).then(|| Sample {
@@ -106,7 +112,7 @@ mod tests {
     #[test]
     fn the_packed_recording_is_the_text() {
         let got: Vec<Step> = steps(DATA).collect();
-        assert_eq!(DATA.len() % 8, 0, "no stray bytes");
+        assert_eq!(DATA.len() % 7, 0, "no stray bytes");
         assert_eq!(got, expected());
         // Every recorded sample is in it, in order.
         let kept: Vec<Option<Sample>> = got

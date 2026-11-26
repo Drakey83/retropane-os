@@ -3000,7 +3000,11 @@ mod moving {
             let want = reference(&f, &back);
             assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
             let st = r.g.compose_stats().unwrap();
-            assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "frame {n}: {st:?}");
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
             let got = r.scene_32();
             // At 32 bits: the reference within 2, as the rows' own guard,
             // but where the overlay's text blends over the rows: two of the
@@ -3010,7 +3014,11 @@ mod moving {
                 for x in 0..480u32 {
                     let g = got[(y * 480 + x) as usize];
                     let w = want[((y + 104) * 480 + x) as usize];
-                    assert!(near(g, w, 4), "frame {n} ({x}, {}): {g:08x} vs {w:08x}", y + 104);
+                    assert!(
+                        near(g, w, 4),
+                        "frame {n} ({x}, {}): {g:08x} vs {w:08x}",
+                        y + 104
+                    );
                     if !near(g, w, 2) {
                         assert!(x >= 440, "frame {n} ({x}, {}): off the strip", y + 104);
                         over2 += 1;

@@ -482,12 +482,23 @@ const REPLAY_END_MS: u32 = 73_534;
 /// pace), then x, y and z1 (z1 0: no pressure). Where the pen lifted with
 /// no line saying so, a no-pressure sample is added, as the image's loop
 /// would have read one; and at the end.
+///
+/// Each step is 7 bytes, little-endian: the wait in 16 bits (the look
+/// check's first tap waits 12 s), then x, y and z1 in 12 bits each (the
+/// panel's converter reads 12 bits). Fixed 8-byte records put the replay+profile image 172 B over
+/// its area (2026-11-25); delta records were smaller still but their reader
+/// cost the main loop more code than they saved, where a fixed record keeps
+/// the reader the same shape.
 fn pack_replay(text: &str, end_ms: u32, gap_max_ms: u32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut push = |wait: u32, x: u16, y: u16, z1: u16| {
-        for v in [wait as u16, x, y, z1] {
-            out.extend_from_slice(&v.to_le_bytes());
+        let wait = u16::try_from(wait).expect("a replay step's wait over 65,535 ms");
+        let mut word = u64::from(wait);
+        for (i, v) in [x, y, z1].into_iter().enumerate() {
+            assert!(v < 1 << 12, "a replay sample's field over 12 bits: {v}");
+            word |= u64::from(v) << (16 + 12 * i);
         }
+        out.extend_from_slice(&word.to_le_bytes()[..7]);
     };
     let mut prev: Option<(u32, bool)> = None; // (ms, pressure)
     for line in text.lines().filter(|l| l.starts_with("R ")) {

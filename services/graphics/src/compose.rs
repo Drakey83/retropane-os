@@ -789,12 +789,21 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // Tiles under the overlay are never left alone as bare (R420).
         if let Some((_, b)) = over.tex {
             let cols_mask = ((1u64 << (b.w / 8)) - 1) << (b.x / 8);
-            for row in bare.iter_mut().skip(usize::from(b.y / 16)).take(usize::from(b.h / 16)) {
+            for row in bare
+                .iter_mut()
+                .skip(usize::from(b.y / 16))
+                .take(usize::from(b.h / 16))
+            {
                 *row &= !cols_mask;
             }
         }
         if let Some(r) = over.redo {
-            s.r.invalidate(i32::from(r.x), i32::from(r.y), i32::from(r.w), i32::from(r.h));
+            s.r.invalidate(
+                i32::from(r.x),
+                i32::from(r.y),
+                i32::from(r.w),
+                i32::from(r.h),
+            );
         }
         for k in marked.iter() {
             let (tx, ty) = (k as u32 % cols, k / cols as usize);
