@@ -114,9 +114,12 @@ static int32_t rp_near16 = 65536 /* RP_ONE16 */;
    world ours, the weapon in the hands Half-Life's 4. */
 #define RP_VIEWMODEL_NEAR16 ( 4 * 65536 )
 static int32_t rp_near16_world;
+/* R425's check (-rphalfmodels): the weapon in the hands drawing now */
+static int rp_vm_on, rp_half_models;
 
 void RP_ViewModelNear( int on )
 {
+	rp_vm_on = on;
 	if( on )
 	{
 		rp_near16_world = rp_near16;
@@ -293,6 +296,11 @@ void RP_EmitInit( void )
 	rp_mip = gEngfuncs.Cvar_Get( "rp_mip", "-1", 0, "ref_rp: -1 each face's mip level from its nearest corner (the software renderer's); 0-3 every face at that level (R297's proof)" );
 	if( gEngfuncs.Sys_CheckParm( "-rpz7" ))
 		rp_noz = 0; /* the control: seven-word corners */
+	/* R425's check (run 381a: ~2.4 ms of render a 1,000 model words, the
+	   world's ~0): every other triangle of every model but the weapon in
+	   the hands left out, a test of the cost only (the models show holes) */
+	if( gEngfuncs.Sys_CheckParm( "-rphalfmodels" ))
+		rp_half_models = 1;
 	if( gEngfuncs.Sys_CheckParm( "-rphwcull1" ))
 		rp_hwcull = 1u << 18;
 	if( gEngfuncs.Sys_CheckParm( "-rphwcull2" ))
@@ -5873,6 +5881,10 @@ static void RP_StudioClipCmd( int fan, int n, uint32_t ( *c )[RP_VERTEX_WORDS],
 		else if( i + 2 < tris && state[i + 1] == RP_TRI_BACK && state[i + 2] == RP_TRI_KEEP )
 			state[i] = state[i + 1] = RP_TRI_KEEP;
 	}
+	if( rp_half_models && !rp_vm_on )
+		for( int i = 1; i < tris; i += 2 )
+			if( state[i] == RP_TRI_KEEP )
+				state[i] = RP_TRI_BACK;
 	/* kit 68: texels and colours only for the corners of what is sent */
 	uint16_t lazy = rp_lz.on ? rp_lz.gen : 0;
 
@@ -6470,11 +6482,21 @@ static void RP_KindFrame( uint32_t sky )
 			memcpy( &row[2], rp_kind_w, sizeof( rp_kind_w ));
 		}
 	}
-	if( rp_partsave && rp_partsave->value == 1.0f )
+	/* also every 20 s of play (run 382a: the end drew no frame, so the
+	   table asked for there was never written) */
+	{
+		static uint64_t written;
+		int             ask = rp_partsave && rp_partsave->value == 1.0f;
+
+		if( !ask && ( !written ? now - rp_kind_t0 < 20000000u : now - written < 20000000u ))
+			return;
+		written = now;
+		if( ask )
+			gEngfuncs.Cvar_SetValue( "rp_partsave", 2.0f );
+	}
 	{
 		FILE *f = fopen( "/rp-xash/scene-parts.txt", "w" );
 
-		gEngfuncs.Cvar_SetValue( "rp_partsave", 2.0f );
 		if( !f )
 			return;
 		fprintf( f, "# R425: each second's heaviest scene, words by kind (second since the first frame, frames that second, words)" );
@@ -6493,7 +6515,6 @@ static void RP_KindFrame( uint32_t sky )
 			fprintf( f, "\n" );
 		}
 		fclose( f );
-		fprintf( stderr, "rp-emit: R425: each second's heaviest scene by kind written to /rp-xash/scene-parts.txt\n" );
 	}
 }
 
