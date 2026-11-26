@@ -162,6 +162,8 @@ static struct
 	uint32_t meshes, meshes_skipped, strips, fans, cmds_near, cmds_skipped, wraps; /* step 4a */
 	uint32_t near_cut, near_gone; /* R299: model triangles cut at the near plane, wholly behind it */
 	uint32_t culled; /* the models' triangles facing away or off the screen, not sent */
+	uint32_t halved; /* R428: of them, the ones -rphalfmodels left out (its proof it acts) */
+	uint32_t half_vm; /* R428: the ones it would have left out but for the weapon-in-the-hands flag */
 	uint32_t mipswitch; /* R297: faces drawn at a mip level other than their place's */
 	uint32_t blended; /* step 4c: meshes drawn blended */
 	uint32_t dlit, dlit_kib; /* R305: faces relit a frame for a dynamic light (never waiting) */
@@ -479,8 +481,8 @@ static void RP_EmitReport( void )
 			rp_mip_force, rp_count.mipswitch / f, RP_AtlasFill(), rp_count.oldplace / f, rp_count.unjams, rp_count.coarser / f, rp_count.deferred / f,
 			rp_count.dlit / f, rp_count.dlit_kib / f );
 	if( rp_emit_on == 2 )
-		fprintf( stderr, "rp-emit: culling (rp_cull %d): %u model triangles a frame not sent (facing away or off the screen); kit 116: %u commands a frame sent whole for the TA to cull (field %u)\n",
-			rp_cull_on, rp_count.culled / f, rp_count.hwcull / f, rp_hwcull >> 18 );
+		fprintf( stderr, "rp-emit: culling (rp_cull %d): %u model triangles a frame not sent (facing away or off the screen; %u of them by -rphalfmodels, %s, %u more passed by under the weapon's flag); kit 116: %u commands a frame sent whole for the TA to cull (field %u)\n",
+			rp_cull_on, rp_count.culled / f, rp_count.halved / f, rp_half_models ? "on" : "off", rp_count.half_vm / f, rp_count.hwcull / f, rp_hwcull >> 18 );
 	if( rp_emit_on == 2 && rp_chip > 0 && rp_holes->value != 0.0f )
 		RP_HoleCheck();
 	if( rp_emit_on == 2 )
@@ -6021,7 +6023,16 @@ static void RP_StudioClipCmd( int fan, int n, uint32_t ( *c )[RP_VERTEX_WORDS],
 	if( rp_half_models && !rp_vm_on )
 		for( int i = 1; i < tris; i += 2 )
 			if( state[i] == RP_TRI_KEEP )
+			{
 				state[i] = RP_TRI_BACK;
+				rp_count.halved++;
+			}
+	/* R428's trace (run 428b: the switch dropped ~16 a frame in the fight,
+	   331 in the emulator's walk, which has no weapon): those it passed by
+	   because the weapon-in-the-hands flag was set */
+	if( rp_half_models && rp_vm_on )
+		for( int i = 1; i < tris; i += 2 )
+			rp_count.half_vm += state[i] == RP_TRI_KEEP;
 	/* kit 68: texels and colours only for the corners of what is sent */
 	uint16_t lazy = rp_lz.on ? rp_lz.gen : 0;
 
