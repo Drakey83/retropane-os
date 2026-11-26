@@ -94,6 +94,14 @@ pub const fn corner_words_in(w: u32, two: bool) -> usize {
 /// (`rp_drv_mbx3d::tex`: ARGB1555, RGB565, ARGB4444, RGB332).
 const FORMATS_16: [u32; 4] = [0, 2, 4, 6];
 
+/// TEX0's PVRTC 4 bpp format (run T13 on the X51v: drawn right; R425's
+/// walls, compressed on the PC).
+const FORMAT_PVRTC4: u32 = 28;
+
+/// The fewest bytes a PVRTC level is counted at: 2 x 2 blocks of 8 bytes,
+/// the least the chip's bilinear blend between blocks may read.
+const PVRTC_FLOOR: u32 = 32;
+
 /// The 2700G as the runner gives it to a program.
 pub trait Screen {
     /// Takes the screen; what [`Gfx`] the program gets.
@@ -187,18 +195,35 @@ pub enum Why {
 }
 
 /// The bytes of the texture a state block names, and where it starts, from
-/// its TEX0 and TEX1 words: `None` for a format not taken.
+/// its TEX0 and TEX1 words: `None` for a format not taken. The whole mip
+/// chain is counted: TEX0 bits 12-9 are its highest level's index, each
+/// level after the larger one (emulator.md "Mipmaps (version 25)"), a 16-bit
+/// level its texels exactly (as ref_rp's chains are laid out), a PVRTC one at
+/// least [`PVRTC_FLOOR`] bytes (R425: run 390a's chains of PVRTC
+/// walls were refused whole frames, since only 16-bit was taken, and the
+/// chains past a texture's base were never counted at all).
 #[must_use]
 pub fn texture(tex0: u32, tex1: u32) -> Option<(u32, u32)> {
     let format = (tex0 >> 13) & 0x1F;
-    if !FORMATS_16.contains(&format) {
+    // bytes a texel as a fraction (16-bit 2/1, PVRTC 4 bpp 1/2) and the
+    // fewest bytes a level
+    let (num, den, floor) = if FORMATS_16.contains(&format) {
+        (2u32, 1u32, 2u32)
+    } else if format == FORMAT_PVRTC4 {
+        (1, 2, PVRTC_FLOOR)
+    } else {
         return None;
-    }
+    };
     let (cu, cv) = ((tex0 >> 24) & 15, (tex0 >> 20) & 15);
     if cu > 8 || cv > 8 {
         return None;
     }
-    let bytes = (8u32 << cu) * (8u32 << cv) * 2;
+    let top = (tex0 >> 9) & 15;
+    let mut bytes = 0u32;
+    for k in 0..=top {
+        let (w, h) = (((8u32 << cu) >> k).max(1), ((8u32 << cv) >> k).max(1));
+        bytes += (w * h * num / den).max(floor);
+    }
     Some(((tex1 & 0x01FF_FFFF) << 7, bytes))
 }
 
@@ -677,11 +702,34 @@ mod tests {
         assert_eq!(texture(t0(0, 0, 2), 0x0E00_0001), Some((0x80, 128)));
         assert_eq!(texture(t0(6, 6, 2), 0), Some((0, 512 * 512 * 2)));
         assert_eq!(texture(t0(7, 3, 4), 0), Some((0, 1024 * 64 * 2)));
-        // 32-bit and compressed texels are not taken yet, nor a side past
+        // 32-bit and PVRTC 2 bpp texels are not taken, nor a side past
         // 2,048.
         assert_eq!(texture(t0(3, 3, 12), 0), None);
-        assert_eq!(texture(t0(3, 3, 28), 0), None);
+        assert_eq!(texture(t0(3, 3, 16), 0), None);
         assert_eq!(texture(t0(9, 3, 2), 0), None);
+        // PVRTC 4 bpp: half a byte a texel (R425's walls, run 390a).
+        assert_eq!(texture(t0(4, 4, 28), 0), Some((0, 128 * 128 / 2)));
+        assert_eq!(texture(t0(0, 0, 28), 0), Some((0, 32)));
+    }
+
+    #[test]
+    fn a_mip_chain_is_counted_whole() {
+        let t0 = |cu: u32, cv: u32, f: u32, top: u32| {
+            0xA000_0000 | cu << 24 | cv << 20 | f << 13 | top << 9
+        };
+        // R425's 128 x 128 PVRTC wall down to 8 x 8: 5 levels, as pack.py writes
+        assert_eq!(
+            texture(t0(4, 4, 28, 4), 0),
+            Some((0, 8192 + 2048 + 512 + 128 + 32))
+        );
+        // a 16-bit 64 x 32 chain to 1 x 1: every level's texels exactly
+        let mut want = 0;
+        for k in 0..=6u32 {
+            want += (64u32 >> k).max(1) * (32u32 >> k).max(1) * 2;
+        }
+        assert_eq!(texture(t0(3, 2, 2, 6), 0), Some((0, want)));
+        // the highest index past the sides is still bounded, never wraps
+        assert!(texture(t0(8, 8, 2, 15), 0).unwrap().1 < 2_048 * 2_048 * 2 * 2);
     }
 
     #[test]
