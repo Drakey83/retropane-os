@@ -145,3 +145,31 @@ one emulator pass answered both. The counts decided the rest:
 Next: the owner's crowd play with these on (run 430a), against 428k's
 24.5 fps on average and 16-22 fps in the crowd.
 
+## Run 430a (2026-11-27, the owner's crowd play with levers 1 and 4, 5% volume)
+
+`local/half-life/run430a/` (card log, samples, profile).
+
+| Run | Whole run | Crowd blocks (250 frames) | Slow frames (50 ms+) | Trace functions' own share of a slow frame |
+|---|---|---|---|---|
+| 428f (before R428 and R430) | 24.8 fps (1,750 frames) | 16.1-21.0 fps | 822, 71 ms on average | 12.3% |
+| 428k (levels on) | 24.5 fps (5,750) | 16.1-21.8 fps | | |
+| **430a (levels, box test, autoaim)** | **24.8 fps (5,750)** | **15.8-21.4 fps** | **852, 68 ms on average** | **12.0%** |
+
+**What it means:**
+
+- On the X51v the box test skipped 88-95% of the movement traces' entity
+  tests (79 of 89 to 599 of 627 a frame), with 0 differences.
+- But the movement traces were the smaller part: `RP_HullCheckQ` went
+  from 2.3% to 1.8% of a slow frame and the server's float compares
+  (autoaim) from 0.5% to 0.1%, about 0.8% in all. That is under 1 ms of
+  a 68 ms frame, within the play-to-play noise of the fps.
+- What's left is the **server's monster traces**, which the box test
+  doesn't reach: `RP_TraceContents` 1.7% (point contents: a monster's
+  ground and water checks), `SV_ClipToEntity` 1.3%, `SV_Physics` 1.3%,
+  `SV_WaterLinks` 0.8%, autoaim's own loop 1.4%, and the hull walk's
+  float helpers.
+
+Results for the owner's ruling: the next trace lever is the server side
+(each monster's moves and checks a frame, `SV_Move` and its point tests),
+or the next crowd cost (the models' bones and lighting).
+
