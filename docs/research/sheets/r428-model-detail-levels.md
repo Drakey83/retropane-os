@@ -247,3 +247,22 @@ reached the game in its 4 minutes (no `in_rp` line, where 428f has them),
 so the player stayed at the start spot: 9,750 frames at 42.3 fps, the
 slowest 44 ms, no level used. Not a crowd result; the crowd play is to be
 run again with the steps given first.
+
+**Run 428k (2026-11-27, the owner's crowd play with levels on, the steps
+given first):** 5,750 frames in 234 seconds, 24.5 fps on average (428f:
+24.8 over its 1,750 frames). In the crowd the 250-frame blocks ran
+16.1-21.8 fps (428f: 16.1-21.0). Each play differs, so this is not like
+for like, but there is no gain to see.
+
+The levels' own counters say why: of the 2-12 model parts drawn a frame,
+at most 1 was drawn at a level. The rest were too near, or belonged to
+models under 150 triangles, which have no levels. Enemies did stand far
+away (up to 1,639 units, about 136 ft), so the pick worked; Half-Life's
+models are too light for levels to remove much. The crowd's cost is per
+enemy on the CPU (428f's profile: drawing and lighting 16%, traces and
+physics 11%, float helpers 21%), not triangles.
+
+Results for the owner's ruling: keep the levels (they cost nothing in
+play now, and 245 KiB a map) or take them out; and which crowd lever is
+next: R430's traces, or the far enemies' bones and lighting done less
+often.
