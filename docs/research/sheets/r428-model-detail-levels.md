@@ -19,6 +19,24 @@ yet**; this sheet is the plan put to him, after the check below.
   of every model but the weapon in the hands (the models show holes: a
   test of the cost only). The check below answers it.
 
+## Measured since (2026-11-26, runs 428a-428e)
+
+- `-rphalfmodels` works (it now counts what it drops: 331 a frame in the
+  emulator's walk), but the scripted fight sends only ~180 model
+  triangles a frame from its own spot (run 428c), and the crowd did not
+  come to run 381a's start spot either (run 428d): A/B by halving there
+  measures nothing.
+- **The cost of a model word, measured directly** (runs 428d and 428e:
+  the same fixed fight, normal culling against `+rp_cull 0`, every model
+  triangle sent): ~22,500 more model words a frame cost ~6 ms, **~0.27
+  ms a 1,000 words**, both halves of the fight. Run 381a's ~2.4 ms was a
+  correlation: its slow seconds had something else as well.
+- So the detail levels below would save ~2.7 ms a frame on a
+  20,000-word crowd (~8% at 30 fps), plus the CPU's per-vertex work the
+  cull test does not reach. **Owner's ruling asked:** build them for that,
+  or first sample the CPU in his own crowd play to find what made 381a's
+  100-220 ms seconds.
+
 ## The check (one kit, two hands-free runs, ~4 min each with the load)
 
 | Run | Line | Answers |
