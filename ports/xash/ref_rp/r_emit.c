@@ -5639,7 +5639,11 @@ typedef struct
 	uint32_t key, at, bytes, r0; /* key: RP_LodShapeKey of the model the PC measured */
 } rp_lod_ent_t;
 
-#define RP_LOD_CACHE 48
+/* a map's studio models, each a slot (with levels or not): run 428g read
+   a model's levels at its first draw, mid-fight, and that frame took
+   173 ms against 89 without levels; RP_LodPreload reads them all as the
+   map loads, so the cache holds a whole map (52 bytes a slot) */
+#define RP_LOD_CACHE 256
 static FILE         *rp_lod_file;
 static rp_lod_ent_t *rp_lod_idx;
 static int           rp_lod_tried;
@@ -5653,6 +5657,14 @@ static struct
 	uint8_t     part_ok[32]; /* 0 not checked yet, 1 good, 2 refused */
 } rp_lod_c[RP_LOD_CACHE];
 static int rp_lod_used;
+
+static void RP_LodForget( void )
+{
+	for( int i = 0; i < rp_lod_used; i++ )
+		free( rp_lod_c[i].chunk );
+	rp_lod_used = 0;
+	rp_lod_counts[7] = 0;
+}
 
 static void RP_LodOpen( void )
 {
@@ -5789,10 +5801,10 @@ static int RP_LodModel( const studiohdr_t *hdr, const model_t *mod )
 			return i;
 	if( rp_lod_used == RP_LOD_CACHE )
 	{
-		/* a new map's models: begin again (each chunk a few KiB) */
-		for( int i = 0; i < rp_lod_used; i++ )
-			free( rp_lod_c[i].chunk );
-		rp_lod_used = 0;
+		/* more studio models than a map's slots: begin again (each chunk
+		   a few KiB; read again at its next draw) */
+		fprintf( stderr, "rp-emit: R428: more than %d studio models: the levels' cache begun again\n", RP_LOD_CACHE );
+		RP_LodForget( );
 	}
 	slot = rp_lod_used++;
 	memset( &rp_lod_c[slot], 0, sizeof( rp_lod_c[slot] ));
@@ -5841,8 +5853,35 @@ static int RP_LodModel( const studiohdr_t *hdr, const model_t *mod )
 		else
 			lo = mid + 1;
 	}
-	fprintf( stderr, "rp-emit: R428: %s has no levels on the card (too few triangles or not packed): drawn whole\n", key );
-	return slot;
+	return slot; /* no levels on the card (under 150 triangles or not packed): drawn whole */
+}
+
+/* At a new map: the old map's chunks freed, and every studio model the map
+   has precached looked up and its levels read from the card now, while the
+   map loads, not at its first draw in play (run 428g). */
+static void RP_LodPreload( void )
+{
+	uint32_t t0 = (uint32_t)rp_time_us( ), models = 0, bytes = 0;
+
+	RP_LodForget( );
+	if( !rp_emit || rp_emit->value != 2.0f )
+		return;
+	for( int i = 1; i < gp_cl->nummodels; i++ )
+	{
+		model_t     *m = gp_cl->models[i];
+		studiohdr_t *h;
+		int          slot;
+
+		if( !m || m->type != mod_studio || !( h = gEngfuncs.Mod_Extradata( mod_studio, m )))
+			continue;
+		models++;
+		slot = RP_LodModel( h, m );
+		if( slot >= 0 )
+			bytes += rp_lod_c[slot].bytes;
+	}
+	if( rp_lod_n )
+		fprintf( stderr, "rp-emit: R428: the new map's %u studio models: %u with levels read (%u KiB) in %u us\n",
+			models, rp_lod_counts[7], bytes >> 10, (uint32_t)rp_time_us( ) - t0 );
 }
 
 /* One stream inside the chunk, every corner inside the part. */
@@ -7291,6 +7330,7 @@ void RP_EmitNewMap( void )
 		RP_WorldTables( );
 	rp_map_frames = 0;
 	fprintf( stderr, "rp-emit: new map: per-map state reset, tables in %u us\n", (uint32_t)( rp_time_us( ) - t0 ));
+	RP_LodPreload( ); /* R428: the map's models' levels read now, not mid-play */
 	{
 		/* R310 (a map change out of memory after three): the C heap at each
 		   new map, used and free in holes, to tell a leak (used grows) from

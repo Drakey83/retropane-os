@@ -158,6 +158,41 @@ A with levels on, B with `-rpnomodellod`. Then the owner's crowd play from
 381a's start (as run 428f) with levels on, for the crowd's slow frames
 against 428f's 16-21 fps.
 
+**Runs 428g and 428h (2026-11-27, the X51v, one kit, hands-free):** run
+428d's fight at its start spot. A had the levels on (428g); B had
+`-rpnomodellod` (428h).
+
+| Run | Frames 1-250 | Frames 251-500 | Slowest frame | Levels |
+|---|---|---|---|---|
+| 428d (2026-11-26, before R428) | 7,592 ms (32.9 fps) | 6,464 ms | | |
+| 428g, A: levels on | 7,718 ms (32.3 fps) | 6,491 ms (38.5 fps) | frame 101: 173 ms | 3 parts a frame, all whole (the farthest 158 units from its nearest point, its first level from 1,250); 6 models' levels read |
+| 428h, B: `-rpnomodellod` | 7,610 ms (32.8 fps) | 6,480 ms (38.5 fps) | frame 101: 89 ms | |
+
+**What it means:**
+
+- At this spot no level is used. The enemies stand within about 160
+  units (13 ft), and the alien slave's first level starts at about
+  100 ft, so the device picks whole models, as the emulator did.
+- A ran 108 ms slower over frames 1-250, and frame 101 accounts for 84
+  ms of it (173 ms against 89). Frame 101 is when a new model first
+  draws: A read that model's levels from the card in the middle of the
+  fight. The other 249 frames differ by about 0.1 ms a frame, within
+  run-to-run noise.
+- Frames 251-500 are the same within 11 ms.
+
+**Fixed:** `RP_LodPreload` reads every precached studio model's levels
+at the new map, while the map loads. The cache now holds a whole map
+(256 slots, 13 KiB), and each map frees the last map's chunks.
+
+- Emulator, c1a0: all 74 studio models looked up during the load; 20
+  models' levels read (238 KiB of heap) in 192 ms of emulated time.
+- The same picks as before (4 parts a frame at levels 1-2), 0 refused,
+  `emu-xash-kit OK`.
+
+Next: run A again on the X51v with the fix, against B's 7,610 ms. The
+saving itself needs a crowd farther away than the fight's spot: the
+owner's crowd play from 381a's start, as run 428f.
+
 ## The check (one kit, two hands-free runs, ~4 min each with the load)
 
 | Run | Line | Answers |
