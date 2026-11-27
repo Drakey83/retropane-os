@@ -103,10 +103,13 @@ pub fn args() -> String {
 }
 
 /// The owner, 2026-11-23: "lower the volume on all of these test you keep
-/// running to 5%": a test kit (any line without `-rpplay`, the owner's
-/// play) sets the codec's level (`-rpvol`, the runner: the hardware volume,
-/// nothing the CPU does changes) to [`TEST_LEVEL`], unless the line names a
-/// level.
+/// running to 5%": every kit sets the codec's level (`-rpvol`, the
+/// runner: the hardware volume, nothing the CPU does changes) to
+/// [`TEST_LEVEL`], unless the line names a level. A played test (`-rpplay`)
+/// is quiet too: the owner, 2026-11-27, "why does it have to be full
+/// volume, i asked for 5% volume" (a crowd play built at full volume
+/// because `-rpplay` once meant his listening kit). A listening kit names
+/// its own `-rpvol`.
 /// 5% of full amplitude: the codec's audio taper makes level `l` an
 /// amplitude of `(l / 100)^2`, so 22 is 4.8% (-26 dB). Level 5 (-49 dB, the
 /// first try) was silent on the X51v's speaker: the owner, "i said 5% not
@@ -115,7 +118,7 @@ pub const TEST_LEVEL: u32 = 22;
 
 fn quiet_tests(line: String) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.contains(&"-rpplay") || words.contains(&"-rpvol") {
+    if words.contains(&"-rpvol") {
         line
     } else {
         format!("{line} -rpvol {TEST_LEVEL}")
@@ -1039,13 +1042,13 @@ engine c
         assert!(args_fit("+map c1a0 -rpfps").is_ok());
     }
 
-    /// The owner, 2026-11-23: test kits run at 5%, the play kit at the
-    /// runner's own level, a named level kept.
+    /// The owner, 2026-11-23 and 2026-11-27: every kit runs at 5%, played
+    /// tests too; only a named level is kept.
     #[test]
-    fn test_kits_are_quiet_and_the_play_kit_is_not() {
+    fn every_kit_is_quiet_unless_it_names_a_level() {
         assert!(quiet_tests(base_for_test()).ends_with(" -rpvol 22"));
         let play = with_extra(base_for_test(), Some("+rp_emit 2 -rpplay"));
-        assert_eq!(quiet_tests(play.clone()), play);
+        assert!(quiet_tests(play).ends_with(" -rpplay -rpvol 22"));
         let named = with_extra(base_for_test(), Some("-rpvol 40"));
         assert_eq!(quiet_tests(named.clone()), named);
     }
