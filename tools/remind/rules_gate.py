@@ -71,7 +71,10 @@ LINE = re.compile(r"Iterate:\s*(.*)", re.S)
 ATTRIBUTION = re.compile(r"co-authored-by|generated with", re.I)
 ADR_CITED = re.compile(r"ADR-0*(\d{1,4})\b")
 GIT_C = re.compile(r"(?:^|[;&|(]\s*|\s)git\s+-C\s+(\"[^\"]*\"|'[^']*'|\S+)")
-CD = re.compile(r"(?:^|[;&|(]\s*)cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+# a cd at the start, or after ; & | ( or a new line (a heredoc ends with
+# one: 2026-11-27 a cd on the line after a heredoc was missed, the folder
+# came out C:\ and the gate failed instead of judging the commit)
+CD = re.compile(r"(?:^|[;&|(\n]\s*)cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
 # The repository the command being judged acts in (set by `hook`).
 REPO = ROOT
 ASKS_FOR_SPAWN = re.compile(
@@ -738,6 +741,8 @@ def self_test():
         ("cd a && cd b && git commit -m x", "C:/r", "C:/r/a/b"),
         ("git push origin x && cd /c/elsewhere", "C:/r", "C:/r"),
         ("cd /c/w && git -C ../v commit -m x", "C:/r", "C:/v"),
+        ("x <<E\ny\nE\ncd a && echo; cd .. ; git commit -m x", "C:/r", "C:/r"),
+        ("python - <<E\nE\ncd /c/w\ngit push", "C:/r", "C:/w"),
         ("git push", None, ROOT),
     ]
     for cmd, cwd, want in dirs:
