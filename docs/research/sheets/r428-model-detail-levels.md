@@ -241,3 +241,9 @@ that measures the error, before any device code is written.
    model, and the mock-up pictures to the owner.
 3. On his go: the card file in the kit, the per-frame pick in ref_rp, and
    a fight run with and without (`-rpnomodellod`).
+
+**Run 428j (2026-11-27, 428f's play line with levels on):** no button
+reached the game in its 4 minutes (no `in_rp` line, where 428f has them),
+so the player stayed at the start spot: 9,750 frames at 42.3 fps, the
+slowest 44 ms, no level used. Not a crowd result; the crowd play is to be
+run again with the steps given first.
