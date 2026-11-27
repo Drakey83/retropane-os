@@ -187,6 +187,16 @@ static struct
 	uint32_t coplanar; /* R352 after run 333: brush entities' faces in a world face's plane, drawn just behind it */
 	uint64_t upload_us;
 } rp_count;
+/* R428 (RP_StudioLod): the card's models with detail levels; parts a frame
+   at levels 1-4+, drawn whole (too near), whole (no level for the part),
+   refused; the models' chunks read */
+static uint32_t rp_lod_n, rp_lod_counts[8];
+/* the farthest part picked since the report: its depth to its nearest
+   point and the depth its first level needs (whole units) */
+static int32_t rp_lod_far = -1, rp_lod_far_need;
+/* -rplodcoarse (a check, not play): every part at its coarsest level, at
+   any distance, so a run near the enemies still draws every level */
+static int rp_lod_coarse;
 static uint32_t rp_skins_total; /* step 4a: skins written since the start */
 static uint32_t rp_pvr_n, rp_pvr_placed, rp_pvr_kib, rp_pvr_missed; /* R425: the card's PVRTC textures and their use */
 
@@ -483,6 +493,17 @@ static void RP_EmitReport( void )
 	if( rp_emit_on == 2 )
 		fprintf( stderr, "rp-emit: culling (rp_cull %d): %u model triangles a frame not sent (facing away or off the screen; %u of them by -rphalfmodels, %s, %u more passed by under the weapon's flag); kit 116: %u commands a frame sent whole for the TA to cull (field %u)\n",
 			rp_cull_on, rp_count.culled / f, rp_count.halved / f, rp_half_models ? "on" : "off", rp_count.half_vm / f, rp_count.hwcull / f, rp_hwcull >> 18 );
+	if( rp_emit_on == 2 && rp_lod_n )
+	{
+		fprintf( stderr, "rp-emit: R428 detail levels: model parts a frame at level 1 %u, 2 %u, 3 %u, 4+ %u; whole %u (too near), %u (no level for the part), %u (refused); %u models' levels read\n",
+			rp_lod_counts[0] / f, rp_lod_counts[1] / f, rp_lod_counts[2] / f, rp_lod_counts[3] / f, rp_lod_counts[4] / f,
+			rp_lod_counts[5] / f, rp_lod_counts[6] / f, rp_lod_counts[7] );
+		if( rp_lod_far >= 0 )
+			fprintf( stderr, "rp-emit: R428: the farthest part %d units from its nearest point, its first level from %d\n", rp_lod_far, rp_lod_far_need );
+		for( int i = 0; i < 7; i++ )
+			rp_lod_counts[i] = 0;
+		rp_lod_far = -1;
+	}
 	if( rp_emit_on == 2 && rp_chip > 0 && rp_holes->value != 0.0f )
 		RP_HoleCheck();
 	if( rp_emit_on == 2 )
@@ -5586,6 +5607,360 @@ static uint32_t rp_vert_alpha = 0xFF000000u;
 void RP_StudioMeshFlags( int flags )
 {
 	rp_mesh_flags = flags;
+}
+
+/*
+R428 (the owner, 2026-11-25: "the model fix for when there are bunch of
+bad guys on the screen all at once"; 2026-11-26: "Yes, build it"): each
+model part's detail levels, made on the PC (tools/mdllod: half-edge
+collapses within a bone, ordered and measured by their error over poses
+from every sequence, the texture's shift counted) and kept on the card in
+/rp-xash/mdl-lod.bin, each level's meshes as new strips in the game's own
+command form. Rule 0: GoldSrc draws one mesh at every distance; Source's
+textbook levels switch at distances an artist tunes (a pop each); ours
+picks a frame and a part the coarsest level whose measured error is
+under half a pixel at the part's nearest depth: no pop, no tuning, the
+outline can't move a pixel. The pick is integers only: the depth from
+rp_view's rows (2.30) and eye (16.16), a level taken while that depth is
+over 2 x error x the view's pixels a unit at depth 1 (xscale), each
+level's error and the part's radius read once as 16.16. A level replaces
+only the mesh's commands; its corners name the part's own vertices and
+normals, so the bones, the lighting (each normal lit when first read,
+kit 72) and the TA's path are the same, and fewer normals read is less
+lighting. Never the weapon in the hands, nor a part drawn scaled.
+-rpnomodellod: every part whole, as before; -rplodcoarse (a check, not
+play): every part at its coarsest level. Each model's chunk is read
+from the card at its first draw, checked whole (offsets, strips inside
+it, every vertex and normal inside the part) before any of it is used.
+*/
+typedef struct
+{
+	char     name[48];
+	uint32_t key, at, bytes, r0; /* key: RP_LodShapeKey of the model the PC measured */
+} rp_lod_ent_t;
+
+#define RP_LOD_CACHE 48
+static FILE         *rp_lod_file;
+static rp_lod_ent_t *rp_lod_idx;
+static int           rp_lod_tried;
+static struct
+{
+	const void *hdr;
+	const void *mod;
+	int32_t     length;
+	uint8_t    *chunk; /* NULL: no levels for this model */
+	uint32_t    bytes;
+	uint8_t     part_ok[32]; /* 0 not checked yet, 1 good, 2 refused */
+} rp_lod_c[RP_LOD_CACHE];
+static int rp_lod_used;
+
+static void RP_LodOpen( void )
+{
+	char head[16];
+
+	rp_lod_tried = 1;
+	rp_lod_coarse = gEngfuncs.Sys_CheckParm( "-rplodcoarse" ) != 0;
+	if( gEngfuncs.Sys_CheckParm( "-rpnomodellod" ))
+	{
+		fprintf( stderr, "rp-emit: R428: -rpnomodellod: every model part whole\n" );
+		return;
+	}
+	rp_lod_file = fopen( "/rp-xash/mdl-lod.bin", "rb" );
+	if( !rp_lod_file )
+	{
+		fprintf( stderr, "rp-emit: R428: mdl-lod.bin not opened (errno %d): every model part whole\n", errno );
+		return;
+	}
+	if( fread( head, 1, 16, rp_lod_file ) != 16 || memcmp( head, "RPMLOD1\0", 8 ))
+	{
+		fprintf( stderr, "rp-emit: R428: mdl-lod.bin's header not read or not RPMLOD1: every model part whole\n" );
+		fclose( rp_lod_file );
+		rp_lod_file = NULL;
+		return;
+	}
+	memcpy( &rp_lod_n, head + 8, 4 );
+	rp_lod_idx = rp_lod_n && rp_lod_n < 4096 ? malloc( rp_lod_n * sizeof( rp_lod_ent_t )) : NULL;
+	if( !rp_lod_idx || fread( rp_lod_idx, sizeof( rp_lod_ent_t ), rp_lod_n, rp_lod_file ) != rp_lod_n )
+	{
+		fprintf( stderr, "rp-emit: R428: mdl-lod.bin's index of %u not read: every model part whole\n", rp_lod_n );
+		free( rp_lod_idx );
+		rp_lod_idx = NULL;
+		rp_lod_n = 0;
+		fclose( rp_lod_file );
+		rp_lod_file = NULL;
+		return;
+	}
+	fprintf( stderr, "rp-emit: R428: detail levels for %u models on the card (mdl-lod.bin)%s\n", rp_lod_n,
+		rp_lod_coarse ? "; -rplodcoarse: every part at its coarsest level (a check, not play)" : "" );
+}
+
+static inline uint32_t RP_LodU32( const uint8_t *p )
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static inline uint32_t RP_LodU16( const uint8_t *p )
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8;
+}
+
+/* The chunk's layout inside its bytes, and each level's error and the
+   part's radius made 16.16 in place (read as floats once). 0: refused. */
+static int RP_LodChunkCheck( uint8_t *c, uint32_t bytes )
+{
+	uint32_t nsub, at = 4;
+
+	if( bytes < 4 )
+		return 0;
+	nsub = RP_LodU16( c );
+	if( nsub == 0 || nsub > 32 )
+		return 0;
+	for( uint32_t k = 0; k < nsub; k++ )
+	{
+		uint32_t nm, nl;
+		float    f;
+		int32_t  q;
+
+		if( at + 12 > bytes )
+			return 0;
+		nm = RP_LodU16( c + at + 4 );
+		nl = RP_LodU16( c + at + 6 );
+		if( nm == 0 || nm > RP_LOD_MESHES || nl == 0 || nl > 8 )
+			return 0;
+		memcpy( &f, c + at + 8, 4 );
+		q = RP_Fix16( f );
+		memcpy( c + at + 8, &q, 4 );
+		at += 12;
+		for( uint32_t l = 0; l < nl; l++ )
+		{
+			if( at + 4 + 4 * nm > bytes )
+				return 0;
+			memcpy( &f, c + at, 4 );
+			q = RP_Fix16( f );
+			if( q < 0 )
+				return 0;
+			memcpy( c + at, &q, 4 );
+			for( uint32_t m = 0; m < nm; m++ )
+			{
+				uint32_t o = RP_LodU32( c + at + 4 + 4 * m );
+				if( o >= bytes || ( o & 1 ))
+					return 0;
+			}
+			at += 4 + 4 * nm;
+		}
+	}
+	return 1;
+}
+
+/* The model's cache slot (its chunk read and checked at its first draw),
+   or -1 when there is no file. */
+/* The model's identity, as tools/mdllod/pack.py's shape_key: FNV-1a over
+   the header's bytes 140-180 (bones, controllers, hit boxes, sequences and
+   their groups: counts and offsets) and 204-212 (body parts). Not its
+   length: this low-memory engine cuts the texture data and rewrites the
+   length (Mod_MaybeTruncateStudioTextureData), as it does joining a t.mdl. */
+static uint32_t RP_LodShapeKey( const studiohdr_t *hdr )
+{
+	const uint8_t *h = (const uint8_t *)hdr;
+	uint32_t       k = 0x811C9DC5u;
+
+	for( int i = 140; i < 212; i++ )
+		if( i < 180 || i >= 204 )
+			k = ( k ^ h[i] ) * 0x01000193u;
+	return k;
+}
+
+static int RP_LodModel( const studiohdr_t *hdr, const model_t *mod )
+{
+	char     key[48];
+	uint32_t lo = 0, hi;
+	int      slot;
+	size_t   len;
+
+	if( !rp_lod_tried )
+		RP_LodOpen( );
+	if( !rp_lod_n )
+		return -1;
+	/* set after the open: set before it, the first model looked up found
+	   nothing (the emulator's fight: the grunt) */
+	hi = rp_lod_n;
+	for( int i = 0; i < rp_lod_used; i++ )
+		if( rp_lod_c[i].hdr == hdr && rp_lod_c[i].mod == mod && rp_lod_c[i].length == hdr->length )
+			return i;
+	if( rp_lod_used == RP_LOD_CACHE )
+	{
+		/* a new map's models: begin again (each chunk a few KiB) */
+		for( int i = 0; i < rp_lod_used; i++ )
+			free( rp_lod_c[i].chunk );
+		rp_lod_used = 0;
+	}
+	slot = rp_lod_used++;
+	memset( &rp_lod_c[slot], 0, sizeof( rp_lod_c[slot] ));
+	rp_lod_c[slot].hdr = hdr;
+	rp_lod_c[slot].mod = mod;
+	rp_lod_c[slot].length = hdr->length;
+	len = strlen( mod->name );
+	if( len == 0 || len >= sizeof( key ))
+		return slot;
+	memset( key, 0, sizeof( key ));
+	for( size_t i = 0; i < len; i++ )
+		key[i] = (char)( mod->name[i] >= 'A' && mod->name[i] <= 'Z' ? mod->name[i] + 32 : mod->name[i] );
+	while( lo < hi )
+	{
+		uint32_t mid = ( lo + hi ) / 2;
+		int      d = memcmp( key, rp_lod_idx[mid].name, sizeof( key ));
+
+		if( d == 0 )
+		{
+			const rp_lod_ent_t *e = &rp_lod_idx[mid];
+			uint8_t            *c;
+
+			/* the same model the PC measured: its shape key (RP_LodShapeKey) */
+			if( e->key != RP_LodShapeKey( hdr ) || e->bytes == 0 || e->bytes > ( 1u << 20 ))
+			{
+				fprintf( stderr, "rp-emit: R428: %s is not the model the PC measured (shape key %08x, the file's %08x): drawn whole\n", mod->name, RP_LodShapeKey( hdr ), e->key );
+				return slot;
+			}
+			c = malloc( e->bytes );
+			if( !c )
+				return slot;
+			if( fseek( rp_lod_file, (long)e->at, SEEK_SET ) || fread( c, 1, e->bytes, rp_lod_file ) != e->bytes
+				|| !RP_LodChunkCheck( c, e->bytes ))
+			{
+				fprintf( stderr, "rp-emit: R428: %s's levels not read or refused: drawn whole\n", mod->name );
+				free( c );
+				return slot;
+			}
+			rp_lod_c[slot].chunk = c;
+			rp_lod_c[slot].bytes = e->bytes;
+			rp_lod_counts[7]++;
+			return slot;
+		}
+		if( d < 0 )
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	fprintf( stderr, "rp-emit: R428: %s has no levels on the card (too few triangles or not packed): drawn whole\n", key );
+	return slot;
+}
+
+/* One stream inside the chunk, every corner inside the part. */
+static int RP_LodStreamCheck( const uint8_t *c, uint32_t bytes, uint32_t o, const mstudiomodel_t *sub )
+{
+	for( ;; )
+	{
+		int16_t  n;
+		uint32_t k;
+
+		if( o + 2 > bytes )
+			return 0;
+		memcpy( &n, c + o, 2 );
+		o += 2;
+		if( n == 0 )
+			return 1;
+		k = (uint32_t)( n < 0 ? -n : n );
+		if( k < 3 || o + 8 * k > bytes )
+			return 0;
+		for( uint32_t i = 0; i < k; i++, o += 8 )
+		{
+			int16_t v, nn;
+
+			memcpy( &v, c + o, 2 );
+			memcpy( &nn, c + o + 2, 2 );
+			if( v < 0 || v >= sub->numverts || nn < 0 || nn >= sub->numnorms )
+				return 0;
+		}
+	}
+}
+
+int RP_StudioLod( const studiohdr_t *hdr, const mstudiomodel_t *sub, const model_t *mod, const cl_entity_t *e, const short **cmds )
+{
+	const uint8_t *c, *p;
+	uint32_t       nsub, want, at = 4, bits;
+	int            slot, k;
+
+	if( rp_vm_on || !hdr || !sub || !mod || !e )
+		return 0;
+	memcpy( &bits, &e->curstate.scale, 4 );
+	if( bits != 0 && bits != 0x3F800000u )
+		return 0; /* drawn scaled: its error is not the file's */
+	slot = RP_LodModel( hdr, mod );
+	if( slot < 0 || !( c = rp_lod_c[slot].chunk ))
+		return 0;
+	nsub = RP_LodU16( c );
+	want = (uint32_t)((const byte *)sub - (const byte *)hdr );
+	for( k = 0; k < (int)nsub; k++ )
+	{
+		uint32_t nm = RP_LodU16( c + at + 4 ), nl = RP_LodU16( c + at + 6 );
+
+		if( RP_LodU32( c + at ) == want )
+			break;
+		at += 12 + nl * ( 4 + 4 * nm );
+	}
+	if( k == (int)nsub )
+	{
+		rp_lod_counts[5]++;
+		return 0;
+	}
+	p = c + at;
+	{
+		uint32_t nm = RP_LodU16( p + 4 ), nl = RP_LodU16( p + 6 ), pick = 0;
+		int32_t  radius = (int32_t)RP_LodU32( p + 8 ), d[3];
+		int64_t  depth = 0;
+
+		if( (int)nm != sub->nummesh )
+		{
+			rp_lod_counts[6]++;
+			return 0;
+		}
+		if( rp_lod_c[slot].part_ok[k] == 0 )
+		{
+			int ok = 1;
+
+			for( uint32_t l = 0; l < nl && ok; l++ )
+				for( uint32_t m = 0; m < nm && ok; m++ )
+					ok = RP_LodStreamCheck( c, rp_lod_c[slot].bytes, RP_LodU32( p + 12 + l * ( 4 + 4 * nm ) + 4 + 4 * m ), sub );
+			rp_lod_c[slot].part_ok[k] = ok ? 1 : 2;
+			if( !ok )
+				fprintf( stderr, "rp-emit: R428: %s part %d's levels refused (a corner outside the part): drawn whole\n", mod->name, k );
+		}
+		if( rp_lod_c[slot].part_ok[k] != 1 )
+		{
+			rp_lod_counts[6]++;
+			return 0;
+		}
+		RP_ViewFixed( );
+		for( int i = 0; i < 3; i++ )
+		{
+			d[i] = RP_Fix16( e->origin[i] ) - rp_view.o[i];
+			depth += (int64_t)d[i] * rp_view.m[2][i];
+		}
+		depth = ( depth >> 30 ) - radius; /* 16.16, to the part's nearest point */
+		if( ( depth >> 16 ) > rp_lod_far )
+		{
+			rp_lod_far = (int32_t)( depth >> 16 );
+			rp_lod_far_need = (int32_t)(( (int64_t)(int32_t)RP_LodU32( p + 12 ) * rp_view.xs ) >> 31 );
+		}
+		for( uint32_t l = 0; l < nl; l++ )
+		{
+			int32_t err = (int32_t)RP_LodU32( p + 12 + l * ( 4 + 4 * nm ));
+
+			/* under half a pixel: err x xscale / depth < 1/2 */
+			if( depth > ( ( (int64_t)err * rp_view.xs ) >> 15 ) || rp_lod_coarse )
+				pick = l + 1;
+		}
+		if( !pick )
+		{
+			rp_lod_counts[4]++;
+			return 0;
+		}
+		rp_lod_counts[pick > 4 ? 3 : pick - 1]++;
+		p += 12 + ( pick - 1 ) * ( 4 + 4 * nm ) + 4;
+		for( uint32_t m = 0; m < nm; m++ )
+			cmds[m] = (const short *)( c + RP_LodU32( p + 4 * m ));
+	}
+	return 1;
 }
 
 /* An image's upload, what it is drawn as (0 a skin, 1 a picture) and which

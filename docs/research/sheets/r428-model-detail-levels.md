@@ -96,6 +96,68 @@ enemies stand: all at 25-50 ft, about 0.5% of the frame; a crowd spread
 to 100-200 ft, a few percent. That is far below the ~8-10% this sheet
 estimated from halving.
 
+## The device side (the owner, 2026-11-26: "Yes, build it")
+
+Built:
+
+- **The card file in the kit.** `cargo xtask xash-kit` runs
+  `tools/mdllod/pack.py --kit` into `target/mdllod`.
+  - It covers every model part of 150 triangles or more, except the
+    weapons in the hands (`v_*.mdl`).
+  - A level is kept only if it sends fewer corners than the finer one
+    before it.
+  - Each level is new strips in the game's own command form.
+  - The result: 74 models, 91 parts, 298 levels, 1.2 MiB.
+  - The kit checks the file the way the game reads it
+    (`mdllod_checked`) and copies it as `rp-xash/mdl-lod.bin` through
+    drive mode.
+- **Caching.** The first build took 69 minutes over the card reader,
+  every part made in parallel. Later builds reuse the parts by hash.
+  - The cache key covers what makes a part (`mdl.py`, `simplify.py`,
+    `parts.py`), not `pack.py`, which only lays the parts out.
+- **The pick in ref_rp** (`RP_StudioLod`, called from
+  `R_StudioDrawPoints` in the engine patch). Per part, each frame, it
+  takes the coarsest level whose error is under half a pixel at the
+  part's nearest depth.
+  - Integers only: depth > 2 × error × xscale.
+  - The level replaces only the mesh's triangle commands.
+- **Guard tests.** `tools/mdllod/selftest.py` has 7, run before every
+  pack. `xtask` checks the file's layout and where it lands on the card.
+
+The emulator found three faults before any device run:
+
+1. **The model's header length can't identify it on the X51v.** The
+   low-memory engine cuts the texture data and rewrites `length`
+   (`Mod_MaybeTruncateStudioTextureData`), and it does the same when it
+   merges a t.mdl. Every model came out "not the one measured".
+   - Fix: a shape key. FNV-1a over the header's bone, sequence and
+     body-part counts and offsets, which neither texture handling
+     touches. The packer and the game compute the same key, and a guard
+     test covers it.
+2. **The game's name search set its upper bound before the file was
+   opened.** The first model looked up (the grunt) was never found.
+3. **The emulator check ran without the 2700G** (`+rp_emit 2`), so the
+   pick was never called. Device kits name it in their extra words, as
+   run 428d did.
+
+Then, in the emulator:
+
+| Run | What | Result |
+|---|---|---|
+| Run 428d's fight spot (c2a5f, `-rpfight`) | levels picked by distance | 3 parts a frame, all whole: the farthest stood 157 units from its nearest point, and its first level needs 1,250 (the alien slave's 1.95-unit level × 2 × xscale 320). The pick is right: the enemies there are close. |
+| The same, `-rplodcoarse` | every part at its coarsest level (a check switch, not play) | 2 parts a frame at level 2, 0 refused, 0 lazy corners unfilled. The run log fills with the emulator's TA hangs, which happen under `-rpfight` before any level is used (run 3: 83 hangs). |
+| c1a0 (the tram), `+rp_emit 2 -rplodcoarse` | the whole run | `emu-xash-kit OK`, the program returned 0; 5 parts a frame at level 4+, 0 refused |
+| c1a0, `+rp_emit 2` | levels picked by distance | `emu-xash-kit OK`; 2 parts a frame at level 1 and 2 at level 2 (the farthest 600 units out, its first level from 316), 3 with no level (parts under 150 triangles), 0 refused |
+
+The emulator's frame rate and pictures say nothing about the X51v: its
+TA never finishes, so the 2700G's picture is not drawn there. Whether the
+levels look the same and save time is the device run's question.
+
+**The device run:** run 428d's fight at the crowd spot, twice in one kit:
+A with levels on, B with `-rpnomodellod`. Then the owner's crowd play from
+381a's start (as run 428f) with levels on, for the crowd's slow frames
+against 428f's 16-21 fps.
+
 ## The check (one kit, two hands-free runs, ~4 min each with the load)
 
 | Run | Line | Answers |

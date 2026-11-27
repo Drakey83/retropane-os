@@ -68,6 +68,7 @@ class Studio:
         if h[0] != b'IDST' or h[1] != 10:
             raise ValueError('%s: not a version 10 studio model' % path)
         self.name = _name(h[2])
+        self.length = h[3]
         (self.numbones, boneindex, _nbc, _bci, _nhb, _hbi, self.numseq, seqindex,
          self.numseqgroups, seqgroupindex, numtextures, textureindex, _tdi,
          numskinref, numskinfamilies, skinindex, numbodyparts, bodypartindex) = h[20:38]
@@ -113,7 +114,8 @@ class Studio:
             bname = _name(d[o:o + 64])
             nummodels, base, modelindex = struct.unpack_from('<iii', d, o + 64)
             models = [self._model(modelindex + 112 * m) for m in range(nummodels)]
-            self.bodyparts.append({'name': bname, 'base': base, 'models': models})
+            self.bodyparts.append({'name': bname, 'base': base, 'models': models,
+                                   'offsets': [modelindex + 112 * m for m in range(nummodels)]})
 
     def _model(self, o):
         d = self.data
@@ -140,6 +142,11 @@ class Studio:
                 cmds.append((fan, c))
             meshes.append(Mesh(skinref, cmds))
         return Model(name, verts, vbone, norms, nbone, meshes)
+
+    def model_offset(self, bi, mi):
+        """The part's model record's offset in the file (the engine's
+        m_pSubModel, from the header)."""
+        return self.bodyparts[bi]['offsets'][mi]
 
     # -- poses -------------------------------------------------------------
 

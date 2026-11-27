@@ -156,7 +156,8 @@ def simplify(model, cost_poses, snap=()):
     440 once 12 poses are checked).
     Returns the original triangles, the steps [(error so far, triangles
     after)], the locked vertices, the tracked points and, for each step
-    in `snap`, the points' triangles then ({point: triangle corners})."""
+    in `snap`, the points' triangles then ({point: triangle corners}).
+    Each step is (error so far, triangles after, u, v: u collapsed onto v)."""
     allpos = [mdl.posed(model, m) for m in cost_poses]
     pos = allpos[0]
     tris = _corners(model)
@@ -290,7 +291,7 @@ def simplify(model, cost_poses, snap=()):
             owned[i].append(pt)
         vtris[u] = set()
         worst = max(worst, err)
-        steps.append((worst, [x for x in live if x is not None]))
+        steps.append((worst, [x for x in live if x is not None], u, v))
         if len(steps) in snap:
             snaps[len(steps)] = {pt: live[i][1] for i, ps in owned.items() if live[i] is not None for pt in ps}
         touched = set()

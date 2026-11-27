@@ -8137,7 +8137,7 @@ index 8a82400..8b58eb3 100644
 +	r_ring_size = r_ring_head = 0;
  }
 diff --git a/ref/soft/r_local.h b/ref/soft/r_local.h
-index 1a7efd6..3961ec4 100644
+index 1a7efd6..2a40269 100644
 --- a/ref/soft/r_local.h
 +++ b/ref/soft/r_local.h
 @@ -48,7 +48,16 @@ typedef int fixed16_t;
@@ -8199,7 +8199,7 @@ index 1a7efd6..3961ec4 100644
  #define GL_LoadTextureInternal( name, pic, flags )   GL_LoadTextureFromBuffer( name, pic, flags, false )
  #define GL_UpdateTextureInternal( name, pic, flags ) GL_LoadTextureFromBuffer( name, pic, flags, true )
  int GL_LoadTexture( const char *name, const byte *buf, size_t size, int flags );
-@@ -992,6 +1028,102 @@ typedef struct
+@@ -992,6 +1028,106 @@ typedef struct
  
  extern aliastriangleparms_t aliastriangleparms;
  
@@ -8275,6 +8275,10 @@ index 1a7efd6..3961ec4 100644
 +	byte         rgb[3];
 +} rp_svert_t;
 +int RP_StudioSkin( void );
++// R428: the part's detail level this frame: 1 and each mesh's commands in
++// cmds (nummesh of them, at most RP_LOD_MESHES), or 0 to draw its own
++#define RP_LOD_MESHES 64
++int RP_StudioLod( const studiohdr_t *hdr, const mstudiomodel_t *sub, const model_t *mod, const cl_entity_t *e, const short **cmds );
 +void RP_StudioCmd( int fan, int n, const rp_svert_t *v );
 +// kit 53: a lit part's command from its stored shorts, no staging (0: send it staged)
 +int RP_StudioCmdLit( int fan, int n, const short *cmd, const byte ( *ncol )[3], const int ( *chrome )[2] );
@@ -8843,7 +8847,7 @@ index 3d0f609..e7299f0 100644
  	VectorMA( org, frame->down * scale, v_up, point );
  	VectorMA( point, frame->left * scale, v_right, point );
 diff --git a/ref/soft/r_studio.c b/ref/soft/r_studio.c
-index 03790d8..01f9cb2 100644
+index 03790d8..4f79d8f 100644
 --- a/ref/soft/r_studio.c
 +++ b/ref/soft/r_studio.c
 @@ -618,6 +618,10 @@ StudioFxTransform
@@ -9215,18 +9219,29 @@ index 03790d8..01f9cb2 100644
  	while(( i = *( ptricmds++ )))
  	{
  		if( i < 0 )
-@@ -1812,6 +2083,10 @@ static void R_StudioDrawPoints( void )
+@@ -1812,6 +2083,13 @@ static void R_StudioDrawPoints( void )
  	mstudiomesh_t    *pmesh;
  	short            *pskinref;
  	float            lv_tmp;
 +	int              rp_fix = 0;
++	int              rp_lod;
++	const short      *rp_lod_cmds[RP_LOD_MESHES];
++	mstudiomesh_t    *rp_mesh0;
 +	/* -rpdebrisplainN: a far piece's meshes one flat shade (the game's own
 +	   STUDIO_NF_FLATSHADE path) */
 +	const int        rp_flat = RP_DebrisFar( RI.currententity ) ? STUDIO_NF_FLATSHADE : 0;
  
  	if( !m_pStudioHeader )
  		return;
-@@ -1850,13 +2125,40 @@ static void R_StudioDrawPoints( void )
+@@ -1822,6 +2100,7 @@ static void R_StudioDrawPoints( void )
+ 	pnormbone = ((byte *)m_pStudioHeader + m_pSubModel->norminfoindex );
+ 
+ 	pmesh = (mstudiomesh_t *)((byte *)m_pStudioHeader + m_pSubModel->meshindex );
++	rp_mesh0 = pmesh;
+ 	pstudioverts = (vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->vertindex );
+ 	pstudionorms = (vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->normindex );
+ 
+@@ -1850,13 +2129,40 @@ static void R_StudioDrawPoints( void )
  	}
  	else
  	{
@@ -9270,7 +9285,7 @@ index 03790d8..01f9cb2 100644
  	// generate shared normals for properly scaling glowing shell
  	if( RI.currententity->curstate.renderfx == kRenderFxGlowShell )
  	{
-@@ -1868,7 +2170,7 @@ static void R_StudioDrawPoints( void )
+@@ -1868,7 +2174,7 @@ static void R_StudioDrawPoints( void )
  
  	for( j = k = 0; j < m_pSubModel->nummesh; j++ )
  	{
@@ -9279,7 +9294,7 @@ index 03790d8..01f9cb2 100644
  
  		// fill in sortedmesh info
  		g_studio.meshes[j].flags = g_nFaceFlags;
-@@ -1886,17 +2188,66 @@ static void R_StudioDrawPoints( void )
+@@ -1886,17 +2192,66 @@ static void R_StudioDrawPoints( void )
  				VectorSet( g_studio.lightvalues[k], tr.blend, tr.blend, tr.blend );
  			}
  		}
@@ -9347,16 +9362,30 @@ index 03790d8..01f9cb2 100644
  				VectorScale( g_studio.lightcolor, lv_tmp, g_studio.lightvalues[k] );
  			}
  		}
-@@ -1920,7 +2271,7 @@ static void R_StudioDrawPoints( void )
+@@ -1910,6 +2265,9 @@ static void R_StudioDrawPoints( void )
+ 
+ 	// NOTE: rewind normals at start
+ 	pstudionorms = (vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->normindex );
++	// R428 (r_emit.c RP_StudioLod): the part's detail level for this frame
++	// (the coarsest whose outline moves under half a pixel), or its own
++	rp_lod = rp_emit_on == 2 && RP_StudioLod( m_pStudioHeader, m_pSubModel, RI.currentmodel, RI.currententity, rp_lod_cmds );
+ 
+ 	for( j = 0; j < m_pSubModel->nummesh; j++ )
+ 	{
+@@ -1918,9 +2276,10 @@ static void R_StudioDrawPoints( void )
+ 		float s, t;
+ 
  		pmesh = g_studio.meshes[j].mesh;
- 		ptricmds = (short *)((byte *)m_pStudioHeader + pmesh->triindex );
+-		ptricmds = (short *)((byte *)m_pStudioHeader + pmesh->triindex );
++		ptricmds = rp_lod ? (short *)rp_lod_cmds[pmesh - rp_mesh0]
++			: (short *)((byte *)m_pStudioHeader + pmesh->triindex );
  
 -		g_nFaceFlags = ptexture[pskinref[pmesh->skinref]].flags | g_nForceFaceFlags;
 +		g_nFaceFlags = ptexture[pskinref[pmesh->skinref]].flags | g_nForceFaceFlags | rp_flat;
  
  		s = 1.0f / (float)ptexture[pskinref[pmesh->skinref]].width;
  		t = 1.0f / (float)ptexture[pskinref[pmesh->skinref]].height;
-@@ -1947,14 +2298,16 @@ static void R_StudioDrawPoints( void )
+@@ -1947,14 +2306,16 @@ static void R_StudioDrawPoints( void )
  
  		R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
  
@@ -9381,7 +9410,7 @@ index 03790d8..01f9cb2 100644
  
  		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED ))
  		{
-@@ -2979,7 +3332,9 @@ void R_DrawViewModel( void )
+@@ -2979,7 +3340,9 @@ void R_DrawViewModel( void )
  		break;
  	case mod_studio:
  		R_StudioSetupTimings();

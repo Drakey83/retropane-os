@@ -531,8 +531,26 @@ pub const PVRTC_MAX_INDEX: usize = 128 << 10;
 /// # Errors
 /// No Python, or the packer failed.
 fn pvrtc(root: &Path, valve: &Path) -> Result<Vec<u8>, String> {
-    let cache = root.join("target").join("pvrtc");
-    let script = root.join("tools").join("pvrtc").join("pack.py");
+    packed(
+        root,
+        valve,
+        "pvrtc",
+        PVRTC_FILE,
+        "the kit's PVRTC textures, R429",
+    )
+}
+
+/// Runs `tools/<tool>/pack.py --kit <valve> target/<tool>` and reads the
+/// `file` it leaves there (R429's PVRTC textures, R428's model levels).
+fn packed(
+    root: &Path,
+    valve: &Path,
+    tool: &str,
+    file: &str,
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    let cache = root.join("target").join(tool);
+    let script = root.join("tools").join(tool).join("pack.py");
     for python in ["python", "python3"] {
         match std::process::Command::new(python)
             .arg("-I")
@@ -544,14 +562,165 @@ fn pvrtc(root: &Path, valve: &Path) -> Result<Vec<u8>, String> {
             .status()
         {
             Ok(st) if st.success() => {
-                let file = cache.join(PVRTC_FILE);
+                let file = cache.join(file);
                 return std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()));
             }
-            Ok(st) => return Err(format!("tools/pvrtc/pack.py --kit: {st}")),
+            Ok(st) => return Err(format!("tools/{tool}/pack.py --kit: {st}")),
             Err(_) => continue,
         }
     }
-    Err("no python found to run tools/pvrtc/pack.py (the kit's PVRTC textures, R429)".into())
+    Err(format!(
+        "no python found to run tools/{tool}/pack.py ({what})"
+    ))
+}
+
+/// R428: the model parts' detail levels, made on the PC, that `ref_rp`'s
+/// `RP_LodOpen` reads from `/rp-xash/mdl-lod.bin`.
+pub const MDLLOD_FILE: &str = "mdl-lod.bin";
+/// The most the file may be: the owner's models come to well under a
+/// MiB; a pack grown past this (a tool change gone wrong) is refused.
+pub const MDLLOD_MAX_BYTES: usize = 8 << 20;
+/// `RP_LodOpen`'s own limit: fewer than 4,096 models.
+const MDLLOD_MAX_MODELS: usize = 4095;
+
+/// `mdl-lod.bin` for every model in `valve` (R428): built by
+/// `tools/mdllod/pack.py --kit` into `target/mdllod`, each model's levels
+/// reused while its files and the tools hash the same (the first build
+/// makes every part in parallel; a kit made again reads stamps only).
+///
+/// # Errors
+/// No Python, or the packer failed.
+fn mdllod(root: &Path, valve: &Path) -> Result<Vec<u8>, String> {
+    packed(
+        root,
+        valve,
+        "mdllod",
+        MDLLOD_FILE,
+        "the kit's model detail levels, R428",
+    )
+}
+
+/// What `mdl-lod.bin` holds, said in a line, or `Err` when `RP_LodOpen` or
+/// `RP_LodChunkCheck` would refuse any of it: not `RPMLOD1`, an index past
+/// the file, names unsorted or unterminated, a chunk outside the file or
+/// past 1 MiB, a chunk's layout past its end or past the game's limits (32
+/// parts, 64 meshes, 8 levels), a radius or error not a size, a stream
+/// outside its chunk, unterminated, or with a command of fewer than 3
+/// corners. (Whether each corner is inside its part needs the model: the
+/// game checks that before it draws any of it.)
+///
+/// # Errors
+/// As above, naming what is wrong.
+pub fn mdllod_checked(bytes: &[u8]) -> Result<String, String> {
+    const ENTRY: usize = 64;
+    let u16_at = |b: &[u8], at: usize| usize::from(u16::from_le_bytes([b[at], b[at + 1]]));
+    let u32_at =
+        |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+    let f32_at = |b: &[u8], at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    if bytes.len() < 16 || &bytes[..8] != b"RPMLOD1\0" {
+        return Err(format!("{MDLLOD_FILE}: not an RPMLOD1 file"));
+    }
+    if bytes.len() > MDLLOD_MAX_BYTES {
+        return Err(format!(
+            "{MDLLOD_FILE}: {} KiB, more than the {} KiB the shared card is given",
+            bytes.len() >> 10,
+            MDLLOD_MAX_BYTES >> 10
+        ));
+    }
+    let n = u32_at(bytes, 8);
+    if n == 0 {
+        return Err(format!(
+            "{MDLLOD_FILE}: no models in it (was the game folder readable?)"
+        ));
+    }
+    if n > MDLLOD_MAX_MODELS || 16 + n * ENTRY > bytes.len() {
+        return Err(format!(
+            "{MDLLOD_FILE}: an index of {n} models past the file or the game's limit"
+        ));
+    }
+    let (mut last, mut parts, mut levels): (Option<&[u8]>, usize, usize) = (None, 0, 0);
+    for k in 0..n {
+        let e = &bytes[16 + k * ENTRY..16 + (k + 1) * ENTRY];
+        let name = &e[..48];
+        if name[47] != 0 || name[0] == 0 {
+            return Err(format!("{MDLLOD_FILE}: entry {k}'s name is not a name"));
+        }
+        if last.is_some_and(|l| l >= name) {
+            return Err(format!(
+                "{MDLLOD_FILE}: entry {k} out of name order (the game's search needs them sorted)"
+            ));
+        }
+        last = Some(name);
+        let (at, len) = (u32_at(e, 52), u32_at(e, 56));
+        if at < 16 + n * ENTRY
+            || len == 0
+            || len > 1 << 20
+            || at.checked_add(len).is_none_or(|end| end > bytes.len())
+        {
+            return Err(format!("{MDLLOD_FILE}: entry {k}'s chunk outside the file"));
+        }
+        let c = &bytes[at..at + len];
+        let bad = |what: &str| Err(format!("{MDLLOD_FILE}: entry {k}'s chunk: {what}"));
+        if c.len() < 4 {
+            return bad("shorter than its count");
+        }
+        let nsub = u16_at(c, 0);
+        if nsub == 0 || nsub > 32 {
+            return bad("no parts, or more than 32");
+        }
+        let mut p = 4;
+        for _ in 0..nsub {
+            if p + 12 > c.len() {
+                return bad("a part past its end");
+            }
+            let (nm, nl) = (u16_at(c, p + 4), u16_at(c, p + 6));
+            if nm == 0 || nm > 64 || nl == 0 || nl > 8 {
+                return bad("a part with no meshes or levels, or past the game's limits");
+            }
+            let radius = f32_at(c, p + 8);
+            if !(radius.is_finite() && radius > 0.0 && radius < 32768.0) {
+                return bad("a part's radius is not a size");
+            }
+            p += 12;
+            parts += 1;
+            for _ in 0..nl {
+                if p + 4 + 4 * nm > c.len() {
+                    return bad("a level past its end");
+                }
+                let err = f32_at(c, p);
+                if !(err.is_finite() && (0.0..32768.0).contains(&err)) {
+                    return bad("a level's error is not a size");
+                }
+                for m in 0..nm {
+                    let mut o = u32_at(c, p + 4 + 4 * m);
+                    if o & 1 != 0 {
+                        return bad("a stream at an odd offset");
+                    }
+                    loop {
+                        if o + 2 > c.len() {
+                            return bad("a stream past its end");
+                        }
+                        let cnt = i16::from_le_bytes([c[o], c[o + 1]]);
+                        o += 2;
+                        if cnt == 0 {
+                            break;
+                        }
+                        let corners = usize::from(cnt.unsigned_abs());
+                        if corners < 3 || o + 8 * corners > c.len() {
+                            return bad("a command of fewer than 3 corners, or past its end");
+                        }
+                        o += 8 * corners;
+                    }
+                }
+                p += 4 + 4 * nm;
+                levels += 1;
+            }
+        }
+    }
+    Ok(format!(
+        "{MDLLOD_FILE}: {n} models, {parts} parts, {levels} levels, {} KiB",
+        bytes.len() >> 10
+    ))
 }
 
 /// What `tex-pvrtc.bin` holds, said in a line, or `Err` when `RP_PvrOpen`
@@ -707,6 +876,9 @@ pub fn lay_out(
     let pvr = pvrtc(root, &game.join("valve"))?;
     eprintln!("    {}", pvrtc_checked(&pvr)?);
     card.push((format!("{FOLDER}/{PVRTC_FILE}"), pvr));
+    let lod = mdllod(root, &game.join("valve"))?;
+    eprintln!("    {}", mdllod_checked(&lod)?);
+    card.push((format!("{FOLDER}/{MDLLOD_FILE}"), lod));
     let kib = match std::env::var(LOCK_KIB) {
         Ok(v) => v
             .trim()
@@ -996,6 +1168,98 @@ engine c
         let game = include_str!("../../ports/xash/ref_rp/r_emit.c");
         assert!(game.contains(&format!("fopen( \"/{FOLDER}/{PVRTC_FILE}\", \"rb\" )")));
         assert!(game.contains("\"RPPVR1\\0\\0\""));
+    }
+
+    /// An RPMLOD1 file of `names`, each one part of one mesh with one
+    /// level of one 3-corner strip, as tools/mdllod/pack.py writes it.
+    fn lod_file(names: &[&str]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+        chunk.extend(1u16.to_le_bytes());
+        chunk.extend(0u16.to_le_bytes());
+        chunk.extend(1234u32.to_le_bytes());
+        chunk.extend(1u16.to_le_bytes());
+        chunk.extend(1u16.to_le_bytes());
+        chunk.extend(40.0f32.to_le_bytes());
+        chunk.extend(0.5f32.to_le_bytes());
+        chunk.extend(24u32.to_le_bytes()); // the stream, after this word
+        for w in [3i16, 0, 0, 0, 0, 1, 0, 8, 0, 2, 0, 0, 8, 0] {
+            chunk.extend(w.to_le_bytes());
+        }
+        let mut f = b"RPMLOD1\0".to_vec();
+        f.extend((names.len() as u32).to_le_bytes());
+        f.extend(0u32.to_le_bytes());
+        let mut at = 16 + 64 * names.len() as u32;
+        for name in names {
+            let mut e = [0u8; 64];
+            e[..name.len()].copy_from_slice(name.as_bytes());
+            e[48..52].copy_from_slice(&9000u32.to_le_bytes());
+            e[52..56].copy_from_slice(&at.to_le_bytes());
+            e[56..60].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+            f.extend(e);
+            at += chunk.len() as u32;
+        }
+        for _ in names {
+            f.extend(&chunk);
+        }
+        f
+    }
+
+    #[test]
+    fn the_model_levels_file_is_checked_as_the_game_reads_it() {
+        let good = lod_file(&["models/agrunt.mdl", "models/hgrunt.mdl"]);
+        assert!(
+            mdllod_checked(&good)
+                .unwrap()
+                .contains("2 models, 2 parts, 2 levels")
+        );
+        // out of order: the game's binary search would miss models
+        assert!(mdllod_checked(&lod_file(&["models/z.mdl", "models/a.mdl"])).is_err());
+        assert!(
+            mdllod_checked(&lod_file(&[]))
+                .unwrap_err()
+                .contains("no models")
+        );
+        // a chunk past the file's end
+        let mut short = good.clone();
+        short.truncate(good.len() - 1);
+        assert!(mdllod_checked(&short).is_err());
+        let chunk0 = 16 + 64 * 2;
+        // a stream outside its chunk, at an odd offset, unterminated
+        let mut far = good.clone();
+        far[chunk0 + 20..chunk0 + 24].copy_from_slice(&4000u32.to_le_bytes());
+        assert!(mdllod_checked(&far).is_err());
+        let mut odd = good.clone();
+        odd[chunk0 + 20..chunk0 + 24].copy_from_slice(&25u32.to_le_bytes());
+        assert!(mdllod_checked(&odd).is_err());
+        let mut open = good.clone();
+        open[chunk0 + 24 + 26..chunk0 + 24 + 28].copy_from_slice(&5i16.to_le_bytes());
+        assert!(mdllod_checked(&open).is_err());
+        // a command of 2 corners, a level's error that is not a size
+        let mut two = good.clone();
+        two[chunk0 + 24..chunk0 + 26].copy_from_slice(&2i16.to_le_bytes());
+        assert!(mdllod_checked(&two).is_err());
+        let mut nan = good.clone();
+        nan[chunk0 + 16..chunk0 + 20].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(mdllod_checked(&nan).is_err());
+        // more meshes than the game's table
+        let mut wide = good.clone();
+        wide[chunk0 + 8..chunk0 + 10].copy_from_slice(&65u16.to_le_bytes());
+        assert!(mdllod_checked(&wide).is_err());
+        let mut magic = good;
+        magic[6] = b'2';
+        assert!(mdllod_checked(&magic).is_err());
+        assert!(mdllod_checked(&[]).is_err());
+    }
+
+    #[test]
+    fn the_kit_s_model_levels_land_where_the_game_opens_them() {
+        let game = include_str!("../../ports/xash/ref_rp/r_emit.c");
+        assert!(game.contains(&format!("fopen( \"/{FOLDER}/{MDLLOD_FILE}\", \"rb\" )")));
+        assert!(game.contains("\"RPMLOD1\\0\""));
+        assert!(game.contains("-rpnomodellod"));
+        // the game's limits, as this check holds them
+        assert!(game.contains("nm > RP_LOD_MESHES || nl == 0 || nl > 8"));
+        assert!(game.contains("nsub == 0 || nsub > 32"));
     }
 
     #[test]
