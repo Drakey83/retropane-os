@@ -1,0 +1,109 @@
+# R430: Half-Life crowds, the collision traces (rule 0 sheet, 2026-11-27)
+
+The owner, 2026-11-27, after run 428k showed the model detail levels don't
+reach the crowd: **"R430 traces first"**. **Nothing here is built yet**;
+this sheet is the plan put to him.
+
+## What is measured
+
+- **Run 428f** (his crowd play from 381a's start, CPU sampled, 822 slow
+  frames of 71 ms on average): traces and physics 10.8% of a slow frame,
+  plus their share of the float helpers. By function:
+  - `RP_HullCheckQ` 2.3% itself, about 3.9% with its float helpers;
+  - `RP_TraceContents` 1.6%, `SV_ClipToEntity` 1.2%, `SV_Physics` 1.2%,
+    `SV_WaterLinks` 0.8%, `PM_PlayerTraceExt` about 1.4% with helpers;
+  - `Mod_HullForStudio` (a monster's hit boxes made into a hull for a
+    trace) 8.5% of the memory copies;
+  - the server's autoaim (`CBasePlayer::AutoaimDeflection`) 1.2% itself,
+    about 2% with its float helpers: every frame it looks at every
+    monster and traces a line to the ones in its cone.
+- **Run 428k** (his crowd play with levels, 2026-11-27), kit 80's counters:
+  17-49 player-movement traces a frame, testing **129-773 entities**
+  between them (6-17 entities a trace).
+- **The walk down the map's hull is already tuned.** Kits 61 and 109 and
+  R358 settle the planes by compare and by cooked integers (66-416
+  sloped nodes a frame by the integers, 10-152 by the floats in 428k).
+  What's left is less the cost of one trace than **how many traces, and
+  how many entities each one tests**.
+
+## What the engines do (findings, not the answer)
+
+- **Xash3D (our engine), `PM_PlayerTraceExt` (pm_trace.c:793):** every
+  movement trace walks the whole list of nearby entities and, for each
+  one, builds a hull (a box, a brush model's hull or a monster's hit
+  boxes) and runs the full hull walk, even when the line passes nowhere
+  near it. There is no bounding-box test first.
+- **Quake and GoldSrc's server side (`SV_ClipToLinks`):** a box test
+  first (the move's box against the entity's), the hull walk only for
+  boxes that overlap. The movement code never got that test.
+- **Xash's hit-box hulls (`Mod_HullForStudio`, mod_studio.c:41):** a
+  16-slot cache, reused only by the same monster at the same animation
+  frame. A crowd of more than 16 monsters, each traced several times a
+  frame, can evict its own entries before they're reused.
+- **Today's physics engines** (Jolt, PhysX, Bullet; to check against
+  their docs, not assumed): a broad phase (a tree or sorted boxes) finds
+  the few pairs that can touch, then the exact test runs only on those.
+  Query results are often reused within a step.
+
+## The levers (ours), each giving the same game
+
+Every lever below must give the **same results, trace for trace**. Each
+gets a check mode that runs the old path and the new one side by side and
+counts every difference; it must count 0 before it counts as done, as
+`RP_HullCheckBoth` does for the hull walk.
+
+1. **A box test before every entity's hull walk** (the movement traces).
+   The trace's swept box (start to end, grown by the player's hull)
+   against the entity's box, in the cooked integers. A miss can't hit,
+   so it's skipped. Rotated brush entities keep the full walk unless
+   their bounding sphere misses. **Expected:** most of the 129-773 entity
+   tests a frame skip their hull build and walk.
+2. **Hit-box hulls cached per frame for the whole crowd:** the 16 slots
+   become one slot per entity per frame (found directly, not by scanning
+   all 16). A monster traced five times a frame builds its hit boxes
+   once.
+3. **The movement traces' entity list built once per move, not per
+   trace:** one player move makes several traces in a small area; the
+   entities that box can touch are found once and reused.
+4. **Autoaim:** a box or cone test in integers before its line trace,
+   and the same answer as today. It must never aim differently.
+5. **The float helpers left in the hull walk's crossing math** (the mid
+   point's float divide and lerp, about 1% of a slow frame). Only if
+   1-4 leave it worth doing: the R358 integers already cover most nodes.
+
+What we won't do: think the monsters less often, trace fewer times, or
+change hit boxes. Those change the game.
+
+## Step 1: count before building (no change to the game)
+
+Counters added to the kit, measured in the **emulator** (counts don't
+depend on timing, so no device run is needed for this step):
+
+- entity tests a frame, and how many of them lever 1's box test would
+  skip;
+- hit-box hull builds a frame, and the 16-slot cache's hits and misses;
+- player moves a frame and traces per move (lever 3);
+- autoaim traces a frame (lever 4);
+- the client's prediction: how many commands it replays a frame
+  (`CL_PredictMovement` made 39% of 428f's memory copies; a local game
+  should replay about 1).
+
+Plus run 428k's CPU samples (already on the card, not yet read) for a
+second crowd's profile beside 428f's.
+
+## Step 2: build the levers the counts justify, in one kit
+
+Each lever with its check mode (0 differences in the emulator), then
+**one device run**: the owner's crowd play again with the levers on,
+against 428k's 24.5 fps on average and 16-22 fps in the crowd, with the
+CPU sampled to see what the traces cost then.
+
+## What would overturn this
+
+- The counters show most entity tests already overlapping (a tight
+  crowd): lever 1 saves little, and lever 2 or the hull walk itself
+  leads.
+- The cache shows hits already: lever 2 drops.
+- The levers together save under 1 ms a slow frame on the device: the
+  traces stop being the next lever, and the CPU's model work (bones and
+  lighting) leads.
