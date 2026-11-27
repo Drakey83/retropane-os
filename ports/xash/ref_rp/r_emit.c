@@ -550,6 +550,8 @@ static void RP_EmitReport( void )
 			extern unsigned int rp_scache_n[2];
 			extern int rp_tbox_mode;
 			extern unsigned int rp_pred_n[2];
+			extern unsigned int rp_sv_n[6];
+			extern unsigned int rp_wc_n[3];
 
 			fprintf( stderr, "rp-emit: R430 a frame: %u movement traces with the box (%s): %u entity tests, %u skipped by the box, %u of them hit by the walk (in all, check mode); hit-box hulls %u asked, %u from the cache; %u predictions, %u hundredths of a command replayed by each\n",
 				rp_tbox_counts[3] / f, rp_tbox_mode == 2 ? "check: the skipped walked anyway" : rp_tbox_mode ? "on" : "off -rpnotracebox",
@@ -558,6 +560,13 @@ static void RP_EmitReport( void )
 			rp_tbox_counts[0] = rp_tbox_counts[1] = rp_tbox_counts[3] = 0;
 			rp_scache_n[0] = rp_scache_n[1] = 0;
 			rp_pred_n[0] = rp_pred_n[1] = 0;
+			fprintf( stderr, "rp-emit: R430 the server a frame: %u traces looking at %u entities, %u of them clipped exactly; %u point contents, the water scan looking at %u entities, %u of them not-solid brushes\n",
+				rp_sv_n[0] / f, rp_sv_n[1] / f, rp_sv_n[2] / f, rp_sv_n[3] / f, rp_sv_n[4] / f, rp_sv_n[5] / f );
+			for( int i = 0; i < 6; i++ )
+				rp_sv_n[i] = 0;
+			fprintf( stderr, "rp-emit: R430 the world's point contents a frame: %u asked, %u remembered, %u remembered and differing (in all, -rpwccheck)\n",
+				rp_wc_n[0] / f, rp_wc_n[1] / f, rp_wc_n[2] );
+			rp_wc_n[0] = rp_wc_n[1] = 0;
 		}
 		rp_pre_counts[0] = rp_pre_counts[1] = 0;
 		for( int i = 0; i < 10; i++ )

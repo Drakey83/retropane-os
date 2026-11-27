@@ -173,3 +173,31 @@ Results for the owner's ruling: the next trace lever is the server side
 (each monster's moves and checks a frame, `SV_Move` and its point tests),
 or the next crowd cost (the models' bones and lighting).
 
+## The server's traces (the owner, 2026-11-27: "Server monster traces")
+
+Counted first in the emulator's fight (a frame): 13 server traces looked
+at 266 entities and clipped 4 of them exactly; 39 point contents, each a
+walk down the world's hull; the water scan looked at 849 entities for 17
+that can hold water. Built:
+
+- **The box test before the filters** (`SV_ClipToEntity`): R358's integer
+  box test now runs before the group, monster-clip, model and render
+  filters. Each of those only answers "no clip", as a box miss does, and
+  none changes anything, so the order gives the same answer; when a game
+  sets its own filter (`pfnShouldCollide`, Half-Life doesn't), the old
+  order stays.
+- **The world's point contents remembered within a map**
+  (`RP_WorldContents`): the world's hull never changes between map
+  loads, so its answer for a point (keyed by the point's exact bits, 512
+  slots, emptied at each map) is reused; water entities are still asked
+  every time. `-rpwccheck` walks on every hit too and counts differences;
+  `-rpnowc` turns it off.
+
+| Emulator run | Point contents a frame | Remembered | Differing |
+|---|---|---|---|
+| The fight (`-rpwccheck`) | 43 | 37 | 0 |
+| c1a0, the tram (`-rpwccheck`) | 130 | 127 | 0 |
+
+c1a0 ran the same movement traces as before (38 a frame, 683 entity
+tests) and ended `emu-xash-kit OK`. The device run is R431's next run.
+

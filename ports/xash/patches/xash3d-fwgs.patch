@@ -3872,10 +3872,108 @@ index 54975d6..c74f1d5 100644
  
  		size = Q_min( nFieldSize, MAX_STRING );
 diff --git a/engine/server/sv_world.c b/engine/server/sv_world.c
-index dbbb19a..a51634e 100644
+index dbbb19a..21c4dc4 100644
 --- a/engine/server/sv_world.c
 +++ b/engine/server/sv_world.c
-@@ -760,9 +760,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -458,9 +458,12 @@ SV_ClearWorld
+ 
+ ===============
+ */
++static void RP_WorldContentsForget( void ); /* R430, below */
++
+ void SV_ClearWorld( void )
+ {
+ 	SV_InitBoxHull(); // for box testing
++	RP_WorldContentsForget( ); // R430: a new map's world
+ 
+ 	// clear lightstyles
+ 	for( int i = 0; i < MAX_LIGHTSTYLES; i++ )
+@@ -699,6 +702,68 @@ POINT TESTING IN HULLS
+ 
+ ===============================================================================
+ */
++/* R430 step 2 (the owner, 2026-11-27: "Server monster traces"): the
++   server's own counts a frame, read by ref_rp's report: [0] SV_Move
++   traces, [1] entities SV_ClipToEntity looked at, [2] of them past the box
++   test (an exact clip), [3] point contents (SV_TruePointContents), [4]
++   entities the water scan looked at, [5] of them not-solid brushes (the
++   only ones it can use) */
++unsigned int rp_sv_n[6];
++
++/*
++R430 step 2, the world's point contents remembered (emulator fight: 39
++point contents a frame, each a walk down the world's hull; RP_TraceContents
++1.7% of run 430a's slow frames). The vendor way (Quake, GoldSrc, Xash): every
++SV_PointContents walks the world's hull 0 from the top, though the world
++never changes within a map and a monster standing still asks for the same
++points each frame (its feet, its middle, its eyes). Ours: the world's answer
++for a point, keyed by the point's exact float bits in a 512-slot table, made
++empty at each map (SV_ClearWorld). Why exact: hull 0 is fixed from the map's
++load to the next map, and the key is the point bit for bit, so a hit returns
++the walk's own answer; the water entities (SV_WaterLinks) are still asked
++every time. -rpwccheck walks on every hit too and counts any difference
++(must be 0); -rpnowc off.
++*/
++#define RP_WC_N 512
++static struct { uint32_t k[3]; int c; } rp_wc[RP_WC_N];
++static uint8_t      rp_wc_used[RP_WC_N];
++static int          rp_wc_mode = -1;   /* 0 off, 1 on, 2 check */
++unsigned int        rp_wc_n[3];        /* asked, found, found and differing (check) */
++
++static void RP_WorldContentsForget( void )
++{
++	memset( rp_wc_used, 0, sizeof( rp_wc_used ));
++	rp_wc_mode = Sys_CheckParm( "-rpnowc" ) ? 0 : Sys_CheckParm( "-rpwccheck" ) ? 2 : 1;
++}
++
++static int RP_WorldContents( const vec3_t p )
++{
++	hull_t   *hull = &sv.worldmodel->hulls[0];
++	uint32_t  k[3];
++	unsigned  i;
++	int       c;
++
++	if( rp_wc_mode <= 0 )
++		return PM_HullPointContents( hull, 0, p );
++	memcpy( k, p, sizeof( k ));
++	i = (( k[0] * 0x9E3779B1u ) ^ ( k[1] * 0x85EBCA77u ) ^ ( k[2] * 0xC2B2AE3Du )) >> 23; /* 9 bits: 512 */
++	rp_wc_n[0]++;
++	if( rp_wc_used[i] && rp_wc[i].k[0] == k[0] && rp_wc[i].k[1] == k[1] && rp_wc[i].k[2] == k[2] )
++	{
++		rp_wc_n[1]++;
++		if( rp_wc_mode == 2 && ( c = PM_HullPointContents( hull, 0, p )) != rp_wc[i].c && rp_wc_n[2]++ < 8 )
++			fprintf( stderr, "rp-trace: R430: the remembered contents %d differ from the walk's %d at %.3f %.3f %.3f\n", rp_wc[i].c, c, p[0], p[1], p[2] );
++		return rp_wc[i].c;
++	}
++	c = PM_HullPointContents( hull, 0, p );
++	rp_wc[i].k[0] = k[0];
++	rp_wc[i].k[1] = k[1];
++	rp_wc[i].k[2] = k[2];
++	rp_wc[i].c = c;
++	rp_wc_used[i] = 1;
++	return c;
++}
++
+ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+ {
+ 	link_t	*l, *next;
+@@ -713,6 +778,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+ 
+ 		next = l->next;
+ 		touch = EDICT_FROM_AREA( l );
++		rp_sv_n[4]++;
+ 
+ 		if( touch->v.solid != SOLID_NOT ) // disabled ?
+ 			continue;
+@@ -728,6 +794,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+ 		// only brushes can have special contents
+ 		if( !mod || mod->type != mod_brush )
+ 			continue;
++		rp_sv_n[5]++;
+ 
+ 		if( !BoundsIntersect( origin, origin, touch->v.absmin, touch->v.absmax ))
+ 			continue;
+@@ -760,9 +827,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -3888,7 +3986,20 @@ index dbbb19a..a51634e 100644
  		SV_WaterLinks( origin, pCont, node->children[1] );
  }
  
-@@ -1081,6 +1082,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
+@@ -778,9 +846,10 @@ int SV_TruePointContents( const vec3_t p )
+ 
+ 	// sanity check
+ 	if( !p ) return CONTENTS_NONE;
++	rp_sv_n[3]++;
+ 
+-	// get base contents from world
+-	cont = PM_HullPointContents( &sv.worldmodel->hulls[0], 0, p );
++	// get base contents from world (R430: remembered within the map)
++	cont = RP_WorldContents( p );
+ 
+ 	// check all water entities
+ 	SV_WaterLinks( p, &cont, sv_areanodes );
+@@ -1081,6 +1150,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
  	}
  }
  
@@ -3906,7 +4017,32 @@ index dbbb19a..a51634e 100644
  /*
  ====================
  SV_ClipToEntity
-@@ -1132,6 +1144,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1093,6 +1173,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+ 	trace_t	trace;
+ 	model_t	*mod;
+ 
++	rp_sv_n[1]++;
+ 	if( SV_IsValidEdict( clip->passedict ) && !SV_CheckGroupTrace( touch, clip->passedict ))
+ 		return true;
+ 
+@@ -1102,6 +1183,16 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+ 	if( touch->v.solid == SOLID_TRIGGER )
+ 		Host_Error( "trigger in clipping list\n" );
+ 
++	/* R430 step 2 (emulator fight: 266 entities looked at a frame, 4 of them
++	   clipped): the box test, R358's integer compare, before the filters
++	   below rather than after them. Each filter only returns "no clip", as
++	   a box miss does, and none changes anything, so the order gives the
++	   same answer; the game's own filter (pfnShouldCollide, not set by
++	   Half-Life) keeps its place, called as before when a game sets it */
++	if( !svgame.dllFuncs2.pfnShouldCollide && !rp_hull_check
++		&& !BoundsIntersect( clip->boxmins, clip->boxmaxs, touch->v.absmin, touch->v.absmax ))
++		return true;
++
+ 	// custom user filter
+ 	if( svgame.dllFuncs2.pfnShouldCollide )
+ 	{
+@@ -1132,6 +1223,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  			return true;
  	}
  
@@ -3916,7 +4052,15 @@ index dbbb19a..a51634e 100644
  	if( !BoundsIntersect( clip->boxmins, clip->boxmaxs, touch->v.absmin, touch->v.absmax ))
  		return true;
  
-@@ -1206,9 +1221,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
+@@ -1155,6 +1249,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+ 
+ 	// might intersect, so do an exact clip
+ 	if( clip->trace.allsolid ) return false;
++	rp_sv_n[2]++;
+ 
+ 	if( SV_IsValidEdict( clip->passedict ))
+ 	{
+@@ -1206,9 +1301,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -3929,6 +4073,15 @@ index dbbb19a..a51634e 100644
  		SV_ClipToLinks( node->children[1], clip );
  }
  
+@@ -1297,6 +1393,8 @@ trace_t SV_Move( const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end,
+ {
+ 	moveclip_t clip = { 0 };
+ 
++	rp_sv_n[0]++;
++
+ 	SV_ClipMoveToEntity( SV_EdictNum( 0 ), start, mins, maxs, end, &clip.trace );
+ 
+ 	if( clip.trace.fraction != 0.0f )
 diff --git a/filesystem/dir.c b/filesystem/dir.c
 index 4541703..141c7d7 100644
 --- a/filesystem/dir.c
