@@ -84,6 +84,11 @@ half-pixel rule picks, at the X51v's pixels, with the difference x8:
 | 100 ft | 633 of 731 | 13% | 11 of 87 |
 | 200 ft | 405 of 731 | 45% | 15 of 23 (the grunt is 10 pixels tall) |
 
+The fight's aliens: the alien slave (504 triangles) keeps all 504 to
+100 ft and 472 at 200 ft (its first level is already at 1.95 units);
+the alien grunt (822) keeps 806 at 25 ft, 776 at 50 ft, 734 at 100 ft
+and 668 at 200 ft (2-19% fewer).
+
 **What it means:** Half-Life's models are already low-poly, so the
 half-pixel rule cuts little at fighting distance (2-4% at 25-50 ft) and
 a lot only far away. The gain on a crowd frame depends on how far its
