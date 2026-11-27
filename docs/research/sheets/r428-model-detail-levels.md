@@ -189,9 +189,17 @@ at the new map, while the map loads. The cache now holds a whole map
 - The same picks as before (4 parts a frame at levels 1-2), 0 refused,
   `emu-xash-kit OK`.
 
-Next: run A again on the X51v with the fix, against B's 7,610 ms. The
-saving itself needs a crowd farther away than the fight's spot: the
-owner's crowd play from 381a's start, as run 428f.
+**Run 428i (A2, 2026-11-27, the X51v, the same kit with the fix, levels
+on):** frames 1-250 7,648 ms (32.6 fps), frames 251-500 6,491 ms (38.5
+fps); frame 101 took 91 ms (B 89, 428g 173). The map's load read 22 of
+its 80 studio models' levels (245 KiB of heap) in 498 ms. Against B's
+7,610 ms the difference is 38 ms over 250 frames (0.15 ms a frame), within
+run-to-run noise (428d 7,592). The fix works: the levels no longer cost a
+frame in play. The memory cost is 245 KiB a map while the map is loaded,
+plus about half a second of load time.
+
+Next: the saving itself needs a crowd farther away than the fight's spot:
+the owner's crowd play from 381a's start, as run 428f, with levels on.
 
 ## The check (one kit, two hands-free runs, ~4 min each with the load)
 
