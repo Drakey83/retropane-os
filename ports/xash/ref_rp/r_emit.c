@@ -543,6 +543,22 @@ static void RP_EmitReport( void )
 				rp_concat_n[0] / f, rp_concat_n[1] / f );
 			rp_concat_n[0] = rp_concat_n[1] = rp_concat_n[2] = 0;
 		}
+		{
+			/* R430: the movement traces' box test and the hit-box hulls'
+			   cache (engine/common/pm_trace.c, mod_studio.c) */
+			extern unsigned rp_tbox_counts[4];
+			extern unsigned int rp_scache_n[2];
+			extern int rp_tbox_mode;
+			extern unsigned int rp_pred_n[2];
+
+			fprintf( stderr, "rp-emit: R430 a frame: %u movement traces with the box (%s): %u entity tests, %u skipped by the box, %u of them hit by the walk (in all, check mode); hit-box hulls %u asked, %u from the cache; %u predictions, %u hundredths of a command replayed by each\n",
+				rp_tbox_counts[3] / f, rp_tbox_mode == 2 ? "check: the skipped walked anyway" : rp_tbox_mode ? "on" : "off -rpnotracebox",
+				rp_tbox_counts[0] / f, rp_tbox_counts[1] / f, rp_tbox_counts[2], rp_scache_n[0] / f, rp_scache_n[1] / f,
+				rp_pred_n[0] / f, rp_pred_n[1] * 100 / ( rp_pred_n[0] ? rp_pred_n[0] : 1 ));
+			rp_tbox_counts[0] = rp_tbox_counts[1] = rp_tbox_counts[3] = 0;
+			rp_scache_n[0] = rp_scache_n[1] = 0;
+			rp_pred_n[0] = rp_pred_n[1] = 0;
+		}
 		rp_pre_counts[0] = rp_pre_counts[1] = 0;
 		for( int i = 0; i < 10; i++ )
 			rp_prof[i] = 0;

@@ -7,6 +7,7 @@
 # 60 of the client's, after the float and division routines' sections
 # (rp_float_asm, rp_div_asm) (their 64 KiB pages: 3 and 1). R358 (2026-11-22):
 # RP_PlaneGet and RP_HullCheckQ in, CL_WriteUsercmd, NET_GetPacket and R_EntityDynamicLight (the engine's last, least sampled) out
+# R430 (2026-11-27): the movement traces' box test grew PM_PlayerTraceExt; AngleVectors (the engine's last, its three static copies 1.6 KiB) out
 # so the engine's three pages hold. `module symbol`
 # a line; regenerate when the hot code changes (scratchpad hot2.py:
 # samples and the kit's ELFs, a pair a scene).
@@ -388,7 +389,6 @@ engine SND_UpdateSound
 engine CL_ProcessPacket
 engine RP_StudioLightBegin
 engine CL_IsInGame
-engine AngleVectors
 client _ZN20CStudioModelRenderer21StudioCalcAttachmentsEv
 client _ZN20CStudioModelRenderer25StudioEstimateInterpolantEv
 client PM_CheckParamters

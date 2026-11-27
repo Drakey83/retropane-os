@@ -107,3 +107,41 @@ CPU sampled to see what the traces cost then.
 - The levers together save under 1 ms a slow frame on the device: the
   traces stop being the next lever, and the CPU's model work (bones and
   lighting) leads.
+
+## Built (the owner, 2026-11-27: "Yes, build it")
+
+Step 1's counters went into the kit with lever 1 and its check mode, so
+one emulator pass answered both. The counts decided the rest:
+
+| Emulator run | Movement traces a frame | Entity tests | Skipped by the box | Skipped that the walk hits | Hit-box hulls | Commands replayed a prediction |
+|---|---|---|---|---|---|---|
+| 428d's fight (c2a5f, `-rptraceboxcheck`) | 4 | 41 | 37 | 0 | 0 | 0.8 |
+| c1a0, the tram (`-rptraceboxcheck`) | 38 | 683 | 644 | 0 | 0 | 0.5 |
+| c1a0, the box on | 38 | 683 | 644 | (not walked) | 0 | 0.5 |
+
+- **Lever 1, built:** the box test before each entity's hull
+  (`RP_TraceBoxMiss`, pm_trace.c). 90-94% of the entity tests are skipped,
+  and the check mode walked every skipped one: 0 would have hit. The same
+  traces and tests with it on as in the check, and c1a0 ends `emu-xash-kit
+  OK`. `-rpnotracebox` turns it off, `-rptraceboxcheck` checks it.
+- **Lever 2, dropped:** no hit-box hull was asked for in either run; 428f
+  had `Mod_HullForStudio` at 0.16% of a slow frame.
+- **Lever 3, dropped:** with the box test a skipped entity costs a few
+  integer compares; one list a move would save little more.
+- **Lever 4, built (part):** autoaim scans every edict slot each frame
+  and compared each one's `takedamage` float with the soft float compare
+  (89% of the server's float compares in 428f). It now compares the
+  float's bits with 2.0f's (`0x40000000`), the same answer for every
+  value. Its per-monster maths is unchanged.
+- **Prediction:** 0.5-0.8 commands replayed a prediction, so nothing to
+  win there; 428f's prediction copies are its fixed state copies, not
+  replays.
+- **Lever 5, not yet:** the device run first shows what the traces cost
+  with levers 1 and 4.
+- The box test grew `PM_PlayerTraceExt`, so the engine's SRAM code went 1
+  KiB past its three 64 KiB pages; `AngleVectors` (its least sampled
+  entry) moved out of `sram-hot.txt`.
+
+Next: the owner's crowd play with these on (run 430a), against 428k's
+24.5 fps on average and 16-22 fps in the crowd.
+

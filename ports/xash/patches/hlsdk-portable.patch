@@ -944,6 +944,33 @@ index dbd0ba1..fde9914 100644
  				}
  			}
  		}
+diff --git a/dlls/player.cpp b/dlls/player.cpp
+index bbb68ea..e3cef64 100644
+--- a/dlls/player.cpp
++++ b/dlls/player.cpp
+@@ -4448,8 +4448,22 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+ 		if( pEdict->free )	// Not in use
+ 			continue;
+ 
++#if defined( __retropane__ )
++		// RetroPane R430 (run 428f: this scan of every edict slot a frame
++		// made 89% of the server's float compares in a crowd): takedamage
++		// is 2.0f (DAMAGE_AIM) exactly when its bits are 0x40000000, so the
++		// bits are compared as an integer, not by the soft float compare
++		{
++			unsigned int rp_bits;
++
++			__builtin_memcpy( &rp_bits, &pEdict->v.takedamage, sizeof( rp_bits ));
++			if( rp_bits != 0x40000000u )
++				continue;
++		}
++#else
+ 		if( pEdict->v.takedamage != DAMAGE_AIM )
+ 			continue;
++#endif
+ 		if( pEdict == edict() )
+ 			continue;
+ 		//if( pev->team > 0 && pEdict->v.team == pev->team )
 diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
 index 7512c9f..e53b472 100644
 --- a/dlls/schedule.cpp

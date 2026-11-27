@@ -786,7 +786,7 @@ index b428096..ebbd893 100644
  	}
  
 diff --git a/engine/client/dll_int/cl_pmove.c b/engine/client/dll_int/cl_pmove.c
-index 9ca1f79..5c86812 100644
+index 9ca1f79..eaf289e 100644
 --- a/engine/client/dll_int/cl_pmove.c
 +++ b/engine/client/dll_int/cl_pmove.c
 @@ -305,16 +305,24 @@ void CL_ClipPMoveToEntity( physent_t *pe, const vec3_t start, vec3_t mins, vec3_
@@ -881,6 +881,34 @@ index 9ca1f79..5c86812 100644
  }
  
  /*
+@@ -986,6 +1034,13 @@ void CL_PredictMovement( qboolean repredicting )
+ 
+ 	if( cls.demoplayback && !repredicting )
+ 		CL_DemoInterpolateAngles();
++#if defined( __retropane__ )
++	{
++		extern unsigned int rp_pred_n[2];
++
++		rp_pred_n[0]++; /* R430: predictions run */
++	}
++#endif
+ 
+ 	CL_SetUpPlayerPrediction( false, false );
+ 
+@@ -1046,6 +1101,13 @@ void CL_PredictMovement( qboolean repredicting )
+ 		to_cmd = &cl.commands[current_command_mod];
+ 		runfuncs = ( !repredicting && !to_cmd->processedfuncs );
+ 
++#if defined( __retropane__ )
++		{
++			extern unsigned int rp_pred_n[2];
++
++			rp_pred_n[1]++; /* R430: commands replayed by the prediction */
++		}
++#endif
+ 		CL_RunUsercmd( from, to, &to_cmd->cmd, runfuncs, &time, current_command );
+ 		VectorCopy( to->playerstate.origin, cl.local.predicted_origins[current_command_mod] );
+ 		to_cmd->processedfuncs = true;
 diff --git a/engine/client/dll_int/ref_common.c b/engine/client/dll_int/ref_common.c
 index 8ea38dc..5bcea01 100644
 --- a/engine/client/dll_int/ref_common.c
@@ -1805,7 +1833,7 @@ index d1fe48e..8ce7262 100644
  	Mod_SetupSubmodels( mod, bmod );
  
 diff --git a/engine/common/mod_studio.c b/engine/common/mod_studio.c
-index b6d2327..9043988 100644
+index b6d2327..a919bee 100644
 --- a/engine/common/mod_studio.c
 +++ b/engine/common/mod_studio.c
 @@ -354,10 +354,23 @@ static void Mod_SetStudioHullPlane( int planenum, int bone, int axis, float offs
@@ -1832,7 +1860,28 @@ index b6d2327..9043988 100644
  
  }
  
-@@ -711,6 +724,13 @@ static void SV_StudioSetupBones( model_t *pModel,	float frame, int sequence, con
+@@ -374,12 +387,20 @@ hull_t *Mod_HullForStudio( model_t *model, float frame, int sequence, vec3_t ang
+ 
+ 	*numhitboxes = 0; // assume error
+ 
++#if defined( __retropane__ )
++	extern unsigned int rp_scache_n[2];
++
++	rp_scache_n[0]++; /* R430: hit-box hulls asked for (lever 2's count) */
++#endif
+ 	if( mod_studiocache.value )
+ 	{
+ 		mstudiocache_t *bonecache = Mod_CheckStudioCache( model, frame, sequence, angles, origin, size, pcontroller, pblending );
+ 
+ 		if( bonecache != NULL )
+ 		{
++#if defined( __retropane__ )
++			rp_scache_n[1]++; /* found in the 16 slots */
++#endif
+ 			memcpy( studio_planes, &cache_planes[bonecache->current_plane], bonecache->numhitboxes * sizeof( mplane_t ) * 6 );
+ 			memcpy( studio_hull_hitgroup, &cache_hull_hitgroup[bonecache->current_hull], bonecache->numhitboxes * sizeof( uint ));
+ 			memcpy( studio_hull, &cache_hull[bonecache->current_hull], bonecache->numhitboxes * sizeof( hull_t ));
+@@ -711,6 +732,13 @@ static void SV_StudioSetupBones( model_t *pModel,	float frame, int sequence, con
  	}
  
  	Matrix3x4_CreateFromEntity( studio_transform, angles, origin, 1.0f );
@@ -2026,10 +2075,10 @@ index 64bc35e..1310e76 100644
  			numChanges++;
  	}
 diff --git a/engine/common/pm_trace.c b/engine/common/pm_trace.c
-index b1e8e57..67b99fd 100644
+index b1e8e57..4f9a9e5 100644
 --- a/engine/common/pm_trace.c
 +++ b/engine/common/pm_trace.c
-@@ -102,6 +102,363 @@ static hull_t *PM_HullForBox( const vec3_t mins, const vec3_t maxs )
+@@ -102,6 +102,436 @@ static hull_t *PM_HullForBox( const vec3_t mins, const vec3_t maxs )
  	return &pm_boxhull;
  }
  
@@ -2120,11 +2169,84 @@ index b1e8e57..67b99fd 100644
 +unsigned           rp_trace_counts[2]; /* node sides by the integers, by the floats */
 +
 +extern int rp_hull_int, rp_hull_check;
++
++/*
++R430 lever 1 (the owner, 2026-11-27: "Yes, build it"): the movement traces'
++box test. The vendor way (Xash PM_PlayerTraceExt, as GoldSrc's pmove): every
++nearby entity's hull is built and walked for every trace, the line near it
++or not (run 428k: 129-773 entity tests a frame in a crowd). Quake's and
++GoldSrc's server traces (SV_ClipToLinks) test the move's box against the
++entity's first; the movement code never got that test. Ours: the trace's
++swept box (its ends, grown by the player's hull and a 2-unit margin)
++against the entity's box (origin + its bounds; a brush model's own bounds),
++compared as the floats' ordered integer keys (no float compare call). Only
++entities whose hull lies inside that box are tested so: not the world,
++not a rotated brush, not a custom solid, not a monster traced by its hit
++boxes (they can reach outside its box). Why exact: a box hull's walk and
++a brush model's clip hull are both inside the Minkowski box tested, so a
++line whose swept box misses it ends with fraction 1, never solid; the
++entity then changes nothing. -rptraceboxcheck walks the skipped ones
++anyway and counts any that would have hit (must be 0); -rpnotracebox off.
++*/
++int      rp_tbox_mode = 1;     /* 0 off, 1 on, 2 check */
++unsigned rp_tbox_counts[4];    /* entities tested (not the world), skipped by the box, skipped that would have hit, traces */
++unsigned int rp_scache_n[2];  /* R430: hit-box hulls asked for, found in the cache (mod_studio.c) */
++unsigned int rp_pred_n[2];    /* R430: the client's predictions, commands they replayed (cl_pmove.c) */
++
++static inline int32_t RP_FKey( float f )
++{
++	int32_t i;
++
++	memcpy( &i, &f, sizeof( i ));
++	return i < 0 ? (int32_t)( 0x80000000u - (uint32_t)i ) : i; /* the floats' order; -0 as 0 */
++}
++
++/* the swept box of a trace from start to end with hull usehull, as keys */
++static void RP_TraceBox( const float *start, const float *end, int usehull, int32_t lo[3], int32_t hi[3] )
++{
++	for( int j = 0; j < 3; j++ )
++	{
++		int   lt = RP_FKey( start[j] ) < RP_FKey( end[j] );
++		float a = lt ? start[j] : end[j], b = lt ? end[j] : start[j];
++
++		lo[j] = RP_FKey( a + ( host.player_mins[usehull][j] - 2.0f ));
++		hi[j] = RP_FKey( b + ( host.player_maxs[usehull][j] + 2.0f ));
++	}
++}
++
++/* 1: the entity's hull can't meet the swept box (the trace can't hit it) */
++static int RP_TraceBoxMiss( const physent_t *pe, const playermove_t *pmove, int flags, const int32_t lo[3], const int32_t hi[3] )
++{
++	const float *mn, *mx;
++
++	if( pe->solid == SOLID_CUSTOM )
++		return 0;
++	if( pe->solid == SOLID_BSP && ( RP_FKey( pe->angles[0] ) | RP_FKey( pe->angles[1] ) | RP_FKey( pe->angles[2] )))
++		return 0; /* rotated: the full walk */
++	if( pe->model )
++	{
++		mn = pe->model->mins;
++		mx = pe->model->maxs;
++	}
++	else if( pe->studiomodel && PM_AllowHitBoxTrace( pe->studiomodel, pmove->usehull ) && !FBitSet( flags, PM_STUDIO_BOX ))
++		return 0; /* hit boxes */
++	else
++	{
++		mn = pe->mins;
++		mx = pe->maxs;
++	}
++	for( int j = 0; j < 3; j++ )
++		if( RP_FKey( pe->origin[j] + mx[j] ) < lo[j] || RP_FKey( pe->origin[j] + mn[j] ) > hi[j] )
++			return 1;
++	return 0;
++}
++
 +void RP_TraceForget( void )
 +{
 +	/* R358's switches, read at each world load (not per trace) */
 +	rp_hull_int = !Sys_CheckParm( "-rphullfloat" );
 +	rp_hull_check = Sys_CheckParm( "-rphullcheck" ) != 0;
++	rp_tbox_mode = Sys_CheckParm( "-rpnotracebox" ) ? 0 : Sys_CheckParm( "-rptraceboxcheck" ) ? 2 : 1;
 +	rp_trace_clip = NULL;
 +	rp_trace_np = NULL;
 +	rp_trace_pl = NULL;
@@ -2393,7 +2515,7 @@ index b1e8e57..67b99fd 100644
  /*
  ==================
  PM_HullPointContents
-@@ -113,12 +470,22 @@ int GAME_EXPORT PM_HullPointContents( hull_t *hull, int num, const vec3_t p )
+@@ -113,12 +543,22 @@ int GAME_EXPORT PM_HullPointContents( hull_t *hull, int num, const vec3_t p )
  	if( !hull || !hull->planes )	// fantom bmodels?
  		return CONTENTS_NONE;
  
@@ -2417,7 +2539,7 @@ index b1e8e57..67b99fd 100644
  		}
  	}
  	else
-@@ -126,7 +493,7 @@ int GAME_EXPORT PM_HullPointContents( hull_t *hull, int num, const vec3_t p )
+@@ -126,7 +566,7 @@ int GAME_EXPORT PM_HullPointContents( hull_t *hull, int num, const vec3_t p )
  		while( num >= 0 )
  		{
  			mplane_t *plane = &hull->planes[hull->clipnodes16[num].planenum];
@@ -2426,7 +2548,7 @@ index b1e8e57..67b99fd 100644
  		}
  	}
  	return num;
-@@ -191,7 +558,53 @@ static hull_t *PM_HullForStudio( physent_t *pe, playermove_t *pmove, int *numhit
+@@ -191,7 +631,53 @@ static hull_t *PM_HullForStudio( physent_t *pe, playermove_t *pmove, int *numhit
  PM_RecursiveHullCheck
  ==================
  */
@@ -2480,7 +2602,7 @@ index b1e8e57..67b99fd 100644
  {
  	int children[2];
  	mplane_t		*plane;
-@@ -199,6 +612,11 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
+@@ -199,6 +685,11 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
  	float		frac, midf;
  	int		side;
  	vec3_t		mid;
@@ -2492,7 +2614,7 @@ index b1e8e57..67b99fd 100644
  loc0:
  	// check for empty
  	if( num < 0 )
-@@ -239,23 +657,61 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
+@@ -239,23 +730,61 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
  		plane = hull->planes + hull->clipnodes16[num].planenum;
  	}
  
@@ -2559,7 +2681,7 @@ index b1e8e57..67b99fd 100644
  
  	if( side ) frac = ( t1 + DIST_EPSILON ) / ( t1 - t2 );
  	else frac = ( t1 - DIST_EPSILON ) / ( t1 - t2 );
-@@ -267,18 +723,24 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
+@@ -267,18 +796,24 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
  		frac = 0.0f;
  	if( frac > 1.0f ) frac = 1.0f;
  
@@ -2589,7 +2711,7 @@ index b1e8e57..67b99fd 100644
  	}
  
  	// never got out of the solid area
-@@ -320,9 +782,23 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
+@@ -320,14 +855,38 @@ qboolean PM_RecursiveHullCheck( hull_t *hull, int num, float p1f, float p2f, vec
  	return false;
  }
  
@@ -2613,11 +2735,54 @@ index b1e8e57..67b99fd 100644
  
  	memset( &trace_total, 0, sizeof( trace_total ));
  	VectorCopy( end, trace_total.endpos );
-@@ -504,7 +980,11 @@ pmtrace_t PM_PlayerTraceExt( playermove_t *pmove, vec3_t start, vec3_t end, int
+ 	trace_total.fraction = 1.0f;
+ 	trace_total.ent = -1;
++#if defined( __retropane__ )
++	int32_t rp_lo[3], rp_hi[3];
++	const int rp_box = rp_tbox_mode && numents > 1 && !( flags & PM_WORLD_ONLY );
++
++	if( rp_box )
++	{
++		RP_TraceBox( start, end, pmove->usehull, rp_lo, rp_hi );
++		rp_tbox_counts[3]++;
++	}
++#endif
+ 
+ 	for( int i = 0; i < numents; i++ )
+ 	{
+@@ -363,6 +922,21 @@ pmtrace_t PM_PlayerTraceExt( playermove_t *pmove, vec3_t start, vec3_t end, int
+ 		if(( flags & PM_CUSTOM_IGNORE ) && pe->solid == SOLID_CUSTOM )
+ 			continue;
+ 
++#if defined( __retropane__ )
++		int rp_skipped = 0; /* R430: skipped by the box (check mode: walked anyway) */
++
++		if( rp_box && i != 0 )
++		{
++			rp_tbox_counts[0]++;
++			if( RP_TraceBoxMiss( pe, pmove, flags, rp_lo, rp_hi ))
++			{
++				rp_tbox_counts[1]++;
++				if( rp_tbox_mode == 1 )
++					continue;
++				rp_skipped = 1;
++			}
++		}
++#endif
+ 		hullcount = 1;
+ 
+ 		if( pe->solid == SOLID_CUSTOM )
+@@ -504,7 +1078,17 @@ pmtrace_t PM_PlayerTraceExt( playermove_t *pmove, vec3_t start, vec3_t end, int
  		if( trace_bbox.startsolid )
  			trace_bbox.fraction = 0.0f;
  
 -		if( !trace_bbox.startsolid )
++#if defined( __retropane__ )
++		if( rp_skipped && ( trace_bbox.fraction < 1.0f || trace_bbox.startsolid || trace_bbox.allsolid ) && rp_tbox_counts[2]++ < 8 )
++			fprintf( stderr, "rp-trace: R430: the box skipped an entity the walk hits: solid %d model %p fraction %f, from %.2f %.2f %.2f to %.2f %.2f %.2f, hull %d, at %.2f %.2f %.2f bounds %.2f %.2f %.2f .. %.2f %.2f %.2f\n",
++				pe->solid, (void *)pe->model, trace_bbox.fraction, start[0], start[1], start[2], end[0], end[1], end[2], pmove->usehull,
++				pe->origin[0], pe->origin[1], pe->origin[2], pe->mins[0], pe->mins[1], pe->mins[2], pe->maxs[0], pe->maxs[1], pe->maxs[2] );
++#endif
 +		// RetroPane (kit 62, run 57: PM_PlayerTraceExt's floats ~0.9% of
 +		// the play): the end point and the plane's distance are made only
 +		// for an entity whose trace is kept below; one that is not kept
