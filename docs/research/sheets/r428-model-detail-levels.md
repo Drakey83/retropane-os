@@ -37,6 +37,60 @@ yet**; this sheet is the plan put to him, after the check below.
   or first sample the CPU in his own crowd play to find what made 381a's
   100-220 ms seconds.
 
+## The owner's ruling and the PC simplifier (2026-11-26)
+
+Run 428f (his crowd play, CPU sampled) found no single cause: model
+drawing and lighting 15.7% of a slow crowd frame, collision traces 10.8%,
+helpers 21%. **The owner: "Both, models first"** (traces: R430). Built:
+`tools/mdllod/` (`mdl.py` reads version 10 models and poses them at any
+sequence frame; `simplify.py` makes the levels; `render.py` and
+`mockup.py` draw the pictures). Three findings changed the design while
+it was built (rule 0, each measured on the grunt):
+
+- **The textbook quadric order is the wrong order here.** It knows
+  nothing of the skin: its first collapse on the grunt's body already
+  shifted the texture 0.6 units. The collapses are ordered instead by the
+  error each one measures: every original corner and triangle centre
+  tracked on a live triangle of its own chart (Hoppe's progressive
+  meshes), its distance and its texture's shift in model units.
+- **Locking seams and creases (the textbook) leaves nothing to cut:** the
+  gun is creases everywhere (94 of 94 vertices locked: 0 collapses), the
+  body 118 of 261. Wedge collapses (Hoppe 1996) slide a vertex along the
+  seam or crease between its two wedges: now 0 locked on the gun and 8
+  on the body (the open outlines where parts join).
+- **One pose is not enough:** triangles across a joint bend with the pose.
+  Cut on the standing pose, the body reaches 270 triangles at 2 units, but
+  measured over 12 poses from every sequence its error is 3.6. The
+  collapse cost now takes the largest error over all 12 poses, and
+  each level is measured again over them.
+
+The grunt's levels (error measured over 12 poses, model units; a unit is
+an inch):
+
+| Part | Full | Levels (triangles at error) |
+|---|---|---|
+| body | 490 | 486 at 0.23, 450 at 0.94, 320 at 1.99, 236 at 3.26 |
+| head | 61 | 57 at 0.36, 47 at 0.73, 29 at 1.82, 21 at 3.71 |
+| gun | 180 | 170 at 0.22, 166 at 0.81, 154 at 1.57, 148 at 3.11 |
+
+The mock-ups (`local/half-life/r428-mockups/`: the owner's own game
+files, not in the repo): the grunt mid-run, full against the level the
+half-pixel rule picks, at the X51v's pixels, with the difference x8:
+
+| Distance | Triangles sent | Fewer | Pixels that differ |
+|---|---|---|---|
+| 25 ft | 713 of 731 | 2% | 6 of 1,342 (texel picks at sub-pixel shifts) |
+| 50 ft | 699 of 731 | 4% | 8 of 342 |
+| 100 ft | 633 of 731 | 13% | 11 of 87 |
+| 200 ft | 405 of 731 | 45% | 15 of 23 (the grunt is 10 pixels tall) |
+
+**What it means:** Half-Life's models are already low-poly, so the
+half-pixel rule cuts little at fighting distance (2-4% at 25-50 ft) and
+a lot only far away. The gain on a crowd frame depends on how far its
+enemies stand: all at 25-50 ft, about 0.5% of the frame; a crowd spread
+to 100-200 ft, a few percent. That is far below the ~8-10% this sheet
+estimated from halving.
+
 ## The check (one kit, two hands-free runs, ~4 min each with the load)
 
 | Run | Line | Answers |
