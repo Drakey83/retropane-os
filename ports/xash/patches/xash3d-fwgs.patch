@@ -1913,10 +1913,99 @@ index d1fe48e..8ce7262 100644
  	Mod_SetupSubmodels( mod, bmod );
  
 diff --git a/engine/common/mod_studio.c b/engine/common/mod_studio.c
-index b6d2327..a919bee 100644
+index b6d2327..a0e3675 100644
 --- a/engine/common/mod_studio.c
 +++ b/engine/common/mod_studio.c
-@@ -354,10 +354,23 @@ static void Mod_SetStudioHullPlane( int planenum, int bone, int axis, float offs
+@@ -38,21 +38,49 @@ typedef struct mstudiocache_s
+ 	uint    numhitboxes;
+ } mstudiocache_t;
+ 
++#if XASH_RETROPANE
++/* R435 (run 433a: five frames of 145-218 ms, 35-44% the bone maths of
++   hit-box hulls built again and again). The engine keeps 16 entries whose
++   hulls share one pool of 128, and empties the WHOLE cache when the pool is
++   full: at about 20 hit boxes a monster that is every seventh monster, so a
++   burst of traces through a crowd (a shotgun, an explosion's line to
++   everything near, the slaves' beams) builds each monster's bones over and
++   over. Ours: 32 entries, each with its own 24 hulls, the oldest written
++   over, never emptied but at a new map; a model with more hit boxes is
++   built each time, as before. 125 KiB of the engine's zeroed memory. The
++   same hulls: an entry answers only the exact model, frame, sequence,
++   angles, origin, size, controllers and blending it was built for. */
++#define STUDIO_CACHESIZE		32
++#define RP_SLOT_HULLS		24
++#else
+ #define STUDIO_CACHESIZE		16
++#endif
+ #define STUDIO_CACHEMASK		(STUDIO_CACHESIZE - 1)
+ 
+ // trace global variables
+ static sv_blending_interface_t	*pBlendAPI = NULL;
+ static studiohdr_t			*mod_studiohdr;
+ static matrix3x4			studio_transform;
++#if XASH_RETROPANE
++static hull_t			cache_hull[STUDIO_CACHESIZE * RP_SLOT_HULLS];
++#else
+ static hull_t			cache_hull[MAXSTUDIOBONES];
++#endif
+ static hull_t			studio_hull[MAXSTUDIOBONES];
+ static matrix3x4			studio_bones[MAXSTUDIOBONES];
+ static uint			studio_hull_hitgroup[MAXSTUDIOBONES];
++#if XASH_RETROPANE
++static uint			cache_hull_hitgroup[STUDIO_CACHESIZE * RP_SLOT_HULLS];
++#else
+ static uint			cache_hull_hitgroup[MAXSTUDIOBONES];
++#endif
+ static mstudiocache_t		cache_studio[STUDIO_CACHESIZE];
+ static mplane_t			studio_planes[MAXSTUDIOBONES * 6];
++#if XASH_RETROPANE
++static mplane_t			cache_planes[STUDIO_CACHESIZE * RP_SLOT_HULLS * 6];
++#else
+ static mplane_t			cache_planes[MAXSTUDIOBONES * 6];
++#endif
+ 
+ // current cache state
+ static int			cache_current;
+@@ -250,6 +278,16 @@ ClearStudioCache
+ */
+ void Mod_ClearStudioCache( void )
+ {
++#if defined( __retropane__ )
++	{
++		extern unsigned int rp_scache_tot[4];
++
++		if( rp_scache_tot[0] )
++			Con_Printf( "rp-scache: R435 hit-box hulls over the map: %u asked, %u from the cache, %u of those built again and %u differing (-rpscachecheck)\n",
++				rp_scache_tot[0], rp_scache_tot[1], rp_scache_tot[3], rp_scache_tot[2] );
++		memset( rp_scache_tot, 0, sizeof( rp_scache_tot ));
++	}
++#endif
+ 	memset( cache_studio, 0, sizeof( cache_studio ));
+ 	cache_current_hull = cache_current_plane = 0;
+ 
+@@ -263,11 +301,21 @@ AddToStudioCache
+ */
+ static void Mod_AddToStudioCache( float frame, int sequence, vec3_t angles, vec3_t origin, vec3_t size, byte *pcontroller, byte *pblending, model_t *model, hull_t *hull, int numhitboxes )
+ {
++#if XASH_RETROPANE
++	if( numhitboxes > RP_SLOT_HULLS )
++		return; // (more hit boxes than an entry holds: built each time)
++	cache_current++;
++	// R435: each entry has its own hulls; the oldest is written over
++	cache_current_hull = ( cache_current & STUDIO_CACHEMASK ) * RP_SLOT_HULLS;
++	cache_current_plane = cache_current_hull * 6;
++	mstudiocache_t *pCache = &cache_studio[cache_current & STUDIO_CACHEMASK];
++#else
+ 	if( numhitboxes + cache_current_hull >= MAXSTUDIOBONES )
+ 		Mod_ClearStudioCache();
+ 
+ 	cache_current++;
+ 	mstudiocache_t *pCache = &cache_studio[cache_current & STUDIO_CACHEMASK];
++#endif
+ 
+ 	pCache->frame = frame;
+ 	pCache->sequence = sequence;
+@@ -354,10 +402,23 @@ static void Mod_SetStudioHullPlane( int planenum, int bone, int axis, float offs
  	pl->normal[1] = studio_bones[bone][1][axis];
  	pl->normal[2] = studio_bones[bone][2][axis];
  
@@ -1940,14 +2029,18 @@ index b6d2327..a919bee 100644
  
  }
  
-@@ -374,12 +387,20 @@ hull_t *Mod_HullForStudio( model_t *model, float frame, int sequence, vec3_t ang
+@@ -374,18 +435,35 @@ hull_t *Mod_HullForStudio( model_t *model, float frame, int sequence, vec3_t ang
  
  	*numhitboxes = 0; // assume error
  
 +#if defined( __retropane__ )
-+	extern unsigned int rp_scache_n[2];
++	extern unsigned int rp_scache_n[4], rp_scache_tot[4];
++	static int          rp_check = -1;
++	mstudiocache_t     *rp_found = NULL;
 +
-+	rp_scache_n[0]++; /* R430: hit-box hulls asked for (lever 2's count) */
++	rp_scache_n[0]++, rp_scache_tot[0]++; /* R430: hit-box hulls asked for (lever 2's count) */
++	if( rp_check < 0 )
++		rp_check = Sys_CheckParm( "-rpscachecheck" ) ? 1 : 0; /* R435: every kept answer built again and compared */
 +#endif
  	if( mod_studiocache.value )
  	{
@@ -1956,12 +2049,42 @@ index b6d2327..a919bee 100644
  		if( bonecache != NULL )
  		{
 +#if defined( __retropane__ )
-+			rp_scache_n[1]++; /* found in the 16 slots */
++			rp_scache_n[1]++, rp_scache_tot[1]++; /* found in the cache */
++			if( rp_check )
++				rp_found = bonecache;
++			else
 +#endif
++			{
  			memcpy( studio_planes, &cache_planes[bonecache->current_plane], bonecache->numhitboxes * sizeof( mplane_t ) * 6 );
  			memcpy( studio_hull_hitgroup, &cache_hull_hitgroup[bonecache->current_hull], bonecache->numhitboxes * sizeof( uint ));
  			memcpy( studio_hull, &cache_hull[bonecache->current_hull], bonecache->numhitboxes * sizeof( hull_t ));
-@@ -711,6 +732,13 @@ static void SV_StudioSetupBones( model_t *pModel,	float frame, int sequence, con
+ 
+ 			*numhitboxes = bonecache->numhitboxes;
+ 			return studio_hull;
++			}
+ 		}
+ 	}
+ 
+@@ -426,6 +504,18 @@ hull_t *Mod_HullForStudio( model_t *model, float frame, int sequence, vec3_t ang
+ 	// tell trace code about hitbox count
+ 	*numhitboxes = (bSkipShield) ? (mod_studiohdr->numhitboxes - 1) : (mod_studiohdr->numhitboxes);
+ 
++#if defined( __retropane__ )
++	if( rp_found )
++	{
++		/* -rpscachecheck: the kept answer against the one just built */
++		if( rp_found->numhitboxes != (uint)*numhitboxes
++			|| memcmp( studio_planes, &cache_planes[rp_found->current_plane], rp_found->numhitboxes * sizeof( mplane_t ) * 6 )
++			|| memcmp( studio_hull_hitgroup, &cache_hull_hitgroup[rp_found->current_hull], rp_found->numhitboxes * sizeof( uint )))
++			rp_scache_n[2]++, rp_scache_tot[2]++;
++		rp_scache_n[3]++, rp_scache_tot[3]++;
++		return studio_hull;
++	}
++#endif
+ 	if( mod_studiocache.value )
+ 		Mod_AddToStudioCache( frame, sequence, angles, origin, size, pcontroller, pblending, model, studio_hull, *numhitboxes );
+ 
+@@ -711,6 +801,13 @@ static void SV_StudioSetupBones( model_t *pModel,	float frame, int sequence, con
  	}
  
  	Matrix3x4_CreateFromEntity( studio_transform, angles, origin, 1.0f );
@@ -2155,7 +2278,7 @@ index 64bc35e..1310e76 100644
  			numChanges++;
  	}
 diff --git a/engine/common/pm_trace.c b/engine/common/pm_trace.c
-index b1e8e57..4f9a9e5 100644
+index b1e8e57..c4ad321 100644
 --- a/engine/common/pm_trace.c
 +++ b/engine/common/pm_trace.c
 @@ -102,6 +102,436 @@ static hull_t *PM_HullForBox( const vec3_t mins, const vec3_t maxs )
@@ -2270,7 +2393,7 @@ index b1e8e57..4f9a9e5 100644
 +*/
 +int      rp_tbox_mode = 1;     /* 0 off, 1 on, 2 check */
 +unsigned rp_tbox_counts[4];    /* entities tested (not the world), skipped by the box, skipped that would have hit, traces */
-+unsigned int rp_scache_n[2];  /* R430: hit-box hulls asked for, found in the cache (mod_studio.c) */
++unsigned int rp_scache_n[4]; unsigned int rp_scache_tot[4];  /* R430: hit-box hulls asked for, found in the cache (mod_studio.c) */
 +unsigned int rp_pred_n[2];    /* R430: the client's predictions, commands they replayed (cl_pmove.c) */
 +
 +static inline int32_t RP_FKey( float f )
@@ -3836,7 +3959,7 @@ index 3df187a..b9f6aa3 100644
  }
  
 diff --git a/engine/server/sv_main.c b/engine/server/sv_main.c
-index 985e438..762f8d3 100644
+index 985e438..c0fac94 100644
 --- a/engine/server/sv_main.c
 +++ b/engine/server/sv_main.c
 @@ -19,6 +19,10 @@ GNU General Public License for more details.
@@ -3877,7 +4000,74 @@ index 985e438..762f8d3 100644
  
  		if( sv_fps.value > MAX_FPS_HARD )
  			Cvar_SetValue( "sv_fps", MAX_FPS_HARD );
-@@ -955,6 +966,7 @@ void SV_Init( void )
+@@ -597,6 +608,51 @@ static qboolean SV_IsSimulating( void )
+ 	return false;
+ }
+ 
++#if XASH_RETROPANE
++/* R435 (run 433a: the log's 500 ticks every 25 s whatever the frame
++   rate, 20 ticks a second while the crowd drew 14 to 17 frames: a
++   frame of 66 ms ran the server's physics 1.3 times, a frame after
++   one of 150 ms three times, so a slow frame made the next slow
++   too). The fixed tick with catch-up is every networked engine's
++   way (a server's ticks must not depend on a client's frames); ours
++   is one player on one machine: at most ONE tick a frame, as long as
++   the time owed (GoldSrc's own way below 20 frames a second: its
++   physics takes the frame's time), 0.1 s at most as the engine's
++   own frames are. At 20 frames a second and more nothing changes:
++   the owner's 20 Hz. -rpcatchup: the fixed ticks, as before. */
++unsigned int rp_tick_n[2]; // ticks of the tick's own length, longer ones (sv_phys.c's report)
++
++// (not inlined: Host_ServerFrame is on the SRAM's hot list)
++__attribute__(( noinline )) static int RP_OneTick( double fps )
++{
++	static int rp_catchup = -1;
++
++	if( rp_catchup < 0 )
++		rp_catchup = Sys_CheckParm( "-rpcatchup" ) ? 1 : 0;
++	if( rp_catchup )
++		return -1;
++	if( sv.time_residual >= fps )
++	{
++		// one tick owed: the tick as ever (the rest stays owed);
++		// two or more owed: all of it in this one, 0.1 s at most
++		double dt = fps;
++
++		if( sv.time_residual >= 2.0 * fps )
++			dt = sv.time_residual > 0.1 ? 0.1 : sv.time_residual;
++		sv.frametime = dt;
++		svgame.globals->frametime = sv.frametime;
++		SV_Physics();
++		sv.time_residual -= dt;
++		if( sv.time_residual > 0.1 )
++			sv.time_residual = 0.1; // (slower than 10 frames a second: the game slows, as the engine's own frame time does)
++		sv.time += dt;
++		rp_tick_n[dt > fps ? 1 : 0]++;
++		return 1;
++	}
++	return 0;
++}
++#endif
++
+ /*
+ =================
+ SV_RunGameFrame
+@@ -614,6 +670,14 @@ static qboolean SV_RunGameFrame( void )
+ 		double		fps = (1.0 / (double)( sv_fps.value - 0.01f )); // FP issues
+ 		int		numFrames = 0;
+ 
++#if XASH_RETROPANE
++		{
++			const int rp_ticked = RP_OneTick( fps ); // R435: at most one tick a frame
++
++			if( rp_ticked >= 0 )
++				return rp_ticked != 0;
++		}
++#endif
+ 		while( sv.time_residual >= fps )
+ 		{
+ 			sv.frametime = fps;
+@@ -955,6 +1019,7 @@ void SV_Init( void )
  	Cvar_RegisterVariable( &sv_hostmap );
  	Cvar_DirectSet( &sv_hostmap, GI->startmap );
  	Cvar_RegisterVariable( &sv_password );
@@ -3886,10 +4076,10 @@ index 985e438..762f8d3 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..e79eafb 100644
+index bfd679b..fc21582 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,218 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,219 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -3942,6 +4132,7 @@ index bfd679b..e79eafb 100644
 +static char     rp_think_one_name[32];
 +static uint32_t rp_think_budget_us = RP_THINK_BUDGET_US, rp_think_say = 500u; /* -rpthinkus N: a test's budget */
 +static byte     rp_think_late[4096], rp_think_turn[4096];
++extern unsigned int rp_tick_n[2]; /* R435: ticks of 50 ms, ticks that took all the time owed (sv_main.c) */
 +static uint16_t rp_think_mon[RP_THINK_DUE_MOST];
 +static int      rp_think_mon_n, rp_think_mon_edicts;
 +
@@ -3984,9 +4175,9 @@ index bfd679b..e79eafb 100644
 +	rp_think_us = 0;
 +	if( ++frames % rp_think_say == 0 && ( rp_think_late_count != said_late || rp_think_worst_us > rp_think_budget_us ))
 +	{
-+		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame\n",
++		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame; R435 ticks so far: %u of the tick's length, %u longer (two or more owed)\n",
 +			rp_think_late_count, rp_think_budget_us / 1000u, rp_think_frames_over, rp_think_worst_us / 1000u,
-+			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns );
++			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns, rp_tick_n[0], rp_tick_n[1] );
 +		said_late = rp_think_late_count;
 +		rp_think_worst_us = 0;
 +		rp_think_one_us = 0;
@@ -4108,7 +4299,7 @@ index bfd679b..e79eafb 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1964,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -1754,20 +1965,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4150,7 +4341,7 @@ index bfd679b..e79eafb 100644
  	}
  }
  
-@@ -1779,6 +2007,14 @@ SV_Physics
+@@ -1779,6 +2008,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4165,7 +4356,7 @@ index bfd679b..e79eafb 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +2027,25 @@ void SV_Physics( void )
+@@ -1791,6 +2028,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  
@@ -4306,7 +4497,7 @@ index 54975d6..892cd97 100644
  
  		size = Q_min( nFieldSize, MAX_STRING );
 diff --git a/engine/server/sv_world.c b/engine/server/sv_world.c
-index dbbb19a..d724f92 100644
+index dbbb19a..0e7aed7 100644
 --- a/engine/server/sv_world.c
 +++ b/engine/server/sv_world.c
 @@ -458,9 +458,14 @@ SV_ClearWorld
@@ -4324,7 +4515,7 @@ index dbbb19a..d724f92 100644
  
  	// clear lightstyles
  	for( int i = 0; i < MAX_LIGHTSTYLES; i++ )
-@@ -476,6 +481,143 @@ void SV_ClearWorld( void )
+@@ -476,6 +481,147 @@ void SV_ClearWorld( void )
  	SV_CreateAreaNode( 0, sv.worldmodel->mins, sv.worldmodel->maxs );
  }
  
@@ -4435,7 +4626,11 @@ index dbbb19a..d724f92 100644
 +		const edict_t *e = &svgame.edicts[i];
 +		uint32_t       h = 0;
 +
-+		if( !e->free )
++		/* R435 (run 433a: this pass 2.1% of the slow frames, every edict's
++		   fields fetched from memory): an edict in no area list is clipped
++		   by nothing, and its coming into one or leaving it is marked
++		   there (SV_LinkEdict, SV_UnlinkEdict); only the linked are read */
++		if( !e->free && e->area.prev )
 +		{
 +			h = 1u + (uint32_t)e->v.solid * 0x9E3779B1u;
 +			h ^= (uint32_t)e->v.skin * 0x85EBCA77u;
@@ -4468,7 +4663,7 @@ index dbbb19a..d724f92 100644
  /*
  ===============
  SV_UnlinkEdict
-@@ -486,6 +628,7 @@ void SV_UnlinkEdict( edict_t *ent )
+@@ -486,6 +632,7 @@ void SV_UnlinkEdict( edict_t *ent )
  	// not linked in anywhere
  	if( !ent->area.prev ) return;
  
@@ -4476,7 +4671,7 @@ index dbbb19a..d724f92 100644
  	RemoveLink( &ent->area );
  	ent->area.prev = NULL;
  	ent->area.next = NULL;
-@@ -677,6 +820,9 @@ void GAME_EXPORT SV_LinkEdict( edict_t *ent, qboolean touch_triggers )
+@@ -677,6 +824,9 @@ void GAME_EXPORT SV_LinkEdict( edict_t *ent, qboolean touch_triggers )
  		else break; // crosses the node
  	}
  
@@ -4486,7 +4681,7 @@ index dbbb19a..d724f92 100644
  	// link it in
  	if( ent->v.solid == SOLID_TRIGGER )
  		InsertLinkBefore( &ent->area, &node->trigger_edicts );
-@@ -699,6 +845,68 @@ POINT TESTING IN HULLS
+@@ -699,6 +849,68 @@ POINT TESTING IN HULLS
  
  ===============================================================================
  */
@@ -4555,7 +4750,7 @@ index dbbb19a..d724f92 100644
  static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  {
  	link_t	*l, *next;
-@@ -713,6 +921,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -713,6 +925,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  
  		next = l->next;
  		touch = EDICT_FROM_AREA( l );
@@ -4563,7 +4758,7 @@ index dbbb19a..d724f92 100644
  
  		if( touch->v.solid != SOLID_NOT ) // disabled ?
  			continue;
-@@ -728,6 +937,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -728,6 +941,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  		// only brushes can have special contents
  		if( !mod || mod->type != mod_brush )
  			continue;
@@ -4571,7 +4766,7 @@ index dbbb19a..d724f92 100644
  
  		if( !BoundsIntersect( origin, origin, touch->v.absmin, touch->v.absmax ))
  			continue;
-@@ -760,9 +970,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -760,9 +974,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -4584,7 +4779,7 @@ index dbbb19a..d724f92 100644
  		SV_WaterLinks( origin, pCont, node->children[1] );
  }
  
-@@ -778,9 +989,10 @@ int SV_TruePointContents( const vec3_t p )
+@@ -778,9 +993,10 @@ int SV_TruePointContents( const vec3_t p )
  
  	// sanity check
  	if( !p ) return CONTENTS_NONE;
@@ -4597,7 +4792,7 @@ index dbbb19a..d724f92 100644
  
  	// check all water entities
  	SV_WaterLinks( p, &cont, sv_areanodes );
-@@ -1081,6 +1293,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
+@@ -1081,6 +1297,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
  	}
  }
  
@@ -4615,7 +4810,7 @@ index dbbb19a..d724f92 100644
  /*
  ====================
  SV_ClipToEntity
-@@ -1093,6 +1316,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1093,6 +1320,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  	trace_t	trace;
  	model_t	*mod;
  
@@ -4623,7 +4818,7 @@ index dbbb19a..d724f92 100644
  	if( SV_IsValidEdict( clip->passedict ) && !SV_CheckGroupTrace( touch, clip->passedict ))
  		return true;
  
-@@ -1102,6 +1326,16 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1102,6 +1330,16 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  	if( touch->v.solid == SOLID_TRIGGER )
  		Host_Error( "trigger in clipping list\n" );
  
@@ -4640,7 +4835,7 @@ index dbbb19a..d724f92 100644
  	// custom user filter
  	if( svgame.dllFuncs2.pfnShouldCollide )
  	{
-@@ -1132,6 +1366,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1132,6 +1370,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  			return true;
  	}
  
@@ -4650,7 +4845,7 @@ index dbbb19a..d724f92 100644
  	if( !BoundsIntersect( clip->boxmins, clip->boxmaxs, touch->v.absmin, touch->v.absmax ))
  		return true;
  
-@@ -1155,6 +1392,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1155,6 +1396,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  
  	// might intersect, so do an exact clip
  	if( clip->trace.allsolid ) return false;
@@ -4658,7 +4853,7 @@ index dbbb19a..d724f92 100644
  
  	if( SV_IsValidEdict( clip->passedict ))
  	{
-@@ -1206,9 +1444,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
+@@ -1206,9 +1448,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -4671,7 +4866,7 @@ index dbbb19a..d724f92 100644
  		SV_ClipToLinks( node->children[1], clip );
  }
  
-@@ -1297,6 +1536,8 @@ trace_t SV_Move( const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end,
+@@ -1297,6 +1540,8 @@ trace_t SV_Move( const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end,
  {
  	moveclip_t clip = { 0 };
  

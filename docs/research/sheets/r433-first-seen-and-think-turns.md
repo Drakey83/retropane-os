@@ -217,3 +217,88 @@ spent).
 **Not built:** the hit-box trace bursts (five frames of 145-218 ms in
 433a); the crowd's frames of 50-90 ms (no one part); the 2700G's render
 hangs.
+
+## R435: one tick a frame, the hit-box hulls kept, the step memory's pass (no device run)
+
+The owner, 2026-11-28: "not 'first', do all of the fixes all at once".
+ADR-0039. Worked from run 433a's log and samples and the code.
+
+### One server tick a frame
+
+**Measured (433a):** the think report comes every 500 ticks, and came
+every 25 s exactly: 20 ticks a second while the crowd drew 14 to 17
+frames a second.
+
+**Proven in the code** (`sv_main.c` `SV_RunGameFrame`, kit 106's 20 Hz
+tick): `while( time owed >= a tick ) SV_Physics();`. A frame of 66 ms
+runs the server's physics 1.3 times on average; the frame after one of
+150 ms runs it three times; the frame after the save's 234 ms, four. A
+slow frame makes the next ones slow. The think budget and the search
+window are a tick's, so they doubled and tripled with it.
+
+**Others:** the fixed tick with catch-up is every networked engine's way
+(a server must not tick by a client's frames). GoldSrc itself, single
+player, takes the frame's time as its tick.
+
+**Ours:** at most one tick a frame. One tick owed: the tick as ever (50
+ms, the rest stays owed). Two or more owed: one tick of all the time
+owed, 0.1 s at most. At 20 frames a second and more nothing changes (the
+owner's 20 Hz, 2026-11-18); below it the game keeps real time down to 10
+frames a second, as before. `-rpcatchup`: the fixed ticks. The report
+line counts both kinds.
+
+### The hit-box hulls kept for a crowd
+
+**Measured (433a):** five frames of 145-218 ms at 72-77 s, 35-44% float
+helpers under `R_StudioCalcBones`, `Matrix3x4_ConcatTransforms`,
+`QuaternionSlerp`, `Mod_SetStudioHullPlane`: a monster's hit-box hulls
+built again and again in one frame.
+
+**Proven in the code** (`mod_studio.c`): the engine keeps 16 entries
+whose hulls share one pool of 128, and empties the whole cache when the
+pool is full. At about 20 hit boxes a monster that is every seventh
+monster a trace meets.
+
+**Ours:** 32 entries, each with its own 24 hulls, the oldest written
+over, emptied only at a new map. An entry answers only the exact model,
+frame, sequence, angles, origin, size, controllers and blending it was
+built for, as before. Cost: 104 KiB more of the engine's zeroed memory
+(12,216 to 12,320 KiB). `-rpscachecheck` builds every kept answer again
+and counts differences.
+
+### The step memory's pass
+
+`RP_StepFrame` (R432) read every edict's fields each tick: 2.1% of
+433a's slow frames. Only edicts in an area list are read now (an edict
+in none is clipped by nothing, and its coming and going are marked where
+they happen).
+
+### Emulator (rp-v0.35.0, c2a5f)
+
+| Check | Result |
+|---|---|
+| The walk, `-rpstepcheck`, with the pass over linked edicts only | 7,971 steps asked, 0 remembered and differing |
+| The tick rule in the walk | 497 ticks of the tick's length, 0 longer (the PC never owes two): the fast path is unchanged; the longer tick was not exercised |
+| The game's files | all 4,289 the same byte for byte |
+| The hit-box cache's check in the scripted fight | not exercised: the script asked for no hit-box hull. Read in the code only; the X51v's line "hit-box hulls N asked and M from the cache" says what it does |
+
+### What would overturn this
+
+- The X51v's line showing ticks "longer" in few frames while frames
+  over 100 ms stay as many: the catch-up was not what made them.
+- Hit-box hulls asked far more often than found in the cache: the keys
+  change between traces (the cache cannot help, and the bones' cost
+  itself is the lever).
+- Anything in the game moving wrongly at low frame rates (a door, a
+  lift, a thrown grenade): a tick of 0.1 s where the fixed 50 ms hid it.
+
+### Found and not built (on the reminders, R436)
+
+- The screen's pump on clock reads: 4.3% of 433a's slow frames (about
+  330 chip status reads a slow frame). Reading less often while the chip
+  has no frame in flight would save most of it, but it changes the
+  timing of the code that watches for render hangs: the chip thread's.
+- The 8-bit texture ring in fights: 246 textures rebuilt, 119 dropped
+  in 433a (up to 9 ms each).
+- The save's own 129 ms of building its state.
+- The 2700G's render hangs (20 in 433a, frames of 144-204 ms).
