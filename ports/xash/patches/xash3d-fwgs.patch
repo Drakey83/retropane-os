@@ -3886,10 +3886,10 @@ index 985e438..762f8d3 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..cf8b60d 100644
+index bfd679b..e79eafb 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,199 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,218 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -3942,6 +3942,8 @@ index bfd679b..cf8b60d 100644
 +static char     rp_think_one_name[32];
 +static uint32_t rp_think_budget_us = RP_THINK_BUDGET_US, rp_think_say = 500u; /* -rpthinkus N: a test's budget */
 +static byte     rp_think_late[4096], rp_think_turn[4096];
++static uint16_t rp_think_mon[RP_THINK_DUE_MOST];
++static int      rp_think_mon_n, rp_think_mon_edicts;
 +
 +static int RP_ThinkBudgetOn( void )
 +{
@@ -3994,11 +3996,28 @@ index bfd679b..cf8b60d 100644
 +	if( !RP_ThinkBudgetOn( ))
 +		return;
 +	memset( rp_think_turn, 0, sizeof( rp_think_turn ));
-+	for( int i = svs.maxclients + 1; i < svgame.numEntities && n < RP_THINK_DUE_MOST; i++ )
++	/* the monsters, listed again every 16 frames (run 433a: this pass over
++	   every edict was 1.1% of the slow frames; the edicts are large and the
++	   PXA270 fetches each from memory): one new within those frames is not
++	   in the turns yet and thinks while the budget lasts */
++	if(( frames & 15u ) == 1u || rp_think_mon_edicts != svgame.numEntities )
 +	{
++		rp_think_mon_n = 0;
++		rp_think_mon_edicts = svgame.numEntities;
++		for( int i = svs.maxclients + 1; i < svgame.numEntities && rp_think_mon_n < RP_THINK_DUE_MOST; i++ )
++		{
++			const edict_t *e = SV_EdictNum( i );
++
++			if( !e->free && e->pvPrivateData && FBitSet( e->v.flags, FL_MONSTER ))
++				rp_think_mon[rp_think_mon_n++] = (uint16_t)i;
++		}
++	}
++	for( int k = 0; k < rp_think_mon_n; k++ )
++	{
++		const int      i = rp_think_mon[k];
 +		const edict_t *e = SV_EdictNum( i );
 +
-+		if( e->free || !e->pvPrivateData || !FBitSet( e->v.flags, FL_MONSTER ) || FBitSet( e->v.flags, FL_KILLME|FL_CLIENT ))
++		if( i >= svgame.numEntities || e->free || !e->pvPrivateData || !FBitSet( e->v.flags, FL_MONSTER ) || FBitSet( e->v.flags, FL_KILLME|FL_CLIENT ))
 +			continue;
 +		if( e->v.nextthink > 0.0f && e->v.nextthink <= ( sv.time + sv.frametime ))
 +			due[n++] = (uint16_t)i;
@@ -4089,7 +4108,7 @@ index bfd679b..cf8b60d 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1945,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -1754,20 +1964,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4131,7 +4150,7 @@ index bfd679b..cf8b60d 100644
  	}
  }
  
-@@ -1779,6 +1988,14 @@ SV_Physics
+@@ -1779,6 +2007,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4146,7 +4165,7 @@ index bfd679b..cf8b60d 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +2008,25 @@ void SV_Physics( void )
+@@ -1791,6 +2027,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  

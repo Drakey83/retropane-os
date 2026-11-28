@@ -159,3 +159,61 @@ move.
   monsters' hit boxes in bursts (0-3 a frame on average).
 - **The many frames of 50-90 ms:** 879 sampled, 69 ms on average, as in
   432b.
+
+## R434: the whole think under the search's budget (after run 433a, no device run)
+
+The owner, 2026-11-28: "Yes, no test yet". ADR-0039.
+
+**Measured (433a):** one alien slave's think of 84, 54 and 50 ms.
+
+**Proven in the code:** R432's window for route searches was open only
+inside `MaintainSchedule`. A monster's think does route work in three more
+places, all outside it, each run whole:
+
+- `Move`, when the look ahead finds the way blocked: the detour search
+  (`FTriangulate`: eight attempts of two trial walks);
+- the route built again when that detour fails (`FRefreshRoute`, with its
+  own straight walk and detour search);
+- the enemy check's route refresh in `RunAI`, and `AdvanceRoute`'s.
+
+A slave blocked by other slaves does the first two at every think: the
+blocked chase run 431b showed.
+
+**Others:** Valve's own note in `Move`: "If this fails, it should be
+because of some dynamic entity blocking this guy ... we should wait and
+time out"; the SDK waits only for a moving blocker and searches whole for
+the rest. Today's engines slice path queries per frame wherever they are
+asked from.
+
+**Ours (built):** the think itself opens the search's budget
+(`MonsterThink`: over `RunAI` and over `Move`); `MaintainSchedule`'s is a
+part of it, with one floor of six steps a think. A search that stops in
+`Move` is not a failure: the monster stands (it was blocked) and the search
+goes on at its next think from the walk it stopped in, as the schedule's
+do. `Move`'s look ahead (200 units at most: the monster's own next step)
+is never stopped. Also: the turns' pass over every edict (1.1% of 433a's
+slow frames) now walks a list of the monsters, made again every 16 frames.
+
+**What changes for the player:** a monster blocked in a crowd may stand a
+moment longer before it finds its way round.
+
+**Emulator (rp-v0.35.0, the walk on c2a5f):**
+
+| Check | Before | Now |
+|---|---|---|
+| The longest single think (alien slave), same walk, same test budget | 24.6, 39.8, 38.6 ms | 12.1, 15.2, 12.0, 9.6 ms |
+| Searches forced to stop every 12 steps (`-rpsearchsteps 12`) | | 218 stopped inside a walk in 500 frames, 95 walks gone on with, 165 answered from the kept ones; 0 remembered steps differing; the run ended as it should |
+| The game's files | | all 4,289 the same byte for byte |
+
+The emulator's times are the PC's: the X51v's report line (`rp-think:
+R433 ... the longest one think`) says what a think costs there.
+
+**What would overturn this:** the X51v's line still naming single thinks
+of 40 ms and more (route work somewhere still outside, or a think's cost
+that is not route work); monsters standing blocked for seconds in a
+crowd (six steps a think is too few when the frame's time is always
+spent).
+
+**Not built:** the hit-box trace bursts (five frames of 145-218 ms in
+433a); the crowd's frames of 50-90 ms (no one part); the 2700G's render
+hangs.

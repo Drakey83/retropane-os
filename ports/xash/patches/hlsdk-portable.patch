@@ -788,10 +788,66 @@ index d9d709d..2276fcf 100644
  #define EMIT_SOUND_DYN2 (*g_engfuncs.pfnEmitSound)
  #define BUILD_SOUND_MSG (*g_engfuncs.pfnBuildSoundMsg)
 diff --git a/dlls/monsters.cpp b/dlls/monsters.cpp
-index dbd0ba1..1a02c30 100644
+index dbd0ba1..eaf2113 100644
 --- a/dlls/monsters.cpp
 +++ b/dlls/monsters.cpp
-@@ -814,8 +814,40 @@ int ShouldSimplify( int routeType )
+@@ -515,6 +515,15 @@ CSound *CBaseMonster::PBestScent( void )
+ 	return NULL;
+ }
+ 
++#if XASH_RETROPANE
++void RP_ThinkBegin( void );
++void RP_ThinkPause( void );
++void RP_ThinkResume( void );
++int RP_ThinkEnd( void );
++extern unsigned rp_think_w0;
++extern unsigned rp_walks;
++#endif
++
+ //=========================================================
+ // Monster Think - calls out to core AI functions and handles this
+ // monster's specific animation events
+@@ -523,7 +532,29 @@ void CBaseMonster::MonsterThink( void )
+ {
+ 	pev->nextthink = gpGlobals->time + 0.1f;// keep monster thinking.
+ 
++#if XASH_RETROPANE
++	// R434 (schedule.cpp): the search's budget is the think's, over RunAI
++	// and Move, not MaintainSchedule's alone
++	struct rp_think_on
++	{
++		CBaseMonster *m;
++		rp_think_on( CBaseMonster *who ) : m( who ) { RP_ThinkBegin(); }
++		~rp_think_on()
++		{
++			if( !RP_ThinkEnd() )
++			{
++				// no search of this think stopped: nothing kept is gone on with
++				m->m_rpClmN = 0;
++				m->m_rpWalkOn = 0;
++				m->m_rpGoalOn = 0;
++			}
++		}
++	} rp_think( this );
++#endif
+ 	RunAI();
++#if XASH_RETROPANE
++	RP_ThinkPause();
++#endif
+ 
+ 	float flInterval = StudioFrameAdvance( ); // animate
+ 
+@@ -557,6 +588,9 @@ void CBaseMonster::MonsterThink( void )
+ 
+ 	if( !MovementIsComplete() )
+ 	{
++#if XASH_RETROPANE
++		RP_ThinkResume();
++#endif
+ 		Move( flInterval );
+ 	}
+ #if _DEBUG	
+@@ -814,8 +848,40 @@ int ShouldSimplify( int routeType )
  // unnecessary nodes & cutting corners.
  //
  //=========================================================
@@ -832,7 +888,7 @@ index dbd0ba1..1a02c30 100644
  	// BUGBUG: this doesn't work 100% yet
  	int		i, count, outCount;
  	Vector		vecStart;
-@@ -843,6 +875,19 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+@@ -843,6 +909,19 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
  	vecStart = pev->origin;
  	for( i = 0; i < count - 1; i++ )
  	{
@@ -852,7 +908,7 @@ index dbd0ba1..1a02c30 100644
  		// Don't eliminate path_corners
  		if( !ShouldSimplify( m_Route[m_iRouteIndex + i].iType ) )
  		{
-@@ -887,6 +932,17 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+@@ -887,6 +966,17 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
  		vecStart = outRoute[outCount].vecLocation;
  		outCount++;
  	}
@@ -870,7 +926,7 @@ index dbd0ba1..1a02c30 100644
  	ASSERT( i < count );
  	outRoute[outCount] = m_Route[m_iRouteIndex + i];
  	outCount++;
-@@ -1298,10 +1354,73 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+@@ -1298,10 +1388,73 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
  
  	vecStartPos = pev->origin;
  
@@ -880,7 +936,7 @@ index dbd0ba1..1a02c30 100644
 +	// (not a walk of a route's smoothing: the monster is walking then, and a
 +	// walk from where it was is never asked again; the smoothing stops
 +	// between its points instead, RouteSimplify)
-+	const int rp_on = RP_SearchInside() && rp_search_ctx != 2 && !( pev->flags & ( FL_FLY | FL_SWIM ) );
++	const int rp_on = RP_SearchInside() && rp_search_ctx < 2 && !( pev->flags & ( FL_FLY | FL_SWIM ) ); // (2: a route's smoothing, 3: Move's look ahead)
 +	const int rp_flags0 = pev->flags & ( FL_ONGROUND | FL_PARTIALGROUND );
 +	edict_t *const rp_ground0 = pev->groundentity;
 +	edict_t *const rp_target = pTarget ? pTarget->edict() : NULL;
@@ -944,7 +1000,7 @@ index dbd0ba1..1a02c30 100644
  	// move the monster to the start of the local move that's to be checked.
  	UTIL_SetOrigin( pev, vecStart );// !!!BUGBUG - won't this fire triggers? - nope, SetOrigin doesn't fire
  
-@@ -1309,6 +1428,7 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+@@ -1309,6 +1462,7 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
  	{
  		DROP_TO_FLOOR( ENT( pev ) );//make sure monster is on the floor!
  	}
@@ -952,7 +1008,7 @@ index dbd0ba1..1a02c30 100644
  
  	//pev->origin.z = vecStartPos.z;//!!!HACKHACK
  
-@@ -1327,8 +1447,43 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+@@ -1327,8 +1481,43 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
  	}
  */
  	// this loop takes single steps to the goal.
@@ -996,7 +1052,7 @@ index dbd0ba1..1a02c30 100644
  		stepSize = LOCAL_STEP_SIZE;
  
  		if( ( flStep + LOCAL_STEP_SIZE ) >= ( flDist - 1 ) )
-@@ -1343,6 +1498,9 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+@@ -1343,6 +1532,9 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
  			{
  				*pflDist = flStep;
  			}
@@ -1006,7 +1062,7 @@ index dbd0ba1..1a02c30 100644
  			if( pTarget && pTarget->edict() == gpGlobals->trace_ent )
  			{
  				// if this step hits target ent, the move is legal.
-@@ -1386,6 +1544,26 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+@@ -1386,6 +1578,26 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
  	// since we've actually moved the monster during the check, undo the move.
  	UTIL_SetOrigin( pev, vecStartPos );
  
@@ -1033,7 +1089,7 @@ index dbd0ba1..1a02c30 100644
  	return iReturn;
  }
  
-@@ -1518,8 +1696,31 @@ int CBaseMonster::RouteClassify( int iMoveFlag )
+@@ -1518,8 +1730,31 @@ int CBaseMonster::RouteClassify( int iMoveFlag )
  //=========================================================
  // BuildRoute
  //=========================================================
@@ -1065,7 +1121,7 @@ index dbd0ba1..1a02c30 100644
  	float flDist;
  	Vector vecApex;
  	int iLocalMove;
-@@ -1563,6 +1764,10 @@ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity
+@@ -1563,6 +1798,10 @@ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity
  		return TRUE;
  	}
  
@@ -1076,7 +1132,7 @@ index dbd0ba1..1a02c30 100644
  	// last ditch, try nodes
  	if( FGetNodeRoute( vecGoal ) )
  	{
-@@ -1608,6 +1813,12 @@ void CBaseMonster::InsertWaypoint( Vector vecLocation, int afMoveFlags )
+@@ -1608,6 +1847,12 @@ void CBaseMonster::InsertWaypoint( Vector vecLocation, int afMoveFlags )
  //=========================================================
  BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, float flDist, CBaseEntity *pTargetEnt, Vector *pApex )
  {
@@ -1089,7 +1145,7 @@ index dbd0ba1..1a02c30 100644
  	Vector		vecDir;
  	Vector		vecForward;
  	Vector		vecLeft;// the spot we'll try to triangulate to on the left
-@@ -1654,8 +1865,52 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+@@ -1654,8 +1899,52 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
  	if( pev->movetype == MOVETYPE_FLY )
  		vecDirUp = vecDirUp * sizeZ * 2;
  
@@ -1142,7 +1198,7 @@ index dbd0ba1..1a02c30 100644
  // Debug, Draw the triangulation
  #if 0
  		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
-@@ -1759,6 +2014,16 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+@@ -1759,6 +2048,16 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
  #endif
  		}
  
@@ -1159,7 +1215,76 @@ index dbd0ba1..1a02c30 100644
  		vecRight = vecRight + vecDir;
  		vecLeft = vecLeft - vecDir;
  		if( pev->movetype == MOVETYPE_FLY )
-@@ -2209,6 +2474,39 @@ int CBaseMonster::IRelationship( CBaseEntity *pTarget )
+@@ -1792,6 +2091,15 @@ void CBaseMonster::Move( float flInterval )
+ 		// so refresh it.
+ 		if( m_movementGoal == MOVEGOAL_NONE || !FRefreshRoute() )
+ 		{
++#if XASH_RETROPANE
++			if( rp_tri_paused )
++			{
++				// R434: its route's search stopped for the frame's time: not
++				// a failure, the search goes on at the next think
++				rp_tri_paused = 0;
++				return;
++			}
++#endif
+ 			ALERT( at_aiconsole, "Tried to move with no route!\n" );
+ 			TaskFail();
+ 			return;
+@@ -1851,7 +2159,21 @@ void CBaseMonster::Move( float flInterval )
+ 	// If this fails, it should be because of some dynamic entity blocking this guy.
+ 	// We've already checked this path, so we should wait and time out if the entity doesn't move
+ 	flDist = 0;
++#if XASH_RETROPANE
++	// R434: the look ahead is the monster's own next step, never stopped,
++	// and its steps are not the search's (the think's floor stays whole)
++	const unsigned rp_floor = rp_walks - rp_think_w0;
++	int rp_ahead;
++	{
++		rp_ctx rp_in( 3 );
++		rp_ahead = CheckLocalMove( pev->origin, pev->origin + vecDir * flCheckDist, pTargetEnt, &flDist );
++	}
++	rp_think_w0 = rp_walks - rp_floor;
++	rp_tri_paused = 0;
++	if( rp_ahead != LOCALMOVE_VALID )
++#else
+ 	if( CheckLocalMove( pev->origin, pev->origin + vecDir * flCheckDist, pTargetEnt, &flDist ) != LOCALMOVE_VALID )
++#endif
+ 	{
+ 		CBaseEntity *pBlocker;
+ 
+@@ -1886,6 +2208,16 @@ void CBaseMonster::Move( float flInterval )
+ 			}
+ 			else
+ 			{
++#if XASH_RETROPANE
++				if( rp_tri_paused )
++				{
++					// R434: the detour search stopped for the frame's time: the
++					// monster stands (Stop, above) and the search goes on at
++					// its next think from the walk it stopped in
++					rp_tri_paused = 0;
++					return;
++				}
++#endif
+ 				//ALERT( at_aiconsole, "Couldn't Triangulate\n" );
+ 				Stop();
+ 
+@@ -1893,6 +2225,13 @@ void CBaseMonster::Move( float flInterval )
+ 				if( m_moveWaitTime > 0 && !( m_afMemory & bits_MEMORY_MOVE_FAILED ) )
+ 				{
+ 					FRefreshRoute();
++#if XASH_RETROPANE
++					if( rp_tri_paused )
++					{
++						rp_tri_paused = 0; // (R434: the new route's search goes on at the next think)
++						return;
++					}
++#endif
+ 					if( FRouteClear() )
+ 					{
+ 						TaskFail();
+@@ -2209,6 +2548,39 @@ int CBaseMonster::IRelationship( CBaseEntity *pTarget )
  
  //float CGraph::PathLength( int iStart, int iDest, int iHull, int afCapMask )
  
@@ -1199,7 +1324,7 @@ index dbd0ba1..1a02c30 100644
  BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMinDist, float flMaxDist )
  {
  	int i;
-@@ -2257,9 +2555,33 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+@@ -2257,9 +2629,33 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
  
  	vecLookersOffset = vecThreat + vecViewOffset;// calculate location of enemy's eyes
  
@@ -1233,7 +1358,7 @@ index dbd0ba1..1a02c30 100644
  		int nodeNumber = ( i + WorldGraph.m_iLastCoverSearch ) % WorldGraph.m_cNodes;
  
  		CNode &node = WorldGraph.Node( nodeNumber );
-@@ -2298,6 +2620,20 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+@@ -2298,6 +2694,20 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
  
  						return TRUE;
  					}
@@ -1282,10 +1407,10 @@ index bbb68ea..e3cef64 100644
  			continue;
  		//if( pev->team > 0 && pEdict->v.team == pev->team )
 diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
-index 7512c9f..64f59de 100644
+index 7512c9f..184689b 100644
 --- a/dlls/schedule.cpp
 +++ b/dlls/schedule.cpp
-@@ -204,10 +204,147 @@ BOOL CBaseMonster::FScheduleValid( void )
+@@ -204,10 +204,188 @@ BOOL CBaseMonster::FScheduleValid( void )
  // ensures that the monster leaves this function with a valid
  // schedule!
  //=========================================================
@@ -1351,6 +1476,41 @@ index 7512c9f..64f59de 100644
 +extern unsigned rp_cover_w0;
 +#define RP_COVER_WALKS 300 // trial walks of a cover search a think: about 20 ms on the X51v by run 317's 221 ms for 3,300
 +
++/*
++R434 (run 433a on the X51v: one alien slave's think took 84 ms, 54 ms, 50
++ms). R432's window was open only inside MaintainSchedule, and a think does
++its route work in three more places, all outside it: Move's detour search
++when the way ahead is blocked (eight attempts of two walks), the route
++built again when that fails, and the enemy check's route refresh. Those ran
++whole. Ours: the think itself opens the search's budget (MonsterThink), over
++RunAI and over Move; MaintainSchedule's own is a part of it. One floor of
++RP_SEARCH_STEPS a think, not one a part. Not Move's look ahead (200 units at
++most, the monster's own next step: never stopped).
++*/
++int rp_think_scope; // a think's own scope is open: MaintainSchedule's is a part of it
++void RP_ThinkBegin( void )
++{
++	rp_think_scope = 1;
++	rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++	rp_think_w0 = rp_walks; rp_search_paused = 0;
++}
++// (between RunAI and Move: the animation's events are not a search)
++void RP_ThinkPause( void )
++{
++	rp_cover_budget = 0; rp_tri_paused = 0;
++}
++void RP_ThinkResume( void )
++{
++	rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++}
++// The think is over: did a search of it stop (what the monster keeps of it stays)?
++int RP_ThinkEnd( void )
++{
++	rp_think_scope = 0;
++	rp_cover_budget = 0; rp_tri_paused = 0;
++	return rp_search_paused;
++}
++
 +// Is this frame's time for route searches spent? (asked at every trial step)
 +int RP_SearchUp( void )
 +{
@@ -1408,11 +1568,17 @@ index 7512c9f..64f59de 100644
 +		rp_budget_on( CBaseMonster *who ) : m( who )
 +		{
 +			rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
-+			rp_think_w0 = rp_walks; rp_search_paused = 0;
++			if( !rp_think_scope ) // (R434: inside a think's own scope this is a part of it)
++			{
++				rp_think_w0 = rp_walks; rp_search_paused = 0;
++			}
 +		}
 +		~rp_budget_on()
 +		{
-+			rp_cover_budget = 0; rp_tri_paused = 0;
++			rp_tri_paused = 0;
++			if( rp_think_scope )
++				return; // (the think's end says what is kept)
++			rp_cover_budget = 0;
 +			if( !rp_search_paused )
 +			{
 +				// no search of this think stopped: nothing kept is gone on with
@@ -1433,7 +1599,7 @@ index 7512c9f..64f59de 100644
  
  	// UNDONE: Tune/fix this 10... This is just here so infinite loops are impossible
  	for( i = 0; i < 10; i++ )
-@@ -270,7 +407,36 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -270,7 +448,36 @@ void CBaseMonster::MaintainSchedule( void )
  			Task_t *pTask = GetTask();
  			ASSERT( pTask != NULL );
  			TaskBegin();
@@ -1470,7 +1636,7 @@ index 7512c9f..64f59de 100644
  		}
  
  		// UNDONE: Twice?!!!
-@@ -281,6 +447,16 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -281,6 +488,16 @@ void CBaseMonster::MaintainSchedule( void )
  
  		if( !TaskIsComplete() && m_iTaskStatus != TASKSTATUS_NEW )
  			break;
@@ -1487,7 +1653,7 @@ index 7512c9f..64f59de 100644
  	}
  
  	if( TaskIsRunning() )
-@@ -288,6 +464,14 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -288,6 +505,14 @@ void CBaseMonster::MaintainSchedule( void )
  		Task_t *pTask = GetTask();
  		ASSERT( pTask != NULL );
  		RunTask( pTask );
@@ -1502,7 +1668,7 @@ index 7512c9f..64f59de 100644
  	}
  
  	// UNDONE: We have to do this so that we have an animation set to blend to if RunTask changes the animation
-@@ -306,6 +490,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
+@@ -306,6 +531,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
  {
  	switch( pTask->iTask )
  	{
@@ -1526,7 +1692,7 @@ index 7512c9f..64f59de 100644
  	case TASK_TURN_RIGHT:
  	case TASK_TURN_LEFT:
  		{
-@@ -753,6 +954,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -753,6 +995,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
  				TaskComplete();
  			}
@@ -1550,7 +1716,7 @@ index 7512c9f..64f59de 100644
  			else if( FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() ) )
  			{
  				// then try for plain ole cover
-@@ -764,6 +982,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -764,6 +1023,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				// no coverwhatsoever.
  				TaskFail();
  			}
