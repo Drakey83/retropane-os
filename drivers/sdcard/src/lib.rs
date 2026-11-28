@@ -118,6 +118,29 @@ pub trait SdHost {
         let _ = (cmd, buf);
         Err(HostError::Data)
     }
+    /// Sends a single-block write command (CMD24) and the block, and
+    /// returns once the block is with the card: its programming is not
+    /// waited for. No other command may reach the card until
+    /// [`programmed`](Self::programmed) says so or
+    /// [`wait_programmed`](Self::wait_programmed) returns (the card log's
+    /// way, quality audit C59; R431: a game's save must not hold a frame
+    /// for the card's programming). A host that cannot tell waits here.
+    fn send_block(&mut self, cmd: Command, buf: &[u8; BLOCK]) -> Result<u32, HostError> {
+        self.write_block(cmd, buf)
+    }
+
+    /// Whether the card has finished programming the block
+    /// [`send_block`](Self::send_block) sent, by the host's own account
+    /// (no command is sent).
+    fn programmed(&mut self) -> bool {
+        true
+    }
+
+    /// Waits for the block [`send_block`](Self::send_block) sent to be
+    /// programmed, by the host's own account.
+    fn wait_programmed(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
     /// Whether [`write_blocks`](Self::write_blocks) works.
     fn can_write_multiple(&self) -> bool {
         false
@@ -777,6 +800,45 @@ impl<H: SdHost> SdCard<H> {
         self.wait_ready()
     }
 
+    /// Sends block `lba` (512 bytes) and returns once the card has it:
+    /// its programming is not waited for (about 10 ms on the X51v's card,
+    /// up to 61.5 ms seen: `docs/hw/sd.md`). Nothing but
+    /// [`programmed`](Self::programmed) and [`settle`](Self::settle) may
+    /// be called until one of them says the card is ready again: the
+    /// caller keeps that rule (R431: the port layer's card does; every
+    /// other caller uses [`write`](Self::write), which waits).
+    #[optimize(size)]
+    pub fn send(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
+        self.on_card(lba, 1)?;
+        let addr = self.address(lba);
+        check(
+            self.host
+                .send_block(Command::new(24, addr, Response::R1), buf)?,
+        )?;
+        Ok(())
+    }
+
+    /// Whether the block [`send`](Self::send) sent is programmed and the
+    /// card ready again, without waiting for the programming: `false`
+    /// while the host has not seen it end (no command is sent then: one
+    /// could clear the host's status); then the card's own word (CMD13),
+    /// as after every write.
+    #[optimize(size)]
+    pub fn programmed(&mut self) -> Result<bool, Error> {
+        if !self.host.programmed() {
+            return Ok(false);
+        }
+        self.wait_ready().map(|()| true)
+    }
+
+    /// Waits for the block [`send`](Self::send) sent to be programmed:
+    /// the host's account, then the card's own word.
+    #[optimize(size)]
+    pub fn settle(&mut self) -> Result<(), Error> {
+        self.host.wait_programmed()?;
+        self.wait_ready()
+    }
+
     /// Waits until the card has finished programming (CMD13: ready for
     /// data, not in the `prg` state). Host controllers' own busy handling
     /// doesn't always cover the programming after a stop (seen on the
@@ -1311,6 +1373,28 @@ mod tests {
             [24, 13, 13, 13, 55, 23, 25, 12, 13, 13, 13, 13, 18, 12]
         );
         assert_eq!(cmds[5].1, 3, "ACMD23 carries the block count");
+    }
+
+    /// R431: a block sent without waiting for its programming is on the
+    /// card once `programmed` or `settle` says so, and reads back.
+    #[test]
+    fn a_block_sent_is_programmed_later_and_reads_back() {
+        let mut card = SdCard::init(FakeCard::new(true, true)).unwrap();
+        card.send(2, &[0x5A; BLOCK]).unwrap();
+        // (The fake's host waits in `send_block`, as any host that cannot
+        // tell does; the card's own word is still asked.)
+        assert!(card.programmed().unwrap());
+        card.send(3, &[0x6B; BLOCK]).unwrap();
+        card.settle().unwrap();
+        let mut back = [0u8; BLOCK];
+        card.read(2, &mut back).unwrap();
+        assert_eq!(back, [0x5A; BLOCK]);
+        card.read(3, &mut back).unwrap();
+        assert_eq!(back, [0x6B; BLOCK]);
+        assert!(
+            card.send(card.blocks(), &[0; BLOCK]).is_err(),
+            "off the card"
+        );
     }
 
     /// A card taken over (the loader's, for a program's card log): no

@@ -418,6 +418,28 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         Ok(status)
     }
 
+    /// The block to the card, its programming left to the card: the same
+    /// registers in the same order as [`write_block`](SdHost::write_block)
+    /// up to the data's end (`STAT_DATA_DONE`), without the wait for
+    /// `STAT_PRG_DONE` after it. The card log has written the X51v's card
+    /// this way since 2026-10-22 (`rp_hal_x51v::cardwrite::sd_send`,
+    /// quality audit C59).
+    fn send_block(&mut self, cmd: Command, buf: &[u8; BLOCK]) -> Result<u32, HostError> {
+        let status = self.issue_data(cmd, 1, true)?[0];
+        self.transmit(buf)?;
+        Ok(status)
+    }
+
+    fn programmed(&mut self) -> bool {
+        self.regs.read32(reg::STAT) & STAT_PRG_DONE != 0
+    }
+
+    fn wait_programmed(&mut self) -> Result<(), HostError> {
+        self.wait_stat_for(STAT_PRG_DONE, WRITE_SPIN_LIMIT)
+            .map(|_| ())
+            .map_err(|_| HostError::Data)
+    }
+
     fn can_write_multiple(&self) -> bool {
         true
     }

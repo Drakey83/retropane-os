@@ -76,6 +76,7 @@ mod image {
     use rp_hal_pxa27x::dma::Dma;
     use rp_hal_pxa27x::{Mmio, rt};
     use rp_hal_x51v::devices;
+    use rp_port::behind::{self, Behind, Paced};
     use rp_port::files::Files;
     use rp_port::input::{Input, Pad};
     use rp_port::module::{self, Modules};
@@ -357,22 +358,219 @@ mod image {
     type Sd = SdCard<PxaMmc<Mmio, Dma>>;
 
     /// The card, checking in with the run limit at every transfer.
-    struct Card(Sd);
+    ///
+    /// R431: while `defer` is on a single sector is sent and the card left
+    /// to store it (`SdCard::send`); `pending` says one is being stored,
+    /// and every command waits for it first, so the driver's rule (nothing
+    /// reaches a card that is programming) is kept here, in one place. A
+    /// store that failed is remembered (`bad`) for whoever sent it
+    /// ([`Paced::busy`]).
+    struct Card {
+        sd: Sd,
+        defer: bool,
+        pending: bool,
+        bad: bool,
+    }
+
+    impl Card {
+        /// The sector being stored, waited for.
+        fn settle_card(&mut self) {
+            if core::mem::take(&mut self.pending) && self.sd.settle().is_err() {
+                self.bad = true;
+            }
+        }
+    }
+
+    impl Paced for Card {
+        fn busy(&mut self) -> Result<bool, BlockError> {
+            if self.pending {
+                match self.sd.programmed() {
+                    Ok(false) => return Ok(true),
+                    Ok(true) => self.pending = false,
+                    Err(_) => {
+                        self.pending = false;
+                        self.bad = true;
+                    }
+                }
+            }
+            if core::mem::take(&mut self.bad) {
+                return Err(BlockError::Device);
+            }
+            Ok(false)
+        }
+        fn settle(&mut self) -> Result<(), BlockError> {
+            self.settle_card();
+            if core::mem::take(&mut self.bad) {
+                return Err(BlockError::Device);
+            }
+            Ok(())
+        }
+    }
 
     /// Single sectors the file system read last, kept (`rp_port::recent`):
     /// a folder's sector is read once for its sixteen entries, not once
     /// each (R281). Its hits are not card commands and are not counted.
     const RECENT: usize = 16;
 
-    /// The card as the file system sees it.
-    type Disk = Recent<Card, RECENT>;
+    /// The card as the file system sees it: its writes held back while
+    /// the game plays (R431, `rp_port::behind`), under the sectors kept.
+    type Disk = Recent<Behind<'static, Card>, RECENT>;
+
+    /// The sectors the ring of held-back writes takes: 1 MiB of bytes
+    /// (run 431b's autosave is 434 KiB in four files, with about fifty
+    /// sectors of the file system's own; a larger save writes what does
+    /// not fit at once, as before).
+    const RING: usize = 2048;
+    static RING_LBA: rt::Slot<[u32; RING]> = rt::Slot::new();
+
+    /// A test run's word for writes that wait for the card as before
+    /// (R431: the comparison, and the way back).
+    const NO_BEHIND_WORD: &[u8] = b"-rpnobehind";
+
+    /// The time a frame's piece of a save may take: a run of sectors is
+    /// fitted to it (`behind::fit`).
+    const PUMP_TICKS: u32 = 3 * TICKS_1MS;
+
+    /// The held-back writes' own count, for the run's log.
+    #[derive(Clone, Copy)]
+    struct BehindCount {
+        /// Off (`-rpnobehind`, or no ring), and whether writes are held
+        /// back yet (the game plays).
+        off: bool,
+        held: bool,
+        /// Since the ring was last empty: pumps, the ticks they took, the
+        /// slowest, the sectors sent, and when the first came.
+        pumps: u32,
+        ticks: u32,
+        worst: u32,
+        sectors: u32,
+        since: u32,
+        /// Over the run: batches (a save's worth), pumps, their ticks, the
+        /// slowest.
+        batches: u32,
+        all_pumps: u32,
+        all_ticks: u64,
+        all_worst: u32,
+    }
+
+    static BEHIND: rt::Global<BehindCount> = rt::Global::new(BehindCount {
+        off: true,
+        held: false,
+        pumps: 0,
+        ticks: 0,
+        worst: 0,
+        sectors: 0,
+        since: 0,
+        batches: 0,
+        all_pumps: 0,
+        all_ticks: 0,
+        all_worst: 0,
+    });
+
+    /// Timer ticks as microseconds.
+    fn ticks_us(ticks: u32) -> u64 {
+        u64::from(ticks) * 1000 / u64::from(TICKS_1MS)
+    }
+
+    /// The card's turn after every frame (`end`: the program is over).
+    /// While the game plays, the next piece of what the file system wrote
+    /// goes onto the card if the card is free; at the end, all of it.
+    fn upkeep(disk: &mut Disk, end: bool) {
+        let ring = disk.device();
+        if end {
+            let left = ring.queued();
+            let done = ring.hold(false);
+            ring.device().defer = false;
+            let c = ring.counts();
+            let b = BEHIND.with(|b| *b);
+            let _ = writeln!(
+                Out,
+                "behind: R431 at the end: {left} sectors still to write ({}); over the run {} sectors held back in {} batches ({} replaced by a newer one), {} sent by {} pumps in {} commands, the pumps {} ms in all, the slowest {} us; {} pumps left a busy card alone; {} sectors of reads answered from the ring; written at once: {} (ring full), {} (a load's reads or the end); {} writes refused; the most held at once {} of {RING}",
+                if done.is_ok() {
+                    "written"
+                } else {
+                    "LOST: the card refused them"
+                },
+                c.queued,
+                b.batches,
+                c.merged,
+                c.sent,
+                b.all_pumps,
+                c.commands,
+                b.all_ticks / u64::from(TICKS_1MS),
+                ticks_us(b.all_worst),
+                c.waits,
+                c.from_ram,
+                c.full,
+                c.emptied,
+                c.failed,
+                c.most
+            );
+            return;
+        }
+        if BEHIND.with(|b| b.off) {
+            return;
+        }
+        if !BEHIND.with(|b| b.held) {
+            if !CARD.with(|c| c.playing) {
+                return;
+            }
+            BEHIND.with(|b| b.held = true);
+            ring.device().defer = true;
+            let _ = ring.hold(true);
+        }
+        if ring.queued() == 0 {
+            return;
+        }
+        let t0 = rt::ticks();
+        let sent = ring.pump();
+        let took = rt::ticks().wrapping_sub(t0);
+        if sent > 1 {
+            let chunk = behind::fit(ring.chunk(), took, PUMP_TICKS);
+            ring.set_chunk(chunk);
+        }
+        let left = ring.queued();
+        let said = BEHIND.with(|b| {
+            if b.pumps == 0 {
+                b.since = t0;
+            }
+            b.pumps += 1;
+            b.ticks = b.ticks.wrapping_add(took);
+            b.worst = b.worst.max(took);
+            b.sectors += sent as u32;
+            b.all_pumps += 1;
+            b.all_ticks += u64::from(took);
+            b.all_worst = b.all_worst.max(took);
+            if left > 0 {
+                return None;
+            }
+            b.batches += 1;
+            let was = *b;
+            (b.pumps, b.ticks, b.worst, b.sectors) = (0, 0, 0, 0);
+            Some(was)
+        });
+        // A save's worth is on the card: one line (a few a map).
+        if let Some(b) = said {
+            let _ = writeln!(
+                Out,
+                "behind: R431: {} sectors onto the card over {} frames in {} ms of play; the frames' pieces took {} ms in all, the slowest {} us; a run is {} sectors now",
+                b.sectors,
+                b.pumps,
+                rt::ticks().wrapping_sub(b.since) / TICKS_1MS,
+                b.ticks / TICKS_1MS,
+                ticks_us(b.worst),
+                ring.chunk()
+            );
+        }
+    }
 
     impl BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
             // The screen's clock keeps going while files are read.
             let start = rt::ticks();
             alive(start, true);
-            let got = self.0.read_blocks(lba, buf);
+            self.settle_card();
+            let got = self.sd.read_blocks(lba, buf);
             // How long the card took, beside what was asked of it: a
             // start's time on the X51v splits into the card's and the
             // program's (R281).
@@ -391,7 +589,21 @@ mod image {
             if !super::cpu::may_write() {
                 return Err(BlockError::Device);
             }
-            self.0.write_blocks(lba, buf)
+            self.settle_card();
+            // R431: one sector, while the game plays: sent, and the card
+            // left to store it (waited for before its next command).
+            if self.defer
+                && let Ok(sector) = <&[u8; rp_drv_sdcard::BLOCK]>::try_from(buf)
+            {
+                return match self.sd.send(lba, sector) {
+                    Ok(()) => {
+                        self.pending = true;
+                        Ok(())
+                    }
+                    Err(_) => Err(BlockError::Device),
+                };
+            }
+            self.sd.write_blocks(lba, buf)
         }
     }
 
@@ -1309,7 +1521,13 @@ mod image {
         let start = mbr_partitions(&block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
-        AnyVolume::mount(Recent::new(Card(sd)), start).ok()
+        let card = Card {
+            sd,
+            defer: false,
+            pending: false,
+            bad: false,
+        };
+        AnyVolume::mount(Recent::new(Behind::new(card)), start).ok()
     }
 
     /// The test image's own check of the library modules beside the
@@ -1739,7 +1957,17 @@ mod image {
         super::gfx::FRAME_LOG.with(|l| *l = super::gfx::FrameLog::new(fl_mem));
         let (pr_mem, room) = room.split_at_mut(super::gfx::REG_PROBE_ROOM);
         super::gfx::REG_PROBE.with(|p| *p = super::gfx::RegProbe::new(pr_mem));
+        // R431: the ring of writes held back while the game plays.
+        let (ring_mem, room) = room.split_at_mut(RING * rp_drv_sdcard::BLOCK);
+        let _ = writeln!(
+            uart,
+            "behind: R431: a ring of {RING} sectors for writes held back in play; the written files' room is {} KiB",
+            room.len() / 1024
+        );
         let mut files: Files<'static, Disk, HANDLES> = Files::new(vol, work, room);
+        if let Some(lbas) = RING_LBA.put_with(|| [0; RING]) {
+            let _ = files.device().device().give(lbas, ring_mem);
+        }
         files.remember(Names::new(names));
 
         // The modules' memory and this runner's identity.
@@ -1919,6 +2147,22 @@ mod image {
                 .iter()
                 .any(|a| a.to_bytes() == PLAY_OPENS_WORD);
         });
+        // R431: a save's card writes held back and sent between frames
+        // (-rpnobehind: waited for, as before).
+        let behind_on = !args[..arg_count]
+            .iter()
+            .any(|a| a.to_bytes() == NO_BEHIND_WORD);
+        BEHIND.with(|b| b.off = !behind_on);
+        s.set_upkeep(upkeep);
+        let _ = writeln!(
+            uart,
+            "behind: R431: writes in play {}",
+            if behind_on {
+                "held back and sent between frames"
+            } else {
+                "waited for (-rpnobehind)"
+            }
+        );
         s.set_looks(Looks {
             reads: card_reads,
             looked,

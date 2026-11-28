@@ -4082,7 +4082,7 @@ index f146b9f..384e276 100644
  
  	pe->info = NUM_FOR_EDICT( ed );
 diff --git a/engine/server/sv_save.c b/engine/server/sv_save.c
-index 54975d6..c74f1d5 100644
+index 54975d6..892cd97 100644
 --- a/engine/server/sv_save.c
 +++ b/engine/server/sv_save.c
 @@ -33,7 +33,21 @@ half-life implementation of saverestore system
@@ -4120,7 +4120,40 @@ index 54975d6..c74f1d5 100644
  	// output to disk
  	if(( pFile = FS_Open( name, "wb", true )) == NULL )
  	{
-@@ -2375,9 +2394,9 @@ int GAME_EXPORT SV_GetSaveComment( const char *savename, char *comment )
+@@ -1698,9 +1717,15 @@ static qboolean SaveGameSlot( const char *pSaveName, const char *pSaveComment )
+ 	GAME_HEADER	gameHeader;
+ 	file_t		*pFile;
+ 
++	/* R431: the save's stages timed, one line a save (run 431b's autosave
++	   held a frame 1.15 s: about 115 ms building the state, 500 ms its
++	   three files, 190 ms before the packed file, 315 ms that file) */
++	double rp_t0 = Sys_DoubleTime(), rp_t1, rp_t2;
++
+ 	pSaveData = SaveGameState( false );
+ 	if( !pSaveData )
+ 		return false;
++	rp_t1 = Sys_DoubleTime();
+ 
+ 	SaveFinish( pSaveData );
+ 	pSaveData = SaveInit( SAVE_HEAPSIZE, SAVE_HASHSTRINGS ); // re-init the buffer
+@@ -1736,6 +1761,7 @@ static qboolean SaveGameSlot( const char *pSaveName, const char *pSaveComment )
+ 		return false;
+ 	}
+ 
++	rp_t2 = Sys_DoubleTime();
+ 	// pending the preview image for savegame
+ 	Cbuf_AddTextf( "saveshot \"%s\"\n", pSaveName );
+ 	Con_Printf( "Saving game to %s...\n", name );
+@@ -1756,6 +1782,8 @@ static qboolean SaveGameSlot( const char *pSaveName, const char *pSaveComment )
+ 	DirectoryCopy( hlPath, pFile );
+ 	SaveFinish( pSaveData );
+ 	FS_Close( pFile );
++	Con_Printf( "rp-save: R431 the save's stages: the state and its files %d ms, the header and the old saves moved down %d ms, the packed file %d ms\n",
++		(int)(( rp_t1 - rp_t0 ) * 1000.0 ), (int)(( rp_t2 - rp_t1 ) * 1000.0 ), (int)(( Sys_DoubleTime() - rp_t2 ) * 1000.0 ));
+ 
+ 	return true;
+ }
+@@ -2375,9 +2403,9 @@ int GAME_EXPORT SV_GetSaveComment( const char *savename, char *comment )
  	else pTokenList = NULL;
  
  	// short, short (size, index of field name)
@@ -4132,7 +4165,7 @@ index 54975d6..c74f1d5 100644
  
  	if( Q_stricmp( pFieldName, "GameHeader" ))
  	{
-@@ -2401,10 +2420,10 @@ int GAME_EXPORT SV_GetSaveComment( const char *savename, char *comment )
+@@ -2401,10 +2429,10 @@ int GAME_EXPORT SV_GetSaveComment( const char *savename, char *comment )
  		// Size
  		// szName
  		// Actual Data

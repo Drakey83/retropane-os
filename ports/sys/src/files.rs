@@ -827,6 +827,13 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
         }
     }
 
+    /// The card as the file system sees it, for its own upkeep between a
+    /// game's frames (R431: the writes a `behind::Behind` holds back). Not
+    /// for transfers.
+    pub fn device(&mut self) -> &mut D {
+        self.vol.device_mut()
+    }
+
     /// Closes a handle. The written file goes onto the card now: its bytes
     /// first, out of sight, then its name (the old file of that name taken
     /// away just before); a failure leaves the old file where the card

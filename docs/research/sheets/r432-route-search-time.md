@@ -140,8 +140,8 @@ on the X51v is the next device run's to measure.
 
 ## Not in this sheet
 
-- **The save's freeze** (1,151 ms, 431b): about 125 ms a file in the file
-  system's own card writes, four files. Its fix (the writes spread over
-  frames, or fewer of them a file) is R431's next lever.
+- **The save's freeze** (1,151 ms, 431b): built the same day, in the same
+  kit: [r431-hitches.md](r431-hitches.md), "The save's freeze: the card's
+  writes held back".
 - **A sentence word's first read in play** (44 in 431b): read once now;
   reading a map's words before play needs the map's list of them.

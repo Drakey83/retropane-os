@@ -779,6 +779,15 @@ impl<D: BlockDevice> Volume<D> {
         &self.dev
     }
 
+    /// The device, for its own upkeep (a queue of writes it holds back
+    /// and sends between a game's frames: R431, `rp_port::behind`). Not
+    /// for transfers: a sector changed behind the volume's back is the
+    /// caller's damage.
+    #[optimize(size)]
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
     #[optimize(size)]
     fn cluster_lba(&self, cluster: u32) -> u32 {
         self.data_start + (cluster - 2) * self.sectors_per_cluster
@@ -2279,6 +2288,15 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.device(),
             Self::ExFat(v) => v.device(),
+        }
+    }
+
+    /// The block device, for its own upkeep (see `Volume::device_mut`).
+    #[optimize(size)]
+    pub fn device_mut(&mut self) -> &mut D {
+        match self {
+            Self::Fat(v) => v.device_mut(),
+            Self::ExFat(v) => v.device_mut(),
         }
     }
 

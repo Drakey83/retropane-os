@@ -2645,7 +2645,16 @@ impl Chip {
                 "rp-gfx: R352 renders behind the scan: {behind} started behind it ({waited} waited, {wait_ms} ms in all, {late} gave up), {long} too long for a tear-free start"
             ));
         }
-        let st = STILL.with(|s| (s.stills, s.still_us / 1000, s.glitches, s.written, s.underruns, s.first));
+        let st = STILL.with(|s| {
+            (
+                s.stills,
+                s.still_us / 1000,
+                s.glitches,
+                s.written,
+                s.underruns,
+                s.first,
+            )
+        });
         if st.0 + st.4 > 0 {
             (self.log)(format_args!(
                 "rp-gfx: R423 the panel while the picture held still: {} still pictures watched {} ms in all; {} refreshes sent other than the screen's memory, {} with the memory written meanwhile; display underruns {}",

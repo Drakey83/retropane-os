@@ -862,6 +862,25 @@ static void RP_End( void )
 		RP_WalkScore();
 	}
 	/*
+	R431's check (a test run's word): -rpautosave asks the game for its
+	autosave at 12 s of play and again at 24 s (the second finds the
+	first's files: the old save renamed, the state files replaced), so a
+	scripted run has the save's card writes in it. Run 431b's autosave
+	froze a frame for 1.15 s.
+	*/
+	if( state == 1 && RP_Parm( "-rpautosave" ))
+	{
+		static int saves;
+		unsigned   ms = ( now - played_from ) / 1000u;
+
+		if( saves < 2 && ms > 12000u * (unsigned)( saves + 1 ))
+		{
+			saves++;
+			fprintf( stderr, "rp-save: autosave %d asked at %u ms of play (-rpautosave)%c", saves, ms, 10 );
+			Cbuf_AddText( "autosave\n" );
+		}
+	}
+	/*
 	The cascade's yardstick (R324, the owner 2026-11-17: "I want the
 	cascade to still run at 30fps"; kit 76's play: 12 fps, 4.6 at its
 	worst). -rpcascade on c1a0e: the fixed step and seed of the walk, the

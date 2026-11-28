@@ -295,6 +295,13 @@ impl<D: BlockDevice> ExVolume<D> {
         &self.dev
     }
 
+    /// The block device, for its own upkeep (a queue of writes it holds
+    /// back: R431, `rp_port::behind`). Not for transfers.
+    #[optimize(size)]
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
     /// Gives the device back.
     #[optimize(size)]
     pub fn into_inner(self) -> D {

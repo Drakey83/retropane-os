@@ -213,3 +213,107 @@ fight began at once), so the two averages do not measure the levers.
 
 This is R432's sheet: [r432-route-search-time.md](r432-route-search-time.md).
 
+## The save's freeze: the card's writes held back (built 2026-11-28, the owner's "Add save fix first")
+
+ADR-0039 (the port layer), ADR-0005 and ADR-0013 (the SD driver and the
+FAT volume: one new call each, nothing of theirs changed).
+
+**Measured (431b, frame 2408, 1,151 ms).** By the log's two clocks: about
+115 ms building the state, 501 ms closing its three files (237, 127,
+137), 190 ms between them and the packed file (the header, the folder
+listed, the old save deleted and the last renamed: card writes too, not
+timed as files), 60 ms reading the three files back from the card, 255 ms
+closing the packed file. A close is about a dozen single-sector writes of
+the file system's own (the FAT's two copies, the free count, the entry
+that reserves the file, the old file's entry and clusters, the new
+entry), and the card stores a sector in about 10 ms (61.5 ms the slowest
+seen, `docs/hw/sd.md`) while the processor waits: a 4-byte file took
+127 ms.
+
+**What others do (findings).** The engine writes through the C library
+and waits; a 1998 PC's disk cache hid it. Windows Mobile and Linux hide
+it with a buffer cache of megabytes and a thread that writes it out
+later. Dell's SD driver waits for every block (as ours did). Today's
+consoles write a save from a background thread.
+
+**Ours** (`ports/sys/src/behind.rs`, `Behind`; the runner's `Card`):
+
+1. Under the file system, a ring of 2,048 sectors (1 MiB). While the
+   game plays, a sector the file system writes goes into the ring, in
+   order, and the write returns at once. A read finds the newest copy of
+   a queued sector in the ring first, so the file system never sees a
+   card that lags it; the three state files the engine reads back to
+   pack are answered from the ring without a card command.
+2. From the game's clock reads, at most every 33 ms (one a frame; the
+   first build hung it on the frame's draw call, which a run with the
+   chip's drawing off never makes: found in the emulator), the runner
+   pumps: if the card is free, the next
+   piece goes. A single sector is **sent and the card left to store it**
+   (`SdCard::send`: the same registers in the same order as the card
+   log's writes, which have run that way on the X51v since 2026-10-22,
+   quality audit C59); the next pump looks at the controller's
+   programming-done bit, and only when the card says ready does the
+   sector leave the ring (a store that failed is sent again; eight
+   refusals give the card up and the game's next write fails, said in
+   the log). A run of sectors (a file's bytes) goes as one write whose
+   length is fitted to 3 ms a frame from its own measured time
+   (`behind::fit`: halved when over, doubled when under half, 1 to 64
+   sectors), so it fits the card in the slot, not the owner's card
+   measured once.
+3. The card sees exactly the writes it would have, in the same order,
+   only later. So at every moment it holds a state the node layer's
+   power-cut rules already cover: a save that has not all reached the
+   card is the old save, whole. The window is a few seconds of play
+   after the save.
+4. Nothing can get worse than before: a full ring writes its oldest
+   sectors at once; more than 96 card reads with no frame between them
+   (a level loading) empties the ring first; the program's end empties
+   it and waits for the card before the loader has it back.
+   `-rpnobehind` gives the old way.
+
+**Why it beats the vendor way:** the frame that saves pays for the
+game's own work and a copy into RAM, not for the card; the card's
+storing time, which no software can shorten, is spent while frames are
+drawn. No thread, no megabytes of cache, no change to what is on the
+card or in what order.
+
+**What it does not remove:** the 115 ms the game takes to build the
+state (the entities walked and written field by field), and the card
+reads the closes make on the way (17, 9, 4 and 18 in 431b; those the
+ring cannot answer). The save's stages are timed in the next run's log
+(`rp-save: R431 the save's stages`), so what is left is named by
+measurement.
+
+**Checks.** 10 host tests (`cargo test -p rp-port behind`): the order
+kept, reads answered from the ring, a busy card never given a command by
+a pump, a failed store sent again, a dead card given up, a full ring, a
+load's reads, and 12 mixes of 4,000 random writes, reads, pumps and
+emptyings against a card written at once (every read and the final card
+the same). One host test for the driver's `send`. **Emulator** (rp-v0.35.0, `-rpwalk -rpautosave` on c2a5f: two autosaves
+asked at 12 s and 24 s of play; its save folder holds four other maps'
+state files, so its packed file is 703 KiB against 431b's 219):
+
+| | Before (the same run, first build: the pump never ran) | With the ring |
+|---|---|---|
+| The map's state file's close (178 KiB) | 178 ms, 5 card reads | 3 ms, 3 card reads |
+| The 4-byte file's close | 5 ms, 4 card reads | 1 ms, 0 |
+| The third file's close (10 KiB) | 14 ms, 4 card reads | 0 ms, 0 |
+| The map's state file read back | 5 card commands | from the ring, none |
+| The packed file's close (703 KiB), first save | 676 ms | 2 ms, 1 card read |
+| The same, second save 12 s later | 736 ms | 566 ms: the ring still held the first save and filled |
+
+Over the run 4,941 sectors were held back, 863 sectors of reads answered
+from the ring, no write refused, and at the end the 2,030 sectors left
+were written before the loader had the card back; the PC's check of the
+card afterwards found all 4,289 of the game's files the same byte for
+byte. The emulator's times are the PC's: its pumps sent 1.6 sectors each
+(a run of sectors is slow there, so the fit fell to one), which is why
+the first save was still in the ring 12 s later. On the X51v a KiB took
+0.6 ms in 431b's closes, so a run should hold at 8 sectors or more and
+434 KiB take a few seconds; the run's `behind:` lines say what it did.
+
+The emulator's card
+stores a block at once (`docs/hw/emulator.md`: programming is not
+modelled), so the emulator shows the order and the counts, not the
+times.
+

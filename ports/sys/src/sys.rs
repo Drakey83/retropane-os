@@ -72,6 +72,10 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     cwd: ([u8; CWD], usize),
     /// Who hears what each path looked up cost, where the image counts.
     looks: Option<Looks>,
+    /// The card's own upkeep, where the image has one ([`System::set_upkeep`]).
+    upkeep: Option<fn(&mut D, bool)>,
+    /// When the card last had its turn (the clock's microseconds).
+    upkeep_at: u64,
     /// The time the program's sound calls spent in the OS's mixer.
     meter: SoundMeter,
 }
@@ -119,6 +123,10 @@ pub struct Looks {
     /// in the clock's ticks.
     pub put: fn(fd: i32, bytes: u64, reads: u32, ticks: u32),
 }
+
+/// The least time between two of the card's turns ([`System::set_upkeep`]):
+/// one a frame at 30 frames a second and under.
+pub const UPKEEP_US: u64 = 33_000;
 
 /// The longest current folder's path.
 const CWD: usize = 96;
@@ -192,6 +200,8 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             refused: None,
             cwd: ([0; CWD], 0),
             looks: None,
+            upkeep: None,
+            upkeep_at: 0,
             meter: SoundMeter::default(),
         }
     }
@@ -223,6 +233,15 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
                 ..SoundMeter::default()
             };
         }
+    }
+
+    /// Has `upkeep` called with the card from the program's clock reads,
+    /// at most every [`UPKEEP_US`] (`false`), and once at the program's
+    /// end (`true`): the card's own work a frame at a time (R431:
+    /// `behind::Behind`'s writes held back while the game plays, a piece
+    /// a turn, all that is left at the end).
+    pub fn set_upkeep(&mut self, upkeep: fn(&mut D, bool)) {
+        self.upkeep = Some(upkeep);
     }
 
     /// Has `looks` told of every path looked up from here on.
@@ -369,14 +388,22 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     fn close(&mut self, fd: i32) -> Result<(), Errno> {
         let f = file(fd)?;
         let timed = match self.looks {
-            Some(l) if self.files.writing(f) => {
-                Some((l, self.files.size(f).unwrap_or(0), (l.reads)(), (self.ticks)()))
-            }
+            Some(l) if self.files.writing(f) => Some((
+                l,
+                self.files.size(f).unwrap_or(0),
+                (l.reads)(),
+                (self.ticks)(),
+            )),
             _ => None,
         };
         let done = self.files.close(f).map_err(errno);
         if let Some((l, bytes, reads, t0)) = timed {
-            (l.put)(fd, bytes, (l.reads)().wrapping_sub(reads), (self.ticks)().wrapping_sub(t0));
+            (l.put)(
+                fd,
+                bytes,
+                (l.reads)().wrapping_sub(reads),
+                (self.ticks)().wrapping_sub(t0),
+            );
         }
         done
     }
@@ -563,6 +590,15 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         {
             self.screen_pumped = us;
             g.pump();
+        }
+        // And the card's turn (R431): at most every UPKEEP_US, so a frame
+        // has one (a game reads its clock many times a frame, whether or
+        // not it draws through the chip).
+        if let Some(upkeep) = self.upkeep
+            && (us < self.upkeep_at || us - self.upkeep_at >= UPKEEP_US)
+        {
+            self.upkeep_at = us;
+            upkeep(self.files.device(), false);
         }
         us
     }
@@ -763,6 +799,10 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     }
 
     fn end(&mut self) {
+        // What the card still owes of the program's files, first (R431).
+        if let Some(upkeep) = self.upkeep {
+            upkeep(self.files.device(), true);
+        }
         if let Some(v) = self.sound.as_mut() {
             v.report(&mut Line(&mut self.console));
             v.shut();
