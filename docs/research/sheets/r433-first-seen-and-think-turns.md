@@ -302,3 +302,45 @@ they happen).
   in 433a (up to 9 ms each).
 - The save's own 129 ms of building its state.
 - The 2700G's render hangs (20 in 433a, frames of 144-204 ms).
+
+## Run 435a (X51v, 2026-11-28): the owner's crowd play with kit 435a
+
+Log and samples: `local/half-life/run435a/`.
+
+| | 431b | 432b | 433a | 435a |
+|---|---|---|---|---|
+| Average fps | 18.2 | 23.2 | 22.6 | 21.6 |
+| Frames | 4,250 | 5,250 | 5,250 | 5,000 |
+| Over 50 ms | 1,801 | 1,454 | 1,504 | 1,819 |
+| Over 100 ms | 314 | 62 | 52 | 23 |
+| The slowest frame | 1,151 ms | 469 ms | 234 ms | 258 ms (the save) |
+| The slowest but the save | | | 223 ms | 167 ms |
+
+The plays differ: in 435a the fight began within the first 250 frames
+(24.3 fps there; 40.0 in 433a), so more of the run is fight.
+
+- **A single think:** 20.2 ms at most, then 11-16 ms (433a: 84, 54, 50).
+  The most thinks in one tick 26 ms (433a: 84). The longest wait 13
+  frames once, 1-6 otherwise.
+- **Ticks:** 3,567 of the tick's length, 430 longer (two or more owed):
+  one frame in nine would have run the server's physics twice or more.
+- **Hit-box hulls:** 4,347 asked in the reported windows, 3,065 from the
+  cache (70%); the bursts of bone maths are not among the slow frames'
+  profile.
+- **The save:** 166 ms by its stages (120, 23, 23); its frame 258 ms.
+- **The 2700G:** 16 render hangs, no reset.
+- **No texture read in play.**
+- **The frames of 50 ms and more:** 932 sampled, 64 ms on average (433a:
+  879, 69 ms). By kind, 433a then 435a: the server's physics and traces
+  22.5% then 18.8%; drawing the world 14.4% then 18.1%; drawing models
+  13.7% then 13.6%; float and copy helpers 11.2% and 11.2%; the client
+  7.3% and 7.4%; the clock and the wait for the chip 7.8% then 6.8%; the
+  game's code 3.5% then 5.2%; sound 3.7% then 4.2%.
+- **The think budget of 10 ms** was passed in 1,372 of 3,997 ticks, by up
+  to twice (the turns' stop at 20 ms): the turns are counted by the
+  average think (0.06-0.66 ms), which a few thinks of 10 ms and more are
+  far from.
+
+The frames under 10 fps fell again by half. The count over 50 ms and the
+average did not improve: the crowd's frame is about 64 ms, half of it
+drawing.
