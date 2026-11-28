@@ -8000,6 +8000,17 @@ void RP_EmitPic( float x, float y, float w, float h, float s1, float t1, float s
 				float ua = a0 - tx - 0.5f, ub = a1 - tx - 0.5f;
 				float va = b0 - ty + 0.5f, vb = b1 - ty + 0.5f;
 
+				/* R437 (run 435a: the HUD's and the text's pictures made
+				   12% of the frame's float adds and 18% of its divisions):
+				   a picture drawn whole, not in tiles, has a0 = S1, a1 =
+				   S2, b0 = T1, b1 = T2, so the four quotients below are
+				   0 and 1 exactly and the corners are x, y, x + w, y + h:
+				   the same floats without four divisions */
+				if( a0 == S1 && a1 == S2 && b0 == T1 && b1 == T2 )
+				{
+					RP_2DQuad( x, y, x + w, y + h, e->qx * 8 + ua, e->qy * 8 + va, e->qx * 8 + ub, e->qy * 8 + vb );
+					continue;
+				}
 				RP_2DQuad( x + ( a0 - S1 ) / ( S2 - S1 ) * w, y + ( b0 - T1 ) / ( T2 - T1 ) * h,
 					x + ( a1 - S1 ) / ( S2 - S1 ) * w, y + ( b1 - T1 ) / ( T2 - T1 ) * h,
 					e->qx * 8 + ua, e->qy * 8 + va, e->qx * 8 + ub, e->qy * 8 + vb );

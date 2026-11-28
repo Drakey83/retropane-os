@@ -1380,13 +1380,62 @@ index dbd0ba1..eaf2113 100644
  			}
  		}
 diff --git a/dlls/player.cpp b/dlls/player.cpp
-index bbb68ea..e3cef64 100644
+index bbb68ea..789ddf1 100644
 --- a/dlls/player.cpp
 +++ b/dlls/player.cpp
-@@ -4448,8 +4448,22 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+@@ -4439,6 +4439,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+ 		}
+ 	}
+ 
++#if defined( __retropane__ )
++	// RetroPane R437 (run 435a: this scan 1.6% of the crowd's slow frames:
++	// every edict slot's two fields fetched from memory at every weapon
++	// frame). The slots that can be aimed at (takedamage DAMAGE_AIM) are
++	// listed every 16th call and whenever the list is of another map; the
++	// scan walks the list with the same tests, so the answer is the same
++	// but for one that became aimable within those calls (a moment later).
++	static unsigned short rp_aim[512];
++	static int rp_aim_n = -1, rp_aim_calls;
++	static float rp_aim_time = -1.0f;
++	edict_t *const rp_first = pEdict;
++
++	if( rp_aim_n < 0 || ( ++rp_aim_calls & 15 ) == 0 || gpGlobals->time < rp_aim_time )
++	{
++		edict_t *e = rp_first;
++
++		rp_aim_n = 0;
++		for( int i = 1; i < gpGlobals->maxEntities && rp_aim_n < 512; i++, e++ )
++		{
++			unsigned int rp_bits;
++
++			if( e->free )
++				continue;
++			__builtin_memcpy( &rp_bits, &e->v.takedamage, sizeof( rp_bits ));
++			if( rp_bits == 0x40000000u )
++				rp_aim[rp_aim_n++] = (unsigned short)i;
++		}
++	}
++	rp_aim_time = gpGlobals->time;
++	for( int rp_k = 0; rp_k < rp_aim_n; rp_k++ )
++	{
++		Vector center;
++		Vector dir;
++		float dot;
++		const int i = rp_aim[rp_k];
++
++		pEdict = rp_first + ( i - 1 );
++		if( pEdict->free )	// Not in use
++			continue;
++#else
+ 	for( int i = 1; i < gpGlobals->maxEntities; i++, pEdict++ )
+ 	{
+ 		Vector center;
+@@ -4447,9 +4487,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+ 
  		if( pEdict->free )	// Not in use
  			continue;
- 
++#endif
++
 +#if defined( __retropane__ )
 +		// RetroPane R430 (run 428f: this scan of every edict slot a frame
 +		// made 89% of the server's float compares in a crowd): takedamage
@@ -1394,7 +1443,7 @@ index bbb68ea..e3cef64 100644
 +		// bits are compared as an integer, not by the soft float compare
 +		{
 +			unsigned int rp_bits;
-+
+ 
 +			__builtin_memcpy( &rp_bits, &pEdict->v.takedamage, sizeof( rp_bits ));
 +			if( rp_bits != 0x40000000u )
 +				continue;

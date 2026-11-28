@@ -132,6 +132,12 @@ pub trait Screen {
     /// never a wait: called from the program's clock reads, which a game
     /// makes many times a frame. Nothing by default.
     fn pump(&mut self) {}
+    /// Nothing of a frame is in flight (no chain being fed, no render to
+    /// start, no rebuild owed): the clock's reads may then pump less often
+    /// (`SCREEN_IDLE_PUMP_US`, R437). False by default: pumped as ever.
+    fn idle(&self) -> bool {
+        false
+    }
     /// Before the program writes texture memory itself (`rp_gfx_quiet`):
     /// false if the chip stopped answering (the write is skipped: the
     /// next frame says `ESTALE` and everything is placed again); with

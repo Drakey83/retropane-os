@@ -4473,6 +4473,16 @@ impl Screen for Chip {
         Ok(())
     }
 
+    fn idle(&self) -> bool {
+        // R437: nothing of a frame in flight: no rebuild owed, no chain
+        // being fed or waiting for its arm, no render to start
+        !self.counts.rebuild_owed
+            && match (self.open.as_ref(), self.chain.as_ref()) {
+                (Some(o), Some(ch)) => !ch.busy() && !ch.waiting() && o.pending.is_none(),
+                _ => true,
+            }
+    }
+
     fn pump(&mut self) {
         // R340 (run 281): the rebuild at once, from the tick (~0.5 s), so
         // neither the pump's reads nor the program's writes wait out the

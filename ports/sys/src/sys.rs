@@ -43,6 +43,14 @@ const FIRST: i32 = 3;
 /// clock read.
 pub const SCREEN_PUMP_US: u64 = 200;
 
+/// The least time between two screen pumps while the screen says nothing
+/// of a frame is in flight ([`Screen::idle`]). R437 (run 435a: the pump
+/// was 4.5% of the crowd's slow frames, about 330 reads of the 2700G's
+/// status a frame over its slow bus, and the chip had taken and drawn the
+/// frame within a few milliseconds of its 64). A frame handed over is
+/// pumped at [`SCREEN_PUMP_US`] again from its own call on.
+pub const SCREEN_IDLE_PUMP_US: u64 = 2_000;
+
 /// A C program's system: `N` file handles over the card, a console, a heap.
 pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     files: Files<'a, D, N>,
@@ -63,6 +71,8 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     /// it may be (microseconds; 0: every read, the old way).
     screen_pumped: u64,
     screen_pump_us: u64,
+    /// The screen said nothing is in flight at its last pump (R437).
+    screen_idle: bool,
     /// The program's modules, where the image is a runner (ADR-0039).
     library: Option<Library<'a>>,
     /// Why the last module was refused.
@@ -196,6 +206,7 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             sound: None,
             screen: None,
             screen_pumped: u64::MAX, // the first read pumps
+            screen_idle: false,
             screen_pump_us: SCREEN_PUMP_US,
             input: None,
             library: None,
@@ -587,11 +598,19 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         // 338a: at most every SCREEN_PUMP_US (each pump reads the 2700G's
         // status over its slow bus, and the engine reads its clock many
         // times a frame); the render starts at most that much later.
+        // R437: with nothing of a frame in flight, every SCREEN_IDLE_PUMP_US
+        // (the old way, 0, pumps at every read whatever the screen says).
+        let every = if self.screen_idle && self.screen_pump_us != 0 {
+            self.screen_pump_us.max(SCREEN_IDLE_PUMP_US)
+        } else {
+            self.screen_pump_us
+        };
         if let Some(g) = self.screen.as_mut()
-            && (us < self.screen_pumped || us - self.screen_pumped >= self.screen_pump_us)
+            && (us < self.screen_pumped || us - self.screen_pumped >= every)
         {
             self.screen_pumped = us;
             g.pump();
+            self.screen_idle = g.idle();
         }
         // And the card's turn (R431): at most every UPKEEP_US, so a frame
         // has one (a game reads its clock many times a frame, whether or
@@ -621,6 +640,8 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     }
 
     fn gfx_frame(&mut self, parts: &[&[u32]]) -> Result<(), Errno> {
+        // R437: a frame is in flight from here: pumped at the short gap
+        self.screen_idle = false;
         self.screen.as_mut().ok_or(Errno::NoSys)?.frame(parts)
     }
 
@@ -1033,6 +1054,73 @@ mod tests {
                 drop(s);
                 let want = if every == 0 { 1000 } else { 20 };
                 assert_eq!(screen.0, want, "{kind}: every {every} us");
+            });
+        }
+    }
+
+    /// R437: a screen with nothing in flight is pumped every
+    /// [`SCREEN_IDLE_PUMP_US`]; a frame handed over is pumped at the short
+    /// gap again from its call on; the old way (0) pumps at every read.
+    #[test]
+    fn an_idle_screen_is_pumped_less_often_until_a_frame_is_handed_over() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        struct Idle(u32, bool);
+        impl Screen for Idle {
+            fn open(&mut self) -> Result<Gfx, Errno> {
+                Err(Errno::NoSys)
+            }
+            fn frame(&mut self, _parts: &[&[u32]]) -> Result<(), Errno> {
+                self.1 = false;
+                Ok(())
+            }
+            fn wait(&mut self) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn close(&mut self) -> Result<(), Errno> {
+                Ok(())
+            }
+            fn pump(&mut self) {
+                self.0 += 1;
+            }
+            fn idle(&self) -> bool {
+                self.1
+            }
+        }
+        for (every, idle, frame_at, want) in [
+            // 1,000 reads 4 us apart (4 ms): idle, at 0 and 2,000 us
+            (SCREEN_PUMP_US, true, None, 2),
+            // not idle: every 200 us
+            (SCREEN_PUMP_US, false, None, 20),
+            // idle until a frame at read 500 (2,000 us): 0, 2,000, then every 200 us
+            (SCREEN_PUMP_US, true, Some(500u32), 11),
+            // the old way: every read, idle or not
+            (0, true, None, 1000),
+        ] {
+            each(|vol, kind| {
+                COUNTER.store(0, Ordering::Relaxed);
+                let scratch = &mut vec![0u8; 8192][..];
+                let room = &mut vec![0u8; 16][..];
+                let mut said = Said(Vec::new());
+                let mut screen = Idle(0, idle);
+                let files: Files<'_, Disk, 2> = Files::new(vol, scratch, room);
+                let mut s = System::new(files, &mut said, Break::new(0, 0), || {
+                    COUNTER.load(Ordering::Relaxed)
+                });
+                s.set_screen(&mut screen);
+                s.set_screen_pump_us(every);
+                for k in 0..1000u32 {
+                    COUNTER.store(k * 13, Ordering::Relaxed);
+                    if frame_at == Some(k) {
+                        let _ = s.gfx_frame(&[]);
+                    }
+                    let _ = s.now_us();
+                }
+                drop(s);
+                assert_eq!(
+                    screen.0, want,
+                    "{kind}: every {every} us, idle {idle}, frame {frame_at:?}"
+                );
             });
         }
     }

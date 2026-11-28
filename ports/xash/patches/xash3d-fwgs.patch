@@ -4076,10 +4076,10 @@ index 985e438..c0fac94 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..fc21582 100644
+index bfd679b..11608c9 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,219 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,223 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -4275,7 +4275,11 @@ index bfd679b..fc21582 100644
 +			// R433: this frame's turn (the oldest-due), within twice the
 +			// budget; one that came due after the turns were given out
 +			// thinks while the budget lasts
-+			if( rp_think_us > ( rp_think_turn[idx] ? 2u * rp_think_budget_us : rp_think_budget_us ))
++			// R437 (run 435a: the budget passed in 1,372 of 3,997 ticks, by
++			// up to twice: the turns are counted by the average think, 0.06
++			// to 0.66 ms, and a few thinks of 10 ms are far from it): the
++			// oldest-due stop at the budget itself, the others at half of it
++			if( rp_think_us > ( rp_think_turn[idx] ? rp_think_budget_us : rp_think_budget_us / 2u ))
 +			{
 +				if( rp_think_late[idx] < 255 )
 +					rp_think_late[idx]++;
@@ -4299,7 +4303,7 @@ index bfd679b..fc21582 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1965,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -1754,20 +1969,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4341,7 +4345,7 @@ index bfd679b..fc21582 100644
  	}
  }
  
-@@ -1779,6 +2008,14 @@ SV_Physics
+@@ -1779,6 +2012,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4356,7 +4360,7 @@ index bfd679b..fc21582 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +2028,25 @@ void SV_Physics( void )
+@@ -1791,6 +2032,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  

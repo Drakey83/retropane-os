@@ -344,3 +344,40 @@ The plays differ: in 435a the fight began within the first 250 frames
 The frames under 10 fps fell again by half. The count over 50 ms and the
 average did not improve: the crowd's frame is about 64 ms, half of it
 drawing.
+
+## R437: four more costs of the crowd's frame (after run 435a, no device run)
+
+The owner, 2026-11-28: "were not looking to hit 20 fps, we are still
+wanting 30-40 fps, the slowest should only be 20 fps and the average
+should be atleast 30". ADR-0039.
+
+**Measured (435a's 932 slow frames, 64 ms on average):** the profile is
+flat; nothing is over 5%. What stands out, each read in the code:
+
+| What | Share | Ours |
+|---|---|---|
+| The monsters' thinks pass their 10 ms in a third of the ticks, by up to twice | up to 10 ms of those ticks | the oldest-due stop at the budget itself, the others at half of it (the turns were counted by the average think, which a few thinks of 10 ms are far from) |
+| The screen's pump on clock reads (`rp_time_us` 4.5%: about 330 reads of the 2700G's status a frame) | ~3 ms a frame | with nothing of a frame in flight (`Screen::idle`), a pump every 2 ms, not every 0.2 ms; a frame handed over is pumped at 0.2 ms again from its call. `-rppumpall`: every read, as before R360 |
+| The autoaim's scan of every edict slot at every weapon frame (1.6%) | ~1 ms | the aimable slots listed every 16th call, the same tests on the list |
+| The HUD's and the text's pictures (12% of the frame's float adds, 18% of its divisions) | ~0.3 ms | a picture drawn whole has its corners at x, y, x + w, y + h exactly: no divisions |
+
+**Others:** Quake-family engines poll nothing (their GPU driver has
+interrupts); the SDK scans every slot (a 1998 PC reads memory fast); the
+software renderer copies a HUD picture's texels directly.
+
+**Checks:** a new test in `ports/sys` (an idle screen pumped every 2 ms,
+at 0.2 ms again from a frame's call, every read with the old way); the
+emulator's walk with drawing on ran as before (81 textures placed, the
+same frames). The pump's effect on the 2700G's render hangs is the
+X51v's to show: it reads the chip less only while the chip has nothing
+to do.
+
+**What this is expected to do, and what it is not:** about 64 ms to
+about 57 ms for the crowd's frame (17-18 fps). The owner's goal needs 33
+to 40 ms there. What is left after this kit, by the samples: the
+server's tick about 15 ms (physics, traces, the game's code, the
+packet to the client), drawing the world about 11 ms, drawing models
+about 9 ms with their bones about 5 ms more, sound about 3 ms, the rest
+in small parts. No no-cost change found reaches the goal; the ones that
+could each trade something and are the owner's to rule on (the reminders,
+R438).
