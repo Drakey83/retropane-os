@@ -125,8 +125,10 @@ pub struct Looks {
 }
 
 /// The least time between two of the card's turns ([`System::set_upkeep`]):
-/// one a frame at 30 frames a second and under.
-pub const UPKEEP_US: u64 = 33_000;
+/// about the time the X51v's card takes to store one sector (run 432b:
+/// one turn a frame sent 629 sectors in 21 s, and a save was still queued
+/// when a burst of card reads had the rest written at once).
+pub const UPKEEP_US: u64 = 11_000;
 
 /// The longest current folder's path.
 const CWD: usize = 96;

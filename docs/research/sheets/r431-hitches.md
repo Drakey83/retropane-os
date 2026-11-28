@@ -339,3 +339,48 @@ never made its autosave.
   was exercised.
 
 R431 and R432 stay open for a played crowd run.
+
+## Run 432b played (X51v, 2026-11-28): the crowd fight with both fixes
+
+The same kit (0ec22168), played by the owner: the crowd fight on c2a5f,
+through the autosave. Log and samples: `local/half-life/run432b/`.
+
+| | 430a | 431a | 431b | 432b |
+|---|---|---|---|---|
+| Average fps | 24.8 | 21.2 | 18.2 | 23.2 |
+| Frames | | 4,500 | 4,250 | 5,250 |
+| Over 50 ms | 1,157 | 1,574 | 1,801 | 1,454 |
+| Over 100 ms | 62 | 94 | 314 | 62 |
+| The save's frame | | | 1,151 ms | 218 ms |
+
+The plays differ run to run (a fight is not a script), so the averages
+compare loosely; the counts over 100 ms and the save's frame are the
+clear changes.
+
+- **The save:** 218 ms (frame 3353). Its stages: the state and its files
+  111 ms, the header and the old saves moved down 28 ms, the packed file
+  48 ms. The three closes took 31, 0 and 1 ms and the packed file's 28 ms
+  (431b: 501 ms and 255 ms). What is left is the game building the save.
+- **The queue:** 2,273 sectors held back over the run, 0 refused, 524
+  read sectors answered from it. It drained one sector a frame: a run of
+  several sectors waits for the card (the slowest turn 12 ms), so the
+  fitted run fell to one and stayed there; 629 sectors went in 618 turns
+  (197 ms in all) over about 21 s. Then the 2700G's reset (below) re-read
+  its textures, and the 281 sectors still queued were written at once in
+  that already-slow stretch. Changed after this run, not yet run: the
+  card's turn comes every 11 ms (about one sector's storing time) instead
+  of every 33 ms.
+- **Route searches (R432):** 290 searches stopped inside a trial walk,
+  166 walks gone on with; of 68,586 trial steps counted, 25,582
+  remembered, 0 remembered and differing.
+- **The slowest frames now**, by cause: the 2700G's render hangs and one
+  full reset and rebuild (frames 3935-4113: 461, 309, 217, 469, 448, 326
+  ms; 36 render hangs in the run, 431b had 27 and no reset); the fight's
+  start (frames 578, 579, 620, 621, 700: 216-358 ms, alien slaves' Chase
+  Enemy searches in the log beside them); the save (218 ms).
+- **The many frames of 50-90 ms:** 897 sampled, 66 ms on average, with
+  no one hot part (the clock read 5.5%, float adds 4.9%, the hull check
+  2.4%, the step frame 2.4%, sound 2.4%, the rest under 2.3% each: the
+  crowd's drawing and physics together).
+- The samples' room filled at 126 s of play: the last 114 s (the save and
+  the chip's reset) are not sampled.
