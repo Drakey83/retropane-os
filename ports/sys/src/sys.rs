@@ -112,6 +112,12 @@ pub struct Looks {
     /// A folder's next entry was asked for: its C handle, whether there
     /// was one, and the read commands that took.
     pub listed: fn(fd: i32, more: bool, reads: u32),
+    /// A written file was put on the card at its close (R431: Half-Life's
+    /// autosave froze a frame for 1.1 s, and how much of it is the bytes
+    /// and how much the file system's own sectors isn't known): its C
+    /// handle, its bytes, the read commands the close took, and its time
+    /// in the clock's ticks.
+    pub put: fn(fd: i32, bytes: u64, reads: u32, ticks: u32),
 }
 
 /// The longest current folder's path.
@@ -361,7 +367,18 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
     }
 
     fn close(&mut self, fd: i32) -> Result<(), Errno> {
-        self.files.close(file(fd)?).map_err(errno)
+        let f = file(fd)?;
+        let timed = match self.looks {
+            Some(l) if self.files.writing(f) => {
+                Some((l, self.files.size(f).unwrap_or(0), (l.reads)(), (self.ticks)()))
+            }
+            _ => None,
+        };
+        let done = self.files.close(f).map_err(errno);
+        if let Some((l, bytes, reads, t0)) = timed {
+            (l.put)(fd, bytes, (l.reads)().wrapping_sub(reads), (self.ticks)().wrapping_sub(t0));
+        }
+        done
     }
 
     fn seek(&mut self, fd: i32, by: i64, whence: i32) -> Result<i64, Errno> {
@@ -520,6 +537,10 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
             Ok(_) => Ok(()),
             Err(e) => Err(errno(e)),
         }
+    }
+
+    fn clock_us(&mut self) -> u64 {
+        self.clock.at((self.ticks)())
     }
 
     fn now_us(&mut self) -> u64 {
@@ -972,6 +993,36 @@ mod tests {
                 assert_eq!(screen.0, want, "{kind}: every {every} us");
             });
         }
+    }
+
+    /// R431: `clock_us` is the same clock as `now_us`, read without the
+    /// pumps (the monsters' think budget reads it around every think).
+    #[test]
+    fn the_plain_clock_follows_now_us_and_pumps_nothing() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        each(|vol, kind| {
+            COUNTER.store(0, Ordering::Relaxed);
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 16][..];
+            let mut said = Said(Vec::new());
+            let mut screen = Pumped::default();
+            let files: Files<'_, Disk, 2> = Files::new(vol, scratch, room);
+            let mut s = System::new(files, &mut said, Break::new(0, 0), || {
+                COUNTER.load(Ordering::Relaxed)
+            });
+            s.set_screen(&mut screen);
+            s.set_screen_pump_us(0);
+            for k in 0..1000u32 {
+                COUNTER.store(k * 13, Ordering::Relaxed);
+                assert_eq!(s.clock_us(), u64::from(k) * 4, "{kind}: read {k}");
+            }
+            // the same clock: now_us goes on from where clock_us left it
+            COUNTER.store(1000 * 13, Ordering::Relaxed);
+            assert_eq!(s.now_us(), 4000, "{kind}");
+            drop(s);
+            assert_eq!(screen.0, 1, "{kind}: only now_us pumped");
+        });
     }
 
     #[test]

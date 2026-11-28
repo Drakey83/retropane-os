@@ -35,6 +35,19 @@ extern "C" {
 uint64_t rp_time_us(void);
 
 /*
+ * The same clock read alone (R431): rp_time_us() also wakes the mixer,
+ * reads the pad and pumps the screen when their time has come; this one
+ * does none of that, for timing a program's own work many times a frame.
+ * A program must still call rp_time_us() (or the sound and input calls)
+ * often enough for the sound to stay fed.
+ */
+uint64_t rp_clock_us(void);
+
+/* Calls of rp_time_us() (which 0) or rp_clock_us() (1) since the last
+   read of that count; reading clears it (R431's counters). */
+uint32_t rp_clock_calls(int which);
+
+/*
  * Sound: the game's own mixed samples, 16-bit signed, at the game's rate
  * (4,000 to 96,000 Hz; the OS converts to the hardware's), mono or stereo
  * (interleaved, left first). One stream of the OS's mixer (ADR-0032), so

@@ -1179,6 +1179,22 @@ index 4a8e2c5..91398ed 100644
  
  	sxmod1cur = sxmod1 = 350 * ( idsp_dma_speed / SOUND_11k );
  	sxmod2cur = sxmod2 = 450 * ( idsp_dma_speed / SOUND_11k );
+diff --git a/engine/client/sound/s_load.c b/engine/client/sound/s_load.c
+index 25e1e88..4efa2a9 100644
+--- a/engine/client/sound/s_load.c
++++ b/engine/client/sound/s_load.c
+@@ -287,6 +287,11 @@ void S_EndRegistration( void )
+ 			S_FreeSound( sfx ); // don't need this sound
+ 	}
+ 
++	{
++		extern size_t rp_vox_kept;
++		rp_vox_kept = 0; // R431: the new map's budget for kept sentence words
++	}
++
+ 	// load everything in
+ 	for( i = 0, sfx = s_knownSfx; i < s_numSfx; i++, sfx++ )
+ 	{
 diff --git a/engine/client/sound/s_main.c b/engine/client/sound/s_main.c
 index 2cd7030..00d288b 100644
 --- a/engine/client/sound/s_main.c
@@ -1667,6 +1683,70 @@ index e74a4d2..ced56e1 100644
  		if( fileSamples <= 1 ) return; // no more samples need
  
  		// our max buffer size
+diff --git a/engine/client/sound/s_vox.c b/engine/client/sound/s_vox.c
+index 786a155..e5f70fb 100644
+--- a/engine/client/sound/s_vox.c
++++ b/engine/client/sound/s_vox.c
+@@ -138,6 +138,8 @@ static void S_TrimStartEndTimes( channel_t *ch, wavdata_t *wav, int start, int e
+ 	ch->forced_end = S_TrimEnd( wav, end );
+ }
+ 
++extern unsigned int rp_vox_n[3]; /* R431, below */
++
+ void VOX_LoadWord( channel_t *ch )
+ {
+ 	SetBits( ch->flags, FL_CHAN_SENTENCE_FINISHED );
+@@ -150,6 +152,8 @@ void VOX_LoadWord( channel_t *ch )
+ 	if( !word->sfx )
+ 		return;
+ 
++	if( !word->sfx->cache )
++		rp_vox_n[2]++;
+ 	wavdata_t *data = S_LoadSound( word->sfx );
+ 
+ 	if( !data )
+@@ -167,6 +171,24 @@ void VOX_LoadWord( channel_t *ch )
+ 	S_TrimStartEndTimes( ch, data, round( start * 0.01f * data->samples ), round( end * 0.01f * data->samples ));
+ }
+ 
++/*
++R431 lever 1, sentence words kept within the map (run 431a: 198 of the 218
++card opens in play were sentence words read again, fvox/_comma.wav 22
++times, each read 5-60 ms on the X51v's card). The vendor way (GoldSrc,
++Xash): a word not precached is read when its sentence reaches it and freed
++when it ends, a 1998 PC's memory saving; a PC read it from a disk cache in
++well under a millisecond. Ours: the word stays in memory once read, until
++the next map's registration frees what that map doesn't name
++(S_EndRegistration), under a budget (RP_VOX_KEEP); past it, the vendor's
++free. The sound played is the same file's same samples. It also closes a
++vendor hazard: two channels sharing a word, the first one's free left the
++second reading freed memory. -rpnovoxkeep: the vendor's way.
++*/
++#define RP_VOX_KEEP ( 4u << 20 )
++static int    rp_vox_mode = -1;
++size_t        rp_vox_kept;        /* bytes of words kept since the map's registration */
++unsigned int  rp_vox_n[3];        /* words kept, words freed (over the budget or off), words read */
++
+ void VOX_FreeWord( channel_t *ch )
+ {
+ 	// TODO: don't set random fields to zero lol, was memset before
+@@ -182,6 +204,16 @@ void VOX_FreeWord( channel_t *ch )
+ 	if( !word->sfx || FBitSet( word->flags, FL_VOXWORD_IN_CACHE ))
+ 		return;
+ 
++	if( rp_vox_mode < 0 )
++		rp_vox_mode = Sys_CheckParm( "-rpnovoxkeep" ) ? 0 : 1;
++	if( rp_vox_mode && word->sfx->cache && rp_vox_kept + word->sfx->cache->size <= RP_VOX_KEEP )
++	{
++		rp_vox_kept += word->sfx->cache->size;
++		rp_vox_n[0]++;
++		word->sfx = NULL;
++		return;
++	}
++	rp_vox_n[1]++;
+ 	FS_FreeSound( word->sfx->cache );
+ 	word->sfx->cache = NULL;
+ 	word->sfx = NULL;
 diff --git a/engine/common/common.c b/engine/common/common.c
 index 50ebab6..a31cea9 100644
 --- a/engine/common/common.c
@@ -3617,7 +3697,7 @@ index 985e438..762f8d3 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..9c37495 100644
+index bfd679b..51102b4 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
 @@ -232,8 +232,91 @@ in a frame.  Not used for pushmove objects, because they must be exact.
@@ -3647,7 +3727,7 @@ index bfd679b..9c37495 100644
 +*/
 +#define RP_THINK_BUDGET_US 10000u
 +#define RP_THINK_LATE_MOST 3
-+uint64_t rp_time_us( void );
++uint64_t rp_clock_us( void ); /* R431: the clock alone, no pumps (two reads a think) */
 +static uint32_t rp_think_us, rp_think_late_count, rp_think_frames_over, rp_think_worst_us;
 +static byte     rp_think_late[4096];
 +
@@ -3700,9 +3780,9 @@ index bfd679b..9c37495 100644
 +				return true; // due still: the next frame's
 +			}
 +			rp_think_late[idx] = 0;
-+			t0 = rp_time_us( );
++			t0 = rp_clock_us( );
 +			SV_TryThink( ent, sv.frametime, sv.time );
-+			rp_think_us += (uint32_t)( rp_time_us( ) - t0 );
++			rp_think_us += (uint32_t)( rp_clock_us( ) - t0 );
 +		}
 +		if( FBitSet( ent->v.flags, FL_KILLME ))
 +			SV_FreeEdict( ent );

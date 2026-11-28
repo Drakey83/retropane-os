@@ -124,3 +124,43 @@ to 600 trial walks to start one chase (75 such logs; 430a 52).
    over frames as the think budget does.
 6. The card log's own cost: `-rpplayopens` writes a line per read; the
    next kit counts the reads, not a line each.
+
+## Built for the next run (431b), the owner's go 2026-11-27 ("Yes, build it")
+
+1. **Sentence words kept within the map** (`s_vox.c`, `VOX_FreeWord`).
+   Every sound read in 431a's play was a sentence word (`sentences.txt`:
+   the soldiers' radio, the announcer, `FAR_WAR` distant gunfire). The
+   vendor frees a word that wasn't precached as soon as it has played;
+   ours keeps it until the next map's registration frees what that map
+   doesn't name, under a 4 MiB budget (past it, the vendor's free). Same
+   file, same samples. `-rpnovoxkeep` turns it off. Counted: words read,
+   kept, freed, KiB kept.
+2. **The plain clock** (`rp_clock_us`, `hal/cabi`, `ports/sys`). Run
+   431a's "clock" share wasn't the clock: `rp_time_us` also wakes the
+   mixer, reads the pad and pumps the screen when they're due, and the
+   samples land on it. The server's and the game's think-budget timing
+   (two to four reads a think) now read the clock alone; the frame's own
+   reads still pump. Counted: calls of each a frame. Test:
+   `the_plain_clock_follows_now_us_and_pumps_nothing`.
+3. **The save, measured first.** The 1,136/1,155 ms frame has 124
+   samples for 1.1 s: the rest was spent inside the port layer with
+   interrupts held, writing the save's files to the card (about 430 KB:
+   `c2a5f.HL1-3` and `autosave.sav`). The data goes in 32 KiB pieces
+   already, so the time is the file system's own sectors (reserve, temp
+   entry, table, commit) or the card's write latency. The runner now
+   logs each written file's close in play (`put in play`: bytes, ms,
+   card reads on the way). The fix depends on the split: a write-behind
+   (the file kept in memory and put on the card a piece a frame, reads of
+   it served from memory) if it's the writes; fewer metadata sectors if
+   it's the file system's.
+4. **The run log:** a read in play gets a line only when it took more
+   than one card command (431a's 1,545 lines filled the log).
+
+Not built, with the reason:
+
+- **The alien slaves' route search:** its largest start, 600 trial
+  walks, is about 40 ms at run 317's 0.067 ms a walk: under the 50 ms
+  line on its own; the cover search already stops at 300 walks a think.
+  It counts toward a hitch only when it lands with other work.
+- **The menu's logo pictures:** read when the menu opens (not in play);
+  keeping them costs about 3.3 MB of memory.

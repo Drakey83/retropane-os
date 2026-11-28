@@ -972,7 +972,7 @@ index bbb68ea..e3cef64 100644
  			continue;
  		//if( pev->team > 0 && pEdict->v.team == pev->team )
 diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
-index 7512c9f..e53b472 100644
+index 7512c9f..6c29321 100644
 --- a/dlls/schedule.cpp
 +++ b/dlls/schedule.cpp
 @@ -204,10 +204,68 @@ BOOL CBaseMonster::FScheduleValid( void )
@@ -980,7 +980,7 @@ index 7512c9f..e53b472 100644
  // schedule!
  //=========================================================
 +#if XASH_RETROPANE
-+extern "C" unsigned long long rp_time_us( void );
++extern "C" unsigned long long rp_clock_us( void ); // R431: the clock alone, no pumps
 +/*
 +RetroPane (the owner, runs 316 and 317: the hitch in the opening fire fight;
 +the samples of both: frames of 267 to 312 ms, 90% in the server's movement
@@ -1022,7 +1022,7 @@ index 7512c9f..e53b472 100644
  	Schedule_t *pNewSchedule;
  	int i;
 +#if XASH_RETROPANE
-+	const unsigned long long rp_t0 = rp_time_us();
++	const unsigned long long rp_t0 = rp_clock_us();
 +	const unsigned rp_w0 = rp_walks;
 +	// The think's budget of trial walks, for every task that builds a route
 +	// (run 318w: the chase's routes cost as the cover search did): a detour
@@ -1050,7 +1050,7 @@ index 7512c9f..e53b472 100644
  			TaskBegin();
 +#if XASH_RETROPANE
 +			{
-+				const unsigned long long t1 = rp_time_us();
++				const unsigned long long t1 = rp_clock_us();
 +
 +				const unsigned w1 = rp_walks;
 +				extern unsigned rp_w_tri, rp_w_simp;
@@ -1087,7 +1087,7 @@ index 7512c9f..e53b472 100644
  			break;
 +#if XASH_RETROPANE
 +		// this think's time is up: the schedule goes on at the next think
-+		if( (unsigned)( rp_time_us() - rp_t0 ) > RP_THINK_US )
++		if( (unsigned)( rp_clock_us() - rp_t0 ) > RP_THINK_US )
 +		{
 +			if(( ++rp_task_cuts & 31 ) == 1 )
 +				RP_Say( "rp-task: thinks ended early with their schedule to go on at the next: the latest %s at turn %d (%s, %u trial walks in it; %d so far)\n",

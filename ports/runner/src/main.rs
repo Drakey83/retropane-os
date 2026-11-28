@@ -501,7 +501,10 @@ mod image {
             c.file_reads = c.file_reads.wrapping_add(1);
             c.file_bytes = c.file_bytes.wrapping_add(asked as u64);
             c.file_cmds = c.file_cmds.wrapping_add(reads);
-            (c.each_read, c.play_opens && c.playing && reads > 0)
+            // R431 after run 431a: a line only for a read of more than one
+            // command (1,545 lines of one-command reads filled the 256 KiB
+            // log and lost its last 30 s); the step's card count has them all
+            (c.each_read, c.play_opens && c.playing && reads > 1)
         });
         // -rpplayopens: a read that went to the card once the game plays
         // (run 268 opened nothing in the fight's second half, yet run 265
@@ -515,6 +518,19 @@ mod image {
         }
         if each {
             let _ = writeln!(Out, "read: {fd} {at} {asked} {reads}");
+        }
+    }
+
+    /// -rpplayopens: a written file put on the card in play, with its time
+    /// (R431: the autosave's 1.1 s frame).
+    fn put(fd: i32, bytes: u64, reads: u32, ticks: u32) {
+        if CARD.with(|c| c.play_opens && c.playing) {
+            let _ = writeln!(
+                Out,
+                "put in play: {fd} {bytes} bytes in {} ms, {reads} card reads on the way, at {} ms",
+                ticks / TICKS_1MS,
+                rt::ticks() / TICKS_1MS
+            );
         }
     }
 
@@ -1909,6 +1925,7 @@ mod image {
             opened,
             read,
             listed,
+            put,
         });
         s.set_modules(Library {
             modules: Modules::new(modules, module::POOL, identity),

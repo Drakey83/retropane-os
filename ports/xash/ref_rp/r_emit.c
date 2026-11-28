@@ -335,6 +335,7 @@ void RP_EmitInit( void )
 
 /* The port layer's clock (ports/include/retropane.h; the runner's). */
 uint64_t rp_time_us( void );
+uint32_t rp_clock_calls( int which ); /* R431 */
 /* R335: the frame-by-frame record (RP_HitchFrame) */
 extern uint32_t rp_tex_rebuilds, rp_tex_rebuild_us_max;
 static struct
@@ -567,6 +568,12 @@ static void RP_EmitReport( void )
 			fprintf( stderr, "rp-emit: R430 the world's point contents a frame: %u asked, %u remembered, %u remembered and differing (in all, -rpwccheck)\n",
 				rp_wc_n[0] / f, rp_wc_n[1] / f, rp_wc_n[2] );
 			rp_wc_n[0] = rp_wc_n[1] = 0;
+			{
+				extern unsigned int rp_vox_n[3];
+				extern size_t       rp_vox_kept;
+				fprintf( stderr, "rp-emit: R431 a frame: the clock read %u times with its pumps, %u alone; sentence words read %u, kept %u, freed %u (in all), %u KiB kept this map\n",
+					rp_clock_calls( 0 ) / f, rp_clock_calls( 1 ) / f, rp_vox_n[2], rp_vox_n[0], rp_vox_n[1], (unsigned)( rp_vox_kept >> 10 ));
+			}
 		}
 		rp_pre_counts[0] = rp_pre_counts[1] = 0;
 		for( int i = 0; i < 10; i++ )

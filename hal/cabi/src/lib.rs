@@ -345,6 +345,13 @@ pub trait Sys {
     /// back. (The date is not known to the port layer yet: `time()` counts
     /// from 1970 as if the program had started then.)
     fn now_us(&mut self) -> u64;
+    /// The same clock read alone, without the work `now_us` does on the
+    /// way (the mixer's wake, the pad's read, the screen's pump): for a
+    /// program timing its own work many times a frame (`rp_clock_us`,
+    /// R431). The default is `now_us`.
+    fn clock_us(&mut self) -> u64 {
+        self.now_us()
+    }
     /// Opens the program's sound (`rp_snd_open`): `rate` in Hz, 1 or 2
     /// channels of 16-bit samples.
     ///
@@ -1134,7 +1141,31 @@ mod face {
     /// since the program's system was started, 0 before one is registered.
     #[unsafe(no_mangle)]
     pub extern "C" fn rp_time_us() -> u64 {
+        count_clock(0);
         with(|s| Ok(s.now_us())).unwrap_or(0)
+    }
+
+    /// `rp_clock_us` (`ports/include/retropane.h`, R431): `rp_time_us`'s
+    /// clock read alone, without its mixer, pad and screen pumps.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rp_clock_us() -> u64 {
+        count_clock(1);
+        with(|s| Ok(s.clock_us())).unwrap_or(0)
+    }
+
+    /// Calls of `rp_time_us` and `rp_clock_us` since the last
+    /// `rp_clock_calls` (R431: the run's counters); `which` 0 or 1, and
+    /// reading one clears it.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rp_clock_calls(which: c_int) -> u32 {
+        let i = usize::from(which != 0);
+        CLOCK_CALLS.with(|c| core::mem::take(&mut c[i]))
+    }
+
+    /// The two counts (one core; `Global` holds them with IRQs masked).
+    static CLOCK_CALLS: Global<[u32; 2]> = Global::new([0; 2]);
+    fn count_clock(i: usize) {
+        CLOCK_CALLS.with(|c| c[i] = c[i].wrapping_add(1));
     }
 
     /// `rp_snd_open` (`ports/include/retropane.h`): 0, or -1 with `errno`.
