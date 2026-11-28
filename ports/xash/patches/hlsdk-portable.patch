@@ -674,10 +674,10 @@ index d5323aa..a66849e 100644
  
  #include "entity_state.h"
 diff --git a/dlls/basemonster.h b/dlls/basemonster.h
-index 6d59164..143c5be 100644
+index 6d59164..1eb5bef 100644
 --- a/dlls/basemonster.h
 +++ b/dlls/basemonster.h
-@@ -43,6 +43,13 @@ public:
+@@ -43,6 +43,23 @@ public:
  	float m_flFieldOfView;// width of monster's field of view ( dot product )
  	float m_flWaitFinished;// if we're told to wait, this is the time that the wait will be over.
  	float m_flMoveWaitFinished;
@@ -687,15 +687,58 @@ index 6d59164..143c5be 100644
 +	Vector m_rpTriGoal;
 +	int m_rpTriPauses; // how often that search has stopped for the budget (three at most, then it runs out)
 +	int m_rpSimplifyOwed; // RouteSimplify put off to the next think
++	// R432: a route search that stopped for the frame's time (monsters.cpp)
++	Vector m_rpGoal; // the goal of a search to an entity that stopped: the same goal when it goes on
++	float m_rpGoalTime;
++	int m_rpGoalOn;
++	struct { Vector a, b; edict_t *t; int r; float d; float time; } m_rpClm[6]; // the stopped search's finished trial walks
++	int m_rpClmN;
++	Vector m_rpWalkA, m_rpWalkB, m_rpWalkAt; // the trial walk it stopped in, and where
++	float m_rpWalkStep, m_rpWalkTime;
++	int m_rpWalkOn, m_rpWalkFlags;
++	edict_t *m_rpWalkGround;
 +#endif
  
  	Activity m_Activity;// what the monster is doing (animation)
  	Activity m_IdealActivity;// monster should switch to this activity
 diff --git a/dlls/client.cpp b/dlls/client.cpp
-index da2e9e1..f4ea37a 100644
+index da2e9e1..7403e3c 100644
 --- a/dlls/client.cpp
 +++ b/dlls/client.cpp
-@@ -1202,14 +1202,14 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+@@ -804,8 +804,32 @@ void ParmsChangeLevel( void )
+ //
+ // GLOBALS ASSUMED SET:  g_ulFrameCount
+ //
++#if XASH_RETROPANE
++extern "C" unsigned long long rp_clock_us( void );
++extern unsigned long long rp_frame_t0;
++extern unsigned rp_search_n[4];
++extern unsigned rp_search_by[3];
++#endif
++
+ void StartFrame( void )
+ {
++#if XASH_RETROPANE
++	rp_frame_t0 = rp_clock_us(); // R432: the frame's time for route searches starts (schedule.cpp)
++	{
++		static unsigned frames;
++
++		if( ++frames % 500 == 0 && ( rp_search_n[0] | rp_search_n[1] ) )
++		{
++			char line[320];
++
++			snprintf( line, sizeof( line ), "rp-search: R432 since the last report: %u route searches stopped inside a trial walk, %u between walks; %u walks gone on with, %u answered from the search's kept ones; the stops inside: %u straight, %u detour, %u smoothing\n",
++				rp_search_n[0], rp_search_n[1], rp_search_n[2], rp_search_n[3], rp_search_by[0], rp_search_by[1], rp_search_by[2] );
++			rp_search_by[0] = rp_search_by[1] = rp_search_by[2] = 0;
++			g_engfuncs.pfnServerPrint( line );
++			rp_search_n[0] = rp_search_n[1] = rp_search_n[2] = rp_search_n[3] = 0;
++		}
++	}
++#endif
+ 	//ALERT( at_console, "SV_Physics( %g, frametime %g )\n", gpGlobals->time, gpGlobals->frametime );
+ 
+ 	if( g_pGameRules )
+@@ -1202,14 +1226,14 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
  	// Round animtime to nearest millisecond
  	state->animtime = (int)( 1000.0f * ent->v.animtime ) / 1000.0f;
  
@@ -717,7 +760,7 @@ index da2e9e1..f4ea37a 100644
  
  	state->impacttime = ent->v.impacttime;
  	state->starttime = ent->v.starttime;
-@@ -1292,7 +1292,7 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+@@ -1292,7 +1316,7 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
  	// Special stuff for players only
  	if( player )
  	{
@@ -745,10 +788,10 @@ index d9d709d..2276fcf 100644
  #define EMIT_SOUND_DYN2 (*g_engfuncs.pfnEmitSound)
  #define BUILD_SOUND_MSG (*g_engfuncs.pfnBuildSoundMsg)
 diff --git a/dlls/monsters.cpp b/dlls/monsters.cpp
-index dbd0ba1..fde9914 100644
+index dbd0ba1..1a02c30 100644
 --- a/dlls/monsters.cpp
 +++ b/dlls/monsters.cpp
-@@ -814,8 +814,31 @@ int ShouldSimplify( int routeType )
+@@ -814,8 +814,40 @@ int ShouldSimplify( int routeType )
  // unnecessary nodes & cutting corners.
  //
  //=========================================================
@@ -756,6 +799,14 @@ index dbd0ba1..fde9914 100644
 +unsigned rp_w_tri, rp_w_simp; // trial walks spent in detours and in route smoothing (schedule.cpp's log)
 +extern int rp_cover_budget, rp_cover_more, rp_tri_paused; // the cover search's budget (FindCover, below)
 +extern unsigned rp_cover_w0;
++extern int rp_search_paused;
++extern unsigned rp_search_n[4];
++unsigned rp_search_by[3]; // stops inside a walk: of a route's first straight walk or other, of a detour search, of a route's smoothing
++static int rp_search_ctx;
++#define RP_SAY( ... ) do { char rp_l[360]; snprintf( rp_l, sizeof( rp_l ), __VA_ARGS__ ); g_engfuncs.pfnServerPrint( rp_l ); } while( 0 )
++struct rp_ctx { int was; rp_ctx( int c ) : was( rp_search_ctx ) { rp_search_ctx = c; } ~rp_ctx() { rp_search_ctx = was; } };
++int RP_SearchUp( void );
++int RP_SearchInside( void );
 +struct rp_walk_count
 +{
 +	unsigned &sum, from;
@@ -770,17 +821,251 @@ index dbd0ba1..fde9914 100644
 +	// the route is good as it is; making it shorter costs trial walks (run
 +	// 318w: 174 of a chase's 636) and can wait for the next think when this
 +	// one has spent its own (schedule.cpp's MaintainSchedule asks again)
-+	if( rp_cover_budget > 0 && rp_walks - rp_cover_w0 > (unsigned)rp_cover_budget )
++	if( RP_SearchUp() )
 +	{
 +		m_rpSimplifyOwed = 1;
 +		return;
 +	}
 +	rp_walk_count rp_count( rp_w_simp );
++	rp_ctx rp_in( 2 );
 +#endif
  	// BUGBUG: this doesn't work 100% yet
  	int		i, count, outCount;
  	Vector		vecStart;
-@@ -1563,6 +1586,10 @@ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity
+@@ -843,6 +875,19 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+ 	vecStart = pev->origin;
+ 	for( i = 0; i < count - 1; i++ )
+ 	{
++#if XASH_RETROPANE
++		if( i > 0 && RP_SearchUp() )
++		{
++			// R432: the frame's time is spent: the points done stay smoothed,
++			// the rest go in as they are (a good route), and the smoothing is
++			// asked again at the next think from where the monster is then
++			for( ; i < count - 1; i++ )
++				outRoute[outCount++] = m_Route[m_iRouteIndex + i];
++			m_rpSimplifyOwed = 1;
++			rp_search_n[1]++;
++			break;
++		}
++#endif
+ 		// Don't eliminate path_corners
+ 		if( !ShouldSimplify( m_Route[m_iRouteIndex + i].iType ) )
+ 		{
+@@ -887,6 +932,17 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+ 		vecStart = outRoute[outCount].vecLocation;
+ 		outCount++;
+ 	}
++#if XASH_RETROPANE
++	if( rp_tri_paused )
++	{
++		// (R432: a trial walk of the smoothing stopped for the frame's time:
++		// the route is good unsmoothed, and the smoothing goes on at the next
++		// think from the walk it stopped in)
++		rp_tri_paused = 0;
++		m_rpSimplifyOwed = 1;
++		return;
++	}
++#endif
+ 	ASSERT( i < count );
+ 	outRoute[outCount] = m_Route[m_iRouteIndex + i];
+ 	outCount++;
+@@ -1298,10 +1354,73 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 
+ 	vecStartPos = pev->origin;
+ 
++#if XASH_RETROPANE
++	// R432 (schedule.cpp): inside a think's route search a trial walk can stop
++	// for the frame's time and go on at the next think from the step it was on
++	// (not a walk of a route's smoothing: the monster is walking then, and a
++	// walk from where it was is never asked again; the smoothing stops
++	// between its points instead, RouteSimplify)
++	const int rp_on = RP_SearchInside() && rp_search_ctx != 2 && !( pev->flags & ( FL_FLY | FL_SWIM ) );
++	const int rp_flags0 = pev->flags & ( FL_ONGROUND | FL_PARTIALGROUND );
++	edict_t *const rp_ground0 = pev->groundentity;
++	edict_t *const rp_target = pTarget ? pTarget->edict() : NULL;
++	float rp_from = 0;
++	const Vector rp_a = vecStart; // (a copy: the caller's start is often the monster's own origin, which the walk moves)
++
++	if( rp_on )
++	{
++		if( rp_tri_paused )
++			return LOCALMOVE_INVALID; // (the search has stopped: no walk after the one it stopped in)
++		for( int j = 0; j < m_rpClmN; j++ )
++		{
++			if( m_rpClm[j].a == rp_a && m_rpClm[j].b == vecEnd && m_rpClm[j].t == rp_target
++				&& gpGlobals->time - m_rpClm[j].time < 1.0f && gpGlobals->time >= m_rpClm[j].time )
++			{
++				// a walk of this same search, finished at an earlier think
++				if( pflDist != NULL && m_rpClm[j].d >= 0 )
++					*pflDist = m_rpClm[j].d;
++				rp_search_n[3]++;
++				return m_rpClm[j].r;
++			}
++		}
++	}
++#endif
+ 	flYaw = UTIL_VecToYaw( vecEnd - vecStart );// build a yaw that points to the goal.
+ 	flDist = ( vecEnd - vecStart ).Length2D();// get the distance.
+ 	iReturn = LOCALMOVE_VALID;// assume everything will be ok.
+ 
++#if XASH_RETROPANE
++	float rp_d = -1;
++
++	if( rp_on && m_rpWalkOn && m_rpWalkA == rp_a && m_rpWalkB == vecEnd
++		&& gpGlobals->time - m_rpWalkTime < 1.0f && gpGlobals->time >= m_rpWalkTime )
++	{
++		// the walk this search stopped in: on from that step
++		UTIL_SetOrigin( pev, m_rpWalkAt );
++		pev->flags = ( pev->flags & ~( FL_ONGROUND | FL_PARTIALGROUND ) ) | m_rpWalkFlags;
++		pev->groundentity = m_rpWalkGround;
++		rp_from = m_rpWalkStep;
++		rp_search_n[2]++;
++	}
++	else
++	{
++		UTIL_SetOrigin( pev, vecStart );
++		if( !( pev->flags & ( FL_FLY | FL_SWIM ) ) )
++			DROP_TO_FLOOR( ENT( pev ) );
++	}
++	if( rp_on && m_rpWalkOn && !rp_from )
++	{
++		static int said;
++		if( said < 16 && g_engfuncs.CheckParm( (char *)"-rpsearchsay", NULL ) )
++		{
++			said++;
++			RP_SAY( "rp-search: not gone on: ent %d task %d ctx %d asks from %.1f %.1f %.1f to %.1f %.1f %.1f, kept from %.1f %.1f %.1f to %.1f %.1f %.1f t %.2f kept at %.2f\n", ENTINDEX( edict() ),
++				GetTask() ? GetTask()->iTask : -1, rp_search_ctx, rp_a.x, rp_a.y, rp_a.z, vecEnd.x, vecEnd.y, vecEnd.z, m_rpWalkA.x, m_rpWalkA.y, m_rpWalkA.z, m_rpWalkB.x, m_rpWalkB.y, m_rpWalkB.z, gpGlobals->time, m_rpWalkTime );
++		}
++	}
++	if( rp_on )
++		m_rpWalkOn = 0; // (a walk outside a think's search, Move's look ahead, leaves it)
++#else
+ 	// move the monster to the start of the local move that's to be checked.
+ 	UTIL_SetOrigin( pev, vecStart );// !!!BUGBUG - won't this fire triggers? - nope, SetOrigin doesn't fire
+ 
+@@ -1309,6 +1428,7 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	{
+ 		DROP_TO_FLOOR( ENT( pev ) );//make sure monster is on the floor!
+ 	}
++#endif
+ 
+ 	//pev->origin.z = vecStartPos.z;//!!!HACKHACK
+ 
+@@ -1327,8 +1447,43 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	}
+ */
+ 	// this loop takes single steps to the goal.
++#if XASH_RETROPANE
++	for( flStep = rp_from; flStep < flDist; flStep += LOCAL_STEP_SIZE )
++	{
++		if( rp_on && flStep > rp_from && RP_SearchUp() )
++		{
++			// the frame's time for searches is spent: this walk goes on at
++			// the next think from here; the monster back where and as it stood
++			m_rpWalkA = rp_a;
++			m_rpWalkB = vecEnd;
++			m_rpWalkAt = pev->origin;
++			m_rpWalkStep = flStep;
++			m_rpWalkTime = gpGlobals->time;
++			m_rpWalkFlags = pev->flags & ( FL_ONGROUND | FL_PARTIALGROUND );
++			m_rpWalkGround = pev->groundentity;
++			m_rpWalkOn = 1;
++			rp_tri_paused = 1;
++			rp_search_paused = 1;
++			rp_search_n[0]++;
++			rp_search_by[rp_search_ctx]++;
++			{
++				static int said;
++				if( said < 16 && g_engfuncs.CheckParm( (char *)"-rpsearchsay", NULL ) )
++				{
++					said++;
++					RP_SAY( "rp-search: stop: ent %d %s task %d ctx %d at step %.0f of %.0f, from %.1f %.1f %.1f to %.1f %.1f %.1f t %.2f\n", ENTINDEX( edict() ), STRING( pev->classname ),
++						GetTask() ? GetTask()->iTask : -1, rp_search_ctx, flStep, flDist, rp_a.x, rp_a.y, rp_a.z, vecEnd.x, vecEnd.y, vecEnd.z, gpGlobals->time );
++				}
++			}
++			pev->flags = ( pev->flags & ~( FL_ONGROUND | FL_PARTIALGROUND ) ) | rp_flags0;
++			pev->groundentity = rp_ground0;
++			UTIL_SetOrigin( pev, vecStartPos );
++			return LOCALMOVE_INVALID;
++		}
++#else
+ 	for( flStep = 0; flStep < flDist; flStep += LOCAL_STEP_SIZE )
+ 	{
++#endif
+ 		stepSize = LOCAL_STEP_SIZE;
+ 
+ 		if( ( flStep + LOCAL_STEP_SIZE ) >= ( flDist - 1 ) )
+@@ -1343,6 +1498,9 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 			{
+ 				*pflDist = flStep;
+ 			}
++#if XASH_RETROPANE
++			rp_d = flStep;
++#endif
+ 			if( pTarget && pTarget->edict() == gpGlobals->trace_ent )
+ 			{
+ 				// if this step hits target ent, the move is legal.
+@@ -1386,6 +1544,26 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	// since we've actually moved the monster during the check, undo the move.
+ 	UTIL_SetOrigin( pev, vecStartPos );
+ 
++#if XASH_RETROPANE
++	if( rp_on )
++	{
++		// kept for this search, should it stop later in this think and go on
++		if( m_rpClmN >= 6 )
++		{
++			for( int k = 0; k < 5; k++ )
++				m_rpClm[k] = m_rpClm[k + 1];
++			m_rpClmN = 5;
++		}
++		const int j = m_rpClmN++;
++
++		m_rpClm[j].a = rp_a;
++		m_rpClm[j].b = vecEnd;
++		m_rpClm[j].t = rp_target;
++		m_rpClm[j].r = iReturn;
++		m_rpClm[j].d = rp_d;
++		m_rpClm[j].time = gpGlobals->time;
++	}
++#endif
+ 	return iReturn;
+ }
+ 
+@@ -1518,8 +1696,31 @@ int CBaseMonster::RouteClassify( int iMoveFlag )
+ //=========================================================
+ // BuildRoute
+ //=========================================================
++#if XASH_RETROPANE
++BOOL CBaseMonster::BuildRoute( const Vector &vecGoalAsked, int iMoveFlag, CBaseEntity *pTarget )
++{
++	// R432: a search to an entity that stopped for the frame's time goes on
++	// to the goal it began with (an enemy moves; what the monster kept of the
++	// search fits that goal only), for three seconds from its start at most;
++	// the emulator's walk showed a running player's chasers starting over at
++	// every think when the goal followed him
++	Vector vecGoal = vecGoalAsked;
++
++	if( RP_SearchInside() && pTarget )
++	{
++		if( m_rpGoalOn && gpGlobals->time - m_rpGoalTime < 3.0f && gpGlobals->time >= m_rpGoalTime )
++			vecGoal = m_rpGoal;
++		else
++		{
++			m_rpGoal = vecGoalAsked;
++			m_rpGoalTime = gpGlobals->time;
++		}
++		m_rpGoalOn = 1; // (the think's end drops it when no search stopped)
++	}
++#else
+ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity *pTarget )
+ {
++#endif
+ 	float flDist;
+ 	Vector vecApex;
+ 	int iLocalMove;
+@@ -1563,6 +1764,10 @@ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity
  		return TRUE;
  	}
  
@@ -791,17 +1076,20 @@ index dbd0ba1..fde9914 100644
  	// last ditch, try nodes
  	if( FGetNodeRoute( vecGoal ) )
  	{
-@@ -1608,6 +1635,9 @@ void CBaseMonster::InsertWaypoint( Vector vecLocation, int afMoveFlags )
+@@ -1608,6 +1813,12 @@ void CBaseMonster::InsertWaypoint( Vector vecLocation, int afMoveFlags )
  //=========================================================
  BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, float flDist, CBaseEntity *pTargetEnt, Vector *pApex )
  {
 +#if XASH_RETROPANE
 +	rp_walk_count rp_count( rp_w_tri );
++	if( rp_cover_budget > 0 && rp_tri_paused )
++		return FALSE; // (R432: the search stopped in the walk before this)
++	rp_ctx rp_in( 1 );
 +#endif
  	Vector		vecDir;
  	Vector		vecForward;
  	Vector		vecLeft;// the spot we'll try to triangulate to on the left
-@@ -1654,8 +1684,48 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+@@ -1654,8 +1865,52 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
  	if( pev->movetype == MOVETYPE_FLY )
  		vecDirUp = vecDirUp * sizeZ * 2;
  
@@ -818,7 +1106,9 @@ index dbd0ba1..fde9914 100644
 +	const int rp_kept = rp_cover_budget > 0 && m_rpTriAt > 0 && m_rpTriAt < 8;
 +	const int rp_same = rp_kept && ( m_rpTriGoal - vecEnd ).Length() < 128.0f;
 +	const int rp_first = rp_same ? m_rpTriAt : 0;
-+	const int rp_may_stop = rp_cover_budget > 0 && m_rpTriPauses < 3;
++	// (R432: stopped as often as the frame's time asks, never run out: the
++	// goal of a search to an enemy is kept by BuildRoute while it goes on)
++	const int rp_may_stop = rp_cover_budget > 0 && ( RP_SearchInside() || m_rpTriPauses < 3 );
 +
 +	if( !rp_same )
 +		m_rpTriPauses = 0;
@@ -835,12 +1125,14 @@ index dbd0ba1..fde9914 100644
 +	}
 +	for( i = rp_first; i < 8; i++ )
 +	{
-+		if( rp_may_stop && i > rp_first && rp_walks - rp_cover_w0 > (unsigned)rp_cover_budget )
++		if( rp_may_stop && i > rp_first && RP_SearchUp() )
 +		{
 +			m_rpTriAt = i;
 +			m_rpTriGoal = vecEnd;
 +			m_rpTriPauses++;
 +			rp_tri_paused = 1;
++			rp_search_paused = 1;
++			rp_search_n[1]++;
 +			return FALSE;
 +		}
 +#else
@@ -850,7 +1142,24 @@ index dbd0ba1..fde9914 100644
  // Debug, Draw the triangulation
  #if 0
  		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
-@@ -2209,6 +2279,39 @@ int CBaseMonster::IRelationship( CBaseEntity *pTarget )
+@@ -1759,6 +2014,16 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+ #endif
+ 		}
+ 
++#if XASH_RETROPANE
++		if( rp_tri_paused )
++		{
++			// (R432: a walk of this attempt stopped: this attempt again at the
++			// next think, its finished walks kept and the stopped one gone on with)
++			m_rpTriAt = i;
++			m_rpTriGoal = vecEnd;
++			return FALSE;
++		}
++#endif
+ 		vecRight = vecRight + vecDir;
+ 		vecLeft = vecLeft - vecDir;
+ 		if( pev->movetype == MOVETYPE_FLY )
+@@ -2209,6 +2474,39 @@ int CBaseMonster::IRelationship( CBaseEntity *pTarget )
  
  //float CGraph::PathLength( int iStart, int iDest, int iHull, int afCapMask )
  
@@ -890,7 +1199,7 @@ index dbd0ba1..fde9914 100644
  BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMinDist, float flMaxDist )
  {
  	int i;
-@@ -2257,9 +2360,32 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+@@ -2257,9 +2555,33 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
  
  	vecLookersOffset = vecThreat + vecViewOffset;// calculate location of enemy's eyes
  
@@ -906,10 +1215,11 @@ index dbd0ba1..fde9914 100644
 +	for( i = rp_from; i < WorldGraph.m_cNodes; i++ )
 +	{
 +		// (this think's walks are spent and nodes are left: the next think's)
-+		if( rp_cover_budget > 0 && i > rp_from && rp_walks - rp_w0 > (unsigned)rp_cover_budget )
++		if( rp_cover_budget > 0 && i > rp_from && RP_SearchUp() )
 +		{
 +			m_rpCoverDone = i;
 +			rp_cover_more = 1;
++			rp_search_paused = 1;
 +			return FALSE;
 +		}
 +#else
@@ -923,7 +1233,7 @@ index dbd0ba1..fde9914 100644
  		int nodeNumber = ( i + WorldGraph.m_iLastCoverSearch ) % WorldGraph.m_cNodes;
  
  		CNode &node = WorldGraph.Node( nodeNumber );
-@@ -2298,6 +2424,20 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+@@ -2298,6 +2620,20 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
  
  						return TRUE;
  					}
@@ -972,10 +1282,10 @@ index bbb68ea..e3cef64 100644
  			continue;
  		//if( pev->team > 0 && pEdict->v.team == pev->team )
 diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
-index 7512c9f..6c29321 100644
+index 7512c9f..64f59de 100644
 --- a/dlls/schedule.cpp
 +++ b/dlls/schedule.cpp
-@@ -204,10 +204,68 @@ BOOL CBaseMonster::FScheduleValid( void )
+@@ -204,10 +204,147 @@ BOOL CBaseMonster::FScheduleValid( void )
  // ensures that the monster leaves this function with a valid
  // schedule!
  //=========================================================
@@ -1005,9 +1315,73 @@ index 7512c9f..6c29321 100644
 +#define RP_THINK_US 8000u
 +static unsigned rp_task_cuts, rp_task_long;
 +unsigned rp_walks; // every WALK_MOVE (enginecallback.h)
++
++/*
++R432 (the owner, 2026-11-28, run 431b: "concentrate more on frame timing and
++get that smooth ... no matter what is on the screen ... rule 0 it"). Run
++431b's 290-340 ms frames were 80% trial steps: R318's budget counted steps
++(300 a think, about 20 ms by run 317's 0.067 ms a step), but a step in the
++crowd took about 0.3 ms, an attempt of a detour search is 300-480 steps and
++is not stopped inside, each monster had its own 300, and after three stops
++a search ran out in one think.
++
++The vendor way: a route search runs whole inside the think that asks (Valve's
++own note in CheckLocalMove: "!!!PERFORMANCE - should we try to load balance
++this?"). Ours: route searching has one window of real time a server frame,
++shared by every monster, read on the plain clock. Past it a search stops at
++the very step it is on, inside a trial walk, and the monster keeps: the walk
++and the place in it (it goes on from that step, not from the walk's start),
++the walks of this search already finished, and the goal of a search to a
++moving enemy (so what is kept still fits). No count of stops: a search is
++never run out in one frame. A think that goes on with a search makes
++RP_SEARCH_STEPS steps whatever the clock says, so every search advances at
++each think. The same search, the same steps, the same answer when nothing
++moved meanwhile; spread over frames instead of frozen in one.
++-rpsearchsteps N (a test): time is up after N steps a think, whatever the
++clock. -rpnosearchtime: R318's count of steps, as before.
++*/
++#define RP_FRAME_SEARCH_US 8000u
++#define RP_SEARCH_STEPS 6u
++unsigned long long rp_frame_t0; // the server frame's start (StartFrame, client.cpp)
++unsigned rp_think_w0;           // rp_walks as this think began
++int rp_search_paused;           // a search stopped in this think: what the monster keeps of it stays
++unsigned rp_search_n[4];        // stopped inside a walk, stopped between walks, walks gone on with, walks answered from the kept ones
++static int rp_search_mode = -2; // -2 not read; -1 the clock; 0.. steps a think (the test); -3 R318's count
 +extern int rp_cover_budget, rp_cover_more, rp_tri_paused; // the think's budget of trial walks and what stopped for it (monsters.cpp)
 +extern unsigned rp_cover_w0;
 +#define RP_COVER_WALKS 300 // trial walks of a cover search a think: about 20 ms on the X51v by run 317's 221 ms for 3,300
++
++// Is this frame's time for route searches spent? (asked at every trial step)
++int RP_SearchUp( void )
++{
++	const unsigned done = rp_walks - rp_think_w0;
++
++	if( rp_cover_budget <= 0 )
++		return 0;
++	if( rp_search_mode == -2 )
++	{
++		char *next = NULL;
++
++		rp_search_mode = -1;
++		if( g_engfuncs.CheckParm( (char *)"-rpnosearchtime", NULL ) )
++			rp_search_mode = -3;
++		else if( g_engfuncs.CheckParm( (char *)"-rpsearchsteps", &next ) && next )
++			rp_search_mode = atoi( next );
++	}
++	if( rp_search_mode == -3 )
++		return rp_walks - rp_cover_w0 > (unsigned)rp_cover_budget;
++	if( rp_search_mode >= 0 )
++		return done >= (unsigned)rp_search_mode;
++	if( done < RP_SEARCH_STEPS )
++		return 0;
++	return (unsigned)( rp_clock_us() - rp_frame_t0 ) > RP_FRAME_SEARCH_US;
++}
++
++// The clock's mode read (CheckLocalMove stops inside a walk only by the clock or the test).
++int RP_SearchInside( void )
++{
++	return rp_cover_budget > 0 && rp_search_mode != -3;
++}
 +static void RP_Say( const char *fmt, const char *a, int b, const char *c, unsigned d, int e )
 +{
 +	char line[200];
@@ -1030,9 +1404,24 @@ index 7512c9f..6c29321 100644
 +	// think from the attempt it had come to; a route's shortening waits.
 +	struct rp_budget_on
 +	{
-+		rp_budget_on() { rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0; }
-+		~rp_budget_on() { rp_cover_budget = 0; rp_tri_paused = 0; }
-+	} rp_budget;
++		CBaseMonster *m;
++		rp_budget_on( CBaseMonster *who ) : m( who )
++		{
++			rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++			rp_think_w0 = rp_walks; rp_search_paused = 0;
++		}
++		~rp_budget_on()
++		{
++			rp_cover_budget = 0; rp_tri_paused = 0;
++			if( !rp_search_paused )
++			{
++				// no search of this think stopped: nothing kept is gone on with
++				m->m_rpClmN = 0;
++				m->m_rpWalkOn = 0;
++				m->m_rpGoalOn = 0;
++			}
++		}
++	} rp_budget( this );
 +
 +	if( m_rpSimplifyOwed )
 +	{
@@ -1044,7 +1433,7 @@ index 7512c9f..6c29321 100644
  
  	// UNDONE: Tune/fix this 10... This is just here so infinite loops are impossible
  	for( i = 0; i < 10; i++ )
-@@ -270,7 +328,36 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -270,7 +407,36 @@ void CBaseMonster::MaintainSchedule( void )
  			Task_t *pTask = GetTask();
  			ASSERT( pTask != NULL );
  			TaskBegin();
@@ -1081,7 +1470,7 @@ index 7512c9f..6c29321 100644
  		}
  
  		// UNDONE: Twice?!!!
-@@ -281,6 +368,16 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -281,6 +447,16 @@ void CBaseMonster::MaintainSchedule( void )
  
  		if( !TaskIsComplete() && m_iTaskStatus != TASKSTATUS_NEW )
  			break;
@@ -1098,7 +1487,7 @@ index 7512c9f..6c29321 100644
  	}
  
  	if( TaskIsRunning() )
-@@ -288,6 +385,14 @@ void CBaseMonster::MaintainSchedule( void )
+@@ -288,6 +464,14 @@ void CBaseMonster::MaintainSchedule( void )
  		Task_t *pTask = GetTask();
  		ASSERT( pTask != NULL );
  		RunTask( pTask );
@@ -1113,7 +1502,7 @@ index 7512c9f..6c29321 100644
  	}
  
  	// UNDONE: We have to do this so that we have an animation set to blend to if RunTask changes the animation
-@@ -306,6 +411,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
+@@ -306,6 +490,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
  {
  	switch( pTask->iTask )
  	{
@@ -1137,7 +1526,7 @@ index 7512c9f..6c29321 100644
  	case TASK_TURN_RIGHT:
  	case TASK_TURN_LEFT:
  		{
-@@ -753,6 +875,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -753,6 +954,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
  				TaskComplete();
  			}
@@ -1161,7 +1550,7 @@ index 7512c9f..6c29321 100644
  			else if( FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() ) )
  			{
  				// then try for plain ole cover
-@@ -764,6 +903,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
+@@ -764,6 +982,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
  				// no coverwhatsoever.
  				TaskFail();
  			}

@@ -164,3 +164,52 @@ Not built, with the reason:
   It counts toward a hitch only when it lands with other work.
 - **The menu's logo pictures:** read when the menu opens (not in play);
   keeping them costs about 3.3 MB of memory.
+
+## Run 431b (his crowd play, 5% volume, 2026-11-28)
+
+Card log `port-runner-0503` (`local/half-life/run431b-card.log`), samples
+and profiles in `local/half-life/run431b/`. The samples' room filled at
+75 s of play (the run's last 155 s have none).
+
+| | 430a | 431a | 431b |
+|---|---|---|---|
+| Frames, average | 5,750, 24.8 fps | 4,500, 21.2 fps | 4,250, 18.2 fps |
+| Frames over 50 ms | 1,157 | 1,574 | 1,801 |
+| Frames over 100 ms | 62 | 94 | 314 |
+| Card reads in play (lines) | | 1,545 | 66 |
+| Card opens in play | | 218 | 110 |
+| Route searches logged (trial walks in them) | 52 | 74 (24,083) | 300, the log's cap (146,613) |
+
+What the levers did:
+
+- **Sentence words kept:** 44 read, 96 kept, none freed, 1,764 KiB kept;
+  no word was read twice. The opens left are each word's first read, the
+  menu's logos and the save's files.
+- **The plain clock:** `rp_time_us` fell from 10.6% to 4.7% of the slow
+  frames' samples (26-31 reads a frame with the pumps, 29-62 alone).
+- **The save, timed** (frame 2408, 1,151 ms): four files, 756 ms in their
+  closes: 184,711 bytes in 237 ms, 4 bytes in 127 ms, 29,548 in 137 ms,
+  219,352 in 255 ms. A file costs about 125 ms whatever its size (the
+  reserve, the old file's removal, the commit: each a few single-sector
+  writes), and about 0.6 ms a KiB on top. So the fix is in the file
+  system's own writes a file, or in spreading them over frames; not in
+  the data.
+
+Why the average fell (measured, not the levers): the play met far more
+blocked chases. Of the 300 logged route searches 273 are an alien slave's
+Chase Enemy (task 8), 300-480 trial walks each, the same counts again and
+again (477, 305, 477, 305: the same search repeated with nothing changed).
+The six slowest sampled frames (287-336 ms): five are 46-56% the server's
+traces and 25-28% float helpers called from them (`RP_HullCheckQ`,
+`SV_ClipMoveToEntity`, `World_MoveBounds`, `RP_TraceContents`,
+`SV_ClipToEntity`, `SV_WaterLinks`, under `pfnWalkMove`); one is 85% card
+reads. Frame 332 (337 ms) holds 865 logged trial walks: about 0.3 ms a
+walk in the crowd, against the 0.067 ms (run 317) that R318's budget of
+300 walks a think assumed. And that budget stops a search only between
+its attempts, each monster has its own, and after three stops a search
+runs out in one think. The monsters' thinks were over their 10 ms a frame
+in 829 frames, 110 ms at the most. The play differed from 431a's too (the
+fight began at once), so the two averages do not measure the levers.
+
+This is R432's sheet: [r432-route-search-time.md](r432-route-search-time.md).
+

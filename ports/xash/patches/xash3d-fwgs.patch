@@ -3301,7 +3301,7 @@ index 3ff8edb..ceceaf1 100644
  	// always send servertime at new frame
  	MSG_BeginServerCmd( &msg, svc_time );
 diff --git a/engine/server/sv_game.c b/engine/server/sv_game.c
-index 37e79df..6adc335 100644
+index 37e79df..70275f6 100644
 --- a/engine/server/sv_game.c
 +++ b/engine/server/sv_game.c
 @@ -1050,6 +1050,7 @@ edict_t *GAME_EXPORT SV_AllocEdict( void )
@@ -3526,7 +3526,196 @@ index 37e79df..6adc335 100644
  			t = SV_GetString( *(string_t *)&((byte *)&ed->v)[desc->fieldOffset] );
  			if( t != NULL && t != svgame.globals->pStringBase )
  			{
-@@ -5330,6 +5501,7 @@ qboolean SV_LoadProgs( const char *name )
+@@ -1877,6 +2048,177 @@ int GAME_EXPORT pfnDropToFloor( edict_t *e )
+ 	return 1;
+ }
+ 
++#if XASH_RETROPANE
++/*
++R432, a trial step remembered (the changes' map and the why are in
++sv_world.c). A check-only step of a walking monster is a pure question: the
++same entity at the same place (bit for bit), the same yaw and distance, the
++same hull and flags, with nothing changed near it, gets the same answer:
++where it ends, its ground, its two ground flags, the result and the trace
++the game reads afterwards (CheckLocalMove reads trace_ent). So the answer is
++kept in a table keyed by those bits and given back while the changes' map
++says nothing but the monster itself has changed in the step's box (its
++hull's sweep, a step up and three down for the ground test) since it was
++worked; one older than two seconds is worked again whatever the map says.
++Flyers and swimmers (their step looks at the enemy's height) and real moves
++are worked as ever. -rpstepcheck works every found step too and counts any
++difference (must be 0); -rpnostep off.
++*/
++#define RP_STEP_N 4096 // (the emulator's walk: of 29,464 steps in 500 frames 7,769 found another's answer in their place at 2,048)
++typedef struct
++{
++	uint32_t key[6];        // the place's three floats, the yaw's, the distance's, the hull's and flags' mix
++	uint32_t serial;        // the changes' serial as it was worked
++	uint32_t ms;            // the server's time then
++	float    org[3];        // where the entity ends
++	float    fraction, plane_dist, endpos[3], normal[3];
++	int      hitgroup;
++	uint16_t ent, tr_ent, ground;
++	uint8_t  bits;          // 1 result, 2 allsolid, 4 startsolid, 8 inopen, 16 inwater, 32 ground set, 64 on ground after, 128 partial ground after
++	uint8_t  used;
++} rp_step_t;
++static rp_step_t rp_step[RP_STEP_N];
++static int       rp_step_mode = -1; // 0 off, 1 on, 2 check
++unsigned int     rp_step_n[5];      // asked, found, found and differing (check), found but changed near or old, worked over another's place
++
++uint32_t RP_StepSerial( void );
++uint32_t RP_StepStamp( const float *mins, const float *maxs, int entnum );
++
++static void RP_StepKeep( rp_step_t *e, const edict_t *ent, int ret, const edict_t *ground0 )
++{
++	VectorCopy( ent->v.origin, e->org );
++	e->fraction = svgame.globals->trace_fraction;
++	e->plane_dist = svgame.globals->trace_plane_dist;
++	VectorCopy( svgame.globals->trace_endpos, e->endpos );
++	VectorCopy( svgame.globals->trace_plane_normal, e->normal );
++	e->hitgroup = svgame.globals->trace_hitgroup;
++	e->tr_ent = (uint16_t)NUM_FOR_EDICT( svgame.globals->trace_ent );
++	e->ground = ent->v.groundentity ? (uint16_t)NUM_FOR_EDICT( ent->v.groundentity ) : 0xFFFFu;
++	e->bits = ( ret ? 1 : 0 ) | ( svgame.globals->trace_allsolid ? 2 : 0 ) | ( svgame.globals->trace_startsolid ? 4 : 0 )
++		| ( svgame.globals->trace_inopen ? 8 : 0 ) | ( svgame.globals->trace_inwater ? 16 : 0 )
++		| ( ent->v.groundentity != ground0 ? 32 : 0 )
++		| ( FBitSet( ent->v.flags, FL_ONGROUND ) ? 64 : 0 ) | ( FBitSet( ent->v.flags, FL_PARTIALGROUND ) ? 128 : 0 );
++}
++
++static int RP_StepGive( const rp_step_t *e, edict_t *ent )
++{
++	VectorCopy( e->org, ent->v.origin );
++	ClearBits( ent->v.flags, FL_ONGROUND|FL_PARTIALGROUND );
++	if( e->bits & 64 ) SetBits( ent->v.flags, FL_ONGROUND );
++	if( e->bits & 128 ) SetBits( ent->v.flags, FL_PARTIALGROUND );
++	if( e->bits & 32 )
++		ent->v.groundentity = e->ground == 0xFFFFu ? NULL : ( svgame.edicts + e->ground );
++	svgame.globals->trace_allsolid = ( e->bits & 2 ) != 0;
++	svgame.globals->trace_startsolid = ( e->bits & 4 ) != 0;
++	svgame.globals->trace_inopen = ( e->bits & 8 ) != 0;
++	svgame.globals->trace_inwater = ( e->bits & 16 ) != 0;
++	svgame.globals->trace_fraction = e->fraction;
++	svgame.globals->trace_plane_dist = e->plane_dist;
++	VectorCopy( e->endpos, svgame.globals->trace_endpos );
++	VectorCopy( e->normal, svgame.globals->trace_plane_normal );
++	svgame.globals->trace_hitgroup = e->hitgroup;
++	svgame.globals->trace_flags = 0;
++	svgame.globals->trace_ent = ( svgame.edicts + e->tr_ent );
++	svs.groupmask = ent->v.groupinfo;
++	return e->bits & 1;
++}
++
++static int RP_StepWork( edict_t *ent, float yaw, float dist )
++{
++	const float rad = DEG2RAD( yaw );
++	vec3_t      move = { cos( rad ) * dist, sin( rad ) * dist, 0.0f };
++
++	return SV_MoveStep( ent, move, false );
++}
++
++static int RP_StepAsk( edict_t *ent, float yaw, float dist )
++{
++	uint32_t   k[6], hull[7], serial, now;
++	rp_step_t *e;
++	vec3_t     mins, maxs;
++	float      reach;
++	unsigned   i;
++	int        ret;
++	edict_t   *ground0;
++
++	if( rp_step_mode < 0 )
++		rp_step_mode = Sys_CheckParm( "-rpnostep" ) ? 0 : Sys_CheckParm( "-rpstepcheck" ) ? 2 : 1;
++	if( !rp_step_mode )
++		return RP_StepWork( ent, yaw, dist );
++
++	memcpy( k, ent->v.origin, 12 );
++	memcpy( &k[3], &yaw, 4 );
++	memcpy( &k[4], &dist, 4 );
++	memcpy( hull, ent->v.mins, 12 );
++	memcpy( &hull[3], ent->v.maxs, 12 );
++	hull[6] = (uint32_t)ent->v.groupinfo;
++	k[5] = (uint32_t)NUM_FOR_EDICT( ent ) | (uint32_t)( ent->v.flags & ( FL_MONSTERCLIP|FL_PARTIALGROUND|FL_ONGROUND )) << 12;
++	for( i = 0; i < 7; i++ )
++		k[5] = ( k[5] ^ hull[i] ) * 0x9E3779B1u + 0x7F4A7C15u;
++	i = k[0] * 0x9E3779B1u ^ k[1] * 0x85EBCA77u ^ k[2] * 0xC2B2AE3Du ^ k[3] * 0x27D4EB2Fu ^ k[4] * 0x165667B1u ^ k[5];
++	i = ( i ^ i >> 15 ) * 0x2C1B3C6Du;
++	e = &rp_step[i >> 20]; // 12 bits: RP_STEP_N
++
++	// the step's box: the hull swept from here by the move, a step up, three down
++	reach = dist < 0.0f ? -dist : dist;
++	mins[0] = ent->v.origin[0] + ent->v.mins[0] - reach - 2.0f;
++	mins[1] = ent->v.origin[1] + ent->v.mins[1] - reach - 2.0f;
++	maxs[0] = ent->v.origin[0] + ent->v.maxs[0] + reach + 2.0f;
++	maxs[1] = ent->v.origin[1] + ent->v.maxs[1] + reach + 2.0f;
++	mins[2] = maxs[2] = 0.0f; // (the map is flat: height is not looked at)
++	now = (uint32_t)( sv.time * 1000.0 );
++	rp_step_n[0]++;
++
++	if( e->used && !memcmp( e->key, k, sizeof( k )))
++	{
++		if( RP_StepStamp( mins, maxs, NUM_FOR_EDICT( ent )) <= e->serial && now - e->ms < 2000u
++			&& e->tr_ent < (unsigned)svgame.numEntities && ( e->ground == 0xFFFFu || e->ground < (unsigned)svgame.numEntities ))
++		{
++			rp_step_n[1]++;
++			if( rp_step_mode == 2 )
++			{
++				rp_step_t was = *e, real;
++				vec3_t    org;
++				const int flags = ent->v.flags;
++
++				VectorCopy( ent->v.origin, org );
++				ground0 = ent->v.groundentity;
++				ret = RP_StepWork( ent, yaw, dist );
++				RP_StepKeep( &real, ent, ret, ground0 );
++				if(( real.bits != was.bits || memcmp( real.org, was.org, 12 ) || real.tr_ent != was.tr_ent
++					|| (( real.bits & 32 ) && real.ground != was.ground ) || real.fraction != was.fraction
++					|| memcmp( real.endpos, was.endpos, 12 ) || memcmp( real.normal, was.normal, 12 )
++					|| real.plane_dist != was.plane_dist ) && rp_step_n[2]++ < 8 )
++					Con_Printf( S_ERROR "rp-step: R432: a remembered step differs: entity %d at %.2f %.2f %.2f yaw %.2f: bits %02x was %02x, ends %.2f %.2f %.2f was %.2f %.2f %.2f, hit %d was %d\n",
++						NUM_FOR_EDICT( ent ), org[0], org[1], org[2], yaw, real.bits, was.bits,
++						real.org[0], real.org[1], real.org[2], was.org[0], was.org[1], was.org[2], real.tr_ent, was.tr_ent );
++				(void)flags;
++				return ret;
++			}
++			return RP_StepGive( e, ent );
++		}
++		rp_step_n[3]++;
++	}
++	else if( e->used && now - e->ms < 2000u )
++		rp_step_n[4]++;
++
++	serial = RP_StepSerial( );
++	ground0 = ent->v.groundentity;
++	ret = RP_StepWork( ent, yaw, dist );
++	memcpy( e->key, k, sizeof( k ));
++	e->serial = serial;
++	e->ms = now;
++	e->used = 1;
++	RP_StepKeep( e, ent, ret, ground0 );
++	return ret;
++}
++
++void RP_StepTableForget( void )
++{
++	memset( rp_step, 0, sizeof( rp_step ));
++}
++
++#endif
+ /*
+ ===============
+ pfnWalkMove
+@@ -1891,6 +2233,10 @@ static int GAME_EXPORT pfnWalkMove( edict_t *ent, float yaw, float dist, int iMo
+ 	if( !FBitSet( ent->v.flags, FL_FLY|FL_SWIM|FL_ONGROUND ))
+ 		return 0;
+ 
++#if XASH_RETROPANE
++	if( iMode == WALKMOVE_CHECKONLY && !FBitSet( ent->v.flags, FL_FLY|FL_SWIM ))
++		return RP_StepAsk( ent, yaw, dist ); // R432: a trial step, remembered
++#endif
+ 	yaw = DEG2RAD( yaw );
+ 	vec3_t move = { cos( yaw ) * dist, sin( yaw ) * dist, 0.0f };
+ 
+@@ -5330,6 +5676,7 @@ qboolean SV_LoadProgs( const char *name )
  	svs.static_entities = Z_Calloc( sizeof( entity_state_t ) * MAX_STATIC_ENTITIES );
  	svs.baselines = Z_Calloc( sizeof( entity_state_t ) * GI->max_edicts );
  	svgame.numEntities = svs.maxclients + 1; // clients + world
@@ -3697,7 +3886,7 @@ index 985e438..762f8d3 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..51102b4 100644
+index bfd679b..2e124ce 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
 @@ -232,8 +232,91 @@ in a frame.  Not used for pushmove objects, because they must be exact.
@@ -3834,17 +4023,22 @@ index bfd679b..51102b4 100644
  	}
  }
  
-@@ -1779,6 +1880,9 @@ SV_Physics
+@@ -1779,6 +1880,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
 +#if XASH_RETROPANE
 +	RP_ThinkFrame( );
++	{
++		void RP_StepFrame( void );
++
++		RP_StepFrame( ); // R432: changes without a move
++	}
 +#endif
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +1895,25 @@ void SV_Physics( void )
+@@ -1791,6 +1900,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  
@@ -3952,23 +4146,187 @@ index 54975d6..c74f1d5 100644
  
  		size = Q_min( nFieldSize, MAX_STRING );
 diff --git a/engine/server/sv_world.c b/engine/server/sv_world.c
-index dbbb19a..21c4dc4 100644
+index dbbb19a..d724f92 100644
 --- a/engine/server/sv_world.c
 +++ b/engine/server/sv_world.c
-@@ -458,9 +458,12 @@ SV_ClearWorld
+@@ -458,9 +458,14 @@ SV_ClearWorld
  
  ===============
  */
 +static void RP_WorldContentsForget( void ); /* R430, below */
++static void RP_StepForget( void ); /* R432, below */
 +
  void SV_ClearWorld( void )
  {
  	SV_InitBoxHull(); // for box testing
 +	RP_WorldContentsForget( ); // R430: a new map's world
++	RP_StepForget( ); // R432
  
  	// clear lightstyles
  	for( int i = 0; i < MAX_LIGHTSTYLES; i++ )
-@@ -699,6 +702,68 @@ POINT TESTING IN HULLS
+@@ -476,6 +481,143 @@ void SV_ClearWorld( void )
+ 	SV_CreateAreaNode( 0, sv.worldmodel->mins, sv.worldmodel->maxs );
+ }
+ 
++/*
++R432, the changes' map (the owner, 2026-11-28, run 431b: "concentrate more on
++frame timing and get that smooth ... no matter what is on the screen ... rule
++0 it"). Run 431b's 290-340 ms frames were 80% monsters' trial steps
++(pfnWalkMove, check only): an alien slave whose chase is blocked tries its
++eight detours again and again, 300-480 steps a try at about 0.3 ms a step in
++a crowd, and the answers are the same each time because nothing near its
++path moved.
++
++The vendor way (Quake's SV_movestep, GoldSrc, Xash): every trial step is
++worked whole: a hull trace against the world and every entity near it, then
++the four corners' ground. Ours remembers a step's whole answer (sv_game.c)
++and keeps it for as long as nothing that could change it has changed. This
++is the part that knows: a map of 64-unit cells (64 x 64 of them, wrapping,
++so two far places may share a cell: that only forgets early), each with the
++serial of the last change in it. A change is any entity put into or taken
++out of the area lists (every move of a solid entity does both: SV_LinkEdict)
++or one whose clip filters' fields changed where it stands (seen once a
++frame, RP_StepFrame). A cell also keeps who changed it last and the serial
++of the last change by anyone else, so a monster's own moves (a trial walk
++puts it at the walk's start and back) do not forget its own steps: a trace
++never clips against the entity it is for.
++*/
++#define RP_SG_SHIFT 6
++#define RP_SG_MASK  63
++static struct { uint32_t last, other; uint16_t ent; uint16_t pad; } rp_sg[( RP_SG_MASK + 1 ) * ( RP_SG_MASK + 1 )];
++static uint32_t rp_sg_serial = 1, rp_sg_all = 1;
++static uint32_t rp_sg_state[4096];
++
++static void RP_StepMarkBox( const float *mins, const float *maxs, int entnum )
++{
++	const int x0 = ((int)mins[0] - 2 ) >> RP_SG_SHIFT, x1 = ((int)maxs[0] + 2 ) >> RP_SG_SHIFT;
++	const int y0 = ((int)mins[1] - 2 ) >> RP_SG_SHIFT, y1 = ((int)maxs[1] + 2 ) >> RP_SG_SHIFT;
++	const uint32_t serial = ++rp_sg_serial;
++
++	if( x1 - x0 >= 8 || y1 - y0 >= 8 || x1 < x0 || y1 < y0 )
++	{
++		rp_sg_all = serial; // (a large mover, a door or a train: everything forgets)
++		return;
++	}
++	for( int y = y0; y <= y1; y++ )
++	{
++		for( int x = x0; x <= x1; x++ )
++		{
++			const int i = (( y & RP_SG_MASK ) << RP_SG_SHIFT ) | ( x & RP_SG_MASK );
++
++			if( rp_sg[i].ent != (uint16_t)entnum )
++			{
++				rp_sg[i].other = rp_sg[i].last;
++				rp_sg[i].ent = (uint16_t)entnum;
++			}
++			rp_sg[i].last = serial;
++		}
++	}
++}
++
++/* The serial now: a step worked from here on is good while RP_StepStamp of
++   its box stays at or under it. */
++uint32_t RP_StepSerial( void )
++{
++	return rp_sg_serial;
++}
++
++/* The last change in the box that was not `entnum`'s own. */
++uint32_t RP_StepStamp( const float *mins, const float *maxs, int entnum )
++{
++	const int x0 = ((int)mins[0] - 2 ) >> RP_SG_SHIFT, x1 = ((int)maxs[0] + 2 ) >> RP_SG_SHIFT;
++	const int y0 = ((int)mins[1] - 2 ) >> RP_SG_SHIFT, y1 = ((int)maxs[1] + 2 ) >> RP_SG_SHIFT;
++	uint32_t s = rp_sg_all;
++
++	if( x1 - x0 >= 8 || y1 - y0 >= 8 || x1 < x0 || y1 < y0 )
++		return 0xFFFFFFFFu;
++	for( int y = y0; y <= y1; y++ )
++	{
++		for( int x = x0; x <= x1; x++ )
++		{
++			const int i = (( y & RP_SG_MASK ) << RP_SG_SHIFT ) | ( x & RP_SG_MASK );
++			const uint32_t v = rp_sg[i].ent != (uint16_t)entnum ? rp_sg[i].last : rp_sg[i].other;
++
++			if( v > s )
++				s = v;
++		}
++	}
++	return s;
++}
++
++/* Once a server frame: an entity whose clip filters' fields changed without
++   a move (a monster that died and went not-solid, a door's render mode, an
++   owner set) counts as a change where it stands, by the world's number so
++   that its own steps forget too. The fields are every one SV_ClipToEntity
++   and SV_LinkEdict read besides the box. */
++void RP_StepFrame( void )
++{
++	static unsigned frames;
++	extern unsigned int rp_step_n[5];
++
++	if( ++frames % 500 == 0 && rp_step_n[0] )
++	{
++		Con_Printf( "rp-step: R432 monsters' trial steps in 500 frames: %u asked, %u remembered, %u worked again (a change near or too old), %u worked over another's place; %u remembered and differing (in all, -rpstepcheck)\n",
++			rp_step_n[0], rp_step_n[1], rp_step_n[3], rp_step_n[4], rp_step_n[2] );
++		rp_step_n[0] = rp_step_n[1] = rp_step_n[3] = rp_step_n[4] = 0;
++	}
++	for( int i = 1; i < svgame.numEntities && i < 4096; i++ )
++	{
++		const edict_t *e = &svgame.edicts[i];
++		uint32_t       h = 0;
++
++		if( !e->free )
++		{
++			h = 1u + (uint32_t)e->v.solid * 0x9E3779B1u;
++			h ^= (uint32_t)e->v.skin * 0x85EBCA77u;
++			h ^= (uint32_t)e->v.movetype * 0xC2B2AE3Du;
++			h ^= (uint32_t)e->v.modelindex * 0x27D4EB2Fu;
++			h ^= (uint32_t)e->v.rendermode * 0x165667B1u;
++			h ^= (uint32_t)e->v.groupinfo * 0xD3A2646Cu;
++			h ^= (uint32_t)( e->v.flags & ( FL_MONSTERCLIP|FL_MONSTER|FL_CLIENT|FL_FAKECLIENT|FL_WORLDBRUSH )) * 0xFD7046C5u;
++			h ^= (uint32_t)( e->v.owner ? NUM_FOR_EDICT( e->v.owner ) + 1 : 0 ) * 0xB55A4F09u;
++		}
++		if( h != rp_sg_state[i] )
++		{
++			rp_sg_state[i] = h;
++			if( e->area.prev || ( h && !( e->v.solid == SOLID_NOT && e->v.skin >= CONTENTS_EMPTY )))
++				RP_StepMarkBox( e->v.absmin, e->v.absmax, 0 );
++		}
++	}
++}
++
++void RP_StepTableForget( void ); // sv_game.c
++
++static void RP_StepForget( void )
++{
++	RP_StepTableForget( );
++	memset( rp_sg, 0, sizeof( rp_sg ));
++	memset( rp_sg_state, 0, sizeof( rp_sg_state ));
++	rp_sg_all = ++rp_sg_serial;
++}
++
+ /*
+ ===============
+ SV_UnlinkEdict
+@@ -486,6 +628,7 @@ void SV_UnlinkEdict( edict_t *ent )
+ 	// not linked in anywhere
+ 	if( !ent->area.prev ) return;
+ 
++	RP_StepMarkBox( ent->v.absmin, ent->v.absmax, NUM_FOR_EDICT( ent )); // R432: gone from here
+ 	RemoveLink( &ent->area );
+ 	ent->area.prev = NULL;
+ 	ent->area.next = NULL;
+@@ -677,6 +820,9 @@ void GAME_EXPORT SV_LinkEdict( edict_t *ent, qboolean touch_triggers )
+ 		else break; // crosses the node
+ 	}
+ 
++	if( ent->v.solid != SOLID_TRIGGER )
++		RP_StepMarkBox( ent->v.absmin, ent->v.absmax, NUM_FOR_EDICT( ent )); // R432: here now
++
+ 	// link it in
+ 	if( ent->v.solid == SOLID_TRIGGER )
+ 		InsertLinkBefore( &ent->area, &node->trigger_edicts );
+@@ -699,6 +845,68 @@ POINT TESTING IN HULLS
  
  ===============================================================================
  */
@@ -4037,7 +4395,7 @@ index dbbb19a..21c4dc4 100644
  static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  {
  	link_t	*l, *next;
-@@ -713,6 +778,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -713,6 +921,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  
  		next = l->next;
  		touch = EDICT_FROM_AREA( l );
@@ -4045,7 +4403,7 @@ index dbbb19a..21c4dc4 100644
  
  		if( touch->v.solid != SOLID_NOT ) // disabled ?
  			continue;
-@@ -728,6 +794,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -728,6 +937,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  		// only brushes can have special contents
  		if( !mod || mod->type != mod_brush )
  			continue;
@@ -4053,7 +4411,7 @@ index dbbb19a..21c4dc4 100644
  
  		if( !BoundsIntersect( origin, origin, touch->v.absmin, touch->v.absmax ))
  			continue;
-@@ -760,9 +827,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
+@@ -760,9 +970,10 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -4066,7 +4424,7 @@ index dbbb19a..21c4dc4 100644
  		SV_WaterLinks( origin, pCont, node->children[1] );
  }
  
-@@ -778,9 +846,10 @@ int SV_TruePointContents( const vec3_t p )
+@@ -778,9 +989,10 @@ int SV_TruePointContents( const vec3_t p )
  
  	// sanity check
  	if( !p ) return CONTENTS_NONE;
@@ -4079,7 +4437,7 @@ index dbbb19a..21c4dc4 100644
  
  	// check all water entities
  	SV_WaterLinks( p, &cont, sv_areanodes );
-@@ -1081,6 +1150,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
+@@ -1081,6 +1293,17 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
  	}
  }
  
@@ -4097,7 +4455,7 @@ index dbbb19a..21c4dc4 100644
  /*
  ====================
  SV_ClipToEntity
-@@ -1093,6 +1173,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1093,6 +1316,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  	trace_t	trace;
  	model_t	*mod;
  
@@ -4105,7 +4463,7 @@ index dbbb19a..21c4dc4 100644
  	if( SV_IsValidEdict( clip->passedict ) && !SV_CheckGroupTrace( touch, clip->passedict ))
  		return true;
  
-@@ -1102,6 +1183,16 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1102,6 +1326,16 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  	if( touch->v.solid == SOLID_TRIGGER )
  		Host_Error( "trigger in clipping list\n" );
  
@@ -4122,7 +4480,7 @@ index dbbb19a..21c4dc4 100644
  	// custom user filter
  	if( svgame.dllFuncs2.pfnShouldCollide )
  	{
-@@ -1132,6 +1223,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1132,6 +1366,9 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  			return true;
  	}
  
@@ -4132,7 +4490,7 @@ index dbbb19a..21c4dc4 100644
  	if( !BoundsIntersect( clip->boxmins, clip->boxmaxs, touch->v.absmin, touch->v.absmax ))
  		return true;
  
-@@ -1155,6 +1249,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
+@@ -1155,6 +1392,7 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
  
  	// might intersect, so do an exact clip
  	if( clip->trace.allsolid ) return false;
@@ -4140,7 +4498,7 @@ index dbbb19a..21c4dc4 100644
  
  	if( SV_IsValidEdict( clip->passedict ))
  	{
-@@ -1206,9 +1301,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
+@@ -1206,9 +1444,10 @@ static void SV_ClipToLinks( areanode_t *node, moveclip_t *clip )
  	// recurse down both sides
  	if( node->axis == -1 ) return;
  
@@ -4153,7 +4511,7 @@ index dbbb19a..21c4dc4 100644
  		SV_ClipToLinks( node->children[1], clip );
  }
  
-@@ -1297,6 +1393,8 @@ trace_t SV_Move( const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end,
+@@ -1297,6 +1536,8 @@ trace_t SV_Move( const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end,
  {
  	moveclip_t clip = { 0 };
  
