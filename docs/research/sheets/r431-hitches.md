@@ -317,3 +317,25 @@ stores a block at once (`docs/hw/emulator.md`: programming is not
 modelled), so the emulator shows the order and the counts, not the
 times.
 
+
+## Run 432b (X51v, 2026-11-28): the player stood still, so no crowd and no save
+
+Kit 432b (0ec22168) ran its 240 s on the X51v, but no button press
+reached the game (the log has none of the "button N pressed first" lines
+run 431b has nine of) and the player stayed at the start place (528 2672
+-1659) for all 9,750 frames. The input code is the same as 431b's. So
+this run measured the map standing still, not the crowd, and the game
+never made its autosave.
+
+- 42.0 fps over 9,750 frames; 5 frames over 50 ms, none over 100 ms, the
+  slowest 79.0 ms (frame 839). Not comparable with 431b's 18.2 fps (a
+  fight).
+- The held-back writes: nothing was written in play. At the game's end
+  1,397 sectors were held back (its closing files, one of 600 KiB), 6 went
+  to the card by the send-and-leave write (6 pumps, 1 ms in all, the
+  slowest 389 us), 1,391 were written at the end, 0 refused, 73 read
+  sectors answered from the ring, the most held 1,364 of 2,048.
+- No `rp-save:`, `rp-search: R432` or `rp-step: R432` line: neither fix
+  was exercised.
+
+R431 and R432 stay open for a played crowd run.
