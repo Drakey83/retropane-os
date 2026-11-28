@@ -7338,6 +7338,102 @@ rebuild their per-map state here, in the load's own pause; ours builds the
 integer tables here too (not in the new map's first frame, which then
 pays nothing) and logs what that costs.
 */
+/* R433 (run 432b on the X51v: the owner's first steps into the fight took
+   frames of 216-358 ms, 61-73% of each the card read for wall textures
+   first seen and 14% their copy to the chip). Rule 0: Dell's driver and
+   ref_gl upload a texture when it is first drawn, which on a PC is a copy
+   from RAM; ours comes from the card, so the map's wall textures that are
+   on the card as PVRTC are placed here, in the load's own pause, most
+   used first: in play a wall first seen is in the pool already (no card
+   read, no copy). The pool is filled no further than a walk through the
+   whole map would fill it, and never into its last two pages (the menu's
+   picture borrows those: RP_BorrowPicture); what does not fit, and the
+   textures not on the card, are placed when first drawn as before, as is
+   everything after a pool or chip reset. -rpnowarm: none placed here. */
+static void RP_TexWarm( void )
+{
+	const model_t *mod = WORLDMODEL;
+	uint32_t       t0 = (uint32_t)rp_time_us( ), placed = 0, kib = 0, left = 0, used0 = rp_tex_used;
+	uint32_t       missed0 = rp_pvr_missed;
+	uint32_t       cap;
+	uint16_t      *uses;
+
+	if( !mod || mod != rp_wmodel || rp_emit_on != 2 || rp_tex_pages < 3 || mod->numtextures < 1
+		|| gEngfuncs.Sys_CheckParm( "-rpnowarm" ) || gEngfuncs.Sys_CheckParm( "-rpnopvrtc" ))
+		return;
+	cap = (uint32_t)( rp_tex_pages - 2 ) * RP_PAGE_BYTES;
+	uses = calloc((size_t)mod->numtextures, sizeof( *uses ));
+	if( !uses )
+		return;
+	/* how many faces draw each texture (and each of its animation's frames) */
+	for( int i = 0; i < mod->numsurfaces; i++ )
+	{
+		const texture_t *tx = mod->surfaces[i].texinfo ? mod->surfaces[i].texinfo->texture : NULL;
+
+		for( int j = 0; tx && j < mod->numtextures; j++ )
+		{
+			if( mod->textures[j] == tx )
+			{
+				if( uses[j] < 0xffff )
+					uses[j]++;
+				break;
+			}
+		}
+	}
+	for( int j = 0; j < mod->numtextures; j++ )
+	{
+		const texture_t *tx = mod->textures[j];
+
+		/* an animation's other frames and its alternates are drawn too */
+		if( !tx || !uses[j] )
+			continue;
+		for( const texture_t *a = tx->anim_next, *n0 = a; a && a != tx; a = a->anim_next == n0 ? NULL : a->anim_next )
+			for( int k = 0; k < mod->numtextures; k++ )
+				if( mod->textures[k] == a && !uses[k] )
+					uses[k] = 1;
+		for( const texture_t *a = tx->alternate_anims; a; a = a->anim_next )
+		{
+			for( int k = 0; k < mod->numtextures; k++ )
+				if( mod->textures[k] == a && !uses[k] )
+					uses[k] = 1;
+			if( a->anim_next == tx->alternate_anims )
+				break;
+		}
+	}
+	for( ;; )
+	{
+		int             best = -1;
+		const image_t  *img;
+		const rp_pvr_t *pe;
+		uint32_t        was = rp_pvr_placed;
+
+		for( int j = 0; j < mod->numtextures; j++ )
+			if( uses[j] && ( best < 0 || uses[j] > uses[best] ))
+				best = j;
+		if( best < 0 )
+			break;
+		uses[best] = 0;
+		img = R_GetTexture( mod->textures[best]->gl_texturenum );
+		pe = RP_PvrFind( img );
+		if( !pe || !pe->levels )
+			continue; /* not on the card: placed when drawn, from RAM */
+		if((( rp_tex_used + 127u ) & ~127u ) + pe->bytes > cap )
+		{
+			left++;
+			continue;
+		}
+		if( RP_TexPlace( img, 0 ) && rp_pvr_placed != was )
+		{
+			placed++;
+			kib += pe->bytes >> 10;
+		}
+	}
+	free( uses );
+	rp_pvr_missed = missed0; /* (the lookups above are not the play's) */
+	fprintf( stderr, "rp-emit: R433: the new map's wall textures placed in the load: %u from the card (%u KiB) in %u us, %u left for their first draw (the pool's room), the pool %u to %u of %u KiB\n",
+		placed, kib, (uint32_t)rp_time_us( ) - t0, left, used0 >> 10, rp_tex_used >> 10, rp_tex_room >> 10 );
+}
+
 static intptr_t rp_dc_gen; /* R352's decal arena (defined with RP_DecalCorners) */
 static int      rp_dc_used;
 
@@ -7363,6 +7459,7 @@ void RP_EmitNewMap( void )
 	rp_map_frames = 0;
 	fprintf( stderr, "rp-emit: new map: per-map state reset, tables in %u us\n", (uint32_t)( rp_time_us( ) - t0 ));
 	RP_LodPreload( ); /* R428: the map's models' levels read now, not mid-play */
+	RP_TexWarm( ); /* R433: and its wall textures placed now */
 	{
 		/* R310 (a map change out of memory after three): the C heap at each
 		   new map, used and free in holes, to tell a leak (used grows) from

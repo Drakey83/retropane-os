@@ -1,0 +1,124 @@
+# R433: a wall first seen costs nothing in play; the monsters' thinks take turns
+
+The owner, 2026-11-28, after run 432b: "i dont want this to be a chase I
+want you to do all of the planning and thinking here and now and just come
+up with a fix ... think and figure out the best fix that will work before
+testing anything". The goal stands: 30-40 fps on average, no frame under
+20 fps (50 ms).
+
+ADR-0039 (the port layer and the ports). No device run was made for this
+sheet: it is worked from run 432b's log and samples
+(`local/half-life/run432b/`), the code, and the emulator.
+
+## What is measured (run 432b, [r431-hitches.md](r431-hitches.md))
+
+1. **The fight's first frames** (578, 579, 620, 621, 700: 181-358 ms).
+   Sampled whole: frame 578 is 72.6% the card's `read`, frame 579 63.8%,
+   frame 620 60.9% with another 13.6% in `RP_TexPlace` and its copy to
+   the chip. Not the monsters' route searches, as the log beside them
+   suggested: wall textures first seen as the owner walked into the
+   fight, read from the card's `tex-pvrtc.bin`.
+2. **Why a 43 KiB read took over 100 ms** (proven in the code): the C
+   library's `fread` was its small one, a byte at a time through a
+   512-byte buffer, so every sector of a texture was its own card command
+   (86 for a 256 x 256 texture, about 1.2 ms each). The samples show it:
+   `fread`, `getc_unlocked`, `__bufio_get` under `read`.
+3. **The crowd's own worst frames** (141, 143 ms): the server's traces.
+   The monsters' think budget (R318, 10 ms a frame) was overrun in 292
+   frames, by up to 73 ms. Proven in the code: a due monster was put off
+   only once the budget was spent, in the edicts' order, so the
+   low-numbered monsters took each frame's budget; and one put off three
+   frames thought whatever the frame had cost, so those that waited came
+   due together.
+4. **The save's queue** drained one sector a frame (in the sheet above).
+
+## What others do (findings, not the answer)
+
+- **picolibc's default** is the small `fread`/`fwrite` (its `fast-bufio`
+  option is off): made for microcontrollers reading a serial port.
+  Every desktop C library reads a large request straight into the
+  caller's memory.
+- **Dell's driver, ref_gl, every GL game:** a texture is uploaded when
+  first drawn. On a PC that is a copy from RAM; ours comes from the card.
+  Today's engines stream textures ahead of need, or load a level's set
+  with the level.
+- **Quake, GoldSrc, Xash:** every think runs in the frame it is due.
+  Today's engines give AI a time slice a frame and serve the
+  longest-waiting first.
+
+## Ours (built)
+
+1. **The C library's large reads and writes go straight to their place**
+   (`ports/libc/picolibc.h`, `__FAST_BUFIO`). A texture read in play is
+   one read call (the emulator: 43,680 bytes in one). This is the class:
+   every `fread` and `fwrite` of 512 bytes or more in every port.
+2. **A map's wall textures are placed while it loads**
+   (`r_emit.c` `RP_TexWarm`, called from `RP_EmitNewMap` beside R428's
+   model levels): every texture a face of the map draws that is on the
+   card as PVRTC, most-used first, into the pool. In play a wall first
+   seen is there already: no card read, no copy. The pool is filled no
+   further than walking the whole map would fill it and never into its
+   last two pages (the menu's picture borrows those). c2a5f: 81 textures,
+   868-920 KiB of the pool's 2,048 KiB above the ring; c2a5g 996 KiB,
+   c1a0 955 KiB (worked from the maps and the pack on the PC). What does
+   not fit, textures not on the card, and everything after a pool or chip
+   reset are placed when first drawn, as before, now with the fast read.
+   `-rpnowarm`: none placed in the load.
+3. **The monsters' thinks take turns, oldest first** (`sv_phys.c`
+   `RP_ThinkFrame`, `SV_RunThink`). Before a frame's physics the monsters
+   due are counted; the oldest-due of them, as many as 10 ms holds at the
+   thinks' running average cost, have this frame's turn. The others wait.
+   Nobody is forced: the oldest is always served, so none starves, and a
+   frame's thinks stop at 20 ms whatever they are. A monster moves and
+   animates by the time since its last think (the game's own way), so a
+   late think covers the same ground. The report line now names the
+   longest single think and its monster, and the longest wait.
+   `-rpnothinkbudget`: the engine's way.
+4. **The save's queue gets a turn every 11 ms** (in the sheet above).
+
+What changes for the player: a map's load is about a second longer. In a
+crowd a monster may react some tenths of a second later than before.
+Nothing drawn or heard changes.
+
+## Emulator checks (rp-v0.35.0, c2a5f)
+
+| Check | Result |
+|---|---|
+| The load's placing (`+rp_emit 2`) | 81 textures from the card (868 KiB), 0 left, in 1.15 s of the emulator's time |
+| A texture read after the emulator's chip resets | one read call for the whole texture (43,680, 10,912, 2,720 bytes) |
+| The thinks' turns, the walk with a test budget of 150 us (`-rpthinkturns -rpthinkus 150`) | 3,653 thinks put off, 1 to 3 turns a frame of 17-23 due, the longest wait 11 frames once settled; the run ended as it should, the game's files untouched |
+| Two forced autosaves with the fast `fwrite` and the 11 ms turn | all 4,289 game files the same byte for byte; the first save's 1,819 sectors on the card in 8.4 s (before: still queued at the second save); 0 writes refused |
+
+The emulator's chip model resets every few frames on this kit's drawing,
+which loses the textures each time: so it shows the placing and the
+reads, not a play without them. Its times are the PC's. In the walk a
+single alien slave's think took 24-39 ms of the emulator's time: a long
+single think exists there, and the X51v's report line will say whether it
+does in the owner's play.
+
+## What this does not remove
+
+- **The 2700G's render hangs and reset** (frames 3935-4113 of 432b, up
+  to 469 ms): the chip, not the processor. After a reset the view's
+  textures are read again (now about 5 ms each, not 60-110).
+- **The many frames of 50-90 ms in the crowd** (897 sampled, 66 ms on
+  average): no one part. By kind: the server's physics and traces 23%,
+  drawing the world 18%, drawing models 12% and their bones 5%, float
+  and copy helpers 11%, the clock and the wait for the chip 8%, the
+  game's own code 4%, sound 4%. The turns bound the thinks' share; the
+  rest is the crowd's cost itself.
+- **A model's skin first drawn** (`RP_StudioSkin`, 16 ms in frame 700)
+  and **a sound's first read** (94 opens in play): from RAM and from the
+  card as before.
+
+## What would overturn this
+
+- A played run still showing `read` in the samples of the frames where
+  new walls come into view, or "read in play: 14" lines in play without
+  a chip or pool reset before them: the placing missed textures.
+- The pool filling in play (a pool reset counted): the load placed more
+  than the map's play needed room for.
+- The think line still showing frames far over 20 ms: a single think is
+  that long (the line now names it), and the cost is inside one think,
+  not in how many run.
+- Monsters visibly standing about: the turns are too few for the crowd.

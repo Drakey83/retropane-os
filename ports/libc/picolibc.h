@@ -38,6 +38,14 @@
 #define __OBSOLETE_MATH_FLOAT 1
 #define __OBSOLETE_MATH_DOUBLE 1
 #define __IEEE_LIBM
+/* R433 (run 432b: the fight's first frames of 216-358 ms were 61-73%
+ * card reads: a wall texture first seen was read by fread() a byte at a
+ * time through the 512-byte buffer, one card command a sector, 86 commands
+ * for a 43 KiB texture at about 1.2 ms each). picolibc's default is the
+ * small fread and fwrite; with this a read or write of a buffer's worth or
+ * more goes straight to its place in one call: one card command a
+ * texture. */
+#define __FAST_BUFIO
 /* strcmp made for speed, not size. */
 #define __FAST_STRCMP
 /* What the compiler has. */

@@ -3886,10 +3886,10 @@ index 985e438..762f8d3 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..2e124ce 100644
+index bfd679b..cf8b60d 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,91 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,199 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -3915,37 +3915,136 @@ index bfd679b..2e124ce 100644
 +exact. -rpnothinkbudget: the engine's own way.
 +*/
 +#define RP_THINK_BUDGET_US 10000u
-+#define RP_THINK_LATE_MOST 3
++/*
++R433 (run 432b on the X51v, the crowd: 292 frames over the budget, up to 73
++ms of thinks in one). Two things in R318's way made that: a monster due was
++put off only while the budget was spent, in the edicts' own order, so the
++low-numbered monsters had every frame's budget and the others waited; and
++one put off three frames thought whatever the frame had cost, so the ones
++that waited came due together and thought together. Rule 0: the engine's
++way is every think when due (Quake's, 1996); a today's engine gives its AI
++a time slice a frame and serves the longest-waiting first. Ours: before a
++frame's physics the monsters due are counted and the oldest-due of them, as
++many as the budget holds at the thinks' running average cost, have this
++frame's turn (ties: the one put off most, then the lower edict); the others
++wait, and nobody is ever forced: the oldest is always served, so none
++starves, and a frame's thinks stop at twice the budget whatever they are. A
++monster moves and animates by the time since its last think (the game's own
++way), so a late think covers the same ground; it reacts later, by tenths of
++a second in a crowd. -rpnothinkbudget: the engine's own way. -rpthinkturns:
++on in the scripted runs too (they are off there: those runs are compared).
++*/
++#define RP_THINK_DUE_MOST  256
++#define RP_THINK_TURNS_MOST 64
 +uint64_t rp_clock_us( void ); /* R431: the clock alone, no pumps (two reads a think) */
 +static uint32_t rp_think_us, rp_think_late_count, rp_think_frames_over, rp_think_worst_us;
-+static byte     rp_think_late[4096];
++static uint32_t rp_think_avg_us = 1500u, rp_think_one_us, rp_think_wait_most, rp_think_turns, rp_think_due;
++static char     rp_think_one_name[32];
++static uint32_t rp_think_budget_us = RP_THINK_BUDGET_US, rp_think_say = 500u; /* -rpthinkus N: a test's budget */
++static byte     rp_think_late[4096], rp_think_turn[4096];
 +
 +static int RP_ThinkBudgetOn( void )
 +{
 +	static int on = -1;
 +
 +	if( on < 0 )
++	{
++		char us[32];
++
++		/* a test's budget (the emulator's processor is the PC's: the real
++		   budget is never spent there), said every 100 frames */
++		if( Sys_GetParmFromCmdLine( "-rpthinkus", us ) && Q_atoi( us ) > 0 )
++		{
++			rp_think_budget_us = (uint32_t)Q_atoi( us );
++			rp_think_say = 100u;
++		}
 +		on = !Sys_CheckParm( "-rpnothinkbudget" ) /* (the scripted runs keep their frames: they are compared) */
-+			&& !Sys_CheckParm( "-rpwalk" ) && !Sys_CheckParm( "-rpcascade" ) && !Sys_CheckParm( "-rpfight" );
++			&& ( Sys_CheckParm( "-rpthinkturns" )
++			|| ( !Sys_CheckParm( "-rpwalk" ) && !Sys_CheckParm( "-rpcascade" ) && !Sys_CheckParm( "-rpfight" )));
++	}
 +	return on;
 +}
 +
-+/* A new server frame: the budget whole again; the count said now and then. */
-+static void RP_ThinkFrame( void )
++/* A new server frame: the budget whole again, this frame's turns given out;
++   the count said now and then. */
++/* (not inlined into SV_Physics: that is on the SRAM's hot list, and this is
++   once a frame) */
++__attribute__(( noinline )) static void RP_ThinkFrame( void )
 +{
 +	static uint32_t frames, said_late;
++	static uint16_t due[RP_THINK_DUE_MOST];
++	int             n = 0, turns;
 +
-+	if( rp_think_us > RP_THINK_BUDGET_US )
++	if( rp_think_us > rp_think_budget_us )
 +		rp_think_frames_over++;
 +	if( rp_think_us > rp_think_worst_us )
 +		rp_think_worst_us = rp_think_us;
 +	rp_think_us = 0;
-+	if( ++frames % 1500 == 0 && ( rp_think_late_count != said_late || rp_think_worst_us > RP_THINK_BUDGET_US ))
++	if( ++frames % rp_think_say == 0 && ( rp_think_late_count != said_late || rp_think_worst_us > rp_think_budget_us ))
 +	{
-+		Con_Printf( "rp-think: the monsters' thinks: %u put off a frame so far (budget %u ms a frame), %u frames over it, the most in one frame %u ms\n",
-+			rp_think_late_count, RP_THINK_BUDGET_US / 1000u, rp_think_frames_over, rp_think_worst_us / 1000u );
++		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame\n",
++			rp_think_late_count, rp_think_budget_us / 1000u, rp_think_frames_over, rp_think_worst_us / 1000u,
++			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns );
 +		said_late = rp_think_late_count;
 +		rp_think_worst_us = 0;
++		rp_think_one_us = 0;
++		rp_think_one_name[0] = 0;
++		rp_think_wait_most = 0;
++	}
++	if( !RP_ThinkBudgetOn( ))
++		return;
++	memset( rp_think_turn, 0, sizeof( rp_think_turn ));
++	for( int i = svs.maxclients + 1; i < svgame.numEntities && n < RP_THINK_DUE_MOST; i++ )
++	{
++		const edict_t *e = SV_EdictNum( i );
++
++		if( e->free || !e->pvPrivateData || !FBitSet( e->v.flags, FL_MONSTER ) || FBitSet( e->v.flags, FL_KILLME|FL_CLIENT ))
++			continue;
++		if( e->v.nextthink > 0.0f && e->v.nextthink <= ( sv.time + sv.frametime ))
++			due[n++] = (uint16_t)i;
++	}
++	turns = (int)( rp_think_budget_us / ( rp_think_avg_us < 50u ? 50u : rp_think_avg_us ));
++	if( turns < 1 )
++		turns = 1;
++	if( turns > RP_THINK_TURNS_MOST )
++		turns = RP_THINK_TURNS_MOST;
++	if( turns > n )
++		turns = n;
++	rp_think_due = (uint32_t)n;
++	rp_think_turns = (uint32_t)turns;
++	/* the `turns` oldest-due: the least nextthink, then the most put off,
++	   then the lower edict (a selection: at most 64 passes over 256) */
++	for( int k = 0; k < turns; k++ )
++	{
++		int best = k;
++
++		for( int j = k + 1; j < n; j++ )
++		{
++			const edict_t *a = SV_EdictNum( due[j] ), *b = SV_EdictNum( due[best] );
++			const byte     la = rp_think_late[due[j] & 4095], lb = rp_think_late[due[best] & 4095];
++
++			if( a->v.nextthink < b->v.nextthink || ( a->v.nextthink == b->v.nextthink && la > lb ))
++				best = j;
++		}
++		if( best != k )
++		{
++			const uint16_t t = due[k];
++
++			due[k] = due[best];
++			due[best] = t;
++		}
++		rp_think_turn[due[k] & 4095] = 1;
++	}
++}
++/* A think's time into the running average and the report (kept off the
++   SRAM's hot pages: SV_RunThink is on that list). */
++__attribute__(( noinline )) static void RP_ThinkTook( const edict_t *ent, uint32_t took )
++{
++	rp_think_avg_us = (uint32_t)((int32_t)rp_think_avg_us + ((int32_t)took - (int32_t)rp_think_avg_us ) / 8 );
++	if( took > rp_think_one_us && !ent->free )
++	{
++		rp_think_one_us = took;
++		Q_strncpy( rp_think_one_name, SV_ClassName( ent ), sizeof( rp_think_one_name ));
 +	}
 +}
 +#endif
@@ -3961,17 +4060,26 @@ index bfd679b..2e124ce 100644
 +		if( thinktime > 0.0f && thinktime <= ( sv.time + sv.frametime ))
 +		{
 +			uint64_t t0;
++			uint32_t took;
 +
-+			if( rp_think_us > RP_THINK_BUDGET_US && rp_think_late[idx] < RP_THINK_LATE_MOST )
++			// R433: this frame's turn (the oldest-due), within twice the
++			// budget; one that came due after the turns were given out
++			// thinks while the budget lasts
++			if( rp_think_us > ( rp_think_turn[idx] ? 2u * rp_think_budget_us : rp_think_budget_us ))
 +			{
-+				rp_think_late[idx]++;
++				if( rp_think_late[idx] < 255 )
++					rp_think_late[idx]++;
++				if( rp_think_late[idx] > rp_think_wait_most )
++					rp_think_wait_most = rp_think_late[idx];
 +				rp_think_late_count++;
 +				return true; // due still: the next frame's
 +			}
 +			rp_think_late[idx] = 0;
 +			t0 = rp_clock_us( );
 +			SV_TryThink( ent, sv.frametime, sv.time );
-+			rp_think_us += (uint32_t)( rp_clock_us( ) - t0 );
++			took = (uint32_t)( rp_clock_us( ) - t0 );
++			rp_think_us += took;
++			RP_ThinkTook( ent, took );
 +		}
 +		if( FBitSet( ent->v.flags, FL_KILLME ))
 +			SV_FreeEdict( ent );
@@ -3981,7 +4089,7 @@ index bfd679b..2e124ce 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1837,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -1754,20 +1945,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4023,7 +4131,7 @@ index bfd679b..2e124ce 100644
  	}
  }
  
-@@ -1779,6 +1880,14 @@ SV_Physics
+@@ -1779,6 +1988,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4038,7 +4146,7 @@ index bfd679b..2e124ce 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +1900,25 @@ void SV_Physics( void )
+@@ -1791,6 +2008,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  
