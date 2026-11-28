@@ -122,3 +122,40 @@ does in the owner's play.
   that long (the line now names it), and the cost is inside one think,
   not in how many run.
 - Monsters visibly standing about: the turns are too few for the crowd.
+
+## Run 433a (X51v, 2026-11-28): the owner's crowd play with kit 433a
+
+Log and samples: `local/half-life/run433a/`.
+
+| | 431b | 432b | 433a |
+|---|---|---|---|
+| Average fps | 18.2 | 23.2 | 22.6 |
+| Frames | 4,250 | 5,250 | 5,250 |
+| Over 50 ms | 1,801 | 1,454 | 1,504 |
+| Over 100 ms | 314 | 62 | 52 |
+| The slowest frame | 1,151 ms | 469 ms | 234 ms |
+
+The plays differ run to run; the average and the count over 50 ms did not
+move.
+
+- **Wall textures:** 81 placed in the load in 0.29 s; no read of the
+  texture file in play (432b: the fight's first frames). The frames of
+  216-358 ms as the fight starts are gone; that stretch's worst is 154
+  ms, a frame of the server's traces.
+- **The thinks' turns:** the longest wait 3 frames, 359 thinks put off
+  (432b: 2,877). But the frames over the budget are single thinks: one
+  alien slave's think took 84 ms, 54 ms, 50 ms, 24 ms (a grunt's 21 ms).
+  The cost is inside one think, which turns cannot split. The log has
+  slaves' Chase Enemy with up to 330 trial walks at one start; and a
+  think's `Move` (the walk along the route, with its own detour search
+  when blocked) runs outside the search window, which is switched on
+  only inside `MaintainSchedule` (read in the code, not yet measured).
+- **The save:** 191 ms by its stages (129, 22, 40); its frame 234 ms.
+  The queue: 897 sectors on the card in 17 s, 0 refused.
+- **The 2700G:** 20 render hangs, no reset; frames 4091-4094 (144-204
+  ms) are render hangs.
+- **Five frames of 145-218 ms at 72-77 s** are 35-44% float helpers
+  under the engine's bone maths and hit-box hulls: traces against
+  monsters' hit boxes in bursts (0-3 a frame on average).
+- **The many frames of 50-90 ms:** 879 sampled, 69 ms on average, as in
+  432b.
