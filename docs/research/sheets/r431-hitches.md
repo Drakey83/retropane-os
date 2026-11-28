@@ -74,3 +74,53 @@ one kit for the next run.
   small pieces between frames, not at load.
 - The memory to hold a map's textures and sounds isn't there: then the
   rarest assets stay on the card and the common ones load at the map.
+
+## Run 431a (his crowd play, 5% volume, 2026-11-27)
+
+R430's server levers plus `-rpplayopens`. The card log filled at 256 KiB
+(1,545 "read in play" lines), so the last ~30 s are lost: 4,500 frames,
+211 s of play.
+
+| | 430a | 431a |
+|---|---|---|
+| Average | 24.8 fps (5,750 frames) | 21.2 fps (4,500 frames) |
+| Frames over 50 ms | 1,157 | 1,574 |
+| Frames over 100 ms | 62 | 94 |
+| Worst | 1,136 ms (autosave) | 1,155 ms (autosave) |
+
+Not a like-for-like play: frames 751-1250 (35 s) stood at one spot in the
+thick of the crowd at 13-16 fps; 430a kept moving. The server levers held
+exact on the device (point contents: 0 differing; 43-80% remembered in
+the crowd). The server's load in the crowd is far above the emulator's:
+167-223 traces a frame looking at 2,774-3,864 entities (emulator 13 and
+266).
+
+**What was read from the card in play (the lever 1 question, answered):**
+218 opens, 94 files, 10.5 MB in 1,545 reads.
+
+- **Sounds: 198 of the 218 opens.** The same WAVs read again and again:
+  `fvox/_comma.wav` 22 times, `hgrunt/clik.wav` 21, `fvox/fuzz.wav` 14,
+  the alien slaves' words 2-9 times each. The engine lets a sound go
+  after it plays and reads it again the next time a sentence uses it.
+- **The menu's logo pictures**, 12 TGAs of 275 KiB (3.3 MB) at 75 s: the
+  menu was opened in play, and the engine read them from the card then.
+- One model (`hgrunt03.mdl`), and the save's three files at the autosave.
+
+**New in the samples:** `rp_time_us`, the port's clock, is 10.6% of the
+slow frames (430a 5.0%). The clock does no waiting; it is called very
+often (R431's monster think budget asks it around each think, and 1,555
+thinks were put off in this run). The alien slaves' route search took up
+to 600 trial walks to start one chase (75 such logs; 430a 52).
+
+## The levers now (from 431a)
+
+1. **Sounds stay in memory once read**, within the map, and the map's
+   sentence words read at load: the same WAV is never read twice.
+2. **The menu's pictures read at the game's start**, or kept once read.
+3. **The autosave in pieces** (1,155 ms, unchanged).
+4. **A cheaper clock:** count its calls, then read the timer once a think
+   pass, not around each think.
+5. **The route search's bursts:** the slave's 600-walk chases, spread
+   over frames as the think budget does.
+6. The card log's own cost: `-rpplayopens` writes a line per read; the
+   next kit counts the reads, not a line each.
