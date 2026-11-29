@@ -861,6 +861,11 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
             v.report(&mut Line(&mut self.console));
             v.shut();
         }
+        // R441: a stylus reading under way given up, the touch chip
+        // powered down with its pen line armed.
+        if let Some(i) = self.input.as_mut() {
+            i.end();
+        }
         // The screen back to the image, if the program left it open.
         if let Some(g) = self.screen.as_mut() {
             let _ = g.close();

@@ -1452,6 +1452,34 @@ mod image {
     struct X51vPad {
         keypad: Keypad<Mmio>,
         touch: Touch,
+        /// R441: the stylus reading spread over the program's clock reads
+        /// (`rp_drv_tsc2046::Spread`; `-rppadfull`: the whole reading at
+        /// once, run 441a's way).
+        spread: rp_drv_tsc2046::Spread,
+        /// What of the spread reading's own checks the log has had.
+        said: (bool, bool),
+    }
+
+    impl X51vPad {
+        /// The spread reading's checks into the run's log, each once: the
+        /// first readings against whole ones, and its switching off.
+        fn say(&mut self) {
+            let s = self.spread;
+            if !self.said.0 && s.checked >= rp_drv_tsc2046::SPREAD_CHECKS {
+                self.said.0 = true;
+                gfx_log(format_args!(
+                    "pad: R441 the stylus reading spread over the clock reads: its first {} against a whole reading each, the furthest apart {} raw units on X and {} on Y (a screen pixel is about 7.5 x 5.6; two whole readings differ by 5 at the median, 13 at the 90th percentile); {} made, {} not settled",
+                    s.checked, s.apart.0, s.apart.1, s.made, s.unsettled
+                ));
+            }
+            if !self.said.1 && s.off && s.unsettled > 0 {
+                self.said.1 = true;
+                gfx_log(format_args!(
+                    "pad: R441 the spread stylus reading is OFF for this run: {} readings not settled of {} made (the chip's drivers do not stay on through the wait); the whole reading from now",
+                    s.unsettled, s.made
+                ));
+            }
+        }
     }
 
     impl Pad for X51vPad {
@@ -1466,11 +1494,29 @@ mod image {
                 z1: t.z1,
             })
         }
+        fn pen_end(&mut self) {
+            self.touch.spread_end(&mut self.spread);
+        }
+        fn pen_step(&mut self, now_us: u64) -> rp_port::input::PenStep {
+            use rp_drv_tsc2046::Step;
+            use rp_port::input::PenStep;
+            match self.touch.spread(&mut self.spread, now_us) {
+                Step::Wait => PenStep::Wait,
+                Step::Read(t) => {
+                    self.say();
+                    PenStep::Read(t.map(|t| Sample {
+                        x: t.x,
+                        y: t.y,
+                        z1: t.z1,
+                    }))
+                }
+            }
+        }
     }
 
     /// The keypad scanning and the touch chip on SSP1, as `rp-hello` sets
     /// them up; `None` if a part is missing.
-    fn pad(gpio: &'static SharedGpio) -> Option<X51vPad> {
+    fn pad(gpio: &'static SharedGpio, whole: bool) -> Option<X51vPad> {
         let (kp, ssp) = (rt::take_keypad()?, rt::take_ssp1()?);
         let mut keypad = Keypad::new(kp);
         keypad.enable();
@@ -1492,7 +1538,16 @@ mod image {
         );
         // One reading arms its pen line.
         let _ = touch.read(rp_drv_tsc2046::channel::X);
-        Some(X51vPad { keypad, touch })
+        Some(X51vPad {
+            keypad,
+            touch,
+            spread: {
+                let mut s = rp_drv_tsc2046::Spread::default();
+                s.off = whole;
+                s
+            },
+            said: (false, false),
+        })
     }
 
     /// A C `exit()`: the program's own end, said on the serial line. A
@@ -2220,7 +2275,11 @@ mod image {
         let pen_raw = args[..arg_count]
             .iter()
             .any(|a| a.to_bytes() == b"-rpnopensmooth");
-        match pad(gpio).and_then(|p| {
+        // R441: the stylus reading the whole way at once (run 441a's)
+        let pad_whole = args[..arg_count]
+            .iter()
+            .any(|a| a.to_bytes() == b"-rppadfull");
+        match pad(gpio, pad_whole).and_then(|p| {
             INPUT.put_with(|| {
                 let i = Input::new(p, Calibration::X51V_DEFAULT);
                 let i = if pen_raw { i.without_pen_smooth() } else { i };

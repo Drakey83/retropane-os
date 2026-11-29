@@ -118,6 +118,26 @@ pub trait Pad {
     fn pressed(&mut self) -> Pressed;
     /// One raw reading of the stylus, if it touches the screen.
     fn pen(&mut self) -> Option<Sample>;
+    /// One turn of a stylus reading at `now_us`: a pad whose reading is
+    /// spread over the game's clock reads (R441: the touch chip settles
+    /// while the game works) says [`PenStep::Wait`] until it has it. As
+    /// written here: the whole reading at once.
+    fn pen_step(&mut self, now_us: u64) -> PenStep {
+        let _ = now_us;
+        PenStep::Read(self.pen())
+    }
+    /// The program ended: a stylus reading under way is given up, the
+    /// touch chip left as [`Pad::pen`] leaves it.
+    fn pen_end(&mut self) {}
+}
+
+/// What a turn of [`Pad::pen_step`] gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PenStep {
+    /// The reading is under way: ask again at the next clock read.
+    Wait,
+    /// The reading, as [`Pad::pen`] gives it.
+    Read(Option<Sample>),
 }
 
 /// What [`crate::sys::System`] asks of a game's input.
@@ -136,6 +156,8 @@ pub trait Events {
     /// Reads the pad if it is open and its time has come (called from the
     /// game's clock reads, so a press between two polls is kept).
     fn pump(&mut self, now_us: u64);
+    /// The program ended: the pad left at rest.
+    fn end(&mut self) {}
 }
 
 /// Events kept until the game polls: a second of presses and a long drag
@@ -384,6 +406,8 @@ pub struct Input<P: Pad> {
     len: usize,
     dropped: u32,
     read_at: u64,
+    /// R441: a stylus reading is under way ([`PenStep::Wait`]).
+    pen_wait: bool,
     /// R355's measure: where each stroke's line goes (`None`: not kept).
     pen_log: Option<fn(core::fmt::Arguments<'_>)>,
     stroke: Stroke,
@@ -409,6 +433,7 @@ impl<P: Pad> Input<P> {
             len: 0,
             dropped: 0,
             read_at: 0,
+            pen_wait: false,
             pen_log: None,
             stroke: Stroke::NONE,
             strokes: 0,
@@ -509,14 +534,32 @@ impl<P: Pad> Input<P> {
     }
 
     /// One reading of the pad, as events.
-    fn read(&mut self, turn: Turn, now_us: u64) {
-        self.read_at = now_us;
-        let now = self.pad.pressed();
-        for (b, down) in self.held.changes(now) {
-            self.push(Event::key(turn.key(b), down, now_us));
+    /// The pad's turn at a poll or a clock read: the buttons and a new
+    /// stylus reading once an interval; a stylus reading under way
+    /// (R441) at every turn until it is whole.
+    fn turn(&mut self, turn: Turn, now_us: u64) {
+        let due = now_us.saturating_sub(self.read_at) >= READ_EVERY_US;
+        if due {
+            self.read_at = now_us;
+            let now = self.pad.pressed();
+            for (b, down) in self.held.changes(now) {
+                self.push(Event::key(turn.key(b), down, now_us));
+            }
+            self.held = now;
         }
-        self.held = now;
-        let raw = self.pad.pen();
+        if due || self.pen_wait {
+            match self.pad.pen_step(now_us) {
+                PenStep::Wait => self.pen_wait = true,
+                PenStep::Read(raw) => {
+                    self.pen_wait = false;
+                    self.read(raw, turn, now_us);
+                }
+            }
+        }
+    }
+
+    /// A stylus reading into the filter and the queue.
+    fn read(&mut self, raw: Option<Sample>, turn: Turn, now_us: u64) {
         let pen = self.filter.sample(raw, (now_us / 1_000) as u32);
         if self.pen_log.is_some() {
             match raw.filter(|s| s.z1 >= rp_touch_cal::Z_MIN) {
@@ -597,9 +640,7 @@ impl<P: Pad> Events for Input<P> {
         // loop went round for as long as the stylus kept moving: the look
         // itself froze the frame. Now the loop ends when the queue is
         // empty; what it hands out is never more than an interval old.
-        if now_us.saturating_sub(self.read_at) >= READ_EVERY_US {
-            self.read(turn, now_us);
-        }
+        self.turn(turn, now_us);
         if self.len == 0 {
             return Ok(None);
         }
@@ -610,11 +651,14 @@ impl<P: Pad> Events for Input<P> {
     }
 
     fn pump(&mut self, now_us: u64) {
-        if let Some(turn) = self.turn
-            && now_us.saturating_sub(self.read_at) >= READ_EVERY_US
-        {
-            self.read(turn, now_us);
+        if let Some(turn) = self.turn {
+            self.turn(turn, now_us);
         }
+    }
+
+    fn end(&mut self) {
+        self.pen_wait = false;
+        self.pad.pen_end();
     }
 }
 
@@ -628,12 +672,30 @@ pub(crate) mod tests {
         pub(crate) pressed: Pressed,
         pub(crate) pen: Option<Sample>,
         pub(crate) reads: u32,
+        /// A stylus reading takes this many more turns (R441's spread
+        /// reading); the turns asked of it, and the one under way.
+        pub(crate) spread: u32,
+        pub(crate) steps: u32,
+        left: Option<u32>,
     }
 
     impl Pad for Fake {
         fn pressed(&mut self) -> Pressed {
             self.reads += 1;
             self.pressed
+        }
+        fn pen_step(&mut self, _now_us: u64) -> PenStep {
+            self.steps += 1;
+            match self.left.unwrap_or(self.spread) {
+                0 => {
+                    self.left = None;
+                    PenStep::Read(self.pen())
+                }
+                n => {
+                    self.left = Some(n - 1);
+                    PenStep::Wait
+                }
+            }
         }
         fn pen(&mut self) -> Option<Sample> {
             self.pen
@@ -974,6 +1036,43 @@ pub(crate) mod tests {
         let mut i = input();
         i.pump(1_000_000);
         assert_eq!(i.pad().reads, 0);
+    }
+
+    /// R441: a stylus reading spread over the clock reads is asked at
+    /// every one until it is whole, the buttons still once an interval,
+    /// and the filter never hears "no touch" for a reading under way.
+    #[test]
+    fn a_spread_stylus_reading_is_asked_at_every_turn_until_it_is_whole() {
+        let mut i = Input::new(Fake::default(), Calibration::X51V_DEFAULT);
+        assert_eq!(i.open(Turn::None, 0), Ok(()));
+        i.pad().spread = 3;
+        i.pad().pen = touch(1_500, 2_000);
+        let (keys, steps) = (i.pad().reads, i.pad().steps);
+        let mut now = READ_EVERY_US;
+        let mut events = 0;
+        // the reading starts at the interval and is whole three turns on
+        for k in 0..4u32 {
+            i.pump(now);
+            assert_eq!(i.pad().steps, steps + k + 1);
+            assert_eq!(i.pad().reads, keys + 1, "the buttons once an interval");
+            now += 300;
+        }
+        // whole: no more turns asked until the next interval
+        i.pump(now);
+        while i.poll(now).unwrap().is_some() {
+            events += 1;
+        }
+        assert_eq!(i.pad().steps, steps + 4);
+        // the same touch read at once gives the same events
+        let mut j = Input::new(Fake::default(), Calibration::X51V_DEFAULT);
+        assert_eq!(j.open(Turn::None, 0), Ok(()));
+        j.pad().pen = touch(1_500, 2_000);
+        j.pump(READ_EVERY_US);
+        let mut whole = 0;
+        while j.poll(READ_EVERY_US).unwrap().is_some() {
+            whole += 1;
+        }
+        assert_eq!(events, whole);
     }
 
     #[test]

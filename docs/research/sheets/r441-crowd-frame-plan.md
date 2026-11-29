@@ -269,3 +269,38 @@ part of that, the rest is not named by this run.
 **The chip hangs** are back: 40 in this run (2, 8, 10 and 20 in four of
 the report windows), 1 in run 440a, 16 in 435a. Nothing in kit 441a
 touches the chip's words; not read further here.
+
+## The spread stylus reading (built 2026-11-29, kit 441b; not yet run on the X51v)
+
+The owner's yes after run 441a. What Dell's and Windows Mobile's drivers
+do, and ours did: every settling conversion clocked with the processor
+waiting (105 conversions, about 2 ms a reading). Ours now
+(`rp_drv_tsc2046::Spread`, `Pad::pen_step`): one conversion turns a
+channel's drivers on with the converter left on (PD = 01), the game goes
+on, and a later clock read averages the channel's 8 conversions and turns
+the next channel on. 28 conversions a reading, about 0.55 ms; the same
+settling times as before (waited, not clocked) and the same average of 8,
+so the same values. The buttons are read once an interval as before.
+
+**It rests on one fact the X51v has not shown yet:** that the chip's
+drivers stay on while nothing is clocked. So it checks itself:
+
+- every reading: the first conversion after the wait more than 48 raw
+  units from the average of the 8 means the channel had not settled (a
+  fresh channel starts near 0 or 4095); that reading is made again the
+  whole way at once, and after 8 such readings making up over a quarter of
+  all, the spread way is off for the run (`pad: R441 ... is OFF`);
+- the first 16 spread readings are each followed by a whole one, and the
+  log says the furthest the two were apart (`pad: R441 the stylus reading
+  spread over the clock reads: ...`);
+- the run's end gives up a reading under way and powers the chip down;
+- `-rppadfull`: the whole reading at once, run 441a's way.
+
+What run 441b decides: the `pad:` lines (the fact), and the pad's column
+of the `clock (the last 60 s): R441` lines beside run 441a's 1,808 to
+4,583 ms a minute. Tests: 6 in the driver (the 28 conversions and their
+order, the pen up, the comparison readings, the unsettled fall-back and
+switch-off, the early end, a stylus lifted mid-reading), 1 in the port's
+input (asked at every clock read until whole, the same events as a whole
+reading).
+

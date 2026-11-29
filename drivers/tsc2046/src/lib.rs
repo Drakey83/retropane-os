@@ -96,6 +96,87 @@ pub const fn settle_for(ch: u8) -> u16 {
 /// Conversions averaged once settled.
 pub const AVERAGE: u16 = 8;
 
+/// One conversion's time as the X51v makes it (2.6 MHz, 24 clocks, the
+/// chip select either side): [`RawTouch`]'s 105 conversions take about
+/// 2 ms (docs/hw/touch.md).
+pub const CONVERSION_US: u64 = 20;
+
+/// How long a [`Spread`] reading leaves a channel's drivers on before it
+/// measures it: the time [`settle_for`] the channel's conversions take
+/// (the same settling as [`Tsc2046::settle`], waited and not clocked),
+/// and the time of the conversions made after the clock was read.
+#[must_use]
+pub const fn settle_us(ch: u8) -> u64 {
+    (settle_for(ch) + AVERAGE + 2) as u64 * CONVERSION_US
+}
+
+/// A spread reading's own check: the first conversion after the wait
+/// further than this from the average of the [`AVERAGE`] means the channel
+/// had not settled (the drivers did not stay on through the wait). Settled
+/// readings differ by 5 raw units at the median and 13 or 14 at the 90th
+/// percentile (docs/hw/touch.md, 586 pairs); an unsettled channel starts
+/// far off (X near 0, Y near 4095).
+pub const UNSETTLED_RAW: u16 = 48;
+
+/// The first spread readings of a run each followed by a whole one, for
+/// the run's log to say how far the two are apart.
+pub const SPREAD_CHECKS: u32 = 16;
+
+/// A stylus reading spread over the caller's turns (R441, run 441a on the
+/// X51v: the whole reading took 5.3% of a played Half-Life run, about 2 ms
+/// of the processor a reading, almost all of it conversions clocked only
+/// to pass the settling time). The settling is time, not work: with the
+/// converter left on (PD = 01) the chip keeps the channel's drivers on
+/// after a conversion, so one conversion turns a channel on, the caller
+/// goes back to its own work, and a later turn averages the channel and
+/// turns the next one on. 28 conversions a reading in place of 105, the
+/// same settling times and the same average.
+///
+/// What Dell's and Windows Mobile's drivers do, and ours did: every
+/// conversion clocked with the processor waiting. That the drivers stay on
+/// while nothing is clocked is the datasheet's word, not yet the X51v's:
+/// so every reading checks itself (see [`UNSETTLED_RAW`]; an unsettled one
+/// is read again whole, and the spread way switches itself off when they
+/// keep coming), and the first [`SPREAD_CHECKS`] are each compared with a
+/// whole reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spread {
+    /// The channel whose drivers are on; 0: no reading under way.
+    stage: u8,
+    since_us: u64,
+    x: u16,
+    y: u16,
+    /// The whole reading every time (switched off, or never on).
+    pub off: bool,
+    /// Readings made the spread way.
+    pub made: u32,
+    /// Readings whose channel had not settled (read again whole).
+    pub unsettled: u32,
+    /// Spread readings compared with a whole one, and the furthest the
+    /// two were apart on X and on Y.
+    pub checked: u32,
+    /// See `checked`.
+    pub apart: (u16, u16),
+}
+
+/// What a turn of a [`Spread`] reading gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A channel is settling: come back.
+    Wait,
+    /// The reading, as [`Tsc2046::sample`] gives it.
+    Read(Option<RawTouch>),
+}
+
+impl Spread {
+    /// Whether a reading is under way (the chip's pen line is off until
+    /// it ends).
+    #[must_use]
+    pub const fn under_way(&self) -> bool {
+        self.stage != 0
+    }
+}
+
 /// Where on its settling curve [`Settle::curve`] records a channel: after
 /// this many conversions.
 pub const CURVE_AT: [u16; 6] = [1, 4, 16, 32, 64, 128];
@@ -196,6 +277,86 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
             value: avg(sum),
             early: early.map(avg),
         }
+    }
+
+    /// One turn of a [`Spread`] reading at `now_us`.
+    pub fn spread(&mut self, s: &mut Spread, now_us: u64) -> Step {
+        if s.off {
+            return Step::Read(self.sample());
+        }
+        let ch = s.stage;
+        if ch == 0 {
+            if !self.pen_down() {
+                return Step::Read(None);
+            }
+            return self.drive(s, channel::X, now_us);
+        }
+        if now_us.saturating_sub(s.since_us) < settle_us(ch) {
+            return Step::Wait;
+        }
+        let first = self.read_pd(ch, pd::ADC_ON);
+        let sum: u32 = (1..AVERAGE)
+            .map(|_| u32::from(self.read_pd(ch, pd::ADC_ON)))
+            .sum::<u32>()
+            + u32::from(first);
+        let n = u32::from(AVERAGE);
+        let v = ((sum + n / 2) / n) as u16;
+        if v.abs_diff(first) > UNSETTLED_RAW {
+            // not settled: this reading the whole way (it powers down)
+            s.stage = 0;
+            s.unsettled += 1;
+            if s.unsettled >= 8 && s.unsettled.saturating_mul(4) > s.made {
+                s.off = true;
+            }
+            let (t, _) = self.convert_traced();
+            return Step::Read((t.z1 != 0).then_some(t));
+        }
+        match ch {
+            channel::X => {
+                s.x = v;
+                self.drive(s, channel::Y, now_us)
+            }
+            channel::Y => {
+                s.y = v;
+                self.drive(s, channel::Z1, now_us)
+            }
+            _ => {
+                let t = RawTouch {
+                    x: s.x,
+                    y: s.y,
+                    z1: v,
+                    z2: self.read_pd(channel::Z2, pd::IDLE),
+                };
+                s.stage = 0;
+                s.made += 1;
+                if t.z1 != 0 && s.checked < SPREAD_CHECKS {
+                    let (whole, _) = self.convert_traced();
+                    if whole.z1 != 0 {
+                        s.checked += 1;
+                        s.apart.0 = s.apart.0.max(whole.x.abs_diff(t.x));
+                        s.apart.1 = s.apart.1.max(whole.y.abs_diff(t.y));
+                    }
+                }
+                Step::Read((t.z1 != 0).then_some(t))
+            }
+        }
+    }
+
+    /// Ends a [`Spread`] reading under way: the chip powered down, its pen
+    /// line armed again.
+    pub fn spread_end(&mut self, s: &mut Spread) {
+        if s.stage != 0 {
+            s.stage = 0;
+            let _ = self.read_pd(channel::Z2, pd::IDLE);
+        }
+    }
+
+    /// Turns `ch`'s drivers on (one conversion, the converter left on).
+    fn drive(&mut self, s: &mut Spread, ch: u8, now_us: u64) -> Step {
+        let _ = self.read_pd(ch, pd::ADC_ON);
+        s.stage = ch;
+        s.since_us = now_us;
+        Step::Wait
     }
 
     /// One 12-bit conversion on `ch`, powered down after it.
@@ -408,6 +569,145 @@ mod tests {
         assert_eq!(commands[x], "tx 91");
         assert_eq!(commands[x + y], "tx b1");
         assert_eq!(commands[x + y + z1], "tx c0");
+    }
+
+    /// A spread reading to its end, a turn every `step_us`; the turns it
+    /// took.
+    fn spread_all(
+        ts: &mut Tsc2046<Spi, Cs, Pen>,
+        s: &mut Spread,
+        now: &mut u64,
+        step_us: u64,
+    ) -> (Option<RawTouch>, u32) {
+        for turns in 1..100 {
+            if let Step::Read(t) = ts.spread(s, *now) {
+                return (t, turns);
+            }
+            *now += step_us;
+        }
+        panic!("the reading never ends");
+    }
+
+    #[test]
+    fn a_spread_reading_gives_the_whole_readings_values_in_28_conversions() {
+        let vals = [0, 1111, 0, 600, 2000, 3333, 0, 0];
+        let c = chip(vals);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let whole = ts.sample().unwrap();
+        c.borrow_mut().log.clear();
+        let mut s = Spread {
+            checked: SPREAD_CHECKS, // the comparison's readings apart
+            ..Spread::default()
+        };
+        let mut now = 1_000_000;
+        // a turn sooner than the settling: nothing clocked
+        assert_eq!(ts.spread(&mut s, now), Step::Wait);
+        assert!(s.under_way());
+        let after_x = c.borrow().log.len();
+        assert_eq!(after_x, 3);
+        assert_eq!(ts.spread(&mut s, now + settle_us(channel::X) - 1), Step::Wait);
+        assert_eq!(c.borrow().log.len(), after_x);
+        now += 200;
+        let (t, turns) = spread_all(&mut ts, &mut s, &mut now, 200);
+        assert_eq!(t, Some(whole));
+        assert!(turns > 3);
+        assert!(!s.under_way());
+        assert_eq!((s.made, s.unsettled), (1, 0));
+        let log = &c.borrow().log;
+        // X on, 8 of X, Y on, 8 of Y, Z1 on, 8 of Z1, Z2 powering down
+        assert_eq!(log.len(), 28 * 3);
+        let commands: Vec<&String> = log.iter().step_by(3).collect();
+        assert_eq!(commands[0], "tx d1");
+        assert_eq!(commands[8], "tx d1");
+        assert_eq!(commands[9], "tx 91");
+        assert_eq!(commands[18], "tx b1");
+        assert_eq!(commands[27], "tx c0");
+        assert!(!c.borrow().selected);
+    }
+
+    #[test]
+    fn a_spread_reading_with_the_pen_up_clocks_nothing() {
+        let c = chip([0; 8]);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(true));
+        let mut s = Spread::default();
+        assert_eq!(ts.spread(&mut s, 5), Step::Read(None));
+        assert!(c.borrow().log.is_empty());
+    }
+
+    #[test]
+    fn the_first_spread_readings_are_each_compared_with_a_whole_one() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let mut s = Spread::default();
+        let mut now = 0;
+        for k in 1..=SPREAD_CHECKS + 3 {
+            c.borrow_mut().log.clear();
+            assert!(spread_all(&mut ts, &mut s, &mut now, 1_000).0.is_some());
+            let whole = usize::from(k <= SPREAD_CHECKS) * 105;
+            assert_eq!(c.borrow().log.len(), (28 + whole) * 3, "reading {k}");
+        }
+        assert_eq!((s.checked, s.apart), (SPREAD_CHECKS, (0, 0)));
+    }
+
+    #[test]
+    fn an_unsettled_channel_is_read_again_whole_and_the_spread_way_ends() {
+        // The drivers went off through the wait: the first conversion
+        // after it starts far off, as a fresh channel does on the X51v.
+        let vals = [0, 1111, 0, 600, 2000, 3333, 0, 0];
+        let c = chip(vals);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let mut s = Spread::default();
+        let mut now = 0;
+        for k in 1..=8u32 {
+            assert_eq!(ts.spread(&mut s, now), Step::Wait);
+            now += 2_000;
+            // X on (served from the values), then the average's first far
+            // off and the rest arriving
+            c.borrow_mut().ramp = vec![40, 3000, 3200, 3300, 3320, 3330, 3333, 3333];
+            let got = ts.spread(&mut s, now);
+            // the whole reading's own settled values, never the far-off ones
+            let Step::Read(Some(t)) = got else {
+                panic!("{got:?}")
+            };
+            assert_eq!((t.x, t.y, t.z1), (3333, 1111, 600));
+            assert_eq!(s.unsettled, k);
+            assert!(!s.under_way());
+            now += 4_000;
+        }
+        assert!(s.off);
+        // from now the whole reading at once, every time
+        c.borrow_mut().log.clear();
+        assert!(matches!(ts.spread(&mut s, now), Step::Read(Some(_))));
+        assert_eq!(c.borrow().log.len(), 105 * 3);
+    }
+
+    #[test]
+    fn a_spread_reading_ended_early_powers_the_chip_down() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let mut s = Spread::default();
+        assert_eq!(ts.spread(&mut s, 0), Step::Wait);
+        ts.spread_end(&mut s);
+        assert!(!s.under_way());
+        assert_eq!(c.borrow().log[3], "tx c0");
+        // nothing under way: nothing clocked
+        let n = c.borrow().log.len();
+        ts.spread_end(&mut s);
+        assert_eq!(c.borrow().log.len(), n);
+    }
+
+    #[test]
+    fn a_stylus_lifted_through_a_spread_reading_reads_as_no_touch() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let mut s = Spread::default();
+        assert_eq!(ts.spread(&mut s, 0), Step::Wait);
+        c.borrow_mut().values = [0, 4095, 0, 0, 4095, 0, 0, 0];
+        let mut now = 2_000;
+        // X was 3333 at its turning on and reads 0 now: unsettled, the
+        // whole reading finds no pressure
+        assert_eq!(spread_all(&mut ts, &mut s, &mut now, 2_000).0, None);
+        assert!(!s.under_way());
     }
 
     #[test]
