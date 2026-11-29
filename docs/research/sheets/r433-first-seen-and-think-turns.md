@@ -486,3 +486,33 @@ same run before: 26); poses kept only for the few far monsters.
 poses' 3 ms in a close fight: expected between 435a's and 438a's frame.
 The played run reads the put-off count and the longest wait beside
 438a's, the frames over 50 ms, and the owner's eye.
+
+## Run 440a (the X51v, 2026-11-29, played, kit 440a: R440)
+
+The owner played the c2a5f crowd for 240 s at 5% volume
+(`local/half-life/run440a/`, card log port-runner-0509) and said of the
+monsters' movement: "that looked better". This fight began in the crowd
+at once (the first 250 frames 18.8 fps; 438a's were 40.9 fps), so the
+averages compare roughly.
+
+| | 435a | 438a | **440a** |
+|---|---|---|---|
+| Average fps | 21.6 | 25.9 | **21.6** (4,750 frames in 219.8 s) |
+| Frames over 50 ms | 1,819 | 921 | **1,491** |
+| Frames over 100 ms | 23 | 5 | **24** |
+| The slowest frame | 258 ms | 260 ms | **205 ms** (the autosave) |
+| 2700G render hangs | 16 | 0 | **1** |
+| The slow frames in the samples | 932 of 64 ms | 905 of 58 ms | **958 of 60 ms** |
+| The longest wait of a think | 1-13 ticks | up to 43 | **4-16** |
+
+- By 250 frames: 13.5 to 29.7 fps.
+- `rp-think`: 12,632 thinks made in 726 frames between ticks; 1,018
+  ticks at 10 a second; the most thinking in one pass 20 ms. The
+  put-off count (25,092) counts the passes between ticks as well and
+  does not compare with 438a's.
+- `rp-bones`: about half the far monsters' poses kept (2,110 of 4,325,
+  then 1,676 of 3,426 a 2,048-frame window).
+
+The movement is back by the owner's eye; the frame is back near 435a's.
+Against the goal (30 fps on average, none under 20): 21.6 and 1,491
+frames (31%) under 20 fps. Nothing here is a decision.
