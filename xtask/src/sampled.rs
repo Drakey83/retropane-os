@@ -355,7 +355,12 @@ fn profile(out: &mut String, part: &[(u32, u32)], code: &Code, top: usize) {
         if let Some(by) = callers.get(f) {
             let mut by: Vec<_> = by.iter().collect();
             by.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-            for (c, j) in by.iter().take(3) {
+            // `RETROPANE_PROFILE_CALLERS_N`: how many callers a function (3).
+            let most = std::env::var("RETROPANE_PROFILE_CALLERS_N")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(3);
+            for (c, j) in by.iter().take(most) {
                 let _ = writeln!(
                     out,
                     "           {:5.1}% of it from {c}",

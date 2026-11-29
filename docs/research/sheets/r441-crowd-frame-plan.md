@@ -94,3 +94,54 @@ command walk (8.6 ms and a share of the helpers' 9.9 ms) and the
 traces' float conversions. ref-rp.md (kit 104) records that iWMMXt did
 not pay for the corners' multiplies; a fixed-point lighting pass has not
 been tried. That is design work with its own sheet, not a list of cuts.
+
+## The models' lighting in integers: read before designed (2026-11-29, the owner: "Yes, design it")
+
+**It is built already.** ref-rp.md records it kit by kit: the vertices
+and the light a normal in integers (`RP_StudioVertsFixed`,
+`RP_StudioLightFixed`, kit 61), the normals lit only when a sent corner
+reads them (`RP_StudioNCol`, `RP_LitNormal`, kit 72), the corners in one
+pass (`RP_StudioCmdLit`, kits 53 and 68), the sort and fills (R360), and
+its own summary: "ref_rp's own model path ... ~11% of the play, integers
+already", "no hot spot". iWMMXt was tried on the corners (kit 104: not
+where the frame waits) and the chip's own cull (kit 116: slower). There
+is no integer lighting pass left to design; the sheet's line above
+saying the lighting "still calls float helpers a vertex" was wrong.
+
+**Where the float helpers' time is, measured** (run 440a's slow frames,
+every caller counted: `RETROPANE_PROFILE_CALLERS_N`, new in
+`xash-profile`): 10,469 samples (11.8 ms a frame) over about a hundred
+callers; the largest is 1.0 ms.
+
+| Callers | A frame | What it is |
+|---|---|---|
+| `RP_EmitPic`, `CL_DrawCharacter`, `RP_2DQuad`, `R_DrawStretchPic` | 1.3 ms, and about 0.5 ms of their own | 2D quads: 75 to 253 a frame in this run, where the HUD is about 40. The rest is **the run's own log lines drawn on the screen** (a character a quad) |
+| `RP_HullCheckQ` | 1.0 ms | the integer hull check's float ends (the fraction where a trace stops) |
+| `R_StudioSetupLighting`, `R_LightLambert`, `R_StudioLighting`, `R_StudioSetupChrome`, `R_EntityDynamicLight`, `R_StudioDrawPoints` | 1.5 ms | a model's light set-up, once a model and a bone (not a vertex): about 25 model parts a frame |
+| `R_MarkLights`, `R_AddDynamicLights`, `R_PushDlightsForBmodel` | 0.5 ms, and 0.6 ms of `R_MarkLights`' own | dynamic lights marked down the world's tree each frame |
+| `PM_PlayerTraceExt`, `SV_ClipMoveToEntity`, `PM_HullForBsp`, `World_MoveBounds`, `pfnWalkMove` | 1.0 ms | traces' set-up |
+| about ninety others | 6.5 ms | each under 0.15 ms |
+
+## What can be designed from this (not built)
+
+| # | What | Vendor | Ours | About | Exact? |
+|---|---|---|---|---|---|
+| A | The run's log lines on the screen in a played kit | n/a (ours: a test's text) | the log goes to the card as ever and is not drawn in play; the frame-rate figure stays | 1.0 to 1.5 ms in a fight | the game's own picture unchanged |
+| B | A model's light set-up | floats a bone | the light's direction turned into each bone's space in 2.14 integers, compared with the float way in a check mode as `rp_lit` does | 0.8 ms | only if the colour bytes come out the same; else the owner's ruling |
+| C | The hull check's float ends | floats at each call's edge | the stop fraction kept in integers until the caller reads it | 0.6 ms | check mode, as R430's |
+| D | Dynamic lights' marks | the tree walked a light a frame | a light that has not moved keeps its marks | 0.5 ms | exact (same marks) |
+| E | The clock's pumps timed in the log | | a measurement | 0 | n/a |
+
+**Together about 3 to 3.5 ms: 60 ms to about 57 ms.** Each needs its
+records read first (B and C touch kits 51, 61 and 109).
+
+## Where this leaves the goal
+
+Measured, not assumed: the crowd's frame is about a hundred costs of
+0.1 to 1 ms and a few of 1 to 3 ms, on a processor at its full clock
+(624 MHz counted) with no float unit; the 2700G is not waited on. Two
+days of exact cuts took the slow frame from 68 ms to 60 ms. No cut or
+design found so far takes it to 33 ms in this fight with the look kept.
+That is a finding, not a limit proven: what has not been looked at is
+the game's own load in this room (16 to 24 monsters thinking and drawn
+at once), which no cut here changes.
