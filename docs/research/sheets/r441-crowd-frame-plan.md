@@ -226,3 +226,46 @@ Whether the drivers do stay on between conversions is the chip's
 datasheet to confirm and the X51v's to show (the settle curve the driver
 already records), before any of it is built. It is also R355's subject
 (the stylus look).
+
+## Run 441a (the X51v, 2026-11-29, kit 441a played, 4 minutes, 5% volume)
+
+Measurements, not decisions. Log: `local/half-life/run441a/card.log`
+(card log port-runner-0510), samples beside it. Every card copy hashed
+on the device before the run.
+
+| | 441a | 440a |
+|---|---|---|
+| frames in the listed windows | 5,250 | 4,750 |
+| average over those windows | 23.9 a second | 21.8 (21.6 as first counted) |
+| frames over 50 ms | 1,163 | 1,491 |
+| frames over 100 ms | 36 | 24 |
+| slowest | 221 ms | 205 ms |
+| slow frames (50 ms or more) | 961 of 61 ms | 958 of 60 ms |
+| chip hangs | 40 | 1 |
+| thinks put off, longest wait | 18,487, 14 ticks | 25,092, 11 |
+| 2D quads a frame | 52 to 83 | 75 to 253 |
+
+A played run is never the same fight twice, so 23.9 against 21.8 is not
+this kit's gain by itself: the notify text gone (2D quads down by half
+to two thirds) is the only change that could save time.
+
+**The pad's timer** (`clock (the last 60 s): R441`), a minute each:
+
+| minute | clock reads | the mixer's wake | the pad | the screen | the card's turn |
+|---|---|---|---|---|---|
+| 1 | 30,455 | 249 ms | 3,162 ms | 180 ms | 17 ms |
+| 2 | 42,080 | 175 ms | 3,202 ms | 231 ms | 286 ms |
+| 3 | 40,264 | 243 ms | 1,808 ms | 214 ms | 19 ms |
+| 4 | 45,245 | 143 ms | 4,583 ms | 245 ms | 21 ms |
+
+The pad's stylus read took 12,755 ms of the 240 s: 5.3% of the run (3.0%
+to 7.6% a minute), about 3 ms of a 60 ms frame while the screen is
+touched. The lead stands, at about half the size suspected: the pad is
+the clock read's cost (the samples' 5.0% in `rp_time_us`), the mixer's
+wake is 0.3%, the screen's pump 0.4%. The slow frames are still short of
+samples (961 frames of 61 ms hold 52,706): the pad's masked 2 ms explain
+part of that, the rest is not named by this run.
+
+**The chip hangs** are back: 40 in this run (2, 8, 10 and 20 in four of
+the report windows), 1 in run 440a, 16 in 435a. Nothing in kit 441a
+touches the chip's words; not read further here.
