@@ -69,3 +69,28 @@ ruled out and none proven:
   the cut is in the mixer, not the pacing.
 - A played run after these showing the slow frame still at 60 ms: the
   shares above are of sampled time and one of them is misread.
+
+## The cuts checked against the records and the samples (2026-11-29, the owner: "didnt we already try this?", then "check the other six against the records, then build them all")
+
+Checked before building; nothing was built, because five of the six do
+not stand and the sixth is too small for a device run of its own.
+
+| # | Cut | What the records and a closer read of the samples say | Stands? |
+|---|---|---|---|
+| 4 | The engine's mix at 22,050 Hz | **Tried twice and slower both times**: kit 50's run C about 8% slower (the OS mixer's 2x upsampling cost more than the engine saved), kit 99's runs 135-138 still about 1% slower (ref-rp.md; ROADMAP 7g1 names a 2-phase upsampler as the untried next step) | no |
+| 1 | The water scan over a kept list | Assessed in ref-rp.md (R336's review): "each point-contents query reads every linked edict's `solid`, which the game writes directly, so no list of water brushes can be kept exactly". R430 already remembers the world's own point contents. And the size was misread: most of `RP_TraceContents` is the world's hull walk, not the scan; the scan is about 0.6 ms, not 1.5 | no (not exact) |
+| 2 | The player's move worked once | Prediction on is the owner's ruling (kit 106, 2026-11-18, with the 20 Hz tick); the predicted move itself is 3 samples; the copies are `local_state_t`'s 64 weapon records, "not provably the same game" without them (ref-rp.md). The server's list of nearby entities a command cannot be kept between commands: the command's own touches run game code that changes it | no |
+| 6 | Fight textures placed at the map's start | Misread: `Image_LoadTGA`, `RP_PicUpload`, `GL_UploadTexture`, the strings and the sort are **one frame**, the first of play (2,008 ms, the HUD's pictures placed), counted among the 958 slow frames. In the fight the ring rebuilt 17 to 54 textures a 2,000 frames at 0.5 ms each. Nothing a frame to cut | no |
+| 7 | The tick's passes over kept lists | R435 already made `RP_StepFrame` read linked edicts only (2.1% to 0.9%). Folding it into the physics' own pass is not exact: a monster early in the pass could use a remembered step that a later entity's change should have dropped | no |
+| 3 | The clock's pumps | Open, and a measurement first: ref-rp.md says the screen's pump already runs from the 1 kHz timer; which of the mixer's wake, the pad and the chip makes the 2.8 ms is not separated by the samples. Per-pump timers in the log are free and go into the next kit that has a real change | measurement only |
+| 5 | The HUD's pictures | Open. R437's path is taken (no divisions); what is left is about a dozen float adds and multiplies a picture, a character of text being a picture. Part of it is the test's own log lines drawn on the screen in these runs, which a shipped game does not draw. About 0.3 ms | yes, small |
+
+**So the plan above overstated what is to be had: about 0.3 ms stands,
+not 6.5.** The lesson is CLAUDE.md's rule 2: each cut is checked against
+ref-rp.md and the sheets before it is offered, not after.
+
+What remains is the part "not designed yet": the models' lighting and
+command walk (8.6 ms and a share of the helpers' 9.9 ms) and the
+traces' float conversions. ref-rp.md (kit 104) records that iWMMXt did
+not pay for the corners' multiplies; a fixed-point lighting pass has not
+been tried. That is design work with its own sheet, not a list of cuts.
