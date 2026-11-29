@@ -411,3 +411,34 @@ spent half as often) and about 3 ms of a crowd frame: with R437 about
 ms there. The played run reads: the frames over 50 ms, `rp-think`'s
 "R438 under load" counts and its longest wait, `rp-bones: R438`, and
 the owner's eye on the monsters' animation and reactions.
+
+## Run 438a (the X51v, 2026-11-29, played, kit 438a: R437 and R438 together)
+
+The owner played the c2a5f crowd for 240 s at 5% volume
+(`local/half-life/run438a/`, card log port-runner-0508). Each played run
+is a different fight, so the runs compare roughly, not frame for frame.
+
+| | 431b | 432b | 433a | 435a | **438a** |
+|---|---|---|---|---|---|
+| Average fps | 18.2 | 23.2 | 22.6 | 21.6 | **25.9** (6,000 frames in 231.6 s) |
+| Frames over 50 ms | 1,801 | 1,454 | 1,504 | 1,819 | **921** |
+| Frames over 100 ms | 314 | 62 | 52 | 23 | **5** |
+| The slowest frame | | 469 ms | 234 ms | 258 ms | **260 ms** (the autosave; 166 ms otherwise) |
+| 2700G render hangs | | | | 16 | **0** |
+
+- The slow frames the samples hold (the first 126 s): 905 of 58 ms on
+  average (435a: 932 of 64 ms).
+- By 250 frames: 19.9 to 41.8 fps; 6 of the 24 windows had no frame
+  over 50 ms.
+- `rp-think`: 648 of 3,997 ticks under load (10 a second, half the
+  budget); the longest one think 14 ms; the longest wait 43 frames.
+- `rp-bones`: 2,730 poses kept and 2,863 worked in one 2,048-frame
+  window, 1,113 and 1,259 in the next.
+- R437 and R438 ran together: this run does not say what each gave.
+- R437's HUD fast path: `RP_EmitPic` is still 8.9% of the slow frames'
+  float adds; whether the path is taken there is not read yet.
+
+Against the goal (30 fps on average, no frame under 20): the average is
+25.9 and 921 frames (15%) are still under 20 fps. How the monsters'
+animation and reactions looked is the owner's to say; nothing here is
+a decision.
