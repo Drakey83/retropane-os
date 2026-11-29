@@ -1,8 +1,8 @@
 diff --git a/cl_dll/StudioModelRenderer.cpp b/cl_dll/StudioModelRenderer.cpp
-index 97ac1fb..9b9f072 100644
+index 97ac1fb..f43cfdb 100644
 --- a/cl_dll/StudioModelRenderer.cpp
 +++ b/cl_dll/StudioModelRenderer.cpp
-@@ -770,6 +770,97 @@ float CStudioModelRenderer::StudioEstimateFrame( mstudioseqdesc_t *pseqdesc )
+@@ -770,6 +770,111 @@ float CStudioModelRenderer::StudioEstimateFrame( mstudioseqdesc_t *pseqdesc )
  	return f;
  }
  
@@ -19,6 +19,11 @@ index 97ac1fb..9b9f072 100644
 +// them all. A new sequence is worked at once, and so is a second draw of
 +// the same entity in a frame (the same pose: exact). Not for the player,
 +// the weapon in the hands, temporary entities or models over 64 bones.
++// R440 (run 438a, the owner: "the monster movements didnt look as
++// smooth"): only for a monster 768 units and more from the eye, where a
++// limb's step between two frames is under a pixel or two of the 640
++// (320 / 768 of a pixel a unit); a nearer one is worked every frame as
++// ever. -rpbonesnear: R438's way, near ones too.
 +// Vendor: every bone of every model every frame. -rpbonesfull or
 +// -rpnoload: that way; -rpload: always on (the emulator is never slow).
 +enum { RP_POSE_SLOTS = 32, RP_POSE_BONES = 64 };
@@ -33,9 +38,9 @@ index 97ac1fb..9b9f072 100644
 +// The entity's kept matrices (to read on a hit, to fill otherwise), or
 +// NULL when its pose is worked as ever. (Not inlined: StudioSetupBones is
 +// on the SRAM's hot list.)
-+__attribute__(( noinline )) static float ( *RP_Pose( const cl_entity_t *e, const model_t *mdl, int numbones, int frame, float dt, int *hit ))[3][4]
++__attribute__(( noinline )) static float ( *RP_Pose( const cl_entity_t *e, const float *eye, const model_t *mdl, int numbones, int frame, float dt, int *hit ))[3][4]
 +{
-+	static int      mode = -1, on, last_frame = -1;
++	static int      mode = -1, on, last_frame = -1, near_too = -1;
 +	static float    avg_ms = 20.0f;
 +	static unsigned kept_n, worked_n;
 +	rp_pose_t      *s = NULL, *old = &rp_pose[0];
@@ -44,6 +49,8 @@ index 97ac1fb..9b9f072 100644
 +	if( mode < 0 )
 +		mode = ( gEngfuncs.CheckParm( "-rpnoload", NULL ) || gEngfuncs.CheckParm( "-rpbonesfull", NULL )) ? 0
 +			: gEngfuncs.CheckParm( "-rpload", NULL ) ? 2 : 1;
++	if( near_too < 0 )
++		near_too = gEngfuncs.CheckParm( "-rpbonesnear", NULL ) != 0;
 +	if( !mode )
 +		return NULL;
 +	if( frame != last_frame )
@@ -62,6 +69,13 @@ index 97ac1fb..9b9f072 100644
 +	}
 +	if( !on || e->index <= gEngfuncs.GetMaxClients() || e->player || numbones > RP_POSE_BONES || e == gEngfuncs.GetViewModel())
 +		return NULL;
++	if( !near_too )
++	{
++		const float dx = e->origin[0] - eye[0], dy = e->origin[1] - eye[1], dz = e->origin[2] - eye[2];
++
++		if( dx * dx + dy * dy + dz * dz < 768.0f * 768.0f )
++			return NULL;
++	}
 +	for( int i = 0; i < RP_POSE_SLOTS; i++ )
 +	{
 +		if( rp_pose[i].ent == e->index )
@@ -100,7 +114,7 @@ index 97ac1fb..9b9f072 100644
  /*
  ====================
  StudioSetupBones
-@@ -810,6 +901,63 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -810,6 +915,63 @@ void CStudioModelRenderer::StudioSetupBones( void )
  		//Con_DPrintf( "%f %f\n", m_pCurrentEntity->prevframe, f );
  	}
  
@@ -152,7 +166,7 @@ index 97ac1fb..9b9f072 100644
 +	// R438: a monster's pose kept from the frame before (RP_Pose above)
 +	float ( *rp_bm )[3][4] = rp_slot ? rp_slot->bm : NULL;
 +	if( !rp_slot )
-+		rp_bm = RP_Pose( m_pCurrentEntity, m_pRenderModel, m_pStudioHeader->numbones, m_nFrameCount, (float)( m_clTime - m_clOldTime ), &rp_hit );
++		rp_bm = RP_Pose( m_pCurrentEntity, m_vRenderOrigin, m_pRenderModel, m_pStudioHeader->numbones, m_nFrameCount, (float)( m_clTime - m_clOldTime ), &rp_hit );
 +	if( rp_hit )
 +	{
 +		if( !rp_interp )
@@ -164,7 +178,7 @@ index 97ac1fb..9b9f072 100644
  	panim = StudioGetAnim( m_pRenderModel, pseqdesc );
  	StudioCalcRotations( pos, q, pseqdesc, panim, f );
  
-@@ -919,19 +1067,121 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -919,19 +1081,121 @@ void CStudioModelRenderer::StudioSetupBones( void )
  			memcpy( q[i], q2[i], sizeof(q[i]) );
  		}
  	}
@@ -287,7 +301,7 @@ index 97ac1fb..9b9f072 100644
  			{
  				ConcatTransforms( (*m_protationmatrix), bonematrix, (*m_pbonetransform)[i] );
  
-@@ -947,13 +1197,46 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -947,13 +1211,46 @@ void CStudioModelRenderer::StudioSetupBones( void )
  
  			// Apply client-side effects to the transformation matrix
  			StudioFxTransform( m_pCurrentEntity, (*m_pbonetransform)[i] );

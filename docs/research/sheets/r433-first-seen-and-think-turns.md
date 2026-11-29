@@ -442,3 +442,47 @@ Against the goal (30 fps on average, no frame under 20): the average is
 25.9 and 921 frames (15%) are still under 20 fps. How the monsters'
 animation and reactions looked is the owner's to say; nothing here is
 a decision.
+
+## R440: the monsters' movement after run 438a (the owner: "the moster movements didnt look as smooth")
+
+ADR-0039. No device run yet.
+
+**Measured (438a's log beside 435a's):** 17,470 monster thinks put off
+against 2,645; the longest wait 26 to 43 ticks in four of eight reports
+(435a: 1 to 13). R438 gave the thinks a quarter of 435a's time a second
+(half the ticks, half the budget) while a crowd of 16 to 24 due monsters
+at 0.25 to 1.1 ms each asks for about as much as 435a's whole. A monster
+whose think waits stands (the client carries it on along its last step
+for a second at most), then makes the ground up in one step. Half its
+poses were kept a frame as well, at any distance.
+
+**Others:** the engine thinks inside the tick; today's engines spread AI
+updates over frames by a time budget (the same R433 does) and lower the
+animation rate by distance or screen size, not for what is near.
+
+**Ours (built):**
+
+1. **The half budget is off** (`-rpthinkhalf` brings R438's back).
+2. **The next tick's monster thinks begin in the frame between ticks**
+   (`sv_phys.c` `RP_ThinksBetween`, under load only): the same thinks at
+   the same game time the tick would give them, the oldest-due first in
+   the same 10 ms budget, a frame earlier on the clock; the tick finds
+   them done. As much thinking a second as before R438, and no frame
+   carries a tick and all its thinks. `-rpnobetween`: inside the tick
+   only.
+3. **A pose is kept a frame only for a monster 768 units and more from
+   the eye** (a limb's step there is under a pixel or two);
+   `-rpbonesnear`: R438's way.
+
+The tick at 10 a second under load stays: a monster thinks every 0.1 s
+of game time whatever the tick, and the client draws it between its
+last two thinks, so the tick's rate is not what its movement shows.
+
+**Emulator (`-rpload`, a 2 ms budget to force put-offs):** 4,749 thinks
+made in 387 frames between ticks; the longest wait 1 to 4 ticks (the
+same run before: 26); poses kept only for the few far monsters.
+
+**What it gives back:** about 3 ms of the thinks' saving and most of the
+poses' 3 ms in a close fight: expected between 435a's and 438a's frame.
+The played run reads the put-off count and the longest wait beside
+438a's, the frames over 50 ms, and the owner's eye.

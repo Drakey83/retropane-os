@@ -3959,7 +3959,7 @@ index 3df187a..b9f6aa3 100644
  }
  
 diff --git a/engine/server/sv_main.c b/engine/server/sv_main.c
-index 985e438..1b28fef 100644
+index 985e438..a65e5f9 100644
 --- a/engine/server/sv_main.c
 +++ b/engine/server/sv_main.c
 @@ -19,6 +19,10 @@ GNU General Public License for more details.
@@ -4000,7 +4000,7 @@ index 985e438..1b28fef 100644
  
  		if( sv_fps.value > MAX_FPS_HARD )
  			Cvar_SetValue( "sv_fps", MAX_FPS_HARD );
-@@ -597,6 +608,97 @@ static qboolean SV_IsSimulating( void )
+@@ -597,6 +608,102 @@ static qboolean SV_IsSimulating( void )
  	return false;
  }
  
@@ -4070,7 +4070,12 @@ index 985e438..1b28fef 100644
 +		return -1;
 +	rp_slow = RP_Load( );
 +	if( rp_slow && sv.time_residual < 2.0 * fps )
++	{
++		void RP_ThinksBetween( void );
++
++		RP_ThinksBetween( ); // R440: the next tick's monster thinks begun in the frame between
 +		return 0; // R438: under load a tick waits for two ticks' time
++	}
 +	if( sv.time_residual >= fps )
 +	{
 +		// one tick owed: the tick as ever (the rest stays owed);
@@ -4098,7 +4103,7 @@ index 985e438..1b28fef 100644
  /*
  =================
  SV_RunGameFrame
-@@ -614,6 +716,14 @@ static qboolean SV_RunGameFrame( void )
+@@ -614,6 +721,14 @@ static qboolean SV_RunGameFrame( void )
  		double		fps = (1.0 / (double)( sv_fps.value - 0.01f )); // FP issues
  		int		numFrames = 0;
  
@@ -4113,7 +4118,7 @@ index 985e438..1b28fef 100644
  		while( sv.time_residual >= fps )
  		{
  			sv.frametime = fps;
-@@ -955,6 +1065,7 @@ void SV_Init( void )
+@@ -955,6 +1070,7 @@ void SV_Init( void )
  	Cvar_RegisterVariable( &sv_hostmap );
  	Cvar_DirectSet( &sv_hostmap, GI->startmap );
  	Cvar_RegisterVariable( &sv_password );
@@ -4122,10 +4127,10 @@ index 985e438..1b28fef 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..79a71eb 100644
+index bfd679b..5d6d3ae 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,240 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,244 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -4184,6 +4189,7 @@ index bfd679b..79a71eb 100644
 +   owner's yes, 2026-11-28: a crowd's monsters think later while the
 +   frames are under 19 a second; -rpthinkfull: the whole budget always) */
 +static uint32_t rp_think_stop_us = RP_THINK_BUDGET_US, rp_think_halved;
++static uint32_t rp_think_between[2]; /* R440: thinks made between ticks, the frames that made any */
 +static uint16_t rp_think_mon[RP_THINK_DUE_MOST];
 +static int      rp_think_mon_n, rp_think_mon_edicts;
 +
@@ -4226,9 +4232,9 @@ index bfd679b..79a71eb 100644
 +	rp_think_us = 0;
 +	if( ++frames % rp_think_say == 0 && ( rp_think_late_count != said_late || rp_think_worst_us > rp_think_budget_us ))
 +	{
-+		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame; R435 ticks so far: %u of the tick's length, %u longer (two or more owed); R438 under load: %u ticks at 10 a second, %u with half the thinks' budget\n",
++		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame; R435 ticks so far: %u of the tick's length, %u longer (two or more owed); R438 under load: %u ticks at 10 a second, %u with half the thinks' budget; R440: %u thinks in %u frames between ticks\n",
 +			rp_think_late_count, rp_think_budget_us / 1000u, rp_think_frames_over, rp_think_worst_us / 1000u,
-+			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns, rp_tick_n[0], rp_tick_n[1], rp_tick_n[2], rp_think_halved );
++			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns, rp_tick_n[0], rp_tick_n[1], rp_tick_n[2], rp_think_halved, rp_think_between[0], rp_think_between[1] );
 +		said_late = rp_think_late_count;
 +		rp_think_worst_us = 0;
 +		rp_think_one_us = 0;
@@ -4240,8 +4246,11 @@ index bfd679b..79a71eb 100644
 +	{
 +		static int full = -1;
 +
++		// R440 (run 438a, the owner: "the monster movements didnt look as
++		// smooth"; 17,470 thinks put off where 435a had 2,645, waits up to
++		// 43 ticks): the half budget is off; -rpthinkhalf: R438's way
 +		if( full < 0 )
-+			full = Sys_CheckParm( "-rpthinkfull" ) ? 1 : 0;
++			full = Sys_CheckParm( "-rpthinkhalf" ) ? 0 : 1;
 +		rp_think_stop_us = rp_think_budget_us;
 +		if( rp_load && !full )
 +		{
@@ -4366,7 +4375,62 @@ index bfd679b..79a71eb 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1986,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -246,6 +482,54 @@ static qboolean SV_RunThink( edict_t *ent )
+ 	return !ent->free;
+ }
+ 
++#if XASH_RETROPANE
++/* R440 (run 438a: under load the tick came 10 times a second with half the
++   budget, a quarter of the thinking time a second run 435a had; 17,470
++   thinks put off against 2,645, a monster waiting up to 43 ticks: it stood,
++   then made its ground up in one step, and the owner saw it). Under load a
++   frame without a tick begins the next tick's monster thinks: the same
++   thinks at the same game time the tick would give them (sv.time is the
++   next tick's already), the oldest-due first within the same budget, a
++   frame earlier on the clock. The tick then finds them done. So a crowd's
++   thinking is spread over every frame, not held to the frames with a tick:
++   as much thinking a second as before R438, and no frame carries a tick
++   and all its thinks. Vendor: every think inside the tick. -rpnobetween:
++   that way. */
++void RP_ThinksBetween( void )
++{
++	static int off = -1;
++	uint32_t   made = 0;
++
++	if( off < 0 )
++		off = Sys_CheckParm( "-rpnobetween" ) ? 1 : 0;
++	if( off || !RP_ThinkBudgetOn( ))
++		return;
++	RP_ThinkFrame( );
++	if( !rp_think_due )
++		return;
++	svgame.globals->time = sv.time;
++	for( int k = 0; k < rp_think_mon_n; k++ )
++	{
++		const int i = rp_think_mon[k];
++		edict_t  *e = SV_EdictNum( i );
++
++		if( i >= svgame.numEntities || e->free || !e->pvPrivateData || !FBitSet( e->v.flags, FL_MONSTER ) || FBitSet( e->v.flags, FL_KILLME|FL_CLIENT ))
++			continue;
++		if( e->v.nextthink > 0.0f && e->v.nextthink <= ( sv.time + sv.frametime ))
++		{
++			const float was = e->v.nextthink;
++
++			SV_RunThink( e );
++			if( e->free || e->v.nextthink != was )
++				made++;
++		}
++	}
++	rp_think_between[0] += made;
++	if( made )
++		rp_think_between[1]++;
++}
++#endif
++
+ /*
+ =============
+ SV_PlayerRunThink
+@@ -1754,20 +2038,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4408,7 +4472,7 @@ index bfd679b..79a71eb 100644
  	}
  }
  
-@@ -1779,6 +2029,14 @@ SV_Physics
+@@ -1779,6 +2081,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4423,7 +4487,7 @@ index bfd679b..79a71eb 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +2049,25 @@ void SV_Physics( void )
+@@ -1791,6 +2101,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  
