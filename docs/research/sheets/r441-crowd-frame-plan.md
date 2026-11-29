@@ -176,3 +176,53 @@ item.
 
 Kit 441a: pieces A and E on kit 440a. Expected: about 1 ms of a fight's
 frame from A. Not run on the X51v.
+
+## Sound, read against the records before any design (2026-11-29, the owner: "Yes, sound next")
+
+**The chain is done already.** R360 (r360-sound-chain-and-corners.md,
+2026-11-23): the speaker filter, limiter and dither fused into one pass,
+bit for bit the old samples over 40,000 test blocks, 176 to 135 cycles a
+sound frame on the X51v (runs 341a-d); the paint buffer's clear and the
+half-step resampler after it (steps 6 and 7); kit 99 put the mixer on
+iWMMXt; 22,050 Hz mixing lost twice. Run 440a's own line: 315 cycles a
+sound frame for the mixer's wakes whole, which at 44,100 frames a second
+is **2.2% of the processor: about 1.3 ms of a 60 ms frame**, with the
+engine's mixing about 1.1 ms more. "Sound is about 5 ms" above was
+wrong: it took the samples' word for it.
+
+**What the two measures disagree on, and that is the finding:**
+
+- The mixer's cycle counter: 2.2% for all its wakes.
+- The samples: 6.7% of the slow frames in the clock read and the sound
+  calls (`rp_time_us` 4.1%, `rp_snd_write` 2.3%, `rp_snd_played` 0.3%).
+- And the slow frames are short of samples: 958 frames of 60 ms are
+  57,480 ms, and they hold 53,444 samples (one a millisecond). **About
+  4,000 ms, 7%, were spent with interrupts masked for longer than a
+  millisecond**, where the sampler's tick waits and a second one is lost.
+
+So up to about 11% of a slow frame (6 to 7 ms) is inside calls that mask
+interrupts, and the mixer accounts for about 2%. What else runs masked
+inside the clock read: the pad. `drivers/tsc2046`: a stylus reading is
+about 105 conversions clocked out by the processor waiting on each,
+**about 2 ms**, and `ports/sys/src/input.rs` reads it at the game's
+clock reads, at most every 4 ms, while the screen is touched. The
+owner's controls fire by touch. The scripted fights never touch the
+screen: the same room scripted ran 28.9 fps (run 347a) where the played
+runs make 21 to 26.
+
+Not proven: the emulator's pad answers at once (9 ms a minute), and run
+440a has no line that times the pad. **Kit 441a's new line does exactly
+that** (`clock (the last 60 s): ... the pad N ms`): one played run says
+whether the pad is 0.2% or 10% of the fight.
+
+**If it is the pad (a design, not built):** Windows Mobile's driver and
+ours both clock every conversion with the processor waiting. The
+settling is time, not work: the chip's drivers stay on between
+conversions while its converter is left on, so a reading can be spread
+over three clock reads (turn X on and return; later average 8
+conversions of X and turn Y on; later Y, then the pressure): about 0.3
+ms of the processor a reading in place of 2 ms, the same averaged values.
+Whether the drivers do stay on between conversions is the chip's
+datasheet to confirm and the X51v's to show (the settle curve the driver
+already records), before any of it is built. It is also R355's subject
+(the stylus look).
