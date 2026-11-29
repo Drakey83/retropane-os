@@ -785,6 +785,31 @@ index b428096..ebbd893 100644
  		VGui_Paint();
  	}
  
+diff --git a/engine/client/console.c b/engine/client/console.c
+index c7b35c5..8555e48 100644
+--- a/engine/client/console.c
++++ b/engine/client/console.c
+@@ -2218,7 +2218,19 @@ static void Con_DrawNotify( void )
+ 
+ 	int x = con.curFont->charWidths[' ']; // offset one space at left screen side
+ 
+-	if( host.allow_console && !Con_BackgroundMapActive( ))
++#if XASH_RETROPANE
++	/* R441 (run 440a: 75 to 253 2D quads a frame where the HUD is about
++	   40: the run's own log lines, a quad a character, about 1 to 1.5 ms
++	   of a fight's frame): in free play (-rpplay) the log goes to the
++	   card as ever and is not drawn over the game; -rpnotify draws it. */
++	static int rp_quiet = -1;
++
++	if( rp_quiet < 0 )
++		rp_quiet = Sys_CheckParm( "-rpplay" ) && !Sys_CheckParm( "-rpnotify" );
++#else
++	enum { rp_quiet = 0 };
++#endif
++	if( host.allow_console && !rp_quiet && !Con_BackgroundMapActive( ))
+ 	{
+ 		for( int i = Q_max( 0, CON_LINES_COUNT - con.num_times ); i < CON_LINES_COUNT; i++ )
+ 		{
 diff --git a/engine/client/dll_int/cl_pmove.c b/engine/client/dll_int/cl_pmove.c
 index 9ca1f79..eaf289e 100644
 --- a/engine/client/dll_int/cl_pmove.c

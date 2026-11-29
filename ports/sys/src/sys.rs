@@ -103,6 +103,12 @@ struct SoundMeter {
     us: u64,
     calls: u32,
     since_us: Option<u64>,
+    /// R441: what the clock read's pumps took, in microseconds: the
+    /// mixer's wake, the pad's reading, the screen's pump, the card's turn
+    /// (run 440a: `rp_time_us` 4.1% of a slow frame for 28 reads, and the
+    /// samples do not say which pump).
+    pumps_us: [u64; 4],
+    reads: u32,
 }
 
 /// How an image hears what looking a path up cost (a game asks for
@@ -219,6 +225,13 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
         }
     }
 
+    /// R441: adds the time since `at` to pump `which`; the time now.
+    fn pump_took(&mut self, which: usize, at: u64) -> u64 {
+        let now = self.clock.at((self.ticks)());
+        self.meter.pumps_us[which] += now.saturating_sub(at);
+        now
+    }
+
     /// Counts a sound call that started at `t0` (microseconds) and, once
     /// a minute, says what they took and the mixer's counts.
     fn metered(&mut self, t0: u64) {
@@ -237,6 +250,16 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
                 m.calls,
                 m.us * 100 / span.max(1),
                 m.us * 1000 / span.max(1) % 10
+            );
+            let _ = writeln!(
+                Line(&mut self.console),
+                "clock (the last {} s): R441 {} reads with their pumps: the mixer's wake {} ms, the pad {} ms, the screen {} ms, the card's turn {} ms",
+                span / 1_000_000,
+                m.reads,
+                m.pumps_us[0] / 1_000,
+                m.pumps_us[1] / 1_000,
+                m.pumps_us[2] / 1_000,
+                m.pumps_us[3] / 1_000
             );
             if let Some(v) = self.sound.as_mut() {
                 v.report(&mut Line(&mut self.console));
@@ -585,14 +608,20 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
 
     fn now_us(&mut self) -> u64 {
         let us = self.clock.at((self.ticks)());
+        // R441: each pump timed (a clock read between them: the timer's
+        // register, no pump), said in the sound's minute line.
+        let mut at = us;
+        self.meter.reads += 1;
         // A game reads the clock every frame: the mixer's wake, if due.
         if let Some(v) = self.sound.as_mut() {
             v.pump((us / 1_000) as u32);
         }
+        at = self.pump_took(0, at);
         // And the pad's reading, so a press between two polls is kept.
         if let Some(i) = self.input.as_mut() {
             i.pump(us);
         }
+        at = self.pump_took(1, at);
         // And the screen's: a frame fed by DMA has its render started as
         // soon as the chip has taken it (ref-rp.md step 4f). R360 after run
         // 338a: at most every SCREEN_PUMP_US (each pump reads the 2700G's
@@ -612,6 +641,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
             g.pump();
             self.screen_idle = g.idle();
         }
+        at = self.pump_took(2, at);
         // And the card's turn (R431): at most every UPKEEP_US, so a frame
         // has one (a game reads its clock many times a frame, whether or
         // not it draws through the chip).
@@ -620,6 +650,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         {
             self.upkeep_at = us;
             upkeep(self.files.device(), false);
+            self.pump_took(3, at);
         }
         us
     }

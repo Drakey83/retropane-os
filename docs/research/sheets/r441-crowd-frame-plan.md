@@ -145,3 +145,34 @@ design found so far takes it to 33 ms in this fight with the look kept.
 That is a finding, not a limit proven: what has not been looked at is
 the game's own load in this room (16 to 24 monsters thinking and drawn
 at once), which no cut here changes.
+
+## The five pieces, each read before it was built (2026-11-29, the owner: "Yes, build them")
+
+| # | Piece | What the code and the records say | Built? |
+|---|---|---|---|
+| A | The run's log lines off the screen in play | `Con_DrawNotify` draws the last lines of the log over the game, a quad a character. In free play (`-rpplay`) they are not drawn; the log goes to the card as ever; `-rpnotify` draws them | **yes** |
+| E | The clock's pumps timed | each pump's time in the sound's minute line (`clock (the last 60 s): R441 ...`) | **yes** |
+| D | A dynamic light keeps its marks | `R_MarkLights` is optimised already (kit 61: the foot once a plane; kit 66: the children asked for; R360: the face test in integers). A fight's lights are new or moving every frame (muzzle flashes, the slaves' beams, the flashlight with the view), so kept marks would seldom be used | no |
+| B | A model's light set-up in integers | `R_StudioSetupLighting` is nine multiplies a bone turning the light into the bone's space, read afterwards by the integer lighting; `R_LightLambert` was cut in kit 114. What is left is making it only for bones a lit normal uses: about 0.2 ms, with every reader of the bones' light vectors to guard | no (small, not safe as a rider) |
+| C | The hull check's float ends | the floats left in `RP_HullCheckQ` are the crossing's fraction and mid point (R358, kit 109): they are what makes the trace the same bit for bit as the engine's. In integers the game's moves would differ | no (not exact) |
+
+**The emulator (the played kit, 75 s):** the game's 2D quads 60 a frame
+with the log off the screen (run 440a on the X51v: 75 to 253). The new
+line: 3,893 clock reads a minute; **the mixer's wake 680 ms, the pad 9
+ms, the screen 13 ms, the card's turn 1 ms** (the emulator's times, the
+PC's: the shares are what count). So `rp_time_us`'s 2.8 ms a frame is
+the OS mixer waking inside the clock read, not the chip's or the pad's
+polling: R437's pacing of the screen's pump had nothing to gain, which
+is what run 438a and 440a showed.
+
+**What this means:** sound is larger than the table at the top says:
+the mixer's wakes in the clock read (2.8 ms), the write to it (1.4 ms)
+and the engine's own mixing (1.1 ms) are about 5 ms of a 60 ms crowd
+frame. The OS mixer runs on iWMMXt already (kit 99); what its wake costs
+by part is in the log's `sound:` lines (run 440a: 315 cycles a sound
+frame, 137 of them the speaker filter, limiter and dither). That chain
+is the largest single piece found today, and it is ROADMAP 7g1's open
+item.
+
+Kit 441a: pieces A and E on kit 440a. Expected: about 1 ms of a fight's
+frame from A. Not run on the X51v.
