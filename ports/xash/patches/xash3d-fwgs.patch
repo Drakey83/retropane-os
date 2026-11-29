@@ -3959,7 +3959,7 @@ index 3df187a..b9f6aa3 100644
  }
  
 diff --git a/engine/server/sv_main.c b/engine/server/sv_main.c
-index 985e438..c0fac94 100644
+index 985e438..1b28fef 100644
 --- a/engine/server/sv_main.c
 +++ b/engine/server/sv_main.c
 @@ -19,6 +19,10 @@ GNU General Public License for more details.
@@ -4000,7 +4000,7 @@ index 985e438..c0fac94 100644
  
  		if( sv_fps.value > MAX_FPS_HARD )
  			Cvar_SetValue( "sv_fps", MAX_FPS_HARD );
-@@ -597,6 +608,51 @@ static qboolean SV_IsSimulating( void )
+@@ -597,6 +608,97 @@ static qboolean SV_IsSimulating( void )
  	return false;
  }
  
@@ -4016,17 +4016,61 @@ index 985e438..c0fac94 100644
 +   physics takes the frame's time), 0.1 s at most as the engine's
 +   own frames are. At 20 frames a second and more nothing changes:
 +   the owner's 20 Hz. -rpcatchup: the fixed ticks, as before. */
-+unsigned int rp_tick_n[2]; // ticks of the tick's own length, longer ones (sv_phys.c's report)
++unsigned int rp_tick_n[3]; // ticks of the tick's own length, longer ones, ticks made under load (sv_phys.c's report)
++
++/* R438 (the owner's yes, 2026-11-28, to three trade-offs for the crowd:
++   run 435a's crowd frame is 64 ms and the goal 33 to 50). "Under load":
++   the frame's time, averaged over about eight frames, past 52 ms (under
++   19 frames a second); over when it is back under 42 ms (the band is
++   wider than what the load's rules save, so they do not switch each
++   other off and on). Under load the server ticks 10 times a second, not
++   20 (a tick waits for two ticks' time and takes 0.1 s: the same game
++   time, half the passes over the entities), and the monsters' thinks
++   have half their budget a tick (sv_phys.c). What it costs: a monster's
++   move or hit shows up to 0.1 s later; a frame with a tick is longer
++   than one without. The player's own moves and shots are worked every
++   frame as ever (they are not the tick's). Every networked engine keeps
++   its tick rate whatever the frame costs (many clients share it); ours
++   is one player, and a tick the frame cannot afford is a frame lost.
++   -rpnoload: none of it; -rptick20: the 20 ticks kept; -rpload: always
++   under load (the emulator's processor never is). */
++int rp_load;
++
++__attribute__(( noinline )) static int RP_Load( void )
++{
++	static int   mode = -1, tick20;
++	static float avg_ms = 25.0f;
++
++	if( mode < 0 )
++	{
++		mode = Sys_CheckParm( "-rpnoload" ) ? 0 : Sys_CheckParm( "-rpload" ) ? 2 : 1;
++		tick20 = Sys_CheckParm( "-rptick20" ) ? 1 : 0;
++	}
++	avg_ms += ((float)( host.realframetime * 1000.0 ) - avg_ms ) * 0.125f;
++	if( mode == 1 )
++	{
++		if( avg_ms > 52.0f )
++			rp_load = 1;
++		else if( avg_ms < 42.0f )
++			rp_load = 0;
++	}
++	else rp_load = mode == 2;
++	return rp_load && !tick20;
++}
 +
 +// (not inlined: Host_ServerFrame is on the SRAM's hot list)
 +__attribute__(( noinline )) static int RP_OneTick( double fps )
 +{
 +	static int rp_catchup = -1;
++	int        rp_slow;
 +
 +	if( rp_catchup < 0 )
 +		rp_catchup = Sys_CheckParm( "-rpcatchup" ) ? 1 : 0;
 +	if( rp_catchup )
 +		return -1;
++	rp_slow = RP_Load( );
++	if( rp_slow && sv.time_residual < 2.0 * fps )
++		return 0; // R438: under load a tick waits for two ticks' time
 +	if( sv.time_residual >= fps )
 +	{
 +		// one tick owed: the tick as ever (the rest stays owed);
@@ -4043,6 +4087,8 @@ index 985e438..c0fac94 100644
 +			sv.time_residual = 0.1; // (slower than 10 frames a second: the game slows, as the engine's own frame time does)
 +		sv.time += dt;
 +		rp_tick_n[dt > fps ? 1 : 0]++;
++		if( rp_slow )
++			rp_tick_n[2]++;
 +		return 1;
 +	}
 +	return 0;
@@ -4052,7 +4098,7 @@ index 985e438..c0fac94 100644
  /*
  =================
  SV_RunGameFrame
-@@ -614,6 +670,14 @@ static qboolean SV_RunGameFrame( void )
+@@ -614,6 +716,14 @@ static qboolean SV_RunGameFrame( void )
  		double		fps = (1.0 / (double)( sv_fps.value - 0.01f )); // FP issues
  		int		numFrames = 0;
  
@@ -4067,7 +4113,7 @@ index 985e438..c0fac94 100644
  		while( sv.time_residual >= fps )
  		{
  			sv.frametime = fps;
-@@ -955,6 +1019,7 @@ void SV_Init( void )
+@@ -955,6 +1065,7 @@ void SV_Init( void )
  	Cvar_RegisterVariable( &sv_hostmap );
  	Cvar_DirectSet( &sv_hostmap, GI->startmap );
  	Cvar_RegisterVariable( &sv_password );
@@ -4076,10 +4122,10 @@ index 985e438..c0fac94 100644
  	Cvar_RegisterVariable( &sv_nat );
  	Cvar_RegisterVariable( &violence_ablood );
 diff --git a/engine/server/sv_phys.c b/engine/server/sv_phys.c
-index bfd679b..11608c9 100644
+index bfd679b..79a71eb 100644
 --- a/engine/server/sv_phys.c
 +++ b/engine/server/sv_phys.c
-@@ -232,8 +232,223 @@ in a frame.  Not used for pushmove objects, because they must be exact.
+@@ -232,8 +232,240 @@ in a frame.  Not used for pushmove objects, because they must be exact.
  Returns false if the entity removed itself.
  =============
  */
@@ -4132,7 +4178,12 @@ index bfd679b..11608c9 100644
 +static char     rp_think_one_name[32];
 +static uint32_t rp_think_budget_us = RP_THINK_BUDGET_US, rp_think_say = 500u; /* -rpthinkus N: a test's budget */
 +static byte     rp_think_late[4096], rp_think_turn[4096];
-+extern unsigned int rp_tick_n[2]; /* R435: ticks of 50 ms, ticks that took all the time owed (sv_main.c) */
++extern unsigned int rp_tick_n[3]; /* R435: ticks of 50 ms, ticks that took all the time owed; R438: ticks under load (sv_main.c) */
++extern int      rp_load;          /* R438: the frames are slow (sv_main.c) */
++/* R438: this tick's budget: the budget, or half of it under load (the
++   owner's yes, 2026-11-28: a crowd's monsters think later while the
++   frames are under 19 a second; -rpthinkfull: the whole budget always) */
++static uint32_t rp_think_stop_us = RP_THINK_BUDGET_US, rp_think_halved;
 +static uint16_t rp_think_mon[RP_THINK_DUE_MOST];
 +static int      rp_think_mon_n, rp_think_mon_edicts;
 +
@@ -4175,9 +4226,9 @@ index bfd679b..11608c9 100644
 +	rp_think_us = 0;
 +	if( ++frames % rp_think_say == 0 && ( rp_think_late_count != said_late || rp_think_worst_us > rp_think_budget_us ))
 +	{
-+		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame; R435 ticks so far: %u of the tick's length, %u longer (two or more owed)\n",
++		Con_Printf( "rp-think: R433 the monsters' thinks: %u put off a frame so far (budget %u ms a frame, the oldest first), %u frames over it, the most in one frame %u ms; the longest one think %u us (%s), the longest wait %u frames; a think %u us on average, %u due and %u turns in this frame; R435 ticks so far: %u of the tick's length, %u longer (two or more owed); R438 under load: %u ticks at 10 a second, %u with half the thinks' budget\n",
 +			rp_think_late_count, rp_think_budget_us / 1000u, rp_think_frames_over, rp_think_worst_us / 1000u,
-+			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns, rp_tick_n[0], rp_tick_n[1] );
++			rp_think_one_us, rp_think_one_name, rp_think_wait_most, rp_think_avg_us, rp_think_due, rp_think_turns, rp_tick_n[0], rp_tick_n[1], rp_tick_n[2], rp_think_halved );
 +		said_late = rp_think_late_count;
 +		rp_think_worst_us = 0;
 +		rp_think_one_us = 0;
@@ -4186,6 +4237,18 @@ index bfd679b..11608c9 100644
 +	}
 +	if( !RP_ThinkBudgetOn( ))
 +		return;
++	{
++		static int full = -1;
++
++		if( full < 0 )
++			full = Sys_CheckParm( "-rpthinkfull" ) ? 1 : 0;
++		rp_think_stop_us = rp_think_budget_us;
++		if( rp_load && !full )
++		{
++			rp_think_stop_us = rp_think_budget_us / 2u;
++			rp_think_halved++;
++		}
++	}
 +	memset( rp_think_turn, 0, sizeof( rp_think_turn ));
 +	/* the monsters, listed again every 16 frames (run 433a: this pass over
 +	   every edict was 1.1% of the slow frames; the edicts are large and the
@@ -4213,7 +4276,7 @@ index bfd679b..11608c9 100644
 +		if( e->v.nextthink > 0.0f && e->v.nextthink <= ( sv.time + sv.frametime ))
 +			due[n++] = (uint16_t)i;
 +	}
-+	turns = (int)( rp_think_budget_us / ( rp_think_avg_us < 50u ? 50u : rp_think_avg_us ));
++	turns = (int)( rp_think_stop_us / ( rp_think_avg_us < 50u ? 50u : rp_think_avg_us ));
 +	if( turns < 1 )
 +		turns = 1;
 +	if( turns > RP_THINK_TURNS_MOST )
@@ -4279,7 +4342,7 @@ index bfd679b..11608c9 100644
 +			// up to twice: the turns are counted by the average think, 0.06
 +			// to 0.66 ms, and a few thinks of 10 ms are far from it): the
 +			// oldest-due stop at the budget itself, the others at half of it
-+			if( rp_think_us > ( rp_think_turn[idx] ? rp_think_budget_us : rp_think_budget_us / 2u ))
++			if( rp_think_us > ( rp_think_turn[idx] ? rp_think_stop_us : rp_think_stop_us / 2u ))
 +			{
 +				if( rp_think_late[idx] < 255 )
 +					rp_think_late[idx]++;
@@ -4303,7 +4366,7 @@ index bfd679b..11608c9 100644
  	if( !FBitSet( ent->v.flags, FL_KILLME ))
  	{
  		if( !SV_TryThink( ent, sv.frametime, sv.time ))
-@@ -1754,20 +1969,38 @@ static void SV_Physics_Entity( edict_t *ent )
+@@ -1754,20 +1986,38 @@ static void SV_Physics_Entity( edict_t *ent )
  static void SV_RunLightStyles( void )
  {
  	// run lightstyles animation
@@ -4345,7 +4408,7 @@ index bfd679b..11608c9 100644
  	}
  }
  
-@@ -1779,6 +2012,14 @@ SV_Physics
+@@ -1779,6 +2029,14 @@ SV_Physics
  */
  void SV_Physics( void )
  {
@@ -4360,7 +4423,7 @@ index bfd679b..11608c9 100644
  	SV_CheckAllEnts ();
  
  	svgame.globals->time = sv.time;
-@@ -1791,6 +2032,25 @@ void SV_Physics( void )
+@@ -1791,6 +2049,25 @@ void SV_Physics( void )
  	{
  		edict_t *ent = SV_EdictNum( i );
  

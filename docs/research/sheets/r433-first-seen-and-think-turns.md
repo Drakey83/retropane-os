@@ -381,3 +381,33 @@ about 9 ms with their bones about 5 ms more, sound about 3 ms, the rest
 in small parts. No no-cost change found reaches the goal; the ones that
 could each trade something and are the owner's to rule on (the reminders,
 R438).
+
+## R438: three trade-offs under load (the owner's yes, 2026-11-28, no device run yet)
+
+The owner was shown the three with their costs and answered "Yes, build
+all three". ADR-0039. They act only while the frames are slow, and each
+has its own way back.
+
+| What | When | Ours | Cost (agreed) | Way back |
+|---|---|---|---|---|
+| The server's tick 10 times a second, not 20 | the frame's time, averaged over about eight frames, past 52 ms (under 19 fps); over when back under 42 ms | a tick waits for two ticks' time and takes 0.1 s: the same game time, half the passes over the entities (`sv_main.c` `RP_Load`, `RP_OneTick`) | a monster's move or hit shows up to 0.1 s later; a frame with a tick is longer than one without | `-rptick20` |
+| The monsters' thinks: half the budget a tick (5 ms) | the same | the oldest-due think first, as R433 (`sv_phys.c` `rp_think_stop_us`) | monsters react later in a crowd | `-rpthinkfull` |
+| A monster's pose every other frame | the client's frame time, averaged, past 36 ms (under 28 fps); over under 30 ms | the bones' own matrices kept an entity (32 monsters, 64 bones, 96 KiB) and joined onto this frame's place and turn: the monster moves and turns every frame, its limbs step at half the frame rate; half the monsters on even frames, half on odd; a new sequence at once (`StudioModelRenderer.cpp` `RP_Pose`) | animation at half the frame rate | `-rpbonesfull` |
+
+`-rpnoload` turns all three off; `-rpload` holds them on (the emulator's
+processor is never slow).
+
+**Others:** networked engines keep their tick whatever a frame costs
+(many clients share one server); ours is one player on one machine. The
+player's own moves and shots are not the tick's and are worked every
+frame as ever. Today's engines update far or crowded characters'
+animation at a lower rate (Unreal's update rate optimisation), with the
+root motion kept every frame: the same idea, by load here, not distance.
+
+**Expected, not measured:** about 7 ms, up to 3 ms (less than the 5 ms
+said for it alone: at 10 ticks a second the thinks' budget is already
+spent half as often) and about 3 ms of a crowd frame: with R437 about
+64 ms to 44-47 ms (21-23 fps) in the heaviest crowd. Still short of 33
+ms there. The played run reads: the frames over 50 ms, `rp-think`'s
+"R438 under load" counts and its longest wait, `rp-bones: R438`, and
+the owner's eye on the monsters' animation and reactions.

@@ -1,8 +1,106 @@
 diff --git a/cl_dll/StudioModelRenderer.cpp b/cl_dll/StudioModelRenderer.cpp
-index 97ac1fb..7f658ca 100644
+index 97ac1fb..9b9f072 100644
 --- a/cl_dll/StudioModelRenderer.cpp
 +++ b/cl_dll/StudioModelRenderer.cpp
-@@ -810,6 +810,56 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -770,6 +770,97 @@ float CStudioModelRenderer::StudioEstimateFrame( mstudioseqdesc_t *pseqdesc )
+ 	return f;
+ }
+ 
++#if XASH_RETROPANE
++// R438 (the owner's yes, 2026-11-28: run 435a's crowd frame is 64 ms, the
++// client's bone work about 5 ms of it). While the frames are slow (their
++// time, averaged, past 36 ms; over under 30 ms: the goal's 30 a second) a
++// monster's pose is worked every other frame: its bones' own matrices
++// (the animation's, before the monster's place and turn are joined on)
++// are kept, and on the frame between they are joined onto this frame's
++// place and turn. So the monster moves and turns every frame as ever; its
++// limbs step at half the frame rate. Half the monsters are worked on even
++// frames and half on odd ones (by entity number), so no frame carries
++// them all. A new sequence is worked at once, and so is a second draw of
++// the same entity in a frame (the same pose: exact). Not for the player,
++// the weapon in the hands, temporary entities or models over 64 bones.
++// Vendor: every bone of every model every frame. -rpbonesfull or
++// -rpnoload: that way; -rpload: always on (the emulator is never slow).
++enum { RP_POSE_SLOTS = 32, RP_POSE_BONES = 64 };
++struct rp_pose_t
++{
++	int            ent, frame, seq, numbones;
++	const model_t *mdl;
++	float          bm[RP_POSE_BONES][3][4];
++};
++static rp_pose_t rp_pose[RP_POSE_SLOTS];
++
++// The entity's kept matrices (to read on a hit, to fill otherwise), or
++// NULL when its pose is worked as ever. (Not inlined: StudioSetupBones is
++// on the SRAM's hot list.)
++__attribute__(( noinline )) static float ( *RP_Pose( const cl_entity_t *e, const model_t *mdl, int numbones, int frame, float dt, int *hit ))[3][4]
++{
++	static int      mode = -1, on, last_frame = -1;
++	static float    avg_ms = 20.0f;
++	static unsigned kept_n, worked_n;
++	rp_pose_t      *s = NULL, *old = &rp_pose[0];
++
++	*hit = 0;
++	if( mode < 0 )
++		mode = ( gEngfuncs.CheckParm( "-rpnoload", NULL ) || gEngfuncs.CheckParm( "-rpbonesfull", NULL )) ? 0
++			: gEngfuncs.CheckParm( "-rpload", NULL ) ? 2 : 1;
++	if( !mode )
++		return NULL;
++	if( frame != last_frame )
++	{
++		last_frame = frame;
++		avg_ms += ( dt * 1000.0f - avg_ms ) * 0.125f;
++		if( mode == 2 || avg_ms > 36.0f )
++			on = 1;
++		else if( avg_ms < 30.0f )
++			on = 0;
++		if(( frame & ( mode == 2 ? 127 : 2047 )) == 0 && kept_n + worked_n )
++		{
++			gEngfuncs.Con_Printf( "rp-bones: R438 the monsters' poses while the frames are slow: %u kept from the frame before, %u worked\n", kept_n, worked_n );
++			kept_n = worked_n = 0;
++		}
++	}
++	if( !on || e->index <= gEngfuncs.GetMaxClients() || e->player || numbones > RP_POSE_BONES || e == gEngfuncs.GetViewModel())
++		return NULL;
++	for( int i = 0; i < RP_POSE_SLOTS; i++ )
++	{
++		if( rp_pose[i].ent == e->index )
++		{
++			s = &rp_pose[i];
++			break;
++		}
++		if( rp_pose[i].frame < old->frame )
++			old = &rp_pose[i];
++	}
++	if( s && s->mdl == mdl && s->numbones == numbones && s->seq == e->curstate.sequence
++		&& ( s->frame == frame || ( frame - s->frame == 1 && (( frame + e->index ) & 1 ))))
++	{
++		kept_n++;
++		*hit = 1;
++		return s->bm;
++	}
++	if( !s )
++	{
++		// a slot in use this frame or the last stays (more monsters in
++		// sight than slots: the others are worked as ever)
++		if( old->ent && frame - old->frame >= 0 && frame - old->frame <= 1 )
++			return NULL;
++		s = old;
++	}
++	s->ent = e->index;
++	s->frame = frame;
++	s->seq = e->curstate.sequence;
++	s->numbones = numbones;
++	s->mdl = mdl;
++	worked_n++;
++	return s->bm;
++}
++#endif
++
+ /*
+ ====================
+ StudioSetupBones
+@@ -810,6 +901,63 @@ void CStudioModelRenderer::StudioSetupBones( void )
  		//Con_DPrintf( "%f %f\n", m_pCurrentEntity->prevframe, f );
  	}
  
@@ -51,15 +149,22 @@ index 97ac1fb..7f658ca 100644
 +			&& rp_slot->numbones == m_pStudioHeader->numbones && !memcmp( &rp_slot->f, &f, sizeof( f ))
 +			&& !strncmp( rp_slot->name, m_pRenderModel->name, sizeof( rp_slot->name )); // R352: the same model, not only the same slot
 +	}
++	// R438: a monster's pose kept from the frame before (RP_Pose above)
++	float ( *rp_bm )[3][4] = rp_slot ? rp_slot->bm : NULL;
++	if( !rp_slot )
++		rp_bm = RP_Pose( m_pCurrentEntity, m_pRenderModel, m_pStudioHeader->numbones, m_nFrameCount, (float)( m_clTime - m_clOldTime ), &rp_hit );
 +	if( rp_hit )
-+		m_pCurrentEntity->latched.prevframe = f; // as the no-interpolation branch below
++	{
++		if( !rp_interp )
++			m_pCurrentEntity->latched.prevframe = f; // as the no-interpolation branch below
++	}
 +	else
 +	{
 +#endif
  	panim = StudioGetAnim( m_pRenderModel, pseqdesc );
  	StudioCalcRotations( pos, q, pseqdesc, panim, f );
  
-@@ -919,19 +969,121 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -919,19 +1067,121 @@ void CStudioModelRenderer::StudioSetupBones( void )
  			memcpy( q[i], q2[i], sizeof(q[i]) );
  		}
  	}
@@ -149,7 +254,7 @@ index 97ac1fb..7f658ca 100644
  	{
 +#if XASH_RETROPANE
 +		if( rp_hit )
-+			memcpy( bonematrix, rp_slot->bm[i], sizeof( bonematrix ));
++			memcpy( bonematrix, rp_bm[i], sizeof( bonematrix ));
 +		else
 +		{
 +#endif
@@ -159,8 +264,8 @@ index 97ac1fb..7f658ca 100644
  		bonematrix[1][3] = pos[i][1];
  		bonematrix[2][3] = pos[i][2];
 +#if XASH_RETROPANE
-+			if( rp_slot )
-+				memcpy( rp_slot->bm[i], bonematrix, sizeof( bonematrix ));
++			if( rp_bm )
++				memcpy( rp_bm[i], bonematrix, sizeof( bonematrix ));
 +		}
 +#endif
 +#if XASH_RETROPANE
@@ -182,7 +287,7 @@ index 97ac1fb..7f658ca 100644
  			{
  				ConcatTransforms( (*m_protationmatrix), bonematrix, (*m_pbonetransform)[i] );
  
-@@ -947,13 +1099,46 @@ void CStudioModelRenderer::StudioSetupBones( void )
+@@ -947,13 +1197,46 @@ void CStudioModelRenderer::StudioSetupBones( void )
  
  			// Apply client-side effects to the transformation matrix
  			StudioFxTransform( m_pCurrentEntity, (*m_pbonetransform)[i] );
