@@ -4295,8 +4295,9 @@ pub(crate) fn variant_images_gpubench(
         // both shapes decode in every code, code 1 truncates and the
         // dithered codes round up at the matrix's thresholds (1792 of the
         // ramp's red), and `0x644` bits 0 and 1 are the two flips that
-        // change the target. Its P2c lines match the device's but the
-        // blends at alpha 255 (the model one step low: emulator.md).
+        // change the target. Its P2c lines are the device's, word for word,
+        // every code (rp-v0.35.1's `mbx-3d-blend255`: alpha 255 weighs 256,
+        // R421).
         (
             "run P2",
             &run_p2,
@@ -4308,7 +4309,14 @@ pub(crate) fn variant_images_gpubench(
                 "    red (5 bits): 0 rounded up, 0 other, 0 of 64 places not a threshold",
                 "    red (5 bits): 1792 rounded up, 0 other, 0 of 64 places not a threshold",
                 "  P2b code 15",
-                "  P2c code 6: as drawn c08040 55c08040 aac08040 ffc08040",
+                "  P2c code 0: as drawn 6208 6208 6208 6208; blended 0 1ca2 3d45 6208; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 1: as drawn c408 c408 c408 c408; blended 0 3942 7aa5 c408; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 2: as drawn c84 5c84 ac84 fc84; blended 0 1321 7752 fc84; alpha field as drawn 0 5 10 15, blended 0 1 7 15",
+                "  P2c code 3: as drawn e208 e208 e208 e208; blended 8000 9ca2 bd45 e208; alpha field as drawn 1 1 1 1, blended 1 1 1 1",
+                "  P2c code 4: as drawn c08040 c08040 c08040 c08040; blended 0 3f2a15 7f552a c08040; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 5: as drawn c08040 c08040 c08040 c08040; blended 0 3f2a15 7f552a c08040; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 6: as drawn c08040 55c08040 aac08040 ffc08040; blended 0 1c3f2a15 707f552a ffc08040; alpha field as drawn 0 85 170 255, blended 0 28 112 255",
+                "  P2c code 7: as drawn c84 5c84 ac84 fc84; blended 0 1321 7752 fc84; alpha field as drawn 0 5 10 15, blended 0 1 7 15",
                 "  P2d: 192 tries, 0 hung, 2 not plain ARGB8888 rows",
                 "P2: 232 tries, 0 hung",
                 "everything given back: true",
