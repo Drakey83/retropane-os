@@ -600,7 +600,10 @@ watching.
   address 0 big-endian with the embedded CPU held (`0x2D8` bit 0), then
   IRQ status `0x4000` means it started; commands through a mailbox in
   chip memory (code, status, parameters), rung by `0x7C` bit 0, done on
-  IRQ status `0x200`, status `1` for success.
+  IRQ status `0x200`, status `1` for success. Every command code named
+  (2026-12-01, Likely: Windows Mobile's driver and acx-mac80211 agree):
+  scan `0x08`, join `0x0B`, receive/send on `0x03`/`0x04`, sleep `0x0F`,
+  wake `0x10`, radio start `0x18`, and the rest in [acx100.md](acx100.md).
   Interrupt lines:
   [interrupts.md](interrupts.md).
 

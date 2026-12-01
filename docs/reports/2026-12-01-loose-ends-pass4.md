@@ -129,3 +129,17 @@ a device image has none of it), light and dark, linked from
 [the sheet](2026-12-01-owner-look-sheet.md): item 8's two places for the
 light-and-dark schedule, item 9's hero with and without an old forecast's
 time.
+
+## Push record (2026-12-01, later): the mock-ups
+
+Both branches moved 49726f0d -> b1e77a04 (the look sheet's mock-ups),
+fast-forwards, never forced; `main` untouched; `cargo xtask ci` passed
+clean on exactly b1e77a04.
+
+## Wi-Fi: every ACX100 command named
+
+Windows Mobile's driver sends each command through its own small
+function; acx-mac80211's list names every code, both agreeing (Likely
+until the X51v answers): [acx100.md](../hw/acx100.md). FCC_TEST (`0x17`)
+is known to both and sent by neither (an earlier note here said Windows
+Mobile sends it: corrected).
