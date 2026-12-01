@@ -163,6 +163,61 @@ pub fn boot_loader_cfdetect(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Wi-Fi's first device step (`rp-wifiprobe`, R444) under the loader:
+/// read only, it logs the power bits as found, the socket-0 timings, and
+/// (the emulator's Wi-Fi being off, as Windows Mobile's is until the user
+/// switches it on) says it leaves the socket untouched, then returns. The
+/// emulator has no ACX100 yet (docs/hw/emulator.md), so the chip's read is
+/// the X51v's to give.
+pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-wifiprobe.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-wifiprobe"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(20),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("wifiprobe: no run log after the image returned")?;
+    for want in [
+        "step 1 of 3: power as found",
+        "  power step 5: CPLD 0x10 bit 0x0008 ",
+        "  GPIO89 (reset) ",
+        "step 2 of 3: socket 0 as found",
+        "  MCMEM0 0x",
+        "step 3 of 3: the chip",
+        "Wi-Fi is off: the socket is not touched",
+        "WIFIPROBE-OK",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("wifiprobe: no {want:?} in the run log:{log}"));
+        }
+    }
+    eprintln!(
+        "    wifi probe OK: read only, every step logged, the socket untouched with Wi-Fi off, back at the loader"
+    );
+    Ok(())
+}
+
 /// The night-light experiment (item 76) under the loader: every step runs
 /// and the channel is put back. The emulator's 2700G applies the graphics
 /// gamma table at scan-out (Windows Mobile's grey ramp at reset, gamma off

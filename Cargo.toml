@@ -55,6 +55,7 @@ members = [
     "boot/screen-measure",
     "boot/refresh",
     "boot/cfdetect",
+    "boot/wifiprobe",
     "boot/tone",
     "boot/crash",
     "boot/hang",

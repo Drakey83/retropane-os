@@ -1,0 +1,20 @@
+[package]
+name = "rp-wifiprobe"
+description = "Wi-Fi's first device step (R444, docs/hw/acx100.md): the ACX100 as Windows Mobile left it, read only: its power bits, the socket-0 timings, the window's first words and the chip ID through the address/data pair"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+
+[lints]
+workspace = true

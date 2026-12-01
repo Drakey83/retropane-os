@@ -14,6 +14,8 @@ use crate::{MBX_REG_OFFSET, MBX_REG_SIZE, MBX_VRAM_SIZE, region};
 static mut MBX_TAKEN: bool = false;
 static mut CPLD_TAKEN: bool = false;
 static mut CF_TAKEN: bool = false;
+/// The Wi-Fi socket's windows handed out ([`take_wifi`]).
+static mut WIFI_TAKEN: bool = false;
 static mut SCRATCH_TAKEN: bool = false;
 
 /// Hands out the Intel 2700G once: its register block and its local memory.
@@ -270,6 +272,44 @@ pub fn take_cf() -> Option<(Mmio, Mmio)> {
     // each; 4 KiB handed out), identity-mapped device memory; the flag
     // guarantees one owner.
     Some(unsafe { (Mmio::new(attr, 0x1000), Mmio::new(common, 0x1000)) })
+}
+
+/// Socket 0's timings (the Wi-Fi chip's, docs/hw/acx100.md): read only.
+const MCMEM0: usize = 0x28;
+const MCATT0: usize = 0x30;
+const MCIO0: usize = 0x38;
+
+/// What [`take_wifi`] gives: the Wi-Fi socket's attribute and common
+/// memory windows, and the memory controller's socket-0 timings and `MECR`
+/// as found (`[MCMEM0, MCATT0, MCIO0, MECR]`).
+pub type WifiWindows = (Mmio, Mmio, [u32; 4]);
+
+/// Hands out the Wi-Fi chip's windows once (PC Card socket 0, the ACX100's
+/// host interface at common memory `0x2C000000`, docs/hw/acx100.md),
+/// **writing nothing**: the memory controller's socket-0 timings and
+/// `MECR` are only read, so the socket stays as Windows Mobile left it
+/// (Phase 6's first step, R444: the chip powered and loaded by Windows
+/// Mobile, read by us). Touch the windows only while the chip is powered.
+pub fn take_wifi() -> Option<WifiWindows> {
+    // SAFETY: single core, IRQs masked by `_start` and not re-enabled yet.
+    let taken = unsafe { core::ptr::addr_of_mut!(WIFI_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    let mc = va(region("memory_ctrl")?.base as usize) as *const u32;
+    let mut timings = [0u32; 4];
+    for (t, reg) in timings.iter_mut().zip([MCMEM0, MCATT0, MCIO0, MECR]) {
+        // SAFETY: memory controller registers (PXA27x memory map,
+        // identity-mapped device memory), read only.
+        *t = unsafe { mc.byte_add(reg).read_volatile() };
+    }
+    let base = region("pcmcia0_wifi")?.base as usize;
+    let attr = NonNull::new(va(base + CF_ATTR) as *mut u32)?;
+    let common = NonNull::new(va(base + CF_COMMON) as *mut u32)?;
+    // SAFETY: socket 0's attribute and common memory windows (4 KiB of
+    // each handed out), identity-mapped device memory; the flag above
+    // guarantees one owner.
+    Some(unsafe { (Mmio::new(attr, 0x1000), Mmio::new(common, 0x1000), timings) })
 }
 
 /// The CompactFlash socket's common-memory timing (`MCMEM1`), once this

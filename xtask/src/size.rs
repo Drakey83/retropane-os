@@ -1126,6 +1126,14 @@ pub const BUDGETS: &[Budget] = &[
     // every run the loader starts (rp_hal_x51v::cardsink, quality audit C24:
     // each line onto the SD or CF card the loader set up, ~4.5 KiB of sector
     // writes and the sync); 22.7 KiB measured, + ~10%.
+    // Test image: Wi-Fi's first device step (R444, read only). Set at its
+    // first build: measured, +~10%.
+    Budget {
+        image: "rp-wifiprobe",
+        max_load: 29 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-cfdetect",
         // Ratcheted 26 -> 29 KiB on 2026-10-21 (test image): quality

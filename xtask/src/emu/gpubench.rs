@@ -4740,13 +4740,31 @@ pub(crate) fn variant_images_gpubench(
     let sd = scratch(root, "sd-gpubench.img")?;
     std::fs::write(&sd, &card).map_err(|e| format!("{}: {e}", sd.display()))?;
     let mut number = 0u32;
+    // R194: a run whose image, loader, emulator and check all match a pass
+    // is not booted again (memo.rs says why).
+    let mut memo = super::memo::Memo::open(root, "gpubench");
+    let loader_bytes = std::fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+    let (mut ran, mut remembered) = (0u32, 0u32);
     for (name, bin, want, needs_model, (first, every, presses)) in runs {
         if only.is_some_and(|o| !o.iter().any(|n| n == name)) {
             continue;
         }
-        number += 1;
         variant_built(root, bin)?;
         let payload = std::fs::read(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        let memo_key = super::memo::Memo::key(&[
+            name.as_bytes(),
+            &payload,
+            &loader_bytes,
+            include_str!("gpubench.rs").as_bytes(),
+            // The shared boot and judging helpers it calls.
+            include_str!("mod.rs").as_bytes(),
+        ]);
+        if only.is_none() && memo.passed(&memo_key) {
+            remembered += 1;
+            continue;
+        }
+        ran += 1;
+        number += 1;
         // Named, so each run's card log is rplog/gpubench-NNNN.txt.
         let mut input = rp_loadproto::control_frame("name gpubench");
         input.extend(rp_loadproto::frame(&payload));
@@ -5337,6 +5355,12 @@ pub(crate) fn variant_images_gpubench(
             }
         }
         eprintln!("    gpubench {name} OK: every stage ran and it returned to the loader");
+        memo.record(&memo_key);
+    }
+    if remembered > 0 {
+        eprintln!(
+            "    gpubench: {ran} runs booted, {remembered} unchanged since their pass (image, loader, emulator and check the same; RETROPANE_EMU_NO_MEMO=1 runs them all)"
+        );
     }
     if card_file(&sd, "other.txt")? != other {
         return Err("gpubench: the card logs changed a file outside rplog/".into());

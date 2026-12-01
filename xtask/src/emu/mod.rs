@@ -89,7 +89,9 @@ fn serial_port() -> u16 {
     monitor_port() - 1
 }
 
+// R194: emulator runs remembered by what they ran.
 mod drive;
+mod memo;
 mod mtp;
 // R443: the emulator's Windows package checked for every DLL it needs.
 mod package;

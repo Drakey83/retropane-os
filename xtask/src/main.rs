@@ -346,6 +346,7 @@ commands:
             wait, the CPLD shadow adopted from Windows Mobile's table)
   emu-nightlight only the night-light experiment's check (rp-nightlight)
   emu-cfdetect only the CF detect diagnostic's check (rp-cfdetect)
+  emu-wifiprobe only Wi-Fi's first step's check (rp-wifiprobe, R444)
   emu-kernel-loader the kernel's device build (G5) under the loader
   emu-screen-measure the colorimeter patches' check (rp-screen-measure driven
             by a measurement program: steps on time, the table switched, a
@@ -550,6 +551,7 @@ fn main() -> ExitCode {
         | "emu-handover"
         | "emu-nightlight"
         | "emu-cfdetect"
+        | "emu-wifiprobe"
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
@@ -1086,6 +1088,7 @@ fn run_step(step: &str) -> Result {
         "emu-handover" => cross().and_then(|()| emu::boot_loader_handover(&workspace_root())),
         "emu-nightlight" => cross().and_then(|()| emu::boot_loader_nightlight(&workspace_root())),
         "emu-cfdetect" => cross().and_then(|()| emu::boot_loader_cfdetect(&workspace_root())),
+        "emu-wifiprobe" => cross().and_then(|()| emu::boot_loader_wifiprobe(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
@@ -1160,6 +1163,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_handover", emu::boot_loader_handover),
                 ("boot_loader_nightlight", emu::boot_loader_nightlight),
                 ("boot_loader_cfdetect", emu::boot_loader_cfdetect),
+                ("boot_loader_wifiprobe", emu::boot_loader_wifiprobe),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),
