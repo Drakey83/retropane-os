@@ -72,4 +72,13 @@ On the owner's "Yes, push": `fix/core-apps-2026-11-13` moved 952b7bb5 ->
 8226fd30 (a fast-forward) and `backup/main-2026-12-01` created at
 8226fd30, both on GitHub; `cargo xtask ci` had passed clean on exactly
 8226fd30. Never forced; GitHub's `main` untouched. The R196 merge and the
-CLAUDE.md edit are still waiting.
+CLAUDE.md edit waited for his word (below).
+
+## Merge and push record (2026-12-01, later)
+
+On the owner's "do the merge and edit Claude.md": `fix/x50v-usb-2026-11-13`
+merged (a7992db0; docs-only conflicts; `cargo xtask cross` and
+emu-usb-suite passed on it), CLAUDE.md rule 5 written (24202cd4). `cargo
+xtask ci` passed clean on 24202cd4; both `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-01` moved 8226fd30 -> 24202cd4 on GitHub (never
+forced; `main` untouched).
