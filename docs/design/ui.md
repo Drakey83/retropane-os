@@ -90,7 +90,11 @@ XP/Vista." Mock-up: `mockups/classic-desktop-sheet.jpg`.
 should not have living sky, it would go against the spirit of retro
 esthetic": the moving sky is Modern's alone; Classic's weather widget is
 still. Still to design (R180): the Classic desktop whole and the framework
-that switches the OS between Modern and Classic.
+that switches the OS between Modern and Classic. **Designed 2026-11-30, for
+his votes C1-C10:** [classic-desktop.md](classic-desktop.md) (what the one
+setting changes and never changes, the `Desktop` the shell holds, D1-D4
+with options, the still widget, Start, bars and motion; mock-ups drawn by
+the X51v's renderer, `mockups/classic/r180-sheet.jpg`).
 
 Proposed, for his vote (D1-D5):
 - **Desktop icons, not tiles:** full-colour, glossy icons straight on

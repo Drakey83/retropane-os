@@ -811,6 +811,8 @@ pub fn mocks() -> Vec<Mock> {
             }
         }
     }
+    // R180: the Classic desktop's concepts (crate::classic_mockups).
+    all.extend(crate::classic_mockups::mocks());
     all
 }
 

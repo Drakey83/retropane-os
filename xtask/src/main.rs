@@ -8,6 +8,7 @@ mod app_mockups;
 mod appskit;
 mod calib;
 mod cc;
+mod classic_mockups;
 mod design_v3;
 mod devlock;
 mod emu;

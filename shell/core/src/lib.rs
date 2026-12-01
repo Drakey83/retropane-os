@@ -264,6 +264,17 @@ pub enum WindowBody {
     Tinted,
 }
 
+/// The previews' home hook ([`Shell::preview_home`]): host builds only;
+/// in a device image it is nothing (no byte, no branch).
+#[cfg(not(target_os = "none"))]
+type PreviewHome = Option<fn(&mut Frame, &rp_app::Ctx)>;
+#[cfg(target_os = "none")]
+type PreviewHome = ();
+#[cfg(not(target_os = "none"))]
+const NO_PREVIEW_HOME: PreviewHome = None;
+#[cfg(target_os = "none")]
+const NO_PREVIEW_HOME: PreviewHome = ();
+
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
 
@@ -1141,6 +1152,10 @@ pub struct Shell {
     backdrops: bool,
     /// The previews' panels left out (mock-ups composite their own).
     panels_off: bool,
+    /// The previews' home drawn by a mock-up in place of Today's scene
+    /// (the Classic desktop's concepts, R180), on the wallpaper by the same
+    /// renderer. Host builds only: never in a device image.
+    preview_home: PreviewHome,
     /// The test image's sky test: 0 the forecast's sky, else the weather
     /// it shows ([`sky`]).
     sky_test: u8,
@@ -1323,6 +1338,7 @@ macro_rules! shell_start {
             floor_was: None,
             backdrops: false,
             panels_off: false,
+            preview_home: NO_PREVIEW_HOME,
             sky_test: 0,
             fetched_at: None,
             dock: false,
@@ -3697,6 +3713,17 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.program_content(f);
+        // The previews' home, over everything (bars too), its colours its
+        // own as a program's are, the light look's rule after.
+        #[cfg(not(target_os = "none"))]
+        if self.screen == Screen::Today && self.preview_home.is_some() {
+            let start = f.len();
+            self.preview_home_scene(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
         // A program that changed its screen as it drew (Notes opened for
         // a new note: its softkey read "New" on the note until something
         // else redrew the bar, found by the apps check, 2026-11-15): the
@@ -3857,6 +3884,39 @@ impl Shell {
 
     /// The previews' screens without their panels (the mock-ups of panel
     /// designs composite theirs under the words).
+    /// The previews' home drawn by `draw` in place of Today's scene, over
+    /// the wallpaper and under nothing (it may draw over the bars too): the
+    /// Classic desktop's concepts (R180). Host builds only.
+    #[cfg(not(target_os = "none"))]
+    pub fn preview_home(&mut self, draw: Option<fn(&mut Frame, &rp_app::Ctx)>) {
+        self.preview_home = draw;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn preview_home_scene(&self, f: &mut Frame) {
+        let Some(draw) = self.preview_home else {
+            return;
+        };
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = rp_app::Ctx {
+            fonts: &fonts,
+            look: &look,
+            now: self.program_now(),
+            pics: self.app_pics,
+            forecast: &self.forecast[..usize::from(self.forecast_n)],
+            us: self.region.month_first,
+            clock12: self.region.clock12,
+            utc_offset: self.utc_offset,
+            shapes: &self.shapes,
+            clip: &self.clip,
+            pim: None,
+            ms: self.now,
+        };
+        draw(f, &cx);
+    }
+
+    /// The previews' Today panels left out (mock-ups composite their own).
     pub fn preview_panels_off(&mut self, off: bool) {
         self.panels_off = off;
         self.dirty(Rect::new(0, 0, W, H));
@@ -4188,6 +4248,9 @@ impl Shell {
             f.clip(Some(Rect::new(0, 36, W, chart::SHEET.y - 36)));
         }
         match self.screen {
+            // (The previews' home is drawn after the look's pass: frame.)
+            #[cfg(not(target_os = "none"))]
+            Screen::Today if self.preview_home.is_some() => {}
             Screen::Today => self.today_scene(f),
             Screen::Weather => {
                 // Reveal on the 2D renderer: the app inside the opening
