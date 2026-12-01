@@ -1125,4 +1125,23 @@ fn the_home_menu_imports_a_file_as_a_new_note() {
         after + 1
     );
     assert!(matches!(n.view, View::Note(_)) && n.asking.is_none());
+    // Import, then Back with nothing come in: the blank note goes.
+    let before = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
+    let mut n = opened(19_723);
+    n.show(View::Home);
+    draw(&mut n, &cx);
+    n.picked(menu::Pick::Action(1), &cx);
+    assert_eq!(
+        pim.borrow().as_ref().unwrap().all(Kind::Note).count(),
+        before + 1
+    );
+    for _ in 0..3 {
+        n.event(Event::Key(Key::SoftLeft), &cx);
+    }
+    assert!(matches!(n.view, View::Home));
+    assert_eq!(
+        pim.borrow().as_ref().unwrap().all(Kind::Note).count(),
+        before,
+        "the import's blank note taken out"
+    );
 }

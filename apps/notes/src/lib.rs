@@ -166,6 +166,24 @@ fn split(ink: &[u8]) -> usize {
 const PAGES: usize = 15;
 
 /// Note `id`'s ink pages, in the order they were added.
+/// Whether note `id` is as [`Notes::new_note`] made it: its text only the
+/// ink block, no strokes, no title, no pages (R403's cancelled import).
+fn untouched(cx: &Ctx, id: u32) -> bool {
+    let Some(g) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
+        return false;
+    };
+    let Some(store) = g.as_ref() else {
+        return false;
+    };
+    let Some(r) = store.get(id) else {
+        return false;
+    };
+    r.text(tag::TEXT) == [INK_LINE]
+        && r.text(tag::INK).is_empty()
+        && r.text(tag::TITLE).is_empty()
+        && pages(store, id).1 == 0
+}
+
 fn pages(store: &rp_pim::store::Store<'_>, id: u32) -> ([u32; PAGES], usize) {
     let mut ids = [0u32; PAGES];
     let mut n = 0;
@@ -934,6 +952,9 @@ pub struct Notes {
     files_scroll: rp_app::scroll::List,
     /// What the tray says after a file step.
     said: &'static [u8],
+    /// The note the home's Import made (R403): taken out again if it is
+    /// left untouched (the import cancelled or failed, nothing written).
+    import_note: Option<u32>,
     reader: import::Reader,
     png: export::PngWork,
     /// The word suggestions, the words learned from the notes (and the
@@ -1425,6 +1446,7 @@ macro_rules! notes_start {
             file_page: 0,
             files_scroll: rp_app::scroll::List::new(),
             said: b"",
+            import_note: None,
             reader: import::Reader::new(),
             png: export::PngWork::new(),
             sugg: [[0; words::WORD_MAX]; 3],
@@ -3725,6 +3747,13 @@ impl Notes {
                     self.typing = false;
                 } else {
                     self.view = View::Home;
+                    // The home's Import made a note and nothing came into
+                    // it: it goes, so a cancelled import leaves no blank.
+                    if let Some(id) = self.import_note.take()
+                        && untouched(cx, id)
+                    {
+                        self.delete_note(cx, id);
+                    }
                 }
                 Reply::Redraw
             }
@@ -4244,6 +4273,7 @@ impl Notes {
             self.refresh(cx);
             self.view = View::Note(i);
             self.opened();
+            self.import_note = (k == 1).then(|| self.open_id()).flatten();
             return if k == 1 {
                 self.picked(menu::Pick::Action(4), cx)
             } else {
