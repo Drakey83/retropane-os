@@ -3234,6 +3234,10 @@ mod image {
         // the X50v the loader switches its USB on by itself, before USB,
         // as the opt-in's `=0` does; the X51v and unknown boards as before.
         let unit = rp_hal_x51v::board::unit(cpld_found[3]);
+        // The cable pin reads the other way round on the X50v: GPIO14 is 0
+        // with the cable or cradle in (storfast C9, 2026-11-13: 0 -> 1 when
+        // the X50v left its cradle, 1 -> 0 when it went back), 1 on the X51v.
+        let cable_low = unit == rp_hal_x51v::board::Unit::X50v;
         if board.first {
             blog!(
                 "unit: {} (CPLD 0x06 {:04X}; 0x14 {:04X}){}",
@@ -3534,7 +3538,7 @@ mod image {
                 && b.open()
             {
                 let levels = gpio.levels();
-                let cable = gpio.read(USB_DETECT);
+                let cable = gpio.read(USB_DETECT) != cable_low;
                 boot_log_tick(
                     b,
                     &mut blog_track,
@@ -4408,7 +4412,7 @@ mod image {
                 let _ = writeln!(
                     st,
                     "cable {} configured {} open {}",
-                    u8::from(gpio.read(USB_DETECT)),
+                    u8::from(gpio.read(USB_DETECT) != cable_low),
                     yes(udc.configured()),
                     yes(udc.host_open())
                 );
