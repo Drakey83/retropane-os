@@ -164,3 +164,13 @@ fixed as a class (`came_at`). Both branches moved 397b5ae3 -> 966d481e
 forced; `main` untouched; `cargo xtask ci` passed clean on exactly
 966d481e. Item 8's other question (cross-fade, the shade's toggle) is
 still the owner's.
+
+**Push record (2026-12-01, after the owner's "Yes to both" to item 8's
+first question).** f69a97cd: the look's 250 ms cross-fade on the
+display's own mixer (R442 L4; emu-today-look 0 wrong, both switches
+faded; rp-today's budget 936 -> 944 KiB) and look sheet item 10, the
+shade's toggle as mock-ups A and B (the shade was never drawn: R448);
+74fe70e9: R448's row fixed (a bar in its words split the table, the
+first CI run's one failure). Both branches moved 966d481e -> 74fe70e9,
+fast-forwards, never forced; `main` untouched; `cargo xtask ci` passed
+clean on exactly 74fe70e9.
