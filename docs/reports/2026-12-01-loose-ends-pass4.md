@@ -65,3 +65,11 @@ powering the chip, writing nothing; `emu-wifiprobe` passes.
 - R247 (Google registration), R64 (one UAC click).
 - The next kit run on the X51v, with R444's step: Wi-Fi switched on in
   Windows Mobile before starting the loader.
+
+## Push record (2026-12-01)
+
+On the owner's "Yes, push": `fix/core-apps-2026-11-13` moved 952b7bb5 ->
+8226fd30 (a fast-forward) and `backup/main-2026-12-01` created at
+8226fd30, both on GitHub; `cargo xtask ci` had passed clean on exactly
+8226fd30. Never forced; GitHub's `main` untouched. The R196 merge and the
+CLAUDE.md edit are still waiting.
