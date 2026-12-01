@@ -1206,6 +1206,15 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     // carries no pictures), read and decoded as on the device; the
     // references draw it as the image makes it (`today_icons`).
     let sd = today_card(root, &release)?;
+    // R194: this exact run (the images, the card, the wallpaper and map,
+    // and xtask itself, which draws the references) passed before? Then
+    // it is not booted again.
+    let (exe, map_bytes) = (super::memo::host_exe()?, map.clone().unwrap_or_default());
+    let mut files: Vec<&Path> = vec![&loader, &bin];
+    files.extend(sd.as_deref());
+    let Some(memo) = super::memo::run(root, "today", &files, &[&exe, &wall, &map_bytes])? else {
+        return Ok(());
+    };
     let start = rp_shell::START;
     let (sx, sy) = (start.x + start.w / 2, start.y + start.h / 2);
     let want = today_screens(
@@ -1568,6 +1577,7 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         stack.0,
         stack.1
     );
+    memo.passed();
     Ok(())
 }
 

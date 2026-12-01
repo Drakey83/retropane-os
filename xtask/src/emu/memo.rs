@@ -86,6 +86,57 @@ impl Memo {
     }
 }
 
+/// One remembered run of a whole check (R194, C102): `run` keys it by
+/// `name`, the bytes of every file it boots or reads (`files`, read now,
+/// after the check built them) and `parts` (in-memory inputs, sources).
+/// `None` when that exact run passed before (said, so a skip is never
+/// silent); else a [`Run`] whose [`Run::passed`] the check calls at its end.
+pub fn run(
+    root: &Path,
+    name: &str,
+    files: &[&Path],
+    parts: &[&[u8]],
+) -> Result<Option<Run>, String> {
+    let mut bytes = Vec::with_capacity(files.len());
+    for f in files {
+        bytes.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
+    }
+    let all: Vec<&[u8]> = std::iter::once(name.as_bytes())
+        .chain(bytes.iter().map(Vec::as_slice))
+        .chain(parts.iter().copied())
+        .collect();
+    let key = Memo::key(&all);
+    let memo = Memo::open(root, name);
+    if memo.passed(&key) {
+        eprintln!(
+            "    {name}: passed before with these exact bytes (R194's memo; RETROPANE_EMU_NO_MEMO=1 runs it)"
+        );
+        return Ok(None);
+    }
+    Ok(Some(Run { memo, key }))
+}
+
+/// The host side of a check that judges against pictures drawn on the PC
+/// (Today's and the apps' references): xtask's own executable, so any
+/// change to the drawing code it links runs the check again.
+pub fn host_exe() -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("xtask's own path: {e}"))?;
+    std::fs::read(&exe).map_err(|e| format!("{}: {e}", exe.display()))
+}
+
+/// A check's run not yet remembered: [`Run::passed`] records it.
+pub struct Run {
+    memo: Memo,
+    key: String,
+}
+
+impl Run {
+    /// The check passed: its key is remembered.
+    pub fn passed(mut self) {
+        self.memo.record(&self.key);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Memo;
@@ -114,6 +165,27 @@ mod tests {
         assert!(!m.passed(&k));
         m.record(&k);
         assert!(Memo::open(&root, "check").passed(&k));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A whole check's run: unknown, then remembered once passed, and run
+    /// again when a file it reads changes.
+    #[test]
+    fn a_check_run_is_skipped_only_with_the_same_files() {
+        let root = std::env::temp_dir().join(format!("rp-memo-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        if !Memo::open(&root, "c").enabled {
+            return;
+        }
+        let f = root.join("image.bin");
+        std::fs::write(&f, b"one").unwrap();
+        let first = super::run(&root, "c", &[&f], &[b"src"]).unwrap();
+        first.expect("never ran").passed();
+        assert!(super::run(&root, "c", &[&f], &[b"src"]).unwrap().is_none());
+        assert!(super::run(&root, "c", &[&f], &[b"src2"]).unwrap().is_some());
+        std::fs::write(&f, b"two").unwrap();
+        assert!(super::run(&root, "c", &[&f], &[b"src"]).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

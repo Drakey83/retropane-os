@@ -270,9 +270,30 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
         }
         Err(_) => {}
     }
+    glesfeat_cases(root)?;
+    boot_loader_glesfeat_g(root, 1)?;
+    boot_loader_glesfeat_g(root, 2)?;
+    boot_loader_glesfeat_g(root, 3)?;
+    boot_loader_glesfeat_g(root, 4)?;
+    boot_loader_glesfeat_p(root)
+}
+
+/// rp-glesfeat's own cases (the alpha test, depth, grey textures), each
+/// against the X51v's pixels where the fork models them.
+fn glesfeat_cases(root: &Path) -> Result<(), String> {
     let loader = raw_image(root, "rp-loader")?;
     let bin = raw_image(root, "rp-glesfeat")?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // R194: this exact run passed before? Then it is not booted again.
+    let Some(memo) = super::memo::run(
+        root,
+        "glesfeat",
+        &[&loader, &bin],
+        &[include_bytes!("gpu.rs"), include_bytes!("mod.rs")],
+    )?
+    else {
+        return Ok(());
+    };
     let check = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
         mon.query("sendkey ret 200")?;
@@ -336,18 +357,11 @@ pub fn boot_loader_glesfeat(root: &Path) -> Result<(), String> {
             }
         }
         eprintln!("    glesfeat OK: every case drew as on the X51v, back at the loader");
-        boot_loader_glesfeat_g(root, 1)?;
-        boot_loader_glesfeat_g(root, 2)?;
-        boot_loader_glesfeat_g(root, 3)?;
-        boot_loader_glesfeat_g(root, 4)?;
-        return boot_loader_glesfeat_p(root);
+    } else {
+        eprintln!("    glesfeat OK: every case ran and was logged, back at the loader");
     }
-    eprintln!("    glesfeat OK: every case ran and was logged, back at the loader");
-    boot_loader_glesfeat_g(root, 1)?;
-    boot_loader_glesfeat_g(root, 2)?;
-    boot_loader_glesfeat_g(root, 3)?;
-    boot_loader_glesfeat_g(root, 4)?;
-    boot_loader_glesfeat_p(root)
+    memo.passed();
+    Ok(())
 }
 
 /// Test P (`RP_GLESFEAT_P`, R289): two textured floors with 1/w and z as
@@ -363,6 +377,16 @@ pub(crate) fn boot_loader_glesfeat_p(root: &Path) -> Result<(), String> {
     let loader = raw_image(root, "rp-loader")?;
     let bin = variant_image(root, "rp-glesfeat", ("RP_GLESFEAT_P", "1"))?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // R194: this exact run passed before? Then it is not booted again.
+    let Some(memo) = super::memo::run(
+        root,
+        "glesfeat-p",
+        &[&loader, &bin],
+        &[include_bytes!("gpu.rs"), include_bytes!("mod.rs")],
+    )?
+    else {
+        return Ok(());
+    };
     let check = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
         mon.query("sendkey ret 200")?;
@@ -449,6 +473,7 @@ pub(crate) fn boot_loader_glesfeat_p(root: &Path) -> Result<(), String> {
             "affinely (a fork before rp-v0.33.0)"
         }
     );
+    memo.passed();
     Ok(())
 }
 
@@ -483,6 +508,16 @@ pub(crate) fn boot_loader_glesfeat_g5(root: &Path) -> Result<(), String> {
         Some(("RP_GLESFEAT_G5_CULPRIT", G5_CULPRIT)),
     )?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // R194: this exact run passed before? Then it is not booted again.
+    let Some(memo) = super::memo::run(
+        root,
+        "glesfeat-g5",
+        &[&loader, &bin],
+        &[include_bytes!("gpu.rs"), include_bytes!("mod.rs")],
+    )?
+    else {
+        return Ok(());
+    };
     let check = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
         mon.query("sendkey ret 200")?;
@@ -591,6 +626,7 @@ pub(crate) fn boot_loader_glesfeat_g5(root: &Path) -> Result<(), String> {
             "glesfeat G5: {refs} references, {controls} right controls and {refused} refusals for {checks} checks:{log}"
         ));
     }
+    memo.passed();
     Ok(())
 }
 
@@ -604,6 +640,16 @@ pub(crate) fn boot_loader_glesfeat_g9(root: &Path) -> Result<(), String> {
     let loader = raw_image(root, "rp-loader")?;
     let bin = variant_image_with(root, "rp-glesfeat", ("RP_GLESFEAT_G9", "1"), None)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // R194: this exact run passed before? Then it is not booted again.
+    let Some(memo) = super::memo::run(
+        root,
+        "glesfeat-g9",
+        &[&loader, &bin],
+        &[include_bytes!("gpu.rs"), include_bytes!("mod.rs")],
+    )?
+    else {
+        return Ok(());
+    };
     let check = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
         mon.query("sendkey ret 200")?;
@@ -702,6 +748,7 @@ pub(crate) fn boot_loader_glesfeat_g9(root: &Path) -> Result<(), String> {
         ));
     }
     eprintln!("    glesfeat G9 OK: both dumps whole, back at the loader");
+    memo.passed();
     Ok(())
 }
 
@@ -808,6 +855,16 @@ pub(crate) fn boot_loader_glesfeat_g(root: &Path, test: u8) -> Result<(), String
     let value = if test == 14 { "any-start" } else { "1" };
     let bin = variant_image_with(root, "rp-glesfeat", (env, value), also)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // R194: this exact run passed before? Then it is not booted again.
+    let Some(memo) = super::memo::run(
+        root,
+        &format!("glesfeat-{name}"),
+        &[&loader, &bin],
+        &[include_bytes!("gpu.rs"), include_bytes!("mod.rs")],
+    )?
+    else {
+        return Ok(());
+    };
     let check = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
         mon.query("sendkey ret 200")?;
@@ -1620,6 +1677,7 @@ pub(crate) fn boot_loader_glesfeat_g(root: &Path, test: u8) -> Result<(), String
     eprintln!(
         "    glesfeat {name} OK: {ways} ways, {drew} drew (references repeatable; no repeatable reference: {no_ta}, {no_quad} of them for want of the quad, as the fork draws the clear's object), the clock refused in {refused}, put back in {controls}, back at the loader"
     );
+    memo.passed();
     Ok(())
 }
 

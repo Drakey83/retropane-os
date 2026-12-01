@@ -297,6 +297,19 @@ pub fn apps(root: &Path) -> Result<(), String> {
     let (disk, _) = card(&release)?;
     let sd = scratch(root, "apps-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    // R194: this exact run (the images, the card, the wallpaper and map,
+    // and xtask itself, which draws the references) passed before? Then
+    // it is not booted again.
+    let (exe, map_bytes) = (super::memo::host_exe()?, map.clone().unwrap_or_default());
+    let Some(memo) = super::memo::run(
+        root,
+        "apps",
+        &[&loader, &bin, &sd],
+        &[&exe, &wall, &map_bytes],
+    )?
+    else {
+        return Ok(());
+    };
     let hands = Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
@@ -509,5 +522,6 @@ pub fn apps(root: &Path) -> Result<(), String> {
         eprintln!("    {}", line.trim());
     }
     eprintln!("    apps OK: the five programs read from the card, loaded, hosted, pixel-exact");
+    memo.passed();
     Ok(())
 }
