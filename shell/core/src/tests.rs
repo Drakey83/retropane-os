@@ -2563,10 +2563,15 @@ fn light_and_dark_change_every_screen_and_auto_follows_the_sun() {
     };
     let (day, night) = (t(rise + 60), t(set + 60));
     s.set_time(day);
-    assert!(s.light());
+    assert!(s.light() && !s.night());
     drawn(&mut s);
     s.set_time(night);
-    assert!(!s.light());
+    assert!(!s.light() && s.night());
+    // The day/night clock is the look's whatever the setting (L3): a
+    // fixed look doesn't move night.
+    s.wset.appearance = Appearance::Light;
+    assert!(s.light() && s.night());
+    s.wset.appearance = Appearance::Auto;
     assert!(drawn(&mut s).dirty().contains(&Rect::new(0, 0, W, H)));
 }
 

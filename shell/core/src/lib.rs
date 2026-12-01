@@ -3855,11 +3855,20 @@ impl Shell {
         match self.wset.appearance {
             rp_weather::settings::Appearance::Light => true,
             rp_weather::settings::Appearance::Dark => false,
-            rp_weather::settings::Appearance::Auto => {
-                let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
-                m >= self.wx.sun.0 && m < self.wx.sun.1
-            }
+            rp_weather::settings::Appearance::Auto => !self.night(),
         }
+    }
+
+    /// The system's one day/night clock (ui.md L3, decided 2026-11-30):
+    /// night from sunset to sunrise at the place shown, worked out on the
+    /// device. Auto's look keys on it, and so must every other part that
+    /// changes by night (the night light's backlight, the wallpaper's
+    /// dimming, the radar map through the look), so nothing disagrees
+    /// about whether it is night.
+    #[must_use]
+    pub fn night(&self) -> bool {
+        let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
+        !(m >= self.wx.sun.0 && m < self.wx.sun.1)
     }
 
     /// The look on a frame just drawn: in the light look every neutral
