@@ -1249,6 +1249,31 @@ pub fn boot_loader_format(root: &Path) -> Result<(), String> {
         // The refused write counts as the PC writing: the loader takes no
         // card command for 2 s after it (ADR-0014 rule 3); the next one is
         // retried while it says so.
+        // `rm` on the CF card (R68: it was the one card command without
+        // `cf:`): the boot folder's files refused under any case or slash;
+        // a file put for the purpose removed, and then not found.
+        say(
+            &mut s,
+            "rm cf:retropane\\HARET.EXE",
+            "RPL ERR rm: that file boots the device",
+            20,
+        )?;
+        let put = busy_retry(
+            &mut s,
+            &rp_loadproto::file_frame("cf:remove me.txt", b"bye"),
+            "RPL ",
+            20,
+        )?;
+        if !put.contains("RPL OK 3 bytes") {
+            return Err(format!("cf: the file to remove wasn't put: {put:?}"));
+        }
+        say(
+            &mut s,
+            "rm cf:remove me.txt",
+            "RPL OK removed remove me.txt",
+            20,
+        )?;
+        say(&mut s, "rm cf:remove me.txt", "RPL ERR rm: ", 20)?;
         // exFAT on the CF card with its boot folder: refused; wiped: done.
         say(
             &mut s,

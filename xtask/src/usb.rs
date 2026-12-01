@@ -1641,6 +1641,24 @@ pub fn cf_kit_files() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// The CF card's drive icon pair, in the card's root (R67: a CF card our
+/// tools prepared showed no icon on the PC; the SD card's pair is in
+/// [`KIT_FILES`]). The loader guards both (`guard_with_icon` names
+/// `autorun.inf` and the icon it points at).
+const CF_ROOT_FILES: [(&str, &str); 2] = [
+    ("cards/cf/card-compact-flash.ico", "card-compact-flash.ico"),
+    ("cards/cf/autorun.inf", "autorun.inf"),
+];
+
+/// A file's `cf:` name: in `dir`, or the card's root when `dir` is empty.
+fn cf_name(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        format!("cf:{name}")
+    } else {
+        format!("cf:{dir}/{name}")
+    }
+}
+
 /// Puts the kit's boot files on the CF card, in [`CF_KIT_DIR`], through the
 /// loader (`cf:` names: the PC itself may not change them, the guard keeps
 /// them, ADR-0014), each checked by its SHA-256 as the SD card's are, then
@@ -1651,6 +1669,7 @@ pub fn install_cf(root: &Path) -> Result<(), String> {
     let folders = [
         (CF_KIT_DIR, cf_kit_files()),
         (CF_X50V_DIR, X50V_FILES.to_vec()),
+        ("", CF_ROOT_FILES.to_vec()),
     ];
     for (_, files) in &folders {
         for (local, _) in files {
@@ -1664,23 +1683,24 @@ pub fn install_cf(root: &Path) -> Result<(), String> {
     }
     for (dir, files) in &folders {
         for (local, name) in files {
-            let on_card = format!("cf:{dir}/{name}");
+            let on_card = cf_name(dir, name);
             put(root, &kit.join(local).display().to_string(), Some(&on_card))?;
         }
     }
     for (dir, files) in &folders {
         for (local, name) in files {
             let want = std::fs::read(kit.join(local)).map_err(|e| e.to_string())?;
-            let (lines, reply) = query(root, &format!("get cf:{dir}/{name}"))?;
+            let on_card = cf_name(dir, name);
+            let (lines, reply) = query(root, &format!("get {on_card}"))?;
             let got = decode_file(&lines, &reply)
-                .map_err(|e| format!("{dir}/{name} on the CF card: {e}"))?;
+                .map_err(|e| format!("{on_card} on the CF card: {e}"))?;
             if got != want {
                 return Err(format!(
-                    "{dir}/{name} on the CF card differs from the kit's {local}"
+                    "{on_card} on the CF card differs from the kit's {local}"
                 ));
             }
             eprintln!(
-                "    {dir}/{name}: {} bytes, read back from the card the same as {local}",
+                "    {on_card}: {} bytes, read back from the card the same as {local}",
                 got.len()
             );
         }
@@ -1919,6 +1939,20 @@ mod tests {
         assert!(cf.contains(&("device.ico", "device.ico")));
         assert_eq!(cf.len(), 5);
         assert!(cf.iter().all(|(local, _)| *local != "retropane.bin"));
+    }
+
+    /// The CF card's root gets its own drive icon pair (R67), never the SD
+    /// card's, and the names land in the root.
+    #[test]
+    fn the_cf_card_gets_its_own_icon_pair_in_its_root() {
+        assert!(
+            CF_ROOT_FILES
+                .iter()
+                .all(|(local, _)| local.starts_with("cards/cf/"))
+        );
+        assert!(CF_ROOT_FILES.contains(&("cards/cf/autorun.inf", "autorun.inf")));
+        assert_eq!(cf_name("", "autorun.inf"), "cf:autorun.inf");
+        assert_eq!(cf_name(CF_KIT_DIR, "haret.exe"), "cf:RetroPane/haret.exe");
     }
 
     #[test]

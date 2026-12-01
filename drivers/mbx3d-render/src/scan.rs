@@ -33,6 +33,15 @@ pub struct Scan {
     pub line_ns: u32,
 }
 
+impl Scan {
+    /// One refresh, microseconds, rounded up: a wait this long always
+    /// crosses into the next refresh (R111: a fixed 16,700 us was shorter
+    /// than Windows Mobile's 17.7 ms refresh).
+    pub const fn refresh_us(&self) -> u32 {
+        (self.total * self.line_ns).div_ceil(1000)
+    }
+}
+
 /// The X51v's VGA scan under Windows Mobile's 56 Hz set-up (`DISPPLL`
 /// `0xEC5`; GC2BZ: 645 lines, 17.7 ms a refresh).
 pub const X51V: Scan = Scan {
@@ -412,6 +421,15 @@ mod tests {
             with(&[12_500; 4]).plan(&X51V, true),
             Plan::Behind { .. }
         ));
+    }
+
+    /// A refresh by each scan: Windows Mobile's 56 Hz the longer, both
+    /// rounded up (645 x 27,460 ns = 17,711.7 us; 645 x 25,687 = 16,568.1).
+    #[test]
+    fn a_refresh_rounds_up_and_windows_mobiles_is_the_longer() {
+        assert_eq!(X51V.refresh_us(), 17_712);
+        assert_eq!(X51V_60HZ.refresh_us(), 16_569);
+        assert!(X51V.refresh_us() > X51V_60HZ.refresh_us());
     }
 
     #[test]

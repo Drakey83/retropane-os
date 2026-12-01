@@ -1102,27 +1102,48 @@ mod image {
     }
 
     /// `rm <path>`: deletes a file or an empty folder (crash-safe), never a
-    /// boot file, never on a locked card.
+    /// boot file, never on a locked card. `cf:` first removes the CF card's
+    /// (its boot folder kept as the SD card's boot files are).
     #[inline(never)]
-    fn rm_command(lun: &mut Lun, args: &[u8], reply: &mut Line) {
+    fn rm_command(lun: &mut Lun, cf: &mut CfLun, args: &[u8], reply: &mut Line) {
         let Some(path) = arg_path(args).filter(|p| !p.is_empty()) else {
             let _ = reply.write_str("RPL ERR usage: rm <file or empty folder>\r\n");
             return;
         };
-        let leaf = path.trim_start_matches(['/', '\\']);
-        if BOOT_FILES.iter().any(|b| leaf.eq_ignore_ascii_case(b)) {
+        // `cf:` names the CF card's file, as `ls`, `get`, `hash` and `put`
+        // take it (R68: `rm` was the one card command left on the SD card).
+        let (on_cf, leaf) = match path.strip_prefix("cf:") {
+            Some(rest) => (true, rest),
+            None => (false, path),
+        };
+        let leaf = leaf.trim_start_matches(['/', '\\']);
+        // Either slash, any case: the name Windows Mobile's FAT would match.
+        let same = |b: &str| {
+            leaf.len() == b.len()
+                && leaf.bytes().zip(b.bytes()).all(|(x, y)| {
+                    let x = if x == b'\\' { b'/' } else { x };
+                    x.eq_ignore_ascii_case(&y)
+                })
+        };
+        let boots = if on_cf {
+            CF_BOOT_FILES.iter().any(|b| same(b))
+        } else {
+            BOOT_FILES.iter().any(|b| leaf.eq_ignore_ascii_case(b))
+        };
+        if boots {
             let _ = reply.write_str("RPL ERR rm: that file boots the device\r\n");
             return;
         }
-        if lun.locked {
+        // The lock switch is the SD card's (a CF card has none).
+        if !on_cf && lun.locked {
             let _ = reply.write_str("RPL ERR card is write-protected (lock switch)\r\n");
             return;
         }
-        let Some(sd) = lun.card.as_mut() else {
+        if !on_cf && lun.card.is_none() {
             no_card(lun.init_error, reply);
             return;
-        };
-        let mut vol = match mount_any(sd) {
+        }
+        let (mut vol, path) = match mount_path(lun, cf, path) {
             Ok(v) => v,
             Err(why) => {
                 let _ = write!(reply, "RPL ERR card: {why}\r\n");
@@ -3988,16 +4009,23 @@ mod image {
                             if msc.host_writing(now_ms()) || mtp_busy {
                                 "RPL ERR card busy: the PC is writing\r\n"
                             } else {
-                                let gone =
-                                    arg_path(&c[3..]).and_then(|p| mtp::locate(&mut *lun, p));
-                                rm_command(&mut *lun, &c[3..], &mut status);
+                                let unit = u8::from(c[3..].trim_ascii().starts_with(b"cf:"));
+                                let gone = arg_path(&c[3..])
+                                    .and_then(|p| mtp::locate(&mut *lun, &mut *cf, p));
+                                rm_command(&mut *lun, &mut *cf, &c[3..], &mut status);
                                 // The PC must re-read the volume (MTP: the
-                                // object is gone, rule 10).
-                                msc.medium_changed(0);
-                                if let (Some(t), Some(loc)) = (mtp_t.as_mut(), gone)
-                                    && status.as_str().starts_with("RPL OK")
-                                {
-                                    t.removed(0, loc);
+                                // object is gone, rule 10), and the guard is
+                                // rebuilt from what the card now holds.
+                                msc.medium_changed(usize::from(unit));
+                                if status.as_str().starts_with("RPL OK") {
+                                    if unit == 1 {
+                                        cf.refresh_guard();
+                                    } else {
+                                        lun.refresh_guard();
+                                    }
+                                    if let (Some(t), Some(loc)) = (mtp_t.as_mut(), gone) {
+                                        t.removed(unit, loc);
+                                    }
                                 }
                                 status.as_str()
                             }

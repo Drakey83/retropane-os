@@ -2488,8 +2488,11 @@ mod image {
     /// `DINTRS` bit 4: the graphics stream's underrun; set, the display
     /// stops sending until it is cleared (run G4's dark display, 2700g.md).
     const GFX_UNDERRUN: u32 = 1 << 4;
-    /// A frame at 60 Hz, rounded up.
-    const FRAME_US: u32 = 16_700;
+    /// A refresh at the slowest scan the image may find (Windows Mobile's
+    /// 56 Hz, 17.7 ms: the image keeps the display as it was set up), so a
+    /// read "a frame later" always comes in the next refresh. R111: was a
+    /// fixed 16,700 us (60 Hz rounded up), shorter than a 56 Hz refresh.
+    const FRAME_US: u32 = rp_mbx3d_render::scan::X51V.refresh_us();
 
     /// The display after a clock change (quality audit C69): the underrun
     /// flag cleared Dell's way (read, written back without it), then the

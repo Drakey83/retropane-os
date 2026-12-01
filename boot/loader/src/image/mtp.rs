@@ -296,10 +296,15 @@ impl Tables {
     }
 }
 
-/// Where `path` is on the SD card (the object the loader's `rm` removes).
+/// Where `path` is on its card, `cf:` first for the CF card's (the object
+/// the loader's `rm` removes).
 #[inline(never)]
-pub fn locate(lun: &mut Lun, path: &str) -> Option<u64> {
-    let mut vol = mount_any(lun.card.as_mut()?).ok()?;
+pub fn locate(lun: &mut Lun, cf: &mut CfLun, path: &str) -> Option<u64> {
+    let mut vol = match path.strip_prefix("cf:") {
+        Some(_) => mount_cf(cf).ok()?,
+        None => mount_any(lun.card.as_mut()?).ok()?,
+    };
+    let path = path.strip_prefix("cf:").unwrap_or(path);
     let mut at = [0u64; DEPTH];
     let want = path.split(['/', '\\']).filter(|s| !s.is_empty()).count();
     (want > 0 && node_path(&mut vol, path, &mut at) == want).then(|| at[want - 1])

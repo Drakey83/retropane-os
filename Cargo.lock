@@ -527,6 +527,7 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-mbx3d-render",
 ]
 
 [[package]]
