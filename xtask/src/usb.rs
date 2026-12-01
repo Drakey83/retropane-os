@@ -1288,9 +1288,14 @@ fn after_restart(answer: Result<Vec<String>, String>) -> Result<Vec<String>, Str
 /// Writes `file` to the card's root directory as `name` (its own name by
 /// default) through the resident loader, which replaces the file there and
 /// reads it back before saying OK.
-/// The loader's image area, into which a put's frame is taken
-/// (`rp_hal_x51v::devices::IMAGE_MAX`, docs/hw/memory-map.md).
-const IMAGE_MAX: usize = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize;
+/// The image area of the loader on the cards, into which a put's frame is
+/// taken: 928 KiB, the area before R208 (2026-12-01), proven on the X51v
+/// (983 KiB refused, 553 KiB taken, 2026-11-15). A loader built since takes
+/// 4,064 KiB (`rp_hal_x51v::devices::IMAGE_MAX`), but the cards keep the
+/// old one until it is installed again; this rises when that install is
+/// proven (R208's device run), and the loader saying its own room in its
+/// banner is the lasting fix (audit C104).
+const IMAGE_MAX: usize = 0xA80F_0000 - crate::size::IMAGE_BASE as usize;
 /// The loader's own work room at the end of the image area, which a put's
 /// frame may not use (`SCRATCH` in boot/loader/src/main.rs, `put_file`).
 const LOADER_PUT_SCRATCH: usize = 64 * 1024;
