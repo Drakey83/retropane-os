@@ -74,6 +74,26 @@ On the owner's "Yes, push": `fix/core-apps-2026-11-13` moved 952b7bb5 ->
 8226fd30. Never forced; GitHub's `main` untouched. The R196 merge and the
 CLAUDE.md edit waited for his word (below).
 
+## Continued (2026-12-01, the owner's "keep working on the next things on your list")
+
+| What | Commit | Proof |
+|---|---|---|
+| R442 L1: every word on every shell screen checked on its real pixels in both looks over any wallpaper; it found the light look's lit switch words at 3.85:1, now light on the gel | f8ea659f | `every_word_reads_in_both_looks` (868 words) |
+| R442 L3: one day/night clock (`Shell::night`) | 71997e27 | host test |
+| R194/C102: the memo covers glesfeat, Today and the apps | 2447547d | unchanged glesfeat + Today + apps 1,083 s -> 58 s, every skip said |
+| R153 step 1: card reads by DMA, 64 sectors a command (the stack scratch was off cache lines, so the CPU moved them) | c25dc2aa | emu-today, emu-apps; the X51v's next Today run |
+| R153 step 2: the Weather pages made after Today, not before | c25dc2aa | emu-today (the plane path on) |
+| Wi-Fi (R413): the start, the firmware download and the command mailbox read from Windows Mobile's driver | d419d8ba | facts tagged, acx100.md |
+| R208: the image area to 4,064 KiB (the fixed pages moved above the resident loader; zeroed RAM and stacks after each image's bytes) | (R208 commit) | the full emulator suite: 27 of 28 checks, then the apps check alone |
+| emu-apps keeps the screen after each tap (R446: step 12 went astray once in the suite, never again alone or with all 28 cores busy; a walk waiting on each tap's model screen was tried and taken out) | (R208 commit) | emu-apps |
+
+**Found on the way:** the load knob (`RETROPANE_EMU_LOAD=1`) can't run, WSL's
+emulator being rp-v0.33.0 (R445).
+
+Waiting on the owner: L2's control (look sheet item 8) and item 9 (an old
+forecast's age on the hero). P7 (R155) is built in a worktree, next after
+R208's push.
+
 ## Merge and push record (2026-12-01, later)
 
 On the owner's "do the merge and edit Claude.md": `fix/x50v-usb-2026-11-13`

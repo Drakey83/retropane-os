@@ -40,16 +40,10 @@ the PXA27x developer's manual memory map.
   owns memory): `0xA8000100` HaRET's boot tags; `0xA8001320` the CPLD's
   shared shadow table (40 bytes: Windows Mobile's at hand-over, RetroPane's
   after, cpld.md "Shadow at hand-over"); `0xA8004000` bring-up page
-  table (16 KiB); `0xA8008000`–`0xA80F0000` the image; `0xA80F0000` vector
-  page; `0xA80F1000` the KData page and `0xA80F2000` the top MiB's
-  second-level table (1 KiB), once an image splits that MiB into pages
-  (ADR-0010 rule 8); `0xA80F8000` cache-clean area (32 KiB);
-  `0xA8100000`–`0xA8400000` free RAM, where an image whose code and data
-  fill the image area may put its zeroed RAM and stack (rp-today since
-  2026-11-13: 83 KiB from `0xA8100000`, `--defsym=__ram_at` to
-  `boot/link.x`; `cargo xtask` holds an image's zeroed RAM to this range,
-  `FREE_RAM` in `xtask/src/size.rs`); **`0xA8400000`–`0xA8500000`
-  the resident loader** (ADR-0012); `0xA8500000` the run log (64 KiB); `0xA8510000` the trace ring (4 KiB, item 54); `0xA8511000` the card log's state and sector buffer (4 KiB), `0xA8512000` the board record (4 KiB: what the loader found at its first start and puts back after every image, quality audit C39) and `0xA8520000` what a run logs past the run log, for its card log (192 KiB; `rp_hal_x51v::cardsink`, docs/hw/sd.md);
+  table (16 KiB); **`0xA8008000`–`0xA8400000` the image area** (4,064
+  KiB: each image's code, data, zeroed RAM and stacks; R208, built
+  2026-12-01, below); **`0xA8400000`–`0xA8500000`
+  the resident loader** (ADR-0012); `0xA8500000` the run log (64 KiB); `0xA8510000` the trace ring (4 KiB, item 54); `0xA8511000` the card log's state and sector buffer (4 KiB), `0xA8512000` the board record (4 KiB: what the loader found at its first start and puts back after every image, quality audit C39) and `0xA8520000` what a run logs past the run log, for its card log (192 KiB; `rp_hal_x51v::cardsink`, docs/hw/sd.md); the top MiB (`0xFFF00000`) maps this MiB (`mmu::HIGH_PHYS`), whose fixed pages are `0xA85F0000` the vector page, `0xA85F1000` the KData page and `0xA85F2000` the top MiB's second-level table (1 KiB), once an image splits that MiB into pages (ADR-0010 rule 8), and `0xA85F8000` the cache-clean area (32 KiB);
   `0xA8800000` scratch (4 MiB, up to `0xA8C00000`);
   `0xA9000000` the kernel's RAM pool (48 MiB); **the port runner's pool from
   `0xA8C00000` instead** (52 MiB to the top: the RAM pool and the 4 MiB
@@ -67,7 +61,7 @@ the PXA27x developer's manual memory map.
   confirmed the visible framebuffer at physical `0x0C000000` (2700G memory). The emulator places its RAM to match
   (retropane-qemu `hw/arm/x51v.c`, rp-v0.6.0 and later).
 
-## Planned: the image area to 4 MiB (R208, 2026-11-30)
+## The image area to 4 MiB (R208: planned 2026-11-30, built 2026-12-01)
 
 Rule 0. The 928 KiB image area is a layout choice, not the hardware's.
 HaRET's convention loads at `0xA8008000`, and the bring-up map points the
@@ -94,6 +88,16 @@ and the pools don't move.
 image area), the two build scripts' `__ram_at`, the kernel's own map tests,
 and the loader (it loads into the area and must refuse past its new end).
 ADR-0010 rule 8's pages are unchanged in what they are, only where.
+
+**Built 2026-12-01** as planned (`mmu::HIGH_PHYS`; `boot/link.x`'s
+region now ends at the loader, so the linker itself refuses an image
+past it; `__ram_at` and `FREE_RAM` gone). **Both ways compatible with the
+loader on the cards:** the loader starts again from its own `_start`
+every time an image returns, rebuilding its vectors and page table, so
+an image of the new layout runs under the old loader (as long as its loaded bytes fit
+the old loader's 928 KiB limit) and the old images run under the new
+one. The larger area is usable on the X51v once the next kit reinstalls
+the loader.
 
 **Proof:** every image booted in the emulator (the full suite, its times in
 `target/emulator/suite-times.txt`), `cargo xtask stacks`, the size checks;

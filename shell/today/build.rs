@@ -183,13 +183,8 @@ fn main() {
         // 40 KiB since 2026-11-14: the app programs run on this stack
         // (rp_today::program; their frames sit on the shell's), and the
         // first emu-apps run with them overflowed 24 KiB. The stack is in
-        // the free RAM above the image (__ram_at), so the room costs no
-        // image space.
+        // the image area after the loaded bytes (4,064 KiB since R208).
         println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=40960");
-        // The image area (950 KB, up to the vector page) holds what is
-        // loaded; the zeroed RAM and stacks (83 KB) go to the free RAM
-        // above it (boot/link.x), since the organiser apps (2026-11-13).
-        println!("cargo:rustc-link-arg-bins=--defsym=__ram_at=0xA8100000");
     }
 }
 

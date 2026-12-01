@@ -46,9 +46,9 @@ pub const LINE: u32 = 32;
 /// D-cache size (32-way, 32 sets of 32-byte lines).
 pub const DCACHE_SIZE: u32 = 32 * 1024;
 /// The reserved region the whole-cache clean allocates lines in: the last
-/// 32 KiB of SDRAM's first MiB, kept free by `boot/link.x` (images end below
-/// the vector page at 0xA80F0000).
-pub const CLEAN_REGION: u32 = 0xA80F_8000;
+/// 32 KiB of the high vectors' MiB (`mmu::HIGH_PHYS`), kept free by
+/// `boot/link.x` (R208: 0xA80F8000 until 2026-12-01).
+pub const CLEAN_REGION: u32 = 0xA85F_8000;
 
 /// CPWAIT: makes a CP15 change take effect before the next instruction.
 #[inline(always)]

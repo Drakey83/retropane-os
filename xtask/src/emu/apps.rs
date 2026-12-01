@@ -207,6 +207,30 @@ impl Hands<'_> {
         Ok(())
     }
 
+    /// `steps[from..to]` played as [`Self::play`] does, the screen kept
+    /// after each tap (`target/emulator/apps-trail-NN.ppm`, NN the step
+    /// after it) so a checkpoint that fails shows which tap went astray.
+    /// Never waited on: the model can't foresee what the image does by
+    /// itself between taps (a save's "Saved" where the model still says
+    /// "Saving...", the 2026-12-01 try). Found needed 2026-12-01: step 12
+    /// ended on Notes' About screen once in the full suite and never
+    /// again (alone, and with every core busy), with nothing in the log.
+    fn walk(
+        &self,
+        qmp: &mut crate::screen::Qmp,
+        steps: &[Input],
+        from: usize,
+        to: usize,
+    ) -> Result<(), String> {
+        for i in from..to {
+            self.play(qmp, &steps[i..=i])?;
+            if matches!(steps[i], Input::PenUp { .. }) {
+                self.dump(&format!("trail-{:02}", i + 1))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Polls the screen until it is `want` by `differ`.
     fn until(
         &self,
@@ -423,14 +447,18 @@ pub fn apps(root: &Path) -> Result<(), String> {
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         let mut from = 0;
         for (name, k) in &at {
-            hands.play(&mut qmp, &steps[from..*k])?;
+            hands.walk(&mut qmp, &steps, from, *k)?;
             let differ: &dyn Fn(&[u8], &[u8]) -> usize = if name == "notes-ink" {
                 &ink_differ
             } else {
                 &app_differ
             };
             if let Err(e) = hands.until(name, &all[*k], differ) {
-                *failed.borrow_mut() = Some(e);
+                *failed.borrow_mut() = Some(format!(
+                    "{e}; the screen after each tap of its walk: target/emulator/apps-trail-{:02}..{:02}.ppm",
+                    from + 1,
+                    k
+                ));
                 break;
             }
             from = *k;

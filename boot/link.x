@@ -3,32 +3,30 @@
  *
  * Loaded at 0xA8008000, the address HaRET (the SD launcher) and QEMU both use:
  * 32 KiB into SDRAM, which on the X51v starts at 0xA8000000 (SDCS2, see
- * docs/hw/memory-map.md). HaRET leaves its boot tags at 0xA8000100. Reserved below and
- * above (rp-hal-pxa27x::mmu): the bring-up page table at 0xA8004000 (16 KiB)
- * and the exception vectors at 0xA80F0000; images must stay below 0xA80F0000.
- * 0xA80F1000 (the KData page) and 0xA80F2000 (the top MiB's second-level
- * table) are reserved for rt::take_kdata_page (ADR-0010 rule 8).
- * 0xA80F8000-0xA8100000 (32 KiB) is reserved for the whole-D-cache clean
- * (rp-hal-pxa27x::cpu::CLEAN_REGION) and never holds data.
- * 0xA8100000-0xA8400000 (3 MiB) is free RAM: an image that needs the
- * whole image area for what is loaded puts its zeroed RAM and stacks
- * there (--defsym=__ram_at=0xA8100000, rp-today since 2026-11-13: the
- * organiser apps; xtask/src/size.rs checks both places).
+ * docs/hw/memory-map.md). HaRET leaves its boot tags at 0xA8000100. Reserved below:
+ * the bring-up page table at 0xA8004000 (16 KiB). The image area runs to the
+ * resident loader's home, 0xA8400000 (4,064 KiB, R208 since 2026-12-01: it
+ * ended at the vector page, 0xA80F0000, 928 KiB), for each image's code,
+ * data, zeroed RAM and stacks.
  * 0xA8400000-0xA8500000 (1 MiB) is the resident loader's home
  * (boot/loader/link.x, ADR-0012), 0xA8500000-0xA8510000 its run log and
  * 0xA8510000-0xA8511000 the trace ring (item 54), 0xA8511000-0xA8512000
  * the card log's state, 0xA8512000-0xA8513000 the board record (what the
  * loader found at its first start, quality audit C39) and
  * 0xA8520000-0xA8550000 the card log's stream past the run
- * log (rp_hal_x51v::cardsink);
- * no image may use them.
+ * log (rp_hal_x51v::cardsink); in the same MiB, which the top MiB maps
+ * (rp-hal-pxa27x::mmu::HIGH_PHYS), the exception vectors at 0xA85F0000,
+ * the KData page at 0xA85F1000 and the top MiB's second-level table at
+ * 0xA85F2000 (rt::take_kdata_page, ADR-0010 rule 8), and the whole-D-cache
+ * clean's 32 KiB at 0xA85F8000 (rp-hal-pxa27x::cpu::CLEAN_REGION, never
+ * data); no image may use them.
  * The bring-up MMU maps everything 1:1, so virtual = physical.
  */
 ENTRY(_start)
 
 MEMORY
 {
-    SDRAM (rwx) : ORIGIN = 0xA8008000, LENGTH = 64M - 32K
+    SDRAM (rwx) : ORIGIN = 0xA8008000, LENGTH = 0xA8400000 - 0xA8008000
 }
 
 SECTIONS
@@ -63,11 +61,11 @@ SECTIONS
     } > SDRAM
     .data   : ALIGN(4) { *(.data .data.*) } > SDRAM
 
-    /* Zeroed RAM and stacks: after the loaded bytes, or where the image
-     * says (see the top). Never loaded, so the raw image ends at .data. */
+    /* Zeroed RAM and stacks: after the loaded bytes. Never loaded, so the
+     * raw image ends at .data. */
     /* On a 16-byte boundary: the most a C object in it asks for (a C
      * program's big static arrays); a Rust image's ask for less. */
-    .bss ALIGN(DEFINED(__ram_at) ? __ram_at : ., 16) (NOLOAD) : ALIGN(4) {
+    .bss ALIGN(16) (NOLOAD) : ALIGN(4) {
         __bss_start = .;
         *(.bss .bss.* COMMON)
         . = ALIGN(4);

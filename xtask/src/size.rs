@@ -1373,13 +1373,11 @@ pub fn check_allotments(
     Ok(())
 }
 
-/// Where the loader puts every image, and where its area ends (the vector
-/// page): `rp_hal_x51v::devices::IMAGE_BASE` and `IMAGE_MAX`, docs/hw/memory-map.md.
+/// Where the loader puts every image, and where its area ends (the
+/// resident loader's home, R208): `rp_hal_x51v::devices::IMAGE_BASE` and
+/// `IMAGE_MAX`, docs/hw/memory-map.md.
 pub const IMAGE_BASE: u64 = 0xA800_8000;
-pub const IMAGE_END: u64 = 0xA80F_0000;
-/// The free RAM between the reserved pages above the image area and the
-/// loader's home (boot/link.x): an image's zeroed RAM and stacks may go here.
-const FREE_RAM: (u64, u64) = (0xA810_0000, 0xA840_0000);
+pub const IMAGE_END: u64 = 0xA840_0000;
 
 /// Loaded and zero-initialised byte counts of an ELF32 image.
 #[derive(Debug, PartialEq, Eq)]
@@ -1551,37 +1549,17 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
             over.push(b.image);
         }
         // An image loaded where the loader puts every image must end, zeroed
-        // data and stacks included, before the reserved vector page (2026-10-30:
-        // rp-today's code fit its budget but its .bss and stack ran over the
-        // vector page, and it never took the screen in the emulator).
-        // An image may put its zeroed RAM and stacks in the free RAM above
-        // the image area instead (boot/link.x, `__ram_at`): then what is
-        // loaded must end before the vector page, and the zeroed part must
-        // lie wholly inside that free RAM.
-        if let (Some((lo, load_hi)), Some((zlo, zhi))) = (s.load_span, s.zero_span)
-            && lo == IMAGE_BASE
-            && zlo >= IMAGE_END
-        {
-            if load_hi > IMAGE_END {
-                return Err(format!(
-                    "{}: its loaded bytes end at {load_hi:#x}, past the image area's end {IMAGE_END:#x} (the vector page): {} B loaded must fit {} B",
-                    b.image,
-                    s.load,
-                    IMAGE_END - IMAGE_BASE
-                ));
-            }
-            if zlo < FREE_RAM.0 || zhi > FREE_RAM.1 {
-                return Err(format!(
-                    "{}: its zeroed RAM and stacks lie at {zlo:#x}-{zhi:#x}, outside the free RAM {:#x}-{:#x} (boot/link.x)",
-                    b.image, FREE_RAM.0, FREE_RAM.1
-                ));
-            }
-        } else if let Some((lo, hi)) = s.span
+        // data and stacks included, before the resident loader's home
+        // (2026-10-30: rp-today's .bss and stack once ran over the vector
+        // page, then the area's end, and it never took the screen in the
+        // emulator; R208, 2026-12-01: the area runs to the loader, 4,064
+        // KiB, and every image keeps its zeroed RAM after its loaded bytes).
+        if let Some((lo, hi)) = s.span
             && lo == IMAGE_BASE
             && hi > IMAGE_END
         {
             return Err(format!(
-                "{}: ends at {hi:#x}, past the image area's end {IMAGE_END:#x} (the vector page): loaded {} B + zeroed RAM and stacks {} B must fit {} B",
+                "{}: ends at {hi:#x}, past the image area's end {IMAGE_END:#x} (the resident loader): loaded {} B + zeroed RAM and stacks {} B must fit {} B",
                 b.image,
                 s.load,
                 s.zero,

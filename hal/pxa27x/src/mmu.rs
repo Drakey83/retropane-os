@@ -83,17 +83,22 @@ pub const SDRAM: core::ops::Range<u32> = 0xA800_0000..0xAC00_0000;
 /// Physical address of the bring-up first-level table: the 16 KiB just below
 /// images' load address (0xA8008000), 16 KiB aligned as the MMU requires.
 pub const L1_TABLE: u32 = 0xA800_4000;
+/// The SDRAM MiB the top MiB (`0xFFF00000`, the high vectors') maps:
+/// the run logs' MiB above the resident loader, whose last 64 KiB hold
+/// the fixed pages (R208: until 2026-12-01 SDRAM's first MiB, which
+/// capped every image at 928 KiB below the vector page).
+pub const HIGH_PHYS: u32 = 0xA850_0000;
 /// Physical page holding the exception vectors, mapped at 0xFFFF0000.
-pub const VECTORS_PHYS: u32 = 0xA80F_0000;
+pub const VECTORS_PHYS: u32 = 0xA85F_0000;
 
 /// The KData page's user address (ADR-0010 rule 8): `PUserKData`
 /// (`0xFFFFC800`) is inside it.
 pub const KDATA_VIRT: u32 = 0xFFFF_C000;
 /// Physical page behind [`KDATA_VIRT`] (reserved SDRAM, boot/link.x).
-pub const KDATA_PHYS: u32 = 0xA80F_1000;
+pub const KDATA_PHYS: u32 = 0xA85F_1000;
 /// Physical second-level table for the top MiB once it is split into
 /// pages ([`high_pages`]; 1 KiB, reserved SDRAM, boot/link.x).
-pub const HIGH_L2: u32 = 0xA80F_2000;
+pub const HIGH_L2: u32 = 0xA85F_2000;
 /// The top MiB's index in the first-level table.
 pub const HIGH_L1_INDEX: usize = 0xFFF;
 
@@ -219,11 +224,12 @@ pub const X51V_BRINGUP: &[Region] = &[
         len: SDRAM.end - SDRAM.start,
         memory: Memory::Normal,
     },
-    // High vectors: the top MiB maps SDRAM's first MiB, so 0xFFFF0000 is
-    // VECTORS_PHYS.
+    // High vectors: the top MiB maps the SDRAM MiB at 0xA8500000 (R208,
+    // docs/hw/memory-map.md: above the loader, so the image area runs to
+    // the loader's home), so 0xFFFF0000 is VECTORS_PHYS.
     Region {
         virt: 0xFFF0_0000,
-        phys: 0xA800_0000,
+        phys: HIGH_PHYS,
         len: MIB,
         memory: Memory::Normal,
     },
@@ -250,12 +256,14 @@ mod tests {
         assert_eq!(at(0x0FFE_0000), section(0x0FF0_0000, Memory::Device)); // 2700G regs
         assert_eq!(at(0x0C06_0000), section(0x0C00_0000, Memory::WriteCombine)); // framebuffer
         assert_eq!(at(0x1000_0000) & 0xC, 0); // CPLD uncached
-        assert_eq!(at(0xFFFF_0000), section(0xA800_0000, Memory::Normal)); // vectors
+        assert_eq!(at(0xFFFF_0000), section(HIGH_PHYS, Memory::Normal)); // vectors
         assert_eq!(at(0x8000_0000), 0); // unmapped faults
         assert_eq!(at(0x5C00_0000), section(0x5C00_0000, Memory::Normal)); // SRAM
         assert_eq!(at(0x5800_0000) & 0xC, 0); // IMPMCR uncached
-        // The vector page and table live in the first, mapped, MiB of SDRAM.
-        assert_eq!(VECTORS_PHYS & 0xFFF0_0000, 0xA800_0000);
+        // The vector page lives in the MiB the top MiB maps, above the
+        // loader (R208), clear of the image area.
+        assert_eq!(VECTORS_PHYS & 0xFFF0_0000, HIGH_PHYS);
+        assert!(HIGH_PHYS >= 0xA850_0000);
         assert_eq!(L1_TABLE % (16 * 1024), 0);
     }
 
@@ -265,14 +273,14 @@ mod tests {
         high_pages(&mut l2);
         let at = |a: u32| l2[((a >> 12) & 0xFF) as usize];
         // Vectors: kernel-only (AP 01 in every subpage), write-back.
-        assert_eq!(at(0xFFFF_0000), 0xA80F_055E);
+        assert_eq!(at(0xFFFF_0000), 0xA85F_055E);
         // KData: user read-only (AP 10), write-back.
-        assert_eq!(at(0xFFFF_C800), 0xA80F_1AAE);
+        assert_eq!(at(0xFFFF_C800), 0xA85F_1AAE);
         assert_eq!(l2.iter().filter(|&&d| d != 0).count(), 2, "the rest faults");
-        assert_eq!(coarse(HIGH_L2), 0xA80F_2001);
+        assert_eq!(coarse(HIGH_L2), 0xA85F_2001);
         // Reserved pages between the vectors and the D-cache clean region.
         for p in [KDATA_PHYS, HIGH_L2] {
-            assert!(p > VECTORS_PHYS && p + 4096 <= 0xA80F_8000);
+            assert!(p > VECTORS_PHYS && p + 4096 <= 0xA85F_8000);
         }
         assert_eq!(HIGH_L2 % 1024, 0);
         assert_eq!(HIGH_L1_INDEX, (KDATA_VIRT >> 20) as usize);

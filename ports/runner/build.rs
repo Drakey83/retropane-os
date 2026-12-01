@@ -10,10 +10,8 @@ fn main() {
     }
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo");
     println!("cargo:rustc-link-arg-bins=-T{dir}/../../boot/link.x");
-    // The image area (928 KiB) is for what is loaded: the C library the
-    // modules call is most of this image. Its zeroed RAM and its stack go
-    // to the 3 MiB of free RAM after it (boot/link.x).
-    println!("cargo:rustc-link-arg-bins=--defsym=__ram_at=0xA8100000");
+    // Its zeroed RAM and 2 MiB stack follow its loaded bytes in the image
+    // area (4,064 KiB to the loader since R208, boot/link.x).
     // A game's stack: the engine's buffers are locals of several KiB each,
     // nested deep. 2 MiB; every image reports its deepest use at its end.
     println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=0x200000");

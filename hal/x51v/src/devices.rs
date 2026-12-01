@@ -401,8 +401,10 @@ pub fn arm_board_reset() -> Option<()> {
 
 /// Where every image is loaded and started (HaRET's `ramaddr` + 32 KiB).
 pub const IMAGE_BASE: usize = 0xA800_8000;
-/// The most an image may occupy: up to the reserved vector page (boot/link.x).
-pub const IMAGE_MAX: usize = 0xA80F_0000 - IMAGE_BASE;
+/// The most an image may occupy, zeroed RAM and stacks included: up to the
+/// resident loader's home (boot/link.x; R208, 2026-12-01: 4,064 KiB, was
+/// 928 KiB below the vector page).
+pub const IMAGE_MAX: usize = LOADER_BASE - IMAGE_BASE;
 /// The resident loader's home (ADR-0012 U3): 1 MiB reserved at 4 MiB into
 /// SDRAM, clear of images, the scratch region and the kernel's RAM pool.
 pub const LOADER_BASE: usize = 0xA840_0000;
