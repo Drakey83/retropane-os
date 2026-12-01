@@ -1423,6 +1423,20 @@ pub fn boot_loader_cf(root: &Path) -> Result<(), String> {
                 "the loader's board line didn't reach the PC: {board:?}"
             ));
         }
+        // The loader says its own room (audit C104): the image area less
+        // the put's work room, as the PC reads it.
+        s.write_all(&rp_loadproto::control_frame("room"))
+            .map_err(|e| e.to_string())?;
+        let room = usb_read_until(
+            &mut s, "
+", 10,
+        )?;
+        let want = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize - 64 * 1024;
+        if !room.contains(&format!("RPL OK room {want}")) {
+            return Err(format!(
+                "the loader's room isn't the image area less its work room ({want}): {room:?}"
+            ));
+        }
         match (at("dma+fat "), at("cf ")) {
             (Some(before), Some(cf)) if cf - before < 200 => {}
             _ => {

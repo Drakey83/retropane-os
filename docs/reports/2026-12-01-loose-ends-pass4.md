@@ -141,5 +141,6 @@ clean on exactly b1e77a04.
 Windows Mobile's driver sends each command through its own small
 function; acx-mac80211's list names every code, both agreeing (Likely
 until the X51v answers): [acx100.md](../hw/acx100.md). FCC_TEST (`0x17`)
-is known to both and sent by neither (an earlier note here said Windows
-Mobile sends it: corrected).
+is known to both and sent by neither (Claude first told the owner in
+chat that Windows Mobile sends it: wrong, its send function only gives it
+a fixed timeout).

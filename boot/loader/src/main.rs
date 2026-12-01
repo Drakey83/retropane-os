@@ -3879,6 +3879,20 @@ mod image {
                             let _ = status.write_str("\r\n");
                             status.as_str()
                         }
+                        Ok(b"room") => {
+                            // The most bytes one frame may carry (a put's
+                            // name and file, an image): the image area less
+                            // the put's work room (audit C104: the PC sizes a
+                            // put by what this loader says, not a constant;
+                            // a loader without it answers "unknown").
+                            let _ = write!(
+                                status,
+                                "RPL OK room {}
+",
+                                devices::IMAGE_MAX - SCRATCH
+                            );
+                            status.as_str()
+                        }
                         Ok(b"board") => {
                             // What the board step did at this start (C39's
                             // record or put-back), for the PC: the serial

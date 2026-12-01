@@ -1309,6 +1309,17 @@ pub fn put_fits(name: &str, len: usize) -> bool {
     1 + name.len() + len <= IMAGE_MAX - LOADER_PUT_SCRATCH
 }
 
+/// The room a loader's `room` reply names (`room <bytes>`, audit C104),
+/// believed only between the old loader's frame room and the largest image
+/// area (a reply out of range, or from a loader without the command: none).
+fn room_of(reply: &str) -> Option<usize> {
+    let n: usize = reply.trim().strip_prefix("room ")?.parse().ok()?;
+    let largest = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize;
+    (IMAGE_MAX - LOADER_PUT_SCRATCH..=largest)
+        .contains(&n)
+        .then_some(n)
+}
+
 /// The most bytes a file named `name` may have for one `put`.
 #[must_use]
 pub fn put_max(name: &str) -> usize {
@@ -1326,13 +1337,22 @@ pub fn put(root: &Path, file: &str, name: Option<&str>) -> Result<(), String> {
             .to_string(),
     };
     let contents = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Past the old loader's room, the loader is asked its own (C104: a
+    // loader built since R208 takes 4 MiB); within it, nothing is asked.
+    let room = if put_fits(&name, contents.len()) {
+        None
+    } else {
+        command_reply(root, "room").ok().and_then(|r| room_of(&r))
+    };
     // Said here, before anything is sent: the loader would refuse it.
-    if !put_fits(&name, contents.len()) {
+    if !room.map_or(put_fits(&name, contents.len()), |r| {
+        1 + name.len() + contents.len() <= r
+    }) {
         return Err(format!(
             "{} is {} bytes; one put takes at most {} for that name (the loader's image area).              Put it on through drive mode: `cargo xtask drive rw`, copy it onto the X51V SD drive              as {name}, `cargo xtask hash {name}` to check it on the X51v, `cargo xtask drive ro`",
             path.display(),
             contents.len(),
-            put_max(&name)
+            room.map_or(put_max(&name), |r| r - 1 - name.len())
         ));
     }
     let out = root.join("target/load");
@@ -1796,6 +1816,35 @@ fn stderr_note(stderr: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A loader's room (C104): believed between the old loader's frame room
+    /// and the largest image area, from its own reply only.
+    #[test]
+    fn a_loaders_room_is_believed_only_in_range() {
+        let old = super::IMAGE_MAX - super::LOADER_PUT_SCRATCH;
+        let largest = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize;
+        let new = largest - super::LOADER_PUT_SCRATCH;
+        assert_eq!(super::room_of(&format!("room {new}")), Some(new));
+        assert_eq!(
+            super::room_of(&format!(
+                " room {old}
+"
+            )),
+            Some(old)
+        );
+        assert_eq!(super::room_of(&format!("room {}", old - 1)), None);
+        assert_eq!(super::room_of(&format!("room {}", largest + 1)), None);
+        for bad in [
+            "",
+            "room",
+            "room -5",
+            "room 9999999999999999999999",
+            "rooms 1000000",
+            "board ok",
+        ] {
+            assert_eq!(super::room_of(bad), None, "{bad}");
+        }
+    }
 
     /// The relay's address check (R382): every script's letters come as
     /// %XX, decoded strictly as UTF-8 (refused if not), then held to
