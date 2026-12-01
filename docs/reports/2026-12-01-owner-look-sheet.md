@@ -52,7 +52,14 @@ Claude and recorded where it belongs (list at the end).
    the notification shade? Recommended: yes to both. (The role table and
    its build checks, Auto by sunrise and sunset, one day/night clock, and
    old programs following the mode were decided by Claude, as ui.md
-   recommended.)
+   recommended.) **Added 2026-12-01:** where the fixed schedule goes.
+   Weather settings' Appearance row is a three-way switch (Light, Dark,
+   Auto). The schedule could be a fourth segment, "Times", that opens two
+   time rows under it (Light from, Dark from), or Auto could open a small
+   sheet with "By the sun" and "Set times". Recommended: the sheet under
+   Auto, which keeps the row as it looks now. Mock-ups of both come with
+   the sheet's next pass, before anything is built. (Built since: the
+   build check as a test on real pixels, and the one day/night clock.)
 
 ## Ports
 

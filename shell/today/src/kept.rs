@@ -16,9 +16,6 @@ use rp_weather::mapcard::{self, CAP, DIR, HEAD, Head, Key};
 /// The bytes one piece reads (~30 ms on the X51v: the icon pack's rate).
 pub const PIECE: u64 = 32 * 1024;
 
-/// The bytes of a sector-sized scratch the reads use.
-const SCRATCH: usize = 1024;
-
 /// A kept map's file name in [`DIR`] from its 12-byte 8.3 name.
 fn path_of(name: &[u8; 12]) -> [u8; 19] {
     let mut p = *b"RPMAPS/00000000.RPM";
@@ -45,31 +42,32 @@ pub fn head<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let path = key.path();
     let path = core::str::from_utf8(&path).map_err(|_| "no name")?;
-    let mut scratch = [0u8; SCRATCH];
-    let mut at = 0usize;
-    let out = out.get_mut(..HEAD).ok_or("no room")?;
-    let (size, _) = vol
-        .read_range(path, 0, HEAD as u64, &mut scratch, &mut |c| {
-            if let Some(o) = out.get_mut(at..at + c.len()) {
-                o.copy_from_slice(c);
-            }
-            at += c.len();
-        })
-        .map_err(|e| match e {
-            Error::NotFound => "not on the card",
-            _ => "its header not readable",
+    crate::cardread::with(|scratch| {
+        let mut at = 0usize;
+        let out = out.get_mut(..HEAD).ok_or("no room")?;
+        let (size, _) = vol
+            .read_range(path, 0, HEAD as u64, scratch, &mut |c| {
+                if let Some(o) = out.get_mut(at..at + c.len()) {
+                    o.copy_from_slice(c);
+                }
+                at += c.len();
+            })
+            .map_err(|e| match e {
+                Error::NotFound => "not on the card",
+                _ => "its header not readable",
+            })?;
+        if at != HEAD {
+            return Err("too short");
+        }
+        let h = mapcard::check(out, key).map_err(|e| match e {
+            mapcard::Error::Key => "another place's under its name",
+            _ => "its header damaged",
         })?;
-    if at != HEAD {
-        return Err("too short");
-    }
-    let h = mapcard::check(out, key).map_err(|e| match e {
-        mapcard::Error::Key => "another place's under its name",
-        _ => "its header damaged",
-    })?;
-    if size != (HEAD + h.len) as u64 {
-        return Err("its length not its header's");
-    }
-    Ok((h, vol.extent(path).ok()))
+        if size != (HEAD + h.len) as u64 {
+            return Err("its length not its header's");
+        }
+        Ok((h, vol.extent(path).ok()))
+    })
 }
 
 /// Sectors `at..` of a kept map lying at `run` straight off the card into
@@ -167,19 +165,20 @@ pub fn piece<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).ok()?;
     let path = key.path();
     let path = core::str::from_utf8(&path).ok()?;
-    let mut scratch = [0u8; SCRATCH];
-    let mut at = 0usize;
-    let mut over = false;
-    let len = PIECE.min(out.len() as u64);
-    vol.read_range(path, off, len, &mut scratch, &mut |c| {
-        match out.get_mut(at..at + c.len()) {
-            Some(o) => o.copy_from_slice(c),
-            None => over = true,
-        }
-        at += c.len();
+    crate::cardread::with(|scratch| {
+        let mut at = 0usize;
+        let mut over = false;
+        let len = PIECE.min(out.len() as u64);
+        vol.read_range(path, off, len, scratch, &mut |c| {
+            match out.get_mut(at..at + c.len()) {
+                Some(o) => o.copy_from_slice(c),
+                None => over = true,
+            }
+            at += c.len();
+        })
+        .ok()?;
+        (!over).then_some(at)
     })
-    .ok()?;
-    (!over).then_some(at)
 }
 
 /// Writes `file` (the header, then the relay's map) as `key`'s kept map

@@ -90,6 +90,7 @@ const _: () = assert!({
 });
 
 pub mod cardfiles;
+pub mod cardread;
 pub mod clock;
 pub mod fonts;
 

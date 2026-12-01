@@ -179,18 +179,19 @@ pub fn read<D: BlockDevice>(
     };
     let want = (size - offset).min((out.len() - head) as u64);
     let path = core::str::from_utf8(&path[..len]).map_err(|_| "a name that isn't text")?;
-    let mut scratch = [0u8; 1024];
-    let mut at = head;
-    if want > 0 {
-        vol.read_range(path, offset, want, &mut scratch, &mut |c| {
-            if let Some(o) = out.get_mut(at..at + c.len()) {
-                o.copy_from_slice(c);
-            }
-            at += c.len();
-        })
-        .map_err(|_| "not readable")?;
-    }
-    Ok(at.min(out.len()))
+    crate::cardread::with(|scratch| {
+        let mut at = head;
+        if want > 0 {
+            vol.read_range(path, offset, want, scratch, &mut |c| {
+                if let Some(o) = out.get_mut(at..at + c.len()) {
+                    o.copy_from_slice(c);
+                }
+                at += c.len();
+            })
+            .map_err(|_| "not readable")?;
+        }
+        Ok(at.min(out.len()))
+    })
 }
 
 /// Whether `name` is one an app may write: letters, digits, spaces and

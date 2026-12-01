@@ -1164,52 +1164,54 @@ mod image {
     /// bytes but the last): one ranged read a part, the volume mounted
     /// once. False if the card, a part or a byte is missing. Nothing is
     /// logged while it reads.
+    #[optimize(size)]
     fn read_span(card: &mut Card, start: u32, stem: [u8; 5], off: u64, out: &mut [u8]) -> bool {
         rp_hal_x51v::cardsink::settle();
         // FAT or exFAT alike (audit C98).
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
             return false;
         };
-        let mut scratch = [0u8; 2 * BLOCK];
-        let part_len = rp_today::PACK_PART as u64;
-        let mut done = 0usize;
-        while done < out.len() {
-            let at = off + done as u64;
-            let part = at / part_len;
-            if part >= 26 {
-                return false;
-            }
-            let name = [
-                stem[0],
-                stem[1],
-                stem[2],
-                stem[3],
-                stem[4],
-                b'A' + part as u8,
-                b'.',
-                b'P',
-                b'A',
-                b'K',
-            ];
-            let Ok(file) = core::str::from_utf8(&name) else {
-                return false;
-            };
-            let in_part = at % part_len;
-            let n = (out.len() - done).min((part_len - in_part) as usize);
-            let mut got = 0usize;
-            let dst = &mut out[done..done + n];
-            let ok = vol.read_range(file, in_part, n as u64, &mut scratch, &mut |c| {
-                if let Some(o) = dst.get_mut(got..got + c.len()) {
-                    o.copy_from_slice(c);
+        rp_today::cardread::with(|scratch| {
+            let part_len = rp_today::PACK_PART as u64;
+            let mut done = 0usize;
+            while done < out.len() {
+                let at = off + done as u64;
+                let part = at / part_len;
+                if part >= 26 {
+                    return false;
                 }
-                got += c.len();
-            });
-            if ok.is_err() || got != n {
-                return false;
+                let name = [
+                    stem[0],
+                    stem[1],
+                    stem[2],
+                    stem[3],
+                    stem[4],
+                    b'A' + part as u8,
+                    b'.',
+                    b'P',
+                    b'A',
+                    b'K',
+                ];
+                let Ok(file) = core::str::from_utf8(&name) else {
+                    return false;
+                };
+                let in_part = at % part_len;
+                let n = (out.len() - done).min((part_len - in_part) as usize);
+                let mut got = 0usize;
+                let dst = &mut out[done..done + n];
+                let ok = vol.read_range(file, in_part, n as u64, scratch, &mut |c| {
+                    if let Some(o) = dst.get_mut(got..got + c.len()) {
+                        o.copy_from_slice(c);
+                    }
+                    got += c.len();
+                });
+                if ok.is_err() || got != n {
+                    return false;
+                }
+                done += n;
             }
-            done += n;
-        }
-        true
+            true
+        })
     }
 
     /// Pack `n`'s table from the card (two reads: the header, then the
@@ -1310,44 +1312,46 @@ mod image {
     /// Icon pack `n` is `RPIC<n>`.
     /// Nothing is logged while it reads (a log line would send the card
     /// log's sector mid-read).
+    #[optimize(size)]
     fn read_pack(card: &mut Card, start: u32, stem: [u8; 5], out: &mut [u8]) -> Option<usize> {
         rp_hal_x51v::cardsink::settle();
         // FAT or exFAT alike (audit C98).
         let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
-        let mut scratch = [0u8; 2 * BLOCK];
-        let (mut at, mut over) = (0usize, false);
-        for part in b'A'..=b'Z' {
-            let name = [
-                stem[0], stem[1], stem[2], stem[3], stem[4], part, b'.', b'P', b'A', b'K',
-            ];
-            let file = core::str::from_utf8(&name).ok()?;
-            let before = at;
-            match vol.read_range(file, 0, u64::MAX, &mut scratch, &mut |chunk| {
-                match out.get_mut(at..at + chunk.len()) {
-                    Some(o) => o.copy_from_slice(chunk),
-                    None => over = true,
+        rp_today::cardread::with(|scratch| {
+            let (mut at, mut over) = (0usize, false);
+            for part in b'A'..=b'Z' {
+                let name = [
+                    stem[0], stem[1], stem[2], stem[3], stem[4], part, b'.', b'P', b'A', b'K',
+                ];
+                let file = core::str::from_utf8(&name).ok()?;
+                let before = at;
+                match vol.read_range(file, 0, u64::MAX, scratch, &mut |chunk| {
+                    match out.get_mut(at..at + chunk.len()) {
+                        Some(o) => o.copy_from_slice(chunk),
+                        None => over = true,
+                    }
+                    at += chunk.len();
+                }) {
+                    Ok(_) => {}
+                    Err(rp_fat::Error::NotFound) => break,
+                    Err(_) => return None,
                 }
-                at += chunk.len();
-            }) {
-                Ok(_) => {}
-                Err(rp_fat::Error::NotFound) => break,
-                Err(_) => return None,
+                if at == before {
+                    break;
+                }
             }
-            if at == before {
-                break;
+            if over {
+                // Never silent (R414, 2026-11-25: Calendar grew past the
+                // program buffer and the shell said "no file on the card").
+                let _ = writeln!(
+                    RunLog,
+                    "card: {} is {at} bytes, past its {}-byte buffer",
+                    core::str::from_utf8(&stem).unwrap_or("?"),
+                    out.len()
+                );
             }
-        }
-        if over {
-            // Never silent (R414, 2026-11-25: Calendar grew past the
-            // program buffer and the shell said "no file on the card").
-            let _ = writeln!(
-                RunLog,
-                "card: {} is {at} bytes, past its {}-byte buffer",
-                core::str::from_utf8(&stem).unwrap_or("?"),
-                out.len()
-            );
-        }
-        (!over && at > 0).then_some(at)
+            (!over && at > 0).then_some(at)
+        })
     }
 
     /// The bytes one background read takes from the card (~30 ms on the
@@ -1358,6 +1362,7 @@ mod image {
     /// at `part`/`off` into `out`: the bytes read (0 when that part is
     /// done: the next part from 0), or `None` once there is no next part
     /// (or no card). Nothing is logged while it reads.
+    #[optimize(size)]
     fn read_chunk<D: rp_hal_api::BlockDevice>(
         card: &mut D,
         start: u32,
@@ -1382,24 +1387,25 @@ mod image {
             b'K',
         ];
         let file = core::str::from_utf8(&name).ok()?;
-        let mut scratch = [0u8; 2 * BLOCK];
-        let mut at = 0usize;
-        let mut over = false;
-        let len = PACK_CHUNK.min(out.len() as u64);
-        let (size, _) = vol
-            .read_range(file, off, len, &mut scratch, &mut |c| {
-                match out.get_mut(at..at + c.len()) {
-                    Some(o) => o.copy_from_slice(c),
-                    None => over = true,
-                }
-                at += c.len();
-            })
-            .ok()?;
-        // An empty part past the first ends the file.
-        if part > 0 && off == 0 && size == 0 {
-            return None;
-        }
-        (!over).then_some(at)
+        rp_today::cardread::with(|scratch| {
+            let mut at = 0usize;
+            let mut over = false;
+            let len = PACK_CHUNK.min(out.len() as u64);
+            let (size, _) = vol
+                .read_range(file, off, len, scratch, &mut |c| {
+                    match out.get_mut(at..at + c.len()) {
+                        Some(o) => o.copy_from_slice(c),
+                        None => over = true,
+                    }
+                    at += c.len();
+                })
+                .ok()?;
+            // An empty part past the first ends the file.
+            if part > 0 && off == 0 && size == 0 {
+                return None;
+            }
+            (!over).then_some(at)
+        })
     }
 
     /// The kept radar map's header for `key` (R184 step 3,
@@ -1725,6 +1731,10 @@ mod image {
         let (today_words, rest) = rest.split_at_mut(rp_shell::LIST_WORDS);
         // The pictures (option C): the default pack's file, a card pack's
         // picture stream read in, the radar map's file, the filter's rows.
+        // Every card read's scratch, on a cache line so its reads go by
+        // DMA, 64 sectors a command (R153 step 1, rp_today::cardread).
+        let (read_words, rest) = rest.split_at_mut(rp_today::cardread::WORDS);
+        rp_today::cardread::give(read_words);
         let (def_words, rest) = rest.split_at_mut(DEF_FILE / 4);
         let def_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(def_words);
         let (stream_words, rest) = rest.split_at_mut(STREAM_BUF / 4);
@@ -2141,15 +2151,12 @@ mod image {
             // The clock first: the Now page's Sunset bar follows it.
             shell.set_year(year_at(card_min.unwrap_or_else(start_minutes)));
             shell.set_time(clock::time_at(card_min.unwrap_or_else(start_minutes)));
-            for (tab, p) in pages.iter_mut().enumerate() {
-                *p = build_page(gfx, pc, shell, &mut cpu, frame, tab as u8);
-                page_light[tab] = Some(shell.light());
-            }
-            if pages.iter().any(Option::is_none) {
-                // Without every picture, the 2D way throughout.
-                shell.use_planes(false);
-                let _ = writeln!(RunLog, "plane path: off (a page picture failed)");
-            }
+            // Only Today before Today (R153 step 2, sheet P4 point 2): the
+            // three pages (~370 ms on the X51v, today-0150) are not drawn
+            // now but marked lent, the radar's way: each is made ahead in
+            // a still moment after Today shows, or when the app first hands
+            // over to it if it opens sooner.
+            pages_lent = 0b111;
         }
         // The 2D renderer keeps two layers: an app's window opens on them
         // (R395).
@@ -2157,8 +2164,8 @@ mod image {
         let _ = writeln!(
             RunLog,
             "plane path: {}",
-            if PLANES && pages.iter().all(Option::is_some) {
-                "on (the Weather pages on the page layer)"
+            if PLANES && pc.is_some() {
+                "on (the Weather pages on the page layer, made after Today)"
             } else {
                 "off (the 2D renderer draws every frame)"
             }
@@ -2237,7 +2244,7 @@ mod image {
         let mut no_room: [Option<u32>; 3] = [None; 3];
         // The pages' draw lists to check against their pictures (a new
         // minute), rebuilt ahead while the screen is still.
-        let mut pages_check = false;
+        let mut pages_check = pages_lent != 0;
 
         // Input: the keypad and the touch screen, interrupt-driven.
         let (Some(kp), Some(gpio), Some(ssp)) =
