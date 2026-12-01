@@ -90,7 +90,10 @@ pub const L1_TABLE: u32 = 0xA800_4000;
 pub const HIGH_PHYS: u32 = 0xA850_0000;
 // Above the resident loader's MiB (0xA840_0000), so no image area reaches
 // it: checked at build time.
-const _: () = assert!(HIGH_PHYS >= 0xA850_0000, "the fixed pages' MiB under the loader");
+const _: () = assert!(
+    HIGH_PHYS >= 0xA850_0000,
+    "the fixed pages' MiB under the loader"
+);
 /// Physical page holding the exception vectors, mapped at 0xFFFF0000.
 pub const VECTORS_PHYS: u32 = 0xA85F_0000;
 
