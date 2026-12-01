@@ -209,9 +209,23 @@ with the time of day. **Proposed, for his vote (L1-L5):**
 every frame: neutral colours mirrored in lightness (frosted white glass,
 dark text), accents and pictures kept, light accent text darkened to read;
 the radar map's Night and Ink applied to the real tiles. Renders:
-`mockups/light-mode-first.png`. Not yet: the role table and its build
-check (L1), the cross-fade, the veil over the wallpaper, the toggle in a
-shade.
+`mockups/light-mode-first.png`. Not yet: the cross-fade, the veil over
+the wallpaper, the toggle in a shade.
+
+**L1 built (2026-12-01, Claude's call under the owner's delegation of
+2026-11-30), as rule 0 rather than as proposed:** the role table would be
+a second, hand-kept place for every colour; the shell already maps every
+colour of every frame through one function (`look_color`: neutrals
+mirrored, accents given computed twins, kept colours marked by
+`rp_app::kit::keep`), so no screen can be forgotten in one look by
+construction. What the table's check was for is now a test on the pixels
+(`every_word_reads_in_both_looks`, rp-shell): Today, the Start menu, the
+Weather pages and every Weather screen drawn by the CPU renderer in both
+looks without their words, over black and over white (any wallpaper),
+and each word held to WCAG AA (4.5:1, large type 3:1) on what is behind
+it. Its first run found the lit switch segments' words (Appearance,
+Living sky, Clock) mirrored to near-black on the blue gel in the light
+look, 3.85:1: they stay light in both looks now, as the gel does.
 
 Votes: **L1** the role table plus the build check (recommended yes);
 **L2** Auto by sunrise and sunset at the home place as the default

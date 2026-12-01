@@ -3087,51 +3087,143 @@ fn clouds_move_a_whole_pixel_at_an_even_pace() {
     );
 }
 
+/// L1's build check (R442, ui.md "Light and dark", decided 2026-11-30):
+/// every word every screen draws reads, in both looks, on what is really
+/// behind it. Rule 0: the proposal was a hand-kept role table, a light and
+/// a dark value per role, and a check refusing raw colours; the shell
+/// instead maps every colour of every frame through one function
+/// (`look_color`: neutrals mirrored, accents given computed twins), so no
+/// screen can be forgotten in one look by construction, and a hand table
+/// would only add a second place to drift. What the table's check was
+/// for, a word unreadable in one look, is checked here on the pixels: the
+/// frame drawn by the CPU renderer without its words, over the darkest
+/// and the lightest wallpaper pixel (black and white, so any wallpaper),
+/// and each word's ink box held to WCAG AA (4.5:1; 3:1 for large type,
+/// 24 px lines and up) on nine in ten of the pixels behind it (the rest
+/// are the edges of rims and rings its box grazes). It replaced the light
+/// look's own test (the owner's pick A, 2026-11-01, "nothing is super easy
+/// to see in light mode"), which held every word to the frosted glass
+/// alone: wrong for a word on a lit switch, blind to the dark look.
 #[test]
-fn the_light_look_reads_on_any_wallpaper() {
-    // The owner's pick A (2026-11-01, "nothing is super easy to see in
-    // light mode"): every text colour every screen draws in the light look
-    // has at least 4.5:1 contrast (WCAG AA) against the frosted glass, over
-    // the worst wallpaper pixel (black or white) behind it.
-    let glass = [
-        light_glass(GLASS_LEFT, LightStyle::Frosted),
-        light_glass(GLASS_RIGHT, LightStyle::Frosted),
-        // The glass panel's body, its top (the sheen) to its bottom.
-        panel::art(true).rows[0],
-        panel::art(true).rows[63],
-    ];
-    let behind: Vec<Argb> = glass
-        .iter()
-        .flat_map(|g| [over_rgb(*g, 0xFF00_0000), over_rgb(*g, 0xFFFF_FFFF)])
-        .collect();
+fn every_word_reads_in_both_looks() {
+    use rp_draw::Renderer;
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    use rp_weather::settings::Appearance;
+
+    let (w, h) = (u32::from(W), u32::from(H));
     let contrast = |a: Argb, b: Argb| {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     };
-    let check = |s: &mut Shell, what: &str| {
-        s.wset.appearance = rp_weather::settings::Appearance::Light;
-        s.dirty(Rect::new(0, 0, W, H));
-        let f = drawn(s);
-        for c in f.cmds() {
-            if let Cmd::Text {
-                color, font, text, ..
-            } = *c
-            {
+    let mut bad: Vec<String> = Vec::new();
+    let mut words = 0usize;
+    let mut check = |s: &mut Shell, what: &str| {
+        for look in [Appearance::Dark, Appearance::Light] {
+            s.wset.appearance = look;
+            let mut g = Frame::new();
+            g.set_floor(s.floor());
+            s.scene(&mut g);
+            s.look(&mut g);
+            // The same frame without its words: what lies behind each.
+            let mut bare = Frame::new();
+            bare.set_floor(s.floor());
+            for c in g.cmds() {
+                if !matches!(c, Cmd::Text { .. }) {
+                    bare.push(*c);
+                }
+            }
+            bare.damage(Rect::new(0, 0, W, H));
+            let mut px = vec![0; (w * h) as usize];
+            let mut plane = vec![0u8; (w * h * 4) as usize];
+            let mut r = CpuRenderer::new(
+                Layer::new(&mut px, w, h, w as usize).unwrap(),
+                &mut plane,
+                w as usize * 4,
+                PlaneFormat::Argb8888,
+            );
+            r.set_pics(store());
+            r.draw(&bare);
+            let plane = r.plane();
+            let all: Vec<(Cmd, Rect)> = g.cmds_clipped().map(|(c, cl)| (*c, cl)).collect();
+            let graph = s.graph();
+            for (i, &(ref c, clip)) in all.iter().enumerate() {
+                let Cmd::Text {
+                    x,
+                    baseline,
+                    font,
+                    color,
+                    text,
+                } = *c
+                else {
+                    continue;
+                };
                 // The sky's glyphs and the words' shadows aren't words.
                 if core::ptr::eq(font, &sky::SKY)
                     || core::ptr::eq(font, &sky::CLOUDS)
                     || color >> 24 < 0x80
                     || color == weather_app::SHADOW_LIGHT
+                    || color == weather_app::SHADOW_DARK
                 {
                     continue;
                 }
-                for b in &behind {
-                    let k = contrast(color, *b);
-                    assert!(
-                        k >= 4.5,
-                        "{what}: {:?} {color:08X} on {b:08X}: {k:.2}:1",
-                        String::from_utf8_lossy(f.text_of(text))
-                    );
+                let t = g.text_of(text);
+                let Some((l, rt, top, bot)) = font.ink(t) else {
+                    continue;
+                };
+                let (x0, y0) = (i32::from(x) + l, i32::from(baseline) + top);
+                let (x1, y1) = (i32::from(x) + rt, i32::from(baseline) + bot);
+                let x0 = x0.max(i32::from(clip.x)).max(0);
+                let y0 = y0.max(i32::from(clip.y)).max(0);
+                let x1 = x1.min(i32::from(clip.x + clip.w)).min(i32::from(W));
+                let y1 = y1.min(i32::from(clip.y + clip.h)).min(i32::from(H));
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let bx = Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16);
+                // A word a later panel or fill lies over (the Start menu
+                // over Today's quick row) isn't what the screen shows; a
+                // label Hourly's graph puts on its own line is the graph's
+                // design (the owner's), not a word on a background.
+                let hidden = all[i + 1..].iter().any(|(d, dc)| match *d {
+                    Cmd::Panel { r, .. } => !r.intersect(dc).intersect(&bx).is_empty(),
+                    Cmd::Fill { r, color } | Cmd::HGradient { r, left: color, .. } => {
+                        color >> 24 >= 0x80 && r.intersect(dc).intersect(&bx) == bx
+                    }
+                    _ => false,
+                });
+                let on_graph = all[..i].iter().any(|(d, _)| {
+                    matches!(*d, Cmd::Pic { pic, .. } if Some(pic) == graph)
+                        && !d.bounds(&g).intersect(&bx).is_empty()
+                });
+                if hidden || on_graph {
+                    continue;
+                }
+                let need = if font.line >= 24 { 3.0 } else { 4.5 };
+                let mut ks: Vec<(f64, Argb, Argb)> = Vec::new();
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        let i = (yy as usize * W as usize + xx as usize) * 4;
+                        let p = u32::from_le_bytes([
+                            plane[i],
+                            plane[i + 1],
+                            plane[i + 2],
+                            plane[i + 3],
+                        ]);
+                        for wall in [0xFF00_0000, 0xFFFF_FFFF] {
+                            let under = over_rgb(p, wall);
+                            ks.push((contrast(over_rgb(color, under), under), under, wall));
+                        }
+                    }
+                }
+                ks.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (k, kb, kw) = ks[ks.len() / 10];
+                words += 1;
+                if k < need {
+                    bad.push(format!(
+                        "{what} ({look:?}): {:?} {color:08X} at ({x}, {baseline}): {k:.2}:1, {need}:1 wanted (on {kb:08X}, wall {kw:08X})",
+                        String::from_utf8_lossy(t)
+                    ));
                 }
             }
         }
@@ -3143,10 +3235,12 @@ fn the_light_look_reads_on_any_wallpaper() {
     let mut s = shell(true);
     s.set_station_from_tempest(storm);
     check(&mut s, "Today");
+    tap(&mut s, START);
+    check(&mut s, "the Start menu");
     for page in 0..3 {
         let mut s = weather(page);
         s.set_station_from_tempest(storm);
-        check(&mut s, &format!("page {page}"));
+        check(&mut s, &format!("Weather page {page}"));
     }
     let mut s = weather(0);
     s.set_station_from_tempest(storm);
@@ -3163,6 +3257,13 @@ fn the_light_look_reads_on_any_wallpaper() {
         s.open(screen);
         check(&mut s, &format!("{screen:?}"));
     }
+    assert!(words > 200, "only {words} words checked");
+    assert!(
+        bad.is_empty(),
+        "{} of {words} words below WCAG AA:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }
 
 /// WCAG's relative luminance of an RGB colour.

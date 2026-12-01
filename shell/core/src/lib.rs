@@ -789,6 +789,10 @@ const APP_SOFT_DIVIDER_LIGHT: Argb = rp_app::kit::keep(rp_draw::look::theme(0xFF
 const MENU_LEFT: Argb = rp_draw::look::theme(0xEE08_0A0C);
 const MENU_RIGHT: Argb = rp_draw::look::theme(0xE02C_3238);
 const TEXT: Argb = rp_draw::look::theme(0xFFF0_F2F4);
+/// Words on a lit switch segment (the blue `ON` gel, the same in both
+/// looks): light in both, as the gel is (mirrored to near-black they read
+/// 3.85:1 on it in the light look, `every_word_reads_in_both_looks`).
+const ON_TEXT: Argb = rp_app::kit::keep(TEXT);
 const DIM: Argb = rp_draw::look::theme(0xFFCC_D3DA);
 const FOCUS: Argb = rp_draw::look::theme(0xFF7F_D0FF);
 /// A pressed button: solid slate under its label (the owner's pick of

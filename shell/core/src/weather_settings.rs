@@ -22,7 +22,9 @@ use rp_weather::settings::{
 };
 
 use super::keyboard::{self, Cap, centre_in};
-use super::{DIM, FOCUS, GLASS_EDGE, GLASS_LEFT, GLASS_RIGHT, H, Screen, Shell, TEXT, Target, W};
+use super::{
+    DIM, FOCUS, GLASS_EDGE, GLASS_LEFT, GLASS_RIGHT, H, ON_TEXT, Screen, Shell, TEXT, Target, W,
+};
 
 /// The header's back control (every Weather screen).
 pub(crate) const BACK: Rect = Rect::new(0, 36, 64, 58);
@@ -681,7 +683,7 @@ impl Shell {
                         f,
                         seg,
                         label,
-                        if lit { TEXT } else { DIM },
+                        if lit { ON_TEXT } else { DIM },
                         a.name().as_bytes(),
                     );
                     x += 58;
@@ -695,7 +697,7 @@ impl Shell {
                     let seg = Rect::new(x, r.y + 7, 58, r.h - 14);
                     let lit = on == s.living_sky;
                     self.segment(f, seg, lit);
-                    centre_in(f, seg, label, if lit { TEXT } else { DIM }, name);
+                    centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 58;
                 }
             }
@@ -719,7 +721,7 @@ impl Shell {
                     let seg = Rect::new(x, r.y + 7, 76, r.h - 14);
                     let lit = twelve == s.clock12;
                     self.segment(f, seg, lit);
-                    centre_in(f, seg, label, if lit { TEXT } else { DIM }, name);
+                    centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 76;
                 }
             }
