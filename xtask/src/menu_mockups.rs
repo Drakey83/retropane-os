@@ -127,7 +127,16 @@ fn sheet(f: &mut Frame, cx: &Ctx, x: u16, y: u16, w: u16, chosen: usize) -> u16 
             });
         }
         let r = Rect::new(x + 8, ry, w - 16, 50);
-        kit::key(f, cx, r, if k == chosen { KeyState::On } else { KeyState::Rest });
+        kit::key(
+            f,
+            cx,
+            r,
+            if k == chosen {
+                KeyState::On
+            } else {
+                KeyState::Rest
+            },
+        );
         kit::text(f, r.x + 14, r.y + 22, cx.fonts.ui, TEXT, word);
         kit::text(f, r.x + 14, r.y + 42, cx.fonts.label, DIM, note);
     }
@@ -343,7 +352,12 @@ impl Program for AlarmPick {
         ];
         for (k, t) in tones.iter().enumerate() {
             let (col, rowi) = ((k % 2) as u16, (k / 2) as u16);
-            let r = Rect::new(MARGIN + col * (WIDE / 2 + 4), y + rowi * 54, WIDE / 2 - 4, 48);
+            let r = Rect::new(
+                MARGIN + col * (WIDE / 2 + 4),
+                y + rowi * 54,
+                WIDE / 2 - 4,
+                48,
+            );
             kit::key(f, cx, r, if k == 1 { KeyState::On } else { KeyState::Rest });
             kit::text(f, r.x + 14, r.y + 30, cx.fonts.ui, TEXT, t);
         }
@@ -377,12 +391,39 @@ impl Program for AlarmRinging {
             r: Rect::new(p.x + 18, p.y + 22, 4, 40),
             color: tint::CALENDAR,
         });
-        kit::text(f, p.x + 32, p.y + 40, cx.fonts.label, DIM, b"ALARM  -  CALENDAR");
-        kit::text(f, p.x + 32, p.y + 64, cx.fonts.ui, DIM, b"In 1 hour, 10:30 AM");
+        kit::text(
+            f,
+            p.x + 32,
+            p.y + 40,
+            cx.fonts.label,
+            DIM,
+            b"ALARM  -  CALENDAR",
+        );
+        kit::text(
+            f,
+            p.x + 32,
+            p.y + 64,
+            cx.fonts.ui,
+            DIM,
+            b"In 1 hour, 10:30 AM",
+        );
         kit::centred(f, p, p.y + 140, cx.fonts.big, TEXT, b"9:30");
         kit::centred(f, p, p.y + 186, cx.fonts.title, TEXT, b"Dentist");
-        kit::centred(f, p, p.y + 214, cx.fonts.ui, DIM, b"Morning bells, getting louder");
-        kit::gel(f, cx, Rect::new(p.x + 16, p.y + 238, p.w - 32, 56), b"STOP", true);
+        kit::centred(
+            f,
+            p,
+            p.y + 214,
+            cx.fonts.ui,
+            DIM,
+            b"Morning bells, getting louder",
+        );
+        kit::gel(
+            f,
+            cx,
+            Rect::new(p.x + 16, p.y + 238, p.w - 32, 56),
+            b"STOP",
+            true,
+        );
         let w = (p.w - 32 - 16) / 3;
         for (k, s) in [&b"5 MIN"[..], b"10 MIN", b"15 MIN"].iter().enumerate() {
             kit::gel(
