@@ -152,3 +152,15 @@ named, c19b8086 the loader's `room` command, 397b5ae3 its reply's line
 ending), fast-forwards, never forced; `main` untouched. CI failed once on
 c19b8086 (a scripted edit left a real line break, so a CRLF, inside the
 reply's string) and passed clean on exactly 397b5ae3.
+
+## The owner's picks built, and their push (2026-12-01, evening)
+
+The owner: "B and the line". Built the same day (966d481e): Auto's
+schedule sheet (look sheet item 8, B; changing the set times is R447, a
+look for the next sheet) and an old forecast's UPDATED line (item 9). Its
+test found the refresh timer resetting the forecast's time with no answer,
+fixed as a class (`came_at`). Both branches moved 76e5bfe7..966d481e
+(76e5bfe7 the previous push record, then 966d481e), fast-forwards, never
+forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+966d481e. Item 8's other question (cross-fade, the shade's toggle) is
+still the owner's.
