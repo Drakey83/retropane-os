@@ -90,9 +90,10 @@ CLAUDE.md edit waited for his word (below).
 **Found on the way:** the load knob (`RETROPANE_EMU_LOAD=1`) can't run, WSL's
 emulator being rp-v0.33.0 (R445).
 
+| P7 (R155) points 1-2: the forecast kept on the card (`RPFC.BIN`), shown at start before any dock answer, asked only past its refresh window and its provider's good-until; rp-today's budget 928 -> 936 KiB (Claude's call) | (P7 commit) | host tests (format, card, shell rules), emu-today (its start line), emu-apps; the X51v's next Today run |
+
 Waiting on the owner: L2's control (look sheet item 8) and item 9 (an old
-forecast's age on the hero). P7 (R155) is built in a worktree, next after
-R208's push.
+forecast's age on the hero).
 
 ## Merge and push record (2026-12-01, later)
 
@@ -102,3 +103,13 @@ emu-usb-suite passed on it), CLAUDE.md rule 5 written (24202cd4). `cargo
 xtask ci` passed clean on 24202cd4; both `fix/core-apps-2026-11-13` and
 `backup/main-2026-12-01` moved 8226fd30 -> 24202cd4 on GitHub (never
 forced; `main` untouched).
+
+## Push record (2026-12-01, evening)
+
+On the owner's "Yes, push" (relayed again by the loose-ends session):
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-01` moved 24202cd4 ->
+6c5c3425 on GitHub, fast-forwards, never forced; `main` untouched. `cargo
+xtask ci` passed clean on exactly 6c5c3425 after three failed runs, each
+fixed in its own commit: clippy's constant assert (9ec8538f), rustfmt on
+that fix (2c9d824e), and the PC sizing a `put` by R208's new area while the
+cards' loader takes 928 KiB (6c5c3425, audit C104).

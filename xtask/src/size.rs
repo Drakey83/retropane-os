@@ -629,9 +629,16 @@ pub const BUDGETS: &[Budget] = &[
     // page building at size, ~-18 KB: 947,240 B measured (3.0 KB inside
     // the area). Its look-check variant (+13.9 KB) was already past the
     // area before this step (~954 KB): a follow-up.
+    // 928 -> 936 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30), the first step past the old area that R208 opened (the
+    // area is 4,064 KiB now; this budget stays the ratchet): P7's kept
+    // forecast (R155: the card file's read and write, the shell's rules,
+    // its log lines), ~5.3 KB, 954,772 B measured. Past 928 KiB the image
+    // loads only on a loader built since R208: the next kit installs it
+    // first (R208's row).
     Budget {
         image: "rp-today",
-        max_load: 928 * 1024,
+        max_load: 936 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

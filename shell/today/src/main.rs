@@ -1433,6 +1433,86 @@ mod image {
         rp_today::kept::piece(&mut *card, start, key, off, out)
     }
 
+    /// The forecast kept on the card at start (R155,
+    /// [`rp_today::fcard::read`]), given to the shell to check and show;
+    /// logged after the card is let go.
+    #[inline(never)]
+    #[optimize(size)]
+    fn kept_forecast(
+        shell: &mut rp_shell::Shell,
+        card: &mut Option<(Card, u32)>,
+        buf: &mut [u8],
+        offset: Option<i32>,
+    ) {
+        let t0 = rt::ticks();
+        let got = match card.as_mut() {
+            Some((c, start)) => {
+                rp_hal_x51v::cardsink::settle();
+                rp_today::fcard::read(&mut *c, *start, buf)
+            }
+            None => Err("no SD card"),
+        };
+        let t1 = rt::ticks();
+        let used = got.and_then(|n| shell.forecast_from_card(&buf[..n]).map(|h| (h, n)));
+        let t2 = rt::ticks();
+        let (read_us, parse_us) = (t1.wrapping_sub(t0) / 13 * 4, t2.wrapping_sub(t1) / 13 * 4);
+        // Local clock times (the PC's offset; UTC without one).
+        let hm = |t: i64| {
+            let m = (t.div_euclid(60) + i64::from(offset.unwrap_or(0))).rem_euclid(24 * 60);
+            (m / 60, m % 60)
+        };
+        let _ = match used {
+            Ok((h, n)) => {
+                let ((a, b), (c, d)) = (hm(h.at), hm(h.good_until));
+                writeln!(
+                    RunLog,
+                    "forecast: kept from {a:02}:{b:02} ({:?}, {n} bytes), read in {read_us} us, parsed in {parse_us} us, good until {c:02}:{d:02}",
+                    h.provider
+                )
+            }
+            Err(e) => writeln!(RunLog, "forecast: the card's not used ({e})"),
+        };
+    }
+
+    /// A forecast answer kept on the card (R155, [`rp_today::fcard::write`]):
+    /// `h` put in front of the answer's `l` bytes in `buf` (read already),
+    /// written whole; logged after the card is let go.
+    #[inline(never)]
+    #[optimize(size)]
+    fn keep_forecast(
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+        buf: &mut [u8],
+        l: usize,
+        h: &[u8; rp_weather::fcard::HEAD],
+        scratch: &mut [u8],
+    ) {
+        let n = h.len() + l;
+        if buf.len() < n {
+            let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
+            return;
+        }
+        buf.copy_within(..l, h.len());
+        buf[..h.len()].copy_from_slice(h);
+        if !*card_tried {
+            *card_tried = true;
+            *card = take_card();
+        }
+        let t0 = rt::ticks();
+        let r = match card.as_mut() {
+            Some((c, start)) => {
+                rp_hal_x51v::cardsink::settle();
+                rp_today::fcard::write(&mut *c, *start, &buf[..n], scratch).map_err(|e| e.name())
+            }
+            None => Err("no SD card"),
+        };
+        let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let _ = match r {
+            Ok(()) => writeln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
+            Err(e) => writeln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
+        };
+    }
+
     /// The free run for `key`'s kept map ([`rp_today::kept::stage`]).
     fn map_stage(
         card: &mut Card,
@@ -1983,6 +2063,11 @@ mod image {
         if let Some(off) = utc_offset {
             shell.set_utc_offset(off);
         }
+        // The PC's clock in UTC, for the kept forecast's age (R155): only
+        // the PC's, never the build's.
+        if let (Some(m), Some(off)) = (card_min, utc_offset) {
+            shell.set_clock_utc((m - i64::from(off)) * 60);
+        }
         match card_min {
             Some(m) => {
                 let t = clock::time_at(m);
@@ -2083,6 +2168,8 @@ mod image {
                 );
             }
         }
+        // The forecast kept on the card (R155), shown before any answer.
+        kept_forecast(shell, card, stream_buf, utc_offset);
 
         // The plane path: the pages' client and their pictures, drawn once
         // now (rebuilt only when a page's draw list changes).
@@ -2146,7 +2233,7 @@ mod image {
         let mut page_light: [Option<bool>; 3] = [None; 3];
         let mut chrome_light: Option<bool> = None;
         let mut last_light = shell.light();
-        if let Some(pc) = pc {
+        if pc.is_some() {
             shell.use_planes(true);
             // The clock first: the Now page's Sunset bar follows it.
             shell.set_year(year_at(card_min.unwrap_or_else(start_minutes)));
@@ -3883,6 +3970,11 @@ mod image {
                                 "radar: {} frames kept by their time, the rest asked",
                                 m.iter().filter(|&&j| j != u8::MAX).count()
                             );
+                        }
+                        // The forecast kept on the card (R155): its header
+                        // in front of the same bytes.
+                        if let Some(h) = shell.take_forecast_to_keep() {
+                            keep_forecast(card, &mut card_tried, net_buf, l, &h, map_scratch);
                         }
                     }
                     let after = shell.forecast();

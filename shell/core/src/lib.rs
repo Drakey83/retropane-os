@@ -1168,6 +1168,16 @@ pub struct Shell {
     fetched_at: Option<u32>,
     dock: bool,
     station_live: bool,
+    /// The forecast kept on the card (R155): whose the forecast shown is
+    /// (provider and place, by the network's answer or the card's), until
+    /// when its provider says it holds (ms), the PC's clock in UTC (Unix
+    /// seconds at 0 ms: none from the build's time, so an age is never
+    /// judged by a guessed clock), and the header of an answer for the
+    /// image to keep.
+    kept_for: Option<(rp_weather::settings::Provider, i32, i32)>,
+    good_until: Option<u32>,
+    utc_at_zero: Option<i64>,
+    to_keep: Option<[u8; rp_weather::fcard::HEAD]>,
     /// The radar loop: the frame shown, whether it plays, when it last
     /// moved on (ms).
     radar_frame: u8,
@@ -1347,6 +1357,10 @@ macro_rules! shell_start {
             fetched_at: None,
             dock: false,
             station_live: false,
+            kept_for: None,
+            good_until: None,
+            utc_at_zero: None,
+            to_keep: None,
             radar_frame: 0,
             radar_play: true,
             radar_at: 0,

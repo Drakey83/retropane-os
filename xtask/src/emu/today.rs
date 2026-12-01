@@ -1565,10 +1565,15 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         .lines()
         .find(|l| l.contains("calibrated:"))
         .ok_or_else(|| format!("today: the align screen never finished:{log}"))?;
+    // The kept forecast's start path ran on the card (R155): this card
+    // holds none (a kept one would change the hero the references draw).
+    if !log.contains("forecast: the card's not used (none kept)") {
+        return Err(format!("today: no kept-forecast line at start:{log}"));
+    }
     let stack =
         check_stack(log)?.ok_or_else(|| format!("today: no stack line in the run log:{log}"))?;
     eprintln!(
-        "    today OK: Today screen pixel-exact (clocks masked) and still up after 40 s idle, Start opened the menu pixel-exact, the align screen calibrated ({}) and the menu opened pixel-exact again, the wallpaper alone pixel-exact dithered and plain (16 bits), Weather on the plane path (Now and Hourly near the plane path model's, a drag moved the page and not the header or tabs, Home pixel-exact; {}), Back to loader returned; {}; stack {} of {} bytes",
+        "    today OK: Today screen pixel-exact (clocks masked) and still up after 40 s idle, Start opened the menu pixel-exact, no kept forecast on the card said, the align screen calibrated ({}) and the menu opened pixel-exact again, the wallpaper alone pixel-exact dithered and plain (16 bits), Weather on the plane path (Now and Hourly near the plane path model's, a drag moved the page and not the header or tabs, Home pixel-exact; {}), Back to loader returned; {}; stack {} of {} bytes",
         calibrated.trim(),
         log.lines()
             .find(|l| l.contains("plane path:") && l.contains("commits"))

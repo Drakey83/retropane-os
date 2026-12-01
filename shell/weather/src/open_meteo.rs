@@ -202,6 +202,25 @@ pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
     have_now.then_some(f)
 }
 
+/// When Open-Meteo's answer can next differ (Unix seconds, R155): its
+/// current slot's time plus the slot's interval (900 s). It sends no
+/// `Expires` or `Last-Modified` (measured 2026-11-23), so the body's own
+/// words are its lifetime. `None` if either is missing or out of range.
+#[must_use]
+pub fn good_until(json: &[u8]) -> Option<i64> {
+    let (mut time, mut interval) = (None, None);
+    Json::new(json).object(|k, v| {
+        if k == b"current" {
+            let _ = v.object(|k, v| match k {
+                b"time" => time = whole(v.number(), 0, 1 << 40),
+                b"interval" => interval = whole(v.number(), 60, 86_400),
+                _ => {}
+            });
+        }
+    })?;
+    Some(time? + interval?)
+}
+
 /// Open-Meteo's place search answer: the matches written to `out`, how
 /// many. A match without a name or a position in range is skipped.
 #[must_use]
@@ -254,6 +273,32 @@ mod tests {
     const SEATTLE: &[u8] = include_bytes!("../tests/data/open-meteo-seattle.json");
     const PERRYVILLE: &[u8] = include_bytes!("../tests/data/open-meteo-find-perryville.json");
     const ZIP: &[u8] = include_bytes!("../tests/data/open-meteo-find-98101.json");
+
+    #[test]
+    fn the_answer_says_how_long_it_holds() {
+        // The recorded answer's slot: 1793465100 + 900 s.
+        assert_eq!(good_until(SEATTLE), Some(1_793_466_000));
+        // Either word missing, or out of range: nothing claimed.
+        assert_eq!(good_until(br#"{"current":{"time":100}}"#), None);
+        assert_eq!(good_until(br#"{"current":{"interval":900}}"#), None);
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":59}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":86401}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":-1,"interval":900}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":60}}"#),
+            Some(160)
+        );
+        assert_eq!(good_until(b"{\"current\":"), None);
+    }
 
     #[test]
     fn the_recorded_forecast_fills_every_field() {

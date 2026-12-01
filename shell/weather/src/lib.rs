@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alerts;
+pub mod fcard;
 mod json;
 pub mod mapcard;
 pub mod maplayers;

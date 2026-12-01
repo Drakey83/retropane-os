@@ -267,13 +267,13 @@ fn cap<D: BlockDevice>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rp_fat::Volume;
     use rp_hal_api::BlockError;
 
     /// A card in RAM.
-    struct Card(Vec<u8>);
+    pub(crate) struct Card(pub(crate) Vec<u8>);
 
     impl BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
@@ -295,7 +295,7 @@ mod tests {
 
     /// A FAT32 card with a file already on it (the shared card: others'
     /// files stay), and where its partition starts.
-    fn card() -> (Card, u32) {
+    pub(crate) fn card() -> (Card, u32) {
         let other = rp_fat::format::Entry {
             name: "RPIC0A.PAK",
             data: b"the icon pack",
@@ -314,7 +314,7 @@ mod tests {
     /// An exFAT card (SDXC, or formatted exFAT by `cargo xtask format`)
     /// with the same other file on it (audit C98), and where its
     /// partition starts.
-    fn exfat_card() -> (Card, u32) {
+    pub(crate) fn exfat_card() -> (Card, u32) {
         let sectors = 64 * 1024 * 1024 / 512;
         let o = rp_fat::mkfs::Options {
             fs: Some(rp_fat::mkfs::Fs::ExFat),
@@ -334,7 +334,7 @@ mod tests {
     }
 
     /// The card's other file, untouched (the shared card rule): its size.
-    fn other_size(c: &mut Card, start: u32) -> u64 {
+    pub(crate) fn other_size(c: &mut Card, start: u32) -> u64 {
         let mut v = AnyVolume::mount(c, start).unwrap();
         v.read_range("RPIC0A.PAK", 0, 0, &mut [0u8; 512], &mut |_| {})
             .unwrap()

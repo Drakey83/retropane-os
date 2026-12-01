@@ -60,6 +60,16 @@ Claude and recorded where it belongs (list at the end).
    Auto, which keeps the row as it looks now. Mock-ups of both come with
    the sheet's next pass, before anything is built. (Built since: the
    build check as a test on real pixels, and the one day/night clock.)
+9. **An old forecast says how old it is (R155, point 4).** The forecast
+   is now kept on the card, so a start with no dock shows the last real
+   one instead of a stand-in. When it is older than your refresh setting,
+   the hero could say so in one small dim line under the place, "Updated
+   3:40 PM" (in the hero's own font and dim colour; nothing changes while
+   it is fresh). The other way is no line, with the Weather app's header
+   time (already there) as the only place it shows. Recommended: the
+   line, because the hero is what you see first and a stale temperature
+   should never pass for now. Mock-ups of both, drawn by the real renderer,
+   come with item 8's.
 
 ## Ports
 
@@ -69,11 +79,8 @@ runs next.
 
 ## Not questions: things only you can do
 
-- **A permission click.** Claude's merge of the three stranded commits
-  (R196: `fix/x50v-usb-2026-11-13`, already proven on the X51v) and an edit
-  to CLAUDE.md (writing down this one-session, Claude-decides rule for every
-  future session) were both stopped by the permission check. Say "do the
-  merge" and "edit CLAUDE.md", or approve them when asked.
+- ~~A permission click~~: done on your word, 2026-12-01 (the R196 merge
+  a7992db0, CLAUDE.md rule 5 at 24202cd4).
 - **R247:** registering RetroPane with Google, so any user can sign in with
   no setup. It is your account and its terms. CalDAV and CardDAV go ahead
   without it.

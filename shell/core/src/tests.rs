@@ -1290,6 +1290,163 @@ fn the_dock_flow_loads_fetches_searches_adds_and_refreshes() {
     assert_eq!((s.n_found, s.find_status), (0, "Nothing found"));
 }
 
+/// The recorded answer's slot: `current.time` 1793465100, interval 900 s.
+const SLOT: i64 = 1_793_465_100;
+
+/// Every question asked until none is left, each answered `ok` with
+/// `body` for the forecast and nothing for the rest.
+fn asks_until_quiet(s: &mut Shell, ok: bool, body: &[u8]) -> std::vec::Vec<Ask> {
+    let mut asked = std::vec::Vec::new();
+    while let Some(q) = s.next_ask() {
+        asked.push(q.ask);
+        s.net_answer(ok, if q.ask == Ask::Forecast { body } else { b"" });
+    }
+    asked
+}
+
+/// A shell whose clock is the PC's, `utc` Unix seconds now.
+fn clocked(utc: i64) -> Shell {
+    let mut s = weather(0);
+    s.set_clock_utc(utc - i64::from(s.now / 1000));
+    s
+}
+
+/// The kept file a forecast answer leaves: its header, then the body.
+fn kept_after_answer(s: &mut Shell) -> std::vec::Vec<u8> {
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    let h = s.take_forecast_to_keep().expect("a header to keep");
+    assert!(s.take_forecast_to_keep().is_none(), "handed over once");
+    let mut f = h.to_vec();
+    f.extend_from_slice(SEATTLE_JSON);
+    f
+}
+
+#[test]
+fn a_kept_forecast_shows_at_start_and_is_not_asked_while_fresh() {
+    // Answered two minutes into its slot: kept, good until the slot ends.
+    let mut s = clocked(SLOT + 120);
+    let file = kept_after_answer(&mut s);
+    let h = rp_weather::fcard::read(&file).unwrap();
+    assert_eq!((h.at, h.good_until), (SLOT + 120, SLOT + 900));
+    assert_eq!(h.provider, rp_weather::settings::Provider::OpenMeteo);
+    // The next start, ten minutes later, with no dock yet: the kept
+    // forecast is shown, the time it came with it, before any answer.
+    let mut t = clocked(SLOT + 720);
+    assert_ne!(t.wx.source, "Open-Meteo", "a stand-in before");
+    let got = t.forecast_from_card(&file).expect("used");
+    assert_eq!(got, h);
+    assert_eq!((t.wx.now.temp, t.wx.source), (61, "Open-Meteo"));
+    assert_eq!(t.wx, s.wx, "the same forecast as the network's");
+    let read_at = t.read_at();
+    assert_ne!(read_at.as_bytes(), b"sample");
+    assert_ne!(read_at.as_bytes(), b"updating");
+    // Inside the owner's refresh (3 hours): the relay's LOAD asks only the
+    // alerts, never the forecast, and the log says why.
+    let asked = asks_until_quiet(&mut t, false, b"");
+    assert!(!asked.contains(&Ask::Forecast), "{asked:?}");
+    assert!(asked.contains(&Ask::Alerts), "{asked:?}");
+    let mut log = std::vec::Vec::new();
+    t.take_log(|l| log.extend_from_slice(l));
+    assert!(
+        log.windows(48)
+            .any(|w| w == b"forecast: the kept one is fresh, not asked (10 m"),
+        "{}",
+        String::from_utf8_lossy(&log)
+    );
+    // The refresh comes when its window ends, counted from when it came,
+    // not from this start.
+    let now = t.now;
+    t.tick(now + (180 - 10) * 60_000 - 1000);
+    assert!(!t.wants(Ask::Forecast), "a second early");
+    t.tick(now + (180 - 10) * 60_000 + 1000);
+    assert!(t.wants(Ask::Forecast), "on time");
+}
+
+#[test]
+fn a_kept_forecast_past_its_window_or_elsewhere_is_asked_for() {
+    let mut s = clocked(SLOT + 120);
+    let file = kept_after_answer(&mut s);
+    // Four hours later: shown (better than a stand-in), and asked.
+    let mut t = clocked(SLOT + 120 + 4 * 3600);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert_eq!(t.wx.source, "Open-Meteo");
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // No PC clock: shown, its age unknown, so asked.
+    let mut t = weather(0);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // A clock behind the file (a card from another device): asked.
+    let mut t = clocked(SLOT);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // Another place's: not used at all, the stand-in stays.
+    let mut t = clocked(SLOT + 720);
+    t.wset.places[0].lat += 1;
+    let before = t.wx;
+    assert_eq!(
+        t.forecast_from_card(&file),
+        Err("another place's or provider's")
+    );
+    assert_eq!(t.wx, before);
+    // Damaged anywhere: not used, nothing shown from it.
+    let mut t = clocked(SLOT + 720);
+    for i in [0, 5, 20, 40, file.len() / 2, file.len() - 1] {
+        let mut d = file.clone();
+        d[i] ^= 1;
+        assert!(t.forecast_from_card(&d).is_err(), "byte {i}");
+    }
+    assert_eq!(t.wx, before);
+}
+
+#[test]
+fn the_timer_waits_for_the_providers_good_until() {
+    // "Every 15 min" with an answer whose slot holds 15 min from now:
+    // the timer waits for whichever is later.
+    let mut s = clocked(SLOT);
+    s.wset.refresh = 0;
+    assert_eq!(s.wset.refresh_minutes(), 15);
+    let _ = kept_after_answer(&mut s);
+    let now = s.now;
+    s.tick(now + 15 * 60_000 - 1000);
+    assert!(!s.wants(Ask::Forecast));
+    s.tick(now + 15 * 60_000 + 1000);
+    assert!(s.wants(Ask::Forecast));
+    // Answered late in its slot (14 min in), good until is a minute away:
+    // the owner's 15 minutes rule.
+    let mut s = clocked(SLOT + 14 * 60);
+    s.wset.refresh = 0;
+    let _ = kept_after_answer(&mut s);
+    let now = s.now;
+    s.tick(now + 60_000 + 1000);
+    assert!(!s.wants(Ask::Forecast), "not at good-until alone");
+    s.tick(now + 15 * 60_000 + 1000);
+    assert!(s.wants(Ask::Forecast));
+    // No clock: no header to keep, and the owner's timer as before.
+    let mut s = weather(0);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    assert!(s.take_forecast_to_keep().is_none());
+}
+
+#[test]
+fn a_slot_claimed_far_ahead_is_believed_three_hours_at_most() {
+    // A body whose slot ends a day ahead (a wrong clock or a hostile
+    // relay): good until is held to three hours.
+    let body = br#"{"current":{"time":1793465100,"interval":86400,"temperature_2m":6.1}}"#;
+    let mut s = clocked(SLOT);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, body);
+    let h = rp_weather::fcard::read(&s.take_forecast_to_keep().unwrap()).unwrap();
+    assert_eq!(h.good_until, SLOT + 3 * 3600);
+}
+
 #[test]
 fn a_pull_past_the_top_refreshes_and_a_scroll_does_not() {
     let mut s = weather(0);

@@ -545,7 +545,7 @@ impl Shell {
                 Ask::Clip => self.show_notice("Nothing to paste"),
                 Ask::Forecast | Ask::Tempest => self.station_live &= a != Ask::Tempest,
                 // No stored settings: the defaults' forecast.
-                Ask::Load => self.want(Ask::Forecast),
+                Ask::Load => self.want_forecast(),
                 Ask::Save => {}
                 Ask::Frames => {
                     self.radar_for = None;
@@ -571,7 +571,7 @@ impl Shell {
                 let key = self.wset.tempest_key;
                 self.wset = store::decode(body, key);
                 self.apply_settings();
-                self.want(Ask::Forecast);
+                self.want_forecast();
                 self.dirty(Rect::new(0, 0, W, super::H));
             }
             // The device unpacked the program's map and gave it to
@@ -661,16 +661,165 @@ impl Shell {
         if let Some(f) = f {
             self.set_forecast(f);
             self.fetched_at = Some(self.now);
+            self.keep_answer(provider, body);
             // The alerts for the place, with each forecast.
             self.want(Ask::Alerts);
         }
-        // The station's reading over the forecast, at its own place.
+        self.want_station(provider);
+    }
+
+    /// The station's reading over the forecast, at its own place.
+    fn want_station(&mut self, provider: Provider) {
         if self.wset.station == Station::Tempest
             && provider != Provider::Tempest
             && (self.at_station() || !self.station_known())
         {
             self.want(Ask::Tempest);
         }
+    }
+
+    /// The PC's clock in UTC (R155): Unix seconds at 0 ms, given by the
+    /// image when its clock is the PC's (`RPTIM`). Never given from the
+    /// build's time: a kept forecast's age is not judged by a guess.
+    pub fn set_clock_utc(&mut self, at_zero: i64) {
+        self.utc_at_zero = Some(at_zero);
+    }
+
+    /// Now in Unix seconds, if the clock is the PC's.
+    fn utc_now(&self) -> Option<i64> {
+        Some(self.utc_at_zero? + i64::from(self.now / 1000))
+    }
+
+    /// A forecast answer that parsed: whose it is, until when its provider
+    /// says it holds, and (with the PC's clock, at most
+    /// [`rp_weather::fcard::MAX`] bytes) its header for the image to keep
+    /// with the body on the card.
+    fn keep_answer(&mut self, provider: Provider, body: &[u8]) {
+        let p = self.wset.place();
+        self.kept_for = Some((provider, p.lat, p.lon));
+        self.good_until = None;
+        self.to_keep = None;
+        let Some(utc) = self.utc_now() else {
+            return;
+        };
+        // Only Open-Meteo says it, in the body; never believed past
+        // HOLD_MAX_S (a clock or slot gone wrong can't hold a forecast).
+        let until = match provider {
+            Provider::OpenMeteo => rp_weather::open_meteo::good_until(body),
+            _ => None,
+        }
+        .map_or(utc, |g| g.clamp(utc, utc + HOLD_MAX_S));
+        if until > utc {
+            self.good_until = Some(self.now.wrapping_add(((until - utc) * 1000) as u32));
+        }
+        if body.len() <= rp_weather::fcard::MAX {
+            let h = rp_weather::fcard::Head {
+                provider,
+                lat: p.lat,
+                lon: p.lon,
+                at: utc,
+                good_until: until,
+                len: 0,
+                crc: 0,
+            };
+            self.to_keep = Some(rp_weather::fcard::head(h, body));
+        }
+    }
+
+    /// The header to write before the answer just given to
+    /// [`Self::net_answer`] (the same bytes), once: the forecast kept on the
+    /// card (R155, [`rp_weather::fcard`]).
+    pub fn take_forecast_to_keep(&mut self) -> Option<[u8; rp_weather::fcard::HEAD]> {
+        self.to_keep.take()
+    }
+
+    /// The forecast kept on the card (`file`: [`rp_weather::fcard`]'s
+    /// header, then the provider's answer), read at start after the
+    /// settings: shown when it is the place's and provider's, through the
+    /// network's own checked parser, with its age when the clock is the
+    /// PC's. Its header, or why it isn't used.
+    ///
+    /// # Errors
+    /// Another place's or provider's, damaged, or not readable.
+    pub fn forecast_from_card(
+        &mut self,
+        file: &[u8],
+    ) -> Result<rp_weather::fcard::Head, &'static str> {
+        use rp_weather::fcard::{Error, check};
+        if !NET_FORECAST {
+            return Err("no forecast reader in this build");
+        }
+        let p = self.wset.place();
+        let provider = self.provider_here();
+        let (h, body) = check(file, provider, p.lat, p.lon).map_err(|e| match e {
+            Error::Key => "another place's or provider's",
+            Error::Header => "its header damaged",
+            Error::Body => "its forecast damaged",
+        })?;
+        let f = match provider {
+            Provider::OpenMeteo => rp_weather::open_meteo::forecast(body, &self.wx, p.name),
+            Provider::Tempest => rp_weather::tempest::from_tempest(body, &self.wx, p.name),
+            Provider::Nws | Provider::MetNo => None,
+        }
+        .ok_or("not readable")?;
+        self.set_forecast(f);
+        self.kept_for = Some((provider, p.lat, p.lon));
+        self.good_until = None;
+        // Its age by the PC's clock; with a clock behind the file, or none,
+        // it is shown but asked for again.
+        self.fetched_at = None;
+        if let Some(utc) = self.utc_now()
+            && utc >= h.at
+        {
+            let age_ms = (utc - h.at)
+                .saturating_mul(1000)
+                .min(i64::from(u32::MAX / 2));
+            self.fetched_at = Some(self.now.wrapping_sub(age_ms as u32));
+            if h.good_until > utc {
+                let left = (h.good_until - utc).min(HOLD_MAX_S) * 1000;
+                self.good_until = Some(self.now.wrapping_add(left as u32));
+            }
+        }
+        Ok(h)
+    }
+
+    /// The forecast shown is the place's and provider's and inside its
+    /// refresh window (the owner's setting; with "pull to refresh", its
+    /// provider's "good until"): nothing to ask.
+    fn forecast_fresh(&self) -> bool {
+        let p = self.wset.place();
+        if self.kept_for != Some((self.provider_here(), p.lat, p.lon)) {
+            return false;
+        }
+        let Some(at) = self.fetched_at else {
+            return false;
+        };
+        let every = u32::from(self.wset.refresh_minutes()) * 60_000;
+        if every > 0 {
+            self.now.wrapping_sub(at) < every
+        } else {
+            self.good_until
+                .is_some_and(|g| (self.now.wrapping_sub(g) as i32) < 0)
+        }
+    }
+
+    /// The forecast the settings' place needs (the relay's LOAD, or none
+    /// stored): asked, unless the one shown is fresh (R155: a start inside
+    /// the refresh window asks only the alerts and the station).
+    fn want_forecast(&mut self) {
+        if !self.forecast_fresh() {
+            self.want(Ask::Forecast);
+            return;
+        }
+        let age = self
+            .fetched_at
+            .map_or(0, |at| self.now.wrapping_sub(at) / 60_000);
+        self.push_log(b"forecast: the kept one is fresh, not asked (");
+        self.push_log(Line::new().num(age as i32).as_bytes());
+        self.push_log(b" min old)\n");
+        self.want(Ask::Alerts);
+        let provider = self.provider_here();
+        self.want_station(provider);
     }
 
     /// The station's answer (as [`Self::forecast_answer`]).
@@ -1100,9 +1249,14 @@ impl Shell {
             self.want(Ask::Frames);
         }
         let every = u32::from(self.wset.refresh_minutes()) * 60_000;
+        // At the later of the owner's setting and the provider's "good
+        // until" (R155: never before the answer can have changed).
         if let Some(at) = self.fetched_at
             && every > 0
             && self.now.wrapping_sub(at) >= every
+            && self
+                .good_until
+                .is_none_or(|g| (self.now.wrapping_sub(g) as i32) >= 0)
         {
             self.fetched_at = Some(self.now);
             self.want(Ask::Forecast);
@@ -1115,6 +1269,10 @@ impl Shell {
         self.show_notice("Refreshing");
     }
 }
+
+/// The longest a provider's "good until" is believed (s): a clock or a
+/// slot gone wrong never holds a forecast longer (R155).
+const HOLD_MAX_S: i64 = 3 * 3600;
 
 /// The longest run of letters, digits and dashes in `text`, 8 to 64 long:
 /// a key as services print it, out of whatever surrounds it.
