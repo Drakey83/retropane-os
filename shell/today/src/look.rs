@@ -318,13 +318,15 @@ pub fn write_vote(
     w.write_char(']')
 }
 
+/// One read point's parts: the graphics plane's pixel, the video plane's
+/// colour and alpha (absent where it doesn't cover the point), the pixel
+/// shown (`rp_drv_mbx_display::layers::Shown`'s fields).
+pub type Parts = (u32, Option<(u32, u32)>, u32);
+
 /// Writes one read point's parts (`under RRGGBB over RRGGBB/AA out
 /// RRGGBB`, `over -` with no video plane there, `not read` when the
 /// point wasn't readable) for the run's log, by hand as [`write_vote`].
-pub fn write_parts(
-    w: &mut impl core::fmt::Write,
-    parts: Option<(u32, Option<(u32, u32)>, u32)>,
-) -> core::fmt::Result {
+pub fn write_parts(w: &mut impl core::fmt::Write, parts: Option<Parts>) -> core::fmt::Result {
     let Some((under, over, out)) = parts else {
         return w.write_str("not read");
     };

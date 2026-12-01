@@ -885,8 +885,14 @@ fn blend(tsp: u32, s: u32, d: u32) -> u32 {
     let (fs, fd) = ((tsp >> 29) & 7, (tsp >> 26) & 7);
     // Without bit 13 alpha acts as 1 (version 21).
     let on = tsp & m3::TSP_BLEND != 0;
-    let sa = if on { s >> 24 } else { 256 };
-    let da = if on { d >> 24 } else { 256 };
+    // An alpha of 255 weighs as 256 (R421, `rp-gpubench` run P2's P2c:
+    // 0xc08040 at alpha 0xFF over black stores 0xc08040 exactly, not one
+    // step low; 0x55 and 0xAA store `value x a >> 8` exactly, so
+    // `a + (a >> 7)` is ruled out: it gives 0x80 at 0xAA, the X51v 0x7f).
+    // The destination's alpha the same way (assumed: not measured alone).
+    let weigh = |a: u32| if a == 255 { 256 } else { a };
+    let sa = if on { weigh(s >> 24) } else { 256 };
+    let da = if on { weigh(d >> 24) } else { 256 };
     (0..4)
         .map(|i| {
             let sh = 8 * i;
@@ -905,6 +911,31 @@ fn blend(tsp: u32, s: u32, d: u32) -> u32 {
             v.min(255) << sh
         })
         .fold(0, |a, b| a | b)
+}
+
+#[cfg(test)]
+mod blend_points {
+    //! R421: the blend against `rp-gpubench` run P2's P2c, the X51v's own
+    //! words (`local/rp-gpubench-runP2.txt`): 0xc08040 at alpha 0, 0x55,
+    //! 0xAA and 0xFF over 0x00000000, source alpha and its inverse.
+
+    use super::{blend, m3};
+
+    #[test]
+    fn a_source_blends_as_the_x51v_stored_it_at_every_alpha_measured() {
+        // Source alpha (4) and its inverse (5), blending on.
+        let tsp = 4 << 29 | 5 << 26 | m3::TSP_BLEND;
+        let at = |a: u32| blend(tsp, a << 24 | 0x00c0_8040, 0) & 0x00FF_FFFF;
+        assert_eq!(at(0x00), 0);
+        assert_eq!(at(0x55), 0x003f_2a15);
+        assert_eq!(at(0xAA), 0x007f_552a);
+        assert_eq!(at(0xFF), 0x00c0_8040, "opaque is the source, exactly");
+        // Its alpha blended as the colour (code 6's 0, 28, 112, 255).
+        let a = |a: u32| blend(tsp, a << 24 | 0x00c0_8040, 0) >> 24;
+        assert_eq!([a(0), a(0x55), a(0xAA), a(0xFF)], [0, 28, 112, 255]);
+        // At 255 the destination counts for nothing, whatever it is.
+        assert_eq!(blend(tsp, 0xFFC0_8040, 0xFFFF_FFFF), 0xFFC0_8040);
+    }
 }
 
 #[cfg(test)]
