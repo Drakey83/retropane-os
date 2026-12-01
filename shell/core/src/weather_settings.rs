@@ -80,6 +80,9 @@ pub(crate) enum Item {
     Here,
     /// T2: a match.
     Match(u8),
+    /// Look sheet item 8, A (a mock-up until the owner picks): when the
+    /// light look starts (true) or the dark one.
+    LookFrom(bool),
 }
 
 /// Up to 16 rows.
@@ -132,6 +135,11 @@ impl Shell {
                     Item::Icons,
                 ] {
                     add(i);
+                    if i == Item::Appearance && self.look_options() & super::LOOK_TIMES_SEGMENT != 0
+                    {
+                        add(Item::LookFrom(true));
+                        add(Item::LookFrom(false));
+                    }
                 }
             }
             Screen::WeatherPlaces => {
@@ -211,7 +219,12 @@ impl Shell {
             }
             (
                 Screen::WeatherSettings,
-                Item::Appearance | Item::LivingSky | Item::Units | Item::Clock | Item::Icons,
+                Item::Appearance
+                | Item::LookFrom(_)
+                | Item::LivingSky
+                | Item::Units
+                | Item::Clock
+                | Item::Icons,
             ) => b"LOOK",
             (Screen::WeatherFrom, Item::Provider(_)) => b"FORECAST",
             (Screen::WeatherFrom, Item::StationKind(_)) => b"YOUR WEATHER STATION",
@@ -335,6 +348,8 @@ impl Shell {
                 self.settings_changed(false);
                 self.dirty(Rect::new(0, 0, W, H));
             }
+            // A mock-up's row (look sheet item 8, A): nothing until it is built.
+            (_, Item::LookFrom(_)) => {}
             (_, Item::LivingSky) => {
                 self.wset.living_sky = !self.wset.living_sky;
                 self.settings_changed(false);
@@ -673,21 +688,45 @@ impl Shell {
             }
             Item::Appearance => {
                 f.text(r.x + 12, base, ui, TEXT, b"Appearance");
-                // A three-way switch, the setting lit.
-                let mut x = r.x + r.w - 12 - 3 * 58;
-                for a in Appearance::ALL {
+                // A three-way switch, the setting lit (look sheet item 8's
+                // mock-ups: A a fourth segment, Times, lit; B Auto lit).
+                let opts = self.look_options();
+                let times = opts & super::LOOK_TIMES_SEGMENT != 0;
+                let names: &[&[u8]] = if times {
+                    &[b"Auto", b"Times", b"Light", b"Dark"]
+                } else {
+                    &[b"Auto", b"Light", b"Dark"]
+                };
+                let shown = if times {
+                    1
+                } else if opts & super::LOOK_TIMES_SHEET != 0 {
+                    0
+                } else {
+                    Appearance::ALL
+                        .iter()
+                        .position(|a| *a == s.appearance)
+                        .unwrap_or(0)
+                };
+                let mut x = r.x + r.w - 12 - names.len() as u16 * 58;
+                for (i, name) in names.iter().enumerate() {
                     let seg = Rect::new(x, r.y + 7, 58, r.h - 14);
-                    let lit = a == s.appearance;
+                    let lit = i == shown;
                     self.segment(f, seg, lit);
-                    centre_in(
-                        f,
-                        seg,
-                        label,
-                        if lit { ON_TEXT } else { DIM },
-                        a.name().as_bytes(),
-                    );
+                    centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 58;
                 }
+            }
+            Item::LookFrom(light) => {
+                f.text(
+                    r.x + 12,
+                    base,
+                    ui,
+                    TEXT,
+                    if light { b"Light from" } else { b"Dark from" },
+                );
+                let t = self.region.time(if light { 7 } else { 19 }, 0, true);
+                right(f, t.as_bytes(), DIM);
+                chevron(f);
             }
             Item::LivingSky => {
                 f.text(r.x + 12, base, ui, TEXT, b"Living sky");
@@ -794,6 +833,57 @@ impl Shell {
         }
     }
 
+    /// Look sheet item 8, B (a mock-up until the owner picks): Auto's
+    /// small sheet under the Appearance row, how Auto changes the look:
+    /// by the sun at the place shown (today's times), or at set times.
+    fn look_times_sheet(&self, f: &mut Frame) {
+        let (items, n) = self.items();
+        let Some(k) = items[..usize::from(n)]
+            .iter()
+            .position(|i| *i == Item::Appearance)
+        else {
+            return;
+        };
+        let Some((_, row)) = self.item(k as u8) else {
+            return;
+        };
+        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let r = Rect::new(row.x + 96, row.y + row.h + 2, row.w - 96, 2 * CARD_H + 12);
+        self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+        let at = |m: u16| self.region.time((m / 60) as u8, (m % 60) as u8, true);
+        let (rise, set) = (at(self.wx.sun.0), at(self.wx.sun.1));
+        let sun = Line::new()
+            .push(b"Light ")
+            .push(rise.as_bytes())
+            .push(b", dark ")
+            .push(set.as_bytes());
+        let (seven, nineteen) = (at(7 * 60), at(19 * 60));
+        let set_times = Line::new()
+            .push(b"Light ")
+            .push(seven.as_bytes())
+            .push(b", dark ")
+            .push(nineteen.as_bytes());
+        for (i, (name, note)) in [(b"By the sun" as &[u8], sun), (b"At set times", set_times)]
+            .into_iter()
+            .enumerate()
+        {
+            let on = i == 0;
+            let c = Rect::new(r.x + 4, r.y + 4 + i as u16 * (CARD_H + 4), r.w - 8, CARD_H);
+            if on {
+                f.push(Cmd::Outline { r: c, color: FOCUS });
+            }
+            f.text(
+                c.x + 10,
+                c.y + 22,
+                ui,
+                if on { FOCUS } else { DIM },
+                if on { b"(*)" } else { b"( )" },
+            );
+            f.text(c.x + 48, c.y + 22, ui, TEXT, name);
+            f.text(c.x + 48, c.y + 44, label, DIM, note.as_bytes());
+        }
+    }
+
     /// T1, the places list, T3.
     pub(crate) fn settings_scene(&self, f: &mut Frame) {
         let title: &[u8] = match self.screen {
@@ -804,6 +894,9 @@ impl Shell {
         };
         self.sub_header(f, title);
         self.rows_scene(f);
+        if self.look_options() & super::LOOK_TIMES_SHEET != 0 {
+            self.look_times_sheet(f);
+        }
         if self.screen == Screen::WeatherPlaces && !self.removing {
             let r = Rect::new(16, H - 40 - 34, 448, 28);
             self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);

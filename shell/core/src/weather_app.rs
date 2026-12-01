@@ -963,9 +963,14 @@ impl Shell {
             SHADOW_DARK
         };
         let mut lx = x + 20;
-        if live.is_some() && y + 25 >= 0 {
+        let dot_y = if self.look_options() & super::LOOK_AGE_LINE != 0 {
+            y + 19
+        } else {
+            y + 25
+        };
+        if live.is_some() && dot_y >= 0 {
             f.push(Cmd::Fill {
-                r: Rect::new(x + 20, (y + 25) as u16, 7, 7),
+                r: Rect::new(x + 20, dot_y as u16, 7, 7),
                 color: super::station::LIVE,
             });
             lx += 16;
@@ -976,22 +981,32 @@ impl Shell {
         } else {
             0
         };
+        let aged = self.look_options() & super::LOOK_AGE_LINE != 0;
+        let place_y = if aged { y + 28 } else { y + 34 };
         let head = super::upper(wx.place.as_str());
         let mut b = head.as_bytes();
         while label.width(b) + live_w > super::HERO_LABEL_W - (lx - x - 20) {
             b = &b[..b.len() - 1];
         }
-        Self::shadowed(f, sh, lx, y + 34, label, DIM, b);
+        Self::shadowed(f, sh, lx, place_y, label, DIM, b);
         if live.is_some() {
             Self::shadowed(
                 f,
                 sh,
                 lx + label.width(b),
-                y + 34,
+                place_y,
                 label,
                 super::station::LIVE,
                 b" LIVE",
             );
+        }
+        // Look sheet item 9 (a mock-up until the owner picks): an old
+        // forecast says when it came, on its own line under the place.
+        if aged {
+            let a = Line::new()
+                .push(b"UPDATED ")
+                .push(self.region.time(15, 40, true).as_bytes());
+            Self::shadowed(f, sh, x + 20, y + 45, label, DIM, a.as_bytes());
         }
         let temp = live.and_then(|n| n.temp).unwrap_or(wx.now.temp);
         let feels = live.and_then(|n| n.feels).unwrap_or(wx.now.feels);

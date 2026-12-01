@@ -275,6 +275,24 @@ const NO_PREVIEW_HOME: PreviewHome = None;
 #[cfg(target_os = "none")]
 const NO_PREVIEW_HOME: PreviewHome = ();
 
+/// [`Shell::preview_look`]'s options: host builds only; nothing in a
+/// device image.
+#[cfg(not(target_os = "none"))]
+type LookPreview = u8;
+#[cfg(target_os = "none")]
+type LookPreview = ();
+#[cfg(not(target_os = "none"))]
+const NO_LOOK_PREVIEW: LookPreview = 0;
+#[cfg(target_os = "none")]
+const NO_LOOK_PREVIEW: LookPreview = ();
+
+/// Look sheet item 8, A: a fourth segment, "Times", and its two rows.
+pub const LOOK_TIMES_SEGMENT: u8 = 1;
+/// Look sheet item 8, B: Auto's small sheet, "By the sun" or "At set times".
+pub const LOOK_TIMES_SHEET: u8 = 2;
+/// Look sheet item 9: an old forecast's time after the hero's place.
+pub const LOOK_AGE_LINE: u8 = 4;
+
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
 
@@ -1160,6 +1178,9 @@ pub struct Shell {
     /// (the Classic desktop's concepts, R180), on the wallpaper by the same
     /// renderer. Host builds only: never in a device image.
     preview_home: PreviewHome,
+    /// The owner's look sheet's options drawn for their mock-ups (items 8
+    /// and 9, 2026-12-01): host builds only, [`Shell::preview_look`].
+    look_preview: LookPreview,
     /// The test image's sky test: 0 the forecast's sky, else the weather
     /// it shows ([`sky`]).
     sky_test: u8,
@@ -1353,6 +1374,7 @@ macro_rules! shell_start {
             backdrops: false,
             panels_off: false,
             preview_home: NO_PREVIEW_HOME,
+            look_preview: NO_LOOK_PREVIEW,
             sky_test: 0,
             fetched_at: None,
             dock: false,
@@ -3918,6 +3940,33 @@ impl Shell {
     pub fn preview_home(&mut self, draw: Option<fn(&mut Frame, &rp_app::Ctx)>) {
         self.preview_home = draw;
         self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The look sheet's options drawn for the owner's mock-ups (host
+    /// builds only; nothing in a device image until he picks one):
+    /// [`LOOK_TIMES_SEGMENT`] and [`LOOK_TIMES_SHEET`] open Weather settings
+    /// with item 8's two layouts of the light-and-dark schedule;
+    /// [`LOOK_AGE_LINE`] puts item 9's age after the hero's place.
+    #[cfg(not(target_os = "none"))]
+    pub fn preview_look(&mut self, v: u8) {
+        self.look_preview = v;
+        if v & (LOOK_TIMES_SEGMENT | LOOK_TIMES_SHEET) != 0 {
+            self.open(Screen::WeatherSettings);
+        }
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// [`Self::preview_look`]'s options: none in a device image, so every
+    /// branch on them is dropped there.
+    pub(crate) fn look_options(&self) -> u8 {
+        #[cfg(not(target_os = "none"))]
+        {
+            self.look_preview
+        }
+        #[cfg(target_os = "none")]
+        {
+            0
+        }
     }
 
     #[cfg(not(target_os = "none"))]

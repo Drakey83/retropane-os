@@ -113,3 +113,19 @@ xtask ci` passed clean on exactly 6c5c3425 after three failed runs, each
 fixed in its own commit: clippy's constant assert (9ec8538f), rustfmt on
 that fix (2c9d824e), and the PC sizing a `put` by R208's new area while the
 cards' loader takes 928 KiB (6c5c3425, audit C104).
+
+## Push record (2026-12-01, later): P7
+
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-01` moved 6c5c3425 ->
+49726f0d (P7, R155), fast-forwards, never forced; `main` untouched. `cargo
+xtask ci` passed clean on exactly 49726f0d first time (formatting and
+clippy run before it). GitHub's own CI runs only on `main` and pull
+requests, so these branch pushes have no GitHub run.
+
+## Look sheet items 8 and 9: mock-ups
+
+Drawn by the shell's own code (`Shell::preview_look`, host builds only;
+a device image has none of it), light and dark, linked from
+[the sheet](2026-12-01-owner-look-sheet.md): item 8's two places for the
+light-and-dark schedule, item 9's hero with and without an old forecast's
+time.

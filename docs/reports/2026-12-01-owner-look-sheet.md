@@ -57,9 +57,24 @@ Claude and recorded where it belongs (list at the end).
    Auto). The schedule could be a fourth segment, "Times", that opens two
    time rows under it (Light from, Dark from), or Auto could open a small
    sheet with "By the sun" and "Set times". Recommended: the sheet under
-   Auto, which keeps the row as it looks now. Mock-ups of both come with
-   the sheet's next pass, before anything is built. (Built since: the
-   build check as a test on real pixels, and the one day/night clock.)
+   Auto, which keeps the row as it looks now. (Built since: the build
+   check as a test on real pixels, and the one day/night clock.)
+   **Mock-ups (drawn by the shell's own code, 2026-12-01), light and dark:**
+   - **A, a fourth segment:** Auto, Times, Light, Dark; with Times lit,
+     two rows under it, Light from 7:00 AM and Dark from 7:00 PM, each
+     opening a time picker.
+     [light](look-sheet-2026-12-01/look8-a-times-segment.png),
+     [dark](look-sheet-2026-12-01/look8-a-times-segment-dark.png).
+   - **B, a sheet under Auto (recommended):** the row unchanged; tapping
+     Auto again opens a small sheet over the rows below: By the sun (with
+     today's times, here 7:52 AM and 6:02 PM) or At set times (7:00 AM and
+     7:00 PM, each changeable).
+     [light](look-sheet-2026-12-01/look8-b-auto-sheet.png),
+     [dark](look-sheet-2026-12-01/look8-b-auto-sheet-dark.png).
+
+   A's segments get narrower (four in the same width) and the list two
+   rows longer whenever times are on; B keeps the screen as it is, and
+   the sun's times are shown where you choose, so Auto is never a mystery.
 9. **An old forecast says how old it is (R155, point 4).** The forecast
    is now kept on the card, so a start with no dock shows the last real
    one instead of a stand-in. When it is older than your refresh setting,
@@ -68,8 +83,15 @@ Claude and recorded where it belongs (list at the end).
    it is fresh). The other way is no line, with the Weather app's header
    time (already there) as the only place it shows. Recommended: the
    line, because the hero is what you see first and a stale temperature
-   should never pass for now. Mock-ups of both, drawn by the real renderer,
-   come with item 8's.
+   should never pass for now. **Mock-ups (2026-12-01), light and dark:**
+   with the line ([light](look-sheet-2026-12-01/look9-age-line.png),
+   [dark](look-sheet-2026-12-01/look9-age-line-dark.png)): the place moves
+   up 6 px and "UPDATED 3:40 PM" sits under it in the place's dim capitals;
+   without ([light](look-sheet-2026-12-01/look9-no-line.png),
+   [dark](look-sheet-2026-12-01/look9-no-line-dark.png)): the hero as it is
+   now. A first try put the time after the place on its line, as LIVE is
+   drawn; it cut SEATTLE to "SE" (the line stops before the picture's
+   box), so the time has its own line.
 
 ## Ports
 
