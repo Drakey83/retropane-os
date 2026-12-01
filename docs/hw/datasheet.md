@@ -591,7 +591,10 @@ watching.
   the **TI BRF6150** Bluetooth 1.2 radio at 921,600 baud, its PCM voice port
   and its own I2C possibly wired to the codec ([bluetooth.md](bluetooth.md));
   Wi-Fi: the ACX100
-  on socket 0, reset GPIO89, interrupt GPIO107. Interrupt lines:
+  on socket 0, reset GPIO89, interrupt GPIO107, two firmware files (the
+  MAC's 43,532 B and a Maxim radio's 1,976 B, each a summed checksum and a
+  length before the image, verified 2026-11-30: [acx100.md](acx100.md)).
+  Interrupt lines:
   [interrupts.md](interrupts.md).
 
 ### CPU core (XScale)
