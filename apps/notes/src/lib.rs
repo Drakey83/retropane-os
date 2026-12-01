@@ -4188,12 +4188,23 @@ impl Notes {
 
 impl Notes {
     /// The three-dot menu's actions for the screen up (R412): a note's
-    /// (what its Menu softkey's strip held), none on the home screen.
+    /// (what its Menu softkey's strip held); on the home screen a new note
+    /// and Import (R403: the home had none, so "Notes > Import" found
+    /// nothing; a file comes in as a new note).
     fn more_actions<'a>(&self, pin: &'a mut [u8; 24]) -> [menu::Action<'a>; 6] {
         let none = menu::Action::new(b"", b"");
         let row = match self.view {
             View::Note(i) => self.rows.get(usize::from(i)).copied().flatten(),
-            View::Home => None,
+            View::Home => {
+                return [
+                    menu::Action::new(b"New note", b"typed or written by pen"),
+                    menu::Action::new(b"Import a file", b"from the card, as a new note"),
+                    none,
+                    none,
+                    none,
+                    none,
+                ];
+            }
         };
         let Some(row) = row else {
             return [none; 6];
@@ -4216,13 +4227,29 @@ impl Notes {
         if matches!(self.view, View::Note(_)) {
             6
         } else {
-            0
+            2
         }
     }
 
     /// A pick in the three-dot menu: a note's action as its strip's key
     /// did it (Export and Import go on to the strip's next row), or a page.
     fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
+        // The home's two (R403): a new note, or a new note that the
+        // note's own Import (its action 4) then fills from the card.
+        if let (menu::Pick::Action(k), View::Home) = (p, self.view) {
+            let Some(i) = self.new_note(cx) else {
+                self.said = b"NOT MADE: STORE BUSY OR FULL";
+                return Reply::Redraw;
+            };
+            self.refresh(cx);
+            self.view = View::Note(i);
+            self.opened();
+            return if k == 1 {
+                self.picked(menu::Pick::Action(4), cx)
+            } else {
+                Reply::Redraw
+            };
+        }
         match p {
             menu::Pick::Action(k) => {
                 self.menu = true;

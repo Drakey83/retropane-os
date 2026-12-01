@@ -116,6 +116,13 @@ pub struct Question {
     pub stream: usize,
 }
 
+/// Whether forecast and station answers are read (R427). rp-today's look
+/// check build (`RP_TODAY_LOOK_CHECK`, a test image only) leaves the
+/// forecast parsers out: it judges the looks' colours and chrome, which the
+/// built-in stand-in forecast shows just as well, and the parsers' ~10 KB
+/// was what kept the build over the loader's 928 KiB image area. Every
+/// other build, and the shipped OS, reads them.
+const NET_FORECAST: bool = option_env!("RP_TODAY_LOOK_CHECK").is_none();
 impl Question {
     /// The line to send.
     #[must_use]
@@ -638,6 +645,9 @@ impl Shell {
     /// rule's 4 KB).
     #[inline(never)]
     fn forecast_answer(&mut self, body: &[u8]) {
+        if !NET_FORECAST {
+            return;
+        }
         let place = self.wset.place().name;
         let provider = self.provider_here();
         let f = match provider {
@@ -666,6 +676,9 @@ impl Shell {
     /// The station's answer (as [`Self::forecast_answer`]).
     #[inline(never)]
     fn tempest_answer(&mut self, body: &[u8]) {
+        if !NET_FORECAST {
+            return;
+        }
         self.adopt_station(body);
         // The station's reading is "now" at its place (another place may
         // have been picked meanwhile); the forecast stays.

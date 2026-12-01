@@ -994,6 +994,7 @@ fn every_tray_message_fits_between_color_and_the_tray_edge() {
         b"NOT IMPORTED: UNREADABLE",
         b"THIS NOTE'S TEXT IS FULL",
         b"THIS NOTE'S INK IS FULL",
+        b"NOT MADE: STORE BUSY OR FULL",
     ]
     .to_vec();
     for why in [
@@ -1094,4 +1095,34 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     n.event(Event::PenUp { x: 100, y: 170 }, &cx);
     let ask = n.card_ask().expect("a read asked");
     assert_eq!(ask.arg.get(), b"4 txt 0");
+}
+
+/// R403: the home's menu has New note and Import a file; Import makes a
+/// new note, opens it and asks the card for its files at once (the note's
+/// own Import), so "Notes > Import" works from the screen Notes opens on.
+#[test]
+fn the_home_menu_imports_a_file_as_a_new_note() {
+    let pim = store();
+    let _ = new_note(pim, b"Shopping");
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    n.show(View::Home);
+    draw(&mut n, &cx);
+    assert_eq!(n.n_more_actions(), 2);
+    let before = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
+    n.picked(menu::Pick::Action(1), &cx);
+    let after = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
+    assert_eq!(after, before + 1, "a new note for the file");
+    assert!(matches!(n.view, View::Note(_)), "the new note open");
+    assert!(n.asking.is_some(), "the card asked for its files");
+    // New note alone: one more, nothing asked.
+    let mut n = opened(19_723);
+    n.show(View::Home);
+    draw(&mut n, &cx);
+    n.picked(menu::Pick::Action(0), &cx);
+    assert_eq!(
+        pim.borrow().as_ref().unwrap().all(Kind::Note).count(),
+        after + 1
+    );
+    assert!(matches!(n.view, View::Note(_)) && n.asking.is_none());
 }

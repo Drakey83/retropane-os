@@ -973,16 +973,11 @@ fn base() -> Vec<Mock> {
         },
         Mock {
             name: "r403-notes-home-menu",
-            what: "R403 concept: Notes' home menu with New note and Import (a text file from the card as a new note), then Settings and About",
+            what: "R403 as built: Notes' home menu with New note and Import a file (a text file from the card as a new note), then Settings and About",
             prepare: Box::new(|s| {
                 let n = notes(s, rp_app_notes::View::Home);
-                open(
-                    s,
-                    crate::pim_mockups::Concept {
-                        inner: n,
-                        over: crate::pim_mockups::notes_home_menu,
-                    },
-                );
+                open(s, n);
+                tap_more(s);
             }),
         },
         // R412 built: the kit's three-dot menu open in each app, drawn by
