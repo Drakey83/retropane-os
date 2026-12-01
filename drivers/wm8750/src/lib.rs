@@ -561,6 +561,9 @@ mod tests {
         assert_eq!(volume_code(60), VOL_0DB - 9);
         assert_eq!(volume_code(50), VOL_0DB - 12);
         assert_eq!(volume_code(30), VOL_0DB - 21);
+        // emu-audio-s2 runs its image at 19 for the old curve's -29 dB
+        // (xtask's S2_LEVEL): a taper change that moves it must move both.
+        assert_eq!(volume_code(19), VOL_0DB - 29);
         let mut last = 0;
         for l in 1..=100 {
             let c = volume_code(l);

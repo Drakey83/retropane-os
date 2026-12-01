@@ -831,6 +831,15 @@ pub(crate) fn e3_recording(wav: &Path) -> Result<String, String> {
 /// short; no wake is late and no stream runs dry anywhere; the limiter
 /// works on the overload (6A) and not at half volume (6B); the board bits
 /// are put back.
+/// The output level `emu-audio-s2` builds the image at: 19, 29 dB down on
+/// the codec's audio taper (`rp_drv_wm8750`'s `TAPER_DB`), the attenuation
+/// level 60 gave on the linear-in-dB curve the check's thresholds were set
+/// for (the recording's 2,000 loudness line between the full parts and the
+/// quieter tunes under the clicks, 6A's peak without a flat top). The check
+/// tests the mixer, not the codec's curve; at 60 on the taper (-9 dB) the
+/// quiet tunes swallowed the clicks and the loud parts would clip.
+const S2_LEVEL: &str = "19";
+
 pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
     if !has_usb_model(root) {
         eprintln!("    audio S2: skipped (this emulator has no USB controller model)");
@@ -840,7 +849,11 @@ pub fn boot_loader_audio_s2(root: &Path) -> Result<(), String> {
     // recording's check.
     let clicks_seen = std::cell::RefCell::new(0usize);
     let loader = raw_image(root, "rp-loader")?;
-    let image = raw_image(root, "rp-audio-s2")?;
+    // The mixer's check at the codec attenuation its levels were set for
+    // (S2_LEVEL): broken unseen from 24f27fc3 (2026-11-16, the codec's
+    // audio taper) to 2026-12-01, found by the suite's timed run and a
+    // bisect.
+    let image = variant_image(root, "rp-audio-s2", ("RP_AUDIO_LEVEL", S2_LEVEL))?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let wav = scratch(root, "audio-s2.wav")?;

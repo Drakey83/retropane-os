@@ -1,0 +1,67 @@
+# Loose ends, pass 4: one session, Claude decides (2026-11-30 to 12-01)
+
+The owner, 2026-11-30: "I want to start working only in one session and
+addressing all of the things that were missed or left behind ... I will let
+you make the small decisions, the only thing I want input on are the look
+and design of thing and the ports". Then: "stop asking me to keep going,
+just keep working until you are done doing everything you can do without
+needing my input". This session worked that way on
+`fix/core-apps-2026-11-13`. His one sheet of questions, looks and ports
+only: [2026-12-01-owner-look-sheet.md](2026-12-01-owner-look-sheet.md).
+
+## Fixed and built
+
+| What | Commit | Proof |
+|---|---|---|
+| R68: the loader's `rm` takes `cf:` (boot folder refused in any case or slash; MTP, medium change, guard follow the unit) | 5c94a435 | emu-format, emu-usb-suite |
+| R67: `install-cf` gives the CF card its drive icon | 5c94a435 | host test |
+| R111: rp-glesfeat's frame wait from the measured scan (17,712 us) | 5c94a435 | host test; the suite's glesfeat |
+| C7/R44: a frame the loader got short is sent again (twice at most); the cause's lead (`TRN`) recorded | edd22db3 | host test |
+| Three loader replies had lost their `\r\n` since b6dd9e14 | edd22db3 | emu-usb-suite |
+| R52: naps judged by the controller's pending work, the PC's pace counted apart | edd22db3 | emu-drive |
+| R96: rp-gpubench logs why at every helper that gives up without a picture | edd22db3 | the suite's gpubench (0 skips) |
+| R402: Tasks' REPEAT row and sheet; a cancelled Typed... no longer captures the next task | edd22db3, 2c4948e4 | host tests, mock-ups |
+| R403: Notes' Import on its home; a cancelled import leaves no blank note | 6d070481, 11fd009d | host tests, mock-up |
+| R427: the look check fits again (forecast parsers out of that test build only) and passes | 6d070481 | emu-today-look: 0 wrong, worst moving 13.3 ms |
+| R248: Today composed ahead once a minute, not every second | f5ad36d9 | emu-today |
+| rp-today back inside its area: rp-graphics' generic control code held to size (952,520 -> 949,812 B) | f5ad36d9 | cross, emu-today, apps, look (worst moving 13.5 ms) |
+| R149: rp-noise off the stack line, `DEPTH_OVER` empty | 694c77b8 | `cargo xtask stacks`, emu noise |
+| R443: the fork's broken rp-v0.35.1 release marked | (GitHub) | the release page |
+| R194: every suite check timed; runs remembered by what they ran (gpubench first) | f5ad36d9, 9f6385d9 | host tests; first timed run |
+| `emu-audio-s2` broken since 24f27fc3 (the codec's taper): found, bisected, fixed | this pass | bisect of seven tree exports; the suite |
+
+## Decided by Claude (recorded where each lives)
+
+R10, R73, R74 dropped with reasons; R413 Wi-Fi moved up (ROADMAP Phase 6);
+the sync plan's order, Notes format and Microsoft (sync-plan.md
+"Decided"); R365 dropped; R153 (P4) and R155 (P7) adopted as their sheet
+proposes; R154 (P5) only where pixels stay the same; R442's L1, L2, L3, L5;
+R427's option.
+
+## Started: Wi-Fi (Phase 6)
+
+[docs/hw/acx100.md](../hw/acx100.md): two firmware files and their checked
+format; the driver's register layer (direct below `0x400`, an address/data
+pair at `+4`/`+8`); 20 of its 30 offsets matched to acx-mac80211's ACX100
+table; the chip ID (`0x8400104C`, register `0x900`) and the start sequence
+from the driver. `rp-wifiprobe` (R444) reads all of it with Windows Mobile
+powering the chip, writing nothing; `emu-wifiprobe` passes.
+
+## Found
+
+- **The suite's hour (R194):** of 5,087 s to audio S2, rp-gpubench took
+  2,958 s (~300 research runs). The memo skips runs byte-identical to a pass.
+- **C102:** the suite ran too rarely, so audio S2 was broken unseen for two
+  weeks; the memo is the way to run it on every change.
+- **R208:** rp-today's 928 KiB area is a layout choice; the plan for 4 MiB
+  is in [memory-map.md](../hw/memory-map.md) "Planned", shared with the
+  port runner.
+
+## Waiting on the owner (not questions: things only he can do)
+
+- Permission clicks: the push of `fix/core-apps-2026-11-13` and
+  `backup/main-2026-12-01` (CI passed on f5ad36d9), the R196 merge, an edit
+  to CLAUDE.md recording his one-session rule.
+- R247 (Google registration), R64 (one UAC click).
+- The next kit run on the X51v, with R444's step: Wi-Fi switched on in
+  Windows Mobile before starting the loader.
