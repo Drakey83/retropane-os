@@ -149,3 +149,16 @@ renderer); the triage of the 291 open reminders and the quality audit's
 open items; then, on question 7's answer, R402 and R403 built and one apps
 kit with every group-2 fix (R396 included). New questions for the owner:
 R442 (which of L1-L5 to build) and R159's three choices (on the sheet).
+
+## Third pass (2026-11-30, the follow-on session)
+
+**Gate (`cargo xtask gate`):** unchanged (phases 2, 4, 5: 30 of 30; phase
+7: 0 of 2; phase 9: 4 of 11; the backlog 24, 7 ticked). Nothing pushed.
+
+- **R180** designed for the owner's votes C1-C10 (243e1c83):
+  [../design/classic-desktop.md](../design/classic-desktop.md), mock-ups
+  drawn by the X51v's renderer (`../design/mockups/classic/r180-sheet.jpg`).
+- **The triage:** [2026-12-01-reminders-triage.md](2026-12-01-reminders-triage.md):
+  11 reminders closed with evidence (291 -> 280 open), 3 marked stale for
+  the owner's reason, 6 quality-audit items closed, the rest grouped by
+  area with an order (the owner's answers first, then one apps kit).
