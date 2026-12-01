@@ -594,6 +594,13 @@ watching.
   on socket 0, reset GPIO89, interrupt GPIO107, two firmware files (the
   MAC's 43,532 B and a Maxim radio's 1,976 B, each a summed checksum and a
   length before the image, verified 2026-11-30: [acx100.md](acx100.md)).
+  From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
+  run): chip memory through `0x14` (address), the word at `0x18` (data)
+  and `0x1C` (`0x10000` steps the address); the MAC image goes to chip
+  address 0 big-endian with the embedded CPU held (`0x2D8` bit 0), then
+  IRQ status `0x4000` means it started; commands through a mailbox in
+  chip memory (code, status, parameters), rung by `0x7C` bit 0, done on
+  IRQ status `0x200`, status `1` for success.
   Interrupt lines:
   [interrupts.md](interrupts.md).
 
