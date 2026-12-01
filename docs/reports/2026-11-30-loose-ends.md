@@ -76,6 +76,8 @@ Half-Life session's file are settled.
    moved into order) and `xtask/src/menu_mockups.rs` (lines wrapped) are
    rustfmt's output only, left uncommitted by another session. Commit them
    as they are? *Recommended: yes; nothing in them changes behaviour.*
+   **Answered 2026-11-30:** "Yes, commit them": committed c20e795f; fmt
+   now fails only on `drivers/tsc2046` (the Half-Life session's).
 3. **`main`.** It is 662 commits behind this branch (since 2026-11-13).
    Merge it up to date now, after the next apps kit proves group 2's fixes,
    or leave it? *Recommended: after the apps kit run, so main holds what
