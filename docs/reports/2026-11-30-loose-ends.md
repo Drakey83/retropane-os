@@ -121,3 +121,29 @@ question 7); R142 and R180 mock-ups; R159's sheet; then the triage of the
 with its commit, mark stale ones for the owner, list the rest by area),
 written into `docs/reminders.md` and a dated note here. Then one apps kit
 holding every group-2 fix, with numbered device steps.
+
+## Second pass (2026-11-30, the follow-on session)
+
+**Gate (`cargo xtask gate`):** phases 2, 4, 5: 30 of 30 (lifted by the
+owner); phase 7: 0 of 2 (2 partial); phase 9: 4 of 11 (2 partial, 5
+open); the backlog 24 optimizations (7 ticked, 16 partial, 1 open).
+Nothing pushed to this repository's GitHub; the emulator fork's
+`retropane` branch and tag `rp-v0.35.1` were pushed (the fork's release
+rule).
+
+| Row | Done |
+|---|---|
+| R421 | the fork's `m3_blend` weighs alpha 255 as 256 (fork 2556369da8, release rp-v0.35.1, property `mbx-3d-blend255`); emu-gpubench run P2 now holds all eight P2c lines word for word (rp-v0.35.0 fails it at 255, `bf7f3f`); the `moving` guards 5 of 5; the pin bumped (see its commit) |
+| R396 | built e43ec236: a dropped frame ends the plane path's compose and commit (`Recovered`, the picture marked not ready, the layer part going ahead), rp-today redraws whole; guard with the model's `full_reads` and `hold`, both endings mutation-checked; the one-refresh trade against ADR-0030 rule 3 is quality audit E6 |
+| R401-R404 | mock-ups 948f477d (`docs/design/mockups/r401-r404-sheet.jpg`): R401 and R404 are already covered by R412's menu (caf3001d); R402 (REPEAT row, its sheet, the hint) and R403 (Import on Notes' home) wait for question 7 |
+| R142 | closed: the light look was built (f851ff59, 8a806cb2, 236458e9, 5d573e33) and proven (R185's look check, today-0062 run 3; today-0146/0147): the row was stale. ui.md's never-voted L1-L5 extras are R442 |
+| R159 | the sheet: `docs/research/sheets/r159-radar-sources.md` (332bbcf4); question 11 can now be answered |
+
+**Still to do, in order:** R180 (the Classic desktop and the Modern /
+Classic switch: what one setting changes, how a screen asks, D1-D5, mock-ups
+by the device's renderer with options; earlier sketches exist in
+`docs/design/mockups/classic-desktop-*.jpg`, 2026-10-30, not drawn by the
+renderer); the triage of the 291 open reminders and the quality audit's
+open items; then, on question 7's answer, R402 and R403 built and one apps
+kit with every group-2 fix (R396 included). New questions for the owner:
+R442 (which of L1-L5 to build) and R159's three choices (on the sheet).
