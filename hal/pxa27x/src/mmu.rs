@@ -88,6 +88,9 @@ pub const L1_TABLE: u32 = 0xA800_4000;
 /// the fixed pages (R208: until 2026-12-01 SDRAM's first MiB, which
 /// capped every image at 928 KiB below the vector page).
 pub const HIGH_PHYS: u32 = 0xA850_0000;
+// Above the resident loader's MiB (0xA840_0000), so no image area reaches
+// it: checked at build time.
+const _: () = assert!(HIGH_PHYS >= 0xA850_0000, "the fixed pages' MiB under the loader");
 /// Physical page holding the exception vectors, mapped at 0xFFFF0000.
 pub const VECTORS_PHYS: u32 = 0xA85F_0000;
 
@@ -263,7 +266,6 @@ mod tests {
         // The vector page lives in the MiB the top MiB maps, above the
         // loader (R208), clear of the image area.
         assert_eq!(VECTORS_PHYS & 0xFFF0_0000, HIGH_PHYS);
-        assert!(HIGH_PHYS >= 0xA850_0000);
         assert_eq!(L1_TABLE % (16 * 1024), 0);
     }
 
