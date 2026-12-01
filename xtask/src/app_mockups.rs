@@ -931,6 +931,78 @@ fn base() -> Vec<Mock> {
             what: "An alarm ringing over any screen: the time, what it is, STOP and three snoozes",
             prepare: Box::new(|s| open(s, crate::menu_mockups::AlarmRinging)),
         },
+        // R401-R404 (question 7): the ways each row names. R401 and R404
+        // as built (R412's menu reaches both); R402 and R403 the real apps
+        // with the concept drawn over them (crate::pim_mockups says why).
+        Mock {
+            name: "r401-calendar-today-menu",
+            what: "R401 as built: Calendar's Today tab, its three-dot menu open: Calendars (show or hide, import, export, online) is one tap from the screen the app opens on",
+            prepare: Box::new(|s| {
+                open(s, Calendar::new(&CALS, TODAY));
+                tap_more(s);
+            }),
+        },
+        Mock {
+            name: "r402-tasks-repeat",
+            what: "R402 concept A: an opened task's REPEAT row under TIME, its value named from the task's own day",
+            prepare: Box::new(|s| {
+                sample_tasks(s);
+                let t = tasks(rp_app_tasks::View::List(None), b"");
+                open(
+                    s,
+                    crate::pim_mockups::Concept {
+                        inner: t,
+                        over: crate::pim_mockups::repeat_row,
+                    },
+                );
+                tap_at(s, crate::pim_mockups::TASK_ROW);
+            }),
+        },
+        Mock {
+            name: "r402-tasks-repeat-pick",
+            what: "R402 concept B: REPEAT... tapped: the five common patterns named from the task's day, and Typed... for any phrase the add line reads",
+            prepare: Box::new(|s| {
+                sample_tasks(s);
+                let t = tasks(rp_app_tasks::View::List(None), b"");
+                open(
+                    s,
+                    crate::pim_mockups::Concept {
+                        inner: t,
+                        over: crate::pim_mockups::repeat_sheet,
+                    },
+                );
+                tap_at(s, crate::pim_mockups::TASK_ROW);
+            }),
+        },
+        Mock {
+            name: "r402-tasks-hint",
+            what: "R402 concept C: the add line's hint naming \"every\" (a repeat typed with the task)",
+            prepare: Box::new(|s| {
+                sample_tasks(s);
+                let t = tasks(rp_app_tasks::View::List(None), b"");
+                open(
+                    s,
+                    crate::pim_mockups::Concept {
+                        inner: t,
+                        over: crate::pim_mockups::repeat_hint,
+                    },
+                );
+            }),
+        },
+        Mock {
+            name: "r403-notes-home-menu",
+            what: "R403 concept: Notes' home menu with New note and Import (a text file from the card as a new note), then Settings and About",
+            prepare: Box::new(|s| {
+                let n = notes(s, rp_app_notes::View::Home);
+                open(
+                    s,
+                    crate::pim_mockups::Concept {
+                        inner: n,
+                        over: crate::pim_mockups::notes_home_menu,
+                    },
+                );
+            }),
+        },
         // R412 built: the kit's three-dot menu open in each app, drawn by
         // the apps themselves (the key tapped through the shell).
         Mock {
