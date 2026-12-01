@@ -3885,12 +3885,8 @@ mod image {
                             // the put's work room (audit C104: the PC sizes a
                             // put by what this loader says, not a constant;
                             // a loader without it answers "unknown").
-                            let _ = write!(
-                                status,
-                                "RPL OK room {}
-",
-                                devices::IMAGE_MAX - SCRATCH
-                            );
+                            let _ =
+                                write!(status, "RPL OK room {}\r\n", devices::IMAGE_MAX - SCRATCH);
                             status.as_str()
                         }
                         Ok(b"board") => {

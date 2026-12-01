@@ -1825,13 +1825,7 @@ mod tests {
         let largest = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize;
         let new = largest - super::LOADER_PUT_SCRATCH;
         assert_eq!(super::room_of(&format!("room {new}")), Some(new));
-        assert_eq!(
-            super::room_of(&format!(
-                " room {old}
-"
-            )),
-            Some(old)
-        );
+        assert_eq!(super::room_of(&format!(" room {old}\r\n")), Some(old));
         assert_eq!(super::room_of(&format!("room {}", old - 1)), None);
         assert_eq!(super::room_of(&format!("room {}", largest + 1)), None);
         for bad in [
