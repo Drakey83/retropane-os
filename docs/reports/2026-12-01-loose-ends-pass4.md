@@ -144,3 +144,11 @@ until the X51v answers): [acx100.md](../hw/acx100.md). FCC_TEST (`0x17`)
 is known to both and sent by neither (Claude first told the owner in
 chat that Windows Mobile sends it: wrong, its send function only gives it
 a fixed timeout).
+
+## Push record (2026-12-01, later): Wi-Fi commands and C104 part 1
+
+Both branches moved b1e77a04 -> 397b5ae3 (424ad068 the ACX100 commands
+named, c19b8086 the loader's `room` command, 397b5ae3 its reply's line
+ending), fast-forwards, never forced; `main` untouched. CI failed once on
+c19b8086 (a scripted edit left a real line break, so a CRLF, inside the
+reply's string) and passed clean on exactly 397b5ae3.
