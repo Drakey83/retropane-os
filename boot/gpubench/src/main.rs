@@ -612,6 +612,8 @@ mod image {
         pool: Pool,
         resets: u32,
         hangs: u32,
+        /// Reasons [`skip_reason`] has logged (R96).
+        skips: u32,
         measured: u32,
         keypad: Option<Keypad<Mmio>>,
         pressed: bool,
@@ -882,7 +884,14 @@ mod image {
             );
             self.sync_resets(r);
             match res {
-                Ok(at) => at,
+                Ok(Some(at)) => Some(at),
+                Ok(None) => {
+                    skip_reason(
+                        &mut self.skips,
+                        format_args!("the renderer had nothing to render"),
+                    );
+                    None
+                }
                 Err(err) => {
                     log!("    render refused: {err:?}");
                     None
@@ -945,6 +954,14 @@ mod image {
                     Poll::Wait(t) => at = t,
                     Poll::Done(_) => {
                         self.measured += 1;
+                        if exact.is_none() {
+                            skip_reason(
+                                &mut self.skips,
+                                format_args!(
+                                    "the render ended without RENDER_DONE in 500 ms (no time)"
+                                ),
+                            );
+                        }
                         return exact;
                     }
                     p => {
@@ -14872,6 +14889,40 @@ mod image {
     const GC2BD_PAIRS: u32 = if GC2_RENDERS < 20 { 2 } else { 300 };
     const GC2BD_CONTROL_PAIRS: u32 = if GC2_RENDERS < 20 { 2 } else { 150 };
 
+    /// Lines [`skip_reason`] logs at most (a stuck core would otherwise fill
+    /// the card log with one line a render).
+    const SKIP_LOG_MAX: u32 = 64;
+    /// Why a render or round was left undrawn (R96, the testing rule: no
+    /// silent errors): GC2BY skipped 3-4 rounds in 100 with no reason
+    /// logged. Every helper that gives up without a picture says why here,
+    /// the first [`SKIP_LOG_MAX`] times, then once that it stops.
+    fn skip_reason(logged: &mut u32, why: core::fmt::Arguments<'_>) {
+        let n = *logged;
+        *logged = n.saturating_add(1);
+        if n < SKIP_LOG_MAX {
+            log!("    undrawn: {why}");
+        } else if n == SKIP_LOG_MAX {
+            log!("    undrawn: {SKIP_LOG_MAX} reasons logged; the rest only counted");
+        }
+    }
+
+    /// A 2D fill (a target's poison) sent and waited for; false, with the
+    /// reason logged, when it was refused or didn't finish in 200 ms.
+    fn fill_done(g: &mut Rig, w: &[u32]) -> bool {
+        if let Err(e) = g.e.submit(w) {
+            skip_reason(&mut g.skips, format_args!("a 2D fill refused: {e}"));
+            return false;
+        }
+        if let Err(e) = g.e.finish(g.mem.0, 200_000) {
+            skip_reason(
+                &mut g.skips,
+                format_args!("a 2D fill didn't finish in 200 ms: {e}"),
+            );
+            return false;
+        }
+        true
+    }
+
     /// A 2D fill of `rows` rows of a 480-wide RGB565 picture at `at` with
     /// `c`, finished before the 3D core starts (R30: no 2D work behind a
     /// render).
@@ -14886,7 +14937,7 @@ mod image {
             ),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// Run GC2BD (see [`GC2_STRIP`]): fix (A)'s one shape measured. Scene 20
@@ -17973,7 +18024,7 @@ mod image {
             ),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// GC2CA's mesh frame `kind` at `size` set into all of `r`'s slots.
@@ -27102,7 +27153,7 @@ mod image {
             cmd::fill(f, at as usize, stride as usize, (0, 0, size.0, size.1), c),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// Starts `r`'s render into `t`: the time to poll at, `None` (logged)
@@ -36273,6 +36324,7 @@ mod image {
             pool: Pool::new(map::POOL),
             resets: 0,
             hangs: 0,
+            skips: 0,
             measured: 0,
             keypad,
             pressed: false,

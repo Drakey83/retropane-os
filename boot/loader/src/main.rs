@@ -3362,6 +3362,8 @@ mod image {
         // napping mid-transfer once made a 1 MiB read take 17 s). Counted,
         // so the check needn't time the transfer on a busy PC's clock.
         let mut naps_mid_command = 0u32;
+        // Naps with a drive command under way that waited on the PC (R52).
+        let mut naps_on_host = 0u32;
         let mut watchdog = rt::watchdog();
         let mut msc = Msc::new(msc_buf, MSC_SERIAL, 2);
         // Every command for the CF drive (unit 1), from start-up and anew
@@ -3481,8 +3483,18 @@ mod image {
                 watchdog.feed(RUN_LIMIT);
             }
             if rt::ticks().wrapping_sub(active) > QUIET {
-                if msc.busy() || mtp_t.as_ref().is_some_and(|t| t.mtp.busy()) {
+                // R52: a nap counts against the loader only when the
+                // controller holds work for it (a packet waiting, or room
+                // for the data it has to send); waiting on a slow PC (an
+                // emulated host on a busy machine) is counted apart.
+                let mtp_mid = mtp_t.as_ref().is_some_and(|t| t.mtp.busy());
+                if mtp_mid
+                    || (msc.busy()
+                        && (udc.msc_packet_waiting() || (msc.sending() && udc.msc_can_write())))
+                {
                     naps_mid_command = naps_mid_command.wrapping_add(1);
+                } else if msc.busy() {
+                    naps_on_host = naps_on_host.wrapping_add(1);
                 }
                 let t = rt::ticks();
                 // Until the next tick, or at once when the PC sends or takes
@@ -3678,8 +3690,7 @@ mod image {
                 let mut line = Line::new();
                 let _ = write!(
                     line,
-                    "RPL ERR timeout: {got} of {len} bytes, then nothing for 2 s (usb rx {} B, count mismatches {}, out csr {csr:x} bcr {bcr:x} ring {ring})
-",
+                    "RPL ERR timeout: {got} of {len} bytes, then nothing for 2 s (usb rx {} B, count mismatches {}, out csr {csr:x} bcr {bcr:x} ring {ring})\r\n",
                     s.rx_bytes, s.count_mismatch
                 );
                 send(&mut uart, &mut udc, line.as_str());
@@ -3746,7 +3757,7 @@ mod image {
                             let dirty = (flag(lun.dirty_found), flag(lun.dirty_flag()));
                             let _ = write!(
                                 status,
-                                "RPL OK drive {} cmds {} failed, {} blocks read, {} errors (last at {}+{}), {} card retries, {} block-by-block, {} slow-clock, {} weak ranges{}, read ahead {}, kept alive {}, dirty flag found {} now {}, naps mid-command {}, idle {}%\r\n",
+                                "RPL OK drive {} cmds {} failed, {} blocks read, {} errors (last at {}+{}), {} card retries, {} block-by-block, {} slow-clock, {} weak ranges{}, read ahead {}, kept alive {}, dirty flag found {} now {}, naps mid-command {}, waiting on the PC {}, idle {}%\r\n",
                                 s.commands,
                                 s.failed,
                                 s.blocks_read,
@@ -3770,6 +3781,7 @@ mod image {
                                 dirty.0,
                                 dirty.1,
                                 naps_mid_command,
+                                naps_on_host,
                                 idle_pct.min(100),
                             );
                             status.as_str()
@@ -3779,9 +3791,16 @@ mod image {
                             let s = udc.stats();
                             let _ = write!(
                                 status,
-                                "RPL OK udc rx {} tx {} resets {} count mismatches {} (last {:x}) unsettled {} bad CBWs {} drive DMA chunks {} largest transfer {} blocks out csr {csr:x} bcr {bcr:x} ring {ring}
-",
-                                s.rx_bytes, s.tx_bytes, s.resets, s.count_mismatch, s.last_mismatch, s.unsettled, msc.stats().bad_cbw, msc.stats().dma_chunks, msc.stats().max_blocks
+                                "RPL OK udc rx {} tx {} resets {} count mismatches {} (last {:x}) unsettled {} bad CBWs {} drive DMA chunks {} largest transfer {} blocks out csr {csr:x} bcr {bcr:x} ring {ring}\r\n",
+                                s.rx_bytes,
+                                s.tx_bytes,
+                                s.resets,
+                                s.count_mismatch,
+                                s.last_mismatch,
+                                s.unsettled,
+                                msc.stats().bad_cbw,
+                                msc.stats().dma_chunks,
+                                msc.stats().max_blocks
                             );
                             status.as_str()
                         }
@@ -3860,11 +3879,7 @@ mod image {
                             // What the board step did at this start (C39's
                             // record or put-back), for the PC: the serial
                             // line isn't wired on the X51v (audit C57).
-                            let _ = write!(
-                                status,
-                                "RPL OK {board}
-"
-                            );
+                            let _ = write!(status, "RPL OK {board}\r\n");
                             status.as_str()
                         }
                         Ok(b"handoff") => {

@@ -487,7 +487,11 @@ fn a_long_list_goes_on_over_the_page_and_a_done_task_can_be_unticked() {
     t.event(Event::Key(Key::Enter), &cx);
     draw(&mut t, &cx);
     assert_eq!(t.revealed, Some(gone));
-    assert_eq!(t.list_targets().1, 6, "the actions and the three-dot key");
+    assert_eq!(
+        t.list_targets().1,
+        7,
+        "the actions, the REPEAT row and the three-dot key"
+    );
     // (The line that adds a step first, then down to the actions.)
     t.event(Event::Key(Key::Down), &cx);
     t.event(Event::Key(Key::Down), &cx);
@@ -1146,4 +1150,62 @@ fn a_task_s_alert_picker_keeps_its_ring_and_tone() {
     let rec = g.as_ref().unwrap().get(id).unwrap();
     assert_eq!(rec.text(tag::RING), [1]);
     assert_eq!(rec.text(tag::TONE), [4]);
+}
+
+/// R402: a task already made gets a repeat from its REPEAT row (the sheet's
+/// patterns named from its day), loses it by Never, and takes any phrase
+/// the add line reads through Typed...
+#[test]
+fn a_made_task_takes_a_repeat_from_its_row() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(None));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"pay rent");
+    draw(&mut t, &cx);
+    let id = t.tasks.iter().flatten().next().unwrap().id;
+    let open_sheet = |t: &mut Tasks| {
+        // Opened (a touch on its row, or the D-pad, as the time test
+        // shows), then its REPEAT row touched.
+        t.revealed = Some(id);
+        draw(t, &cx);
+        let r = t.repeat_key;
+        assert!(r.w > 0, "the REPEAT row is drawn");
+        tap(t, &cx, r);
+        assert_eq!(t.repeat_pick, Some((id, 0)));
+        draw(t, &cx);
+    };
+    let mut name = [0u8; 40];
+    let n = repeat_name(3, 19_727, &mut name);
+    assert_eq!(&name[..n], b"Every Friday");
+    let n = repeat_name(4, 19_727, &mut name);
+    assert_eq!(&name[..n], b"Every month on the 5th");
+    let n = repeat_name(5, 19_727, &mut name);
+    assert_eq!(&name[..n], b"Every year on Jan 5");
+    // Each week on its own day.
+    open_sheet(&mut t);
+    let r = t.repeat_rows[3];
+    tap(&mut t, &cx, r);
+    assert_eq!(t.repeat_pick, None);
+    let rule = Rule::unpack(tasks(pim)[0].4.expect("a repeat"), 19_723).unwrap();
+    assert_eq!((rule.every, rule.n), (Every::Week, 1));
+    // Never takes it off (the D-pad's way: the first row, the centre).
+    open_sheet(&mut t);
+    t.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(tasks(pim)[0].4, None);
+    // Typed...: "every " already in the line; "other week" sets it.
+    open_sheet(&mut t);
+    let r = t.repeat_rows[REPEAT_CHOICES - 1];
+    tap(&mut t, &cx, r);
+    assert!(t.typing && t.line[..t.line_n] == *b"every ");
+    for &c in b"other week" {
+        t.event(Event::Char(c), &cx);
+    }
+    t.event(Event::Done, &cx);
+    let all = tasks(pim);
+    assert_eq!(all.len(), 1, "no task added by the typed repeat");
+    let rule = Rule::unpack(all[0].4.expect("a repeat"), 19_723).unwrap();
+    assert_eq!((rule.every, rule.n), (Every::Week, 2));
 }

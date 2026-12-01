@@ -290,6 +290,13 @@ gathered in [design/README.md](design/README.md).
 ## Phase 6 — Networking
 **Goal:** the built-in Wi-Fi on modern networks.
 
+**Moved up 2026-11-30 (R413; Claude's call under the owner's delegation,
+docs/design/sync-plan.md "Decided"):** starts after the current loose ends
+and the next apps kit, ahead of Phase 7's remaining lines. The first steps
+need no device: the ACX100 driver's register use from Windows Mobile's
+driver (REA), the firmware from the ROM dump, and the network stack and TLS
+tested on the host.
+
 - [ ] **RE:** ACX100 trace analysis written up as `docs/hw/acx100.md`
 - [ ] Native ACX100 driver; firmware extracted by `romdump`
 - [ ] 802.11 MAC, scanning, WPA2-PSK in software

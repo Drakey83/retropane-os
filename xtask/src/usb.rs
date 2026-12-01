@@ -180,6 +180,17 @@ while (-not $done -and (Get-Date) -lt $deadline) {{
         )
 }
 
+/// Times a frame the loader got short is sent again (quality audit C7,
+/// R44: five times since 2026-10-18 one 64-byte USB packet of a frame never
+/// arrived; each manual retry passed).
+const SHORT_FRAME_RETRIES: u32 = 2;
+
+/// The loader's reply to a frame that stopped arriving: it wrote nothing,
+/// so sending the frame again is safe (the loader resets its receiver).
+fn short_frame(reply: &str) -> bool {
+    reply.starts_with("RPL ERR timeout: ") && reply.contains(" bytes, then nothing for ")
+}
+
 /// Sends a file frame and reads the loader's reply (the loader stays up, so
 /// no reconnect dance; a card write and its read-back take a few seconds).
 fn put_script(frame: &Path) -> String {
@@ -1082,6 +1093,21 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
         let _ = powershell(&format!("{}; Start-Sleep 6", kick_task()));
         out = powershell(&load_script_opts(&frame, true, frames, hold))?;
     }
+    // A frame the loader got short ran nothing: send it again (C7).
+    for n in 1..=SHORT_FRAME_RETRIES {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let Some(short) = text
+            .lines()
+            .filter_map(|l| l.trim_end().strip_prefix("REPLY "))
+            .find(|r| short_frame(r))
+        else {
+            break;
+        };
+        eprintln!(
+            "    {what}: the loader got the image short ({short}); nothing ran, sending it again ({n} of {SHORT_FRAME_RETRIES}; quality audit C7)"
+        );
+        out = powershell(&load_script_opts(&frame, true, frames, hold))?;
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut port = None;
     let mut reply = None;
@@ -1309,21 +1335,34 @@ pub fn put(root: &Path, file: &str, name: Option<&str>) -> Result<(), String> {
     let frame = out.join("put.frame");
     std::fs::write(&frame, rp_loadproto::file_frame(&name, &contents))
         .map_err(|e| format!("{}: {e}", frame.display()))?;
-    let text = run_put(&frame)?;
-    if text.contains("NOPORT") {
-        return Err(format!(
-            "no RetroPane USB port ({VID_PID}) found. Is the loader running with the cable plugged in?"
-        ));
-    }
-    let reply = text
-        .lines()
-        .find_map(|l| l.trim_end().strip_prefix("REPLY "))
-        .ok_or_else(|| {
-            format!(
-                "{} bytes sent, but no reply within {PUT_WAIT_SECS} s",
-                contents.len()
-            )
-        })?;
+    let mut tries = 0;
+    let reply = loop {
+        let text = run_put(&frame)?;
+        if text.contains("NOPORT") {
+            return Err(format!(
+                "no RetroPane USB port ({VID_PID}) found. Is the loader running with the cable plugged in?"
+            ));
+        }
+        let reply = text
+            .lines()
+            .find_map(|l| l.trim_end().strip_prefix("REPLY "))
+            .ok_or_else(|| {
+                format!(
+                    "{} bytes sent, but no reply within {PUT_WAIT_SECS} s",
+                    contents.len()
+                )
+            })?
+            .to_string();
+        if short_frame(&reply) && tries < SHORT_FRAME_RETRIES {
+            tries += 1;
+            eprintln!(
+                "    {name}: the loader got the frame short ({reply}); nothing was written, sending it again ({tries} of {SHORT_FRAME_RETRIES}; quality audit C7)"
+            );
+            continue;
+        }
+        break reply;
+    };
+    let reply = reply.as_str();
     if let Some(detail) = reply.strip_prefix("RPL OK") {
         match detail.rsplit_once("sha256 ") {
             Some((_, theirs)) => check_digest(theirs.trim(), &contents, &name)?,
@@ -1953,6 +1992,20 @@ mod tests {
         assert!(CF_ROOT_FILES.contains(&("cards/cf/autorun.inf", "autorun.inf")));
         assert_eq!(cf_name("", "autorun.inf"), "cf:autorun.inf");
         assert_eq!(cf_name(CF_KIT_DIR, "haret.exe"), "cf:RetroPane/haret.exe");
+    }
+
+    /// Only the loader's "the frame stopped arriving" reply is resent: a
+    /// refusal (a full card, a bad name) never is.
+    #[test]
+    fn only_a_short_frame_is_sent_again() {
+        assert!(short_frame(
+            "RPL ERR timeout: 772 of 836 bytes, then nothing for 2 s (usb rx 13060 B, count mismatches 0, out csr 4 bcr 0 ring 0)"
+        ));
+        assert!(!short_frame(
+            "RPL ERR card is write-protected (lock switch)"
+        ));
+        assert!(!short_frame("RPL ERR timeout"));
+        assert!(!short_frame("RPL OK 836 bytes in 12 ms"));
     }
 
     #[test]

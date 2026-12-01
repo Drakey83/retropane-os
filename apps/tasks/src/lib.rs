@@ -176,6 +176,13 @@ pub struct Tasks {
     alert_pick: Option<u32>,
     pick_at: menu::AlertRects,
     pad: Option<(u32, rp_app::timepad::TimePad)>,
+    /// R402: the REPEAT row of the open task, the repeat sheet up for a
+    /// task (and the D-pad's row in it), its rows as drawn, and the task a
+    /// typed "every ..." line sets the repeat of (the sheet's Typed...).
+    repeat_key: Rect,
+    repeat_pick: Option<(u32, u8)>,
+    repeat_rows: [Rect; REPEAT_CHOICES],
+    repeat_for: Option<u32>,
     ticking: Option<(u32, u8)>,
     view: View,
     line: [u8; 64],
@@ -271,6 +278,103 @@ fn holds(hay: &[u8], needle: &[u8]) -> Option<usize> {
         .flatten()
 }
 
+/// The repeat sheet's rows (R402, tasks-rule0.md): Never, every day, every
+/// weekday, each week on the task's day, each month on its date, each year
+/// on its date, and Typed... for any phrase the add line reads.
+const REPEAT_CHOICES: usize = 7;
+
+/// The rule of the repeat sheet's row `k` for a task due on `day` (`None`:
+/// Never, or Typed..., which the line answers).
+fn repeat_choice(k: usize) -> Option<rp_pim::repeat::Rule> {
+    use rp_pim::repeat::{Every, Rule};
+    let rule = |every, days| Rule {
+        every,
+        n: 1,
+        days,
+        until: None,
+        after: false,
+    };
+    match k {
+        1 => Some(rule(Every::Day, 0)),
+        2 => Some(rule(Every::Week, 0b001_1111)),
+        3 => Some(rule(Every::Week, 0)),
+        4 => Some(rule(Every::MonthDate, 0)),
+        5 => Some(rule(Every::Year, 0)),
+        _ => None,
+    }
+}
+
+/// The repeat sheet's row `k` named from the task's day (`day`, days from
+/// 1970): "Every Friday", "Every month on the 4th", "Every year on Dec 4".
+fn repeat_name(k: usize, day: i32, out: &mut [u8; 40]) -> usize {
+    let mut n = 0;
+    let mut put = |b: &[u8], n: &mut usize| {
+        for &c in b {
+            if *n < out.len() {
+                out[*n] = c;
+                *n += 1;
+            }
+        }
+    };
+    let d = date::date_of(day);
+    let mut num = [0u8; 4];
+    let digits = |v: u8, num: &mut [u8; 4]| -> usize {
+        if v >= 10 {
+            num[0] = b'0' + v / 10;
+            num[1] = b'0' + v % 10;
+            2
+        } else {
+            num[0] = b'0' + v;
+            1
+        }
+    };
+    match k {
+        0 => put(b"Never", &mut n),
+        1 => put(b"Every day", &mut n),
+        2 => put(b"Every weekday", &mut n),
+        3 => {
+            put(b"Every ", &mut n);
+            put(
+                DAY_NAMES[usize::from(date::weekday(day))].as_bytes(),
+                &mut n,
+            );
+        }
+        4 => {
+            put(b"Every month on the ", &mut n);
+            let k = digits(d.day, &mut num);
+            put(&num[..k], &mut n);
+            let th: &[u8] = match (d.day % 10, d.day / 10) {
+                (_, 1) => b"th",
+                (1, _) => b"st",
+                (2, _) => b"nd",
+                (3, _) => b"rd",
+                _ => b"th",
+            };
+            put(th, &mut n);
+        }
+        5 => {
+            put(b"Every year on ", &mut n);
+            put(date::MONTHS[usize::from(d.month - 1)].as_bytes(), &mut n);
+            put(b" ", &mut n);
+            let k = digits(d.day, &mut num);
+            put(&num[..k], &mut n);
+        }
+        _ => put(b"Typed...", &mut n),
+    }
+    n
+}
+
+/// The weekdays' whole names, Monday first.
+const DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
 const FLAGS: [u32; 4] = [0, kit::IDENTITY[4], kit::AMBER, LATE];
 
 /// `m` minutes from midnight in the clock chosen: "3:05 PM" or "15:05"
@@ -335,6 +439,10 @@ impl Tasks {
                 tones: [Rect::new(0, 0, 0, 0); 6],
             },
             pad: None,
+            repeat_key: Rect::new(0, 0, 0, 0),
+            repeat_pick: None,
+            repeat_rows: [Rect::new(0, 0, 0, 0); REPEAT_CHOICES],
+            repeat_for: None,
             ticking: None,
             view: View::Home,
             line: [0; 64],
@@ -442,6 +550,18 @@ impl Tasks {
         // its words out of the line before the date words are read, so a
         // weekday in it is a repeat and not a due date.
         let (rest, rest_n, repeat) = Self::take_repeat(&self.line[..self.line_n]);
+        // The repeat sheet's Typed...: the line sets that task's repeat.
+        if let Some(id) = self.repeat_for.take() {
+            self.said = match repeat {
+                Some(r) => {
+                    self.set_repeat(cx, id, Some(r));
+                    "repeat set"
+                }
+                None => "no repeat read: type every and when",
+            };
+            self.line_n = 0;
+            return repeat.is_some();
+        }
         let line = &rest[..rest_n];
         let mut title = [0u8; rp_pim::quick::TITLE_MAX];
         let (mut q, tn) = rp_pim::quick::parse(line, cx.now.day, cx.us, &mut title);
@@ -1424,7 +1544,7 @@ impl Tasks {
                 } else if self.revealed.is_some() {
                     b"+ Add a step to this task"
                 } else {
-                    b"+ Add a task: Pay rent fri 3pm !"
+                    b"+ Add a task: Pay rent every fri 3pm !"
                 },
             );
         } else {
@@ -1672,6 +1792,43 @@ impl Tasks {
                     self.time_keys[1] = b;
                 }
                 y += 44;
+                // How it repeats (R402: only an "every ..." typed with the
+                // task made one, and a task already made couldn't): the
+                // row names the rule, a touch brings the repeat sheet.
+                let rr = Rect::new(MARGIN + 30, y, WIDE - 30, 40);
+                kit::panel(f, cx, rr);
+                kit::text(f, rr.x + 12, rr.y + 26, cx.fonts.label, DIM, b"REPEAT");
+                let mut wb = [0u8; 48];
+                let rule = cx
+                    .pim
+                    .and_then(|c| c.try_borrow().ok())
+                    .and_then(|g| {
+                        g.as_ref()
+                            .and_then(|s| s.get(t.id))
+                            .and_then(|r| r.num(tag::REPEAT))
+                    })
+                    .and_then(|v| rp_pim::repeat::Rule::unpack(v, t.due.unwrap_or(cx.now.day)));
+                let (shown, col): (&[u8], _) = match rule {
+                    Some(r) => {
+                        let n = r.words(t.due.unwrap_or(cx.now.day), cx.us, &mut wb);
+                        (&wb[..n], TEXT)
+                    }
+                    None => (b"Never", DIM),
+                };
+                kit::fitted(
+                    f,
+                    rr.x + 86,
+                    rr.y + 27,
+                    cx.fonts.ui,
+                    col,
+                    shown,
+                    rr.w - 86 - 120,
+                );
+                let a = Rect::new(rr.right() - 112, rr.y + 4, 108, 32);
+                kit::key(f, cx, a, kit::KeyState::Rest);
+                kit::centred(f, a, a.y + 21, cx.fonts.label, TEXT, b"REPEAT...");
+                self.repeat_key = rr;
+                y += 44;
                 // Its steps, each with its own circle (the row said "2 of
                 // 5" and there was no way to make or tick one); the line
                 // above adds one.
@@ -1869,6 +2026,7 @@ impl Program for Tasks {
             _ if self.pad.is_some() => ("Cancel", "Set"),
             _ if self.page.is_some() => ("Back", ""),
             _ if self.alert_pick.is_some() => ("Back", "Done"),
+            _ if self.repeat_pick.is_some() => ("Back", ""),
             View::Home => ("Back", "New"),
             View::List(_) if self.find => ("Back", "Find"),
             View::List(_) => ("Back", "Add"),
@@ -1956,6 +2114,9 @@ impl Program for Tasks {
             self.menu.key(f, cx);
             self.menu.draw(f, cx, &ACTIONS, b"Tasks");
         }
+        if let Some((id, at)) = self.repeat_pick {
+            self.repeat_sheet(f, cx, id, at);
+        }
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
@@ -1981,6 +2142,9 @@ impl Program for Tasks {
         }
         if self.page.is_some() {
             return self.settings_event(e, cx);
+        }
+        if let Some((id, at)) = self.repeat_pick {
+            return self.repeat_event(e, cx, id, at);
         }
         if let Some(id) = self.alert_pick {
             return match e {
@@ -2127,6 +2291,10 @@ impl Program for Tasks {
                     }
                     if ADD_LINE.contains_point(x, y) {
                         self.typing = true;
+                        return Reply::Redraw;
+                    }
+                    if self.repeat_key.contains_point(x, y) {
+                        self.repeat_pick = Some((id, 0));
                         return Reply::Redraw;
                     }
                     if self.time_keys[1].contains_point(x, y) {
@@ -2330,6 +2498,7 @@ impl Tasks {
                 .iter()
                 .filter(|r| r.w > 0)
                 .for_each(|&r| add(r));
+            add(self.repeat_key);
             self.steps_at[..self.n_steps].iter().for_each(|r| add(r.0));
         } else {
             add(ADD_LINE);
@@ -2340,6 +2509,126 @@ impl Tasks {
             }
         }
         (t, n)
+    }
+
+    /// The repeat sheet over the open task (R402): its rows named from the
+    /// task's day, the rule it has lit, the D-pad's row ringed.
+    fn repeat_sheet(&mut self, f: &mut Frame, cx: &Ctx, id: u32, at: u8) {
+        let task = self.tasks.iter().flatten().find(|t| t.id == id).copied();
+        let day = task.and_then(|t| t.due).unwrap_or(cx.now.day);
+        let lit = cx
+            .pim
+            .and_then(|c| c.try_borrow().ok())
+            .and_then(|g| {
+                g.as_ref()
+                    .and_then(|s| s.get(id))
+                    .and_then(|r| r.num(tag::REPEAT))
+            })
+            .and_then(|v| rp_pim::repeat::Rule::unpack(v, day));
+        let (x, w) = (MARGIN + 40, WIDE - 40);
+        let top = 150u16;
+        let h = 14 + REPEAT_CHOICES as u16 * 52;
+        f.push(rp_app::Cmd::HGradient {
+            r: Rect::new(0, 36, W, 568),
+            left: kit::alpha(0xFF00_0000, 0x70),
+            right: kit::alpha(0xFF00_0000, 0x70),
+        });
+        kit::panel(f, cx, Rect::new(x, top, w, h));
+        for (k, slot) in self.repeat_rows.iter_mut().enumerate() {
+            let r = Rect::new(x + 8, top + 8 + k as u16 * 52, w - 16, 46);
+            let on = match (k, lit) {
+                (0, None) => true,
+                (k, Some(l)) => repeat_choice(k).is_some_and(|c| {
+                    c.every == l.every && c.days == l.days && l.n == 1 && !l.after
+                }),
+                _ => false,
+            };
+            kit::key(
+                f,
+                cx,
+                r,
+                if on {
+                    kit::KeyState::On
+                } else {
+                    kit::KeyState::Rest
+                },
+            );
+            let mut name = [0u8; 40];
+            let n = repeat_name(k, day, &mut name);
+            let note: &[u8] = match k {
+                0 => b"once, on its day",
+                2 => b"Monday to Friday",
+                3 => b"its own day, each week",
+                4 => b"its own date",
+                6 => b"\"every other mon\", \"every 3 days\"",
+                _ => b"",
+            };
+            let ty = if note.is_empty() { r.y + 29 } else { r.y + 20 };
+            kit::text(f, r.x + 14, ty, cx.fonts.ui, TEXT, &name[..n]);
+            if !note.is_empty() {
+                kit::text(f, r.x + 14, r.y + 39, cx.fonts.label, DIM, note);
+            }
+            *slot = r;
+        }
+        self.focus
+            .ring(f, core::iter::once(self.repeat_rows[usize::from(at)]));
+    }
+
+    /// The repeat sheet's events: a row picked by the stylus or the D-pad,
+    /// Back closes it.
+    fn repeat_event(&mut self, e: Event, cx: &Ctx, id: u32, at: u8) -> Reply {
+        let last = REPEAT_CHOICES as u8 - 1;
+        let k = match e {
+            Event::Key(Key::SoftLeft | Key::App) => {
+                self.repeat_pick = None;
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Down) => {
+                self.repeat_pick = Some((id, (at + 1).min(last)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Up) => {
+                self.repeat_pick = Some((id, at.saturating_sub(1)));
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Enter) => usize::from(at),
+            Event::PenUp { x, y } => {
+                match self.repeat_rows.iter().position(|r| r.contains_point(x, y)) {
+                    Some(k) => k,
+                    None => return Reply::Nothing,
+                }
+            }
+            _ => return Reply::Nothing,
+        };
+        self.repeat_pick = None;
+        if k == REPEAT_CHOICES - 1 {
+            // Typed...: the add line with "every " in it, for this task.
+            let start = b"every ";
+            self.line[..start.len()].copy_from_slice(start);
+            self.line_n = start.len();
+            self.typing = true;
+            self.repeat_for = Some(id);
+        } else {
+            self.set_repeat(cx, id, repeat_choice(k));
+        }
+        Reply::Redraw
+    }
+
+    /// Task `id`'s repeat set to `rule` (`None`: it doesn't repeat),
+    /// counted from its day; a task with no day is today's from then.
+    fn set_repeat(&mut self, cx: &Ctx, id: u32, rule: Option<rp_pim::repeat::Rule>) {
+        let Some(t) = self.tasks.iter().flatten().find(|t| t.id == id).copied() else {
+            return;
+        };
+        let Some(r) = rule else {
+            self.set_field(cx, id, tag::REPEAT, None);
+            return;
+        };
+        let day = t.due.unwrap_or(cx.now.day);
+        if t.due.is_none() {
+            self.set_field(cx, id, tag::DUE, Some(&(day as u32).to_le_bytes()));
+        }
+        self.set_field(cx, id, tag::REPEAT, Some(&r.pack(day).to_le_bytes()));
     }
 
     /// The time pad up on `minutes`, on the 12- or 24-hour clock (the

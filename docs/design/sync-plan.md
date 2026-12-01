@@ -118,3 +118,26 @@ so A first.
 4. **Microsoft**: register with Microsoft too (OneNote, To Do,
    Outlook.com), or leave Microsoft to Outlook on the PC (step 8).
 5. **R413**: Wi-Fi moved up (a roadmap ruling, still open).
+
+**Decided 2026-11-30 (Claude's call under the owner's delegation of that
+day: "I will let you make the small decisions, the only thing I want input
+on are the look and design of thing and the ports"):**
+
+1. **The order:** the secured link first. Rule 0: ActiveSync carried
+   accounts over the cable in clear and the textbook "make it work, secure
+   it later" ships the hole; ours puts TLS on the device before any account
+   crosses a cable, so moving to Wi-Fi later changes nothing.
+2. **R247:** stays with the owner. It is not a design question, but only he
+   can register a project with Google (his account and its terms).
+   CalDAV/CardDAV go ahead without it.
+3. **Notes:** A, the Markdown folder. It needs no account or registration,
+   every editor reads it, and plain files outlive any service. B is
+   OneNote's lock-in and needs a registration; D is A over WebDAV.
+4. **Microsoft:** left to Outlook on the PC (step 8) for now. Registering
+   with Microsoft would be a second R247 for the owner; revisit when R247
+   is done.
+5. **R413, Wi-Fi moved up:** yes. Phase 6's offline work (the ACX100
+   driver's RE from Windows Mobile's driver with REA, the firmware from the
+   ROM dump, the network stack and TLS on the host) starts right after the
+   current loose ends and apps kit, ahead of the remaining Phase 7 lines;
+   its device steps go into normal kit runs.

@@ -1025,6 +1025,14 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
         short
     }
 
+    /// Whether a mass storage OUT packet has arrived and waits to be taken
+    /// (no DMA on the endpoint): work for the device, not the host (R52).
+    pub fn msc_packet_waiting(&mut self) -> bool {
+        self.configured()
+            && !self.dma[SLOT_MSC_OUT]
+            && self.bus.read32(reg::csr(SLOT_MSC_OUT)) & reg::PC != 0
+    }
+
     /// Whether a mass storage IN packet can be queued ([`Udc::in_room`]).
     pub fn msc_can_write(&mut self) -> bool {
         self.configured() && !self.dma[SLOT_MSC_IN] && self.in_room(SLOT_MSC_IN)

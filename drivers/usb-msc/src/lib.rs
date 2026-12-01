@@ -469,6 +469,16 @@ impl<'b> Msc<'b> {
         self.phase != Phase::Command
     }
 
+    /// Whether the command has data or a status for the host: the device
+    /// sends next (what the host does with it is the host's pace).
+    #[must_use]
+    pub fn sending(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::SendResp | Phase::ReadBlocks | Phase::Status
+        )
+    }
+
     /// Whether the host wrote to any unit within [`HOST_WRITE_GRACE_MS`] of
     /// `now_ms`: the device must not write the card meanwhile.
     #[must_use]

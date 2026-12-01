@@ -946,49 +946,29 @@ fn base() -> Vec<Mock> {
         },
         Mock {
             name: "r402-tasks-repeat",
-            what: "R402 concept A: an opened task's REPEAT row under TIME, its value named from the task's own day",
+            what: "R402 as built: an opened task's REPEAT row under TIME, its value the task's rule (Never until one is picked)",
             prepare: Box::new(|s| {
                 sample_tasks(s);
-                let t = tasks(rp_app_tasks::View::List(None), b"");
-                open(
-                    s,
-                    crate::pim_mockups::Concept {
-                        inner: t,
-                        over: crate::pim_mockups::repeat_row,
-                    },
-                );
+                open(s, tasks(rp_app_tasks::View::List(None), b""));
                 tap_at(s, crate::pim_mockups::TASK_ROW);
             }),
         },
         Mock {
             name: "r402-tasks-repeat-pick",
-            what: "R402 concept B: REPEAT... tapped: the five common patterns named from the task's day, and Typed... for any phrase the add line reads",
+            what: "R402 as built: REPEAT... tapped: the five common patterns named from the task's day, Never, and Typed... for any phrase the add line reads",
             prepare: Box::new(|s| {
                 sample_tasks(s);
-                let t = tasks(rp_app_tasks::View::List(None), b"");
-                open(
-                    s,
-                    crate::pim_mockups::Concept {
-                        inner: t,
-                        over: crate::pim_mockups::repeat_sheet,
-                    },
-                );
+                open(s, tasks(rp_app_tasks::View::List(None), b""));
                 tap_at(s, crate::pim_mockups::TASK_ROW);
+                tap_at(s, crate::pim_mockups::REPEAT_ROW);
             }),
         },
         Mock {
             name: "r402-tasks-hint",
-            what: "R402 concept C: the add line's hint naming \"every\" (a repeat typed with the task)",
+            what: "R402 as built: the add line's hint naming \"every\" (a repeat typed with the task)",
             prepare: Box::new(|s| {
                 sample_tasks(s);
-                let t = tasks(rp_app_tasks::View::List(None), b"");
-                open(
-                    s,
-                    crate::pim_mockups::Concept {
-                        inner: t,
-                        over: crate::pim_mockups::repeat_hint,
-                    },
-                );
+                open(s, tasks(rp_app_tasks::View::List(None), b""));
             }),
         },
         Mock {
