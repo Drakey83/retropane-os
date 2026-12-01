@@ -34,8 +34,8 @@ const DEPTH_LIMIT_PERCENT: u32 = 75;
 /// its measured deepest path: it may shrink, never grow, until its fix
 /// (docs/reminders.md R149) brings it under the limit and it leaves the list.
 pub const DEPTH_OVER: &[(&str, u32)] = &[
-    // A test image: main 4.4 KB, save 2.4 KB, mount 4.0 KB.
-    ("rp-noise", 12_296),
+    // Empty since 2026-11-30 (R149): rp-noise's mount reads the MBR into
+    // the caller's FAT scratch, not a sector on its frame.
 ];
 
 /// An LLVM tool next to `llvm-objcopy` (the toolchain's `llvm-tools`).
