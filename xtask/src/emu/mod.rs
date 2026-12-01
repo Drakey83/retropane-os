@@ -91,6 +91,8 @@ fn serial_port() -> u16 {
 
 mod drive;
 mod mtp;
+// R443: the emulator's Windows package checked for every DLL it needs.
+mod package;
 #[allow(unused_imports)]
 pub(crate) use drive::*;
 mod card;
@@ -293,6 +295,16 @@ fn check_wsl_release() -> Result<(), String> {
 }
 
 fn emulator(root: &Path) -> Result<Emulator, String> {
+    let e = pick_emulator(root)?;
+    // R443: a package missing a DLL is refused here, with its name, instead
+    // of stopping on a Windows error box once started.
+    if let Emulator::Native(exe) = &e {
+        package::check(exe)?;
+    }
+    Ok(e)
+}
+
+fn pick_emulator(root: &Path) -> Result<Emulator, String> {
     match std::env::var("RETROPANE_QEMU") {
         Ok(v) if v.eq_ignore_ascii_case("wsl") => {
             check_wsl_release()?;
