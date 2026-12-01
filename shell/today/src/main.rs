@@ -2475,6 +2475,12 @@ mod image {
             // scan past it (today-0013: touch to flush +4.3 ms median with
             // the poll after the sample).
             let step = gfx.poll(&mut gclock);
+            // A frame that ended without landing whole (a drop on a full
+            // FIFO, a stalled copy, a hung render: R396) left the screen
+            // stale: the next frame, drawn whole, comes now.
+            if step == Step::Recovered {
+                shell.redraw_all();
+            }
             flip_due = match step {
                 Step::Wait(t) => Some(t),
                 _ => None,
@@ -4478,7 +4484,10 @@ mod image {
                             shell.weather_preview(frame);
                             let now_key = rp_today::frame_key(frame, rp_today::KEY_START);
                             frame.clear();
-                            let ahead = app_pic.filter(|&(_, k)| k == now_key);
+                            // A picture whose compose landed nothing whole
+                            // (R396) is composed again, aside.
+                            let ahead =
+                                app_pic.filter(|&(h, k)| k == now_key && gfx.picture_ready(pc, h));
                             let _ = writeln!(
                                 RunLog,
                                 "open {}: the app composed ahead {}",
@@ -4512,7 +4521,9 @@ mod image {
                                 .is_none()
                                 .then_some(chrome_pic)
                                 .flatten()
-                                .filter(|_| chrome_light == Some(shell.light()))
+                                .filter(|&(ch, _)| {
+                                    chrome_light == Some(shell.light()) && gfx.picture_ready(pc, ch)
+                                })
                                 .zip(shell.reveal_page())
                                 .and_then(|((ch, _), v)| {
                                     pages[usize::from(v.tab)].map(|(h, _)| (ch, h, v))
@@ -4552,8 +4563,9 @@ mod image {
                             trace_tail = 30;
                         }
                     } else if revealing
-                        && let Some((ch, _)) =
-                            chrome_pic.filter(|_| chrome_light == Some(shell.light()))
+                        && let Some((ch, _)) = chrome_pic.filter(|&(ch, _)| {
+                            chrome_light == Some(shell.light()) && gfx.picture_ready(pc, ch)
+                        })
                         && let Some(v) = shell.page_layer()
                         && let Some((h, _)) = pages[usize::from(v.tab)]
                     {
@@ -4870,7 +4882,7 @@ mod image {
                     app_check = false;
                     shell.weather_preview(frame);
                     let key = rp_today::frame_key(frame, rp_today::KEY_START);
-                    if app_pic.is_none_or(|(_, k)| k != key) {
+                    if app_pic.is_none_or(|(h, k)| k != key || !gfx.picture_ready(pc, h)) {
                         let h = match app_pic {
                             Some((h, _)) => Ok(h),
                             None => gfx.picture_rgb565(pc),
@@ -4890,7 +4902,7 @@ mod image {
                         // its RAM budget).
                         shell.weather_chrome_preview(frame);
                         let key = rp_today::frame_key(frame, rp_today::KEY_START);
-                        if chrome_pic.is_none_or(|(_, k)| k != key) {
+                        if chrome_pic.is_none_or(|(h, k)| k != key || !gfx.picture_ready(pc, h)) {
                             let h = match chrome_pic {
                                 Some((h, _)) => Ok(h),
                                 None => gfx.picture_rgb565(pc),

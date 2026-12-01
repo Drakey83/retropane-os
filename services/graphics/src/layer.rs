@@ -120,6 +120,10 @@ pub(crate) struct Pic {
     /// anti-aliased drawing ARGB4444 would band and dither: Hourly's line,
     /// the owner, 2026-10-31).
     argb8888: bool,
+    /// The last compose into it landed nothing whole (a frame the renderer
+    /// dropped on a full FIFO, or a copy out that stalled): its pixels are
+    /// not that frame's ([`Graphics::picture_ready`], R396).
+    stale: bool,
 }
 
 impl Pic {
@@ -212,6 +216,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             h,
             rgb565: false,
             argb8888: false,
+            stale: false,
         };
         self.clients[usize::from(c.0)].used += bytes;
         Ok(Handle {
@@ -371,13 +376,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// The composed frame landed: copied into its picture, the renderer
-    /// told its back picture is stale.
+    /// told its back picture is stale. A frame that lands nothing (the
+    /// renderer dropped it on a full FIFO: never drawn whole) ends the job
+    /// at once with the picture marked not composed, as a failed copy out
+    /// does: [`Step::Recovered`] (R396; waiting for a landing that never
+    /// comes left every compose and commit after it refused as busy, R395's
+    /// freeze on the 2D path).
     pub(crate) fn compose_landed<C: Clock>(&mut self, at: u32, clock: &mut C) -> Step {
-        if self.two_d.landed().is_none() {
-            let _ = self.two_d.poll();
-        }
+        let done = self.two_d.landed().is_some() || self.two_d.poll();
         let Some(src) = self.two_d.landed() else {
-            return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+            if !done {
+                return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+            }
+            self.composed(at, false);
+            self.job = Job::None;
+            return Step::Recovered;
         };
         let all = [rp_draw::Rect::new(0, 0, 480, 640)];
         // Out to its picture, then the screen on show copied back over the
@@ -391,11 +404,27 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if !ok {
             self.two_d.invalidate_all();
         }
+        self.composed(at, ok);
+        self.job = Job::None;
+        if ok { Step::Shown } else { Step::Recovered }
+    }
+
+    /// The compose into the picture at `at` ended: whole (`ok`) or not
+    /// (the kept screen then unusable, a page picture marked stale).
+    fn composed(&mut self, at: u32, ok: bool) {
         if at as usize == self.two_d.kept_at() {
             self.two_d.kept_composed(Some(ok));
         }
-        self.job = Job::None;
-        if ok { Step::Shown } else { Step::Recovered }
+        if let Some(p) = self.layer.pics.iter_mut().find(|p| p.live && p.at == at) {
+            p.stale = !ok;
+        }
+    }
+
+    /// Whether client `c`'s picture `h` holds the last frame composed into
+    /// it (false after a compose that landed nothing whole: compose it
+    /// again before showing it, R396).
+    pub fn picture_ready(&self, c: ClientId, h: Handle) -> bool {
+        self.pic(c.0, h).is_ok_and(|p| !p.stale)
     }
 
     /// Client `c`'s picture behind `h`.
@@ -635,12 +664,24 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// The 2D part of a commit landed: kept aside, or flipped with the
-    /// layer.
-    pub(crate) fn commit_landed(&mut self, aside: bool) -> bool {
+    /// layer. `None` while the engine works.
+    ///
+    /// A 2D part that lands nothing (dropped on a full FIFO) ends the job
+    /// too, `Some(false)` (R396): the layer's part still goes ahead at the
+    /// next plane window, as a commit with nothing drawn does (an aside
+    /// source then has nothing to show: the layer off, `apply_commit`'s
+    /// rule), and the screen keeps its picture until the next frame, drawn
+    /// whole (the renderer's own rule after a drop). The client is told
+    /// [`Step::Recovered`] so that frame comes.
+    pub(crate) fn commit_landed(&mut self, aside: bool) -> Option<bool> {
         if self.two_d.landed().is_none() {
-            let _ = self.two_d.poll();
+            let done = self.two_d.poll();
             if self.two_d.landed().is_none() {
-                return false;
+                if !done {
+                    return None;
+                }
+                self.job = Job::None;
+                return Some(false);
             }
         }
         self.job = Job::None;
@@ -656,7 +697,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         } else if let Some(s) = self.layer.staged.as_mut() {
             s.flip = true;
         }
-        true
+        Some(true)
     }
 
     /// The frame held aside shown on the graphics plane, and the layer set

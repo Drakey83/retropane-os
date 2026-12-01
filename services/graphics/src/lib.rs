@@ -1514,13 +1514,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         match self.job {
             Job::None => Step::Idle,
             Job::Compose { at } => self.compose_landed(at, clock),
-            Job::Commit { aside } => {
-                if self.commit_landed(aside) {
-                    Step::Idle
-                } else {
-                    Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
-                }
-            }
+            Job::Commit { aside } => match self.commit_landed(aside) {
+                Some(true) => Step::Idle,
+                Some(false) => Step::Recovered,
+                None => Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US)),
+            },
             Job::Flip { since } => self.flip_2d(since, clock),
             Job::TwoD => {
                 let Some(at) = self.two_d.landed() else {

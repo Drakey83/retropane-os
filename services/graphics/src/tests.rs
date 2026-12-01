@@ -2644,6 +2644,151 @@ fn a_frame_that_lands_nothing_on_screen_ends_its_job() {
     assert!(!r.g.busy());
 }
 
+/// Polls until the frame in flight and any staged commit are done:
+/// `Recovered` if any step said so, else the last step.
+fn drive(r: &mut Rig, mut step: Step) -> Step {
+    let mut recovered = step == Step::Recovered;
+    for _ in 0..200 {
+        if let Step::Wait(t) = step {
+            r.clock.set(t);
+        } else if !r.g.busy() && !r.g.commit_pending() {
+            return if recovered { Step::Recovered } else { step };
+        }
+        step = r.g.poll(&mut r.clock);
+        recovered |= step == Step::Recovered;
+    }
+    panic!("the frame never ended ({step:?})");
+}
+
+#[test]
+fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
+    // R396, the siblings of R395's freeze: a frame the 2D renderer drops on
+    // a full FIFO lands nothing, so the plane path's compose (into a
+    // picture) and commit (2D's frame with the layer) waited for good and
+    // every frame after was refused as busy. Each ends at once now, told
+    // as `Recovered`: the compose's picture marked not ready, the commit's
+    // layer part going ahead without its 2D frame (an aside one off), and
+    // the next frames go on whole. The engine is held while each is queued
+    // (the model's `hold`), as on the X51v, so the job is seen waiting
+    // first.
+    let mut r = rig();
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)),
+        Step::Shown
+    );
+    let c = r.g.client(4 << 20).unwrap();
+    let h = r.g.picture_rgb565(c).unwrap();
+    let at = r.g.picture_at(c, h).unwrap();
+    let pic = Picture {
+        at,
+        ..Picture::screen(0)
+    };
+    let shown = r.shown().at;
+    let drop_next = |r: &mut Rig| {
+        let regs = &mut r.g.two_d().parts().0.regs.two;
+        regs.hold = true;
+        // ~100 readings time a command out (1 ms each); 150 leave the FIFO
+        // room again by the frame's fence (the renderer's own test).
+        regs.full_reads = 150;
+    };
+    let release = |r: &mut Rig| r.g.two_d().parts().0.regs.two.run_held();
+
+    // The compose: dropped, it ends, the picture not ready.
+    drop_next(&mut r);
+    let step =
+        r.g.compose_into(c, &fill(Rect::new(0, 0, 480, 640), BLUE), h, &mut r.clock)
+            .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "compose: {step:?}");
+    assert!(r.g.busy());
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "compose");
+    assert!(!r.g.busy(), "the compose's job ended");
+    assert!(!r.g.picture_ready(c, h), "the picture isn't that frame");
+    assert_eq!(r.shown().at, shown, "nothing shown changed");
+    assert_eq!(r.on_screen(5, 300), WHITE & 0xFF_FFFF);
+    // Composed again, whole: ready, and holding it.
+    let step =
+        r.g.compose_into(c, &fill(Rect::new(0, 0, 480, 640), BLUE), h, &mut r.clock)
+            .unwrap();
+    assert_eq!(drive(&mut r, step), Step::Shown, "the compose again");
+    assert!(r.g.picture_ready(c, h));
+    assert_eq!(r.px(pic, 5, 300) & 0xFF_FFFF, BLUE & 0xFF_FFFF);
+
+    // The commit (a page on the layer, the chrome drawn by 2D): dropped,
+    // it ends; the layer goes on, the screen keeps its picture.
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: Window {
+            x: 16,
+            y: 52,
+            w: 448,
+            h: 196,
+            row: 104,
+            col: 16,
+        },
+    };
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), GREY),
+            Some(st),
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "commit: {step:?}");
+    assert!(r.g.commit_pending());
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "commit");
+    assert!(!r.g.busy() && !r.g.commit_pending(), "the commit ended");
+    assert_eq!(r.g.layer(), Some(st), "its layer part went ahead");
+    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "2D's frame lost");
+    // The next commit goes on, and its frame shows.
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), GREY),
+            None,
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert_ne!(drive(&mut r, step), Step::Recovered, "the next commit");
+    assert_eq!(r.g.layer(), None);
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF);
+
+    // An aside commit (Reveal's start): dropped, nothing is held aside and
+    // the layer stays off; the next commit isn't refused.
+    let aside = LayerState {
+        src: Source::Aside,
+        ..st
+    };
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 640), BLUE),
+            Some(aside),
+            true,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "aside: {step:?}");
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "aside");
+    assert!(!r.g.aside_held(), "nothing held aside");
+    assert_eq!(r.g.layer(), None, "the layer off: nothing to show");
+    assert!(!r.g.busy() && !r.g.commit_pending());
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF, "the screen as it was");
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)),
+        Step::Shown,
+        "ordinary frames go on"
+    );
+    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF);
+}
+
 mod moving {
     //! R414 build step 3: a moving list composed by the 3D core, on both
     //! engines' models, held to the CPU renderer (the look's reference)
