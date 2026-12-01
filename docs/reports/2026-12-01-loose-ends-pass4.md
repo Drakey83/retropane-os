@@ -174,3 +174,10 @@ shade's toggle as mock-ups A and B (the shade was never drawn: R448);
 first CI run's one failure). Both branches moved 966d481e -> 74fe70e9,
 fast-forwards, never forced; `main` untouched; `cargo xtask ci` passed
 clean on exactly 74fe70e9.
+
+**Push record (2026-12-01, after the owner's pick of item 10, "A, the
+switch").** 9508d3e0 (the last push's record) and 47a27a68: the shade
+with its Light | Dark switch, built as picked (R448; emu-today and
+emu-apps pass). Both branches moved 74fe70e9 -> 47a27a68, fast-forwards,
+never forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+47a27a68.
