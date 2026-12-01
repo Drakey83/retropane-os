@@ -1668,8 +1668,14 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     c.event(Event::PenDown { x, y }, &cx);
     c.event(Event::PenUp { x, y }, &cx);
-    let ask = c.card_ask().or_else(|| c.net_ask()).expect("the file asked");
-    assert!(ask.arg.get().ends_with(b" vcf") || !ask.arg.get().is_empty(), "file {k}");
+    let ask = c
+        .card_ask()
+        .or_else(|| c.net_ask())
+        .expect("the file asked");
+    assert!(
+        ask.arg.get().ends_with(b" vcf") || !ask.arg.get().is_empty(),
+        "file {k}"
+    );
 }
 
 /// The keyboard's last key says NEXT on a phone's own label (DONE there

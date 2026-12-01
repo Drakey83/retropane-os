@@ -446,9 +446,16 @@ impl Shell {
                     ok |= a.start == d.start;
                 });
                 if on {
-                    remind::birthdays(&r, d.at.saturating_sub(1), d.at, before, BIRTHDAY_AT, &mut |a| {
-                        ok |= a.start == d.start;
-                    });
+                    remind::birthdays(
+                        &r,
+                        d.at.saturating_sub(1),
+                        d.at,
+                        before,
+                        BIRTHDAY_AT,
+                        &mut |a| {
+                            ok |= a.start == d.start;
+                        },
+                    );
                 }
                 ok
             })
@@ -530,7 +537,10 @@ impl Shell {
         let d = self.apps.due[0];
         let (alarm, tone) = {
             let store = self.apps.store.borrow();
-            match store.as_ref().and_then(|s| s.get(d.id).map(|r| ring_of(s, &r))) {
+            match store
+                .as_ref()
+                .and_then(|s| s.get(d.id).map(|r| ring_of(s, &r)))
+            {
                 Some(rt) => rt,
                 None => return,
             }
@@ -868,7 +878,13 @@ impl Shell {
         } else {
             b"CALENDAR"
         });
-        f.text(x, card.y + 36, label, FOCUS, fit(label, head.as_bytes(), right - x));
+        f.text(
+            x,
+            card.y + 36,
+            label,
+            FOCUS,
+            fit(label, head.as_bytes(), right - x),
+        );
         let m = d.start % DAY_MIN;
         let start = self.region.time((m / 60) as u8, (m % 60) as u8, true);
         let now = self.minute_now();
@@ -880,7 +896,9 @@ impl Shell {
             if left < 60 {
                 when.push(b"In ").num(left as i32).push(b" min, ")
             } else {
-                when.push(b"In ").num(left.div_ceil(60) as i32).push(b" h, ")
+                when.push(b"In ")
+                    .num(left.div_ceil(60) as i32)
+                    .push(b" h, ")
             }
             .push(start.as_bytes())
         } else {
@@ -965,7 +983,9 @@ impl Shell {
 fn app_settings<const N: usize>(s: &Store<'_>, app: &[u8]) -> Option<[u8; N]> {
     let mut name = [0u8; 32];
     let n = rp_app::menu::settings_name(app, &mut name);
-    let r = s.all(Kind::Data).find(|r| r.text(tag::NAME) == &name[..n])?;
+    let r = s
+        .all(Kind::Data)
+        .find(|r| r.text(tag::NAME) == &name[..n])?;
     let t = r.text(tag::TEXT);
     let mut out = [0u8; N];
     let k = t.len().min(N);
@@ -996,7 +1016,10 @@ fn ring_of(s: &Store<'_>, r: &Rec<'_>) -> (bool, u8) {
     .unwrap_or((0, 0));
     let ring = own.0.unwrap_or(app.0);
     let tone = own.1.unwrap_or(app.1).min(5);
-    (rp_app::menu::Ring::of(ring) == rp_app::menu::Ring::Alarm, tone)
+    (
+        rp_app::menu::Ring::of(ring) == rp_app::menu::Ring::Alarm,
+        tone,
+    )
 }
 
 /// A person's name, first then last, into `out`.

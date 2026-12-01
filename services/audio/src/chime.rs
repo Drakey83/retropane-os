@@ -64,13 +64,28 @@ pub const TONES: [[Note; 4]; 6] = [
     // Glass chime: the reminder's rising fourth.
     [REMINDER[0], REMINDER[1], REST, REST],
     // Morning bells: a falling peal, C7 G6 E6 then C7 again.
-    [n(2093, 0, 360), n(1568, 180, 360), n(1319, 360, 360), n(2093, 560, 520)],
+    [
+        n(2093, 0, 360),
+        n(1568, 180, 360),
+        n(1319, 360, 360),
+        n(2093, 560, 520),
+    ],
     // Soft marimba: E6 G6 C7, quick and round.
     [n(1319, 0, 180), n(1568, 140, 180), n(2093, 280, 320), REST],
     // Rising pulse: four steps up to C7.
-    [n(1568, 0, 120), n(1760, 180, 120), n(1976, 360, 120), n(2093, 540, 300)],
+    [
+        n(1568, 0, 120),
+        n(1760, 180, 120),
+        n(1976, 360, 120),
+        n(2093, 540, 300),
+    ],
     // Old phone: a bell's trill.
-    [n(1760, 0, 90), n(2093, 100, 90), n(1760, 200, 90), n(2093, 300, 120)],
+    [
+        n(1760, 0, 90),
+        n(2093, 100, 90),
+        n(1760, 200, 90),
+        n(2093, 300, 120),
+    ],
     // Classic beep: three pips.
     [n(2093, 0, 120), n(2093, 220, 120), n(2093, 440, 160), REST],
 ];

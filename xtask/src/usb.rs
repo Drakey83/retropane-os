@@ -573,6 +573,19 @@ fn cardlog_from_slots(
         })
     };
     let (a, b) = (pick(&sd), pick(&cf));
+    // R439: the cards' run orders compare only when the loader read both
+    // indexes as the run began (a run made while the PC held the SD card
+    // as a drive counts from the CF card's newest alone). When the two
+    // cards' picks differ, both are named, so a wrong pick shows itself.
+    if let (Some((_, na, oa, Some(ma))), Some((_, nb, ob, Some(mb)))) = (&a, &b)
+        && (na != nb || ma != mb)
+    {
+        eprintln!(
+            "cardlog: the SD card's pick is {}-{na:04} (order {oa}), the CF card's {}-{nb:04}              (order {ob}); the higher order is shown. Name the run (`cargo xtask cardlog              <image> <number>`) if it is the other (R439)",
+            String::from_utf8_lossy(ma),
+            String::from_utf8_lossy(mb),
+        );
+    }
     let Some((_, n, _, name)) = [&a, &b]
         .into_iter()
         .flatten()

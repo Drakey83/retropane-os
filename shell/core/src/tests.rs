@@ -5323,7 +5323,11 @@ fn cap_rect(s: &Shell, cap: keyboard::Cap) -> Rect {
 fn ada_to_her_number(s: &mut Shell) {
     tap(s, SOFT_RIGHT);
     drawn(s);
-    assert_eq!(s.prog_field, Some(rp_app::Field::Name), "the name typed first");
+    assert_eq!(
+        s.prog_field,
+        Some(rp_app::Field::Name),
+        "the name typed first"
+    );
     // The name field starts with Shift on: its A, then "da".
     let a = s.kb.cap_of(b'A').expect("Shift on for a name");
     tap_t(s, Target::Cap(a));
@@ -5345,7 +5349,13 @@ fn kept_numbers(s: &mut Shell) -> std::vec::Vec<std::vec::Vec<u8>> {
     use rp_pim::store::{Kind, tag};
     let p = s.pim().unwrap();
     p.all(Kind::Contact)
-        .map(|r| r.text(tag::MOBILE).iter().copied().filter(u8::is_ascii_digit).collect())
+        .map(|r| {
+            r.text(tag::MOBILE)
+                .iter()
+                .copied()
+                .filter(u8::is_ascii_digit)
+                .collect()
+        })
         .collect()
 }
 
@@ -5368,7 +5378,11 @@ fn the_phone_pads_done_keeps_the_number_where_the_pen_lifts() {
     let (x, y0) = (done.x + done.w / 2, space.y + space.h - 6);
     let y1 = done.y + done.h / 2;
     s.input(Input::PenDown { x, y: y0 });
-    assert_eq!(s.pressed, Some(Target::Cap(s.cap_at(x, y0).unwrap())), "shown at once");
+    assert_eq!(
+        s.pressed,
+        Some(Target::Cap(s.cap_at(x, y0).unwrap())),
+        "shown at once"
+    );
     s.input(Input::PenMove { x, y: y1 });
     s.input(Input::PenUp { x, y: y1 });
     drawn(&mut s);
@@ -5378,7 +5392,10 @@ fn the_phone_pads_done_keeps_the_number_where_the_pen_lifts() {
     // Kept in full form (+1, the US plan).
     assert_eq!(kept[0], b"15095550100");
     let log = log_of(&mut s);
-    assert!(log.starts_with("keyboard: DONE to Contacts, down "), "{log}");
+    assert!(
+        log.starts_with("keyboard: DONE to Contacts, down "),
+        "{log}"
+    );
     assert!(log.contains("(landed on another key)"), "{log}");
     assert!(log.contains("kept as new record"), "{log}");
     assert!(log.ends_with('\n'));
@@ -5505,7 +5522,11 @@ fn an_alarm_rings_rising_until_stopped_and_rings_out_as_missed() {
     let _ = s.take_chime();
     s.tick(1_000 + 5 * 60_000 + 10);
     assert!(s.reminder_shown(), "still on the banner");
-    assert_eq!(s.banner_layout().0.h, 124, "the plain banner, saying it was missed");
+    assert_eq!(
+        s.banner_layout().0.h,
+        124,
+        "the plain banner, saying it was missed"
+    );
     let shown = texts(&drawn(&mut s));
     assert!(shown.iter().any(|t| t.starts_with(b"MISSED ALARM")));
     s.tick(1_000 + 6 * 60_000);
@@ -5568,7 +5589,11 @@ fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
         .put(
             Kind::Contact,
             None,
-            &[(tag::FIRST, b"Ada"), (tag::LAST, b"Kit"), (tag::BIRTHDAY, &born)],
+            &[
+                (tag::FIRST, b"Ada"),
+                (tag::LAST, b"Kit"),
+                (tag::BIRTHDAY, &born),
+            ],
         )
         .unwrap();
     s.tick(1_000);
@@ -5589,11 +5614,19 @@ fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
     let mut s = organiser_at(8, 59);
     s.pim()
         .unwrap()
-        .put(Kind::Data, None, &[(tag::NAME, b"settings:Contacts"), (tag::TEXT, &off)])
+        .put(
+            Kind::Data,
+            None,
+            &[(tag::NAME, b"settings:Contacts"), (tag::TEXT, &off)],
+        )
         .unwrap();
     s.pim()
         .unwrap()
-        .put(Kind::Contact, None, &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)])
+        .put(
+            Kind::Contact,
+            None,
+            &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)],
+        )
         .unwrap();
     s.tick(1_000);
     s.set_time(Time {

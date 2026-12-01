@@ -666,7 +666,10 @@ fn every_note_is_within_reach_a_page_at_a_time() {
     assert_eq!(usize::from(n.sel), usize::from(n.next) - 1);
     let (t, h) = n.home_at[usize::from(n.sel)];
     let off = n.home_scroll.offset();
-    assert!(t >= off && t + i32::from(h) <= off + i32::from(n.home_view.h), "in view");
+    assert!(
+        t >= off && t + i32::from(h) <= off + i32::from(n.home_view.h),
+        "in view"
+    );
 }
 
 #[test]

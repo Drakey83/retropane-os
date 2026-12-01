@@ -288,9 +288,87 @@ pub fn verdict(points: &[Point], px: &[Option<u32>]) -> Option<bool> {
     }
 }
 
+/// A verdict as a word for the run's log: `light`, `dark` or `unsure`.
+#[must_use]
+pub const fn word(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "light",
+        Some(false) => "dark",
+        None => "unsure",
+    }
+}
+
+/// Writes `verdict [l0 l1 ...]` (each point's brightness) for the run's
+/// log. Written by hand, not through `{:?}` (R427: the derived `Debug`
+/// of the graphics service's layer types cost the look-check image ~5 KB
+/// of code and their names in its text, past rp-today's 928 KiB).
+pub fn write_vote(
+    w: &mut impl core::fmt::Write,
+    v: Option<bool>,
+    lumas: &[u8],
+) -> core::fmt::Result {
+    w.write_str(word(v))?;
+    w.write_str(" [")?;
+    for (k, l) in lumas.iter().enumerate() {
+        if k > 0 {
+            w.write_char(' ')?;
+        }
+        write!(w, "{l}")?;
+    }
+    w.write_char(']')
+}
+
+/// Writes one read point's parts (`under RRGGBB over RRGGBB/AA out
+/// RRGGBB`, `over -` with no video plane there, `not read` when the
+/// point wasn't readable) for the run's log, by hand as [`write_vote`].
+pub fn write_parts(
+    w: &mut impl core::fmt::Write,
+    parts: Option<(u32, Option<(u32, u32)>, u32)>,
+) -> core::fmt::Result {
+    let Some((under, over, out)) = parts else {
+        return w.write_str("not read");
+    };
+    write!(w, "under {under:06x} over ")?;
+    match over {
+        Some((c, a)) => write!(w, "{c:06x}/{a:02x}")?,
+        None => w.write_char('-')?,
+    }
+    write!(w, " out {out:06x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logged_votes_and_parts_read_as_written() {
+        let mut s = heapless_string();
+        write_vote(&mut s, Some(true), &[12, 200, 0]).unwrap();
+        assert_eq!(s, "light [12 200 0]");
+        let mut s = heapless_string();
+        write_vote(&mut s, None, &[]).unwrap();
+        assert_eq!(s, "unsure []");
+        let mut s = heapless_string();
+        write_vote(&mut s, Some(false), &[7]).unwrap();
+        assert_eq!(s, "dark [7]");
+        let mut s = heapless_string();
+        write_parts(
+            &mut s,
+            Some((0x10_2030, Some((0xff_0000, 0x80)), 0x08_1018)),
+        )
+        .unwrap();
+        assert_eq!(s, "under 102030 over ff0000/80 out 081018");
+        let mut s = heapless_string();
+        write_parts(&mut s, Some((1, None, 2))).unwrap();
+        assert_eq!(s, "under 000001 over - out 000002");
+        let mut s = heapless_string();
+        write_parts(&mut s, None).unwrap();
+        assert_eq!(s, "not read");
+    }
+
+    fn heapless_string() -> String {
+        String::new()
+    }
 
     const P: [Point; 3] = [
         Point {

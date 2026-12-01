@@ -2531,11 +2531,20 @@ mod image {
                     if look_wrong <= 8 {
                         let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
                         let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        let _ = writeln!(
-                            RunLog,
-                            "LOOK WRONG at {now_ms} ms: page {tab}, the look is {}; the chrome says {chrome:?} {cl:?}, the page {on_page:?} {:?} (Some(true) light){}",
+                        // Written by hand, not `{:?}` (R427: the derived
+                        // Debug cost the look image its room).
+                        let mut w = RunLog;
+                        let _ = write!(
+                            w,
+                            "LOOK WRONG at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
                             if want { "light" } else { "dark" },
-                            &pl[..page.len()],
+                        );
+                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
+                        let _ = w.write_str(", the page ");
+                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
+                        let _ = writeln!(
+                            w,
+                            "{}",
                             if missing {
                                 "; no page on the layer"
                             } else {
@@ -2543,16 +2552,29 @@ mod image {
                             },
                         );
                         // Why: each plane's part at the page's first
-                        // points, and the layer as the service has it.
+                        // points, and the layer's window as the service
+                        // has it.
                         for p in page.iter().take(3) {
-                            let _ = writeln!(
-                                RunLog,
-                                "  at ({}, {}): {:x?}; the layer {:?}",
-                                p.x,
-                                p.y,
-                                gfx.shown_parts_at(pc, p.x, p.y),
-                                gfx.layer()
-                            );
+                            let _ = write!(w, "  at ({}, {}): ", p.x, p.y);
+                            let parts = gfx
+                                .shown_parts_at(pc, p.x, p.y)
+                                .map(|s| (s.under, s.over, s.out));
+                            let _ = rp_today::look::write_parts(&mut w, parts);
+                            match gfx.layer() {
+                                Some(l) => {
+                                    let _ = writeln!(
+                                        w,
+                                        "; the layer's window {},{} {}x{} from row {}",
+                                        l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
+                                    );
+                                }
+                                None => {
+                                    let _ = w.write_str(
+                                        "; no layer
+",
+                                    );
+                                }
+                            }
                         }
                     }
                 } else if moving {
@@ -2568,12 +2590,16 @@ mod image {
                     if look_unknown <= 8 {
                         let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
                         let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        let _ = writeln!(
-                            RunLog,
-                            "LOOK UNKNOWN at {now_ms} ms: page {tab}, the look is {}; the chrome says {chrome:?} {cl:?}, the page {on_page:?} {:?}; on the layer {on_layer}",
+                        let mut w = RunLog;
+                        let _ = write!(
+                            w,
+                            "LOOK UNKNOWN at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
                             if want { "light" } else { "dark" },
-                            &pl[..page.len()],
                         );
+                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
+                        let _ = w.write_str(", the page ");
+                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
+                        let _ = writeln!(w, "; on the layer {on_layer}");
                     }
                 }
                 if look_last != Some(want) {
@@ -2652,7 +2678,8 @@ mod image {
             // The shell's own lines (R416: the keyboard's DONE and what
             // the program did with it).
             shell.take_log(|l| {
-                let _ = RunLog.write_str(core::str::from_utf8(l).unwrap_or("(log line not text)\n"));
+                let _ =
+                    RunLog.write_str(core::str::from_utf8(l).unwrap_or("(log line not text)\n"));
             });
 
             // The clock: once a minute.
@@ -3049,7 +3076,8 @@ mod image {
                 let t0 = rt::ticks();
                 // The alert's own tone at its level (an alarm rises from a
                 // fifth to full over 30 s, R411), under the image's level.
-                let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100)) / 100)
+                let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
+                    / 100)
                     .max(1) as u16;
                 let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
                 let mut chime = rp_audio::chime::Chime::new(tone, rate, level);

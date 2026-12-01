@@ -1697,9 +1697,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "shared OS timer line never dispatched (a claimed channel 5-11 interrupt fires forever)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU);",
+        from: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);",
         to: "    let other = pending
-        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | 1 << crate::soc::irq::OST_4_11);",
+        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | 1 << crate::soc::irq::OST_4_11);",
         check: Check::Emu(crate::emu::boot_loader_noise),
     },
     Mutant {
@@ -2542,9 +2542,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "sdcard: a single-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
-        from: "        self.on_card(lba, 1)?;
-        let addr = self.address(lba);",
-        to: "        let addr = self.address(lba);",
+        from: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
+        self.on_card(lba, 1)?;",
+        to: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {",
         check: Check::Host(&[
             "-p",
             "rp-drv-sdcard",
@@ -4355,9 +4355,19 @@ fn host_tests(root: &Path, args: &[&str]) -> Result<(bool, u32), String> {
 
 /// Whether the tests passed, and how many ran; an error if the code didn't
 /// build (a mutant that doesn't compile kills nothing: its text needs
-/// fixing, found 2026-10-19 when one had gone stale that way).
+/// fixing, found 2026-10-19 when one had gone stale that way). One
+/// exception (R192): a build stopped only by compile-time guards (`const {
+/// assert!(..) }`, rustc's E0080) is the guard killing the mutant, as a
+/// failed test would: counted as one test that failed.
 fn outcome(success: bool, stdout: &str, stderr: &str) -> Result<(bool, u32), String> {
-    if stderr.contains("could not compile") || stderr.contains("error[E") {
+    let codes: Vec<&str> = stderr
+        .match_indices("error[E")
+        .map(|(at, _)| stderr[at + 6..].split(']').next().unwrap_or(""))
+        .collect();
+    if !codes.is_empty() && codes.iter().all(|c| *c == "E0080") {
+        return Ok((false, 1));
+    }
+    if stderr.contains("could not compile") || !codes.is_empty() {
         return Err("the code doesn't build".into());
     }
     let ran = stdout
@@ -4385,6 +4395,16 @@ error: could not compile `x`"
         outcome(true, "test result: ok. 2 passed; 0 failed", ""),
         Ok((true, 2))
     );
+    // R192: a compile-time guard (`const { assert!(..) }`) that fires is a
+    // kill; mixed with any other error, the mutant still doesn't build.
+    let guard = "error[E0080]: evaluation panicked: assertion failed: QUIET_US >= 2 * 19_940
+error: could not compile `x`";
+    assert_eq!(outcome(false, "", guard), Ok((false, 1)));
+    let mixed = "error[E0080]: evaluation panicked
+error[E0308]: mismatched types
+error: could not compile `x`";
+    assert!(outcome(false, "", mixed).is_err());
+    assert!(outcome(false, "", "error: could not compile `x`").is_err());
 }
 
 /// Runs every host mutant, and the emulator ones with `emu`.

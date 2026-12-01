@@ -852,7 +852,12 @@ fn a_task_s_time_is_set_by_keys_and_a_list_s_color_shows() {
     t.revealed = Some(id);
     draw(&mut t, &cx);
     let (ts, n) = t.list_targets();
-    assert!(t.time_keys.iter().filter(|k| k.w > 0).all(|k| ts[..n].contains(k)));
+    assert!(
+        t.time_keys
+            .iter()
+            .filter(|k| k.w > 0)
+            .all(|k| ts[..n].contains(k))
+    );
     // A touch on the time row brings the pad; 3, 0, 7 and PM by the
     // keyboard's digits and the pad's keys; the softkey sets it.
     let row = t.time_keys[0];
@@ -1119,9 +1124,21 @@ fn a_task_s_alert_picker_keeps_its_ring_and_tone() {
     assert_eq!(t.alert_pick, Some(id));
     draw(&mut t, &cx);
     let r = t.pick_at.rings;
-    t.event(Event::PenUp { x: r.x + r.w - 4, y: r.y + 4 }, &cx);
+    t.event(
+        Event::PenUp {
+            x: r.x + r.w - 4,
+            y: r.y + 4,
+        },
+        &cx,
+    );
     let k = t.pick_at.tones[4];
-    t.event(Event::PenUp { x: k.x + 4, y: k.y + 4 }, &cx);
+    t.event(
+        Event::PenUp {
+            x: k.x + 4,
+            y: k.y + 4,
+        },
+        &cx,
+    );
     assert_eq!(rp_app::Program::sound(&mut t), Some(4));
     t.event(Event::Key(Key::SoftRight), &cx);
     assert_eq!(t.alert_pick, None);

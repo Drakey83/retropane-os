@@ -398,7 +398,11 @@ impl Shell {
 
     /// The open program's next question, as the relay reads it.
     fn take_program_ask(&mut self) -> Option<Held> {
-        let ask = self.program.borrow_mut().as_mut().and_then(|p| p.net_ask())?;
+        let ask = self
+            .program
+            .borrow_mut()
+            .as_mut()
+            .and_then(|p| p.net_ask())?;
         let mut q = Question {
             ask: Ask::Program,
             line: [0; 96],
@@ -429,8 +433,10 @@ impl Shell {
         // two run together (the load of 2026-11-15: "ASKED ADDR", "REFUSED
         // 400 not an address"; no address, money rate or calendar was ever
         // answered on the X51v).
-        q.push(b"
-");
+        q.push(
+            b"
+",
+        );
         Some(Held {
             line: q.line,
             n: q.n,

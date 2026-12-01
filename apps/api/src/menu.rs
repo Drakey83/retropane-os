@@ -147,7 +147,11 @@ impl Menu {
             f,
             cx,
             MORE,
-            if self.open { KeyState::On } else { KeyState::Rest },
+            if self.open {
+                KeyState::On
+            } else {
+                KeyState::Rest
+            },
         );
         for k in 0..3u16 {
             f.push(Cmd::Fill {
@@ -367,7 +371,10 @@ pub fn about(f: &mut Frame, cx: &Ctx, app: &[u8], tint: crate::Argb, lines: &[&[
     let y = kit::large_title(f, cx, 36, app, b"RetroPane OS", tint) + 20;
     let mut v = [0u8; 32];
     let mut n = 0;
-    for &c in b"Version ".iter().chain(env!("CARGO_PKG_VERSION").as_bytes()) {
+    for &c in b"Version "
+        .iter()
+        .chain(env!("CARGO_PKG_VERSION").as_bytes())
+    {
         if n < v.len() {
             v[n] = c;
             n += 1;
@@ -405,7 +412,10 @@ pub fn load(cx: &Ctx, app: &[u8], vals: &mut [u8]) -> bool {
     };
     let mut name = [0u8; 32];
     let n = settings_name(app, &mut name);
-    let Some(r) = store.all(Kind::Data).find(|r| r.text(tag::NAME) == &name[..n]) else {
+    let Some(r) = store
+        .all(Kind::Data)
+        .find(|r| r.text(tag::NAME) == &name[..n])
+    else {
         return false;
     };
     let t = r.text(tag::TEXT);
@@ -432,7 +442,11 @@ pub fn save(cx: &Ctx, app: &[u8], vals: &[u8]) -> bool {
         .find(|r| r.text(tag::NAME) == &name[..n])
         .map(|r| r.id);
     store
-        .put(Kind::Data, id, &[(tag::NAME, &name[..n]), (tag::TEXT, vals)])
+        .put(
+            Kind::Data,
+            id,
+            &[(tag::NAME, &name[..n]), (tag::TEXT, vals)],
+        )
         .is_ok()
 }
 
@@ -525,8 +539,17 @@ pub fn settings_page(
 
 /// A tap on the Settings page at (`x`, `y`): the setting tapped stepped to
 /// its next value. Which one, if any.
-pub fn settings_tap(list: &[Setting], vals: &mut [u8], rows: &[Rect], x: u16, y: u16) -> Option<usize> {
-    let k = rows.iter().take(list.len()).position(|r| r.contains_point(x, y))?;
+pub fn settings_tap(
+    list: &[Setting],
+    vals: &mut [u8],
+    rows: &[Rect],
+    x: u16,
+    y: u16,
+) -> Option<usize> {
+    let k = rows
+        .iter()
+        .take(list.len())
+        .position(|r| r.contains_point(x, y))?;
     let n = list[k].options.len() as u8;
     if let Some(v) = vals.get_mut(k) {
         *v = (*v + 1) % n.max(1);
@@ -568,7 +591,9 @@ impl AlertRects {
             return Some(AlertTap::When((k as u8).min(self.when_n - 1)));
         }
         if self.rings.contains_point(x, y) {
-            return Some(AlertTap::Ring(u8::from(x >= self.rings.x + self.rings.w / 2)));
+            return Some(AlertTap::Ring(u8::from(
+                x >= self.rings.x + self.rings.w / 2,
+            )));
         }
         self.tones
             .iter()
@@ -606,7 +631,14 @@ pub fn alert_page(
     kit::section(f, cx, y, b"RINGS", tint);
     y += 26;
     let r = Rect::new(MARGIN, y, WIDE, 44);
-    kit::chips(f, cx, r, &[b"CHIME ONCE", b"AS AN ALARM"], usize::from(ring.min(1)), tint);
+    kit::chips(
+        f,
+        cx,
+        r,
+        &[b"CHIME ONCE", b"AS AN ALARM"],
+        usize::from(ring.min(1)),
+        tint,
+    );
     out.rings = r;
     kit::text(
         f,
@@ -625,7 +657,12 @@ pub fn alert_page(
     y += 26;
     for (k, name) in TONE_NAMES.iter().enumerate() {
         let (col, row) = ((k % 2) as u16, (k / 2) as u16);
-        let r = Rect::new(MARGIN + col * (WIDE / 2 + 4), y + row * 54, WIDE / 2 - 4, 46);
+        let r = Rect::new(
+            MARGIN + col * (WIDE / 2 + 4),
+            y + row * 54,
+            WIDE / 2 - 4,
+            46,
+        );
         kit::key(
             f,
             cx,
@@ -658,13 +695,19 @@ mod tests {
         m.actions = 2;
         assert_eq!(tap(&mut m, MORE), Answer::Redraw);
         assert!(m.is_open());
-        assert_eq!(tap(&mut m, Menu::row(2, 1)), Answer::Picked(Pick::Action(1)));
+        assert_eq!(
+            tap(&mut m, Menu::row(2, 1)),
+            Answer::Picked(Pick::Action(1))
+        );
         assert!(!m.is_open());
         m.open();
         let r = Menu::row(2, 2);
         let (x, y) = (r.x + 4, r.y + 4);
         m.event(Event::PenDown { x, y });
-        assert_eq!(m.event(Event::PenUp { x, y }), Answer::Picked(Pick::Settings));
+        assert_eq!(
+            m.event(Event::PenUp { x, y }),
+            Answer::Picked(Pick::Settings)
+        );
         m.open();
         let r = Menu::row(2, 3);
         let (x, y) = (r.x + 4, r.y + 4);
@@ -698,7 +741,10 @@ mod tests {
         m.actions = 1;
         m.open();
         m.event(Event::Key(Key::Down));
-        assert_eq!(m.event(Event::Key(Key::Enter)), Answer::Picked(Pick::Settings));
+        assert_eq!(
+            m.event(Event::Key(Key::Enter)),
+            Answer::Picked(Pick::Settings)
+        );
         m.open();
         m.event(Event::Key(Key::Up));
         assert_eq!(m.event(Event::Key(Key::Enter)), Answer::Picked(Pick::About));

@@ -214,12 +214,18 @@ mod tests {
         .field()
         .unwrap();
         let id = s
-            .put(Kind::Contact, None, &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)])
+            .put(
+                Kind::Contact,
+                None,
+                &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)],
+            )
             .unwrap();
         let r = s.get(id).unwrap();
         let mut got = std::vec::Vec::new();
         let y2024 = date::start_of(DAY);
-        birthdays(&r, y2024, y2024 + 2 * 366 * DAY_MIN, 1, 540, &mut |a| got.push(a));
+        birthdays(&r, y2024, y2024 + 2 * 366 * DAY_MIN, 1, 540, &mut |a| {
+            got.push(a)
+        });
         assert_eq!(got.len(), 2, "2024 and 2025");
         let dec9 = date::start_of(date::days_from(date::Date {
             year: 2024,
@@ -236,7 +242,9 @@ mod tests {
         }
         .field()
         .unwrap();
-        let id = s.put(Kind::Contact, None, &[(tag::BIRTHDAY, &leap)]).unwrap();
+        let id = s
+            .put(Kind::Contact, None, &[(tag::BIRTHDAY, &leap)])
+            .unwrap();
         let r = s.get(id).unwrap();
         let mut at = None;
         let y2025 = date::start_of(date::days_from(date::Date {
@@ -244,7 +252,9 @@ mod tests {
             month: 1,
             day: 1,
         }));
-        birthdays(&r, y2025, y2025 + 300 * DAY_MIN, 0, 540, &mut |a| at = Some(a.start));
+        birthdays(&r, y2025, y2025 + 300 * DAY_MIN, 0, 540, &mut |a| {
+            at = Some(a.start)
+        });
         let feb28 = date::start_of(date::days_from(date::Date {
             year: 2025,
             month: 2,

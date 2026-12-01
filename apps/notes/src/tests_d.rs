@@ -4,9 +4,9 @@
 
 extern crate std;
 
+use super::tests::soft_right;
 use super::tests::{ctx, draw, store, stroke};
 use super::*;
-use super::tests::soft_right;
 use rp_pim::store::Store;
 use std::vec::Vec;
 

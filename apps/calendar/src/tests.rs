@@ -1809,7 +1809,11 @@ fn an_appointment_s_alert_picker_keeps_its_ring_and_tone() {
     assert!(c.alert_pick);
     draw(&mut c, &cx);
     let rings = c.pick_at.rings;
-    tap(&mut c, &cx, Rect::new(rings.x + rings.w / 2, rings.y, rings.w / 2, rings.h));
+    tap(
+        &mut c,
+        &cx,
+        Rect::new(rings.x + rings.w / 2, rings.y, rings.w / 2, rings.h),
+    );
     let tone = c.pick_at.tones[3];
     tap(&mut c, &cx, tone);
     assert_eq!(rp_app::Program::sound(&mut c), Some(3), "tap to hear");
@@ -1843,7 +1847,11 @@ fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
             s.put(
                 Kind::Appointment,
                 None,
-                &[(tag::TITLE, b"Stand-up"), (tag::START, &at), (tag::MINUTES, &30u32.to_le_bytes())],
+                &[
+                    (tag::TITLE, b"Stand-up"),
+                    (tag::START, &at),
+                    (tag::MINUTES, &30u32.to_le_bytes()),
+                ],
             )
             .unwrap();
         }
@@ -1855,7 +1863,13 @@ fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
     assert!(c.agenda_scroll.scroll.max() > 0, "more than a screen");
     let drag = |c: &mut Calendar, y0: u16, y1: u16| {
         c.event(Event::PenDown { x: 200, y: y0 }, &cx);
-        c.event(Event::PenMove { x: 200, y: (y0 + y1) / 2 }, &cx);
+        c.event(
+            Event::PenMove {
+                x: 200,
+                y: (y0 + y1) / 2,
+            },
+            &cx,
+        );
         c.event(Event::PenMove { x: 200, y: y1 }, &cx);
         c.event(Event::PenUp { x: 200, y: y1 }, &cx);
     };
