@@ -47,6 +47,7 @@
 //! IPC can move pages (ADR-0016).
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 use rp_draw::{Frame, MAX_DIRTY, Rect, Renderer as _};
@@ -1510,6 +1511,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     }
 
     /// Drives the frame in flight (the staged commit: [`Self::poll`]).
+    // Control code (the crate's profile builds it for size), but generic,
+    // so compiled in the image's crate at its level: 7.6 KB at 3 in
+    // rp-today; held to size here (ADR-0005 rule 8, R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_job<C: Clock>(&mut self, clock: &mut C) -> Step {
         match self.job {
             Job::None => Step::Idle,

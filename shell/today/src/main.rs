@@ -2225,6 +2225,12 @@ mod image {
         // Since when another screen has been up and still (ms): Today is
         // composed ahead into its kept picture only after a second of it.
         let mut away_quiet_since = 0u64;
+        // The minute and look Today was last composed ahead (or checked)
+        // for while away: checked again only when either changes (R248: the
+        // living sky changed Today's list every second, so it was composed
+        // 600 times in ten minutes, 35-52 ms of CPU each, for a picture
+        // the return redraws wherever it differs anyway).
+        let mut ahead_for: Option<(u64, bool)> = None;
         // A page whose build found no room, by its draw list's key: not
         // tried again until that changes (today-0036 retried every pass,
         // 487 times).
@@ -4935,7 +4941,12 @@ mod image {
                 {
                     away_quiet_since = now_ms;
                 }
-                if now_ms.saturating_sub(away_quiet_since) >= 1000
+                if shell.screen() == rp_shell::Screen::Today {
+                    ahead_for = None;
+                }
+                let ahead_key = (now_ms / 60_000, shell.light());
+                if ahead_for != Some(ahead_key)
+                    && now_ms.saturating_sub(away_quiet_since) >= 1000
                     && commit.is_none()
                     && !revealing
                     && !gfx.busy()
@@ -4943,6 +4954,7 @@ mod image {
                     && !gfx.aside_held()
                 {
                     away_quiet_since = now_ms;
+                    ahead_for = Some(ahead_key);
                     let t0 = rt::ticks();
                     if shell.today_ahead(frame) == Some(false) {
                         match gfx.compose_kept(pc, frame, &mut gclock) {

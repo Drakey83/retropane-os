@@ -721,6 +721,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// Sets the scene's objects at this frame's offset (marking nothing)
     /// and marks the tiles the frame's damage meets in the area, but those
     /// showing only the backdrop now and last frame.
+    // Per-frame bookkeeping, not pixels; generic users compile it in their
+    // own crate at their level (3.3 KB at 3 in rp-today): held to size
+    // (ADR-0005 rule 8, R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn place(
         &mut self,
         frame: &Frame,

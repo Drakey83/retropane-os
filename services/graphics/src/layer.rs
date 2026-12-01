@@ -862,6 +862,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// Drives the frame in flight and the staged commit.
+    // Control code, generic (compiled at the image crate's level):
+    // held to size as the crate's profile means (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn poll<C: Clock>(&mut self, clock: &mut C) -> Step {
         let job = self.poll_job(clock);
         if self.layer.staged.is_none() || matches!(self.job, Job::Commit { .. }) {
@@ -887,6 +890,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// The staged commit written once the scan is in the plane window (the
     /// CPU waiting at most [`FLIP_LEAD_US`] for it), else a wait until it
     /// nears. A clock with no measured scan commits at once.
+    // Control code, generic (compiled at the image crate's level):
+    // held to size as the crate's profile means (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_commit<C: Clock>(&mut self, clock: &mut C) -> Step {
         if let Some(sc) = self.scan() {
             let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);

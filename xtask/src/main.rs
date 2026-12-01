@@ -927,6 +927,24 @@ fn args() -> impl Iterator<Item = String> {
     std::env::args().filter(|a| a != devlock::NO_WAIT_FLAG)
 }
 
+/// The emulator suite's check times so far (R194), slowest first, with the
+/// suite's total: written after every check, so a failure keeps them.
+fn emu_suite_times(root: &std::path::Path, times: &[(&str, f64)], total: f64) {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut text = format!(
+        "emulator suite: {} checks timed, {total:.0} s in all\n",
+        times.len()
+    );
+    for (name, secs) in &sorted {
+        text.push_str(&format!("{secs:8.1} s  {name}\n"));
+    }
+    let path = root.join("target").join("emulator").join("suite-times.txt");
+    if std::fs::create_dir_all(path.parent().unwrap_or(root)).is_ok() {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
 /// After a full `ci` pass: `target/ci-pass.txt` holds HEAD and whether
 /// tracked files were clean, the stamp `tools/remind/rules_gate.py`
 /// checks before a push (the owner's rule: full CI before every push;
@@ -1187,8 +1205,17 @@ fn run_step(step: &str) -> Result {
                     .ok_or_else(|| format!("RETROPANE_EMU_ONLY: no check named {name}"))?;
                 return check(&workspace_root());
             }
-            for (_, check) in &checks[start..] {
-                check(&workspace_root())?;
+            // Every check timed (R194: where the suite's hour goes,
+            // measured before anything runs in parallel), kept in
+            // target/emulator/suite-times.txt, slowest first, as it goes.
+            let mut times: Vec<(&str, f64)> = Vec::new();
+            let suite_t0 = std::time::Instant::now();
+            for (name, check) in &checks[start..] {
+                let t0 = std::time::Instant::now();
+                let r = check(&workspace_root());
+                times.push((name, t0.elapsed().as_secs_f64()));
+                emu_suite_times(&workspace_root(), &times, suite_t0.elapsed().as_secs_f64());
+                r?;
             }
             // The benchmark image's on-target checks (pixel paths, memory,
             // crypto, SD) and no regression past the baseline.

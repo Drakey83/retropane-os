@@ -67,6 +67,39 @@ the PXA27x developer's manual memory map.
   confirmed the visible framebuffer at physical `0x0C000000` (2700G memory). The emulator places its RAM to match
   (retropane-qemu `hw/arm/x51v.c`, rp-v0.6.0 and later).
 
+## Planned: the image area to 4 MiB (R208, 2026-11-30)
+
+Rule 0. The 928 KiB image area is a layout choice, not the hardware's.
+HaRET's convention loads at `0xA8008000`, and the bring-up map points the
+top MiB (`0xFFF00000`, home of the high vectors) at SDRAM's first MiB, so
+the vector page falls at `0xA80F0000` (+`0xF0000`) and caps every image
+below it. The 3 MiB above (`0xA8100000`-`0xA8400000`) holds only the
+zeroed RAM of the two images that outgrew the area (rp-today, the port
+runner with its 2 MiB stack), and `0xA8550000`-`0xA8800000` (about 2.7 MiB
+between the card log and scratch) is idle.
+
+**The plan:** point the top MiB's section at `0xA8500000`. The fixed pages
+keep their order and offsets inside it: the vector page at `0xA85F0000`,
+KData at `0xA85F1000`, the second-level table at `0xA85F2000`, the
+whole-D-cache clean area at `0xA85F8000` (32 KiB), all in today's idle
+gap. The image area becomes `0xA8008000`-`0xA8400000` (4,064 KiB, 4.4
+times today's) for each image's code, data, zeroed RAM and stack, so
+`--defsym=__ram_at` goes away (rp-today and the port runner link as every
+other image does). The resident loader (`0xA8400000`), the logs, scratch
+and the pools don't move.
+
+**What changes:** `rp_hal_pxa27x::mmu` (`VECTORS_PHYS`, `KDATA_PHYS`,
+`HIGH_L2`, the bring-up section), `cpu::CLEAN_REGION`, `boot/link.x`,
+`rp_hal_x51v::devices::IMAGE_MAX`, xtask's size checks (`FREE_RAM`, the
+image area), the two build scripts' `__ram_at`, the kernel's own map tests,
+and the loader (it loads into the area and must refuse past its new end).
+ADR-0010 rule 8's pages are unchanged in what they are, only where.
+
+**Proof:** every image booted in the emulator (the full suite, its times in
+`target/emulator/suite-times.txt`), `cargo xtask stacks`, the size checks;
+then the loader's reinstall on both cards at the next kit, the owner's ready
+first, with Today, an app and Half-Life started from it.
+
 ## Open questions
 
 - Is anything at `0xAC000000` (SDCS3)? A probe on real hardware will tell
