@@ -868,16 +868,11 @@ fn base() -> Vec<Mock> {
             what: "Look sheet item 9, the other way: no line on the hero (the Weather app's header keeps its time)",
             prepare: Box::new(|s| s.preview_look(0)),
         },
-        // Item 10: the shade with the one-tap Light/Dark toggle (R442 L4).
+        // Item 10, A (the owner's pick): the shade, as built (R448).
         Mock {
             name: "look10-a-shade-switch",
-            what: "Look sheet item 10, A: the shade under the status bar, the look as a Light | Dark switch, Auto's next change under it",
-            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE_A)),
-        },
-        Mock {
-            name: "look10-b-shade-key",
-            what: "Look sheet item 10, B: the shade with one square Dark key, lit while dark is on, its words beside it",
-            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE_B)),
+            what: "Look sheet item 10, A (picked, built): the shade under the status bar, the look as a Light | Dark switch, Auto's next change under it, the reminders",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE)),
         },
         // The reminder banner (docs/design/notifications.md).
         Mock {

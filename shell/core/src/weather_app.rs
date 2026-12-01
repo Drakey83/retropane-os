@@ -595,6 +595,7 @@ impl Shell {
             && self.tab < RADAR
             && !self.menu_open
             && !self.place_menu
+            && !self.shade
             && self.chart.is_none()
             && self.align.is_none()
             && !self.bare

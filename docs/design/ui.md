@@ -249,8 +249,12 @@ the fade: a register write a refresh, at 60 frames a second. Never in the
 middle of a touch, and only from a plain 2D screen (no page layer, which
 holds the video plane, no 3D scene, nothing in flight): elsewhere the look
 changes at once (quality-audit C105). A frame during the fade ends it
-first, so a tap answers at once. The shade's one-tap toggle waits on the
-shade itself, never drawn: look sheet item 10 (R448).
+first, so a tap answers at once. **The shade's toggle built the same day**
+(the owner's pick of look sheet item 10, A, "the switch"): a tap on the
+status bar opens the shade over any screen, with the time, the date, a
+LIGHT | DARK switch (Auto off when used; a line says what Auto does) and
+the first reminder waiting; the grip, the bar or a tap outside close it
+(`shell/core/src/shade.rs`, R448).
 
 Votes: **L1** the role table plus the build check (recommended yes);
 **L2** Auto by sunrise and sunset at the home place as the default

@@ -6017,3 +6017,59 @@ fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
     });
     assert!(!s.reminder_shown());
 }
+
+#[test]
+fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
+    use rp_weather::settings::Appearance;
+    // R448, look sheet item 10 A (the owner's pick, 2026-12-01).
+    let mut s = weather(0);
+    let screen = s.screen();
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    assert!(!s.shade_open());
+    tap(&mut s, shade::BAR);
+    assert!(s.shade_open(), "a tap on the status bar opens it");
+    assert_eq!(s.layer_tab(), None, "the page layer steps aside under it");
+    let w = words(&mut s);
+    for word in [
+        &b"LIGHT"[..],
+        b"DARK",
+        b"REMINDERS",
+        b"No reminders",
+        b"AUTO: ",
+    ] {
+        assert!(has(&w, word), "{}", String::from_utf8_lossy(word));
+    }
+    // DARK: the look fixed dark (Auto off), saved; the shade stays open.
+    tap(&mut s, shade::segment(1));
+    assert_eq!(s.wset.appearance, Appearance::Dark);
+    assert!(!s.light());
+    assert!(s.wants(Ask::Save));
+    assert!(s.shade_open());
+    assert!(has(&words(&mut s), b"AUTO IS OFF"));
+    // A tap outside only closes it: nothing under it is tapped.
+    tap(&mut s, SOFT_RIGHT);
+    assert!(!s.shade_open());
+    assert_eq!(s.screen(), screen, "the softkey under the tap not pressed");
+    // The D-pad: Left gives light, Enter closes.
+    tap(&mut s, shade::BAR);
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.wset.appearance, Appearance::Light);
+    assert!(s.light());
+    s.input(Input::Key(Key::Enter));
+    assert!(!s.shade_open());
+    // The grip closes it; the sheet elsewhere doesn't.
+    tap(&mut s, shade::BAR);
+    tap(&mut s, Rect::new(200, 60, 10, 10));
+    assert!(s.shade_open());
+    tap(&mut s, shade::GRIP);
+    assert!(!s.shade_open());
+    // Home closes it and goes on to Today.
+    tap(&mut s, shade::BAR);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.shade_open());
+    assert_eq!(s.screen(), Screen::Today);
+    // Start keeps its own tap.
+    tap(&mut s, START);
+    assert!(!s.shade_open());
+}

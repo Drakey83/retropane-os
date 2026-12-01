@@ -116,7 +116,10 @@ not yet drawn: next sheet). Item 9: the line (built the same day). Item
 8's first question (the 250 ms cross-fade, the shade's toggle) is still
 open. **Then (the same day): "Yes to both".** The cross-fade is built
 (ui.md "L4's cross-fade built": the display's own mixer, no frame drawn
-for it); the shade's toggle waits on the shade, item 10.
+for it); the shade's toggle waits on the shade, item 10. **Item 10, the
+owner's pick (the same day): "A, the switch"**, built at once
+(`shell/core/src/shade.rs`, R448): A's pictures are now the shade as
+built.
 
 ## Ports
 

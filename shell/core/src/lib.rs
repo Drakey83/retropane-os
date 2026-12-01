@@ -33,8 +33,7 @@ pub mod motion;
 pub mod panel;
 mod panel_art;
 pub mod prog_map;
-#[cfg(not(target_os = "none"))]
-mod shade;
+pub mod shade;
 pub mod sky;
 pub mod station;
 mod today_feed;
@@ -294,11 +293,8 @@ const NO_LOOK_PREVIEW: LookPreview = ();
 pub const LOOK_TIMES_SHEET: u8 = 2;
 /// Look sheet item 9: an old forecast's time after the hero's place.
 pub const LOOK_AGE_LINE: u8 = 4;
-/// Look sheet item 10, A: the notification shade with a Light | Dark
-/// switch (host builds only, `shade.rs`).
-pub const LOOK_SHADE_A: u8 = 8;
-/// Look sheet item 10, B: the shade with one Dark key.
-pub const LOOK_SHADE_B: u8 = 16;
+/// Look sheet item 10, A (the owner's pick, built): the shade open.
+pub const LOOK_SHADE: u8 = 8;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -1219,6 +1215,10 @@ pub struct Shell {
     /// Auto's schedule sheet open over Weather settings (look sheet item
     /// 8, B, the owner's pick 2026-12-01).
     look_sheet: bool,
+    /// The notification shade open (R448, `shade.rs`).
+    shade: bool,
+    /// What the touch on the shade, or on the bar under it, went down on.
+    shade_down: Option<shade::Part>,
     good_until: Option<u32>,
     utc_at_zero: Option<i64>,
     to_keep: Option<[u8; rp_weather::fcard::HEAD]>,
@@ -1406,6 +1406,8 @@ macro_rules! shell_start {
             kept_for: None,
             hero_old: false,
             look_sheet: false,
+            shade: false,
+            shade_down: None,
             good_until: None,
             utc_at_zero: None,
             to_keep: None,
@@ -2292,6 +2294,10 @@ impl Shell {
         let was_light = self.light();
         self.time = t;
         self.dirty(TITLE_CLOCK);
+        // The shade's time, date and Auto's line (R448).
+        if self.shade {
+            self.dirty(shade::SHEET);
+        }
         // The forecast turning old: the hero (and the Now page's card)
         // gains its UPDATED line (look sheet item 9).
         if self.forecast_old() != self.hero_old {
@@ -3546,6 +3552,10 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // The shade before anything (R448): open, every touch is its.
+        if let Some(a) = self.shade_input(e) {
+            return a;
+        }
         // The program buttons (the owner, 2026-11-14: "physical buttons
         // that are supposed to bring up apps, home button works but the
         // others dont"): from any screen, the app open closed first.
@@ -4036,6 +4046,9 @@ impl Shell {
         if v & LOOK_TIMES_SHEET != 0 {
             self.open(Screen::WeatherSettings);
         }
+        if v & LOOK_SHADE != 0 {
+            self.set_shade(true);
+        }
         self.dirty(Rect::new(0, 0, W, H));
     }
 
@@ -4472,9 +4485,8 @@ impl Shell {
     fn overlays(&self, f: &mut Frame) {
         let ui = self.fonts.ui;
         self.banner_scene(f);
-        // Look sheet item 10's shade (host builds only).
-        #[cfg(not(target_os = "none"))]
-        self.shade_preview(f);
+        // The shade over the banner (R448).
+        self.shade_scene(f);
         if self.menu_open {
             let r = self.menu_rect();
             self.glass(f, r, MENU_LEFT, MENU_RIGHT);

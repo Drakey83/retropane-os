@@ -703,6 +703,56 @@ impl Shell {
         }
     }
 
+    /// The shade's reminders (R448): the first one waiting, its title and
+    /// app and time, with how many more; or that none waits.
+    pub(crate) fn shade_reminders(
+        &self,
+        f: &mut Frame,
+        x: u16,
+        y: u16,
+        w: u16,
+        ui: &'static rp_draw::Font,
+        label: &'static rp_draw::Font,
+    ) {
+        let store = self.apps.store.borrow();
+        let first = (self.apps.n_due > 0)
+            .then(|| self.apps.due[0])
+            .and_then(|d| Some((d, store.as_ref()?.get(d.id)?)));
+        let Some((d, r)) = first else {
+            f.text(x, y, ui, DIM, b"No reminders");
+            return;
+        };
+        let mut who = [0u8; 64];
+        let title = match r.kind {
+            Kind::Contact => person_name(&r, &mut who),
+            _ => r.text(tag::TITLE),
+        };
+        let title = if title.is_empty() {
+            &b"Reminder"[..]
+        } else {
+            title
+        };
+        f.text(x, y, ui, TEXT, fit(ui, title, w));
+        let m = d.start % DAY_MIN;
+        let mut line = Line::new().push(match r.kind {
+            Kind::Task => &b"TASKS  "[..],
+            Kind::Contact => b"BIRTHDAY  ",
+            _ => b"CALENDAR  ",
+        });
+        line = line.push(
+            self.region
+                .time((m / 60) as u8, (m % 60) as u8, true)
+                .as_bytes(),
+        );
+        if self.apps.n_due > 1 {
+            line = line
+                .push(b"   +")
+                .num(i32::from(self.apps.n_due) - 1)
+                .push(b" MORE");
+        }
+        f.text(x, y + 22, label, DIM, fit(label, line.as_bytes(), w));
+    }
+
     /// The reminder banner over whatever screen is up.
     pub(crate) fn banner_scene(&self, f: &mut Frame) {
         if self.apps.n_due == 0 {
