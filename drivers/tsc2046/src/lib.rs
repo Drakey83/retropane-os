@@ -605,7 +605,10 @@ mod tests {
         assert!(s.under_way());
         let after_x = c.borrow().log.len();
         assert_eq!(after_x, 3);
-        assert_eq!(ts.spread(&mut s, now + settle_us(channel::X) - 1), Step::Wait);
+        assert_eq!(
+            ts.spread(&mut s, now + settle_us(channel::X) - 1),
+            Step::Wait
+        );
         assert_eq!(c.borrow().log.len(), after_x);
         now += 200;
         let (t, turns) = spread_all(&mut ts, &mut s, &mut now, 200);
