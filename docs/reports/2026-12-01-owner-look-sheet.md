@@ -92,12 +92,31 @@ Claude and recorded where it belongs (list at the end).
    now. A first try put the time after the place on its line, as LIVE is
    drawn; it cut SEATTLE to "SE" (the line stops before the picture's
    box), so the time has its own line.
+10. **The shade's Light/Dark toggle (R448).** You said yes to a one-tap
+   toggle in the notification shade, but the shade itself (W9; Classic's
+   C10, opened by a tap on the status bar) was never drawn. Two ways for
+   it, drawn by the shell's own code over Today, holding only what is
+   built: the time and date, the look, and the reminders waiting. In both,
+   a tap gives the other look at once (as a fixed Light or Dark, Auto
+   off) through the new cross-fade, and a line under it says what Auto
+   does ("AUTO: DARK AT 6:02 PM"), or "AUTO IS OFF (WEATHER SETTINGS)"
+   once a look is set, as in these shots.
+   - **A, a switch (recommended):** Light | Dark side by side, the look
+     on lit, as Settings' Appearance switch, so it is the same control
+     in both places. [light](look-sheet-2026-12-01/look10-a-shade-switch.png),
+     [dark](look-sheet-2026-12-01/look10-a-shade-switch-dark.png).
+   - **B, one key:** a square Dark key, lit blue while dark is on, its
+     words beside it (phones' quick tiles). Smaller, leaving the row room
+     for more keys later. [light](look-sheet-2026-12-01/look10-b-shade-key.png),
+     [dark](look-sheet-2026-12-01/look10-b-shade-key-dark.png).
 
 **The owner's picks (2026-12-01): "B and the line".** Item 8: B, the
 sheet under Auto (built the same day; changing the set times is a look
 not yet drawn: next sheet). Item 9: the line (built the same day). Item
 8's first question (the 250 ms cross-fade, the shade's toggle) is still
-open.
+open. **Then (the same day): "Yes to both".** The cross-fade is built
+(ui.md "L4's cross-fade built": the display's own mixer, no frame drawn
+for it); the shade's toggle waits on the shade, item 10.
 
 ## Ports
 

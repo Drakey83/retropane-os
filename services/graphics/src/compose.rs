@@ -400,7 +400,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         frame: &mut Frame,
         clock: &mut C,
     ) -> Result<crate::Step, crate::Error> {
-        if self.job == crate::Job::None && !self.aside_held() {
+        // The look's fade's frame is a whole 2D frame flipped under the old
+        // picture: no scene opened for it.
+        if self.job == crate::Job::None && !self.aside_held() && !self.fade_wants_flip_soon() {
             match self.compose(frame) {
                 Ok(Some(area)) => frame.cut_damage(area),
                 Ok(None) => {}

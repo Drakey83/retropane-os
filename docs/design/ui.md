@@ -209,8 +209,8 @@ with the time of day. **Proposed, for his vote (L1-L5):**
 every frame: neutral colours mirrored in lightness (frosted white glass,
 dark text), accents and pictures kept, light accent text darkened to read;
 the radar map's Night and Ink applied to the real tiles. Renders:
-`mockups/light-mode-first.png`. Not yet: the cross-fade, the veil over
-the wallpaper, the toggle in a shade.
+`mockups/light-mode-first.png`. Not yet: the cross-fade (built
+2026-12-01, below), the veil over the wallpaper, the toggle in a shade.
 
 **L1 built (2026-12-01, Claude's call under the owner's delegation of
 2026-11-30), as rule 0 rather than as proposed:** the role table would be
@@ -233,6 +233,24 @@ Auto's schedule in a small sheet under the Appearance switch, By the sun
 to 7:00 PM until their control is drawn, R447); the switch's segments are
 each a tap target (Light and Dark set at once, Auto on already opens the
 sheet); the one day/night clock (L3) follows the choice.
+
+**L4's cross-fade built (2026-12-01, the owner's "Yes to both" to look
+sheet item 8's first question), as rule 0 rather than as proposed:** the
+proposal had the 3D core draw both screens mixed every frame (a
+full-screen 3D effect: ~20-35 frames a second at today's clock,
+compositor.md C3). The display controller mixes its planes during
+scan-out with one global alpha (proven on the X51v, `rp-blend`), so the
+old picture, already the shown screen, goes onto the video plane over the
+graphics plane, opaque; the new look's frame is drawn and flipped under
+it as any whole-screen frame; the video plane's alpha then steps down
+once a refresh, in the blanking, along a smoothstep over 250 ms, and the
+plane goes off (`services/graphics/src/fade.rs`). Nothing is drawn for
+the fade: a register write a refresh, at 60 frames a second. Never in the
+middle of a touch, and only from a plain 2D screen (no page layer, which
+holds the video plane, no 3D scene, nothing in flight): elsewhere the look
+changes at once (quality-audit C105). A frame during the fade ends it
+first, so a tap answers at once. The shade's one-tap toggle waits on the
+shade itself, never drawn: look sheet item 10 (R448).
 
 Votes: **L1** the role table plus the build check (recommended yes);
 **L2** Auto by sunrise and sunset at the home place as the default

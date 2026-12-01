@@ -636,9 +636,16 @@ pub const BUDGETS: &[Budget] = &[
     // its log lines), ~5.3 KB, 954,772 B measured. Past 928 KiB the image
     // loads only on a loader built since R208: the next kit installs it
     // first (R208's row).
+    // 936 -> 944 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30): R442 L4's cross-fade (the owner's yes the same day): the
+    // service's fade (~1.2 KB: start, step, end) and the loop's call to it,
+    // which moved the inlining of the image's 129 KB `main` by ~2.4 KB
+    // however it was written (out of line, an exact wake or the 1 ms one:
+    // within 72 B of each other); 961,744 B measured, ~5 KB left for the
+    // next step.
     Budget {
         image: "rp-today",
-        max_load: 936 * 1024,
+        max_load: 944 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -33,6 +33,8 @@ pub mod motion;
 pub mod panel;
 mod panel_art;
 pub mod prog_map;
+#[cfg(not(target_os = "none"))]
+mod shade;
 pub mod sky;
 pub mod station;
 mod today_feed;
@@ -292,6 +294,11 @@ const NO_LOOK_PREVIEW: LookPreview = ();
 pub const LOOK_TIMES_SHEET: u8 = 2;
 /// Look sheet item 9: an old forecast's time after the hero's place.
 pub const LOOK_AGE_LINE: u8 = 4;
+/// Look sheet item 10, A: the notification shade with a Light | Dark
+/// switch (host builds only, `shade.rs`).
+pub const LOOK_SHADE_A: u8 = 8;
+/// Look sheet item 10, B: the shade with one Dark key.
+pub const LOOK_SHADE_B: u8 = 16;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -4465,6 +4472,9 @@ impl Shell {
     fn overlays(&self, f: &mut Frame) {
         let ui = self.fonts.ui;
         self.banner_scene(f);
+        // Look sheet item 10's shade (host builds only).
+        #[cfg(not(target_os = "none"))]
+        self.shade_preview(f);
         if self.menu_open {
             let r = self.menu_rect();
             self.glass(f, r, MENU_LEFT, MENU_RIGHT);

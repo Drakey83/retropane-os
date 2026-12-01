@@ -61,8 +61,10 @@ use rp_mbx3d_render::{
 use rp_vram_map::Pool;
 
 pub mod compose;
+mod fade;
 mod layer;
 pub mod route;
+pub use fade::{FADE_US, NoFade, alpha_at};
 pub use layer::{Commits, LayerState, PICTURES, Source, Window};
 
 /// Clients at once.
@@ -468,6 +470,8 @@ pub struct Graphics<'a, R, M> {
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
     commits: Commits,
+    /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
+    fade: Option<fade::Fade>,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
     /// the model engine stall).
     #[cfg(test)]
@@ -522,6 +526,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
+            fade: None,
             #[cfg(test)]
             before_copy: None,
         }
@@ -687,6 +692,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let window = if px > COPY_MAX_PX {
             self.starts.flips_large += 1;
             None
+        } else if self.fade_wants_flip() {
+            // The fade's frame: the old picture stays whole under the video
+            // plane, so the new one is flipped, never copied into it.
+            None
         } else if at == self.two_d.front() {
             // Drawn into the picture shown (never, as the 2D renderer draws
             // into the other): nothing to copy from, so flipped as before.
@@ -751,6 +760,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         self.job = Job::None;
         self.two_d.flip();
+        self.fade_flipped(clock);
         self.starts.flips_waited += 1;
         if clock.now_us().wrapping_sub(since) > REFRESH_US {
             self.starts.flips_slipped += 1;
@@ -1084,6 +1094,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.three_d.is_none() {
             return Err(Error::No3d);
         }
+        // A scene's frames copy into the shown screen: no fade under it.
+        self.fade_frame(false);
         if self.open().is_some() || self.job != Job::None {
             return Err(Error::Busy);
         }
@@ -1309,6 +1321,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None || self.aside_held() {
             return Err(Error::Busy);
         }
+        // The look's fade draws its one frame under the old picture; any
+        // later frame ends it first (it would draw into that picture).
+        self.fade_frame(true);
         // No copy's time known (the service just started, or the clock
         // changed): one copy timed first, so no frame waits for one (audit
         // C94); 2D frames with no scene go by the copy too (R115 part 2).
@@ -1325,8 +1340,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             self.job = Job::TwoD;
             return Ok(self.poll_job(clock));
         }
-        // No 2D change. Nothing changed in the scene either: nothing to do.
+        // No 2D change. Nothing changed in the scene either: nothing to do
+        // (and nothing for a fade to show: it ends).
         if self.open().is_none_or(|s| s.r.dirty() == 0) {
+            self.fade_end();
             return Ok(Step::Idle);
         }
         // The 3D core draws only with screen 0 on screen (C71 ruling R-B).

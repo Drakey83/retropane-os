@@ -184,7 +184,7 @@ impl Shell {
     /// one cohesive system, Aero not Metro): the chosen one the blue glow,
     /// the others the graphite key (dark) or the frosted glass a shade down
     /// (light: the graphite key read as a hole in the white).
-    fn segment(&self, f: &mut Frame, r: Rect, lit: bool) {
+    pub(crate) fn segment(&self, f: &mut Frame, r: Rect, lit: bool) {
         if lit {
             f.push(Cmd::Panel {
                 r,

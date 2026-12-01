@@ -622,6 +622,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if self.job != Job::None || self.layer.aside || self.layer.staged.is_some_and(|s| s.flip) {
             return Err(Error::Busy);
         }
+        // A commit draws into the picture not on screen: a fade's old one.
+        self.fade_frame(false);
         if layer.is_some() && self.scene_open() {
             return Err(Error::LayerAnd3d);
         }

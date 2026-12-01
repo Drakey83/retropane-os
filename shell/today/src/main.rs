@@ -41,7 +41,9 @@ mod image {
     use rp_fat::AnyVolume;
     use rp_gfx::layer::{Layer, PlaneFormat};
     use rp_gfx::render::CpuRenderer;
-    use rp_graphics::{ClientId, Graphics, Handle, LayerState, Source, Step, ThreeD, Window};
+    use rp_graphics::{
+        ClientId, Graphics, Handle, LayerState, NoFade, Source, Step, ThreeD, Window,
+    };
     use rp_hal_mem::{load32_volatile, store32_volatile};
     use rp_hal_pxa27x::soc::irq;
     use rp_hal_pxa27x::{Mmio, cpu, pmu, rt};
@@ -1474,6 +1476,45 @@ mod image {
         };
     }
 
+    /// R442 L4 (the owner's yes, 2026-12-01): the first frame of a new
+    /// look is drawn under the old one, which fades out over 250 ms on the
+    /// display's own mixer (`Graphics::fade_begin`); never in the middle of
+    /// a touch (ui.md), and only from a plain 2D screen: otherwise the look
+    /// changes at once. Out of line: in the loop it cost 4 KB of `main`.
+    #[inline(never)]
+    #[optimize(size)]
+    fn look_fade(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        light: bool,
+        hand_off: bool,
+        touching: bool,
+        now_ms: u64,
+    ) {
+        let why = if hand_off {
+            Some("a hand-off")
+        } else if touching {
+            Some("a touch in progress")
+        } else {
+            gfx.fade_begin().err().map(|w| match w {
+                NoFade::Busy => "a frame in flight",
+                NoFade::Layer => "the page layer up",
+                NoFade::Scene => "a 3D scene open",
+                NoFade::Fading => "a fade running",
+            })
+        };
+        let _ = writeln!(
+            RunLog,
+            "look: {} at {now_ms} ms, {}{}",
+            if light { "light" } else { "dark" },
+            if why.is_some() {
+                "at once: "
+            } else {
+                "a cross-fade"
+            },
+            why.unwrap_or("")
+        );
+    }
+
     /// A forecast answer kept on the card (R155, [`rp_today::fcard::write`]):
     /// `h` put in front of the answer's `l` bytes in `buf` (read already),
     /// written whole; logged after the card is let go.
@@ -2233,6 +2274,11 @@ mod image {
         let mut page_light: [Option<bool>; 3] = [None; 3];
         let mut chrome_light: Option<bool> = None;
         let mut last_light = shell.light();
+        // The look of the last frame drawn (R442 L4's fade starts at the
+        // first frame of a new look); none before the first frame, which
+        // never fades (the screen held something else before it: the
+        // emulator's look check, 2026-12-01, faded in at 0 ms).
+        let mut drawn_light: Option<bool> = None;
         if pc.is_some() {
             shell.use_planes(true);
             // The clock first: the Now page's Sunset bar follows it.
@@ -2591,6 +2637,8 @@ mod image {
                 && !shell.needs_frame()
                 && !gfx.busy()
                 && !gfx.commit_pending()
+                // Mid-fade the glass is the two looks mixed (R442 L4).
+                && !gfx.fading()
             {
                 let want = shell.light();
                 let tab = shell.weather_page().0;
@@ -5305,6 +5353,19 @@ mod image {
                 if shell.screen() == rp_shell::Screen::Today && !sky_only {
                     app_check = true;
                 }
+                // R442 L4: the first frame of a new look fades in.
+                if draw
+                    && let Some(was) = drawn_light.replace(shell.light())
+                    && was != shell.light()
+                {
+                    look_fade(
+                        gfx,
+                        !was,
+                        commit.is_some(),
+                        filter.down() || touch.pen_down(),
+                        now_ms,
+                    );
+                }
                 let drew = z_compositor.run(|| match (commit, pc) {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);
@@ -5587,6 +5648,9 @@ mod image {
                 }
             }
 
+            // The look's fade: its next alpha, in the blanking (woken each
+            // millisecond meanwhile, its last 2.2 ms waited on the CPU).
+            let fading = gfx.fade_poll(&mut gclock).is_some();
             // Sleep until the next reason to wake.
             // Never a loop without a pause (2026-10-13: sampling back to
             // back while the pen-detect line read "down" hung touch on the
@@ -5600,6 +5664,7 @@ mod image {
             }
             let net_busy = net.as_ref().is_some_and(|n| n.waiting);
             let wait_ms: u32 = if showing.is_some()
+                || fading
                 || gfx.busy()
                 || gfx.commit_pending()
                 || net_busy

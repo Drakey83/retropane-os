@@ -159,7 +159,7 @@ The owner: "B and the line". Built the same day (966d481e): Auto's
 schedule sheet (look sheet item 8, B; changing the set times is R447, a
 look for the next sheet) and an old forecast's UPDATED line (item 9). Its
 test found the refresh timer resetting the forecast's time with no answer,
-fixed as a class (`came_at`). Both branches moved 76e5bfe7..966d481e
+fixed as a class (`came_at`). Both branches moved 397b5ae3 -> 966d481e
 (76e5bfe7 the previous push record, then 966d481e), fast-forwards, never
 forced; `main` untouched; `cargo xtask ci` passed clean on exactly
 966d481e. Item 8's other question (cross-fade, the shade's toggle) is

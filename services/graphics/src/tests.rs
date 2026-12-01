@@ -3220,3 +3220,152 @@ mod moving {
         assert_eq!(r.g.used(c), 0);
     }
 }
+
+impl Rig {
+    /// What the glass shows at (`x`, `y`): the planes mixed as scan-out
+    /// mixes them (`rp_drv_mbx_display::layers::shown_at`), 0xRRGGBB.
+    fn glass(&mut self, x: u16, y: u16) -> u32 {
+        let mem = self.mem.clone();
+        let vram = mem.borrow().len();
+        let load = move |at: usize| {
+            let m = mem.borrow();
+            m.get(at..at + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let regs = &mut self.g.two_d().parts().0.regs;
+        rp_drv_mbx_display::layers::shown_at(regs, load, vram, x, y).expect("the glass read")
+    }
+
+    /// The video plane's stream bit and global alpha.
+    fn video(&mut self) -> (bool, u32) {
+        let regs = &mut self.g.two_d().parts().0.regs;
+        let v = regs.read32(rp_drv_mbx_display::layers::reg::VSCADR);
+        let a = regs.read32(rp_drv_mbx_display::layers::reg::VBBASE) >> 24;
+        (v >> 31 != 0, a)
+    }
+}
+
+#[test]
+fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
+    // R442 L4 (the owner's yes, 2026-12-01): the old look's picture on the
+    // video plane over the new one's, its alpha stepped down once a
+    // refresh in the blanking over 250 ms, then the plane off. Nothing on
+    // the glass changes at the start, and nothing is drawn for the fade.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
+    let old = r.shown().at;
+    r.g.fade_begin().unwrap();
+    assert!(r.g.fading());
+    assert_eq!(r.video(), (true, 255));
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "nothing changed yet");
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Fading));
+    // The new look's frame, whole: flipped under the old picture (never
+    // copied into it), the glass still the old look.
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    assert_ne!(r.shown().at, old, "flipped");
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
+    // The fade: every write in the blanking, the alpha only falling, the
+    // glass between the two looks, about 15 refreshes.
+    let t0 = r.clock.0.get();
+    let (mut writes, mut last) = (0, 255);
+    while let Some(t) = r.g.fade_poll(&mut r.clock) {
+        let (on, a) = r.video();
+        if on && a != last {
+            let line = r.g.scan_line();
+            assert!(
+                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                "alpha {a} written at line {line}"
+            );
+            assert!(a < last, "{a} after {last}");
+            // Blue's red 0 over white's 255: the glass's red is 255 - a.
+            let red = r.glass(10, 10) >> 16;
+            assert!(red.abs_diff(255 - a) <= 1, "red {red} at alpha {a}");
+            last = a;
+            writes += 1;
+        }
+        assert!(
+            t.wrapping_sub(r.clock.0.get()) as i32 >= 0,
+            "a wait into the past"
+        );
+        r.clock.set(t);
+        assert!(writes < 40, "the fade never ended");
+    }
+    let took = r.clock.0.get() - t0;
+    assert!(
+        (FADE_US..=FADE_US + 17_000).contains(&took),
+        "{took} us: the fade's 250 ms, ended at the blanking after it"
+    );
+    assert!(
+        (13..=16).contains(&writes),
+        "{writes} alphas: one a refresh"
+    );
+    assert!(!r.g.fading());
+    assert!(!r.video().0, "the plane off at the end");
+    assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
+}
+
+#[test]
+fn a_frame_during_the_fade_ends_it_before_drawing_into_the_old_picture() {
+    // A tap mid-fade answers at once: the next frame would draw into the
+    // old picture (the renderer's back one now), so the plane goes off
+    // first and the glass shows only the new frames.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    r.g.fade_begin().unwrap();
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    for _ in 0..3 {
+        let t = r.g.fade_poll(&mut r.clock).unwrap();
+        r.clock.set(t);
+    }
+    assert!(r.g.fading());
+    let tap = Rect::new(0, 0, 480, 32);
+    let _ = r.frame(&fill(tap, GREY));
+    assert!(!r.g.fading());
+    assert!(!r.video().0);
+    assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+    assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
+    assert_eq!(r.g.fade_poll(&mut r.clock), None);
+}
+
+#[test]
+fn a_fade_starts_only_from_a_plain_2d_screen() {
+    // The video plane is the page layer's, and a scene's frames copy into
+    // the shown screen: there (and with a frame in flight) the look
+    // changes at once, as before.
+    let mut r = rig();
+    r.clock.set(at_line(&r, 100));
+    let _ =
+        r.g.frame(&fill(Rect::new(0, 0, 480, 640), WHITE), &mut r.clock)
+            .unwrap();
+    assert!(r.g.busy());
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Busy));
+    while let Step::Wait(t) = r.g.poll(&mut r.clock) {
+        r.clock.set(t);
+    }
+    let (_c, _tex) = scene(&mut r);
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Scene));
+    assert!(!r.video().0);
+}
+
+#[test]
+fn the_fades_alpha_eases_from_opaque_to_clear() {
+    assert_eq!(alpha_at(0), 255);
+    assert_eq!(alpha_at(FADE_US), 0);
+    assert_eq!(alpha_at(u32::MAX), 0);
+    let mid = alpha_at(FADE_US / 2);
+    assert!((127..=128).contains(&mid), "{mid}");
+    // Eased: slow at both ends, faster in the middle.
+    let step = |t: u32| alpha_at(t) - alpha_at(t + FADE_US / 16);
+    assert!(step(0) < step(FADE_US / 2 - FADE_US / 32));
+    assert!(step(FADE_US - FADE_US / 16) < step(FADE_US / 2 - FADE_US / 32));
+    let mut last = 255;
+    for t in (0..=FADE_US).step_by(1_000) {
+        let a = alpha_at(t);
+        assert!(a <= last, "{a} after {last} at {t}");
+        last = a;
+    }
+}
