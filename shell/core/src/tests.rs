@@ -1448,6 +1448,122 @@ fn a_slot_claimed_far_ahead_is_believed_three_hours_at_most() {
 }
 
 #[test]
+fn an_old_forecast_says_when_it_came_on_the_hero() {
+    // Look sheet item 9 (the owner's pick, 2026-12-01): no line while the
+    // forecast is fresh; past the refresh setting (3 hours), "UPDATED"
+    // and the time it came, on Today and on the Now page's card.
+    let mut s = shell(true);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    let updated = |s: &mut Shell| {
+        texts(&drawn(s))
+            .into_iter()
+            .find(|t| t.starts_with(b"UPDATED "))
+    };
+    assert_eq!(updated(&mut s), None, "fresh: no line");
+    // The clock moves with the ticks: it came at t0.
+    let t0 = s.time;
+    let came = s.region.time(t0.hour, t0.minute, true);
+    let later = |m: u32| {
+        let m = (u32::from(t0.hour) * 60 + u32::from(t0.minute) + m) % (24 * 60);
+        Time {
+            hour: (m / 60) as u8,
+            minute: (m % 60) as u8,
+            ..t0
+        }
+    };
+    let now = s.now;
+    s.tick(now + 3 * 3600 * 1000 - 60_000);
+    s.set_time(later(179));
+    assert_eq!(updated(&mut s), None, "a minute short of 3 hours");
+    s.tick(now + 3 * 3600 * 1000 + 1000);
+    s.set_time(later(180));
+    let line = updated(&mut s).expect("old: the line");
+    assert_eq!(
+        &line[8..],
+        came.as_bytes(),
+        "{}",
+        String::from_utf8_lossy(&line)
+    );
+    // A stand-in (nothing fetched) has no age to say.
+    let mut t = shell(true);
+    t.tick(t.now + 4 * 3600 * 1000);
+    t.set_time(Time {
+        minute: 3,
+        ..t.time
+    });
+    assert_eq!(updated(&mut t), None);
+}
+
+#[test]
+fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
+    use rp_weather::settings::Appearance;
+    // Look sheet item 8, B (the owner's pick, 2026-12-01).
+    let mut s = weather(0);
+    tap(&mut s, SOFT_RIGHT);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    assert_eq!(s.wset.appearance, Appearance::Auto);
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    assert!(!has(&words(&mut s), b"At set times"), "closed at first");
+    // Auto, on already: its sheet opens.
+    tap_t(&mut s, Target::Look(0));
+    assert!(has(&words(&mut s), b"By the sun") && has(&words(&mut s), b"At set times"));
+    // At set times: chosen, the sheet closes, the setting is saved.
+    tap_t(&mut s, Target::LookSheet(1));
+    assert!(s.wset.set_times);
+    assert!(s.wants(Ask::Save));
+    assert!(
+        !has(&words(&mut s), b"At set times"),
+        "closed after a choice"
+    );
+    // The one day/night clock follows the set times (7:00 AM to 7:00 PM).
+    let at = |s: &mut Shell, h: u8, m: u8| {
+        s.set_time(Time {
+            hour: h,
+            minute: m,
+            ..s.time
+        });
+        s.night()
+    };
+    assert!(at(&mut s, 6, 59));
+    assert!(!at(&mut s, 7, 0));
+    assert!(!at(&mut s, 18, 59));
+    assert!(at(&mut s, 19, 0));
+    // By the sun again: the place's sunrise and sunset rule.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(0));
+    assert!(!s.wset.set_times);
+    let (rise, set) = s.wx.sun;
+    assert!(!at(&mut s, (rise / 60) as u8, (rise % 60) as u8));
+    assert!(at(&mut s, (set / 60) as u8, (set % 60) as u8));
+    // A tap outside the open sheet only closes it: the row under it is
+    // not tapped (the living sky stays as it was).
+    tap_t(&mut s, Target::Look(0));
+    let sky = s.wset.living_sky;
+    let under = s.rect_of(Target::LookSheet(1));
+    tap(&mut s, Rect::new(20, under.y + 4, 40, 10));
+    assert_eq!(s.wset.living_sky, sky);
+    assert!(!has(&words(&mut s), b"At set times"));
+    // Light and Dark set at once (no cycling through), and Auto from them
+    // sets Auto without opening the sheet.
+    tap_t(&mut s, Target::Look(2));
+    assert_eq!(s.wset.appearance, Appearance::Dark);
+    tap_t(&mut s, Target::Look(1));
+    assert_eq!(s.wset.appearance, Appearance::Light);
+    tap_t(&mut s, Target::Look(0));
+    assert_eq!(s.wset.appearance, Appearance::Auto);
+    assert!(!has(&words(&mut s), b"At set times"));
+    // Leaving the screen closes the sheet.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::Back);
+    tap(&mut s, SOFT_RIGHT);
+    assert!(!has(&words(&mut s), b"At set times"));
+}
+
+#[test]
 fn a_pull_past_the_top_refreshes_and_a_scroll_does_not() {
     let mut s = weather(0);
     while s.next_ask().is_some() {

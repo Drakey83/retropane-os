@@ -386,7 +386,7 @@ impl Shell {
             && self.screen == Screen::Today
             && !self.bare
             && self.align.is_none()
-            && (self.fetched_at.is_some() || self.sky_forced || self.sky_test > 0)
+            && (self.kept_for.is_some() || self.sky_forced || self.sky_test > 0)
     }
 
     /// The test image's "Sky test" (the owner, 2026-11-01: "I would
@@ -496,7 +496,7 @@ impl Shell {
             "the bare screen"
         } else if self.align.is_some() {
             "aligning the screen"
-        } else if !(self.fetched_at.is_some() || self.sky_forced || self.sky_test > 0) {
+        } else if !(self.kept_for.is_some() || self.sky_forced || self.sky_test > 0) {
             "no forecast yet"
         } else {
             ""

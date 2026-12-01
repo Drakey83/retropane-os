@@ -227,6 +227,13 @@ it. Its first run found the lit switch segments' words (Appearance,
 Living sky, Clock) mirrored to near-black on the blue gel in the light
 look, 3.85:1: they stay light in both looks now, as the gel does.
 
+**L2 built (2026-12-01, the owner's pick of look sheet item 8, B):**
+Auto's schedule in a small sheet under the Appearance switch, By the sun
+(today's sunrise and sunset at the place shown) or At set times (7:00 AM
+to 7:00 PM until their control is drawn, R447); the switch's segments are
+each a tap target (Light and Dark set at once, Auto on already opens the
+sheet); the one day/night clock (L3) follows the choice.
+
 Votes: **L1** the role table plus the build check (recommended yes);
 **L2** Auto by sunrise and sunset at the home place as the default
 (recommended) or a fixed schedule; **L3** one day/night clock for mode,

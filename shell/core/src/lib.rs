@@ -286,9 +286,9 @@ const NO_LOOK_PREVIEW: LookPreview = 0;
 #[cfg(target_os = "none")]
 const NO_LOOK_PREVIEW: LookPreview = ();
 
-/// Look sheet item 8, A: a fourth segment, "Times", and its two rows.
-pub const LOOK_TIMES_SEGMENT: u8 = 1;
-/// Look sheet item 8, B: Auto's small sheet, "By the sun" or "At set times".
+/// Look sheet item 8, B: Auto's small sheet, "By the sun" or "At set times"
+/// (the owner's pick; A, a fourth segment, was not: its pictures stay in
+/// docs/reports/look-sheet-2026-12-01).
 pub const LOOK_TIMES_SHEET: u8 = 2;
 /// Look sheet item 9: an old forecast's time after the hero's place.
 pub const LOOK_AGE_LINE: u8 = 4;
@@ -638,6 +638,11 @@ pub enum Target {
     PlaceMenu,
     /// A place in that menu.
     PlaceItem(u8),
+    /// A segment of Weather settings' Appearance switch (Auto, Light,
+    /// Dark); Auto when it is on opens its schedule sheet.
+    Look(u8),
+    /// A choice in Auto's schedule sheet (0 by the sun, 1 at set times).
+    LookSheet(u8),
     /// The Weather header's alert: the alert in full.
     Alert,
     /// A reading that opens its chart ([`chart::Reading::ALL`]'s order).
@@ -1187,6 +1192,11 @@ pub struct Shell {
     /// When the forecast last came (ms), whether the dock ever answered,
     /// and whether the station's readings are in.
     fetched_at: Option<u32>,
+    /// When the forecast shown came (ms; from the card, its age by the
+    /// PC's clock): `fetched_at` is when one was last asked (the refresh
+    /// timer resets it whether or not an answer comes), so the header's
+    /// time, the hero's UPDATED line and P7's freshness read this.
+    came_at: Option<u32>,
     dock: bool,
     station_live: bool,
     /// The forecast kept on the card (R155): whose the forecast shown is
@@ -1196,6 +1206,12 @@ pub struct Shell {
     /// judged by a guessed clock), and the header of an answer for the
     /// image to keep.
     kept_for: Option<(rp_weather::settings::Provider, i32, i32)>,
+    /// Whether the hero last drew the forecast as old (look sheet item 9:
+    /// its "UPDATED" line), so the minute it turns old the hero redraws.
+    hero_old: bool,
+    /// Auto's schedule sheet open over Weather settings (look sheet item
+    /// 8, B, the owner's pick 2026-12-01).
+    look_sheet: bool,
     good_until: Option<u32>,
     utc_at_zero: Option<i64>,
     to_keep: Option<[u8; rp_weather::fcard::HEAD]>,
@@ -1377,9 +1393,12 @@ macro_rules! shell_start {
             look_preview: NO_LOOK_PREVIEW,
             sky_test: 0,
             fetched_at: None,
+            came_at: None,
             dock: false,
             station_live: false,
             kept_for: None,
+            hero_old: false,
+            look_sheet: false,
             good_until: None,
             utc_at_zero: None,
             to_keep: None,
@@ -1657,9 +1676,21 @@ impl Shell {
         })
     }
 
+    /// The forecast shown is older than the owner's refresh setting (3
+    /// hours with "pull to refresh"): the hero says when it came (look
+    /// sheet item 9, the owner's pick 2026-12-01). A stand-in has no age.
+    pub(crate) fn forecast_old(&self) -> bool {
+        let every = match u32::from(self.wset.refresh_minutes()) * 60_000 {
+            0 => 3 * 3600 * 1000,
+            e => e,
+        };
+        self.came_at
+            .is_some_and(|at| self.now.wrapping_sub(at) >= every)
+    }
+
     /// When the forecast was read, as a clock time ("sample" before any).
     pub(crate) fn read_at(&self) -> Line {
-        match self.fetched_at {
+        match self.came_at {
             None if self.wants(Ask::Forecast) => Line::new().push(b"updating"),
             None => Line::new().push(b"sample"),
             Some(at) => {
@@ -2064,6 +2095,8 @@ impl Shell {
             Target::Ok => OK_BOX,
             Target::PlaceMenu => weather_app::PLACE_BTN,
             Target::PlaceItem(i) => Self::place_item(i),
+            Target::Look(i) => self.look_segment(i),
+            Target::LookSheet(i) => self.look_choice(i),
             Target::Alert => self.alert_rect(),
             Target::Timeline => weather_app::TIMELINE,
             Target::Reading(i) => self.reading_rect(i),
@@ -2114,6 +2147,18 @@ impl Shell {
                 (0..self.wset.n_places)
                     .filter(|_| self.place_menu && self.screen == Screen::Weather)
                     .map(Target::PlaceItem),
+            )
+            .chain(
+                (0..2)
+                    .filter(|_| self.look_sheet && self.screen == Screen::WeatherSettings)
+                    .map(Target::LookSheet),
+            )
+            .chain(
+                (0..3)
+                    .filter(|_| {
+                        self.screen == Screen::WeatherSettings && self.appearance_row().is_some()
+                    })
+                    .map(Target::Look),
             )
             .chain((0..self.rows()).map(Target::Row))
             .chain((0..caps).map(Target::Cap))
@@ -2240,6 +2285,15 @@ impl Shell {
         let was_light = self.light();
         self.time = t;
         self.dirty(TITLE_CLOCK);
+        // The forecast turning old: the hero (and the Now page's card)
+        // gains its UPDATED line (look sheet item 9).
+        if self.forecast_old() != self.hero_old {
+            self.hero_old = !self.hero_old;
+            self.dirty(HERO);
+            if self.screen == Screen::Weather {
+                self.dirty(weather_app::PAGE);
+            }
+        }
         let _ = date_changed;
         self.reminders_tick();
         // Auto's change at sunrise or sunset: every screen in the other look.
@@ -2401,6 +2455,8 @@ impl Shell {
             Target::Tab(i) => self.set_tab(i),
             Target::Back => self.go_back(),
             Target::Row(i) => self.row_tapped(i),
+            Target::Look(i) => self.look_tapped(i),
+            Target::LookSheet(i) => self.look_chosen(i),
             Target::Cap(i) => self.cap_tapped(i),
             Target::Play => {
                 self.radar_play = !self.radar_play;
@@ -3566,6 +3622,17 @@ impl Shell {
                     self.gesture = Gesture::None;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
+                // Auto's schedule sheet the same way, and the tap that
+                // closes it does nothing else (it lies over the rows).
+                let t = if self.look_sheet
+                    && !matches!(t, Some(Target::LookSheet(_) | Target::Look(0)))
+                {
+                    self.look_sheet = false;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
                 self.set_pressed(t);
                 Action::Nothing
             }
@@ -3904,7 +3971,17 @@ impl Shell {
     #[must_use]
     pub fn night(&self) -> bool {
         let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
-        !(m >= self.wx.sun.0 && m < self.wx.sun.1)
+        // Auto's schedule (look sheet item 8, B): the sun at the place
+        // shown, or the set times.
+        let (light, dark) = if self.wset.set_times {
+            (
+                rp_weather::settings::LIGHT_FROM,
+                rp_weather::settings::DARK_FROM,
+            )
+        } else {
+            self.wx.sun
+        };
+        !(m >= light && m < dark)
     }
 
     /// The look on a frame just drawn: in the light look every neutral
@@ -3943,14 +4020,13 @@ impl Shell {
     }
 
     /// The look sheet's options drawn for the owner's mock-ups (host
-    /// builds only; nothing in a device image until he picks one):
-    /// [`LOOK_TIMES_SEGMENT`] and [`LOOK_TIMES_SHEET`] open Weather settings
-    /// with item 8's two layouts of the light-and-dark schedule;
-    /// [`LOOK_AGE_LINE`] puts item 9's age after the hero's place.
+    /// builds only; nothing in a device image): [`LOOK_TIMES_SHEET`] opens
+    /// Weather settings with Auto's schedule sheet up; [`LOOK_AGE_LINE`]
+    /// puts item 9's age under the hero's place whatever its age.
     #[cfg(not(target_os = "none"))]
     pub fn preview_look(&mut self, v: u8) {
         self.look_preview = v;
-        if v & (LOOK_TIMES_SEGMENT | LOOK_TIMES_SHEET) != 0 {
+        if v & LOOK_TIMES_SHEET != 0 {
             self.open(Screen::WeatherSettings);
         }
         self.dirty(Rect::new(0, 0, W, H));

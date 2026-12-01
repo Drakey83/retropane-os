@@ -661,6 +661,7 @@ impl Shell {
         if let Some(f) = f {
             self.set_forecast(f);
             self.fetched_at = Some(self.now);
+            self.came_at = Some(self.now);
             self.keep_answer(provider, body);
             // The alerts for the place, with each forecast.
             self.want(Ask::Alerts);
@@ -768,6 +769,7 @@ impl Shell {
         // Its age by the PC's clock; with a clock behind the file, or none,
         // it is shown but asked for again.
         self.fetched_at = None;
+        self.came_at = None;
         if let Some(utc) = self.utc_now()
             && utc >= h.at
         {
@@ -775,6 +777,7 @@ impl Shell {
                 .saturating_mul(1000)
                 .min(i64::from(u32::MAX / 2));
             self.fetched_at = Some(self.now.wrapping_sub(age_ms as u32));
+            self.came_at = self.fetched_at;
             if h.good_until > utc {
                 let left = (h.good_until - utc).min(HOLD_MAX_S) * 1000;
                 self.good_until = Some(self.now.wrapping_add(left as u32));
@@ -791,7 +794,7 @@ impl Shell {
         if self.kept_for != Some((self.provider_here(), p.lat, p.lon)) {
             return false;
         }
-        let Some(at) = self.fetched_at else {
+        let Some(at) = self.came_at else {
             return false;
         };
         let every = u32::from(self.wset.refresh_minutes()) * 60_000;
@@ -812,7 +815,7 @@ impl Shell {
             return;
         }
         let age = self
-            .fetched_at
+            .came_at
             .map_or(0, |at| self.now.wrapping_sub(at) / 60_000);
         self.push_log(b"forecast: the kept one is fresh, not asked (");
         self.push_log(Line::new().num(age as i32).as_bytes());

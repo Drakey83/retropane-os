@@ -963,7 +963,7 @@ impl Shell {
             SHADOW_DARK
         };
         let mut lx = x + 20;
-        let dot_y = if self.look_options() & super::LOOK_AGE_LINE != 0 {
+        let dot_y = if self.look_options() & super::LOOK_AGE_LINE != 0 || self.forecast_old() {
             y + 19
         } else {
             y + 25
@@ -981,7 +981,10 @@ impl Shell {
         } else {
             0
         };
-        let aged = self.look_options() & super::LOOK_AGE_LINE != 0;
+        // Look sheet item 9 (the owner's pick, 2026-12-01): an old
+        // forecast says when it came, on its own line under the place.
+        let preview_age = self.look_options() & super::LOOK_AGE_LINE != 0;
+        let aged = preview_age || self.forecast_old();
         let place_y = if aged { y + 28 } else { y + 34 };
         let head = super::upper(wx.place.as_str());
         let mut b = head.as_bytes();
@@ -1000,12 +1003,13 @@ impl Shell {
                 b" LIVE",
             );
         }
-        // Look sheet item 9 (a mock-up until the owner picks): an old
-        // forecast says when it came, on its own line under the place.
         if aged {
-            let a = Line::new()
-                .push(b"UPDATED ")
-                .push(self.region.time(15, 40, true).as_bytes());
+            let at = if preview_age {
+                self.region.time(15, 40, true)
+            } else {
+                self.read_at()
+            };
+            let a = Line::new().push(b"UPDATED ").push(at.as_bytes());
             Self::shadowed(f, sh, x + 20, y + 45, label, DIM, a.as_bytes());
         }
         let temp = live.and_then(|n| n.temp).unwrap_or(wx.now.temp);

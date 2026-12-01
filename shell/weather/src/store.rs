@@ -56,8 +56,10 @@ pub fn encode(s: &Settings) -> [u8; LEN] {
     r[12] = s.refresh;
     r[13] = s.pack;
     // Byte 14 held the radar's own map choice until 2026-11-06 (the owner:
-    // the map follows the appearance); written 0, read as nothing.
-    r[14] = 0;
+    // the map follows the appearance), written 0 since; from 2026-12-01
+    // Auto's schedule, 1 at set times (a record from before reads as by
+    // the sun, an image from before ignores it: no new version or length).
+    r[14] = u8::from(s.set_times);
     // The living sky's off in the appearance byte's top bit (a record
     // from before it reads as on, no new version or length).
     r[15] = s.appearance as u8 | if s.living_sky { 0 } else { SKY_OFF };
@@ -122,6 +124,7 @@ pub fn decode(r: &[u8], key: crate::settings::Secret) -> Settings {
             _ => Appearance::Auto,
         },
         living_sky: r[15] & SKY_OFF == 0,
+        set_times: r[14] == 1,
         tempest_key: key,
         ..Settings::DEFAULT
     };
@@ -199,6 +202,7 @@ mod tests {
         s.refresh = 1;
         s.appearance = Appearance::Light;
         s.living_sky = false;
+        s.set_times = true;
         s.tempest_key = Secret::new(b"secret-token-1234").unwrap();
         s
     }
@@ -213,9 +217,28 @@ mod tests {
             (b.provider, b.station, b.refresh, b.pack)
         );
         assert_eq!(
-            (a.appearance, a.living_sky, a.places),
-            (b.appearance, b.living_sky, b.places)
+            (a.appearance, a.living_sky, a.set_times, a.places),
+            (b.appearance, b.living_sky, b.set_times, b.places)
         );
+    }
+
+    #[test]
+    fn auto_at_set_times_rides_byte_14_and_old_records_read_by_the_sun() {
+        let s = sample();
+        let r = encode(&s);
+        assert_eq!(r[14], 1);
+        assert!(decode(&r, Secret::NONE).set_times);
+        // A record from before (byte 14 written 0): by the sun.
+        let mut old = r;
+        old[14] = 0;
+        let crc = crc32(&old[..LEN - 4]);
+        old[LEN - 4..].copy_from_slice(&crc.to_le_bytes());
+        assert!(!decode(&old, Secret::NONE).set_times);
+        // Any other value (damage that kept the CRC right): not set times.
+        old[14] = 7;
+        let crc = crc32(&old[..LEN - 4]);
+        old[LEN - 4..].copy_from_slice(&crc.to_le_bytes());
+        assert!(!decode(&old, Secret::NONE).set_times);
     }
 
     #[test]

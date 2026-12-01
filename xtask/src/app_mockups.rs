@@ -854,11 +854,6 @@ fn base() -> Vec<Mock> {
         // The owner's look sheet of 2026-12-01, items 8 and 9: each option
         // drawn by the shell's own code (`Shell::preview_look`, host only).
         Mock {
-            name: "look8-a-times-segment",
-            what: "Look sheet item 8, A: Appearance gains a fourth segment, Times, and two rows under it (Light from, Dark from)",
-            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_SEGMENT)),
-        },
-        Mock {
             name: "look8-b-auto-sheet",
             what: "Look sheet item 8, B: Appearance as it is; Auto opens a small sheet, By the sun (today's times) or At set times",
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_SHEET)),

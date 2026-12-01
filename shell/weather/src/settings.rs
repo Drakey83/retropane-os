@@ -134,6 +134,13 @@ pub const SEATTLE: Place = Place {
     lon: -122_332,
 };
 
+/// Auto at set times: the light look from 7:00 AM, the dark from 7:00 PM
+/// (minutes of the day). Fixed until their control is drawn and picked
+/// (the owner's next look sheet); then they join the settings record.
+pub const LIGHT_FROM: u16 = 7 * 60;
+/// See [`LIGHT_FROM`].
+pub const DARK_FROM: u16 = 19 * 60;
+
 /// Where the forecast comes from (T3; R125 checks each one's terms before
 /// the sources ADR).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -377,6 +384,10 @@ pub struct Settings {
     /// The living sky behind the weather card (the owner, 2026-11-01: "a
     /// way to turn it off if you dont like it or want to save power").
     pub living_sky: bool,
+    /// Auto's schedule (look sheet item 8, B, the owner's pick 2026-12-01):
+    /// by the sun at the place shown (false), or at set times (true,
+    /// [`LIGHT_FROM`] to [`DARK_FROM`]).
+    pub set_times: bool,
     /// The Tempest station's key (never stored: R130).
     pub tempest_key: Secret,
 }
@@ -410,6 +421,7 @@ impl Settings {
         // way better then the ink map".
         appearance: Appearance::Auto,
         living_sky: true,
+        set_times: false,
         tempest_key: Secret::NONE,
     };
 
