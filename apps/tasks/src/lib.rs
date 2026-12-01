@@ -2120,6 +2120,12 @@ impl Program for Tasks {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        // A repeat waiting for its typed phrase (the sheet's Typed...) is
+        // dropped once the keyboard is put away without it: the next line
+        // typed is a new task again, not that task's repeat.
+        if !self.typing {
+            self.repeat_for = None;
+        }
         // The time pad takes everything while it is up.
         if let Some((id, mut pad)) = self.pad {
             use rp_app::timepad::Answer;

@@ -1208,4 +1208,17 @@ fn a_made_task_takes_a_repeat_from_its_row() {
     assert_eq!(all.len(), 1, "no task added by the typed repeat");
     let rule = Rule::unpack(all[0].4.expect("a repeat"), 19_723).unwrap();
     assert_eq!((rule.every, rule.n), (Every::Week, 2));
+    // Typed... then Back: the keyboard put away, the next line is a task.
+    open_sheet(&mut t);
+    let r = t.repeat_rows[REPEAT_CHOICES - 1];
+    tap(&mut t, &cx, r);
+    t.event(Event::Key(Key::SoftLeft), &cx);
+    t.revealed = None;
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"buy stamps");
+    assert_eq!(
+        tasks(pim).len(),
+        2,
+        "the line after a cancelled Typed... adds a task"
+    );
 }
