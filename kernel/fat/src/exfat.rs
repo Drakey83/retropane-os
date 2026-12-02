@@ -49,6 +49,13 @@ const NO_FAT_CHAIN: u8 = 0x02;
 const VOLUME_DIRTY: u8 = 0x02;
 /// Directory entries per sector.
 const SLOTS: usize = SECTOR / ENTRY;
+/// An unused entry that doesn't end the directory: a deleted file entry
+/// with nothing in it (what a delete leaves, in-use bit clear).
+const UNUSED_ENTRY: [u8; ENTRY] = {
+    let mut e = [0; ENTRY];
+    e[0] = T_FILE & 0x7F;
+    e
+};
 /// A file entry set: the file entry, the stream extension, up to 17 name
 /// entries (255 characters).
 const MAX_SECONDARY: usize = 18;
@@ -1559,7 +1566,20 @@ impl<D: BlockDevice> ExVolume<D> {
             self.write_entries(lba, slot, set)?;
             return Ok(u64::from(lba) << 4 | slot as u64);
         }
-        let (lba, nth, slot) = end.ok_or(Error::NoRoom)?;
+        let (mut lba, mut nth, mut slot) = end.ok_or(Error::NoRoom)?;
+        // Never a file entry in its sector's last slot (quality audit C85):
+        // there its stream entry would start the next sector, and the set
+        // could only change by being moved (a folder couldn't grow in
+        // place). The end slot becomes an unused entry instead, written
+        // last: until then it ends the directory and hides the set behind
+        // it, so that one write is the set's commit, as the file entry's
+        // sector is otherwise.
+        let skipped = (slot == SLOTS - 1).then_some(lba);
+        if skipped.is_some() {
+            nth += 1;
+            lba = self.dir_sector(dir, nth)?.ok_or(Error::NoRoom)?;
+            slot = 0;
+        }
         // Every sector it needs must exist before anything is written.
         let spill = (slot + count).div_ceil(SLOTS) as u32;
         let mut sectors = [0u32; KEEP];
@@ -1573,6 +1593,9 @@ impl<D: BlockDevice> ExVolume<D> {
             self.write_entries(sectors[k as usize], 0, &set[from..to])?;
         }
         self.write_entries(lba, slot, &set[..(SLOTS - slot).min(count)])?;
+        if let Some(end) = skipped {
+            self.write_entries(end, SLOTS - 1, &[UNUSED_ENTRY])?;
+        }
         Ok(u64::from(lba) << 4 | slot as u64)
     }
 
@@ -2343,16 +2366,48 @@ mod tests {
         consistent(&mut v);
     }
 
-    /// Sets whose file entry ends a sector take the add-then-delete path,
-    /// and sets created across sectors at the end of the directory.
+    /// Moves `name`'s set (at a sector's slot 0) back one slot, so its file
+    /// entry ends the sector before: the layout another writer (Windows,
+    /// a camera) may leave, which ours never makes (quality audit C85).
+    fn vendor_edge_set(v: &mut ExVolume<Mem>, name: &str) {
+        let root = v.root();
+        let (_, at) = v.find_set(root, name).unwrap();
+        assert_eq!(at.slot, 0);
+        let prev = v.dir_sector(root, at.nth - 1).unwrap().unwrap();
+        let n = at.count;
+        v.write_entries(prev, SLOTS - 1, &at.set[..1]).unwrap();
+        v.write_entries(at.lba, 0, &at.set[1..n]).unwrap();
+        v.write_entries(at.lba, n - 1, &[[0; ENTRY]]).unwrap();
+        let (_, at) = v.find_set(root, name).unwrap();
+        assert_eq!(at.slot, SLOTS - 1);
+    }
+
+    /// No set of ours starts in a sector's last slot.
+    fn no_set_ends_a_sector(v: &mut ExVolume<Mem>) {
+        let root = v.root();
+        let mut bad = Vec::new();
+        v.walk_dir(root, &mut |n, _, at| {
+            if at.slot == SLOTS - 1 {
+                bad.push(String::from_utf8_lossy(n).into_owned());
+            }
+            false
+        })
+        .unwrap();
+        assert!(bad.is_empty(), "file entries in a last slot: {bad:?}");
+    }
+
+    /// A new set never starts in a sector's last slot (that slot becomes an
+    /// unused entry); one another writer left there takes the
+    /// add-then-delete path; sets are created across sectors at the end.
     #[test]
     fn sets_across_sector_boundaries() {
         let (img, _, _) = image();
         let mut v = ExVolume::mount(Mem(img), PARTITION_START).unwrap();
         let mut scratch = vec![0u8; 4096];
         // Root: bitmap, up-case, then sets of 3, 5, 3 entries: slot 13 next.
-        // Six 3-entry files fill 13..30; the next set's file entry is at 31
-        // (the last slot of the second sector) and spills into the third.
+        // Six 3-entry files fill 13..30; slot 31 is the last of the second
+        // sector, so the next set starts the third and 31 holds an unused
+        // entry (C85).
         for i in 0..6 {
             v.put(&format!("f{i}"), &[i as u8; 10], &mut scratch)
                 .unwrap();
@@ -2361,8 +2416,17 @@ mod tests {
         v.put(edge, b"first", &mut scratch).unwrap();
         let root = v.root();
         let (_, at) = v.find_set(root, edge).unwrap();
-        assert_eq!((at.nth, at.slot), (1, 15));
+        assert_eq!((at.nth, at.slot), (2, 0));
+        let second = v.dir_sector(root, 1).unwrap().unwrap();
+        v.dev.read_blocks(second, &mut v.buf).unwrap();
+        assert_eq!(v.buf[(SLOTS - 1) * ENTRY], T_FILE & 0x7F);
+        no_set_ends_a_sector(&mut v);
+        assert_eq!(read_all(&mut v, edge, 512), b"first");
+        // Another writer's set at slot 31: rewritten elsewhere, not in place.
+        vendor_edge_set(&mut v, edge);
+        assert_eq!(read_all(&mut v, edge, 512), b"first");
         v.put(edge, b"second", &mut scratch).unwrap();
+        no_set_ends_a_sector(&mut v);
         assert_eq!(read_all(&mut v, edge, 512), b"second");
         let mut seen = 0;
         v.for_each_root(|n, _| seen += usize::from(n == edge.as_bytes()))
@@ -2383,12 +2447,16 @@ mod tests {
         let mut scratch = vec![0u8; 2048];
         let new = pattern(12_000, 11);
         let edge = "a name long enough for two name entries";
-        // A card where the edge-case set already exists.
+        // A card whose directory's next free slot ends a sector (a create
+        // there skips it, C85), and one where another writer's set already
+        // starts in that slot.
         let mut prep = ExVolume::mount(Mem(img.clone()), PARTITION_START).unwrap();
         for i in 0..6 {
             prep.put(&format!("f{i}"), &[1; 10], &mut scratch).unwrap();
         }
+        let six_img = prep.dev.data.clone();
         prep.put(edge, b"old", &mut scratch).unwrap();
+        vendor_edge_set(&mut prep, edge);
         let edge_img = prep.into_inner().data;
         // Fragmented: every other free cluster taken.
         let mut frag = ExVolume::mount(Mem(img.clone()), PARTITION_START).unwrap();
@@ -2401,9 +2469,10 @@ mod tests {
         let frag_img = frag.into_inner().data;
         // (card, file put, its old contents if it existed)
         type Case<'a> = (&'a Vec<u8>, &'a str, Option<&'a [u8]>);
-        let cases: [Case<'_>; 4] = [
+        let cases: [Case<'_>; 5] = [
             (&img, "retropane.bin", Some(&a)),
             (&img, "brand new.bin", None),
+            (&six_img, edge, None),
             (&edge_img, edge, Some(b"old")),
             (&frag_img, "retropane.bin", Some(&a)),
         ];
