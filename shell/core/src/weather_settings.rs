@@ -47,6 +47,19 @@ pub(crate) const MATCHES_SHOWN: u8 = 4;
 /// How long typing must pause before the search goes (ms).
 pub(crate) const SEARCH_PAUSE_MS: u32 = 600;
 
+/// The set-time picker's Done key (after the hours, quarters and halves).
+pub(crate) const PICK_DONE: u8 = 18;
+
+/// Auto's set-time picker open (R447, the owner's pick of look sheet item
+/// 11, A): which time, and its draft until Done.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct TimePick {
+    /// The dark look's time (else the light's).
+    pub(crate) dark: bool,
+    /// The draft, minutes of the day on a quarter hour.
+    pub(crate) at: u16,
+}
+
 /// What a row of the screen up is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Item {
@@ -247,6 +260,7 @@ impl Shell {
         self.screen = s;
         self.place_menu = false;
         self.look_sheet = false;
+        self.time_pick = None;
         self.chart = None;
         self.pressed = None;
         self.anim = None;
@@ -270,6 +284,14 @@ impl Shell {
     /// One screen back: a screen below the app to the one above it, the
     /// app to the Today screen.
     pub(crate) fn go_back(&mut self) {
+        // Auto's sheet or the set-time picker open: back closes it (the
+        // picker's draft dropped), the screen stays.
+        if self.look_sheet || self.time_pick.is_some() {
+            self.look_sheet = false;
+            self.time_pick = None;
+            self.dirty(Rect::new(0, 0, W, H));
+            return;
+        }
         match self.screen {
             Screen::AddPlace if self.wset.n_places > 2 => self.open(Screen::WeatherPlaces),
             Screen::WeatherPlaces | Screen::AddPlace | Screen::WeatherFrom => {
@@ -831,8 +853,14 @@ impl Shell {
             .map(|row| Rect::new(row.x + 96, row.y + row.h + 2, row.w - 96, 2 * CARD_H + 12))
     }
 
-    /// Where the sheet's choice `i` is (0 by the sun, 1 at set times).
+    /// Where the sheet's choice `i` is (0 by the sun, 1 at set times, 2
+    /// and 3 the set times' keys on it).
     pub(crate) fn look_choice(&self, i: u8) -> Rect {
+        if i >= 2 {
+            // The set times' keys on the At set times card (R447).
+            let c = self.look_choice(1);
+            return Rect::new(c.x + 94 + u16::from(i - 2) * 144, c.y + 28, 96, 22);
+        }
         self.look_sheet_rect().map_or(Rect::new(0, 0, 0, 0), |r| {
             Rect::new(
                 r.x + 4,
@@ -858,21 +886,40 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
-    /// A choice in Auto's schedule sheet: by the sun or at set times; the
-    /// sheet closes, and the look follows at once if the clock says so.
+    /// A choice in Auto's schedule sheet: by the sun or at set times (the
+    /// sheet closes, and the look follows at once if the clock says so),
+    /// or one of the set times (2 light, 3 dark), which opens the picker
+    /// in the sheet's place (R447).
     pub(crate) fn look_chosen(&mut self, i: u8) {
         self.look_sheet = false;
-        let times = i == 1;
-        if times != self.wset.set_times {
-            self.wset.set_times = times;
-            self.settings_changed(false);
+        if i >= 2 {
+            let dark = i == 3;
+            let at = if dark {
+                self.wset.dark_from
+            } else {
+                self.wset.light_from
+            };
+            self.time_pick = Some(TimePick {
+                dark,
+                at: at / 15 * 15,
+            });
+            if self.focus.is_some() {
+                self.focus = Some(Target::TimePick(PICK_DONE));
+            }
+        } else {
+            let times = i == 1;
+            if times != self.wset.set_times {
+                self.wset.set_times = times;
+                self.settings_changed(false);
+            }
         }
         self.dirty(Rect::new(0, 0, W, H));
     }
 
     /// Auto's schedule sheet (look sheet item 8, B, the owner's pick
     /// 2026-12-01): how Auto changes the look, by the sun at the place
-    /// shown (today's times) or at set times.
+    /// shown (today's times) or at set times, each set time a key that
+    /// opens the picker (R447).
     fn look_times_sheet(&self, f: &mut Frame) {
         let Some(r) = self.look_sheet_rect() else {
             return;
@@ -886,16 +933,7 @@ impl Shell {
             .push(rise.as_bytes())
             .push(b", dark ")
             .push(set.as_bytes());
-        let (seven, nineteen) = (
-            at(rp_weather::settings::LIGHT_FROM),
-            at(rp_weather::settings::DARK_FROM),
-        );
-        let set_times = Line::new()
-            .push(b"Light ")
-            .push(seven.as_bytes())
-            .push(b", dark ")
-            .push(nineteen.as_bytes());
-        for (i, (name, note)) in [(b"By the sun" as &[u8], sun), (b"At set times", set_times)]
+        for (i, name) in [b"By the sun" as &[u8], b"At set times"]
             .into_iter()
             .enumerate()
         {
@@ -913,126 +951,148 @@ impl Shell {
                 if on { b"(*)" } else { b"( )" },
             );
             f.text(c.x + 48, c.y + 22, ui, TEXT, name);
-            f.text(c.x + 48, c.y + 44, label, DIM, note.as_bytes());
+            if i == 0 {
+                f.text(c.x + 48, c.y + 44, label, DIM, sun.as_bytes());
+            } else {
+                // The set times as keys, each opening the picker.
+                f.text(c.x + 48, c.y + 44, label, DIM, b"Light");
+                f.text(c.x + 200, c.y + 44, label, DIM, b"dark");
+                for (k, m) in [(2u8, self.wset.light_from), (3, self.wset.dark_from)] {
+                    let t = Target::LookSheet(k);
+                    let kr = self.look_choice(k);
+                    self.segment(f, kr, false);
+                    self.press_under(f, t);
+                    centre_in(f, kr, label, TEXT, at(m).as_bytes());
+                    self.decorate(f, t);
+                }
+            }
             self.decorate(f, Target::LookSheet(i as u8));
         }
     }
 
-    /// R447's two ways to change Auto's set times, drawn for the owner's
-    /// next look sheet (host builds only; nothing in a device image).
-    /// Whether one was drawn.
-    #[cfg(not(target_os = "none"))]
-    fn look_times_mock(&self, f: &mut Frame) -> bool {
-        let opts = self.look_options();
-        let Some(row) = self.appearance_rect() else {
-            return false;
+    /// The set-time picker's panel, in Auto's sheet's place (R447).
+    fn time_pick_rect(&self) -> Option<Rect> {
+        self.appearance_rect()
+            .map(|row| Rect::new(row.x, row.y + row.h + 2, row.w, 154))
+    }
+
+    /// Where the picker's key `i` is: the twelve hours (0-11), the quarter
+    /// hours (12-15), the day's halves (16 AM, 17 PM), Done
+    /// ([`PICK_DONE`]).
+    pub(crate) fn time_pick_key(&self, i: u8) -> Rect {
+        let Some(r) = self.time_pick_rect() else {
+            return Rect::new(0, 0, 0, 0);
+        };
+        if i >= PICK_DONE {
+            return Rect::new(r.x + r.w - 82, r.y + 6, 72, 26);
+        }
+        let kw = (r.w - 24 - 5 * 6) / 6;
+        let (col, y) = if i < 12 {
+            (u16::from(i % 6), r.y + 40 + u16::from(i / 6) * 34)
+        } else {
+            (u16::from(i - 12), r.y + 40 + 2 * 34 + 6)
+        };
+        Rect::new(r.x + 12 + col * (kw + 6), y, kw, 28)
+    }
+
+    /// A picker key tapped: the draft moves to that hour, quarter or half
+    /// of the day; Done keeps it (Auto at set times from then on) and
+    /// closes the picker.
+    pub(crate) fn time_pick_tapped(&mut self, i: u8) {
+        let Some(mut p) = self.time_pick else {
+            return;
+        };
+        let (hour, minute) = (p.at / 60, p.at % 60);
+        let half = hour / 12;
+        match i {
+            0..12 => {
+                let k = u16::from(i);
+                let h = if self.region.clock12 { (k + 1) % 12 } else { k };
+                p.at = (half * 12 + h) * 60 + minute;
+            }
+            12..16 => p.at = hour * 60 + u16::from(i - 12) * 15,
+            16 | 17 => p.at = (hour % 12 + u16::from(i - 16) * 12) * 60 + minute,
+            _ => {
+                self.time_pick = None;
+                if p.dark {
+                    self.wset.dark_from = p.at;
+                } else {
+                    self.wset.light_from = p.at;
+                }
+                self.wset.set_times = true;
+                self.settings_changed(false);
+                if self.focus.is_some() {
+                    self.focus = Some(Target::Look(0));
+                }
+                self.dirty(Rect::new(0, 0, W, H));
+                return;
+            }
+        }
+        self.time_pick = Some(p);
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The set-time picker (R447, the owner's pick of look sheet item 11,
+    /// A): the time named with its draft, Done, twelve hour keys, the
+    /// quarter hours and the day's halves, the draft's keys lit. On a
+    /// 24-hour clock the same keys read 0-11 or 12-23 and the halves
+    /// 00-11 and 12-23, so the panel is the same in both.
+    fn time_pick_scene(&self, f: &mut Frame, p: TimePick) {
+        let Some(r) = self.time_pick_rect() else {
+            return;
         };
         let (ui, label) = (self.fonts.ui, self.fonts.label);
-        let key = |f: &mut Frame, r: Rect, lit: bool, text: &[u8]| {
-            self.segment(f, r, lit);
-            centre_in(f, r, label, if lit { ON_TEXT } else { TEXT }, text);
-        };
-        let at = |m: u16| self.region.time((m / 60) as u8, (m % 60) as u8, true);
-        if opts & super::LOOK_TIMES_PICKER != 0 {
-            // A: a time row (here Dark from) opens a picker in the sheet's
-            // place: twelve hour keys, the quarter hours, AM / PM, Done.
-            let r = Rect::new(row.x, row.y + row.h + 2, row.w, 154);
-            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
-            f.text(r.x + 12, r.y + 24, ui, TEXT, b"Dark from");
-            f.text(
-                r.x + 120,
-                r.y + 24,
-                ui,
-                FOCUS,
-                at(rp_weather::settings::DARK_FROM).as_bytes(),
-            );
-            key(f, Rect::new(r.x + r.w - 82, r.y + 6, 72, 26), true, b"Done");
-            let hour = (rp_weather::settings::DARK_FROM / 60) as u8;
-            let shown = if hour.is_multiple_of(12) {
-                12
-            } else {
-                hour % 12
+        self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+        let name: &[u8] = if p.dark { b"Dark from" } else { b"Light from" };
+        f.text(r.x + 12, r.y + 24, ui, TEXT, name);
+        let draft = self.region.time((p.at / 60) as u8, (p.at % 60) as u8, true);
+        f.text(r.x + 132, r.y + 24, ui, FOCUS, draft.as_bytes());
+        let (hour, minute) = (p.at / 60, p.at % 60);
+        let c12 = self.region.clock12;
+        for i in 0..=PICK_DONE {
+            let t = Target::TimePick(i);
+            let k = self.time_pick_key(i);
+            let mut b = [0u8; 3];
+            let (lit, text): (bool, &[u8]) = match i {
+                0..12 => {
+                    let n = if c12 {
+                        u16::from(i) + 1
+                    } else {
+                        hour / 12 * 12 + u16::from(i)
+                    };
+                    let len = if n >= 10 {
+                        b[0] = b'0' + (n / 10) as u8;
+                        b[1] = b'0' + (n % 10) as u8;
+                        2
+                    } else {
+                        b[0] = b'0' + n as u8;
+                        1
+                    };
+                    let lit = if c12 { n % 12 == hour % 12 } else { n == hour };
+                    (lit, &b[..len])
+                }
+                12..16 => {
+                    let q = u16::from(i - 12) * 15;
+                    b = [b':', b'0' + (q / 10) as u8, b'0' + (q % 10) as u8];
+                    (q == minute, &b)
+                }
+                16 | 17 => {
+                    let pm = i == 17;
+                    let text: &[u8] = match (c12, pm) {
+                        (true, false) => b"AM",
+                        (true, true) => b"PM",
+                        (false, false) => b"00-11",
+                        (false, true) => b"12-23",
+                    };
+                    ((hour >= 12) == pm, text)
+                }
+                _ => (true, b"Done"),
             };
-            let kw = (r.w - 24 - 5 * 6) / 6;
-            for h in 1..=12u8 {
-                let i = u16::from(h - 1);
-                let k = Rect::new(
-                    r.x + 12 + (i % 6) * (kw + 6),
-                    r.y + 40 + (i / 6) * 34,
-                    kw,
-                    28,
-                );
-                let mut b = [0u8; 2];
-                let t: &[u8] = if h >= 10 {
-                    b = [b'1', b'0' + h - 10];
-                    &b
-                } else {
-                    b[0] = b'0' + h;
-                    &b[..1]
-                };
-                key(f, k, h == shown, t);
-            }
-            let minute = rp_weather::settings::DARK_FROM % 60;
-            let y = r.y + 40 + 2 * 34 + 6;
-            let mw = (r.w - 24 - 5 * 6) / 6;
-            for (i, (m, t)) in [
-                (0u16, b":00" as &[u8]),
-                (15, b":15"),
-                (30, b":30"),
-                (45, b":45"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let k = Rect::new(r.x + 12 + i as u16 * (mw + 6), y, mw, 28);
-                key(f, k, m == minute, t);
-            }
-            let pm = rp_weather::settings::DARK_FROM >= 12 * 60;
-            for (i, (t, lit)) in [(b"AM" as &[u8], !pm), (b"PM", pm)].into_iter().enumerate() {
-                let k = Rect::new(r.x + 12 + (4 + i as u16) * (mw + 6), y, mw, 28);
-                key(f, k, lit, t);
-            }
-            return true;
+            self.segment(f, k, lit);
+            self.press_under(f, t);
+            centre_in(f, k, label, if lit { ON_TEXT } else { TEXT }, text);
+            self.decorate(f, t);
         }
-        if opts & super::LOOK_TIMES_STEPS != 0 {
-            // B: Auto's sheet, At set times chosen: its card holds the two
-            // times, each between a step back and a step on of 15 minutes.
-            let sheet = self.look_sheet_rect().unwrap_or(row);
-            let r = Rect::new(sheet.x, sheet.y, sheet.w, 4 + CARD_H + 4 + 100 + 4);
-            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
-            let sun = Rect::new(r.x + 4, r.y + 4, r.w - 8, CARD_H);
-            f.text(sun.x + 10, sun.y + 22, ui, DIM, b"( )");
-            f.text(sun.x + 48, sun.y + 22, ui, TEXT, b"By the sun");
-            let (rise, set) = (at(self.wx.sun.0), at(self.wx.sun.1));
-            let note = Line::new()
-                .push(b"Light ")
-                .push(rise.as_bytes())
-                .push(b", dark ")
-                .push(set.as_bytes());
-            f.text(sun.x + 48, sun.y + 44, label, DIM, note.as_bytes());
-            let c = Rect::new(r.x + 4, sun.y + CARD_H + 4, r.w - 8, 100);
-            f.push(Cmd::Outline { r: c, color: FOCUS });
-            f.text(c.x + 10, c.y + 22, ui, FOCUS, b"(*)");
-            f.text(c.x + 48, c.y + 22, ui, TEXT, b"At set times");
-            for (i, (name, m)) in [
-                (b"Light from" as &[u8], rp_weather::settings::LIGHT_FROM),
-                (b"Dark from", rp_weather::settings::DARK_FROM),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = c.y + 32 + i as u16 * 34;
-                f.text(c.x + 48, y + 20, label, DIM, name);
-                let back = Rect::new(c.x + c.w - 186, y + 2, 36, 28);
-                let on = Rect::new(c.x + c.w - 46, y + 2, 36, 28);
-                key(f, back, false, b"<");
-                key(f, on, false, b">");
-                let mid = Rect::new(back.x + back.w, y + 2, on.x - back.x - back.w, 28);
-                centre_in(f, mid, ui, TEXT, at(m).as_bytes());
-            }
-            return true;
-        }
-        false
     }
 
     /// T1, the places list, T3.
@@ -1045,12 +1105,9 @@ impl Shell {
         };
         self.sub_header(f, title);
         self.rows_scene(f);
-        // R447's mock-ups for the next look sheet: host builds only.
-        #[cfg(not(target_os = "none"))]
-        let mocked = self.look_times_mock(f);
-        #[cfg(target_os = "none")]
-        let mocked = false;
-        if !mocked && (self.look_sheet || self.look_options() & super::LOOK_TIMES_SHEET != 0) {
+        if let Some(p) = self.time_pick {
+            self.time_pick_scene(f, p);
+        } else if self.look_sheet || self.look_options() & super::LOOK_TIMES_SHEET != 0 {
             self.look_times_sheet(f);
         }
         if self.screen == Screen::WeatherPlaces && !self.removing {

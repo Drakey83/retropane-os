@@ -181,3 +181,20 @@ with its Light | Dark switch, built as picked (R448; emu-today and
 emu-apps pass). Both branches moved 74fe70e9 -> 47a27a68, fast-forwards,
 never forced; `main` untouched; `cargo xtask ci` passed clean on exactly
 47a27a68.
+
+## Look sheet item 11 and its pick (2026-12-01, night)
+
+Drawn (1ea396e1, R447): two ways to change Auto's set times, A a picker
+and B steps of 15 minutes, light and dark; R442 closed (L1-L4 and the
+shade's toggle built, L5 with the Windows Mobile layer). The owner: "A,
+the picker". Built the same day: the set times as keys on Auto's sheet,
+the picker in its place (a draft kept only by Done; one panel for both
+clocks), the settings record's version 3 (versions 2 and 1 still read,
+the dock taking both lengths), the day/night rule for either order.
+rp-today's budget 944 -> 952 KiB (Claude's call: 971,448 B measured; the
+picker out of line was tried first and was 524 B worse). Host tests
+(rp-shell 148, rp-weather 51), clippy and fmt pass; on the pinned
+emulator (rp-v0.35.3) emu-today-look (0 wrong, worst moving 11.8 ms,
+worst whole-screen change 43.6 ms) and emu-apps pass; emu-today passed
+on its second run, its first having one whole-screen change at 45,116 us
+against the 45,000 allowed (R450). Not pushed yet.

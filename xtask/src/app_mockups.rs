@@ -875,15 +875,17 @@ fn base() -> Vec<Mock> {
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE)),
         },
         // The next look sheet, item 11 (R447): changing Auto's set times.
+        // (B, steps of 15 minutes, was not picked: its pictures stay in
+        // docs/reports/look-sheet-2026-12-01.)
         Mock {
             name: "look11-a-time-picker",
-            what: "Look sheet item 11, A: a set time tapped opens a picker in the sheet's place: hour keys, the quarter hours, AM / PM, Done",
+            what: "Look sheet item 11, A (picked, built): a set time tapped opens the picker in the sheet's place: hour keys, the quarter hours, AM / PM, Done",
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_PICKER)),
         },
         Mock {
-            name: "look11-b-time-steps",
-            what: "Look sheet item 11, B: Auto's sheet with At set times chosen, each time between a step back and on of 15 minutes",
-            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_STEPS)),
+            name: "look11-sheet-time-keys",
+            what: "Look sheet item 11, A as built: Auto's sheet, the set times as keys on its At set times card",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_SHEET)),
         },
         // The reminder banner (docs/design/notifications.md).
         Mock {

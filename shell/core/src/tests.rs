@@ -1104,7 +1104,7 @@ fn settings_rows_change_what_every_screen_shows_and_are_kept() {
         s.net_answer(false, b"");
     }
     let q = q.expect("a save");
-    assert_eq!(q.line(), b"RPNET SAVE 825\n");
+    assert_eq!(q.line(), b"RPNET SAVE 827\n");
     let back = rp_weather::store::decode(
         &q.body.expect("the record"),
         rp_weather::settings::Secret::NONE,
@@ -1561,6 +1561,89 @@ fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
     tap_t(&mut s, Target::Back);
     tap(&mut s, SOFT_RIGHT);
     assert!(!has(&words(&mut s), b"At set times"));
+}
+
+#[test]
+fn autos_set_times_change_in_the_picker_and_a_draft_is_kept_only_by_done() {
+    // R447, the owner's pick of look sheet item 11, A.
+    let mut s = weather(0);
+    tap(&mut s, SOFT_RIGHT);
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    let night = |s: &mut Shell, h: u8, m: u8| {
+        s.set_time(Time {
+            hour: h,
+            minute: m,
+            ..s.time
+        });
+        s.night()
+    };
+    // The sheet shows both set times as keys; Dark's opens the picker on
+    // its time, nothing chosen yet.
+    tap_t(&mut s, Target::Look(0));
+    let w = words(&mut s);
+    assert!(has(&w, b"7:00 AM") && has(&w, b"7:00 PM"));
+    tap_t(&mut s, Target::LookSheet(3));
+    assert!(!s.wset.set_times);
+    assert!(has(&words(&mut s), b"Dark from"));
+    // 10 (key 9), :15, AM then PM: the draft follows, nothing saved.
+    let saves = s.wants(Ask::Save);
+    for k in [9, 13, 16] {
+        tap_t(&mut s, Target::TimePick(k));
+    }
+    assert!(has(&words(&mut s), b"10:15 AM"));
+    tap_t(&mut s, Target::TimePick(17));
+    assert!(has(&words(&mut s), b"10:15 PM"));
+    assert_eq!(s.wset.dark_from, 19 * 60);
+    assert_eq!(s.wants(Ask::Save), saves);
+    // Done: kept, Auto at set times, saved, the picker closed.
+    tap_t(&mut s, Target::TimePick(weather_settings::PICK_DONE));
+    assert_eq!(s.wset.dark_from, 22 * 60 + 15);
+    assert!(s.wset.set_times && s.wants(Ask::Save));
+    assert!(!has(&words(&mut s), b"Dark from"));
+    // The one day/night clock follows it.
+    assert!(!night(&mut s, 22, 14));
+    assert!(night(&mut s, 22, 15));
+    assert!(!night(&mut s, 7, 0));
+    // And the record keeps it.
+    let back = rp_weather::store::decode(
+        &rp_weather::store::encode(&s.wset),
+        rp_weather::settings::Secret::NONE,
+    );
+    assert_eq!((back.light_from, back.dark_from), (7 * 60, 22 * 60 + 15));
+    // 12 on the 12-hour keys is the half's first hour: 12 AM is midnight.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(11));
+    tap_t(&mut s, Target::TimePick(16));
+    assert!(has(&words(&mut s), b"12:00 AM"));
+    // A tap outside drops the draft and does nothing else.
+    let sky = s.wset.living_sky;
+    let row = s.rect_of(Target::Look(0));
+    tap(&mut s, Rect::new(20, row.y + 4, 40, 10));
+    assert_eq!(s.wset.light_from, 7 * 60);
+    assert_eq!(s.wset.living_sky, sky);
+    assert!(!has(&words(&mut s), b"Light from"));
+    // Back drops it too, and the screen stays.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(0));
+    s.go_back();
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    assert_eq!(s.wset.light_from, 7 * 60);
+    // On a 24-hour clock the same keys read 12-23 in the day's second
+    // half: key 5 there is 17:00.
+    s.wset.clock12 = false;
+    s.apply_settings();
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(17));
+    tap_t(&mut s, Target::TimePick(5));
+    tap_t(&mut s, Target::TimePick(12));
+    let w = words(&mut s);
+    assert!(has(&w, b"17:00") && has(&w, b"12-23"));
+    tap_t(&mut s, Target::TimePick(weather_settings::PICK_DONE));
+    assert_eq!(s.wset.light_from, 17 * 60);
 }
 
 #[test]

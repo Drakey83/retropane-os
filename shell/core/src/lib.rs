@@ -295,13 +295,11 @@ pub const LOOK_TIMES_SHEET: u8 = 2;
 pub const LOOK_AGE_LINE: u8 = 4;
 /// Look sheet item 10, A (the owner's pick, built): the shade open.
 pub const LOOK_SHADE: u8 = 8;
-/// The next look sheet, Auto's set times changed (R447), A: a time row
-/// opens an hour, minute and AM/PM picker (here Dark from, 7:00 PM).
+/// Look sheet item 11, A (the owner's pick, built: R447): the set-time
+/// picker open on Dark from.
 pub const LOOK_TIMES_PICKER: u8 = 16;
-/// The next look sheet, R447, B: steps of 15 minutes on Auto's sheet.
-pub const LOOK_TIMES_STEPS: u8 = 32;
 /// Every option that puts Weather settings up with Auto lit.
-pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER | LOOK_TIMES_STEPS;
+pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -651,8 +649,12 @@ pub enum Target {
     /// A segment of Weather settings' Appearance switch (Auto, Light,
     /// Dark); Auto when it is on opens its schedule sheet.
     Look(u8),
-    /// A choice in Auto's schedule sheet (0 by the sun, 1 at set times).
+    /// A choice in Auto's schedule sheet (0 by the sun, 1 at set times;
+    /// 2 and 3 the set times' keys, opening the picker).
     LookSheet(u8),
+    /// A key of the set-time picker (R447): the hours 0-11, the quarter
+    /// hours 12-15, the halves 16 and 17, Done 18.
+    TimePick(u8),
     /// The Weather header's alert: the alert in full.
     Alert,
     /// A reading that opens its chart ([`chart::Reading::ALL`]'s order).
@@ -1222,6 +1224,8 @@ pub struct Shell {
     /// Auto's schedule sheet open over Weather settings (look sheet item
     /// 8, B, the owner's pick 2026-12-01).
     look_sheet: bool,
+    /// Auto's set-time picker, open with its draft (R447).
+    time_pick: Option<weather_settings::TimePick>,
     /// The notification shade open (R448, `shade.rs`).
     shade: bool,
     /// What the touch on the shade, or on the bar under it, went down on.
@@ -1413,6 +1417,7 @@ macro_rules! shell_start {
             kept_for: None,
             hero_old: false,
             look_sheet: false,
+            time_pick: None,
             shade: false,
             shade_down: None,
             good_until: None,
@@ -2113,6 +2118,7 @@ impl Shell {
             Target::PlaceItem(i) => Self::place_item(i),
             Target::Look(i) => self.look_segment(i),
             Target::LookSheet(i) => self.look_choice(i),
+            Target::TimePick(i) => self.time_pick_key(i),
             Target::Alert => self.alert_rect(),
             Target::Timeline => weather_app::TIMELINE,
             Target::Reading(i) => self.reading_rect(i),
@@ -2165,9 +2171,16 @@ impl Shell {
                     .map(Target::PlaceItem),
             )
             .chain(
-                (0..2)
+                // The set times' keys before the card they lie on.
+                [2, 3, 0, 1]
+                    .into_iter()
                     .filter(|_| self.look_sheet && self.screen == Screen::WeatherSettings)
                     .map(Target::LookSheet),
+            )
+            .chain(
+                (0..=weather_settings::PICK_DONE)
+                    .filter(|_| self.time_pick.is_some() && self.screen == Screen::WeatherSettings)
+                    .map(Target::TimePick),
             )
             .chain(
                 (0..3)
@@ -2477,6 +2490,7 @@ impl Shell {
             Target::Row(i) => self.row_tapped(i),
             Target::Look(i) => self.look_tapped(i),
             Target::LookSheet(i) => self.look_chosen(i),
+            Target::TimePick(i) => self.time_pick_tapped(i),
             Target::Cap(i) => self.cap_tapped(i),
             Target::Play => {
                 self.radar_play = !self.radar_play;
@@ -3657,6 +3671,15 @@ impl Shell {
                 } else {
                     t
                 };
+                // The set-time picker the same way: a tap outside drops
+                // its draft and does nothing else.
+                let t = if self.time_pick.is_some() && !matches!(t, Some(Target::TimePick(_))) {
+                    self.time_pick = None;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
                 self.set_pressed(t);
                 Action::Nothing
             }
@@ -3997,15 +4020,8 @@ impl Shell {
         let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
         // Auto's schedule (look sheet item 8, B): the sun at the place
         // shown, or the set times.
-        let (light, dark) = if self.wset.set_times {
-            (
-                rp_weather::settings::LIGHT_FROM,
-                rp_weather::settings::DARK_FROM,
-            )
-        } else {
-            self.wx.sun
-        };
-        !(m >= light && m < dark)
+        let (light, dark) = self.wset.schedule(self.wx.sun);
+        rp_weather::settings::night_at(m, light, dark)
     }
 
     /// The look on a frame just drawn: in the light look every neutral
@@ -4053,8 +4069,9 @@ impl Shell {
         if v & LOOK_TIMES_ANY != 0 {
             self.open(Screen::WeatherSettings);
         }
-        if v & (LOOK_TIMES_PICKER | LOOK_TIMES_STEPS) != 0 {
+        if v & LOOK_TIMES_PICKER != 0 {
             self.wset.set_times = true;
+            self.look_chosen(3);
         }
         if v & LOOK_SHADE != 0 {
             self.set_shade(true);

@@ -643,9 +643,16 @@ pub const BUDGETS: &[Budget] = &[
     // however it was written (out of line, an exact wake or the 1 ms one:
     // within 72 B of each other); 961,744 B measured, ~5 KB left for the
     // next step.
+    // 944 -> 952 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30): R447, Auto's set-time picker (the owner's pick of look
+    // sheet item 11, A): the picker's panel, keys and taps, the sheet's
+    // time keys, the record's version 3 and the day/night rule for either
+    // order, ~6.4 KB: 971,448 B measured. Tried first: the picker's
+    // functions out of line (`inline(never)`), +524 B worse, taken out.
+    // ~4.4 KB left for the next step.
     Budget {
         image: "rp-today",
-        max_load: 944 * 1024,
+        max_load: 952 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

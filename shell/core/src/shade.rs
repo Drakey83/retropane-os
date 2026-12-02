@@ -81,6 +81,7 @@ impl Shell {
                 self.set_menu(false);
                 self.place_menu = false;
                 self.look_sheet = false;
+                self.time_pick = None;
                 self.set_focus(None);
             }
             // The whole screen: the page layer steps aside while it is
@@ -180,14 +181,7 @@ impl Shell {
         }
         // What Auto does, in words.
         let at = |m: u16| self.region.time((m / 60) as u8, (m % 60) as u8, true);
-        let (light_at, dark_at) = if self.wset.set_times {
-            (
-                rp_weather::settings::LIGHT_FROM,
-                rp_weather::settings::DARK_FROM,
-            )
-        } else {
-            self.wx.sun
-        };
+        let (light_at, dark_at) = self.wset.schedule(self.wx.sun);
         let auto = if self.wset.appearance != Appearance::Auto {
             Line::new().push(b"AUTO IS OFF (WEATHER SETTINGS)")
         } else if self.night() {

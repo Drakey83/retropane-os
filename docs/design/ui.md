@@ -234,6 +234,21 @@ to 7:00 PM until their control is drawn, R447); the switch's segments are
 each a tap target (Light and Dark set at once, Auto on already opens the
 sheet); the one day/night clock (L3) follows the choice.
 
+**The set times changed in a picker (2026-12-01, R447, the owner's pick
+of look sheet item 11, A):** At set times shows both times as keys; a tap
+opens a panel in the sheet's place, the time named with its draft, Done,
+twelve hour keys, the quarter hours and the day's halves. Keys move a
+draft; Done keeps it (Auto at set times from then on, saved); a tap
+outside or Back drops it. On a 24-hour clock the same twelve keys read
+0-11 or 12-23 and the halves 00-11 and 12-23, so one panel serves both
+clocks. The times are kept in the settings record's version 3 (a byte
+each, in quarter hours; versions 2 and 1 still read, with 7:00 AM and
+7:00 PM). Either order works (a schedule may wrap midnight); equal times
+never change the look (`settings::night_at`). Rule 0: Windows Mobile and
+phones pick a time on scrolling wheels or typed fields, which a resistive
+stylus drags badly; every key here is a stylus target and any time is two
+or three taps with nothing scrolling.
+
 **L4's cross-fade built (2026-12-01, the owner's "Yes to both" to look
 sheet item 8's first question), as rule 0 rather than as proposed:** the
 proposal had the 3D core draw both screens mixed every frame (a

@@ -134,12 +134,28 @@ pub const SEATTLE: Place = Place {
     lon: -122_332,
 };
 
-/// Auto at set times: the light look from 7:00 AM, the dark from 7:00 PM
-/// (minutes of the day). Fixed until their control is drawn and picked
-/// (the owner's next look sheet); then they join the settings record.
+/// Auto at set times, as a fresh install has them: the light look from
+/// 7:00 AM, the dark from 7:00 PM (minutes of the day). The user changes
+/// them in Auto's sheet (R447, the owner's pick of look sheet item 11, A:
+/// the picker), kept in [`Settings::light_from`] and [`Settings::dark_from`].
 pub const LIGHT_FROM: u16 = 7 * 60;
 /// See [`LIGHT_FROM`].
 pub const DARK_FROM: u16 = 19 * 60;
+
+/// Whether minute `m` of the day is night when the light look runs from
+/// `light` to `dark` (minutes of the day): either order works, so a
+/// schedule may wrap past midnight (light from 10:00 PM, dark from 2:00
+/// PM for a night worker); equal times never change the look.
+#[must_use]
+pub const fn night_at(m: u16, light: u16, dark: u16) -> bool {
+    if light == dark {
+        false
+    } else if light < dark {
+        !(m >= light && m < dark)
+    } else {
+        m >= dark && m < light
+    }
+}
 
 /// Where the forecast comes from (T3; R125 checks each one's terms before
 /// the sources ADR).
@@ -386,8 +402,13 @@ pub struct Settings {
     pub living_sky: bool,
     /// Auto's schedule (look sheet item 8, B, the owner's pick 2026-12-01):
     /// by the sun at the place shown (false), or at set times (true,
-    /// [`LIGHT_FROM`] to [`DARK_FROM`]).
+    /// [`Self::light_from`] to [`Self::dark_from`]).
     pub set_times: bool,
+    /// Auto's set times: the light look from, the dark look from (minutes
+    /// of the day, on a quarter hour; R447).
+    pub light_from: u16,
+    /// See [`Self::light_from`].
+    pub dark_from: u16,
     /// The Tempest station's key (never stored: R130).
     pub tempest_key: Secret,
 }
@@ -422,8 +443,22 @@ impl Settings {
         appearance: Appearance::Auto,
         living_sky: true,
         set_times: false,
+        light_from: LIGHT_FROM,
+        dark_from: DARK_FROM,
         tempest_key: Secret::NONE,
     };
+
+    /// When Auto changes the look, (light from, dark from) in minutes of
+    /// the day: the set times, or `sun` (today's sunrise and sunset at the
+    /// place shown).
+    #[must_use]
+    pub const fn schedule(&self, sun: (u16, u16)) -> (u16, u16) {
+        if self.set_times {
+            (self.light_from, self.dark_from)
+        } else {
+            sun
+        }
+    }
 
     /// The region's details.
     #[must_use]

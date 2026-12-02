@@ -139,6 +139,13 @@ built.
    Either way the times are kept in the settings record (a new version,
    the old one still read) and the look follows them at once.
 
+   **The owner's pick (2026-12-01): "A, the picker"**, built the same day
+   (R447): the set times are keys on Auto's sheet
+   ([light](look-sheet-2026-12-01/look11-sheet-time-keys.png),
+   [dark](look-sheet-2026-12-01/look11-sheet-time-keys-dark.png)), and A's
+   pictures are now the picker as built. A 24-hour clock's keys read 0-11
+   or 12-23 (the halves 00-11 and 12-23), so the panel is the same.
+
 ## Ports
 
 Nothing is waiting on you from this session. The Half-Life rows (R212 and

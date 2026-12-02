@@ -2637,7 +2637,7 @@ while ($true) {{
             }}
             'SAVE' {{
                 $n = [int]$w[2]
-                if ($n -ne {store_len}) {{ Refuse 400 "a record of $n bytes"; continue }}
+                if ($n -ne {store_len} -and $n -ne {store_len_v2}) {{ Refuse 400 "a record of $n bytes"; continue }}
                 $b = New-Object byte[] $n
                 $got = 0
                 $sp.ReadTimeout = 3000
@@ -3093,6 +3093,8 @@ try {{ $sp.Close() }} catch {{ }}
             .join("DidactGothic-Regular.ttf")
             .display(),
         store_len = rp_weather::store::LEN,
+        // An image from before version 3 (R447) still saves its record.
+        store_len_v2 = rp_weather::store::LEN_V2,
         canned = if canned { "$true" } else { "$false" },
         CANNED = CANNED_FORECAST,
     )
