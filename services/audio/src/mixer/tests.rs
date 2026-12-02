@@ -875,6 +875,16 @@ fn a_wake_that_takes_time_to_mix_still_wakes_again_in_time() {
     let mut f = music(&mut sim, 11, 8_000, 4);
     sim.dma.lag = 9;
     sim.run(3_500, &mut |m, now| f.feed(m, now));
+    // C19: and the engine never stops in the music (it used to, ~5 times,
+    // 98 frames of silence): checked in real time (the fake's `idle`
+    // counts every output frame the started engine sat stopped), which
+    // `heard` can't show.
+    assert_eq!(
+        sim.m.stats().restarts,
+        0,
+        "the engine stopped and restarted"
+    );
+    assert_eq!(sim.dma.idle, 0, "a gap in what went out");
     assert_eq!(sim.m.stats().late, 0);
     assert_eq!(sim.m.stats().starved, 0);
     // One rewrite (the placement); mixing past the data: 37.

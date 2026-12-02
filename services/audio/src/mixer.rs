@@ -1522,16 +1522,37 @@ impl<'a> Mixer<'a> {
             // wake's last move (moving the end under it each piece found it
             // in the old end's piece again and again after a restart, and
             // waited for it every time: found by emu-audio-e3).
-            if self.ended
-                && rem(b, self.piece) == 0
-                && b > self.piece_end(self.end_frame)
-                && dma.stopped()
-            {
-                self.mixed_to = b;
-                self.set_end(dma, b - 1);
+            //
+            // And before it stops (quality audit C19): an engine still in a
+            // piece before the end's hasn't loaded the end's STOP, so the
+            // end moves under it with no race and no wait, and a CPU slower
+            // than the sound's lead (the emulator's 28%) never lets it
+            // reach the old end. One position read per piece mixed; on the
+            // X51v (30x real time) the engine is never that close.
+            if self.ended && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {
+                let early = !dma.stopped() && self.before_end(dma);
+                if early || dma.stopped() {
+                    self.mixed_to = b;
+                    self.set_end(dma, b - 1);
+                }
             }
         }
         self.mixed_to = to;
+    }
+
+    /// Whether the engine plays a piece before the one the ring's end is
+    /// in (so it hasn't loaded the end's STOP): the end may move under it
+    /// with no race (C19).
+    fn before_end(&self, dma: &mut dyn DmaRing) -> bool {
+        let Some(pos) = dma.position() else {
+            return false;
+        };
+        let pieces = RING_FRAMES / self.piece;
+        let engine = (pos as u64 / 4) / self.piece;
+        let end = rem(self.end_frame, RING_FRAMES) / self.piece;
+        // Pieces from the engine's on to the end's, round the ring.
+        let ahead = (end + pieces - engine) % pieces;
+        ahead >= 1
     }
 
     /// Calls `f` on the ring's bytes for frames `[from, to)`, one
