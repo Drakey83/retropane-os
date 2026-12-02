@@ -2438,6 +2438,88 @@ mod tests {
         consistent(&mut v);
     }
 
+    /// C85 (b): a folder another writer left with its file entry in a
+    /// sector's last slot can't grow there (Store_Full while the card has
+    /// room); `node_resettle` writes its set again where it fits one
+    /// sector, and then it grows, its files all still in it.
+    #[test]
+    fn a_folder_left_in_a_last_slot_is_re_placed_and_then_grows() {
+        use crate::node::{Node, ROOT};
+        let u = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+        let (img, _, _) = image();
+        let mut v = ExVolume::mount(Mem(img), PARTITION_START).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        for i in 0..6 {
+            v.put(&format!("f{i}"), &[i as u8; 10], &mut scratch)
+                .unwrap();
+        }
+        let name = "a folder named long enough for two";
+        let made = v
+            .node_create(ROOT, &u(name), true, false, (None, None), &mut scratch)
+            .unwrap();
+        vendor_edge_set(&mut v, name);
+        // Its location now: the last slot of the sector before.
+        let mut dir = 0;
+        let (mut cursor, mut n) = (0u64, Node::default());
+        while v.node_child(ROOT, &mut cursor, &mut n).unwrap() {
+            if n.name() == u(name).as_slice() {
+                dir = n.loc;
+            }
+        }
+        assert_ne!(dir, made);
+        assert_eq!(dir & 15, (SLOTS - 1) as u64);
+        // Filled until it must grow: refused, the card not full.
+        let mut files = 0;
+        let refused = loop {
+            match v.node_create(
+                dir,
+                &u(&format!("file {files}")),
+                false,
+                false,
+                (None, None),
+                &mut scratch,
+            ) {
+                Ok(_) => files += 1,
+                Err(e) => break e,
+            }
+            assert!(files < 1000);
+        };
+        assert_eq!(refused, Error::NoRoom);
+        // Re-placed: one sector, then it grows.
+        let moved = v.node_resettle(ROOT, dir, &mut scratch).unwrap();
+        assert_ne!(moved & 15, (SLOTS - 1) as u64);
+        assert_eq!(
+            v.node_resettle(ROOT, moved, &mut scratch).unwrap(),
+            moved,
+            "settled once"
+        );
+        for k in 0..files + 5 {
+            v.node_create(
+                moved,
+                &u(&format!("more {k}")),
+                false,
+                false,
+                (None, None),
+                &mut scratch,
+            )
+            .unwrap();
+        }
+        let mut count = 0;
+        let mut cursor = 0u64;
+        while v.node_child(moved, &mut cursor, &mut n).unwrap() {
+            count += 1;
+        }
+        assert_eq!(count, 2 * files + 5, "every file still in the folder");
+        let mut named = 0;
+        let mut cursor = 0u64;
+        while v.node_child(ROOT, &mut cursor, &mut n).unwrap() {
+            named += usize::from(n.name() == u(name).as_slice());
+        }
+        assert_eq!(named, 1, "one set for the folder");
+        no_set_ends_a_sector(&mut v);
+        consistent(&mut v);
+    }
+
     /// A power cut at every write of each kind of put: afterwards the file
     /// is whole (old or new; absent for a create), the others untouched,
     /// no live cluster marked free, and the card marked dirty.

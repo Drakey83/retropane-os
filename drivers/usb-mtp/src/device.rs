@@ -230,6 +230,19 @@ pub trait Device {
     /// Protected, a taken name, a folder into itself, or the store failed.
     fn relocate(&mut self, s: u8, from: Loc, loc: Loc, dir: Loc) -> Result<Loc, StoreError>;
 
+    /// Readies folder `loc` (in folder `dir`) to take new objects: one its
+    /// file system can't grow where it is (an exFAT folder another writer
+    /// left with its entry in a sector's last slot, quality audit C85) is
+    /// written again where it can; returns its location, new or as it was.
+    /// Nothing to do by default.
+    ///
+    /// # Errors
+    /// Protected, or the store failed.
+    fn resettle(&mut self, s: u8, dir: Loc, loc: Loc) -> Result<Loc, StoreError> {
+        let _ = (s, dir);
+        Ok(loc)
+    }
+
     /// Whether the device boots from this store's medium (a format from
     /// the PC is refused at once: ADR-0037 Q3).
     fn boots_from(&mut self, s: u8) -> bool;

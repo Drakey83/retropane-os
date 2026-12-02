@@ -2478,6 +2478,19 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// Re-places folder `loc` in its parent `dir` if it can't grow where it
+    /// is (quality audit C85 (b)); returns its location, new or as it was.
+    ///
+    /// # Errors
+    /// `loc` not in `dir`, or the card failed.
+    #[optimize(size)]
+    pub fn node_resettle(&mut self, dir: u64, loc: u64, scratch: &mut [u8]) -> Result<u64, Error> {
+        match self {
+            Self::Fat(v) => v.node_resettle(dir, loc, scratch),
+            Self::ExFat(v) => v.node_resettle(dir, loc, scratch),
+        }
+    }
+
     /// Moves the object at `loc` from folder `from` into folder `dir`.
     ///
     /// # Errors

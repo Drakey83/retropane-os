@@ -420,9 +420,14 @@ pub const BUDGETS: &[Budget] = &[
     // packets, the drive's hooks shared), the card's AU for `format` (C84),
     // the PC's name kept on the card (C87), the timed SD power-up (C76);
     // 250,836 B measured (Thumb).
+    // Ratcheted 248 -> 250 KiB on 2026-12-02 (the same rule): the drive's
+    // record of what the PC saw, kept across a run (C82), and a folder
+    // another writer left unable to grow re-placed before MTP writes into
+    // it (C85); `settle` kept out of line didn't shrink it; 254,176 B
+    // measured (Thumb).
     Budget {
         image: "rp-loader",
-        max_load: 248 * 1024,
+        max_load: 250 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality

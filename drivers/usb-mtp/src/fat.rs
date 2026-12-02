@@ -599,6 +599,18 @@ impl<C: Cards> Device for FatDevice<'_, C> {
         self.with(s, |v, sc| v.node_rename(dir, loc, name.units(), sc))
     }
 
+    fn resettle(&mut self, s: u8, dir: Loc, loc: Loc) -> Result<Loc, StoreError> {
+        if !self.cards.writable(s) {
+            return Ok(loc);
+        }
+        self.check_change(s, loc)?;
+        let new = self.with(s, |v, sc| v.node_resettle(dir, loc, sc))?;
+        if new != loc {
+            self.changed(s);
+        }
+        Ok(new)
+    }
+
     fn relocate(&mut self, s: u8, from: Loc, loc: Loc, dir: Loc) -> Result<Loc, StoreError> {
         self.check_change(s, loc)?;
         self.with(s, |v, sc| v.node_move(from, loc, dir, sc))

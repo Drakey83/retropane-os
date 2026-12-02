@@ -2003,7 +2003,7 @@ impl<'b> Mtp<'b> {
                 if slot.store != s {
                     return Err(rc::INVALID_PARENT_OBJECT);
                 }
-                Ok((s, slot.loc, h))
+                Ok((s, self.settle(dev, s, slot.loc, h), h))
             }
         }
     }
@@ -2398,6 +2398,7 @@ impl<'b> Mtp<'b> {
                 }
             }
         };
+        let dir = self.settle(dev, ds, dir, dh);
         // A folder into itself or below it would orphan the tree.
         if e.folder
             && ds == slot.store
@@ -2819,6 +2820,27 @@ impl<'b> Mtp<'b> {
 
     /// The location of the folder holding a live object ([`ROOT`] for the
     /// root's children).
+    /// Folder `dir` (handle `dh`) readied to take new objects (C85): a
+    /// folder the device must write again elsewhere to grow is moved now,
+    /// its handle following; on any failure it stays as it is (the create
+    /// then answers for itself).
+    #[inline(never)]
+    fn settle(&mut self, dev: &mut dyn Device, s: u8, dir: Loc, dh: u32) -> Loc {
+        let Some(slot) = self.handles.get(dh).filter(|_| dh != 0) else {
+            return dir;
+        };
+        let Some(from) = self.parent_loc(&slot) else {
+            return dir;
+        };
+        match dev.resettle(s, from, dir) {
+            Ok(loc) if loc != dir => {
+                self.handles.relocate(dh, s, loc, slot.parent);
+                loc
+            }
+            _ => dir,
+        }
+    }
+
     fn parent_loc(&self, slot: &Slot) -> Option<Loc> {
         if slot.parent == 0 {
             Some(ROOT)

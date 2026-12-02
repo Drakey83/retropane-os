@@ -1227,6 +1227,32 @@ impl<D: BlockDevice> ExVolume<D> {
         self.reset16(loc, &d, name, scratch)
     }
 
+    /// Re-places folder `loc`'s set in its parent `dir` when its file entry
+    /// is its sector's last (quality audit C85 (b)): such a set spans two
+    /// sectors, so the folder can't grow (its size and checksum would be
+    /// two writes); another writer (Windows, a camera) leaves folders so,
+    /// ours never does. The set is written again where it fits one sector
+    /// (`place_set` skips last slots), then the old one deleted, the volume
+    /// marked dirty between, as every rename does; returns the folder's
+    /// location, new or as it was.
+    ///
+    /// # Errors
+    /// `loc` not in `dir`, or the card failed.
+    #[optimize(size)]
+    pub fn node_resettle(&mut self, dir: u64, loc: u64, scratch: &mut [u8]) -> Result<u64, Error> {
+        if split(loc).1 != SLOTS - 1 {
+            return Ok(loc);
+        }
+        let mut n = Node::default();
+        self.node_stat(loc, &mut n)?;
+        let d = self.open16(dir)?;
+        if !n.folder || !self.holds(&d, loc)? {
+            return Err(Error::NotFound);
+        }
+        let name = n.name;
+        self.reset16(loc, &d, &name[..n.name_len], scratch)
+    }
+
     /// Whether folder `d` holds the set at `loc` (its sector lies in the
     /// folder's clusters).
     #[optimize(size)]

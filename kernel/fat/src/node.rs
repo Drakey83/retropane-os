@@ -1293,6 +1293,21 @@ impl<D: BlockDevice> Volume<D> {
         Ok(false)
     }
 
+    /// A FAT folder's entry never spans what it rewrites to grow (its size
+    /// lives in no entry): nothing to re-place (see the exFAT one, C85).
+    ///
+    /// # Errors
+    /// None.
+    #[optimize(size)]
+    pub fn node_resettle(
+        &mut self,
+        _dir: u64,
+        loc: u64,
+        _scratch: &mut [u8],
+    ) -> Result<u64, Error> {
+        Ok(loc)
+    }
+
     /// Renames the object at `loc` in folder `dir`: a new entry set, then
     /// the old one deleted (both whole at every step); returns the new
     /// location.
