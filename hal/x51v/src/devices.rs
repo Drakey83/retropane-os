@@ -440,7 +440,8 @@ pub const LOG_BASE: usize = 0xA850_0000;
 pub const LOG_SIZE: usize = 64 * 1024;
 const LOG_MAGIC: u32 = u32::from_le_bytes(*b"RPLG");
 /// Header words: magic, bytes used, flags (bit 0 overflow, bit 1 the image
-/// returned to the loader, bit 2 it crashed), !magic.
+/// returned to the loader, bit 2 it crashed, bit 3 a hand-over; bits 4..32
+/// the start's token, C77), !magic.
 const LOG_HEADER: usize = 16;
 const LOG_CAPACITY: usize = LOG_SIZE - LOG_HEADER;
 
@@ -463,14 +464,17 @@ fn log_used() -> Option<usize> {
     (magic == LOG_MAGIC && check == !LOG_MAGIC && used <= LOG_CAPACITY).then_some(used)
 }
 
-/// Starts an empty run log (the loader, just before starting an image).
+/// Starts an empty run log (the loader, just before starting an image),
+/// with the start's `token` ([`rp_hal_pxa27x::handback::token`]): the image
+/// is launched with the same token in `r0`, and hands back only if the two
+/// match (quality audit C77).
 #[inline(never)]
-pub fn log_start() {
+pub fn log_start(token: u32) {
     // SAFETY: the run log's reserved header words (see `log_used`).
     unsafe {
         log_word(0).write_volatile(LOG_MAGIC);
         log_word(1).write_volatile(0);
-        log_word(2).write_volatile(0);
+        log_word(2).write_volatile(token & !0xF);
         log_word(3).write_volatile(!LOG_MAGIC);
     }
 }
@@ -717,13 +721,22 @@ pub fn log_take() -> Option<PreviousRun> {
     }
 }
 
-/// Whether the resident loader is in memory and started this run.
+/// Whether the resident loader is in memory and started this run: its
+/// signature at home, its run log open, and that log's token the one this
+/// image was started with (`r0`, C77). A loader and log left in RAM from
+/// before a soft reset don't count: HaRET starts with `r0` = 0.
 #[must_use]
 #[inline(never)]
 pub fn loader_present() -> bool {
     // SAFETY: reads 8 bytes of the loader's reserved home.
     let sig = unsafe { core::ptr::read_volatile((LOADER_BASE + 4) as *const [u8; 8]) };
-    sig == rp_hal_pxa27x::handoff::LOADER_SIGNATURE && log_used().is_some()
+    sig == rp_hal_pxa27x::handoff::LOADER_SIGNATURE
+        && log_used().is_some()
+        // SAFETY: the run log's flags word (valid: checked just above).
+        && rp_hal_pxa27x::handback::is_ours(
+            rp_hal_pxa27x::rt::handoff().r0,
+            unsafe { log_word(2).read_volatile() } & !0xF,
+        )
 }
 
 /// Ends this run: back to the resident loader if it started it (which then

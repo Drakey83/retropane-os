@@ -45,7 +45,7 @@ mod image {
     use rp_hal_api::{BlockDevice, BlockError};
     use rp_hal_pxa27x::diag;
     use rp_hal_pxa27x::dma::Dma;
-    use rp_hal_pxa27x::{Mmio, dma_map, handoff, rt};
+    use rp_hal_pxa27x::{Mmio, dma_map, handback, handoff, rt};
     use rp_hal_x51v::MBX_VRAM_SIZE;
     use rp_hal_x51v::atags::{self, Bit3};
     use rp_hal_x51v::bootlog::{self, BootLog};
@@ -4284,7 +4284,10 @@ mod image {
                             &mut card_note,
                         );
                     }
-                    devices::log_start();
+                    // This start's token: in the run log and in the
+                    // image's r0, so only this start hands back (C77).
+                    let token = handback::token(rt::ticks());
+                    devices::log_start(token);
                     if handover {
                         devices::log_mark_handover();
                     }
@@ -4315,7 +4318,7 @@ mod image {
                     rt::stop_tick();
                     rt::irq_disable();
                     rt::arm_run_limit(limit_ms);
-                    handoff::launch(IMAGE_BASE as u32);
+                    handoff::launch_with(IMAGE_BASE as u32, token);
                 }
                 Some(Err(e)) => {
                     send(&mut uart, &mut udc, e.reply());

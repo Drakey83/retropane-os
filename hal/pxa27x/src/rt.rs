@@ -66,6 +66,9 @@ _start:
     @ the owner chose by which script he started (R193). Nothing below uses
     @ r6 before it is stored.
     mov     r6, r2
+    @ ...and r0 (r7): 0 from HaRET and QEMU, the start's token from the
+    @ loader (C77), which an image checks before handing back to it.
+    mov     r7, r0
 
     @ ...and the memory: stop what Windows Mobile left running that writes
     @ RAM by itself, before we use any of it. All 32 DMA channels (DCSRn:
@@ -122,6 +125,8 @@ _start:
     str     r4, [r0]
     ldr     r0, =rp_handoff_r2
     str     r6, [r0]
+    ldr     r0, =rp_handoff_r0
+    str     r7, [r0]
 
     @ Paint the SVC stack below us, so `stack_used` can find how deep it
     @ went (a silent overflow into .bss lost a glyph atlas, 2026-10-14).
@@ -327,6 +332,11 @@ static mut HANDOFF_DMA: u32 = 0;
 #[unsafe(export_name = "rp_handoff_r2")]
 static mut HANDOFF_R2: u32 = 0;
 
+/// `r0` at the image's first instruction (the loader's start token, C77),
+/// recorded by `_start`.
+#[unsafe(export_name = "rp_handoff_r0")]
+static mut HANDOFF_R0: u32 = 0;
+
 /// What the previous owner of the CPU (Windows Mobile through HaRET, or a
 /// RetroPane image through the loader) left running that writes memory by
 /// itself. `_start` stops all of it before anything else; this says what
@@ -339,6 +349,9 @@ pub struct Handoff {
     /// at a start after Windows Mobile; untrusted, checked before any use
     /// (`rp_hal_x51v::atags`).
     pub r2: u32,
+    /// `r0` as the starter left it: 0 from HaRET and QEMU, the start's
+    /// token from the loader ([`crate::handback::token`], quality audit C77).
+    pub r0: u32,
 }
 
 /// What `_start` found running (see [`Handoff`]).
@@ -349,6 +362,7 @@ pub fn handoff() -> Handoff {
         Handoff {
             dma_running: core::ptr::addr_of!(HANDOFF_DMA).read(),
             r2: core::ptr::addr_of!(HANDOFF_R2).read(),
+            r0: core::ptr::addr_of!(HANDOFF_R0).read(),
         }
     }
 }

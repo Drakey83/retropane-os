@@ -2,7 +2,9 @@
 //!
 //! - [`launch`] starts an image the way HaRET does: interrupts off, data
 //!   cache cleaned, MMU and caches off, jump to its first instruction with
-//!   Linux boot registers (`r0` = 0, `r1` = machine type, `r2` = boot tags).
+//!   Linux boot registers (`r0` = 0, `r1` = machine type, `r2` = boot tags);
+//!   [`launch_with`] puts a start's token (`crate::handback`) in `r0` instead (the loader,
+//!   quality audit C77).
 //! - `rp_reloc_entry` is the resident loader's first instruction. HaRET puts
 //!   every image at `0xA8008000`, but the loader must live elsewhere so the
 //!   images it receives can go there. Linked at its home address, it starts
@@ -64,6 +66,12 @@ pub const BOOT_TAGS: u32 = 0xA800_0100;
 /// sees the same state a cold HaRET boot gives it.
 #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub fn launch(entry: u32) -> ! {
+    launch_with(entry, 0)
+}
+
+/// [`launch`], with `r0` = `token` (`crate::handback::token`; 0 as HaRET).
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn launch_with(entry: u32, token: u32) -> ! {
     // Interrupts off first: nothing may run between the clean and the jump.
     // SAFETY: masking interrupts in CPSR has no memory effects.
     unsafe { core::arch::asm!("msr cpsr_c, #0xD3", options(nomem, nostack)) };
@@ -75,7 +83,7 @@ pub fn launch(entry: u32) -> ! {
     // off continues at the same addresses; the D-cache was just cleaned, so
     // invalidating it loses nothing; `entry` is an image's first instruction
     // (the caller's contract) and never returns.
-    unsafe { rp_mmu_off_jump(entry, MACH_AXIM_X50, BOOT_TAGS) }
+    unsafe { rp_mmu_off_jump(entry, MACH_AXIM_X50, BOOT_TAGS, token) }
 }
 
 core::arch::global_asm!(
@@ -83,11 +91,12 @@ core::arch::global_asm!(
     .section .text.rp_launch, "ax"
     .arm
     .global rp_mmu_off_jump
-    @ rp_mmu_off_jump(entry, mach, tags): caches and MMU off, then jump with
-    @ Linux boot registers. The control write, the CPWAIT and what follows
+    @ rp_mmu_off_jump(entry, mach, tags, token): caches and MMU off, then
+    @ jump with Linux boot registers, the start's token in r0 (C77). The control write, the CPWAIT and what follows
     @ share one aligned 32-byte line (the hazard rt::rp_mmu_on describes).
 rp_mmu_off_jump:
     mov     r12, r0
+    mov     r0, r3
     mov     r3, #0
     mcr     p15, 0, r3, c7, c7, 0      @ invalidate I/D caches and BTB
     mcr     p15, 0, r3, c8, c7, 0      @ invalidate TLBs
@@ -99,11 +108,10 @@ rp_mmu_off_jump:
     mrc     p15, 0, r3, c2, c0, 0      @ CPWAIT
     mov     r3, r3
     sub     pc, pc, #4
-    mov     r0, #0
     bx      r12
     "#
 );
 
 unsafe extern "C" {
-    fn rp_mmu_off_jump(entry: u32, mach: u32, tags: u32) -> !;
+    fn rp_mmu_off_jump(entry: u32, mach: u32, tags: u32, token: u32) -> !;
 }

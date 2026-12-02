@@ -25,6 +25,7 @@ pub mod dma_map;
 pub mod dmachain;
 pub mod dmaring;
 pub mod elapsed;
+pub mod handback;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod handoff;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
