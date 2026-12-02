@@ -222,3 +222,12 @@ branches moved 61498497 -> 02bb7869 (de3bdde4 the last push's record,
 e5020b19, ad06215f, 628ba307, d1be03d0, 02bb7869), fast-forwards, never
 forced; `main` untouched; `cargo xtask ci` passed clean on exactly
 02bb7869.
+
+**Push record (2026-12-02, after the owner's "Push it").**
+`fix/core-apps-2026-11-13` moved 6e02f731 -> e0eb16c9 (0a67a337 R463 MTP
+overlap, f62f40ce R461 plan screens, 407a6c2f C3 SRAM map, dbad56a6 T2
+staged uploads, e0eb16c9 its clippy fix), a fast-forward, never forced;
+new backup branch `backup/main-2026-12-02` at e0eb16c9; `main` untouched.
+`cargo xtask ci` (this PC, Windows) passed clean on exactly e0eb16c9;
+checked with `git ls-remote origin` after the push. Branch pushes have no
+GitHub workflow run.
