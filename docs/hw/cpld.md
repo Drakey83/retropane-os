@@ -165,6 +165,27 @@ explained. `0x06` and `0x14` never changed. `0x00` read `0x00c8` here against `0
 October hand-over (bit 7: another latched flag?). Next (R24 step 1): which write Dell's kernel
 makes to clear the latch.
 
+**Dell's acknowledge, read from the kernel (R24 step 1, 2026-12-02; `nk.asm`, a hardware fact,
+not yet written on the X51v):** the OAL's interrupt handler, on GPIO13's edge (`GEDR0` bit 13
+cleared first, `0x8c246fd8`), calls the CPLD's handler (`0x8c246964`). It reads `0x00` (16 bits,
+at `0xBB800000`), removes the bits a software mask holds off, and takes **one** pending bit in
+this order, **acknowledging it by writing that bit alone back to `0x00`** (write 1 to clear):
+
+| `0x00` bit | Dell's handling |
+|---|---|
+| 8 (`0x100`) | acknowledged; the keypad/power interrupt (interrupts.md 16) |
+| 9 (`0x200`) | acknowledged; then `0x04` bit 9 read: set, interrupt 37; clear, a flag for interrupt 19 |
+| 1 (`0x002`) | acknowledged; the CF socket's change (interrupt 21) |
+| 3 (`0x008`) | acknowledged; passed on with a call (`0x8c25257c`, argument 8) |
+| 6, 7 (`0x040`, `0x080`) | acknowledged and dropped (no interrupt): the two flags the October and C8 reads found standing (`0x00c8`, `0x0048`) |
+
+So `0x00` is both the pending register and its acknowledge (HTC's EGPIO acknowledges the whole
+register with `0xFFFF`; Dell clears one bit per interrupt). **Ours (rule 0):** read `0x00` once,
+handle every pending bit, and write the handled bits back in one store, so no bit waits behind
+the edge-triggered line (with GPIO13 held high by a second pending bit, the next rising edge
+never comes: a bit Dell left set would be stranded until another source fired). Step 3 (R24)
+proves it on the X51v: a CF pull, then `0x0002` written to `0x00`, GPIO13 watched to drop.
+
 ## Sequences
 
 **LCD type detection:** set `0x1E` bit 3 → wait ~1 ms → read `0x1E & 3` →
