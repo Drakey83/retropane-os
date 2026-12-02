@@ -198,3 +198,9 @@ emulator (rp-v0.35.3) emu-today-look (0 wrong, worst moving 11.8 ms,
 worst whole-screen change 43.6 ms) and emu-apps pass; emu-today passed
 on its second run, its first having one whole-screen change at 45,116 us
 against the 45,000 allowed (R450). Not pushed yet.
+
+**Push record (2026-12-01, after the owner's "Yes, push").** Both
+branches moved 47a27a68 -> 61498497 (2a349bb9 the last push's record,
+1ea396e1 look sheet item 11's mock-ups, d23f676d the picker, 61498497
+R447's row), fast-forwards, never forced; `main` untouched; `cargo xtask
+ci` passed clean on exactly 61498497.
