@@ -280,7 +280,7 @@ mod image {
             return None;
         }
         let mmc = rt::take_mmc()?;
-        let mut card = match SdCard::try_init(PxaMmc::new(mmc)) {
+        let mut card = match SdCard::try_init(PxaMmc::new(mmc).with_clock(rt::ticks, rt::TICK_HZ)) {
             Ok(c) => c,
             Err((e, _)) => {
                 let _ = writeln!(RunLog, "card init failed: {}", e.name());

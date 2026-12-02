@@ -143,13 +143,14 @@ mod image {
             log!("no MMC or DMA");
             return;
         };
-        let mut card = match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
-            Ok(c) => c,
-            Err((e, _)) => {
-                log!("S0 card init failed: {}", e.name());
-                return;
-            }
-        };
+        let mut card =
+            match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
+                Ok(c) => c,
+                Err((e, _)) => {
+                    log!("S0 card init failed: {}", e.name());
+                    return;
+                }
+            };
         log!(
             "S0 card: {} blocks, high capacity {}, 4-bit {}, rca {:#06x}",
             card.blocks(),
@@ -219,13 +220,14 @@ mod image {
             log!("no MMC or DMA");
             return;
         };
-        let mut card = match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
-            Ok(c) => c,
-            Err((e, _)) => {
-                log!("M0 card init failed: {}", e.name());
-                return;
-            }
-        };
+        let mut card =
+            match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
+                Ok(c) => c,
+                Err((e, _)) => {
+                    log!("M0 card init failed: {}", e.name());
+                    return;
+                }
+            };
         log!(
             "M0 card: {} blocks, high capacity {}, 4-bit {}",
             card.blocks(),
@@ -417,13 +419,14 @@ mod image {
                 "G1 skipped: no card log on the SD card this run (the loader handed over no card)"
             ),
         }
-        let mut card = match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
-            Ok(card) => card,
-            Err((e, _)) => {
-                log!("G0 card init failed: {}", e.name());
-                return;
-            }
-        };
+        let mut card =
+            match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
+                Ok(card) => card,
+                Err((e, _)) => {
+                    log!("G0 card init failed: {}", e.name());
+                    return;
+                }
+            };
         let n = card.blocks();
         log!(
             "G0 card: {n} blocks, high capacity {}, 4-bit {}",

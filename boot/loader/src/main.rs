@@ -546,7 +546,7 @@ mod image {
         let (mut cpld, source) = Cpld::adopt(cpld, table);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
+        match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
             Ok(card) => (Some(card), None, found, Some((cpld, source)), None, raw),
             Err((e, host)) => (
                 None,

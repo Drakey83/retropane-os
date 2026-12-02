@@ -276,7 +276,7 @@ mod image {
                 rt::delay_us(10_000);
                 // DMA-capable, but off: every row is first measured through
                 // the FIFO (the baseline), then the bulk rows again by DMA.
-                let mut host = PxaMmc::with_dma(mmc, dma);
+                let mut host = PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ);
                 host.set_dma(false, false);
                 match SdCard::init(host) {
                     Ok(mut k) => {

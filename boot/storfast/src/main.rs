@@ -296,13 +296,17 @@ mod image {
             log!("S0 no MMC or DMA");
             return None;
         };
-        let mut card = match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
-            Ok(c) => c,
-            Err((e, _)) => {
-                log!("S0 card init failed: {}", e.name());
-                return None;
-            }
-        };
+        let mut card =
+            match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
+                Ok(c) => c,
+                Err((e, _)) => {
+                    log!("S0 card init failed: {}", e.name());
+                    return None;
+                }
+            };
+        // How long the card took to power up, against the 2.5 s it is
+        // allowed (quality audit C76: the wait fitted to real cards).
+        log!("S0 card powered up in {} us", card.power_up_us());
         card.host_mut().set_dma(true, false);
         let start = partition(&mut card)?;
         if Volume::mount(&mut card, start).is_ok_and(|mut v| v.find(QUICK_FILE).is_ok()) {

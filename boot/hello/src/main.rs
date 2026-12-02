@@ -121,7 +121,7 @@ mod image {
             if let (Some(cpld), Some(mmc)) = (cpld.as_mut(), rt::take_mmc()) {
                 cpld.set_sd_power(true);
                 rt::delay_us(10_000);
-                match SdCard::init(PxaMmc::new(mmc)) {
+                match SdCard::init(PxaMmc::new(mmc).with_clock(rt::ticks, rt::TICK_HZ)) {
                     Ok(mut card) => {
                         let kind = if card.is_high_capacity() {
                             "SDHC"

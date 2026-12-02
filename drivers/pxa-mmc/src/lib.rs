@@ -182,6 +182,9 @@ pub struct PxaMmc<B, D = NoDma> {
     /// Bytes per data block of the next data command (512 but for
     /// [`PxaMmc::read_short`]).
     blklen: u32,
+    /// A free-running counter and its rate (the OS timer), for the card's
+    /// timed waits ([`SdHost::clock`]).
+    clock: Option<(fn() -> u32, u32)>,
 }
 
 impl<B: RegisterBus + RegisterBus8> PxaMmc<B> {
@@ -209,7 +212,17 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
             last_failure: None,
             data_cmd: 0,
             blklen: BLOCK as u32,
+            clock: None,
         }
+    }
+
+    /// Gives the host a free-running counter (`ticks`, at `hz`), so the
+    /// card's power-up wait is timed rather than counted (quality audit
+    /// C76): the OS timer, `rt::ticks` at `rt::TICK_HZ`.
+    #[must_use]
+    pub fn with_clock(mut self, ticks: fn() -> u32, hz: u32) -> Self {
+        self.clock = Some((ticks, hz));
+        self
     }
 
     /// Allows DMA for reads and for writes (both, by default, with an
@@ -348,6 +361,9 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
 }
 
 impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
+    fn clock(&mut self) -> Option<(u32, u32)> {
+        self.clock.map(|(ticks, hz)| (ticks(), hz))
+    }
     fn set_clock(&mut self, hz: u32) {
         // The rate changes only while the clock is stopped (PXA27x manual);
         // the next command's start restarts it at the new rate.

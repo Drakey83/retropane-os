@@ -753,7 +753,7 @@ mod image {
         cpld.set_backlight_enable(true);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()
+        SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)).ok()
     }
 
     /// The card's volume. The MBR is read into `scratch` (the FAT buffer the
