@@ -30,9 +30,10 @@ pub const MAGIC: &[u8; 4] = b"RPFC";
 pub const VERSION: u8 = 1;
 /// The header's length.
 pub const HEAD: usize = 48;
-/// The largest body kept: Open-Meteo's answer is ~3.8 KB (measured
-/// 2026-11-23); a larger one (Tempest's 95 KB) isn't kept, so the card
-/// write never holds the loop past a few milliseconds (audit C103).
+/// The largest body kept, so the card write never holds the loop past a
+/// few milliseconds: Open-Meteo's answer is ~3.8 KB (measured 2026-11-23);
+/// Tempest's (95 KB whole) comes from the relay cut to the hours and days
+/// the image reads, ~15 KB (audit C103, `tools/relay/RpTrim.cs`).
 pub const MAX: usize = 32 * 1024;
 
 /// What a kept forecast is: whose, and its times.

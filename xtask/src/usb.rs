@@ -1999,6 +1999,24 @@ mod tests {
         assert!(cs.contains("public static uint Crc32(byte[] b)"));
     }
 
+    /// Tempest's forecast is cut to exactly what the image reads (C103):
+    /// the parser's own counts, so the relay never cuts an hour it shows.
+    #[test]
+    fn the_relay_cuts_tempest_to_the_hours_and_days_the_image_reads() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let p = std::path::Path::new("x");
+        let src = relay_script(&root, false, p, p, p);
+        assert!(src.contains("RpTrim.cs'"));
+        let call = format!(
+            "[RpTrim]::Arrays($b, [string[]]@('hourly', 'daily'), [int[]]@({}, {}))",
+            rp_weather::HOURS,
+            rp_weather::DAYS
+        );
+        assert!(src.contains(&call), "the cut's counts aren't the parser's");
+        let cs = include_str!("../../tools/relay/RpTrim.cs");
+        assert!(cs.contains("public static byte[] Arrays(byte[] json, string[] keys, int[] keep)"));
+    }
+
     /// The restart task never shows a window over the owner's work and
     /// runs nothing a user program could edit (2026-10-26).
     #[test]
@@ -2496,6 +2514,7 @@ $root = '{root_dir}'
 # The rain's frames stitched and encoded for the X51v (R184 step 2):
 # compiled once here.
 Add-Type -Path '{rain_cs}' -ReferencedAssemblies System.Drawing, System.Net.Http
+Add-Type -Path '{trim_cs}'
 $ua = 'RetroPaneOS-dev/0.1 (github.com/Drakey83/retropane-os)'
 "RELAY on $port"
 function Send-Bytes($b) {{ $sp.Write($b, 0, $b.Length) }}
@@ -3127,7 +3146,12 @@ while ($true) {{
                 $st = Invoke-RestMethod "https://swd.weatherflow.com/swd/rest/stations?token=$key"
                 $sid = $st.stations[0].station_id
                 $b = Fetch "https://swd.weatherflow.com/swd/rest/better_forecast?station_id=$sid&token=$key&units_temp=c&units_wind=kph&units_pressure=mb&units_precip=mm&units_distance=km"
-                "FORECAST Tempest station $sid ($($st.stations[0].name)): $($b.Length) bytes"
+                # Cut to the {hours} hours and {days} days the image reads,
+                # byte for byte otherwise (C103, tools/relay/RpTrim.cs):
+                # ~95 KB to ~15 KB, so it is kept on the card too.
+                $whole = $b.Length
+                $b = [RpTrim]::Arrays($b, [string[]]@('hourly', 'daily'), [int[]]@({hours}, {days}))
+                "FORECAST Tempest station $sid ($($st.stations[0].name)): $($b.Length) of $whole bytes"
                 Answer $b
             }}
             'HISTORY' {{
@@ -3182,6 +3206,9 @@ try {{ $sp.Close() }} catch {{ }}
             .join("radar_layers.py")
             .display(),
         rain_cs = root.join("tools").join("maps").join("RpRain.cs").display(),
+        trim_cs = root.join("tools").join("relay").join("RpTrim.cs").display(),
+        hours = rp_weather::HOURS,
+        days = rp_weather::DAYS,
         font = root
             .join("local")
             .join("fonts")
