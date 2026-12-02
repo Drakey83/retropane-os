@@ -11,12 +11,14 @@ use rp_drv_pxa_keypad::{Button, Keypad, Pressed};
 use rp_drv_pxa_udc::{Layout, Udc};
 use rp_fat::AnyVolume;
 use rp_fat::node::{Node, ROOT};
+use rp_hal_pxa27x::dma::Dma;
+use rp_hal_pxa27x::dma_map;
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::carve::{carve, carve_with};
-use rp_usb_msc::Storage;
+use rp_usb_msc::{BulkPipe, Storage};
 use rp_usb_mtp::fat::{Cards, FatDevice, FatState};
 use rp_usb_mtp::{
-    Consent, Identity, Kind, Level, MAX_DEPTH, Mtp, PACKET, Pipe, Slot, StoreError, Text,
+    Consent, DMA_ALIGN, Identity, Kind, Level, MAX_DEPTH, Mtp, PACKET, Pipe, Slot, StoreError, Text,
 };
 
 use super::{
@@ -128,7 +130,10 @@ impl Tables {
         let (slots, pool) = carve(pool, HANDLES, Slot::default())?;
         let (index, pool) = carve(pool, 2 * HANDLES, 0u32)?;
         let (walk, pool) = carve::<Level>(pool, MAX_DEPTH, (0, 0, 0, false))?;
-        let (staging, pool) = carve(pool, STAGING, 0u8)?;
+        // On a whole cache line: the UDC's DMA moves whole lines (C86).
+        let (staging, pool) = carve(pool, STAGING + DMA_ALIGN, 0u8)?;
+        let skip = staging.as_ptr().align_offset(DMA_ALIGN);
+        let staging = &mut staging[skip..skip + STAGING];
         let (scratch, pool) = carve(pool, CARD_SCRATCH, 0u8)?;
         let (icon, pool) = carve(pool, ICON_SCRATCH, 0u8)?;
         let (format_ram, pool) = carve(pool, FORMAT_RAM, 0u8)?;
@@ -181,6 +186,7 @@ impl Tables {
     pub fn poll(
         &mut self,
         udc: &mut Udc<Mmio>,
+        dma: Option<&mut Dma>,
         lun: &mut Lun,
         cf: &mut CfLun,
         log: &mut dyn Write,
@@ -206,7 +212,7 @@ impl Tables {
         if read_name {
             dev.load_name();
         }
-        let mut pipe = UsbPipe(udc);
+        let mut pipe = UsbPipe(udc, dma);
         if let Some(tid) = pipe.0.take_mtp_cancel() {
             mtp.cancel(&mut dev, &mut pipe, tid);
         }
@@ -228,6 +234,7 @@ impl Tables {
     pub fn bus_reset(
         &mut self,
         udc: &mut Udc<Mmio>,
+        dma: Option<&mut Dma>,
         lun: &mut Lun,
         cf: &mut CfLun,
         log: &mut dyn Write,
@@ -249,7 +256,7 @@ impl Tables {
             log,
         };
         let mut dev = FatDevice::new(&mut cards, scratch, state);
-        mtp.reset(&mut dev, &mut UsbPipe(udc));
+        mtp.reset(&mut dev, &mut UsbPipe(udc, dma));
     }
 
     /// The loader removed `loc` from store `s` (rule 10).
@@ -628,9 +635,13 @@ impl Cards for LoaderCards<'_> {
 }
 
 /// The controller's MTP endpoints as the responder's pipe: the bulk pair
-/// (slots D and E, the drive's) and the event endpoint (slot F). CPU
-/// packets for now; DMA as the drive has it is quality audit C86.
-struct UsbPipe<'a>(&'a mut Udc<Mmio>);
+/// (slots D and E, the drive's) and the event endpoint (slot F), with the
+/// UDC's DMA channel for an object's whole packets (quality audit C86), as
+/// the drive has it (item 74).
+struct UsbPipe<'a>(&'a mut Udc<Mmio>, Option<&'a mut Dma>);
+
+// A whole staging buffer is one transfer, no top-up.
+const _: () = assert!(STAGING <= dma_map::max_bytes(dma_map::UDC));
 
 impl Pipe for UsbPipe<'_> {
     fn read_packet(&mut self, buf: &mut [u8; PACKET]) -> Option<usize> {
@@ -656,5 +667,19 @@ impl Pipe for UsbPipe<'_> {
     }
     fn service(&mut self) {
         self.0.poll();
+    }
+    // The drive's DMA hooks, the same endpoints and channel (one copy of
+    // the code in the loader).
+    fn send_dma(&mut self, data: &[u8]) -> bool {
+        super::Pipe(self.0, self.1.as_deref_mut()).send_dma(data)
+    }
+    fn receive_dma(&mut self, buf: &mut [u8]) -> bool {
+        super::Pipe(self.0, self.1.as_deref_mut()).receive_dma(buf)
+    }
+    fn dma_done(&mut self) -> Option<bool> {
+        super::Pipe(self.0, self.1.as_deref_mut()).dma_done()
+    }
+    fn dma_abort(&mut self) {
+        super::Pipe(self.0, self.1.as_deref_mut()).dma_abort();
     }
 }

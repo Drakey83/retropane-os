@@ -3571,7 +3571,7 @@ mod image {
             if udc.take_msc_reset() {
                 msc.reset();
                 if let Some(t) = mtp_t.as_mut() {
-                    t.bus_reset(&mut udc, &mut *lun, &mut *cf, &mut log);
+                    t.bus_reset(&mut udc, udc_dma.as_mut(), &mut *lun, &mut *cf, &mut log);
                 }
             }
             if patience.due(now_ms(), udc.configured(), udc.stats().resets) {
@@ -3632,7 +3632,7 @@ mod image {
             }
             match mtp_t.as_mut() {
                 Some(t) if udc.layout() == Layout::Mtp => {
-                    t.poll(&mut udc, &mut *lun, &mut *cf, &mut log);
+                    t.poll(&mut udc, udc_dma.as_mut(), &mut *lun, &mut *cf, &mut log);
                 }
                 _ => msc.poll(
                     &mut Pipe(&mut udc, udc_dma.as_mut()),
@@ -3953,7 +3953,7 @@ mod image {
                                 let (used, size) = t.mtp.handles_used();
                                 let _ = write!(
                                     status,
-                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms\r\n",
+                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B)\r\n",
                                     drive_mode.name(),
                                     layout_tag(udc.layout()),
                                     t.mtp.session(),
@@ -3963,6 +3963,8 @@ mod image {
                                     st.cancels,
                                     udc.ms_seen(),
                                     now_ms().wrapping_sub(mtp_since),
+                                    st.dma,
+                                    st.dma_bytes,
                                 );
                                 status.as_str()
                             }

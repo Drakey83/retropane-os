@@ -387,6 +387,11 @@ struct TestPipe {
     flushes: u32,
     /// IN packets the pipe accepts before refusing (a slow host).
     in_room: Option<usize>,
+    /// No DMA (the CPU's packets only).
+    no_dma: bool,
+    /// Polls a DMA transfer still runs for; transfers made.
+    dma_running: u32,
+    dma_transfers: u32,
 }
 
 impl Pipe for TestPipe {
@@ -417,6 +422,46 @@ impl Pipe for TestPipe {
     fn flush(&mut self) {
         self.flushes += 1;
         self.out.clear();
+    }
+    // The UDC's DMA as the loader's pipe gives it: whole packets, done a
+    // poll later. A slow host (`in_room`) keeps to packets.
+    fn send_dma(&mut self, data: &[u8]) -> bool {
+        if self.no_dma || self.in_room.is_some() {
+            return false;
+        }
+        assert_eq!(data.len() % PACKET, 0, "whole packets only");
+        for p in data.chunks(PACKET) {
+            self.inp.push_back(p.to_vec());
+        }
+        self.dma_running = 1;
+        self.dma_transfers += 1;
+        true
+    }
+    fn receive_dma(&mut self, buf: &mut [u8]) -> bool {
+        assert_eq!(buf.len() % PACKET, 0, "whole packets only");
+        let need = buf.len() / PACKET;
+        if self.no_dma
+            || self.out.len() < need
+            || self.out.iter().take(need).any(|p| p.len() != PACKET)
+        {
+            return false;
+        }
+        for chunk in buf.chunks_mut(PACKET) {
+            chunk.copy_from_slice(&self.out.pop_front().unwrap());
+        }
+        self.dma_running = 1;
+        self.dma_transfers += 1;
+        true
+    }
+    fn dma_done(&mut self) -> Option<bool> {
+        if self.dma_running > 0 {
+            self.dma_running -= 1;
+            return None;
+        }
+        Some(true)
+    }
+    fn dma_abort(&mut self) {
+        self.dma_running = 0;
     }
 }
 

@@ -501,3 +501,40 @@ fn a_name_file_is_read_as_its_first_line() {
     assert_eq!(n, long.len() + 2);
     assert_eq!(name(&out[..n]), Some(long));
 }
+
+/// C86: a copy in and out moves its whole packets by the UDC's DMA, the
+/// short tail by the CPU, and the card and the PC see the same bytes as by
+/// packets alone, at every size around a packet and a transfer's edge.
+#[test]
+fn copies_move_by_dma_and_match_the_packets_alone() {
+    for size in [100usize, 511, 512, 575, 576, 4_000, 16_372, 16_373, 40_017] {
+        for dma in [true, false] {
+            fat_pc!(pc, Fs::Fat32, 131_072, 512);
+            pc.pipe.no_dma = !dma;
+            pc.open();
+            let body: Vec<u8> = (0..size as u32).map(|i| (i * 31 / 7) as u8).collect();
+            let b = pc.op(
+                op::SEND_OBJECT_INFO,
+                &[store_id(0, true), u32::MAX],
+                Some(&object_info("dma.bin", size as u32, fmt::UNDEFINED)),
+            );
+            assert_eq!(b.rc, rc::OK, "{size}");
+            let h = b.params[2];
+            assert_eq!(
+                pc.op(op::SEND_OBJECT, &[], Some(&body)).rc,
+                rc::OK,
+                "{size} {dma}"
+            );
+            assert_eq!(pc.op(op::GET_OBJECT, &[h], None).data, body, "{size} {dma}");
+            // By packets alone nothing went by DMA; with it, an object of
+            // at least the least a transfer takes did.
+            let by_dma = pc.pipe.dma_transfers > 0;
+            if !dma {
+                assert!(!by_dma, "{size}");
+            } else if size + HEADER >= DMA_MIN {
+                assert!(by_dma, "{size}");
+            }
+            clean(&mut pc.dev.cards_mut().imgs[0]);
+        }
+    }
+}

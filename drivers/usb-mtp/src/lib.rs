@@ -90,7 +90,35 @@ pub trait Pipe {
     fn flush(&mut self) {}
     /// Lets the controller move what is queued while the device works.
     fn service(&mut self) {}
+    /// Starts sending `data` (whole packets) to the host by DMA (quality
+    /// audit C86); `data` stays untouched until
+    /// [`dma_done`](Self::dma_done) says it ended. False if the pipe can't
+    /// (no DMA, a buffer not on whole cache lines): packets go by the CPU.
+    fn send_dma(&mut self, data: &[u8]) -> bool {
+        let _ = data;
+        false
+    }
+    /// Starts receiving `buf.len()` bytes (whole packets) from the host by
+    /// DMA, on the same terms.
+    fn receive_dma(&mut self, buf: &mut [u8]) -> bool {
+        let _ = buf;
+        false
+    }
+    /// The transfer started by `send_dma` or `receive_dma`: `None` while it
+    /// runs, then `Some(true)` (moved) or `Some(false)` (it failed).
+    fn dma_done(&mut self) -> Option<bool> {
+        Some(true)
+    }
+    /// Stops a transfer in progress (a cancel or reset).
+    fn dma_abort(&mut self) {}
 }
+
+/// The least a data phase moves by DMA (8 packets): shorter runs go by the
+/// CPU, whose packet costs less than arming a channel (C86).
+pub const DMA_MIN: usize = 8 * PACKET;
+/// Where a DMA transfer may start in the staging buffer: whole cache lines
+/// (the PXA27x engine refuses others); the owner gives the buffer on one.
+pub const DMA_ALIGN: usize = 32;
 
 /// Who the device says it is [MTP 5.1.1].
 #[derive(Clone, Copy, Debug)]
@@ -129,6 +157,10 @@ pub struct Stats {
     pub stray_params: u32,
     /// The handle table was full.
     pub table_full: u32,
+    /// Transfers moved by DMA (C86).
+    pub dma: u32,
+    /// Bytes moved by DMA.
+    pub dma_bytes: u64,
 }
 
 /// One traced operation ([`Mtp::trace`]).
@@ -544,6 +576,12 @@ pub struct Mtp<'b> {
     trace_n: usize,
     /// The PC's version string (logged once).
     stack: &'b mut [Level],
+    /// Bytes of a DMA transfer in flight (0: none), and where in `buf` a
+    /// received one lands (C86).
+    dma: usize,
+    dma_at: usize,
+    /// DMA failed once: this phase finishes by the CPU.
+    no_dma: bool,
 }
 
 impl<'b> Mtp<'b> {
@@ -600,6 +638,9 @@ impl<'b> Mtp<'b> {
             ev_head: 0,
             ev_len: 0,
             stalled: false,
+            dma: 0,
+            dma_at: 0,
+            no_dma: false,
             stats: Stats::default(),
             trace: [Traced::default(); TRACE],
             trace_n: 0,
@@ -777,6 +818,11 @@ impl<'b> Mtp<'b> {
     }
 
     fn abort(&mut self, dev: &mut dyn Device, pipe: &mut dyn Pipe, close: bool) {
+        if self.dma > 0 {
+            pipe.dma_abort();
+            self.dma = 0;
+        }
+        self.no_dma = false;
         pipe.flush();
         self.phase = Phase::Idle;
         self.source = Gen::Done;
@@ -958,6 +1004,33 @@ impl<'b> Mtp<'b> {
     // the owner's stack (the loader's is 32 KiB, ADR-0037 rule 7).
     #[inline(never)]
     fn data_in(&mut self, dev: &mut dyn Device, pipe: &mut dyn Pipe) -> bool {
+        if self.dma > 0 {
+            let Some(ok) = pipe.dma_done() else {
+                return false;
+            };
+            let n = core::mem::take(&mut self.dma);
+            if !ok {
+                // What reached the host is unknown: end it short, say so.
+                self.no_dma = true;
+                self.source = Gen::Done;
+                self.in_left = 0;
+                self.zlp = false;
+                self.respond(rc::INCOMPLETE_TRANSFER, &[]);
+                return true;
+            }
+            self.stats.dma_bytes += n as u64;
+            self.pos += n;
+            if self.in_known {
+                self.in_left = self.in_left.saturating_sub(n as u64);
+            }
+            // Whole packets went: at the end, a zero-length one follows.
+            self.zlp = if self.in_known {
+                self.in_left == 0
+            } else {
+                matches!(self.source, Gen::Done) && self.pos == self.len
+            };
+            return true;
+        }
         if self.zlp {
             if !pipe.can_write() {
                 return false;
@@ -990,6 +1063,19 @@ impl<'b> Mtp<'b> {
         }
         if !pipe.can_write() {
             return false;
+        }
+        // Whole packets by DMA (C86); the tail, short or not, by the CPU.
+        if !self.no_dma && self.pos.is_multiple_of(DMA_ALIGN) {
+            let mut whole = (self.len - self.pos) / PACKET * PACKET;
+            if self.in_known {
+                let left = (self.in_left / PACKET as u64 * PACKET as u64) as usize;
+                whole = whole.min(left);
+            }
+            if whole >= DMA_MIN && pipe.send_dma(&self.buf[self.pos..self.pos + whole]) {
+                self.dma = whole;
+                self.stats.dma += 1;
+                return true;
+            }
         }
         let avail = self.len - self.pos;
         let n = avail.min(PACKET);
@@ -1138,13 +1224,60 @@ impl<'b> Mtp<'b> {
     // the owner's stack (the loader's is 32 KiB, ADR-0037 rule 7).
     #[inline(never)]
     fn data_out(&mut self, dev: &mut dyn Device, pipe: &mut dyn Pipe) -> bool {
-        // Make room for a packet before reading one.
+        if self.dma > 0 {
+            let Some(ok) = pipe.dma_done() else {
+                return false;
+            };
+            let n = core::mem::take(&mut self.dma);
+            if ok {
+                // Landed on a cache line: closed up behind what was there.
+                self.buf.copy_within(self.dma_at..self.dma_at + n, self.len);
+                self.len += n;
+                self.stats.dma_bytes += n as u64;
+            } else {
+                self.no_dma = true;
+                self.sink = Sink::Discard;
+                self.rcode = rc::INCOMPLETE_TRANSFER;
+            }
+            self.out_got += n as u64;
+            if self.out_got >= self.out_total {
+                self.finish_out(dev, ok);
+            }
+            return true;
+        }
+        // Make room before reading: a packet's, or a DMA transfer's.
+        let room = if self.no_dma {
+            PACKET
+        } else {
+            DMA_MIN + DMA_ALIGN
+        };
         if self.sink == Sink::Object
-            && self.buf.len() - self.len < PACKET
+            && self.buf.len() - self.len < room
             && let Err(e) = self.flush_object(dev, false)
         {
             self.sink = Sink::Discard;
             self.rcode = store_rc(e);
+        }
+        // An object's whole packets by DMA once its header is in (C86).
+        if !self.no_dma
+            && self.sink == Sink::Object
+            && self.out_header_len == HEADER
+            && self.out_known
+            && let Some(p) = self.pending
+        {
+            let at = self.len.next_multiple_of(DMA_ALIGN);
+            let left = self.out_total.saturating_sub(self.out_got);
+            let fits = self.buf.len().saturating_sub(at) as u64;
+            let whole = (left.min(fits) as usize) / PACKET * PACKET;
+            if whole >= DMA_MIN
+                && self.obj_written + (self.len + whole) as u64 <= p.size
+                && pipe.receive_dma(&mut self.buf[at..at + whole])
+            {
+                self.dma = whole;
+                self.dma_at = at;
+                self.stats.dma += 1;
+                return true;
+            }
         }
         let mut pkt = [0u8; PACKET];
         let Some(n) = pipe.read_packet(&mut pkt) else {

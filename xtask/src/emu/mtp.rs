@@ -736,6 +736,11 @@ fn windows(root: &Path) -> Result<(), String> {
         }
         let line = say(&mut s, "drive mtp status", "RPL OK mtp")?;
         eprintln!("    {line}");
+        // C86: the copies' whole packets went by the UDC's DMA, not the
+        // CPU's packets alone.
+        if field(&line, "dma ").is_none_or(|n| n == 0) {
+            return Err(format!("MTP moved nothing by DMA: {line:?}"));
+        }
         Ok(())
     };
     boot(

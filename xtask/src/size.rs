@@ -415,9 +415,14 @@ pub const BUDGETS: &[Budget] = &[
     // card layer on rp-fat's node layer, the loader's glue and the keypad
     // for a format's yes); one disk type for the drive and MTP keeps rp-fat
     // built once (9 KB saved); 228,650 B measured (Thumb), + ~9%.
+    // Ratcheted 244 -> 248 KiB on 2026-12-02 (test image, ADR-0013's rule):
+    // MTP's data by the UDC's DMA (quality audit C86: the responder's whole
+    // packets, the drive's hooks shared), the card's AU for `format` (C84),
+    // the PC's name kept on the card (C87), the timed SD power-up (C76);
+    // 250,836 B measured (Thumb).
     Budget {
         image: "rp-loader",
-        max_load: 244 * 1024,
+        max_load: 248 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality
