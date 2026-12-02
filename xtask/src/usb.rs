@@ -1671,8 +1671,12 @@ pub fn install(root: &Path) -> Result<(), String> {
         }
         put(root, &path.display().to_string(), Some(name))?;
     }
-    eprintln!("    the card is up to date; soft-reset the Axim to start the new loader");
-    Ok(())
+    // The card's loader started from RAM at once (R462): left to a soft
+    // reset, the old loader kept running, and since C77 an image started
+    // by it never hands back (it passes no start token), so the next load
+    // ran to the watchdog (2026-12-02). As `usbbench trial` does.
+    eprintln!("    the card is up to date; starting its loader from RAM (no reset needed)");
+    load(root, &kit.join(KIT_FILES[0].0).display().to_string(), false)
 }
 
 /// The CF card's folder for HaRET and the loader (reminder R27): Windows

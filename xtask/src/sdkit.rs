@@ -57,7 +57,7 @@ running programs.
 1. Copy haret.exe, default.txt and retropane.bin to the root of the SD card
    (or one folder; keep the three files together).
 2. Put the card in the X51v. On the device, open File Explorer, go to
-   Storage Card, and tap haret.exe.
+   SD Card (on some units \"Storage Card\"), and tap haret.exe.
 3. Tap \"Run\". HaRET shows its boot messages, then RetroPane shows progress
    lines (\"benchmarks...\" takes a few seconds), then page 1 of the report.
 4. Photograph each page: page 1, then press the D-pad right (or tap the
@@ -173,7 +173,10 @@ pub fn build(root: &Path) -> Result<(), String> {
         ("x50v/startup.txt", X50V_USB_TXT.to_string()),
         (
             "loader/RetroPane loader.lnk",
-            shortcut(r"\Storage Card\haret.exe"),
+            // The SD card's folder as Dell's Windows Mobile names it
+            // ("SD Card"; seen on the owner's X51v 2026-12-02, where a
+            // HaRET path under "Storage Card" failed to load).
+            shortcut(r"\SD Card\haret.exe"),
         ),
     ] {
         // Windows Mobile tools expect CRLF.
