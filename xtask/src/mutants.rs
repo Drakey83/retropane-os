@@ -3835,12 +3835,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mixer: the end moved only after the whole mix (the race waits for a long mix) (ADR-0032 A6)",
         file: "services/audio/src/mixer.rs",
-        from: "            if self.ended
-                && rem(b, self.piece) == 0
-",
-        to: "            if false
-                && rem(b, self.piece) == 0
-",
+        from: "if self.ended && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {",
+        to: "if false && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -3851,12 +3847,24 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mixer: the end moved under a playing engine with every piece mixed (the mixer tied to the engine) (ADR-0032 A6)",
         file: "services/audio/src/mixer.rs",
-        from: "                && b > self.piece_end(self.end_frame)\n                && dma.stopped()\n",
-        to: "                && b > self.piece_end(self.end_frame)\n",
+        from: "let early = !dma.stopped() && self.before_end(dma);",
+        to: "let early = !dma.stopped();",
         check: Check::Host(&[
             "-p",
             "rp-audio",
             "a_restart_does_not_tie_the_mixer_to_the_engine",
+        ]),
+    },
+    // C19: the end moved early under a playing engine still before it.
+    Mutant {
+        name: "mixer: the end never moved under a playing engine (a long mix on a slow CPU outruns the ring) (quality audit C19)",
+        file: "services/audio/src/mixer.rs",
+        from: "let early = !dma.stopped() && self.before_end(dma);",
+        to: "let early = false;",
+        check: Check::Host(&[
+            "-p",
+            "rp-audio",
+            "a_wake_that_takes_time_to_mix_still_wakes_again_in_time",
         ]),
     },
     // After a stall: the write pattern and the dry count (ADR-0032 A6 run 2).
