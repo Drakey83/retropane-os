@@ -244,6 +244,14 @@ mod image {
                 ": nothing to do"
             }
         ));
+        // R461: what the owner will be asked for, and when, from the
+        // first screen.
+        if WRITES {
+            screen.say(format_args!(
+                "YOUR PART: nothing during the reads (a few seconds). Then the screen goes dark 1 s once per step, 6 s apart (up to {} blinks): note which steps blink.",
+                MAX_STEPS + 1
+            ));
+        }
         let Some(mut cpld) = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0) else {
             rp_image::crash(format_args!("no CPLD"))
         };
@@ -342,6 +350,11 @@ mod image {
         );
 
         if WRITES {
+            screen.say(format_args!(
+                "READS DONE. YOUR PART NOW: {} blinks, about {} s in all",
+                n_clean,
+                n_clean * 6
+            ));
             blinks(&mut screen, &mut cpld, &clean[..n_clean], n + 1, steps);
         }
         restore();
