@@ -15,6 +15,8 @@ pub mod blendtest;
 pub mod clock;
 pub mod console;
 pub mod crash;
+#[cfg(test)]
+mod datasheet_check;
 pub mod filter;
 pub mod font;
 pub mod game_route;

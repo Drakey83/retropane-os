@@ -684,6 +684,34 @@ mod tests {
     }
 
     #[test]
+    fn every_rated_timing_keeps_intels_rule_and_fits_its_fields() {
+        // Intel's datasheet 4.11.7 (docs/hw/2700g-registers.md): each LMTIM
+        // field 4 bits, and MC_TRP + MC_TRAS >= MC_TRC. Every PLL setting
+        // up to 176 MHz (85 ns of tRC in 15 cycles; nothing we run is near).
+        let mut checked = 0;
+        for pll in 0..1 << 13 {
+            let khz = Speed { pll, lmtype: 0, lmtim: 0, lmrefresh: 0 }.khz();
+            if khz == 0 || khz > 176_000 {
+                continue;
+            }
+            let t = Speed::rated(pll).lmtim;
+            let f = |shift: u32| (t >> shift) & 15;
+            let (tras, trp, trcd, trc, tdpl) = (f(16), f(12), f(8), f(4), f(0));
+            assert_eq!(t >> 20, 0, "pll 0x{pll:x}: tRAS past its 4 bits");
+            // Each field holds the whole value (none spilled into the next).
+            assert_eq!(
+                (trc, trp, trcd, tdpl),
+                (cycles(85, khz), cycles(25, khz), cycles(25, khz), 2),
+                "pll 0x{pll:x}"
+            );
+            assert!(trp + tras >= trc, "pll 0x{pll:x}: tRP {trp} + tRAS {tras} < tRC {trc}");
+            assert!(trc >= 1 && tras >= 1, "pll 0x{pll:x}");
+            checked += 1;
+        }
+        assert!(checked > 1000, "{checked}");
+    }
+
+    #[test]
     fn the_divider_is_kept() {
         // WM's 0x5: divider 1, 2D only.
         assert_eq!(with_3d(0x5), 0x6);

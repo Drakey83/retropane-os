@@ -34,7 +34,7 @@ up).
 | A6 | Audio settle times: 75 ms VMID charge (`wm8750`), 1 ms after codec power, 1 ms after I2S, 70 ms amplifier (`services/audio`) | Dell's `wavedev.dll` | ~145 ms off every audio start, if no pop | the shortest of each with no pop, the owner listening (speaker only) | open |
 | A7 | `MINTENABLE` `0x800F` (`mbx3d-render`) | Dell | fewer 2700G interrupts, fewer CPU wake-ups | our minimal enable set, run P18's way | open |
 | A8 | The 3D state words `TSP_DELL` `0x22200E80`, `TEX2_OPAQUE` `0xD6886610`, `TEX2_ALPHA` `0x86084610`, `PM_6D8` `0x09000000`, `EPSILON` (`mbx3d`, `mbx3d-render`) | Dell's GLES driver | correctness and speed of shading (GC2F found `0x61C` changes Gouraud's rounding) | each word's bits against our own needs, GC2F's way | open |
-| A9 | The 2700G memory's refresh and timing `LMREFRESH`/`LMTIM` per clock (ADR-0035) | Dell | bandwidth at each clock | refresh period stepped at each clock, GS's soak rules | open |
+| A9 | The 2700G memory's refresh and timing `LMREFRESH`/`LMTIM` per clock (ADR-0035) | Dell | bandwidth at each clock | refresh period stepped at each clock, GS's soak rules | open; lead (R84): Intel's own reset timing is tighter (`LMTIM` `0x52272`, docs/hw/2700g-registers.md) |
 | A10 | The scaler filter `SCALER_FILTER` and `SPOCTRL` bit 27 (`mbx-display` layers) | Linux mbxfb, Windows Mobile | sharper shrinking | the coefficients' format, a computed set | R15 (C70, C73) |
 | A11 | The CF slot's power sequence waits: a 10 ms step, 308 ms off, 100 ms on (`boot/loader`) | Windows Mobile | ~0.4 s off every CF power-up | needs the supply's ramp seen (a scope, or the slot's power-good GPIO timed); not shortened blind (back-powering a card through its pins) | open |
 
