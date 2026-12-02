@@ -3412,8 +3412,25 @@ mod image {
             && let Some(state) = logged
         {
             for unit in [cardlog::SD, cardlog::CF] {
+                let seen = rp_usb_msc::Seen {
+                    ranges: state.seen[unit],
+                    len: state.seen_len[unit],
+                };
                 if (state.taken | state.changed) & (1 << unit) == 0
                     && state.files[unit].sectors > 0
+                    && {
+                        // C82: the PC may hold the run's file or the index
+                        // as they were: then it re-reads the card.
+                        let fresh = state.seen_before & (1 << unit) == 0;
+                        if !fresh {
+                            let _ = writeln!(
+                                log,
+                                "{} card: the PC had read the files the run rewrote: it re-reads the card",
+                                if unit == cardlog::SD { "SD" } else { "CF" }
+                            );
+                        }
+                        fresh
+                    }
                     && still_the_runs_card(
                         &mut *lun,
                         &mut *cf,
@@ -3422,7 +3439,7 @@ mod image {
                         &mut fat_scratch[..SCRATCH],
                     )
                 {
-                    msc.vouch(unit);
+                    msc.vouch(unit, seen);
                     let what = if unit == cardlog::SD { "SD" } else { "CF" };
                     let _ = writeln!(
                         log,
@@ -4312,6 +4329,7 @@ mod image {
                             &run_name[..run_name_len],
                             &mut fat_scratch[..SCRATCH],
                             &mut card_note,
+                            [msc.seen(cardlog::SD), msc.seen(cardlog::CF)],
                         );
                     }
                     // This start's token: in the run log and in the
@@ -4534,6 +4552,9 @@ mod image {
         usb_bytes(udc, s.as_bytes());
     }
 
+    // The card log keeps the drive's record of what the PC saw (C82).
+    const _: () = assert!(cardlog::SEEN_RANGES == rp_usb_msc::seen::RANGES);
+
     /// The run log, framed for `cargo xtask load`; a run that didn't
     /// return (a hang the watchdog reset) says so before the end marker.
     /// The run's card log (`rp_hal_x51v::cardlog`): on each card that's in,
@@ -4554,11 +4575,24 @@ mod image {
         name: &[u8],
         scratch: &mut [u8],
         note: &mut Line,
+        seen: [rp_usb_msc::Seen; 2],
     ) {
         cardsink::end();
-        let (number, files, sd_id, cf_sectors, changed) = card_log_reserve(lun, cf, name, scratch);
+        let (number, files, sd_id, cf_sectors, changed, indexes) =
+            card_log_reserve(lun, cf, name, scratch);
         let mut state = cardlog::State::new(number, files, sd_id, cf_sectors);
         state.changed = changed;
+        // C82: what the PC had seen, kept for the next look; and whether it
+        // had seen what this run rewrites (its slot, the index).
+        for unit in [cardlog::SD, cardlog::CF] {
+            let s = &seen[unit];
+            state.seen[unit] = s.ranges;
+            state.seen_len[unit] = s.len;
+            let (f, ix) = (files[unit], indexes[unit]);
+            if s.overlaps(f.lba, f.sectors) || s.overlaps(ix.lba, ix.sectors) {
+                state.seen_before |= 1 << unit;
+            }
+        }
         if !state.valid() {
             let _ = note.write_str("[loader: no card log: no card took the file]\n");
             return;
@@ -4588,7 +4622,14 @@ mod image {
         cf: &mut CfLun,
         name: &[u8],
         scratch: &mut [u8],
-    ) -> (u32, [cardlog::File; 2], cardlog::SdCard, u32, u32) {
+    ) -> (
+        u32,
+        [cardlog::File; 2],
+        cardlog::SdCard,
+        u32,
+        u32,
+        [cardlog::File; 2],
+    ) {
         let (zeros, rest) = scratch.split_at_mut(16 * 1024);
         zeros.fill(0);
         let (indexes, work) = rest.split_at_mut(2 * cardlog::INDEX_BYTES);
@@ -4698,11 +4739,13 @@ mod image {
         // Each card: the slot zeroed (`join` reads a zero as "not this
         // card's"), then its index line, in place.
         let mut files = [cardlog::File::default(); 2];
+        let mut indexes = [cardlog::File::default(); 2];
         let mut cards = LogCards(lun, cf);
         for (unit, index) in [(cardlog::SD, &mut *index_sd), (cardlog::CF, &mut *index_cf)] {
             let Some((slot, file, ix)) = plan[unit] else {
                 continue;
             };
+            indexes[unit] = ix;
             let mut ok = true;
             let mut at = 0;
             while ok && at < file.sectors {
@@ -4721,7 +4764,7 @@ mod image {
             CfSlot::Card(c) => c.sectors(),
             _ => 0,
         };
-        (number, files, sd_id, cf_sectors, changed)
+        (number, files, sd_id, cf_sectors, changed, indexes)
     }
 
     /// The board as the loader found it, for the start-up log (R193).
@@ -4783,7 +4826,7 @@ mod image {
         f: &Found,
         screen: &mut Console<'_>,
     ) -> Option<BootLog<'static>> {
-        let (number, files, _, _, _) = card_log_reserve(lun, cf, bootlog::NAME, scratch);
+        let (number, files, _, _, _, _) = card_log_reserve(lun, cf, bootlog::NAME, scratch);
         if files.iter().all(|f| f.sectors == 0) {
             let _ = writeln!(screen, "start-up log: no card took it");
             return None;

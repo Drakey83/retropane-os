@@ -141,7 +141,23 @@ pub struct State {
     /// Bit per unit whose folders or FAT the loader changed to set this
     /// run's log up (slots or index made): the PC re-reads it too.
     pub changed: u32,
+    /// Bit per unit where the PC had seen (read or written, so may have
+    /// cached) the run's log file or the index before the run rewrote them
+    /// (quality audit C82): the loader then has the PC re-read it.
+    pub seen_before: u32,
+    /// Per unit, what the PC had seen of the card since its last fresh
+    /// look (`rp_usb_msc::Seen`'s words: `[first, end)` ranges, then how
+    /// many), kept across the run for the next one's check.
+    pub seen: [[[u32; 2]; SEEN_RANGES]; 2],
+    /// How many of `seen`'s ranges are used, per unit.
+    pub seen_len: [u32; 2],
 }
+
+/// [`State::seen`]'s ranges per unit (`rp_usb_msc::seen::RANGES`).
+pub const SEEN_RANGES: usize = 16;
+
+// The state and the sector buffer after it share the card log's page.
+const _: () = assert!(core::mem::size_of::<State>() <= 0x200);
 
 impl State {
     /// A fresh state for run `number` with these files (0 sectors: none).
@@ -166,6 +182,9 @@ impl State {
             first: [0; 2],
             taken: 0,
             changed: 0,
+            seen_before: 0,
+            seen: [[[0; 2]; SEEN_RANGES]; 2],
+            seen_len: [u32::MAX; 2],
         }
     }
 

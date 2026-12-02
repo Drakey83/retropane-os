@@ -1025,7 +1025,7 @@ fn a_vouched_unit_keeps_the_hosts_view() {
         let mut buf = vec![0u8; 2 * BLOCK];
         let mut msc = Msc::new(&mut buf, SERIAL, 1);
         let mut disk = Disk::new(16);
-        msc.vouch(0);
+        msc.vouch(0, crate::Seen::new());
         let (len, dir_in) = if first[0] == 0x28 {
             (512, true)
         } else {
@@ -1039,6 +1039,37 @@ fn a_vouched_unit_keeps_the_hosts_view() {
         msc.medium_changed(0);
         assert_eq!(tur_at(&mut msc, &mut disk, 1200).0, 1);
     }
+}
+
+/// C82: the drive records what the host read or wrote (it may cache it);
+/// a vouch carries on from what it had seen before the run, and a medium
+/// change (the host drops its view) clears the record.
+#[test]
+fn the_drive_records_what_the_host_saw_until_it_drops_its_view() {
+    let mut buf = vec![0u8; 2 * BLOCK];
+    let mut msc = Msc::new(&mut buf, SERIAL, 1);
+    let mut disk = Disk::new(16);
+    let mut before = crate::Seen::new();
+    before.add(10, 2);
+    msc.vouch(0, before);
+    let (_, csw) = run_at(&mut msc, &mut disk, 1000, 0, 512, true, &read10(3, 1), &[]);
+    assert_eq!(csw.status, 0);
+    let (_, csw) = run(
+        &mut msc,
+        &mut disk,
+        512,
+        false,
+        &write10(5, 1),
+        &[0xEE; 512],
+    );
+    assert_eq!(csw.status, 0);
+    let seen = msc.seen(0);
+    assert!(seen.overlaps(3, 1) && seen.overlaps(5, 1) && seen.overlaps(11, 1));
+    assert!(!seen.overlaps(6, 4) && !seen.overlaps(12, 4));
+    msc.medium_changed(0);
+    assert!(!msc.seen(0).overlaps(0, 16), "the host's view is gone");
+    // A unit that doesn't exist counts as all seen.
+    assert!(msc.seen(5).overlaps(0, 1));
 }
 
 /// A fresh mount (READ CAPACITY first) is never delayed, and an empty
