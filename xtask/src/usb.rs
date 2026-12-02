@@ -517,7 +517,13 @@ pub fn cardlog(root: &Path, image: Option<&str>, number: Option<u32>) -> Result<
     let image = image.as_deref();
     // The slots first (R22): each card's index names the slot holding a run.
     if let Some(found) = cardlog_from_slots(root, image, number)? {
-        return show_card_log(root, &found.file, found.sd.as_deref(), found.cf.as_deref());
+        return show_card_log(
+            root,
+            &found.file,
+            found.sd.as_deref(),
+            found.cf.as_deref(),
+            found.reset_after,
+        );
     }
     let sd = query(root, &format!("ls {folder}"))
         .map(|(e, _)| card_logs(&e, image, number))
@@ -550,7 +556,7 @@ pub fn cardlog(root: &Path, image: Option<&str>, number: Option<u32>) -> Result<
     };
     let sd_part = fetch("", &sd)?;
     let cf_part = fetch("cf:", &cf)?;
-    show_card_log(root, &name, sd_part.as_deref(), cf_part.as_deref())
+    show_card_log(root, &name, sd_part.as_deref(), cf_part.as_deref(), false)
 }
 
 /// A run's log found through the cards' `rplog/index.txt` (the slots,
@@ -597,7 +603,7 @@ fn cardlog_from_slots(
             String::from_utf8_lossy(mb),
         );
     }
-    let Some((_, n, _, name)) = [&a, &b]
+    let Some((_, n, order, name)) = [&a, &b]
         .into_iter()
         .flatten()
         .max_by_key(|(_, _, order, _)| *order)
@@ -628,6 +634,10 @@ fn cardlog_from_slots(
         file,
         sd: sd_part,
         cf: cf_part,
+        reset_after: [&sd, &cf]
+            .into_iter()
+            .flatten()
+            .any(|ix| loader_started_after(ix, order)),
     }))
 }
 
@@ -636,6 +646,18 @@ struct FoundLog {
     file: String,
     sd: Option<Vec<u8>>,
     cf: Option<Vec<u8>>,
+    /// The loader started afresh (its start-up log, `loader-NNNN`) after
+    /// this run in the index's order (R464).
+    reset_after: bool,
+}
+
+/// Whether an index holds a loader start-up log later than `order`: the
+/// loader was started again (from HaRET) after that run.
+fn loader_started_after(index: &[u8], order: u32) -> bool {
+    use rp_hal_x51v::cardlog;
+    (0..cardlog::SLOTS).any(|slot| {
+        cardlog::index_entry(index, slot).is_some_and(|e| e.order > order && e.name == b"loader")
+    })
 }
 
 /// Joins a run's two halves, saves it under `local/cardlog/` as `name`
@@ -645,6 +667,7 @@ fn show_card_log(
     name: &str,
     sd_part: Option<&[u8]>,
     cf_part: Option<&[u8]>,
+    reset_after: bool,
 ) -> Result<(), String> {
     let folder = rp_hal_x51v::cardlog::FOLDER;
     let joined: Vec<u8> = rp_hal_x51v::cardlog::join(sd_part, cf_part).collect();
@@ -664,7 +687,7 @@ fn show_card_log(
         },
         dest.display()
     );
-    if let Some(missing) = missing_close(&text) {
+    if let Some(missing) = missing_close(&text, reset_after) {
         eprintln!("    no closing line: {missing}; the log ends at its last line written");
     }
     Ok(())
@@ -674,7 +697,7 @@ fn show_card_log(
 /// one: a run's (`[card log closed: `) or the loader's start-up log's
 /// (`[start-up log closed: `, R193), which closes itself and never with
 /// the run's line.
-fn missing_close(text: &str) -> Option<&'static str> {
+fn missing_close(text: &str, reset_after: bool) -> Option<&'static str> {
     let startup = text.contains("RetroPane loader start-up log");
     match (
         startup,
@@ -684,6 +707,12 @@ fn missing_close(text: &str) -> Option<&'static str> {
         (false, true, _) | (true, _, true) => None,
         (true, _, false) => Some(
             "the loader stopped before its start-up log closed (a reset or a hang inside its first 5 minutes)",
+        ),
+        // R464: a loader started from HaRET after the run says the Axim
+        // was reset through Windows Mobile, which reuses the RAM the
+        // loader closes a run from.
+        (false, false, _) if reset_after => Some(
+            "the Axim was reset while this run was going (the loader was started again from HaRET after it; a reset through Windows Mobile reuses the RAM the loader closes a run from)",
         ),
         (false, false, _) => Some(
             "this run didn't come back and the loader hasn't closed it (a watchdog reset clears what it needs)",
@@ -3315,24 +3344,62 @@ mod close_tests {
 ";
         let boot = "[   0.624] RetroPane loader start-up log (R193), loader-0001
 ";
-        assert_eq!(missing_close(run), None);
+        assert_eq!(missing_close(run, false), None);
         assert!(
             missing_close(
                 "line
-"
+", false
             )
             .unwrap()
             .contains("didn't come back")
         );
         assert_eq!(
-            missing_close(&format!(
-                "{boot}[start-up log closed: 5 minutes]
+            missing_close(
+                &format!(
+                    "{boot}[start-up log closed: 5 minutes]
 "
-            )),
+                ),
+                false
+            ),
             None
         );
-        assert!(missing_close(boot).unwrap().contains("start-up log closed"));
+        assert!(
+            missing_close(boot, false)
+                .unwrap()
+                .contains("start-up log closed")
+        );
         // A run's closing line doesn't close a start-up log.
-        assert!(missing_close(&format!("{boot}{run}")).is_some());
+        assert!(missing_close(&format!("{boot}{run}"), false).is_some());
+        // R464: a loader started from HaRET after the run: a reset mid-run.
+        assert!(
+            missing_close(
+                "line
+", true
+            )
+            .unwrap()
+            .contains("reset while this run")
+        );
+        assert_eq!(missing_close(run, true), None);
+    }
+
+    #[test]
+    fn a_loader_start_later_in_the_index_is_found() {
+        use rp_hal_x51v::cardlog::{Entry, INDEX_BYTES, set_index_entry};
+        let mut ix = vec![0u8; INDEX_BYTES];
+        let run = Entry {
+            order: 7,
+            number: 2,
+            name: b"screen-measure",
+        };
+        set_index_entry(&mut ix, 0, run);
+        assert!(!super::loader_started_after(&ix, 7));
+        let boot = Entry {
+            order: 8,
+            number: 5,
+            name: b"loader",
+        };
+        set_index_entry(&mut ix, 1, boot);
+        assert!(super::loader_started_after(&ix, 7));
+        assert!(!super::loader_started_after(&ix, 8));
     }
 }
