@@ -161,6 +161,9 @@ pub struct Stats {
     pub dma: u32,
     /// Bytes moved by DMA.
     pub dma_bytes: u64,
+    /// Card writes made while a DMA receive ran (R463: the PC's next
+    /// bytes arriving as the last reach the card).
+    pub overlapped: u32,
 }
 
 /// One traced operation ([`Mtp::trace`]).
@@ -1267,7 +1270,9 @@ impl<'b> Mtp<'b> {
         {
             let at = self.len.next_multiple_of(DMA_ALIGN);
             let left = self.out_total.saturating_sub(self.out_got);
-            let fits = self.buf.len().saturating_sub(at) as u64;
+            // At most half the buffer (R463), so the half already filled
+            // goes to the card while this one fills.
+            let fits = (self.buf.len() / 2).min(self.buf.len().saturating_sub(at)) as u64;
             let whole = (left.min(fits) as usize) / PACKET * PACKET;
             if whole >= DMA_MIN
                 && self.obj_written + (self.len + whole) as u64 <= p.size
@@ -1276,6 +1281,17 @@ impl<'b> Mtp<'b> {
                 self.dma = whole;
                 self.dma_at = at;
                 self.stats.dma += 1;
+                // R463: what came before goes to the card while the UDC
+                // receives the next (Linux's f_mtp queues requests to the
+                // same end). The write and its tail kept stay below `at`,
+                // a cache line apart from the transfer.
+                if self.len >= SECTOR {
+                    self.stats.overlapped += 1;
+                    if let Err(e) = self.flush_object(dev, false) {
+                        self.sink = Sink::Discard;
+                        self.rcode = store_rc(e);
+                    }
+                }
                 return true;
             }
         }

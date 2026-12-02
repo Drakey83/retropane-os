@@ -4000,7 +4000,7 @@ mod image {
                                 let (used, size) = t.mtp.handles_used();
                                 let _ = write!(
                                     status,
-                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B)\r\n",
+                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {}\r\n",
                                     drive_mode.name(),
                                     layout_tag(udc.layout()),
                                     t.mtp.session(),
@@ -4012,6 +4012,7 @@ mod image {
                                     now_ms().wrapping_sub(mtp_since),
                                     st.dma,
                                     st.dma_bytes,
+                                    st.overlapped,
                                 );
                                 status.as_str()
                             }

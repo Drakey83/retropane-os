@@ -534,6 +534,14 @@ fn copies_move_by_dma_and_match_the_packets_alone() {
             } else if size + HEADER >= DMA_MIN {
                 assert!(by_dma, "{size}");
             }
+            // R463: an object over half the staging buffer reaches the
+            // card in pieces written while the next piece arrives.
+            let overlapped = pc.mtp.stats().overlapped;
+            if dma && size > 16 * 1024 {
+                assert!(overlapped > 0, "{size}");
+            } else if !dma {
+                assert_eq!(overlapped, 0, "{size}");
+            }
             clean(&mut pc.dev.cards_mut().imgs[0]);
         }
     }
