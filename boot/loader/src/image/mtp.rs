@@ -101,9 +101,11 @@ pub struct Ui {
     keypad: Option<Keypad<Mmio>>,
     /// The buttons held when the question was asked (a press is a change).
     held: Pressed,
-    /// The friendly name (Q4): kept while the loader runs; the OS proper's
-    /// settings keep it across starts (quality audit C87).
+    /// The friendly name (Q4): the PC's rename, kept on the SD card
+    /// (`RPNAME.TXT`, quality audit C87) and read back from it.
     name: Text,
+    /// The SD card's kept name was looked for since its last change.
+    name_read: bool,
     /// The device icon's card and size (`None`: not looked for since the
     /// last card change; a size of 0: on neither card).
     icon_at: Option<(u8, u32)>,
@@ -149,6 +151,7 @@ impl Tables {
                 keypad: None,
                 held: Pressed::NONE,
                 name: Text::from_text(rp_hal_x51v::MODEL).unwrap_or_default(),
+                name_read: false,
                 icon_at: None,
             },
         })?;
@@ -161,8 +164,11 @@ impl Tables {
     #[inline(never)]
     pub fn card_changed(&mut self, s: u8, present: bool) {
         self.state.forget(s);
-        // Either card may hold the device icon.
+        // Either card may hold the device icon; the SD card, the name.
         self.ui.icon_at = None;
+        if s == 0 {
+            self.ui.name_read = false;
+        }
         self.mtp.store_changed(s, false);
         if present {
             self.mtp.store_changed(s, true);
@@ -187,6 +193,7 @@ impl Tables {
             format_ram,
             ui,
         } = self;
+        let read_name = !core::mem::replace(&mut ui.name_read, true);
         let mut cards = LoaderCards {
             lun,
             cf,
@@ -196,6 +203,9 @@ impl Tables {
             log,
         };
         let mut dev = FatDevice::new(&mut cards, scratch, state);
+        if read_name {
+            dev.load_name();
+        }
         let mut pipe = UsbPipe(udc);
         if let Some(tid) = pipe.0.take_mtp_cancel() {
             mtp.cancel(&mut dev, &mut pipe, tid);

@@ -292,6 +292,40 @@ impl<'s, C: Cards> FatDevice<'s, C> {
     }
 
     /// Runs `f` on store `s`'s mounted volume.
+    /// The cards (tests look at what they hold).
+    #[cfg(test)]
+    pub(crate) fn cards_mut(&mut self) -> &mut C {
+        &mut self.cards
+    }
+
+    /// Gives the cards the name kept on the SD card
+    /// ([`NAME_FILE`](crate::data::NAME_FILE), C87); `false` when there is
+    /// none to read (no card, no file, not a name), the name left as it is.
+    pub fn load_name(&mut self) -> bool {
+        let mut b = [0u8; crate::data::NAME_FILE_MAX];
+        let mut n = 0;
+        let read = self.with(0, |v, sc| {
+            v.read_range(
+                crate::data::NAME_FILE,
+                0,
+                crate::data::NAME_FILE_MAX as u64,
+                sc,
+                &mut |piece| {
+                    let k = piece.len().min(b.len() - n);
+                    b[n..n + k].copy_from_slice(&piece[..k]);
+                    n += k;
+                },
+            )
+        });
+        match read.ok().and_then(|_| crate::data::name_from_file(&b[..n])) {
+            Some(t) => {
+                self.cards.set_friendly_name(&t);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn with<R>(
         &mut self,
         s: u8,
@@ -586,6 +620,14 @@ impl<C: Cards> Device for FatDevice<'_, C> {
 
     fn set_friendly_name(&mut self, name: &Text) {
         self.cards.set_friendly_name(name);
+        // Kept on the SD card (C87): the volume's own crash-safe replace,
+        // through this device's mount, the free space it cached dropped.
+        if self.cards.stores() > 0 && self.cards.writable(0) {
+            let mut b = [0u8; crate::data::NAME_FILE_MAX];
+            let n = crate::data::name_file(name, &mut b);
+            let _ = self.with(0, |v, sc| v.put(crate::data::NAME_FILE, &b[..n], sc));
+            self.changed(0);
+        }
     }
 
     fn icon_len(&mut self) -> u32 {

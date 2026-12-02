@@ -433,3 +433,71 @@ fn a_send_spans_devices_rebuilt_over_the_same_state() {
         assert_eq!(back, data, "{what}");
     });
 }
+
+/// C87: a name Explorer sets is kept on the SD card (`RPNAME.TXT`, UTF-8,
+/// its line end Notepad's), read back at the next start, replaced whole by
+/// the next rename, and the card stays clean.
+#[test]
+fn the_pcs_name_for_the_device_is_kept_on_the_card() {
+    on_each(|fsys, sectors, cluster, fs| {
+        fat_pc!(pc, fsys, sectors, cluster);
+        pc.open();
+        let rename = |pc: &mut Pc<'_, FatDevice<'_, TwoCards>>, name: &str| {
+            let mut b = vec![0u8; 128];
+            let mut w = Writer::new(&mut b);
+            w.text(&Text::from_text(name).unwrap());
+            let n = w.len();
+            let a = pc.op(
+                op::SET_DEVICE_PROP_VALUE,
+                &[u32::from(dprop::FRIENDLY_NAME)],
+                Some(&b[..n]),
+            );
+            assert_eq!(a.rc, rc::OK, "{fs}");
+        };
+        let on_card = |pc: &mut Pc<'_, FatDevice<'_, TwoCards>>| {
+            let img = &mut pc.dev.cards_mut().imgs[0];
+            let base = img.base;
+            let mut v = AnyVolume::mount(Disk(img), base).unwrap();
+            let mut got = Vec::new();
+            v.read_range(
+                crate::data::NAME_FILE,
+                0,
+                4096,
+                &mut vec![0u8; 8192],
+                &mut |p| got.extend_from_slice(p),
+            )
+            .unwrap();
+            got
+        };
+        rename(&mut pc, "Reid's Zoë Axim");
+        assert_eq!(on_card(&mut pc), "Reid's Zoë Axim\r\n".as_bytes(), "{fs}");
+        // The next start: the default name, then the card's.
+        pc.dev.cards_mut().name = Text::from_text("Axim X51v").unwrap();
+        assert!(pc.dev.load_name(), "{fs}");
+        assert_eq!(format!("{:?}", pc.dev.cards_mut().name), "Reid's Zoë Axim");
+        rename(&mut pc, "Ax");
+        assert_eq!(on_card(&mut pc), b"Ax\r\n", "{fs}");
+        clean(&mut pc.dev.cards_mut().imgs[0]);
+    });
+}
+
+#[test]
+fn a_name_file_is_read_as_its_first_line() {
+    use crate::data::{NAME_FILE_MAX, name_file, name_from_file};
+    let name = |b: &[u8]| name_from_file(b).map(|t| format!("{t:?}"));
+    assert_eq!(
+        name(b"\xEF\xBB\xBF  Kitchen Axim \r\nnotes"),
+        Some("Kitchen Axim".into())
+    );
+    assert_eq!(name(b"Axim"), Some("Axim".into()));
+    assert_eq!(name(b"   \r\nAxim"), None, "a blank first line is no name");
+    assert_eq!(name(b"\xFF\xFEA"), None, "not UTF-8 (UTF-16 from Notepad)");
+    assert_eq!(name(b""), None);
+    // The longest name MTP carries, every unit 3 bytes in UTF-8, fits.
+    let long: String = "\u{20AC}".repeat(crate::data::STR_MAX - 1);
+    let t = Text::from_text(&long).unwrap();
+    let mut out = [0u8; NAME_FILE_MAX];
+    let n = name_file(&t, &mut out);
+    assert_eq!(n, long.len() + 2);
+    assert_eq!(name(&out[..n]), Some(long));
+}
