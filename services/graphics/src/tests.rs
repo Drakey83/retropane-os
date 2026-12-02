@@ -2755,7 +2755,9 @@ fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
     }
     // The next frame (rp-today's whole redraw after `Recovered`, a plain
     // frame) lands with the held layer, in one refresh.
-    let step = r.g.frame(&fill(Rect::new(0, 0, 480, 32), GREY), &mut r.clock).unwrap();
+    let step =
+        r.g.frame(&fill(Rect::new(0, 0, 480, 32), GREY), &mut r.clock)
+            .unwrap();
     assert_ne!(drive(&mut r, step), Step::Recovered, "the redraw");
     assert_eq!(r.g.layer(), Some(st), "the layer with its frame");
     assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF);
