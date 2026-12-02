@@ -13624,21 +13624,12 @@ mod image {
         ))
     }
 
-    /// `TEMP0`, 64 conversions after 64 to settle, averaged (12-bit: the
-    /// voltage of the chip's own diode, which falls as it warms). `None`:
-    /// no thermometer.
-    fn gc2ba_temp(touch: &mut Option<Touch<'_>>) -> Option<u32> {
-        let t = touch.as_mut()?;
-        for _ in 0..64 {
-            t.read_single(single::TEMP0);
-        }
-        let sum: u32 = (0..64)
-            .map(|_| u32::from(t.read_single(single::TEMP0)))
-            .sum();
-        // A differential conversion powers the converter down and re-arms
-        // the pen interrupt, as the touch driver leaves it (rp-noise's).
-        t.read(channel::Y);
-        Some(sum / 64)
+    /// The touch chip's diode (`Tsc2046::diode`, R33): `TEMP0`'s mean
+    /// (12-bit: the voltage of the chip's own diode, which falls as it
+    /// warms; the figure the guard and earlier runs use) and the
+    /// two-current degrees beside it in the logs. `None`: no thermometer.
+    fn gc2ba_temp(touch: &mut Option<Touch<'_>>) -> Option<rp_drv_tsc2046::Diode> {
+        Some(touch.as_mut()?.diode())
     }
 
     /// `scene` set on `r` (the background and every slot).
@@ -30254,7 +30245,7 @@ mod image {
         run: &mut Gc2ea<'_>,
     ) {
         use rp_drv_mbx_display::heat::{self, HeatGuard};
-        let Some(t0) = gc2ba_temp(touch) else {
+        let Some(t0) = gc2ba_temp(touch).map(rp_drv_tsc2046::Diode::temp0) else {
             log!("  GC2EA: no TEMP0 reading: nothing run");
             return;
         };
@@ -30306,7 +30297,7 @@ mod image {
                 tot.1,
                 tot.2
             );
-            if let Some(r) = guard.reading(ms, t.map(|v| v as u16)) {
+            if let Some(r) = guard.reading(ms, t.map(|v| v.temp0() as u16)) {
                 log!(
                     "  GC2EA STEP DOWN at {} s, TEMP0 {t:?} at or under the trip {}: to {}",
                     (ms - start) / 1000,
@@ -30356,7 +30347,7 @@ mod image {
                     (ms - start) / 1000,
                     gc2ea_step(guard.rung()).1
                 );
-                if let Some(r) = guard.reading(ms, t.map(|v| v as u16)) {
+                if let Some(r) = guard.reading(ms, t.map(|v| v.temp0() as u16)) {
                     log!(
                         "  GC2EA STEP UP at {} s of cooling, TEMP0 {t:?} at or over the clear {}: to {}",
                         (ms - start) / 1000,

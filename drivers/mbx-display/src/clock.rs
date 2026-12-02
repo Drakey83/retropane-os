@@ -690,7 +690,13 @@ mod tests {
         // up to 176 MHz (85 ns of tRC in 15 cycles; nothing we run is near).
         let mut checked = 0;
         for pll in 0..1 << 13 {
-            let khz = Speed { pll, lmtype: 0, lmtim: 0, lmrefresh: 0 }.khz();
+            let khz = Speed {
+                pll,
+                lmtype: 0,
+                lmtim: 0,
+                lmrefresh: 0,
+            }
+            .khz();
             if khz == 0 || khz > 176_000 {
                 continue;
             }
@@ -704,7 +710,10 @@ mod tests {
                 (cycles(85, khz), cycles(25, khz), cycles(25, khz), 2),
                 "pll 0x{pll:x}"
             );
-            assert!(trp + tras >= trc, "pll 0x{pll:x}: tRP {trp} + tRAS {tras} < tRC {trc}");
+            assert!(
+                trp + tras >= trc,
+                "pll 0x{pll:x}: tRP {trp} + tRAS {tras} < tRC {trc}"
+            );
             assert!(trc >= 1 && tras >= 1, "pll 0x{pll:x}");
             checked += 1;
         }

@@ -11,7 +11,8 @@ const TABLE: &str = include_str!("../../../docs/hw/2700g-registers.md");
 fn rows() -> Vec<(usize, &'static str, Option<u32>)> {
     let hex = |s: &str| {
         let s = s.trim().trim_matches('*').trim_matches('`');
-        s.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok())
+        s.strip_prefix("0x")
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
     };
     TABLE
         .lines()
@@ -34,7 +35,11 @@ fn intels(name: &str) -> &str {
 #[test]
 fn our_register_maps_match_intels_datasheet() {
     let rows = rows();
-    assert_eq!(rows.len(), 150, "Intel's 148 and the two clocks it leaves out");
+    assert_eq!(
+        rows.len(),
+        150,
+        "Intel's 148 and the two clocks it leaves out"
+    );
     let maps = SNAPSHOT_REGS
         .iter()
         .chain(SAVED_REGS)

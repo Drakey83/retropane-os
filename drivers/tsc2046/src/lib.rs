@@ -69,6 +69,65 @@ pub const fn command_single(ch: u8, pd: u8) -> u8 {
 /// converter both on.
 pub const PD_REF_ON: u8 = 0b11;
 
+/// Conversions of each diode input averaged by [`Tsc2046::diode`] (after
+/// as many to settle): a power of two, so the mean is a shift.
+pub const DIODE_SAMPLES: u32 = 64;
+
+/// The TSC2046's diode read at its two currents (`TEMP0` at I, `TEMP1` at
+/// 91 I), each the sum of [`DIODE_SAMPLES`] 12-bit conversions against the
+/// internal 2.5 V reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Diode {
+    /// `TEMP0`'s sum.
+    pub temp0_sum: u32,
+    /// `TEMP1`'s sum.
+    pub temp1_sum: u32,
+}
+
+impl Diode {
+    /// `TEMP0`'s mean, the single-current reading earlier runs logged
+    /// (it falls as the chip warms, ~2.1 mV a degree, but its level is the
+    /// part's own: a degree figure needs a calibration).
+    #[must_use]
+    pub const fn temp0(self) -> u32 {
+        self.temp0_sum / DIODE_SAMPLES
+    }
+
+    /// The chip's temperature in tenths of a degree Celsius, by TI's
+    /// two-current method (TSC2046 datasheet, "Temperature measurement"):
+    /// T = 2.573 K/mV x (V(TEMP1) - V(TEMP0)) - 273, no calibration, the
+    /// part's own level cancelled. Each count is 2500/4096 mV, so with the
+    /// sums of 64: T x 10 = (sum1 - sum0) x 25.73 x 2500 / 2^18 - 2730,
+    /// a multiply and a shift (no division helper in the image). `None`
+    /// when `TEMP1` isn't above `TEMP0` (no chip, or a model without it).
+    /// One count of the mean is ~1.6 degrees; the mean of 64 is finer.
+    #[must_use]
+    pub fn celsius_x10(self) -> Option<i32> {
+        const _: () = assert!(DIODE_SAMPLES * 4096 == 1 << 18);
+        let d = self
+            .temp1_sum
+            .checked_sub(self.temp0_sum)
+            .filter(|&d| d > 0)?;
+        let k10 = (u64::from(d) * 64_325 + (1 << 17)) >> 18;
+        i32::try_from(k10).ok().map(|k| k - 2730)
+    }
+}
+
+/// As the run logs print it: `TEMP0`'s mean (the figure earlier runs
+/// compare), then the two-current degrees: `880 (25.4 C)`.
+impl core::fmt::Debug for Diode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.celsius_x10() {
+            Some(c) => {
+                let sign = if c < 0 { "-" } else { "" };
+                let a = c.unsigned_abs();
+                write!(f, "{} ({sign}{}.{} C)", self.temp0(), a / 10, a % 10)
+            }
+            None => write!(f, "{} (no TEMP1)", self.temp0()),
+        }
+    }
+}
+
 /// Conversions spent letting a channel settle before it is measured
 /// (~10 us each at 2.6 MHz: ~1.3 ms). Measured on the X51v (2026-10-13):
 /// a fresh position conversion starts far off (X near 0, Y near 4095) and
@@ -376,6 +435,28 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
         self.convert(command_single(ch, PD_REF_ON))
     }
 
+    /// The chip's own diode at both currents, [`DIODE_SAMPLES`] conversions
+    /// each after as many to settle, then powered down with the pen
+    /// interrupt re-armed (a differential conversion, as the touch driver
+    /// leaves it). Windows Mobile reads neither input (touch.md).
+    pub fn diode(&mut self) -> Diode {
+        let sum = |t: &mut Self, ch| {
+            for _ in 0..DIODE_SAMPLES {
+                t.read_single(ch);
+            }
+            (0..DIODE_SAMPLES)
+                .map(|_| u32::from(t.read_single(ch)))
+                .sum::<u32>()
+        };
+        let temp0_sum = sum(self, single::TEMP0);
+        let temp1_sum = sum(self, single::TEMP1);
+        self.read(channel::Y);
+        Diode {
+            temp0_sum,
+            temp1_sum,
+        }
+    }
+
     fn convert(&mut self, control: u8) -> u16 {
         self.cs.set_low();
         self.spi.transfer(control);
@@ -437,6 +518,54 @@ mod tests {
         assert_eq!(command_single(single::TEMP0, PD_REF_ON), 0x87);
         // Differential commands are unchanged (SER clear).
         assert_eq!(command(channel::X) & 0x04, 0);
+    }
+
+    #[test]
+    fn the_diode_gives_absolute_degrees_from_its_two_currents() {
+        // 25.0 C is 298.15 K: 115.88 mV between the currents, 189.8 counts.
+        let at = |t0: u32, t1: u32| Diode {
+            temp0_sum: t0 * DIODE_SAMPLES,
+            temp1_sum: t1 * DIODE_SAMPLES,
+        };
+        let c = at(880, 880 + 190).celsius_x10().unwrap();
+        assert!((250..=255).contains(&c), "{c}");
+        // One count of difference is ~1.57 degrees; the part's own level
+        // (TEMP0) cancels.
+        assert_eq!(at(700, 890).celsius_x10(), at(880, 1070).celsius_x10());
+        // Twenty counts more between the currents: 31.4 degrees warmer.
+        assert_eq!(c, 254);
+        assert_eq!(at(860, 1070).celsius_x10().unwrap() - c, 314);
+        // A sixty-fourth of a count still moves the reading.
+        let fine = Diode {
+            temp0_sum: 880 * 64,
+            temp1_sum: 1070 * 64 + 1,
+        };
+        assert!(fine.celsius_x10().unwrap() >= at(880, 1070).celsius_x10().unwrap());
+        // No TEMP1 (or a model that reads 0): no figure.
+        assert_eq!(at(880, 0).celsius_x10(), None);
+        assert_eq!(at(880, 880).celsius_x10(), None);
+        assert_eq!(at(880, 1070).temp0(), 880);
+        assert_eq!(format!("{:?}", at(880, 1070)), "880 (25.4 C)");
+        assert_eq!(format!("{:?}", at(880, 0)), "880 (no TEMP1)");
+        assert_eq!(format!("{:?}", at(880, 880 + 170)), "880 (-6.0 C)");
+    }
+
+    #[test]
+    fn diode_reads_both_currents_then_rearms_the_pen() {
+        let mut v = [0; 8];
+        v[usize::from(single::TEMP0)] = 880;
+        v[usize::from(single::TEMP1)] = 1070;
+        let c = chip(v);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(true));
+        let d = ts.diode();
+        assert_eq!((d.temp0(), d.temp1_sum / DIODE_SAMPLES), (880, 1070));
+        let log = c.borrow().log.clone();
+        let sent: Vec<&String> = log.iter().step_by(3).collect();
+        let n = DIODE_SAMPLES as usize;
+        assert_eq!(sent.len(), 4 * n + 1);
+        assert!(sent[..2 * n].iter().all(|s| *s == "tx 87"));
+        assert!(sent[2 * n..4 * n].iter().all(|s| *s == "tx f7"));
+        assert_eq!(sent[4 * n], &format!("tx {:02x}", command(channel::Y)));
     }
 
     #[test]

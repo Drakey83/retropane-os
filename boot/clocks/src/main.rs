@@ -363,19 +363,10 @@ mod image {
         ))
     }
 
-    /// `TEMP0`, 64 conversions after 64 to settle, averaged (the chip's
-    /// diode: it falls as the board warms).
-    fn temp0(t: &mut Touch<'_>) -> u32 {
-        for _ in 0..64 {
-            t.read_single(single::TEMP0);
-        }
-        let sum: u32 = (0..64)
-            .map(|_| u32::from(t.read_single(single::TEMP0)))
-            .sum();
-        // A differential conversion re-arms the pen line, as the touch
-        // driver leaves it.
-        t.read(channel::Y);
-        sum / 64
+    /// The touch chip's diode (`Tsc2046::diode`, R33): `TEMP0`'s mean (it
+    /// falls as the board warms) and the two-current degrees.
+    fn temp0(t: &mut Touch<'_>) -> rp_drv_tsc2046::Diode {
+        t.diode()
     }
 
     /// Stage C2b (see the crate's docs): the core past 624 MHz by the turbo

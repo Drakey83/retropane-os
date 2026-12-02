@@ -358,7 +358,11 @@ pub fn check_inherited_rows(list: &str, tags: &[Inherited]) -> Vec<String> {
         }
         let tag = format!("iv-{id}");
         let needs_code = !l.contains("no value in code");
-        if needs_code && !tags.iter().any(|t| t.item.split_whitespace().any(|w| w == tag)) {
+        if needs_code
+            && !tags
+                .iter()
+                .any(|t| t.item.split_whitespace().any(|w| w == tag))
+        {
             bad.push(format!(
                 "{INHERITED_LIST}: row {id} has no `// inherited: {tag}, <source>` tag in the code"
             ));
