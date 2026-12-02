@@ -144,7 +144,7 @@ pub const CPLD_TABLE_WORDS: usize = 10;
 
 /// `MSC2` as Windows Mobile leaves it: CS4 (the CPLD) `0x7FFC`, the slowest
 /// VLIO timing the PXA27x has (probe 2026-10-11).
-// inherited: R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
+// inherited: iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
 pub const CPLD_TIMING_WM: (u32, u32, u32) = (15, 15, 7);
 
 /// RetroPane's CS4 timing for the CPLD (the owner's ruling, 2026-10-24,
@@ -223,7 +223,7 @@ const MCATT1: usize = 0x34;
 const MCIO1: usize = 0x3C;
 /// Windows Mobile's common-memory timing for the socket, what [`take_cf`]
 /// sets (`MCMEM1`; docs/research/storage-speed.md A1).
-// inherited: R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)
+// inherited: iv-A4 R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)
 pub const CF_MEM_TIMING_WM: u32 = 0x0002_0508;
 
 /// The physical address of the CompactFlash socket's common memory (what

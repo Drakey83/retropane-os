@@ -103,9 +103,11 @@ pub mod address {
 
 /// TEX2 (the combine word) for textures without alpha: Dell's (version 21:
 /// the 8 x 8 checker drew exactly).
+// inherited: iv-A8, Dell's libGLES_CL combine word
 pub const TEX2_OPAQUE: u32 = 0xD688_6610;
 /// TEX2 for textures with alpha: the GLES driver's RGBA modulate (version
 /// 23: an ARGB4444 texture at alpha 8/15 blended exactly).
+// inherited: iv-A8, Dell's libGLES_CL RGBA modulate
 pub const TEX2_ALPHA: u32 = 0x8608_4610;
 
 /// What the renderer redoes when the 3D clock comes back on (ADR-0026 D8).
@@ -132,6 +134,7 @@ pub const MINTENABLE: usize = 0x018;
 /// `MINTENABLE` as Dell writes it: bit 15 the master, bit 2 routes the MBX
 /// core (version 24: 0x8004 and 0x800F edged GPIO85, 0x8001/2/8 and 0x000F
 /// didn't), bits 0, 1, 3 the display's.
+// inherited: iv-A7, Dell's ddi_2700g (bits 0, 1, 3 never needed by us)
 pub const MINTENABLE_DELL: u32 = 0x800F;
 
 /// Time and waiting, in microseconds (any wrapping clock).

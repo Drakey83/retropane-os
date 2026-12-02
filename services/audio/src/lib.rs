@@ -60,15 +60,15 @@ pub const RESTART_GUARD_MS: u32 = 700;
 /// After the codec's supply comes on, before anything else. Copied from
 /// Dell's driver (1 ms; imitation audit): `rp-tone` run 6 found the codec at
 /// 1 ms and 300 ms alike. Measured again in S1.
-// inherited: imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)
 pub const POWER_SETTLE_US: u32 = 1_000;
 /// After I2S starts (the codec's master clock), before the first I2C
 /// write. Copied from Dell's driver (1 ms; imitation audit).
-// inherited: imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)
 pub const CLOCK_SETTLE_US: u32 = 1_000;
 /// After the speaker amplifier comes on. Copied from Dell's driver (70 ms;
 /// imitation audit): its real settle is judged by ear in S1.
-// inherited: imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)
 pub const AMP_SETTLE_US: u32 = 70_000;
 /// The jack line (GPIO83) is valid only once the codec's VMID has charged;
 /// the codec's set-up charges it on its fast divider and waits

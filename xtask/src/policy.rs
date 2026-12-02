@@ -336,6 +336,48 @@ pub fn inherited_tags(path: &str, text: &str) -> (Vec<Inherited>, Vec<String>) {
     (tags, bad)
 }
 
+/// The checklist of copied values (`docs/research/inherited-values.md`).
+pub const INHERITED_LIST: &str = "docs/research/inherited-values.md";
+
+/// The checklist's group A rows (copied, never measured: `| A<n> | ...`)
+/// held against the code's tags (R9): each row has a tag naming it
+/// (`iv-A<n>` in the tag's item), unless its status says `no value in
+/// code`; each `iv-` tag names a row that is there. The list and the code
+/// can't drift apart.
+#[must_use]
+pub fn check_inherited_rows(list: &str, tags: &[Inherited]) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut bad = Vec::new();
+    for l in list.lines() {
+        let mut cells = l.split('|').map(str::trim);
+        let (Some(""), Some(id)) = (cells.next(), cells.next()) else {
+            continue;
+        };
+        if !(id.len() > 1 && id.starts_with('A') && id[1..].bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let tag = format!("iv-{id}");
+        let needs_code = !l.contains("no value in code");
+        if needs_code && !tags.iter().any(|t| t.item.split_whitespace().any(|w| w == tag)) {
+            bad.push(format!(
+                "{INHERITED_LIST}: row {id} has no `// inherited: {tag}, <source>` tag in the code"
+            ));
+        }
+        rows.push(tag);
+    }
+    for t in tags {
+        for w in t.item.split_whitespace().filter(|w| w.starts_with("iv-")) {
+            if !rows.iter().any(|r| r == w) {
+                bad.push(format!(
+                    "{}:{}: `{w}` names no row of {INHERITED_LIST}",
+                    t.path, t.line
+                ));
+            }
+        }
+    }
+    bad
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +443,26 @@ const B: u32 = 2;
         assert_eq!(bad.len(), 2);
         assert!(bad[0].starts_with("a.rs:4:"));
         assert!(bad[1].starts_with("a.rs:5:"));
+    }
+
+    #[test]
+    fn every_checklist_row_has_a_tag_and_every_tag_a_row() {
+        let list = "| # | Value |\n|---|---|\n| A1 | MSC0 | no value in code |\n| A2 | CS3 | open |\n| A3 | MSC2 | open |\n";
+        let tag = |line, item: &str| Inherited {
+            path: "a.rs".into(),
+            line,
+            item: item.into(),
+        };
+        let tags = [tag(1, "iv-A2 R3"), tag(2, "iv-A9"), tag(3, "C70")];
+        let bad = check_inherited_rows(list, &tags);
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad[0].contains("row A3 has no"), "{bad:?}");
+        assert!(bad[1].starts_with("a.rs:2: `iv-A9`"), "{bad:?}");
+        let tags = [tag(1, "iv-A2"), tag(2, "iv-A3 R8")];
+        assert!(check_inherited_rows(list, &tags).is_empty());
+        // A row's id is the whole word: iv-A2 doesn't stand in for iv-A20.
+        let list20 = "| A20 | x | open |\n";
+        assert_eq!(check_inherited_rows(list20, &[tag(1, "iv-A2")]).len(), 2);
     }
 
     const HAL: Placement = Placement::Os(Layer::Hal);

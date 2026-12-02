@@ -1544,6 +1544,10 @@ fn lint() -> Result {
             }
         }
     }
+    // The checklist's rows and the code's tags agree (R9).
+    let list = std::fs::read_to_string(workspace_root().join(policy::INHERITED_LIST))
+        .map_err(|e| format!("{}: {e}", policy::INHERITED_LIST))?;
+    violations.extend(policy::check_inherited_rows(&list, &inherited));
     let mut items: Vec<(&str, usize)> = Vec::new();
     for t in &inherited {
         match items.iter_mut().find(|(i, _)| *i == t.item) {

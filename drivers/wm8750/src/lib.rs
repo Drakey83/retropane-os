@@ -54,7 +54,7 @@ const PWR1_PLAYBACK: u16 = 0x0C0;
 /// moves it to the playback divider. Copied from Dell's driver (it waits
 /// 75 ms after register 25 = 0x1C2 before reading the jack; imitation
 /// audit); S1 run 2 read the jack right 75 ms after.
-// inherited: imitation-audit Audio, Dell wavedev.dll (75 ms VMID charge)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (75 ms VMID charge)
 pub const VMID_CHARGE_US: u32 = 75_000;
 
 /// DAC soft mute (`DAC_CTRL` bit 3).

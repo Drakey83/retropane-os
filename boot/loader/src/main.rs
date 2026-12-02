@@ -1795,6 +1795,7 @@ mod image {
     /// Powers the CF slot from off, as Windows Mobile's socket driver does
     /// when a card goes in: off, 308 ms, on (two stages), 100 ms. The card
     /// is then reset by `CfCard::init` through the RESET line.
+    // inherited: iv-A11, Windows Mobile's CF socket driver (308 ms off, 100 ms on)
     #[inline(never)]
     fn cf_power_cycle(cpld: &mut BoardCpld) {
         cpld.set_cf_power(false, &mut BusyWait);

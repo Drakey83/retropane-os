@@ -67,6 +67,7 @@ impl Speed {
     /// tRP 3, tRCD 3, tRC 9, tDPL 2, refresh every 1557 cycles (15.6 us).
     /// Dell's SDRAM table for the X51v rates the memory to 100 MHz, so this
     /// is its rated maximum (`docs/hw/2700g.md`).
+    // inherited: iv-A9, Dell's LMTIM and LMREFRESH for 99.67 MHz (refresh period never stepped)
     pub const WM: Self = Self {
         pll: 0xBB1,
         lmtype: 0xAC8,
@@ -290,6 +291,7 @@ impl Speed {
 /// memory controller is not this driver's).
 pub type Cs3 = (u32, u32, u32);
 /// CS3 as Windows Mobile leaves it (Dell's tier for 99 MHz and up).
+// inherited: iv-A2 R3, Dell's CS3 tier as Windows Mobile leaves MSC1 (only RDF stepped, rp-cs3bus)
 pub const CS3_WM: Cs3 = (8, 4, 2);
 /// Dell's tier for 25-99 MHz, the long one: safe at any clock, so it is
 /// set while the clock moves.

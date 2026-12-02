@@ -36,7 +36,7 @@ use rp_hal_pxa27x::diag::{cs4_vlio, vlio_clocks};
 pub const MARKER: &str = "RETROPANE-CPLDBUS-DONE";
 
 /// `MSC2` as Windows Mobile leaves it (probe 2026-10-11): CS4 `0x7FFC`.
-// inherited: R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
+// inherited: iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
 pub const WM_MSC2: u32 = 0x7FF4_7FFC;
 
 /// The CPLD offsets read at every step: the status inputs that read non-zero

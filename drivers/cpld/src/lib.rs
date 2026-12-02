@@ -106,8 +106,10 @@ const SD_POWER: u16 = 0x0001;
 /// From setting the LCD-type readout's enable to reading it. Dell's driver
 /// waits ~1 ms (a 1 ms sleep), AxDroid 1 ms before and 1 ms after: copied,
 /// not measured (open: the device's shortest working wait).
+// inherited: iv-A5, Dell's display driver and AxDroid (a 1 ms sleep)
 const PANEL_ID_SETTLE_US: u32 = 1000;
 /// Between the two power stages.
+// inherited: iv-A11, Windows Mobile's CF socket driver (10 ms between stages)
 const CF_POWER_STEP_US: u32 = 10_000;
 
 /// Something that can wait: the driver needs short delays in sequences.

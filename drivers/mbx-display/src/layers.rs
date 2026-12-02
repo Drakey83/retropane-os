@@ -69,7 +69,7 @@ const SPOCTRL_V_BYPASS: u32 = 1 << 30;
 /// Windows Mobile: `0xC8030000`, probe 2026-10-11): meaning undocumented;
 /// the gate's P9 run 1 saw the video stream underrun (`DINTRS` bit 5)
 /// without it when scaling down.
-// inherited: C70, Windows Mobile (SPOCTRL 0xC8030000, probe 2026-10-11)
+// inherited: iv-A10 C70, Windows Mobile (SPOCTRL 0xC8030000, probe 2026-10-11)
 const SPOCTRL_VS_UR_C: u32 = 1 << 27;
 /// The scaler's filter as Linux mbxfb loads it at start-up (`mbxfb_setup`:
 /// `SVCTRL`'s two initial phases `1 << 10`, then `VSCOEFF0-4` and
@@ -79,7 +79,7 @@ const SPOCTRL_VS_UR_C: u32 = 1 << 27;
 /// never write them (`ddi_2700g` read 2026-10-24): the gate's P9 runs
 /// scaled with them at 0 and showed one flat colour. Loaded only when the
 /// plane scales ([`VideoPlane::scales`]).
-// inherited: C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)
+// inherited: iv-A10 C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)
 pub const SCALER_FILTER: [(usize, u32); 15] = [
     (reg::SVCTRL, (1 << 10) << 16 | 1 << 10),
     (reg::VSCOEFF0, 0xFF00_0100),
