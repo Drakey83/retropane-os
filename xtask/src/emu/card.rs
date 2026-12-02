@@ -912,6 +912,7 @@ pub fn boot_loader_storfast(root: &Path) -> Result<(), String> {
         "C13 rp-cf-write/SIZES.BIN removed: true",
         "C7 rp-cf-write removed from the CF card",
         "C8 done: ",
+        "C8 ack after 0002 (Dell's: the CF bit alone): GPIO13 ",
         "KiB): all right, one transfer each",
         "S2 the speed writes read back: 0 blocks differ",
         "of the last writes read back, 0 blocks differ",

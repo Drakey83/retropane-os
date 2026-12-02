@@ -39,9 +39,12 @@
 //!   same place) and a log's pattern (16 lines, two to a sector), all read
 //!   back; the files and folder removed.
 //!   Nothing else on the card is written.
-//! - **C8, the CPLD's interrupt line** (reminder R24, reads only): the
+//! - **C8, the CPLD's interrupt line** (reminder R24; the watch reads only, the acknowledge after it writes `0x00`): the
 //!   owner pulls the CF card and puts it back while GPIO13 and CPLD `0x00`,
-//!   `0x04`, `0x06`, `0x14` are read every millisecond, each change logged.
+//!   `0x04`, `0x06`, `0x14` are read every millisecond, each change logged;
+//!   then R24 step 3, the acknowledge: the CF bit alone written back to
+//!   `0x00` (Dell's), then every other pending bit in one store (ours),
+//!   GPIO13 and `0x00` read after each.
 //! - **S1, SD reads by size** (item 1): every size class 2 blocks to 4 MiB
 //!   by DMA, each one DMA transfer and every byte checked; 1 MiB and 4 MiB
 //!   commands timed by DMA and by the FIFO.
@@ -1247,7 +1250,8 @@ mod image {
     }
 
     /// C8: the CPLD's interrupt line and status registers while the owner
-    /// pulls the CF card and puts it back (R24, reads only).
+    /// pulls the CF card and puts it back (R24: reads only while watching),
+    /// then R24 step 3: the acknowledge written to `0x00`.
     fn cpld_irq(screen: &mut Screen<'_>, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld) {
         const REGS: [usize; 4] = [0x00, 0x04, 0x06, 0x14];
         gpio.make_input(CPLD_IRQ_GPIO);
@@ -1290,6 +1294,30 @@ mod image {
             }
         }
         log!("C8 done: {changes} changes in {secs} s");
+        // R24 step 3: Dell's acknowledge (its kernel writes the CF bit
+        // alone back to 0x00), then ours (every other pending bit in one
+        // store); GPIO13 should drop once nothing is pending.
+        let show = |tag: &str, gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld| {
+            rt::delay_us(1_000);
+            let (line, r) = read(gpio, cpld);
+            log!(
+                "C8 ack {tag}: GPIO13 {} 00={:04x} 04={:04x}",
+                u8::from(line),
+                r[0],
+                r[1]
+            );
+            r[0]
+        };
+        let before = cpld.pending();
+        log!("C8 ack: pending {before:04x}");
+        if before & 0x0002 != 0 {
+            cpld.acknowledge(0x0002);
+        }
+        let left = show("after 0002 (Dell's: the CF bit alone)", gpio, cpld);
+        if left != 0 {
+            cpld.acknowledge(left);
+            show("after the rest in one store (ours)", gpio, cpld);
+        }
         screen.say(format_args!("Done with the CF card."));
     }
 
