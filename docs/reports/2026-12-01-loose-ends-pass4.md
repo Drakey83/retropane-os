@@ -204,3 +204,21 @@ branches moved 47a27a68 -> 61498497 (2a349bb9 the last push's record,
 1ea396e1 look sheet item 11's mock-ups, d23f676d the picker, 61498497
 R447's row), fast-forwards, never forced; `main` untouched; `cargo xtask
 ci` passed clean on exactly 61498497.
+
+## Forecasts from MET Norway and NWS, and "changed since?" (2026-12-01, late)
+
+R143: the dock translates MET Norway's and NWS's answers into the one
+shape the device reads (`cargo xtask forecast-convert`), e5020b19; R445:
+`cargo xtask qemu-pinned` builds the pinned emulator in WSL, same commit;
+P7 point 3 (R155): the provider's `Last-Modified` sent back, the relay's
+`If-Modified-Since`, a 304 reaching the device as `SAME <expires>`,
+628ba307 (live from the PC: MET Norway 62 KB then 304, NWS 163 KB then
+304; rp-today 973,068 of 974,848 B); R63: emu-mtp 3 of 3 under the load
+knob, 02bb7869. Host tests (rp-shell 149, rp-weather 51, xtask 264),
+clippy, emu-today, emu-today-look and emu-apps pass.
+
+**Push record (2026-12-01, after the owner's "Yes, push").** Both
+branches moved 61498497 -> 02bb7869 (de3bdde4 the last push's record,
+e5020b19, ad06215f, 628ba307, d1be03d0, 02bb7869), fast-forwards, never
+forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+02bb7869.
