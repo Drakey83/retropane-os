@@ -1386,6 +1386,24 @@ mod image {
                 }
             }
         };
+        // The SD card's own erase unit (its AU, ACMD13: quality audit C84)
+        // where it is a power of two the layout can pad to; otherwise, and
+        // for CF, the rule by size (ADR-0036 Q3 A).
+        let mut unit = "by size";
+        if !cf_unit
+            && let Some(sd) = lun.card.as_mut()
+            && let Ok(Some(au)) = sd.allocation_unit()
+            && au.is_power_of_two()
+        {
+            let by_card = mkfs::Options {
+                align_sectors: Some(au / 512),
+                ..opts
+            };
+            if mkfs::plan(total, &by_card).is_ok() {
+                opts = by_card;
+                unit = "the card's";
+            }
+        }
         let layout = match mkfs::plan(total, &opts) {
             Ok(l) => l,
             Err(e) => {
@@ -1469,7 +1487,7 @@ mod image {
         let what = |reply: &mut Line, verb: &str| {
             let _ = write!(
                 reply,
-                "{verb} {} with {} KiB clusters, {} clusters, partition at sector {}, data aligned to {} KiB",
+                "{verb} {} with {} KiB clusters, {} clusters, partition at sector {}, data aligned to {} KiB ({unit})",
                 layout.fs.name(),
                 layout.cluster_bytes() / 1024,
                 layout.clusters,

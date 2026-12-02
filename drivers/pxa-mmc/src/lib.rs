@@ -364,6 +364,9 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
     fn clock(&mut self) -> Option<(u32, u32)> {
         self.clock.map(|(ticks, hz)| (ticks(), hz))
     }
+    fn read_short(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, HostError> {
+        PxaMmc::read_short(self, cmd, buf)
+    }
     fn set_clock(&mut self, hz: u32) {
         // The rate changes only while the clock is stopped (PXA27x manual);
         // the next command's start restarts it at the new rate.

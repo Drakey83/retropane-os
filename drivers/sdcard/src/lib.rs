@@ -141,6 +141,12 @@ pub trait SdHost {
     fn wait_programmed(&mut self) -> Result<(), HostError> {
         Ok(())
     }
+    /// Sends a command that reads a short data block (1-512 bytes: the SD
+    /// status's 64 with ACMD13) into `buf`; a host that can't, `Data`.
+    fn read_short(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, HostError> {
+        let _ = (cmd, buf);
+        Err(HostError::Data)
+    }
     /// A free-running counter and its rate: `(ticks, ticks per second)`,
     /// wrapping at `u32`. The power-up wait (ACMD41) is timed by it; a host
     /// without one (`None`) is given counted rounds instead (quality audit
@@ -256,6 +262,28 @@ const ACMD41_WAIT_MS: u32 = 2500;
 /// 400 kHz) takes ~0.6 ms on the X51v, so 4,000 is ~2.4 s there, but a
 /// faster bus or host shortens it unseen.
 const ACMD41_TRIES: u32 = 4000;
+
+/// The allocation unit a card reports in its SD status (ACMD13, 64 bytes:
+/// `AU_SIZE`, bits 431:428, the high half of byte 10), in bytes; `None`
+/// when the card leaves it undefined (0). SD Physical Layer Simplified
+/// Specification, the SD status table: 16 KiB doubling to 4 MiB (1-9), then
+/// 8, 12, 16, 24, 32, 64 MiB (A-F; the larger ones SDXC's). The formatter
+/// aligns to it (quality audit C84): the card's own erase unit, where a
+/// rule by capacity can only guess.
+#[must_use]
+pub const fn au_bytes(status: &[u8; 64]) -> Option<u32> {
+    const MIB: u32 = 1 << 20;
+    match status[10] >> 4 {
+        0 => None,
+        n @ 1..=9 => Some((16 << 10) << (n - 1)),
+        0xA => Some(8 * MIB),
+        0xB => Some(12 * MIB),
+        0xC => Some(16 * MIB),
+        0xD => Some(24 * MIB),
+        0xE => Some(32 * MIB),
+        _ => Some(64 * MIB),
+    }
+}
 
 /// Clock during identification.
 pub const INIT_HZ: u32 = 400_000;
@@ -467,6 +495,24 @@ impl<H: SdHost> SdCard<H> {
     #[optimize(size)]
     pub fn blocks(&self) -> u32 {
         self.blocks
+    }
+
+    /// The card's allocation unit in bytes, read from its SD status
+    /// (ACMD13; see [`au_bytes`]); `Ok(None)` when the card leaves it
+    /// undefined.
+    ///
+    /// # Errors
+    /// The host's or the card's, as for any command.
+    #[optimize(size)]
+    pub fn allocation_unit(&mut self) -> Result<Option<u32>, Error> {
+        let mut status = [0u8; 64];
+        let rca = u32::from(self.rca) << 16;
+        check(self.host.command(Command::new(55, rca, Response::R1))?[0])?;
+        check(
+            self.host
+                .read_short(Command::new(13, 0, Response::R1), &mut status)?,
+        )?;
+        Ok(au_bytes(&status))
     }
 
     /// Microseconds the card took to power up (its first ACMD41 to its
@@ -1978,6 +2024,27 @@ mod tests {
         let mut fake = FakeCard::new(true, true);
         fake.busy_rounds = ACMD41_TRIES;
         assert_eq!(SdCard::init(fake).err(), Some(Error::InitTimeout));
+    }
+
+    /// C84: the owner's 31 GB SDHC card's SD status, as rp-sdtime read it
+    /// (local/cardlog/run-0001): class 10, AU_SIZE 9, a 4 MiB unit.
+    #[test]
+    fn the_allocation_unit_is_read_from_the_sd_status() {
+        let mut real = [0u8; 64];
+        real[..16].copy_from_slice(&[
+            0x80, 0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0x90, 0, 0x08, 0x0a, 0x37, 0,
+        ]);
+        assert_eq!(au_bytes(&real), Some(4 << 20));
+        let au = |n: u8| {
+            let mut s = [0u8; 64];
+            s[10] = n << 4;
+            au_bytes(&s)
+        };
+        assert_eq!(au(0), None);
+        assert_eq!(au(1), Some(16 << 10));
+        assert_eq!(au(7), Some(1 << 20));
+        assert_eq!(au(0xB), Some(12 << 20));
+        assert_eq!(au(0xF), Some(64 << 20));
     }
 
     #[test]

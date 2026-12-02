@@ -116,7 +116,9 @@ pub struct Options<'a> {
     pub fs: Option<Fs>,
     /// Bytes per cluster (a power of two); `None`: by size (Q2 A).
     pub cluster_bytes: Option<u32>,
-    /// The erase unit, in sectors (a power of two); `None`: by size (Q3 A).
+    /// The erase unit, in sectors (a power of two): the SD card's own
+    /// allocation unit when it reports one (ACMD13, quality audit C84);
+    /// `None`: by size (Q3 A). Raised to a cluster when smaller.
     pub align_sectors: Option<u32>,
     /// The volume label: up to 11 characters, ASCII, none of `"*+,./:;<=>?[\]|`.
     pub label: &'a str,
@@ -261,7 +263,11 @@ pub fn plan(total: u32, opts: &Options<'_>) -> Result<Layout, PlanError> {
         if spc > fs.max_cluster() {
             return Err(PlanError::ClusterSize);
         }
-        let align = opts.align_sectors.unwrap_or(default_align(total, spc));
+        // At least a cluster: both powers of two, so the larger is a
+        // multiple of the erase unit and no cluster straddles one.
+        let align = opts
+            .align_sectors
+            .map_or(default_align(total, spc), |a| a.max(spc));
         let mut l = layout(fs, total, spc, align)?;
         l.label = label;
         l.label_len = label_len;
