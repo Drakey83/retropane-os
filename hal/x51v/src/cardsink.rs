@@ -17,7 +17,7 @@ use crate::devices::{self, LOADER_BASE, LOADER_SIZE};
 /// trace ring (boot/link.x), left by the loader for the program.
 pub const CARDLOG_BASE: usize = 0xA851_1000;
 /// Where the sector being written is built (a whole cache line apart from
-/// the state).
+/// the state, which has the page's first 0x200 bytes).
 const SECTOR_AT: usize = CARDLOG_BASE + 0x200;
 /// The stream past the run log: what a long run logs after the 64 KiB run
 /// log is full still reaches the card (the file holds 256 KiB).
@@ -75,7 +75,11 @@ pub fn end() {
 /// The stream past the run log: bytes kept, bytes dropped. Apart from
 /// [`State`], so that appending (a note, mid-sync) never touches what a
 /// sync holds.
-const EXTRA: usize = CARDLOG_BASE + 0x100;
+/// Past the sector buffer: the state grew past 0x100 with C82's record of
+/// what the PC saw, and must never reach these words.
+const EXTRA: usize = CARDLOG_BASE + 0x400;
+const _: () = assert!(CARDLOG_BASE + core::mem::size_of::<State>() <= SECTOR_AT);
+const _: () = assert!(SECTOR_AT + SECTOR <= EXTRA);
 
 fn extra(i: usize) -> *mut u32 {
     (EXTRA + 4 * i) as *mut u32

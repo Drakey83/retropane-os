@@ -340,7 +340,10 @@ fn names_numbers_and_paths() {
 
 #[test]
 fn the_state_fits_the_page_before_the_sector() {
-    assert!(core::mem::size_of::<State>() <= 256);
+    // The page: the state in 0..0x200, the sector 0x200..0x400, the
+    // stream's counters from 0x400 (cardsink; C82's seen record took the
+    // state past 0x100, where those counters were).
+    assert!(core::mem::size_of::<State>() <= 0x200);
 }
 
 /// After a reset: reads a unit's sector from the run's cards.
