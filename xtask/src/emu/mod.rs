@@ -63,9 +63,35 @@ fn labels_hold_no_crash_mark() {
 
 /// The WSL emulator binary: `RETROPANE_WSL_QEMU` (a fork branch built in
 /// its own directory, without replacing the shared build other sessions
-/// use), else `cargo xtask qemu`'s.
+/// use), else the pinned release's own build (`cargo xtask qemu-pinned`,
+/// R445) when there is one, else `cargo xtask qemu`'s.
 fn wsl_qemu() -> String {
-    std::env::var("RETROPANE_WSL_QEMU").unwrap_or_else(|_| WSL_QEMU_DEFAULT.into())
+    static PICKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PICKED
+        .get_or_init(|| {
+            if let Ok(v) = std::env::var("RETROPANE_WSL_QEMU") {
+                return v;
+            }
+            let pinned = wsl_qemu_pinned();
+            let built = cfg!(windows)
+                && wsl_bash(&format!("test -x {pinned}"))
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if built {
+                pinned
+            } else {
+                WSL_QEMU_DEFAULT.into()
+            }
+        })
+        .clone()
+}
+
+/// Where `cargo xtask qemu-pinned` builds [`QEMU_RELEASE`] in WSL: a folder
+/// of its own, holding exactly the tag (R445).
+fn wsl_qemu_pinned() -> String {
+    format!("$HOME/retropane-qemu-{QEMU_RELEASE}/build/qemu-system-arm")
 }
 
 /// Set to show the emulated screen in a window while a check runs (SDL; in
@@ -321,8 +347,20 @@ fn pick_emulator(root: &Path) -> Result<Emulator, String> {
         Err(_) => {}
     }
     if wsl_build_exists() {
-        check_wsl_release()?;
-        return Ok(Emulator::Wsl);
+        // A WSL build of another release is passed over for the downloaded
+        // one (R445: every check stopped on it, 2026-12-01), unless the load
+        // knob needs WSL's; then the guard's words say what to build.
+        match check_wsl_release() {
+            Ok(()) => return Ok(Emulator::Wsl),
+            Err(e) if std::env::var_os(LOAD_ENV).is_some() => {
+                return Err(format!(
+                    "{e}; the load knob needs it in WSL: `cargo xtask qemu-pinned` builds it"
+                ));
+            }
+            Err(_) => eprintln!(
+                "    emulator: the WSL build isn't {QEMU_RELEASE}, so the downloaded release (`cargo xtask qemu-pinned` builds it in WSL)"
+            ),
+        }
     }
     download_release(root).map(Emulator::Native)
 }
@@ -339,6 +377,27 @@ pub fn build_wsl(root: &Path) -> Result<(), String> {
         .args(["-d", &wsl_distro(), "--", "bash"])
         .arg(to_wsl_path(&script))
         .arg(to_wsl_path(&src)))
+}
+
+/// `cargo xtask qemu-pinned` (R445): builds [`QEMU_RELEASE`] in WSL in a
+/// folder of its own (`~/retropane-qemu-<tag>`), from the fork's checkout's
+/// tags, leaving the checkout and the shared build alone; the checks then
+/// use it in WSL, the load knob with them.
+pub fn build_wsl_pinned(root: &Path) -> Result<(), String> {
+    let src = std::env::var_os("RETROPANE_QEMU_SRC")
+        .map_or_else(|| root.join("..").join("retropane-qemu"), PathBuf::from);
+    let src = src
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", src.display()))?;
+    let script = root
+        .join("xtask")
+        .join("scripts")
+        .join("qemu-wsl-pinned.sh");
+    run(Command::new("wsl")
+        .args(["-d", &wsl_distro(), "--", "bash"])
+        .arg(to_wsl_path(&script))
+        .arg(to_wsl_path(&src))
+        .arg(QEMU_RELEASE))
 }
 
 /// Downloads the pinned emulator release if necessary.

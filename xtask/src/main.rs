@@ -13,6 +13,7 @@ mod design_v3;
 mod devlock;
 mod emu;
 mod eol;
+mod forecast_convert;
 mod frames;
 mod g7;
 mod gate;
@@ -571,7 +572,8 @@ fn main() -> ExitCode {
         | "emu-cardlog"
         | "emu-format"
         | "mutants"
-        | "qemu" => run_step(&cmd),
+        | "qemu"
+        | "qemu-pinned" => run_step(&cmd),
         "apps-kit" => {
             eprintln!("==> apps-kit {flag}");
             if flag == "--stage" {
@@ -1226,6 +1228,11 @@ fn run_step(step: &str) -> Result {
             emu::bench(&workspace_root(), false)
         }),
         "qemu" => emu::build_wsl(&workspace_root()),
+        "qemu-pinned" => emu::build_wsl_pinned(&workspace_root()),
+        "forecast-convert" => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            forecast_convert::run(&rest)
+        }
         "coverage" => cargo(&[
             "llvm-cov",
             "--workspace",

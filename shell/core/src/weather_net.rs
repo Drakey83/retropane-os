@@ -651,12 +651,15 @@ impl Shell {
         let place = self.wset.place().name;
         let provider = self.provider_here();
         let f = match provider {
-            Provider::OpenMeteo => rp_weather::open_meteo::forecast(body, &self.wx, place),
+            // MET Norway's and NWS's answers come in Open-Meteo's shape:
+            // the dock translates them (R143), so one reader serves all.
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::forecast(body, &self.wx, place)
+            }
             Provider::Tempest => {
                 self.adopt_station(body);
                 rp_weather::tempest::from_tempest(body, &self.wx, self.wset.place().name)
             }
-            Provider::Nws | Provider::MetNo => None,
         };
         if let Some(f) = f {
             self.set_forecast(f);
@@ -706,7 +709,9 @@ impl Shell {
         // Only Open-Meteo says it, in the body; never believed past
         // HOLD_MAX_S (a clock or slot gone wrong can't hold a forecast).
         let until = match provider {
-            Provider::OpenMeteo => rp_weather::open_meteo::good_until(body),
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::good_until(body)
+            }
             _ => None,
         }
         .map_or(utc, |g| g.clamp(utc, utc + HOLD_MAX_S));
@@ -758,9 +763,10 @@ impl Shell {
             Error::Body => "its forecast damaged",
         })?;
         let f = match provider {
-            Provider::OpenMeteo => rp_weather::open_meteo::forecast(body, &self.wx, p.name),
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::forecast(body, &self.wx, p.name)
+            }
             Provider::Tempest => rp_weather::tempest::from_tempest(body, &self.wx, p.name),
-            Provider::Nws | Provider::MetNo => None,
         }
         .ok_or("not readable")?;
         self.set_forecast(f);

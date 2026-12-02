@@ -94,6 +94,7 @@ cargo xtask ci      # line endings, fmt, clippy, architecture lint, unit tests, 
 cargo xtask emu     # boot every image in the X51v emulator and check it
 cargo xtask bench   # deterministic benchmarks vs the committed baseline (docs/perf.md)
 cargo xtask qemu    # (optional) build the emulator locally in WSL for emulator development
+cargo xtask qemu-pinned  # (optional) build the pinned emulator release in WSL (the checks use it; RETROPANE_EMU_LOAD needs it)
 ```
 
 ## License

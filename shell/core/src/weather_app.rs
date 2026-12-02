@@ -1647,7 +1647,9 @@ impl Shell {
                 .num(i32::from(h.rain % 10))
                 .push(b" mm")
         };
-        let vis = if us {
+        let vis = if h.vis == rp_weather::VIS_UNKNOWN {
+            Line::new().push(b"-")
+        } else if us {
             Line::new()
                 .num((u32::from(h.vis) * 6214 / 100_000) as i32)
                 .push(b" mi")

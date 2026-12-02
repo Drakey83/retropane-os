@@ -2905,11 +2905,63 @@ while ($true) {{
                 Answer $b
             }}
             'METNO' {{
+                # MET Norway's complete forecast (it has the chance of rain,
+                # the dew point and gusts; compact has none), turned here
+                # into the one shape the device reads (R143: xtask's
+                # forecast_convert, so the X51v keeps one reader).
                 $lat = Degrees $w[2] 90; $lon = Degrees $w[3] 180
                 if (-not $lat -or -not $lon) {{ Refuse 400 'not a position'; continue }}
-                $b = Fetch "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=$lat&lon=$lon"
-                "FORECAST MET Norway: $($b.Length) bytes"
-                Answer $b
+                $inv = [Globalization.CultureInfo]::InvariantCulture
+                if ($canned) {{
+                    $b = [IO.File]::ReadAllBytes("$data\met-norway-seattle.json"); $off = -25200
+                }} else {{
+                    $b = Fetch "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=$lat&lon=$lon"
+                    # MET Norway's times are UTC: the place's clock from
+                    # Open-Meteo's zone lookup alone (no forecast asked),
+                    # else the nearest hour by longitude.
+                    try {{
+                        $z = Fetch "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&timezone=auto&forecast_days=1"
+                        $off = [int]([Text.Encoding]::UTF8.GetString($z) | ConvertFrom-Json).utc_offset_seconds
+                    }} catch {{
+                        $off = [int]([math]::Round([double]::Parse($lon, $inv) / 15) * 3600)
+                        "ZONE by longitude: $off s"
+                    }}
+                }}
+                $in = Join-Path $env:TEMP 'rp-metno-in.json'; $out = Join-Path $env:TEMP 'rp-metno-out.json'
+                [IO.File]::WriteAllBytes($in, $b)
+                & '{xtask}' forecast-convert metno $in $out $lat $lon $off
+                if ($LASTEXITCODE -ne 0) {{ Refuse 502 'MET Norway answer unreadable'; continue }}
+                $c = [IO.File]::ReadAllBytes($out)
+                "FORECAST MET Norway: $($b.Length) bytes, $($c.Length) as the device reads it"
+                Answer $c
+            }}
+            'NWS' {{
+                # The US National Weather Service (R143): the point's own
+                # URLs, then its hourly forecast, its day-and-night forecast
+                # and its grid data, turned here into the one shape the
+                # device reads (xtask's forecast_convert). Outside the US
+                # the point is refused, and so is the question.
+                $lat = Degrees $w[2] 90; $lon = Degrees $w[3] 180
+                if (-not $lat -or -not $lon) {{ Refuse 400 'not a position'; continue }}
+                $dir = $env:TEMP
+                $hf = Join-Path $dir 'rp-nws-hourly.json'; $df = Join-Path $dir 'rp-nws-daily.json'
+                $gf = Join-Path $dir 'rp-nws-grid.json'; $out = Join-Path $dir 'rp-nws-out.json'
+                if ($canned) {{
+                    Copy-Item "$data\nws-hourly-seattle.json" $hf; Copy-Item "$data\nws-forecast-seattle.json" $df
+                    Copy-Item "$data\nws-grid-seattle.json" $gf
+                }} else {{
+                    try {{ $pt = [Text.Encoding]::UTF8.GetString((Fetch "https://api.weather.gov/points/$lat,$lon")) | ConvertFrom-Json }}
+                    catch {{ Refuse 404 'NWS covers the US only'; continue }}
+                    [IO.File]::WriteAllBytes($hf, (Fetch $pt.properties.forecastHourly))
+                    # The other two are extras: the hours stand without them.
+                    try {{ [IO.File]::WriteAllBytes($df, (Fetch $pt.properties.forecast)) }} catch {{ [IO.File]::WriteAllBytes($df, @()) }}
+                    try {{ [IO.File]::WriteAllBytes($gf, (Fetch $pt.properties.forecastGridData)) }} catch {{ [IO.File]::WriteAllBytes($gf, @()) }}
+                }}
+                & '{xtask}' forecast-convert nws $hf $df $gf $out $lat $lon
+                if ($LASTEXITCODE -ne 0) {{ Refuse 502 'NWS answer unreadable'; continue }}
+                $c = [IO.File]::ReadAllBytes($out)
+                "FORECAST NWS: $($c.Length) bytes as the device reads it"
+                Answer $c
             }}
             'ALERTS' {{
                 # The US National Weather Service's alerts in force at a
@@ -3093,6 +3145,9 @@ try {{ $sp.Close() }} catch {{ }}
             .join("DidactGothic-Regular.ttf")
             .display(),
         store_len = rp_weather::store::LEN,
+        // MET Norway's answers are translated by this xtask (R143).
+        xtask =
+            std::env::current_exe().map_or_else(|_| "xtask".into(), |p| p.display().to_string()),
         // An image from before version 3 (R447) still saves its record.
         store_len_v2 = rp_weather::store::LEN_V2,
         canned = if canned { "$true" } else { "$false" },

@@ -38,11 +38,24 @@ pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
     f.source = "Open-Meteo";
     // The offset first: local hours and days depend on it.
     let mut offset = 0i64;
-    Json::new(json).object(|k, v| {
-        if k == b"utc_offset_seconds" {
+    Json::new(json).object(|k, v| match k {
+        b"utc_offset_seconds" => {
             offset = whole(v.number(), -16 * 3600, 16 * 3600).unwrap_or(0) / 60;
         }
+        // The dock's translation of another provider says whose it is
+        // (R143); Open-Meteo's own answer has no such field.
+        b"source" => match v.string() {
+            Some(b"MET Norway") => f.source = "MET Norway",
+            Some(b"NWS") => f.source = "NWS",
+            _ => {}
+        },
+        _ => {}
     })?;
+    // Visibility unknown until an answer gives it (MET Norway has none):
+    // never the last provider's left standing.
+    for h in &mut f.hours {
+        h.vis = crate::VIS_UNKNOWN;
+    }
     let mut have_now = false;
     Json::new(json).object(|k, v| match k {
         b"current" => {

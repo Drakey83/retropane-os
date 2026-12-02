@@ -590,7 +590,8 @@ pub struct Hour {
     pub rain: u16,
     /// UV index.
     pub uv: u8,
-    /// Visibility, tenths of a km.
+    /// Visibility, tenths of a km ([`VIS_UNKNOWN`] when the provider
+    /// gives none).
     pub vis: u16,
 }
 
@@ -611,6 +612,8 @@ pub struct Day {
 
 /// Hours held: a day ahead.
 pub const HOURS: usize = 24;
+/// An hour's visibility its provider does not give (MET Norway: R143).
+pub const VIS_UNKNOWN: u16 = u16::MAX;
 /// Days held: today and nine more.
 pub const DAYS: usize = 10;
 
