@@ -84,13 +84,13 @@ const fn sound() -> bool {
     let mut i = 0;
     while i < MAP.len() {
         let m = MAP[i];
-        if m.size == 0 || m.at < end || m.at % 32 != 0 || m.size % 32 != 0 {
+        if m.size == 0 || m.at < end || !m.at.is_multiple_of(32) || !m.size.is_multiple_of(32) {
             return false;
         }
         end = m.at + m.size;
         i += 1;
     }
-    end <= SIZE && PAGE_TABLES.at % (16 * 1024) == 0
+    end <= SIZE && PAGE_TABLES.at.is_multiple_of(16 * 1024)
 }
 
 const _: () = assert!(
