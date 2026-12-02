@@ -520,6 +520,7 @@ impl<H: SdHost> SdCard<H> {
     /// adopted card. Run logs print it, so the wait ([`ACMD41_WAIT_MS`]) can
     /// be fitted to real cards.
     #[must_use]
+    #[optimize(size)]
     pub fn power_up_us(&self) -> u32 {
         let (ticks, hz) = self.power_up;
         if hz == 0 {
