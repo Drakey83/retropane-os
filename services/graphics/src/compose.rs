@@ -468,7 +468,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.three_d.is_none() || self.rows.is_none() {
             return Err(Why::No3d);
         }
-        if self.layer().is_some() || self.commit_pending() {
+        if self.layer().is_some() || self.layer_due() {
             return Err(Why::Layer);
         }
         let floor = self.two_d.floor_picture().ok_or(Why::Floor)?;

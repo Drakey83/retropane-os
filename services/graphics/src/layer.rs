@@ -146,6 +146,10 @@ pub(crate) struct Staged {
     /// The screen plane pointed at this RGB565 picture (an app's screen
     /// composed ahead), with the commit.
     screen_at: Option<u32>,
+    /// Its 2D frame was dropped (audit E6): the commit waits for the next
+    /// 2D frame (drawn whole after the drop) and is flipped with it, never
+    /// its layer shown over the screen's previous frame.
+    held: bool,
 }
 
 /// The layer's own state in the service.
@@ -645,6 +649,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: false,
             regs,
             screen_at: None,
+            held: false,
         });
         // Nothing to draw: the layer alone (Reveal's start), no 2D work (a
         // renderer told to redraw whole would redraw and flip the screen).
@@ -669,12 +674,14 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// layer. `None` while the engine works.
     ///
     /// A 2D part that lands nothing (dropped on a full FIFO) ends the job
-    /// too, `Some(false)` (R396): the layer's part still goes ahead at the
-    /// next plane window, as a commit with nothing drawn does (an aside
-    /// source then has nothing to show: the layer off, `apply_commit`'s
-    /// rule), and the screen keeps its picture until the next frame, drawn
-    /// whole (the renderer's own rule after a drop). The client is told
-    /// [`Step::Recovered`] so that frame comes.
+    /// too, `Some(false)` (R396), and the client is told
+    /// [`Step::Recovered`] so the next frame, drawn whole (the renderer's
+    /// own rule after a drop), comes. The commit is held for that frame and
+    /// flipped with it (audit E6: never the new layer over the screen's
+    /// previous frame, ADR-0030 rule 3); a commit made meanwhile replaces
+    /// it. An aside commit's layer goes ahead instead: its source has
+    /// nothing to show, so the layer goes off (`apply_commit`'s rule) over
+    /// a screen that never changed.
     pub(crate) fn commit_landed(&mut self, aside: bool) -> Option<bool> {
         if self.two_d.landed().is_none() {
             let done = self.two_d.poll();
@@ -683,6 +690,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
                     return None;
                 }
                 self.job = Job::None;
+                if !aside && let Some(s) = self.layer.staged.as_mut() {
+                    s.held = true;
+                }
                 return Some(false);
             }
         }
@@ -722,6 +732,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: true,
             regs,
             screen_at: None,
+            held: false,
         });
         Ok(())
     }
@@ -750,6 +761,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: staged.is_some_and(|s| s.flip),
             regs,
             screen_at: staged.and_then(|s| s.screen_at),
+            held: staged.is_some_and(|s| s.held),
         });
         Ok(())
     }
@@ -779,6 +791,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: false,
             regs,
             screen_at: Some(p.at),
+            held: false,
         });
         Ok(())
     }
@@ -848,7 +861,25 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// [`Self::poll`] says when).
     #[must_use]
     pub fn commit_pending(&self) -> bool {
+        self.layer.staged.is_some_and(|s| !s.held) || matches!(self.job, Job::Commit { .. })
+    }
+
+    /// Whether a layer is due: a commit pending, or one held for the next
+    /// 2D frame after a drop (E6). A 3D scene waits for either.
+    pub(crate) fn layer_due(&self) -> bool {
         self.layer.staged.is_some() || matches!(self.job, Job::Commit { .. })
+    }
+
+    /// The commit held by a drop (E6) released to the next 2D frame, which
+    /// becomes its 2D part, flipped with its layer. Whether there was one.
+    pub(crate) fn take_held(&mut self) -> bool {
+        match self.layer.staged.as_mut() {
+            Some(s) if s.held => {
+                s.held = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether a 2D frame is held aside.
@@ -869,7 +900,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn poll<C: Clock>(&mut self, clock: &mut C) -> Step {
         let job = self.poll_job(clock);
-        if self.layer.staged.is_none() || matches!(self.job, Job::Commit { .. }) {
+        if self.layer.staged.is_none_or(|s| s.held) || matches!(self.job, Job::Commit { .. }) {
             return job;
         }
         let commit = self.poll_commit(clock);

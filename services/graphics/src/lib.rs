@@ -1099,7 +1099,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.open().is_some() || self.job != Job::None {
             return Err(Error::Busy);
         }
-        if self.layer().is_some() || self.commit_pending() {
+        if self.layer().is_some() || self.layer_due() {
             return Err(Error::LayerAnd3d);
         }
         let pic = Picture::screen(0);
@@ -1336,9 +1336,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             self.two_d.invalidate_all();
         }
         self.two_d.draw(frame);
+        // A commit held by a drop (E6): this frame is its 2D part, its
+        // layer flipped with it (no scene: one waits for the layer).
+        let held = self.open().is_none() && self.take_held();
         if self.two_d.landed().is_some() || !self.two_d.poll() {
+            if held {
+                self.job = Job::Commit { aside: false };
+                return Ok(self.poll(clock));
+            }
             self.job = Job::TwoD;
             return Ok(self.poll_job(clock));
+        }
+        if held {
+            // Nothing drawn: the layer alone, at the plane window.
+            return Ok(self.poll(clock));
         }
         // No 2D change. Nothing changed in the scene either: nothing to do
         // (and nothing for a fade to show: it ends).

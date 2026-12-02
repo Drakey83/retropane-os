@@ -2744,8 +2744,36 @@ fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
     release(&mut r);
     assert_eq!(drive(&mut r, step), Step::Recovered, "commit");
     assert!(!r.g.busy() && !r.g.commit_pending(), "the commit ended");
-    assert_eq!(r.g.layer(), Some(st), "its layer part went ahead");
-    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "2D's frame lost");
+    // E6: its layer is held for the next frame, never shown over the
+    // screen's previous one, at any refresh until that frame lands.
+    for _ in 0..3 {
+        let t = r.clock.now_us().wrapping_add(16_700);
+        r.clock.set(t);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Idle, "nothing due");
+        assert_eq!(r.g.layer(), None, "the layer held");
+        assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "the screen as it was");
+    }
+    // The next frame (rp-today's whole redraw after `Recovered`, a plain
+    // frame) lands with the held layer, in one refresh.
+    let step = r.g.frame(&fill(Rect::new(0, 0, 480, 32), GREY), &mut r.clock).unwrap();
+    assert_ne!(drive(&mut r, step), Step::Recovered, "the redraw");
+    assert_eq!(r.g.layer(), Some(st), "the layer with its frame");
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF);
+    assert!(!r.g.commit_pending());
+    // A commit made while one is held replaces it: the latest wins.
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), WHITE),
+            None,
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "dropped again");
+    assert_eq!(r.g.layer(), Some(st), "still the shown layer");
     // The next commit goes on, and its frame shows.
     let step =
         r.g.frame_commit(
