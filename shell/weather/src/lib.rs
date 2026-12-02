@@ -80,6 +80,24 @@ impl Line {
         self
     }
 
+    /// Adds an unsigned whole number past `i32` (a Unix time past 2038,
+    /// to 2106) with 32-bit division only: the high digits through
+    /// [`Self::num`], the low five padded.
+    #[must_use]
+    pub fn wide(self, v: u32) -> Self {
+        let (hi, lo) = (v / 100_000, v % 100_000);
+        if hi == 0 {
+            return self.num(lo as i32);
+        }
+        let mut s = self.num(hi as i32);
+        let mut d = 10_000;
+        while d > 0 {
+            s = s.push(&[b'0' + (lo / d % 10) as u8]);
+            d /= 10;
+        }
+        s
+    }
+
     /// Adds a whole number.
     #[must_use]
     #[inline(never)]

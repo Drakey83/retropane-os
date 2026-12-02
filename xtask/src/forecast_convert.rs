@@ -680,8 +680,33 @@ fn cover_code(cloud: f64) -> u8 {
 /// `cargo xtask forecast-convert metno <in> <out> <lat> <lon> <offset>`
 /// or `forecast-convert nws <hourly> <daily> <grid> <out> <lat> <lon>`:
 /// the relay's call (one process a forecast).
+/// The provider's own times on a translated answer (R155, P7 point 3):
+/// `modified`, its `Last-Modified` (the device sends it back, and the dock
+/// asks "changed since?"), and the slot made to end at its `Expires`, so
+/// the device's "good until" is the provider's word (MET Norway's terms
+/// ask clients to respect it) rather than a fixed hour.
+fn stamp(out: Vec<u8>, modified: Option<i64>, expires: Option<i64>) -> Vec<u8> {
+    let Ok(mut v) = serde_json::from_slice::<Value>(&out) else {
+        return out;
+    };
+    if let Some(m) = modified {
+        v["current"]["modified"] = json!(m);
+    }
+    if let (Some(e), Some(t)) = (expires, v["current"]["time"].as_i64()) {
+        v["current"]["interval"] = json!((e - t).clamp(60, 86_400));
+    }
+    serde_json::to_vec(&v).unwrap_or(out)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    let usage = "forecast-convert metno <in> <out> <lat> <lon> <utc offset seconds> | nws <hourly> <daily> <grid> <out> <lat> <lon>";
+    let usage = "forecast-convert metno <in> <out> <lat> <lon> <utc offset seconds> | nws <hourly> <daily> <grid> <out> <lat> <lon>, either followed by --http <last-modified> <expires> (Unix seconds, - for none)";
+    let (args, modified, expires) = match args.iter().position(|a| a == "--http") {
+        Some(i) => {
+            let t = |k: usize| args.get(k).and_then(|s| s.parse::<i64>().ok());
+            (&args[..i], t(i + 1), t(i + 2))
+        }
+        None => (args, None, None),
+    };
     let num = |s: &str| {
         s.parse::<f64>()
             .map_err(|_| format!("{s}: not a number ({usage})"))
@@ -701,6 +726,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             num(lon)?,
         )
         .ok_or("NWS's answer holds no forecast")?;
+        let out = stamp(out, modified, expires);
         return std::fs::write(output, out).map_err(|e| format!("{output}: {e}"));
     }
     let [kind, input, output, lat, lon, offset] = args else {
@@ -715,12 +741,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|_| format!("{offset}: not seconds ({usage})"))?;
     let body = read(input)?;
     let out = met_no(&body, lat, lon, offset).ok_or("MET Norway's answer holds no forecast")?;
+    let out = stamp(out, modified, expires);
     std::fs::write(output, out).map_err(|e| format!("{output}: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_providers_times_reach_the_devices_reader() {
+        let out = met_no(&seattle(), 47.606, -122.332, -25_200).expect("translated");
+        let t = serde_json::from_slice::<Value>(&out).unwrap()["current"]["time"]
+            .as_i64()
+            .unwrap();
+        let out = stamp(out, Some(t - 600), Some(t + 1500));
+        assert_eq!(rp_weather::open_meteo::modified(&out), Some(t - 600));
+        assert_eq!(rp_weather::open_meteo::good_until(&out), Some(t + 1500));
+        // Unstamped (canned, or headers missing): no validator, an hour.
+        let out = met_no(&seattle(), 47.606, -122.332, -25_200).unwrap();
+        assert_eq!(rp_weather::open_meteo::modified(&out), None);
+        assert_eq!(rp_weather::open_meteo::good_until(&out), Some(t + 3600));
+    }
 
     fn seattle() -> Vec<u8> {
         std::fs::read(concat!(

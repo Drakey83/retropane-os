@@ -304,6 +304,14 @@ impl Shell {
                     q.push(degrees(p.lat).as_bytes());
                     q.push(b" ");
                     q.push(degrees(p.lon).as_bytes());
+                    // P7 point 3: the kept answer's time, so the dock asks
+                    // its provider "changed since?" and may answer SAME.
+                    if let Some(m) = self.modified.and_then(|m| u32::try_from(m).ok())
+                        && self.kept_for == Some((provider, p.lat, p.lon))
+                    {
+                        q.push(b" ");
+                        q.push(Line::new().wide(m).as_bytes());
+                    }
                 }
             }
             Ask::Tempest => {
@@ -648,6 +656,13 @@ impl Shell {
         if !NET_FORECAST {
             return;
         }
+        // P7 point 3: the provider said "not changed since" the kept
+        // answer: no parse, nothing redrawn.
+        if let Some(rest) = body.strip_prefix(b"SAME") {
+            self.same_answer(rest);
+            self.want_station(self.provider_here());
+            return;
+        }
         let place = self.wset.place().name;
         let provider = self.provider_here();
         let f = match provider {
@@ -670,6 +685,43 @@ impl Shell {
             self.want(Ask::Alerts);
         }
         self.want_station(provider);
+    }
+
+    /// `SAME <expires>` (P7 point 3): the forecast shown, if it is still
+    /// the place's and provider's, stands as just come, good until the
+    /// provider's new `Expires` (Unix seconds; `-` when it gave none). The
+    /// card's copy keeps its old time: the next start asks again, and the
+    /// answer is this same few bytes.
+    fn same_answer(&mut self, rest: &[u8]) {
+        let p = self.wset.place();
+        if self.kept_for != Some((self.provider_here(), p.lat, p.lon)) {
+            return;
+        }
+        self.fetched_at = Some(self.now);
+        self.came_at = Some(self.now);
+        self.good_until = None;
+        // " <digits>"; '-' (no Expires given) or anything else: none.
+        // Unix seconds fit 32 bits unsigned until 2106: no 64-bit math.
+        let mut u: u32 = 0;
+        for &c in rest.get(1..).unwrap_or_default() {
+            let d = c.wrapping_sub(b'0');
+            match u.checked_mul(10).and_then(|x| x.checked_add(u32::from(d))) {
+                Some(x) if d < 10 => u = x,
+                _ => {
+                    u = 0;
+                    break;
+                }
+            }
+        }
+        let u = i64::from(u);
+        if let Some(utc) = self.utc_now()
+            && u > utc
+        {
+            let left = (u - utc).min(HOLD_MAX_S) * 1000;
+            self.good_until = Some(self.now.wrapping_add(left as u32));
+        }
+        self.push_log(b"net: SAME (the kept forecast not changed since it came)\n");
+        self.want(Ask::Alerts);
     }
 
     /// The station's reading over the forecast, at its own place.
@@ -701,6 +753,7 @@ impl Shell {
     fn keep_answer(&mut self, provider: Provider, body: &[u8]) {
         let p = self.wset.place();
         self.kept_for = Some((provider, p.lat, p.lon));
+        self.modified = rp_weather::open_meteo::modified(body);
         self.good_until = None;
         self.to_keep = None;
         let Some(utc) = self.utc_now() else {
@@ -771,6 +824,7 @@ impl Shell {
         .ok_or("not readable")?;
         self.set_forecast(f);
         self.kept_for = Some((provider, p.lat, p.lon));
+        self.modified = rp_weather::open_meteo::modified(body);
         self.good_until = None;
         // Its age by the PC's clock; with a clock behind the file, or none,
         // it is shown but asked for again.

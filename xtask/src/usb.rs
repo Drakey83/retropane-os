@@ -2566,6 +2566,33 @@ function Fetch($url) {{
     $r = Invoke-WebRequest -UseBasicParsing -UserAgent $ua $url
     [Text.Encoding]::UTF8.GetBytes($r.Content)
 }}
+# A forecast asked "changed since?" (R155, P7 point 3): If-Modified-Since
+# with the device's kept time when it sent one; the answer's Last-Modified
+# and its lifetime (max-age, else Expires) as Unix seconds ('-' for none),
+# and its bytes unless the provider said 304. Only those headers pass.
+function Fetch-Kept($url, $since) {{
+    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = $ua
+    $q.AutomaticDecompression = [Net.DecompressionMethods]'GZip,Deflate'
+    if ($since) {{ $q.IfModifiedSince = [DateTimeOffset]::FromUnixTimeSeconds([long]$since).UtcDateTime }}
+    try {{ $r = $q.GetResponse() }} catch {{
+        $e = $_.Exception; while ($e -and $e -isnot [Net.WebException]) {{ $e = $e.InnerException }}
+        if (-not $e -or -not $e.Response -or [int]$e.Response.StatusCode -ne 304) {{ throw }}
+        $r = $e.Response
+    }}
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $k = @{{ Same = ([int]$r.StatusCode -eq 304); Modified = '-'; Expires = '-'; Bytes = $null }}
+    $m = $r.Headers['Last-Modified']
+    if ($m) {{ try {{ $k.Modified = [DateTimeOffset]::Parse($m, $inv).ToUnixTimeSeconds() }} catch {{ }} }}
+    if ($r.Headers['Cache-Control'] -match 'max-age=(\d+)') {{
+        $k.Expires = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + [long]$Matches[1]
+    }} elseif ($r.Headers['Expires']) {{
+        try {{ $k.Expires = [DateTimeOffset]::Parse($r.Headers['Expires'], $inv).ToUnixTimeSeconds() }} catch {{ }}
+    }}
+    if (-not $k.Same) {{
+        $ms = New-Object IO.MemoryStream; $r.GetResponseStream().CopyTo($ms); $k.Bytes = $ms.ToArray()
+    }}
+    $r.Close(); $k
+}}
 # An address as the device sends it (R382): ASCII letters, digits and
 # ` ,.'#/-` as they are, every other script's letters as their UTF-8 bytes
 # in %XX. Decoded strictly (a byte sequence that isn't UTF-8 is refused),
@@ -2912,10 +2939,18 @@ while ($true) {{
                 $lat = Degrees $w[2] 90; $lon = Degrees $w[3] 180
                 if (-not $lat -or -not $lon) {{ Refuse 400 'not a position'; continue }}
                 $inv = [Globalization.CultureInfo]::InvariantCulture
+                $http = @()
                 if ($canned) {{
                     $b = [IO.File]::ReadAllBytes("$data\met-norway-seattle.json"); $off = -25200
                 }} else {{
-                    $b = Fetch "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=$lat&lon=$lon"
+                    # The device's kept time, if it sent one (P7 point 3).
+                    $since = if ($w[4] -match '^\d{{9,11}}$') {{ $w[4] }} else {{ $null }}
+                    $k = Fetch-Kept "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=$lat&lon=$lon" $since
+                    if ($k.Same) {{
+                        "FORECAST MET Norway: not changed since $since (304)"
+                        Answer ([Text.Encoding]::ASCII.GetBytes("SAME $($k.Expires)")); continue
+                    }}
+                    $b = $k.Bytes; $http = @('--http', $k.Modified, $k.Expires)
                     # MET Norway's times are UTC: the place's clock from
                     # Open-Meteo's zone lookup alone (no forecast asked),
                     # else the nearest hour by longitude.
@@ -2929,7 +2964,7 @@ while ($true) {{
                 }}
                 $in = Join-Path $env:TEMP 'rp-metno-in.json'; $out = Join-Path $env:TEMP 'rp-metno-out.json'
                 [IO.File]::WriteAllBytes($in, $b)
-                & '{xtask}' forecast-convert metno $in $out $lat $lon $off
+                & '{xtask}' forecast-convert metno $in $out $lat $lon $off @http
                 if ($LASTEXITCODE -ne 0) {{ Refuse 502 'MET Norway answer unreadable'; continue }}
                 $c = [IO.File]::ReadAllBytes($out)
                 "FORECAST MET Norway: $($b.Length) bytes, $($c.Length) as the device reads it"
@@ -2946,18 +2981,27 @@ while ($true) {{
                 $dir = $env:TEMP
                 $hf = Join-Path $dir 'rp-nws-hourly.json'; $df = Join-Path $dir 'rp-nws-daily.json'
                 $gf = Join-Path $dir 'rp-nws-grid.json'; $out = Join-Path $dir 'rp-nws-out.json'
+                $http = @()
                 if ($canned) {{
                     Copy-Item "$data\nws-hourly-seattle.json" $hf; Copy-Item "$data\nws-forecast-seattle.json" $df
                     Copy-Item "$data\nws-grid-seattle.json" $gf
                 }} else {{
                     try {{ $pt = [Text.Encoding]::UTF8.GetString((Fetch "https://api.weather.gov/points/$lat,$lon")) | ConvertFrom-Json }}
                     catch {{ Refuse 404 'NWS covers the US only'; continue }}
-                    [IO.File]::WriteAllBytes($hf, (Fetch $pt.properties.forecastHourly))
+                    # The hours asked "changed since?" with the device's
+                    # kept time (P7 point 3): NWS answers 304 when not.
+                    $since = if ($w[4] -match '^\d{{9,11}}$') {{ $w[4] }} else {{ $null }}
+                    $k = Fetch-Kept $pt.properties.forecastHourly $since
+                    if ($k.Same) {{
+                        "FORECAST NWS: not changed since $since (304)"
+                        Answer ([Text.Encoding]::ASCII.GetBytes("SAME $($k.Expires)")); continue
+                    }}
+                    [IO.File]::WriteAllBytes($hf, $k.Bytes); $http = @('--http', $k.Modified, $k.Expires)
                     # The other two are extras: the hours stand without them.
                     try {{ [IO.File]::WriteAllBytes($df, (Fetch $pt.properties.forecast)) }} catch {{ [IO.File]::WriteAllBytes($df, @()) }}
                     try {{ [IO.File]::WriteAllBytes($gf, (Fetch $pt.properties.forecastGridData)) }} catch {{ [IO.File]::WriteAllBytes($gf, @()) }}
                 }}
-                & '{xtask}' forecast-convert nws $hf $df $gf $out $lat $lon
+                & '{xtask}' forecast-convert nws $hf $df $gf $out $lat $lon @http
                 if ($LASTEXITCODE -ne 0) {{ Refuse 502 'NWS answer unreadable'; continue }}
                 $c = [IO.File]::ReadAllBytes($out)
                 "FORECAST NWS: $($c.Length) bytes as the device reads it"

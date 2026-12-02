@@ -1231,6 +1231,10 @@ pub struct Shell {
     /// What the touch on the shade, or on the bar under it, went down on.
     shade_down: Option<shade::Part>,
     good_until: Option<u32>,
+    /// The kept forecast's `Last-Modified` as the dock wrote it on a
+    /// translated answer (Unix seconds): sent back with the next ask (P7
+    /// point 3), so an unchanged forecast comes back as `SAME`.
+    modified: Option<i64>,
     utc_at_zero: Option<i64>,
     to_keep: Option<[u8; rp_weather::fcard::HEAD]>,
     /// The radar loop: the frame shown, whether it plays, when it last
@@ -1421,6 +1425,7 @@ macro_rules! shell_start {
             shade: false,
             shade_down: None,
             good_until: None,
+            modified: None,
             utc_at_zero: None,
             to_keep: None,
             radar_frame: 0,

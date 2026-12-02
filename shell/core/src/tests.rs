@@ -1434,6 +1434,47 @@ fn the_timer_waits_for_the_providers_good_until() {
 }
 
 #[test]
+fn a_translated_forecast_is_asked_changed_since_and_same_keeps_it() {
+    // P7 point 3: MET Norway's answer as the dock translates it, with its
+    // Last-Modified; the next ask sends it back, and SAME keeps the
+    // forecast shown, good until the provider's new Expires.
+    let body = br#"{"source":"MET Norway","current":{"time":1793465100,"interval":1560,"modified":1793464000,"temperature_2m":6.1}}"#;
+    let mut s = clocked(SLOT);
+    s.wset.provider = rp_weather::settings::Provider::MetNo;
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.ask, Ask::Forecast);
+    assert!(q.line().starts_with(b"RPNET METNO "));
+    assert!(!q.line().ends_with(b" 1793464000\n"), "nothing kept yet");
+    s.net_answer(true, body);
+    assert_eq!(s.wx.source, "MET Norway");
+    let _ = asks_until_quiet(&mut s, false, b"");
+    s.want(Ask::Forecast);
+    let q = s.next_ask().unwrap();
+    assert!(
+        q.line().ends_with(b" 1793464000\n"),
+        "{}",
+        String::from_utf8_lossy(q.line())
+    );
+    let before = s.wx;
+    s.net_answer(true, b"SAME 1793468000");
+    assert_eq!(s.wx, before);
+    assert_eq!(s.good_until, Some(s.now.wrapping_add(2_900_000)));
+    assert_eq!(s.came_at, Some(s.now));
+    let mut log = std::vec::Vec::new();
+    s.take_log(|l| log.extend_from_slice(l));
+    assert!(log.windows(9).any(|w| w == b"net: SAME"));
+    // Open-Meteo's own answers carry no validator: nothing is sent back.
+    let mut s = clocked(SLOT);
+    let _ = kept_after_answer(&mut s);
+    let _ = asks_until_quiet(&mut s, false, b"");
+    s.want(Ask::Forecast);
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.line(), b"RPNET OPENMETEO 47.606 -122.332\n");
+}
+
+#[test]
 fn a_slot_claimed_far_ahead_is_believed_three_hours_at_most() {
     // A body whose slot ends a day ahead (a wrong clock or a hostile
     // relay): good until is held to three hours.

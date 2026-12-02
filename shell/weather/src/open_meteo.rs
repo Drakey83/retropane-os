@@ -221,17 +221,41 @@ pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
 /// words are its lifetime. `None` if either is missing or out of range.
 #[must_use]
 pub fn good_until(json: &[u8]) -> Option<i64> {
-    let (mut time, mut interval) = (None, None);
-    Json::new(json).object(|k, v| {
+    times(json).0
+}
+
+/// The provider's `Last-Modified` the dock wrote on a translated answer
+/// (Unix seconds; R155, P7 point 3): sent back with the next ask, so the
+/// dock asks its provider "changed since?" and may answer `SAME`. `None`
+/// on Open-Meteo's own answers (it has no validators).
+#[must_use]
+pub fn modified(json: &[u8]) -> Option<i64> {
+    times(json).1
+}
+
+/// [`good_until`] and [`modified`] in one walk of the body (one copy of
+/// the walker in the image, not two).
+#[inline(never)]
+fn times(json: &[u8]) -> (Option<i64>, Option<i64>) {
+    let (mut time, mut interval, mut modified) = (None, None, None);
+    // `modified` rides in `current` beside the slot: one inner match.
+    let walked = Json::new(json).object(|k, v| {
         if k == b"current" {
-            let _ = v.object(|k, v| match k {
-                b"time" => time = whole(v.number(), 0, 1 << 40),
-                b"interval" => interval = whole(v.number(), 60, 86_400),
-                _ => {}
+            let _ = v.object(|k, v| {
+                let n = whole(v.number(), 0, 1 << 40);
+                match k {
+                    b"time" => time = n,
+                    b"interval" => interval = n.filter(|i| (60..=86_400).contains(i)),
+                    b"modified" => modified = n,
+                    _ => {}
+                }
             });
         }
-    })?;
-    Some(time? + interval?)
+    });
+    if walked.is_none() {
+        return (None, None);
+    }
+    (time.zip(interval).map(|(t, i)| t + i), modified)
 }
 
 /// Open-Meteo's place search answer: the matches written to `out`, how
