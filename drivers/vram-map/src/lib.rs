@@ -399,5 +399,8 @@ impl Pool {
     }
 }
 
+pub mod staged;
+pub use staged::{Sender, Staged, StagedStats};
+
 #[cfg(test)]
 mod tests;

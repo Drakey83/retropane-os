@@ -2880,6 +2880,27 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-vram-map", "screen_0_alone_in_the_safe_region"]),
     },
     Mutant {
+        name: "staged upload: a failed DMA send is not redone by the CPU (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            self.mem.store(at, &self.staging[k * h..k * h + n]);",
+        to: "",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
+        name: "staged upload: the CPU refills the half still in flight (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            self.fill = 1 - k;\n",
+        to: "",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
+        name: "staged upload: a word in flight read from memory it hasn't reached (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            return Some(self.half(1 - self.fill)[i]);",
+        to: "            return self.mem.load(at);",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
         name: "draw: damage under a later rectangle kept, drawn twice (R172)",
         file: "drivers/draw/src/lib.rs",
         from: "        if d.intersect(&r) == d || (!d.intersect(&r).is_empty() && area(&u) <= area(&d) + area(&r))

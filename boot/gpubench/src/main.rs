@@ -6312,6 +6312,8 @@ mod image {
                 .iter()
                 .all(|&w| g.mem.load(twd as usize + 4 * w) == Some(staging[w]));
             log!("  E1e the texture in 2700G memory is right: {landed}");
+            rt::check_in();
+            staged_uploads(g, &mut dma, sram, px, staging, twd);
         } else {
             log!("  E1e: no SRAM");
         }
@@ -6342,6 +6344,123 @@ mod image {
         let _ = g.pool.free(twd, (TW * 4) as u32);
         e2_draw(g);
         e4_text(g);
+    }
+
+    /// The OS's DMA side of a staged upload (`rp_vram_map::Sender`): the
+    /// SRAM to 2700G memory, waited for as E1e waits.
+    struct DmaSender<'d>(&'d mut rp_hal_pxa27x::dma::Dma);
+
+    impl rp_vram_map::Sender for DmaSender<'_> {
+        fn send(&mut self, words: &[u32], at: usize) -> bool {
+            self.0
+                .arm_copy_to_device_memory(words_as_bytes(words), CS3 + at as u32)
+        }
+        fn wait(&mut self) -> bool {
+            dma_wait(self.0)
+        }
+    }
+
+    /// E1f and E1g (backlog CPU T2, 2026-12-02): the OS's own staging
+    /// (`rp_vram_map::Staged`, which `rp-graphics` uploads through) on the
+    /// X51v. E1f: the texture reorder stored through it (E1e's work, the
+    /// OS's code). E1g: a plain copy, as the 2D picture cache and a game's
+    /// textures make, three ways: the CPU straight in, one DMA straight
+    /// from SDRAM (nothing for the CPU to reorder, so no fight over SDRAM),
+    /// and staged. Which wins decides how those paths upload.
+    #[inline(never)]
+    fn staged_uploads(
+        g: &mut Rig,
+        dma: &mut rp_hal_pxa27x::dma::Dma,
+        sram: &mut [u32],
+        px: &[u16],
+        staging: &[u32],
+        twd: u32,
+    ) {
+        let rate = |what: &str, bytes: usize, us: u32| {
+            log!(
+                "  {what}: {bytes} bytes in {us} us, {} MB/s",
+                bytes as u32 / us.max(1)
+            );
+        };
+        let landed = |g: &Rig| {
+            [0usize, 1, 777, TW / 2, TW - 1]
+                .iter()
+                .all(|&w| g.mem.load(twd as usize + 4 * w) == Some(staging[w]))
+        };
+        let clear = |g: &mut Rig| {
+            for w in [0usize, 1, 777, TW / 2, TW - 1] {
+                g.mem.store(twd as usize + 4 * w, &[!staging[w]]);
+            }
+            g.mem.sync();
+        };
+        // E1f: the reorder through the OS's staging.
+        clear(g);
+        let t0 = rt::ticks();
+        let stats = {
+            let mut send = DmaSender(&mut *dma);
+            let mut st = rp_vram_map::Staged::new(&mut g.mem, &mut send, &mut *sram);
+            let mut buf = [0u32; 32];
+            for b in 0..TW / 32 {
+                block(px, b, &mut buf);
+                st.store(twd as usize + 128 * b, &buf);
+            }
+            st.sync();
+            st.stats()
+        };
+        rate(
+            "E1f fast reorder through the OS's staging (rp_vram_map::Staged)",
+            TW * 4,
+            us_since(t0),
+        );
+        log!(
+            "  E1f {} halves by DMA ({} words), {} words by the CPU, {} sends failed; the texture is right: {}",
+            stats.sent,
+            stats.sent_words,
+            stats.cpu_words,
+            stats.failed,
+            landed(g)
+        );
+        rt::check_in();
+        // E1g: a plain copy of the same megabyte, in order.
+        clear(g);
+        let t0 = rt::ticks();
+        g.mem.store(twd as usize, staging);
+        g.mem.sync();
+        rate("E1g plain copy, the CPU straight in", TW * 4, us_since(t0));
+        log!("  E1g (CPU) right: {}", landed(g));
+        clear(g);
+        let t0 = rt::ticks();
+        let mut ok = true;
+        for (k, piece) in words_as_bytes(staging).chunks(DMA_PIECE).enumerate() {
+            ok &= dma.arm_copy_to_device_memory(piece, CS3 + twd + (k * DMA_PIECE) as u32)
+                && dma_wait(dma);
+        }
+        rate(
+            "E1g plain copy, one DMA straight from SDRAM",
+            TW * 4,
+            us_since(t0),
+        );
+        log!("  E1g (DMA from SDRAM) right: {}; DMA ok {ok}", landed(g));
+        clear(g);
+        let t0 = rt::ticks();
+        let stats = {
+            let mut send = DmaSender(&mut *dma);
+            let mut st = rp_vram_map::Staged::new(&mut g.mem, &mut send, &mut *sram);
+            st.store(twd as usize, staging);
+            st.sync();
+            st.stats()
+        };
+        rate(
+            "E1g plain copy, staged in SRAM (rp_vram_map::Staged)",
+            TW * 4,
+            us_since(t0),
+        );
+        log!(
+            "  E1g (staged) right: {}; {} halves by DMA, {} failed",
+            landed(g),
+            stats.sent,
+            stats.failed
+        );
     }
 
     /// Word `w` of the texture the plain way (G5's order, bit by bit): the
