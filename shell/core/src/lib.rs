@@ -295,6 +295,13 @@ pub const LOOK_TIMES_SHEET: u8 = 2;
 pub const LOOK_AGE_LINE: u8 = 4;
 /// Look sheet item 10, A (the owner's pick, built): the shade open.
 pub const LOOK_SHADE: u8 = 8;
+/// The next look sheet, Auto's set times changed (R447), A: a time row
+/// opens an hour, minute and AM/PM picker (here Dark from, 7:00 PM).
+pub const LOOK_TIMES_PICKER: u8 = 16;
+/// The next look sheet, R447, B: steps of 15 minutes on Auto's sheet.
+pub const LOOK_TIMES_STEPS: u8 = 32;
+/// Every option that puts Weather settings up with Auto lit.
+pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER | LOOK_TIMES_STEPS;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -4043,8 +4050,11 @@ impl Shell {
     #[cfg(not(target_os = "none"))]
     pub fn preview_look(&mut self, v: u8) {
         self.look_preview = v;
-        if v & LOOK_TIMES_SHEET != 0 {
+        if v & LOOK_TIMES_ANY != 0 {
             self.open(Screen::WeatherSettings);
+        }
+        if v & (LOOK_TIMES_PICKER | LOOK_TIMES_STEPS) != 0 {
+            self.wset.set_times = true;
         }
         if v & LOOK_SHADE != 0 {
             self.set_shade(true);

@@ -121,6 +121,24 @@ owner's pick (the same day): "A, the switch"**, built at once
 (`shell/core/src/shade.rs`, R448): A's pictures are now the shade as
 built.
 
+11. **Changing Auto's set times (R447), open.** Auto's sheet (item 8, B)
+   offers "At set times", built with 7:00 AM and 7:00 PM fixed. Two ways
+   to change them, drawn by the shell's own code, light and dark:
+   - **A, a picker (recommended):** tapping a time on the sheet opens a
+     panel in the sheet's place: twelve hour keys, the quarter hours, AM
+     and PM, and Done, the time chosen lit. Any time is two or three taps,
+     every key a stylus target, and nothing scrolls (a resistive screen
+     drags wheels badly). [light](look-sheet-2026-12-01/look11-a-time-picker.png),
+     [dark](look-sheet-2026-12-01/look11-a-time-picker-dark.png).
+   - **B, steps on the sheet:** "At set times" holds both times, each
+     between a < and a > key that move it 15 minutes. Nothing new opens,
+     but 7:00 PM to 10:30 PM is fourteen taps.
+     [light](look-sheet-2026-12-01/look11-b-time-steps.png),
+     [dark](look-sheet-2026-12-01/look11-b-time-steps-dark.png).
+
+   Either way the times are kept in the settings record (a new version,
+   the old one still read) and the look follows them at once.
+
 ## Ports
 
 Nothing is waiting on you from this session. The Half-Life rows (R212 and

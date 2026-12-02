@@ -874,6 +874,17 @@ fn base() -> Vec<Mock> {
             what: "Look sheet item 10, A (picked, built): the shade under the status bar, the look as a Light | Dark switch, Auto's next change under it, the reminders",
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE)),
         },
+        // The next look sheet, item 11 (R447): changing Auto's set times.
+        Mock {
+            name: "look11-a-time-picker",
+            what: "Look sheet item 11, A: a set time tapped opens a picker in the sheet's place: hour keys, the quarter hours, AM / PM, Done",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_PICKER)),
+        },
+        Mock {
+            name: "look11-b-time-steps",
+            what: "Look sheet item 11, B: Auto's sheet with At set times chosen, each time between a step back and on of 15 minutes",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_TIMES_STEPS)),
+        },
         // The reminder banner (docs/design/notifications.md).
         Mock {
             name: "notify-banner",

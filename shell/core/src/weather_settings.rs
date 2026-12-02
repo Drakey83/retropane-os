@@ -677,7 +677,7 @@ impl Shell {
                 // A three-way switch, the setting lit, each segment its own
                 // target (Auto, on already, opens its schedule sheet; its
                 // mock-up shows Auto lit).
-                let shown = if self.look_options() & super::LOOK_TIMES_SHEET != 0 {
+                let shown = if self.look_options() & super::LOOK_TIMES_ANY != 0 {
                     0
                 } else {
                     Appearance::ALL
@@ -918,6 +918,123 @@ impl Shell {
         }
     }
 
+    /// R447's two ways to change Auto's set times, drawn for the owner's
+    /// next look sheet (host builds only; nothing in a device image).
+    /// Whether one was drawn.
+    #[cfg(not(target_os = "none"))]
+    fn look_times_mock(&self, f: &mut Frame) -> bool {
+        let opts = self.look_options();
+        let Some(row) = self.appearance_rect() else {
+            return false;
+        };
+        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let key = |f: &mut Frame, r: Rect, lit: bool, text: &[u8]| {
+            self.segment(f, r, lit);
+            centre_in(f, r, label, if lit { ON_TEXT } else { TEXT }, text);
+        };
+        let at = |m: u16| self.region.time((m / 60) as u8, (m % 60) as u8, true);
+        if opts & super::LOOK_TIMES_PICKER != 0 {
+            // A: a time row (here Dark from) opens a picker in the sheet's
+            // place: twelve hour keys, the quarter hours, AM / PM, Done.
+            let r = Rect::new(row.x, row.y + row.h + 2, row.w, 154);
+            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+            f.text(r.x + 12, r.y + 24, ui, TEXT, b"Dark from");
+            f.text(
+                r.x + 120,
+                r.y + 24,
+                ui,
+                FOCUS,
+                at(rp_weather::settings::DARK_FROM).as_bytes(),
+            );
+            key(f, Rect::new(r.x + r.w - 82, r.y + 6, 72, 26), true, b"Done");
+            let hour = (rp_weather::settings::DARK_FROM / 60) as u8;
+            let shown = if hour.is_multiple_of(12) {
+                12
+            } else {
+                hour % 12
+            };
+            let kw = (r.w - 24 - 5 * 6) / 6;
+            for h in 1..=12u8 {
+                let i = u16::from(h - 1);
+                let k = Rect::new(
+                    r.x + 12 + (i % 6) * (kw + 6),
+                    r.y + 40 + (i / 6) * 34,
+                    kw,
+                    28,
+                );
+                let mut b = [0u8; 2];
+                let t: &[u8] = if h >= 10 {
+                    b = [b'1', b'0' + h - 10];
+                    &b
+                } else {
+                    b[0] = b'0' + h;
+                    &b[..1]
+                };
+                key(f, k, h == shown, t);
+            }
+            let minute = rp_weather::settings::DARK_FROM % 60;
+            let y = r.y + 40 + 2 * 34 + 6;
+            let mw = (r.w - 24 - 5 * 6) / 6;
+            for (i, (m, t)) in [
+                (0u16, b":00" as &[u8]),
+                (15, b":15"),
+                (30, b":30"),
+                (45, b":45"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let k = Rect::new(r.x + 12 + i as u16 * (mw + 6), y, mw, 28);
+                key(f, k, m == minute, t);
+            }
+            let pm = rp_weather::settings::DARK_FROM >= 12 * 60;
+            for (i, (t, lit)) in [(b"AM" as &[u8], !pm), (b"PM", pm)].into_iter().enumerate() {
+                let k = Rect::new(r.x + 12 + (4 + i as u16) * (mw + 6), y, mw, 28);
+                key(f, k, lit, t);
+            }
+            return true;
+        }
+        if opts & super::LOOK_TIMES_STEPS != 0 {
+            // B: Auto's sheet, At set times chosen: its card holds the two
+            // times, each between a step back and a step on of 15 minutes.
+            let sheet = self.look_sheet_rect().unwrap_or(row);
+            let r = Rect::new(sheet.x, sheet.y, sheet.w, 4 + CARD_H + 4 + 100 + 4);
+            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+            let sun = Rect::new(r.x + 4, r.y + 4, r.w - 8, CARD_H);
+            f.text(sun.x + 10, sun.y + 22, ui, DIM, b"( )");
+            f.text(sun.x + 48, sun.y + 22, ui, TEXT, b"By the sun");
+            let (rise, set) = (at(self.wx.sun.0), at(self.wx.sun.1));
+            let note = Line::new()
+                .push(b"Light ")
+                .push(rise.as_bytes())
+                .push(b", dark ")
+                .push(set.as_bytes());
+            f.text(sun.x + 48, sun.y + 44, label, DIM, note.as_bytes());
+            let c = Rect::new(r.x + 4, sun.y + CARD_H + 4, r.w - 8, 100);
+            f.push(Cmd::Outline { r: c, color: FOCUS });
+            f.text(c.x + 10, c.y + 22, ui, FOCUS, b"(*)");
+            f.text(c.x + 48, c.y + 22, ui, TEXT, b"At set times");
+            for (i, (name, m)) in [
+                (b"Light from" as &[u8], rp_weather::settings::LIGHT_FROM),
+                (b"Dark from", rp_weather::settings::DARK_FROM),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = c.y + 32 + i as u16 * 34;
+                f.text(c.x + 48, y + 20, label, DIM, name);
+                let back = Rect::new(c.x + c.w - 186, y + 2, 36, 28);
+                let on = Rect::new(c.x + c.w - 46, y + 2, 36, 28);
+                key(f, back, false, b"<");
+                key(f, on, false, b">");
+                let mid = Rect::new(back.x + back.w, y + 2, on.x - back.x - back.w, 28);
+                centre_in(f, mid, ui, TEXT, at(m).as_bytes());
+            }
+            return true;
+        }
+        false
+    }
+
     /// T1, the places list, T3.
     pub(crate) fn settings_scene(&self, f: &mut Frame) {
         let title: &[u8] = match self.screen {
@@ -928,7 +1045,12 @@ impl Shell {
         };
         self.sub_header(f, title);
         self.rows_scene(f);
-        if self.look_sheet || self.look_options() & super::LOOK_TIMES_SHEET != 0 {
+        // R447's mock-ups for the next look sheet: host builds only.
+        #[cfg(not(target_os = "none"))]
+        let mocked = self.look_times_mock(f);
+        #[cfg(target_os = "none")]
+        let mocked = false;
+        if !mocked && (self.look_sheet || self.look_options() & super::LOOK_TIMES_SHEET != 0) {
             self.look_times_sheet(f);
         }
         if self.screen == Screen::WeatherPlaces && !self.removing {
