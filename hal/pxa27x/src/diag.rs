@@ -595,13 +595,20 @@ mod target {
     }
 
     static mut SRAM_TAKEN: bool = false;
+    /// Bit per [`crate::sram_map::MAP`] range handed out by
+    /// [`take_sram_range`].
+    static mut SRAM_RANGES: u32 = 0;
 
-    /// The 256 KiB internal SRAM, once, with its clock enabled. Needs the
-    /// bring-up map (which maps it as normal memory).
+    /// The 256 KiB internal SRAM, once, with its clock enabled: for an
+    /// image that is its only user (benchmarks, the kept log, the kernel's
+    /// table). `None` once it or any range ([`take_sram_range`]) is out.
+    /// Needs the bring-up map (which maps it as normal memory).
     pub fn take_sram() -> Option<&'static mut [u8]> {
         // SAFETY: single core; callers run with IRQs masked or from the one
-        // main thread, so nothing races this read-modify-write of the flag.
-        if unsafe { core::ptr::addr_of_mut!(SRAM_TAKEN).replace(true) } {
+        // main thread, so nothing races these read-modify-writes.
+        if unsafe { core::ptr::addr_of!(SRAM_RANGES).read() } != 0
+            || unsafe { core::ptr::addr_of_mut!(SRAM_TAKEN).replace(true) }
+        {
             return None;
         }
         crate::rt::enable_clock(CKEN_SRAM);
@@ -612,6 +619,31 @@ mod target {
             core::slice::from_raw_parts_mut(
                 crate::devmap::va(SRAM_BASE as usize) as *mut u8,
                 SRAM_SIZE,
+            )
+        })
+    }
+
+    /// One range of the SRAM's layout ([`crate::sram_map`]), once, as words,
+    /// with the SRAM's clock enabled. `None` if the range isn't in the map,
+    /// is out already, or the whole SRAM is ([`take_sram`]).
+    pub fn take_sram_range(range: crate::sram_map::Range) -> Option<&'static mut [u32]> {
+        let bit = 1u32 << crate::sram_map::index(range)?;
+        // SAFETY: as in `take_sram`.
+        unsafe {
+            if core::ptr::addr_of!(SRAM_TAKEN).read() || SRAM_RANGES & bit != 0 {
+                return None;
+            }
+            *core::ptr::addr_of_mut!(SRAM_RANGES) |= bit;
+        }
+        crate::rt::enable_clock(CKEN_SRAM);
+        // SAFETY: the range is inside the 256 KiB SRAM (the map's build
+        // check), on whole cache lines so word aligned, mapped by the
+        // bring-up map; its bit hands it out once, and `take_sram` refuses
+        // the whole while any bit is set.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut(
+                crate::devmap::va(SRAM_BASE as usize + range.at) as *mut u32,
+                range.size / 4,
             )
         })
     }
@@ -1078,8 +1110,8 @@ mod target {
 pub use target::{
     CoSurvey, coprocessor_survey, coprocessors, hot_code_off_sram, hot_code_on_sram, move_l1_table,
     move_l1_table_at, msc1, msc2, put_msc1, set_cs2_half, set_cs3_sram, set_cs3_timing,
-    set_cs3_vlio, set_cs4_vlio, set_section_memory, snapshot, take_sram, take_sram_words,
-    with_device_window, with_window,
+    set_cs3_vlio, set_cs4_vlio, set_section_memory, snapshot, take_sram, take_sram_range,
+    take_sram_words, with_device_window, with_window,
 };
 
 #[cfg(test)]

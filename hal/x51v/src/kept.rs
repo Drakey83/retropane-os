@@ -13,6 +13,16 @@
 pub const COPIES: [usize; 2] = [64 * 1024, 192 * 1024];
 /// Each copy's size, header included.
 pub const SIZE: usize = 16 * 1024;
+
+// The copies are where the SRAM's layout puts them (`sram_map`, ADR-0006
+// amendment): nothing else is placed over them. (Where the HAL is built:
+// the PC's tools read the kept log without it.)
+#[cfg(any(test, target_os = "none"))]
+const _: () = {
+    use rp_hal_pxa27x::sram_map::{KEPT_FIRST, KEPT_SECOND};
+    assert!(COPIES[0] == KEPT_FIRST.at && SIZE == KEPT_FIRST.size);
+    assert!(COPIES[1] == KEPT_SECOND.at && SIZE == KEPT_SECOND.size);
+};
 /// Header words: magic, bytes used, byte sum, !magic.
 pub const HEADER: usize = 16;
 /// The header's first word.

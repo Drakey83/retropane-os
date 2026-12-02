@@ -35,6 +35,7 @@ pub mod pmu;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod rt;
 pub mod soc;
+pub mod sram_map;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod testprog;
 #[cfg(all(target_arch = "arm", target_os = "none"))]

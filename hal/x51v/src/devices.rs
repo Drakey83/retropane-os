@@ -599,11 +599,11 @@ pub fn kept_open(mut report: impl FnMut(usize, Result<&str, &'static str>)) -> b
 
 static mut KEPT_SPARE_TAKEN: bool = false;
 
-/// While the kept log holds the internal SRAM ([`kept_open`]), the part
-/// below its first copy (`kept::COPIES[0]`, 64 KiB), which it never
-/// writes: handed out once, as words. `None` without the kept log, or the
-/// second time. For staging buffers beside the kept log (the performance
-/// gate's T2).
+/// While the kept log holds the internal SRAM ([`kept_open`]), the
+/// layout's upload staging (`sram_map::STAGING`, 64 KiB between the
+/// copies), which it never writes: handed out once, as words. `None`
+/// without the kept log, or the second time. For staging buffers beside the
+/// kept log (the performance gate's T2).
 pub fn kept_spare() -> Option<&'static mut [u32]> {
     let base = kept_base() & !1;
     if base == 0 {
@@ -613,10 +613,12 @@ pub fn kept_spare() -> Option<&'static mut [u32]> {
     if unsafe { core::ptr::addr_of_mut!(KEPT_SPARE_TAKEN).replace(true) } {
         return None;
     }
-    // SAFETY: SRAM from `base` (word-aligned, mapped by the bring-up map,
-    // owned by the kept log) up to its first copy, which nothing else
-    // uses: the kept log writes only its copies; the flag hands it out once.
-    Some(unsafe { core::slice::from_raw_parts_mut(base as *mut u32, crate::kept::COPIES[0] / 4) })
+    let s = rp_hal_pxa27x::sram_map::STAGING;
+    // SAFETY: the staging range of the SRAM taken by `kept_open` (inside
+    // its 256 KiB and apart from both copies: the layout's build check and
+    // `kept`'s), on whole cache lines; the kept log writes only its copies,
+    // and the flag hands this out once.
+    Some(unsafe { core::slice::from_raw_parts_mut((base + s.at) as *mut u32, s.size / 4) })
 }
 
 /// Starts an empty kept log in both copies: from here every [`RunLog`]
