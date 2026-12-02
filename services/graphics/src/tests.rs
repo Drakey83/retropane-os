@@ -932,8 +932,10 @@ fn the_service_stays_small() {
     // 1,032 since 2026-11-14: the renderer's floor (an app's own window,
     // its backdrop picture) and the floor picture's slot, 40 bytes.
     // 1,056 since 2026-11-25: the 3D compose's lent RAM (R414), a slice.
+    // 1,088 since 2026-12-02: each schedule's lower bounds (quality audit
+    // C92), eight half-words in each of the two.
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
-    assert!(size <= 1056, "{size} bytes");
+    assert!(size <= 1088, "{size} bytes");
 }
 
 #[test]

@@ -1519,7 +1519,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     fn learn(&mut self, p: Poll) {
         match p {
             Poll::Done(st) => {
-                self.sched.record(st.done_us);
+                // Bounded both ways: the band's fast side from the last look
+                // that saw the core running (C92).
+                self.sched.record_bounds(st.running_us, st.done_us);
                 self.starts.last_render_us = Some(st.done_us);
             }
             Poll::Recovered => self.sched.reset(),

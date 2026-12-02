@@ -2569,6 +2569,12 @@ fn the_poll_learns_the_cores_real_pace() {
         "seen done at {} us, the render {real} us",
         s.done_us
     );
+    // C92: the last look that saw it running bounds it from below.
+    assert!(
+        s.running_us > 0 && s.running_us < real,
+        "last seen running at {} us, the render {real} us",
+        s.running_us
+    );
     g.gpu.time_q8 = 256;
     for _ in 0..8 {
         g.r.invalidate_all();

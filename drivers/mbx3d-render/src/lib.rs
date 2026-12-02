@@ -565,6 +565,9 @@ pub struct FrameStats {
     pub predicted_us: u32,
     /// When the poll saw it done (an upper bound).
     pub done_us: u32,
+    /// When the poll last saw it still running (a lower bound, quality
+    /// audit C92); 0 when its first look saw it done (no lower bound).
+    pub running_us: u32,
 }
 
 /// The predicted render time of `tiles` tiles whose quads (beyond the
@@ -2328,6 +2331,7 @@ impl Renderer {
                 reg_writes: self.shadow.writes - writes0,
                 predicted_us: predicted,
                 done_us: 0,
+                running_us: 0,
             },
         });
         if s.same {
@@ -2377,7 +2381,11 @@ impl Renderer {
             return Poll::Recovered;
         }
         // Not yet: look again a step later (a status read is one bus read;
-        // a coarse step wastes the GPU's time).
+        // a coarse step wastes the GPU's time). Still running now: the
+        // render's lower bound (C92).
+        if let Some(q) = self.pending.as_mut() {
+            q.stats.running_us = gone;
+        }
         Poll::Wait(now.wrapping_add(p.step))
     }
 
