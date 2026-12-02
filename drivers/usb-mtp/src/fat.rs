@@ -301,6 +301,9 @@ impl<'s, C: Cards> FatDevice<'s, C> {
     /// Gives the cards the name kept on the SD card
     /// ([`NAME_FILE`](crate::data::NAME_FILE), C87); `false` when there is
     /// none to read (no card, no file, not a name), the name left as it is.
+    // Out of line: its buffer stays out of the caller's frame, which sits
+    // under every MTP command (the loader's stack rule).
+    #[inline(never)]
     pub fn load_name(&mut self) -> bool {
         let mut b = [0u8; crate::data::NAME_FILE_MAX];
         let mut n = 0;
@@ -618,6 +621,7 @@ impl<C: Cards> Device for FatDevice<'_, C> {
         self.cards.friendly_name()
     }
 
+    #[inline(never)]
     fn set_friendly_name(&mut self, name: &Text) {
         self.cards.set_friendly_name(name);
         // Kept on the SD card (C87): the volume's own crash-safe replace,
