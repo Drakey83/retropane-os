@@ -3381,6 +3381,13 @@ mod image {
         // 2026-10-20: the image's first bytes were dropped with the rest of
         // the read, and the image never arrived).
         let mut carry = 0..0usize;
+        // The USB serial session the receiver belongs to (C75): a program
+        // closing the port ends it (a bus reset empties the driver's rings,
+        // and a half frame then ends by FRAME_PATIENCE: the emulator's host
+        // carries a stream on across its resets); and whether a program had
+        // the port open at the last pass (READY at once on an open).
+        let mut session = udc.stats().closes;
+        let mut was_open = udc.host_open();
         // Naps taken with a drive command under way: must stay 0 (a loader
         // napping mid-transfer once made a 1 MiB read take 17 s). Counted,
         // so the check needn't time the transfer on a busy PC's clock.
@@ -3677,6 +3684,29 @@ mod image {
             if cf.power_down_if_unused(cpld.as_mut()) {
                 let _ = writeln!(log, "CF slot powered off (no card attached)");
             }
+            // A session ended (C75): the driver dropped its bytes; its half
+            // frame goes too, so the next program's first command is read
+            // as a command, never as the rest of the last one's.
+            let now_session = udc.stats().closes;
+            if now_session != session {
+                session = now_session;
+                if rx.progress().is_some() || !carry.is_empty() {
+                    let _ = writeln!(log, "usb: the port closed on a half command; dropped");
+                }
+                rx = Receiver::new();
+                carry = 0..0;
+            }
+            // An opened port hears READY at once, not at the next second.
+            let open = udc.host_open();
+            if open
+                && !was_open
+                && rx.progress().is_none()
+                && pending.is_none()
+                && udc.tx_pending() == 0
+            {
+                udc.write(READY.as_bytes());
+            }
+            was_open = open;
             if udc.host_open() {
                 if let Some(run) = pending.take() {
                     send_log(&mut stream(&mut udc), &run);
