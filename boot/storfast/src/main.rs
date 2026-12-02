@@ -54,8 +54,17 @@
 //!   and 1 MiB writes timed by DMA and by the FIFO.
 //! - **S3, card swap and lock switch**: the screen asks the owner to take
 //!   the card out and put it back (the last writes must still read back,
-//!   then more soak), then to slide the lock on (reads only while locked)
-//!   and off again (more soak).
+//!   then a short soak), then to slide the lock on (reads only while
+//!   locked) and off again (the last writes read back once more).
+//!
+//! **Order (R461, the owner 2026-12-02):** the first screen lists every
+//! step the owner will be asked for; C8 and S3 (after the test files and a
+//! 32-write soak) come first, one prompt after another, the CF watch ending
+//! 3 s after the card is back; then "YOUR PART IS DONE" and the CF tests,
+//! S1, S2 and three full soak rounds run alone, the screen naming each
+//! stage. Rule 0: a test rig usually runs its stages in the order they were
+//! written and prompts when it gets there; ours puts the human's part first
+//! and bounds it to a few minutes, so the owner never waits on the program.
 //!
 //! The shared card (docs: the loader kit, other sessions' files): this
 //! writes only inside `/rp-storage-fast/` (its two test files, made here
@@ -265,23 +274,76 @@ mod image {
         };
         gpio.make_input(SD_DETECT);
         gpio.make_input(SD_LOCK);
-        // The SD card first, for the quick-run file; its tests come last
-        // (the CF-only build skips them).
+        // The SD card first, for the quick-run file (the CF-only build
+        // skips its tests).
         let card = if CF_ONLY { None } else { sd_card(&mut gpio) };
         // The card is seen by the CPLD's bit, as the loader sees it: GPIO13
         // sticks at "no card" after a swap (cf.md, 2026-10-16).
-        if !cpld.cf_present() {
+        let cf = cpld.cf_present();
+        if !cf {
             log!("C0 no CF card (CPLD 0x04 bit 1): CF part skipped");
             screen.say(format_args!("No CF card found."));
-        } else {
+        }
+        // R461 (the owner, 2026-12-02: "im not being slow, your program
+        // is"): every step the owner is asked for comes first, listed on
+        // the first screen, each prompt as soon as the last is done; then
+        // the long tests run alone, the screen naming each stage. Before,
+        // minutes of CF tests came before the first prompt and between
+        // the SD card's, with no word of what was next.
+        plan(screen, cf, card.is_some());
+        if cf {
+            cpld_irq(screen, &mut gpio, &mut cpld);
+        }
+        let sd = card.and_then(|(c, start)| {
+            sd_owner(screen, &mut gpio, scratch, pool, c, start).map(|(c, f)| (c, start, f))
+        });
+        screen.say(format_args!(
+            "\nYOUR PART IS DONE. The rest runs alone; nothing more to do."
+        ));
+        let stages = u32::from(cf) + u32::from(sd.is_some());
+        let mut stage = 0;
+        if cf {
+            stage += 1;
             screen.say(format_args!(
-                "CF card: reading it at each timing (about a minute)"
+                "Stage {stage} of {stages}: the CF card's timings"
             ));
             compact_flash(screen, &mut gpio, &mut cpld, pool);
         }
         rt::check_in();
-        if let Some((card, start)) = card {
-            sd(screen, &mut gpio, scratch, pool, card, start);
+        if let Some((mut card, start, files)) = sd {
+            stage += 1;
+            screen.say(format_args!(
+                "Stage {stage} of {stages}: the SD card's speed and soak"
+            ));
+            sd_alone(&mut card, scratch, pool, start, &files);
+        }
+    }
+
+    /// The first screen (R461): what the owner will be asked for, in order,
+    /// all before the tests that run alone.
+    fn plan(screen: &mut Screen<'_>, cf: bool, sd: bool) {
+        let mut n = 0;
+        screen.say(format_args!("YOUR STEPS, all in the first few minutes:"));
+        if cf {
+            n += 1;
+            screen.say(format_args!("{n}. CF card out, 2 s, back in"));
+        }
+        if sd {
+            for step in [
+                "SD card out and back in",
+                "SD card out, lock ON, back in",
+                "SD card out, lock OFF, back in",
+            ] {
+                n += 1;
+                screen.say(format_args!("{n}. {step}"));
+            }
+        }
+        if n == 0 {
+            screen.say(format_args!("(none: no card to swap)"));
+        } else {
+            screen.say(format_args!(
+                "Do each one only when it shows in CAPITALS. Then it runs alone."
+            ));
         }
     }
 
@@ -487,7 +549,6 @@ mod image {
             write_test(&mut cf, now, read_limit, buf);
             put_back_cf_timing();
         }
-        cpld_irq(screen, gpio, cpld);
     }
 
     fn set_cf_timing(value: u32) {
@@ -1277,10 +1338,22 @@ mod image {
         );
         let t0 = rt::ticks();
         let mut changes = 0;
+        // R461: the watch ends 3 s after the card is back (`0x04` bit 1
+        // seen clear, then set), not at the prompt's whole time.
+        let mut out_seen = false;
+        let mut back_at = None;
         while rt::ticks().wrapping_sub(t0) < secs * rt::TICK_HZ {
             rt::delay_us(1_000);
             rt::check_in();
             let now = read(gpio, cpld);
+            let present = now.1[1] & 0x0002 != 0;
+            out_seen |= !present;
+            if out_seen && present && back_at.is_none() {
+                back_at = Some(rt::ticks());
+            }
+            if back_at.is_some_and(|b| rt::ticks().wrapping_sub(b) > 3 * rt::TICK_HZ) {
+                break;
+            }
             if now != last {
                 changes += 1;
                 if changes <= 64 {
@@ -1297,7 +1370,10 @@ mod image {
                 last = now;
             }
         }
-        log!("C8 done: {changes} changes in {secs} s");
+        log!(
+            "C8 done: {changes} changes in {} ms",
+            ms(rt::ticks().wrapping_sub(t0))
+        );
         // R24 step 3: Dell's acknowledge (its kernel writes the CF bit
         // alone back to 0x00), then ours (every other pending bit in one
         // store); GPIO13 should drop once nothing is pending.
@@ -1513,40 +1589,61 @@ STEP 1 of 2 (now): unplug the CRADLE'S POWER (the Axim stays in), wait 10 s, plu
 
     // ---- SD -----------------------------------------------------------
 
-    fn sd(
+    /// The test files' first blocks.
+    struct SdFiles {
+        read_lba: u32,
+        soak_lba: u32,
+    }
+
+    /// Writes in the short soaks S3 reads back (R461: seconds, not the
+    /// full round's two minutes, so the owner's steps come one after
+    /// another): more than [`Recent`] holds.
+    const SHORT_SOAK: usize = 32;
+
+    /// The SD card's part with the owner (R461): the test files, a short
+    /// soak for S3 to read back, then S3's swaps. `None`: stopped (the
+    /// files left or cleaned up, as each step says).
+    fn sd_owner(
         screen: &mut Screen<'_>,
         gpio: &mut Gpio<Mmio>,
         scratch: &mut [u8],
         pool: &mut [u8],
         mut card: Card,
         start: u32,
-    ) {
+    ) -> Option<(Card, SdFiles)> {
         let (work, _) = scratch.split_at_mut(256 * 1024);
+        screen.say(format_args!("Getting the SD card ready (about 20 s)..."));
         // The test files: made through the FAT layer with the FIFO (DMA
         // writes are what S2 tests), checked contiguous.
         card.host_mut().set_dma(true, false);
         let Some(read_lba) = test_file(&mut card, start, READ_FILE, read_blocks(), pool, work)
         else {
             cleanup(&mut card, start, work);
-            return;
+            return None;
         };
         let Some(soak_lba) = test_file(&mut card, start, SOAK_FILE, soak_blocks(), pool, work)
         else {
             cleanup(&mut card, start, work);
-            return;
+            return None;
         };
-        reads(&mut card, read_lba, pool);
-        // Timed first: its writes would overwrite the soak's, which S3
-        // reads back after the swap.
-        write_speed(&mut card, soak_lba, pool);
+        card.host_mut().set_dma(true, true);
         let mut recent = Recent::default();
-        soak(&mut card, soak_lba, pool, 0, &mut recent);
-        if let Some(c) = swap_and_lock(screen, gpio, card, soak_lba, pool, &mut recent) {
-            card = c;
-        } else {
-            return;
+        soak(&mut card, soak_lba, pool, 10, &mut recent, SHORT_SOAK);
+        let card = swap_and_lock(screen, gpio, card, soak_lba, pool, &mut recent)?;
+        Some((card, SdFiles { read_lba, soak_lba }))
+    }
+
+    /// The SD card's part alone: the read and write speeds, the full soak
+    /// rounds, then the files removed.
+    fn sd_alone(card: &mut Card, scratch: &mut [u8], pool: &mut [u8], start: u32, f: &SdFiles) {
+        let (work, _) = scratch.split_at_mut(256 * 1024);
+        reads(card, f.read_lba, pool);
+        write_speed(card, f.soak_lba, pool);
+        let mut recent = Recent::default();
+        for round in 0..3 {
+            soak(card, f.soak_lba, pool, round, &mut recent, usize::MAX);
         }
-        cleanup(&mut card, start, work);
+        cleanup(card, start, work);
     }
 
     fn partition(card: &mut Card) -> Option<u32> {
@@ -1828,14 +1925,22 @@ STEP 1 of 2 (now): unplug the CRADLE'S POWER (the Axim stays in), wait 10 s, plu
     /// S2: every size 1-256 blocks, then every 8th to 2048 (and 2047,
     /// 2048), at places spread through the file; `round` changes the
     /// pattern so a write that didn't land shows.
-    fn soak(card: &mut Card, lba: u32, pool: &mut [u8], round: u32, recent: &mut Recent) -> Soaked {
+    fn soak(
+        card: &mut Card,
+        lba: u32,
+        pool: &mut [u8],
+        round: u32,
+        recent: &mut Recent,
+        most: usize,
+    ) -> Soaked {
         let mut s = Soaked::default();
         let quick_sizes = [1u32, 2, 3, 7, 8, 9, 63, 255, 256, 257, 2047, 2048];
         let full = (1..=256u32).chain((264..=2048).step_by(8)).chain([2047]);
         let n = if quick() { 0 } else { usize::MAX };
         let sizes = full
             .take(n)
-            .chain(quick_sizes.into_iter().take(if quick() { 12 } else { 0 }));
+            .chain(quick_sizes.into_iter().take(if quick() { 12 } else { 0 }))
+            .take(most);
         let mut x = 0x2545_F491u32 ^ round;
         let t0 = rt::ticks();
         for (k, blocks) in (0u32..).zip(sizes) {
@@ -1991,7 +2096,7 @@ STEP 1 of 2 (now): unplug the CRADLE'S POWER (the Axim stays in), wait 10 s, plu
         let mut card = reinsert(screen, gpio, card, " now")?;
         let (checked, bad) = recent.verify(&mut card, lba, pool);
         log!("S3 after the swap: {checked} of the last writes read back, {bad} blocks differ");
-        soak(&mut card, lba, pool, 1, recent);
+        soak(&mut card, lba, pool, 11, recent, SHORT_SOAK);
         let mut card = reinsert(screen, gpio, card, ", SLIDE ITS LOCK ON (locked)")?;
         if gpio.read(SD_LOCK) {
             log!("S3 lock on (GPIO27 high)");
@@ -2008,8 +2113,8 @@ STEP 1 of 2 (now): unplug the CRADLE'S POWER (the Axim stays in), wait 10 s, plu
             return None;
         }
         log!("S3 lock off");
-        screen.say(format_args!("Thank you: last checks..."));
-        soak(&mut card, lba, pool, 2, recent);
+        let (checked, bad) = recent.verify(&mut card, lba, pool);
+        log!("S3 after the lock: {checked} of the last writes read back, {bad} blocks differ");
         Some(card)
     }
 
