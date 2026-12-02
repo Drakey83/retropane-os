@@ -66,6 +66,10 @@ pub const REVIEWED: &[&str] = &[
     // so a stall a local is under 0.01% of the time it measures.
     "rp-gpubench: rp_gpubench::image::gc2cp_conv_release",
     "rp-gpubench: rp_gpubench::image::gc2cp_inflight",
+    // Run E's E2 (first built for the X51v 2026-12-02, R465): the 8-bit
+    // layer's texels written and a renderer (~5 KiB) made here, set-up;
+    // the timed frames run in `full` and the renderer's own functions.
+    "rp-gpubench: rp_gpubench::image::e2_draw",
     "rp-cftime: rp_cftime::image::run",
     "rp-storfast: rp_storfast::image::run",
     "rp-noise: rp_noise::image::main",

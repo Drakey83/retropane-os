@@ -522,6 +522,19 @@ fn windows(root: &Path) -> Result<(), String> {
     let check = || -> Result<(), String> {
         let mut s = usb_connect(17)?;
         usb_read_until(&mut s, LOADER_MARKER, 10)?;
+        // The loader as the X51v runs it since R462: started from RAM by
+        // the loader before it (`install`, `load rp-loader`), not by HaRET.
+        // The X51v run 2026-12-02 moved nothing by DMA after a hand-over.
+        if std::env::var_os("RP_EMU_MTP_NO_HANDOFF").is_none() {
+            let payload = std::fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+            s.write_all(&rp_loadproto::frame(&payload))
+                .map_err(|e| format!("loader hand-over: {e}"))?;
+            usb_read_until(&mut s, "RPL OK", 30)?;
+            drop(s);
+            s = usb_connect(17)?;
+            usb_read_until(&mut s, LOADER_MARKER, 30)?;
+            eprintln!("    the loader started from RAM by the loader before it");
+        }
         eprintln!(
             "    stack at start: {}",
             say(&mut s, "loader stack", "RPL OK stack ")?
