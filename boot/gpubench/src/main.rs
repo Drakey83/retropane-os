@@ -6361,9 +6361,9 @@ mod image {
     }
 
     /// E1f and E1g (backlog CPU T2, 2026-12-02): the OS's own staging
-    /// (`rp_vram_map::Staged`, which `rp-graphics` uploads through) on the
-    /// X51v. E1f: the texture reorder stored through it (E1e's work, the
-    /// OS's code). E1g: a plain copy, as the 2D picture cache and a game's
+    /// (`rp_vram_map::Staged`, which `rp-today`'s 2D picture cache uploads
+    /// through since R465) on the X51v. E1f: the texture reorder stored
+    /// through it (E1e's work, the OS's code). E1g: a plain copy, as the 2D picture cache and a game's
     /// textures make, three ways: the CPU straight in, one DMA straight
     /// from SDRAM (nothing for the CPU to reorder, so no fight over SDRAM),
     /// and staged. Which wins decides how those paths upload.

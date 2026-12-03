@@ -196,6 +196,96 @@ impl<M: LocalMem + ?Sized> Drop for Staged<'_, M> {
     }
 }
 
+/// Local memory whose long stores go through [`Staged`] (the SRAM
+/// staging and a DMA channel of their own) and whose short ones go
+/// straight to `mem` by the CPU: a drop-in [`LocalMem`] for code that
+/// stores, then syncs (the 2D picture cache, R465).
+///
+/// Rule 0: Dell's driver and the textbook copy a picture into the chip's
+/// window with the CPU, or by one DMA from SDRAM. Run E on the X51v
+/// (2026-12-02, card log gpubench-0096) timed a plain 1 MiB copy: the
+/// CPU 40.5 ms, one DMA from SDRAM 34.1, staged 29.6. Ours stages, and
+/// keeps the CPU for stores too short for a transfer to pay
+/// ([`SEND_MIN_WORDS`]). Each long store lands before it returns, so the
+/// order of stores and loads is the CPU's.
+pub struct StagingMem<'s, M: LocalMem, S: Sender> {
+    mem: M,
+    stage: Option<(S, &'s mut [u32])>,
+    stats: StagedStats,
+}
+
+impl<'s, M: LocalMem, S: Sender> StagingMem<'s, M, S> {
+    /// `mem`, staged through `stage` (a sender and its staging, at least
+    /// 2 x [`SEND_MIN_WORDS`] words on whole cache lines) if given; with
+    /// none, every store goes by the CPU.
+    ///
+    /// # Panics
+    /// If the staging holds fewer than 2 x [`SEND_MIN_WORDS`] words.
+    pub fn new(mem: M, stage: Option<(S, &'s mut [u32])>) -> Self {
+        if let Some((_, st)) = &stage {
+            assert!(st.len() >= 2 * SEND_MIN_WORDS, "staging too small");
+        }
+        Self {
+            mem,
+            stage,
+            stats: StagedStats::default(),
+        }
+    }
+
+    /// Every staged store so far, summed.
+    #[must_use]
+    pub fn stats(&self) -> StagedStats {
+        self.stats
+    }
+
+    /// Whether long stores are staged.
+    #[must_use]
+    pub fn staged(&self) -> bool {
+        self.stage.is_some()
+    }
+}
+
+impl<M: LocalMem, S: Sender> StagingMem<'_, M, S> {
+    /// A long store, staged: out of line, so the renderer's many store
+    /// sites stay one compare and a call (inlined, the staging grew
+    /// rp-today ~20 KB).
+    #[inline(never)]
+    fn staged_store(&mut self, at: usize, words: &[u32]) {
+        let Some((send, staging)) = self.stage.as_mut() else {
+            self.mem.store(at, words);
+            return;
+        };
+        let s = {
+            let mut st = Staged::new(&mut self.mem, send, staging);
+            st.store(at, words);
+            st.sync();
+            st.stats()
+        };
+        self.stats.sent += s.sent;
+        self.stats.sent_words += s.sent_words;
+        self.stats.cpu_words += s.cpu_words;
+        self.stats.failed += s.failed;
+    }
+}
+
+impl<M: LocalMem, S: Sender> LocalMem for StagingMem<'_, M, S> {
+    fn store(&mut self, at: usize, words: &[u32]) {
+        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {
+            self.staged_store(at, words);
+        } else {
+            self.mem.store(at, words);
+        }
+    }
+
+    fn load(&self, at: usize) -> Option<u32> {
+        self.mem.load(at)
+    }
+
+    fn sync(&mut self) {
+        self.mem.sync();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -358,5 +448,67 @@ mod tests {
             s.store(0, &words);
         }
         assert_eq!(&mem.borrow()[..10_000], &words[..]);
+    }
+
+    #[test]
+    fn staging_mem_stages_long_stores_and_leaves_short_ones_to_the_cpu() {
+        for (refuse, fail) in [(0, 0), (2, 0), (0, 2), (1, 0)] {
+            let mem = Rc::new(RefCell::new(vec![0u32; WORDS]));
+            let dma = Dma {
+                mem: mem.clone(),
+                pending: None,
+                sends: 0,
+                refuse,
+                fail,
+            };
+            let mut buf = vec![0u32; 4 * 1024];
+            let mut want = vec![0u32; WORDS];
+            let mut m = StagingMem::new(Mem(mem.clone(), 0), Some((dma, &mut buf[..])));
+            assert!(m.staged());
+            // A picture, a row (short), another picture right after it,
+            // one word short of staging, and the shortest staged store.
+            for (at, n) in [
+                (0, 20_000),
+                (30_000, 64),
+                (20_000, 9_000),
+                (40_000, SEND_MIN_WORDS - 1),
+                (50_000, SEND_MIN_WORDS),
+            ] {
+                let words: Vec<u32> = (at..at + n).map(|i| word(i) ^ refuse ^ fail).collect();
+                m.store(4 * at, &words);
+                want[at..at + n].copy_from_slice(&words);
+                // Landed before the store returned: loads read memory.
+                assert_eq!(m.load(4 * (at + n - 1)), Some(want[at + n - 1]));
+            }
+            m.sync();
+            assert_eq!(*mem.borrow(), want, "{refuse} {fail}");
+            let s = m.stats();
+            let staged = (20_000 + 9_000 + SEND_MIN_WORDS) as u32;
+            // A failed send's words count twice: sent, then redone by the CPU.
+            let moved = s.sent_words + s.cpu_words;
+            if fail > 0 {
+                assert!(moved > staged, "{refuse} {fail} {s:?}");
+            } else {
+                assert_eq!(moved, staged, "{refuse} {fail} {s:?}");
+            }
+            if refuse == 1 {
+                assert_eq!(s.sent, 0, "{s:?}");
+            } else {
+                assert!(s.sent > 0, "{refuse} {fail} {s:?}");
+            }
+            assert_eq!(s.failed > 0, fail > 0, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn staging_mem_without_a_stage_is_the_cpu_alone() {
+        let mem = Rc::new(RefCell::new(vec![0u32; WORDS]));
+        let mut m: StagingMem<'_, Mem, Dma> = StagingMem::new(Mem(mem.clone(), 0), None);
+        assert!(!m.staged());
+        let words: Vec<u32> = (0..10_000).map(word).collect();
+        m.store(0, &words);
+        m.sync();
+        assert_eq!(&mem.borrow()[..10_000], &words[..]);
+        assert_eq!(m.stats(), StagedStats::default());
     }
 }

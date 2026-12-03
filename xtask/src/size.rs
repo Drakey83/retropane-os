@@ -660,9 +660,17 @@ pub const BUDGETS: &[Budget] = &[
     // order, ~6.4 KB: 971,448 B measured. Tried first: the picker's
     // functions out of line (`inline(never)`), +524 B worse, taken out.
     // ~4.4 KB left for the next step.
+    // 952 -> 960 KiB on 2026-12-02 (Claude's call, the owner's delegation
+    // 2026-11-30): R465, the 2D picture cache's uploads staged in SRAM and
+    // sent by DMA (run E: 29.6 ms a MiB against the CPU's 40.5). 974,360 B
+    // before, 979,776 B with it (+5.4 KB: the DMA engine's copy path,
+    // never linked here before (arm, done, abort, the chain's top-up,
+    // ~2.4 KB), the staging (~1.5 KB), the run-log line). Tried first:
+    // the CPU's store out of line, +4.6 KB worse, taken out; the sender
+    // optimized for size, -100 B, kept. ~3.2 KB left for the next step.
     Budget {
         image: "rp-today",
-        max_load: 952 * 1024,
+        max_load: 960 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -676,8 +684,11 @@ pub const BUDGETS: &[Budget] = &[
         // image): the service's 3D state lent (R414 step 4: the scene, the
         // texture blocks, the tile kinds and the compose's state, 7,528 B;
         // the compose's ~50 KB of rows and keys are in the RAM pool);
-        // 111,128 B measured.
-        max_zero: 109 * 1024,
+        // 111,128 B measured. 110 KiB on 2026-12-02 (Claude's call, the
+        // owner's delegation 2026-11-30): R465's DMA channel for uploads
+        // (its 8-descriptor chain, 128 B, in every DMA image) and the
+        // staging's state in the renderer (148 B); 111,632 B measured.
+        max_zero: 110 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

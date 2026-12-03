@@ -85,9 +85,61 @@ mod image {
     }
 
     /// 2700G local memory through the CPU's window onto it.
-    struct Vram(&'static mut [u8]);
+    struct VramCpu(&'static mut [u8]);
 
-    impl LocalMem for Vram {
+    /// 2700G local memory as the renderer stores into it: a picture's long
+    /// stores staged in the SRAM and sent by DMA, the rest by the CPU
+    /// (R465; `rp_vram_map::StagingMem` has the rule 0 and run E's times).
+    type Vram = rp_vram_map::StagingMem<'static, VramCpu, Upload>;
+
+    /// The uploads' DMA channel ([`dma_map::UPLOAD`]) and the physical
+    /// address of 2700G local memory.
+    struct Upload(rp_hal_pxa27x::dma::Dma, u32);
+
+    /// The longest a 32 KiB half may take (it takes ~1 ms at the bus's
+    /// 30 MB/s): past it the channel is stopped and the CPU stores it.
+    const UPLOAD_TIMEOUT_TICKS: u32 = 3_250 * 50;
+
+    impl rp_vram_map::Sender for Upload {
+        #[optimize(size)]
+        fn send(&mut self, words: &[u32], at: usize) -> bool {
+            let Ok(at) = u32::try_from(at) else {
+                return false;
+            };
+            self.0
+                .arm_copy_to_device_memory(rp_hal_mem::words_as_bytes(words), self.1 + at)
+        }
+
+        #[optimize(size)]
+        fn wait(&mut self) -> bool {
+            use rp_hal_api::DmaEngine as _;
+            let t0 = rt::ticks();
+            loop {
+                match self.0.done() {
+                    Some(ok) => return ok,
+                    None if rt::ticks().wrapping_sub(t0) > UPLOAD_TIMEOUT_TICKS => {
+                        self.0.abort();
+                        return false;
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// The uploads' channel and the SRAM layout's staging, if both are
+    /// free and the map is the bring-up one (the DMA takes the virtual
+    /// addresses as physical: true there only).
+    fn upload_stage(vram: &[u8]) -> Option<(Upload, &'static mut [u32])> {
+        if rp_hal_pxa27x::devmap::kernel_map() {
+            return None;
+        }
+        let dma = rt::take_dma(rp_hal_pxa27x::dma_map::UPLOAD)?;
+        let staging = rp_hal_pxa27x::diag::take_sram_range(rp_hal_pxa27x::sram_map::STAGING)?;
+        Some((Upload(dma, vram.as_ptr() as u32), staging))
+    }
+
+    impl LocalMem for VramCpu {
         fn store(&mut self, at: usize, words: &[u32]) {
             for (k, &w) in words.iter().enumerate() {
                 let _ = store32_volatile(self.0, at + 4 * k, w);
@@ -1809,7 +1861,10 @@ mod image {
             Mbx2dRenderer::new_in(
                 m,
                 d.into_inner(),
-                Vram(vram),
+                {
+                    let stage = upload_stage(vram);
+                    Vram::new(VramCpu(vram), stage)
+                },
                 Layout::X51V,
                 rt::ticks,
                 TICKS_MS,
@@ -3286,6 +3341,16 @@ mod image {
                     draw_worst_at.1,
                     draw_worst_at.2,
                     if draw_worst_at.3 { ", moving" } else { "" }
+                );
+                let up = gfx.two_d().mem().stats();
+                let _ = writeln!(
+                    RunLog,
+                    "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
+                    gfx.two_d().mem().staged(),
+                    up.sent,
+                    up.sent_words,
+                    up.cpu_words,
+                    up.failed
                 );
                 let cm = gfx.commits();
                 let _ = writeln!(

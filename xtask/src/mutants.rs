@@ -2915,6 +2915,20 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
     },
     Mutant {
+        name: "staging memory: long stores never staged, the CPU alone (R465)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {",
+        to: "        if false {",
+        check: Check::Host(&["-p", "rp-vram-map", "staging_mem"]),
+    },
+    Mutant {
+        name: "staging memory: the shortest staged store left to the CPU (R465)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {",
+        to: "        if words.len() > SEND_MIN_WORDS && self.stage.is_some() {",
+        check: Check::Host(&["-p", "rp-vram-map", "staging_mem"]),
+    },
+    Mutant {
         name: "draw: damage under a later rectangle kept, drawn twice (R172)",
         file: "drivers/draw/src/lib.rs",
         from: "        if d.intersect(&r) == d || (!d.intersect(&r).is_empty() && area(&u) <= area(&d) + area(&r))

@@ -826,6 +826,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         renderer_start!(regs, mem, l, now, ticks_per_ms; value)
     }
 
+    /// The 2700G memory it stores through (its upload counters, if it
+    /// keeps any).
+    #[must_use]
+    pub fn mem(&self) -> &M {
+        &self.mem
+    }
+
     /// [`Self::new`] made straight into `slot`, a field at a time: made on
     /// the stack and moved, the renderer took a 4.7 KB frame at the
     /// image's start (`cargo xtask stacks`, P6).
