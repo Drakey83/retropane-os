@@ -542,6 +542,14 @@ fn copies_move_by_dma_and_match_the_packets_alone() {
             } else if !dma {
                 assert_eq!(overlapped, 0, "{size}");
             }
+            // A pipe that refuses is counted (R463: how the X51v showed a
+            // channel left armed), one that takes every start never is.
+            let refused = pc.mtp.stats().refused;
+            if dma {
+                assert_eq!(refused, 0, "{size}");
+            } else if size + HEADER >= DMA_MIN {
+                assert!(refused > 0, "{size}");
+            }
             clean(&mut pc.dev.cards_mut().imgs[0]);
         }
     }

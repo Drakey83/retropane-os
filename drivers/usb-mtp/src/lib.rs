@@ -164,6 +164,9 @@ pub struct Stats {
     /// Card writes made while a DMA receive ran (R463: the PC's next
     /// bytes arriving as the last reach the card).
     pub overlapped: u32,
+    /// DMA starts the pipe refused (R463: on the X51v, a loader started
+    /// by the loader before it moved nothing by DMA).
+    pub refused: u32,
 }
 
 /// One traced operation ([`Mtp::trace`]).
@@ -1074,10 +1077,13 @@ impl<'b> Mtp<'b> {
                 let left = (self.in_left / PACKET as u64 * PACKET as u64) as usize;
                 whole = whole.min(left);
             }
-            if whole >= DMA_MIN && pipe.send_dma(&self.buf[self.pos..self.pos + whole]) {
-                self.dma = whole;
-                self.stats.dma += 1;
-                return true;
+            if whole >= DMA_MIN {
+                if pipe.send_dma(&self.buf[self.pos..self.pos + whole]) {
+                    self.dma = whole;
+                    self.stats.dma += 1;
+                    return true;
+                }
+                self.stats.refused += 1;
             }
         }
         let avail = self.len - self.pos;
@@ -1274,10 +1280,10 @@ impl<'b> Mtp<'b> {
             // goes to the card while this one fills.
             let fits = (self.buf.len() / 2).min(self.buf.len().saturating_sub(at)) as u64;
             let whole = (left.min(fits) as usize) / PACKET * PACKET;
-            if whole >= DMA_MIN
-                && self.obj_written + (self.len + whole) as u64 <= p.size
-                && pipe.receive_dma(&mut self.buf[at..at + whole])
-            {
+            let wanted = whole >= DMA_MIN && self.obj_written + (self.len + whole) as u64 <= p.size;
+            if wanted && !pipe.receive_dma(&mut self.buf[at..at + whole]) {
+                self.stats.refused += 1;
+            } else if wanted {
                 self.dma = whole;
                 self.dma_at = at;
                 self.stats.dma += 1;

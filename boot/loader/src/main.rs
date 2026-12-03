@@ -3597,6 +3597,15 @@ mod image {
                 if let Some(t) = mtp_t.as_mut() {
                     t.bus_reset(&mut udc, udc_dma.as_mut(), &mut *lun, &mut *cf, &mut log);
                 }
+                // R463: the channel is the drive's and MTP's; each stops
+                // its own transfer only from its own poll, and the layout
+                // a switch leaves never polls the other. A drive transfer
+                // in flight at a switch to MTP stayed armed and MTP was
+                // refused every DMA after it (the X51v, 2026-12-02): every
+                // bus reset (each switch makes one) stops the channel.
+                if let Some(d) = udc_dma.as_mut() {
+                    rp_hal_api::DmaEngine::abort(d);
+                }
             }
             if patience.due(now_ms(), udc.configured(), udc.stats().resets) {
                 replug(&mut udc, uhc.as_mut());
@@ -4000,7 +4009,7 @@ mod image {
                                 let (used, size) = t.mtp.handles_used();
                                 let _ = write!(
                                     status,
-                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {}\r\n",
+                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {} refused {} channel {} unconfigured {}\r\n",
                                     drive_mode.name(),
                                     layout_tag(udc.layout()),
                                     t.mtp.session(),
@@ -4013,6 +4022,9 @@ mod image {
                                     st.dma,
                                     st.dma_bytes,
                                     st.overlapped,
+                                    st.refused,
+                                    udc_dma.is_some(),
+                                    t.unconfigured,
                                 );
                                 status.as_str()
                             }

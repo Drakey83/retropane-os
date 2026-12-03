@@ -34,9 +34,12 @@ use super::{
 /// device run (R53). A full table answers Device_Busy and is counted
 /// (`drive status`), never a crash.
 pub const HANDLES: usize = 65_536;
-/// The responder's staging buffer: 32 sectors, one card command per
-/// SendObject or GetObject step.
-const STAGING: usize = 16 * 1024;
+/// The responder's staging buffer: 64 sectors, two halves (R463: one
+/// written to the card while the UDC's DMA fills the other), as the
+/// drive's (`MSC_BUF`). The X51v 2026-12-02: with 16 KiB, halves of 8 KiB
+/// wrote 230-272 KB/s, slower than 315-353 whole: an SD card's per-command
+/// cost outweighed the overlap; the drive's 16 KiB halves write ~900.
+const STAGING: usize = 32 * 1024;
 /// Card commands' scratch (FAT searches, directory sectors).
 const CARD_SCRATCH: usize = 16 * 1024;
 /// The device icon's read buffer (Q5: Icons-Land's PDA, R60). The icon is
@@ -121,6 +124,9 @@ pub struct Tables {
     pub icon: &'static mut [u8],
     pub format_ram: &'static mut [u8],
     pub ui: Ui,
+    /// DMA starts refused while USB was not configured (R463: tells that
+    /// reason from the channel's own refusal on the X51v).
+    pub unconfigured: u32,
 }
 
 impl Tables {
@@ -159,6 +165,7 @@ impl Tables {
                 name_read: false,
                 icon_at: None,
             },
+            unconfigured: 0,
         })?;
         Some(tables)
     }
@@ -198,6 +205,7 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            unconfigured,
         } = self;
         let read_name = !core::mem::replace(&mut ui.name_read, true);
         let mut cards = LoaderCards {
@@ -222,7 +230,11 @@ impl Tables {
         if pipe.0.take_mtp_cleared() {
             mtp.cleared();
         }
+        let refused = mtp.stats().refused;
         mtp.poll(&mut dev, &mut pipe);
+        if mtp.stats().refused != refused && !pipe.0.configured() {
+            *unconfigured += 1;
+        }
         let mut st = [0u8; 12];
         mtp.device_status(&mut st);
         pipe.0.set_mtp_status(u16::from_le_bytes([st[2], st[3]]));
@@ -246,6 +258,7 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            ..
         } = self;
         let mut cards = LoaderCards {
             lun,
@@ -285,6 +298,7 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            ..
         } = self;
         let mut cards = LoaderCards {
             lun,
