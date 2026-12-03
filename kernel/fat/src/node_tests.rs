@@ -12,6 +12,8 @@ use crate::{AnyVolume, Error, SECTOR};
 struct Disk {
     data: Vec<u8>,
     writes: usize,
+    /// Reads of more than a sector (a file's data; a FAT lookup reads one).
+    long_reads: usize,
     fail_at: Option<usize>,
 }
 
@@ -22,6 +24,7 @@ impl BlockDevice for Disk {
             return Err(BlockError::OutOfRange);
         }
         buf.copy_from_slice(&self.data[o..o + buf.len()]);
+        self.long_reads += usize::from(buf.len() > SECTOR);
         Ok(())
     }
     fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
@@ -50,6 +53,7 @@ fn format(fs: Fs, sectors: u32, cluster: u32) -> (Disk, u32) {
     let mut d = Disk {
         data: vec![0; sectors as usize * SECTOR],
         writes: 0,
+        long_reads: 0,
         fail_at: None,
     };
     mkfs::write(&mut d, &l, &mut vec![0u8; 16 * 1024]).unwrap();
@@ -303,6 +307,15 @@ fn a_contiguous_write_is_one_card_command_and_its_tail_another() {
         let mut n = Node::default();
         v.node_stat(loc, &mut n).unwrap();
         assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        // R463: read back with a scratch that holds it all, the clusters
+        // next to each other come in one card command too.
+        let mut back = vec![0u8; data.len()];
+        let before = v.device().long_reads;
+        let got = v
+            .node_read(&n, 0, &mut back, &mut vec![0u8; 64 * 1024])
+            .unwrap();
+        assert_eq!((got, &back), (data.len(), &data), "{fs}");
+        assert_eq!(v.device().long_reads - before, 1, "{fs}: one read command");
         assert!(health(&mut v).clean(), "{fs}");
     });
 }
@@ -540,6 +553,19 @@ fn a_fragmented_card_still_reserves_and_reads_back() {
         let mut n = Node::default();
         v.node_stat(loc, &mut n).unwrap();
         assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        // Read with a scratch of many clusters (R463: merged only while
+        // next to each other) and from an offset inside a cluster.
+        for at in [0usize, cb + 100] {
+            let mut back = vec![0u8; data.len() - at];
+            let got = v
+                .node_read(&n, at as u64, &mut back, &mut vec![0u8; 64 * 1024])
+                .unwrap();
+            assert_eq!(
+                (got, &back[..]),
+                (data.len() - at, &data[at..]),
+                "{fs} at {at}"
+            );
+        }
         assert!(health(&mut v).clean(), "{fs}: {:?}", health(&mut v));
     }
 }

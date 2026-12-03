@@ -1745,11 +1745,30 @@ impl<D: BlockDevice> ExVolume<D> {
             c
         };
         let mut at = start;
-        let mut k = first;
+        let mut pos = first * cb; // where `cluster` starts in the file
         while at < end {
-            let pos = k * cb;
-            let lba = self.cluster_lba(cluster);
-            let stop = (pos + cb).min(end);
+            // A run of clusters next to each other, as long as the scratch
+            // holds: one card command (R463; FAT32's reads already did).
+            let run_start = cluster;
+            let mut run = 1u64;
+            let mut after = None; // the cluster after the run, if looked up
+            while (run + 1) * cb <= max && pos + run * cb < end {
+                let next = if file.contiguous {
+                    cluster + 1
+                } else {
+                    match self.fat_next(cluster)? {
+                        Some(c) if c == cluster + 1 => c,
+                        other => {
+                            after = Some(other);
+                            break;
+                        }
+                    }
+                };
+                cluster = next;
+                run += 1;
+            }
+            let lba = self.cluster_lba(run_start);
+            let stop = (pos + run * cb).min(end);
             while at < stop {
                 let off = at - pos;
                 let in_sec = off % SECTOR as u64;
@@ -1769,12 +1788,16 @@ impl<D: BlockDevice> ExVolume<D> {
                 f(&piece[a..b]);
                 at += n;
             }
-            k += 1;
+            pos += run * cb;
             if at < end {
                 cluster = if file.contiguous {
                     cluster + 1
                 } else {
-                    self.fat_next(cluster)?.ok_or(Error::Corrupt)?
+                    match after {
+                        Some(c) => c,
+                        None => self.fat_next(cluster)?,
+                    }
+                    .ok_or(Error::Corrupt)?
                 };
             }
         }

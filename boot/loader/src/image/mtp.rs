@@ -41,8 +41,14 @@ pub const HANDLES: usize = 65_536;
 /// card's per-command cost beat the overlap; 32 KiB wrote ~535, read ~492
 /// (440-461 with the read-ahead); 64 KiB writes 598-983, reads 810-820.
 const STAGING: usize = 64 * 1024;
-/// Card commands' scratch (FAT searches, directory sectors).
-const CARD_SCRATCH: usize = 16 * 1024;
+/// Card commands' scratch (FAT searches, directory sectors, and every
+/// object read: GetObject's card reads go through it, at most this much a
+/// command). As large as the staging (R463): a fill asks for up to its
+/// free half or more, and at 16 KiB each took two card commands where the
+/// drive reads 32 KiB in one (an SD card's per-command cost: writes went
+/// 230-272 -> ~535 KB/s from 8 to 16 KiB pieces). On a whole cache line,
+/// carved so: the SD controller reads into it by DMA only then.
+const CARD_SCRATCH: usize = STAGING;
 /// The device icon's read buffer (Q5: Icons-Land's PDA, R60). The icon is
 /// served straight from the card as Windows asks for it (at every
 /// connection), so its size costs no RAM: this holds one request (at most a
@@ -141,7 +147,9 @@ impl Tables {
         let (staging, pool) = carve(pool, STAGING + DMA_ALIGN, 0u8)?;
         let skip = staging.as_ptr().align_offset(DMA_ALIGN);
         let staging = &mut staging[skip..skip + STAGING];
-        let (scratch, pool) = carve(pool, CARD_SCRATCH, 0u8)?;
+        let (scratch, pool) = carve(pool, CARD_SCRATCH + DMA_ALIGN, 0u8)?;
+        let skip = scratch.as_ptr().align_offset(DMA_ALIGN);
+        let scratch = &mut scratch[skip..skip + CARD_SCRATCH];
         let (icon, pool) = carve(pool, ICON_SCRATCH, 0u8)?;
         let (format_ram, pool) = carve(pool, FORMAT_RAM, 0u8)?;
         let (state, pool) = carve(pool, 1, FatState::new())?;
