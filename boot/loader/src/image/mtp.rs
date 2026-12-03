@@ -34,12 +34,13 @@ use super::{
 /// device run (R53). A full table answers Device_Busy and is counted
 /// (`drive status`), never a crash.
 pub const HANDLES: usize = 65_536;
-/// The responder's staging buffer: 64 sectors, two halves (R463: one
-/// written to the card while the UDC's DMA fills the other), as the
-/// drive's (`MSC_BUF`). The X51v 2026-12-02: with 16 KiB, halves of 8 KiB
-/// wrote 230-272 KB/s, slower than 315-353 whole: an SD card's per-command
-/// cost outweighed the overlap; the drive's 16 KiB halves write ~900.
-const STAGING: usize = 32 * 1024;
+/// The responder's staging buffer: two 32 KiB halves (R463: one written
+/// to or read from the card while the UDC's DMA moves the other; a half is
+/// one transfer's most). Measured on the X51v 2026-12-02 (`usbbench mtp`):
+/// 16 KiB (8 KiB halves) wrote 230-272 KB/s, slower than whole, as an SD
+/// card's per-command cost beat the overlap; 32 KiB wrote ~535, read ~492
+/// (440-461 with the read-ahead); 64 KiB writes 598-983, reads 810-820.
+const STAGING: usize = 64 * 1024;
 /// Card commands' scratch (FAT searches, directory sectors).
 const CARD_SCRATCH: usize = 16 * 1024;
 /// The device icon's read buffer (Q5: Icons-Land's PDA, R60). The icon is
@@ -654,8 +655,9 @@ impl Cards for LoaderCards<'_> {
 /// the drive has it (item 74).
 struct UsbPipe<'a>(&'a mut Udc<Mmio>, Option<&'a mut Dma>);
 
-// A whole staging buffer is one transfer, no top-up.
-const _: () = assert!(STAGING <= dma_map::max_bytes(dma_map::UDC));
+// Half a staging buffer is one transfer at most, no top-up (R463: the
+// responder sends and receives at most half by DMA).
+const _: () = assert!(STAGING / 2 <= dma_map::max_bytes(dma_map::UDC));
 
 impl Pipe for UsbPipe<'_> {
     fn read_packet(&mut self, buf: &mut [u8; PACKET]) -> Option<usize> {

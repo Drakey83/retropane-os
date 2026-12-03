@@ -544,6 +544,15 @@ fn copies_move_by_dma_and_match_the_packets_alone() {
             }
             // A pipe that refuses is counted (R463: how the X51v showed a
             // channel left armed), one that takes every start never is.
+            // R463: an object past the staging buffer is read ahead while
+            // its last piece goes by DMA (the read-back above checks the
+            // bytes); none without DMA.
+            let ahead = pc.mtp.stats().ahead;
+            if dma && size > 32 * 1024 {
+                assert!(ahead > 0, "{size}");
+            } else if !dma {
+                assert_eq!(ahead, 0, "{size}");
+            }
             let refused = pc.mtp.stats().refused;
             if dma {
                 assert_eq!(refused, 0, "{size}");

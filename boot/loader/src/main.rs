@@ -4009,7 +4009,7 @@ mod image {
                                 let (used, size) = t.mtp.handles_used();
                                 let _ = write!(
                                     status,
-                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {} refused {} channel {} unconfigured {}\r\n",
+                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {} ahead {} refused {} channel {} unconfigured {}\r\n",
                                     drive_mode.name(),
                                     layout_tag(udc.layout()),
                                     t.mtp.session(),
@@ -4022,6 +4022,7 @@ mod image {
                                     st.dma,
                                     st.dma_bytes,
                                     st.overlapped,
+                                    st.ahead,
                                     st.refused,
                                     udc_dma.is_some(),
                                     t.unconfigured,

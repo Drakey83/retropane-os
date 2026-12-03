@@ -292,7 +292,11 @@ fn a_contiguous_write_is_one_card_command_and_its_tail_another() {
         assert!(r.contiguous, "{fs}");
         let before = v.device().writes;
         v.node_write(&mut r, 0, &data, s).unwrap();
-        assert_eq!(v.device().writes - before, 2, "{fs}: whole sectors, then the tail");
+        assert_eq!(
+            v.device().writes - before,
+            2,
+            "{fs}: whole sectors, then the tail"
+        );
         let loc = v
             .node_commit(&r, ROOT, &u("one.bin"), false, (None, None), s)
             .unwrap();

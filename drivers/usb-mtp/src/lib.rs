@@ -167,6 +167,9 @@ pub struct Stats {
     /// DMA starts the pipe refused (R463: on the X51v, a loader started
     /// by the loader before it moved nothing by DMA).
     pub refused: u32,
+    /// Card reads made while a DMA send ran (R463: the next piece read
+    /// as the last goes to the PC, as the drive reads ahead).
+    pub ahead: u32,
 }
 
 /// One traced operation ([`Mtp::trace`]).
@@ -1046,13 +1049,19 @@ impl<'b> Mtp<'b> {
             self.finish_in(dev);
             return true;
         }
-        if self.len - self.pos < PACKET && !matches!(self.source, Gen::Done) {
+        // R463: an object's first half sent, what is left moves to the
+        // front so the next piece can be read behind it while it goes.
+        let low = self.len - self.pos < PACKET;
+        let half = self.buf.len() / 2;
+        if (low || (self.pos >= half && matches!(self.source, Gen::Object { .. })))
+            && !matches!(self.source, Gen::Done)
+        {
             // Refill behind what is left (a packet's worth at most).
             let left = self.len - self.pos;
             self.buf.copy_within(self.pos..self.len, 0);
             self.pos = 0;
             self.len = left;
-            if let Err(Stop(code)) = self.fill(dev) {
+            if low && let Err(Stop(code)) = self.fill(dev) {
                 // The data can't be finished honestly: cut the phase short
                 // (the host sees a short transfer) and answer the error.
                 self.source = Gen::Done;
@@ -1072,7 +1081,9 @@ impl<'b> Mtp<'b> {
         }
         // Whole packets by DMA (C86); the tail, short or not, by the CPU.
         if !self.no_dma && self.pos.is_multiple_of(DMA_ALIGN) {
-            let mut whole = (self.len - self.pos) / PACKET * PACKET;
+            // At most half the buffer (R463): the other half takes the
+            // next card read while this goes.
+            let mut whole = (self.len - self.pos).min(self.buf.len() / 2) / PACKET * PACKET;
             if self.in_known {
                 let left = (self.in_left / PACKET as u64 * PACKET as u64) as usize;
                 whole = whole.min(left);
@@ -1081,6 +1092,16 @@ impl<'b> Mtp<'b> {
                 if pipe.send_dma(&self.buf[self.pos..self.pos + whole]) {
                     self.dma = whole;
                     self.stats.dma += 1;
+                    // The next piece read behind the data while the UDC
+                    // sends (the transfer reads only below `len`). A read
+                    // that fails changes nothing: the refill above meets
+                    // it again and ends the phase honestly.
+                    if matches!(self.source, Gen::Object { .. })
+                        && self.buf.len() - self.len >= DMA_MIN
+                    {
+                        self.stats.ahead += 1;
+                        let _ = self.fill(dev);
+                    }
                     return true;
                 }
                 self.stats.refused += 1;
