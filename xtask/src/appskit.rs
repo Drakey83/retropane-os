@@ -250,52 +250,64 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what failed in run today-0016 or is new (the owner, 2026-11-24: never
-retest what passed unless a change could have broken it). Taking the X51v
-out of the cradle is fine: the PC link comes back when it is docked again.
+Only what is new since run today-0012 (2026-12-03) or still open (the
+owner, 2026-11-24: never retest what passed unless a change could have
+broken it). Taking the X51v out of the cradle is fine: the PC link comes
+back when it is docked again.
 
- 1. Contacts: open Ada Kit's card, Edit, tap her mobile number. DEL its
-    last digit and type a different one, then tap the keyboard's DONE the
-    way you did last time: back on her card with the new number, first
-    time? (R416: run today-0016's DONE landed on the space key just above
-    it and slid onto DONE; keys now type where the pen lifts)
- 2. Edit her again, tap the number, press 1 and slide the pen up off the
-    keyboard before lifting: nothing typed? Then Cancel. (R416, new)
- 3. Tasks: \"+ Add a task\", type  Kit check  and tap DONE. Did each letter
-    type once, with the big key above the pen as you pressed it, and was
-    the task added with the keyboard gone? (R416: every key now types on
-    the lift, so this rechecks run today-0016's passed step 7, R409)
- 4. Contacts: the three dots at the top right. Does a menu drop under
-    them with Import contacts, Export everyone, Find doubles, then
-    Settings and About? Tap Settings, then Sound: do you hear the tone
-    each time you tap it? Back. (R412, R411, new)
- 5. Lists in every app: drag each up and down with the stylus (Contacts'
-    people, Tasks' list, Notes' home, Calendar's Agenda, and an import
-    list's files). Does each follow the pen, keep going after a flick and
-    spring back at the ends, with no MORE key? Does a plain tap still open
-    the row? A sideways swipe on a task still ticks it? Do the rows look
-    the same while they move as when still, the aurora behind them
-    staying put, no stripes or odd colours? In Contacts, do the A-Z
-    letters on the right stay crisp and still while the people move under
-    them? (R414, R420, new; every list is now drawn by the 3D core, priced
-    Contacts ~31, Tasks ~40, Notes ~32, Agenda ~48 a second, its first
-    run on the X51v (R419), so say how each feels)
- 6. Calendar, Tasks, Notes and Calculator: does each have the same three
-    dots at the top right, its own menu ending in Settings and About? In
-    a note, three dots > Export: are the formats there (the Menu softkey
-    is gone)? (R412, new)
- 7. Calendar: New, type  Kit alarm  and a time two minutes from now, Add.
-    Open it, tap the orange words right of ALERTS (\"CHIME, GLASS CHIME\"):
-    choose AS AN ALARM and Morning bells (heard as you tap), Done, Done.
-    At its time, does the alarm card come up with the time large, ringing
-    soft then louder, STOP and 5, 10, 15 MIN? Tap STOP: quiet? (R411, new)
- 8. Back to the loader from the Start menu. Done.
+ 1. Today: wait until the forecast is in (the big card shows today's
+    weather), then tap the big card and watch. Does the app open in two
+    steps: first the window grows out of the card with nothing moving
+    inside it, then the whole page eases down a short way into place,
+    with the background and the tabs along the bottom staying still? No
+    flash or jump at the start, between the steps, or at the end? (R469,
+    your pick of 2026-12-03, new)
+ 2. Weather's top: does it read  Weather  with the three dots at the
+    right, and under it your place with a small down arrow, a dot, then
+    a short sentence about the sky (like  Partly cloudy, rain at 3 PM)?
+    Does the Now page fit, its last cards above the tabs with nothing
+    cut, and not scroll when you drag it? (R469, new)
+ 3. Tap the three dots. Does one glass panel drop from the top with
+    Refresh, Places, then Settings and About? Tap outside it: does it
+    close and do nothing else? Then the right softkey (Menu): the same
+    panel? Tap About: the icon credit, then Back. (R468, R469, new)
+ 4. Three dots > Settings, then the look: Light, then Dark. Does each
+    change fade over about a quarter of a second, smooth, with no flash
+    or tear at its start or end? Back to Weather. (R449, new)
+ 5. Start menu > Sky test (tap it a few times: rain, snow, a storm). Is
+    the big weather picture on the Today card there, and full size, for
+    each? Then Sky test until it says off. (R467 and R207: run today-0012
+    lost the picture; fixed, new)
+ 6. Tasks, Contacts, Notes, Calendar and Calculator, one after another
+    from the Start menu: does each open the same way, its name large at
+    the top with one line under it and the three dots at the right, its
+    views as tabs along the bottom (where it has more than one), and
+    nothing cut off anywhere, at the edges or at the tabs? Each one's
+    three dots: its own actions, then Settings and About? (R469, R468,
+    new)
+ 7. Lists: drag Contacts' people, Tasks' list, Notes' home and
+    Calendar's Agenda up and down with the stylus, and flick them. Does
+    each follow the pen and spring back at the ends, the rows the same
+    moving as still, with no stripes or odd colours? In Calendar, drag
+    the day strip and let go, and zoom between Day, Week and Month: say
+    how each feels. (R419, R381; R469 changed every app's top, so this
+    rechecks the lists under it)
+ 8. Contacts: open Ada Kit's card, Edit, tap her mobile number. DEL its
+    last digit, type a different one, then tap the keyboard's DONE: back
+    on her card with the new number, first time? Then Edit, tap the
+    number, press 1 and slide the pen up off the keyboard before
+    lifting: nothing typed? Cancel. (R416, still open)
+ 9. Ada Kit's card: her map page. Is a pin shown (near her town if her
+    street isn't found), never \"Address wasn't found on map\"? (R415,
+    still open)
+10. Back to the loader from the Start menu. Done.
 
-After the run Claude reads the card log for the lines
-\"keyboard: DONE to Contacts, down x,y up x,y: ...\" (where each DONE
-landed and lifted, and what Contacts did: \"changes kept to record n\" or
-why not), the sound lines (\"sound: tone n at p%\": the alarm's rising
-levels), and the sound line (level 22).
+After the run Claude reads the card log for: the opening's lines (\"open
+1: Reveal in two steps\", \"Reveal done\", the \"rest:\" hand-over and each
+refresh's trace), the look lines (\"look: ... a cross-fade\"), the icons
+line (no picture missing), \"keyboard: DONE to Contacts, down x,y up x,y:
+...\", the map's RPNET ADDR questions, the frames' times (look-judge) and
+the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
