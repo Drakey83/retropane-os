@@ -425,10 +425,24 @@ views were foot tabs in two, chips in one, none in two; homes packed past
 the foot tabs. The fix makes the frame the kit's, so an app can't drift:
 
 - **The band** (`kit::large_title` at `kit::BAND_TOP`): the name, one live
-  line that says what matters now ("4 to do · 1 late", "Seattle · updated
-  12:00 PM"), the three dots at its right. Title and line are cut to leave
-  the dots their room. Weather has it too (the shell draws it with the
-  same kit parts): its place menu is the live line's place.
+  line that says what matters now ("4 to do · 1 late", "Seattle · Partly
+  cloudy, rain at 3 PM"), the three dots at its right. Title and line are
+  cut to leave the dots their room. Weather has it too (the shell draws it
+  with the same kit parts): its live line is the place (its menu), a dot
+  for each place and the sky's summary sentence (the owner's pick
+  2026-12-03: out of Now's strip, so Now fits with nothing cut); an alert
+  in force is a chip on the title row, after the name.
+- **Weather opens in two steps** (the owner's pick 2026-12-03, R469): from
+  Today's card, Reveal's window grows with nothing moving inside it (the
+  band and the page held 42 px high, so the big panel is where the card
+  was), then the band and the page ease down 42 px into place in 240 ms,
+  from rest and to rest, the backdrop and the tabs still. Rule 0: iOS and
+  Android zoom the whole app as one picture, backdrop included; the
+  2026-11-01 glide here read the whole picture lower and slid the sky
+  behind the glass. Ours moves only what has a place to reach: the window
+  is the video plane's (no drawing), the settle the page layer's window
+  plus the band's 76 rows redrawn, in one commit a refresh; it ends as
+  the app rests, nothing handed over after.
 - **The menu** hangs from the band (`menu::Menu`): one glass panel of rows,
   no scrim, the dots a glyph lit only while it is open (R468, the owner's
   pick A). The screen's actions, then Settings, then About. A tap off it

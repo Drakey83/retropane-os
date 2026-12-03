@@ -387,22 +387,24 @@ pub(crate) fn today_motion(
 /// rebound, an entrance); pages arrive as `motion`. With `live` empty,
 /// the last of `setup` starts the movement.
 /// What the display shows while Reveal's video window grows: `today`
-/// (RGB, 480 x 640) around the window, `app` inside it read `shift` rows
-/// lower (the shell's `reveal_window`; on the plane path, an offset in
-/// the picture's start address). Unchanged without both.
+/// (RGB, 480 x 640) around the window, `app` inside it in place (the
+/// shell's `reveal_window`; R469: the app held still in it). Unchanged
+/// without both.
 pub(crate) fn reveal_over(
     today: Option<&[u8]>,
     app: Vec<u8>,
-    window: Option<(rp_draw::Rect, u16)>,
+    window: Option<rp_draw::Rect>,
 ) -> Vec<u8> {
-    let (Some(today), Some((r, shift))) = (today, window) else {
+    let (Some(today), Some(r)) = (today, window) else {
         return app;
     };
     let mut out = today.to_vec();
     for y in r.y..r.bottom().min(640) {
-        let from = (usize::from(y) + usize::from(shift)).min(639);
         let (x0, x1) = (usize::from(r.x), usize::from(r.right().min(480)));
-        let (d, s) = ((usize::from(y) * 480 + x0) * 3, (from * 480 + x0) * 3);
+        let (d, s) = (
+            (usize::from(y) * 480 + x0) * 3,
+            (usize::from(y) * 480 + x0) * 3,
+        );
         out[d..d + (x1 - x0) * 3].copy_from_slice(&app[s..s + (x1 - x0) * 3]);
     }
     out

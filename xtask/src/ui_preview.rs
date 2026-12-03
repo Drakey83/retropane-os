@@ -168,7 +168,8 @@ fn shots() -> Vec<Shot> {
         Shot {
             name: "22-weather-alert",
             what: "The band's alert tapped: the alert in full (the relay's canned NWS answer)",
-            steps: tap(220, rp_shell::weather_app::LIVE_BASE - 6),
+            // On the band's title row, after "Weather" (R469).
+            steps: tap(220, rp_app::kit::BAND_TOP + 24),
         },
         Shot {
             name: "23-weather-station",
@@ -451,7 +452,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         ("cascade", rp_shell::Motion::Cascade),
         ("reveal", rp_shell::Motion::Reveal),
     ] {
-        let mut frames = crate::emu::today_live(&wall, map.as_deref(), m, &hero, &[], 30, 14);
+        // Reveal's two steps (R469): the window, then the settle.
+        let n = if m == rp_shell::Motion::Reveal {
+            28
+        } else {
+            14
+        };
+        let mut frames = crate::emu::today_live(&wall, map.as_deref(), m, &hero, &[], 30, n);
         frames.extend(crate::emu::today_live(
             &wall,
             map.as_deref(),

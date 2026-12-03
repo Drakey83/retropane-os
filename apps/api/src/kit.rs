@@ -423,19 +423,44 @@ pub fn large_title(
     summary: &[u8],
     tint: Argb,
 ) -> u16 {
-    f.push(Cmd::HGradient {
-        r: Rect::new(0, top, W, TITLE_BAND),
-        left: alpha(0xFF0A_0E14, 0xB0),
-        right: alpha(0xFF0A_0E14, 0x20),
-    });
-    f.push(Cmd::Fill {
-        r: Rect::new(MARGIN, top + 8, 4, 30),
-        color: tint,
-    });
-    let room = WIDE - 14 - crate::menu::MORE.w - 8;
-    fitted(f, MARGIN + 14, top + 37, cx.fonts.title, TEXT, title, room);
-    fitted(f, MARGIN + 14, top + 64, cx.fonts.ui, DIM, summary, room);
+    large_title_at(f, cx, i32::from(top), title, summary, tint);
     top + TITLE_BAND
+}
+
+/// [`large_title`] with its top at any row, above the screen's top too:
+/// what lies above row 0 is cut (the Weather app's band while it settles
+/// into place, R469's two-step opening; the caller clips under the title
+/// bar).
+pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: &[u8], tint: Argb) {
+    // A part from `y` (band rows) `h` tall, cut at row 0.
+    let cut = |y: u16, h: u16| {
+        let a = top + i32::from(y);
+        let b = a + i32::from(h);
+        (b > 0).then(|| (a.max(0) as u16, (b - a.max(0)) as u16))
+    };
+    if let Some((y, h)) = cut(0, TITLE_BAND) {
+        f.push(Cmd::HGradient {
+            r: Rect::new(0, y, W, h),
+            left: alpha(0xFF0A_0E14, 0xB0),
+            right: alpha(0xFF0A_0E14, 0x20),
+        });
+    }
+    if let Some((y, h)) = cut(8, 30) {
+        f.push(Cmd::Fill {
+            r: Rect::new(MARGIN, y, 4, h),
+            color: tint,
+        });
+    }
+    let room = WIDE - 14 - crate::menu::MORE.w - 8;
+    // A line whose baseline is above the top is under the title bar whole.
+    for (y, font, c, t) in [
+        (37, cx.fonts.title, TEXT, title),
+        (64, cx.fonts.ui, DIM, summary),
+    ] {
+        if let Ok(b) = u16::try_from(top + y) {
+            fitted(f, MARGIN + 14, b, font, c, t, room);
+        }
+    }
 }
 
 /// A grouped card's row height: a title and a line under it.

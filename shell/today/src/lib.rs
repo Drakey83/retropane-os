@@ -1234,30 +1234,31 @@ pub const fn ahead_due(still_since: u64, now: u64) -> bool {
 }
 
 /// Reveal's window on the video plane (place x, y, size w, h, the app's row
-/// and column at its top left) from the shell's window `r` and how many
-/// rows lower the app is read in it (screen row y shows the app's row
-/// y + `shift`, as the preview composes it: the big panel starts where the
-/// card was): the left edge down to the 8-pixel grid the plane's start
+/// and column at its top left) from the shell's window `r`, the app read
+/// in place (R469: it holds still in the window, drawn 42 rows high in its
+/// picture): the left edge down to the 8-pixel grid the plane's start
 /// needs at 2 bytes a pixel (the width grown to keep the right edge),
 /// sizes even, never reading past the app's last row.
 #[must_use]
-pub fn reveal_window(r: rp_draw::Rect, shift: u16) -> (u16, u16, u16, u16, u16, u16) {
+pub fn reveal_window(r: rp_draw::Rect) -> (u16, u16, u16, u16, u16, u16) {
     let x = r.x & !7;
     let w = ((r.w + (r.x - x)).min(W as u16 - x)) & !1;
-    let row = (r.y + shift).min(H as u16 - 2);
-    let h = (r.h.min(H as u16 - r.y).min(H as u16 - row)) & !1;
-    (x, r.y, w.max(2), h.max(2), row, x)
+    let row = r.y.min(H as u16 - 2);
+    let h = (r.h.min(H as u16 - row)) & !1;
+    (x, row, w.max(2), h.max(2), row, x)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The Weather app as Reveal shows it (composed ahead, whole, in 2D)
-    /// and as it rests (its chrome on the screen, its Now page's picture on
-    /// the layer at its window), each drawn by the CPU renderer at 32 bits
-    /// over nothing: they must be the same pixels, or the opening's end
-    /// changes the picture (the owner's "glitch at the end", 2026-11-01).
+    /// The Weather app as Reveal shows it (composed ahead, whole, in 2D,
+    /// held 42 rows high) and as its own planes take it over to settle
+    /// (R469's second step: its chrome drawn on the screen, its Now page's
+    /// picture on the layer at its lifted window), each drawn by the CPU
+    /// renderer at 32 bits over nothing: they must be the same pixels, or
+    /// the hand-over changes the picture (the owner's "glitch at the end",
+    /// 2026-11-01).
     fn reveal_and_rest(light: bool) -> (std::vec::Vec<u32>, std::vec::Vec<u32>) {
         use rp_draw::Renderer as _;
         use rp_gfx::layer::{Layer, PlaneFormat};
@@ -1296,14 +1297,21 @@ mod tests {
         shell.frame(&mut f);
         shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
         shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
-        shell.settle();
         assert_eq!(shell.screen(), rp_shell::Screen::Weather);
+        // R469's two-step opening: Reveal's window whole, the app about to
+        // settle from 42 rows high: the device hands the opening's picture
+        // to the app's planes here (its screen drawn, the page's window
+        // lifted with it), so they must be the same pixels.
+        shell.tick(10_000);
+        shell.tick(10_000);
+        assert!(shell.settling() && shell.reveal_window().is_none());
         let ahead = draw(W, H, &mut |f, cpu| {
             shell.weather_preview(f);
             let _ = cpu.draw(f);
         });
         let chrome = draw(W, H, &mut |f, cpu| {
-            shell.weather_chrome_preview(f);
+            shell.redraw_all();
+            shell.frame(f);
             let _ = cpu.draw(f);
         });
         let rows = usize::from(rp_shell::picture_rows(0));
@@ -1437,7 +1445,7 @@ mod tests {
     }
 
     #[test]
-    fn reveal_ends_on_the_same_picture_the_app_rests_on() {
+    fn reveal_hands_over_to_the_app_s_planes_on_the_same_picture() {
         for light in [false, true] {
             let (ahead, rest) = reveal_and_rest(light);
             if let Some(dir) = option_env!("RP_REVEAL_DUMP") {
@@ -2241,14 +2249,14 @@ mod tests {
     fn reveals_window_sits_on_the_planes_grid_and_keeps_its_edges() {
         for (x, w) in [(16u16, 448u16), (13, 454), (0, 480), (7, 466)] {
             let r = rp_draw::Rect::new(x, 60, w, 301);
-            let (wx, wy, ww, wh, row, col) = reveal_window(r, 20);
+            let (wx, wy, ww, wh, row, col) = reveal_window(r);
             assert_eq!(wx % 8, 0);
             assert_eq!(col, wx);
             assert!(wx <= x && wx + ww >= x + w - 1 && wx + ww <= 480, "{x} {w}");
             assert_eq!((ww % 2, wh % 2), (0, 0));
-            assert_eq!((wy, wh, row), (60, 300, 80));
-            // Read lower, never past the app's last row.
-            let (_, _, _, wh, row, _) = reveal_window(rp_draw::Rect::new(x, 300, w, 340), 52);
+            assert_eq!((wy, wh, row), (60, 300, 60), "the app read in place");
+            // Never past the app's last row.
+            let (_, _, _, wh, row, _) = reveal_window(rp_draw::Rect::new(x, 300, w, 360));
             assert!(row + wh <= 640, "{row} + {wh}");
         }
     }

@@ -1275,8 +1275,11 @@ pub struct Shell {
     /// While a page is drawn into its picture: the picture's rows drawn
     /// (top, bottom), in picture rows.
     band: Option<(i32, i32)>,
-    /// Reveal's content glides up into place (the mock-up's way).
-    reveal_glide: bool,
+    /// R469's two-step opening (the owner's pick 2026-12-03): the app is
+    /// held [`weather_app::LIFT`] rows high while Reveal's window grows,
+    /// then settles (`lift_at`, the settle's start in ms).
+    lift_wait: bool,
+    lift_at: Option<u32>,
 }
 
 impl Shell {
@@ -1458,7 +1461,8 @@ macro_rules! shell_start {
             planes: false,
             layer_was: false,
             band: None,
-            reveal_glide: true,
+            lift_wait: false,
+            lift_at: None,
         })
     };
 }
@@ -1494,7 +1498,7 @@ impl Shell {
     /// and how many rows lower the app is read inside it (the plane path's
     /// video window and start offset; the preview composes that look).
     #[must_use]
-    pub fn reveal_window(&self) -> Option<(Rect, u16)> {
+    pub fn reveal_window(&self) -> Option<Rect> {
         self.reveal().filter(|_| self.screen == Screen::Weather)
     }
 
@@ -1530,7 +1534,7 @@ impl Shell {
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.scroll.moving() || self.opening_app()
+        self.anim.is_some() || self.scroll.moving() || self.opening_app() || self.settling()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -1539,6 +1543,7 @@ impl Shell {
         if self.anim.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
+        self.end_lift();
         self.end_opening();
         if self.scroll.moving() {
             let at = self.scroll.offset().clamp(0, self.scroll.max());
@@ -1778,16 +1783,16 @@ impl Shell {
         self.alert_chip().map_or(Rect::new(0, 0, 0, 0), |(r, _)| r)
     }
 
-    /// The header's alert chip and the part of the alert's name that fits
-    /// it: it ends before the STATION chip (or the reading's time), a long
-    /// name cut with ".." (the owner's run, 2026-10-31: both chips shown).
+    /// The band's alert chip and the part of the alert's name that fits
+    /// it: it ends before the dots, a long name cut with ".." (the owner's
+    /// run, 2026-10-31).
     pub(crate) fn alert_chip(&self) -> Option<(Rect, Line)> {
-        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let label = self.fonts.label;
         let name = self.alert_name()?;
-        let _ = ui;
-        let x = self.place_mark_x() + 22 + 14 * u16::from(self.wset.n_places.min(10)) + 6;
-        // It ends before the band's dots (R469).
-        let end = rp_app::menu::MORE.x;
+        // On the band's title row, after "Weather", before the dots (R469:
+        // the live line under it holds the place and the sky's summary).
+        let x = rp_app::MARGIN + 14 + self.fonts.title.width(b"Weather") + 14;
+        let end = rp_app::menu::MORE.x - 8;
         let room = end.saturating_sub(x + 34);
         let mut n = name.len();
         while n > 0 && label.width(&name[..n]) > room {
@@ -1806,7 +1811,7 @@ impl Shell {
             (
                 Rect::new(
                     x,
-                    weather_app::LIVE_BASE - 18,
+                    weather_app::HEAD.y + 12,
                     label.width(text.as_bytes()) + 34,
                     24,
                 ),
@@ -2400,6 +2405,9 @@ impl Shell {
                 return Action::Redraw;
             }
         }
+        if self.anim.is_none() && self.lift_step(now_ms) && self.notice.is_none() {
+            return Action::Redraw;
+        }
         if let Some(start) = self.anim {
             // A page arriving: redraw it every pass until it's in place.
             let area = self.page_area();
@@ -2718,6 +2726,8 @@ impl Shell {
             self.weather_menu = false;
             self.chart = None;
             self.anim = None;
+            self.lift_wait = false;
+            self.lift_at = None;
             self.pressed = None;
             if self.focus.is_some() {
                 self.focus = Some(Target::Hero);
@@ -3716,6 +3726,11 @@ impl Shell {
             _ => {}
         }
         self.open_from = None;
+        // A touch or key while the app settles puts it in place at once:
+        // what is touched is where it rests (R469).
+        if self.lift_at.is_some() {
+            self.end_lift();
+        }
         if self.align.is_some() {
             return self.align_input(e);
         }
@@ -4346,12 +4361,11 @@ impl Shell {
     pub fn floor(&self) -> Option<(Rect, Argb, Argb)> {
         // Weather full screen too (the owner, 2026-11-14: "weather app,
         // when its full screen, still shows the wallpaper"), but not over
-        // the radar (its map is the backdrop) or while it opens out of
-        // Today (Reveal's window over the Today screen).
+        // the radar (its map is the backdrop). While it opens out of Today,
+        // inside Reveal's window only (the Today screen round it): the app
+        // as the device's picture of it has it (R469).
         let weather = self.screen != Screen::Today && self.screen != Screen::Program;
-        if self.screen == Screen::Today
-            || weather && (self.backdrop().is_some() || self.reveal_window().is_some())
-        {
+        if self.screen == Screen::Today || weather && self.backdrop().is_some() {
             return None;
         }
         let light = self.light();
@@ -4367,7 +4381,8 @@ impl Shell {
         };
         // The whole screen (the light look's glass bars too; an opening
         // app is drawn whole into its layer).
-        Some((Rect::new(0, 0, W, H), left, right))
+        let r = self.reveal_window().unwrap_or(Rect::new(0, 0, W, H));
+        Some((r, left, right))
     }
 
     fn glass(&self, f: &mut Frame, r: Rect, left: Argb, right: Argb) {
@@ -4608,10 +4623,7 @@ impl Shell {
 
         // On the plane path the app is drawn whole (aside) and the window
         // is the video plane's.
-        let reveal = self
-            .reveal_window()
-            .map(|(r, _)| r)
-            .filter(|_| !self.planes);
+        let reveal = self.reveal_window().filter(|_| !self.planes);
         // A chart open: what is under its sheet isn't drawn (its pictures
         // would take the 2D engine's cache from the chart's).
         if self.chart.is_some() {

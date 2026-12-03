@@ -1903,6 +1903,9 @@ fn every_entrance_ends_in_place_and_none_has_no_entrance() {
             assert!(!f.overflowed(), "{m:?} at {k}");
         }
         s.tick(1_000 + weather_app::ANIM_MS);
+        // Reveal's second step (R469): the settle, after the window.
+        s.tick(1_000 + weather_app::ANIM_MS);
+        s.tick(1_000 + weather_app::ANIM_MS + weather_app::LIFT_MS);
         assert!(!s.animating(), "{m:?}");
         assert_eq!(texts(&drawn(&mut s)), settled, "{m:?}: in place");
     }
@@ -1918,18 +1921,19 @@ fn reveal_opens_from_the_card_and_cascade_grows_down_with_nothing_inside_moving(
     s.tick(1_000);
     drawn(&mut s);
     tap(&mut s, HERO);
-    let (first, shift) = s.reveal().expect("revealing");
+    let first = s.reveal().expect("revealing");
     assert_eq!(first, HERO, "it starts as the card");
     assert_eq!(
-        HERO.y + shift,
+        HERO.y + s.lift(),
         weather_app::PANEL_Y,
-        "the big panel read where the card was"
+        "the big panel held where the card was"
     );
     assert_eq!(s.ease(0), 1024, "nothing inside counts up");
     let mut last = first;
     for k in 1..=20 {
         s.tick(1_000 + 25 * k);
-        if let Some((r, _)) = s.reveal() {
+        if let Some(r) = s.reveal() {
+            assert_eq!(s.lift(), weather_app::LIFT, "held still, at {k}");
             assert!(r.w >= last.w && r.h >= last.h, "it only grows, at {k}");
             assert!(r.y >= TITLE.h, "never over the title bar, at {k}");
             last = r;
@@ -1938,6 +1942,8 @@ fn reveal_opens_from_the_card_and_cascade_grows_down_with_nothing_inside_moving(
     }
     s.tick(1_000 + weather_app::ANIM_MS);
     assert_eq!(s.reveal(), None, "open");
+    s.settle();
+    assert!(!s.settling());
 
     // Its pages then cascade: the page's window grows down from its top.
     s.set_tab(1);
@@ -2113,7 +2119,7 @@ fn on_the_planes_entrances_move_the_window_and_draw_nothing() {
     // Reveal from the Today card: the app drawn whole once (aside), then
     // only the window grows.
     tap(&mut s, HERO);
-    let (r0, _) = s.reveal_plane().expect("revealing");
+    let r0 = s.reveal_plane().expect("revealing");
     let f = drawn(&mut s);
     assert!(
         f.dirty().contains(&Rect::new(0, 0, W, H)),
@@ -2124,14 +2130,33 @@ fn on_the_planes_entrances_move_the_window_and_draw_nothing() {
     // Restarted when the window first shows: from the card again.
     s.tick(300);
     s.restart_entrance(300);
-    assert_eq!(s.reveal_plane().unwrap().0, r0, "from the card");
+    assert_eq!(s.reveal_plane().unwrap(), r0, "from the card");
     s.tick(400);
     assert!(!s.needs_frame(), "no redraw while it opens");
-    let (r1, _) = s.reveal_plane().unwrap();
+    let r1 = s.reveal_plane().unwrap();
     assert!(r1.w > r0.w && r1.y < r0.y, "{r0:?} to {r1:?}");
     s.tick(10_000);
     assert!(s.reveal_plane().is_none());
     assert!(s.page_layer().is_some());
+    // R469's second step: the page's window lifted with the band, settling
+    // to its place; screen 0 redraws the band only.
+    drawn(&mut s);
+    s.tick(10_000);
+    let v = s.page_layer().unwrap();
+    assert_eq!(
+        v.win.y,
+        weather_app::PAGE.y - weather_app::LIFT,
+        "held high at first"
+    );
+    let f = drawn(&mut s);
+    assert_eq!(f.dirty(), &[weather_app::HEAD][..], "the band alone");
+    s.tick(10_000 + weather_app::LIFT_MS / 2);
+    let mid = s.page_layer().unwrap().win.y;
+    assert!(mid > v.win.y && mid < weather_app::PAGE.y, "{mid}");
+    s.tick(10_000 + weather_app::LIFT_MS);
+    s.tick(10_000 + weather_app::LIFT_MS);
+    assert!(!s.settling());
+    assert_eq!(s.page_layer().unwrap().win, weather_app::PAGE, "in place");
     // Cascade between pages: the window grows down from the tabs' foot.
     drawn(&mut s);
     tap(&mut s, weather_app::tab_rect(2));
@@ -3248,6 +3273,88 @@ fn the_sky_moves_only_with_a_real_forecast_at_its_own_pace() {
 }
 
 #[test]
+fn reveal_opens_in_two_steps_held_then_settling_with_the_wallpaper_still() {
+    // R469, the owner's pick 2026-12-03: "the window opens on the card with
+    // nothing moving, then the page eases down 42 px into place".
+    use weather_app::{HEAD, LIFT, LIFT_MS, PAGE};
+    let mut s = shell(false);
+    s.set_motion(weather_app::Motion::Reveal);
+    s.tick(1_000);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    // The title's baseline: where the band is.
+    let title = |s: &mut Shell| {
+        let f = drawn(s);
+        f.cmds()
+            .find_map(|c| match *c {
+                rp_draw::Cmd::Text { baseline, text, .. }
+                    if baseline > TITLE.h && f.text_of(text) == b"Weather" =>
+                {
+                    Some(i32::from(baseline))
+                }
+                _ => None,
+            })
+            .unwrap_or(-1)
+    };
+    // Step one: held. The title's baseline is under the title bar (37 rows
+    // under the band's top, 42 up: cut), so the live line says where.
+    assert_eq!(s.lift(), LIFT);
+    for k in 1..=10u32 {
+        s.tick(1_000 + k * weather_app::ANIM_MS / 10);
+        if s.reveal().is_some() {
+            assert_eq!(s.lift(), LIFT, "held at {k}");
+        }
+    }
+    // Step two, once the window is whole: from rest, only ever down, to
+    // its place in LIFT_MS; the band and the page moved together.
+    let t0 = 1_000 + weather_app::ANIM_MS;
+    s.tick(t0);
+    assert!(s.reveal().is_none() && s.settling());
+    assert_eq!(s.lift(), LIFT);
+    let mut last = LIFT;
+    for k in 1..=12u32 {
+        s.tick(t0 + k * 20);
+        let l = s.lift();
+        assert!(l <= last, "only down, at {k}");
+        if k == 1 {
+            assert!(LIFT - l <= 2, "from rest: {l}");
+        }
+        last = l;
+        let f = drawn(&mut s);
+        assert!(!f.overflowed());
+        // Nothing of the band over the title bar: its shade, lifted above
+        // the band's top, drawn under the bar only.
+        for (c, clip) in f.cmds_clipped() {
+            if let rp_draw::Cmd::HGradient { r, .. } = *c
+                && r.y < HEAD.y
+                && r.y + r.h > TITLE.h
+            {
+                assert!(clip.y >= TITLE.h, "at {k}: {r:?} in {clip:?}");
+            }
+        }
+    }
+    s.tick(t0 + LIFT_MS);
+    assert_eq!(s.lift(), 0);
+    s.tick(t0 + LIFT_MS);
+    assert!(!s.settling() && !s.animating());
+    assert_eq!(title(&mut s), i32::from(HEAD.y) + 37, "in place");
+    assert_eq!(s.page_area(), PAGE);
+
+    // A touch while it settles puts it in place at once.
+    s.go_today();
+    s.tick(20_000);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    s.tick(20_000 + weather_app::ANIM_MS);
+    s.tick(20_000 + weather_app::ANIM_MS);
+    s.tick(20_000 + weather_app::ANIM_MS + 60);
+    assert!(s.lift() > 0);
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.lift(), 0, "in place");
+    assert!(!s.settling());
+}
+
+#[test]
 fn reveal_starts_from_rest() {
     // The owner's 60 fps video (2026-11-01): the window's foot dropped
     // ~38 px in the first refresh. From rest now: a few px in the first
@@ -3257,15 +3364,12 @@ fn reveal_starts_from_rest() {
     s.tick(1000);
     drawn(&mut s);
     tap(&mut s, HERO);
-    let foot = |s: &Shell| s.reveal_window().map(|(r, _)| i32::from(r.y + r.h));
-    // It starts as Today's card, the app read so its big panel is where the
-    // card was (R469: the band put the panel 42 px under the card; the
-    // trace of 2026-11-01 saw such a shift move the app's wallpaper inside
-    // the window: R469's emulator Reveal check looks for it).
-    assert_eq!(
-        s.reveal_window(),
-        Some((HERO, weather_app::PANEL_Y - HERO.y))
-    );
+    let foot = |s: &Shell| s.reveal_window().map(|r| i32::from(r.y + r.h));
+    // It starts as Today's card, the app held so its big panel is where the
+    // card was (R469's two-step opening: held still while the window grows,
+    // its wallpaper never moving in it).
+    assert_eq!(s.reveal_window(), Some(HERO));
+    assert_eq!(HERO.y + s.lift(), weather_app::PANEL_Y);
     let start = foot(&s).expect("revealing");
     s.tick(1017);
     let one = foot(&s).expect("revealing");
@@ -3274,15 +3378,10 @@ fn reveal_starts_from_rest() {
     assert!(one - start <= 3 && two - start <= 8, "{start} {one} {two}");
     let mean = (i32::from(H) - start) * 17 / weather_app::ANIM_MS as i32;
     let mut last = start;
-    let mut glide = weather_app::PANEL_Y - HERO.y;
     for k in 1..32 {
         s.tick(1000 + k * 17);
         let Some(f) = foot(&s) else { break };
-        // The panel glides from the card's place to its own, only ever
-        // up, from rest as the window does.
-        let shift = s.reveal_window().map_or(0, |(_, shift)| shift);
-        assert!(shift <= glide, "refresh {k}: the glide went back");
-        glide = shift;
+        assert_eq!(s.lift(), weather_app::LIFT, "refresh {k}: held still");
         assert!(
             f - last <= mean * 2,
             "refresh {k}: {last} to {f}, mean {mean}"

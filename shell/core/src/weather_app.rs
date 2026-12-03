@@ -31,7 +31,7 @@ use super::{DEG_BIG, DIM, FOCUS, H, Shell, TEXT, Target, W};
 /// from here, never as numbers of their own (theirs went stale twice).
 pub const HEAD: Rect = Rect::new(0, kit::BAND_TOP, W, kit::TITLE_BAND);
 /// The live line's baseline.
-pub const LIVE_BASE: u16 = kit::BAND_TOP + 64;
+pub(crate) const LIVE_BASE: u16 = kit::BAND_TOP + 64;
 /// The band's place and its menu: the live line's left part.
 pub(crate) const PLACE_BTN: Rect = Rect::new(0, kit::BAND_TOP + 44, 200, 32);
 /// The content's top, the kit's (every page lays out from it).
@@ -81,10 +81,11 @@ const ROW_H: u16 = 40;
 pub(crate) const fn max_scroll(tab: u8) -> u16 {
     // Hourly: the graph and card, then the 24-hour grid to scroll to; the
     // other pages fit (they still give way and spring back).
-    // R469: the page is the band's 42 px shorter, so Now and 10 Day scroll
-    // what no longer fits (each page's picture keeps its rows: the page's
-    // loss is the scroll's gain), their last card ending as the content
-    // does, 8 px over the tabs.
+    // R469: the page is the band's 42 px shorter. Now fits (its summary
+    // sentence went up into the band, the owner's pick 2026-12-03) and 10
+    // Day does (its rows 43 px apart); Hourly scrolls 40 px more (its
+    // picture keeps its rows: the page's loss is the scroll's gain). Each
+    // page's last card ends as the content does, 8 px over the tabs.
     let bottom = PAGE.y + PAGE.h;
     let end = match tab {
         0 => SMART_CARD_Y + SMART_CARD_STEP + SMART_CARD_H + 8,
@@ -331,7 +332,12 @@ pub enum Motion {
 /// The Now page's big panel's top (the hero card becomes it).
 pub(crate) const PANEL_Y: u16 = TOP + 2;
 /// The Now page's four cards: the first row's top, the step to the next.
-const CARD_Y: u16 = TOP + 264;
+const CARD_Y: u16 = TOP + 216;
+/// How high the app is held while Reveal's window grows (R469): its big
+/// panel where Today's card was.
+pub(crate) const LIFT: u16 = PANEL_Y - super::HERO.y;
+/// How long it then takes to settle into place, ms.
+pub(crate) const LIFT_MS: u32 = 240;
 const CARD_STEP: u16 = 92;
 /// A card's bar, from the card's corner.
 const BAR_DX: u16 = 14;
@@ -426,11 +432,11 @@ impl Shell {
 
     /// While the app opens by Reveal: the window it shows through, from
     /// the Today screen's hero card to everything under the title bar
-    /// (the bar is the same on both screens), and how many rows lower the
-    /// app is read inside it, so its big panel starts where the card was
-    /// and eases into place (on the plane path, the window and an offset
-    /// in the picture's start address).
-    pub(crate) fn reveal(&self) -> Option<(Rect, u16)> {
+    /// (the bar is the same on both screens). The app inside it holds
+    /// still, [`LIFT`] rows high so its big panel is where the card was
+    /// (R469's two-step opening, the owner's pick 2026-12-03); it settles
+    /// once the window is whole ([`Self::lift`]).
+    pub(crate) fn reveal(&self) -> Option<Rect> {
         if self.motion != Motion::Reveal || !self.expanding || self.anim.is_none() {
             return None;
         }
@@ -445,23 +451,81 @@ impl Shell {
         let lerp =
             |a: u16, b: u16| (i32::from(b) + (i32::from(a) - i32::from(b)) * left / 1024) as u16;
         let (card, top) = (super::HERO, super::TITLE.h);
-        // The app read lower so its panel starts where the card was, or
-        // held still (`reveal_glide` off: the device run telling apart the
-        // glide and the hand-over, 2026-10-30).
-        let shift = if self.reveal_glide {
-            lerp(PANEL_Y - card.y, 0)
-        } else {
-            0
-        };
-        Some((
-            Rect::new(
-                lerp(card.x, 0),
-                lerp(card.y, top),
-                lerp(card.w, W),
-                lerp(card.h, H - top),
-            ),
-            shift,
+        Some(Rect::new(
+            lerp(card.x, 0),
+            lerp(card.y, top),
+            lerp(card.w, W),
+            lerp(card.h, H - top),
         ))
+    }
+
+    /// How many rows above their place the band and the page are drawn
+    /// now (R469's two-step opening, the owner's pick 2026-12-03: "the
+    /// window opens on the card with nothing moving, then the page eases
+    /// down 42 px into place"): [`LIFT`] while Reveal's window grows, then
+    /// down to 0 in [`LIFT_MS`], from rest and to rest (smoothstep, as
+    /// Reveal's window). The wallpaper and the tabs never move.
+    pub(crate) fn lift(&self) -> u16 {
+        if self.screen != super::Screen::Weather || self.band.is_some() {
+            return 0;
+        }
+        if self.lift_wait {
+            return LIFT;
+        }
+        let Some(t0) = self.lift_at else { return 0 };
+        let t = i64::from(self.now.wrapping_sub(t0).min(LIFT_MS)) * 1024 / i64::from(LIFT_MS);
+        let left = 1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
+        (i64::from(LIFT) * left / 1024) as u16
+    }
+
+    /// Whether the app is still to settle into place (held high, or
+    /// settling).
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        self.screen == super::Screen::Weather && (self.lift_wait || self.lift_at.is_some())
+    }
+
+    /// The settle's pass at `now` (ms): it starts once Reveal's window is
+    /// whole and ends [`LIFT_MS`] later; what it moves redrawn (on the
+    /// planes the band only: the page is the layer's window). Whether
+    /// anything changed.
+    pub(crate) fn lift_step(&mut self, now: u32) -> bool {
+        if !self.settling() {
+            return false;
+        }
+        if self.lift_wait {
+            if self.reveal().is_some() {
+                return false;
+            }
+            self.lift_wait = false;
+            self.lift_at = Some(now);
+        } else if self
+            .lift_at
+            .is_some_and(|t0| now.wrapping_sub(t0) >= LIFT_MS)
+        {
+            self.lift_at = None;
+        }
+        self.dirty_lift();
+        true
+    }
+
+    /// The app put in place at once (a touch while it settles, the
+    /// previews' settle).
+    pub(crate) fn end_lift(&mut self) {
+        if self.settling() {
+            self.dirty_lift();
+        }
+        self.lift_wait = false;
+        self.lift_at = None;
+    }
+
+    /// What a settle step redraws: the band, and in 2D the page too.
+    fn dirty_lift(&mut self) {
+        if self.planes {
+            self.dirty(HEAD);
+        } else {
+            self.dirty(Rect::new(0, HEAD.y, W, PAGE.y + PAGE.h - HEAD.y));
+        }
     }
 
     /// Expand's share of the way from the hero card to the page, 0-1024
@@ -497,22 +561,12 @@ impl Shell {
         self.motion = m;
     }
 
-    /// The Weather app as Reveal opens it (its Now page at rest, drawn
-    /// whole in 2D) into `f`, whatever is on screen now: the device
-    /// composes it ahead while the Today screen is still, so a tap shows
-    /// Reveal's window at the next refresh. Nothing on screen changes.
+    /// The Weather app as Reveal opens it (its Now page, band and page
+    /// held [`LIFT`] rows high, R469; drawn whole in 2D) into `f`, whatever
+    /// is on screen now: the device composes it ahead while the Today
+    /// screen is still, so a tap shows Reveal's window at the next
+    /// refresh. Nothing on screen changes.
     pub fn weather_preview(&mut self, f: &mut Frame) {
-        self.weather_preview_as(f, false);
-    }
-
-    /// [`Self::weather_preview`] on the plane path: the app's screen as
-    /// Reveal leaves it, its chrome only (the page on the layer), composed
-    /// ahead so Reveal ends with the screen plane pointed at it.
-    pub fn weather_chrome_preview(&mut self, f: &mut Frame) {
-        self.weather_preview_as(f, self.planes);
-    }
-
-    fn weather_preview_as(&mut self, f: &mut Frame, planes: bool) {
         let saved = (
             self.screen,
             self.tab,
@@ -523,16 +577,21 @@ impl Shell {
             self.menu_open,
             self.pressed,
             self.focus,
+            self.lift_wait,
+            self.lift_at,
         );
         self.screen = super::Screen::Weather;
         self.tab = 0;
         self.scroll = super::motion::Scroll::new(max_scroll(0));
         self.anim = None;
         self.expanding = false;
-        self.planes = planes;
+        self.planes = false;
         self.menu_open = false;
         self.pressed = None;
         self.focus = None;
+        // Held high, as Reveal shows it (R469).
+        self.lift_wait = true;
+        self.lift_at = None;
         f.clear();
         f.damage(Rect::new(0, 0, W, H));
         // Weather's own window, as its screen will have it (R201).
@@ -549,6 +608,8 @@ impl Shell {
             self.menu_open,
             self.pressed,
             self.focus,
+            self.lift_wait,
+            self.lift_at,
         ) = saved;
     }
 
@@ -565,12 +626,6 @@ impl Shell {
         self.scene(f);
         self.look(f);
         (self.anim, self.expanding) = saved;
-    }
-
-    /// Whether Reveal's content glides up into place (the mock-up's) or is
-    /// held still while the window grows.
-    pub fn set_reveal_glide(&mut self, on: bool) {
-        self.reveal_glide = on;
     }
 
     /// The plane path on (the device): the Weather pages on the page layer,
@@ -618,7 +673,10 @@ impl Shell {
     pub fn page_layer(&self) -> Option<PageView> {
         let tab = self.layer_tab()?;
         let a = self.page_area();
-        let win = Rect::new(a.x, a.y, a.w & !1, (a.h & !1).max(2));
+        // Settling (R469): the window lifted with the band, the page's
+        // picture as at rest.
+        let lift = self.lift();
+        let win = Rect::new(a.x, a.y - lift, a.w & !1, (a.h & !1).max(2));
         let row = i32::from(LAYER_MARGIN) + self.scroll.offset() - self.rise();
         let last = i32::from(picture_rows(tab)) - i32::from(win.h);
         Some(PageView {
@@ -628,38 +686,10 @@ impl Shell {
         })
     }
 
-    /// Reveal on the page layer (the owner's run, 2026-10-31: the end's
-    /// hand-off from the 2D-composed app to the layer's mix changed the
-    /// picture twice in 80 ms, DSIG): the opening's window over the page's
-    /// own picture, so the opening ends already as the app rests. The
-    /// window is the card's rectangle inside the page area, the picture
-    /// read as at rest, `shift` rows lower for the glide.
+    /// While the app opens by Reveal on the plane path: the window (the
+    /// app held still inside it, R469).
     #[must_use]
-    pub fn reveal_page(&self) -> Option<PageView> {
-        let (r, shift) = self.reveal_plane()?;
-        let a = PAGE;
-        let top = r.y.max(a.y);
-        let bottom = (r.y + r.h).min(a.y + a.h);
-        if bottom <= top + 2 {
-            return None;
-        }
-        let x = r.x & !7;
-        let w = ((r.w + (r.x - x)).min(W - x)) & !1;
-        let h = (bottom - top) & !1;
-        let tab = self.tab;
-        let row = LAYER_MARGIN + (top - a.y) + shift;
-        let last = picture_rows(tab).saturating_sub(h);
-        Some(PageView {
-            tab,
-            win: Rect::new(x, top, w.max(2), h.max(2)),
-            row: row.min(last),
-        })
-    }
-
-    /// While the app opens by Reveal on the plane path: the window and how
-    /// many rows lower the app is read inside it.
-    #[must_use]
-    pub fn reveal_plane(&self) -> Option<(Rect, u16)> {
+    pub fn reveal_plane(&self) -> Option<Rect> {
         self.reveal_window().filter(|_| self.planes)
     }
 
@@ -698,7 +728,7 @@ impl Shell {
         if self.band.is_some() {
             i32::from(PAGE.y) - i32::from(LAYER_MARGIN)
         } else {
-            self.scroll.offset() - self.rise()
+            self.scroll.offset() - self.rise() + i32::from(self.lift())
         }
     }
 
@@ -721,6 +751,9 @@ impl Shell {
         }
         self.anim = (self.motion != Motion::None).then_some(self.now);
         self.expanding = true;
+        // Reveal opens in two steps (R469): held high, then settling.
+        self.lift_wait = self.motion == Motion::Reveal && self.anim.is_some();
+        self.lift_at = None;
         self.dirty(Rect::new(0, 0, W, H));
     }
 
@@ -731,6 +764,7 @@ impl Shell {
             return;
         }
         let was = self.tab;
+        self.end_lift();
         self.tab = t;
         self.place_menu = false;
         self.weather_menu = false;
@@ -816,31 +850,48 @@ impl Shell {
         // every program's ([`kit::large_title`]).
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let cx = self.program_ctx(&fonts, &look);
+        // Settling (R469's two-step opening): the band drawn `lift` rows
+        // high, cut under the title bar.
+        let lift = self.lift();
+        if lift > 0 {
+            let under = Rect::new(0, super::TITLE.h, W, H - super::TITLE.h);
+            f.clip(Some(outer.map_or(under, |o| under.intersect(&o))));
+        }
         if self.tab == RADAR {
             // Over the map: the menus' denser glass under the band, as the
             // radar's chips have (the band's own fades to clear at its
             // right, where the dots would sit on the roads).
             self.glass(f, HEAD, super::MENU_LEFT, super::MENU_RIGHT);
         }
-        kit::large_title(f, &cx, HEAD.y, b"Weather", b"", kit::tint::WEATHER);
+        kit::large_title_at(
+            f,
+            &cx,
+            i32::from(HEAD.y) - i32::from(lift),
+            b"Weather",
+            b"",
+            kit::tint::WEATHER,
+        );
+        let base = LIVE_BASE - lift;
         // The live line: the place and its menu's mark, a dot for each
-        // place, then the alert in force or when the forecast was read.
+        // place, then the sky now and its next change ("Partly cloudy, rain
+        // at 3 PM": the owner's pick 2026-12-03, out of Now's strip so Now
+        // fits), or "updating" / "sample" before a forecast has come.
         let place = wx.place.as_bytes();
         self.press_under(f, Target::PlaceMenu);
         let room = self.live_room();
         let px = PLACE_BTN.x + rp_app::MARGIN + 14;
-        kit::fitted(f, px, LIVE_BASE, ui, DIM, place, room / 2);
+        kit::fitted(f, px, base, ui, DIM, place, room / 2);
         let mx = self.place_mark_x();
         for k in 0..4u16 {
             f.push(Cmd::Fill {
-                r: Rect::new(mx + k, LIVE_BASE - 9 + k, 8 - 2 * k, 1),
+                r: Rect::new(mx + k, base - 9 + k, 8 - 2 * k, 1),
                 color: DIM,
             });
         }
         self.decorate(f, Target::PlaceMenu);
         let mut x = mx + 22;
         for i in 0..self.wset.n_places.min(10) {
-            let r = Rect::new(x, LIVE_BASE - 10, 8, 8);
+            let r = Rect::new(x, base - 10, 8, 8);
             if i == self.wset.current {
                 f.push(Cmd::Fill { r, color: TEXT });
             } else {
@@ -849,6 +900,7 @@ impl Shell {
             x += 14;
         }
         if let Some((r, a)) = self.alert_chip() {
+            let r = Rect::new(r.x, r.y - lift, r.w, r.h);
             f.push(Cmd::Fill {
                 r,
                 color: ALERT_BACK,
@@ -858,28 +910,28 @@ impl Shell {
             f.text(r.x + 9, r.y + 18, ui, ALERT, b"!");
             f.text(r.x + 24, r.y + 17, label, ALERT, a.as_bytes());
             self.decorate(f, Target::Alert);
+        }
+        let line = if self.came_at.is_some() {
+            wx.summary(&self.region)
         } else {
-            // When the forecast was read (a clock time), or "sample".
-            let read = Line::new()
-                .push(b"updated ")
-                .push(self.read_at().as_bytes());
-            let end = rp_app::menu::MORE.x - 8;
-            let at = x + 6;
-            kit::fitted(
-                f,
-                at,
-                LIVE_BASE,
-                label,
-                DIM,
-                read.as_bytes(),
-                end.saturating_sub(at),
-            );
-        }
+            self.read_at()
+        };
+        let at = x + 6;
+        kit::fitted(
+            f,
+            at,
+            base,
+            ui,
+            DIM,
+            line.as_bytes(),
+            (rp_app::MARGIN + 448).saturating_sub(at),
+        );
         // The dots: lit while the menu is up or pressed.
-        if self.weather_menu || self.pressed == Some(Target::More) {
-            kit::key(f, &cx, rp_app::menu::MORE, kit::KeyState::On);
-        }
         let m = rp_app::menu::MORE;
+        let m = Rect::new(m.x, m.y - lift, m.w, m.h);
+        if self.weather_menu || self.pressed == Some(Target::More) {
+            kit::key(f, &cx, m, kit::KeyState::On);
+        }
         for k in 0..3u16 {
             f.push(Cmd::Fill {
                 r: Rect::new(m.x + m.w / 2 - 12 + k * 10, m.y + m.h / 2 - 2, 5, 5),
@@ -887,6 +939,9 @@ impl Shell {
             });
         }
         self.decorate(f, Target::More);
+        if lift > 0 {
+            f.clip(outer);
+        }
         // The page scrolls inside its own rectangle (an expanding hero card
         // may still reach above it).
         // On the planes Cascade is the video window's: screen 0's part of
@@ -896,6 +951,7 @@ impl Shell {
         } else {
             self.page_area()
         };
+        let page = Rect::new(page.x, page.y - lift, page.w, page.h);
         f.clip(Some(outer.map_or(page, |o| page.intersect(&o))));
         match (self.layer_tab(), self.tab) {
             // On the layer: only the scroll bar is screen 0's.
@@ -1100,10 +1156,8 @@ impl Shell {
         self.weather_card(f, px, py, drop);
         let live = self.smart_station();
 
-        // The summary strip.
-        let (sx, sy) = (16 + self.slide(1), self.sy(PANEL_Y + 214));
-        self.glass_at(f, sx, sy, 448, 40);
-        Self::text_at(f, sx + 16, sy + 27, ui, TEXT, wx.summary(rg).as_bytes());
+        // (The summary sentence is the band's live line: R469, the owner's
+        // pick 2026-12-03, so Now fits its page.)
 
         if let Some(n) = live {
             self.now_station_cards(f, &n);
