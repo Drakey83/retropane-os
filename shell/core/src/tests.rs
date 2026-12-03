@@ -91,6 +91,18 @@ pub(crate) fn shell(dev: bool) -> Shell {
     s
 }
 
+/// The right softkey: on Weather its Menu, then the menu's Settings row
+/// (R469: the band's menu, Settings after its actions, as every app's);
+/// elsewhere the softkey alone.
+pub(crate) fn soft_right(s: &mut Shell) -> Action {
+    let a = tap(s, SOFT_RIGHT);
+    if s.screen() == Screen::Weather && s.weather_menu {
+        let n = s.weather_actions().1;
+        return tap(s, rp_app::menu::Menu::row(n, n));
+    }
+    a
+}
+
 pub(crate) fn tap(s: &mut Shell, r: Rect) -> Action {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     s.input(Input::PenDown { x, y });
@@ -1034,7 +1046,7 @@ fn back_goes_up_a_screen_by_header_softkey_or_home() {
     assert!(s.wants(Ask::Forecast));
     // Menu, then Add a place, then back up one at a time.
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     tap_item(&mut s, Item::AddPlace);
     assert_eq!(s.screen(), Screen::AddPlace);
@@ -1047,7 +1059,7 @@ fn back_goes_up_a_screen_by_header_softkey_or_home() {
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather);
     // Home from anywhere.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     s.input(Input::Key(Key::Home));
     assert_eq!(s.screen(), Screen::Today);
 }
@@ -1077,7 +1089,7 @@ fn row_of(s: &Shell, it: Item) -> Target {
 #[test]
 fn settings_rows_change_what_every_screen_shows_and_are_kept() {
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     drawn(&mut s);
     // Units: the next region and its units, every number redrawn, kept.
     tap_item(&mut s, Item::Units);
@@ -1145,7 +1157,7 @@ fn type_keys(s: &mut Shell, text: &[u8]) {
 fn the_tempest_key_is_typed_masked_kept_and_never_drawn_in_full() {
     let key = b"0a1B2c3d-4e5f-6789-abcd-ef0123456789";
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::Station);
     tap_item(&mut s, Item::StationKind(0));
     assert_eq!(s.screen(), Screen::KeyEntry);
@@ -1160,7 +1172,7 @@ fn the_tempest_key_is_typed_masked_kept_and_never_drawn_in_full() {
     );
     assert!(shown.iter().any(|t| t.ends_with(b"6789")));
     // Done keeps it, connects the station and zeroes the typed copy.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherFrom);
     assert_eq!(s.wset.tempest_key.expose(), key);
     assert_eq!(s.wset.station, rp_weather::settings::Station::Tempest);
@@ -1188,7 +1200,7 @@ fn every_new_screen_fits_a_frame_and_the_d_pad_reaches_its_targets() {
         Screen::KeyEntry,
     ] {
         let mut s = weather(0);
-        tap(&mut s, SOFT_RIGHT);
+        soft_right(&mut s);
         s.open(screen);
         assert_eq!(s.screen(), screen);
         let f = drawn(&mut s);
@@ -1240,7 +1252,7 @@ fn the_dock_flow_loads_fetches_searches_adds_and_refreshes() {
     s.tick(s.now + 5 * 60_000);
     assert_eq!(s.read_at().as_bytes(), b"11:55 PM");
     // Add a place: typed, searched once typing pauses, a match tapped.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::AddPlace);
     type_keys(&mut s, b"Perryv");
     assert!(!s.wants(Ask::Find), "not while typing");
@@ -1543,7 +1555,7 @@ fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
     use rp_weather::settings::Appearance;
     // Look sheet item 8, B (the owner's pick, 2026-12-01).
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     assert_eq!(s.wset.appearance, Appearance::Auto);
     let words = |s: &mut Shell| texts(&drawn(s)).concat();
@@ -1600,7 +1612,7 @@ fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
     // Leaving the screen closes the sheet.
     tap_t(&mut s, Target::Look(0));
     tap_t(&mut s, Target::Back);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert!(!has(&words(&mut s), b"At set times"));
 }
 
@@ -1608,7 +1620,7 @@ fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
 fn autos_set_times_change_in_the_picker_and_a_draft_is_kept_only_by_done() {
     // R447, the owner's pick of look sheet item 11, A.
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     let words = |s: &mut Shell| texts(&drawn(s)).concat();
     let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
     let night = |s: &mut Shell, h: u8, m: u8| {
@@ -1908,7 +1920,11 @@ fn reveal_opens_from_the_card_and_cascade_grows_down_with_nothing_inside_moving(
     tap(&mut s, HERO);
     let (first, shift) = s.reveal().expect("revealing");
     assert_eq!(first, HERO, "it starts as the card");
-    assert_eq!(HERO.y + shift, 80, "the big panel read where the card was");
+    assert_eq!(
+        HERO.y + shift,
+        weather_app::PANEL_Y,
+        "the big panel read where the card was"
+    );
     assert_eq!(s.ease(0), 1024, "nothing inside counts up");
     let mut last = first;
     for k in 1..=20 {
@@ -2160,7 +2176,7 @@ fn a_long_swipe_moves_the_tab_line_one_tab_at_most() {
         })
         .expect("the tab line");
     let next = weather_app::tab_rect(2);
-    assert_eq!(line.x, next.x + 1, "{line:?}: on 10 Day, not past it");
+    assert_eq!(line.x, next.x + 12, "{line:?}: on 10 Day, not past it");
 }
 
 #[test]
@@ -2202,12 +2218,14 @@ fn a_connected_station_becomes_the_place_shown_and_home() {
     assert_eq!(s.wset.home, s.wset.current);
     assert_eq!(s.wx.place.as_str(), "Liberty Hill Station");
     assert!(s.wants(Ask::Forecast) && s.wants(Ask::Save));
-    // The Station button, then its screen: every instrument card drawn,
-    // within one frame.
+    // The band menu's Station row (R469: after Refresh and Places), then
+    // its screen: every instrument card drawn, within one frame.
     assert!(s.station.is_some());
     s.open_weather();
     s.settle();
-    tap(&mut s, weather_app::STATION_BTN);
+    tap(&mut s, rp_app::menu::MORE);
+    assert_eq!(s.weather_actions().1, 3, "Station among the actions");
+    tap(&mut s, rp_app::menu::Menu::row(3, 2));
     assert_eq!(s.screen(), Screen::Station);
     let f = drawn(&mut s);
     assert!(!f.overflowed());
@@ -2215,11 +2233,11 @@ fn a_connected_station_becomes_the_place_shown_and_home() {
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather);
     // Seattle can go: Manage places, Remove, tap it.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     s.open(Screen::WeatherSettings);
     tap_item(&mut s, Item::AllPlaces);
     assert_eq!(s.screen(), Screen::WeatherPlaces);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::Place(0));
     assert_eq!(s.wset.n_places, 1);
     assert_eq!(s.wset.place().name.as_str(), "Liberty Hill Station");
@@ -2550,7 +2568,7 @@ fn the_busiest_frame_leaves_a_quarter_of_the_frame_spare() {
         Screen::KeyEntry,
     ] {
         let mut s = weather(0);
-        tap(&mut s, SOFT_RIGHT);
+        soft_right(&mut s);
         s.open(screen);
         note(&drawn(&mut s), format!("{screen:?}"));
     }
@@ -2774,6 +2792,77 @@ fn the_real_radar_holds_its_newest_frame_until_all_thirteen_are_in() {
         texts(&f)
     );
     assert!(s.radar_step(t + 60_000), "the loop plays once all are in");
+}
+
+#[test]
+fn weathers_band_menu_is_every_apps_with_its_own_rows_and_closes_as_theirs() {
+    use rp_app::menu::{MORE, Menu};
+    // R469: Weather's band has the three dots where every app has them;
+    // their menu is the kit's sheet: Refresh, Places, then Settings and
+    // About (Station too once one answers).
+    let mut s = weather(0);
+    assert!(!s.weather_menu);
+    tap(&mut s, MORE);
+    assert!(s.weather_menu, "the dots open it");
+    assert_eq!(
+        s.page_layer(),
+        None,
+        "menus are drawn in 2D, the page off its layer"
+    );
+    let f = drawn(&mut s);
+    for w in [&b"Refresh"[..], b"Places", b"Settings", b"About"] {
+        assert!(
+            texts(&f).contains(&w.to_vec()),
+            "{:?}",
+            String::from_utf8_lossy(w)
+        );
+    }
+    assert_eq!(kit_clip(&f), None, "nothing cut");
+    // A tap off the sheet closes it and does nothing else (it lies over the
+    // page: a reading's chart must not open under it).
+    tap(&mut s, Rect::new(40, 500, 4, 4));
+    assert!(!s.weather_menu);
+    assert_eq!(s.screen(), Screen::Weather);
+    assert!(s.chart.is_none());
+    // The right softkey is Menu: the same sheet (Windows Mobile's job).
+    tap(&mut s, SOFT_RIGHT);
+    assert!(s.weather_menu, "Menu opens it");
+    let n = s.weather_actions().1;
+    assert_eq!(n, 2, "no station: Refresh and Places");
+    tap(&mut s, Menu::row(n, 1));
+    assert_eq!(s.screen(), Screen::WeatherPlaces, "Places");
+    s.go_back();
+    s.go_back();
+    assert_eq!(s.screen(), Screen::Weather);
+    tap(&mut s, MORE);
+    tap(&mut s, Menu::row(n, n + 1));
+    assert_eq!(s.screen(), Screen::WeatherAbout, "About");
+    let f = drawn(&mut s);
+    assert!(texts(&f).contains(&b"Weather icons by VClouds".to_vec()));
+    assert_eq!(kit_clip(&f), None, "About: nothing cut");
+    tap(&mut s, SOFT_LEFT);
+    assert_eq!(s.screen(), Screen::Weather, "Back from About");
+    // Refresh, its first row.
+    tap(&mut s, MORE);
+    tap(&mut s, Menu::row(n, 0));
+    assert!(!s.weather_menu && s.wants(Ask::Forecast), "Refresh");
+    // Another page or Home closes it.
+    tap(&mut s, MORE);
+    s.set_tab(1);
+    assert!(!s.weather_menu, "a page turn closes it");
+    tap(&mut s, MORE);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.weather_menu, "Home closes it");
+}
+
+/// The kit's clipped-text check on a shell frame (R469), as words.
+fn kit_clip(f: &Frame) -> Option<String> {
+    rp_app::kit::clipped_text(f).map(|(ink, within, t)| {
+        format!(
+            "{:?} at {ink:?} past {within:?}",
+            String::from_utf8_lossy(t)
+        )
+    })
 }
 
 #[test]
@@ -3094,7 +3183,7 @@ fn a_reading_opens_its_chart_the_marker_scrubs_and_the_sheet_closes() {
     // Up: the next reading round (temperature); the right softkey: 2 days.
     s.input(Input::Key(Key::Up));
     assert_eq!(s.chart.map(|c| c.reading), Some(chart::Reading::Temp));
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.chart.map(|c| c.span), Some(1));
     assert!(!drawn(&mut s).overflowed());
     // Close; then a tap above the sheet; then a pull down from its top.
@@ -3169,10 +3258,14 @@ fn reveal_starts_from_rest() {
     drawn(&mut s);
     tap(&mut s, HERO);
     let foot = |s: &Shell| s.reveal_window().map(|(r, _)| i32::from(r.y + r.h));
-    // It starts as Today's card, and reads the app in place throughout (a
-    // shift moved the app's wallpaper inside the window: the trace,
-    // 2026-11-01).
-    assert_eq!(s.reveal_window(), Some((HERO, 0)));
+    // It starts as Today's card, the app read so its big panel is where the
+    // card was (R469: the band put the panel 42 px under the card; the
+    // trace of 2026-11-01 saw such a shift move the app's wallpaper inside
+    // the window: R469's emulator Reveal check looks for it).
+    assert_eq!(
+        s.reveal_window(),
+        Some((HERO, weather_app::PANEL_Y - HERO.y))
+    );
     let start = foot(&s).expect("revealing");
     s.tick(1017);
     let one = foot(&s).expect("revealing");
@@ -3181,10 +3274,15 @@ fn reveal_starts_from_rest() {
     assert!(one - start <= 3 && two - start <= 8, "{start} {one} {two}");
     let mean = (i32::from(H) - start) * 17 / weather_app::ANIM_MS as i32;
     let mut last = start;
+    let mut glide = weather_app::PANEL_Y - HERO.y;
     for k in 1..32 {
         s.tick(1000 + k * 17);
         let Some(f) = foot(&s) else { break };
-        assert_eq!(s.reveal_window().map(|(_, shift)| shift), Some(0));
+        // The panel glides from the card's place to its own, only ever
+        // up, from rest as the window does.
+        let shift = s.reveal_window().map_or(0, |(_, shift)| shift);
+        assert!(shift <= glide, "refresh {k}: the glide went back");
+        glide = shift;
         assert!(
             f - last <= mean * 2,
             "refresh {k}: {last} to {f}, mean {mean}"
@@ -3416,8 +3514,9 @@ fn todays_card_and_the_now_panel_are_one_card() {
     let mut s = shell(false);
     s.set_station_from_tempest(storm);
     s.dirty(Rect::new(0, 0, W, H));
-    // The same place on the screen, not only the same offsets (the window
-    // reads the app in place: nothing may move in the first refresh).
+    // The same offsets; Reveal reads the app so the panel is where the card
+    // is (R469: the band put the panel under it), so nothing moves in the
+    // first refresh.
     assert_eq!(HERO, Rect::new(16, 80, 448, 206));
     let today = card_texts(&drawn(&mut s), 80);
     assert!(
@@ -3427,7 +3526,7 @@ fn todays_card_and_the_now_panel_are_one_card() {
     let mut s2 = weather(0);
     s2.set_station_from_tempest(storm);
     s2.dirty(Rect::new(0, 0, W, H));
-    let panel = card_texts(&drawn(&mut s2), 80);
+    let panel = card_texts(&drawn(&mut s2), weather_app::PANEL_Y);
     for t in &today {
         assert!(
             panel.contains(t),
@@ -4411,7 +4510,7 @@ fn data_that_shows_little_or_nowhere_marks_only_that() {
     );
 
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     s.frame(&mut f);
     let mut w = *s.forecast();
@@ -5661,7 +5760,7 @@ fn the_clock_row_switches_the_24_hour_clock_and_only_it() {
         minute: 5,
         ..Time::default()
     });
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     let before = (s.wset.region, s.wset.metric, s.region.temp);
     assert!(s.region.clock12);
@@ -5935,7 +6034,7 @@ fn a_refused_keep_is_said_on_the_form_and_in_the_log() {
     // A keep with no name: the form says so, the log says why, the
     // keyboard stays.
     let mut s = contacts_shell();
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     drawn(&mut s);
     let done = cap_rect(&s, keyboard::Cap::Done);
     tap(&mut s, done);
@@ -6172,7 +6271,7 @@ fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
     assert!(s.shade_open());
     assert!(has(&words(&mut s), b"AUTO IS OFF"));
     // A tap outside only closes it: nothing under it is tapped.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert!(!s.shade_open());
     assert_eq!(s.screen(), screen, "the softkey under the tap not pressed");
     // The D-pad: Left gives light, Enter closes.

@@ -259,6 +259,7 @@ impl Shell {
         }
         self.screen = s;
         self.place_menu = false;
+        self.weather_menu = false;
         self.look_sheet = false;
         self.time_pick = None;
         self.chart = None;
@@ -298,7 +299,7 @@ impl Shell {
                 self.open(Screen::WeatherSettings);
             }
             Screen::KeyEntry => self.open(Screen::WeatherFrom),
-            Screen::WeatherSettings | Screen::Station | Screen::Alert => {
+            Screen::WeatherSettings | Screen::Station | Screen::Alert | Screen::WeatherAbout => {
                 self.open_weather();
                 self.settle();
             }

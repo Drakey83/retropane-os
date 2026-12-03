@@ -80,6 +80,7 @@ impl Shell {
             if open {
                 self.set_menu(false);
                 self.place_menu = false;
+                self.weather_menu = false;
                 self.look_sheet = false;
                 self.time_pick = None;
                 self.set_focus(None);

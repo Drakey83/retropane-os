@@ -203,6 +203,12 @@ pub(crate) fn degrees(v: i32) -> Line {
 impl Shell {
     /// Wants `a` asked (once, however often wanted).
     pub(crate) fn want(&mut self, a: Ask) {
+        // The band's live line says "updating" while a first forecast is
+        // wanted (`read_at`): it changes with the want (R469, fix the class:
+        // a refresh from the band's menu marked only the page changed).
+        if a == Ask::Forecast && !self.wants(a) {
+            self.dirty(super::weather_app::HEAD);
+        }
         self.wants |= bit(a);
     }
 
@@ -532,6 +538,10 @@ impl Shell {
     /// again only if it still matters, by the next refresh or tap).
     pub fn net_answer(&mut self, ok: bool, body: &[u8]) {
         let Some(a) = self.asking.take() else { return };
+        if a == Ask::Forecast {
+            // Its answer ends "updating" either way (see `want`).
+            self.dirty(super::weather_app::HEAD);
+        }
         if a == Ask::Program {
             self.prog_held = None;
             self.program_net(ok, body);

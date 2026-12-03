@@ -464,6 +464,9 @@ pub enum Screen {
     Station,
     /// A weather alert in full.
     Alert,
+    /// About Weather: its version and credits (the band menu's last row,
+    /// as every app's).
+    WeatherAbout,
     /// An app program ([`rp_app::Program`]): the shell keeps the bars, the
     /// program draws its area (the owner, 2026-11-14: every app its own
     /// program).
@@ -484,6 +487,7 @@ impl Screen {
             Self::KeyEntry => "KeyEntry",
             Self::Station => "Station",
             Self::Alert => "Alert",
+            Self::WeatherAbout => "WeatherAbout",
             Self::Program => "Program",
         }
     }
@@ -611,6 +615,20 @@ pub struct Time {
     pub month: u8,
 }
 
+/// One of the Weather band menu's own actions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WeatherAct {
+    /// Read the forecast again.
+    Refresh,
+    /// The places list.
+    Places,
+    /// The station's instruments.
+    Station,
+}
+
+/// A Weather band menu row: its action, its word, the line under it.
+pub type WeatherRow = (WeatherAct, &'static [u8], &'static [u8]);
+
 /// Something that can be tapped or focused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
@@ -638,8 +656,11 @@ pub enum Target {
     Play,
     /// The radar's timeline (a tap picks the frame).
     Timeline,
-    /// The Weather header's Station button (a station connected).
-    Station,
+    /// The Weather band's three dots: its menu (R469, as every app's).
+    More,
+    /// A row of that menu ([`Shell::weather_actions`], then Settings and
+    /// About).
+    MoreItem(u8),
     /// The title bar's ok: back, as Windows Mobile's.
     Ok,
     /// The Weather header's place: its menu of places.
@@ -1109,6 +1130,8 @@ pub struct Shell {
     hour_pick: u8,
     /// The header's place menu is open.
     place_menu: bool,
+    /// The Weather band's menu (its three dots) is open.
+    weather_menu: bool,
     /// The weather alerts in force for the place shown.
     alerts: [rp_weather::alerts::Alert; rp_weather::alerts::ALERTS_MAX],
     n_alerts: u8,
@@ -1372,6 +1395,7 @@ macro_rules! shell_start {
             offline_told: false,
             hour_pick: 0,
             place_menu: false,
+            weather_menu: false,
             alerts: @each rp_weather::alerts::Alert::NONE,
             n_alerts: 0,
             graph: None,
@@ -1657,6 +1681,99 @@ impl Shell {
     }
 
     /// Where the header's alert chip is (after the place and its dots).
+    /// The live line's room: the band's width left of its dots.
+    pub(crate) fn live_room(&self) -> u16 {
+        rp_app::menu::MORE.x - 8 - (weather_app::PLACE_BTN.x + rp_app::MARGIN + 14)
+    }
+
+    /// Where the place menu's mark goes: after the place's name (cut to
+    /// half the live line).
+    pub(crate) fn place_mark_x(&self) -> u16 {
+        let name = self.fonts.ui.width(self.wx.place.as_bytes());
+        weather_app::PLACE_BTN.x + rp_app::MARGIN + 14 + name.min(self.live_room() / 2) + 6
+    }
+
+    /// The Weather band menu's own actions (then Settings and About, as
+    /// every app's, R412): Refresh, Places, and the station's instruments
+    /// once one answers. With how many there are.
+    #[must_use]
+    pub fn weather_actions(&self) -> ([WeatherRow; 3], u8) {
+        let acts = [
+            (
+                WeatherAct::Refresh,
+                &b"Refresh"[..],
+                &b"Read the forecast now"[..],
+            ),
+            (WeatherAct::Places, b"Places", b"Add, remove, choose"),
+            (
+                WeatherAct::Station,
+                b"Station",
+                b"Your station's instruments",
+            ),
+        ];
+        (acts, if self.station.is_some() { 3 } else { 2 })
+    }
+
+    /// The band's menu over the page: the kit's ([`rp_app::menu::Menu`]),
+    /// one glass panel under the dots, the actions, then Settings and
+    /// About after a divider; the row pressed or focused in the blue glow.
+    pub(crate) fn weather_menu_scene(&self, f: &mut Frame) {
+        use rp_app::kit;
+        use rp_app::menu::Menu;
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = self.program_ctx(&fonts, &look);
+        let (acts, n) = self.weather_actions();
+        kit::panel(f, &cx, Menu::sheet(n));
+        let tail = [
+            (&b"Settings"[..], &b"Weather's own page"[..]),
+            (b"About", b"Version, credits"),
+        ];
+        let rows = acts[..usize::from(n)]
+            .iter()
+            .map(|a| (a.1, a.2))
+            .chain(tail);
+        let lit = |k: u8| {
+            self.pressed == Some(Target::MoreItem(k)) || self.focus == Some(Target::MoreItem(k))
+        };
+        for (k, (word, note)) in rows.enumerate() {
+            let k = k as u8;
+            let r = Menu::row(n, k);
+            if lit(k) {
+                kit::key(f, &cx, r, kit::KeyState::On);
+            } else if k > 0 && !lit(k - 1) {
+                let (y, a) = if k == n {
+                    (r.y - 5, 0x70)
+                } else {
+                    (r.y - 2, 0x28)
+                };
+                f.push(Cmd::Fill {
+                    r: Rect::new(r.x + 10, y, r.w - 20, 1),
+                    color: kit::alpha(TEXT, a),
+                });
+            }
+            kit::text(f, r.x + 12, r.y + 21, cx.fonts.ui, TEXT, word);
+            kit::fitted(f, r.x + 12, r.y + 40, cx.fonts.label, DIM, note, r.w - 24);
+        }
+    }
+
+    /// About Weather: the kit's About page (as every app's), with the
+    /// credits Weather owes.
+    pub(crate) fn weather_about_scene(&self, f: &mut Frame) {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = self.program_ctx(&fonts, &look);
+        rp_app::menu::about(
+            f,
+            &cx,
+            b"Weather",
+            rp_app::kit::tint::WEATHER,
+            &[
+                b"Forecasts: Open-Meteo, the NWS",
+                b"Weather icons by VClouds",
+                b"Radar: RainViewer; maps: Natural Earth, Mapzen",
+            ],
+        );
+    }
+
     pub(crate) fn alert_rect(&self) -> Rect {
         self.alert_chip().map_or(Rect::new(0, 0, 0, 0), |(r, _)| r)
     }
@@ -1667,14 +1784,10 @@ impl Shell {
     pub(crate) fn alert_chip(&self) -> Option<(Rect, Line)> {
         let (ui, label) = (self.fonts.ui, self.fonts.label);
         let name = self.alert_name()?;
-        let mx = weather_app::PLACE_BTN.x + 14 + ui.width(self.wx.place.as_bytes());
-        let x = mx + 22 + 14 * u16::from(self.wset.n_places.min(10)) + 8;
-        let end = if self.station.is_some() {
-            weather_app::STATION_BTN.x
-        } else {
-            W - 12 - label.width(self.read_at().as_bytes())
-        }
-        .saturating_sub(8);
+        let _ = ui;
+        let x = self.place_mark_x() + 22 + 14 * u16::from(self.wset.n_places.min(10)) + 6;
+        // It ends before the band's dots (R469).
+        let end = rp_app::menu::MORE.x;
         let room = end.saturating_sub(x + 34);
         let mut n = name.len();
         while n > 0 && label.width(&name[..n]) > room {
@@ -1693,7 +1806,7 @@ impl Shell {
             (
                 Rect::new(
                     x,
-                    weather_app::HEAD.y + 5,
+                    weather_app::LIVE_BASE - 18,
                     label.width(text.as_bytes()) + 34,
                     24,
                 ),
@@ -1851,6 +1964,7 @@ impl Shell {
             Screen::KeyEntry => "Station key",
             Screen::Station => "Your station",
             Screen::Alert => "Weather alert",
+            Screen::WeatherAbout => "About Weather",
             Screen::Program => self.program.borrow().as_ref().map_or("", |p| p.title()),
         }
     }
@@ -2117,7 +2231,8 @@ impl Shell {
             Target::Tab(i) => weather_app::tab_rect(i),
             Target::Back | Target::Row(_) | Target::Cap(_) => self.settings_rect(t),
             Target::Play => weather_app::PLAY,
-            Target::Station => weather_app::STATION_BTN,
+            Target::More => rp_app::menu::MORE,
+            Target::MoreItem(k) => rp_app::menu::Menu::row(self.weather_actions().1, k),
             Target::Ok => OK_BOX,
             Target::PlaceMenu => weather_app::PLACE_BTN,
             Target::PlaceItem(i) => Self::place_item(i),
@@ -2162,9 +2277,11 @@ impl Shell {
             .chain((0..quick).map(Target::Quick))
             .chain((0..tabs).map(Target::Tab))
             .chain(
-                (self.screen == Screen::Weather && self.station.is_some())
-                    .then_some(Target::Station),
+                (0..self.weather_actions().1 + 2)
+                    .filter(|_| self.weather_menu && self.screen == Screen::Weather)
+                    .map(Target::MoreItem),
             )
+            .chain((self.screen == Screen::Weather).then_some(Target::More))
             .chain((self.screen == Screen::Weather).then_some(Target::PlaceMenu))
             .chain(
                 (self.screen == Screen::Weather && self.alert_name().is_some())
@@ -2454,13 +2571,18 @@ impl Shell {
             },
             Target::SoftRight => match self.screen {
                 Screen::Today => self.show_notice(not_yet(self.softkeys().1)),
-                Screen::Weather => self.open(Screen::WeatherSettings),
+                // Menu: the band's menu, as its dots (R469; Windows
+                // Mobile's right softkey job).
+                Screen::Weather => return self.activate(Target::More),
                 Screen::KeyEntry | Screen::AddPlace => self.field_done(),
                 Screen::WeatherPlaces => {
                     self.removing = !self.removing;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
-                Screen::WeatherSettings | Screen::WeatherFrom | Screen::Alert => {}
+                Screen::WeatherSettings
+                | Screen::WeatherFrom
+                | Screen::Alert
+                | Screen::WeatherAbout => {}
                 Screen::Station => self.refresh(),
                 Screen::Program => {
                     self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight));
@@ -2473,7 +2595,29 @@ impl Shell {
             Target::Agenda => self.show_notice(not_yet("Calendar")),
             Target::TasksLine if self.programs => return Action::OpenProgram(2),
             Target::TasksLine => self.show_notice(not_yet("Tasks")),
-            Target::Station => self.open(Screen::Station),
+            Target::More => {
+                self.weather_menu = !self.weather_menu;
+                self.place_menu = false;
+                if self.weather_menu && self.focus.is_some() {
+                    self.focus = Some(Target::MoreItem(0));
+                }
+                self.dirty(Rect::new(0, 0, W, H));
+            }
+            Target::MoreItem(k) => {
+                self.weather_menu = false;
+                self.dirty(Rect::new(0, 0, W, H));
+                if self.focus.is_some() {
+                    self.focus = Some(Target::More);
+                }
+                let (acts, n) = self.weather_actions();
+                match acts.get(usize::from(k)).filter(|_| k < n).map(|a| a.0) {
+                    Some(WeatherAct::Refresh) => self.refresh(),
+                    Some(WeatherAct::Places) => self.open(Screen::WeatherPlaces),
+                    Some(WeatherAct::Station) => self.open(Screen::Station),
+                    None if k == n => self.open(Screen::WeatherSettings),
+                    None => self.open(Screen::WeatherAbout),
+                }
+            }
             Target::Ok => self.go_back(),
             Target::PlaceMenu => {
                 self.place_menu = !self.place_menu;
@@ -2571,6 +2715,7 @@ impl Shell {
             self.typed_n = 0;
             self.screen = Screen::Today;
             self.place_menu = false;
+            self.weather_menu = false;
             self.chart = None;
             self.anim = None;
             self.pressed = None;
@@ -2632,7 +2777,7 @@ impl Shell {
             Screen::AddPlace => ("Cancel", "Add"),
             Screen::KeyEntry => ("Cancel", "Done"),
             Screen::Station => ("Back", "Refresh"),
-            Screen::Alert => ("Back", ""),
+            Screen::Alert | Screen::WeatherAbout => ("Back", ""),
             Screen::Program => self
                 .program
                 .borrow()
@@ -3674,6 +3819,18 @@ impl Shell {
                     self.gesture = Gesture::None;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
+                // The band's menu the same way, and the tap that closes it
+                // does nothing else (it lies over the page), as every app's.
+                let t = if self.weather_menu
+                    && !matches!(t, Some(Target::MoreItem(_) | Target::More))
+                {
+                    self.weather_menu = false;
+                    self.gesture = Gesture::None;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
                 // Auto's schedule sheet the same way, and the tap that
                 // closes it does nothing else (it lies over the rows).
                 let t = if self.look_sheet
@@ -4479,6 +4636,10 @@ impl Shell {
                     f.clip(None);
                     self.place_menu_scene(f);
                 }
+                if self.weather_menu {
+                    f.clip(None);
+                    self.weather_menu_scene(f);
+                }
             }
             Screen::WeatherSettings | Screen::WeatherPlaces | Screen::WeatherFrom => {
                 self.settings_scene(f);
@@ -4487,6 +4648,7 @@ impl Shell {
             Screen::KeyEntry => self.key_scene(f),
             Screen::Station => self.station_scene(f),
             Screen::Alert => self.alert_scene(f),
+            Screen::WeatherAbout => self.weather_about_scene(f),
             Screen::Program => self.program_scene(f),
         }
         if self.chart.is_some() {

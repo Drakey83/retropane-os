@@ -468,6 +468,12 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
     let now = shot(&mut shell, &mut gpu);
     shell.input(rp_shell::Input::PenDown { x: 400, y: 620 });
     shell.input(rp_shell::Input::PenUp { x: 400, y: 620 });
+    // Menu opens the band's menu (R469); its Settings row.
+    let n = shell.weather_actions().1;
+    let r = shell.rect_of(rp_shell::Target::MoreItem(n));
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    shell.input(rp_shell::Input::PenDown { x, y });
+    shell.input(rp_shell::Input::PenUp { x, y });
     shell.settle();
     let settings = shot(&mut shell, &mut gpu);
     [today, now, settings]

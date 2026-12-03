@@ -282,7 +282,7 @@ impl Shell {
     }
 
     /// What a program is given with a call (as every other call builds it).
-    fn program_ctx<'a>(
+    pub(crate) fn program_ctx<'a>(
         &'a self,
         fonts: &'a rp_app::Fonts,
         look: &'a rp_app::Look,

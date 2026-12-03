@@ -25,6 +25,12 @@ fn shots() -> Vec<Shot> {
     // The weather hero's middle (it opens the Weather app).
     let (hx, hy) = (240, 150);
     let tap = |x, y| vec![Input::PenDown { x, y }, Input::PenUp { x, y }];
+    // A tap on row `k` of Weather's band menu (three actions with the
+    // previews' station: Refresh, Places, Station; then Settings, About).
+    let more_row = |k: u8| {
+        let r = rp_app::menu::Menu::row(3, k);
+        tap(r.x + r.w / 2, r.y + r.h / 2)
+    };
     vec![
         Shot {
             name: "01-today",
@@ -86,9 +92,14 @@ fn shots() -> Vec<Shot> {
             steps: tap(sx, sy),
         },
         Shot {
-            name: "11-weather-settings",
-            what: "Start closed, Menu (right softkey): Weather settings (T1)",
+            name: "10b-weather-band-menu",
+            what: "Start closed, Menu (right softkey): the band's menu, as every app's (R469)",
             steps: [tap(sx, sy), tap(400, 620)].concat(),
+        },
+        Shot {
+            name: "11-weather-settings",
+            what: "The band menu's Settings: Weather settings (T1)",
+            steps: more_row(3),
         },
         Shot {
             name: "12-weather-units",
@@ -156,13 +167,21 @@ fn shots() -> Vec<Shot> {
         },
         Shot {
             name: "22-weather-alert",
-            what: "The header's alert tapped: the alert in full (the relay's canned NWS answer)",
-            steps: tap(220, 53),
+            what: "The band's alert tapped: the alert in full (the relay's canned NWS answer)",
+            steps: tap(220, rp_shell::weather_app::LIVE_BASE - 6),
         },
         Shot {
             name: "23-weather-station",
-            what: "Back, then the header's STATION: your station's screen (a canned Tempest reading)",
-            steps: [tap(80, 620), tap(326, 53)].concat(),
+            what: "Back, then the band menu's Station: your station's screen (a canned Tempest reading)",
+            steps: [
+                tap(80, 620),
+                tap(
+                    rp_app::menu::MORE.x + rp_app::menu::MORE.w / 2,
+                    rp_app::menu::MORE.y + rp_app::menu::MORE.h / 2,
+                ),
+                more_row(2),
+            ]
+            .concat(),
         },
         Shot {
             name: "24-station-chart-wind",

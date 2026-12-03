@@ -20,9 +20,13 @@ argued: [principles.md](principles.md), modelled in
 | Band | Where | What |
 |---|---|---|
 | Title bar | y 0-36 | Start (left, 104 px), the app's name, battery and clock (right). The shell's, never the app's |
-| Header | y 36-94 | A back chevron (64 px wide), the screen's name in spaced capitals; at most two controls on the right |
-| Content | y 98-594 | Panels on the wallpaper, 16 px side margins (448 px wide) |
-| Softkey bar | y 600-640 | Two softkeys, 160 px each: left is the way back or the quiet action, right is the screen's main action |
+| App band (R469) | y 36-112 (`kit::BAND_TOP`, `kit::TITLE_BAND`) | The app's or screen's name in 30 px beside its tint mark, one live line under it, the three dots at the right (`menu::MORE`) |
+| Content (R469) | y 120-550 (`kit::CONTENT`) | Panels on the wallpaper, 16 px side margins (448 px wide); nothing drawn past it |
+| Foot tabs (R469) | y 558-596 (`kit::FOOT`) | The app's views, when it has more than one (`kit::foot_tabs`) |
+| Softkey bar | y 600-640 | Two softkeys, 160 px each: left is the way back or the quiet action, right is the screen's main action (Menu opens the band's menu where an app has no other) |
+
+(A settings, editor or picker screen below an app's home keeps its own
+header row, a back chevron and the screen's name, as R412's Settings page.)
 
 - Keys keep their Windows Mobile jobs: Home goes to Today, the D-pad moves
   a focus ring, Enter acts, the title bar's ok and the left softkey go back.
@@ -392,12 +396,13 @@ the recommendations, "universal across all the apps". Survey and reasons:
 `xtask/src/menu_mockups.rs` (Windows Mobile's Menu softkey, Android's
 three dots, iOS's "...", Windows 11's See more).
 
-- **The three-dot key**: one kit glass key at the top right of every app
-  and every screen, `Rect(MARGIN + WIDE - 52, 44, 52, 40)` (where
-  Contacts' tools key is). Reached by the D-pad like any key.
-- **Its menu** drops under the key as a glass sheet of rows (a word and a
-  line under it): the screen's own actions first, then always
-  **Settings**, then **About**, last. The screen behind is dimmed; a tap
+- **The three dots**: at the right of every app's band, `menu::MORE`
+  (`Rect(MARGIN + WIDE - 52, BAND_TOP + 10, 52, 40)`); since R468 a glyph,
+  lit with the blue glow only while pressed or open. Reached by the D-pad
+  like any key.
+- **Its menu** hangs from the band as one glass panel of rows (a word and
+  a line under each, hairlines between): the screen's own actions first,
+  then always **Settings**, then **About**, last. No scrim (R468); a tap
   outside or Back closes it. The softkeys keep their Windows Mobile jobs.
 - Every app's old way in moves onto it: Contacts' bare dots, Notes' Menu
   softkey, Calendar's CALENDARS word; Tasks and Calculator get one.
@@ -409,9 +414,49 @@ three dots, iOS's "...", Windows 11's See more).
   stylus 1:1, flung and rubber-banded (the shell's motion.rs feel), moved
   on the 2700G with only the newly shown rows drawn.
 
+## One app frame (R469, the owner's yes 2026-12-03)
+
+The owner on the five apps with R468's menu: "it looks sloppy ... there are
+alot of clipping and there isnt a universal app design theme". Found: this
+page had asked since version 2 for every home to open with the large title
+band, and none did; each opened its own way, so the dots landed on
+different things; lists were pills in some apps and grouped in others;
+views were foot tabs in two, chips in one, none in two; homes packed past
+the foot tabs. The fix makes the frame the kit's, so an app can't drift:
+
+- **The band** (`kit::large_title` at `kit::BAND_TOP`): the name, one live
+  line that says what matters now ("4 to do · 1 late", "Seattle · updated
+  12:00 PM"), the three dots at its right. Title and line are cut to leave
+  the dots their room. Weather has it too (the shell draws it with the
+  same kit parts): its place menu is the live line's place.
+- **The menu** hangs from the band (`menu::Menu`): one glass panel of rows,
+  no scrim, the dots a glyph lit only while it is open (R468, the owner's
+  pick A). The screen's actions, then Settings, then About. A tap off it
+  closes it and does nothing else.
+- **The content** lies in `kit::CONTENT`. A long text is cut with "..", a
+  long list scrolls (whole rows while it is still, `List::shows`), a page
+  too tall for it scrolls; nothing reaches the tabs or the band.
+- **Lists are grouped cards** (`kit::group`, `group_row`, `row_words`): rows
+  in one glass card with hairlines, a title, a note under it and a value at
+  the right, each cut to its room.
+- **Views are foot tabs** (`kit::foot_tabs`): Tasks' Today and Lists,
+  Contacts' All and Favorites, Calculator's six modes, Weather's four
+  pages.
+- **The check**: `kit::clipped_text` reads each text's real glyph ink
+  against what holds it (its card, its clip, the content box, the tabs).
+  `cargo xtask ui-preview` prints every clipped text; the shell's and the
+  kit's tests fail on one. Rule 0: iOS and Android give each app a large
+  title and trust the designer; WM5 clipped nothing. Ours makes a cut word
+  a failed render, before the owner sees it.
+
+**Every new app follows this frame**: its home opens with the band, its
+menu is the band's, its views are foot tabs, its lists grouped cards.
+
 ## What an app must not do
 
 - Draw its own title bar, softkey bar or keyboard.
+- Open its home without the band, or draw anything past `kit::CONTENT`
+  (R469).
 - Add a colour, a font or a size that isn't on this page (add it here
   first, with its reason).
 - Ship with less than its plan: the rules gate's rule 6 holds each app's

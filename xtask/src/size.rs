@@ -668,9 +668,18 @@ pub const BUDGETS: &[Budget] = &[
     // ~2.4 KB), the staging (~1.5 KB), the run-log line). Tried first:
     // the CPU's store out of line, +4.6 KB worse, taken out; the sender
     // optimized for size, -100 B, kept. ~3.2 KB left for the next step.
+    // 960 -> 968 KiB on 2026-12-03 (Claude's call, the owner's delegation
+    // 2026-11-30): R469, Weather in the one app frame (the owner's yes
+    // 2026-12-03): the kit's band, its three-dot menu and About page drawn
+    // by the shell, the kit foot tabs (the old header, tab strip and
+    // Station button gone). 979,776 B before, 982,880 B the plain image
+    // and 984,444 B the replay-profile variant with it (+3.1 KB; the
+    // variant 1.4 KB over 960 KiB). The parts are the kit's, the same
+    // code the programs draw with (no copy of the menu's drawing). ~6.6 KB
+    // left for the next step.
     Budget {
         image: "rp-today",
-        max_load: 960 * 1024,
+        max_load: 968 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
