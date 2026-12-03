@@ -47,12 +47,30 @@ pub const SHELL_PIC_CLASSES: usize = 6;
 // (The app programs' are the kit's whole list.)
 const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len());
 
+/// The weather conditions a pack holds a picture of (`Shell::wanted`
+/// asks at most one picture a size of each).
+const CONDITIONS: u8 = 22;
+
 /// The picture store's classes (see above).
 pub const PIC_CLASSES: [(u16, u16, u8); 13] = [
+    // Each class holds the most its screens can ask for at once (R467:
+    // the hours' seventh condition took the hero's spare slot, the
+    // smallest free one that fit, and the sky test's big picture had none:
+    // gone on the X51v, run today-0012): the hero's two (the forecast's
+    // and the sky test's), every condition once for the hours and rows,
+    // the five forecast cards.
     (rp_shell::Size::Hero.side(), rp_shell::HERO_PIC_H, 2),
-    (rp_shell::Size::Mid.side(), rp_shell::Size::Mid.side(), 6),
+    (
+        rp_shell::Size::Mid.side(),
+        rp_shell::Size::Mid.side(),
+        CONDITIONS,
+    ),
     (rp_shell::Size::Card.side(), rp_shell::Size::Card.side(), 8),
-    (rp_shell::Size::Row.side(), rp_shell::Size::Row.side(), 16),
+    (
+        rp_shell::Size::Row.side(),
+        rp_shell::Size::Row.side(),
+        CONDITIONS,
+    ),
     (
         rp_shell::weather_app::GRAPH_PIC.0,
         rp_shell::weather_app::GRAPH_PIC.1,
@@ -1672,6 +1690,58 @@ mod tests {
 
     fn host_icons() -> rp_shell::Icons {
         host_icons_in().0
+    }
+
+    /// Every sky test's big picture is made in the image's own store
+    /// (`PIC_CLASSES`) at the pictures' real sizes, the sample forecast
+    /// shown (the owner on the X51v, 2026-12-02, run today-0012: the
+    /// sky test's hero icon gone). Pictures at real sizes: a smaller one
+    /// takes a larger free slot when its own class is full (`Pics::alloc`).
+    #[test]
+    fn every_sky_test_gets_its_big_picture_in_the_real_store() {
+        let pics: &'static Pics<'static> = Box::leak(Box::new(Pics::new(
+            Box::leak(vec![0; Pics::words(&PIC_CLASSES)].into_boxed_slice()),
+            &PIC_CLASSES,
+        )));
+        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+        let mut k = Keeper::new();
+        let at_size = |size: Size, _: usize, p: &Pics| {
+            let h = if size == Size::Hero {
+                rp_shell::HERO_PIC_H
+            } else {
+                size.side()
+            };
+            p.alloc(size.side(), h)
+        };
+        let mut settle = |shell: &mut rp_shell::Shell, k: &mut Keeper| {
+            let mut missing = Vec::new();
+            for _ in 0..200 {
+                match k.step(shell, pics, 0, at_size) {
+                    Kept::Idle => return missing,
+                    Kept::Missing(z, i) => missing.push((z, i)),
+                    _ => {}
+                }
+            }
+            panic!("the keeper never settled");
+        };
+        assert_eq!(
+            settle(&mut shell, &mut k),
+            vec![],
+            "the forecast's pictures"
+        );
+        for test in 1..6 {
+            shell.next_sky_test();
+            let missing = settle(&mut shell, &mut k);
+            let want = shell.wanted();
+            for hero in (0..22).filter(|&i| want.has(Size::Hero, i)) {
+                assert!(
+                    shell.pic(Size::Hero, hero).is_some(),
+                    "sky test {test}: no big picture for condition {hero}; missing {missing:?}; {} of {} slots used",
+                    pics.used(),
+                    pics.slots()
+                );
+            }
+        }
     }
 
     /// The Keeper makes what the screens show and nothing else, a picture

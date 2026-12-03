@@ -393,7 +393,7 @@ impl Shell {
     /// appreciate a way to test it"): each tap the next weather drawn over
     /// the real forecast's sky, then the forecast's again; its name in a
     /// notice.
-    pub(crate) fn next_sky_test(&mut self) {
+    pub fn next_sky_test(&mut self) {
         self.sky_test = (self.sky_test + 1) % SKY_TESTS.len() as u8;
         self.show_notice(SKY_TESTS[usize::from(self.sky_test)].0);
         self.dirty(AREA);

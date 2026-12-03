@@ -1294,6 +1294,9 @@ mod image {
     #[derive(Default)]
     struct Batch {
         made: u32,
+        /// Wanted pictures not made (the pack lacks them, or no slot):
+        /// said, not silent (R467).
+        missing: u32,
         passes: u32,
         us: u32,
         worst: (u32, u32),
@@ -3761,8 +3764,10 @@ mod image {
                         break;
                     }
                     made += 1;
-                    if matches!(k, rp_today::Kept::Made(..)) {
-                        batch.made += 1;
+                    match k {
+                        rp_today::Kept::Made(..) => batch.made += 1,
+                        rp_today::Kept::Missing(..) => batch.missing += 1,
+                        _ => {}
                     }
                 }
                 let spent = rt::ticks().wrapping_sub(t_pass) / 13 * 4;
@@ -3775,11 +3780,12 @@ mod image {
                     // The batch done (the store holds what the screens
                     // show): one line for it, not one a pass (a line a
                     // pass filled the 64 KiB log, emu-today 2026-10-31).
-                    if batch.made > 0 {
+                    if batch.made > 0 || batch.missing > 0 {
                         let _ = writeln!(
                             RunLog,
-                            "icons: {} pictures made in {} passes, {} us in all (slowest {} us: inflate {} us, shrink {} us; {} inflates so far; {} of {} slots){}",
+                            "icons: {} pictures made, {} missing (the pack lacks them, or no slot) in {} passes, {} us in all (slowest {} us: inflate {} us, shrink {} us; {} inflates so far; {} of {} slots){}",
                             batch.made,
+                            batch.missing,
                             batch.passes,
                             batch.us,
                             batch.worst.0 + batch.worst.1,
