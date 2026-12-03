@@ -955,6 +955,132 @@ fn base() -> Vec<Mock> {
             prepare: Box::new(|s| open(s, crate::menu_mockups::MenuSoftkey)),
         },
         Mock {
+            name: "r468-a-band-tasks-closed",
+            what: "The three-dot menu designed in (R468), A: the dots a glyph at the right of the app's title band, lit only while open; the menu one glass panel of rows hanging from the band (Tasks, closed)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Band,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: false,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-a-band-tasks-open",
+            what: "The three-dot menu designed in (R468), A: the dots a glyph at the right of the app's title band, lit only while open; the menu one glass panel of rows hanging from the band (Tasks, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Band,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-a-band-weather-open",
+            what: "The three-dot menu designed in (R468), A: the dots a glyph at the right of the app's title band, lit only while open; the menu one glass panel of rows hanging from the band (Weather, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Band,
+                        app: crate::menu_fit_mockups::App::Weather,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-b-bar-tasks-closed",
+            what: "The three-dot menu designed in (R468), B: the dots beside the app's name in the top bar, the app's own screen untouched; the menu drops from the bar (Tasks, closed)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Bar,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: false,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-b-bar-tasks-open",
+            what: "The three-dot menu designed in (R468), B: the dots beside the app's name in the top bar, the app's own screen untouched; the menu drops from the bar (Tasks, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Bar,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-b-bar-weather-open",
+            what: "The three-dot menu designed in (R468), B: the dots beside the app's name in the top bar, the app's own screen untouched; the menu drops from the bar (Weather, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Bar,
+                        app: crate::menu_fit_mockups::App::Weather,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-c-matched-tasks-closed",
+            what: "The three-dot menu designed in (R468), C: the key clear glass the height of the app's first row (search, place), the dots in the text colour; the menu hangs under it (Tasks, closed)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Matched,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: false,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-c-matched-tasks-open",
+            what: "The three-dot menu designed in (R468), C: the key clear glass the height of the app's first row (search, place), the dots in the text colour; the menu hangs under it (Tasks, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Matched,
+                        app: crate::menu_fit_mockups::App::Tasks,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
+            name: "r468-c-matched-weather-open",
+            what: "The three-dot menu designed in (R468), C: the key clear glass the height of the app's first row (search, place), the dots in the text colour; the menu hangs under it (Weather, open)",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::menu_fit_mockups::Fit {
+                        way: crate::menu_fit_mockups::Way::Matched,
+                        app: crate::menu_fit_mockups::App::Weather,
+                        open: true,
+                    },
+                )
+            }),
+        },
+        Mock {
             name: "r412-settings-page",
             what: "Every app's own Settings page, one layout: sections of rows, applied as changed (Contacts' shown)",
             prepare: Box::new(|s| open(s, crate::menu_mockups::AppSettings)),

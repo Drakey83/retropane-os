@@ -21,6 +21,7 @@ mod hl_mockups;
 mod hlprep;
 mod lookcheck;
 mod measure;
+mod menu_fit_mockups;
 mod menu_mockups;
 mod module;
 mod motion_cost;
