@@ -231,3 +231,12 @@ new backup branch `backup/main-2026-12-02` at e0eb16c9; `main` untouched.
 `cargo xtask ci` (this PC, Windows) passed clean on exactly e0eb16c9;
 checked with `git ls-remote origin` after the push. Branch pushes have no
 GitHub workflow run.
+
+**Push record (2026-12-02, after the owner's "Push it").** Both
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-02` moved e0eb16c9 ->
+5d7a5317 (9d753ca8 the last push's record, ea0156aa run E and the MTP
+finding, 6c3831c5 the DMA channel freed at every bus reset, 94b80558,
+0c99ae17 the FAT's merged writes, 5d7a5317 MTP's read-ahead and 64 KiB
+staging), fast-forwards, never forced; `main` untouched (de678cd5).
+`cargo xtask ci` (this PC, Windows) passed clean on exactly 5d7a5317;
+checked with `git ls-remote origin` after the push.
