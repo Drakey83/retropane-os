@@ -1713,7 +1713,7 @@ mod tests {
             };
             p.alloc(size.side(), h)
         };
-        let mut settle = |shell: &mut rp_shell::Shell, k: &mut Keeper| {
+        let settle = |shell: &mut rp_shell::Shell, k: &mut Keeper| {
             let mut missing = Vec::new();
             for _ in 0..200 {
                 match k.step(shell, pics, 0, at_size) {
