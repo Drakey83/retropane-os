@@ -245,6 +245,20 @@ pub enum Answer {
 }
 
 impl List {
+    /// Whether a row at `y` (on screen), `h` tall, is drawn in the list's
+    /// window `view`: wholly inside it while the list is still, any part
+    /// of it while it moves (R469, the owner 2026-12-03: "a lot of
+    /// clipping"; a row half under the window's edge showed as cut off).
+    #[must_use]
+    pub fn shows(&self, view: crate::Rect, y: i32, h: i32) -> bool {
+        let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
+        if self.scroll.moving() || self.scroll.held() {
+            y + h > top && y < bottom
+        } else {
+            y >= top && y + h <= bottom
+        }
+    }
+
     /// At the top, nothing to scroll yet.
     #[must_use]
     pub const fn new() -> Self {

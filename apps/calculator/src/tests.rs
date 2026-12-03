@@ -92,10 +92,13 @@ fn line_y(k: u16) -> u16 {
 const X: u16 = W - MARGIN - 40;
 
 #[test]
-fn the_tape_keeps_24_lines_and_shows_the_newest_three() {
+fn the_tape_keeps_24_lines_and_shows_the_newest() {
+    // R469: the display shows the newest line, the band's live line the
+    // one before it (the frame's content is 430 px; three lines left the
+    // keys 27 px tall).
     let c = with_tape(30);
     assert_eq!(c.n_tape, TAPE_MAX);
-    assert_eq!(shown(&c), ["28", "29", "30"]);
+    assert_eq!(shown(&c), ["30"]);
 }
 
 #[test]
@@ -110,7 +113,7 @@ fn a_drag_down_scrolls_back_and_stops_at_the_oldest() {
         },
         &cx,
     );
-    assert_eq!(shown(&c), ["6", "7", "8"]);
+    assert_eq!(shown(&c), ["8"]);
     // The drag ends without reusing the line it started on.
     let before = c.n;
     c.event(Event::PenUp { x: X, y: line_y(2) }, &cx);
@@ -118,12 +121,13 @@ fn a_drag_down_scrolls_back_and_stops_at_the_oldest() {
     // Far past the oldest: it stops there; and back up to the newest.
     c.event(Event::PenDown { x: X, y: TOP + 2 }, &cx);
     c.event(Event::PenMove { x: X, y: 600 }, &cx);
-    assert_eq!(shown(&c), ["1", "2", "3"]);
+    assert_eq!(shown(&c), ["1"]);
     c.event(Event::PenUp { x: X, y: 600 }, &cx);
-    c.event(Event::PenDown { x: X, y: line_y(2) }, &cx);
-    // Up 192 pixels: four lines newer (a drag moves as far as the stylus).
+    c.event(Event::PenDown { x: X, y: line_y(0) }, &cx);
+    // Up 140 pixels: three lines newer (a drag moves as far as the
+    // stylus).
     c.event(Event::PenMove { x: X, y: 0 }, &cx);
-    assert_eq!(shown(&c), ["5", "6", "7"]);
+    assert_eq!(shown(&c), ["4"]);
     c.event(Event::PenUp { x: X, y: 0 }, &cx);
     // A new answer brings it back to the newest.
     c.event(Event::PenDown { x: X, y: line_y(0) }, &cx);
@@ -137,18 +141,18 @@ fn a_drag_down_scrolls_back_and_stops_at_the_oldest() {
     c.event(Event::PenUp { x: X, y: line_y(1) }, &cx);
     c.push(b"5");
     c.press(b"=");
-    assert_eq!(shown(&c), ["9", "10", "5"]);
+    assert_eq!(shown(&c), ["5"]);
 }
 
 #[test]
 fn a_tap_reuses_a_line_and_a_hold_copies_it_without_reusing() {
     let cx = ctx();
     let mut c = with_tape(4);
-    // Scrolled back one (to the oldest): the lines are 1, 2, 3.
+    // Scrolled back one: the line shown is 3.
     c.back = 1;
-    c.event(Event::PenDown { x: X, y: line_y(1) }, &cx);
-    c.event(Event::PenUp { x: X, y: line_y(1) }, &cx);
-    assert_eq!(&c.expr[..c.n], b"2");
+    c.event(Event::PenDown { x: X, y: line_y(0) }, &cx);
+    c.event(Event::PenUp { x: X, y: line_y(0) }, &cx);
+    assert_eq!(&c.expr[..c.n], b"3");
     c.n = 0;
     // Held half a second: copied, marked, not typed.
     c.event(Event::PenDown { x: X, y: line_y(0) }, &cx);
@@ -160,8 +164,8 @@ fn a_tap_reuses_a_line_and_a_hold_copies_it_without_reusing() {
         "not before the hold is long enough"
     );
     c.event(Event::Tick, &cx);
-    assert_eq!(cx.clip.borrow().get(), b"1");
-    assert_eq!(c.copied.map(|(l, _)| l), Some(0));
+    assert_eq!(cx.clip.borrow().get(), b"3");
+    assert_eq!(c.copied.map(|(l, _)| l), Some(2));
     c.event(Event::PenUp { x: X, y: line_y(0) }, &cx);
     assert_eq!(c.n, 0, "a hold doesn't also type the answer");
     // The mark goes after about a second, and the ticks stop.
@@ -215,8 +219,8 @@ fn the_tape_draws_its_scroll_mark_only_when_it_scrolls() {
             .filter(|k| matches!(k, rp_app::Cmd::Fill { r, .. } if r.x == MARGIN + 132 && r.w == 4))
             .count()
     };
-    assert_eq!(fills(&mut with_tape(3)), 0);
-    assert_eq!(fills(&mut with_tape(5)), 2);
+    assert_eq!(fills(&mut with_tape(TAPE_SHOWN)), 0);
+    assert_eq!(fills(&mut with_tape(TAPE_SHOWN + 2)), 2);
 }
 
 /// The arrows that take the focus from `from` to `to` among `t` (breadth
@@ -306,13 +310,13 @@ fn the_dpad_steps_the_modes_types_on_the_keys_and_walks_the_tape() {
     // mode, and the reach of every target is checked by the class test.)
     let _ = (t, n);
     c.focus.set(c.tape_rect(0));
-    assert_eq!(shown(&c), ["4", "5", "6"]);
+    assert_eq!(shown(&c), ["6"]);
     c.event(Event::Key(Key::Up), &cx);
-    assert_eq!(shown(&c), ["3", "4", "5"]);
+    assert_eq!(shown(&c), ["5"]);
     assert_eq!(c.focus.point(), kit::Focus::at(c.tape_rect(0)));
     // The centre on a line reuses its answer, as a tap does.
     c.event(Event::Key(Key::Enter), &cx);
-    assert_eq!(&c.expr[..c.n], b"3");
+    assert_eq!(&c.expr[..c.n], b"5");
     // A tap takes over: no ring left behind.
     c.event(Event::PenDown { x: 5, y: 5 }, &cx);
     assert_eq!(c.focus.point(), None);
@@ -335,7 +339,7 @@ fn a_number_alone_is_shown_once_and_equals_adds_no_line() {
     // A sum on the answer is a sum again.
     c.push(b"+1");
     c.press(b"=");
-    assert_eq!(shown(&c), ["25", "26"]);
+    assert_eq!(shown(&c), ["26"]);
     // A negative number alone is still a number.
     let mut c = Calculator::new(Mode::Basic, 19_723);
     c.push(b"~7");

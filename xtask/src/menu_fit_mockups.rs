@@ -21,6 +21,7 @@
 //!   holds only the app's name).
 //! - **Windows 11**: "See more" is a plain glyph at the right of the
 //!   command bar, lit on hover.
+//!
 //! The common rule: the dots belong to the bar that names the screen, are
 //! drawn as a glyph, not a button, and their menu is one surface.
 //!
@@ -92,7 +93,7 @@ fn dots(f: &mut Frame, cx: &Ctx, r: Rect, on: bool) {
 
 /// The menu: one glass panel of rows under `top`, its right edge at
 /// `right`.
-fn menu(f: &mut Frame, cx: &Ctx, app: App, right: u16, top: u16) {
+pub(crate) fn menu(f: &mut Frame, cx: &Ctx, app: App, right: u16, top: u16) {
     let rows: &[(&[u8], &[u8])] = match app {
         App::Tasks => &[
             (b"Lists", b"make, rename, recolor"),

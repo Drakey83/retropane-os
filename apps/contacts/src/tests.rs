@@ -136,7 +136,10 @@ fn search_by_name_initials_digits_and_city() {
     let cx = ctx(pim);
     let mut c = Contacts::new();
     draw(&mut c, &cx);
-    assert_eq!(c.n_rows, 4);
+    // Four people; three rows whole above the foot tabs (R469: a row the
+    // window would cut waits for the list to move).
+    assert_eq!(c.total, 4);
+    assert_eq!(c.n_rows, 3);
     assert_eq!(search(&mut c, &cx, b"lisk"), 1);
     assert_eq!(search(&mut c, &cx, b"gh"), 1);
     // The digits of numbers kept as +1617...
@@ -153,7 +156,7 @@ fn the_letter_strip_starts_the_list_at_its_letter_and_a_row_opens_its_card() {
     let mut c = Contacts::new();
     draw(&mut c, &cx);
     // K is the 11th letter.
-    let y = STRIP.y + 10 * 18 + 4;
+    let y = STRIP.y + 10 * STRIP_STEP + 4;
     c.event(Event::PenDown { x: STRIP.x + 6, y }, &cx);
     assert_eq!(c.bubble, Some(b'K'));
     c.event(Event::PenUp { x: STRIP.x + 6, y }, &cx);
@@ -180,9 +183,17 @@ fn the_dpad_walks_the_people_and_its_centre_opens_one() {
     let mut c = Contacts::new();
     draw(&mut c, &cx);
     assert!(c.n_rows > 1);
-    assert_eq!(c.event(Event::Key(Key::Down), &cx), Reply::Redraw);
-    assert_eq!(c.event(Event::Key(Key::Down), &cx), Reply::Redraw);
+    // The band's dots, the search, then the first person (R469: the dots
+    // sit in the band above the search).
+    for _ in 0..3 {
+        assert_eq!(c.event(Event::Key(Key::Down), &cx), Reply::Redraw);
+    }
     draw(&mut c, &cx);
+    assert!(
+        c.rows_at[..c.n_rows]
+            .iter()
+            .any(|(r, _)| Some(*r) == c.focus.rect())
+    );
     assert_eq!(c.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
     assert!(matches!(c.view, View::Card(_)), "{:?}", c.view);
 }

@@ -178,6 +178,16 @@ fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.open_program(Box::leak(Box::new(c)));
 }
 
+/// R469's Weather in the shared frame, with the pictures the shell lends
+/// the real app (the big one, a row one).
+fn weather_frame(s: &mut rp_shell::Shell, menu: bool) {
+    s.give_pics(crate::emu::preview_pics());
+    forecast(s);
+    let mut c = crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Weather, menu);
+    c.sky = (s.hero_icon(3), [s.row_icon(3), None]);
+    s.open_program(Box::leak(Box::new(c)));
+}
+
 /// The sample people: first, last, company, mobile (E.164), favourite,
 /// and Grace's e-mail, work number and address.
 /// One sample person.
@@ -953,6 +963,46 @@ fn base() -> Vec<Mock> {
             name: "r412-menu-c-softkey",
             what: "Every app's menu, C: Windows Mobile's way, the right softkey is Menu in every app",
             prepare: Box::new(|s| open(s, crate::menu_mockups::MenuSoftkey)),
+        },
+        Mock {
+            name: "r469-frame-tasks",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Tasks)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Tasks, false))),
+        },
+        Mock {
+            name: "r469-frame-tasks-menu",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Tasks, menu up)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Tasks, true))),
+        },
+        Mock {
+            name: "r469-frame-contacts",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Contacts)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Contacts, false))),
+        },
+        Mock {
+            name: "r469-frame-notes",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Notes)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Notes, false))),
+        },
+        Mock {
+            name: "r469-frame-calendar",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Calendar)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Calendar, false))),
+        },
+        Mock {
+            name: "r469-frame-calculator",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Calculator)",
+            prepare: Box::new(|s| open(s, crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Calculator, false))),
+        },
+        Mock {
+            name: "r469-frame-weather",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Weather)",
+            prepare: Box::new(|s| weather_frame(s, false)),
+        },
+        Mock {
+            name: "r469-frame-weather-menu",
+            what: "One app frame for every app (R469): the band with the dots, one hero card, tiles or a strip, grouped lists, the foot tabs; nothing past its card (Weather, menu up)",
+            prepare: Box::new(|s| weather_frame(s, true)),
         },
         Mock {
             name: "r468-a-band-tasks-closed",

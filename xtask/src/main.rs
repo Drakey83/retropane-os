@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod adrs;
+mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;

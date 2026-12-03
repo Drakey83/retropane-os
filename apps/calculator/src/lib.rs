@@ -38,7 +38,18 @@ pub enum Mode {
     Dates,
 }
 
-const MODES: [&[u8]; 6] = [b"BASIC", b"SCI", b"UNITS", b"MONEY", b"TIP", b"DATES"];
+/// The modes' names in full (the band's line on an empty tape).
+const MODE_NAMES: [&[u8]; 6] = [
+    b"Basic",
+    b"Scientific",
+    b"Units",
+    b"Money, the ECB's rates",
+    b"Tip and split",
+    b"Dates",
+];
+/// The modes, as tabs along the foot (R469: every app's views are its foot
+/// tabs; they were chips under the title bar).
+const MODES: [&[u8]; 6] = [b"Basic", b"Sci", b"Units", b"Money", b"Tip", b"Dates"];
 const MODE_LIST: [Mode; 6] = [
     Mode::Basic,
     Mode::Scientific,
@@ -48,7 +59,7 @@ const MODE_LIST: [Mode; 6] = [
     Mode::Dates,
 ];
 /// The mode chips, left of the three-dot key (R412).
-const CHIPS: Rect = Rect::new(8, 42, W - 16 - 60, 30);
+const CHIPS: Rect = Rect::new(MARGIN, kit::FOOT.y + 2, WIDE, kit::FOOT.h - 2);
 
 /// Calculator's settings (R412's one page).
 const SETTINGS: [Setting; 1] = [Setting {
@@ -57,8 +68,8 @@ const SETTINGS: [Setting; 1] = [Setting {
     options: &[b"Basic", b"The mode last used"],
     tone: false,
 }];
-const TOP: u16 = 88;
-const BOTTOM: u16 = 596;
+const TOP: u16 = kit::CONTENT.y;
+const BOTTOM: u16 = kit::CONTENT.y + kit::CONTENT.h;
 
 /// A key: its face, what it types (or does), and its kind (0 digit, 1
 /// operator, 2 equals, 3 function).
@@ -202,7 +213,12 @@ const UNITS: [(&[u8], [Unit; 4]); 6] = [
 /// Tape lines kept (each about 70 bytes; three show, a drag scrolls).
 const TAPE_MAX: usize = 24;
 /// Tape lines shown at once.
-const TAPE_SHOWN: usize = 3;
+const TAPE_SHOWN: usize = 1;
+/// The modes' small pad's top (the tip's three rows above it).
+const PAD_TOP: u16 = TOP + 160 + 58 + 52 + 10;
+/// The display's glass under the tape: the sum's line and the answer's
+/// large digits with their tails (a comma's falls 15 px under its line).
+const GLASS: u16 = 104;
 /// A tape line's height.
 const TAPE_LINE: u16 = 46;
 /// A hold this many ticks (about 30 ms each: half a second) copies.
@@ -731,7 +747,7 @@ impl Calculator {
     }
 
     fn keypad_top(&self) -> u16 {
-        TOP + self.n_tape.min(3) as u16 * 46 + 102
+        TOP + self.n_tape.min(TAPE_SHOWN) as u16 * TAPE_LINE + GLASS + 6
     }
 
     fn key(f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], kind: u8) {
@@ -785,7 +801,12 @@ impl Calculator {
     }
 
     fn display_rect(&self) -> Rect {
-        Rect::new(MARGIN, TOP + self.n_tape.min(3) as u16 * 46 + 4, WIDE, 92)
+        Rect::new(
+            MARGIN,
+            TOP + self.n_tape.min(TAPE_SHOWN) as u16 * TAPE_LINE + 4,
+            WIDE,
+            GLASS - 4,
+        )
     }
 
     /// `b` (Dec::show's: `,` groups, `.` the decimal mark) in the region's
@@ -809,7 +830,7 @@ impl Calculator {
         // One glass display (design language version 3): the tape above
         // a hairline, the sum being typed and its answer below. The tape
         // floated on the backdrop before, and read as a different thing.
-        let glass = Rect::new(MARGIN, TOP, WIDE, shown as u16 * TAPE_LINE + 96);
+        let glass = Rect::new(MARGIN, TOP, WIDE, shown as u16 * TAPE_LINE + GLASS);
         kit::panel(f, cx, glass);
         if shown > 0 {
             f.push(rp_app::Cmd::Fill {
@@ -853,7 +874,7 @@ impl Calculator {
                 color: tint::CALCULATOR,
             });
         }
-        let d = Rect::new(MARGIN, y + 4, WIDE, 92);
+        let d = Rect::new(MARGIN, y + 4, WIDE, GLASS - 4);
         let mut marks = [0u8; 16];
         let mut mn = 0;
         for (on, word) in [
@@ -1002,6 +1023,7 @@ impl Calculator {
     }
 
     /// A small number pad under the modes' rows: the key at (row, column).
+    /// Its top: under the tip's rows (TOP + 160 + 58 + 52, R469).
     const PAD: [[&'static [u8]; 4]; 3] = [
         [b"7", b"8", b"9", b"DEL"],
         [b"4", b"5", b"6", b"."],
@@ -1009,7 +1031,7 @@ impl Calculator {
     ];
 
     fn pad_rect(r: usize, c: usize) -> Rect {
-        let top = 420;
+        let top = PAD_TOP;
         let kh = (BOTTOM - top) / 3 - 4;
         Rect::new(MARGIN + c as u16 * 113, top + r as u16 * (kh + 4), 108, kh)
     }
@@ -1231,9 +1253,20 @@ impl Calculator {
             .and_then(|t| t.over(Dec::whole(100)));
         let total = tip.and_then(|t| t.plus(b));
         let each = total.and_then(|t| t.over(Dec::whole(i64::from(self.people.max(1)))));
-        let mut y = TOP + 160;
-        for (name, v) in [(&b"TIP"[..], tip), (b"TOTAL", total), (b"EACH", each)] {
-            let r = Rect::new(MARGIN, y, WIDE, 52);
+        // The tip and the total side by side, each person's share under
+        // them (R469: the three in a column ran under the pad in the
+        // frame's content).
+        let half = WIDE / 2 - 4;
+        let y = TOP + 160;
+        for (k, (name, v)) in [(&b"TIP"[..], tip), (b"TOTAL", total), (b"EACH", each)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = match k {
+                0 => Rect::new(MARGIN, y, half, 52),
+                1 => Rect::new(MARGIN + half + 8, y, half, 52),
+                _ => Rect::new(MARGIN, y + 58, WIDE, 52),
+            };
             kit::tinted(
                 f,
                 cx,
@@ -1246,7 +1279,6 @@ impl Calculator {
             // Money to the cent.
             let n = v.ok().map_or(0, |d| cents(d, &mut out));
             kit::right(f, r.right() - 14, r.y + 44, cx.fonts.num, TEXT, &out[..n]);
-            y += 56;
         }
         self.pad(f, cx);
     }
@@ -1445,7 +1477,35 @@ impl Program for Calculator {
             None => {}
         }
         let chosen = MODE_LIST.iter().position(|&m| m == self.mode).unwrap_or(0);
-        kit::chips(f, cx, CHIPS, &MODES, chosen, tint::CALCULATOR);
+        // The band (R469): the name; its live line the tape's line before
+        // the one the display shows (two of the tape in sight), else the
+        // mode.
+        let mut live = [0u8; 64];
+        let mut ln = 0;
+        let (first, _) = self.tape_window();
+        if matches!(self.mode, Mode::Basic | Mode::Scientific) && first > 0 {
+            let (sum, ans) = &self.tape[first - 1];
+            for &c in sum.get().iter().chain(b" = ").chain(ans.get()) {
+                if ln < live.len() {
+                    live[ln] = c;
+                    ln += 1;
+                }
+            }
+        } else {
+            for &c in MODE_NAMES[chosen] {
+                live[ln] = c;
+                ln += 1;
+            }
+        }
+        kit::large_title(
+            f,
+            cx,
+            kit::BAND_TOP,
+            b"Calculator",
+            &live[..ln],
+            tint::CALCULATOR,
+        );
+        kit::foot_tabs(f, cx, &MODES, chosen, tint::CALCULATOR);
         match self.mode {
             Mode::Basic | Mode::Scientific => {
                 self.display(f, cx);

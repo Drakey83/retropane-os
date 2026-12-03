@@ -19,21 +19,26 @@
 //! chevron, each change applied as it is made (no Save).
 
 use crate::kit::{self, DIM, KeyState, TEXT};
-use crate::{Cmd, Ctx, Event, Frame, Key, MARGIN, Rect, W, WIDE};
+use crate::{Cmd, Ctx, Event, Frame, Key, MARGIN, Rect, WIDE};
 
 /// The three-dot key: the same place in every app and screen.
-pub const MORE: Rect = Rect::new(MARGIN + WIDE - 52, 44, 52, 40);
+pub const MORE: Rect = Rect::new(MARGIN + WIDE - 52, kit::BAND_TOP + 10, 52, 40);
 
 /// A screen's actions at most (Settings and About come after them).
 pub const ACTIONS: usize = 6;
 
-/// The sheet's rows' height and step.
+/// The Settings page's rows' height and step.
 const ROW_H: u16 = 50;
 const STEP: u16 = 56;
-/// The sheet: under the key, its right edge the key's.
-const SHEET_W: u16 = 344;
+/// The menu's rows (list rows parted by hairlines, R468) and the gap
+/// before Settings.
+const MENU_ROW: u16 = 52;
+const MENU_GAP: u16 = 6;
+/// The menu: one glass panel hanging under the key, its right edge the
+/// key's.
+const SHEET_W: u16 = 300;
 const SHEET_X: u16 = MARGIN + WIDE - SHEET_W;
-const SHEET_Y: u16 = MORE.y + MORE.h + 6;
+const SHEET_Y: u16 = kit::BAND_TOP + kit::TITLE_BAND + 2;
 
 /// One of a screen's actions: its word and the line under it.
 #[derive(Clone, Copy, Debug)]
@@ -123,12 +128,16 @@ impl Menu {
     /// before Settings).
     #[must_use]
     pub const fn row(actions: u8, k: u8) -> Rect {
-        let gap = if k >= actions && actions > 0 { 8 } else { 0 };
+        let gap = if k >= actions && actions > 0 {
+            MENU_GAP
+        } else {
+            0
+        };
         Rect::new(
-            SHEET_X + 8,
-            SHEET_Y + 8 + k as u16 * STEP + gap,
-            SHEET_W - 16,
-            ROW_H,
+            SHEET_X + 6,
+            SHEET_Y + 4 + k as u16 * MENU_ROW + gap,
+            SHEET_W - 12,
+            MENU_ROW - 4,
         )
     }
 
@@ -136,48 +145,42 @@ impl Menu {
     #[must_use]
     pub const fn sheet(actions: u8) -> Rect {
         let rows = actions as u16 + 2;
-        let gap = if actions > 0 { 8 } else { 0 };
-        Rect::new(SHEET_X, SHEET_Y, SHEET_W, 16 + rows * STEP - 6 + gap)
+        let gap = if actions > 0 { MENU_GAP } else { 0 };
+        Rect::new(SHEET_X, SHEET_Y, SHEET_W, 8 + rows * MENU_ROW + gap)
     }
 
-    /// The three-dot key, drawn where every app has it (lit while the
-    /// sheet is up).
+    /// The three-dot key, where every app has it: a glyph that belongs to
+    /// the app's top (its card, row or band), lit with the blue glow only
+    /// while pressed or open (R468, the owner's pick A 2026-12-03: the
+    /// gel key always drawn looked laid on the apps).
     pub fn key(&self, f: &mut Frame, cx: &Ctx) {
-        kit::key(
-            f,
-            cx,
-            MORE,
-            if self.open {
-                KeyState::On
-            } else {
-                KeyState::Rest
-            },
-        );
+        if self.open || self.down {
+            kit::key(f, cx, MORE, KeyState::On);
+        }
+        let x0 = MORE.x + MORE.w / 2 - 12;
+        let y0 = MORE.y + MORE.h / 2 - 2;
         for k in 0..3u16 {
             f.push(Cmd::Fill {
-                r: Rect::new(MORE.x + 16 + k * 8, MORE.y + 18, 4, 4),
+                r: Rect::new(x0 + k * 10, y0, 5, 5),
                 color: TEXT,
             });
         }
     }
 
-    /// The sheet over the screen, when up: the screen dimmed under the
-    /// key, `actions` then Settings and About. `app` names the Settings
-    /// row's note ("Contacts' own page"). Drawn last, over everything.
+    /// The menu over the screen, when up: one glass panel of rows under
+    /// the key (the screen left as it is: no scrim, as Android's and iOS's
+    /// menus), `actions` then Settings and About after a divider, the
+    /// chosen row in the blue glow. `app` names the Settings row's note
+    /// ("Contacts' own page"). Drawn last, over everything.
     pub fn draw(&mut self, f: &mut Frame, cx: &Ctx, actions: &[Action], app: &[u8]) {
         let n = actions.len().min(ACTIONS) as u8;
         self.actions = n;
         if !self.open {
             return;
         }
-        let dim = kit::alpha(0xFF00_0000, 0x90);
-        f.push(Cmd::HGradient {
-            r: Rect::new(0, MORE.y + MORE.h + 2, W, 600 - (MORE.y + MORE.h + 2)),
-            left: dim,
-            right: dim,
-        });
         self.key(f, cx);
-        kit::panel(f, cx, Self::sheet(n));
+        let sheet = Self::sheet(n);
+        kit::panel(f, cx, sheet);
         let mut note = [0u8; 40];
         let mut nn = 0;
         for &c in app.iter().chain(b"'s own page") {
@@ -198,25 +201,27 @@ impl Menu {
         ];
         for (k, a) in actions[..usize::from(n)].iter().chain(&tail).enumerate() {
             let k = k as u8;
-            if k == n && n > 0 {
-                let r = Self::row(n, k);
+            let r = Self::row(n, k);
+            if k == self.chosen {
+                kit::key(f, cx, r, KeyState::On);
+            } else if k > 0 && k != self.chosen + 1 {
+                // A hairline between rows; the divider before Settings
+                // stronger.
+                let (y, a) = if k == n && n > 0 {
+                    (r.y - MENU_GAP / 2 - 2, 0x70)
+                } else {
+                    (r.y - 2, 0x28)
+                };
                 f.push(Cmd::Fill {
-                    r: Rect::new(r.x + 6, r.y - 7, r.w - 12, 1),
-                    color: kit::alpha(TEXT, 0x50),
+                    r: Rect::new(r.x + 10, y, r.w - 20, 1),
+                    color: kit::alpha(TEXT, a),
                 });
             }
-            let r = Self::row(n, k);
-            let state = if k == self.chosen {
-                KeyState::On
-            } else {
-                KeyState::Rest
-            };
-            kit::key(f, cx, r, state);
             if a.note.is_empty() {
-                kit::text(f, r.x + 14, r.y + 32, cx.fonts.ui, TEXT, a.word);
+                kit::text(f, r.x + 12, r.y + 30, cx.fonts.ui, TEXT, a.word);
             } else {
-                kit::text(f, r.x + 14, r.y + 22, cx.fonts.ui, TEXT, a.word);
-                kit::fitted(f, r.x + 14, r.y + 42, cx.fonts.label, DIM, a.note, r.w - 28);
+                kit::text(f, r.x + 12, r.y + 21, cx.fonts.ui, TEXT, a.word);
+                kit::fitted(f, r.x + 12, r.y + 40, cx.fonts.label, DIM, a.note, r.w - 24);
             }
         }
     }

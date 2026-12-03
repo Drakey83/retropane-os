@@ -307,7 +307,7 @@ fn the_home_counts_the_day_and_everything_on_it_answers_the_stylus() {
     assert_eq!(t.counts(19_723).0, 1);
     // The hero opens Today; so does the D-pad's centre.
     assert!(t.hits.find(Hit::List(None)).is_some());
-    t.event(Event::PenUp { x: 300, y: 100 }, &cx);
+    t.event(Event::PenUp { x: 300, y: 170 }, &cx);
     assert_eq!(t.view, View::List(None));
     t.show(View::Home);
     assert_eq!(t.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
@@ -531,22 +531,11 @@ fn search_finds_tasks_of_every_list_and_the_done_ones() {
     let cx = ctx(pim);
     let mut t = opened(19_723);
     draw(&mut t, &cx);
-    // The home's SEARCH key (in the D-pad's reach, as every target).
-    assert!(t.hits.rects().any(|r| r == FIND_KEY));
-    t.event(
-        Event::PenDown {
-            x: FIND_KEY.x + 9,
-            y: FIND_KEY.y + 9,
-        },
-        &cx,
-    );
-    t.event(
-        Event::PenUp {
-            x: FIND_KEY.x + 9,
-            y: FIND_KEY.y + 9,
-        },
-        &cx,
-    );
+    // Search across every list: the menu's Find (R469: the home's
+    // SEARCH key went into the menu, which had it already).
+    tap(&mut t, &cx, menu::MORE);
+    draw(&mut t, &cx);
+    tap(&mut t, &cx, menu::Menu::row(2, 1));
     assert!(t.find && t.keyboard().is_some());
     draw(&mut t, &cx);
     assert_eq!(t.n_rows, 4, "nothing typed: every task");
@@ -630,9 +619,11 @@ fn lists_are_made_renamed_recoloured_and_deleted_by_the_user() {
     draw(&mut t, &cx);
     let before = t.n_lists;
     assert!(lists_kept(pim).is_empty());
-    // The home's EDIT key: the lists' screen (in the D-pad's reach).
-    assert!(t.hits.rects().any(|r| r == LISTS_KEY));
-    tap(&mut t, &cx, LISTS_KEY);
+    // The Lists tab along the foot: the lists' screen (R469; in the
+    // D-pad's reach).
+    let lists_tab = kit::foot_tab(TABS.len(), 1);
+    assert!(t.hits.rects().any(|r| r == lists_tab));
+    tap(&mut t, &cx, lists_tab);
     assert_eq!(t.view, View::Lists);
     draw(&mut t, &cx);
     assert_eq!(t.n_keys, before * 4);
@@ -698,7 +689,7 @@ fn lists_are_made_renamed_recoloured_and_deleted_by_the_user() {
     t.event(Event::Key(Key::SoftLeft), &cx);
     t.event(Event::Key(Key::SoftLeft), &cx);
     draw(&mut t, &cx);
-    tap(&mut t, &cx, LISTS_KEY);
+    tap(&mut t, &cx, kit::foot_tab(TABS.len(), 1));
     draw(&mut t, &cx);
     let r = key(&t, garden, 3);
     tap(&mut t, &cx, r);

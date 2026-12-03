@@ -220,18 +220,24 @@ impl Detail {
 /// The card's lines at most.
 const DETAILS: usize = 20;
 
-/// The list's search field and letter strip.
-/// The search field, the home's first line (design-language.md version
-/// 3: people first; the count is its hint, no title band above it).
-const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE - 60, 40);
-/// The list's window under the search, left of the letter strip (R414).
+/// The search field, the content's first line under the band (R469: every
+/// app screen opens with the band; people first under it, the count its
+/// hint), left of the letter strip.
+const SEARCH: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE - 30, 44);
+/// The list's window under the search, left of the letter strip (R414),
+/// ending where the content does (above the foot tabs).
 const LIST_VIEW: Rect = Rect::new(
     0,
-    SEARCH.y + SEARCH.h + 6,
+    SEARCH.y + SEARCH.h + 8,
     W - MARGIN - 26,
-    596 - (SEARCH.y + SEARCH.h + 6),
+    kit::CONTENT.y + kit::CONTENT.h - (SEARCH.y + SEARCH.h + 8),
 );
-const STRIP: Rect = Rect::new(W - MARGIN - 22, 120, 26, 470);
+/// A letter's height on the strip: the 26 down the content's height.
+const STRIP_STEP: u16 = kit::CONTENT.h / 26;
+/// The letter strip, the content's height at the right.
+const STRIP: Rect = Rect::new(W - MARGIN - 22, kit::CONTENT.y, 26, 26 * STRIP_STEP);
+/// The views along the foot (R469): everyone, the favourites.
+const TABS: [&[u8]; 2] = [b"All", b"Favorites"];
 
 /// Whether `hay` holds `needle`, ignoring case.
 fn holds(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -399,6 +405,11 @@ pub struct Contacts {
     /// the rows on screen with the people they open.
     query: [u8; 32],
     query_n: usize,
+    /// The Favorites tab: the list holds the favourites alone (R469).
+    only_favourites: bool,
+    /// The D-pad moved the list: the focus goes to the row that came in
+    /// at its bottom (`true`) or top, once it is drawn.
+    focus_edge: Option<bool>,
     searching: bool,
     jump: Option<u8>,
     bubble: Option<u8>,
@@ -519,6 +530,8 @@ macro_rules! contacts_start {
             names: [Text::EMPTY; 3],
             query: [0; 32],
             query_n: 0,
+            only_favourites: false,
+            focus_edge: None,
             searching: false,
             jump: None,
             bubble: None,
@@ -1501,7 +1514,10 @@ impl Contacts {
                 .copied()
                 .unwrap_or(b'#')
                 .to_ascii_uppercase();
-            if (q.is_empty() || matches(&p, q)) && self.jump.is_none_or(|j| initial >= j) {
+            if (q.is_empty() || matches(&p, q))
+                && self.jump.is_none_or(|j| initial >= j)
+                && (!self.only_favourites || p.favourite)
+            {
                 idx[n] = i;
                 n += 1;
             }
@@ -1528,7 +1544,60 @@ impl Contacts {
             s[k] = c;
             k += 1;
         }
-        // Search, its hint the count; the tools' key beside it.
+        // The band (R469): the name, the count and the favourites, the
+        // menu's dots at its right.
+        let favs = self.people.iter().flatten().filter(|p| p.favourite).count();
+        let mut live = [0u8; 40];
+        let mut ln = 0;
+        for &c in s[..k].iter() {
+            live[ln] = c;
+            ln += 1;
+        }
+        if favs > 0 && !self.only_favourites {
+            for &c in b" \x80 " {
+                live[ln] = c;
+                ln += 1;
+            }
+            let mut d = [0u8; 4];
+            let mut dn = d.len();
+            let mut v = favs;
+            loop {
+                dn -= 1;
+                d[dn] = b'0' + (v % 10) as u8;
+                v /= 10;
+                if v == 0 {
+                    break;
+                }
+            }
+            for &c in d[dn..].iter().chain(if favs == 1 {
+                &b" favorite"[..]
+            } else {
+                &b" favorites"[..]
+            }) {
+                live[ln] = c;
+                ln += 1;
+            }
+        }
+        kit::large_title(
+            f,
+            cx,
+            kit::BAND_TOP,
+            if self.only_favourites {
+                b"Favorites"
+            } else {
+                b"Contacts"
+            },
+            &live[..ln],
+            tint::CONTACTS,
+        );
+        kit::foot_tabs(
+            f,
+            cx,
+            &TABS,
+            usize::from(self.only_favourites),
+            tint::CONTACTS,
+        );
+        // Search, its hint the count.
         let field = SEARCH;
         kit::panel(f, cx, field);
         self.tools_key(f, cx);
@@ -1557,12 +1626,16 @@ impl Contacts {
         let top = i32::from(view.y);
         let bottom = i32::from(view.y + view.h);
         let mut y = top - self.rows_scroll.offset();
-        let vis = |y: i32, h: i32| y + h > top && y < bottom;
+        // Still, only whole rows are drawn (R469): a row half under the
+        // window's edge shows only while the list moves.
+        let still = !self.rows_scroll.moving() && !self.rows_scroll.scroll.held();
+        let scroll = self.rows_scroll;
+        let vis = |y: i32, h: i32| scroll.shows(view, y, h);
         let outer = self.rows_scroll.window(f, Rect::new(0, view.y, W, view.h));
         let searching = !q.is_empty() || self.jump.is_some();
         // The favourites grid: large discs with initials, three across
         // (not while searching: the matches come first).
-        if !searching {
+        if !searching && !self.only_favourites {
             if vis(y, 22) && y >= 0 {
                 kit::section(f, cx, y as u16, b"FAVORITES", tint::CONTACTS);
             }
@@ -1628,7 +1701,23 @@ impl Contacts {
             }
             y += 22;
             let h = group as i32 * 54;
-            if vis(y, h) {
+            if still {
+                // The card round its whole rows shown.
+                let shown = (0..group as i32).filter(|&k| vis(y + k * 54, 54));
+                let (a, b) = shown.fold((i32::MAX, -1), |(a, b), k| (a.min(k), b.max(k)));
+                if b >= a {
+                    kit::panel(
+                        f,
+                        cx,
+                        Rect::new(
+                            MARGIN,
+                            (y + a * 54) as u16,
+                            WIDE - 24,
+                            ((b - a + 1) * 54) as u16,
+                        ),
+                    );
+                }
+            } else if y + h > top && y < bottom {
                 // The card from the window's top at most (its rows past
                 // the top are not drawn).
                 let cy = y.max(top - 8);
@@ -1644,7 +1733,7 @@ impl Contacts {
                     continue;
                 };
                 let r = Rect::new(MARGIN, ry as u16, WIDE - 24, 54);
-                if k > 0 {
+                if k > 0 && vis(ry - 54, 54) {
                     f.push(rp_app::Cmd::Fill {
                         r: Rect::new(r.x + 62, r.y, r.w - 76, 1),
                         color: kit::alpha(TEXT, 0x28),
@@ -1698,6 +1787,17 @@ impl Contacts {
             );
         }
         f.push(rp_app::Cmd::Clip { r: outer });
+        if let Some(down) = self.focus_edge.take() {
+            let rows = self.rows_at[..self.n_rows].iter().map(|r| r.0);
+            let edge = if down {
+                rows.max_by_key(|r| r.y)
+            } else {
+                rows.min_by_key(|r| r.y)
+            };
+            if let Some(r) = edge {
+                self.focus.set(r);
+            }
+        }
         // The content's length: how far it scrolls (a little room under the
         // last card).
         let content =
@@ -1715,7 +1815,7 @@ impl Contacts {
             kit::centred(
                 f,
                 Rect::new(strip.x, 0, strip.w, 1),
-                strip.y + 12 + k as u16 * 18,
+                strip.y + 12 + k as u16 * STRIP_STEP,
                 cx.fonts.label,
                 col,
                 &[c],
@@ -1724,7 +1824,9 @@ impl Contacts {
         if let Some(c) = self.bubble {
             let r = Rect::new(
                 strip.x - 96,
-                strip.y + (u16::from(c - b'A')) * 18 - 30,
+                (strip.y + (u16::from(c - b'A')) * STRIP_STEP)
+                    .saturating_sub(30)
+                    .max(kit::CONTENT.y),
                 80,
                 72,
             );
@@ -2475,7 +2577,17 @@ impl Program for Contacts {
             && !self.searching
         {
             let mut focus = self.focus;
-            let moved = focus.step(k, self.targets());
+            // Up and down in the list walk its people before the foot
+            // tabs (R469): the tabs are reached once the list is at its
+            // end.
+            let in_list = self.view == View::List
+                && matches!(k, Key::Down | Key::Up)
+                && self.focus.rect().is_none_or(|r| r.y < kit::FOOT.y);
+            let moved = if in_list {
+                focus.step(k, self.targets().filter(|r| r.y < kit::FOOT.y))
+            } else {
+                focus.step(k, self.targets())
+            };
             self.focus = focus;
             if moved {
                 return Reply::Redraw;
@@ -2487,7 +2599,18 @@ impl Program for Contacts {
                 let to = if k == Key::Down { off + 54 } else { off - 54 };
                 self.rows_scroll.scroll.set(to);
                 if self.rows_scroll.offset() != off {
+                    // The focus to the row that came in, wherever the
+                    // list's end left it (R469: the last step is shorter).
+                    self.focus_edge = Some(k == Key::Down);
                     return Reply::Redraw;
+                }
+                // The list at its end: on to the tabs.
+                if in_list {
+                    let mut focus = self.focus;
+                    if focus.step(k, self.targets()) {
+                        self.focus = focus;
+                        return Reply::Redraw;
+                    }
                 }
             }
             // A card of more lines than fit: its next page, or the first.
@@ -2598,7 +2721,7 @@ impl Program for Contacts {
             (Event::PenDown { x, y } | Event::PenMove { x, y }, View::List)
                 if STRIP.contains_point(x, y) =>
             {
-                let k = ((y.saturating_sub(STRIP.y)) / 18).min(25) as u8;
+                let k = ((y.saturating_sub(STRIP.y)) / STRIP_STEP).min(25) as u8;
                 let c = b'A' + k;
                 self.bubble = Some(c);
                 self.jump = Some(c);
@@ -2626,6 +2749,14 @@ impl Program for Contacts {
                 };
                 if SEARCH.contains_point(x, y) {
                     self.searching = true;
+                    return Reply::Redraw;
+                }
+                if let Some(t) =
+                    (0..TABS.len()).find(|&t| kit::foot_tab(TABS.len(), t).contains_point(x, y))
+                {
+                    self.only_favourites = t == 1;
+                    self.searching = false;
+                    self.first_page();
                     return Reply::Redraw;
                 }
                 if menu::MORE.contains_point(x, y) {
@@ -3049,6 +3180,11 @@ impl Contacts {
         core::iter::once(SEARCH)
             .filter(move |_| list)
             .chain(core::iter::once(menu::MORE).filter(move |_| list || card))
+            .chain(
+                (0..TABS.len())
+                    .map(|t| kit::foot_tab(TABS.len(), t))
+                    .filter(move |_| list),
+            )
             .chain(
                 self.rows_at[..self.n_rows]
                     .iter()

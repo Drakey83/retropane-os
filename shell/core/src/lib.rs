@@ -2961,6 +2961,15 @@ impl Shell {
             .flatten()
     }
 
+    /// The Weather app's big picture for icon `id` (1-22), else its card
+    /// size until the big one is made (as [`Icons::big`]).
+    #[must_use]
+    pub fn hero_icon(&self, id: u8) -> Option<Pic> {
+        let k = usize::from(id.checked_sub(1)?);
+        let pic = |a: &[Option<Pic>; 22]| a.get(k).copied().flatten();
+        pic(&self.icons.hero).or(pic(&self.icons.card))
+    }
+
     /// The forecast by day, as programs are lent it.
     pub fn set_app_forecast(&mut self, days: &[rp_app::DayWeather]) {
         let n = days.len().min(self.forecast.len());

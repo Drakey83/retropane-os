@@ -220,6 +220,9 @@ pub fn run(root: &Path) -> Result<(), String> {
             std::fs::write(out.join(&file), png_rgb(480, 640, rgb))
                 .map_err(|e| format!("{file}: {e}"))?;
             n += 1;
+            for c in crate::emu::CLIPPED.lock().unwrap().drain(..) {
+                eprintln!("    clipped in {}: {c}", m.name);
+            }
         }
         eprintln!(
             "    ui-preview: {n} mock-ups holding `{only}` in {}",

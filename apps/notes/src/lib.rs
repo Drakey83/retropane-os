@@ -735,7 +735,8 @@ enum Tool {
 }
 
 /// The home's search field, and its filters (the foot's tabs).
-const SEARCH: Rect = Rect::new(MARGIN, 44, WIDE - 60, 36);
+/// The search field, the content's first line under the band (R469).
+const SEARCH: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 44);
 const FILTERS: [&[u8]; 4] = [b"All", b"Pinned", b"Lists", b"Ink"];
 /// Ink on paper: the same in both looks.
 const INK: Argb = kit::keep(0xFF20_2A38);
@@ -1837,6 +1838,38 @@ impl Notes {
         if usize::from(self.first) >= no {
             self.first_page();
         }
+        // The band (R469): the name, how many notes and pinned ones, the
+        // menu's dots at its right.
+        let all = self.rows.iter().flatten().count();
+        let pinned = self.rows.iter().flatten().filter(|n| n.pinned).count();
+        let mut live = [0u8; 32];
+        let mut ln = 0;
+        let parts: [(usize, &[u8]); 2] = [
+            (all, if all == 1 { b" note" } else { b" notes" }),
+            (pinned, b" pinned"),
+        ];
+        for (k, (v, word)) in parts.into_iter().enumerate() {
+            if k > 0 && v == 0 {
+                continue;
+            }
+            if k > 0 {
+                for &c in b" \x80 " {
+                    live[ln] = c;
+                    ln += 1;
+                }
+            }
+            if v >= 10 {
+                live[ln] = b'0' + (v / 10 % 10) as u8;
+                ln += 1;
+            }
+            live[ln] = b'0' + (v % 10) as u8;
+            ln += 1;
+            for &c in word {
+                live[ln] = c;
+                ln += 1;
+            }
+        }
+        kit::large_title(f, cx, kit::BAND_TOP, b"Notes", &live[..ln], tint::NOTES);
         let field = SEARCH;
         kit::panel(f, cx, field);
         if self.searching {
@@ -1868,7 +1901,7 @@ impl Notes {
         } else {
             kit::text(f, field.x + 14, field.y + 25, cx.fonts.ui, TEXT, q);
         }
-        let bottom = kit::FOOT.y - 6;
+        let bottom = kit::CONTENT.y + kit::CONTENT.h;
         // One continuous list of sheets (R414: it turned pages), drawn at
         // the list's offset and clipped to its window; sheets wholly
         // outside it skipped.
@@ -1877,8 +1910,10 @@ impl Notes {
         self.home_view = view;
         let off = self.home_scroll.offset();
         let outer = self.home_scroll.window(f, view);
-        let shown =
-            |y: i32, h: u16| y + i32::from(h) > i32::from(top) && y < i32::from(bottom) && y >= 0;
+        // Whole sheets while the list is still (R469: no half sheets at
+        // its edges); any part while it moves.
+        let scroll = self.home_scroll;
+        let shown = |y: i32, h: u16| scroll.shows(view, y, i32::from(h)) && y >= 0;
         let mut y = top;
         let mut at = 0usize;
         let base = i32::from(top) - off;

@@ -514,8 +514,8 @@ enum Motion {
     },
 }
 
-/// Where the tab views start under the large title (`title` + 6).
-const VIEW_TOP: u16 = 36 + kit::TITLE_BAND + 6;
+/// Where the tab views start under the band: the frame's content (R469).
+const VIEW_TOP: u16 = kit::CONTENT.y;
 /// The month grid's first row (the month's name 28, the weekdays 20).
 const MONTH_GRID: u16 = VIEW_TOP + 48;
 /// A month cell's height.
@@ -567,7 +567,7 @@ const ACTIONS: [menu::Action; 3] = [
 const TABS: [View; 5] = [View::Home, View::Agenda, View::Day, View::Week, View::Month];
 const LABELS: [&[u8]; 5] = [b"Today", b"Agenda", b"Day", b"Week", b"Month"];
 /// Where a view's content ends: the foot tabs' top.
-const BOTTOM: u16 = kit::FOOT.y - 2;
+const BOTTOM: u16 = kit::CONTENT.y + kit::CONTENT.h;
 const WEEKDAYS: [&[u8]; 7] = [b"MON", b"TUE", b"WED", b"THU", b"FRI", b"SAT", b"SUN"];
 const WEEKDAY_NAMES: [&[u8]; 7] = [
     b"Monday",
@@ -2248,7 +2248,7 @@ impl Calendar {
                 .s(a.title.get()),
             (n, None) => sum.num(n as u32).s(b" today \x80 nothing more"),
         };
-        kit::large_title(f, cx, 36, t.get(), sum.get(), tint::CALENDAR)
+        kit::large_title(f, cx, kit::BAND_TOP, t.get(), sum.get(), tint::CALENDAR)
     }
 
     /// The week strip: the chosen day's week, today ringed, the chosen day
@@ -2618,7 +2618,7 @@ impl Calendar {
         } else {
             let under = self.title(f, cx);
             self.menu.key(f, cx);
-            let y = under + 6;
+            let y = VIEW_TOP.max(under + 8);
             match shown {
                 View::Day => {
                     self.strip(f, cx, y);
@@ -2684,87 +2684,12 @@ impl Calendar {
         let (ui, label) = (cx.fonts.ui, cx.fonts.label);
         let today = cx.now.day;
         let (list, n) = self.on(self.day);
-        let d = date::date_of(self.day);
-        // The hero.
-        let hero = Rect::new(MARGIN, 44, WIDE, 154);
-        kit::card(
-            f,
-            cx,
-            hero,
-            if self.day == today {
-                b"TODAY"
-            } else if self.day == today + 1 {
-                b"TOMORROW"
-            } else {
-                WEEKDAYS[usize::from(date::weekday(self.day))]
-            },
-            t,
-        );
-        let mut num = Buf::<4>::new();
-        num.num(u32::from(d.day));
-        kit::text(f, 30, 138, cx.fonts.big, TEXT, num.get());
-        let x = 38 + cx.fonts.big.width(num.get());
-        let mut name = Buf::<24>::new();
-        name.s(WEEKDAY_NAMES[usize::from(date::weekday(self.day))]);
-        kit::text(f, x, 100, cx.fonts.title, TEXT, name.get());
-        let mut sub = Buf::<40>::new();
-        sub.s(MONTHS[usize::from(d.month - 1)])
-            .s(b" ")
-            .num(d.year as u32)
-            .s(b" \x80 ");
-        match n {
-            0 => sub.s(b"nothing planned"),
-            n => sub.num(n as u32).s(b" planned"),
-        };
-        kit::text(f, x, 128, ui, DIM, sub.get());
-        if let Some(w) = Self::weather(cx, self.day) {
-            if let Some(p) = w.icon {
-                f.push(rp_app::Cmd::Pic {
-                    x: 384,
-                    y: 56,
-                    pic: p,
-                });
-            }
-            let mut wx = Buf::<16>::new();
-            wx.num(w.high.unsigned_abs().into())
-                .s(b"\x7F / ")
-                .num(w.low.unsigned_abs().into())
-                .s(b"\x7F");
-            kit::right(f, 448, 128, ui, DIM, wx.get());
-        }
-        // The day's ribbon, 6 AM to 10 PM: each appointment where it
-        // falls (a tap opens it), now marked.
-        let at = |minute: u16| 32 + (u32::from(minute.clamp(360, 1320) - 360) * 416 / 960) as u16;
-        f.push(rp_app::Cmd::Fill {
-            r: Rect::new(32, 152, 416, 14),
-            color: kit::alpha(TEXT, 0x26),
-        });
-        for a in list[..n].iter().filter(|a| a.len != 0) {
-            let (x0, x1) = (at(a.start), at(a.start.saturating_add(a.len)));
-            let r = Rect::new(x0, 152, (x1 - x0).max(8), 14);
-            kit::round_rect(f, cx, r, self.colour(a));
-            if !a.task {
-                self.hits.add(Rect::new(r.x, 144, r.w, 30), Hit::Appt(a.id));
-            }
-        }
-        let (from, to) = (
-            rp_app::clock::hour(6, cx.clock12),
-            rp_app::clock::hour(22, cx.clock12),
-        );
-        kit::text(f, 32, 188, label, DIM, from.get());
-        kit::right(f, 448, 188, label, DIM, to.get());
-        if self.day == today && (360..1320).contains(&cx.now.minute) {
-            let x = at(cx.now.minute);
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(x, 146, 2, 26),
-                color: TEXT,
-            });
-            let lx = x.clamp(92, 388);
-            kit::centred(f, Rect::new(lx - 30, 172, 60, 18), 188, label, TEXT, b"NOW");
-        }
-
-        // What is next (today: from now; another day: its first).
-        let card = Rect::new(MARGIN, 206, WIDE, 124);
+        // The band (R469: every app screen opens with it, as the other
+        // views here): the day, what it holds; the dots at its right.
+        let top = self.title(f, cx) + 8;
+        // What is next (today: from now; another day: its first), with the
+        // day's weather in the card's corner.
+        let card = Rect::new(MARGIN, top, WIDE, 112);
         kit::card(f, cx, card, b"", t);
         let next = list[..n].iter().find(|a| {
             !a.task && a.len != 0 && (self.day != today || a.start + a.len > cx.now.minute)
@@ -2815,74 +2740,89 @@ impl Calendar {
             self.gauge = kit::ring(pics, 96, 9, part, kit::painted(cx, t), kit::track(cx))
                 .map(|p| (p, part, cx.look.light));
         }
+        let dial = Rect::new(card.x + 8, card.y + 8, 96, 96);
         if let Some((p, _, _)) = self.gauge {
             f.push(rp_app::Cmd::Pic {
-                x: 28,
-                y: 220,
+                x: dial.x,
+                y: dial.y as i16,
                 pic: p,
             });
         }
-        let dial = Rect::new(28, 220, 96, 96);
+        // The weather: the day's icon and its high and low at the right.
+        let mut room = card.w - 132;
+        if let Some(w) = Self::weather(cx, self.day) {
+            if let Some(p) = w.icon {
+                f.push(rp_app::Cmd::Pic {
+                    x: card.right() - 52,
+                    y: (card.y + 6) as i16,
+                    pic: p,
+                });
+            }
+            let mut wx = Buf::<16>::new();
+            wx.num(w.high.unsigned_abs().into())
+                .s(b"\x7F/")
+                .num(w.low.unsigned_abs().into())
+                .s(b"\x7F");
+            kit::right(f, card.right() - 12, card.y + 64, label, DIM, wx.get());
+            room -= 64;
+        }
+        let tx = card.x + 120;
+        let first: &[u8] = if self.day == today {
+            b"NEXT UP"
+        } else {
+            b"FIRST UP"
+        };
+        kit::text(f, tx, card.y + 26, label, t, first);
         match next {
             Some(a) => {
-                kit::centred(f, dial, 278, cx.fonts.num, TEXT, big.get());
-                kit::centred(f, dial, 296, label, DIM, small);
-                kit::text(
-                    f,
-                    140,
-                    234,
-                    label,
-                    t,
-                    if self.day == today {
-                        b"NEXT UP"
-                    } else {
-                        b"FIRST UP"
-                    },
-                );
-                kit::fitted(f, 140, 264, cx.fonts.title, TEXT, a.title.get(), 310);
+                kit::centred(f, dial, dial.y + 58, cx.fonts.num, TEXT, big.get());
+                kit::centred(f, dial, dial.y + 76, label, DIM, small);
+                kit::fitted(f, tx, card.y + 50, ui, TEXT, a.title.get(), room);
                 let mut when = Buf::<48>::new();
                 when.s(clock(a.start, cx.clock12).get());
                 if !a.place.get().is_empty() {
                     when.s(b" \x80 ").s(a.place.get());
                 }
-                kit::fitted(f, 140, 286, ui, DIM, when.get(), 310);
-                let open = Rect::new(140, 294, 84, 28);
+                kit::fitted(f, tx, card.y + 72, label, DIM, when.get(), room);
+                let open = Rect::new(tx, card.y + 80, 84, 26);
                 kit::gel(f, cx, open, b"OPEN", true);
                 self.hits
-                    .add(Rect::new(card.x, card.y, card.w, 84), Hit::Appt(a.id));
+                    .add(Rect::new(card.x, card.y, card.w, 76), Hit::Appt(a.id));
                 self.hits.add(open, Hit::Appt(a.id));
-                let day = Rect::new(232, 294, 108, 28);
+                let day = Rect::new(tx + 92, card.y + 80, 108, 26);
                 kit::gel(f, cx, day, b"DAY VIEW", false);
                 self.hits.add(day, Hit::View(View::Day));
             }
             None => {
-                kit::centred(f, dial, 274, label, DIM, b"FREE");
-                kit::text(f, 140, 234, label, t, b"NEXT UP");
-                kit::text(
+                kit::centred(f, dial, dial.y + 54, label, DIM, b"FREE");
+                kit::fitted(
                     f,
-                    140,
-                    264,
-                    cx.fonts.title,
+                    tx,
+                    card.y + 50,
+                    ui,
                     TEXT,
                     if n == 0 {
                         b"A free day"
                     } else {
                         b"Nothing more"
                     },
+                    room,
                 );
-                kit::text(f, 140, 286, ui, DIM, b"Add something to it");
-                let new = Rect::new(140, 294, 84, 28);
+                kit::fitted(f, tx, card.y + 72, label, DIM, b"ADD SOMETHING TO IT", room);
+                let new = Rect::new(tx, card.y + 80, 84, 26);
                 kit::gel(f, cx, new, b"NEW", true);
                 self.hits.add(new, Hit::New);
             }
         }
 
         // The week: how full each day is; a tap shows that day's board.
-        kit::section(f, cx, 336, b"THIS WEEK", t);
+        let wy = card.y + card.h + 8;
+        kit::section(f, cx, wy, b"THIS WEEK", t);
         let first = self.day - in_week(self.day, cx.us);
+        let cell = (WIDE - 6 * 7) / 7;
         for i in 0..7u16 {
             let day = first + i32::from(i);
-            let r = Rect::new(MARGIN + i * 64, 358, 60, 86);
+            let r = Rect::new(MARGIN + i * (cell + 7), wy + 26, cell, 64);
             self.hits.add(r, Hit::Day(day));
             if day == self.day {
                 kit::key(f, cx, r, kit::KeyState::On);
@@ -2905,23 +2845,23 @@ impl Calendar {
             );
             let mut b = Buf::<4>::new();
             b.num(u32::from(date::date_of(day).day));
-            kit::centred(f, r, r.y + 46, ui, TEXT, b.get());
+            kit::centred(f, r, r.y + 42, ui, TEXT, b.get());
             let (load, m) = self.colours_on(day);
-            for (k, &c) in load[..m].iter().enumerate() {
-                kit::round_rect(
-                    f,
-                    cx,
-                    Rect::new(r.x + 12, r.y + 54 + k as u16 * 7, 36, 5),
-                    c,
-                );
+            for (k, &c) in load[..m.min(3)].iter().enumerate() {
+                f.push(rp_app::Cmd::Fill {
+                    r: Rect::new(r.x + 10, r.y + 48 + k as u16 * 4, r.w - 20, 2),
+                    color: c | 0xFF00_0000,
+                });
             }
         }
 
-        // What else the day holds: two rows, then the way to the rest.
+        // What else the day holds: one grouped card, three rows; the
+        // last says how many more (a tap: the agenda).
+        let ly = wy + 26 + 64 + 8;
         kit::section(
             f,
             cx,
-            450,
+            ly,
             if self.day == today {
                 b"LATER TODAY"
             } else {
@@ -2935,46 +2875,53 @@ impl Calendar {
             .filter(|a| Some(a.id) != next_id)
             .filter(|a| self.day != today || a.len == 0 || a.start + a.len > cx.now.minute);
         let more = rest.clone().count();
-        for (k, a) in rest.take(2).enumerate() {
-            let r = Rect::new(MARGIN, 472 + k as u16 * 42, WIDE, 38);
-            kit::panel(f, cx, r);
-            kit::colour_bar(f, r, self.colour(a));
-            let time = if a.len == 0 {
-                rp_app::Text::EMPTY
-            } else {
-                clock(a.start, cx.clock12)
-            };
-            kit::text(
+        let room = (kit::CONTENT.y + kit::CONTENT.h - (ly + 26 + 8)) / kit::ROW;
+        let rows = more.min(usize::from(room)) as u16;
+        if rows == 0 {
+            let g = kit::group(f, cx, MARGIN, ly + 26, WIDE, 1, 0);
+            kit::row_words(
                 f,
-                36,
-                r.y + 26,
-                ui,
+                cx,
+                kit::group_row(g, 0),
+                0,
+                b"Nothing else",
+                b"",
+                b"",
                 DIM,
-                if a.len == 0 { b"All day" } else { time.get() },
             );
-            let room = if k == 1 && more > 2 {
-                WIDE - 220
+            return;
+        }
+        let g = kit::group(f, cx, MARGIN, ly + 26, WIDE, rows, 14);
+        for (k, a) in rest.take(usize::from(rows)).enumerate() {
+            let r = kit::group_row(g, k as u16);
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(r.x + 12, r.y + 10, 4, r.h - 20),
+                color: self.colour(a) | 0xFF00_0000,
+            });
+            let mut when = Buf::<40>::new();
+            if a.len == 0 {
+                when.s(b"ALL DAY");
             } else {
-                WIDE - 136
-            };
-            kit::fitted(f, 136, r.y + 26, ui, TEXT, a.title.get(), room);
-            if !a.task {
-                self.hits.add(r, Hit::Appt(a.id));
+                when.s(clock(a.start, cx.clock12).get());
             }
-            if k == 1 && more > 2 {
-                let mut b = Buf::<12>::new();
-                b.s(b"+").num((more - 2) as u32).s(b" MORE");
-                kit::right(f, r.x + r.w - 14, r.y + 25, label, t, b.get());
+            if !a.place.get().is_empty() {
+                when.s(b" \x80 ").s(a.place.get());
+            }
+            let last = k + 1 == usize::from(rows) && more > usize::from(rows);
+            let mut plus = Buf::<12>::new();
+            if last {
+                plus.s(b"+")
+                    .num((more - usize::from(rows)) as u32)
+                    .s(b" MORE");
                 self.hits.add(
-                    Rect::new(r.x + r.w - 90, r.y, 90, r.h),
+                    Rect::new(r.x + r.w - 100, r.y, 100, r.h),
                     Hit::View(View::Agenda),
                 );
             }
-        }
-        if more == 0 {
-            let r = Rect::new(MARGIN, 472, WIDE, 38);
-            kit::panel(f, cx, r);
-            kit::text(f, 36, r.y + 26, ui, DIM, b"Nothing else");
+            kit::row_words(f, cx, r, 14, a.title.get(), when.get(), plus.get(), t);
+            if !a.task {
+                self.hits.add(r, Hit::Appt(a.id));
+            }
         }
     }
 
@@ -2991,7 +2938,9 @@ impl Calendar {
         let view = Rect::new(0, top, W, bottom - top);
         self.agenda_view = view;
         let outer = self.agenda_scroll.window(f, view);
-        let vis = |y: i32, h: i32| y + h > i32::from(top) && y < i32::from(bottom) && y >= 0;
+        // Whole rows while the list is still (R469); any part moving.
+        let scroll = self.agenda_scroll;
+        let vis = |y: i32, h: i32| scroll.shows(view, y, h) && y >= 0;
         let mut at: i32 = i32::from(top) - self.agenda_scroll.offset();
         let mut day = self.day;
         while day < self.day + 30 {

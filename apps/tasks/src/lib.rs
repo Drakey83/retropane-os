@@ -19,7 +19,7 @@ use rp_pim::store::{Kind, tag};
 
 /// The add line under a list's title (public for the emulator's walk of
 /// the apps kit's step 11, R400).
-pub const ADD_LINE: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 40);
+pub const ADD_LINE: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 40);
 
 /// Tasks a view holds.
 pub const MAX: usize = 64;
@@ -248,8 +248,6 @@ enum Hit {
     More,
     /// The lists' own screen opened.
     Lists,
-    /// The search across every list opened.
-    Find,
     /// A list opened (`None`: Today).
     List(Option<u8>),
     /// A task ticked.
@@ -258,11 +256,9 @@ enum Hit {
     Open(u32),
 }
 
-/// The home's SEARCH key (on the LISTS line's right).
-const FIND_KEY: Rect = Rect::new(MARGIN + WIDE - 96, 249, 96, 22);
-
-/// The home's EDIT key (the lists' own screen), beside SEARCH.
-const LISTS_KEY: Rect = Rect::new(FIND_KEY.x - 76, 249, 70, 22);
+/// The views along the foot (R469): today's home and the lists. A
+/// search across every list is the menu's Find.
+const TABS: [&[u8]; 2] = [b"Today", b"Lists"];
 
 /// Where `hay` holds `needle`, whatever its capitals (an empty one: at
 /// the start).
@@ -935,27 +931,42 @@ impl Tasks {
         } else {
             kit::text(f, ADD_LINE.x + 14, ADD_LINE.y + 27, ui, TEXT, line);
         }
-        let mut y = ADD_LINE.y + ADD_LINE.h + 10;
+        // Every list a row of one grouped card (R469; eight fit above the
+        // foot tabs: 46 px rows).
+        const STEP: u16 = 46;
+        let top = ADD_LINE.y + ADD_LINE.h + 8;
+        if self.n_lists > 0 {
+            let card = Rect::new(MARGIN, top, WIDE, self.n_lists as u16 * STEP + 8);
+            kit::panel(f, cx, card);
+        }
         for i in 0..self.n_lists {
             let l = self.lists[i];
-            let r = Rect::new(MARGIN, y, WIDE, 44);
-            kit::panel(f, cx, r);
-            kit::colour_bar(f, r, l.colour);
+            let r = Rect::new(MARGIN, top + 4 + i as u16 * STEP, WIDE, STEP);
+            if i > 0 {
+                f.push(rp_app::Cmd::Fill {
+                    r: Rect::new(r.x + 24, r.y, r.w - 36, 1),
+                    color: kit::alpha(TEXT, 0x28),
+                });
+            }
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(r.x + 10, r.y + 9, 4, r.h - 18),
+                color: l.colour | 0xFF00_0000,
+            });
             let left = self
                 .tasks
                 .iter()
                 .flatten()
                 .filter(|t| usize::from(t.list) == i && !t.done)
                 .count() as u32;
-            kit::fitted(f, r.x + 20, r.y + 21, ui, TEXT, l.name.get(), 196);
+            let keys = r.w - 3 * 76 - 8;
+            kit::fitted(f, r.x + 24, r.y + 20, ui, TEXT, l.name.get(), keys - 30);
             let mut b = [0u8; 16];
             let mut bn = num(&mut b, left);
-            for &c in b" left" {
+            for &c in b" LEFT" {
                 b[bn] = c;
                 bn += 1;
             }
-            kit::text(f, r.x + 20, r.y + 39, label, DIM, &b[..bn]);
-            let keys = r.w - 3 * 76 - 4;
+            kit::text(f, r.x + 24, r.y + 39, label, DIM, &b[..bn]);
             let mut hit = |r: Rect, what: u8| {
                 if self.n_keys < self.list_keys.len() {
                     self.list_keys[self.n_keys] = (r, i as u8, what);
@@ -966,13 +977,13 @@ impl Tasks {
             let asked = self.ask_delete == Some(i as u8);
             let words: [&[u8]; 3] = [b"COLOR", b"NAME", if asked { b"SURE?" } else { b"DELETE" }];
             for (k, w) in words.iter().enumerate() {
-                let a = Rect::new(r.x + keys + k as u16 * 76, r.y + 5, 72, r.h - 10);
+                let a = Rect::new(r.x + keys + k as u16 * 76, r.y + 7, 72, r.h - 14);
                 // The COLOR key is the list's colour itself, so a press
                 // shows (a 4 px bar changing between two soft colours read
                 // as nothing happening: the owner on the X51v, 2026-11-15).
                 if k == 0 {
                     kit::round_rect(f, cx, a, l.colour);
-                    kit::centred(f, a, a.y + 22, label, kit::keep(0xFF10_1418), w);
+                    kit::centred(f, a, a.y + 21, label, kit::keep(0xFF10_1418), w);
                     hit(a, 1);
                     continue;
                 }
@@ -989,15 +1000,16 @@ impl Tasks {
                 kit::centred(
                     f,
                     a,
-                    a.y + 22,
+                    a.y + 21,
                     label,
                     if k == 2 { kit::LATE } else { TEXT },
                     w,
                 );
                 hit(a, k as u8 + 1);
             }
-            y += 48;
         }
+        // The views along the foot (R469): this is Lists.
+        kit::foot_tabs(f, cx, &TABS, 1, tint::TASKS);
     }
 
     /// An event on the lists' screen.
@@ -1010,6 +1022,14 @@ impl Tasks {
             Event::PenUp { x, y } => {
                 if ADD_LINE.contains_point(x, y) {
                     self.typing = true;
+                    return Reply::Redraw;
+                }
+                // The Today tab (R469): the home again.
+                if !self.typing && kit::foot_tab(TABS.len(), 0).contains_point(x, y) {
+                    self.view = View::Home;
+                    self.ask_delete = None;
+                    self.renaming = None;
+                    self.focus.clear();
                     return Reply::Redraw;
                 }
                 let hit = self.list_keys[..self.n_keys]
@@ -1299,132 +1319,8 @@ impl Tasks {
             streak += 1;
             day -= 1;
         }
-        // The hero.
-        let hero = Rect::new(MARGIN, 44, WIDE, 124);
-        kit::card(f, cx, hero, b"", t);
-        self.hits.add(hero, Hit::List(None));
-        let part = (done_today * 256).checked_div(of).unwrap_or(0) as u16;
-        if self
-            .gauge
-            .is_none_or(|(_, p, l)| p != part || l != cx.look.light)
-            && let Some(pics) = cx.pics
-        {
-            if let Some((old, _, _)) = self.gauge.take() {
-                pics.free(old);
-            }
-            self.gauge = kit::ring(pics, 96, 10, part, kit::painted(cx, t), kit::track(cx))
-                .map(|p| (p, part, cx.look.light));
-        }
-        if let Some((p, _, _)) = self.gauge {
-            f.push(rp_app::Cmd::Pic {
-                x: 28,
-                y: 58,
-                pic: p,
-            });
-        }
-        let dial = Rect::new(28, 58, 96, 96);
-        let mut b = [0u8; 24];
-        let n = num(&mut b, done_today);
-        kit::centred(f, dial, 116, cx.fonts.num, TEXT, &b[..n]);
-        let mut k = 0;
-        for &c in b"OF " {
-            b[k] = c;
-            k += 1;
-        }
-        k += num(&mut b[k..], of);
-        kit::centred(f, dial, 134, label, DIM, &b[..k]);
-        kit::text(f, 142, 78, label, t, b"TODAY");
-        let words: &[u8] = match (done_today, of) {
-            (_, 0) => b"Nothing due today",
-            (d, o) if d == o => b"All done",
-            (0, _) => b"A fresh start",
-            (d, o) if d * 2 >= o => b"More than halfway",
-            _ => b"Under way",
-        };
-        kit::text(f, 142, 110, cx.fonts.title, TEXT, words);
-        let mut s = [0u8; 40];
-        let mut k = num(&mut s, due);
-        for &c in b" to do \x80 " {
-            s[k] = c;
-            k += 1;
-        }
-        k += num(&mut s[k..], late);
-        for &c in b" late" {
-            s[k] = c;
-            k += 1;
-        }
-        kit::text(f, 142, 134, ui, DIM, &s[..k]);
-        if streak > 0 {
-            kit::round_rect(f, cx, Rect::new(142, 146, 8, 8), kit::AMBER);
-            let mut k = num(&mut s, streak);
-            for &c in b"-DAY STREAK" {
-                s[k] = c;
-                k += 1;
-            }
-            kit::text(f, 158, 156, label, kit::AMBER, &s[..k]);
-        }
-        // Three numbers.
-        for (i, (name, n, c)) in [
-            (&b"DUE TODAY"[..], due, t),
-            (b"LATE", late, LATE),
-            (b"DONE, 7 DAYS", week, kit::DONE),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let r = Rect::new(MARGIN + i as u16 * 152, 176, 144, 70);
-            let mut b = [0u8; 10];
-            let bn = num(&mut b, *n);
-            kit::stat(f, cx, r, name, &b[..bn], *c);
-            self.hits.add(r, Hit::List(None));
-        }
-        // The lists, each its own colour and progress.
-        kit::section(f, cx, 252, b"LISTS", t);
-        // Search across every list (Windows Mobile's Tasks has none; a
-        // phone's searches a list at a time).
-        kit::key(f, cx, FIND_KEY, kit::KeyState::Rest);
-        kit::centred(f, FIND_KEY, FIND_KEY.y + 16, label, TEXT, b"SEARCH");
-        self.hits.add(FIND_KEY, Hit::Find);
-        kit::key(f, cx, LISTS_KEY, kit::KeyState::Rest);
-        kit::centred(f, LISTS_KEY, LISTS_KEY.y + 16, label, TEXT, b"EDIT");
-        self.hits.add(LISTS_KEY, Hit::Lists);
-        let rows = self.n_lists.min(4).div_ceil(2) as u16;
-        for (i, list) in self.lists[..self.n_lists.min(4)].iter().enumerate() {
-            let of_list = |done: bool| {
-                self.tasks
-                    .iter()
-                    .flatten()
-                    .filter(|t| usize::from(t.list) == i && (!done || t.done))
-                    .count() as u16
-            };
-            let (all, done) = (of_list(false), of_list(true));
-            let r = Rect::new(
-                MARGIN + (i as u16 % 2) * 228,
-                274 + (i as u16 / 2) * 72,
-                220,
-                66,
-            );
-            kit::tinted(f, cx, r, list.colour, 0x58);
-            kit::fitted(f, r.x + 16, r.y + 28, ui, TEXT, list.name.get(), 120);
-            let mut b = [0u8; 16];
-            let mut bn = num(&mut b, u32::from(all - done));
-            for &c in b" left" {
-                b[bn] = c;
-                bn += 1;
-            }
-            kit::right(f, r.x + r.w - 14, r.y + 28, label, DIM, &b[..bn]);
-            kit::progress_bar(
-                f,
-                Rect::new(r.x + 16, r.y + 44, r.w - 32, 6),
-                done,
-                all,
-                list.colour,
-            );
-            self.hits.add(r, Hit::List(Some(i as u8)));
-        }
-        // Today's: the late ones first; a box ticks, the row opens Today.
-        let top = 274 + rows * 72 + 4;
-        kit::section(f, cx, top, b"TODAY", t);
+        // Today's open ones: the late first (the hero names the next, the
+        // grouped card holds three).
         let mut open = [None; 3];
         let mut n_open = 0;
         for want_late in [true, false] {
@@ -1440,36 +1336,149 @@ impl Tasks {
                 }
             }
         }
-        let mut y = top + 22;
-        for task in open.iter().flatten() {
-            if y + 38 > 596 {
-                break;
+        // The band (R469: every app screen opens with it, the dots at its
+        // right): the name and the live line.
+        let mut s = [0u8; 40];
+        let mut k = num(&mut s, due);
+        for &c in b" to do \x80 " {
+            s[k] = c;
+            k += 1;
+        }
+        k += num(&mut s[k..], late);
+        for &c in b" late" {
+            s[k] = c;
+            k += 1;
+        }
+        kit::large_title(f, cx, kit::BAND_TOP, b"Tasks", &s[..k], t);
+        // The hero.
+        let hero = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 112);
+        kit::card(f, cx, hero, b"", t);
+        self.hits.add(hero, Hit::List(None));
+        let part = (done_today * 256).checked_div(of).unwrap_or(0) as u16;
+        if self
+            .gauge
+            .is_none_or(|(_, p, l)| p != part || l != cx.look.light)
+            && let Some(pics) = cx.pics
+        {
+            if let Some((old, _, _)) = self.gauge.take() {
+                pics.free(old);
             }
-            let r = Rect::new(MARGIN, y, WIDE, 38);
-            kit::panel(f, cx, r);
-            let c = self.colour_index(task.list);
-            kit::round_check(f, cx, r.x + 10, r.y + 7, self.ring[c], self.full[c], false);
-            kit::fitted(f, r.x + 46, r.y + 26, ui, TEXT, task.title.get(), 300);
-            let mut w = [0u8; 16];
-            let (wn, is_late) = Self::due_words(task.due, today, &mut w);
-            kit::right(
+            self.gauge = kit::ring(pics, 96, 10, part, kit::painted(cx, t), kit::track(cx))
+                .map(|p| (p, part, cx.look.light));
+        }
+        let dial = Rect::new(hero.x + 8, hero.y + 8, 96, 96);
+        if let Some((p, _, _)) = self.gauge {
+            f.push(rp_app::Cmd::Pic {
+                x: dial.x,
+                y: dial.y as i16,
+                pic: p,
+            });
+        }
+        let mut b = [0u8; 24];
+        let n = num(&mut b, done_today);
+        kit::centred(f, dial, dial.y + 58, cx.fonts.num, TEXT, &b[..n]);
+        let mut k = 0;
+        for &c in b"OF " {
+            b[k] = c;
+            k += 1;
+        }
+        k += num(&mut b[k..], of);
+        kit::centred(f, dial, dial.y + 76, label, DIM, &b[..k]);
+        let (tx, tw) = (hero.x + 120, hero.w - 132);
+        kit::text(f, tx, hero.y + 26, label, t, b"TODAY");
+        let words: &[u8] = match (done_today, of) {
+            (_, 0) => b"Nothing due today",
+            (d, o) if d == o => b"All done",
+            (0, _) => b"A fresh start",
+            (d, o) if d * 2 >= o => b"More than halfway",
+            _ => b"Under way",
+        };
+        kit::fitted(f, tx, hero.y + 52, ui, TEXT, words, tw);
+        if let Some(next) = open[0] {
+            let mut s = [0u8; 72];
+            let mut k = 0;
+            for &c in b"Next: ".iter().chain(next.title.get()) {
+                if k < s.len() {
+                    s[k] = c;
+                    k += 1;
+                }
+            }
+            kit::fitted(f, tx, hero.y + 76, ui, DIM, &s[..k], tw);
+        }
+        if streak > 0 {
+            let mut k = num(&mut s, streak);
+            for &c in b"-DAY STREAK" {
+                s[k] = c;
+                k += 1;
+            }
+            kit::fitted(f, tx, hero.y + 98, label, kit::AMBER, &s[..k], tw);
+        }
+        // Three numbers.
+        let y = hero.y + hero.h + 8;
+        let tile = (WIDE - 16) / 3;
+        for (i, (name, n, c)) in [
+            (&b"DUE TODAY"[..], due, t),
+            (b"LATE", late, LATE),
+            (b"DONE, 7 DAYS", week, kit::DONE),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = Rect::new(MARGIN + i as u16 * (tile + 8), y, tile, 72);
+            let mut b = [0u8; 10];
+            let bn = num(&mut b, *n);
+            kit::stat(f, cx, r, name, &b[..bn], *c);
+            self.hits.add(r, Hit::List(None));
+        }
+        // Today's, in one grouped card: a box ticks, the row opens Today.
+        let top = y + 80;
+        kit::section(f, cx, top, b"TODAY", t);
+        if n_open == 0 {
+            let g = kit::group(f, cx, MARGIN, top + 26, WIDE, 1, 0);
+            kit::row_words(
                 f,
-                r.x + r.w - 14,
-                r.y + 25,
-                label,
-                if is_late { LATE } else { DIM },
-                &w[..wn],
+                cx,
+                kit::group_row(g, 0),
+                0,
+                b"Nothing due. Enjoy it.",
+                b"",
+                b"",
+                DIM,
             );
-            self.hits.add(r, Hit::Open(task.id));
-            self.hits
-                .add(Rect::new(r.x, r.y, 44, r.h), Hit::Tick(task.id));
-            y += 42;
+        } else {
+            let g = kit::group(f, cx, MARGIN, top + 26, WIDE, n_open as u16, 34);
+            for (k, task) in open.iter().flatten().enumerate() {
+                let r = kit::group_row(g, k as u16);
+                let c = self.colour_index(task.list);
+                kit::round_check(f, cx, r.x + 10, r.y + 14, self.ring[c], self.full[c], false);
+                let mut w = [0u8; 16];
+                let (wn, is_late) = Self::due_words(task.due, today, &mut w);
+                let mut caps = [0u8; 16];
+                for (d, s) in caps.iter_mut().zip(&w[..wn]) {
+                    *d = s.to_ascii_uppercase();
+                }
+                let list = self
+                    .lists
+                    .get(usize::from(task.list))
+                    .map_or(&b""[..], |l| l.name.get());
+                kit::row_words(
+                    f,
+                    cx,
+                    r,
+                    34,
+                    task.title.get(),
+                    list,
+                    &caps[..wn],
+                    if is_late { LATE } else { DIM },
+                );
+                self.hits.add(r, Hit::Open(task.id));
+                self.hits
+                    .add(Rect::new(r.x, r.y, 44, r.h), Hit::Tick(task.id));
+            }
         }
-        if n_open == 0 && y + 38 <= 596 {
-            let r = Rect::new(MARGIN, y, WIDE, 38);
-            kit::panel(f, cx, r);
-            kit::text(f, 36, r.y + 26, ui, DIM, b"Nothing due. Enjoy it.");
-        }
+        // The views along the foot (R469).
+        kit::foot_tabs(f, cx, &TABS, 0, t);
+        self.hits.add(kit::foot_tab(TABS.len(), 1), Hit::Lists);
     }
 
     fn due_words(due: Option<i32>, today: i32, out: &mut [u8; 16]) -> (usize, bool) {
@@ -1528,9 +1537,9 @@ impl Tasks {
         // (A copy: the line is read while the rows are recorded.)
         let (typed, typed_n) = (self.line, self.line_n);
         let q = &typed[..typed_n];
-        let mut y = kit::large_title(f, cx, 36, name, sub, colour);
+        kit::large_title(f, cx, kit::BAND_TOP, name, sub, colour);
         // The add line, the understood words in the tint.
-        let field = Rect::new(MARGIN, y + 4, WIDE, 40);
+        let field = ADD_LINE;
         kit::panel(f, cx, field);
         if self.line_n == 0 {
             kit::text(
@@ -1586,7 +1595,7 @@ impl Tasks {
                 color: kit::FOCUS,
             });
         }
-        y += 52;
+        let y = field.y + field.h + 8;
         let mine = |t: &&Task| match which {
             _ if find => holds(t.title.get(), q).is_some(),
             Some(i) => t.list == i,
@@ -1647,7 +1656,7 @@ impl Tasks {
                 || (!done_said && t.done);
             let extra = if self.revealed == Some(t.id) { 94 } else { 0 };
             let h = 50 + if head { 22 } else { 0 } + extra;
-            if at + h <= i32::from(view_top) || !(0..556).contains(&at) {
+            if !self.rows_scroll.shows(view, at, h) || !(0..556).contains(&at) {
                 if !late_said && !t.done && t.due.is_some_and(|d| d < today) {
                     late_said = true;
                 }
@@ -2104,7 +2113,8 @@ impl Program for Tasks {
                     f,
                     core::iter::once(ADD_LINE)
                         .chain(self.list_keys[..self.n_keys].iter().map(|k| k.0))
-                        .chain(core::iter::once(menu::MORE)),
+                        .chain(core::iter::once(menu::MORE))
+                        .chain(core::iter::once(kit::foot_tab(TABS.len(), 0))),
                 );
             }
         }
@@ -2404,14 +2414,6 @@ impl Program for Tasks {
                     self.renaming = None;
                     self.ask_delete = None;
                     self.focus.clear();
-                    Reply::Redraw
-                }
-                Some(Hit::Find) => {
-                    self.find = true;
-                    self.typing = true;
-                    self.line_n = 0;
-                    self.listed = None;
-                    self.view = View::List(None);
                     Reply::Redraw
                 }
                 Some(Hit::List(which)) => {

@@ -57,6 +57,10 @@ pub(crate) fn today_output(release: &Path, name: &str) -> Result<Vec<u8>, String
 /// relay brings it (the previews'; the emulator's image has no relay).
 /// `prepare` sets the shell up further before the first screen (the
 /// organiser apps' memory and records).
+/// Texts drawn past what holds them, one a screen drawn
+/// ([`rp_app::kit::clipped_text`], R469): ui-preview reports them.
+pub(crate) static CLIPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 pub(crate) fn today_screens(
     wall: &[u8],
     map: Option<&[u8]>,
@@ -122,6 +126,14 @@ pub(crate) fn today_screens(
         rp_today::keep_chart(&mut shell, preview_pics(), &mut chart_painted);
         backdrop(&mut gpu, &shell, wall, map, &mut shown);
         shell.frame(&mut frame);
+        if let Some((ink, within, text)) = rp_app::kit::clipped_text(&frame) {
+            CLIPPED.lock().unwrap().push(format!(
+                "\"{}\" at {:?} past {:?}",
+                String::from_utf8_lossy(text),
+                ink,
+                within
+            ));
+        }
         window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
         gpu.draw(&frame);
         while !gpu.poll() {}

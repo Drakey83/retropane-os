@@ -397,8 +397,24 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
 /// The large title band's height (design-language.md "The large title").
 pub const TITLE_BAND: u16 = 76;
 
-/// An app home's large title: `title` in 30 px with a tint glow line under
-/// it, and the one-line live `summary`. Returns the y under the band.
+/// R469, the owner's yes 2026-12-03 ("there isnt a universal app design
+/// theme"): every app screen is one frame, the kit's. The band's top (under
+/// the shell's title bar).
+pub const BAND_TOP: u16 = 36;
+/// The content's box: under the band, above the foot tabs, 16 px margins.
+/// Nothing an app draws goes past it (a long text is cut with "..", a
+/// long list goes to its next page): [`clipped_text`] holds it.
+pub const CONTENT: Rect = Rect::new(
+    MARGIN,
+    BAND_TOP + TITLE_BAND + 8,
+    WIDE,
+    FOOT.y - 8 - (BAND_TOP + TITLE_BAND + 8),
+);
+
+/// An app screen's band: `title` in 30 px beside a tint mark, the one-line
+/// live `summary` under it (cut to leave the three-dot key its room at the
+/// right, [`crate::menu::MORE`]). `top` is [`BAND_TOP`] on every app
+/// screen. Returns the y under the band.
 pub fn large_title(
     f: &mut Frame,
     cx: &Ctx,
@@ -416,9 +432,201 @@ pub fn large_title(
         r: Rect::new(MARGIN, top + 8, 4, 30),
         color: tint,
     });
-    text(f, MARGIN + 14, top + 37, cx.fonts.title, TEXT, title);
-    text(f, MARGIN + 14, top + 64, cx.fonts.ui, DIM, summary);
+    let room = WIDE - 14 - crate::menu::MORE.w - 8;
+    fitted(f, MARGIN + 14, top + 37, cx.fonts.title, TEXT, title, room);
+    fitted(f, MARGIN + 14, top + 64, cx.fonts.ui, DIM, summary, room);
     top + TITLE_BAND
+}
+
+/// A grouped card's row height: a title and a line under it.
+pub const ROW: u16 = 52;
+
+/// A grouped card (design language v3: "lists in grouped cards, rows
+/// inside one glass card with hairlines between, not a stack of separate
+/// pills"): one panel of `rows` rows at `y`, hairlines from `lead` px in
+/// (past a row's mark or picture). Returns the card; [`group_row`] gives
+/// its rows.
+pub fn group(f: &mut Frame, cx: &Ctx, x: u16, y: u16, w: u16, rows: u16, lead: u16) -> Rect {
+    let r = Rect::new(x, y, w, rows * ROW + 8);
+    panel(f, cx, r);
+    for k in 1..rows {
+        f.push(Cmd::Fill {
+            r: Rect::new(
+                x + 12 + lead,
+                y + 4 + k * ROW,
+                w.saturating_sub(24 + lead),
+                1,
+            ),
+            color: alpha(TEXT, 0x28),
+        });
+    }
+    r
+}
+
+/// Row `k` of a grouped card `g` ([`group`]).
+#[must_use]
+pub const fn group_row(g: Rect, k: u16) -> Rect {
+    Rect::new(g.x, g.y + 4 + k * ROW, g.w, ROW)
+}
+
+/// A grouped row's words: `title` (with `note` under it in the label
+/// font, if any) from `lead` px in, and `value` at the right in `vc`; each
+/// cut to its room, never past the row.
+#[allow(clippy::too_many_arguments)]
+pub fn row_words(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    lead: u16,
+    title: &[u8],
+    note: &[u8],
+    value: &[u8],
+    vc: Argb,
+) {
+    let vw = if value.is_empty() {
+        0
+    } else {
+        cx.fonts.label.width(value).min(r.w / 2) + 12
+    };
+    let x = r.x + 12 + lead;
+    let w = r.w.saturating_sub(24 + lead + vw);
+    if note.is_empty() {
+        fitted(f, x, r.y + 32, cx.fonts.ui, TEXT, title, w);
+    } else {
+        fitted(f, x, r.y + 23, cx.fonts.ui, TEXT, title, w);
+        fitted(f, x, r.y + 43, cx.fonts.label, DIM, note, w);
+    }
+    if !value.is_empty() {
+        let vw = vw - 12;
+        fitted(
+            f,
+            r.x + r.w - 12 - vw,
+            r.y + 31,
+            cx.fonts.label,
+            vc,
+            value,
+            vw,
+        );
+    }
+}
+
+/// The first text of `f` drawn past what holds it (R469: "a lot of
+/// clipping", the owner 2026-12-03): its ink (from the font's glyph masks),
+/// the box it overflows and its bytes. A text's box is the last panel or
+/// opaque shape (40 px or more each way) drawn under its pen, else the
+/// screen; and its clip (a text wholly outside its clip is hidden, not
+/// cut; a moving list's window is its scroll edge). A text whose pen is above the foot tabs may not reach into them,
+/// one in the content may not reach up into the band. `None` when every
+/// text is whole. The host checks of every app screen call it.
+#[must_use]
+pub fn clipped_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
+    let mut boxes = [Rect::new(0, 0, 0, 0); 64];
+    let mut nb = 0;
+    // The clip now, and whether it is a moving list's window (a row
+    // sliding under a scrolling list's edge is the list scrolled, not a
+    // text cut: the check is of what stands still).
+    let (mut clip, mut moving) = (Rect::new(0, 0, W, crate::H), false);
+    // The band's rule holds on a screen that has the band.
+    let banded = f
+        .cmds()
+        .any(|c| matches!(*c, Cmd::HGradient { r, .. } if r.y == BAND_TOP && r.h == TITLE_BAND));
+    for c in f.cmds() {
+        match *c {
+            Cmd::Clip { r } => {
+                (clip, moving) = (r, false);
+                continue;
+            }
+            Cmd::Moving { r, .. } => {
+                (clip, moving) = (r, true);
+                continue;
+            }
+            _ => {}
+        }
+        let shape = match *c {
+            Cmd::Panel { r, .. } => Some(r),
+            Cmd::Fill { r, color } if color >> 24 == 0xFF && r.w >= 40 && r.h >= 40 => Some(r),
+            _ => None,
+        };
+        if let Some(r) = shape {
+            if nb < boxes.len() {
+                boxes[nb] = r;
+                nb += 1;
+            }
+            continue;
+        }
+        let Cmd::Text {
+            x,
+            baseline,
+            font,
+            text,
+            ..
+        } = *c
+        else {
+            continue;
+        };
+        let Some((l, r, t, b)) = font.ink(f.text_of(text)) else {
+            continue;
+        };
+        let (x, y) = (i32::from(x), i32::from(baseline));
+        let ink = (x + l, y + t, x + r, y + b);
+        // Where the text starts: its ink's top left (a text that starts
+        // in a card and runs out of it is the card's).
+        let (px, py) = (ink.0 + 1, ink.1 + 2);
+        let inside = |q: &Rect| {
+            px >= i32::from(q.x)
+                && px < i32::from(q.x) + i32::from(q.w)
+                && py >= i32::from(q.y)
+                && py < i32::from(q.y) + i32::from(q.h)
+        };
+        let held = |q: Rect| {
+            ink.0 >= i32::from(q.x)
+                && ink.2 <= i32::from(q.x) + i32::from(q.w)
+                && ink.1 >= i32::from(q.y)
+                && ink.3 <= i32::from(q.y) + i32::from(q.h)
+        };
+        // A text wholly outside its clip is hidden (under the keyboard),
+        // not cut.
+        let meets = ink.0 < i32::from(clip.x) + i32::from(clip.w)
+            && ink.2 > i32::from(clip.x)
+            && ink.1 < i32::from(clip.y) + i32::from(clip.h)
+            && ink.3 > i32::from(clip.y);
+        if !meets {
+            continue;
+        }
+        // Its box: the last drawn under its pen (what it is drawn on: a
+        // menu's panel over a card, a row's inside its card).
+        let mut within = boxes[..nb]
+            .iter()
+            .rev()
+            .find(|q| inside(q))
+            .copied()
+            .unwrap_or(Rect::new(0, 0, W, crate::H));
+        // The frame's own lines: the foot tabs and the band.
+        if py < i32::from(FOOT.y) && within.y + within.h > FOOT.y {
+            within.h = FOOT.y.saturating_sub(within.y);
+        }
+        if banded && y >= i32::from(CONTENT.y) && within.y < CONTENT.y - 8 {
+            let end = within.y + within.h;
+            within.y = CONTENT.y - 8;
+            within.h = end.saturating_sub(within.y);
+        }
+        let ink_r = Rect::new(
+            ink.0.max(0) as u16,
+            ink.1.max(0) as u16,
+            (ink.2 - ink.0).max(0) as u16,
+            (ink.3 - ink.1).max(0) as u16,
+        );
+        // In a moving list a card is cut at the window too: only across.
+        let across =
+            ink.0 >= i32::from(within.x) && ink.2 <= i32::from(within.x) + i32::from(within.w);
+        if !(held(within) || moving && across) {
+            return Some((ink_r, within, f.text_of(text)));
+        }
+        if !moving && !held(clip) {
+            return Some((ink_r, clip, f.text_of(text)));
+        }
+    }
+    None
 }
 
 /// A section label in spaced capitals with a hairline to the right.
@@ -1156,5 +1364,125 @@ mod pager_tests {
             }
         }
         assert_eq!(pages(0, 8), 1, "an empty list is one page");
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    //! [`clipped_text`] (R469): the check every app screen is held to.
+    extern crate std;
+    use super::*;
+    use rp_draw::{Font, Glyph};
+
+    /// A 10 px wide, 12 px tall glyph for every character.
+    static GLYPHS: [Glyph; 95] = [Glyph {
+        w: 10,
+        h: 12,
+        left: 0,
+        top: 12,
+        advance: 10,
+        cover: &[],
+    }; 95];
+    static FONT: Font = Font {
+        line: 16,
+        ascent: 12,
+        first: 32,
+        glyphs: &GLYPHS,
+    };
+
+    fn frame() -> std::boxed::Box<Frame> {
+        std::boxed::Box::new(Frame::new())
+    }
+
+    #[test]
+    fn a_text_inside_its_card_passes() {
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 200, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 230, &FONT, TEXT, b"Hello");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn a_text_past_its_cards_edge_fails_both_ways() {
+        // Past the right edge.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 100, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 230, &FONT, TEXT, b"Too long a text");
+        let (_, within, text) = clipped_text(&f).expect("cut at the right");
+        assert_eq!(within, Rect::new(16, 200, 100, 60));
+        assert_eq!(text, b"Too long a text");
+        // Past the bottom.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 200, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 266, &FONT, TEXT, b"Low");
+        assert!(clipped_text(&f).is_some(), "cut at the bottom");
+    }
+
+    #[test]
+    fn the_last_card_drawn_under_the_pen_holds_it() {
+        // A menu's panel over a small tile: its row is measured against the
+        // menu, not the tile under it.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 80, 60),
+            color: 0xFF20_2020,
+        });
+        f.push(Cmd::Fill {
+            r: Rect::new(40, 190, 300, 100),
+            color: 0xFF30_3030,
+        });
+        f.text(50, 230, &FONT, TEXT, b"Settings page");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn the_foot_tabs_and_the_band_are_edges_too() {
+        // A text in the content reaching into the foot tabs.
+        let mut f = frame();
+        f.text(30, FOOT.y + 6, &FONT, TEXT, b"Under");
+        assert!(clipped_text(&f).is_some(), "into the foot");
+        // A content text up into the band, on a screen with the band.
+        let mut f = frame();
+        f.push(Cmd::HGradient {
+            r: Rect::new(0, BAND_TOP, W, TITLE_BAND),
+            left: 0,
+            right: 0,
+        });
+        f.text(30, CONTENT.y + 2, &FONT, TEXT, b"High");
+        assert!(clipped_text(&f).is_some(), "into the band");
+        // The same text on a screen without the band (an editor's paper).
+        let mut f = frame();
+        f.text(30, CONTENT.y + 2, &FONT, TEXT, b"High");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn a_text_cut_by_its_clip_fails_unless_hidden_or_in_a_moving_list() {
+        let mut f = frame();
+        f.clip(Some(Rect::new(0, 100, W, 100)));
+        f.text(30, 205, &FONT, TEXT, b"Half");
+        assert!(clipped_text(&f).is_some(), "half cut by a clip");
+        // Wholly outside its clip: hidden (under the keyboard), not cut.
+        let mut f = frame();
+        f.clip(Some(Rect::new(0, 100, W, 100)));
+        f.text(30, 400, &FONT, TEXT, b"Hidden");
+        assert!(clipped_text(&f).is_none());
+        // A moving list's window: its edge is the list scrolled.
+        let mut f = frame();
+        f.push(Cmd::Moving {
+            r: Rect::new(0, 100, W, 100),
+            offset: 0,
+        });
+        f.text(30, 205, &FONT, TEXT, b"Half");
+        assert!(clipped_text(&f).is_none());
     }
 }
