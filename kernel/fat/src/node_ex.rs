@@ -965,7 +965,25 @@ impl<D: BlockDevice> ExVolume<D> {
                 c
             };
             let in_cluster = off % cb;
-            let n = ((cb - in_cluster) as usize).min(data.len() - at);
+            let mut n = ((cb - in_cluster) as usize).min(data.len() - at);
+            // Adjacent clusters in one card command (R463, as `node.rs`).
+            let (mut last, mut k) = (cluster, index);
+            while at + n < data.len() {
+                let next = if r.contiguous {
+                    last + 1
+                } else {
+                    match self.fat_next(last)? {
+                        Some(c) if c == last + 1 => c,
+                        _ => break,
+                    }
+                };
+                last = next;
+                k += 1;
+                if !r.contiguous {
+                    r.reached(last, k);
+                }
+                n = (n + cb as usize).min(data.len() - at);
+            }
             let lba = self.cluster_lba(cluster) + (in_cluster / SECTOR as u64) as u32;
             let whole = n / SECTOR * SECTOR;
             if whole > 0 {

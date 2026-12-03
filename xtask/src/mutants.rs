@@ -2880,6 +2880,20 @@ pub const MUTANTS: &[Mutant] = &[
         check: Check::Host(&["-p", "rp-vram-map", "screen_0_alone_in_the_safe_region"]),
     },
     Mutant {
+        name: "FAT write: clusters merged into one command across a gap (R463)",
+        file: "kernel/fat/src/node.rs",
+        from: "                        Some(c) if c == last + 1 => c,",
+        to: "                        Some(c) => c,",
+        check: Check::Host(&["-p", "rp-fat", "a_fragmented_card_still_reserves_and_reads_back"]),
+    },
+    Mutant {
+        name: "exFAT write: clusters merged into one command across a gap (R463)",
+        file: "kernel/fat/src/node_ex.rs",
+        from: "                        Some(c) if c == last + 1 => c,",
+        to: "                        Some(c) => c,",
+        check: Check::Host(&["-p", "rp-fat", "a_fragmented_card_still_reserves_and_reads_back"]),
+    },
+    Mutant {
         name: "staged upload: a failed DMA send is not redone by the CPU (T2)",
         file: "drivers/vram-map/src/staged.rs",
         from: "            self.mem.store(at, &self.staging[k * h..k * h + n]);",

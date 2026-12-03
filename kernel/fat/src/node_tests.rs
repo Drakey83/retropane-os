@@ -282,6 +282,28 @@ fn a_reserved_file_is_invisible_until_committed() {
 }
 
 #[test]
+fn a_contiguous_write_is_one_card_command_and_its_tail_another() {
+    // R463: clusters next to each other go in one command, whatever the
+    // cluster size; the last partial sector is the only other.
+    each(|mut v, fs| {
+        let s = &mut vec![0u8; 8192];
+        let data = pattern(40_000, 5);
+        let mut r = v.node_reserve(ROOT, data.len() as u64, s).unwrap();
+        assert!(r.contiguous, "{fs}");
+        let before = v.device().writes;
+        v.node_write(&mut r, 0, &data, s).unwrap();
+        assert_eq!(v.device().writes - before, 2, "{fs}: whole sectors, then the tail");
+        let loc = v
+            .node_commit(&r, ROOT, &u("one.bin"), false, (None, None), s)
+            .unwrap();
+        let mut n = Node::default();
+        v.node_stat(loc, &mut n).unwrap();
+        assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        assert!(health(&mut v).clean(), "{fs}");
+    });
+}
+
+#[test]
 fn an_abandoned_reservation_gives_its_space_back() {
     each(|mut v, fs| {
         let s = &mut vec![0u8; 8192];
@@ -503,8 +525,10 @@ fn a_fragmented_card_still_reserves_and_reads_back() {
         let data = pattern(10 * cb, 77);
         let mut r = v.node_reserve(ROOT, data.len() as u64, s).unwrap();
         assert!(!r.contiguous, "{fs}");
-        for (i, c) in data.chunks(4096).enumerate() {
-            v.node_write(&mut r, i as u64 * 4096, c, s).unwrap();
+        // Pieces of three clusters: each crosses the holes, so a merge of
+        // clusters that aren't next to each other would land wrong (R463).
+        for (i, c) in data.chunks(3 * cb).enumerate() {
+            v.node_write(&mut r, (i * 3 * cb) as u64, c, s).unwrap();
         }
         let loc = v
             .node_commit(&r, ROOT, &u("chained.bin"), false, (None, None), s)

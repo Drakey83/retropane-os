@@ -1083,7 +1083,28 @@ impl<D: BlockDevice> Volume<D> {
                 c
             };
             let in_cluster = off % cb;
-            let n = ((cb - in_cluster) as usize).min(data.len() - at);
+            let mut n = ((cb - in_cluster) as usize).min(data.len() - at);
+            // Clusters next to each other on the card go in one command
+            // (R463: an SD card pays a busy wait each command, so a 16 KiB
+            // piece in 4 KiB clusters cost five; Linux's block layer merges
+            // adjacent writes the same way). A reservation is usually one
+            // run; a chain is followed while it runs in order.
+            let mut last = cluster;
+            while at + n < data.len() {
+                let next = if r.contiguous {
+                    last + 1
+                } else {
+                    match self.next_cluster(last)? {
+                        Some(c) if c == last + 1 => c,
+                        _ => break,
+                    }
+                };
+                last = next;
+                if !r.contiguous {
+                    r.at = (last, r.at.1 + 1);
+                }
+                n = (n + cb as usize).min(data.len() - at);
+            }
             let lba = self.cluster_lba(cluster) + (in_cluster / SECTOR as u64) as u32;
             let whole = n / SECTOR * SECTOR;
             if whole > 0 {
