@@ -61,62 +61,64 @@ pub const CHROME: [Point; 5] = [
 ];
 
 /// Each page's points on its glass (Now, Hourly, 10 Day), fitted on that
-/// page's shots: gaps of 68-95. Radar has none: its only glass inside the
+/// page's shots: gaps of 68-95. Moved with R469's band (2026-12-03): Now's
+/// and Hourly's 42 px down with their pages, 10 Day's onto the same place
+/// in their rows, now 43 px apart from y 120. Radar has none: its only glass inside the
 /// page, the loading chip, goes once the map is in (its look is judged by
 /// the chrome alone).
 pub const PAGE: [[Point; 9]; 3] = [
     [
         Point {
             x: 219,
-            y: 211,
+            y: 253,
             split: 112,
             light_above: true,
         },
         Point {
             x: 165,
-            y: 183,
+            y: 225,
             split: 113,
             light_above: true,
         },
         Point {
             x: 120,
-            y: 186,
+            y: 228,
             split: 111,
             light_above: true,
         },
         Point {
             x: 338,
-            y: 274,
+            y: 316,
             split: 95,
             light_above: true,
         },
         Point {
             x: 413,
-            y: 278,
+            y: 320,
             split: 97,
             light_above: true,
         },
         Point {
             x: 85,
-            y: 279,
+            y: 321,
             split: 96,
             light_above: true,
         },
         Point {
             x: 453,
-            y: 270,
+            y: 312,
             split: 97,
             light_above: true,
         },
         Point {
             x: 24,
-            y: 274,
+            y: 316,
             split: 95,
             light_above: true,
         },
         Point {
             x: 140,
-            y: 274,
+            y: 316,
             split: 96,
             light_above: true,
         },
@@ -128,55 +130,55 @@ pub const PAGE: [[Point; 9]; 3] = [
     [
         Point {
             x: 347,
-            y: 404,
+            y: 446,
             split: 105,
             light_above: true,
         },
         Point {
             x: 374,
-            y: 404,
+            y: 446,
             split: 106,
             light_above: true,
         },
         Point {
             x: 440,
-            y: 404,
+            y: 446,
             split: 106,
             light_above: true,
         },
         Point {
             x: 410,
-            y: 404,
+            y: 446,
             split: 108,
             light_above: true,
         },
         Point {
             x: 431,
-            y: 431,
+            y: 473,
             split: 99,
             light_above: true,
         },
         Point {
             x: 398,
-            y: 434,
+            y: 476,
             split: 98,
             light_above: true,
         },
         Point {
             x: 263,
-            y: 404,
+            y: 446,
             split: 107,
             light_above: true,
         },
         Point {
             x: 311,
-            y: 389,
+            y: 431,
             split: 114,
             light_above: true,
         },
         Point {
             x: 215,
-            y: 416,
+            y: 458,
             split: 106,
             light_above: true,
         },
@@ -184,55 +186,55 @@ pub const PAGE: [[Point; 9]; 3] = [
     [
         Point {
             x: 361,
-            y: 504,
+            y: 528,
             split: 96,
             light_above: true,
         },
         Point {
             x: 266,
-            y: 505,
+            y: 529,
             split: 98,
             light_above: true,
         },
         Point {
             x: 351,
-            y: 368,
+            y: 398,
             split: 121,
             light_above: true,
         },
         Point {
             x: 63,
-            y: 508,
+            y: 532,
             split: 94,
             light_above: true,
         },
         Point {
             x: 318,
-            y: 510,
+            y: 534,
             split: 94,
             light_above: true,
         },
         Point {
             x: 447,
-            y: 513,
+            y: 537,
             split: 85,
             light_above: true,
         },
         Point {
             x: 300,
-            y: 384,
+            y: 414,
             split: 86,
             light_above: true,
         },
         Point {
             x: 24,
-            y: 462,
+            y: 488,
             split: 101,
             light_above: true,
         },
         Point {
             x: 256,
-            y: 428,
+            y: 456,
             split: 85,
             light_above: true,
         },

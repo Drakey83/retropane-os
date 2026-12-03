@@ -2414,9 +2414,17 @@ mod tests {
         tap(&mut shell, Target::Hero);
         step(&mut shell, &mut r);
         let mut last_round = 0;
-        for round in 0..3 {
+        // Four rounds (R469): Menu opens the band's menu before each
+        // round's switch, so the menu shows a round's look before the rest
+        // of it does; the fourth round is the first whose every screen,
+        // the menu too, was drawn in its look before.
+        for round in 0..4 {
             let mut seen = 0;
+            // Menu, then the band menu's Settings (R469).
             tap(&mut shell, Target::SoftRight);
+            seen += uploads(&step(&mut shell, &mut r));
+            let n = shell.weather_actions().1;
+            tap(&mut shell, Target::MoreItem(n));
             seen += uploads(&step(&mut shell, &mut r));
             let row = shell.appearance_row().expect("an Appearance row");
             tap(&mut shell, row);
@@ -2437,8 +2445,9 @@ mod tests {
             }
             last_round = seen;
         }
-        // Both looks seen twice over: the third round uploads nothing.
-        assert_eq!(last_round, 0, "the third round uploaded text again");
+        // Every screen seen in its look before: the last round uploads
+        // nothing.
+        assert_eq!(last_round, 0, "the last round uploaded text again");
         tap(&mut shell, Target::Back);
         assert_eq!(shell.screen(), Screen::Today);
         let back = step(&mut shell, &mut r);
@@ -2610,6 +2619,8 @@ mod look_hourly {
         let mut n = 0;
         while shell.light() != want && n < 4 {
             tap(&mut shell, rp_shell::Target::SoftRight);
+            let acts = shell.weather_actions().1;
+            tap(&mut shell, rp_shell::Target::MoreItem(acts));
             let row = shell.appearance_row().unwrap();
             tap(&mut shell, row);
             tap(&mut shell, rp_shell::Target::SoftLeft);
@@ -2670,7 +2681,7 @@ mod look_hourly {
     /// under every forecast swept (temperatures, rain, humidity, wind, sky).
     #[test]
     fn hourly_look_points_hold_off_the_graph_under_every_forecast() {
-        let graph = rp_draw::Rect::new(16, 78, 448, 240); // weather_app::HOURLY_GRAPH
+        let graph = rp_draw::Rect::new(16, 120, 448, 240); // weather_app::HOURLY_GRAPH
         let raw = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.yuv"));
         let mut wall = std::vec::Vec::with_capacity(W * 640);
         wallpaper_rows(raw, Depth::Full, &mut WallScratch::new(), |_, row| {
@@ -2690,7 +2701,7 @@ mod look_hourly {
                     };
                     assert!(!inside(graph), "({}, {}) on the graph", p.x, p.y);
                     assert!(
-                        !(py >= 326 && p.x < 196),
+                        !(py >= 368 && p.x < 196),
                         "({}, {}) on the card's picture",
                         p.x,
                         p.y
