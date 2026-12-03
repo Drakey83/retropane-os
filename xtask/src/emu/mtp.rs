@@ -526,7 +526,8 @@ fn windows(root: &Path) -> Result<(), String> {
         // the loader before it (`install`, `load rp-loader`), not by HaRET.
         // The X51v run 2026-12-02 moved nothing by DMA after a hand-over.
         if std::env::var_os("RP_EMU_MTP_NO_HANDOFF").is_none() {
-            let payload = std::fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+            let payload =
+                std::fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
             s.write_all(&rp_loadproto::frame(&payload))
                 .map_err(|e| format!("loader hand-over: {e}"))?;
             usb_read_until(&mut s, "RPL OK", 30)?;
