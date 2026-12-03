@@ -240,3 +240,14 @@ finding, 6c3831c5 the DMA channel freed at every bus reset, 94b80558,
 staging), fast-forwards, never forced; `main` untouched (de678cd5).
 `cargo xtask ci` (this PC, Windows) passed clean on exactly 5d7a5317;
 checked with `git ls-remote origin` after the push.
+
+**Push record (2026-12-03, after the owner's "push it").**
+`fix/core-apps-2026-11-13` moved 5d7a5317 -> 966d30c3 (e20cbaec the last
+push's record; d5f1d909 R465 staged uploads; 8bf50f23 R463 MTP reads;
+f4d7b4d4 R467 sky test; d55de0a9 R468 concepts; 318fe4e1, df08cc8a,
+00f73842, 269d9390, 0cee65ab, bfd953c7, e07fd3fd R469 one app frame;
+966d30c3 R469 Weather's summary in the band and Reveal in two steps), a
+fast-forward, never forced; new backup branch `backup/main-2026-12-03` at
+966d30c3; `main` untouched (de678cd5). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly 966d30c3; checked with `git ls-remote
+origin` after the push. Branch pushes have no GitHub workflow run.
