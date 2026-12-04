@@ -3720,6 +3720,12 @@ mod image {
                                 RunLog,
                                 "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
                             );
+                            // The 2700G lent (os-build.md O4c-7): the
+                            // display's registers kept, the screen shown
+                            // copied into the page layer's scratch (idle in
+                            // a game), so the way back shows it at once.
+                            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                            let chip = gfx.lend(cpu.scratch().get_mut(..rp_graphics::SHOWN_WORDS));
                             // The shell's suspend: the 2700G's queue run
                             // dry (its uploads are DMA from the shell's
                             // RAM) and the card log on the card (a game
@@ -3730,10 +3736,9 @@ mod image {
                                 rt::check_in();
                                 true
                             };
-                            // Its resume: nothing of the shell's devices
-                            // was the game's (the probe draws nothing; the
-                            // runner's 2700G hand-back is O4c's); the
-                            // screen is redrawn below.
+                            // Its resume: the shell's other devices were
+                            // not the game's; the 2700G is taken back below,
+                            // once the kernel has returned.
                             let mut resume = || rt::check_in();
                             // The "Game not responding" question: its look
                             // is still to be drawn (the shell is frozen
@@ -3784,13 +3789,47 @@ mod image {
                             }
                             // Whatever was pressed meanwhile was the game's.
                             let _ = pen_irq.take();
-                            // The screen was the game's: drawn whole again.
-                            // (The tap's press is cleared by the desktop
-                            // with no redraw of its own, since a game takes
-                            // the screen; without this the press stayed
-                            // shown when nothing else asked for a frame,
-                            // emu-game's second round, 2026-12-04.)
-                            shell.redraw_all();
+                            // The 2700G back: the last screen shown at once,
+                            // the display's registers put back, every copy
+                            // in its memory made again when next needed.
+                            let t0 = rt::ticks();
+                            let px = cpu.scratch();
+                            let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
+                            px.fill(0);
+                            rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                            gfx.two_d().wallpaper_changed();
+                            wall_id += 1;
+                            gfx.two_d().wallpaper_is(wall_id);
+                            // The pages' pictures: made again (lent, as to
+                            // the radar), the one on the layer in place.
+                            for i in 0..3 {
+                                if shown_tab == Some(i as u8) {
+                                    page_light[i] = None;
+                                } else if let (Some(pc), Some((h, _))) = (pc, pages[i].take()) {
+                                    let _ = gfx.free_picture(pc, h);
+                                    pages_lent |= 1 << i;
+                                }
+                            }
+                            pages_check = true;
+                            window_key = None;
+                            ahead_for = None;
+                            if band_pool.total() > 0 || radar_job.is_some() {
+                                banded = None;
+                                radar_job = None;
+                                for f in 0..rp_weather::radar::PAST {
+                                    rain_store.set_composed(f, None);
+                                }
+                                shell.set_radar_ready(0);
+                                for h in band_pool.take_pics().into_iter().flatten() {
+                                    let _ = gfx.free_picture(rc, h);
+                                }
+                            }
+                            shell.chip_memory_lost();
+                            let _ = writeln!(
+                                RunLog,
+                                "game: the 2700G back: {regs} display registers put back, the last screen shown, its copies made again from RAM in {} us",
+                                rt::ticks().wrapping_sub(t0) / 13 * 4
+                            );
                             if let rp_kernel_os::Outcome::Refused(_) = outcome {
                                 shell.tell("This game didn't start");
                             }

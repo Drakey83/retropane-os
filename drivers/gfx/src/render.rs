@@ -256,6 +256,14 @@ impl<'a> CpuRenderer<'a> {
         &self.layer
     }
 
+    /// The layer's pixels as scratch while this renderer draws nothing (Game
+    /// Mode keeps the screen shown there, `rp-today`); whatever is left in
+    /// them is drawn over by the next draw's damage, so a caller that may
+    /// leave anything clears them first.
+    pub fn scratch(&mut self) -> &mut [Argb] {
+        self.layer.pixels_mut().0
+    }
+
     /// Paints `r` of the layer with `paint(pixels, stride)` (what the
     /// draw commands can't: Hourly's curve, a line per pixel), then flushes
     /// `r` out to the plane as a draw does.

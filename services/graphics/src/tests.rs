@@ -3567,3 +3567,86 @@ fn the_fades_alpha_eases_from_opaque_to_clear() {
         last = a;
     }
 }
+
+/// Game Mode's hand-back (os-build.md O4c-7): lent, the game writing over
+/// every byte of the chip's memory and the display's registers, taken
+/// back: the desktop's last screen shows at once, the registers are the
+/// OS's, nothing kept before the game is used (the kept screen refused),
+/// and the frames after it draw right on both screens.
+#[test]
+fn a_game_s_hand_back_shows_the_last_screen_at_once_and_draws_right_after() {
+    let mut r = rig();
+    let a = r.g.client(4096).unwrap();
+    let today = |damage: Option<Rect>| {
+        let mut f = scene_2d(false, damage);
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 100, 480, 40),
+            color: BLUE,
+        });
+        f
+    };
+    r.frame(&today(Some(Rect::new(0, 0, 480, 640))));
+    r.g.keep_screen(a).unwrap();
+    r.frame(&today(Some(Rect::new(0, 0, 480, 640))));
+    let regs = |r: &mut Rig, off: usize| r.g.two_d().parts().0.regs.read32(off);
+    let before = [
+        rp_drv_mbx_display::reg::GSCADR,
+        rp_drv_mbx_display::reg::GSCTRL,
+        MBXCLK,
+    ]
+    .map(|o| regs(&mut r, o));
+    let mut kept = std::vec![0u32; SHOWN_WORDS];
+    assert!(!r.g.busy());
+    let lent = r.g.lend(Some(&mut kept));
+    // The game.
+    for (i, b) in r.mem.borrow_mut().iter_mut().enumerate() {
+        *b = (i * 13 + 7) as u8;
+    }
+    {
+        let bus = &mut r.g.two_d().parts().0.regs;
+        bus.write32(
+            rp_drv_mbx_display::reg::GSCADR,
+            0x8000_0000 | (0x80_0000 >> 4),
+        );
+        bus.write32(rp_drv_mbx_display::reg::GSCTRL, 0x1234);
+        bus.write32(MBXCLK, 0x6);
+    }
+    assert!(r.g.take_back(&lent, Some(&kept)) >= 3);
+    let after = [
+        rp_drv_mbx_display::reg::GSCADR,
+        rp_drv_mbx_display::reg::GSCTRL,
+        MBXCLK,
+    ]
+    .map(|o| regs(&mut r, o));
+    assert_eq!(after, before, "the display's registers as the OS left them");
+    // The last screen at once, before any frame.
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF);
+    // Nothing kept before the game is used.
+    assert_eq!(r.g.seed_next_frame(a), Err(Error::BadHandle));
+    // The wallpaper stored again (the caller's), then frames: right.
+    let row = [GREY; 480];
+    for y in 0..640 {
+        r.g.two_d().wallpaper_row(y, &row);
+    }
+    r.g.two_d().wallpaper_changed();
+    let mut moved = today(Some(Rect::new(0, 0, 480, 640)));
+    moved.push(Cmd::Fill {
+        r: Rect::new(0, 400, 480, 20),
+        color: WHITE,
+    });
+    for k in 0..3 {
+        r.frame(&moved);
+        assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 410), WHITE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(479, 639), GREY & 0xFF_FFFF, "frame {k}");
+        moved = today(None);
+        moved.push(Cmd::Fill {
+            r: Rect::new(0, 400, 480, 20),
+            color: WHITE,
+        });
+    }
+}

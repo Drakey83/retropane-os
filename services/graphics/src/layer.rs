@@ -191,6 +191,25 @@ const fn stride(w: u16) -> u32 {
     (w as u32 * 2).div_ceil(16) * 16
 }
 
+impl LayerRec {
+    /// Every picture's pixels lost (Game Mode's hand-back): each live one
+    /// stale until composed into again, none read by the renderer's bands
+    /// or floor (the renderer forgets them too), no frame held aside and no
+    /// commit staged. The pictures stay their owners', and the layer shown
+    /// stays as the registers put back say.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn memory_lost(&mut self) {
+        for p in self.pics.iter_mut().filter(|p| p.live) {
+            p.stale = true;
+        }
+        self.bands = 0;
+        self.floor = None;
+        self.aside = false;
+        self.staged = None;
+    }
+}
+
 impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// A `w` x `h` ARGB4444 page picture for client `c`, within its quota
     /// (cleared to transparent by the caller's first write).

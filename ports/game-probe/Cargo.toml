@@ -11,5 +11,9 @@ publish.workspace = true
 rp-hal-api = { path = "../../hal/api" }
 rp-hal-user = { path = "../../hal/user", features = ["runtime"] }
 
+[dev-dependencies]
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+
 [lints]
 workspace = true

@@ -65,6 +65,16 @@ mod fade;
 mod layer;
 pub mod route;
 pub use fade::{FADE_US, NoFade, alpha_at};
+
+/// The words [`Graphics::lend`] keeps the screen shown in.
+pub const SHOWN_WORDS: usize = rp_mbx_render::SCREEN_BYTES / 4;
+
+/// What [`Graphics::lend`] kept for [`Graphics::take_back`].
+#[derive(Clone, Copy, Debug)]
+pub struct Lent {
+    display: rp_drv_mbx_display::handback::Kept,
+    shown: bool,
+}
 pub use layer::{Commits, LayerState, PICTURES, Source, Window};
 
 /// Clients at once.
@@ -884,6 +894,53 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             .scene
             .as_mut()
             .filter(|s| s.live)
+    }
+
+    /// The 2700G lent to a game (Game Mode, os-build.md O4c-7), with
+    /// nothing queued ([`Self::busy`] false: the caller polls first): the
+    /// display's registers kept to put back ([`Self::take_back`]), and the
+    /// screen shown copied into `shown` if it has room
+    /// ([`SHOWN_WORDS`]), so the way back shows it at once while the rest
+    /// is made again (game-mode-b.md's return, step 4: the screen never
+    /// goes dark).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn lend(&mut self, shown: Option<&mut [u32]>) -> Lent {
+        let display = rp_drv_mbx_display::handback::Kept::take(&mut self.two_d.parts().0.regs);
+        let shown = shown.is_some_and(|w| self.two_d.shown_words(w));
+        Lent { display, shown }
+    }
+
+    /// The 2700G back from a game: the screen kept stored again (before
+    /// the planes point at it), the display's registers put back where the
+    /// game changed them, and every copy this service and the renderer
+    /// kept in the chip's memory forgotten (each made again when next
+    /// needed; the clients' pictures stale until composed into again, the
+    /// wallpaper the caller's to store again). A scene left open is
+    /// closed. Returns the display registers written.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn take_back(&mut self, lent: &Lent, shown: Option<&[u32]>) -> u32 {
+        if lent.shown
+            && let Some(w) = shown
+        {
+            self.two_d.store_shown(w);
+        }
+        let n = lent.display.restore(&mut self.two_d.parts().0.regs);
+        self.two_d.memory_lost();
+        self.layer.memory_lost();
+        self.compose_lost();
+        if let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut())
+            && s.live
+        {
+            let _ = s.r.release_in_place(&mut self.pool);
+            s.live = false;
+        }
+        self.job = Job::None;
+        self.kept_owner = None;
+        self.seed = false;
+        self.fade = None;
+        n
     }
 
     /// The 2D renderer (wallpaper, showing the picture: the service's own

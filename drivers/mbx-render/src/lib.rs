@@ -1318,16 +1318,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.vsync_due = false;
         self.bg_hash = None;
         self.layer_held = [None; 2];
-        let mut buf = [0u32; CHUNK];
-        for y in 0..4 {
-            for x0 in (0..usize::from(W)).step_by(CHUNK) {
-                for (i, p) in buf.iter_mut().enumerate() {
-                    *p = dither_at(x0 + i, y);
-                }
-                self.mem.store(self.l.dither + y * STRIDE + 4 * x0, &buf);
-            }
-        }
-        self.mem.sync();
+        self.store_dither();
         let regs = rp_drv_mbx_display::Plane {
             format: rp_drv_mbx_display::PixelFormat::Rgb565,
             width: W,
@@ -1348,6 +1339,111 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
         // A hidden video plane out of the solo plane's slot (GC2DC run 2).
         rp_drv_mbx_display::layers::park_hidden_video(&mut self.e.regs);
+    }
+
+    /// The dither pattern's rows into the 2700G's memory.
+    fn store_dither(&mut self) {
+        let mut buf = [0u32; CHUNK];
+        for y in 0..4 {
+            for x0 in (0..usize::from(W)).step_by(CHUNK) {
+                for (i, p) in buf.iter_mut().enumerate() {
+                    *p = dither_at(x0 + i, y);
+                }
+                self.mem.store(self.l.dither + y * STRIDE + 4 * x0, &buf);
+            }
+        }
+        self.mem.sync();
+    }
+
+    /// The 2700G was another's (a game held it: Game Mode, os-build.md
+    /// O4c-7): its 2D engine in any state and everything this renderer
+    /// kept in the chip's memory gone, but for the screen shown (the
+    /// caller's to put back, with the planes). The engine reset, the dither
+    /// rows stored again, and every copy and key of what that memory held
+    /// forgotten (the images, the glyph atlases, the row ring, the
+    /// background, the area cache, the kept screen, the floor, the
+    /// wallpaper's bands), so each is made again when a frame next needs
+    /// it, and the next two frames drawn whole. The wallpaper is the
+    /// caller's to store again ([`Self::wallpaper_row`], then
+    /// [`Self::wallpaper_changed`]); the counters are kept.
+    ///
+    /// **Rule 0:** Direct3D 9's lost device and EGL's lost context make
+    /// the program recreate every resource before it may draw again (an
+    /// app's whole texture set re-read). Ours keeps the pixels' sources in
+    /// RAM (the picture store, the fonts, the wallpaper's planes) and the
+    /// renderer already uploads lazily, so forgetting the keys is the whole
+    /// recovery: the next frame uploads only what it draws.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn memory_lost(&mut self) {
+        self.e.reset(self.delay_us);
+        self.store_dither();
+        self.prev_n = 0;
+        self.fresh = 2;
+        self.row = 0;
+        self.images = [None; IMAGES];
+        self.atlases = [None; ATLASES];
+        self.chunk_owner = [0; GCHUNKS];
+        self.landed = None;
+        self.drawn_n = 0;
+        self.dropping = false;
+        self.pending_dropped = false;
+        self.pending = None;
+        self.vsync_due = false;
+        self.bg_hash = None;
+        self.bg_n = 0;
+        self.glass_seen = [0; SEEN_GLASS];
+        self.glass_n = 0;
+        self.row_keys = [None; ROWS];
+        self.row_used = [0; ROWS];
+        self.epoch = self.epoch.wrapping_add(1);
+        self.wall_gen = self.wall_gen.wrapping_add(1);
+        self.wall_id = None;
+        self.front_whole = false;
+        self.pending_whole = false;
+        self.pending_hidden = false;
+        self.capture_damage = Rect::new(0, 0, 0, 0);
+        self.layer_held = [None; 2];
+        self.cached_n = 0;
+        self.cache_top = 0;
+        self.seen = [0; SEEN];
+        self.seen_at = 0;
+        self.bands = (0, 1, [None; BANDS]);
+        self.wall_box = ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0);
+        self.floor = None;
+        self.floor_pic = None;
+        self.floor_is_pic = false;
+        self.floor_gen = self.floor_gen.wrapping_add(1);
+        self.floor_box = None;
+        self.kept = None;
+        self.keep_next = false;
+        self.keep_landing = false;
+        self.seed_next = false;
+    }
+
+    /// The screen shown (RGB565, [`SCREEN_BYTES`]) into `out`, a word at a
+    /// time, if it has room: kept while the chip is lent (Game Mode), so
+    /// the way back shows it at once. False, `out` untouched, if not.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn shown_words(&self, out: &mut [u32]) -> bool {
+        let Some(out) = out.get_mut(..SCREEN_BYTES / 4) else {
+            return false;
+        };
+        let at = self.l.screens[self.front];
+        for (k, w) in out.iter_mut().enumerate() {
+            *w = self.mem.load(at + 4 * k).unwrap_or(0);
+        }
+        true
+    }
+
+    /// `words` (from [`Self::shown_words`]) stored back as the screen shown.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn store_shown(&mut self, words: &[u32]) {
+        let n = words.len().min(SCREEN_BYTES / 4);
+        self.mem.store(self.l.screens[self.front], &words[..n]);
+        self.mem.sync();
     }
 
     fn solo(scadr: u32) -> u32 {

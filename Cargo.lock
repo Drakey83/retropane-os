@@ -522,8 +522,10 @@ dependencies = [
 name = "rp-game-probe"
 version = "0.0.0"
 dependencies = [
+ "rp-drv-mbx-display",
  "rp-hal-api",
  "rp-hal-user",
+ "rp-hal-x51v",
 ]
 
 [[package]]

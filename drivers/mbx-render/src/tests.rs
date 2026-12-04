@@ -623,6 +623,53 @@ fn a_new_wallpaper_redraws_everything_and_no_cached_area_shows_the_old_one() {
     }
 }
 
+/// Game Mode's hand-back (os-build.md O4c-7): every byte of the chip's
+/// memory overwritten but the screen shown, the wallpaper stored again and
+/// the renderer told; the next frames (both screens) are exactly the
+/// screen before the game, every cache that was warm then made again.
+#[test]
+fn after_the_memory_is_lost_the_frames_match_a_whole_redraw() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    for _ in 0..4 {
+        scene(&mut f, 0);
+        f.damage(SCREEN);
+        r.draw(&f);
+        assert!(r.poll());
+    }
+    assert!(r.last.cache_hits > 0, "warm before the game");
+    let before = shown(&mut r, &mem);
+    same(&before, &scene_whole(0), 6).expect("the scene as the reference draws it");
+    // The game: every byte but the screen shown.
+    let scadr = r.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+    let front = ((scadr & 0x7F_FFFF) * 16) as usize;
+    for (i, b) in mem.borrow_mut().iter_mut().enumerate() {
+        if !(front..front + SCREEN_BYTES).contains(&i) {
+            *b = (i * 7 + 0x5A) as u8;
+        }
+    }
+    let mut row = [0u32; W as usize];
+    for y in 0..H {
+        for (x, p) in row.iter_mut().enumerate() {
+            *p = wall(x as u16, y);
+        }
+        r.wallpaper_row(y, &row);
+    }
+    r.wallpaper_changed();
+    r.memory_lost();
+    for k in 0..3 {
+        scene(&mut f, 0);
+        // The shell's frame after the game: marked whole once, then only
+        // what changes (nothing).
+        if k == 0 {
+            f.damage(SCREEN);
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &before, 0).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+    }
+}
+
 /// [`scene`] at `shift`, drawn whole by the CPU reference from nothing.
 fn scene_whole(shift: u16) -> Vec<u32> {
     let mut g = Frame::new();

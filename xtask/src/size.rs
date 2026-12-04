@@ -749,10 +749,17 @@ pub const BUDGETS: &[Budget] = &[
     // game file"; shell/today/src/gameicon.rs: ICO and TGA read with every
     // bound checked, the black backing taken off, the cubic resample with
     // the edge kept sharp; built for size, it runs once a pack);
-    // 1,167,388 B measured (+4.1 KB).
+    // 1,167,388 B measured (+4.1 KB). 1146 KiB on 2026-12-04 (Claude's
+    // call, the owner's delegation 2026-11-30): O4c-7's 2700G hand-back
+    // (the display's registers kept and put back where a game changed
+    // them, the renderer's and the service's copies in the chip's memory
+    // forgotten, the last screen kept in the page layer's scratch and
+    // shown at once on the way back, the wallpaper, pages and radar bands
+    // made again; built for size, it runs once a game); 1,172,684 B
+    // measured (+5.3 KB).
     Budget {
         image: "rp-today",
-        max_load: 1141 * 1024,
+        max_load: 1146 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

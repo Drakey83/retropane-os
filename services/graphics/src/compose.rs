@@ -602,6 +602,24 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.frame(frame, clock)
     }
 
+    /// The compose's copies in the 2700G's memory lost (Game Mode's
+    /// hand-back): the ring's rows hold nothing, the overlay nothing drawn,
+    /// no last frame; the backdrop is copied again (its key no floor's).
+    /// Its blocks stay allocated.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn compose_lost(&mut self) {
+        if let Some(t) = self.three_d.as_deref_mut() {
+            let st = &mut t.compose;
+            st.last = None;
+            st.back = st.back.map(|(h, _, a)| (h, (usize::MAX, 0), a));
+            st.over = st.over.map(|(h, _)| (h, None));
+        }
+        if let Some(words) = self.rows.as_deref_mut() {
+            words[KEYS..NOW].fill(0);
+        }
+    }
+
     /// Ends the compose for this frame: the scene closed (its area back to
     /// 2D, the frame told to draw it if a held render owed it pixels), and
     /// with no list at all the ring and backdrop given back.

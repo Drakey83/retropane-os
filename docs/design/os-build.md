@@ -457,6 +457,38 @@ far together").
     page a fault maps later. *Why it wins:* the runner's heap allocates on
     a write miss in every megabyte, fragmented or not, with no compaction
     pass and no field more in the region list.
+  - *As built (O4c-7, 2026-12-04): the 2700G given back.* A game holds
+    the whole chip: its 16 MiB, its 2D and 3D cores, the display's planes,
+    gamma and clock. Before `run_game` the graphics service lends it
+    (`Graphics::lend`): the queue run dry, every display register the OS
+    sets or depends on kept (`rp_drv_mbx_display::handback::Kept`: the
+    planes' and cursor's 32, the gamma table's 17, the panel's timings and
+    interrupt enables, `MBXCLK`), and the screen shown (600 KB of RGB565)
+    copied into the page layer's CPU scratch, idle in a game, so the
+    store freezes it with the rest of the shell. On the way back
+    (`Graphics::take_back`): that screen stored into the shell's front
+    screen first, then the registers the game changed put back (the
+    clock first, the planes last with the video stream off meanwhile), so
+    the desktop's last picture is on the panel at once and the screen
+    never goes dark (game-mode-b.md's return, step 4); then the renderer
+    forgets every copy it kept in the chip's memory (`memory_lost`: the
+    engine reset, the dither rows stored again, images, glyph atlases,
+    row ring, background, area cache, kept screen, floor and bands), the
+    service its pictures' contents (stale until composed into), the
+    compose its ring rows and overlay, and the shell stores the wallpaper
+    again, lends its pages back (made again as the radar's way does), its
+    backdrop and radar bands, and draws the whole screen behind the one
+    shown. **Rule 0:** CE and Dell's driver run the whole mode set again
+    on resume (the panel scanning a half-set display), and Direct3D 9's
+    lost device and EGL's lost context make the program recreate every
+    resource before its next draw. Ours writes back only the registers the
+    game changed (a game that changed none costs no write: tested) with
+    the exact values that were showing, and recovers the chip's memory by
+    forgetting keys: the renderer already uploads lazily from the sources
+    it keeps in RAM, so the next frame sends only what it draws.
+    `rp-game-probe`'s step 16 writes over all 16 MiB and the planes,
+    gamma and clock; emu-game's pixel-for-pixel check after each game is
+    the proof.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

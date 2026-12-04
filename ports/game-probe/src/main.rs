@@ -34,6 +34,10 @@
 //! physical address, the audio's ring started and stopped by the kernel
 //! (`SYS_DMA_CTL`), and each one's refusals.
 //!
+//! O4c-7 adds the 2700G left as a game leaves it: every word of its memory
+//! written, the graphics plane pointed elsewhere, the gamma table and the
+//! chip's clock changed, for the shell to put back.
+//!
 //! It reports (`SYS_REPORT`): the failed checks (a bit each), the drains'
 //! time, the copy's time (OS timer ticks, 3.25 MHz; the profile's samples
 //! in its top half) and the descriptors the channel ran with the refusals
@@ -83,6 +87,18 @@ const _: () = assert!(
 );
 /// Drains timed.
 pub const DRAINS: u32 = 256;
+/// Step 16's word over all of the 2700G's memory (two magenta pixels: a
+/// screen the shell didn't put back shows plainly).
+pub const SCRIBBLE: u32 = 0xF81F_F81F;
+/// The 2700G's registers in its register grant (`MBX_REG_OFFSET` past
+/// CS3, the grant from `0x0FF0_0000`).
+pub const MBX_REGS_AT: u32 = 0x000E_0000;
+/// The graphics plane's start (`rp_drv_mbx_display::reg::GSCADR`).
+pub const GSCADR: usize = 0x2060;
+/// The gamma table (`reg::GFXGAM0`).
+pub const GFXGAM0: usize = 0x2250;
+/// The chip's clock (`clock::MBXCLK`).
+pub const MBXCLK: usize = 0x054;
 
 /// Check bits in the report's first word: a large-region word read back
 /// wrong.
@@ -541,6 +557,25 @@ mod game {
             fail |= FAIL_REFUSALS;
         }
 
+        // 16. The 2700G left as a game leaves it (os-build.md O4c-7): every
+        // word of its memory written, the graphics plane pointed elsewhere,
+        // the gamma table and the chip's clock changed. The shell puts it
+        // all back (emu-game compares its screen after, pixel for pixel).
+        let mut chip = Large::new((grants::MBX_REGS_VA + (1 << 20) - LARGE_SECTIONS) as usize);
+        let vram0 = (grants::VRAM_VA - LARGE_SECTIONS) as usize;
+        for off in (0..16 << 20).step_by(4) {
+            chip.write(vram0 + off, SCRIBBLE);
+        }
+        let regs0 = (grants::MBX_REGS_VA + MBX_REGS_AT - LARGE_SECTIONS) as usize;
+        let clock = chip.read(regs0 + MBXCLK);
+        for (o, v) in [
+            (GSCADR, 1 << 31 | 0x80_0000 >> 4),
+            (GFXGAM0 + 8, 0xFF_FFFF),
+            (MBXCLK, clock & !3 | 2),
+        ] {
+            chip.write(regs0 + o, v);
+        }
+
         // The sleep in units of 100 us, beside the copy's pieces and the
         // refusals.
         let slept_100us = (slept / 325).min(0xFFFF);
@@ -567,6 +602,18 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         assert_eq!(seen.len(), COPY_LEN / 4);
+    }
+
+    #[test]
+    fn step_16_writes_the_registers_the_display_driver_names() {
+        use rp_drv_mbx_display::{clock, reg};
+        assert_eq!(GSCADR, reg::GSCADR);
+        assert_eq!(GFXGAM0, reg::GFXGAM0);
+        assert_eq!(MBXCLK, clock::MBXCLK);
+        assert_eq!(
+            0x0C00_0000 + rp_hal_x51v::MBX_REG_OFFSET,
+            0x0FF0_0000 + MBX_REGS_AT
+        );
     }
 
     #[test]

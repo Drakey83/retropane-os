@@ -2181,6 +2181,15 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
+    /// The 2700G's memory was a game's (Game Mode's hand-back, os-build.md
+    /// O4c-7): the whole screen drawn, and no return to Today started from
+    /// a picture kept before the game (it is gone).
+    pub fn chip_memory_lost(&mut self) {
+        self.today_kept_n = None;
+        self.from_kept = false;
+        self.redraw_all();
+    }
+
     /// Marks `r` to be drawn: the device changed what lies under it (the
     /// radar's wallpaper bands switched to another frame, R184 step 2).
     pub fn redraw(&mut self, r: Rect) {
