@@ -250,33 +250,43 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what is new since run today-0014 (2026-12-03) or still open (the
+Only what is new since run today-0015 (2026-12-03) or still open (the
 owner, 2026-11-24: never retest what passed unless a change could have
 broken it). Taking the X51v out of the cradle is fine: the PC link comes
 back when it is docked again.
 
- 1. Notes: drag the home list up and down with the stylus, slowly and
-    fast, flick it, and let it stop in different places. Does every note
-    stay? A note running past the search box at the top or the tabs at
-    the bottom should show the part of it that is not under them, cut
-    at that edge, whether the list is moving or stopped. (R471: the cause
-    was the list hiding cut notes when it stopped; fixed, new)
- 2. The same in Contacts' people, Tasks' list and Calendar's Agenda (the
-    change is in every list): drag, let it stop part way. Does the row
-    cut by the top or bottom edge show its part, nothing vanishing?
-    (R471, every list, new)
- 3. Contacts: open Alan Kit (the work one), Edit, tap the address field
-    and type  golden gate bridge , pick the first suggestion, then Save.
-    Open his map page: about how many seconds until the map shows? Then
-    the map's minus key: about how long for the wider map? (R472: a new
-    place, so the PC draws it; today-0014's map of Ada came from the
-    card, new)
+ 1. Contacts' edit form scrolls with the stylus (R474, new):
+    a. Start menu > Contacts.
+    b. Tap  Alan Kit  in the list (either one: there are two).
+    c. His card opens. Press the right softkey,  Edit .
+    d. The Edit contact form opens with First name at the top. Put the
+       stylus on the form and drag it up, then down, then flick it. Does
+       the form follow the stylus and glide, like the other lists, with
+       the rows at the edges cut, nothing vanishing?
+ 2. The map of a place no cache holds (R472, new), carrying on from
+    step 1 on Alan Kit's Edit contact form:
+    a. Drag the form up until you see the row  STREET  (it says
+       \"Start typing an address\"). Tap that row: the keyboard opens.
+    b. Type  golden gate bridge  . A list of places drops down under the
+       row. Tap the first one (Golden Gate Bridge, San Francisco).
+    c. Press the right softkey,  Done . His card shows again.
+    d. On his card, tap the  Map  key (the second of the four keys:
+       E-mail, Map, Copy, To PC). Count roughly: how many seconds until
+       the map shows?
+    e. On the map, tap the minus key (the lower of the two round keys at
+       the map's right edge). How many seconds until the wider map
+       shows?
+    f. Press the left softkey,  Back , twice.
+ 3. Notes: drag the home list up and down and let it stop a few times.
+    Any thin strip of a note left behind where a note was, or anything
+    else odd? (R471: the last run's screen check found a few left-over
+    strips; fixed, new)
  4. Back to the loader from the Start menu. Done.
 
 After the run Claude reads the card log for: the 3D list check (\"3d
-check:\" lines and its total), the map's RPNET ADDR and LAYERS times and
-the relay's \"drawn ahead\" line, the frames' times (look-judge) and the
-sound line (level 22).
+check:\" total, which should read 0 unlike the reference), the map's
+RPNET ADDR and LAYERS times and the relay's \"drawn ahead\" line, the
+frames' times (look-judge) and the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
