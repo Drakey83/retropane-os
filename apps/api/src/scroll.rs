@@ -246,17 +246,15 @@ pub enum Answer {
 
 impl List {
     /// Whether a row at `y` (on screen), `h` tall, is drawn in the list's
-    /// window `view`: wholly inside it while the list is still, any part
-    /// of it while it moves (R469, the owner 2026-12-03: "a lot of
-    /// clipping"; a row half under the window's edge showed as cut off).
+    /// window `view`: any part of it inside, still or moving, cut at the
+    /// window's edge (the owner on the X51v, 2026-12-03, R471: "if it goes
+    /// off the page it needs to only show half of the note or however much
+    /// is cut off from the top or bottom bar"; R469 had drawn only whole
+    /// rows at rest, so the cut ones vanished as a drag ended).
     #[must_use]
     pub fn shows(&self, view: crate::Rect, y: i32, h: i32) -> bool {
         let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
-        if self.scroll.moving() || self.scroll.held() {
-            y + h > top && y < bottom
-        } else {
-            y >= top && y + h <= bottom
-        }
+        y + h > top && y < bottom
     }
 
     /// At the top, nothing to scroll yet.
@@ -373,6 +371,20 @@ impl Default for List {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+
+    #[test]
+    fn a_row_cut_by_the_window_s_edge_is_drawn_still_or_moving() {
+        // R471: a row half past the top or the bottom bar shows its half,
+        // never vanishes as the list comes to rest.
+        let l = List::new();
+        let view = crate::Rect::new(0, 100, 480, 300);
+        assert!(!l.moving());
+        assert!(l.shows(view, 60, 80), "cut by the top");
+        assert!(l.shows(view, 360, 80), "cut by the bottom");
+        assert!(l.shows(view, 150, 80), "whole");
+        assert!(!l.shows(view, 10, 90), "wholly above");
+        assert!(!l.shows(view, 400, 80), "wholly below");
+    }
     use crate::{Event, Rect};
 
     const VIEW: Rect = Rect::new(0, 100, 480, 400);

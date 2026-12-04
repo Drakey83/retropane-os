@@ -2938,7 +2938,7 @@ impl Calendar {
         let view = Rect::new(0, top, W, bottom - top);
         self.agenda_view = view;
         let outer = self.agenda_scroll.window(f, view);
-        // Whole rows while the list is still (R469); any part moving.
+        // Any part of a row inside the window, cut at its edge (R471).
         let scroll = self.agenda_scroll;
         let vis = |y: i32, h: i32| scroll.shows(view, y, h) && y >= 0;
         let mut at: i32 = i32::from(top) - self.agenda_scroll.offset();

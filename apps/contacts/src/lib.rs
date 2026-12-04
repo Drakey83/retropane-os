@@ -1626,9 +1626,8 @@ impl Contacts {
         let top = i32::from(view.y);
         let bottom = i32::from(view.y + view.h);
         let mut y = top - self.rows_scroll.offset();
-        // Still, only whole rows are drawn (R469): a row half under the
-        // window's edge shows only while the list moves.
-        let still = !self.rows_scroll.moving() && !self.rows_scroll.scroll.held();
+        // Every row any part of which is inside the window, cut at its
+        // edge, still or moving (R471).
         let scroll = self.rows_scroll;
         let vis = |y: i32, h: i32| scroll.shows(view, y, h);
         let outer = self.rows_scroll.window(f, Rect::new(0, view.y, W, view.h));
@@ -1701,23 +1700,7 @@ impl Contacts {
             }
             y += 22;
             let h = group as i32 * 54;
-            if still {
-                // The card round its whole rows shown.
-                let shown = (0..group as i32).filter(|&k| vis(y + k * 54, 54));
-                let (a, b) = shown.fold((i32::MAX, -1), |(a, b), k| (a.min(k), b.max(k)));
-                if b >= a {
-                    kit::panel(
-                        f,
-                        cx,
-                        Rect::new(
-                            MARGIN,
-                            (y + a * 54) as u16,
-                            WIDE - 24,
-                            ((b - a + 1) * 54) as u16,
-                        ),
-                    );
-                }
-            } else if y + h > top && y < bottom {
+            if y + h > top && y < bottom {
                 // The card from the window's top at most (its rows past
                 // the top are not drawn).
                 let cy = y.max(top - 8);

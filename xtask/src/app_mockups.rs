@@ -511,9 +511,18 @@ fn ink() -> &'static [&'static [(i16, i16)]] {
 /// The sample notes put in the shell's store as Notes keeps them: the
 /// title, colour, pin, the text's lines and the packed ink.
 fn notes(s: &mut rp_shell::Shell, view: rp_app_notes::View) -> Notes {
+    notes_times(s, view, 1)
+}
+
+/// [`notes`], the samples put `times` over (a list long enough to scroll).
+fn notes_times(s: &mut rp_shell::Shell, view: rp_app_notes::View, times: usize) -> Notes {
     use rp_pim::store::{Kind, tag};
     crate::emu::empty_organiser(s);
-    for note in sample_notes() {
+    for note in sample_notes()
+        .iter()
+        .cycle()
+        .take(sample_notes().len() * times)
+    {
         let mut text = vec![0u8; rp_pim::store::TEXT_MAX];
         let mut ink = vec![0u8; rp_pim::store::TEXT_MAX];
         let (t, i) = rp_app_notes::fields_of(note.blocks, &mut text, &mut ink);
@@ -625,7 +634,37 @@ fn block_note(
     n
 }
 
-/// The sample notes, as written./// The sample notes, as written.
+/// Notes' home dragged up 150 px: let go and still (`held` false), or the
+/// pen still down on it (any part of a sheet drawn).
+fn notes_dragged(s: &mut rp_shell::Shell, held: bool) {
+    let n = notes_times(s, rp_app_notes::View::Home, 3);
+    open(s, n);
+    let mut f = rp_draw::Frame::new();
+    s.frame(&mut f);
+    s.input(rp_shell::Input::PenDown { x: 240, y: 480 });
+    for k in 1..=15u16 {
+        s.tick(1_000 + u32::from(k) * 40);
+        s.input(rp_shell::Input::PenMove {
+            x: 240,
+            y: 480 - k * 10,
+        });
+        s.frame(&mut rp_draw::Frame::new());
+    }
+    // Held still a moment: no fling.
+    s.tick(2_000);
+    s.input(rp_shell::Input::PenMove { x: 240, y: 330 });
+    if !held {
+        s.tick(2_500);
+        s.input(rp_shell::Input::PenUp { x: 240, y: 330 });
+        for k in 0..60 {
+            s.tick(2_600 + k * 50);
+            s.frame(&mut rp_draw::Frame::new());
+        }
+    }
+    s.redraw_all();
+}
+
+/// The sample notes, as written.
 fn sample_notes() -> &'static [Note] {
     let ink = ink();
     let blocks = |b: Vec<Block>| -> &'static [Block] { Box::leak(b.into_boxed_slice()) };
@@ -1705,6 +1744,11 @@ fn base() -> Vec<Mock> {
                     ),
                 );
             }),
+        },
+        Mock {
+            name: "r471-notes-rest",
+            what: "R471: Notes' home at rest after a drag: every sheet drawn, those past the search field or the tabs cut at them (the owner, 2026-12-03)",
+            prepare: Box::new(|s| notes_dragged(s, false)),
         },
         Mock {
             name: "v2-notes-home",

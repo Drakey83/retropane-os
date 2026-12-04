@@ -1910,10 +1910,9 @@ impl Notes {
         self.home_view = view;
         let off = self.home_scroll.offset();
         let outer = self.home_scroll.window(f, view);
-        // Whole sheets while the list is still (R469: no half sheets at
-        // its edges); any part while it moves.
+        // Any part of a sheet inside the window, cut at its edge (R471).
         let scroll = self.home_scroll;
-        let shown = |y: i32, h: u16| scroll.shows(view, y, i32::from(h)) && y >= 0;
+        let shown = |y: i32, h: u16| scroll.shows(view, y, i32::from(h));
         let mut y = top;
         let mut at = 0usize;
         let base = i32::from(top) - off;
@@ -1928,7 +1927,9 @@ impl Notes {
             && let Some(note) = self.rows[usize::from(order[0])].filter(|n| n.pinned)
             && {
                 self.home_at[0] = (0, 154);
-                shown(base, 154)
+                // Never above the screen while shown: 154 px is less than
+                // the window's top.
+                shown(base, 154) && base >= 0
             }
         {
             let r = Rect::new(MARGIN, base as u16, WIDE, 154);
@@ -2022,6 +2023,33 @@ impl Notes {
             col_y[c] += i32::from(h) + 8;
             next = k + 1;
             if !shown(sy, h) {
+                continue;
+            }
+            if sy < 0 {
+                // A tall sheet whose top is above the screen (an ink one:
+                // up to 26 px of its foot under the window's top, R471):
+                // its paper from the screen's top, its fold, and the ink
+                // at its own place (a picture's y is signed); no line of
+                // its text reaches the window.
+                let x = MARGIN + c as u16 * 228;
+                let foot = (sy + i32::from(h)) as u16;
+                let paper = paper_of(note.colour);
+                kit::round_rect(f, cx, Rect::new(x, 0, 220, foot), paper);
+                f.push(rp_app::Cmd::Fill {
+                    r: Rect::new(x + 10, foot - 3, 200, 2),
+                    color: kit::keep(kit::mix(paper, 0xFF00_0000, 0x28)),
+                });
+                if ink && let Some(p) = self.mini(cx, note.id) {
+                    f.push(rp_app::Cmd::Pic {
+                        x: x + 4,
+                        y: (sy + 36 + i32::from(lines) * 22) as i16,
+                        pic: p,
+                    });
+                }
+                self.card_hit(
+                    Rect::new(x, view.y, 220, foot.saturating_sub(view.y)),
+                    place,
+                );
                 continue;
             }
             let r = Rect::new(MARGIN + c as u16 * 228, sy as u16, 220, h);

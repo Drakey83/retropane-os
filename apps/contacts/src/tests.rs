@@ -136,10 +136,11 @@ fn search_by_name_initials_digits_and_city() {
     let cx = ctx(pim);
     let mut c = Contacts::new();
     draw(&mut c, &cx);
-    // Four people; three rows whole above the foot tabs (R469: a row the
-    // window would cut waits for the list to move).
+    // Four people, all four drawn: the fourth cut by the foot tabs shows
+    // its part above them (R471, the owner 2026-12-03: a row past the bar
+    // shows however much is not cut off, never vanishes).
     assert_eq!(c.total, 4);
-    assert_eq!(c.n_rows, 3);
+    assert_eq!(c.n_rows, 4);
     assert_eq!(search(&mut c, &cx, b"lisk"), 1);
     assert_eq!(search(&mut c, &cx, b"gh"), 1);
     // The digits of numbers kept as +1617...

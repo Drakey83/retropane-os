@@ -452,7 +452,8 @@ the foot tabs. The fix makes the frame the kit's, so an app can't drift:
   pick A). The screen's actions, then Settings, then About. A tap off it
   closes it and does nothing else.
 - **The content** lies in `kit::CONTENT`. A long text is cut with "..", a
-  long list scrolls (whole rows while it is still, `List::shows`), a page
+  long list scrolls (a row past the search field or the tabs shows the
+  part not under them, still or moving: `List::shows`, R471), a page
   too tall for it scrolls; nothing reaches the tabs or the band.
 - **Lists are grouped cards** (`kit::group`, `group_row`, `row_words`): rows
   in one glass card with hairlines, a title, a note under it and a value at
