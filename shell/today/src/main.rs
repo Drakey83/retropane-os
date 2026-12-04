@@ -1299,7 +1299,11 @@ mod image {
         /// From the CF card (else the SD card).
         from_cf: bool,
     }
-    type Card = SdCard<PxaMmc<Mmio>>;
+    /// The card's driver with an engine that may be absent: the shell
+    /// drives it without DMA, Game Mode's kernel with the card's channel
+    /// (`rp_kernel_os::CardHost`: the same type, so one copy of the
+    /// driver in the image).
+    type Card = SdCard<rp_kernel_os::CardHost>;
     type CfDisk = rp_drv_cf::CfCard<Mmio, Mmio>;
 
     /// The CF card, adopted as the loader left it when its card log is on
@@ -1336,8 +1340,8 @@ mod image {
         // taken (the PC re-reads it after the run).
         let mmc = rt::take_mmc()?;
         let mut card = match id {
-            Some(id) if id.rca != 0 => SdCard::adopt(PxaMmc::new(mmc), id),
-            _ => SdCard::try_init(PxaMmc::new(mmc)).ok()?,
+            Some(id) if id.rca != 0 => SdCard::adopt(PxaMmc::with_dma(mmc, None), id),
+            _ => SdCard::try_init(PxaMmc::with_dma(mmc, None)).ok()?,
         };
         let mut block = [0u8; BLOCK];
         card.read(0, &mut block).ok()?;
@@ -1419,6 +1423,32 @@ mod image {
             c.sections,
             c.stack_free
         );
+        let t = &c.tier;
+        let _ = if t.frames > 0 {
+            writeln!(
+                RunLog,
+                "game: full tier: {} store frames out to the card in {} runs in {} us, back in {} us ({} moved, {} runs read twice)",
+                t.frames,
+                t.runs,
+                us(t.out_ticks),
+                us(t.back_ticks),
+                t.moved,
+                t.retried
+            )
+        } else {
+            writeln!(
+                RunLog,
+                "game: full tier not used: {}",
+                t.why.unwrap_or("no swap file")
+            )
+        };
+        if let Some(id) = c.card {
+            let _ = writeln!(
+                RunLog,
+                "game: the card started again after the game: rca {:#06x}",
+                id.rca
+            );
+        }
     }
 
     /// A wallpaper in the run log: `b` built-in, `p` and its number (a
@@ -2536,6 +2566,9 @@ mod image {
         // The wallpaper's name for the renderer (rp_today::WALL_BASE at
         // start, one up each change).
         let mut wall_id = rp_today::WALL_BASE;
+        // Game Mode's swap file (the full tier, os-build.md O4c-6c): found
+        // or made at the first game, kept for the rest.
+        let mut swap_place: Option<rp_today::swapfile::Place> = None;
         let mut sys = SysTodo {
             wall: false,
             own: None,
@@ -3584,6 +3617,33 @@ mod image {
                         large,
                         grants,
                     } = games[usize::from(n).min(games.len() - 1)];
+                    // The swap file first (the game's file buffer is
+                    // its zeros' buffer the one time it is made).
+                    if swap_place.is_none()
+                        && let Some((c, start)) = card.as_mut()
+                    {
+                        rp_hal_x51v::cardsink::settle();
+                        let t0 = rt::ticks();
+                        match rp_today::swapfile::open(&mut *c, *start, prog_file) {
+                            Ok(p) => {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: Game Mode's swap file {} at block {} ({} MiB) in {} us",
+                                    if p.made { "made" } else { "found" },
+                                    p.lba,
+                                    p.blocks / 2048,
+                                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                                );
+                                swap_place = Some(p);
+                            }
+                            Err(e) => {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: Game Mode's swap file: {e} (the shell stays in RAM)"
+                                );
+                            }
+                        }
+                    }
                     let t0 = rt::ticks();
                     let read = card
                         .as_mut()
@@ -3630,6 +3690,13 @@ mod image {
                                 );
                             };
                             let mut power = || gpio.borrow_mut().read(POWER_GPIO);
+                            let swap = swap_place.zip(card.as_ref()).map(|(p, (c, _))| {
+                                rp_kernel_os::Swap {
+                                    lba: p.lba,
+                                    blocks: p.blocks,
+                                    card: c.identity(),
+                                }
+                            });
                             let (outcome, costs) =
                                 rp_kernel_os::run_game(&mut rp_kernel_os::Game {
                                     image: &prog_file[..len],
@@ -3639,10 +3706,26 @@ mod image {
                                     resume: &mut resume,
                                     ask: &mut ask,
                                     power_held: &mut power,
+                                    swap,
                                 });
                             log_game(name, &outcome, &costs);
+                            // The card as the kernel started it again after
+                            // the game (which may have given it another
+                            // address): driven as it is from now on.
+                            if let Some(id) = costs.card
+                                && let Some((c, start)) = card.take()
+                            {
+                                *card = Some((SdCard::adopt(c.into_inner(), id), start));
+                            }
                             // Whatever was pressed meanwhile was the game's.
                             let _ = pen_irq.take();
+                            // The screen was the game's: drawn whole again.
+                            // (The tap's press is cleared by the desktop
+                            // with no redraw of its own, since a game takes
+                            // the screen; without this the press stayed
+                            // shown when nothing else asked for a frame,
+                            // emu-game's second round, 2026-12-04.)
+                            shell.redraw_all();
                             if let rp_kernel_os::Outcome::Refused(_) = outcome {
                                 shell.tell("This game didn't start");
                             }

@@ -12,6 +12,9 @@ rp-kernel-mm = { path = "../mm" }
 rp-lz4 = { path = "../lz4" }
 
 [target.'cfg(target_os = "none")'.dependencies]
+rp-crypto = { path = "../crypto" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-hal-api = { path = "../../hal/api" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }

@@ -239,6 +239,12 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
         (self.dma_reads, self.dma_writes)
     }
 
+    /// The DMA engine (an `Option` engine's channel put in or taken out
+    /// between commands).
+    pub fn engine_mut(&mut self) -> &mut D {
+        &mut self.dma
+    }
+
     /// How many transfers went by DMA.
     #[must_use]
     pub fn dma_transfers(&self) -> u32 {

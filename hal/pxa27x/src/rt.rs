@@ -836,6 +836,22 @@ pub unsafe fn lend_dma(ch: u32) -> Option<crate::dma::Dma> {
     Some(crate::dma::Dma::new(ch))
 }
 
+/// The MMC/SD controller's registers lent while their owner (the program
+/// that [`take_mmc`]'d them) can't run: Game Mode's kernel writes the
+/// frozen shell's swap file through them (os-build.md O4c-6c). Its clock
+/// enabled.
+///
+/// # Safety
+/// The owner must not run, nor any card log write, until the handle is
+/// dropped; the caller leaves the controller idle between commands.
+pub unsafe fn lend_mmc() -> Option<Mmio> {
+    enable_clock(CKEN_MMC);
+    let base = NonNull::new(va(0x4110_0000) as *mut u32)?;
+    // SAFETY: the MMC controller's register window, as `take_mmc`'s; the
+    // caller's contract keeps the one owner away meanwhile.
+    Some(unsafe { Mmio::new(base, 0x100) })
+}
+
 /// CKEN bit for PWM0 (and PWM2).
 pub const CKEN_PWM0: u32 = 0;
 
@@ -2006,11 +2022,47 @@ pub fn last_irq_cycles() -> u32 {
     unsafe { core::ptr::addr_of!(IRQ_CYCLES).read_volatile() }
 }
 
+/// Every IRQ's arrival (`CCNT`) stirred into eight words, one word an IRQ
+/// in turn: ADR-0029's source A (two-crystal jitter by interrupt, measured
+/// 0.0629 bit a sample on the X51v, docs/hw/entropy.md) gathered as the
+/// device runs, for [`irq_pool`]'s readers to condense (SHA-256). A
+/// rotate and an XOR a sample (Linux's `add_interrupt_randomness` keeps a
+/// fast pool the same way); nothing is credited here (ADR-0029 R1: the
+/// restart test is still to run).
+static mut IRQ_POOL: [u32; 8] = [0; 8];
+/// Samples stirred in so far (its low bits pick the word).
+static mut IRQ_POOL_N: u32 = 0;
+
+/// The interrupt-timing pool ([`IRQ_POOL`]) and how many samples it holds.
+#[must_use]
+pub fn irq_pool() -> ([u32; 8], u32) {
+    let was = irqs_enabled_now();
+    irq_disable();
+    // SAFETY: IRQs masked: the IRQ path, the only writer, can't run.
+    let out = unsafe {
+        (
+            core::ptr::addr_of!(IRQ_POOL).read(),
+            core::ptr::addr_of!(IRQ_POOL_N).read(),
+        )
+    };
+    if was {
+        irq_enable();
+    }
+    out
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rp_irq_frame(frame: *const u32) {
-    // First, before any dispatch: the timestamp.
+    // First, before any dispatch: the timestamp, stirred into the pool.
+    let c = cycles();
     // SAFETY: IRQs are masked in the handler; the only writer.
-    unsafe { core::ptr::addr_of_mut!(IRQ_CYCLES).write_volatile(cycles()) };
+    unsafe {
+        core::ptr::addr_of_mut!(IRQ_CYCLES).write_volatile(c);
+        let n = core::ptr::addr_of!(IRQ_POOL_N).read();
+        let w = &mut (*core::ptr::addr_of_mut!(IRQ_POOL))[(n & 7) as usize];
+        *w = w.rotate_left(7) ^ c;
+        core::ptr::addr_of_mut!(IRQ_POOL_N).write(n.wrapping_add(1));
+    }
     rp_irq(frame);
     // SAFETY: `frame` is the 18-word frame the IRQ entry built; word 17 is
     // the interrupted CPSR.

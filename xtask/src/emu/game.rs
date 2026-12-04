@@ -35,6 +35,10 @@ const NAME: &str = "game";
 /// icon: four columns of 120 x 94 under the 36-pixel bar and the 222-pixel
 /// widget, `shell/core/src/desktop_tests.rs`).
 const HALF_LIFE: (u16, u16) = (3 * 120 + 60, 36 + 222 + 94 + 47);
+/// Games run, one after the other (os-build.md O4c-6c: the second uses
+/// the swap file the shell kept and the card as the kernel started it
+/// again).
+const GAMES: usize = 2;
 /// The top bar's rows (its clock moves; nothing else may).
 const BAR: usize = 36;
 /// The kernel stacks' least margin (words never written of 1024), as the
@@ -168,58 +172,63 @@ pub fn game(root: &Path) -> Result<(), String> {
         }
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         let (x, y) = HALF_LIFE;
-        hands.play(
-            &mut qmp,
-            &[
-                rp_shell::Input::PenDown { x, y },
-                rp_shell::Input::PenUp { x, y },
-            ],
-        )?;
-        // The game's run: the run log says when Game Mode is out.
-        let mut out = false;
-        for _ in 0..180 {
-            hands.hold(1000)?;
-            let log = ram_log(root, hands.wsl)?;
-            out = log.contains("game: Game Mode out");
-            *seen.borrow_mut() = log;
-            if out {
-                break;
+        // Twice: the second run reads its game and writes the swap through
+        // the card as the kernel started it again after the first game, and
+        // the tier goes out under a new key.
+        for round in 1..=GAMES {
+            hands.play(
+                &mut qmp,
+                &[
+                    rp_shell::Input::PenDown { x, y },
+                    rp_shell::Input::PenUp { x, y },
+                ],
+            )?;
+            // The game's run: the run log says when Game Mode is out.
+            let mut out = false;
+            for _ in 0..180 {
+                hands.hold(1000)?;
+                let log = ram_log(root, hands.wsl)?;
+                out = log.matches("game: Game Mode out").count() >= round;
+                *seen.borrow_mut() = log;
+                if out {
+                    break;
+                }
             }
-        }
-        if !out {
-            // Where the CPU is: a few samples of its PC and mode, for
-            // `cargo xtask symbols rp-today <pc>`.
-            let _ = hands.dump("game-stuck");
-            let mut pcs = String::new();
-            for _ in 0..6 {
-                let regs =
-                    crate::screen::Monitor::connect(monitor_port())?.query("info registers")?;
-                let pick = |name: &str| {
-                    regs.split_whitespace()
-                        .find_map(|w| w.strip_prefix(name))
-                        .unwrap_or("?")
-                        .to_string()
-                };
-                let psr = regs
-                    .split("PSR=")
-                    .nth(1)
-                    .and_then(|r| r.split_whitespace().next())
-                    .unwrap_or("?");
-                let _ = write!(pcs, " pc {} psr {psr} lr {};", pick("R15="), pick("R14="));
-                hands.hold(200)?;
+            if !out {
+                // Where the CPU is: a few samples of its PC and mode, for
+                // `cargo xtask symbols rp-today <pc>`.
+                let _ = hands.dump("game-stuck");
+                let mut pcs = String::new();
+                for _ in 0..6 {
+                    let regs =
+                        crate::screen::Monitor::connect(monitor_port())?.query("info registers")?;
+                    let pick = |name: &str| {
+                        regs.split_whitespace()
+                            .find_map(|w| w.strip_prefix(name))
+                            .unwrap_or("?")
+                            .to_string()
+                    };
+                    let psr = regs
+                        .split("PSR=")
+                        .nth(1)
+                        .and_then(|r| r.split_whitespace().next())
+                        .unwrap_or("?");
+                    let _ = write!(pcs, " pc {} psr {psr} lr {};", pick("R15="), pick("R14="));
+                    hands.hold(200)?;
+                }
+                return Err(format!(
+                    "game: Game Mode never came out (no `game: Game Mode out` in the run log); the CPU:{pcs}"
+                ));
             }
-            return Err(format!(
-                "game: Game Mode never came out (no `game: Game Mode out` in the run log); the CPU:{pcs}"
-            ));
-        }
-        // The shell redrawn after it: the same screen.
-        hands.hold(3000)?;
-        let after = hands.dump("game-after")?;
-        let n = below_bar_differ(&after, &before);
-        if n != 0 {
-            return Err(format!(
-                "game: the screen after the game differs from the one before in {n} pixels below the bar (target/emulator/apps-game-up.ppm, apps-game-after.ppm)"
-            ));
+            // The shell redrawn after it: the same screen.
+            hands.hold(3000)?;
+            let after = hands.dump("game-after")?;
+            let n = below_bar_differ(&after, &before);
+            if n != 0 {
+                return Err(format!(
+                    "game: the screen after game {round} differs from the one before in {n} pixels below the bar (target/emulator/apps-game-up.ppm, apps-game-after.ppm)"
+                ));
+            }
         }
         *seen.borrow_mut() = ram_log(root, hands.wsl)?;
         Ok(())
@@ -264,8 +273,66 @@ game: the run log so far:
     let costs = want("game: Game Mode out")?;
     // The probe's own line through `SYS_LOG` (ports/game-probe LOG_LINE).
     let logged = want("probe: the run log takes a game's line")?;
-    for l in [kernel, read, logged, ended, costs] {
+    // Game Mode's full tier (O4c-6c): the swap file made at the first game
+    // (a fresh card) and kept by the shell for the second, the store out and
+    // back both times, the card started again after each and the second
+    // game read through it.
+    let made = want("game: Game Mode's swap file made at block")?;
+    let swap_opens = log
+        .lines()
+        .filter(|l| l.contains("game: Game Mode's swap file"))
+        .count();
+    let reads = log
+        .lines()
+        .filter(|l| l.contains("game: Half-Life read in"))
+        .count();
+    let tiers: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("game: full tier"))
+        .collect();
+    let restarts = log
+        .lines()
+        .filter(|l| l.contains("game: the card started again after the game"))
+        .count();
+    for l in [kernel, read, logged, ended, costs, made] {
         eprintln!("    {}", l.trim());
+    }
+    for l in &tiers {
+        eprintln!("    {}", l.trim());
+    }
+    let store_frames = |l: &str| {
+        l.split("full tier: ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next()?.parse::<u32>().ok())
+    };
+    if tiers.len() != GAMES || tiers.iter().any(|l| store_frames(l).is_none_or(|n| n == 0)) {
+        return Err(format!(
+            "game: the full tier didn't go out and back for each of the {GAMES} games:{log}"
+        ));
+    }
+    if restarts != GAMES {
+        return Err(format!(
+            "game: the card wasn't started again after each game ({restarts} of {GAMES})"
+        ));
+    }
+    if swap_opens != 1 {
+        return Err(format!(
+            "game: the swap file was looked for {swap_opens} times (once, then kept)"
+        ));
+    }
+    if reads != GAMES {
+        return Err(format!(
+            "game: {reads} of the {GAMES} games were read from the card"
+        ));
+    }
+    let report_lines = log
+        .lines()
+        .filter(|l| l.contains("game: Half-Life ended: report 0x0 "))
+        .count();
+    if report_lines != GAMES {
+        return Err(format!(
+            "game: {report_lines} of the {GAMES} runs reported every check passed"
+        ));
     }
     let report: Vec<u32> = ended
         .split("report ")
@@ -294,7 +361,7 @@ game: the run log so far:
         ));
     }
     eprintln!(
-        "    game OK: Half-Life's icon ran the probe in Game Mode (every check passed), the shell came back pixel for pixel"
+        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back pixel for pixel"
     );
     Ok(())
 }

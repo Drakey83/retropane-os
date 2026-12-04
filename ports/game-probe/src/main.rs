@@ -371,8 +371,9 @@ mod game {
             fail |= FAIL_CLOCK_PROFILE;
         }
 
-        // 10. Write-allocate sections: on, off, on (left on), every
-        // section each time; the region's words still read back.
+        // 10. Write-allocate: on, off, on (left on), the whole region
+        // each time (sections and pages); the region's words still read
+        // back.
         for on in [true, false, true] {
             if large_cache(on) != (region >> 20) as u32 {
                 fail |= FAIL_LARGE_CACHE;

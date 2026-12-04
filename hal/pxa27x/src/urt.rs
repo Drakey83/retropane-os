@@ -644,7 +644,7 @@ pub fn event_totals() -> [u64; 5] {
 // Memory
 // --------------------------------------------------------------------------
 
-/// The large region's sections as write-allocate (`SYS_LARGE_CACHE`): the
+/// The large region as write-allocate (`SYS_LARGE_CACHE`): the
 /// megabytes asked for, or 0 if refused. The kernel applies it to the
 /// whole region, which is what the runner asks for (its pool).
 pub fn write_allocate_sections(from: u32, to: u32) -> u32 {

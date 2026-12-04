@@ -1149,6 +1149,20 @@ impl OsRam {
         unsafe { rp_hal_pxa27x::rt::lend_dma(ch) }
     }
 
+    /// The MMC/SD controller lent from the shell while it is frozen (Game
+    /// Mode's swap file: the shell's own card driver sits frozen between
+    /// commands, its card log settled by its suspend). `None` unless
+    /// frozen. The kernel drops the handle before it thaws the shell.
+    pub fn lend_mmc(&mut self) -> Option<Mmio> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the controller's owner, the shell, is suspended in the
+        // call while frozen (its card log flushed by its suspend, no card
+        // command in flight), and the kernel drops this before the thaw.
+        unsafe { rp_hal_pxa27x::rt::lend_mmc() }
+    }
+
     /// Page `p` (counted from [`OS_RAM_BASE`]) for the kernel. `None` past
     /// the end, or inside the lent run unless it is frozen.
     pub fn page(&mut self, p: usize) -> Option<&mut [u32; 1024]> {

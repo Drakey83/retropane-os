@@ -3405,8 +3405,9 @@ mod image {
         }
     }
 
-    /// `SYS_LARGE_CACHE` from the game: its large region's sections
-    /// write-allocate (`on` 1) or write-back (0). The sections switched.
+    /// `SYS_LARGE_CACHE` from the game: its large region write-allocate
+    /// (`on` 1) or write-back (0), sections and pages, those mapped and
+    /// those to come. The region's megabytes.
     #[inline(never)]
     fn game_large_cache(on: u32) -> u32 {
         if !is_game() {
@@ -3417,11 +3418,10 @@ mod image {
             1 => Cache::WriteAllocate,
             _ => return ERR_BAD_CALL,
         };
-        with_vm(|vm, _| {
-            vm.tables
-                .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_SECTIONS, GAME_LARGE, cache)
+        with_vm(|vm, s| {
+            vm.set_cache(&mut s.game_large, layout::LARGE_SECTIONS, GAME_LARGE, cache)
+                .map_or(ERR_BAD_CALL, |_| GAME_LARGE >> 20)
         })
-        .unwrap_or(ERR_BAD_CALL)
     }
 
     /// The game's profiler (G7a-2): the kernel's sample page (lent to the

@@ -143,6 +143,7 @@ pub mod ownwall;
 pub mod program;
 pub mod rain;
 pub mod replay;
+pub mod swapfile;
 pub mod syscard;
 pub mod trail;
 

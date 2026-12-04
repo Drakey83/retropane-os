@@ -735,9 +735,18 @@ pub const BUDGETS: &[Budget] = &[
     // (2 KB with the HAL's ring start at a physical address), the run log
     // call (1 KB) and the HAL's safe lends (the kernel forbids `unsafe`);
     // 1,137,768 B measured (+20.4 KB), all code, no one part over 3.4 KB.
+    // 1136 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): Game Mode's full tier (os-build.md O4c-6c): the swap
+    // card (the tier's runs through the card driver, which the shell and
+    // the kernel now share as one type, `CardHost`: a second copy for the
+    // kernel's DMA engine had cost 6 KB more), ChaCha12 and the key's
+    // SHA-256, the tier's out and back with the frozen table's rehoming
+    // (built for size: they run once a game), the swap file's finding and
+    // making, the card log's hold; 1,159,728 B measured (+21.96 KB) for
+    // the game's 3.6 MiB of the shell's store freed.
     Budget {
         image: "rp-today",
-        max_load: 1112 * 1024,
+        max_load: 1136 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -772,8 +781,11 @@ pub const BUDGETS: &[Budget] = &[
         // classes (2 KB), the DMA chain (1.5 KB), the HAL's stack lengths
         // (1 KB); the frozen shell's table is in the kernel's own pages,
         // sized to the shell (a static for all 14,848 pages was 59 KB);
-        // 245,440 B measured.
-        max_zero: 240 * 1024,
+        // 245,440 B measured. 244 KiB on 2026-12-04 (Claude's call, the
+        // owner's delegation 2026-11-30): the full tier's page map (the
+        // store's frame set and a hash a run, 2,428 B, G8's map; the
+        // hashes never leave RAM); 248,124 B measured.
+        max_zero: 244 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1214,7 +1226,10 @@ pub const BUDGETS: &[Budget] = &[
     // writes and the sync); 23.6 KiB measured, + ~10%.
     Budget {
         image: "rp-light",
-        max_load: 27 * 1024,
+        // 28 KiB on 2026-12-04 (diagnostics): every image's IRQ entry
+        // stirs its cycle count into the interrupt-timing pool (ADR-0029's
+        // source A, `rt::irq_pool`), +20 B, and this one sat 20 B under 27.
+        max_load: 28 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

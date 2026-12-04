@@ -193,6 +193,10 @@ pub struct Booted {
 /// The OS's RAM is out already, or a section wouldn't map.
 pub fn boot() -> Result<Booted, &'static str> {
     let ram = take_os_ram().ok_or("the OS's RAM is out already")?;
+    // The cycle counter from the start: every interrupt's arrival goes into
+    // the timing pool (`rt::irq_pool`, ADR-0029's source A), which keys
+    // Game Mode's swap file.
+    rp_hal_pxa27x::rt::cycle_counter_start();
     let l1 = KERNEL.with(|k| -> Result<u32, &'static str> {
         k.ram = Some(ram);
         k.l1 = L1::Ram;

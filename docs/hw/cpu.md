@@ -55,6 +55,20 @@ row a run, the owner present, would). The whole-cache clean's own use of
 it (a reserved region, then invalidated) is unaffected and in use. Until
 isolated: line allocate stays out of data paths.
 
+## Write-allocate on 4 KiB pages: the extended small page
+
+A coarse second-level descriptor of type `0b11` is, on the XScale, an
+*extended small page*: 4 KiB, base in bits 31:12, one AP field in bits
+5:4, TEX in bits 9:6 with the X bit as bit 6 (Intel's XScale Core
+Developer's Manual, "Second-level descriptor"; QEMU's ARMv5 walk takes the
+same layout for XScale cores). X with C and B set is write-allocate, as on
+a section (bit 12 there). RetroPane writes it for write-allocate pages
+only (`rp-kernel-mm::arm::l2_small`, os-build.md O4c-6c), every other
+policy staying a plain small page. **Claim, not yet seen on the X51v:**
+the emulator models the mapping, not the cache; the device's first Game
+Mode run under the OS with Half-Life's region partly paged shows it
+(the probe's check 10 reads the words back through it).
+
 ## The mini data cache (the CPU gate's V1 and C5, 2026-10-24)
 
 A section with the X bit (bit 12) and C 1, B 0 is cached in the mini data

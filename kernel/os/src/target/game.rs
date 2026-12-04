@@ -11,7 +11,11 @@
 //! grant is taken back, every frame of the game freed, and the shell's RAM
 //! thawed into the same pages.
 
+use rp_crypto::chacha::ChaCha12;
+use rp_drv_pxa_mmc::PxaMmc;
+use rp_drv_sdcard::{Identity, SdCard};
 use rp_hal_api::{DmaEngine as _, DmaRing, Port, RingEnd, Width};
+use rp_hal_pxa27x::Mmio;
 use rp_hal_pxa27x::clocks::{self, POINTS, Point};
 use rp_hal_pxa27x::dma::Dma;
 use rp_hal_pxa27x::rt::{self, Global};
@@ -26,15 +30,17 @@ use rp_hal_user::{
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
+use rp_kernel_gamemode::tier::{self as gtier, CardError, RUN_FRAMES, TierError, TierMap};
 use rp_kernel_gamemode::{clock as gclock, profile as gprofile};
 use rp_kernel_mm::arm::{self, Ap, Cache};
 use rp_kernel_mm::domains::{self, Domains};
+use rp_kernel_mm::frames::Frames;
 use rp_kernel_mm::layout;
 use rp_kernel_mm::pagetable::FrameAlloc;
 use rp_kernel_mm::space::{
     AddressSpace, Backing, IoError, PageCache, Prot, Region, Vm, access_for,
 };
-use rp_kernel_mm::zpool::ZPool;
+use rp_kernel_mm::zpool::{Moves, Pages, ZPool};
 use rp_kernel_pe::{Image, Protection, Relocations, dir};
 use rp_kernel_sched::{Eid, LOWEST, Scheduler, Tid};
 use rp_mode::{Failed, Manager, Mode, StepFailed, Tier};
@@ -154,6 +160,46 @@ pub struct Game<'a> {
     /// shell's RAM is frozen: it may reach registers and the shell's stack,
     /// never the RAM the shell was lent.
     pub power_held: &'a mut dyn FnMut() -> bool,
+    /// The swap file for Game Mode's full tier (the shell finds or makes it
+    /// on the card): the shell's compressed RAM written there for the
+    /// game's run, its frames the game's. `None`: the fast tier only (the
+    /// store stays in RAM).
+    pub swap: Option<Swap>,
+}
+
+/// Game Mode's swap file (design B's full tier, G8; os-build.md O4c-6c):
+/// one run of blocks on the card, found or made by the shell, and the card
+/// as the shell drives it (the kernel takes it over while the shell is
+/// frozen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swap {
+    /// Its first block.
+    pub lba: u32,
+    /// Its blocks (whole megabytes count: a run is 2,048).
+    pub blocks: u32,
+    /// The card.
+    pub card: Identity,
+}
+
+/// What the full tier did, for the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TierCosts {
+    /// Store frames written out (0: the tier didn't go out).
+    pub frames: u32,
+    /// Runs (1 MiB DMA transfers) each way.
+    pub runs: u32,
+    /// OS timer ticks out (keying, encrypting, writing).
+    pub out_ticks: u32,
+    /// OS timer ticks back (starting the card, reading, decrypting,
+    /// checking), every try.
+    pub back_ticks: u32,
+    /// Frames that came back elsewhere (their handles rehomed).
+    pub moved: u32,
+    /// Runs read twice before their hash agreed.
+    pub retried: u32,
+    /// Why it didn't go out (the game then ran on the fast tier), or the
+    /// last reason it didn't come back at a try.
+    pub why: Option<&'static str>,
 }
 
 /// How a game ended.
@@ -193,6 +239,12 @@ pub struct Costs {
     /// The fewest words never written on a game thread's kernel stack (of
     /// 1024; the test kernel's G7a measured 275 and wants 128).
     pub stack_free: usize,
+    /// Game Mode's full tier.
+    pub tier: TierCosts,
+    /// The card as the kernel left it, when it started it afresh to read
+    /// the tier back (the game may have started it again, at another
+    /// address): the shell drives it as this from then on.
+    pub card: Option<Identity>,
 }
 
 /// The game's image loaded: each page's frame and rights (all-zero when
@@ -337,6 +389,16 @@ static TAIL: Global<Option<&'static mut [u32]>> = Global::new(None);
 static CHAIN: Global<gdma::Chain> = Global::new(gdma::Chain::new());
 /// Whether a game runs (the preempt hook does nothing otherwise).
 static IN_GAME: Global<bool> = Global::new(false);
+/// Game Mode's full tier: the frozen shell's store on the card (its page
+/// map and each run's hash: the hashes never leave RAM).
+static TIER: Global<TierMap> = Global::new(TierMap::new());
+/// The tier's cipher while it is out (keyed fresh for each game, wiped once
+/// the store is back).
+static SWAP_CIPHER: Global<Option<ChaCha12>> = Global::new(None);
+/// The swap file the tier went out to: its runs and first block.
+static SWAP_FILE: Global<(u32, u32)> = Global::new((0, 0));
+/// Swaps since boot: each one's nonce.
+static SWAPS: Global<u32> = Global::new(0);
 
 type KernelVm<'a> = Vm<'a, Mem<'a>, rp_kernel_mm::frames::Frames<OS_RAM_PAGES>, XscaleMmu, Loaded>;
 
@@ -426,7 +488,12 @@ pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
         started: 0,
     };
     let mut manager = Manager::new();
-    let slot = match manager.enter(&mut steps, Tier::Fast, 0) {
+    let tier = if steps.game.swap.is_some() {
+        Tier::Full
+    } else {
+        Tier::Fast
+    };
+    let slot = match manager.enter(&mut steps, tier, 0) {
         Ok(slot) => slot,
         Err(f) => {
             unload_image();
@@ -476,7 +543,11 @@ impl rp_mode::Steps for Steps<'_, '_> {
         }
     }
 
-    fn freeze(&mut self, _: Tier) -> Result<(), StepFailed> {
+    fn freeze(&mut self, tier: Tier) -> Result<(), StepFailed> {
+        // The card log off the card until it is the shell's again (the
+        // suspend put everything logged so far on it): the game drives the
+        // card, the kernel writes the swap; lines meanwhile wait in RAM.
+        rp_hal_x51v::cardsink::hold(true);
         let t0 = rt::ticks();
         let shell_pages = self.shell_pages;
         KERNEL.with(|k| k.ram.as_mut().map(|r| r.set_frozen(true)));
@@ -511,6 +582,22 @@ impl rp_mode::Steps for Steps<'_, '_> {
             Ok(f) => {
                 self.costs.frozen = f;
                 self.frozen = true;
+                // The full tier: the store to the card, its frames the
+                // game's. A card that fails leaves the store in RAM, as it
+                // was: the game runs on the fast tier with less memory.
+                if tier == Tier::Full
+                    && let Some(swap) = self.game.swap
+                {
+                    let t1 = rt::ticks();
+                    match tier_out(&swap) {
+                        Ok(m) => {
+                            self.costs.tier.frames = m.frames;
+                            self.costs.tier.runs = m.runs;
+                        }
+                        Err(e) => self.costs.tier.why = Some(e),
+                    }
+                    self.costs.tier.out_ticks = rt::ticks().wrapping_sub(t1);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -573,7 +660,37 @@ impl rp_mode::Steps for Steps<'_, '_> {
 
     fn thaw(&mut self, _: Tier) -> Result<(), StepFailed> {
         if !self.frozen {
+            rp_hal_x51v::cardsink::hold(false);
             return Ok(());
+        }
+        // The store back from the card first (the thaw reads it).
+        if TIER.with(|t| t.out) {
+            let t1 = rt::ticks();
+            let back = tier_in(self.shell_pages);
+            let took = rt::ticks().wrapping_sub(t1);
+            self.costs.tier.back_ticks = self.costs.tier.back_ticks.wrapping_add(took);
+            match back {
+                Ok((m, id)) => {
+                    self.costs.tier.moved = m.moved;
+                    self.costs.tier.retried = m.retried;
+                    self.costs.card = Some(id);
+                }
+                // Nothing changed: tried again at the next watch (the
+                // map still names the file).
+                Err(e) => {
+                    self.costs.tier.why = Some(e);
+                    return Err(StepFailed);
+                }
+            }
+        }
+        // A game that held the card may have started it again, at another
+        // address: started afresh here too (the tier's read did already),
+        // so the shell and the card log drive it as it is.
+        if self.costs.card.is_none() && self.game.grants.contains(&Device::Mmc) {
+            self.costs.card = card_restart();
+        }
+        if let Some(id) = self.costs.card {
+            rp_hal_x51v::cardsink::sd_restarted(id.rca, id.high_capacity, id.wide, id.blocks);
         }
         let t0 = rt::ticks();
         let shell_pages = self.shell_pages;
@@ -607,6 +724,7 @@ impl rp_mode::Steps for Steps<'_, '_> {
             Ok(()) => {
                 KERNEL.with(|k| k.ram.as_mut().map(|r| r.set_frozen(false)));
                 self.frozen = false;
+                rp_hal_x51v::cardsink::hold(false);
                 Ok(())
             }
             // A page still held: nothing changed, tried again next watch.
@@ -650,7 +768,11 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
             thaw_waits += 1;
             assert!(
                 thaw_waits < 50,
-                "Game Mode: a frozen page's frame stayed held"
+                "Game Mode: the shell's RAM didn't come back: {}",
+                s.costs
+                    .tier
+                    .why
+                    .unwrap_or("a frozen page's frame stayed held")
             );
             nap(WATCH_TICKS);
         }
@@ -680,6 +802,326 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
         }
         m.tick(s, ms);
     }
+}
+
+/// The card's host: the controller with an engine that may be absent
+/// (the shell's card is the same type, driven without DMA, so the image
+/// holds one copy of the card driver; the tier puts the card's channel in
+/// for its runs and takes it out after).
+pub type CardHost = PxaMmc<Mmio, Option<Dma>>;
+/// The card as the tier drives it.
+type SwapSd = SdCard<CardHost>;
+
+/// The swap file behind the tier (`gtier::Card`): each run's frames
+/// encrypted into one megabyte of the image area's tail as they are
+/// gathered, then written by one DMA command; read back the same way.
+///
+/// Rule 0: Linux's swap (and zswap's writeback) writes pages in the clear
+/// unless the whole disk is encrypted; Android's Adiantum encrypts storage
+/// on CPUs without AES instructions with ChaCha12. Ours encrypts with
+/// ChaCha12 under a key made for each game from the interrupt-timing pool
+/// and forgotten when the store is back, so a card taken out of the device
+/// holds nothing readable of the shell's RAM; and the encryption is the
+/// gather's copy (the keystream XORed in on the way into the staging
+/// megabyte), so the gather costs no pass of its own and the frames,
+/// scattered as the store took them, go out in one 1 MiB command (the
+/// card's fastest, G8's 5.0 MB/s) without a scatter-gather chain. The
+/// staging megabyte is the tail no game holds between games, outside the
+/// frame allocator, so it never stands in a store frame's way back.
+struct SwapCard<'a> {
+    sd: SwapSd,
+    lba: u32,
+    /// Runs the file holds.
+    runs: u32,
+    cipher: &'a ChaCha12,
+    stage: &'a mut [u32],
+}
+
+/// Blocks a run.
+const RUN_BLOCKS: u32 = (RUN_FRAMES * 8) as u32;
+
+/// The keystream's first block for frame `k` of run `run` (64 blocks a
+/// page: every page of the file its own stretch of the stream).
+fn page_counter(run: u32, k: usize) -> u32 {
+    (run * RUN_FRAMES as u32 + k as u32) * 64
+}
+
+impl SwapCard<'_> {
+    /// Run `run`'s first block and its words, if the file and the staging
+    /// megabyte hold it.
+    fn place(&self, run: u32, frames: &[u16]) -> Result<(u32, usize), CardError> {
+        let words = frames.len() * 1024;
+        if run >= self.runs || frames.is_empty() || words > self.stage.len() {
+            return Err(CardError);
+        }
+        Ok((self.lba + run * RUN_BLOCKS, words))
+    }
+}
+
+impl gtier::Card for SwapCard<'_> {
+    fn write_run<P: Pages>(
+        &mut self,
+        mem: &mut P,
+        run: u32,
+        frames: &[u16],
+    ) -> Result<(), CardError> {
+        let (lba, words) = self.place(run, frames)?;
+        for (k, (&f, out)) in frames
+            .iter()
+            .zip(self.stage.chunks_exact_mut(1024))
+            .enumerate()
+        {
+            let page = rp_hal_mem::bytes_as_words_mut(mem.page(usize::from(f))).ok_or(CardError)?;
+            self.cipher.xor_words(page_counter(run, k), page, out);
+        }
+        let bytes = rp_hal_mem::words_as_bytes(&self.stage[..words]);
+        self.sd.write_many(lba, bytes).map_err(|_| CardError)
+    }
+
+    fn read_run<P: Pages>(
+        &mut self,
+        mem: &mut P,
+        run: u32,
+        frames: &[u16],
+    ) -> Result<(), CardError> {
+        let (lba, words) = self.place(run, frames)?;
+        let bytes = rp_hal_mem::words_as_bytes_mut(&mut self.stage[..words]);
+        self.sd.read_many(lba, bytes).map_err(|_| CardError)?;
+        for (k, (&f, sealed)) in frames.iter().zip(self.stage.chunks_exact(1024)).enumerate() {
+            let page = rp_hal_mem::bytes_as_words_mut(mem.page(usize::from(f))).ok_or(CardError)?;
+            self.cipher.xor_words(page_counter(run, k), sealed, page);
+        }
+        Ok(())
+    }
+}
+
+/// A key for swap `n`: SHA-256 over the interrupt-timing pool (every IRQ's
+/// arrival since boot, ADR-0029's source A), its count, the OS timer, the
+/// cycle counter, the real-time clock and `n`; the nonce is `n` (no key
+/// serves two swaps either way).
+#[inline(never)]
+#[optimize(size)]
+fn swap_cipher(n: u32) -> ChaCha12 {
+    let (pool, samples) = rt::irq_pool();
+    let mut h = rp_crypto::Sha256::new();
+    h.update(b"RetroPane Game Mode swap v1");
+    for w in pool {
+        h.update(&w.to_le_bytes());
+    }
+    for w in [
+        samples,
+        rt::ticks(),
+        rt::cycles(),
+        rp_hal_pxa27x::rtc::seconds(),
+        n,
+    ] {
+        h.update(&w.to_le_bytes());
+    }
+    let mut key = h.finish();
+    let mut nonce = [0u8; 12];
+    nonce[..4].copy_from_slice(&n.to_le_bytes());
+    let c = ChaCha12::new(&key, &nonce);
+    key.fill(0);
+    core::hint::black_box(&key);
+    c
+}
+
+fn tier_error(e: TierError) -> &'static str {
+    match e {
+        TierError::Card(_) => "the card failed a swap run",
+        TierError::Damaged(_) => "a swap run read back damaged",
+        TierError::Occupied(_) => "too many of the store's frames were held",
+        TierError::Busy => "the store wasn't empty",
+        TierError::State => "the swap was in the wrong state",
+        TierError::BadMap => "the swap's page map didn't hold together",
+    }
+}
+
+/// What a tier step gets: the swap card and the kernel's frames, memory,
+/// store and page map.
+type TierStep<'s, R> = &'s mut dyn FnMut(
+    &mut SwapCard<'_>,
+    &mut Frames<OS_RAM_PAGES>,
+    &mut Mem<'_>,
+    &mut ZPool,
+    &mut TierMap,
+) -> Result<R, &'static str>;
+
+/// How a tier step gets its card from the host: taken over as the shell
+/// left it, or started afresh (the host back on failure, so the channel
+/// in it comes back).
+type StartCard = fn(CardHost) -> Result<SwapSd, (&'static str, CardHost)>;
+
+/// `step` with the swap card: the controller lent from the frozen shell
+/// and made a card by `start`, the card's DMA channel put in (and taken
+/// back out, whatever happens), the staging megabyte (the image area's
+/// tail), the cipher. Returns the card as it was driven.
+#[inline(never)]
+#[optimize(size)]
+fn with_swap_card<R>(
+    start: StartCard,
+    step: TierStep<'_, R>,
+) -> Result<(R, Identity), &'static str> {
+    let (runs, lba) = SWAP_FILE.with(|f| *f);
+    // The tail taken and the card's channel the kernel's (the first game
+    // takes both), out of its place while the card has it.
+    let _ = image_tail();
+    let dma = CHANNELS.with(|c| {
+        if c[dma_map::SD as usize].is_none() {
+            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+        }
+        c[dma_map::SD as usize].take()
+    });
+    let mut back = None;
+    let out = with_card_parts(dma, start, step, runs, lba, &mut back);
+    CHANNELS.with(|c| c[dma_map::SD as usize] = back);
+    out
+}
+
+/// [`with_swap_card`]'s body; the channel left in `back`.
+#[inline(never)]
+#[optimize(size)]
+fn with_card_parts<R>(
+    dma: Option<Dma>,
+    start: StartCard,
+    step: TierStep<'_, R>,
+    runs: u32,
+    lba: u32,
+    back: &mut Option<Dma>,
+) -> Result<(R, Identity), &'static str> {
+    let Some(dma) = dma else {
+        return Err("the card's DMA channel is out");
+    };
+    *back = Some(dma);
+    SWAP_CIPHER.with(|cipher| {
+        let cipher = cipher.as_ref().ok_or("the swap has no key")?;
+        FRAMES.with(|frames| {
+            KERNEL.with(|k| {
+                let mmc = k
+                    .ram
+                    .as_mut()
+                    .and_then(devices::OsRam::lend_mmc)
+                    .ok_or("the card's controller isn't the kernel's to lend")?;
+                ZPOOL.with(|store| {
+                    TIER.with(|map| {
+                        TAIL.with(|tail| {
+                            let stage = tail
+                                .as_deref_mut()
+                                .and_then(|w| w.get_mut(..RUN_FRAMES * 1024))
+                                .ok_or("no room to stage the swap")?;
+                            let host = PxaMmc::with_dma(mmc, back.take())
+                                .with_clock(rt::ticks, rt::TICK_HZ);
+                            let sd = match start(host) {
+                                Ok(sd) => sd,
+                                Err((e, mut host)) => {
+                                    *back = host.engine_mut().take();
+                                    return Err(e);
+                                }
+                            };
+                            let id = sd.identity();
+                            let mut card = SwapCard {
+                                sd,
+                                lba,
+                                runs,
+                                cipher,
+                                stage,
+                            };
+                            let mut mem = Mem { k };
+                            let r = step(&mut card, frames, &mut mem, store, map);
+                            *back = card.sd.host_mut().engine_mut().take();
+                            Ok((r?, id))
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+/// The card the shell drove, taken over as it left it.
+static SWAP_ID: Global<Option<Identity>> = Global::new(None);
+
+/// The full tier out: a fresh key, then every store frame encrypted and
+/// written in 1 MiB runs, and freed. On any failure nothing is freed (the
+/// store as it was; the key forgotten).
+#[inline(never)]
+#[optimize(size)]
+fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
+    let n = SWAPS.with(|s| {
+        *s = s.wrapping_add(1);
+        *s
+    });
+    SWAP_FILE.with(|f| *f = (swap.blocks / RUN_BLOCKS, swap.lba));
+    SWAP_ID.with(|i| *i = Some(swap.card));
+    SWAP_CIPHER.with(|c| *c = Some(swap_cipher(n)));
+    let out = with_swap_card(
+        |host| match SWAP_ID.with(|i| *i) {
+            Some(id) => Ok(SdCard::adopt(host, id)),
+            None => Err(("no card", host)),
+        },
+        &mut |card, frames, mem, store, map| {
+            map.swap_out(store, frames, &mut StorePages(mem), card)
+                .map_err(tier_error)
+        },
+    );
+    if out.is_err() {
+        forget_cipher();
+    }
+    out.map(|(m, _)| m)
+}
+
+/// The full tier back: the card started afresh (the game may have started
+/// it again, at another address), every run read, decrypted and checked,
+/// each frame back at the frame it left (those a kernel allocation kept
+/// meanwhile elsewhere, their handles in the frozen table rehomed), the
+/// key forgotten. On failure nothing changed (tried again at the next
+/// watch).
+#[inline(never)]
+#[optimize(size)]
+fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Identity), &'static str> {
+    let mut moves = Moves::new();
+    let back = with_swap_card(
+        |host| SdCard::try_init(host).map_err(|(_, h)| ("the card didn't start after the game", h)),
+        &mut |card, frames, mem, store, map| {
+            map.swap_in(store, frames, &mut StorePages(mem), card, &mut moves)
+                .map_err(tier_error)
+        },
+    )?;
+    TABLE.with(|t| {
+        if let Some(table) = t.as_deref_mut().and_then(|t| t.get_mut(..shell_pages)) {
+            for e in table
+                .iter_mut()
+                .filter(|e| **e != freeze::ZERO && **e & freeze::WHOLE == 0)
+            {
+                if let Some(q) = moves.rehome(*e) {
+                    *e = q;
+                }
+            }
+        }
+    });
+    forget_cipher();
+    Ok(back)
+}
+
+/// The card started afresh after a game that held it (no swap to read):
+/// the controller lent from the frozen shell, the card identified again.
+#[inline(never)]
+#[optimize(size)]
+fn card_restart() -> Option<Identity> {
+    let mmc = KERNEL.with(|k| k.ram.as_mut().and_then(devices::OsRam::lend_mmc))?;
+    let host: CardHost = PxaMmc::with_dma(mmc, None).with_clock(rt::ticks, rt::TICK_HZ);
+    let sd = SdCard::try_init(host).ok()?;
+    Some(sd.identity())
+}
+
+/// The swap's key wiped.
+fn forget_cipher() {
+    SWAP_CIPHER.with(|c| {
+        if let Some(c) = c.as_mut() {
+            c.wipe();
+        }
+        *c = None;
+    });
 }
 
 /// The scheduler's first use: the shell's thread, the idle thread, their
@@ -1774,11 +2216,12 @@ fn game_large_cache(on: u32) -> u32 {
         1 => Cache::WriteAllocate,
         _ => return ERR_BAD_CALL,
     };
+    // The whole region, sections and pages, and the pages a fault maps
+    // later (a megabyte RAM had no free 1 MiB block for is paged).
     with_vm(|vm, r| {
-        vm.tables
-            .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_SECTIONS, r.large_len, cache)
+        vm.set_cache(&mut r.large, layout::LARGE_SECTIONS, r.large_len, cache)
+            .map_or(ERR_BAD_CALL, |_| r.large_len >> 20)
     })
-    .unwrap_or(ERR_BAD_CALL)
 }
 
 #[inline(never)]

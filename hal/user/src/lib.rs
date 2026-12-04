@@ -77,9 +77,10 @@ pub const CLOCK_GAME: u32 = 1;
 pub const CLOCK_GPU_MOVING: u32 = 2;
 /// 208 MHz: a menu or a pause.
 pub const CLOCK_QUIET: u32 = 3;
-/// Game Mode's game only (G7a-2): `r0` 1 maps its large region's sections
-/// write-allocate (the XScale's X bit), 0 write-back again. The sections
-/// switched, or an error code.
+/// Game Mode's game only (G7a-2): `r0` 1 maps its large region
+/// write-allocate (the XScale's X bit: sections and 4 KiB pages, those
+/// mapped and those to come), 0 write-back again. The region's megabytes,
+/// or an error code.
 pub const SYS_LARGE_CACHE: u32 = 15;
 /// Game Mode's game only (G7a-2): the kernel's profiler of the game's PC.
 /// `r0` [`PROFILE_TIMER`] starts it at `r3` Hz (10 to 10,000) into the
@@ -309,7 +310,7 @@ pub fn clock(profile: u32) -> u32 {
 }
 
 /// Maps the large region write-allocate (`on`) or write-back
-/// ([`SYS_LARGE_CACHE`]): the sections switched, or an error code.
+/// ([`SYS_LARGE_CACHE`]): the region's megabytes, or an error code.
 #[must_use]
 pub fn large_cache(on: bool) -> u32 {
     arch::syscall(SYS_LARGE_CACHE, u32::from(on), 0, 0, 0)

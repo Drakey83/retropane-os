@@ -249,6 +249,36 @@ pub fn flush() {
     }
 }
 
+/// The card log held off the cards (`on`), or let go: Game Mode's kernel
+/// holds it from the shell's freeze until the card is the shell's again,
+/// because a game drives the card itself meanwhile (and the kernel writes
+/// the swap file). A line logged while held stays in the run log and goes
+/// out at the first write after (`busy` stops every sync, as it does for a
+/// line an interrupt logs during one). Let go only if it was held here.
+pub fn hold(on: bool) {
+    if let Some(s) = current() {
+        if on && s.busy == 0 {
+            s.busy = HELD;
+        } else if !on && s.busy == HELD {
+            s.busy = 0;
+        }
+    }
+}
+
+/// [`hold`]'s mark in `State::busy` (a sync's own is 1).
+const HELD: u32 = 2;
+
+/// The SD card was started again (Game Mode's kernel, after a game that
+/// held the card and may have given it another address): the card log
+/// writes to it as it is now. Nothing when no card log is on.
+pub fn sd_restarted(rca: u16, high_capacity: bool, wide: bool, blocks: u32) {
+    if let Some(s) = current() {
+        s.sd.rca = u32::from(rca);
+        s.sd.flags = u32::from(high_capacity) | u32::from(wide) << 1;
+        s.sd.blocks = blocks;
+    }
+}
+
 /// The loader's sync: `io`'s stream is the same, its cards its own.
 pub fn sync_with(io: &mut dyn LoaderCards) {
     let Some(s) = current() else { return };

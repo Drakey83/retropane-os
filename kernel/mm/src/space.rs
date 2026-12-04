@@ -87,15 +87,37 @@ impl Prot {
         self.0 & 8 != 0
     }
 
-    /// The raw bits (read 1, write 2, exec 4, pinned 8), for the region
-    /// list's encoding.
+    /// The same permissions, its write-back memory cached *write-allocate*
+    /// (a write miss fills a line, the XScale's X bit): sections and 4 KiB
+    /// pages alike, those mapped already ([`Vm::set_cache`]) and those a
+    /// fault maps later. Not a permission, but kept beside them so a
+    /// region's every page follows it with no field more.
+    #[must_use]
+    pub const fn allocating(self) -> Self {
+        Self(self.0 | 16)
+    }
+
+    /// The same permissions, write-allocate off.
+    #[must_use]
+    pub const fn not_allocating(self) -> Self {
+        Self(self.0 & !16)
+    }
+
+    /// Whether write-allocate.
+    #[must_use]
+    pub const fn is_allocating(self) -> bool {
+        self.0 & 16 != 0
+    }
+
+    /// The raw bits (read 1, write 2, exec 4, pinned 8, write-allocate 16),
+    /// for the region list's encoding.
     pub(crate) const fn bits(self) -> u8 {
         self.0
     }
 
     /// From raw bits; unknown bits are dropped.
     pub(crate) const fn from_bits(b: u8) -> Self {
-        Self(b & 15)
+        Self(b & 31)
     }
 }
 
@@ -511,16 +533,55 @@ impl AddressSpace {
     }
 
     /// Changes the permissions of `start..start + len`, which must be fully
-    /// covered by regions. Pinned pieces stay pinned; `prot` may pin more
-    /// (within the pin limit). Checked in full first, then split in place at
-    /// the two edges (at most two new entries, reserved up front): atomic,
-    /// and nothing region-sized on the kernel stack.
+    /// covered by regions. Pinned pieces stay pinned, and write-allocate
+    /// ones write-allocate; `prot` may pin more (within the pin limit).
+    /// Checked in full first, then split in place at the two edges (at most
+    /// two new entries, reserved up front): atomic, and nothing
+    /// region-sized on the kernel stack.
     pub fn protect(
         &mut self,
         rp: &mut impl RegionPages,
         start: u32,
         len: u32,
         prot: Prot,
+    ) -> Result<(), SpaceError> {
+        self.change(rp, start, len, |old| {
+            let p = if old.is_pinned() { prot.pinned() } else { prot };
+            if old.is_allocating() {
+                p.allocating()
+            } else {
+                p
+            }
+        })
+    }
+
+    /// Turns write-allocate on or off for `start..start + len` (covered by
+    /// regions), each piece keeping its permissions: the record pages to
+    /// come follow ([`Vm::set_cache`] changes those mapped already).
+    pub fn set_allocating(
+        &mut self,
+        rp: &mut impl RegionPages,
+        start: u32,
+        len: u32,
+        on: bool,
+    ) -> Result<(), SpaceError> {
+        self.change(rp, start, len, |old| {
+            if on {
+                old.allocating()
+            } else {
+                old.not_allocating()
+            }
+        })
+    }
+
+    /// Each region piece of `start..start + len` (covered whole) given
+    /// `new(its prot)`: [`Self::protect`]'s checks and splitting.
+    fn change(
+        &mut self,
+        rp: &mut impl RegionPages,
+        start: u32,
+        len: u32,
+        new: impl Fn(Prot) -> Prot,
     ) -> Result<(), SpaceError> {
         self.check_range(start, len)?;
         let end = u64::from(start) + u64::from(len);
@@ -532,10 +593,11 @@ impl AddressSpace {
             if u64::from(r.start) >= end {
                 break;
             }
+            let prot = new(r.prot);
             self.check_policy(prot, r.backing)?;
             let piece = r.end().min(end) - u64::from(r.start.max(start));
             covered += piece;
-            if !r.prot.is_pinned() {
+            if prot.is_pinned() && !r.prot.is_pinned() {
                 newly_pinned += piece;
             }
             i += 1;
@@ -543,7 +605,7 @@ impl AddressSpace {
         if covered != u64::from(len) {
             return Err(SpaceError::BadRange);
         }
-        if prot.is_pinned() && self.pinned_bytes(rp) + newly_pinned > u64::from(self.pin_limit) {
+        if newly_pinned > 0 && self.pinned_bytes(rp) + newly_pinned > u64::from(self.pin_limit) {
             return Err(SpaceError::PinLimit);
         }
         self.list.reserve(rp, 2)?;
@@ -557,12 +619,14 @@ impl AddressSpace {
             if u64::from(r.start) >= end {
                 break;
             }
-            let prot = if r.prot.is_pinned() {
-                prot.pinned()
-            } else {
-                prot
-            };
-            self.list.set(rp, i, &Region { prot, ..r });
+            self.list.set(
+                rp,
+                i,
+                &Region {
+                    prot: new(r.prot),
+                    ..r
+                },
+            );
             i += 1;
         }
         // Reserved room not used goes back.
@@ -741,6 +805,11 @@ fn attrs_for(r: &Region, writable_now: bool) -> Attrs {
     let cache = match r.backing {
         Backing::Phys { cache, .. } => cache,
         _ => Cache::WriteBack,
+    };
+    let cache = if cache == Cache::WriteBack && r.prot.is_allocating() {
+        Cache::WriteAllocate
+    } else {
+        cache
     };
     let ap = if !r.prot.read() {
         Ap::None
@@ -1464,6 +1533,34 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
             self.tables.protect(self.mem, self.mmu, start, len, ap);
         }
         Ok(())
+    }
+
+    /// Turns write-allocate on (`cache` = [`Cache::WriteAllocate`]) or off
+    /// ([`Cache::WriteBack`]) for `start..start + len`, covered by regions:
+    /// the regions record it, so pages a fault maps later take it, and
+    /// every write-back section and 4 KiB page mapped there now is
+    /// switched (a page as the XScale's extended small page). A megabyte
+    /// left to demand pages because RAM had no free 1 MiB block allocates
+    /// as a section does. Returns the descriptors switched. G7a-2's game
+    /// asks for it on its large region; sections only (the first form)
+    /// left a fragmented megabyte write-back.
+    pub fn set_cache(
+        &mut self,
+        space: &mut AddressSpace,
+        start: u32,
+        len: u32,
+        cache: Cache,
+    ) -> Result<u32, SpaceError> {
+        let on = match cache {
+            Cache::WriteAllocate => true,
+            Cache::WriteBack => false,
+            _ => return Err(SpaceError::BadRange),
+        };
+        space.set_allocating(&mut self.region_pages(), start, len, on)?;
+        Ok(self
+            .tables
+            .set_cache(self.mem, self.mmu, start, len, cache)
+            .unwrap_or(0))
     }
 
     /// Makes `start..start + len` safe for the kernel to write on behalf of
@@ -2743,12 +2840,39 @@ mod tests {
         big_vm!(w).handle_fault(&s, b, Access::Write).unwrap();
         let (phys, _) = w.0.translate(&mut w.1, b).unwrap();
         assert_eq!(w.1.page(phys)[0], 0);
+        // Write-allocate reaches the paged megabyte too: the page there now
+        // and the pages faulted in after, as well as the section; and back.
+        let wa = crate::arm::Cache::WriteAllocate;
+        let wb = crate::arm::Cache::WriteBack;
+        assert_eq!(big_vm!(w).set_cache(&mut s, a, 2 << 20, wa), Ok(2));
+        let c = b + 0x3000;
+        big_vm!(w).handle_fault(&s, c, Access::Write).unwrap();
+        for va in [a, b, c] {
+            assert_eq!(w.0.translate(&mut w.1, va).unwrap().1.cache, wa, "{va:#x}");
+        }
+        assert_eq!(big_vm!(w).set_cache(&mut s, a, 2 << 20, wb), Ok(3));
+        let d = c + 0x3000;
+        big_vm!(w).handle_fault(&s, d, Access::Write).unwrap();
+        for va in [a, b, c, d] {
+            assert_eq!(w.0.translate(&mut w.1, va).unwrap().1.cache, wb, "{va:#x}");
+        }
+        assert_eq!(
+            big_vm!(w).set_cache(&mut s, a, 2 << 20, crate::arm::Cache::Device),
+            Err(SpaceError::BadRange),
+            "only the two write-back policies"
+        );
+        assert_eq!(
+            big_vm!(w).set_cache(&mut s, a, 3 << 20, wa),
+            Err(SpaceError::BadRange),
+            "a range past the region changes nothing"
+        );
+        assert_eq!(w.0.translate(&mut w.1, a).unwrap().1.cache, wb);
         let free_before = w.2.free_frames();
         big_vm!(w).unmap(&mut s, a, 2 << 20).unwrap();
         assert_eq!(
             w.2.free_frames(),
-            free_before + 256 + 1 + 1 + 1,
-            "the section, the page, its table, the emptied region list's page"
+            free_before + 256 + 3 + 1 + 1,
+            "the section, the three pages, their table, the emptied region list's page"
         );
     }
 

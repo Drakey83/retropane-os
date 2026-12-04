@@ -414,6 +414,49 @@ far together").
     grants, `LARGE_ALL`), and it checks each piece and its refusals:
     54 sections (52 of frames, 2 of the tail), every check passed, the
     shell back pixel for pixel.
+  - *As built (O4c-6c, 2026-12-04): design B's full tier under the OS.*
+    The shell finds or makes `RPSYS/GAMEMODE.SWP` (8 MiB, one run of
+    clusters, zeros the first time; `rp_today::swapfile`) at the first
+    game and hands it to `run_game` (`Game::swap`) with the card as it
+    drives it. After the fast freeze the kernel writes the compressed
+    store out (`TierMap::swap_out`, G8's logic) and its frames become the
+    game's; before the thaw it reads them back, each to the frame it left,
+    rehoming the frozen table's handles for any a kernel allocation kept.
+    The card is the shell's, lent while it is frozen (`OsRam::lend_mmc`,
+    the card's DMA channel the kernel's): taken over as the shell left it
+    going out, started afresh coming back, because the runner starts the
+    card itself and may give it another address; then the shell
+    (`Costs::card`) and the card log (`cardsink::sd_restarted`) drive it as
+    it is. A game granted the card on the fast tier gets the same restart.
+    **Rule 0 (written first):** Linux's swap writes pages in the clear
+    unless the disk is encrypted, zswap's writeback decompresses first, CE
+    has no swap. Ours writes only the store's packed frames, each 1 MiB
+    run one DMA command (G8's measured fastest); the frames are encrypted
+    (ChaCha12, Adiantum's choice for CPUs with no AES instructions, a key
+    for each game, wiped after) on their way into a staging megabyte, so
+    the gather a scattered store needs costs no pass of its own beyond the
+    encryption every byte needs anyway; the staging megabyte is the image
+    area's tail, free between games and outside the frame allocator, so it
+    never stands where a store frame must come back. A card that fails
+    going out leaves the store in RAM (the game runs on the fast tier,
+    logged); coming back, a failure changes nothing and is tried at the
+    next watch, and 5 s of failures is the crash path, named. The key comes
+    from the interrupt-timing pool until ADR-0029's generator is ready
+    (quality audit C106, R486).
+    *Write-allocate on every megabyte (found by emu-game, 2026-12-04):*
+    with the store's frames freed the region's RAM is scattered, so a
+    megabyte with no free 1 MiB block is demand-paged, and
+    `SYS_LARGE_CACHE` switched sections only (55 of a 56 MiB region: the
+    probe's check 10 failed). **Rule 0:** Linux and CE map no page
+    write-allocate (ARM's v5 small page has no room for the X bit); the
+    XScale's *extended small page* does (coarse-table type `0b11`, one AP
+    field, X in bit 6; QEMU's walk takes it on XScale). Ours writes a
+    write-allocate 4 KiB page in that form (`arm::l2_small`), and the
+    region records the policy (`Prot::allocating`), so
+    `Vm::set_cache` switches the sections and pages mapped now and every
+    page a fault maps later. *Why it wins:* the runner's heap allocates on
+    a write miss in every megabyte, fragmented or not, with no compaction
+    pass and no field more in the region list.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

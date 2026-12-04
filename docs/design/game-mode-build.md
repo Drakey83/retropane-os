@@ -548,7 +548,8 @@ run.
   Windows Mobile never set it. *Ours:* a cache policy in
   `rp-kernel-mm::arm`, `WriteAllocate`, encoded and decoded for sections
   only (a small page's bit 12 is its address: a page's descriptor writes
-  it as write-back), and `PageTables::set_sections_cache` switching a
+  it as write-back), and `PageTables::set_sections_cache` (now
+  `set_cache`, sections and pages: os-build.md O4c-6c) switching a
   range's sections between the two write-back policies only (no cache
   maintenance needed between them; a device or uncached policy is
   refused). The game asks for it on its large region, and can turn it off.
@@ -599,7 +600,8 @@ run.
   `Game` is 624.
 - **Write-allocate sections:** `Cache::WriteAllocate` in
   `rp-kernel-mm::arm` (the X bit, sections only; a page writes it as
-  write-back), `PageTables::set_sections_cache` (the two write-back
+  write-back; since O4c-6c pages too, as extended small pages),
+  `PageTables::set_sections_cache` (now `set_cache`; the two write-back
   policies only; device sections and paged megabytes left alone), the
   regions' 2-bit cache code 3. `SYS_LARGE_CACHE` switches the game's 4
   sections on, off and on (left on, so the way out unmaps write-allocate
@@ -674,9 +676,12 @@ full tier` runs it on the ARM target between the freeze and the thaw: the
 store's frames out to RAM frames standing in for the card, every free
 frame written over (the game), one store frame kept, the store back with
 that frame moved and its handles rehomed, then the freeze's thaw reads
-every page back. **Still open:** the swap file itself (made at install,
-its blocks found at boot) and the SD card's gather/scatter DMA behind
-`Card`, then the device run.
+every page back. **Built under the OS (os-build.md O4c-6c, 2026-12-04):**
+the swap file (`RPSYS/GAMEMODE.SWP`, 8 MiB, made at the first game rather
+than at an install that doesn't exist yet, found by its extent after) and
+`Card` on the X51v's controller: each run encrypted (ChaCha12, a key a
+game) into a staging megabyte and written by one DMA command, read back the
+same way. **Still open:** the device run.
 
 ### G9. Full Mode's profile: suspend and resume
 
