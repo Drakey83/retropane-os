@@ -2505,8 +2505,37 @@ fn net_for(
     } else {
         let _ = std::fs::remove_file(&pack);
     }
+    if !canned {
+        map_index_ahead(root);
+    }
     let script = relay_script(root, canned, &key, &store, &pack);
     relay_wait(&script, wait_secs, sent)
+}
+
+/// The map drawer's index built while the relay looks for the port (R472:
+/// `tools/maps/radar_layers.py --index`, a few seconds once after Natural
+/// Earth's files change, nothing after), so a contact's first map never
+/// waits for it. Not waited on and no window; a failure only leaves the
+/// first map to build it.
+fn map_index_ahead(root: &std::path::Path) {
+    let maps = root.join("local").join("maps");
+    if !maps.join("ne").exists() {
+        return;
+    }
+    let mut cmd = Command::new("python");
+    cmd.arg("-I")
+        .arg(root.join("tools").join("maps").join("radar_layers.py"))
+        .arg("--index")
+        .arg(&maps)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.spawn();
 }
 
 /// The relay's PowerShell script (its own function so a test parses it:
@@ -3139,6 +3168,20 @@ while ($true) {{
                     }}
                 }}
                 if (-not (Test-Path $f)) {{ Refuse 404 'no map drawn'; continue }}
+                # The next zoom out drawn ahead (R472: a program's map
+                # opens at 10 and its - key asks 9, then 8), no window, not
+                # waited on: the key then waits only for the link (asked
+                # whether the card has this one or not).
+                if (-not $canned -and $z -ge 9) {{
+                    $f2 = "$maps\cache\$($w[2])_$($w[3])_$($z - 1)_v2.rpml"
+                    if (-not (Test-Path $f2)) {{
+                        $si = New-Object Diagnostics.ProcessStartInfo 'python'
+                        $si.Arguments = "-I `"{drawer}`" `"$maps`" `"{font}`" `"$f2`" $($w[2]) $($w[3]) $($z - 1)"
+                        $si.UseShellExecute = $false
+                        $si.CreateNoWindow = $true
+                        try {{ [void][Diagnostics.Process]::Start($si); "LAYERS $($w[2]) $($w[3]) $($z - 1) drawn ahead" }} catch {{ }}
+                    }}
+                }}
                 $b = [IO.File]::ReadAllBytes($f)
                 if ($w.Length -eq 6 -and ('{{0:x8}}' -f [RpRain]::Crc32($b)) -eq $w[5]) {{
                     "LAYERS $($w[2]) $($w[3]) $z the same as the card's"

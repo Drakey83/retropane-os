@@ -236,11 +236,6 @@ mod image {
         }
         n
     }
-    /// R188's measurement: the Weather app not composed ahead on Today
-    /// (`RP_TODAY_NO_APP_AHEAD`; the bisect named 4fa4dbad, the app
-    /// composed ahead for Reveal, the first slow commit). Reveal then opens
-    /// without its picture: a measurement only.
-    const NO_APP_AHEAD: bool = option_env!("RP_TODAY_NO_APP_AHEAD").is_some();
     /// R188's measurement (the owner's list of 2026-11-09 item 4): the
     /// touch replay held until this many ms after the Today screen first
     /// shows (`RP_TODAY_REPLAY_HOLD_MS`; 0, the ratchet's, starts at once),
@@ -463,7 +458,9 @@ mod image {
                 w: v.win.w,
                 h: v.win.h,
                 row: v.row,
-                col: 0,
+                // The page's picture is the screen's columns (Reveal's
+                // window starts right of 0, R470).
+                col: v.win.x,
             },
         }
     }
@@ -516,32 +513,6 @@ mod image {
 
     /// Refreshes kept per opening (~1.6 s at 60 Hz).
     const TRACE: usize = 96;
-
-    /// The layer's window over the whole of a screen-sized picture.
-    const WHOLE: Window = Window {
-        x: 0,
-        y: 0,
-        w: W as u16,
-        h: H as u16,
-        row: 0,
-        col: 0,
-    };
-
-    /// Reveal's window over the app composed aside.
-    fn reveal_state(r: rp_draw::Rect) -> LayerState {
-        let (x, y, w, h, row, col) = rp_today::reveal_window(r);
-        LayerState {
-            src: Source::Aside,
-            win: Window {
-                x,
-                y,
-                w,
-                h,
-                row,
-                col,
-            },
-        }
-    }
 
     /// The dock's dev relay (R132, quality audit C95: dev-only, TLS at the
     /// PC while developing): the image brings up its own USB serial port
@@ -2080,6 +2051,11 @@ mod image {
         let mut compare_frame = false;
         // The 3D compose's counts last logged: (frames skipped, composed).
         let mut compose_seen = (0u32, 0u32);
+        // R471's check of the 3D-composed lists on the X51v: the composed
+        // frames seen, checks made, tiles read and found wrong, lines logged.
+        let mut check_seen = 0u32;
+        let (mut checks, mut check_tiles, mut check_wrong, mut check_lines) =
+            (0u32, 0u32, 0u32, 0u32);
         // The pictures unpacked once into the RAM pool (SDRAM outside the
         // image area, unused by this image): R129, the lean rule.
         let Some(pics) = PICS.put_in(|m| rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES))
@@ -2363,26 +2339,11 @@ mod image {
         // The page the layer shows, a Reveal under way, a picture replaced
         // and given back once nothing shows it.
         let mut shown_tab: Option<u8> = None;
+        // A Reveal under way (R470: the app's planes from its first refresh,
+        // screen 0 drawn inside the window, the page gliding on its layer),
+        // its start (ms, commits), and the openings so far.
         let mut revealing = false;
-        // Reveal's window has shown (its clock restarted then).
-        let mut reveal_shown = false;
-        // The app composed ahead (its picture and key), whether to check it,
-        // and the open under way's start (ms, commits).
-        let mut app_pic: Option<(Handle, u32)> = None;
-        let mut app_check = true;
-        // When Today last changed (ms): the app is composed ahead only after
-        // a second still (R188, `rp_today::ahead_due`).
-        let mut still_since = 0u64;
-        // The opening's picture (the app composed ahead) while the screen
-        // plane rests on it after the opening: the very pixels the opening
-        // ended on, until something on the app changes or the pen comes
-        // down (the owner's run, 2026-11-01: the end's swap to the page's
-        // own picture changed every panel at once, ARGB4444 dithered for
-        // the RGB565 the opening showed).
-        let mut reveal_pic: Option<Handle> = None;
-        let mut rest_on_app = false;
         let (mut reveal_t0, mut reveal_c0) = (0u64, 0u32);
-        // Openings so far (the glide's alternation).
         let mut opens = 0u32;
         // Movements not given a line of their own (smooth, or a tap's two
         // frames).
@@ -2901,7 +2862,6 @@ mod image {
                     s.retry();
                 }
                 pages_check = true;
-                app_check = true;
             }
             // Movement by itself (an entrance, a fling, a rebound) marks
             // what changed; it is drawn below, not counted as an answer.
@@ -3347,6 +3307,10 @@ mod image {
                     up.cpu_words,
                     up.failed
                 );
+                let _ = writeln!(
+                    RunLog,
+                    "3d check: {checks} checks of the 3D-composed lists, {check_tiles} tiles read, {check_wrong} unlike the CPU's reference (R471)"
+                );
                 let cm = gfx.commits();
                 let _ = writeln!(
                     RunLog,
@@ -3667,7 +3631,6 @@ mod image {
                 }
                 pack_shown = chosen.map_or(0, |(n, _)| n);
                 pages_check = true;
-                app_check = true;
             }
             // The pictures are kept while the screen is still, and also
             // while only the living sky moves (rain, snow, the sky test):
@@ -3689,7 +3652,6 @@ mod image {
                 let t0 = rt::ticks();
                 if rp_today::keep_graph(shell, pics, &mut graph_key) {
                     pages_check = true;
-                    app_check = true;
                     let _ = writeln!(
                         RunLog,
                         "graph: Hourly's line painted again in {} us",
@@ -3765,7 +3727,6 @@ mod image {
                 let spent = rt::ticks().wrapping_sub(t_pass) / 13 * 4;
                 if made > 0 {
                     pages_check = true;
-                    app_check = true;
                     batch.us += spent;
                     batch.passes += 1;
                 } else if batch.passes > 0 {
@@ -4091,7 +4052,6 @@ mod image {
                     let after = shell.forecast();
                     if *after != before {
                         pages_check = true;
-                        app_check = true;
                     }
                     let _ = writeln!(
                         RunLog,
@@ -4164,7 +4124,6 @@ mod image {
             if shell.light() != last_light {
                 last_light = shell.light();
                 pages_check = true;
-                app_check = true;
                 let _ = writeln!(
                     RunLog,
                     "look: {} at {now_ms} ms: the pages and the app's pictures made again ahead",
@@ -4628,162 +4587,42 @@ mod image {
             });
             if let Some(pc) = pc.filter(|_| pages_ready) {
                 if !gfx.busy() && !gfx.commit_pending() {
-                    // Resting on the opening's picture: handed to the app's
-                    // own planes (its chrome drawn, its page on the layer)
-                    // once anything on it changes or the pen comes down,
-                    // so the change shows with the swap, never on its own.
-                    let wake = if !rest_on_app {
-                        None
-                    } else if filter.down() {
-                        Some("the pen down")
-                    } else if shell.animating() {
-                        Some("the app moving")
-                    } else if shell.page_layer().is_none() {
-                        Some("no page on the layer")
-                    } else if shell.needs_frame() {
-                        Some(if shell.only_sky_changed() {
-                            "the sky's area changed"
-                        } else {
-                            "the app changed"
-                        })
+                    if gfx.aside_held() {
+                        // A frame composed aside (none of ours now): the
+                        // screen takes it.
+                        let _ = gfx.show_aside(pc, None);
+                        shown_tab = None;
                     } else {
-                        None
-                    };
-                    if let Some(why) = wake {
-                        rest_on_app = false;
-                        // The page the app hands over to, built now if it
-                        // is out of date (the screen shows the opening's
-                        // picture meanwhile, as right as ever): never an
-                        // old page swapped in, then rebuilt.
-                        if let Some(v) = shell.page_layer() {
-                            let i = usize::from(v.tab);
-                            let key = page_key(shell, frame, v.tab);
-                            if pages[i].is_none_or(|(_, k)| k != key) {
-                                if let Some((h, _)) = pages[i].take() {
-                                    let _ = gfx.free_picture(pc, h);
-                                }
-                                pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
-                                page_light[i] = Some(shell.light());
-                            }
-                        }
-                        shell.redraw_all();
-                        let want = shell.page_layer().and_then(|v| {
-                            pages[usize::from(v.tab)].map(|(h, _)| (v.tab, page_state(h, v)))
-                        });
-                        commit = Some((want.map(|(_, st)| st), false, true));
-                        shown_tab = want.map(|(t, _)| t);
-                        pages_check = true;
-                        let _ = writeln!(
-                            RunLog,
-                            "rest: {now_ms} ms, the opening's picture handed to the app's planes ({why})"
-                        );
-                    }
-                    if commit.is_some() {
-                        // Handed over this pass.
-                    } else if let Some(r) = shell.reveal_plane() {
-                        if !gfx.aside_held() && !revealing {
-                            // The app drawn whole aside, held 42 rows high
-                            // (its big panel where the card is), shown
-                            // through the card's window growing to the
-                            // screen; it then settles into place as its own
-                            // planes (R469's two-step opening, the owner's
-                            // pick 2026-12-03). (The glide of 2026-11-01
-                            // moved the app's wallpaper inside the window.)
+                        // Reveal (R470): its first refresh is the hand-off
+                        // below (the page onto its layer with screen 0's
+                        // first frame, one commit); each refresh after it
+                        // one commit too (the moves, below). Counted here.
+                        if shell.gliding() && !revealing {
                             opens += 1;
-                            // Never an old picture: the app composed ahead
-                            // is checked against the app now (the owner's
-                            // run, 2026-11-01: in the light look the opening
-                            // grew the dark app composed two minutes before,
-                            // the living sky having kept the Today screen
-                            // from ever being still). Stale, it is composed
-                            // now, aside.
-                            shell.weather_preview(frame);
-                            let now_key = rp_today::frame_key(frame, rp_today::KEY_START);
-                            frame.clear();
-                            // A picture whose compose landed nothing whole
-                            // (R396) is composed again, aside.
-                            let ahead =
-                                app_pic.filter(|&(h, k)| k == now_key && gfx.picture_ready(pc, h));
-                            let _ = writeln!(
-                                RunLog,
-                                "open {}: the app composed ahead {}",
-                                opens,
-                                match (app_pic, ahead) {
-                                    (None, _) => "not yet: composed now, aside",
-                                    (Some(_), None) => "stale: composed now, aside",
-                                    (Some(_), Some(_)) => "matches the app now",
-                                }
-                            );
-                            let r = shell.reveal_plane().unwrap_or(r);
-                            let _ = writeln!(
-                                RunLog,
-                                "open {opens}: Reveal in two steps (the app held 42 rows high, then settling)"
-                            );
-                            // The whole app composed ahead grows from the
-                            // card over Today, Today kept round it (the
-                            // owner's run, 2026-11-01: a first refresh that
-                            // swapped the whole screen "still looks
-                            // jarring").
-                            reveal_pic = ahead.map(|(h, _)| h);
-                            commit = Some(match ahead {
-                                // Composed ahead: the window at the next
-                                // refresh, no 2D work on the tap.
-                                Some((h, _)) => {
-                                    let mut st = reveal_state(r);
-                                    st.src = Source::Picture(h);
-                                    (Some(st), false, false)
-                                }
-                                // Not ready: composed now, aside.
-                                None => (Some(reveal_state(r)), true, true),
-                            });
+                            revealing = true;
                             reveal_t0 = now_ms;
                             reveal_c0 = gfx.commits().done;
                             trace_n = 0;
                             trace_end = None;
                             trace_on = true;
                             trace_tail = 30;
-                        }
-                    } else if gfx.aside_held() {
-                        // Reveal done: the app takes the screen (the same
-                        // pixels), then its page goes onto the layer.
-                        let _ = gfx.show_aside(pc, None);
-                        let _ = writeln!(
-                            RunLog,
-                            "open: {now_ms} ms, Reveal done: the app handed to the screen"
-                        );
-                        revealing = false;
-                        reveal_shown = false;
-                        shown_tab = None;
-                    } else {
-                        if revealing {
-                            // Reveal done over the picture composed ahead:
-                            // the screen plane rests on it (as above), or
-                            // the screen's chrome and the page layer in one
-                            // commit (below), its frames counted.
-                            if reveal_pic.take().is_some() && gfx.move_layer(pc, WHOLE).is_ok() {
-                                rest_on_app = true;
-                                shown_tab = None;
-                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
+                            );
+                        } else if revealing && !shell.gliding() && !shell.needs_frame() {
                             let n = gfx.commits().done - reveal_c0;
                             let ms = (now_ms - reveal_t0).max(1);
                             let _ = writeln!(
                                 RunLog,
-                                "open: {now_ms} ms, Reveal done: {n} window moves in {ms} ms (~{} fps); {}",
-                                u64::from(n) * 1000 / ms,
-                                if rest_on_app {
-                                    "the screen on the opening's own picture, the layer off, resting"
-                                } else {
-                                    "the screen and the page in one commit next"
-                                }
+                                "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms (~{} fps), the app on its own planes",
+                                u64::from(n) * 1000 / ms
                             );
                             revealing = false;
-                            reveal_shown = false;
                         }
                         let want = shell.page_layer();
                         let still = !(shell.animating() || filter.down());
-                        if rest_on_app {
-                            // Resting on the opening's picture (below).
-                        } else if want.map(|v| v.tab) != shown_tab {
+                        if want.map(|v| v.tab) != shown_tab {
                             // The picture as built: nothing is checked or
                             // drawn on the tap (the first device run: 40-70
                             // ms of CPU here); checks run while still.
@@ -4858,40 +4697,19 @@ mod image {
                 }
                 // Moves: the window follows (staged; the latest wins).
                 if commit.is_none() {
-                    if shell.reveal_plane().is_some() {
-                        if revealing && gfx.layer().is_some() && !reveal_shown {
-                            // The app's window is up: Reveal's clock starts
-                            // now, so it grows from the card rather than
-                            // jumping in partway (the composing took ~100 ms
-                            // of its 540 on the first device run).
-                            // Up at the next refresh (the app composed ahead),
-                            // so Reveal's clock runs on from the tap: a
-                            // restart here stepped the window back 8 px (the
-                            // trace, 2026-10-31).
-                            reveal_shown = true;
-                            let _ = writeln!(
-                                RunLog,
-                                "open: {now_ms} ms, the app composed aside and its window up ({} commits so far)",
-                                gfx.commits().done
-                            );
-                        }
-                        // Only once its window is up: moves staged while the
-                        // app was still composing showed it part-open, then
-                        // the restart snapped it back to the card (the
-                        // owner's second run, today-0022, his photos).
-                        if reveal_shown && let Some(r) = shell.reveal_plane() {
-                            let _ = gfx.move_layer(pc, reveal_state(r).win);
-                        }
-                    } else if let Some(v) = shell.page_layer()
+                    if let Some(v) = shell.page_layer()
                         && shown_tab == Some(v.tab)
                         && let Some((h, _)) = pages[usize::from(v.tab)]
                     {
                         let st = page_state(h, v);
-                        if shell.settling() && shell.needs_frame() && !gfx.busy() {
-                            // The app settling into place (R469): its band
-                            // drawn on screen 0 and the page's window in one
-                            // commit, so the two move as one.
-                            commit = Some((Some(st), false, true));
+                        if revealing {
+                            // Reveal (R470): the window's new edge and the
+                            // gliding band drawn on screen 0 and the page's
+                            // window in one commit, so they move as one (a
+                            // busy engine: both wait a pass).
+                            if shell.needs_frame() && !gfx.busy() {
+                                commit = Some((Some(st), false, true));
+                            }
                         } else if gfx.layer().map(|l| l.win) != Some(st.win) {
                             let _ = gfx.move_layer(pc, st.win);
                         }
@@ -4906,7 +4724,6 @@ mod image {
                 // when the app first hands over to it, above.)
                 if pages_check
                     && commit.is_none()
-                    && !rest_on_app
                     && !shell.animating()
                     && !filter.down()
                     && !shell.needs_frame()
@@ -4981,49 +4798,6 @@ mod image {
                             }
                         }
                         None => pages_check = false,
-                    }
-                }
-                // Today changing (a screen, a movement, the pen, anything but
-                // the sky) restarts the second it must be still for.
-                if shell.screen() != rp_shell::Screen::Today
-                    || shell.animating()
-                    || filter.down()
-                    || (shell.needs_frame() && !shell.only_sky_changed())
-                {
-                    still_since = now_ms;
-                }
-                // The app composed ahead while the Today screen is still (its
-                // key the draw list's: the header's clock makes it stale),
-                // so a tap opens Reveal's window at the next refresh; only
-                // after a second still (R188, the owner's ruling of
-                // 2026-11-10).
-                if app_check
-                    && !NO_APP_AHEAD
-                    && rp_today::ahead_due(still_since, now_ms)
-                    && commit.is_none()
-                    && shell.screen() == rp_shell::Screen::Today
-                    && !shell.animating()
-                    && !filter.down()
-                    && (!shell.needs_frame() || shell.only_sky_changed())
-                    && !gfx.busy()
-                    && !gfx.commit_pending()
-                    && !gfx.aside_held()
-                {
-                    app_check = false;
-                    shell.weather_preview(frame);
-                    let key = rp_today::frame_key(frame, rp_today::KEY_START);
-                    if app_pic.is_none_or(|(h, k)| k != key || !gfx.picture_ready(pc, h)) {
-                        let h = match app_pic {
-                            Some((h, _)) => Ok(h),
-                            None => gfx.picture_rgb565(pc),
-                        };
-                        match h.and_then(|h| gfx.compose_into(pc, frame, h, &mut gclock).map(|_| h))
-                        {
-                            Ok(h) => app_pic = Some((h, key)),
-                            Err(e) => {
-                                let _ = writeln!(RunLog, "app picture: not composed ({e:?})");
-                            }
-                        }
                     }
                 }
                 // Today composed ahead into its kept picture while another
@@ -5193,7 +4967,40 @@ mod image {
             // new one waits a pass, the pen sampled meanwhile, rather than
             // the CPU spinning until the flip. Nothing while a frame is held
             // aside (Reveal): it waits for the hand-over.
-            if (commit.is_some() || shell.needs_frame() && !revealing && !rest_on_app)
+            // R471: a list frame the 3D core composed, shown, read back
+            // against the CPU's reference (every third: one band of tiles
+            // each, ~12 ms), before the next frame takes its place.
+            if LIST_3D
+                && shell.screen() == rp_shell::Screen::Program
+                && let Some(st) = gfx.compose_stats()
+                && st.frames != check_seen
+                && !gfx.busy()
+                && !gfx.commit_pending()
+            {
+                check_seen = st.frames;
+                if st.frames % 3 == 0
+                    && let Some(c) = gfx.check_compose(frame)
+                {
+                    checks += 1;
+                    check_tiles += u32::from(c.tiles);
+                    check_wrong += u32::from(c.wrong);
+                    if c.wrong > 0 && check_lines < 40 {
+                        check_lines += 1;
+                        let _ = writeln!(
+                            RunLog,
+                            "3d check: composed frame {}, rows {}-{} of {:?}: {} of {} tiles unlike the reference; {:?}",
+                            st.frames,
+                            c.rows.0,
+                            c.rows.1,
+                            c.area,
+                            c.wrong,
+                            c.tiles,
+                            &c.named[..usize::from(c.wrong).min(c.named.len())]
+                        );
+                    }
+                }
+            }
+            if (commit.is_some() || shell.needs_frame() && !revealing)
                 && !gfx.busy()
                 && !gfx.aside_held()
             {
@@ -5208,7 +5015,6 @@ mod image {
                     // 2026-11-01, "a fully different line graph").
                     if rp_today::keep_graph(shell, pics, &mut graph_key) {
                         pages_check = true;
-                        app_check = true;
                     }
                     rp_today::keep_chart(shell, pics, &mut chart_key);
                     z_shell.run(|| shell.frame(frame));
@@ -5281,9 +5087,7 @@ mod image {
                 } else {
                     frame.clear();
                 }
-                if shell.screen() == rp_shell::Screen::Today && !sky_only {
-                    app_check = true;
-                }
+                if shell.screen() == rp_shell::Screen::Today && !sky_only {}
                 // R442 L4: the first frame of a new look fades in.
                 if draw
                     && let Some(was) = drawn_light.replace(shell.light())
@@ -5300,12 +5104,6 @@ mod image {
                 let drew = z_compositor.run(|| match (commit, pc) {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);
-                        if r.is_ok() && layer.is_some_and(|l| matches!(l.src, Source::Picture(_))) && shell.reveal_plane().is_some() {
-                            revealing = true;
-                        }
-                        if r.is_ok() && aside {
-                            revealing = true;
-                        }
                         let cm = gfx.commits();
                         let _ = writeln!(
                             RunLog,

@@ -148,6 +148,10 @@ pub(crate) struct State {
     /// The last frame composed: its area, and its bare tiles (a bit a
     /// column) each tile row.
     last: Option<(Rect, [u64; TILE_ROWS])>,
+    /// The last frame's tile kinds ([`Graphics::check_compose`], R471).
+    kinds: Kinds,
+    /// The tile row the next check starts at.
+    check_row: u16,
     stats: Stats,
 }
 
@@ -158,6 +162,8 @@ impl State {
         back: None,
         over: None,
         last: None,
+        kinds: [[0; 3]; TILE_ROWS],
+        check_row: 0,
         stats: Stats {
             frames: 0,
             rows: 0,
@@ -230,6 +236,77 @@ pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
 /// Each tile row's columns all opaque, all clear, and each row one
 /// colour (a bit an 8-pixel column).
 type Kinds = [[u64; 3]; TILE_ROWS];
+
+/// Tile rows one [`Graphics::check_compose`] reads (96 screen rows: ~12
+/// ms of CPU on the X51v, so a drag keeps moving while it is checked).
+pub const CHECK_TILE_ROWS: u16 = 6;
+/// Tiles a check names.
+pub const CHECK_NAMED: usize = 4;
+
+/// One tile a check found unlike the CPU's reference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrongTile {
+    /// The tile's column (8 pixels, in the area).
+    pub tx: u16,
+    /// The tile's row (16 pixels, in the area).
+    pub ty: u16,
+    /// Its kind as composed: 0 content, 1 banded, 2 opaque, 3 bare.
+    pub kind: u8,
+    /// Its pixels off (of 128).
+    pub off: u8,
+    /// One such pixel on screen (`0x00RRGGBB`).
+    pub screen: u32,
+    /// That pixel in the reference.
+    pub want: u32,
+}
+
+/// What a [`Graphics::check_compose`] found (R471).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Check {
+    /// The area composed.
+    pub area: Rect,
+    /// The screen rows read (from, to).
+    pub rows: (u16, u16),
+    /// Tiles read.
+    pub tiles: u16,
+    /// Tiles unlike the reference.
+    pub wrong: u16,
+    /// The first [`CHECK_NAMED`] wrong tiles.
+    pub named: [WrongTile; CHECK_NAMED],
+}
+
+/// An RGB565 pixel widened to `0x00RRGGBB` (the top bits repeated).
+const fn wide565(p: u16) -> u32 {
+    let (r, g, b) = ((p >> 11) as u32, (p >> 5 & 63) as u32, (p & 31) as u32);
+    (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2)
+}
+
+/// `src` (straight alpha) over `dst` (`0x00RRGGBB`), as the core blends.
+const fn over_px(src: u32, dst: u32) -> u32 {
+    let a = src >> 24;
+    let mut out = 0;
+    let mut s = 0;
+    while s < 24 {
+        let (x, y) = ((src >> s) & 0xFF, (dst >> s) & 0xFF);
+        out |= ((x * a + y * (255 - a)) / 255) << s;
+        s += 8;
+    }
+    out
+}
+
+/// Whether two `0x00RRGGBB` pixels are far apart: past the dither and the
+/// blend's rounding (a step of RGB565 is 8; a missing sheet is 100 or
+/// more).
+const fn far(a: u32, b: u32) -> bool {
+    let mut s = 0;
+    while s < 24 {
+        if ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) > 40 {
+            return true;
+        }
+        s += 8;
+    }
+    false
+}
 
 /// Tile column `tx`'s kind from its tile row's [`Kinds`].
 const fn kind(k: &[u64; 3], tx: usize) -> u8 {
@@ -385,6 +462,96 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     #[must_use]
     pub fn compose_stats(&self) -> Option<Stats> {
         self.three_d.as_deref().map(|t| t.compose.stats)
+    }
+
+    /// R471's device check (the owner's run today-0013: Notes' sheets
+    /// vanished as a drag moved them, on the 3D-composed path only; the host
+    /// model draws them right): the screen on display read back over the
+    /// area the 3D core composed for `frame` (the frame last given to
+    /// [`Self::frame_moving`], shown and nothing queued), a band of
+    /// [`CHECK_TILE_ROWS`] tile rows a call (the next band the next call),
+    /// against the CPU's reference: the list's rows drawn alone (as the
+    /// ring has them) over the backdrop picture. `None` when that frame
+    /// wasn't composed, or something is under way. Its tiles unlike the
+    /// reference name their kind: the first fact the device gives.
+    pub fn check_compose(&mut self, frame: &Frame) -> Option<Check> {
+        if self.busy() || self.job != crate::Job::None {
+            return None;
+        }
+        let area = self.three_d.as_deref()?.compose.last?.0;
+        let (_, _, want_area) = eligible(frame).ok()?;
+        if want_area != area {
+            return None;
+        }
+        let floor = self.two_d.floor_picture()?.0;
+        let front = self.two_d.front();
+        let pics = self.two_d.pics();
+        let rows_n = area.h / 16;
+        let t = self.three_d.as_deref_mut()?;
+        let first = if t.compose.check_row >= rows_n {
+            0
+        } else {
+            t.compose.check_row
+        };
+        let last = (first + CHECK_TILE_ROWS).min(rows_n);
+        t.compose.check_row = if last >= rows_n { 0 } else { last };
+        let kinds = t.compose.kinds;
+        let (_, mem) = self.two_d.parts();
+        let w = self.rows.as_deref_mut()?;
+        let cols = usize::from(area.w / 8);
+        let ax = usize::from(area.x);
+        let px565 = |mem: &M, base: usize, x: usize, y: usize| {
+            let at = base + 2 * (y * MAX_W + x);
+            let word = mem.load(at & !3).unwrap_or(0);
+            wide565(if at & 2 == 0 {
+                word as u16
+            } else {
+                (word >> 16) as u16
+            })
+        };
+        let mut out = Check {
+            area,
+            rows: (area.y + 16 * first, area.y + 16 * last),
+            ..Check::default()
+        };
+        for ty in first..last {
+            let y0 = u32::from(area.y + 16 * ty);
+            draw_strip(&mut w[..STRIP], pics, frame, y0, None).ok()?;
+            for tx in 0..cols {
+                let mut off = 0u8;
+                let mut sample = (0, 0);
+                for j in 0..16usize {
+                    let y = y0 as usize + j;
+                    for i in 0..8usize {
+                        let x = ax + 8 * tx + i;
+                        let want = over_px(w[j * MAX_W + x], px565(mem, floor, x, y));
+                        let got = px565(mem, front, x, y);
+                        if far(got, want) {
+                            if off == 0 {
+                                sample = (got, want);
+                            }
+                            off += 1;
+                        }
+                    }
+                }
+                out.tiles += 1;
+                // A quarter of the tile off: a fault, not an edge.
+                if off >= 32 {
+                    if usize::from(out.wrong) < CHECK_NAMED {
+                        out.named[usize::from(out.wrong)] = WrongTile {
+                            tx: tx as u16,
+                            ty,
+                            kind: kind(&kinds[usize::from(ty)], tx),
+                            off,
+                            screen: sample.0,
+                            want: sample.1,
+                        };
+                    }
+                    out.wrong += 1;
+                }
+            }
+        }
+        Some(out)
     }
 
     /// [`Self::frame`], with the frame's moving list (`Cmd::Moving`)
@@ -711,6 +878,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Why::No3d);
         };
         t.compose.stats.rows += drawn;
+        t.compose.kinds = kinds;
         let s = t.scene.as_mut().filter(|s| s.live).ok_or(Why::Scene)?;
         for (ty, k) in kinds.iter().enumerate().take(n / 16) {
             for tx in 0..cols {

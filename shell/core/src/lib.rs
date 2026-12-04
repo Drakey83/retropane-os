@@ -1275,11 +1275,9 @@ pub struct Shell {
     /// While a page is drawn into its picture: the picture's rows drawn
     /// (top, bottom), in picture rows.
     band: Option<(i32, i32)>,
-    /// R469's two-step opening (the owner's pick 2026-12-03): the app is
-    /// held [`weather_app::LIFT`] rows high while Reveal's window grows,
-    /// then settles (`lift_at`, the settle's start in ms).
-    lift_wait: bool,
-    lift_at: Option<u32>,
+    /// Reveal's window at the last step drawn on the planes (R470: each
+    /// step redraws only the edge it grew by and the gliding band).
+    reveal_last: Option<Rect>,
 }
 
 impl Shell {
@@ -1461,8 +1459,7 @@ macro_rules! shell_start {
             planes: false,
             layer_was: false,
             band: None,
-            lift_wait: false,
-            lift_at: None,
+            reveal_last: None,
         })
     };
 }
@@ -1534,7 +1531,7 @@ impl Shell {
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.scroll.moving() || self.opening_app() || self.settling()
+        self.anim.is_some() || self.scroll.moving() || self.opening_app()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -1543,7 +1540,7 @@ impl Shell {
         if self.anim.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
-        self.end_lift();
+        self.reveal_last = None;
         self.end_opening();
         if self.scroll.moving() {
             let at = self.scroll.offset().clamp(0, self.scroll.max());
@@ -2416,17 +2413,22 @@ impl Shell {
                 return Action::Redraw;
             }
         }
-        if self.anim.is_none() && self.lift_step(now_ms) && self.notice.is_none() {
-            return Action::Redraw;
-        }
         if let Some(start) = self.anim {
             // A page arriving: redraw it every pass until it's in place.
             let area = self.page_area();
-            // On the planes an entrance moves the layer's window only.
-            let planes = self.layer_tab().is_some() || self.reveal_plane().is_some();
+            // On the planes an entrance moves the layer's window only
+            // (Reveal: its window's new edge and the gliding band on screen
+            // 0 too, R470).
+            let planes = self.layer_tab().is_some();
+            let was = self.reveal_last.take();
             if now_ms.wrapping_sub(start) >= weather_app::ANIM_MS {
                 self.anim = None;
                 self.expanding = false;
+            }
+            if let Some(was) = was.filter(|_| self.screen == Screen::Weather) {
+                let now = self.reveal_window();
+                self.reveal_dirty(was, now.unwrap_or(Rect::new(0, TITLE.h, W, H - TITLE.h)));
+                self.reveal_last = now;
             }
             if !planes {
                 self.dirty(area);
@@ -2737,8 +2739,7 @@ impl Shell {
             self.weather_menu = false;
             self.chart = None;
             self.anim = None;
-            self.lift_wait = false;
-            self.lift_at = None;
+            self.reveal_last = None;
             self.pressed = None;
             if self.focus.is_some() {
                 self.focus = Some(Target::Hero);
@@ -3737,11 +3738,6 @@ impl Shell {
             _ => {}
         }
         self.open_from = None;
-        // A touch or key while the app settles puts it in place at once:
-        // what is touched is where it rests (R469).
-        if self.lift_at.is_some() {
-            self.end_lift();
-        }
         if self.align.is_some() {
             return self.align_input(e);
         }
@@ -4022,10 +4018,16 @@ impl Shell {
     pub fn frame(&mut self, f: &mut Frame) {
         // The page handed to the layer or back: its area on screen 0 is
         // the wallpaper or the page.
+        // Opening by Reveal on the planes, only inside its window (R470:
+        // Today stays round it).
+        let opening = self
+            .reveal_window()
+            .filter(|_| self.planes)
+            .unwrap_or(Rect::new(0, 0, W, H));
         let layer = self.layer_tab().is_some();
         if layer != self.layer_was {
             self.layer_was = layer;
-            self.dirty(weather_app::PAGE);
+            self.dirty(weather_app::PAGE.intersect(&opening));
         }
         // Leaving Today, or back to it (the owner's ruling of 2026-11-12
         // on R191): back, with Today's list kept as it was left, the frame
@@ -4054,7 +4056,7 @@ impl Shell {
         // way back to Today's kept picture, already right).
         let floor = self.floor();
         if floor != self.floor_was && !from_kept {
-            f.damage(Rect::new(0, 0, W, H));
+            f.damage(opening);
         }
         self.floor_was = floor;
         f.set_floor(floor);
@@ -4392,7 +4394,12 @@ impl Shell {
         };
         // The whole screen (the light look's glass bars too; an opening
         // app is drawn whole into its layer).
-        let r = self.reveal_window().unwrap_or(Rect::new(0, 0, W, H));
+        // (On the planes Reveal's window is the frame's damage, the floor
+        // the whole screen, so it never changes as the window grows.)
+        let r = self
+            .reveal_window()
+            .filter(|_| !self.planes)
+            .unwrap_or(Rect::new(0, 0, W, H));
         Some((r, left, right))
     }
 
@@ -4632,9 +4639,9 @@ impl Shell {
             });
         }
 
-        // On the plane path the app is drawn whole (aside) and the window
-        // is the video plane's.
-        let reveal = self.reveal_window().filter(|_| !self.planes);
+        // On the planes too (R470): screen 0 draws the app's part inside
+        // the window, Today kept round it.
+        let reveal = self.reveal_window();
         // A chart open: what is under its sheet isn't drawn (its pictures
         // would take the 2D engine's cache from the chart's).
         if self.chart.is_some() {

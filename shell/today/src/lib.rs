@@ -1218,48 +1218,21 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
 /// The FNV-1a start for [`frame_key`].
 pub const KEY_START: u32 = 0x811C_9DC5;
 
-/// How long Today must have been still before the Weather app is composed
-/// ahead for Reveal (R188, the owner's ruling of 2026-11-10): composing
-/// replaces the 2D renderer's background and pushes Today's pictures out,
-/// so the next Today frame redid both (about half of the touch replay's
-/// rise, 4fa4dbad). A tap on the hero within this second of a change opens
-/// Reveal the old way, the app composed on the tap.
-pub const STILL_BEFORE_AHEAD_MS: u64 = 1000;
-
-/// Whether the app may be composed ahead: Today unchanged since `still_since`
-/// (ms) for [`STILL_BEFORE_AHEAD_MS`] at `now` (ms).
-#[must_use]
-pub const fn ahead_due(still_since: u64, now: u64) -> bool {
-    now.saturating_sub(still_since) >= STILL_BEFORE_AHEAD_MS
-}
-
-/// Reveal's window on the video plane (place x, y, size w, h, the app's row
-/// and column at its top left) from the shell's window `r`, the app read
-/// in place (R469: it holds still in the window, drawn 42 rows high in its
-/// picture): the left edge down to the 8-pixel grid the plane's start
-/// needs at 2 bytes a pixel (the width grown to keep the right edge),
-/// sizes even, never reading past the app's last row.
-#[must_use]
-pub fn reveal_window(r: rp_draw::Rect) -> (u16, u16, u16, u16, u16, u16) {
-    let x = r.x & !7;
-    let w = ((r.w + (r.x - x)).min(W as u16 - x)) & !1;
-    let row = r.y.min(H as u16 - 2);
-    let h = (r.h.min(H as u16 - row)) & !1;
-    (x, row, w.max(2), h.max(2), row, x)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The Weather app as Reveal shows it (composed ahead, whole, in 2D,
-    /// held 42 rows high) and as its own planes take it over to settle
-    /// (R469's second step: its chrome drawn on the screen, its Now page's
-    /// picture on the layer at its lifted window), each drawn by the CPU
-    /// renderer at 32 bits over nothing: they must be the same pixels, or
-    /// the hand-over changes the picture (the owner's "glitch at the end",
-    /// 2026-11-01).
-    fn reveal_and_rest(light: bool) -> (std::vec::Vec<u32>, std::vec::Vec<u32>) {
+    /// The Weather app `ms` into Reveal (R470), as the X51v shows it (its
+    /// chrome drawn on screen 0 inside the window, its Now page's picture on
+    /// the layer at the gliding window, row and column `page_layer` gives)
+    /// and as the 2D path draws it, each by the CPU renderer at 32 bits over
+    /// one wallpaper; and the window. Inside the window they must be the
+    /// same pixels, or the page sits wrong on the glide (the owner's
+    /// "glitch at the end", 2026-11-01, was such a mismatch).
+    fn glide_planes_and_2d(
+        light: bool,
+        ms: u32,
+    ) -> (std::vec::Vec<u32>, std::vec::Vec<u32>, rp_draw::Rect) {
         use rp_draw::Renderer as _;
         use rp_gfx::layer::{Layer, PlaneFormat};
         use rp_gfx::render::CpuRenderer;
@@ -1284,31 +1257,28 @@ mod tests {
                     .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect::<std::vec::Vec<u32>>()
             };
-        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
-        shell.set_time(rp_shell::Time {
-            hour: if light { 12 } else { 22 },
-            minute: 0,
-            weekday: 0,
-            day: 1,
-            month: 11,
-        });
-        shell.use_planes(true);
-        let mut f = rp_draw::Frame::new();
-        shell.frame(&mut f);
-        shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
-        shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
-        assert_eq!(shell.screen(), rp_shell::Screen::Weather);
-        // R469's two-step opening: Reveal's window whole, the app about to
-        // settle from 42 rows high: the device hands the opening's picture
-        // to the app's planes here (its screen drawn, the page's window
-        // lifted with it), so they must be the same pixels.
-        shell.tick(10_000);
-        shell.tick(10_000);
-        assert!(shell.settling() && shell.reveal_window().is_none());
-        let ahead = draw(W, H, &mut |f, cpu| {
-            shell.weather_preview(f);
-            let _ = cpu.draw(f);
-        });
+        let opened = |planes: bool| {
+            let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+            shell.set_time(rp_shell::Time {
+                hour: if light { 12 } else { 22 },
+                minute: 0,
+                weekday: 0,
+                day: 1,
+                month: 11,
+            });
+            shell.use_planes(planes);
+            shell.set_motion(rp_shell::Motion::Reveal);
+            shell.tick(1_000);
+            let mut f = rp_draw::Frame::new();
+            shell.frame(&mut f);
+            shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
+            shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
+            assert_eq!(shell.screen(), rp_shell::Screen::Weather);
+            shell.tick(1_000 + ms);
+            shell
+        };
+        let mut shell = opened(true);
+        let r = shell.reveal_window().expect("opening");
         let chrome = draw(W, H, &mut |f, cpu| {
             shell.redraw_all();
             shell.frame(f);
@@ -1325,6 +1295,15 @@ mod tests {
             }
         });
         let v = shell.page_layer().expect("the Now page on the layer");
+        let mut flat = opened(false);
+        // The 2D path at the same point (its height not rounded to even).
+        let rf = flat.reveal_window().expect("opening in 2D");
+        assert_eq!((rf.x, rf.y, rf.w, rf.h & !1), (r.x, r.y, r.w, r.h));
+        let two_d = draw(W, H, &mut |f, cpu| {
+            flat.redraw_all();
+            flat.frame(f);
+            let _ = cpu.draw(f);
+        });
         // Over a wallpaper (a grey ramp) as the display mixes planes
         // (straight alpha): the screen's pixels, then the layer's over them.
         let over = |p: u32, d: u32| {
@@ -1342,12 +1321,12 @@ mod tests {
             let g = (i % W * 255 / W) as u32;
             0xFF00_0000 | g << 16 | (255 - g) << 8 | (i / W * 255 / H) as u32
         };
-        let ahead: std::vec::Vec<u32> = ahead
+        let two_d: std::vec::Vec<u32> = two_d
             .iter()
             .enumerate()
             .map(|(i, &p)| over(p, wall(i)))
             .collect();
-        let mut rest: std::vec::Vec<u32> = chrome
+        let mut planes: std::vec::Vec<u32> = chrome
             .iter()
             .enumerate()
             .map(|(i, &p)| over(p, wall(i)))
@@ -1356,10 +1335,10 @@ mod tests {
             for x in 0..usize::from(v.win.w) {
                 let (sx, sy) = (usize::from(v.win.x) + x, usize::from(v.win.y) + y);
                 let p = page[(usize::from(v.row) + y) * W + usize::from(v.win.x) + x];
-                rest[sy * W + sx] = over(p, rest[sy * W + sx]);
+                planes[sy * W + sx] = over(p, planes[sy * W + sx]);
             }
         }
-        (ahead, rest)
+        (planes, two_d, r)
     }
 
     /// The Weather pages' pictures stay put while nothing on them changes:
@@ -1445,32 +1424,28 @@ mod tests {
     }
 
     #[test]
-    fn reveal_hands_over_to_the_app_s_planes_on_the_same_picture() {
+    fn reveal_s_glide_on_the_planes_is_the_2d_path_s_picture_inside_the_window() {
         for light in [false, true] {
-            let (ahead, rest) = reveal_and_rest(light);
-            if let Some(dir) = option_env!("RP_REVEAL_DUMP") {
-                let raw = |v: &[u32]| {
-                    v.iter()
-                        .flat_map(|p| p.to_le_bytes())
-                        .collect::<std::vec::Vec<u8>>()
-                };
-                std::fs::write(std::format!("{dir}/ahead-{light}.raw"), raw(&ahead)).unwrap();
-                std::fs::write(std::format!("{dir}/rest-{light}.raw"), raw(&rest)).unwrap();
-            }
-            let mut n = 0;
-            let mut b = (W, H, 0, 0);
-            for y in 0..H {
-                for x in 0..W {
-                    let (p, q) = (ahead[y * W + x], rest[y * W + x]);
-                    let off =
-                        (0..4).any(|k| ((p >> (8 * k)) & 0xFF).abs_diff((q >> (8 * k)) & 0xFF) > 3);
-                    if off {
-                        n += 1;
-                        b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            for ms in [17, 150, 300, 480] {
+                let (planes, two_d, r) = glide_planes_and_2d(light, ms);
+                let mut n = 0;
+                let mut b = (W, H, 0, 0);
+                for y in usize::from(r.y)..usize::from(r.bottom()) {
+                    for x in usize::from(r.x)..usize::from(r.right()) {
+                        let (p, q) = (planes[y * W + x], two_d[y * W + x]);
+                        let off = (0..4)
+                            .any(|k| ((p >> (8 * k)) & 0xFF).abs_diff((q >> (8 * k)) & 0xFF) > 3);
+                        if off {
+                            n += 1;
+                            b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+                        }
                     }
                 }
+                assert_eq!(
+                    n, 0,
+                    "light {light}, {ms} ms: {n} pixels differ, within {b:?}"
+                );
             }
-            assert_eq!(n, 0, "light {light}: {n} pixels differ, within {b:?}");
         }
     }
 
@@ -2246,22 +2221,6 @@ mod tests {
     }
 
     #[test]
-    fn reveals_window_sits_on_the_planes_grid_and_keeps_its_edges() {
-        for (x, w) in [(16u16, 448u16), (13, 454), (0, 480), (7, 466)] {
-            let r = rp_draw::Rect::new(x, 60, w, 301);
-            let (wx, wy, ww, wh, row, col) = reveal_window(r);
-            assert_eq!(wx % 8, 0);
-            assert_eq!(col, wx);
-            assert!(wx <= x && wx + ww >= x + w - 1 && wx + ww <= 480, "{x} {w}");
-            assert_eq!((ww % 2, wh % 2), (0, 0));
-            assert_eq!((wy, wh, row), (60, 300, 60), "the app read in place");
-            // Never past the app's last row.
-            let (_, _, _, wh, row, _) = reveal_window(rp_draw::Rect::new(x, 300, w, 360));
-            assert!(row + wh <= 640, "{row} + {wh}");
-        }
-    }
-
-    #[test]
     fn the_real_fonts_fit_the_shell() {
         // Every frame of the real Today screen fits, menu open included.
         let mut s = rp_shell::Shell::new(shell_fonts(), host_icons(), true);
@@ -2737,19 +2696,5 @@ mod look_hourly {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod ahead {
-    /// R188, the owner's ruling of 2026-11-10: the app is composed ahead
-    /// only once Today has been still for a second.
-    #[test]
-    fn the_app_is_composed_ahead_only_after_a_second_still() {
-        assert!(!super::ahead_due(5_000, 5_000));
-        assert!(!super::ahead_due(5_000, 5_999));
-        assert!(super::ahead_due(5_000, 6_000));
-        // A change "later" than now (a clock read out of order) waits.
-        assert!(!super::ahead_due(7_000, 6_000));
     }
 }

@@ -3238,6 +3238,66 @@ mod moving {
         );
     }
 
+    #[test]
+    fn the_device_check_finds_a_composed_frame_right_and_names_a_tile_gone() {
+        // R471: what the X51v reads back after a composed frame. Right,
+        // every band of tiles matches the CPU's reference; a sheet wiped
+        // back to the backdrop on screen (the owner's "notes disappear")
+        // is named, with its tile's kind.
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = sheets(30, true);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+        let mut tiles = 0;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            assert_eq!(c.area, AREA);
+            assert_eq!(c.wrong, 0, "{c:?}");
+            tiles += c.tiles;
+        }
+        assert!(
+            tiles >= AREA.w / 8 * (AREA.h / 16),
+            "every tile read: {tiles}"
+        );
+        // A sheet's tile (left column, the first sheet's rows) wiped to the
+        // backdrop on screen.
+        let front = r.g.two_d().front();
+        let (x0, y0) = (24usize, 104usize + 16 * 3);
+        {
+            let mut m = r.mem.borrow_mut();
+            for y in y0..y0 + 16 {
+                for x in x0..x0 + 8 {
+                    let i = y * 480 + x;
+                    m[front + 2 * i..front + 2 * i + 2].copy_from_slice(&back[i].to_le_bytes());
+                }
+            }
+        }
+        let mut found = None;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            if c.wrong > 0 {
+                found = Some(c);
+            }
+        }
+        let c = found.expect("the wiped tile found");
+        assert_eq!(c.wrong, 1, "{c:?}");
+        let t = c.named[0];
+        assert_eq!(
+            (
+                usize::from(t.tx) * 8 + usize::from(AREA.x),
+                usize::from(t.ty) * 16 + usize::from(AREA.y)
+            ),
+            (x0, y0)
+        );
+        assert_eq!(t.kind, 2, "an opaque sheet's tile");
+        // Nothing composed (a 2D frame): no check.
+        let mut g = list_with(0, None, true, None);
+        r.frame_moving(&mut g);
+        assert!(r.g.check_compose(&g).is_none());
+    }
+
     /// R420: a list with Contacts' letter strip over it composed by the 3D
     /// core, the strip its overlay: held to the reference and the 2D path
     /// as the list moves, its highlight moves, and the strip goes.

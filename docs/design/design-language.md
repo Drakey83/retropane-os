@@ -432,17 +432,21 @@ the foot tabs. The fix makes the frame the kit's, so an app can't drift:
   for each place and the sky's summary sentence (the owner's pick
   2026-12-03: out of Now's strip, so Now fits with nothing cut); an alert
   in force is a chip on the title row, after the name.
-- **Weather opens in two steps** (the owner's pick 2026-12-03, R469): from
-  Today's card, Reveal's window grows with nothing moving inside it (the
-  band and the page held 42 px high, so the big panel is where the card
-  was), then the band and the page ease down 42 px into place in 240 ms,
-  from rest and to rest, the backdrop and the tabs still. Rule 0: iOS and
-  Android zoom the whole app as one picture, backdrop included; the
-  2026-11-01 glide here read the whole picture lower and slid the sky
-  behind the glass. Ours moves only what has a place to reach: the window
-  is the video plane's (no drawing), the settle the page layer's window
-  plus the band's 76 rows redrawn, in one commit a refresh; it ends as
-  the app rests, nothing handed over after.
+- **Weather opens in one gliding motion** (R470, the owner on the X51v
+  2026-12-03: "can we get that card to slide down slowly during the
+  animation to that new location?", replacing R469's two steps): from
+  Today's card, Reveal's window grows while the band and the page glide
+  down 42 px with it, from where the card was to their place, on the
+  window's own ease, from rest and to rest, ending as the window is whole;
+  the backdrop and the tabs still. Rule 0: iOS and Android zoom the whole
+  app as one picture, backdrop included; R469 held the app still and
+  then settled it in a second motion (the owner: two motions where one was
+  wanted). Ours, on the planes from the first refresh: the page sits on
+  the video layer, its window clipped to Reveal's and lifted (no drawing),
+  and screen 0 draws only inside the window (its new edges and the band's
+  rows), one commit a refresh; Today stays on screen round it, so nothing
+  is composed ahead (the 600 KB app picture and its compose at each tap
+  gone) and nothing is handed over at the end.
 - **The menu** hangs from the band (`menu::Menu`): one glass panel of rows,
   no scrim, the dots a glyph lit only while it is open (R468, the owner's
   pick A). The screen's actions, then Settings, then About. A tap off it

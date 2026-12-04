@@ -2,6 +2,7 @@
 place and zoom: R184 step 1, docs/research/sheets/r184-radar-map-looks.md.
 
     radar_layers.py <maps dir> <font> <out file> <lat> <lon> <zoom>
+    radar_layers.py --index <maps dir>   (the index alone, built ahead)
 
 The view is the device's (rp_weather::tiles::View::centred): 480 x 462
 pixels of web Mercator at `zoom`, centred on the place. Data: Natural Earth
@@ -11,13 +12,32 @@ the device colours the layers in each look, so the looks live in one place
 (rp_weather::maplayers::palette).
 
 Everything is drawn at twice the size and averaged down, so each layer's
-byte is how much of the pixel it covers (anti-aliased edges)."""
-import json, math, os, pathlib, sys, urllib.request, zlib
+byte is how much of the pixel it covers (anti-aliased edges).
+
+Speed (R472, the owner's run today-0013: a contact's first map took 5.6 s,
+nearly all of it here):
+- **The textbook way** parses the GeoJSON whole each draw (100 MB of the
+  world for a 50 km view: a second of JSON alone) and fetches the elevation
+  tiles one after another (six round trips to S3 for a new place).
+- **Ours**: each Natural Earth file is indexed once into flat arrays
+  (`<maps dir>/ne-index`, rebuilt when the file changes): every ring or
+  line's points in one memory-mapped array, its box beside it, so a draw
+  reads only the pieces whose boxes meet the view; the missing tiles are
+  fetched at once, in parallel.
+- **Why it wins**: the same bytes out (the pieces kept are those the
+  whole-file walk kept, in its order), the parse gone after the first map,
+  and a new place's tiles in one round trip's time."""
+import concurrent.futures, hashlib, json, math, os, pathlib, sys, urllib.request, zlib
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-maps, fontp, out = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
-LAT, LON, Z = float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
+INDEX_ONLY = sys.argv[1] == '--index'
+if INDEX_ONLY:
+    maps = pathlib.Path(sys.argv[2])
+    fontp, out, LAT, LON, Z = None, None, 0.0, 0.0, 3
+else:
+    maps, fontp, out = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+    LAT, LON, Z = float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6])
 W, H, S = 480, 462, 2
 WORLD = 256 * 2 ** Z
 # The layers, in the file's order (maplayers::Layer).
@@ -75,6 +95,71 @@ def lines(geom):
     return [c] if t == 'LineString' else c if t == 'MultiLineString' else []
 
 
+# The index (R472): per file, `pts` (every point, lon and lat), `ring` (each
+# ring's first point, and the end), `part` (each piece's first ring, and the
+# end: a polygon's outer ring then its holes; a line one ring), `box` (each
+# piece's first ring's box: lon0, lat0, lon1, lat1, as `inbox` tests it) and
+# `tag` (each piece's road kind: 1 major); places as their own arrays.
+INDEX_VERSION = 1
+
+
+def index(name, kind):
+    src = maps / 'ne' / (name + '.geojson')
+    st = src.stat()
+    key = hashlib.sha1(f'{INDEX_VERSION} {kind} {st.st_size} {st.st_mtime_ns}'.encode()).hexdigest()[:12]
+    d = maps / 'ne-index' / f'{name}.{key}'
+    if not (d / 'done').exists():
+        tmp = maps / 'ne-index' / f'{name}.{key}.tmp{os.getpid()}'
+        tmp.mkdir(parents=True, exist_ok=True)
+        feats = load(name)
+        if kind == 'places':
+            got = [(f['geometry']['coordinates'][:2], f['properties'].get('pop_max', 0) or 0, f['properties']['name']) for f in feats if f['geometry']]
+            np.save(tmp / 'at.npy', np.array([g[0] for g in got], np.float64).reshape(-1, 2))
+            np.save(tmp / 'pop.npy', np.array([g[1] for g in got], np.int64))
+            (tmp / 'names.json').write_text(json.dumps([g[2] for g in got]), encoding='utf-8')
+        else:
+            pts, ring, part, box, tag = [], [0], [0], [], []
+            for f in feats:
+                major = 'Major' in f['properties'].get('type', '') if kind == 'roads' else False
+                ps = rings(f['geometry']) if kind == 'polys' else [[l] for l in lines(f['geometry'])]
+                for p in ps:
+                    for r in p:
+                        pts.extend(c[:2] for c in r)
+                        ring.append(len(pts))
+                    part.append(len(ring) - 1)
+                    xs = [c[0] for c in p[0]] or [0.0]
+                    ys = [c[1] for c in p[0]] or [0.0]
+                    box.append((min(xs), min(ys), max(xs), max(ys)))
+                    tag.append(1 if major else 0)
+            np.save(tmp / 'pts.npy', np.array(pts, np.float64).reshape(-1, 2))
+            np.save(tmp / 'ring.npy', np.array(ring, np.int64))
+            np.save(tmp / 'part.npy', np.array(part, np.int64))
+            np.save(tmp / 'box.npy', np.array(box, np.float64).reshape(-1, 4))
+            np.save(tmp / 'tag.npy', np.array(tag, np.int8))
+        (tmp / 'done').write_text(key)
+        try:
+            tmp.rename(d)
+        except OSError:
+            # Another draw indexed it first: theirs is the same.
+            for f in tmp.iterdir():
+                f.unlink()
+            tmp.rmdir()
+    return d
+
+
+def pieces(name, kind, major=None):
+    """The pieces of `name` whose first ring's box meets the view, in the
+    file's order: each a list of rings, each a list of [lon, lat]."""
+    d = index(name, kind)
+    box = np.load(d / 'box.npy')
+    keep = ~((box[:, 2] < LON0) | (box[:, 0] > LON1) | (box[:, 3] < LAT0) | (box[:, 1] > LAT1))
+    if major is not None:
+        keep &= np.load(d / 'tag.npy') == (1 if major else 0)
+    pts = np.load(d / 'pts.npy', mmap_mode='r')
+    ring, part = np.load(d / 'ring.npy'), np.load(d / 'part.npy')
+    return [[pts[ring[r]:ring[r + 1]].tolist() for r in range(part[k], part[k + 1])] for k in np.flatnonzero(keep)]
+
+
 def canvas():
     return Image.new('L', (W * S, H * S), 0)
 
@@ -95,8 +180,18 @@ def polys(img, ps, holes=True):
                     d.polygon([px(*c[:2]) for c in h], fill=0)
 
 
-land = [p for f in load('ne_10m_land') + load('ne_10m_minor_islands') for p in rings(f['geometry']) if inbox(p[0])]
-lakes = [p for f in load('ne_10m_lakes') for p in rings(f['geometry']) if inbox(p[0])]
+if INDEX_ONLY:
+    # The relay's start (xtask net): every file indexed before a map is
+    # asked, so no map waits for it.
+    for name, kind in [('ne_10m_land', 'polys'), ('ne_10m_minor_islands', 'polys'), ('ne_10m_lakes', 'polys'),
+                       ('ne_10m_rivers_lake_centerlines', 'lines'), ('ne_10m_admin_1_states_provinces_lines', 'lines'),
+                       ('ne_10m_roads', 'roads'), ('ne_10m_populated_places_simple', 'places')]:
+        if (maps / 'ne' / (name + '.geojson')).exists():
+            index(name, kind)
+    sys.exit(0)
+
+land = pieces('ne_10m_land', 'polys') + pieces('ne_10m_minor_islands', 'polys')
+lakes = pieces('ne_10m_lakes', 'polys')
 layers = np.zeros((8, H, W), np.uint8)
 
 # Land, less the lakes.
@@ -126,11 +221,10 @@ def strokes(layer, items, width, value=255):
     layers[layer] = np.maximum(layers[layer], down(img))
 
 
-strokes(RIVER, [l for f in load('ne_10m_rivers_lake_centerlines') for l in lines(f['geometry']) if inbox(l)], 1)
-strokes(BORDER, [l for f in load('ne_10m_admin_1_states_provinces_lines') for l in lines(f['geometry']) if inbox(l)], 1)
-roads = [(f['properties'].get('type', ''), l) for f in load('ne_10m_roads') for l in lines(f['geometry']) if inbox(l)]
-strokes(ROAD, [l for t, l in roads if 'Major' not in t], 1, 128)
-strokes(ROAD, [l for t, l in roads if 'Major' in t], 2)
+strokes(RIVER, [p[0] for p in pieces('ne_10m_rivers_lake_centerlines', 'lines')], 1)
+strokes(BORDER, [p[0] for p in pieces('ne_10m_admin_1_states_provinces_lines', 'lines')], 1)
+strokes(ROAD, [p[0] for p in pieces('ne_10m_roads', 'roads', major=False)], 1, 128)
+strokes(ROAD, [p[0] for p in pieces('ne_10m_roads', 'roads', major=True)], 2)
 
 # The terrain's light, from the open elevation tiles at this zoom
 # (terrarium: height = R * 256 + G + B / 256 - 32768 metres).
@@ -148,6 +242,10 @@ def tile(z, x, y):
 n = 2 ** Z
 tx0, ty0 = X0 // 256, Y0 // 256
 tx1, ty1 = (X0 + W - 1) // 256, (Y0 + H - 1) // 256
+# A new place's tiles fetched at once (R472), then read as before.
+need = [(tx % n, ty) for ty in range(ty0, ty1 + 1) for tx in range(tx0, tx1 + 1) if 0 <= ty < n]
+with concurrent.futures.ThreadPoolExecutor(max(1, len(need))) as pool:
+    list(pool.map(lambda t: tile(Z, *t) is None, need))
 mosaic = np.zeros(((ty1 - ty0 + 1) * 256, (tx1 - tx0 + 1) * 256))
 for j, ty in enumerate(range(ty0, ty1 + 1)):
     for i, tx in enumerate(range(tx0, tx1 + 1)):
@@ -168,13 +266,12 @@ layers[SHADE] = (np.clip(shade, 0, 1) * 255).astype(np.uint8)
 font = ImageFont.truetype(fontp, 15 * S)
 small = ImageFont.truetype(fontp, 13 * S)
 cand = []
-for f in load('ne_10m_populated_places_simple'):
-    if not f['geometry']:
-        continue
-    lon, lat = f['geometry']['coordinates'][:2]
+pd = index('ne_10m_populated_places_simple', 'places')
+names = json.loads((pd / 'names.json').read_text(encoding='utf-8'))
+for (lon, lat), pop, name in zip(np.load(pd / 'at.npy').tolist(), np.load(pd / 'pop.npy').tolist(), names):
     x, y = px(lon, lat)
     if 12 * S < x < (W - 120) * S and 64 * S < y < (H - 96) * S:
-        cand.append((f['properties'].get('pop_max', 0) or 0, f['properties']['name'], x, y))
+        cand.append((pop, name, x, y))
 cand.sort(reverse=True)
 text, halo = canvas(), canvas()
 dt, dh = ImageDraw.Draw(text), ImageDraw.Draw(halo)
@@ -204,5 +301,9 @@ diff[:, :, 1:] = (layers[:, :, 1:].astype(np.int16) - layers[:, :, :-1]).astype(
 streams = [zlib.compress(diff[k].tobytes(), 9) for k in range(8)]
 head = b'RPML' + bytes([2]) + W.to_bytes(2, 'little') + H.to_bytes(2, 'little') + bytes([8]) + bytes(range(8))
 head += b''.join(len(z).to_bytes(4, 'little') for z in streams)
-out.write_bytes(head + b''.join(streams))
+# Whole or not at all (R472: the relay draws a zoom ahead while it may be
+# asked for it, and answers the file once it is there).
+tmp = out.with_name(out.name + f'.tmp{os.getpid()}')
+tmp.write_bytes(head + b''.join(streams))
+os.replace(tmp, out)
 print(f'{out}: {out.stat().st_size} bytes, {len(taken)} places')

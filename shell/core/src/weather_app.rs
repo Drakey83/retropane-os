@@ -333,11 +333,10 @@ pub enum Motion {
 pub(crate) const PANEL_Y: u16 = TOP + 2;
 /// The Now page's four cards: the first row's top, the step to the next.
 const CARD_Y: u16 = TOP + 216;
-/// How high the app is held while Reveal's window grows (R469): its big
-/// panel where Today's card was.
+/// How high the app starts as Reveal's window opens (R469, R470): its big
+/// panel where Today's card was; it glides down into place as the window
+/// grows.
 pub(crate) const LIFT: u16 = PANEL_Y - super::HERO.y;
-/// How long it then takes to settle into place, ms.
-pub(crate) const LIFT_MS: u32 = 240;
 const CARD_STEP: u16 = 92;
 /// A card's bar, from the card's corner.
 const BAR_DX: u16 = 14;
@@ -430,102 +429,84 @@ impl Shell {
         }
     }
 
-    /// While the app opens by Reveal: the window it shows through, from
-    /// the Today screen's hero card to everything under the title bar
-    /// (the bar is the same on both screens). The app inside it holds
-    /// still, [`LIFT`] rows high so its big panel is where the card was
-    /// (R469's two-step opening, the owner's pick 2026-12-03); it settles
-    /// once the window is whole ([`Self::lift`]).
-    pub(crate) fn reveal(&self) -> Option<Rect> {
+    /// How much of Reveal's way is still to go, 1024 at the tap to 0 with
+    /// the window whole (`None`: not opening by Reveal). Smoothstep, not the
+    /// pages' ease-out: it starts from rest. The ease-out's start, three
+    /// times its mean speed, dropped the window's foot ~38 px in the first
+    /// refresh (the owner's 60 fps video, 2026-11-01: "jerk the screen
+    /// violently down at the very beginning"); this one moves ~1 px then,
+    /// fastest half-way.
+    fn reveal_left(&self) -> Option<i32> {
         if self.motion != Motion::Reveal || !self.expanding || self.anim.is_none() {
             return None;
         }
-        // Smoothstep, not the pages' ease-out: it starts from rest. The
-        // ease-out's start, three times its mean speed, dropped the window's
-        // foot ~38 px in the first refresh (the owner's 60 fps video,
-        // 2026-11-01: "jerk the screen violently down at the very
-        // beginning"); this one moves ~1 px then, fastest half-way.
         let t = i64::from(self.now.wrapping_sub(self.anim.unwrap_or(0)).min(ANIM_MS)) * 1024
             / i64::from(ANIM_MS);
-        let left = (1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024)) as i32;
+        Some((1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024)) as i32)
+    }
+
+    /// While the app opens by Reveal: the window it shows through, from
+    /// the Today screen's hero card to everything under the title bar
+    /// (the bar is the same on both screens). The app inside it glides
+    /// down from [`LIFT`] rows high (its big panel where the card was) to
+    /// its place as the window grows ([`Self::lift`], R470).
+    pub(crate) fn reveal(&self) -> Option<Rect> {
+        let left = self.reveal_left()?;
         let lerp =
             |a: u16, b: u16| (i32::from(b) + (i32::from(a) - i32::from(b)) * left / 1024) as u16;
         let (card, top) = (super::HERO, super::TITLE.h);
+        // On the planes its height even, as the page layer's window must be,
+        // so screen 0 and the layer end on the same row (R470).
+        let h = lerp(card.h, H - top);
         Some(Rect::new(
             lerp(card.x, 0),
             lerp(card.y, top),
             lerp(card.w, W),
-            lerp(card.h, H - top),
+            if self.planes { h & !1 } else { h },
         ))
     }
 
     /// How many rows above their place the band and the page are drawn
-    /// now (R469's two-step opening, the owner's pick 2026-12-03: "the
-    /// window opens on the card with nothing moving, then the page eases
-    /// down 42 px into place"): [`LIFT`] while Reveal's window grows, then
-    /// down to 0 in [`LIFT_MS`], from rest and to rest (smoothstep, as
-    /// Reveal's window). The wallpaper and the tabs never move.
+    /// now: [`LIFT`] at the tap, gliding down to 0 on Reveal's own curve as
+    /// its window grows, so the page arrives as the window does (R470, the
+    /// owner on the X51v 2026-12-03: "can we get that card to slide down
+    /// slowly during the animation to that new location?"; R469's held,
+    /// then settling, read as two steps). The wallpaper and the tabs never
+    /// move: on the planes the page glides on its layer and the band on
+    /// screen 0 ([`Self::reveal_dirty`]).
     pub(crate) fn lift(&self) -> u16 {
         if self.screen != super::Screen::Weather || self.band.is_some() {
             return 0;
         }
-        if self.lift_wait {
-            return LIFT;
-        }
-        let Some(t0) = self.lift_at else { return 0 };
-        let t = i64::from(self.now.wrapping_sub(t0).min(LIFT_MS)) * 1024 / i64::from(LIFT_MS);
-        let left = 1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
-        (i64::from(LIFT) * left / 1024) as u16
+        self.reveal_left()
+            .map_or(0, |left| (i32::from(LIFT) * left / 1024) as u16)
     }
 
-    /// Whether the app is still to settle into place (held high, or
-    /// settling).
+    /// Whether the app is opening by Reveal on the plane path: each
+    /// refresh draws screen 0's part (the window's new edge, the gliding
+    /// band) and moves the page's window, one commit.
     #[must_use]
-    pub fn settling(&self) -> bool {
-        self.screen == super::Screen::Weather && (self.lift_wait || self.lift_at.is_some())
+    pub fn gliding(&self) -> bool {
+        self.planes && self.reveal_window().is_some()
     }
 
-    /// The settle's pass at `now` (ms): it starts once Reveal's window is
-    /// whole and ends [`LIFT_MS`] later; what it moves redrawn (on the
-    /// planes the band only: the page is the layer's window). Whether
-    /// anything changed.
-    pub(crate) fn lift_step(&mut self, now: u32) -> bool {
-        if !self.settling() {
-            return false;
-        }
-        if self.lift_wait {
-            if self.reveal().is_some() {
-                return false;
-            }
-            self.lift_wait = false;
-            self.lift_at = Some(now);
-        } else if self
-            .lift_at
-            .is_some_and(|t0| now.wrapping_sub(t0) >= LIFT_MS)
-        {
-            self.lift_at = None;
-        }
-        self.dirty_lift();
-        true
-    }
-
-    /// The app put in place at once (a touch while it settles, the
-    /// previews' settle).
-    pub(crate) fn end_lift(&mut self) {
-        if self.settling() {
-            self.dirty_lift();
-        }
-        self.lift_wait = false;
-        self.lift_at = None;
-    }
-
-    /// What a settle step redraws: the band, and in 2D the page too.
-    fn dirty_lift(&mut self) {
-        if self.planes {
-            self.dirty(HEAD);
-        } else {
-            self.dirty(Rect::new(0, HEAD.y, W, PAGE.y + PAGE.h - HEAD.y));
-        }
+    /// What one Reveal step redraws on the planes, from window `was` to
+    /// `now`: the edge the window grew by (Today stays round it, never
+    /// redrawn) and the band's rows (it glides; the page is the layer's).
+    pub(crate) fn reveal_dirty(&mut self, was: Rect, now: Rect) {
+        let (wb, nb) = (was.bottom(), now.bottom());
+        self.dirty(Rect::new(now.x, now.y, now.w, was.y.saturating_sub(now.y)));
+        self.dirty(Rect::new(now.x, wb, now.w, nb.saturating_sub(wb)));
+        self.dirty(Rect::new(now.x, was.y, was.x.saturating_sub(now.x), was.h));
+        self.dirty(Rect::new(
+            was.right(),
+            was.y,
+            now.right().saturating_sub(was.right()),
+            was.h,
+        ));
+        // (Lifted, it is cut at the title bar's foot.)
+        let band = Rect::new(0, super::TITLE.h, W, HEAD.y + HEAD.h - super::TITLE.h);
+        self.dirty(band.intersect(&now));
     }
 
     /// Expand's share of the way from the hero card to the page, 0-1024
@@ -540,8 +521,12 @@ impl Shell {
     /// What an entrance redraws: the page, or from the title bar's foot
     /// down while the hero card grows (it starts above the page).
     pub(crate) fn page_area(&self) -> Rect {
-        if self.reveal().is_some() {
-            return Rect::new(0, 0, W, H);
+        if let Some(r) = self.reveal() {
+            return if self.planes {
+                r
+            } else {
+                Rect::new(0, 0, W, H)
+            };
         }
         if self.cascading() {
             // The page's window grows down from its top.
@@ -559,58 +544,6 @@ impl Shell {
     /// build's until the owner picks).
     pub fn set_motion(&mut self, m: Motion) {
         self.motion = m;
-    }
-
-    /// The Weather app as Reveal opens it (its Now page, band and page
-    /// held [`LIFT`] rows high, R469; drawn whole in 2D) into `f`, whatever
-    /// is on screen now: the device composes it ahead while the Today
-    /// screen is still, so a tap shows Reveal's window at the next
-    /// refresh. Nothing on screen changes.
-    pub fn weather_preview(&mut self, f: &mut Frame) {
-        let saved = (
-            self.screen,
-            self.tab,
-            self.scroll,
-            self.anim,
-            self.expanding,
-            self.planes,
-            self.menu_open,
-            self.pressed,
-            self.focus,
-            self.lift_wait,
-            self.lift_at,
-        );
-        self.screen = super::Screen::Weather;
-        self.tab = 0;
-        self.scroll = super::motion::Scroll::new(max_scroll(0));
-        self.anim = None;
-        self.expanding = false;
-        self.planes = false;
-        self.menu_open = false;
-        self.pressed = None;
-        self.focus = None;
-        // Held high, as Reveal shows it (R469).
-        self.lift_wait = true;
-        self.lift_at = None;
-        f.clear();
-        f.damage(Rect::new(0, 0, W, H));
-        // Weather's own window, as its screen will have it (R201).
-        f.set_floor(self.floor());
-        self.scene(f);
-        self.look(f);
-        (
-            self.screen,
-            self.tab,
-            self.scroll,
-            self.anim,
-            self.expanding,
-            self.planes,
-            self.menu_open,
-            self.pressed,
-            self.focus,
-            self.lift_wait,
-            self.lift_at,
-        ) = saved;
     }
 
     /// The Weather app's screen as it will be once the entrance under way
@@ -650,8 +583,9 @@ impl Shell {
     }
 
     /// The page the layer shows now, if any: on the plane path, the Weather
-    /// app's Now, Hourly or 10 Day page with nothing over it and not
-    /// opening by Reveal (the radar, menus and settings stay 2D).
+    /// app's Now, Hourly or 10 Day page with nothing over it, Reveal's
+    /// opening included (R470: the page glides in on its layer; the radar,
+    /// menus and settings stay 2D).
     pub(crate) fn layer_tab(&self) -> Option<u8> {
         (self.planes
             && self.screen == super::Screen::Weather
@@ -663,8 +597,7 @@ impl Shell {
             && self.chart.is_none()
             && self.align.is_none()
             && !self.bare
-            && !self.reminder_shown()
-            && self.reveal().is_none())
+            && !self.reminder_shown())
         .then_some(self.tab)
     }
 
@@ -672,25 +605,41 @@ impl Shell {
     #[must_use]
     pub fn page_layer(&self) -> Option<PageView> {
         let tab = self.layer_tab()?;
-        let a = self.page_area();
-        // Settling (R469): the window lifted with the band, the page's
-        // picture as at rest.
-        let lift = self.lift();
-        let win = Rect::new(a.x, a.y - lift, a.w & !1, (a.h & !1).max(2));
         let row = i32::from(LAYER_MARGIN) + self.scroll.offset() - self.rise();
+        let (win, row) = if let Some(r) = self.reveal() {
+            // Opening (R470): the page lifted with the band, seen only
+            // inside Reveal's window. The left edge down to the 8-pixel
+            // grid the plane's start needs at 2 bytes a pixel (the page's
+            // picture is the screen's columns: its clear margin shows
+            // there), sizes even.
+            let lifted = Rect::new(PAGE.x, PAGE.y - self.lift(), PAGE.w, PAGE.h);
+            let v = lifted.intersect(&r);
+            let x = v.x & !7;
+            let w = ((v.right() - x) & !1).max(2);
+            // An odd height grows a row into the picture's clear margin (its
+            // rows above and below the page are clear), inside the window:
+            // its foot when the page ends above the window's, else its top.
+            let (mut y, mut h) = (v.y, v.h.max(2));
+            if h % 2 == 1 {
+                if v.bottom() >= r.bottom() {
+                    y -= 1;
+                }
+                h += 1;
+            }
+            (
+                Rect::new(x, y, w, h),
+                row + i32::from(y) - i32::from(lifted.y),
+            )
+        } else {
+            let a = self.page_area();
+            (Rect::new(a.x, a.y, a.w & !1, (a.h & !1).max(2)), row)
+        };
         let last = i32::from(picture_rows(tab)) - i32::from(win.h);
         Some(PageView {
             tab,
             win,
             row: row.clamp(0, last) as u16,
         })
-    }
-
-    /// While the app opens by Reveal on the plane path: the window (the
-    /// app held still inside it, R469).
-    #[must_use]
-    pub fn reveal_plane(&self) -> Option<Rect> {
-        self.reveal_window().filter(|_| self.planes)
     }
 
     /// Page `tab`'s picture rows `top..top + rows` into `f` (its damage
@@ -751,10 +700,17 @@ impl Shell {
         }
         self.anim = (self.motion != Motion::None).then_some(self.now);
         self.expanding = true;
-        // Reveal opens in two steps (R469): held high, then settling.
-        self.lift_wait = self.motion == Motion::Reveal && self.anim.is_some();
-        self.lift_at = None;
-        self.dirty(Rect::new(0, 0, W, H));
+        // On the planes Reveal draws only inside its window: Today stays
+        // round it (R470).
+        match self.reveal_window().filter(|_| self.planes) {
+            Some(r) => {
+                self.reveal_last = Some(r);
+                self.dirty(r);
+                // The title bar names the app at once, as in 2D.
+                self.dirty(super::TITLE);
+            }
+            None => self.dirty(Rect::new(0, 0, W, H)),
+        }
     }
 
     /// Shows page `t` (0 Now, 1 Hourly, 2 10 Day), arriving.
@@ -764,7 +720,6 @@ impl Shell {
             return;
         }
         let was = self.tab;
-        self.end_lift();
         self.tab = t;
         self.place_menu = false;
         self.weather_menu = false;
