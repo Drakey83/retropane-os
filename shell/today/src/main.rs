@@ -3047,9 +3047,6 @@ mod image {
         let mut look_wrong = 0u32;
         let mut look_unknown = 0u32;
         let mut look_last: Option<bool> = None;
-        // When the frame in flight next wants a poll (the service's clock,
-        // us): its flip's deadline, or the engine's next look (R115).
-        let mut flip_due: Option<u32> = None;
         // The GPU renderer's costs (rp_mbx_render::FrameStats), worst seen.
         let (mut queue_worst, mut wait_worst, mut engine_worst, mut rebuilds) =
             (0u32, 0u32, 0u32, 0u32);
@@ -3084,7 +3081,10 @@ mod image {
             if step == Step::Recovered {
                 shell.redraw_all();
             }
-            flip_due = match step {
+            // When the frame in flight next wants a poll (the service's
+            // clock, us): its flip's deadline, or the engine's next look
+            // (R115). Each pass's own: set before anything reads it.
+            let flip_due = match step {
                 Step::Wait(t) => Some(t),
                 _ => None,
             };

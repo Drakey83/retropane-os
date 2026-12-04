@@ -2435,15 +2435,23 @@ pub const MUTANTS: &[Mutant] = &[
         let end",
         to: "        let mut changed = 0;
         let end",
-        check: Check::Host(&["-p", "rp-kernel-mm", "sections_switch_between_the_write_back_policies_only"]),
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
     },
     Mutant {
         name: "mm: a device section switched to write-allocate",
         file: "kernel/mm/src/pagetable.rs",
-        from: "                && attrs.cache.write_back()
-                && attrs.cache != cache",
-        to: "                && attrs.cache != cache",
-        check: Check::Host(&["-p", "rp-kernel-mm", "sections_switch_between_the_write_back_policies_only"]),
+        from: "            } = arm::l1_decode(mem.l1()[idx])
+                && attrs.cache.write_back()",
+        to: "            } = arm::l1_decode(mem.l1()[idx])",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "mm: a device page switched to write-allocate",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "            if let L2::Small { phys, attrs } = arm::l2_decode(t[i])
+                && attrs.cache.write_back()",
+        to: "            if let L2::Small { phys, attrs } = arm::l2_decode(t[i])",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
     },
     Mutant {
         name: "gamemode: a clock profile faster than the session's allowed",

@@ -1347,6 +1347,9 @@ mod tests {
             .unwrap();
         pt.map_small(&mut ram, &mut fr, 0x7840_0000, phys(9), 5, wb)
             .unwrap();
+        // A device page beside it, which no policy switch may touch.
+        pt.map_small(&mut ram, &mut fr, 0x7840_1000, phys(10), 5, dev)
+            .unwrap();
         let mut mmu = Log::default();
         // Not a write-back policy: refused, nothing changed.
         for c in [Cache::Device, Cache::WriteCombine] {
@@ -1380,6 +1383,7 @@ mod tests {
             Some((0x4000_0000, dev))
         );
         assert_eq!(pt.translate(&mut ram, 0x7840_0000), Some((phys(9), wa)));
+        assert_eq!(pt.translate(&mut ram, 0x7840_1000), Some((phys(10), dev)));
         // Again: nothing to do. Then back to write-back, all three (two
         // sections and the page).
         assert_eq!(
@@ -1398,6 +1402,7 @@ mod tests {
         );
         assert_eq!(ram.l1[0x782] & arm::SECTION_X, 0);
         assert_eq!(pt.translate(&mut ram, 0x7840_0000), Some((phys(9), wb)));
+        assert_eq!(pt.translate(&mut ram, 0x7840_1000), Some((phys(10), dev)));
         // A range to the top of the address space ends (no wrap).
         assert_eq!(
             pt.set_cache(&mut ram, &mut mmu, 0xFFF0_0000, MIB, Cache::WriteBack),

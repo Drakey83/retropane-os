@@ -1075,6 +1075,11 @@ fn inner_asm(libs: &[(&str, String, Vec<String>)]) -> String {
 pub const OS_RUNNER_ELF: &str = "rp-port-runner-os";
 /// The runner as Game Mode's game: the PE the shell reads from the card.
 pub const OS_RUNNER_PE: &str = "rp-runner.pe";
+/// Where `cargo xtask xash-os` lays out the OS card's Half-Life folder
+/// (os-build.md O4c-8), under `target/`; `os-build` takes it from there.
+pub const OS_CARD: &str = "xash-os-card";
+/// Where `cargo xtask xash-os` writes the runner's PE, under `target/`.
+pub const OS_MODULES: &str = "xash-modules-os";
 
 /// The runner's user build as the PE the kernel loads. The modules call
 /// into it with plain branches (ADR-0039 rule 2), which reach 32 MiB, so

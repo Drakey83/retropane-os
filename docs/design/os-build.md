@@ -27,7 +27,7 @@ far together").
 | The shell (`rp-today`) | the Today screen, Start menu, Weather, settings, keyboard: a **bare test image** the PC sends | not a build of its own; not under the kernel (K2, [game-mode-build.md](game-mode-build.md)) |
 | Apps | Calendar, Contacts, Tasks, Notes, Calculator: PE programs (`xtask/src/userimg.rs`) the shell loads into its app slot from the card; Weather inside the shell | already one system; they travel in the kit, not in an OS build |
 | Classic / Modern | Modern built; **Classic built 2026-12-04** (`apps/classic`, the owner's votes C1-C10 "Take all"), the switch in Settings, the settings and the arrangement kept on the card (O3, below) | proven in the emulator, then on the X51v (O7) |
-| Half-Life | Xash3D's runner as a **bare image** (`cargo xtask xash-kit`), its files from `rp-xash/` and `Ports/valve` on the card | not started from the OS |
+| Half-Life | Xash3D's runner as a **bare image** (`cargo xtask xash-kit`), its files from `rp-xash/` and `Ports/valve` on the card | not started from the OS *(2026-12-04: the runner's user build is Game Mode's game on the OS card, O4c-8)* |
 | Game Mode | G1-G5 on the X51v or the emulator, G6 protocol and G8 tier logic, G7a kernel side (the game as a checked user process: cache, DMA, iWMMXt, I-cache, clocks, profiler) | G7b-G7d (the runner as that process), the real hosts (K2), the return (G9) |
 
 ## Rule 0: what others do, ours, and why it wins
@@ -489,6 +489,30 @@ far together").
     `rp-game-probe`'s step 16 writes over all 16 MiB and the planes,
     gamma and clock; emu-game's pixel-for-pixel check after each game is
     the proof.
+  - *As built (O4c-8, 2026-12-04): Half-Life's icon starts the game.*
+    `cargo xtask xash-os` lays out the OS card's `rp-xash/`
+    (`target/xash-os-card`, `xashkit::os_card`): the modules linked for
+    Game Mode's pool, the buttons' file, the game's prepared background,
+    PVRTC textures and model levels (the kit's, address-free), and a
+    command line for play (`xashkit::os_args`: the game's own menu first,
+    no end, no limit, no samples, the frame rate shown, the test level's
+    5%). No `sram.bin` (refused under the OS, R484) and no `lock.bin`
+    (none by default). `os-build` puts the runner's PE on the card as
+    Half-Life's file (`GMHLF*.PAK`) with that folder, never the bare
+    kit's (its modules name the bare runner, which Game Mode's refuses).
+    **Rule 0:** Windows Mobile and Linux ports ship one build and a
+    launcher passing the same switches whether tested or played; a
+    console's test build is a different binary. Ours is one runner and one
+    set of modules for both, and the command line is the only difference
+    between the emulator's check and the owner's play, made by one
+    function from one list (the check adds the first map and its own end
+    in front), so what is checked is what he plays. `cargo xtask
+    emu-game --xash` runs it from Classic's icon under Game Mode with the
+    owner's `valve` on the card (`RETROPANE_HL_FILES`, else the PC's
+    copy in `local/hl`, never the repository): its first map for 15 s,
+    its clean end, then everything emu-game checks of the way back. *Its
+    first run (2026-12-04) stopped in the card's making: the card left
+    the PC's reader; R488.*
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

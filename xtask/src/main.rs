@@ -336,7 +336,9 @@ commands:
             against the PC's model
   emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
             icon runs the probe game as the one user process, the shell's
-            RAM frozen and thawed; the probe's checks and the screen after
+            RAM frozen and thawed; the probe's checks and the screen after.
+            --xash: the real game (O4c-8), built by xash-os, on a card with
+            RETROPANE_HL_FILES' valve: its first map played, its clean end
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -1046,6 +1048,9 @@ fn run_step(step: &str) -> Result {
         "stacks" => stack_check(),
         "scope" => scope_check(),
         "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-game" if args().nth(2).as_deref() == Some("--xash") => cross()
+            .and_then(|()| xash_os())
+            .and_then(|set| emu::game_xash(&workspace_root(), &set.files)),
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
@@ -1843,6 +1848,31 @@ fn xash_os() -> Result<xash::Set> {
         eprintln!("    {line}");
     }
     eprintln!("    written to {}", dir.display());
+    // The OS card's folder (O4c-8), when the owner's files are on this PC:
+    // `os-build` puts it on the card beside the runner.
+    if let Ok(game) = hl_files() {
+        let card = xashkit::os_card(&root, &set.files, &game, "")?;
+        let out = root.join("target").join(xash::OS_CARD);
+        let _ = std::fs::remove_dir_all(&out);
+        for (name, bytes) in &card {
+            let at = out.join(name);
+            if let Some(d) = at.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+        eprintln!(
+            "    the OS card's {} ({} files): {}",
+            xashkit::FOLDER,
+            card.len(),
+            out.display()
+        );
+    } else {
+        eprintln!(
+            "    no OS card folder: set {} for the game's prepared files",
+            emu::XASH_GAME_ENV
+        );
+    }
     Ok(set)
 }
 
@@ -1888,18 +1918,17 @@ fn emu_xash() -> Result {
     Ok(())
 }
 
-/// The folder that holds the owner's `valve` (`RETROPANE_HL_FILES`):
-/// the kit's background is made from it, and the emulator's card.
+/// The folder that holds the owner's `valve` (`RETROPANE_HL_FILES`, else
+/// the PC's copy in `local/hl`): the kit's background is made from it,
+/// and the emulator's card.
 fn hl_files() -> Result<PathBuf> {
-    std::env::var_os(emu::XASH_GAME_ENV)
-        .filter(|g| !g.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            format!(
-                "set {} to the folder that holds the game's `valve` (read only; nothing of it goes into the repository)",
-                emu::XASH_GAME_ENV
-            )
-        })
+    emu::hl_folder().ok_or_else(|| {
+        format!(
+            "set {} to the folder that holds the game's `valve`, or copy it to {} (read only; nothing of it goes into the repository)",
+            emu::XASH_GAME_ENV,
+            emu::XASH_GAME_COPY
+        )
+    })
 }
 
 /// `cargo xtask xash-kit`: the Half-Life port's test run for the X51v

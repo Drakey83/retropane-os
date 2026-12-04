@@ -916,6 +916,63 @@ pub fn lay_out(
     Ok(Kit { dir, image, card })
 }
 
+/// Half-Life under the OS (os-build.md O4c-8): the command line the card's
+/// `args.txt` holds when the desktop's icon starts the game for play.
+/// The kit's words less a test's (no first map, no end, no limit, no
+/// samples, no float checks): the game opens at its own menu as it does on
+/// a PC, the frame rate shown (`-rpfps`, the owner 2026-11-17), its writes
+/// in its own folder, the kit's clock and the owner's buttons, at the test
+/// level (the owner 2026-11-23: every test at 5%; a play kit he asks for
+/// names its own `-rpvol`). `more` goes first: an emulator check's map
+/// and end.
+#[must_use]
+pub fn os_args(more: &str) -> String {
+    quiet_tests(
+        format!(
+            "{more} -rpfps -rpbase /{FOLDER}/game -rodir /Ports -rpclock {} -console +cl_nopred 0 +cl_lw 1 +rp_defaults {LAYOUT}",
+            clock()
+        )
+        .trim()
+        .to_string(),
+    )
+}
+
+/// The OS card's [`FOLDER`] (os-build.md O4c-8): the modules linked for
+/// Game Mode's pool (`set`, `cargo xtask xash-os`), [`os_args`], the
+/// buttons' file, and what the PC prepares from the owner's `valve` in
+/// `game` (the menu's background, the PVRTC textures, the models' levels
+/// of detail: the kit's, address-free). No `sram.bin`: hot code on the
+/// SRAM is refused under the OS (the kernel's first-level table lives
+/// there; R484). No `lock.bin`: the kit locks none by default either.
+/// Each file's path on the card and bytes.
+///
+/// # Errors
+/// The game's files could not be prepared.
+pub fn os_card(
+    root: &Path,
+    modules: &[(String, Vec<u8>)],
+    game: &Path,
+    more: &str,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let valve = game.join("valve");
+    let background = crate::hlprep::background(&valve)?.map(|(file, _)| file);
+    let mut card = card_files(modules, background);
+    for f in &mut card {
+        if f.0 == format!("{FOLDER}/args.txt") {
+            let line = os_args(more);
+            args_fit(&line)?;
+            f.1 = line.into_bytes();
+        }
+    }
+    let pvr = pvrtc(root, &valve)?;
+    eprintln!("    {}", pvrtc_checked(&pvr)?);
+    card.push((format!("{FOLDER}/{PVRTC_FILE}"), pvr));
+    let lod = mdllod(root, &valve)?;
+    eprintln!("    {}", mdllod_checked(&lod)?);
+    card.push((format!("{FOLDER}/{MDLLOD_FILE}"), lod));
+    Ok(card)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1040,6 +1097,33 @@ engine c
         assert!(args_fit(&long).is_err());
         assert!(args_fit(&format!("+map {}", "x".repeat(1018))).is_ok());
         assert!(args_fit("+map c1a0 -rpfps").is_ok());
+    }
+
+    /// Under the OS the game opens at its menu and plays until the player
+    /// leaves it (os-build.md O4c-8): none of a test's words, quiet, its
+    /// own folder; an emulator check's words first.
+    #[test]
+    fn the_os_line_plays_from_the_menu_quietly() {
+        let line = os_args("");
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for test in [
+            "+map",
+            "-rpend",
+            "-rplimit",
+            "-rpendshot",
+            "-rpsample",
+            "-rpfloat",
+        ] {
+            assert!(!words.contains(&test), "{test} in {line}");
+        }
+        for want in ["-rpfps", "-console"] {
+            assert!(words.contains(&want), "{want} missing from {line}");
+        }
+        assert!(line.contains(&format!("-rpbase /{FOLDER}/game -rodir /Ports")));
+        assert!(line.ends_with(" -rpvol 22"), "{line}");
+        assert!(args_fit(&line).is_ok());
+        let emu = os_args("+map c1a0 -rpend 15");
+        assert!(emu.starts_with("+map c1a0 -rpend 15 -rpfps "), "{emu}");
     }
 
     /// The owner, 2026-11-23 and 2026-11-27: every kit runs at 5%, played

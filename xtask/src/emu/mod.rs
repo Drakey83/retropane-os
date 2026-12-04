@@ -150,7 +150,7 @@ pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
 mod game;
-pub use game::game;
+pub use game::{game, game_xash};
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;
@@ -1364,6 +1364,24 @@ fn left_off(path: &str, skip: &str) -> bool {
 /// The owner's own copy of the game for the emulator (never in the
 /// repository, never changed): the folder that holds `valve`.
 pub const XASH_GAME_ENV: &str = "RETROPANE_HL_FILES";
+/// The PC's own copy of the owner's game, under the checkout's `local/`
+/// (git-ignored: never in the repository), taken when
+/// [`XASH_GAME_ENV`] is not set: a check never waits on the card being
+/// in the PC's reader (2026-12-04: the card left the reader in the middle
+/// of `emu-game --xash`'s copy). Made once from the card, read only there:
+/// `robocopy I:\Ports\valve local\hl\valve /E`.
+pub const XASH_GAME_COPY: &str = "local/hl";
+
+/// The folder holding the owner's `valve`: [`XASH_GAME_ENV`]'s when set,
+/// else [`XASH_GAME_COPY`] when it holds one.
+#[must_use]
+pub fn hl_folder() -> Option<PathBuf> {
+    if let Some(g) = std::env::var_os(XASH_GAME_ENV).filter(|g| !g.is_empty()) {
+        return Some(PathBuf::from(g));
+    }
+    let copy = crate::workspace_root().join(XASH_GAME_COPY);
+    copy.join("valve").is_dir().then_some(copy)
+}
 /// With [`XASH_GAME_ENV`]: the serial text to run until (the engine does
 /// not stop by itself once it has a game), and for how many seconds.
 const XASH_UNTIL_ENV: &str = "RETROPANE_XASH_UNTIL";

@@ -45,9 +45,51 @@ const BAR: usize = 36;
 /// test kernel's G7a check wants.
 const STACK_MARGIN: usize = 128;
 
-/// The card: Classic's files, the programs, the probe as Half-Life, the
-/// clock, the organiser's store, the system's settings with Classic home.
-fn card(root: &Path, release: &Path) -> Result<Disk, String> {
+/// The game Half-Life's icon starts in a run.
+enum Which {
+    /// `rp-game-probe`: every grant and call a game has, each checked.
+    Probe,
+    /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
+    /// with its folder (`folder`: path on the card, bytes) and the owner's
+    /// `valve` (`valve`: path on the card, file on this PC; read only).
+    Runner {
+        folder: Vec<(String, Vec<u8>)>,
+        valve: Vec<(String, std::path::PathBuf)>,
+    },
+}
+
+impl Which {
+    /// The game's file on the card and the card's size: the runner's card
+    /// holds the game, the folder, the shell's files and the loader's card
+    /// log, a cluster's slack a file (a power of two, as the emulator's
+    /// cards are).
+    fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
+        let (pe, bytes) = match self {
+            Self::Probe => (release.join("rp-game-probe.pe"), CARD_BYTES),
+            Self::Runner { folder, valve } => {
+                let game: u64 = valve
+                    .iter()
+                    .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
+                    .sum::<u64>()
+                    + folder.iter().map(|f| f.1.len() as u64).sum::<u64>();
+                let n = (valve.len() + folder.len()) as u64;
+                let pe = root
+                    .join("target")
+                    .join(crate::xash::OS_MODULES)
+                    .join(crate::xash::OS_RUNNER_PE);
+                let size = (game + n * 4096 + CARD_BYTES as u64).next_power_of_two();
+                (pe, usize::try_from(size).map_err(|e| e.to_string())?)
+            }
+        };
+        let file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        Ok((file, bytes))
+    }
+}
+
+/// The card: Classic's files, the programs, the game as Half-Life (and
+/// the runner's folder and the owner's `valve`), the clock, the
+/// organiser's store, the system's settings with Classic home.
+fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     if !pack.is_empty() {
@@ -59,8 +101,7 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
             files.extend(card_parts(&stem, &bytes));
         }
     }
-    let probe = release.join("rp-game-probe.pe");
-    let bytes = std::fs::read(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+    let (bytes, card_bytes) = which.file_and_card(root, release)?;
     let stem = rp_today::program::GAMES[0].stem;
     files.extend(card_parts(&String::from_utf8_lossy(&stem), &bytes));
     let entries: Vec<rp_fat::format::Entry> = files
@@ -68,7 +109,7 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
         .map(|(name, data)| rp_fat::format::Entry { name, data })
         .collect();
     let img = rp_fat::format::build(&rp_fat::format::Image {
-        total_sectors: (CARD_BYTES / 512) as u32,
+        total_sectors: (card_bytes / 512) as u32,
         sectors_per_cluster: 8,
         files: &entries,
         blocked_clusters: &[],
@@ -83,8 +124,21 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
     {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
-        for (name, path) in own_icon_files() {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let own: Vec<(String, std::path::PathBuf)> = match which {
+            Which::Probe => own_icon_files()
+                .into_iter()
+                .map(|(n, p)| (n.to_string(), p))
+                .collect(),
+            Which::Runner { valve, .. } => valve.clone(),
+        };
+        if let Which::Runner { folder, .. } = which {
+            for (name, bytes) in folder {
+                vol.put(name, bytes, &mut scratch)
+                    .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
+            }
+        }
+        for (name, path) in &own {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             vol.put(name, &bytes, &mut scratch)
                 .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
         }
@@ -104,9 +158,7 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
 
 /// The folder holding the owner's `valve`, if set.
 fn own_files() -> Option<std::path::PathBuf> {
-    std::env::var_os(super::XASH_GAME_ENV)
-        .filter(|g| !g.is_empty())
-        .map(std::path::PathBuf::from)
+    super::hl_folder()
 }
 
 /// Half-Life's own icon files under [`own_files`] that exist
@@ -168,6 +220,106 @@ fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
 }
 
 pub fn game(root: &Path) -> Result<(), String> {
+    check(root, &Which::Probe, GAMES, 180, 1200)?;
+    eprintln!(
+        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back pixel for pixel"
+    );
+    Ok(())
+}
+
+/// `cargo xtask emu-game --xash` (os-build.md O4c-8): Half-Life's icon
+/// starts the real game, the runner's user build with its modules linked
+/// for Game Mode's pool (`cargo xtask xash-os`), on a card with the
+/// owner's `valve` (`RETROPANE_HL_FILES`, read only). The game plays its
+/// first map for [`XASH_PLAY`] seconds and ends itself (`-rpend`); then
+/// everything `emu-game` checks of the shell's way back, and of the run:
+/// the runner's banner and clean end, frame rates while it played, and no
+/// error, memory refusal or full run log.
+pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let game = own_files().ok_or_else(|| {
+        format!(
+            "emu-game --xash: set {} to the folder that holds the game's `valve`, or copy it to {}",
+            super::XASH_GAME_ENV,
+            super::XASH_GAME_COPY
+        )
+    })?;
+    let mut folder = crate::xashkit::os_card(
+        root,
+        modules,
+        &game,
+        &format!(
+            "+map {} -rpend {XASH_PLAY} -rplimit {XASH_LIMIT}",
+            crate::xashkit::MAP
+        ),
+    )?;
+    folder.sort();
+    let mut valve = Vec::new();
+    files_under(&game.join("valve"), "Ports/valve/", &mut valve);
+    if valve.is_empty() {
+        return Err(format!(
+            "{}: no `valve` folder with files in it",
+            game.display()
+        ));
+    }
+    let log = check(
+        root,
+        &Which::Runner { folder, valve },
+        1,
+        XASH_LIMIT + 300,
+        u64::from(XASH_LIMIT) + 900,
+    )?;
+    for bad in [
+        "[run log full",
+        "out of memory",
+        "Xash Error",
+        "runner: the program returned 1",
+    ] {
+        if log.contains(bad) {
+            return Err(format!("emu-game --xash: `{bad}` in the run log:{log}"));
+        }
+    }
+    for want in [XASH_BANNER, "runner: the program returned 0"] {
+        if !log.contains(want) {
+            return Err(format!("emu-game --xash: no `{want}` in the run log:{log}"));
+        }
+    }
+    let rates: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("rp-note: frame rate:|"))
+        .collect();
+    if rates.is_empty() {
+        return Err(format!(
+            "emu-game --xash: no frame rate while it played:{log}"
+        ));
+    }
+    for l in log.lines().filter(|l| l.contains("heap:")).take(3) {
+        eprintln!("    {}", l.trim());
+    }
+    eprintln!(
+        "    {} ({} frame-rate lines)",
+        rates[rates.len() - 1].trim(),
+        rates.len()
+    );
+    eprintln!(
+        "    game --xash OK: Half-Life's icon ran the game under Game Mode (its first map played, a clean end), the shell's store out to the card and back, the 2700G given back, the shell came back pixel for pixel"
+    );
+    Ok(())
+}
+
+/// The emulator check's play, in seconds on the run's clock, and its limit.
+const XASH_PLAY: u32 = 15;
+const XASH_LIMIT: u32 = 900;
+
+/// The run: the desktop up, `rounds` taps on Half-Life (each waited for up
+/// to `round_secs`), the screen after each against the one before, then
+/// the checks every game shares. The run log.
+fn check(
+    root: &Path,
+    which: &Which,
+    rounds: usize,
+    round_secs: u32,
+    timeout: u64,
+) -> Result<String, String> {
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -175,7 +327,7 @@ pub fn game(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let disk = card(root, &release)?;
+    let disk = card(root, &release, which)?;
     let sd = scratch(root, "game-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let hands = Hands {
@@ -209,7 +361,7 @@ pub fn game(root: &Path) -> Result<(), String> {
         // Twice: the second run reads its game and writes the swap through
         // the card as the kernel started it again after the first game, and
         // the tier goes out under a new key.
-        for round in 1..=GAMES {
+        for round in 1..=rounds {
             // The key pressed, seen once (its label on the key's glass, no
             // pill: the owner 2026-12-04), well before a hold's menu.
             hands.play(&mut qmp, &[rp_shell::Input::PenDown { x, y }])?;
@@ -224,7 +376,7 @@ pub fn game(root: &Path) -> Result<(), String> {
             hands.play(&mut qmp, &[rp_shell::Input::PenUp { x, y }])?;
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
-            for _ in 0..180 {
+            for _ in 0..round_secs {
                 hands.hold(1000)?;
                 let log = ram_log(root, hands.wsl)?;
                 out = log.matches("game: Game Mode out").count() >= round;
@@ -286,7 +438,7 @@ pub fn game(root: &Path) -> Result<(), String> {
             input: Some((&input, rp_today::MARKER)),
             during: Some(&run),
             then: None,
-            timeout: Duration::from_secs(1200),
+            timeout: Duration::from_secs(timeout),
         },
     )
     .map_err(|e| {
@@ -310,8 +462,12 @@ game: the run log so far:
     let kernel = want("kernel: map live")?;
     let ended = want("game: Half-Life ended: report ")?;
     let costs = want("game: Game Mode out")?;
-    // The probe's own line through `SYS_LOG` (ports/game-probe LOG_LINE).
-    let logged = want("probe: the run log takes a game's line")?;
+    // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
+    // the runner's banner).
+    let logged = want(match which {
+        Which::Probe => "probe: the run log takes a game's line",
+        Which::Runner { .. } => XASH_BANNER,
+    })?;
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
     // (a fresh card) and kept by the shell for the second, the store out and
     // back both times, the card started again after each and the second
@@ -344,14 +500,14 @@ game: the run log so far:
             .nth(1)
             .and_then(|r| r.split(' ').next()?.parse::<u32>().ok())
     };
-    if tiers.len() != GAMES || tiers.iter().any(|l| store_frames(l).is_none_or(|n| n == 0)) {
+    if tiers.len() != rounds || tiers.iter().any(|l| store_frames(l).is_none_or(|n| n == 0)) {
         return Err(format!(
-            "game: the full tier didn't go out and back for each of the {GAMES} games:{log}"
+            "game: the full tier didn't go out and back for each of the {rounds} games:{log}"
         ));
     }
-    if restarts != GAMES {
+    if restarts != rounds {
         return Err(format!(
-            "game: the card wasn't started again after each game ({restarts} of {GAMES})"
+            "game: the card wasn't started again after each game ({restarts} of {rounds})"
         ));
     }
     if swap_opens != 1 {
@@ -372,18 +528,18 @@ game: the run log so far:
             "game: Half-Life's icon line {icon:?} doesn't name {want_icon:?}"
         ));
     }
-    if reads != GAMES {
+    if reads != rounds {
         return Err(format!(
-            "game: {reads} of the {GAMES} games were read from the card"
+            "game: {reads} of the {rounds} games were read from the card"
         ));
     }
     let report_lines = log
         .lines()
         .filter(|l| l.contains("game: Half-Life ended: report 0x0 "))
         .count();
-    if report_lines != GAMES {
+    if report_lines != rounds {
         return Err(format!(
-            "game: {report_lines} of the {GAMES} runs reported every check passed"
+            "game: {report_lines} of the {rounds} runs reported every check passed"
         ));
     }
     let report: Vec<u32> = ended
@@ -395,6 +551,9 @@ game: the run log so far:
         .collect();
     match report.first() {
         Some(0) => {}
+        Some(code) if matches!(which, Which::Runner { .. }) => {
+            return Err(format!("game: the runner ended with {code:#x}:{log}"));
+        }
         Some(f) => {
             return Err(format!(
                 "game: the probe's checks failed: bits {f:#x} (ports/game-probe FAIL_*)"
@@ -412,8 +571,5 @@ game: the run log so far:
             "game: a game thread's kernel stack had {margin} words never written (at least {STACK_MARGIN})"
         ));
     }
-    eprintln!(
-        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back pixel for pixel"
-    );
-    Ok(())
+    Ok(log)
 }

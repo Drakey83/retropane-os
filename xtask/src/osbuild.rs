@@ -7,8 +7,10 @@
 //! - `<stem>A.PAK`, `B`, ... in the root: what the OS reads from the card
 //!   (the icon packs, the Weather settings, the five app programs), split
 //!   as the image joins them (`crate::usb::parts`).
-//! - `rp-xash/`: Half-Life's runner folder, when `cargo xtask xash-kit`
-//!   has built it (O4 makes it the Game Mode program).
+//! - Half-Life, when `cargo xtask xash-os` has built it (O4c-8): the
+//!   runner's user build as `GMHLF*.PAK` (the desktop icon's Game Mode
+//!   program) and `rp-xash/` with the modules linked for Game Mode's pool,
+//!   the play command line and the game's prepared files.
 //! - `RetroPane/os/manifest.txt`: every other file's SHA-256, size and
 //!   path, the manifest's own format line first. The loader checks the OS
 //!   image against it before starting it from the card (O2), and
@@ -152,11 +154,21 @@ pub fn build(root: &Path) -> Result<(), String> {
             files.push((name, part));
         }
     }
-    // Half-Life's folder, when built.
-    let xash = root.join("target").join("xash-kit").join("card");
+    // Half-Life, when built (`cargo xtask xash-os`, O4c-8): the runner's
+    // user build as the desktop icon's game file, and its folder with the
+    // modules linked for Game Mode's pool. Never the bare kit's folder: its
+    // modules name the bare runner and Game Mode's would refuse them.
+    let xash = root.join("target").join(crate::xash::OS_CARD);
+    let pe = root
+        .join("target")
+        .join(crate::xash::OS_MODULES)
+        .join(crate::xash::OS_RUNNER_PE);
     let mut hl = Vec::new();
-    if xash.join(crate::xashkit::FOLDER).is_dir() {
+    if xash.join(crate::xashkit::FOLDER).is_dir() && pe.is_file() {
         tree(&xash, "", &mut hl)?;
+        let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        let stem = String::from_utf8_lossy(&rp_today::program::GAMES[0].stem).into_owned();
+        files.extend(crate::usb::parts(&stem, &bytes));
     }
     for (path, at) in &hl {
         files.push((
@@ -182,7 +194,7 @@ pub fn build(root: &Path) -> Result<(), String> {
         entries.len(),
         out.display(),
         if hl.is_empty() {
-            " (no rp-xash: run `cargo xtask xash-kit` first for Half-Life)"
+            " (no Half-Life: run `cargo xtask xash-os` first, with RETROPANE_HL_FILES set)"
         } else {
             ""
         }
