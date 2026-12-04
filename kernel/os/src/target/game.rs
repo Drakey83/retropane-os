@@ -350,6 +350,9 @@ struct Run {
     granted: u16,
     /// The clock enables (`CKEN`) as the game found them.
     cken: Option<u32>,
+    /// The SDRAM's automatic power-down as the game found it (on: put back
+    /// at the end).
+    apd: Option<bool>,
     /// The chain block: its first frame and the token's lend of it.
     bulk: Option<(usize, devices::Block)>,
     /// The image area's tail mapped first in the large region (bytes).
@@ -386,6 +389,7 @@ static RUN: Global<Run> = Global::new(Run {
     ring: None,
     granted: 0,
     cken: None,
+    apd: None,
     bulk: None,
     tail: 0,
     board: None,
@@ -1515,7 +1519,14 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
             rt::enable_clock(u32::from(c));
         }
     }
-    RUN.with(|r| r.cken = Some(found));
+    // The SDRAM's automatic power-down off while the game runs (ADR-0040
+    // step 7g6's measured lever, the bare runner's default): the memory
+    // controller is never granted, so Game Mode does it for the game.
+    let apd = clocks::sdram_auto_power_down(false);
+    RUN.with(|r| {
+        r.cken = Some(found);
+        r.apd = Some(apd);
+    });
     CHANNELS.with(|c| {
         if c[dma_map::SD as usize].is_none() {
             c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
@@ -2480,6 +2491,9 @@ fn take_back() {
     }
     if let Some(found) = RUN.with(|r| r.cken.take()) {
         rt::set_clock_enables(found);
+    }
+    if let Some(apd) = RUN.with(|r| r.apd.take()) {
+        let _ = clocks::sdram_auto_power_down(apd);
     }
     with_vm(|vm, r| {
         let (len, tail) = (r.large_len, core::mem::take(&mut r.tail));

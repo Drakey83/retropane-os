@@ -2250,7 +2250,9 @@ mod image {
         // registers. Put back as found at the end.
         let simd_was = rp_hal_pxa27x::iwmmxt::single_access(true);
         rp_hal_simd::set_unit(true);
-        let apd_was = if args[..arg_count].iter().any(|a| a.to_bytes() == APD_WORD) {
+        let keep_apd = args[..arg_count].iter().any(|a| a.to_bytes() == APD_WORD);
+        #[cfg(not(feature = "os"))]
+        let apd_was = if keep_apd {
             None
         } else {
             let was = rp_hal_pxa27x::clocks::sdram_auto_power_down(false);
@@ -2261,6 +2263,19 @@ mod image {
             );
             Some(was)
         };
+        // Under the OS the memory controller is the kernel's (never granted
+        // to a game): Game Mode turns the power-down off for the whole game
+        // and puts it back after, so `-rpapd` can't keep it on here.
+        #[cfg(feature = "os")]
+        let _ = writeln!(
+            uart,
+            "runner: the SDRAM's automatic power-down: Game Mode's (off while the game runs){}",
+            if keep_apd {
+                "; -rpapd not taken under the OS"
+            } else {
+                ""
+            }
+        );
         if let Some(v) = voice {
             // R360: the OS mixer's chain the old way, for the A/B against
             // the fused pass (the same samples bit for bit; the mixer's
@@ -2765,6 +2780,7 @@ mod image {
         super::cpu::put_back(gfx_log);
         rp_hal_simd::set_unit(false);
         rp_hal_pxa27x::iwmmxt::single_access(simd_was);
+        #[cfg(not(feature = "os"))]
         if let Some(was) = apd_was {
             rp_hal_pxa27x::clocks::sdram_auto_power_down(was);
         }

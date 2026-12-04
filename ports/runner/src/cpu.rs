@@ -19,7 +19,9 @@
 //! per-device self-test (R71) decides.
 
 use core::fmt::Arguments;
-use rp_hal_pxa27x::clocks::{self, POINTS, Point};
+#[cfg(not(feature = "os"))]
+use rp_hal_pxa27x::clocks;
+use rp_hal_pxa27x::clocks::{POINTS, Point};
 use rp_hal_pxa27x::rt;
 
 /// The step's state (the target has no atomics: the runtime's global).
@@ -64,6 +66,13 @@ fn work(seed: u32) -> u32 {
     core::hint::black_box(acc)
 }
 
+/// Dell's 624 MHz point set again (the bare runner's; under the OS the core
+/// is never stepped, so there is nothing to put back).
+fn back_to_624() {
+    #[cfg(not(feature = "os"))]
+    clocks::change(at624());
+}
+
 /// Dell's 624 MHz point (L 16, 2N 6, the memory clock the bus, fast bus,
 /// turbo).
 fn at624() -> Point {
@@ -97,6 +106,21 @@ pub fn step(code: u16, log: fn(Arguments<'_>)) {
         ));
         return;
     };
+    // Under the OS the clock manager is the kernel's (never granted to a
+    // game; the HAL's user build has no clock registers): Game Mode sets a
+    // game's clock, so C2 rides the bare runner alone.
+    #[cfg(feature = "os")]
+    log(format_args!(
+        "rp-cpu: L {} x 2N {}: not stepped under the OS (the core's clock is Game Mode's): 624 MHz kept",
+        to.l, to.n2
+    ));
+    #[cfg(not(feature = "os"))]
+    step_bare(to, log);
+}
+
+/// [`step`] on the bare runner, which holds the clock manager.
+#[cfg(not(feature = "os"))]
+fn step_bare(to: Point, log: fn(Arguments<'_>)) {
     let n2 = to.n2;
     let found = clocks::read();
     if found.point() != at624() {
@@ -117,7 +141,7 @@ pub fn step(code: u16, log: fn(Arguments<'_>)) {
     }
     let now = clocks::read();
     if now.point() != to {
-        clocks::change(at624());
+        back_to_624();
         log(format_args!(
             "rp-cpu: the PLL didn't take L {} x 2N {n2} (CCSR 0x{:x}): 624 MHz put back",
             to.l, now.ccsr
@@ -152,7 +176,7 @@ pub fn check(log: fn(Arguments<'_>)) -> bool {
         s.wrong += 1;
         s.stepped = false;
     });
-    clocks::change(at624());
+    back_to_624();
     log(format_args!(
         "rp-cpu: a WRONG answer at check {} past 624 MHz: Dell's 624 put back for the rest of the run",
         get().checks
@@ -172,7 +196,7 @@ pub fn put_back(log: fn(Arguments<'_>)) {
     let st = get();
     if st.stepped {
         STATE.with(|s| s.stepped = false);
-        clocks::change(at624());
+        back_to_624();
         log(format_args!(
             "rp-cpu: Dell's 624 MHz put back; {} checks past it, {} wrong",
             st.checks, st.wrong

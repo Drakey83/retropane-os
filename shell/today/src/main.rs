@@ -5837,8 +5837,13 @@ mod image {
             // R471: a list frame the 3D core composed, shown, read back
             // against the CPU's reference (every third: one band of tiles
             // each, ~12 ms), before the next frame takes its place.
+            // Not while an app's window opens: screen 0 is then the
+            // opening's capture of the screen before (emu-happy, 2026-12-04:
+            // the one "wrong" check, the Start menu's own rectangle and
+            // glass, while every frame shown was right; R489).
             if LIST_3D
                 && shell.screen() == rp_shell::Screen::Program
+                && !shell.opening_app()
                 && let Some(st) = gfx.compose_stats()
                 && st.frames != check_seen
                 && !gfx.busy()

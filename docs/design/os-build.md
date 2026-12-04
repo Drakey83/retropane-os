@@ -79,6 +79,17 @@ far together").
   file's SHA-256 and size. `--stage` copies it to the card and checks
   each file by `cargo xtask hash` (the card-copy rule, 2026-11-25).
   First content: today's `rp-today` as the OS image.
+  *`--stage <drive>` built 2026-12-04 (Claude's call, the owner's
+  delegation 2026-11-30): it was never built (the plan said it; the
+  command had only `--check`).* The card in the PC's reader: every file
+  of the manifest copied, the drive's cache written out
+  (`Write-VolumeCache`, the 2026-11-25 lesson: a card pulled with the
+  copy cached lost it), then `--check`. Where `cargo xtask hash` would
+  read each file back through the X51v, the device checks for itself
+  what it runs: the loader the OS image against the manifest (O2), the
+  runner each module's XXH32 (ADR-0039), the shell each program's PE
+  layout; so a stale or damaged copy is refused on the device, said on
+  its screen, never run.
 - *O1 built 2026-12-04 (`xtask/src/osbuild.rs`): `target/os/card/`, 43
   files; the manifest's lines are checked as the loader will read them
   (a hash of 64 lowercase hex digits, a size, a path with no `..`, no
@@ -512,7 +523,23 @@ far together").
     copy in `local/hl`, never the repository): its first map for 15 s,
     its clean end, then everything emu-game checks of the way back. *Its
     first run (2026-12-04) stopped in the card's making: the card left
-    the PC's reader; R488.*
+    the PC's reader; R488.* *Its first play under the OS (`emu-happy`,
+    2026-12-04) ended 3 s in: `PANIC device not granted to the game` at
+    `devmap.rs:196`, the runner writing the SDRAM's power-down bit
+    (`MDREFR` APD, ADR-0040 step 7g6) in the memory controller, which
+    Game Mode never grants. Fixed as the class:* the HAL's `clocks`
+    registers (clock manager, memory controller, power manager) are no
+    longer built for a game (`user`), so any such call is a compile
+    error in the game rather than a refusal at run time; Game Mode turns
+    the SDRAM's power-down off for the whole game and puts it back with
+    the clock enables; C2's `-rpcpu` says it is not taken under the OS.
+    **Rule 0:** Windows Mobile lets a game's process write the clock and
+    memory controllers outright (one address space, the driver's
+    rights), and Linux traps a user page fault at run time. Ours
+    leaves those registers out of the game's build, so a slip shows up
+    at build time, and the kernel still gives the game the measured
+    lever (power-down off), so nothing is lost by taking the register
+    away.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

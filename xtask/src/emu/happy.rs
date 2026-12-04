@@ -44,6 +44,8 @@ const TILE: u8 = 3;
 const CLASSIC_SETTINGS: (u16, u16) = (2 * 120 + 60, 36 + 222 + 2 * 94 + 47);
 /// Modern's Start menu rows of the six programs (`shell/core` MENU).
 const MENU_ROWS: [u8; 6] = [1, 2, 3, 4, 5, 11];
+/// What the run says the game is when it is the real one.
+const RUNNER: &str = "the runner";
 /// The emulator's game: its first map and its own end (seconds on its clock).
 const PLAY: u32 = 15;
 const LIMIT: u32 = 900;
@@ -119,7 +121,7 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
     let runner = files.iter().any(|f| f.0.starts_with(&stem))
         && files.iter().any(|f| f.0 == "rp-xash/args.txt");
     let (game, valve) = match valve {
-        Some(v) if runner && !v.is_empty() => ("the runner", v),
+        Some(v) if runner && !v.is_empty() => (RUNNER, v),
         _ => {
             files.retain(|f| !f.0.starts_with(&stem) && !f.0.starts_with("rp-xash/"));
             (
@@ -326,6 +328,32 @@ pub fn happy(root: &Path) -> Result<(), String> {
     }
     if !log.contains("game: Half-Life ended: report 0x0 ") {
         return Err(format!("happy: Half-Life didn't end cleanly:{log}"));
+    }
+    // The 3D-composed lists read back right (R471's check, R489).
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.contains("tiles unlike the reference;"))
+    {
+        return Err(format!("happy: a composed list unlike its reference: {l}"));
+    }
+    if game == RUNNER {
+        for bad in ["[run log full", "out of memory", "Xash Error"] {
+            if log.contains(bad) {
+                return Err(format!("happy: `{bad}` in the run log:{log}"));
+            }
+        }
+        for want in [
+            XASH_BANNER,
+            "runner: the program returned 0",
+            "rp-note: frame rate:|",
+        ] {
+            if !log.contains(want) {
+                return Err(format!("happy: no `{want}` in the run log:{log}"));
+            }
+        }
+        if let Some(l) = log.lines().rfind(|l| l.contains("rp-note: frame rate:|")) {
+            eprintln!("    {}", l.trim());
+        }
     }
     for l in log.lines().filter(|l| {
         [

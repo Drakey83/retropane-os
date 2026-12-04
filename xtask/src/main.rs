@@ -271,7 +271,11 @@ commands:
   xash-os   the same modules for Half-Life under the OS (os-build.md
             O4c-6): linked for Game Mode's pool against the runner's
             user build, and the runner packaged as the PE the shell
-            starts (target/xash-modules-os)
+            starts (target/xash-modules-os); with the game's files, the
+            OS card's rp-xash for play (target/xash-os-card)
+  os-build  the OS for the card (os-build.md O1): target/os/card and its
+            manifest. --stage <drive>: copied onto a card in the PC's
+            reader, its cache written out, compared; --check <drive>
   emu-xash  those modules on a card in the emulator under the runner (a
             test image): the engine must say its own start-up lines and
             stop with its own message (the card has no game files);
@@ -615,10 +619,18 @@ fn main() -> ExitCode {
                     Some(card) => osbuild::check(&workspace_root(), Path::new(&card)),
                     None => Err("usage: cargo xtask os-build --check <card drive, e.g. I:>".into()),
                 }
+            } else if flag == "--stage" {
+                match args().nth(3) {
+                    Some(card) => osbuild::stage(&workspace_root(), Path::new(&format!("{card}/"))),
+                    None => Err("usage: cargo xtask os-build --stage <card drive, e.g. I:>".into()),
+                }
             } else if flag.is_empty() {
                 osbuild::build(&workspace_root())
             } else {
-                Err("usage: cargo xtask os-build [--check <card drive>]".into())
+                Err(
+                    "usage: cargo xtask os-build [--stage <card drive> | --check <card drive>]"
+                        .into(),
+                )
             }
         }
         "sdkit" => {

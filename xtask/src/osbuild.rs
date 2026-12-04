@@ -236,6 +236,59 @@ pub fn check(root: &Path, card: &Path) -> Result<(), String> {
     }
 }
 
+/// Copies the build onto a card in the PC's reader (`card`, a drive's
+/// root such as `I:`), every file of the manifest and the manifest, then
+/// has Windows write the drive's cache out (a card pulled with the copy
+/// still cached loses it: two of the owner's climbs ran a stale engine,
+/// 2026-11-25) and compares the card with the build ([`check`]). Only the
+/// build's own paths are written; nothing else on the card is touched.
+/// The X51v's loader checks the OS image against the manifest again
+/// before it starts it (O2).
+///
+/// # Errors
+/// No build, a copy that failed, the flush refused, or a file that differs.
+pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
+    let built = dir(root);
+    let m = std::fs::read_to_string(built.join(MANIFEST))
+        .map_err(|e| format!("no OS build ({e}): run `cargo xtask os-build`"))?;
+    let entries = parse(&m)?;
+    let mut bytes = 0u64;
+    for path in entries.iter().map(|e| e.path.as_str()).chain([MANIFEST]) {
+        let (from, to) = (built.join(path), card.join(path));
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        bytes += std::fs::copy(&from, &to).map_err(|e| format!("{path}: {e}"))?;
+    }
+    let letter = card
+        .to_string_lossy()
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)
+        .ok_or_else(|| format!("{}: not a drive", card.display()))?;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!("Write-VolumeCache -DriveLetter {letter}"),
+        ])
+        .output()
+        .map_err(|e| format!("Write-VolumeCache: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Write-VolumeCache {letter}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    eprintln!(
+        "    staged {} files, {} MiB, onto {}; the drive's cache written out",
+        entries.len() + 1,
+        bytes >> 20,
+        card.display()
+    );
+    check(root, card)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -454,7 +454,14 @@ pub const fn khz_from_cycles(cycles: u32, ticks: u32) -> u32 {
     (cycles as u64 * 3_250 / ticks as u64) as u32
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+// The registers themselves: the kernel's and the bare images' alone. A
+// Game Mode game (the `user` build) is never granted the clock manager,
+// the memory controller or the power manager (`rp_hal_user::grants`), so
+// none of this is built for it: a call is a compile error in the game,
+// never a refused window at run time (the runner's SDRAM power-down,
+// 2026-12-04, panicked so). The kernel does a game's clock work for it
+// (`SYS` game clock; the SDRAM's power-down off for all of Game Mode).
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     use super::{CCCR, CCSR, MDCNFG, MDREFR, Plan, Point, Raw, clkcfg, plan};
     use crate::devmap::va;
@@ -749,7 +756,7 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::*;
 
 #[cfg(test)]
