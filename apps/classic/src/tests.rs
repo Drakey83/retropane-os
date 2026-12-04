@@ -211,11 +211,14 @@ fn no_fill_shows_the_wallpaper_through_a_key() {
         d.event(Event::PenDown { x, y }, &ctx(0));
         let f = draw(&mut d);
         assert_eq!(f.fill_through_panel(), None, "icon {k} pressed");
-        // Its pill is drawn over the key: a tint.
+        // No pill on the key: the words sit on its glass (the owner,
+        // 2026-12-04: a box behind them there is against the design).
         assert!(
-            f.cmds()
-                .any(|c| matches!(c, Cmd::Tint { color, .. } if *color == keep(0x5800_0000))),
-            "icon {k}: the pill as a tint"
+            !f.cmds().any(|c| matches!(
+                c,
+                Cmd::Tint { color, .. } | Cmd::Fill { color, .. } if *color == keep(0x5800_0000)
+            ) && matches!(c, Cmd::Tint { r, .. } | Cmd::Fill { r, .. } if r.contains_point(x, y + 30))),
+            "icon {k}: no pill on its key"
         );
         d.event(Event::PenUp { x: 0, y: 0 }, &ctx(10));
         d.press = None;

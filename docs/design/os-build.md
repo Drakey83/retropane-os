@@ -464,6 +464,19 @@ far together").
 - **O6. The Half-Life icon when `Ports/valve` is on a card**, the mode
   manager's switch (G6's protocol, its stand-in hosts become the shell's
   suspend and resume), the 5 s watchdog and Power held 3 s: built in O4b.
+  *Its picture is the game's own (the owner, 2026-12-04: "use the one
+  from the game file"):* the shell fills the desktop packs' Games slot
+  (`rp_app::system::GAME_ICONS`) from `Ports/valve/game.ico` (else
+  `game.tga`) as it gives each pack out (`rp_today::gameicon`).
+  **Rule 0:** Windows shows an exe's ICO entry nearest the size, GDI's
+  nearest-neighbour stretch when none fits, the AND mask its
+  transparency; Half-Life's 1998 ICO has 16 and 32 px entries drawn on
+  black, its mask all opaque, so that way is a blocky black square at 48.
+  Ours takes the black back off (alpha from the brightest channel, the
+  colour over it: the lambda's anti-aliased edge comes back as orange
+  partly covering) and enlarges by the Keys cubic with the alpha's ramp
+  steepened by the scale, a distance field's edge: one pixel wide at any
+  size. No file, a damaged one: the generic icon, said in the run log.
 - **O7. The happy path proven:** in the emulator first (`emu-os`
   scripted: boot from the card, switch the look both ways, open each of
   the six apps, enter Half-Life, leave, the shell's screen and state the

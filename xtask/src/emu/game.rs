@@ -77,6 +77,18 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
     let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
     let mut disk = Disk(img);
     let mut scratch = vec![0u8; 32 * 1024];
+    // The game's own icon files when the owner's are on this PC
+    // (`RETROPANE_HL_FILES`; read only, never into the repository), in
+    // their folder: the desktop shows them in place of the generic icon.
+    {
+        let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
+            .map_err(|e| format!("game: the card: {}", e.name()))?;
+        for (name, path) in own_icon_files() {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            vol.put(name, &bytes, &mut scratch)
+                .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
+        }
+    }
     rp_today::organiser::find(&mut disk, start, &mut scratch)
         .map_err(|e| format!("game: the card's organiser files: {e}"))?;
     let (mut kept, _) = rp_today::syscard::open(&mut disk, start, &mut scratch, 0)
@@ -88,6 +100,28 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
     rp_today::syscard::save(&mut disk, &mut kept, &sys, &rp_today::syscard::Desk::NONE)
         .map_err(|e| format!("game: the card's settings: {e}"))?;
     Ok(disk)
+}
+
+/// The folder holding the owner's `valve`, if set.
+fn own_files() -> Option<std::path::PathBuf> {
+    std::env::var_os(super::XASH_GAME_ENV)
+        .filter(|g| !g.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Half-Life's own icon files under [`own_files`] that exist
+/// (`rp_today::program::GAMES[0].icon`, `Ports/` being that folder).
+/// Their card names beside them.
+fn own_icon_files() -> Vec<(&'static str, std::path::PathBuf)> {
+    let Some(dir) = own_files() else {
+        return Vec::new();
+    };
+    rp_today::program::GAMES[0]
+        .icon
+        .iter()
+        .filter_map(|&p| Some((p, dir.join(p.strip_prefix("Ports/")?))))
+        .filter(|(_, p)| p.is_file())
+        .collect()
 }
 
 /// The run log as the image has written it so far, read out of the
@@ -176,13 +210,18 @@ pub fn game(root: &Path) -> Result<(), String> {
         // the card as the kernel started it again after the first game, and
         // the tier goes out under a new key.
         for round in 1..=GAMES {
-            hands.play(
-                &mut qmp,
-                &[
-                    rp_shell::Input::PenDown { x, y },
-                    rp_shell::Input::PenUp { x, y },
-                ],
-            )?;
+            // The key pressed, seen once (its label on the key's glass, no
+            // pill: the owner 2026-12-04), well before a hold's menu.
+            hands.play(&mut qmp, &[rp_shell::Input::PenDown { x, y }])?;
+            if round == 1 {
+                // The guest stopped while the screen is read (a read
+                // outlasts a hold, which would open the icon's menu).
+                qmp.execute(&serde_json::json!({ "execute": "stop" }))?;
+                let shot = hands.dump("game-pressed");
+                qmp.execute(&serde_json::json!({ "execute": "cont" }))?;
+                shot?;
+            }
+            hands.play(&mut qmp, &[rp_shell::Input::PenUp { x, y }])?;
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
             for _ in 0..180 {
@@ -318,6 +357,19 @@ game: the run log so far:
     if swap_opens != 1 {
         return Err(format!(
             "game: the swap file was looked for {swap_opens} times (once, then kept)"
+        ));
+    }
+    // Half-Life's own icon on the desktop when its files were given, the
+    // generic one said when not (the owner 2026-12-04).
+    let icon = log
+        .lines()
+        .find(|l| l.contains("card: Half-Life's icon at"));
+    let want_icon = own_icon_files()
+        .first()
+        .map_or("no file of its own", |f| f.0);
+    if !icon.is_some_and(|l| l.contains(want_icon)) {
+        return Err(format!(
+            "game: Half-Life's icon line {icon:?} doesn't name {want_icon:?}"
         ));
     }
     if reads != GAMES {

@@ -743,10 +743,16 @@ pub const BUDGETS: &[Budget] = &[
     // SHA-256, the tier's out and back with the frozen table's rehoming
     // (built for size: they run once a game), the swap file's finding and
     // making, the card log's hold; 1,159,728 B measured (+21.96 KB) for
-    // the game's 3.6 MiB of the shell's store freed.
+    // the game's 3.6 MiB of the shell's store freed. 1141 KiB on
+    // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30): a
+    // game's own icon from its files (the owner: "use the one from the
+    // game file"; shell/today/src/gameicon.rs: ICO and TGA read with every
+    // bound checked, the black backing taken off, the cubic resample with
+    // the edge kept sharp; built for size, it runs once a pack);
+    // 1,167,388 B measured (+4.1 KB).
     Budget {
         image: "rp-today",
-        max_load: 1136 * 1024,
+        max_load: 1141 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

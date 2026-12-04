@@ -47,6 +47,9 @@ pub struct GamePort {
     pub large: u32,
     /// The device windows it is granted (`rp_hal_user::grants`).
     pub grants: &'static [rp_hal_user::Device],
+    /// Its own icon's files on the card, the first found taken
+    /// ([`crate::gameicon`]: an ICO, else a TGA).
+    pub icon: &'static [&'static str],
 }
 
 /// The game ports, in [`rp_app::system::GAMES`]' order. Half-Life's file
@@ -58,6 +61,7 @@ pub const GAMES: [GamePort; 1] = [GamePort {
     stem: *b"GMHLF",
     large: 0,
     grants: &rp_hal_user::grants::RUNNER,
+    icon: &["Ports/valve/game.ico", "Ports/valve/game.tga"],
 }];
 
 /// The program slot: the largest app's view and its zeroed RAM (the five

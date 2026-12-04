@@ -158,7 +158,7 @@ const ITEMS: [Item; 13] = [
     },
     // The game port (Game Mode, os-build.md O6).
     Item {
-        icon: 8,
+        icon: rp_app::system::GAME_ICONS[0],
         label: b"Half-Life",
         to: Place::Game(0),
         kind: Kind::Game,
@@ -762,18 +762,17 @@ impl Classic {
 
     /// Words with a soft pill and shadow (a label on any wallpaper: XP's
     /// shadow alone was unreadable on the bright sunset). On a key (the
-    /// pressed icon's glass, `on_key`) the pill darkens the glass under it
-    /// ([`Frame::tint`]); a translucent fill there would show the wallpaper
-    /// through the key (R487).
+    /// pressed icon's glass, `on_key`) no pill: the key's glass is the
+    /// words' backing, as Windows 7 writes a selected icon's name on its
+    /// highlight (the owner, 2026-12-04: a box behind the words on the key
+    /// is against the design language; R487 had shown the wallpaper
+    /// through it).
     fn label(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8], on_key: bool) {
         let w = cx.fonts.ui.width(s);
         let x = cell.x + cell.w.saturating_sub(w) / 2;
-        let pill = Rect::new(x.saturating_sub(5), y.saturating_sub(16), w + 10, 22);
-        if on_key {
-            f.tint(pill, keep(0x5800_0000));
-        } else {
+        if !on_key {
             f.push(Cmd::Fill {
-                r: pill,
+                r: Rect::new(x.saturating_sub(5), y.saturating_sub(16), w + 10, 22),
                 color: keep(0x5800_0000),
             });
         }

@@ -1526,6 +1526,60 @@ mod image {
         }
     }
 
+    #[optimize(size)]
+    /// Each game's own icon, from its files on the card, into the desktop
+    /// icon pack just read into `buf[..n]` (`DKI` and its side: the owner,
+    /// 2026-12-04, "use the one from the game file"; `rp_today::gameicon`).
+    /// The file and the work room are `buf`'s spare bytes past the pack (13
+    /// KB at 48 px); a game without its file keeps the generic icon.
+    fn game_icons(card: &mut Card, start: u32, stem: [u8; 5], buf: &mut [u8], n: usize) {
+        let side = match stem {
+            [b'D', b'K', b'I', a @ b'0'..=b'9', b @ b'0'..=b'9'] => {
+                usize::from(a - b'0') * 10 + usize::from(b - b'0')
+            }
+            _ => return,
+        };
+        let Some((pack, spare)) = buf.split_at_mut_checked(n) else {
+            return;
+        };
+        let (file, work) = spare.split_at_mut(spare.len() - (spare.len() / 2).min(16 * 1024));
+        let games = rp_today::program::GAMES;
+        for (g, &slot) in games.iter().zip(&rp_app::system::GAME_ICONS) {
+            let at = usize::from(slot) * side * side * 4;
+            let Some(out) = pack.get_mut(at..at + side * side * 4) else {
+                continue;
+            };
+            let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+                return;
+            };
+            let read = rp_today::cardread::with(|scratch| {
+                g.icon.iter().find_map(|path| {
+                    let (mut len, mut over) = (0usize, false);
+                    let r = vol.read_range(path, 0, u64::MAX, scratch, &mut |chunk| {
+                        match file.get_mut(len..len + chunk.len()) {
+                            Some(o) => o.copy_from_slice(chunk),
+                            None => over = true,
+                        }
+                        len += chunk.len();
+                    });
+                    (r.is_ok() && !over && len > 0).then_some((*path, len))
+                })
+            });
+            let shown = read
+                .is_some_and(|(_, len)| rp_today::gameicon::icon(&file[..len], work, out, side));
+            let _ = writeln!(
+                RunLog,
+                "card: {}'s icon at {side} px: {}",
+                g.name,
+                match (read, shown) {
+                    (Some((path, _)), true) => path,
+                    (Some(_), false) => "its file isn't a picture read, the generic one",
+                    (None, _) => "no file of its own, the generic one",
+                }
+            );
+        }
+    }
+
     /// The card file `stem` from the card's root into `out`: its parts
     /// (`<stem>A.PAK`, `B`, ...: the loader takes files up to its image
     /// area's size, a pack is 1.2-1.6 MB) joined, up to the first missing
@@ -3616,6 +3670,7 @@ mod image {
                         stem,
                         large,
                         grants,
+                        ..
                     } = games[usize::from(n).min(games.len() - 1)];
                     // The swap file first (the game's file buffer is
                     // its zeros' buffer the one time it is made).
@@ -4058,7 +4113,13 @@ mod image {
                         // another's file this way (security.md).
                         match <[u8; 5]>::try_from(words) {
                             Ok(stem) if rp_today::system_pack(&stem) => {
-                                read_pack(c, *start, stem, net_buf).ok_or("not on the card")
+                                match read_pack(c, *start, stem, net_buf) {
+                                    Some(n) => {
+                                        game_icons(c, *start, stem, net_buf, n);
+                                        Ok(n)
+                                    }
+                                    None => Err("not on the card"),
+                                }
                             }
                             _ => Err("not a system picture"),
                         }

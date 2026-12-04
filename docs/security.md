@@ -46,7 +46,7 @@ a later pass (the owner's standing requirement, 2026-10-12). Every ADR has a
 | Attacker on the same Wi-Fi | 802.11 frames, ARP/DHCP/mDNS spoofing | WPA3-SAE + PMF where the firmware allows; WPA2-CCMP otherwise; strict parsers; mDNS off by default |
 | Malicious legacy app | CE API calls | Unprivileged process, per-app storage, no raw hardware or kernel access |
 | Someone with the device or a cable | USB, SD/CF card, the serial loader | Consent before exposing storage; development loader not in releases; signed boot image |
-| Hostile files | Images, documents, PE executables on a card | Bounds-checked parsers, fuzzed |
+| Hostile files | Images, documents, PE executables on a card | Bounds-checked parsers, fuzzed (a game's own icon, ICO or TGA, `shell/today/src/gameicon.rs`: every read checked against the file, 64 px at most, the work room the caller's; every truncation and byte flip tested) |
 
 ## Current exposures (development builds)
 

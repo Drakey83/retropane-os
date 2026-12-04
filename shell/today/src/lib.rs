@@ -134,6 +134,7 @@ const _: () = {
     }
 };
 pub mod fcard;
+pub mod gameicon;
 pub mod kept;
 pub mod link;
 pub mod logpace;
