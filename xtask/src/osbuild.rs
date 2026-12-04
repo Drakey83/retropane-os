@@ -1,0 +1,281 @@
+//! `cargo xtask os-build`: RetroPane as one build for the card
+//! (docs/design/os-build.md, step O1), in `target/os/card/`, laid out as
+//! the card holds it:
+//!
+//! - `RetroPane/os/os.bin`: the OS image (today `rp-today`, the kit's quiet
+//!   build: the owner's test level; later the kernel with the shell, O5).
+//! - `<stem>A.PAK`, `B`, ... in the root: what the OS reads from the card
+//!   (the icon packs, the Weather settings, the five app programs), split
+//!   as the image joins them (`crate::usb::parts`).
+//! - `rp-xash/`: Half-Life's runner folder, when `cargo xtask xash-kit`
+//!   has built it (O4 makes it the Game Mode program).
+//! - `RetroPane/os/manifest.txt`: every other file's SHA-256, size and
+//!   path, the manifest's own format line first. The loader checks the OS
+//!   image against it before starting it from the card (O2), and
+//!   `--check <drive>` compares a card's copy with it file by file.
+//!
+//! Iterate, don't imitate (rule 0). Windows Mobile shipped as one ROM image
+//! from Platform Builder, checked once at the factory; Linux handheld
+//! builds (Batocera and the like) are one card image written whole, so a
+//! changed file means writing the card again. Ours is a folder of files
+//! with a manifest of hashes: a new build copies only what changed, the
+//! card is still a plain card the owner's own files share, and nothing on
+//! it is trusted until its hash matches, on the PC (`--check`) and on the
+//! device (the loader, O2), the class of fault behind the 2026-11-25 runs
+//! that played a stale engine.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The manifest's first line: its format.
+pub const MANIFEST_MAGIC: &str = "RPOS1";
+/// The OS image's path on the card.
+pub const OS_IMAGE: &str = "RetroPane/os/os.bin";
+/// The manifest's path on the card.
+pub const MANIFEST: &str = "RetroPane/os/manifest.txt";
+
+/// Where the build is laid out.
+pub fn dir(root: &Path) -> PathBuf {
+    root.join("target").join("os").join("card")
+}
+
+/// One manifest line's parts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub sha256: String,
+    pub size: u64,
+    pub path: String,
+}
+
+/// The manifest for `files` (each a card path and its bytes), sorted by
+/// path so two builds of the same files give the same manifest.
+pub fn manifest(files: &[(String, Vec<u8>)]) -> String {
+    let mut lines: Vec<String> = files
+        .iter()
+        .map(|(path, bytes)| {
+            format!(
+                "{} {} {path}",
+                String::from_utf8_lossy(&rp_crypto::hex(&rp_crypto::Sha256::digest(bytes))),
+                bytes.len()
+            )
+        })
+        .collect();
+    lines.sort_by(|a, b| a.split(' ').nth(2).cmp(&b.split(' ').nth(2)));
+    let mut out = format!("{MANIFEST_MAGIC}\n");
+    for l in lines {
+        let _ = writeln!(out, "{l}");
+    }
+    out
+}
+
+/// Reads a manifest: every line checked (a 64-digit lowercase hex hash, a
+/// decimal size, a card path of plain parts with no `..`, no backslash and
+/// no leading `/`), any bad line an error naming it.
+pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(MANIFEST_MAGIC) {
+        return Err(format!(
+            "not a manifest (its first line isn't {MANIFEST_MAGIC})"
+        ));
+    }
+    lines
+        .enumerate()
+        .map(|(n, l)| {
+            let bad = || format!("manifest line {}: {l:?}", n + 2);
+            let mut w = l.splitn(3, ' ');
+            let (Some(h), Some(sz), Some(path)) = (w.next(), w.next(), w.next()) else {
+                return Err(bad());
+            };
+            let hex = h.len() == 64
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            let size = sz.parse::<u64>().map_err(|_| bad())?;
+            let path_ok = !path.is_empty()
+                && !path.starts_with('/')
+                && !path.contains('\\')
+                && path
+                    .split('/')
+                    .all(|p| !p.is_empty() && p != "." && p != "..");
+            if !hex || !path_ok {
+                return Err(bad());
+            }
+            Ok(Entry {
+                sha256: h.to_string(),
+                size,
+                path: path.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Every file of `dir`, with its path under it (`/`-separated).
+fn tree(dir: &Path, under: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in rd {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = if under.is_empty() {
+            name
+        } else {
+            format!("{under}/{name}")
+        };
+        if e.path().is_dir() {
+            tree(&e.path(), &path, out)?;
+        } else {
+            out.push((path, e.path()));
+        }
+    }
+    Ok(())
+}
+
+/// Builds the OS into [`dir`].
+pub fn build(root: &Path) -> Result<(), String> {
+    crate::appskit::quiet_cross()?;
+    let release = crate::arm_release(root);
+    if !crate::appskit::built_quiet(&release)? {
+        return Err("rp-today isn't the quiet build: not packaged".into());
+    }
+    let out = dir(root);
+    let _ = std::fs::remove_dir_all(&out);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    // The OS image.
+    let bin = root.join("target/os/rp-today.bin");
+    std::fs::create_dir_all(root.join("target/os")).map_err(|e| e.to_string())?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    files.push((
+        OS_IMAGE.to_string(),
+        std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?,
+    ));
+    // What it reads from the card.
+    for (pack, stem, _) in crate::usb::card_files(root)? {
+        for (name, part) in crate::usb::parts(&stem, &pack) {
+            files.push((name, part));
+        }
+    }
+    // Half-Life's folder, when built.
+    let xash = root.join("target").join("xash-kit").join("card");
+    let mut hl = Vec::new();
+    if xash.join(crate::xashkit::FOLDER).is_dir() {
+        tree(&xash, "", &mut hl)?;
+    }
+    for (path, at) in &hl {
+        files.push((
+            path.clone(),
+            std::fs::read(at).map_err(|e| format!("{}: {e}", at.display()))?,
+        ));
+    }
+    for (path, bytes) in &files {
+        let at = out.join(path);
+        if let Some(d) = at.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    let m = manifest(&files);
+    // Read back as the loader will: a manifest that doesn't parse is never written.
+    let entries = parse(&m)?;
+    let at = out.join(MANIFEST);
+    std::fs::write(&at, &m).map_err(|e| format!("{}: {e}", at.display()))?;
+    let total: u64 = entries.iter().map(|e| e.size).sum();
+    eprintln!(
+        "    the OS build: {} files, {total} bytes, in {}{}",
+        entries.len(),
+        out.display(),
+        if hl.is_empty() {
+            " (no rp-xash: run `cargo xtask xash-kit` first for Half-Life)"
+        } else {
+            ""
+        }
+    );
+    Ok(())
+}
+
+/// Compares a card (a drive's root, e.g. `I:`) with the build's manifest,
+/// file by file: missing, wrong size and wrong hash each named.
+pub fn check(root: &Path, card: &Path) -> Result<(), String> {
+    let m = std::fs::read_to_string(dir(root).join(MANIFEST))
+        .map_err(|e| format!("no OS build ({e}): run `cargo xtask os-build`"))?;
+    let mut bad = Vec::new();
+    let entries = parse(&m)?;
+    for e in &entries {
+        let at = card.join(&e.path);
+        match std::fs::read(&at) {
+            Err(_) => bad.push(format!("missing: {}", e.path)),
+            Ok(b) if b.len() as u64 != e.size => bad.push(format!(
+                "wrong size: {} ({} bytes, {} built)",
+                e.path,
+                b.len(),
+                e.size
+            )),
+            Ok(b) if rp_crypto::hex(&rp_crypto::Sha256::digest(&b)) != e.sha256.as_bytes() => {
+                bad.push(format!("different bytes: {}", e.path));
+            }
+            Ok(_) => {}
+        }
+    }
+    if bad.is_empty() {
+        eprintln!("    the card matches the OS build: {} files", entries.len());
+        Ok(())
+    } else {
+        Err(format!(
+            "the card differs from the OS build:\n    {}",
+            bad.join("\n    ")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files() -> Vec<(String, Vec<u8>)> {
+        vec![
+            ("RetroPane/os/os.bin".into(), vec![1, 2, 3]),
+            ("APCALA.PAK".into(), b"cal".to_vec()),
+            ("APCALB.PAK".into(), Vec::new()),
+        ]
+    }
+
+    #[test]
+    fn a_manifest_reads_back_whole_and_sorted() {
+        let m = manifest(&files());
+        let e = parse(&m).unwrap();
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].path, "APCALA.PAK");
+        assert_eq!(e[2].path, "RetroPane/os/os.bin");
+        assert_eq!(e[2].size, 3);
+        assert_eq!(
+            e[1].sha256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "the empty part's SHA-256"
+        );
+        // The same files in another order: the same manifest.
+        let mut f = files();
+        f.reverse();
+        assert_eq!(manifest(&f), m);
+    }
+
+    #[test]
+    fn a_bad_manifest_line_is_refused_and_named() {
+        let good = manifest(&files());
+        assert!(parse("RPOS0\n").is_err(), "another format");
+        let h = "a".repeat(64);
+        for bad in [
+            format!("{h} 3"),
+            format!("{} 3 x", "A".repeat(64)),
+            format!("{} 3 x", "a".repeat(63)),
+            format!("{h} -3 x"),
+            format!("{h} 3 ../x"),
+            format!("{h} 3 /x"),
+            format!("{h} 3 a\\b"),
+            format!("{h} 3 a//b"),
+            format!("{h} 3 a/./b"),
+        ] {
+            let e = parse(&format!("{good}{bad}\n")).unwrap_err();
+            assert!(e.contains("line 5"), "{bad}: {e}");
+        }
+        assert_eq!(
+            parse(&format!("{good}{h} 3 a/b c\n")).unwrap()[3].path,
+            "a/b c"
+        );
+    }
+}

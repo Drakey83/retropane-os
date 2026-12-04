@@ -1442,9 +1442,29 @@ use rp_today::PACK_PART;
 /// kept in `target/load/sent-<name>.txt`) isn't sent again. Packs the build
 /// didn't make (no art in local/) are skipped.
 fn icon_packs(root: &Path) -> Result<(), String> {
-    let release = crate::arm_release(root);
     let dir = root.join("target/load");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut files = card_files(root)?;
+    // The PC's time now (R182): the image's clock starts from it, not from
+    // the minute its build.rs last ran (a day stale in the owner's run of
+    // 2026-11-02). Sent every load: it differs each time.
+    let utc_min = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 60) as i64);
+    files.push((
+        rp_today::clock::card_time(utc_min, local_offset_minutes()).to_vec(),
+        "RPTIM".to_string(),
+        "the PC's time",
+    ));
+    put_parts(root, &dir, files)
+}
+
+/// The files `rp-today` reads from the card (the icon packs, the Weather
+/// settings, the organiser's app programs), each as its bytes, its card
+/// stem and what it is: what a load sends and what the OS build
+/// (`crate::osbuild`) lays on the card.
+pub fn card_files(root: &Path) -> Result<Vec<(Vec<u8>, String, &'static str)>, String> {
+    let release = crate::arm_release(root);
     let packs = rp_weather::settings::PACKS.iter().enumerate();
     let mut files: Vec<(Vec<u8>, String, &str)> = packs
         .map(|(n, what)| (format!("rp-icons{n}.pak"), format!("RPIC{n}"), *what))
@@ -1476,22 +1496,35 @@ fn icon_packs(root: &Path) -> Result<(), String> {
         let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
         files.push((bytes, String::from_utf8_lossy(&stem).into_owned(), name));
     }
-    // The PC's time now (R182): the image's clock starts from it, not from
-    // the minute its build.rs last ran (a day stale in the owner's run of
-    // 2026-11-02). Sent every load: it differs each time.
-    let utc_min = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| (d.as_secs() / 60) as i64);
-    files.push((
-        rp_today::clock::card_time(utc_min, local_offset_minutes()).to_vec(),
-        "RPTIM".to_string(),
-        "the PC's time",
-    ));
+    Ok(files)
+}
+
+/// A card file's parts (`<stem>A.PAK`, `B`, ..., [`PACK_PART`] each, an
+/// empty one closing it): the names and bytes, as the image joins them.
+pub fn parts(stem: &str, pack: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut parts: Vec<&[u8]> = pack.chunks(PACK_PART).collect();
+    parts.push(&[]);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(p, part)| {
+            (
+                format!("{stem}{}.PAK", (b'A' + p as u8) as char),
+                part.to_vec(),
+            )
+        })
+        .collect()
+}
+
+/// Sends each file's parts the card doesn't hold yet.
+fn put_parts(
+    root: &Path,
+    dir: &Path,
+    files: Vec<(Vec<u8>, String, &'static str)>,
+) -> Result<(), String> {
     for (pack, stem, what) in files {
-        let mut parts: Vec<&[u8]> = pack.chunks(PACK_PART).collect();
-        parts.push(&[]);
-        for (p, part) in parts.iter().enumerate() {
-            let name = format!("{stem}{}.PAK", (b'A' + p as u8) as char);
+        for (name, part) in parts(&stem, &pack) {
+            let part = part.as_slice();
             let digest = rp_crypto::hex(&rp_crypto::Sha256::digest(part));
             let stamp = dir.join(format!("sent-{name}.txt"));
             if std::fs::read(&stamp).is_ok_and(|s| s == digest) {

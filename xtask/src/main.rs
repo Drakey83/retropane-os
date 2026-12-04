@@ -27,6 +27,7 @@ mod menu_mockups;
 mod module;
 mod motion_cost;
 mod mutants;
+mod osbuild;
 mod perf;
 mod picture_mockups;
 mod pim_mockups;
@@ -587,6 +588,19 @@ fn main() -> ExitCode {
                 // the test level): a child build with it in its environment
                 // alone.
                 appskit::quiet_cross().and_then(|()| appskit::build(&workspace_root()))
+            }
+        }
+        "os-build" => {
+            eprintln!("==> os-build {flag}");
+            if flag == "--check" {
+                match args().nth(3) {
+                    Some(card) => osbuild::check(&workspace_root(), Path::new(&card)),
+                    None => Err("usage: cargo xtask os-build --check <card drive, e.g. I:>".into()),
+                }
+            } else if flag.is_empty() {
+                osbuild::build(&workspace_root())
+            } else {
+                Err("usage: cargo xtask os-build [--check <card drive>]".into())
             }
         }
         "sdkit" => {

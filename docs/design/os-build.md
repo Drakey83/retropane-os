@@ -77,6 +77,16 @@ far together").
   file's SHA-256 and size. `--stage` copies it to the card and checks
   each file by `cargo xtask hash` (the card-copy rule, 2026-11-25).
   First content: today's `rp-today` as the OS image.
+- *O1 built 2026-12-04 (`xtask/src/osbuild.rs`): `target/os/card/`, 43
+  files; the manifest's lines are checked as the loader will read them
+  (a hash of 64 lowercase hex digits, a size, a path with no `..`, no
+  backslash and no leading `/`).* **Found on the way:** the shell's clock
+  starts only from the PC's time (`RPTIM`, sent by every load); started
+  from the card it would show the time of the last load. O2 reads the
+  PXA270's real-time clock, which Windows Mobile keeps running, so the
+  OS knows the time with no PC (what it counts, UTC or local, is
+  checked on the X51v against the PC's time in the kit's first step:
+  the verify-yourself rule).
 - **O2. The loader starts the OS from the card.** When the card holds
   `RetroPane/os/os.bin` and its manifest, the loader shows a 3-second
   countdown ("Starting RetroPane, press Record for the loader") and

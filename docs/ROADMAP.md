@@ -360,7 +360,7 @@ the docs it was checked against: [design/os-build.md](design/os-build.md).
 Each step is proven in the emulator; the X51v sees them together in one
 kit.
 
-- [ ] O1. `cargo xtask os-build`: the card's folders and a manifest of hashes; `--stage` with every copy checked
+- [x] O1. `cargo xtask os-build`: the card's folders and a manifest of hashes; `--check <drive>` compares a card with it file by file *(2026-12-04: 43 files, 37.4 MB with `rp-xash`; staging rides on O2's loader, which checks the same manifest)*
 - [ ] O2. The loader starts the OS from the card (hash-checked, a 3 s countdown, the kernel given all 64 MiB); `emu-os`
 - [ ] O3. The Classic desktop and the switch (R180; C1-C10 voted 2026-12-04, all as recommended)
 - [ ] O3b. Change the wallpaper (the owner, 2026-12-04: "bare minimal functionality"): the ten approved from the card's pack, or his own JPEG, converted once and kept
