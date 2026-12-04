@@ -137,7 +137,7 @@ const POWER_WATCHES: u32 = 30;
 pub struct Game<'a> {
     /// Its PE image (read from the card by the shell; loaded before the
     /// shell's RAM is frozen, so it may lie there).
-    pub image: &'a [u8],
+    pub image: GameImage<'a>,
     /// Its large region's bytes (whole MiB), mapped in sections, or
     /// [`LARGE_ALL`].
     pub large: u32,
@@ -165,6 +165,41 @@ pub struct Game<'a> {
     /// game's run, its frames the game's. `None`: the fast tier only (the
     /// store stays in RAM).
     pub swap: Option<Swap>,
+}
+
+/// Where a game's PE file lies for [`run_game`].
+#[derive(Clone, Copy, Debug)]
+pub enum GameImage<'a> {
+    /// In the shell's own buffer.
+    Bytes(&'a [u8]),
+    /// Its first `n` bytes of the megabytes the kernel lent for it
+    /// ([`with_game_file`]).
+    Lent(usize),
+}
+
+/// The image area's tail lent to the shell as bytes for `read` to put a
+/// game's file in (os-build.md O4c-7): a game's PE larger than the shell's
+/// own file buffer (the runner's 534 KiB against its 192 KiB) is read
+/// there, then run with [`GameImage::Lent`]. `None` when the image area
+/// has no tail (an image not running from it).
+///
+/// **Rule 0:** CE and Linux read an executable through the page cache, a
+/// page at a time as it faults. The runner's image is copied whole into
+/// its pages before the shell freezes, so it needs one contiguous file in
+/// RAM for a moment. Ours borrows the megabytes Game Mode already keeps
+/// outside the frame allocator (free between games, the swap's staging
+/// after the load, the game's own memory while it runs): no buffer the
+/// shell carries, no frames taken from the game, no copy beyond the card's
+/// own read. The lend is a closure, so no slice of it outlives the read
+/// into the kernel's later use of the same megabytes.
+pub fn with_game_file<R>(read: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let _ = image_tail();
+    let mut read = Some(read);
+    TAIL.with(|t| {
+        let words = t.as_deref_mut()?;
+        let read = read.take()?;
+        Some(read(rp_hal_mem::words_as_bytes_mut(words)))
+    })
 }
 
 /// Game Mode's swap file (design B's full tier, G8; os-build.md O4c-6c):
@@ -469,7 +504,16 @@ pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
     }
     // The image into kernel frames first: it may lie in the shell's RAM,
     // frozen next (and its frames are never the shell's pages).
-    let entry = match load_image(game.image) {
+    let loaded = match game.image {
+        GameImage::Bytes(file) => load_image(file),
+        GameImage::Lent(n) => TAIL.with(|t| {
+            t.as_deref()
+                .map(|w| rp_hal_mem::words_as_bytes(w))
+                .and_then(|b| b.get(..n))
+                .map_or(Err("the game's file isn't where it was lent"), load_image)
+        }),
+    };
+    let entry = match loaded {
         Ok(e) => e,
         Err(e) => {
             unload_image();
@@ -2207,6 +2251,7 @@ fn game_clock(n: u32) -> u32 {
 }
 
 #[inline(never)]
+#[optimize(size)]
 fn game_large_cache(on: u32) -> u32 {
     if !is_game() {
         return ERR_NOT_YOURS;

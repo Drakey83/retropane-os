@@ -244,3 +244,23 @@ fn taking_the_moving_list_out_leaves_the_rest() {
     assert_eq!(g.take_moving(), None);
     assert_eq!((g.cmds().count(), g.dirty()), (1, &[win][..]));
 }
+
+/// R487: `tint` is one command over what is there, its colours mapped
+/// as a fill's, and a translucent fill over a panel is caught.
+#[test]
+fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
+    let r = Rect::new(10, 20, 31, 22);
+    let mut f = Frame::new();
+    f.tint(r, 0x5800_0000);
+    assert_eq!(f.cmds().count(), 1);
+    assert!(matches!(f.cmds().next(), Some(Cmd::Tint { r: t, color: 0x5800_0000 }) if *t == r));
+    assert_eq!(f.cmds().next().map(|c| c.bounds(&f)), Some(r));
+    f.map_colors_from(0, |c, _| c | 0xFF);
+    assert!(matches!(
+        f.cmds().next(),
+        Some(Cmd::Tint {
+            color: 0x5800_00FF,
+            ..
+        })
+    ));
+}

@@ -363,6 +363,9 @@ fn scene(f: &mut Frame, shift: u16) {
         art: &PANEL,
     });
     f.text(340, 100 + shift, &FONT, 0xFF10_1010, b"AB");
+    // A label's pill over the tall panel and the text on it (R487): the
+    // panel darkened under it, never the wallpaper through it.
+    f.tint(Rect::new(336, 86 + shift, 60, 22), 0x5800_0000);
 }
 
 #[test]

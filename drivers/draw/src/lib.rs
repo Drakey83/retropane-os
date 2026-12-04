@@ -194,7 +194,9 @@ pub struct TextRef {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     /// A rectangle set to one colour, alpha included (glass is a
-    /// translucent fill).
+    /// translucent fill): a translucent one is the wallpaper under its
+    /// colour, whatever was drawn there before. To darken what is there
+    /// (a label's pill over a glass key), [`Frame::tint`].
     Fill {
         /// Where.
         r: Rect,
@@ -210,6 +212,17 @@ pub enum Cmd {
         left: Argb,
         /// Last column's colour.
         right: Argb,
+    },
+    /// A rectangle tinted by one colour over what's there (alpha
+    /// included): a label's pill over a glass key, the shade under a
+    /// sheet. Where [`Cmd::Fill`] sets its pixels (the wallpaper under a
+    /// translucent one), this blends with whatever was drawn before it
+    /// (R487: Classic's pressed icon showed the wallpaper through its key).
+    Tint {
+        /// Where.
+        r: Rect,
+        /// The colour.
+        color: Argb,
     },
     /// A one-pixel frame just inside a rectangle, drawn over what's there:
     /// panel edges, the focus ring.
@@ -515,6 +528,7 @@ impl Cmd {
         match *self {
             Cmd::Fill { r, .. }
             | Cmd::HGradient { r, .. }
+            | Cmd::Tint { r, .. }
             | Cmd::Outline { r, .. }
             | Cmd::Panel { r, .. } => r,
             Cmd::Clip { .. } | Cmd::Moving { .. } => Rect::new(0, 0, 0, 0),
@@ -694,7 +708,7 @@ impl Frame {
     pub fn map_colors_from(&mut self, start: usize, f: impl Fn(Argb, bool) -> Argb) {
         for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
             match c {
-                Cmd::Fill { color, .. } | Cmd::Outline { color, .. } => {
+                Cmd::Fill { color, .. } | Cmd::Tint { color, .. } | Cmd::Outline { color, .. } => {
                     *color = f(*color, false);
                 }
                 Cmd::Text { color, .. } => *color = f(*color, true),
@@ -799,6 +813,43 @@ impl Frame {
     /// covers or overlaps one already marked).
     pub fn damage(&mut self, r: Rect) {
         add_damage(&mut self.dirty, &mut self.dn, r);
+    }
+
+    /// `r` tinted by `color` over what is there ([`Cmd::Tint`]): a
+    /// translucent [`Cmd::Fill`] is the wallpaper and its colour instead,
+    /// so over a glass key it cuts a hole (Classic's label pill, R487).
+    pub fn tint(&mut self, r: Rect, color: Argb) {
+        self.push(Cmd::Tint { r, color });
+    }
+
+    /// The first translucent [`Cmd::Fill`] or [`Cmd::HGradient`] drawn
+    /// over a [`Cmd::Panel`] that came before it (its index), which shows
+    /// the wallpaper through the panel instead of the panel under the
+    /// colour: a guard for tests (R487; [`Frame::tint`] is the way to
+    /// darken a panel).
+    #[must_use]
+    pub fn fill_through_panel(&self) -> Option<usize> {
+        let mut panels = [Rect::default(); 32];
+        let mut n = 0;
+        for (i, (c, clip)) in self.cmds_clipped().enumerate() {
+            let (r, see_through) = match *c {
+                Cmd::Panel { r, .. } => {
+                    if let Some(p) = panels.get_mut(n) {
+                        *p = r.intersect(&clip);
+                        n += 1;
+                    }
+                    continue;
+                }
+                Cmd::Fill { r, color } => (r, color >> 24 != 255 && color != CLEAR),
+                Cmd::HGradient { r, left, right } => (r, left >> 24 != 255 || right >> 24 != 255),
+                _ => continue,
+            };
+            let r = r.intersect(&clip);
+            if see_through && panels[..n].iter().any(|p| !p.intersect(&r).is_empty()) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     /// The commands, in drawing order (`Clip`s included).

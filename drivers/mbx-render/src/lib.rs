@@ -2038,6 +2038,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     let [a, b] = rect(r);
                     [3, a, b, color, 0]
                 }
+                Cmd::Tint { r, color } => {
+                    let [a, b] = rect(r);
+                    [11, a, b, color, 0]
+                }
                 Cmd::Image { x, y, img } => [
                     4,
                     u32::from(x) << 16 | u32::from(y),
@@ -2228,6 +2232,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 };
                 self.row(dst, t, key, !opaque);
             }
+            Cmd::Tint { r, color } => self.over(dst, r.intersect(&clip), color),
             Cmd::Outline { r, color } => {
                 if r.is_empty() {
                     return;
@@ -2548,7 +2553,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.bounds[i] = b;
             let glass = matches!(
                 c,
-                Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Outline { .. }
+                Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Outline { .. } | Cmd::Tint { .. }
             );
             let covers_earlier =
                 (0..i).any(|j| !self.hoist[j] && !self.bounds[j].intersect(&b).is_empty());
@@ -2558,6 +2563,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     Cmd::Fill { color, r } => (1, color, 0, r),
                     Cmd::HGradient { left, right, r } => (2, left, right, r),
                     Cmd::Outline { color, r } => (3, color, 0, r),
+                    Cmd::Tint { color, r } => (4, color, 0, r),
                     _ => (0, 0, 0, b),
                 };
                 let mut key = fnv(0x811C_9DC5u32, self.wall_gen);

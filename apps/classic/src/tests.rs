@@ -199,6 +199,32 @@ fn half_life_is_on_the_desktop_and_starts_game_mode() {
     assert!(d.kept_changed());
 }
 
+/// R487: a pressed icon's label pill darkens the glass key under it; no
+/// translucent fill shows the wallpaper through a panel, pressed or not,
+/// for every icon, its menu and the desktop's (Frame::fill_through_panel).
+#[test]
+fn no_fill_shows_the_wallpaper_through_a_key() {
+    let mut d = desk();
+    assert_eq!(draw(&mut d).fill_through_panel(), None, "at rest");
+    for k in 0..d.n {
+        let (x, y) = icon_at(&mut d, k);
+        d.event(Event::PenDown { x, y }, &ctx(0));
+        let f = draw(&mut d);
+        assert_eq!(f.fill_through_panel(), None, "icon {k} pressed");
+        // Its pill is drawn over the key: a tint.
+        assert!(
+            f.cmds()
+                .any(|c| matches!(c, Cmd::Tint { color, .. } if *color == keep(0x5800_0000))),
+            "icon {k}: the pill as a tint"
+        );
+        d.event(Event::PenUp { x: 0, y: 0 }, &ctx(10));
+        d.press = None;
+    }
+    let (x, y) = icon_at(&mut d, 0);
+    hold(&mut d, x, y);
+    assert_eq!(draw(&mut d).fill_through_panel(), None, "an icon's menu");
+}
+
 #[test]
 fn a_hold_opens_the_icon_s_menu_and_every_row_acts() {
     let mut d = desk();

@@ -534,54 +534,16 @@ impl AddressSpace {
 
     /// Changes the permissions of `start..start + len`, which must be fully
     /// covered by regions. Pinned pieces stay pinned, and write-allocate
-    /// ones write-allocate; `prot` may pin more (within the pin limit).
-    /// Checked in full first, then split in place at the two edges (at most
-    /// two new entries, reserved up front): atomic, and nothing
-    /// region-sized on the kernel stack.
+    /// ones write-allocate; `prot` may pin more
+    /// (within the pin limit). Checked in full first, then split in place at
+    /// the two edges (at most two new entries, reserved up front): atomic,
+    /// and nothing region-sized on the kernel stack.
     pub fn protect(
         &mut self,
         rp: &mut impl RegionPages,
         start: u32,
         len: u32,
         prot: Prot,
-    ) -> Result<(), SpaceError> {
-        self.change(rp, start, len, |old| {
-            let p = if old.is_pinned() { prot.pinned() } else { prot };
-            if old.is_allocating() {
-                p.allocating()
-            } else {
-                p
-            }
-        })
-    }
-
-    /// Turns write-allocate on or off for `start..start + len` (covered by
-    /// regions), each piece keeping its permissions: the record pages to
-    /// come follow ([`Vm::set_cache`] changes those mapped already).
-    pub fn set_allocating(
-        &mut self,
-        rp: &mut impl RegionPages,
-        start: u32,
-        len: u32,
-        on: bool,
-    ) -> Result<(), SpaceError> {
-        self.change(rp, start, len, |old| {
-            if on {
-                old.allocating()
-            } else {
-                old.not_allocating()
-            }
-        })
-    }
-
-    /// Each region piece of `start..start + len` (covered whole) given
-    /// `new(its prot)`: [`Self::protect`]'s checks and splitting.
-    fn change(
-        &mut self,
-        rp: &mut impl RegionPages,
-        start: u32,
-        len: u32,
-        new: impl Fn(Prot) -> Prot,
     ) -> Result<(), SpaceError> {
         self.check_range(start, len)?;
         let end = u64::from(start) + u64::from(len);
@@ -593,11 +555,10 @@ impl AddressSpace {
             if u64::from(r.start) >= end {
                 break;
             }
-            let prot = new(r.prot);
             self.check_policy(prot, r.backing)?;
             let piece = r.end().min(end) - u64::from(r.start.max(start));
             covered += piece;
-            if prot.is_pinned() && !r.prot.is_pinned() {
+            if !r.prot.is_pinned() {
                 newly_pinned += piece;
             }
             i += 1;
@@ -605,7 +566,7 @@ impl AddressSpace {
         if covered != u64::from(len) {
             return Err(SpaceError::BadRange);
         }
-        if newly_pinned > 0 && self.pinned_bytes(rp) + newly_pinned > u64::from(self.pin_limit) {
+        if prot.is_pinned() && self.pinned_bytes(rp) + newly_pinned > u64::from(self.pin_limit) {
             return Err(SpaceError::PinLimit);
         }
         self.list.reserve(rp, 2)?;
@@ -619,18 +580,62 @@ impl AddressSpace {
             if u64::from(r.start) >= end {
                 break;
             }
-            self.list.set(
-                rp,
-                i,
-                &Region {
-                    prot: new(r.prot),
-                    ..r
-                },
-            );
+            let prot = if r.prot.is_pinned() {
+                prot.pinned()
+            } else {
+                prot
+            };
+            let prot = if r.prot.is_allocating() {
+                prot.allocating()
+            } else {
+                prot
+            };
+            self.list.set(rp, i, &Region { prot, ..r });
             i += 1;
         }
         // Reserved room not used goes back.
         self.list.trim(rp);
+        Ok(())
+    }
+
+    /// Turns write-allocate on or off for the regions making up
+    /// `start..start + len` exactly (whole regions only: `BadRange`
+    /// otherwise, nothing changed), each keeping its permissions: the
+    /// record pages to come follow ([`Vm::set_cache`] changes those
+    /// mapped already). Whole regions, not [`Self::protect`]'s split at the
+    /// edges: the one user switches a game's whole region, and a split
+    /// would cost the kernel image the edge logic a second time.
+    pub fn set_allocating(
+        &mut self,
+        rp: &mut impl RegionPages,
+        start: u32,
+        len: u32,
+        on: bool,
+    ) -> Result<(), SpaceError> {
+        let end = u64::from(start) + u64::from(len);
+        let first = self.first_ending_after(rp, start);
+        let mut at = u64::from(start);
+        let mut i = first;
+        while at < end {
+            let r = (i < self.list.len())
+                .then(|| self.list.get(rp, i))
+                .filter(|r| u64::from(r.start) == at && r.end() <= end)
+                .ok_or(SpaceError::BadRange)?;
+            at = r.end();
+            i += 1;
+        }
+        if len == 0 {
+            return Err(SpaceError::BadRange);
+        }
+        for k in first..i {
+            let r = self.list.get(rp, k);
+            let prot = if on {
+                r.prot.allocating()
+            } else {
+                r.prot.not_allocating()
+            };
+            self.list.set(rp, k, &Region { prot, ..r });
+        }
         Ok(())
     }
 }
@@ -1544,6 +1549,7 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
     /// as a section does. Returns the descriptors switched. G7a-2's game
     /// asks for it on its large region; sections only (the first form)
     /// left a fragmented megabyte write-back.
+    #[inline(never)]
     pub fn set_cache(
         &mut self,
         space: &mut AddressSpace,

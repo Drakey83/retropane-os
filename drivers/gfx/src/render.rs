@@ -361,6 +361,9 @@ impl<'a> CpuRenderer<'a> {
                 self.layer
                     .fill_columns(to, &cols[..(to.w as usize).min(MAX_W)]);
             }
+            Cmd::Tint { r, color } => {
+                self.layer.fill_over(rect(r).intersect(&clip), color);
+            }
             Cmd::Outline { r, color } => {
                 let r = rect(r);
                 if r.is_empty() {

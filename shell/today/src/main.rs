@@ -3645,15 +3645,21 @@ mod image {
                         }
                     }
                     let t0 = rt::ticks();
-                    let read = card
-                        .as_mut()
-                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                    // Into the megabytes the kernel keeps for games when
+                    // it has them (the runner's PE is past the shell's own
+                    // buffer, os-build.md O4c-7), else into that buffer.
+                    let read = card.as_mut().and_then(|(c, start)| {
+                        match rp_kernel_os::with_game_file(|buf| read_pack(c, *start, stem, buf)) {
+                            Some(r) => r.map(|n| (n, true)),
+                            None => read_pack(c, *start, stem, prog_file).map(|n| (n, false)),
+                        }
+                    });
                     match read {
                         None => {
                             let _ = writeln!(RunLog, "game: {name}: no file on the card");
                             shell.tell("This game isn't on the card");
                         }
-                        Some(len) => {
+                        Some((len, lent)) => {
                             let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
                             let _ = writeln!(
                                 RunLog,
@@ -3699,7 +3705,11 @@ mod image {
                             });
                             let (outcome, costs) =
                                 rp_kernel_os::run_game(&mut rp_kernel_os::Game {
-                                    image: &prog_file[..len],
+                                    image: if lent {
+                                        rp_kernel_os::GameImage::Lent(len)
+                                    } else {
+                                        rp_kernel_os::GameImage::Bytes(&prog_file[..len])
+                                    },
                                     large,
                                     grants,
                                     suspend: &mut suspend,

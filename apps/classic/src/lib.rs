@@ -761,14 +761,22 @@ impl Classic {
     }
 
     /// Words with a soft pill and shadow (a label on any wallpaper: XP's
-    /// shadow alone was unreadable on the bright sunset).
-    fn label(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8]) {
+    /// shadow alone was unreadable on the bright sunset). On a key (the
+    /// pressed icon's glass, `on_key`) the pill darkens the glass under it
+    /// ([`Frame::tint`]); a translucent fill there would show the wallpaper
+    /// through the key (R487).
+    fn label(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8], on_key: bool) {
         let w = cx.fonts.ui.width(s);
         let x = cell.x + cell.w.saturating_sub(w) / 2;
-        f.push(Cmd::Fill {
-            r: Rect::new(x.saturating_sub(5), y.saturating_sub(16), w + 10, 22),
-            color: keep(0x5800_0000),
-        });
+        let pill = Rect::new(x.saturating_sub(5), y.saturating_sub(16), w + 10, 22);
+        if on_key {
+            f.tint(pill, keep(0x5800_0000));
+        } else {
+            f.push(Cmd::Fill {
+                r: pill,
+                color: keep(0x5800_0000),
+            });
+        }
         f.text(x + 1, y + 1, cx.fonts.ui, SHADOW, s);
         f.text(x, y, cx.fonts.ui, WHITE, s);
     }
@@ -853,10 +861,10 @@ impl Classic {
                     let n = o.len();
                     kit::centred(f, c, c.y + 34, cx.fonts.ui, TEXT, &t[..n]);
                 }
-                f.push(Cmd::Fill {
-                    r: Rect::new(r.x + 14, r.y + r.h - 46, r.w - 28, 1),
-                    color: 0x40FF_FFFF,
-                });
+                f.tint(
+                    Rect::new(r.x + 14, r.y + r.h - 46, r.w - 28, 1),
+                    0x40FF_FFFF,
+                );
             }
             Widget::Small => {
                 draw_pic(f, WX_SIDE, r.x + 6, r.y + 4);
@@ -889,6 +897,8 @@ impl Classic {
             }
             let id = self.order[usize::from(k)];
             let it = ITEMS[usize::from(id)];
+            let on =
+                matches!(self.press, Some(Press { hit: Some(HomeHit::Icon(p)), .. }) if p == k);
             if let Ok(sy) = u16::try_from(y) {
                 let cell = Rect::new(c.x, sy, c.w, c.h);
                 self.hits.add(cell.intersect(&VIEW), HomeHit::Icon(k));
@@ -906,8 +916,6 @@ impl Classic {
                         continue;
                     }
                 }
-                let on =
-                    matches!(self.press, Some(Press { hit: Some(HomeHit::Icon(p)), .. }) if p == k);
                 if on {
                     kit::key(
                         f,
@@ -920,7 +928,7 @@ impl Classic {
             let x = c.x + (c.w - size) / 2;
             self.icon(f, cx, it.icon, size, x, y + 6);
             if let Ok(ly) = u16::try_from(y + i32::from(c.h) - 16) {
-                Self::label(f, cx, Rect::new(c.x, 0, c.w, 0), ly, it.label);
+                Self::label(f, cx, Rect::new(c.x, 0, c.w, 0), ly, it.label, on);
             }
         }
         // The stylus carrying an icon: drawn under the pen, a shadow below.
@@ -1137,10 +1145,7 @@ impl Classic {
                     | MenuRow::WidgetSize
                     | MenuRow::DeskProps
             ) {
-                f.push(Cmd::Fill {
-                    r: Rect::new(p.x + 8, ry + 2, p.w - 16, 1),
-                    color: 0x40FF_FFFF,
-                });
+                f.tint(Rect::new(p.x + 8, ry + 2, p.w - 16, 1), 0x40FF_FFFF);
                 ry += 5;
             }
             let (word, more, check) = self.row_words(m);
@@ -1784,10 +1789,7 @@ impl Home for Classic {
 
     fn start_draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.shits.clear();
-        f.push(Cmd::Fill {
-            r: Rect::new(0, VIEW.y, W, VIEW.h),
-            color: 0x6000_0000,
-        });
+        f.tint(Rect::new(0, VIEW.y, W, VIEW.h), 0x6000_0000);
         // Anywhere outside the panel closes it.
         self.shits
             .add(Rect::new(0, VIEW.y, W, VIEW.h), StartHit::Panel);
@@ -1868,10 +1870,7 @@ impl Home for Classic {
                 self.shits.add(r, StartHit::Recent(k));
             }
             y += 44;
-            f.push(Cmd::Fill {
-                r: Rect::new(x, y - 2, iw, 1),
-                color: 0x40FF_FFFF,
-            });
+            f.tint(Rect::new(x, y - 2, iw, 1), 0x40FF_FFFF);
             y += 4;
             self.start_row(
                 f,
@@ -1892,10 +1891,7 @@ impl Home for Classic {
                 );
                 y += ROW_H;
             }
-            f.push(Cmd::Fill {
-                r: Rect::new(x, y + 3, iw, 1),
-                color: 0x40FF_FFFF,
-            });
+            f.tint(Rect::new(x, y + 3, iw, 1), 0x40FF_FFFF);
             y += 8;
             self.start_row(
                 f,

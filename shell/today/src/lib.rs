@@ -1163,8 +1163,12 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
     }
     for c in f.cmds() {
         match *c {
-            Cmd::Fill { r, color } | Cmd::Outline { r, color } => {
-                mix(if matches!(c, Cmd::Fill { .. }) { 1 } else { 2 });
+            Cmd::Fill { r, color } | Cmd::Outline { r, color } | Cmd::Tint { r, color } => {
+                mix(match c {
+                    Cmd::Fill { .. } => 1,
+                    Cmd::Outline { .. } => 2,
+                    _ => 11,
+                });
                 mix(rect(r));
                 mix(size(r));
                 mix(color);
