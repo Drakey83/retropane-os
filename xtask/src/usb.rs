@@ -1459,11 +1459,14 @@ fn icon_packs(root: &Path) -> Result<(), String> {
     put_parts(root, &dir, files)
 }
 
+/// A card file: its bytes, its card stem and what it is.
+pub type CardFile = (Vec<u8>, String, &'static str);
+
 /// The files `rp-today` reads from the card (the icon packs, the Weather
 /// settings, the organiser's app programs), each as its bytes, its card
 /// stem and what it is: what a load sends and what the OS build
 /// (`crate::osbuild`) lays on the card.
-pub fn card_files(root: &Path) -> Result<Vec<(Vec<u8>, String, &'static str)>, String> {
+pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
     let release = crate::arm_release(root);
     let packs = rp_weather::settings::PACKS.iter().enumerate();
     let mut files: Vec<(Vec<u8>, String, &str)> = packs
@@ -1517,11 +1520,7 @@ pub fn parts(stem: &str, pack: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Sends each file's parts the card doesn't hold yet.
-fn put_parts(
-    root: &Path,
-    dir: &Path,
-    files: Vec<(Vec<u8>, String, &'static str)>,
-) -> Result<(), String> {
+fn put_parts(root: &Path, dir: &Path, files: Vec<CardFile>) -> Result<(), String> {
     for (pack, stem, what) in files {
         for (name, part) in parts(&stem, &pack) {
             let part = part.as_slice();
