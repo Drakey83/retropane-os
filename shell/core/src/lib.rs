@@ -644,6 +644,9 @@ pub enum Target {
     Menu(u8),
     /// The Today screen's weather hero (opens the Weather app).
     Hero,
+    /// One of Today's next five days (0 tomorrow): opens Weather on its
+    /// days (weather-flows.md's D-pad table: "a day: open that day").
+    Day(u8),
     /// A tab of the Weather app.
     Tab(u8),
     /// The header's back control (the Weather app and the screens below it).
@@ -727,6 +730,18 @@ const FORECAST_TOP: u16 = 306;
 const FORECAST_H: u16 = 74;
 const FORECAST_W: u16 = 83;
 const FORECAST_STEP: u16 = 91;
+/// Today's day tiles (tomorrow and the four after it).
+const DAY_TILES: u8 = 5;
+
+/// Today's day tile `i` (0 tomorrow).
+const fn day_rect(i: u8) -> Rect {
+    Rect::new(
+        FORECAST_ROW.x + i as u16 * FORECAST_STEP,
+        FORECAST_TOP,
+        FORECAST_W,
+        FORECAST_H,
+    )
+}
 const CALENDAR_PANEL: Rect = Rect::new(16, 392, 448, 104);
 /// The tasks line: the calendar panel's top right, beside "TODAY".
 const TASKS_LINE: Rect = Rect::new(
@@ -2241,6 +2256,7 @@ impl Shell {
             Target::SoftRight => SOFT_RIGHT,
             Target::Menu(i) => Self::menu_entry(i),
             Target::Hero => HERO,
+            Target::Day(i) => day_rect(i),
             Target::Tab(i) => weather_app::tab_rect(i),
             Target::Back | Target::Row(_) | Target::Cap(_) => self.settings_rect(t),
             Target::Play => weather_app::PLAY,
@@ -2285,6 +2301,7 @@ impl Shell {
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
             .chain((0..hero).map(|_| Target::Hero))
+            .chain((0..hero * DAY_TILES).map(Target::Day))
             // The tasks line before the panel it lies on.
             .chain((0..hero).flat_map(|_| [Target::TasksLine, Target::Agenda]))
             .chain((0..quick).map(Target::Quick))
@@ -2610,6 +2627,7 @@ impl Shell {
                 }
             },
             Target::Hero => self.open_weather(),
+            Target::Day(_) => self.open_weather_days(),
             // The calendar panel opens Calendar and its tasks line Tasks
             // (ui.md: each one tap from Today).
             Target::Agenda if self.programs => return Action::OpenProgram(0),
@@ -4853,16 +4871,18 @@ impl Shell {
         self.decorate(f, Target::Hero);
 
         // The next five days: the card, its icon over the card's top edge,
-        // the day name and the high and low.
+        // the day name and the high and low. Each is a button (the owner on
+        // the X51v 2026-12-03: "pressing fri, sat, sun, mon, tue buttons,
+        // does nothing"): pressed, its glass darkens as the hero's does.
         const DAYS: [&[u8]; 7] = [b"MON", b"TUE", b"WED", b"THU", b"FRI", b"SAT", b"SUN"];
-        for (i, d) in wx.days[1..6].iter().enumerate() {
-            let r = Rect::new(
-                FORECAST_ROW.x + i as u16 * FORECAST_STEP,
-                FORECAST_TOP,
-                FORECAST_W,
-                FORECAST_H,
-            );
-            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+        for (i, d) in wx.days[1..=usize::from(DAY_TILES)].iter().enumerate() {
+            let t = Target::Day(i as u8);
+            let r = day_rect(i as u8);
+            if self.pressed == Some(t) && !self.panels_off {
+                panel::draw_pressed(f, r, self.light());
+            } else {
+                self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+            }
             // The icon's 66 px box reaches 30 px above the card (as in the mock-ups).
             if let Some(pic) = self.icons.card[usize::from(Icon::of(d.sky).id() - 1)] {
                 f.push(Cmd::Pic {
@@ -4882,6 +4902,7 @@ impl Shell {
             );
             let hl = rg.temp(d.high).push(b" ").push(rg.temp(d.low).as_bytes());
             self.centred(f, r, r.y + r.h - 8, ui, TEXT, hl.as_bytes());
+            self.decorate(f, t);
         }
 
         self.calendar_panel(f);

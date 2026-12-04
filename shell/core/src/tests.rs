@@ -220,6 +220,21 @@ fn the_d_pad_reaches_every_target() {
     // quick row under its middle, across it, down to the softkeys.
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Hero));
+    // The five days under it, along them both ways (the owner on the X51v
+    // 2026-12-03: they did nothing), then down to the calendar panel.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
+    for (k, want) in [(Key::Left, 1), (Key::Left, 0), (Key::Left, 0)] {
+        s.input(Input::Key(k));
+        assert_eq!(s.focus(), Some(Target::Day(want)));
+    }
+    for want in 1..=4 {
+        s.input(Input::Key(Key::Right));
+        assert_eq!(s.focus(), Some(Target::Day(want)));
+    }
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus(), Some(Target::Hero));
+    s.input(Input::Key(Key::Down));
     // The calendar panel, its tasks line on the right and back; down from
     // either to the quick row.
     s.input(Input::Key(Key::Down));
@@ -232,8 +247,9 @@ fn the_d_pad_reaches_every_target() {
     assert_eq!(s.focus(), Some(Target::Agenda));
     s.input(Input::Key(Key::Right));
     s.input(Input::Key(Key::Up));
-    assert_eq!(s.focus(), Some(Target::Hero));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
     s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Agenda));
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Quick(2)));
     s.input(Input::Key(Key::Left));
@@ -794,6 +810,36 @@ fn the_hero_opens_weather_and_home_comes_back() {
     tap(&mut s, START);
     tap(&mut s, Shell::menu_entry(0));
     assert_eq!(s.screen(), Screen::Today);
+}
+
+/// Today's five days are buttons, by stylus and D-pad (the owner on the
+/// X51v 2026-12-03: "pressing fri, sat, sun, mon, tue buttons, does
+/// nothing"): each opens Weather on its 10 Day page.
+#[test]
+fn each_of_today_s_days_opens_the_ten_days() {
+    for i in 0..5 {
+        let mut s = weather(0);
+        s.input(Input::Key(Key::Home));
+        assert_eq!(s.screen(), Screen::Today);
+        let r = s.rect_of(Target::Day(i));
+        tap(&mut s, r);
+        assert_eq!(
+            (s.screen(), s.weather_page().0),
+            (Screen::Weather, 2),
+            "day {i}"
+        );
+    }
+    let mut s = weather(0);
+    s.input(Input::Key(Key::Home));
+    s.input(Input::Key(Key::Enter));
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        (s.screen(), s.weather_page().0, s.focus()),
+        (Screen::Weather, 2, Some(Target::Tab(2)))
+    );
 }
 
 #[test]

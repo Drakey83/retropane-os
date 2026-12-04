@@ -713,6 +713,17 @@ impl Shell {
         }
     }
 
+    /// Opens the Weather app on its 10 Day page (a Today day tile: every
+    /// day of the ten in sight at once, the one tapped among them).
+    pub(crate) fn open_weather_days(&mut self) {
+        self.open_weather();
+        self.tab = 2;
+        self.scroll = super::motion::Scroll::new(max_scroll(2));
+        if self.focus.is_some() {
+            self.focus = Some(Target::Tab(2));
+        }
+    }
+
     /// Shows page `t` (0 Now, 1 Hourly, 2 10 Day), arriving.
     pub(crate) fn set_tab(&mut self, t: u8) {
         let t = t.min(TAB_NAMES.len() as u8 - 1);

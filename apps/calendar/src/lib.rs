@@ -381,6 +381,9 @@ pub struct Calendar {
     /// (R414: the kit's one list; a new day starts it at the top).
     agenda_scroll: rp_app::scroll::List,
     agenda_view: Rect,
+    /// The calendars' list and its window (R475: the stylus scrolls it).
+    cal_scroll: rp_app::scroll::List,
+    cal_view: Rect,
     agenda_day: i32,
     /// The alert picker over the editor (R411), and where its parts are.
     alert_pick: bool,
@@ -703,6 +706,8 @@ macro_rules! calendar_start {
             menu: Menu::new(),
             agenda_scroll: rp_app::scroll::List::new(),
             agenda_view: Rect::new(0, 0, 0, 0),
+            cal_scroll: rp_app::scroll::List::new(),
+            cal_view: Rect::new(0, 0, 0, 0),
             agenda_day: 0,
             alert_pick: false,
             pick_at: menu::AlertRects {
@@ -1737,21 +1742,34 @@ impl Calendar {
     /// The calendars and how to get online ones.
     #[inline(never)]
     fn calendars_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
-        let mut y = top;
         self.n_cal_rows = 0;
         let guard = cx.pim.and_then(|c| c.try_borrow().ok());
         let store = guard.as_ref().and_then(|g| g.as_ref());
-        for c in &self.cals[..self.n_cals] {
-            // (The time zone's row and the file keys under the list.)
-            if y + 56 > files::ZONE_ROW.y {
-                break;
+        // The calendars and the link's note, a list in the window above
+        // the time zone's row and the file keys (R475: eight calendars
+        // fit four; the rest were dropped, out of reach). Rows are kept
+        // where they are drawn, outside the window too, so the D-pad
+        // steps onto one and the list brings it in.
+        let view = Rect::new(0, top, W, files::ZONE_ROW.y - 4 - top);
+        self.cal_view = view;
+        let n = self.n_cals;
+        self.cal_scroll.fit((n * 56 + 92) as u16, view.h);
+        let base = i32::from(top) - self.cal_scroll.offset();
+        let outer = self.cal_scroll.window(f, view);
+        for (k, c) in self.cals[..n].iter().enumerate() {
+            let ry = base + k as i32 * 56;
+            if ry < 0 {
+                continue;
             }
-            let r = Rect::new(MARGIN, y, WIDE, 52);
-            kit::tinted(f, cx, r, c.colour, 0x40);
+            let r = Rect::new(MARGIN, ry as u16, WIDE, 52);
             if self.n_cal_rows < self.cal_rows.len() {
                 self.cal_rows[self.n_cal_rows] = (r, c.id);
                 self.n_cal_rows += 1;
             }
+            if !self.cal_scroll.shows(view, ry, 52) {
+                continue;
+            }
+            kit::tinted(f, cx, r, c.colour, 0x40);
             kit::fitted(
                 f,
                 r.x + 22,
@@ -1779,13 +1797,13 @@ impl Calendar {
                 b"On this device"
             };
             kit::text(f, r.x + 22, r.y + 44, cx.fonts.ui, DIM, from);
-            y += 56;
         }
-        let note = Rect::new(MARGIN, y + 4, WIDE, 84);
-        // The way to a link, when there is room above the zone's row.
-        if note.bottom() + 4 <= files::ZONE_ROW.y {
-            Self::link_note(f, cx, note);
+        // The way to a link, the list's last.
+        let ny = base + n as i32 * 56 + 4;
+        if ny >= 0 && self.cal_scroll.shows(view, ny, 84) {
+            Self::link_note(f, cx, Rect::new(MARGIN, ny as u16, WIDE, 84));
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
         drop(guard);
         self.files_rows(f, cx);
         let status = if self.status == b"\x01" {
@@ -3699,6 +3717,16 @@ impl Program for Calendar {
                 Reply::Redraw
             };
         }
+        // The calendars' list follows the stylus too (R475).
+        if self.view == View::Calendars
+            && self.cal_scroll.event(e, self.cal_view, cx.ms) == rp_app::scroll::Answer::Moved
+        {
+            return if self.cal_scroll.moving() {
+                Reply::Animate
+            } else {
+                Reply::Redraw
+            };
+        }
         if self.view == View::Edit && self.alert_pick {
             return self.pick_event(e);
         }
@@ -3960,10 +3988,45 @@ impl Program for Calendar {
                 self.focus.set(kit::foot_tab(TABS.len(), i));
                 return Reply::Redraw;
             }
+            if self.view == View::Calendars
+                && matches!(k, Key::Up | Key::Down)
+                && let Some(r) = self.focus.rect()
+                && let Some(i) = self.cal_rows[..self.n_cal_rows]
+                    .iter()
+                    .position(|c| c.0 == r)
+            {
+                // Rows are skipped only above the screen: row i is
+                // calendar i plus those.
+                let j = i + (self.n_cals - self.n_cal_rows);
+                let to = if k == Key::Down {
+                    j + 1
+                } else {
+                    j.wrapping_sub(1)
+                };
+                if to < self.n_cals {
+                    // The next calendar, the list brought to it.
+                    self.cal_scroll
+                        .show(to as i32 * 56, 52, i32::from(self.cal_view.h));
+                    let y = i32::from(self.cal_view.y) - self.cal_scroll.offset() + to as i32 * 56;
+                    self.focus.set(Rect::new(MARGIN, y as u16, WIDE, 52));
+                    return Reply::Redraw;
+                }
+            }
             if !(fresh && sideways) {
                 let mut focus = self.focus;
                 let moved = focus.step(k, self.targets());
                 self.focus = focus;
+                if moved
+                    && self.view == View::Calendars
+                    && let Some(r) = self.focus.rect()
+                    && self.cal_rows[..self.n_cal_rows].iter().any(|c| c.0 == r)
+                {
+                    let d = self.cal_scroll.reveal(r, self.cal_view);
+                    if d != 0 {
+                        self.focus
+                            .set(Rect::new(r.x, (i32::from(r.y) - d) as u16, r.w, r.h));
+                    }
+                }
                 if moved {
                     match self.focus.point().and_then(|(x, y)| self.hits.at(x, y)) {
                         Some(Hit::View(v)) => {
@@ -4015,6 +4078,7 @@ impl Program for Calendar {
         match e {
             Event::PenUp { x, y }
                 if self.view == View::Calendars
+                    && self.cal_view.contains_point(x, y)
                     && self.cal_rows[..self.n_cal_rows]
                         .iter()
                         .any(|(r, _)| r.contains_point(x, y)) =>
@@ -4204,9 +4268,11 @@ impl Calendar {
             .filter(move |r| r.2 && view == View::Agenda)
             .map(|r| r.0);
         let key = once(menu::MORE).filter(move |_| tabs);
+        let cal_view = self.cal_view;
         let cals = self.cal_rows[..self.n_cal_rows]
             .iter()
             .map(|r| r.0)
+            .filter(move |r| !r.intersect(&cal_view).is_empty())
             .chain([files::ZONE_ROW, files::IMPORT_KEY, files::EXPORT_KEY])
             .chain(once(GET_KEY))
             .filter(move |_| view == View::Calendars);

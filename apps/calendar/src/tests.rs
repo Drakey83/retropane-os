@@ -1883,3 +1883,109 @@ fn the_agenda_is_one_list_the_stylus_moves_and_a_still_tap_opens() {
     c.event(Event::PenUp { x, y }, &cx);
     assert_eq!(c.view, View::Edit, "a still tap opens the appointment");
 }
+
+#[test]
+fn eight_calendars_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
+    // R475, the owner 2026-12-03: every screen by the D-pad and the stylus
+    // alike; the calendars' list showed four of eight and dropped the rest.
+    static EIGHT: [Cal; 8] = [
+        Cal {
+            name: b"Home",
+            colour: 0xFF33_66CC,
+        },
+        Cal {
+            name: b"Work",
+            colour: 0xFFCC_3333,
+        },
+        Cal {
+            name: b"School",
+            colour: 0xFF33_AA55,
+        },
+        Cal {
+            name: b"Club",
+            colour: 0xFFAA_7733,
+        },
+        Cal {
+            name: b"Trips",
+            colour: 0xFF77_33AA,
+        },
+        Cal {
+            name: b"Birthdays",
+            colour: 0xFF33_AAAA,
+        },
+        Cal {
+            name: b"Team",
+            colour: 0xFF88_8833,
+        },
+        Cal {
+            name: b"Last one",
+            colour: 0xFF55_5555,
+        },
+    ];
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Calendar::new(&EIGHT, 19_723);
+    c.view = View::Calendars;
+    draw(&mut c, &cx);
+    assert_eq!(c.n_cals, 8);
+    // (Rows are kept in the calendars' order, from the first not above
+    // the screen: with none scrolled off, row k is calendar k.)
+    let shown = |c: &Calendar, k: usize| {
+        k < c.n_cal_rows && c.cal_view.intersect(&c.cal_rows[k].0) == c.cal_rows[k].0
+    };
+    assert!(!shown(&c, 7), "the eighth below the window at first");
+    // The stylus drags the list up to its end.
+    let v = c.cal_view;
+    c.event(
+        Event::PenDown {
+            x: 240,
+            y: v.y + v.h - 10,
+        },
+        &cx,
+    );
+    for k in 1..=20u16 {
+        c.event(
+            Event::PenMove {
+                x: 240,
+                y: v.y + v.h - 10 - 12 * k,
+            },
+            &cx,
+        );
+    }
+    c.event(
+        Event::PenUp {
+            x: 240,
+            y: v.y + v.h - 250,
+        },
+        &cx,
+    );
+    draw(&mut c, &cx);
+    let r = c.cal_rows[c.n_cal_rows - 1].0;
+    assert!(
+        c.cal_view.intersect(&r) == r,
+        "the eighth dragged into the window"
+    );
+    // Its row takes a tap (a tap, not a drag: the list stays put).
+    let off = c.cal_scroll.offset();
+    assert_eq!(tap(&mut c, &cx, r), Reply::Redraw);
+    assert_eq!(c.cal_scroll.offset(), off);
+    // From the top again, the D-pad walks every calendar, the list
+    // following it, then on to the time zone's row.
+    let mut c = Calendar::new(&EIGHT, 19_723);
+    c.view = View::Calendars;
+    draw(&mut c, &cx);
+    c.event(Event::Key(Key::Down), &cx);
+    for k in 0..8 {
+        draw(&mut c, &cx);
+        let r = c.focus.rect().expect("a row focused");
+        let first = 8 - c.n_cal_rows;
+        let at = c.cal_rows[..c.n_cal_rows]
+            .iter()
+            .position(|x| x.0 == r)
+            .map(|i| i + first);
+        assert_eq!(at, Some(k), "row {k}");
+        assert!(c.cal_view.intersect(&r) == r, "row {k} inside the window");
+        c.event(Event::Key(Key::Down), &cx);
+    }
+    assert_eq!(c.focus.rect(), Some(files::ZONE_ROW), "on past the list");
+}

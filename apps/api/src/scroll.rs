@@ -350,6 +350,30 @@ impl List {
         outer
     }
 
+    /// The D-pad's focus on row `r` (on screen, drawn at the list's
+    /// offset, perhaps outside the window `view`): the list scrolled just
+    /// far enough that the row is inside the window (its top when it is
+    /// taller). Returns how far the rows moved up (px; negative: down), so
+    /// the caller moves its focus ring with them (R475: every screen by
+    /// the D-pad and the stylus alike).
+    pub fn reveal(&mut self, r: crate::Rect, view: crate::Rect) -> i32 {
+        let (top, bottom) = (i32::from(view.y), i32::from(view.y) + i32::from(view.h));
+        let (y0, y1) = (i32::from(r.y), i32::from(r.y) + i32::from(r.h));
+        let d = if y0 < top {
+            y0 - top
+        } else if y1 > bottom {
+            (y1 - bottom).min(y0 - top)
+        } else {
+            0
+        };
+        if d == 0 {
+            return 0;
+        }
+        let before = self.offset();
+        self.scroll.set(before + d);
+        self.offset() - before
+    }
+
     /// Brings rows `top..top + h` of the content into a window `view_h`
     /// tall (the D-pad's row), moving only as far as needed.
     pub fn show(&mut self, top: i32, h: i32, view_h: i32) {
@@ -371,6 +395,26 @@ impl Default for List {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+
+    #[test]
+    fn the_d_pad_s_row_outside_the_window_is_scrolled_into_it() {
+        let mut l = List::new();
+        let view = crate::Rect::new(0, 100, 480, 300);
+        l.fit(1000, 300);
+        // A row under the window: scrolled up by its overhang.
+        assert_eq!(l.reveal(crate::Rect::new(16, 380, 448, 52), view), 32);
+        assert_eq!(l.offset(), 32);
+        // Inside: nothing moves.
+        assert_eq!(l.reveal(crate::Rect::new(16, 200, 448, 52), view), 0);
+        // Above it: down by as much.
+        assert_eq!(l.reveal(crate::Rect::new(16, 80, 448, 52), view), -20);
+        assert_eq!(l.offset(), 12);
+        // Past the end: as far as the content goes.
+        assert_eq!(
+            l.reveal(crate::Rect::new(16, 1500, 448, 52), view),
+            700 - 12
+        );
+    }
 
     #[test]
     fn a_row_cut_by_the_window_s_edge_is_drawn_still_or_moving() {
