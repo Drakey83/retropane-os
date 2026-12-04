@@ -91,7 +91,17 @@ far together").
   a picked one is converted once and kept, so the screen never depends
   on the card; Change wallpaper in Settings and in the desktop's menu).
   Today the wallpaper is compiled into `rp-today` (`RP_TODAY_WALLPAPER`).
-  Built: the pack in the OS build (each wallpaper packed as the image's
+  **The look is the one the owner already chose:** board P of the
+  2026-10-12 concept canvas ("VClouds glass: pick a wallpaper", one of
+  boards N-R: "I LOVE it"): the title bar, one glass panel headed
+  "Wallpaper" with "Glass panels sit on top" at its right, a grid of
+  three columns of 132 px tiles (the picture over its name, the one in
+  use ringed in white), the last tile "Your own picture, from SD or CF"
+  with a folder icon, then "Glass darkness" (a slider) and "Dim wallpaper
+  at night" (a switch), and Done / Cancel as the softkeys. The ten and
+  the own-picture tile make four rows, taller than the panel, so the
+  grid scrolls 1:1 on the shared list and the D-pad walks it tile by
+  tile (the owner's rule, 2026-12-03). Built: the pack in the OS build (each wallpaper packed as the image's
   planes already are, `rp_inflate::plane`), the shell's picker (a grid of
   thumbnails, the D-pad and the stylus, the shared scroll list), the
   owner's own JPEGs from the card (`rp_pim::jpeg`, scaled and cropped to
