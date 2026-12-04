@@ -202,7 +202,7 @@ far together").
   converts once to the exact planes the 2700G scans (no decode, no scale
   at any later draw) and keeps that copy, so a change costs one
   conversion and a start costs nothing more than today's built-in one.
- (G7b), and the runner under the kernel
+- **O4. The HAL's user build (G7b), and the runner under the kernel
   (G7c):** `rp-hal-pxa27x`'s privileged calls routed to G7a's system
   calls; the runner and its modules loaded from the card into the large
   region; `emu-xash` under the kernel; then G7d on the X51v (the frame
