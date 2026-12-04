@@ -386,6 +386,7 @@ mod image {
     /// The channel is still running the last chain.
     const ERR_BUSY: u32 = ERR | 0xF8;
     const _: () = assert!(rp_hal_user::LARGE_BASE == layout::LARGE_BASE);
+    const _: () = assert!(rp_hal_user::LARGE_SECTIONS == layout::LARGE_SECTIONS);
     /// The board's grants to the display host (ADR-0016 decision 5): PWM0's
     /// registers, one uncached page at `rp_hal_user::Device::Pwm0`'s
     /// address, and the power button's interrupt (GPIO0) as its line 0.
@@ -3306,7 +3307,7 @@ mod image {
         }
         clock_put_back();
         let slot = with_vm(|vm, s| {
-            let _ = vm.unmap(&mut s.game_large, layout::LARGE_BASE, GAME_LARGE);
+            let _ = vm.unmap(&mut s.game_large, layout::LARGE_SECTIONS, GAME_LARGE);
             s.game_large = AddressSpace::large(domains::PARKED);
             core::mem::replace(&mut s.game, 0)
         });
@@ -3418,7 +3419,7 @@ mod image {
         };
         with_vm(|vm, _| {
             vm.tables
-                .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_BASE, GAME_LARGE, cache)
+                .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_SECTIONS, GAME_LARGE, cache)
         })
         .unwrap_or(ERR_BAD_CALL)
     }
@@ -3478,8 +3479,8 @@ mod image {
     /// (written later by drains, never by the sampler; each page checked
     /// writable as it is written).
     fn profile_start(op: u32, va: u32, len: u32, arg: u32) -> u32 {
-        let in_large = va >= layout::LARGE_BASE
-            && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_BASE + GAME_LARGE);
+        let in_large = va >= layout::LARGE_SECTIONS
+            && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_SECTIONS + GAME_LARGE);
         let Some(sink) = gprofile::Sink::new(va, len).filter(|_| in_large) else {
             return ERR_NOT_YOURS;
         };
@@ -3586,7 +3587,7 @@ mod image {
             s.game_large = AddressSpace::large(a.domain);
             s.game_large.set_pin_limit(GAME_LARGE);
             let large = Region {
-                start: layout::LARGE_BASE,
+                start: layout::LARGE_SECTIONS,
                 len: GAME_LARGE,
                 prot: Prot::RW,
                 backing: Backing::Zero,

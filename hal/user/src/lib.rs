@@ -145,6 +145,10 @@ pub const DMA_RING_BASE: u32 = 5;
 /// at offset 0) at the start and back at the end, so the board's state the
 /// game left is the OS's again. Its own page, after the device windows.
 pub const BOARD_VA: usize = GRANT_VA + 12 * 4096;
+/// The board page's word holding the large region's mapped length from
+/// [`LARGE_SECTIONS`] (the kernel sizes it by the memory free at the
+/// game's start, O4c-6), after the CPLD's table.
+pub const BOARD_LARGE_WORD: usize = 16;
 
 /// The top of a game's first thread's stack; thread `k`'s top is
 /// `STACKS_TOP - k * STACK_SPAN` (the kernel maps them; the user build of
@@ -445,9 +449,15 @@ impl RegisterBus for Window {
 /// Where Game Mode's large region starts in the game's process (G4,
 /// `rp_kernel_mm::layout::LARGE_BASE`; the kernel checks they agree).
 pub const LARGE_BASE: u32 = 0x7800_0000;
+/// The large region's first part: a game's image when it is linked there
+/// (`rp_kernel_mm::layout::LARGE_IMAGE_SPAN`; the port runner is, so its
+/// modules reach it with a plain branch).
+pub const LARGE_IMAGE_SPAN: u32 = 2 << 20;
+/// Where the kernel maps a game's sections (`layout::LARGE_SECTIONS`).
+pub const LARGE_SECTIONS: u32 = LARGE_BASE + LARGE_IMAGE_SPAN;
 
 /// The game's part of Game Mode's large region (G7): `len` bytes from
-/// [`LARGE_BASE`] the kernel mapped in 1 MiB sections, read and written a
+/// [`LARGE_SECTIONS`] the kernel mapped in 1 MiB sections, read and written a
 /// word at a time by offset. A word outside the mapped part faults (the
 /// kernel ends the game): nothing else can be reached through it.
 pub struct Large {
@@ -464,7 +474,7 @@ impl Large {
     /// The address of byte `offset` (for a DMA descriptor or a cache call).
     #[must_use]
     pub const fn addr(&self, offset: usize) -> u32 {
-        LARGE_BASE + offset as u32
+        LARGE_SECTIONS + offset as u32
     }
 
     fn at(&self, offset: usize) -> *mut u32 {
@@ -472,7 +482,7 @@ impl Large {
             offset.is_multiple_of(4) && offset < self.len,
             "outside the large region"
         );
-        (LARGE_BASE as usize + offset) as *mut u32
+        (LARGE_SECTIONS as usize + offset) as *mut u32
     }
 
     /// The word at `offset`.

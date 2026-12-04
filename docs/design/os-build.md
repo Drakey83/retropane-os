@@ -338,10 +338,44 @@ far together").
     table and `SYS_LOG` / the ring form; O4c-3 the HAL's `user` feature;
     O4c-4 `rp-image`'s and the board's user handouts; O4c-5 the kernel's
     grants for the runner (windows, clocks, channels, the CPLD's shadow
-    table copied in and out); O4c-6 the module pool at `LARGE_BASE` and
-    the runner's PE; O4c-7 the shell's load into kernel frames, the card
+    table copied in and out); O4c-6 the module pool in the large region
+    and the runner's PE; O4c-7 the shell's load into kernel frames, the card
     log held off, the 2700G set up again on resume; O4c-8 `emu-xash`
     under the OS.
+  - *Found building O4c-6 (2026-12-04): the runner sits in the large
+    region too.* The first link of the modules at the pool refused 35
+    calls in the server alone: a module calls the runner with a plain
+    branch (ADR-0039 rule 2), which reaches 32 MiB, and a game's image in
+    its slot (0x00011000) is 1.9 GB below the large region. What others
+    do: long-call veneers or a PLT (a load into the PC per call, which
+    the XScale's branch predictor can't follow: about 6-8 cycles, and the
+    renderer's GL calls cross tens of thousands of times a frame, about
+    2% of the 22 ms budget). **Ours:** a game image linked at the large
+    region's start (`user.x` with `__rp_image_base`, `LARGE_BASE`) is
+    loaded there unmoved, in pages with each page's rights, in the
+    region's first 2 MiB (`layout::LARGE_IMAGE_SPAN`); every game's
+    sections start past it (`LARGE_SECTIONS`). The modules then sit 6 to
+    22 MiB after the runner: every call one branch, as in the bare image.
+    `cargo xtask xash-os` builds the set (the kit's engine build,
+    16.1 MiB of modules) and the 534 KiB runner PE.
+  - *Found building O4c-6: memory.* The kit's runs peak at 33-35 MiB of
+    heap (`heap:` lines, card logs 0499-0510) beside 16.1 MiB of modules
+    and the runner's 4 MiB scratch. Under the OS that is about 56.6 MiB
+    with the runner, its stacks and the kernel's chain buffer, against
+    the 54.4 MiB free at a game's start (O4b's measurement: 58 MiB of OS
+    RAM, 3.6 MiB of it the compressed shell). Claude's call (the owner's
+    delegation 2026-11-30): never shrink the engine's tables to fit
+    (R277: they change the picture), but give the game what the OS
+    doesn't use. Two steps: (O4c-6b) the image area's tail (the OS image
+    ends 1.3 MiB into its 4 MiB) and the pool's length set by what is
+    free at the start, so the heap is the rest; (O4c-6c) design B's full
+    tier (G8): the compressed shell written to its swap file on the card
+    while the game runs, its 3.6 MiB freed. With both the heap gets about
+    38 MiB, against the kit's 36.8. *Built first (O4c-6a):* the
+    modules are linked against a bound, not a size (`OS_POOL_LEN`, the
+    pool to the 2700G's sections, 90 MiB); the runner takes whatever pool
+    the board's handout gives (the board page's `BOARD_LARGE_WORD`, which
+    the kernel fills in O4c-6b) and its heap is the rest.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

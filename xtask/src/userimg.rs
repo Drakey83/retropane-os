@@ -129,6 +129,15 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
 
 /// The PE file for the ELF `elf`.
 pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
+    package_at(elf, BASE)
+}
+
+/// [`package`] for a program linked at `base` (`user.x`'s
+/// `__rp_image_base`): the PE prefers that base.
+///
+/// # Errors
+/// As [`package`].
+pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
     let (entry, secs) = sections(elf)?;
     let want = [
         (".text", scn::CODE | scn::EXECUTE | scn::READ),
@@ -147,7 +156,7 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
         }
         let rva = s
             .addr
-            .checked_sub(BASE)
+            .checked_sub(base)
             .filter(|r| r.is_multiple_of(0x1000) && *r >= 0x1000)
             .ok_or_else(|| format!("{name} at {:#x}: not page-aligned past the base", s.addr))?;
         // Zeroed RAM (SHT_NOBITS, an app's state: emu-apps 2026-11-14)
@@ -205,11 +214,11 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     let mut len = 0;
     let mut i = 0;
     while i < fixups.len() {
-        let rva = fixups[i] - BASE;
+        let rva = fixups[i] - base;
         let page = rva & !0xFFF;
         let mut offsets = Vec::new();
-        while i < fixups.len() && (fixups[i] - BASE) & !0xFFF == page {
-            offsets.push(((fixups[i] - BASE) & 0xFFF) as u16);
+        while i < fixups.len() && (fixups[i] - base) & !0xFFF == page {
+            offsets.push(((fixups[i] - base) & 0xFFF) as u16);
             i += 1;
         }
         len += build::reloc_block(&mut rel[len..], page, &offsets).map_err(|e| e.name())?;
@@ -236,8 +245,8 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     }
     let header = Header {
         machine: MACHINE_ARM,
-        image_base: BASE,
-        entry: entry.checked_sub(BASE).ok_or("entry below the base")?,
+        image_base: base,
+        entry: entry.checked_sub(base).ok_or("entry below the base")?,
         dll: false,
         relocs: (!rel.is_empty()).then_some(Dir {
             rva: end,

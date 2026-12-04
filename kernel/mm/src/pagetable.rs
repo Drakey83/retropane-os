@@ -295,6 +295,25 @@ impl PageTables {
         }
     }
 
+    /// [`Self::translate`] with the bytes from `mva` to the end of what
+    /// maps it (its section, large page or page): physically contiguous
+    /// with the same attributes. A DMA chain's checks ask once a megabyte
+    /// of sections, not once a page (os-build.md O4c-5).
+    pub fn translate_run(&self, mem: &mut impl PhysMem, mva: u32) -> Option<(u32, Attrs, u32)> {
+        let unit = match arm::l1_decode(mem.l1()[(mva >> 20) as usize]) {
+            L1::Section { .. } => MIB,
+            L1::Coarse { table_phys, .. } => {
+                match arm::l2_decode(mem.l2(table_phys)[((mva >> 12) & 0xFF) as usize]) {
+                    L2::Large { .. } => LARGE,
+                    _ => PAGE,
+                }
+            }
+            L1::Fault | L1::Fine => return None,
+        };
+        let (pa, attrs) = self.translate(mem, mva)?;
+        Some((pa, attrs, unit - (mva & (unit - 1))))
+    }
+
     /// Changes the permissions of every page mapped in `mva..mva + len`.
     /// Physical pages and cache policy stay as they are (a device window
     /// must never become cacheable). Returns how many entries changed.

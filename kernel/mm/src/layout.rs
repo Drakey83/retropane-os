@@ -58,6 +58,14 @@ pub const SHARED_END: u32 = LARGE_BASE;
 pub const LARGE_BASE: u32 = 0x7800_0000;
 /// End of the large-allocation region.
 pub const LARGE_END: u32 = KERNEL_BASE;
+/// The large region's first 2 MiB: the image of a game linked there
+/// (os-build.md O4c-6), in pages with each page's rights, so the modules
+/// placed after it reach it with a plain branch (ADR-0039 rule 2: a
+/// branch reaches 32 MiB; a game's slot is 1.9 GB below the region).
+pub const LARGE_IMAGE_SPAN: u32 = 2 << 20;
+/// Where a game's sections start in the large region: past the image's
+/// span, whether or not the game's image is there.
+pub const LARGE_SECTIONS: u32 = LARGE_BASE + LARGE_IMAGE_SPAN;
 /// Base of the kernel's range (up to [`NATIVE_BASE`]).
 pub const KERNEL_BASE: u32 = 0x8000_0000;
 /// Base of the native processes' slots.
@@ -156,6 +164,7 @@ mod tests {
         // aligned, user space, no process slot, after the shared area.
         const { assert!(LARGE_END - LARGE_BASE >= 64 << 20) };
         assert_eq!(LARGE_BASE % (1 << 20), 0);
+        assert_eq!(LARGE_SECTIONS % (1 << 20), 0);
         assert_eq!((SHARED_END, LARGE_END), (LARGE_BASE, KERNEL_BASE));
         for mva in [LARGE_BASE, LARGE_END - 1] {
             assert!(is_user(mva) && slot_of(mva).is_none());

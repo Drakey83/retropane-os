@@ -321,7 +321,7 @@ X51v (R366, a WM step for the owner's go). Waits on K2 for the real hosts;
 the protocol and the watchdog are built and tested against stand-in hosts
 in the emulator first.
 
-**As built (protocol, 2026-11-23):** `services/mode` (`rp-mode`, pure
+**As built (protocol, 2026-11-23):** `services/mode`, moved to `kernel/mode` with O4c (the kernel runs the manager) (`rp-mode`, pure
 logic, host tests against stand-ins). Rule 0: Windows Mobile's GAPI
 (`GXOpenDisplay`, `GXOpenInput`) gives a game the frame buffer and the
 hardware keys with no revoke, so a crashed game leaves them as it left

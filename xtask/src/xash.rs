@@ -1071,6 +1071,40 @@ fn inner_asm(libs: &[(&str, String, Vec<String>)]) -> String {
     s
 }
 
+/// The runner's user build as linked (`target/.../release/`).
+pub const OS_RUNNER_ELF: &str = "rp-port-runner-os";
+/// The runner as Game Mode's game: the PE the shell reads from the card.
+pub const OS_RUNNER_PE: &str = "rp-runner.pe";
+
+/// The runner's user build as the PE the kernel loads. The modules call
+/// into it with plain branches (ADR-0039 rule 2), which reach 32 MiB, so
+/// it is linked at the start of Game Mode's large region, before the
+/// pool, and loaded there unmoved (`layout::LARGE_IMAGE_SPAN`); a link
+/// anywhere else, or one past that span, is refused here.
+///
+/// # Errors
+/// Not a user image linked there; too big; what packaging refuses.
+pub fn os_runner_pe(elf: &[u8]) -> Result<Vec<u8>, String> {
+    use rp_kernel_mm::layout::{LARGE_BASE, LARGE_IMAGE_SPAN};
+    let pe = crate::userimg::package_at(elf, LARGE_BASE)?;
+    let img =
+        rp_kernel_pe::Image::parse(&pe).map_err(|_| "the runner's PE doesn't parse".to_string())?;
+    if img.image_base != LARGE_BASE {
+        return Err(format!(
+            "the runner's PE prefers 0x{:08X}, not 0x{LARGE_BASE:08X}: its modules couldn't reach it",
+            img.image_base
+        ));
+    }
+    if img.pages() * 4096 > LARGE_IMAGE_SPAN {
+        return Err(format!(
+            "the runner takes {} pages: past the {} KiB its span in the large region holds",
+            img.pages(),
+            LARGE_IMAGE_SPAN / 1024
+        ));
+    }
+    Ok(pe)
+}
+
 /// The port's modules, built.
 pub struct Set {
     /// Each module's file name and bytes, in the order they are placed.
@@ -1102,11 +1136,19 @@ pub fn modules(
         .and_then(|v| v.parse::<u8>().ok())
         .filter(|m| *m <= 2)
         .unwrap_or(0);
-    modules_as(root, arithmetic, build_runner, low_memory)
+    modules_as(
+        root,
+        arithmetic,
+        build_runner,
+        low_memory,
+        module::Pool::BARE,
+    )
 }
 
 /// [`modules`] with the engine's low-memory build given (0: the port's
-/// own build; 1 or 2: an experiment's), whatever the environment says.
+/// own build; 1 or 2: an experiment's), whatever the environment says,
+/// for the runner whose pool is `pool` (the bare test image's, or Game
+/// Mode's game's under the OS: written to `xash-modules-os`).
 ///
 /// # Errors
 /// As [`modules`].
@@ -1115,6 +1157,7 @@ pub fn modules_as(
     arithmetic: &[PathBuf],
     build_runner: &dyn Fn(&Path) -> Result<PathBuf, String>,
     low_memory: u8,
+    pool: module::Pool,
 ) -> Result<Set, String> {
     for (dir, commit, patch) in SOURCES {
         prepare(root, dir, commit, patch)?;
@@ -1122,7 +1165,11 @@ pub fn modules_as(
     let (tc, libc) = cc::ready(root)?;
     cc::program(root, &tc, &libc, "rpcxx", &root.join("ports/libc"))?;
     let out = root.join("target").join("xash-eval");
-    let dir = root.join("target").join("xash-modules");
+    let dir = root.join("target").join(if pool == module::Pool::OS {
+        "xash-modules-os"
+    } else {
+        "xash-modules"
+    });
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if low_memory != 0 {
@@ -1187,10 +1234,10 @@ pub fn modules_as(
     module::runner_table(&tc, &libc.lib_dir, &all)?;
     let runner = module::runner_symbols(&tc, &build_runner(&libc.lib_dir)?)?;
     let identity = rp_port::module::runner_identity(&module::runner_table_bytes(&all, &runner)?);
-    let mut base = module::POOL;
+    let mut base = pool.base;
     let mut linked = Vec::new();
     for (spec, wanted) in specs.iter().zip(&wanted) {
-        let l = module::link(&tc, spec, &dir, base, wanted, &runner)?;
+        let l = module::link(&tc, spec, &dir, base, pool, wanted, &runner)?;
         base = module::next_base(l.end);
         linked.push(l);
     }
@@ -1218,11 +1265,18 @@ pub fn modules_as(
         ));
         set.files.push((name, file));
     }
+    // Game Mode's pool is a bound: the kernel maps what its free memory
+    // allows at the game's start, and the heap is the rest of that.
+    let heap = if pool == module::Pool::OS {
+        "at most"
+    } else {
+        "and"
+    };
     set.lines.push(format!(
-        "the set ends at 0x{set_end:08X}: {} KiB of the pool's {} are the modules', {} KiB are left for the game's heap",
-        kib(set_end - module::POOL),
-        kib(module::POOL_END - module::POOL),
-        kib(module::POOL_END - set_end)
+        "the set ends at 0x{set_end:08X}: {} KiB of the pool's {} are the modules', {heap} {} KiB are left for the game's heap",
+        kib(set_end - pool.base),
+        kib(pool.len),
+        kib(pool.end() - set_end)
     ));
     Ok(set)
 }

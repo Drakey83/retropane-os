@@ -802,11 +802,15 @@ mod image {
     /// byte sent down it is 87 us of waiting once its buffer is full, in
     /// the middle of the frame being timed.
     fn say(bytes: &[u8]) {
-        if devices::loader_present() {
+        // Under the OS the run log is always the kernel's: no serial line.
+        if cfg!(feature = "os") || devices::loader_present() {
             devices::log_write(bytes);
             return;
         }
+        #[cfg(not(feature = "os"))]
         let mut uart = PxaUart::new(rt::emergency_uart());
+        #[cfg(feature = "os")]
+        let mut uart = PxaUart::new(rt::take_ffuart().expect("not reached under the OS"));
         for &b in bytes {
             if b == b'\n' {
                 uart.write_byte(b'\r');
@@ -2029,10 +2033,17 @@ mod image {
         let Some(pool) = devices::take_port_pool() else {
             rp_image::fail("the RAM pool was taken twice")
         };
-        if pool.as_ptr().addr() != module::POOL as usize || pool.len() != module::POOL_LEN as usize
-        {
+        // The bare pool is fixed; Game Mode's is what the kernel mapped (at
+        // most the bound the modules were checked against).
+        let sized = if cfg!(feature = "os") {
+            pool.len() <= module::POOL_LEN as usize
+        } else {
+            pool.len() == module::POOL_LEN as usize
+        };
+        if pool.as_ptr().addr() != module::POOL as usize || !sized {
             rp_image::fail("the RAM pool is not where modules are built for");
         }
+        let pool_end = module::POOL + pool.len() as u32;
         let table = rp_hal_cabi::runner_table();
         let identity = module::runner_identity(table);
         let _ = writeln!(
@@ -2187,7 +2198,7 @@ mod image {
             uart,
             "runner: modules to 0x{:08X}, the C heap is the {} KiB after",
             header.set_end,
-            (module::POOL + module::POOL_LEN - header.set_end) / 1024
+            (pool_end - header.set_end) / 1024
         );
 
         // Made straight into its slot: the file table is several KiB, and

@@ -265,7 +265,7 @@ impl Probe {
     /// One probed frame: the CPU pass, then the phase's DMA pass, each
     /// rendered and its picture hashed. The DMA pass's picture stays on
     /// the screen.
-    pub fn frame(
+    pub(super) fn frame(
         &mut self,
         o: &mut Open,
         regs: &mut Mmio,

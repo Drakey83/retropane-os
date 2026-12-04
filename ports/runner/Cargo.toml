@@ -12,6 +12,15 @@ publish.workspace = true
 # the table of what the modules import (xtask/src/module.rs): the everyday
 # builds (`cross`, `ci`) need no C compiler.
 c = []
+# Game Mode's game under the OS (os-build.md O4c-6): the HAL's and the
+# board's `user` builds, linked as a user image (hal/user/user.x) that
+# `cargo xtask` packages as a PE, its modules in the large region.
+os = [
+    "rp-image/user",
+    "rp-hal-pxa27x/user",
+    "rp-hal-x51v/user",
+    "rp-port/os",
+]
 
 [[bin]]
 name = "rp-port-runner"

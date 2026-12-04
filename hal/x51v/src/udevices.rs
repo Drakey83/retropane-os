@@ -17,9 +17,9 @@ use crate::{MBX_REG_OFFSET, MBX_REG_SIZE, MBX_VRAM_SIZE};
 
 /// The CPLD's shadow table's size in words (`rp_drv_cpld::handover::WORDS`).
 pub const CPLD_TABLE_WORDS: usize = 10;
-/// The scratch RAM: the large region's first 4 MiB (the bare image's
-/// `SCRATCH_BASE`).
-pub const SCRATCH_BASE: usize = sys::LARGE_BASE as usize;
+/// The scratch RAM: the large region's sections' first 4 MiB (the bare
+/// image's `SCRATCH_BASE`), after the runner's own image.
+pub const SCRATCH_BASE: usize = sys::LARGE_SECTIONS as usize;
 /// The scratch's size.
 pub const SCRATCH_SIZE: usize = 4 * 1024 * 1024;
 /// The module pool: after the scratch (the modules are linked for it).
@@ -148,10 +148,13 @@ impl core::fmt::Write for RunLog {
     }
 }
 
-/// The loader isn't there: the kernel started the game.
+/// Whether a run log is open, as the loader's is when it starts a bare
+/// image: always, here (the kernel's, `SYS_LOG`), so a program's lines
+/// and its crash box's hold go where they go under the loader, never to a
+/// serial line the game has no grant for.
 #[must_use]
 pub fn loader_present() -> bool {
-    false
+    true
 }
 
 /// What's left of a line, then the game's clean end (`SYS_EXIT 0`).

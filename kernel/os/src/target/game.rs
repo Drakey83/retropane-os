@@ -141,6 +141,11 @@ struct Loaded {
     pages: [u32; IMAGE_PAGES],
     prot: [u8; IMAGE_PAGES],
     n: usize,
+    /// It runs at `layout::LARGE_BASE` (linked there: the port runner,
+    /// whose modules reach it with a plain branch, ADR-0039 rule 2), not
+    /// at [`LOAD_BASE`] in the game's slot. A flag, not the address: an
+    /// all-zero record stays zeroed RAM, not 5 KB of the OS image's file.
+    in_large: bool,
 }
 
 /// A page's rights as a byte: 0 none (not mapped), else 1 | exec 2 | write
@@ -227,6 +232,7 @@ static LOADED: Global<Loaded> = Global::new(Loaded {
     pages: [0; IMAGE_PAGES],
     prot: [0; IMAGE_PAGES],
     n: 0,
+    in_large: false,
 });
 static ZPOOL: Global<ZPool> = Global::new(ZPool::new());
 /// The compressor's buffers and a page: the freeze's, and the VM's (one at
@@ -643,7 +649,18 @@ fn load_image(file: &[u8]) -> Result<u32, &'static str> {
             .ok_or("the image's relocations are outside it")?
     };
     let relocs = Relocations::new(rel).map_err(|_| "the image's relocations are damaged")?;
-    let delta = LOAD_BASE.wrapping_sub(pe.image_base);
+    // An image linked at the large region's start runs there, unmoved
+    // (its span holds it); every other in the slot.
+    let at = if pe.image_base == layout::LARGE_BASE {
+        if pe.pages() > layout::LARGE_IMAGE_SPAN / 4096 {
+            return Err("image refused (past its span in the large region)");
+        }
+        layout::LARGE_BASE
+    } else {
+        LOAD_BASE
+    };
+    LOADED.with(|l| l.in_large = at == layout::LARGE_BASE);
+    let delta = at.wrapping_sub(pe.image_base);
     let read = |off: u32, buf: &mut [u8]| -> Result<(), ()> {
         let end = (off as usize).checked_add(buf.len()).ok_or(())?;
         buf.copy_from_slice(file.get(off as usize..end).ok_or(())?);
@@ -671,7 +688,7 @@ fn load_image(file: &[u8]) -> Result<u32, &'static str> {
             Ok::<(), &'static str>(())
         })?;
     }
-    Ok(LOAD_BASE + pe.entry)
+    Ok(at + pe.entry)
 }
 
 /// The image's frames back.
@@ -692,10 +709,13 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
     let sections = with_vm(|vm, r| -> Result<u32, &'static str> {
         let slot = layout::FIRST_NATIVE_SLOT;
         let a = r.domains.activate(slot);
+        r.large = AddressSpace::large(a.domain);
+        r.large.set_pin_limit(large);
         {
             r.space
                 .reset_process(&mut vm.region_pages(), slot, a.domain);
             let base = layout::slot_base(slot);
+            let in_large = vm.cache.in_large;
             for page in 0..vm.cache.n {
                 let q = vm.cache.prot[page];
                 if q == 0 {
@@ -709,21 +729,23 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
                 } else {
                     Prot::R
                 };
-                r.space
-                    .map(
-                        &mut rp,
-                        Region {
-                            start: base + LOAD_BASE + page as u32 * 4096,
-                            len: 4096,
-                            prot,
-                            backing: Backing::File {
-                                object: GAME_OBJECT,
-                                offset: page as u32 * 4096,
-                                shared: q & 8 != 0,
-                            },
-                        },
-                    )
-                    .map_err(|e| e.name())?;
+                let region = |start| Region {
+                    start,
+                    len: 4096,
+                    prot,
+                    backing: Backing::File {
+                        object: GAME_OBJECT,
+                        offset: page as u32 * 4096,
+                        shared: q & 8 != 0,
+                    },
+                };
+                let at = page as u32 * 4096;
+                if in_large {
+                    r.large.map(&mut rp, region(layout::LARGE_BASE + at))
+                } else {
+                    r.space.map(&mut rp, region(base + LOAD_BASE + at))
+                }
+                .map_err(|e| e.name())?;
             }
             let mut rp = vm.region_pages();
             r.space
@@ -755,14 +777,12 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
             }
         }
         r.slot = slot;
-        r.large = AddressSpace::large(a.domain);
-        r.large.set_pin_limit(large);
         r.large_len = large;
         let sections = vm
             .map_sections(
                 &mut r.large,
                 Region {
-                    start: layout::LARGE_BASE,
+                    start: layout::LARGE_SECTIONS,
                     len: large,
                     prot: Prot::RW,
                     backing: Backing::Zero,
@@ -1178,7 +1198,7 @@ fn game_large_cache(on: u32) -> u32 {
     };
     with_vm(|vm, r| {
         vm.tables
-            .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_BASE, r.large_len, cache)
+            .set_sections_cache(vm.mem, vm.mmu, layout::LARGE_SECTIONS, r.large_len, cache)
     })
     .unwrap_or(ERR_BAD_CALL)
 }
@@ -1208,8 +1228,8 @@ fn game_profile(op: u32, va: u32, len: u32, arg: u32) -> u32 {
 
 fn profile_start(op: u32, va: u32, len: u32, arg: u32) -> u32 {
     let large = RUN.with(|r| r.large_len);
-    let in_large = va >= layout::LARGE_BASE
-        && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_BASE + large);
+    let in_large = va >= layout::LARGE_SECTIONS
+        && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_SECTIONS + large);
     let Some(sink) = gprofile::Sink::new(va, len).filter(|_| in_large) else {
         return ERR_NOT_YOURS;
     };
@@ -1334,7 +1354,9 @@ fn take_back() {
     }
     with_vm(|vm, r| {
         let len = r.large_len;
-        let _ = vm.unmap(&mut r.large, layout::LARGE_BASE, len);
+        // The image's pages there too, if it ran there (nothing else is).
+        let _ = vm.unmap(&mut r.large, layout::LARGE_BASE, layout::LARGE_IMAGE_SPAN);
+        let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS, len);
         r.large = AddressSpace::large(domains::PARKED);
         let slot = core::mem::replace(&mut r.slot, 0);
         let base = layout::slot_base(slot);

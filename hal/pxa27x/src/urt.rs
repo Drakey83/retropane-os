@@ -576,6 +576,10 @@ static SAMPLES: Global<Option<&'static mut [u8]>> = Global::new(None);
 /// Samples the kernel wrote at the last stop or drain.
 static TAKEN_SAMPLES: Shared = Shared::new(0);
 
+/// Bytes a sample takes: the PC, then its caller (`SYS_PROFILE`'s form,
+/// the bare sampler's).
+pub const SAMPLE_BYTES: usize = 8;
+
 fn profile(op: u32, buf: &'static mut [u8], arg: u32) {
     let (at, len) = (buf.as_ptr() as u32, buf.len() as u32);
     if !sys::is_err(sys::profile(op, at, len, arg)) {

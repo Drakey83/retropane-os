@@ -213,14 +213,21 @@ pub fn translate_bulk(
             return Err(DmaError::TooLong);
         }
     }
-    for (k, d) in out[..n].iter_mut().enumerate() {
+    link(&mut out[..n], out_phys);
+    Ok(n)
+}
+
+/// Links `out` in order from physical `out_phys` (16 bytes a descriptor),
+/// the last marked [`STOP`]: both chain forms' one linker.
+fn link(out: &mut [HwDesc], out_phys: u32) {
+    let n = out.len();
+    for (k, d) in out.iter_mut().enumerate() {
         d[0] = if k + 1 == n {
             STOP
         } else {
             out_phys + 16 * (k as u32 + 1)
         };
     }
-    Ok(n)
 }
 
 /// One side of a descriptor: where it starts and whether it moves.
@@ -279,13 +286,7 @@ pub fn translate(
             n += 1;
         })?;
     }
-    for (k, d) in out[..n].iter_mut().enumerate() {
-        d[0] = if k + 1 == n {
-            STOP
-        } else {
-            out_phys + 16 * (k as u32 + 1)
-        };
-    }
+    link(&mut out[..n], out_phys);
     Ok(n)
 }
 

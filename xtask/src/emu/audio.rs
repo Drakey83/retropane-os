@@ -1260,8 +1260,12 @@ pub(crate) fn guest_hold(
     what: &str,
 ) -> Result<(), String> {
     let mut clock = GuestClock::start(mon, what)?;
+    // A tenth of the hold, 5 to 100 ms: a read costs about a millisecond
+    // now (screen.rs, the query drain), so a 150 ms tap overshoots by
+    // 15 ms at most, never into the shell's tap-and-hold.
+    let step = u64::from(ms / 10).clamp(5, 100);
     while clock.ms()? < u64::from(ms) {
-        poll_pause(Duration::from_millis(100));
+        poll_pause(Duration::from_millis(step));
     }
     Ok(())
 }

@@ -137,8 +137,10 @@ pub fn beacon(a: u16, b: u16) {
 
 /// The CPLD's shared shadow table in RAM (`rp_drv_cpld::handover`):
 /// Windows Mobile's at HaRET's hand-off, RetroPane's from the first program
-/// that adopts it, shared by the loader and every image it starts.
-const CPLD_TABLE: usize = 0xA800_1320;
+/// that adopts it, shared by the loader and every image it starts. Public
+/// for the OS's kernel, which copies it into Game Mode's board page and
+/// back (os-build.md O4c-5).
+pub const CPLD_TABLE: usize = 0xA800_1320;
 /// The table's size in words (`rp_drv_cpld::handover::WORDS`).
 pub const CPLD_TABLE_WORDS: usize = 10;
 
@@ -430,6 +432,34 @@ pub fn take_image_area() -> Option<&'static mut [u8]> {
     // no code or data of the caller (checked above: it runs elsewhere), and
     // the flag makes this the only slice.
     Some(unsafe { core::slice::from_raw_parts_mut(IMAGE_BASE as *mut u8, IMAGE_MAX) })
+}
+
+static mut IMAGE_TAIL_TAKEN: bool = false;
+
+/// The image area's whole megabytes past the running image's end, once:
+/// `(phys, len)`, `len` 0 when none is left. For the OS's kernel, which
+/// runs from the area: nothing else uses the rest until the image returns
+/// to the loader (which loads the next image over the whole area), so
+/// Game Mode lends it to a game as sections (os-build.md O4c-6b: the OS's
+/// image ends about 1.3 MiB into the area's 4 MiB). `None` for an image
+/// not running from the area, or the second time.
+pub fn take_image_tail() -> Option<(u32, u32)> {
+    unsafe extern "C" {
+        static __abt_stack_top: [u8; 0];
+    }
+    let here = take_image_tail as *const () as usize;
+    if !(IMAGE_BASE..IMAGE_BASE + IMAGE_MAX).contains(&here) {
+        return None;
+    }
+    // SAFETY: single core; the kernel asks once, before any game runs.
+    let taken = unsafe { core::ptr::addr_of_mut!(IMAGE_TAIL_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    // The image's last byte: its abort stack's top (boot/link.x).
+    let end = core::ptr::addr_of!(__abt_stack_top) as usize;
+    let start = end.next_multiple_of(1 << 20);
+    Some((start as u32, LOADER_BASE.saturating_sub(start) as u32))
 }
 
 /// The run log (ADR-0012): what an image started by the loader printed,

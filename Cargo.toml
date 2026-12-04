@@ -91,7 +91,7 @@ members = [
     "boot/quantum",
     "services/display-host",
     "ports/game-probe",
-    "services/mode",
+    "kernel/mode",
     "services/graphics",
     "services/audio",
     "services/audio-s1",

@@ -268,6 +268,10 @@ commands:
             files linked at their addresses against the module runner
             (ports/runner), which is built to keep exactly the names
             they import; sizes and counts (xtask/src/module.rs)
+  xash-os   the same modules for Half-Life under the OS (os-build.md
+            O4c-6): linked for Game Mode's pool against the runner's
+            user build, and the runner packaged as the PE the shell
+            starts (target/xash-modules-os)
   emu-xash  those modules on a card in the emulator under the runner (a
             test image): the engine must say its own start-up lines and
             stop with its own message (the card has no game files);
@@ -513,6 +517,7 @@ fn main() -> ExitCode {
         | "emu-chello"
         | "xash-eval"
         | "xash-modules"
+        | "xash-os"
         | "xash-kit"
         | "emu-xash-kit"
         | "xash-profile"
@@ -1045,6 +1050,7 @@ fn run_step(step: &str) -> Result {
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
         "xash-modules" => xash_modules().map(|_| ()),
+        "xash-os" => xash_os().map(|_| ()),
         "emu-xash" => emu_xash(),
         "xash-kit" => xash_kit().map(|_| ()),
         "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
@@ -1781,6 +1787,65 @@ fn build_runner(libs: &Path) -> Result<PathBuf> {
     Ok(arm_release(&workspace_root()).join("rp-port-runner"))
 }
 
+/// The runner as Game Mode's game under the OS (os-build.md O4c-6): the
+/// HAL's `user` build, linked as a user image; kept beside the bare one
+/// (`rp-port-runner-os`), since the two builds share the binary's name.
+fn build_runner_os(libs: &Path) -> Result<PathBuf> {
+    let mut env = Command::new("");
+    env.env("RP_C_LIBS", libs);
+    cargo_with(
+        &mut env,
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-port-runner",
+            "--features",
+            "c,os",
+        ],
+    )?;
+    let release = arm_release(&workspace_root());
+    let os = release.join(xash::OS_RUNNER_ELF);
+    std::fs::copy(release.join("rp-port-runner"), &os)
+        .map_err(|e| format!("{}: {e}", os.display()))?;
+    Ok(os)
+}
+
+/// `cargo xtask xash-os`: Half-Life under the OS (os-build.md O4c-6): the
+/// modules linked for Game Mode's pool against the runner's user build,
+/// and the runner packaged as the PE the shell starts.
+fn xash_os() -> Result<xash::Set> {
+    let root = workspace_root();
+    // The kit's engine build, the one played on the X51v.
+    let mut set = xash::modules_as(
+        &root,
+        &arithmetic()?,
+        &build_runner_os,
+        xashkit::LOW_MEMORY,
+        module::Pool::OS,
+    )?;
+    let elf = arm_release(&root).join(xash::OS_RUNNER_ELF);
+    let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+    let pe = xash::os_runner_pe(&bytes)?;
+    let dir = root.join("target").join("xash-modules-os");
+    let path = dir.join(xash::OS_RUNNER_PE);
+    std::fs::write(&path, &pe).map_err(|e| format!("{}: {e}", path.display()))?;
+    set.lines.push(format!(
+        "{}: {} KiB, the runner as Game Mode's game",
+        xash::OS_RUNNER_PE,
+        pe.len().div_ceil(1024)
+    ));
+    for line in &set.lines {
+        eprintln!("    {line}");
+    }
+    eprintln!("    written to {}", dir.display());
+    Ok(set)
+}
+
 /// `cargo xtask xash-modules`: the Half-Life port's three modules and the
 /// runner they are linked against (ADR-0039), with what the build found.
 fn xash_modules() -> Result<xash::Set> {
@@ -1844,7 +1909,13 @@ fn hl_files() -> Result<PathBuf> {
 fn xash_kit() -> Result<xashkit::Kit> {
     let root = workspace_root();
     let game = hl_files()?;
-    let set = xash::modules_as(&root, &arithmetic()?, &build_runner, xashkit::LOW_MEMORY)?;
+    let set = xash::modules_as(
+        &root,
+        &arithmetic()?,
+        &build_runner,
+        xashkit::LOW_MEMORY,
+        module::Pool::BARE,
+    )?;
     for line in &set.lines {
         eprintln!("    {line}");
     }

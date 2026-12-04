@@ -3,7 +3,7 @@
 //! Mode's processes are frozen, and it checks each thing the kernel gives a
 //! game in place of what the bare test image did privileged:
 //!
-//! 1. **The large region:** 4 MiB at `LARGE_BASE` in sections, each
+//! 1. **The large region:** 4 MiB at `LARGE_SECTIONS` in sections, each
 //!    megabyte written and read back.
 //! 2. **The clock:** the OS timer's counter through its read-only window.
 //! 3. **Cache calls:** 256 write-buffer drains timed (the system call's

@@ -714,10 +714,17 @@ pub const BUDGETS: &[Budget] = &[
     // way in and out, the 5 s watchdog); 1,116,788 B measured (+75.2 KB). Shrunk
     // before measuring: the image's page rights as a byte each and the
     // copy page out of the kernel's record (12 KB of loaded `.data` moved
-    // to `.bss`).
+    // to `.bss`). 1092 KiB on 2026-12-04 (Claude's call, the owner's
+    // delegation 2026-11-30): O4c's kernel side so far: a DMA chain's
+    // memory asked once a contiguous run, not once a page (`GameMemory::
+    // span`), and a game image linked at the large region mapped there
+    // (os-build.md O4c-6: the runner's modules reach it with a plain
+    // branch); 1,117,380 B measured (+592 B). Found on the way: a field
+    // with a non-zero start value moved the 5 KB loaded-image record from
+    // `.bss` into the file (kept zero: a flag, not an address).
     Budget {
         image: "rp-today",
-        max_load: 1091 * 1024,
+        max_load: 1092 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

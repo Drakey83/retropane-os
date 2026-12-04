@@ -35,10 +35,34 @@ use rp_port::module::{self as format, EXPORT, HEADER, Header, Names};
 
 use crate::cc::{self, Job, Toolchain};
 
-/// Where modules are placed from: the RAM pool's first byte.
-pub const POOL: u32 = format::POOL;
-/// The pool's end.
-pub const POOL_END: u32 = POOL + format::POOL_LEN;
+/// The RAM a module set is placed in: where its runner loads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pool {
+    /// Its first byte: the first module's header.
+    pub base: u32,
+    /// Its length in bytes: the modules, then the game's heap.
+    pub len: u32,
+}
+
+impl Pool {
+    /// The bare test image's pool (the loader starts the runner).
+    pub const BARE: Self = Self {
+        base: format::BARE_POOL,
+        len: format::BARE_POOL_LEN,
+    };
+    /// Game Mode's game under the OS (os-build.md O4c-6): the runner's
+    /// large region past its scratch.
+    pub const OS: Self = Self {
+        base: format::OS_POOL,
+        len: format::OS_POOL_LEN,
+    };
+
+    /// Its end (one past the last byte).
+    #[must_use]
+    pub const fn end(self) -> u32 {
+        self.base + self.len
+    }
+}
 /// A module's file name on the card and in flash: `<name>.rpm`.
 pub const EXTENSION: &str = "rpm";
 /// The table of the runner's exported addresses, as the runner's own
@@ -354,7 +378,8 @@ pub fn imports(tc: &Toolchain, spec: &Spec, dir: &Path) -> Result<Vec<String>, S
         ));
     }
     let elf = dir.join(format!("{}-trial.elf", spec.name));
-    let mut cmd = linker(tc, spec, dir, POOL, &elf)?;
+    // A trial: any base finds the same undefined names.
+    let mut cmd = linker(tc, spec, dir, Pool::BARE.base, &elf)?;
     let out = cmd
         .arg("--warn-unresolved-symbols")
         .output()
@@ -450,6 +475,7 @@ pub fn link(
     spec: &Spec,
     dir: &Path,
     base: u32,
+    pool: Pool,
     wanted: &[String],
     runner: &BTreeMap<String, u32>,
 ) -> Result<Linked, String> {
@@ -501,10 +527,12 @@ pub fn link(
     let end = *symbols
         .get("__rp_mem_end")
         .ok_or_else(|| format!("module {}: the link has no __rp_mem_end", spec.name))?;
-    if end > POOL_END {
+    if base < pool.base || end > pool.end() {
         return Err(format!(
-            "module {}: ends at 0x{end:08X}, past the RAM pool's end 0x{POOL_END:08X}",
-            spec.name
+            "module {}: 0x{base:08X}..0x{end:08X} is not inside the RAM pool 0x{:08X}..0x{:08X}",
+            spec.name,
+            pool.base,
+            pool.end()
         ));
     }
     Ok(Linked {
@@ -616,6 +644,21 @@ fn seal_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O4c-6's guard: under the OS the pool starts past the runner's image
+    /// span and the 4 MiB scratch (the board's `PORT_POOL_BASE`), and the
+    /// kit's 16 MiB of modules end within a branch of the runner at the
+    /// region's start (ADR-0039 rule 2; the link fails on a veneer anyway).
+    #[test]
+    fn the_os_pool_follows_the_scratch_within_a_branch_of_the_runner() {
+        use rp_kernel_mm::layout::{LARGE_BASE, LARGE_SECTIONS};
+        assert_eq!(Pool::OS.base, LARGE_SECTIONS + (4 << 20));
+        const { assert!(Pool::OS.base + (16 << 20) - LARGE_BASE < 32 << 20) };
+        assert!(Pool::OS.end() <= rp_kernel_mm::layout::LARGE_END);
+        // Below the 2700G's sections (`rp_hal_user::grants::VRAM_VA`).
+        assert_eq!(Pool::OS.end(), 0x7E00_0000);
+        assert_eq!(Pool::BARE.base, 0xA8C0_0000);
+    }
 
     #[test]
     fn the_symbol_tool_s_lines_are_read() {

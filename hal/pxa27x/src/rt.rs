@@ -818,6 +818,24 @@ pub fn take_dma(ch: u32) -> Option<crate::dma::Dma> {
     Some(crate::dma::Dma::new(ch))
 }
 
+/// A second handle to DMA channel `ch`, whether or not it was taken: for
+/// the OS's kernel lending a channel to Game Mode's game while the
+/// channel's owner (the shell) is frozen (os-build.md O4c-5). The handle
+/// shares the channel's descriptor slots (this image's zeroed RAM, never
+/// the frozen RAM). `None` for a channel `crate::dma_map` doesn't list.
+///
+/// # Safety
+/// The channel's owner must not use it for the handle's whole life: its
+/// transfers stopped before the lend, and the handle halted and dropped
+/// before the owner runs again.
+pub unsafe fn lend_dma(ch: u32) -> Option<crate::dma::Dma> {
+    if crate::dma_map::descriptors(ch) == 0 {
+        return None;
+    }
+    enable_clock(CKEN_DMA);
+    Some(crate::dma::Dma::new(ch))
+}
+
 /// CKEN bit for PWM0 (and PWM2).
 pub const CKEN_PWM0: u32 = 0;
 

@@ -1139,7 +1139,6 @@ mod game {
         Err("the on-chip SRAM is the kernel's in Game Mode")
     }
     /// Nothing was put there.
-    #[must_use]
     pub fn hot_code_off_sram() -> bool {
         false
     }

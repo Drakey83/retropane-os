@@ -2475,21 +2475,21 @@ pub const MUTANTS: &[Mutant] = &[
     },
     Mutant {
         name: "mode: the watchdog asks a millisecond late",
-        file: "services/mode/src/lib.rs",
+        file: "kernel/mode/src/lib.rs",
         from: "if !*asking && now.wrapping_sub(*last) >= *deadline {",
         to: "if !*asking && now.wrapping_sub(*last) > *deadline {",
         check: Check::Host(&["-p", "rp-mode", "the_watchdog_asks_once"]),
     },
     Mutant {
         name: "mode: a host acts on a superseded grant",
-        file: "services/mode/src/lib.rs",
+        file: "kernel/mode/src/lib.rs",
         from: "(Some(h), Some(t)) => h == t && h.slot == slot,",
         to: "(Some(h), Some(_)) => h.slot == slot,",
         check: Check::Host(&["-p", "rp-mode", "grants_alone"]),
     },
     Mutant {
         name: "mode: the way out leaves the game's slot running",
-        file: "services/mode/src/lib.rs",
+        file: "kernel/mode/src/lib.rs",
         from: "        steps.end(slot);
 ",
         to: "",

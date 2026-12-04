@@ -20,7 +20,7 @@ rp-hal-user = { path = "../../hal/user" }
 rp-kernel-gamemode = { path = "../gamemode" }
 rp-kernel-pe = { path = "../pe" }
 rp-kernel-sched = { path = "../sched" }
-rp-mode = { path = "../../services/mode" }
+rp-mode = { path = "../mode" }
 
 [lints]
 workspace = true

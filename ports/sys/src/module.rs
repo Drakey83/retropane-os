@@ -32,14 +32,37 @@ pub const VERSION: u32 = 1;
 /// The header's size in bytes. The file's first byte is the header's, and
 /// the header is loaded with the rest: a loaded module is its own record.
 pub const HEADER: usize = 72;
-/// Where modules are placed: the X51v's port pool
+/// Where modules are placed in the bare test image: the X51v's port pool
 /// (`rp_hal_x51v::devices::PORT_POOL_BASE`, 52 MiB: the RAM pool and the 4
 /// MiB below it that sat unused, R298; the runner checks the two agree).
 /// The build places them from its first byte; the game's heap is what the
 /// set leaves.
-pub const POOL: u32 = 0xA8C0_0000;
-/// The pool's length in bytes.
-pub const POOL_LEN: u32 = 52 * 1024 * 1024;
+pub const BARE_POOL: u32 = 0xA8C0_0000;
+/// The bare pool's length in bytes.
+pub const BARE_POOL_LEN: u32 = 52 * 1024 * 1024;
+/// Where modules are placed when the runner is Game Mode's game under the
+/// OS (os-build.md O4c-6): its large region's sections past the 4 MiB
+/// scratch (`rp_hal_x51v`'s `user` handouts, `PORT_POOL_BASE`), within a
+/// branch of the runner's image at the region's start.
+pub const OS_POOL: u32 = 0x7860_0000;
+/// The most the OS pool can be: to the 2700G's sections
+/// (`rp_hal_user::grants::LARGE_TOP`, 0x7E00_0000). The kernel maps what
+/// its free memory allows at the game's start (O4c-6, the board page's
+/// `BOARD_LARGE_WORD`); the runner's heap is what the modules leave of
+/// that, so modules are only ever checked against this bound.
+pub const OS_POOL_LEN: u32 = 0x7E00_0000 - OS_POOL;
+/// The pool this build's runner loads modules into.
+#[cfg(not(feature = "os"))]
+pub const POOL: u32 = BARE_POOL;
+/// See [`POOL`].
+#[cfg(not(feature = "os"))]
+pub const POOL_LEN: u32 = BARE_POOL_LEN;
+/// The pool this build's runner loads modules into.
+#[cfg(feature = "os")]
+pub const POOL: u32 = OS_POOL;
+/// See [`POOL`].
+#[cfg(feature = "os")]
+pub const POOL_LEN: u32 = OS_POOL_LEN;
 /// One entry of the by-name table: the name's offset in the names, then
 /// the function's address.
 pub const EXPORT: usize = 8;

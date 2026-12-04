@@ -76,9 +76,18 @@ impl Monitor {
 
     /// Sends a command and returns what QEMU printed before its next prompt.
     pub fn query(&mut self, cmd: &str) -> Result<String, String> {
-        // Drop anything still pending.
+        // Drop anything still pending, without waiting: a blocking read
+        // here waited out the 300 ms timeout on every query, so a guest
+        // clock read cost 390 ms and a 150 ms tap polled that way became
+        // Classic's tap-and-hold (emu-game, 2026-12-04, measured).
         let mut sink = [0u8; 1024];
+        self.stream
+            .set_nonblocking(true)
+            .map_err(|e| e.to_string())?;
         while matches!(self.stream.read(&mut sink), Ok(n) if n > 0) {}
+        self.stream
+            .set_nonblocking(false)
+            .map_err(|e| e.to_string())?;
         writeln!(self.stream, "{cmd}").map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut got = Vec::new();

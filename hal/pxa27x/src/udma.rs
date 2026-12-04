@@ -15,6 +15,8 @@
 use rp_hal_api::{DmaEngine, DmaRing, Port, RingEnd, Width, WindowDma};
 use rp_hal_user as sys;
 
+pub use crate::dmachain::{CHAIN_MOST, CHAIN_STOP, chain_descriptor};
+
 use crate::cpu;
 use crate::devmap::va;
 

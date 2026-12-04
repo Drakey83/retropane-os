@@ -208,9 +208,9 @@ mod tests {
                 assert!(c.px.len() <= C, "panel {i}");
             }
         }
-        assert_eq!(scale(0xED20_3040, 50), 0xED20_3040);
-        assert_eq!(scale(0xED20_3040, 100), 0xFF20_3040, "clamped opaque");
-        assert_eq!(scale(0xED20_3040, 0) >> 24, 0xED / 2);
+        assert_eq!(scale(0xEC20_3040, 50), 0xEC20_3040);
+        assert_eq!(scale(0xEC20_3040, 100), 0xFF20_3040, "clamped opaque");
+        assert_eq!(scale(0xEC20_3040, 0) >> 24, 0xEC / 2);
         assert_eq!(scale(0x0012_3456, 100), 0x0012_3456, "clear stays clear");
 
         let px: &'static mut [Argb] = Box::leak(vec![0; WORDS].into_boxed_slice());

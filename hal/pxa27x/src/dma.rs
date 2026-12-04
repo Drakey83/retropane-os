@@ -374,6 +374,44 @@ impl Dma {
     /// Finish with [`DmaEngine::done`]. `false` if refused (busy, empty,
     /// not 16-byte aligned, or not whole descriptors).
     pub fn arm_chain(&mut self, chain: &[u32]) -> bool {
+        self.arm_chain_paced(chain, None)
+    }
+
+    /// A ring at physical `addr` (whole lines, cleaned to memory by the
+    /// caller): [`DmaRing::start`]'s work for a ring the caller translated
+    /// itself, Game Mode's game's (`SYS_DMA_CTL`, os-build.md O4c-5: the
+    /// kernel checks the game's ring is its own, contiguous memory).
+    pub fn start_ring_at(&mut self, port: Port, addr: u32, len: u32) -> bool {
+        if self.armed.is_some()
+            || self.ring.is_some()
+            || dmaring::cut(len, dma_map::descriptors(self.ch) as u32).is_none()
+            || addr & (cpu::LINE - 1) != 0
+        {
+            return false;
+        }
+        self.ring = self.program_ring(port, addr, len);
+        let Some(ring) = self.ring else {
+            return false;
+        };
+        // Quality audit C56: until the first piece is loaded, `DSADR` is
+        // the previous transfer's (inside this ring when it was stopped and
+        // started again) and `position` would report it. The load takes a
+        // descriptor fetch; bounded, and a ring that never loads is refused.
+        for _ in 0..FIRST_LOAD_POLLS {
+            if ring.first_loaded(self.seen()) {
+                return true;
+            }
+        }
+        DmaRing::stop(self);
+        false
+    }
+
+    /// [`Self::arm_chain`] paced by peripheral request line `request`
+    /// (its `DRCMR` mapped to this channel; the descriptors' flow bits
+    /// name which side waits), or memory to memory for `None`: Game Mode's
+    /// game's chains, built in its memory and checked by the kernel
+    /// (`SYS_DMA_CHAIN`, os-build.md O4c-5).
+    pub fn arm_chain_paced(&mut self, chain: &[u32], request: Option<u8>) -> bool {
         let base = chain.as_ptr() as u32;
         let Ok(len) = u32::try_from(chain.len() * 4) else {
             return false;
@@ -390,9 +428,13 @@ impl Dma {
         cpu::clean_range(base, len);
         write(DALGN, read(DALGN) | 1 << self.ch);
         write(dcsr(self.ch), 0);
+        if let Some(r) = request {
+            write(drcmr(r), DRCMR_MAPVLD | self.ch);
+            self.request = r;
+        }
         write(ddadr(self.ch), base);
         write(dcsr(self.ch), DCSR_RUN);
-        self.paced = false;
+        self.paced = request.is_some();
         self.whole = true;
         self.stream = None;
         self.armed = Some((base, len, true));
@@ -641,21 +683,7 @@ impl DmaRing for Dma {
             return false;
         }
         cpu::clean_range(addr, len);
-        self.ring = self.program_ring(port, phys(addr), len);
-        let Some(ring) = self.ring else {
-            return false;
-        };
-        // Quality audit C56: until the first piece is loaded, `DSADR` is
-        // the previous transfer's (inside this ring when it was stopped and
-        // started again) and `position` would report it. The load takes a
-        // descriptor fetch; bounded, and a ring that never loads is refused.
-        for _ in 0..FIRST_LOAD_POLLS {
-            if ring.first_loaded(self.seen()) {
-                return true;
-            }
-        }
-        self.stop();
-        false
+        self.start_ring_at(port, phys(addr), len)
     }
 
     fn position(&mut self) -> Option<usize> {

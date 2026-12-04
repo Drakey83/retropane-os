@@ -52,7 +52,7 @@ pub mod sram_map;
 pub mod testprog;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod thread;
-#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+#[cfg(all(target_arch = "arm", target_os = "none"))]
 mod unaligned;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod user;

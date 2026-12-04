@@ -1753,6 +1753,13 @@ mod tests {
             .unwrap();
         let first = access_for(crate::arm::FaultKind::Translation, false).unwrap();
         assert_eq!(w.vm().handle_fault(&s, a, first), Ok(Outcome::Mapped));
+        // A page's run is the rest of the page (`translate_run`).
+        let (pa, _, run) = w.tables.translate_run(&mut w.ram, a + 0x10).unwrap();
+        assert_eq!(run, 0x1000 - 0x10);
+        assert_eq!(
+            Some(pa),
+            w.tables.translate(&mut w.ram, a + 0x10).map(|t| t.0)
+        );
         let second = access_for(crate::arm::FaultKind::Permission, false).unwrap();
         assert_eq!(
             w.vm().handle_fault(&s, a, second),
@@ -2834,7 +2841,14 @@ mod tests {
                 (attrs.ap, attrs.cache),
                 (Ap::UserWrite, crate::arm::Cache::Device)
             );
+            // The run: to the section's end, never past it.
+            let (p, _, run) = w.0.translate_run(&mut w.1, a + (mb << 20) + 0x44).unwrap();
+            assert_eq!((p, run), (phys, (1 << 20) - 0x44));
         }
+        assert!(
+            w.0.translate_run(&mut w.1, a + (3 << 20)).is_none(),
+            "unmapped: none"
+        );
         assert_eq!(w.2.free_frames() + 1, free0, "the region list's page only");
         // Freeze and reclaim leave it alone; the unmap frees no frame of it.
         assert_eq!(big_vm!(w).freeze(&s, true).unwrap(), Frozen::default());
