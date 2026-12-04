@@ -20,6 +20,7 @@
 use rp_hal_api::RegisterBus;
 
 pub mod app;
+pub mod grants;
 
 /// Call a port (`r0` handle, `r1`-`r3` arguments): the server's answer.
 pub const SYS_CALL: u32 = 1;
@@ -97,6 +98,15 @@ pub const PROFILE_TIMER: u32 = 1;
 pub const PROFILE_EVENT: u32 = 2;
 /// [`SYS_PROFILE`]: drain.
 pub const PROFILE_DRAIN: u32 = 3;
+/// Game Mode's game only (O4c): a line for the run log (`r0` the address,
+/// `r1` the length, at most [`LOG_MOST`] bytes of the game's own memory).
+/// The bare runner wrote its lines to the serial port and the loader's
+/// log; under the kernel they go to the kernel's run log, which the PC and
+/// the card log read.
+pub const SYS_LOG: u32 = 17;
+/// The most bytes one [`SYS_LOG`] call writes.
+pub const LOG_MOST: u32 = 256;
+
 /// The most code a game may keep locked in the I-cache: half of its 32 KiB
 /// (a set keeps at most 28 of 32 lines locked; the rest stays for the
 /// game's other code and the kernel's).
@@ -269,6 +279,14 @@ pub fn media_roundtrip(v: u32) -> u32 {
     v
 }
 
+/// Writes `line` to the run log ([`SYS_LOG`]), in pieces of at most
+/// [`LOG_MOST`] bytes.
+pub fn log(line: &[u8]) {
+    for piece in line.chunks(LOG_MOST as usize) {
+        arch::syscall(SYS_LOG, piece.as_ptr() as u32, piece.len() as u32, 0, 0);
+    }
+}
+
 /// Ends the process.
 pub fn exit(code: u32) -> ! {
     arch::syscall(SYS_EXIT, code, 0, 0, 0);
@@ -293,6 +311,25 @@ pub enum Device {
     /// The DMA controller's first page, read only (a game reads its
     /// channels' `DCSR`; it starts them through [`SYS_DMA`]).
     DmaStatus = 2,
+    /// The GPIO controller.
+    Gpio = 3,
+    /// The keypad controller.
+    Keypad = 4,
+    /// The I2C page (the codec's control bus).
+    I2c = 5,
+    /// The I2S controller (the codec's samples).
+    I2s = 6,
+    /// SSP1 (the touch screen's controller).
+    Ssp1 = 7,
+    /// The card controller.
+    Mmc = 8,
+    /// The board's CPLD.
+    Cpld = 9,
+    /// The 2700G's 16 MiB of memory (sections, [`grants::VRAM_VA`]).
+    Vram = 10,
+    /// The megabyte holding the 2700G's registers (a section,
+    /// [`grants::MBX_REGS_VA`]).
+    MbxRegs = 11,
 }
 
 impl Device {

@@ -324,3 +324,186 @@ fn the_chain_sits_on_the_controllers_16_byte_boundary() {
         assert_eq!(c.0.as_ptr() as usize % 16, 0);
     }
 }
+
+/// A frame's chain in the bulk form: `count` descriptors read through a
+/// closure, as the kernel reads them from the game's memory.
+fn bulk(w: &World, chain: &[Desc], room: usize) -> Result<Vec<HwDesc>, DmaError> {
+    let mut w = World {
+        pages: w.pages.clone(),
+        window: w.window,
+    };
+    let mut out = vec![[0xDEAD; 4]; room];
+    let n = translate_bulk(
+        &mut w,
+        chain.len(),
+        &mut |k| chain.get(k).copied(),
+        &mut out,
+        OUT,
+    )?;
+    Ok(out[..n].to_vec())
+}
+
+#[test]
+fn the_bulk_form_agrees_with_the_checked_one_on_every_chain_it_takes() {
+    let w = world();
+    let chains: [&[Desc]; 3] = [
+        &[Desc {
+            src: 0x7800_0100,
+            dst: 0x7800_1100,
+            cmd: MEM | 0x400,
+        }],
+        // Splitting at the non-contiguous third page, both sides.
+        &[
+            Desc {
+                src: 0x7800_1F00,
+                dst: 0x7800_0000,
+                cmd: MEM | 0x200,
+            },
+            Desc {
+                src: 0x7800_2F00,
+                dst: 0x0060_1000,
+                cmd: dcmd::INC_SRC | dcmd::FLOW_TRG | 0x180,
+            },
+        ],
+        // A read-only source is fine; the device as the source.
+        &[
+            Desc {
+                src: 0x7800_3000,
+                dst: 0x7800_0000,
+                cmd: MEM | 0x10,
+            },
+            Desc {
+                src: 0x0060_1040,
+                dst: 0x7800_0010,
+                cmd: dcmd::INC_TRG | dcmd::FLOW_SRC | 0x20,
+            },
+        ],
+    ];
+    for c in chains {
+        assert_eq!(bulk(&w, c, MAX_OUT), go(&w, c), "{c:?}");
+    }
+}
+
+#[test]
+fn the_bulk_form_refuses_as_the_checked_one_does_and_bounds_its_room() {
+    let w = world();
+    let ok = Desc {
+        src: 0x7800_0000,
+        dst: 0x7800_0100,
+        cmd: MEM | 4,
+    };
+    // A target in read-only memory, a device not granted, refused flags.
+    for (c, e) in [
+        (
+            Desc {
+                src: 0x7800_0000,
+                dst: 0x7800_3000,
+                cmd: MEM | 4,
+            },
+            DmaError::NotYours(1),
+        ),
+        (
+            Desc {
+                src: 0x7800_0000,
+                dst: 0x0060_3000,
+                cmd: dcmd::INC_SRC | 4,
+            },
+            DmaError::NoGrant(1),
+        ),
+        (
+            Desc {
+                src: 0x7800_0000,
+                dst: 0x7800_0100,
+                cmd: MEM | dcmd::END_IRQ | 4,
+            },
+            DmaError::Flags(1),
+        ),
+    ] {
+        assert_eq!(bulk(&w, &[ok, c], MAX_OUT), Err(e));
+        assert_eq!(go(&w, &[ok, c]), Err(e), "the same refusal both ways");
+    }
+    // Counts: none, and past the most.
+    let mut out = vec![[0; 4]; 4];
+    assert_eq!(
+        translate_bulk(&mut world(), 0, &mut |_| None, &mut out, OUT),
+        Err(DmaError::Count)
+    );
+    assert_eq!(
+        translate_bulk(&mut world(), BULK_MOST + 1, &mut |_| None, &mut out, OUT),
+        Err(DmaError::Count)
+    );
+    // A descriptor the game's memory can't give.
+    assert_eq!(
+        translate_bulk(&mut world(), 3, &mut |_| None, &mut out, OUT),
+        Err(DmaError::NotYours(0))
+    );
+    // More pieces than the kernel's room: refused, never written past it.
+    let split = Desc {
+        src: 0x7800_1F00,
+        dst: 0x7800_0000,
+        cmd: MEM | 0x200,
+    };
+    assert_eq!(bulk(&w, &[split, split], 3), Err(DmaError::TooLong));
+    assert_eq!(bulk(&w, &[split, split], 4).map(|v| v.len()), Ok(4));
+}
+
+/// A game whose whole megabyte answers at once, as the kernel's sections
+/// do: thousands of descriptors from one buffer cost one question.
+struct Sections {
+    asked: u32,
+}
+
+impl GameMemory for Sections {
+    fn phys(&mut self, va: u32, write: bool) -> Option<u32> {
+        self.span(va, write).map(|s| s.0)
+    }
+    fn device(&mut self, va: u32) -> Option<(u32, u32)> {
+        // The 2700G's register megabyte, named by its physical address.
+        (0x0FF0_0000..0x1000_0000)
+            .contains(&va)
+            .then(|| (va, 0x1000_0000 - va))
+    }
+    fn span(&mut self, va: u32, _: bool) -> Option<(u32, u32)> {
+        self.asked += 1;
+        let mb = va & !0xF_FFFF;
+        (0x7800_0000..0x7A00_0000).contains(&va).then(|| {
+            (
+                0xA900_0000 + (mb - 0x7800_0000) + (va - mb),
+                0x10_0000 - (va - mb),
+            )
+        })
+    }
+}
+
+#[test]
+fn a_frames_chain_from_one_buffer_asks_the_memory_once() {
+    let mut m = Sections { asked: 0 };
+    let chain: Vec<Desc> = (0..BULK_MOST as u32)
+        .map(|k| Desc {
+            src: 0x7800_0000 + 64 * (k % 1000),
+            dst: 0x0FFE_8000,
+            cmd: dcmd::INC_SRC | 64,
+        })
+        .collect();
+    let mut out = vec![[0; 4]; BULK_MOST];
+    let n = translate_bulk(
+        &mut m,
+        chain.len(),
+        &mut |k| chain.get(k).copied(),
+        &mut out,
+        OUT,
+    )
+    .unwrap();
+    assert_eq!(n, BULK_MOST);
+    assert_eq!(m.asked, 1, "one megabyte, one question");
+    assert_eq!(
+        out[999],
+        [
+            OUT + 16 * 1000,
+            0xA900_0000 + 64 * 999,
+            0x0FFE_8000,
+            dcmd::INC_SRC | 64
+        ]
+    );
+    assert_eq!(out[n - 1][0], STOP);
+}

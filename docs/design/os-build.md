@@ -289,6 +289,59 @@ far together").
   the runner); the card log stays off the SD controller while the runner
   drives it (the shell's check-ins write it today); the shell's resume
   sets the 2700G up again and re-sends its pictures when the game drew.
+
+  **O4c's design (2026-12-04, Claude's call under the owner's delegation
+  2026-11-30; game-mode-build.md G7's table is the contract).** What
+  others do: Windows Mobile's games and `libGLES_CL` ran their drivers in
+  the user slot with the chip mapped in by `VirtualCopy` and interrupts
+  left to the kernel; Linux user drivers (UIO) block on an interrupt file
+  and take a futex where a kernel driver masks; the PSP's games drive the
+  GPU in user mode with cache calls. The textbook port rewrites the
+  runner against a user API. **Ours:** the runner's code stays the bare
+  image's, line for line: one `user` feature in the HAL swaps what a user
+  thread can't do underneath it, so G7d measures exactly the kernel's
+  cost.
+  - *Registers:* `devmap::va` gains a third map, the game's: each device
+    the runner takes is granted at a fixed address (`rp_hal_user`'s grant
+    table, one list both the kernel and the HAL read), so every driver's
+    `va(phys)` lands in its window. Page windows at `GRANT_VA`; the 2700G
+    (registers and 16 MiB) and the CPLD as uncached sections at the top of
+    the large region (`Backing::Phys` sections, new in `rp-kernel-mm`).
+  - *Masking:* `Global::with` and `irq_disable` mask the CPSR's I bit,
+    which user mode silently can't. In the user build the mask is an
+    owner word taken with `SWP` (the PXA270's atomic swap, a user
+    instruction: no system call), owned by the thread holding it, nested
+    per thread. The screen pump, a timer interrupt in the bare image, is
+    the game's second thread (`SYS_THREAD`, `SYS_SLEEP` at `PUMP_HZ`):
+    when the main thread holds the mask the pump's beat is left pending
+    and run at the unmask, exactly as a masked interrupt fires on
+    `irq_enable`. Linux's futex would cost a system call on every
+    `Global::with`; ours costs two `SWP`s.
+  - *Privileged instructions:* cache and write-buffer calls become
+    `SYS_CACHE`; the I-cache lock `SYS_ICACHE`; `clocks::change`
+    `SYS_CLOCK`'s profile; write-allocate `SYS_LARGE_CACHE`; the profiler
+    `SYS_PROFILE`; the cycle counter the OS timer (diagnostics only);
+    `init_mmu`, `enable_clock` and the SDRAM power-down nothing (the
+    kernel set them when it granted). Hot code on the on-chip SRAM is
+    refused in the user build (the kernel's first-level table lives
+    there): G7d measures what it was worth (a reminder).
+  - *DMA:* a user `Dma` with the same methods hands its descriptors (in
+    its own addresses) to `SYS_DMA`; the audio ring gets `SYS_DMA`'s ring
+    form (the kernel's chain loops; the piece's end moved by a call);
+    status read from the granted status page.
+  - *The image's frame:* `rp-image`'s entry, crash and finish in the user
+    build: the entry is `rp-hal-user`'s, a crash logs its line and exits
+    with a code, the run log is written through `SYS_LOG` (bounded, the
+    kernel's run log). The modules link at the large region
+    (`LARGE_BASE`) instead of the bare pool; the runner is a PE program.
+  - *Steps:* O4c-1 `Backing::Phys` sections (host tests); O4c-2 the grant
+    table and `SYS_LOG` / the ring form; O4c-3 the HAL's `user` feature;
+    O4c-4 `rp-image`'s and the board's user handouts; O4c-5 the kernel's
+    grants for the runner (windows, clocks, channels, the CPLD's shadow
+    table copied in and out); O4c-6 the module pool at `LARGE_BASE` and
+    the runner's PE; O4c-7 the shell's load into kernel frames, the card
+    log held off, the 2700G set up again on resume; O4c-8 `emu-xash`
+    under the OS.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

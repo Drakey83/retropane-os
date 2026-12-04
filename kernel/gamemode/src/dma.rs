@@ -128,6 +128,99 @@ pub trait GameMemory {
     /// The device's physical address for `va` inside a window the game is
     /// granted (and the window's bytes from `va` on), if it is.
     fn device(&mut self, va: u32) -> Option<(u32, u32)>;
+    /// The physical address of the game's byte at `va` and how many bytes
+    /// from it on are physically contiguous with the same rights: a page's
+    /// rest by default; a kernel with sections answers for the megabyte,
+    /// which is what makes [`translate_bulk`] cheap.
+    fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
+        self.phys(va, write).map(|pa| (pa, PAGE - va % PAGE))
+    }
+}
+
+/// The most descriptors [`translate_bulk`] reads in one call (the bare
+/// runner's 192 KiB chain: 12,288).
+pub const BULK_MOST: usize = 12_288;
+
+/// A game's memory with the last contiguous run it was asked about kept:
+/// a frame's chain reads its sources from a few buffers, so nearly every
+/// side is answered by a compare and an add, not a table walk.
+struct Spans<'a, M: GameMemory> {
+    m: &'a mut M,
+    /// `(va, len, pa, writable)` of the last run, `len` 0 when none.
+    last: (u32, u32, u32, bool),
+}
+
+impl<M: GameMemory> GameMemory for Spans<'_, M> {
+    fn phys(&mut self, va: u32, write: bool) -> Option<u32> {
+        self.span(va, write).map(|(pa, _)| pa)
+    }
+    fn device(&mut self, va: u32) -> Option<(u32, u32)> {
+        self.m.device(va)
+    }
+    fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
+        let (v, len, pa, w) = self.last;
+        let off = va.wrapping_sub(v);
+        if off < len && (w || !write) {
+            return Some((pa + off, len - off));
+        }
+        // Not in the kept run (or a read run asked for a write): asked.
+        let (p, n) = self.m.span(va, write)?;
+        self.last = (va, n, p, write);
+        Some((p, n))
+    }
+}
+
+/// The bulk form of [`translate`], for a frame's chain (the runner's feed
+/// of the 2700G's tile accelerator: up to [`BULK_MOST`] descriptors a
+/// frame). `read(k)` gives the game's `k`-th descriptor (`None` where its
+/// memory can't be read); every one is checked as [`translate`] checks,
+/// split where not contiguous, and written to `out` (whose first
+/// descriptor is at physical `out_phys`, contiguous), linked, the last
+/// marked [`STOP`]. One pass: each word of the game's is read once, so
+/// changing it during the call changes nothing checked; on a refusal the
+/// caller doesn't start the channel. With the game's runs kept
+/// ([`GameMemory::span`]) a descriptor costs a few compares, where a page
+/// walk a side would cost a frame's chain milliseconds.
+pub fn translate_bulk(
+    m: &mut impl GameMemory,
+    count: usize,
+    read: &mut dyn FnMut(usize) -> Option<Desc>,
+    out: &mut [HwDesc],
+    out_phys: u32,
+) -> Result<usize, DmaError> {
+    if count == 0 || count > BULK_MOST {
+        return Err(DmaError::Count);
+    }
+    let mut spans = Spans {
+        m,
+        last: (0, 0, 0, false),
+    };
+    let mut n = 0;
+    let mut over = false;
+    for k in 0..count {
+        // The index a refusal names: the low byte.
+        let i = k as u8;
+        let d = read(k).ok_or(DmaError::NotYours(i))?;
+        pieces(&mut spans, i, &d, &mut |p| {
+            if let Some(slot) = out.get_mut(n) {
+                *slot = p;
+                n += 1;
+            } else {
+                over = true;
+            }
+        })?;
+        if over {
+            return Err(DmaError::TooLong);
+        }
+    }
+    for (k, d) in out[..n].iter_mut().enumerate() {
+        d[0] = if k + 1 == n {
+            STOP
+        } else {
+            out_phys + 16 * (k as u32 + 1)
+        };
+    }
+    Ok(n)
 }
 
 /// One side of a descriptor: where it starts and whether it moves.
@@ -142,14 +235,14 @@ struct Side {
 /// the game's memory, and where they start; `None` if the first byte isn't
 /// the game's.
 fn run(m: &mut impl GameMemory, va: u32, len: u32, write: bool) -> Option<(u32, u32)> {
-    let start = m.phys(va, write)?;
-    let mut n = (PAGE - va % PAGE).min(len);
+    let (start, first) = m.span(va, write)?;
+    let mut n = first.min(len);
     while n < len {
-        let next = m.phys(va.checked_add(n)?, write)?;
+        let (next, more) = m.span(va.checked_add(n)?, write)?;
         if next != start.wrapping_add(n) {
             break;
         }
-        n = (n + PAGE).min(len);
+        n = n.saturating_add(more).min(len);
     }
     Some((start, n))
 }

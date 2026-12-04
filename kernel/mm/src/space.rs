@@ -1306,6 +1306,62 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
         Ok(done)
     }
 
+    /// Adds `r`, a fixed physical window ([`Backing::Phys`], its base, start
+    /// and length whole megabytes), mapped at once as 1 MiB sections of
+    /// that window: a device's registers and memory (Game Mode's 2700G and
+    /// CPLD, O4c) at one TLB entry a megabyte, as the bare image's 1:1 map
+    /// gave them. No frames are taken and none are freed when it goes
+    /// ([`Vm::unmap`]); never aged, compressed or frozen (a device window
+    /// isn't RAM); not counted against the pin limit (it holds no RAM).
+    /// Windows Mobile's `VirtualCopy` mapped a device at 4 KiB pages, a TLB
+    /// entry each; Linux's `ioremap` uses sections only for whole
+    /// megabytes, as here.
+    pub fn map_phys_sections(
+        &mut self,
+        space: &mut AddressSpace,
+        r: Region,
+    ) -> Result<u32, SpaceError> {
+        let Backing::Phys { base, .. } = r.backing else {
+            return Err(SpaceError::BadRange);
+        };
+        if !r.start.is_multiple_of(MIB)
+            || !r.len.is_multiple_of(MIB)
+            || r.len == 0
+            || !base.is_multiple_of(MIB)
+            || base.checked_add(r.len - 1).is_none()
+        {
+            return Err(SpaceError::BadRange);
+        }
+        space.map(&mut self.region_pages(), r)?;
+        let attrs = attrs_for(&r, r.prot.write());
+        let mut n = 0;
+        while n * MIB < r.len {
+            if self
+                .tables
+                .map_section(
+                    self.mem,
+                    r.start + n * MIB,
+                    base + n * MIB,
+                    space.domain(),
+                    attrs,
+                )
+                .is_err()
+            {
+                // Nothing half done: the megabytes mapped so far, and the
+                // region, taken back.
+                for k in 0..n {
+                    let _ = self
+                        .tables
+                        .unmap_section(self.mem, self.mmu, r.start + k * MIB);
+                }
+                let _ = space.carve_next(&mut self.region_pages(), r.start, r.len);
+                return Err(SpaceError::BadRange);
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Removes `start..start + len` from `space`, unmapping its pages and
     /// returning their frames. A megabyte mapped as a section must be
     /// removed whole ([`SpaceError::BadRange`] before anything changes).
@@ -1341,7 +1397,10 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
                         self.mmu.clean_all();
                         cleaned = true;
                     }
-                    if let Some(phys) = self.tables.unmap_section(self.mem, self.mmu, mb) {
+                    if let Some(phys) = self.tables.unmap_section(self.mem, self.mmu, mb)
+                        && !matches!(p.backing, Backing::Phys { .. })
+                    {
+                        // RAM's megabyte back; a device window's is no frame.
                         self.frames.free(self.mem.phys_frame(phys));
                     }
                 }
@@ -2731,6 +2790,57 @@ mod tests {
             ),
             Err(SpaceError::SharedWriteNotGlobal)
         );
+    }
+
+    #[test]
+    fn a_device_window_maps_as_sections_of_itself_and_frees_no_frame() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        let a = layout::LARGE_END - (4 << 20);
+        let free0 = w.2.free_frames();
+        let dev = |start, len, base| Region {
+            start,
+            len,
+            prot: Prot::RW,
+            backing: Backing::Phys {
+                base,
+                cache: crate::arm::Cache::Device,
+            },
+        };
+        // Off megabytes, empty, or past the address space: refused.
+        for r in [
+            dev(a + 0x1000, 1 << 20, 0x0C00_0000),
+            dev(a, (1 << 20) + 0x1000, 0x0C00_0000),
+            dev(a, 1 << 20, 0x0C00_1000),
+            dev(a, 0, 0x0C00_0000),
+            dev(a, 2 << 20, 0xFFF0_0000),
+            zero(a, 1 << 20, Prot::RW),
+        ] {
+            assert_eq!(
+                big_vm!(w).map_phys_sections(&mut s, r),
+                Err(SpaceError::BadRange)
+            );
+        }
+        assert_eq!(s.region_count(), 0, "a refusal maps nothing");
+        // The 2700G's window (no pin limit raised: it isn't RAM).
+        assert_eq!(
+            big_vm!(w).map_phys_sections(&mut s, dev(a, 3 << 20, 0x0C00_0000)),
+            Ok(3)
+        );
+        for mb in 0..3u32 {
+            let (phys, attrs) = w.0.translate(&mut w.1, a + (mb << 20) + 0x44).unwrap();
+            assert_eq!(phys, 0x0C00_0000 + (mb << 20) + 0x44, "the window itself");
+            assert_eq!(
+                (attrs.ap, attrs.cache),
+                (Ap::UserWrite, crate::arm::Cache::Device)
+            );
+        }
+        assert_eq!(w.2.free_frames() + 1, free0, "the region list's page only");
+        // Freeze and reclaim leave it alone; the unmap frees no frame of it.
+        assert_eq!(big_vm!(w).freeze(&s, true).unwrap(), Frozen::default());
+        big_vm!(w).unmap(&mut s, a, 3 << 20).unwrap();
+        assert!(!w.0.is_section(&mut w.1, a));
+        assert_eq!(w.2.free_frames(), free0, "nothing more freed than taken");
     }
 
     #[test]
