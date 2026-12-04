@@ -3297,6 +3297,31 @@ mod moving {
         assert!(r.g.check_compose(&g).is_none());
     }
 
+    /// The device's check reads an overlay's tiles right (run today-0016:
+    /// its reference had left the overlay out, and named Contacts' strip
+    /// letters as wrong tiles, the screen right). The strip here bold (each
+    /// letter six times a pixel apart) so its tiles are well past the
+    /// check's quarter-tile mark.
+    #[test]
+    fn the_device_check_lays_the_overlay_on_its_reference() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list_with(13, None, false, Some(3));
+        for k in 0..20u16 {
+            for dx in 0..6 {
+                f.text(446 + dx, 130 + 18 * k, &FONT, 0xFFF0_F0F0, b"B");
+            }
+        }
+        assert!(!f.overflowed());
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            assert_eq!(c.wrong, 0, "{c:?}");
+        }
+    }
+
     /// R420: a list with Contacts' letter strip over it composed by the 3D
     /// core, the strip its overlay: held to the reference and the 2D path
     /// as the list moves, its highlight moves, and the strip goes.

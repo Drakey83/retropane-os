@@ -3168,11 +3168,11 @@ while ($true) {{
                     }}
                 }}
                 if (-not (Test-Path $f)) {{ Refuse 404 'no map drawn'; continue }}
-                # The next zoom out drawn ahead (R472: a program's map
-                # opens at 10 and its - key asks 9, then 8), no window, not
+                # The next zoom out drawn ahead (R472; the radar's 7 gets its 6 too, once a place: a program's map
+                # opens at 10 and its - key asks 9, then on to 6), no window, not
                 # waited on: the key then waits only for the link (asked
                 # whether the card has this one or not).
-                if (-not $canned -and $z -ge 9) {{
+                if (-not $canned -and $z -ge 7) {{
                     $f2 = "$maps\cache\$($w[2])_$($w[3])_$($z - 1)_v2.rpml"
                     if (-not (Test-Path $f2)) {{
                         $si = New-Object Diagnostics.ProcessStartInfo 'python'

@@ -197,6 +197,10 @@ mod image {
     const TS_PENIRQ: u8 = 94;
     /// OS timer ticks per millisecond.
     const TICKS_MS: u32 = 3250;
+    /// An answer's body read on within a pass (R472): until the link is
+    /// quiet this long, at most this long in all.
+    const NET_QUIET: u32 = TICKS_MS / 2;
+    const NET_BURST_MAX: u32 = 4 * TICKS_MS;
     /// Frames further apart than this end a movement (its summary line).
     const BURST_GAP_MS: u64 = 250;
     /// An answer to a touch slower than this gets its own log line.
@@ -3853,12 +3857,31 @@ mod image {
                 if n.out_at < n.out_n {
                     n.out_at += n.udc.write(&n.out[n.out_at..n.out_n]);
                 }
+                // While an answer's body is arriving the pass stays with
+                // the link (R472): the endpoint holds two 64-byte packets,
+                // and a pass a millisecond took them alone (the loop's 1 ms
+                // wait while asking), 128 bytes a millisecond: every large
+                // answer ran at 117-120 KB/s (today-0010..0016, a map drawn
+                // in 0.6 s on the PC arriving in 2.2 s). Read on until the
+                // body is in, the link is quiet half a millisecond, or 4 ms
+                // have gone (frames still go between passes).
+                let burst_from = rt::ticks();
+                let mut heard_at = burst_from;
                 let mut chunk = [0u8; 64];
                 loop {
                     let k = n.udc.read(&mut chunk);
                     if k == 0 {
+                        let now = rt::ticks();
+                        let arriving = n.waiting && n.len.is_some_and(|l| n.got < l);
+                        if arriving
+                            && now.wrapping_sub(heard_at) < NET_QUIET
+                            && now.wrapping_sub(burst_from) < NET_BURST_MAX
+                        {
+                            continue;
+                        }
                         break;
                     }
+                    heard_at = rt::ticks();
                     // Nothing counts before a question (a loader command
                     // from the PC on the same port, say).
                     if !n.waiting {

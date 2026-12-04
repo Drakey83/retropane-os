@@ -23,10 +23,13 @@
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::{Ctx, Frame, MARGIN, MapAsk, Pic, Rect};
 
-/// The zooms the map offers (+ and -): 8 is ~200 km across at mid
-/// latitudes (the region), 10 ~50 km (the town and its roads: Natural
-/// Earth's finest, the relay's last).
-pub const ZOOMS: core::ops::RangeInclusive<u8> = 8..=10;
+/// The zooms the map offers (+ and -): 10 is ~50 km across at mid
+/// latitudes (the town and its roads: Natural Earth's finest, the relay's
+/// last), each step out twice as wide, 6 ~900 km (the state or the region
+/// round it). 6 and 7 added after run today-0016 (the owner: "how many
+/// layers of + and - should we be able to go?"): the same data, ~1.2 s to
+/// draw on the PC; street level needs street data (R477).
+pub const ZOOMS: core::ops::RangeInclusive<u8> = 6..=10;
 /// The zoom a map opens at.
 pub const OPENS_AT: u8 = 10;
 
@@ -466,11 +469,12 @@ mod tests {
         let mut p = MapPage::new(1, Some((1, 2)));
         assert_eq!(p.zoom, OPENS_AT);
         assert!(!p.zoom_by(1), "10 is the relay's last");
-        assert!(p.zoom_by(-1));
-        assert!(p.zoom_by(-1));
+        for _ in 0..4 {
+            assert!(p.zoom_by(-1));
+        }
         assert!(!p.zoom_by(-1));
-        assert_eq!(p.zoom, 8);
-        assert_eq!(p.ask().map(|a| a.zoom), Some(8));
+        assert_eq!(p.zoom, 6);
+        assert_eq!(p.ask().map(|a| a.zoom), Some(6));
         assert_eq!(MapPage::new(1, None).ask(), None);
     }
 

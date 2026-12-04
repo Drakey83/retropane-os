@@ -1584,11 +1584,15 @@ fn the_map_key_shows_the_address_kept_found_once_and_never_stale() {
     assert_eq!(c.map_answer(want, None, &cx), Reply::Redraw);
     assert_eq!(c.map.unwrap().status, map::Status::NoMap);
     draw(&mut c, &cx);
-    // Zoom: out to 8 and no further, in to 10 and no further; each a new ask.
+    // Zoom: out to 6 and no further, in to 10 and no further; each a new ask.
     for (k, want_zoom) in [
         (Key::Down, 9),
         (Key::Down, 8),
-        (Key::Down, 8),
+        (Key::Down, 7),
+        (Key::Down, 6),
+        (Key::Down, 6),
+        (Key::Up, 7),
+        (Key::Up, 8),
         (Key::Up, 9),
         (Key::Up, 10),
         (Key::Up, 10),

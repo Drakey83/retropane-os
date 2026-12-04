@@ -493,6 +493,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let last = (first + CHECK_TILE_ROWS).min(rows_n);
         t.compose.check_row = if last >= rows_n { 0 } else { last };
         let kinds = t.compose.kinds;
+        // The overlay (R420, Contacts' letter strip) is composed over the
+        // rows from its texture: the reference lays its texels on too (run
+        // today-0016: all 10 tiles "unlike" were the strip's letters, the
+        // screen right and the reference without them).
+        let over = t.compose.over.and_then(|(h, drawn)| {
+            let (_, b) = drawn?;
+            let blk = t.blocks.get(usize::from(h.slot))?;
+            (blk.generation == h.generation).then_some(())?;
+            Some((blk.tex?, b))
+        });
         let (_, mem) = self.two_d.parts();
         let w = self.rows.as_deref_mut()?;
         let cols = usize::from(area.w / 8);
@@ -521,7 +531,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     let y = y0 as usize + j;
                     for i in 0..8usize {
                         let x = ax + 8 * tx + i;
-                        let want = over_px(w[j * MAX_W + x], px565(mem, floor, x, y));
+                        let mut want = over_px(w[j * MAX_W + x], px565(mem, floor, x, y));
+                        let (rx, ry) = ((8 * tx + i) as u16, (y - usize::from(area.y)) as u16);
+                        if let Some((tex, b)) = over
+                            && b.contains_point(rx, ry)
+                        {
+                            let at = tex.at as usize
+                                + 4 * twiddle(u32::from(rx), u32::from(ry)) as usize;
+                            want = over_px(mem.load(at).unwrap_or(0), want);
+                        }
                         let got = px565(mem, front, x, y);
                         if far(got, want) {
                             if off == 0 {
