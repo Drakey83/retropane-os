@@ -1758,3 +1758,140 @@ pub fn boot_loader_run_limit(root: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// A FAT card image at `path` holding `files` (card paths, their folders
+/// made as needed).
+pub(crate) fn files_card(path: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    use rp_hal_api::{BlockDevice, BlockError};
+    struct Mem(Vec<u8>);
+    impl BlockDevice for Mem {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let src = self.0.get(o..o + buf.len()).ok_or(BlockError::OutOfRange)?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let dst = self
+                .0
+                .get_mut(o..o + buf.len())
+                .ok_or(BlockError::OutOfRange)?;
+            dst.copy_from_slice(buf);
+            Ok(())
+        }
+    }
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut disk = Mem(img);
+    {
+        let mut vol = rp_fat::Volume::mount(&mut disk, rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("card: mount: {}", e.name()))?;
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut made: Vec<String> = Vec::new();
+        for (name, data) in files {
+            let mut dir = String::new();
+            let parts: Vec<&str> = name.split('/').collect();
+            for p in &parts[..parts.len() - 1] {
+                if !dir.is_empty() {
+                    dir.push('/');
+                }
+                dir.push_str(p);
+                if !made.contains(&dir) {
+                    vol.mkdir(&dir, &mut scratch)
+                        .map_err(|e| format!("card: mkdir {dir}: {}", e.name()))?;
+                    made.push(dir.clone());
+                }
+            }
+            vol.put(name, data, &mut scratch)
+                .map_err(|e| format!("card: {name}: {}", e.name()))?;
+        }
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, &disk.0).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The OS build started from the card (docs/design/os-build.md O2), three
+/// runs with no PC tool unless said: (1) a card with an OS build (a small
+/// image standing in for the OS: `rp-light`, so the check runs in seconds)
+/// whose image matches its manifest: checked, the countdown, started with
+/// no PC, and it runs; (2) the same card with one byte of the image changed:
+/// refused, never started; (3) the good card with the PC sending an image
+/// during the countdown: the loader stays and runs the PC's.
+pub fn boot_loader_os(root: &Path) -> Result<(), String> {
+    use rp_loadproto::{OS_IMAGE, OS_MANIFEST};
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let light = dir.join("rp-light.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-light"), &light)?;
+    let os = std::fs::read(&light).map_err(|e| format!("{}: {e}", light.display()))?;
+    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    let good = scratch(root, "os-card.img")?;
+    files_card(
+        &good,
+        &[(OS_IMAGE, &os), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let mut broken = os.clone();
+    let mid = broken.len() / 2;
+    broken[mid] ^= 0x01;
+    let bad = scratch(root, "os-card-bad.img")?;
+    files_card(
+        &bad,
+        &[(OS_IMAGE, &broken), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let run = |card: &Path, marker: &str, input: Option<(&[u8], &str)>, then: Option<&str>| {
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker,
+                screenshot: None,
+                sd_image: Some(card),
+                steps: &[],
+                extra: &[],
+                input,
+                during: None,
+                then,
+                timeout: BOOT_TIMEOUT,
+            },
+        )
+    };
+    // (1) Started from the card, with no PC.
+    let out = run(
+        &good,
+        "OS: starting from the card",
+        None,
+        Some(LIGHT_MARKER),
+    )?;
+    if !out.contains(&format!(
+        "OS build on the card: {} bytes, checked",
+        os.len()
+    )) {
+        return Err(format!("os: no check line before the start:\n{out}"));
+    }
+    // (2) A copy that differs: refused.
+    let out = run(&bad, "os.bin differs from its manifest", None, None)?;
+    if out.contains("OS: starting from the card") {
+        return Err(format!("os: a damaged copy was started:\n{out}"));
+    }
+    // (3) The PC speaks first: the loader stays and runs what it sends.
+    let frame = rp_loadproto::frame(&os);
+    let out = run(&good, LOADER_MARKER, Some((&frame, "RPL END")), None)?;
+    if !out.contains("OS: the PC spoke") || out.contains("OS: starting from the card") {
+        return Err(format!("os: the PC's load did not keep the loader:\n{out}"));
+    }
+    eprintln!(
+        "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader",
+        os.len()
+    );
+    Ok(())
+}

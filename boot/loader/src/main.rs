@@ -1682,6 +1682,99 @@ mod image {
         }
     }
 
+    /// The OS build on the SD card (docs/design/os-build.md O2): its image
+    /// read into `dest` and checked against its manifest's SHA-256 and size
+    /// before anything may run it. `Some((length, CRC-32))` when it
+    /// matches; every other case says why on the screen and gives `None`
+    /// (no card, no build, a manifest that isn't one, a copy that differs:
+    /// a bad copy never runs, the class of the 2026-11-25 stale-engine
+    /// runs).
+    #[inline(never)]
+    fn card_os_read(
+        lun: &mut Lun,
+        cf: &mut CfLun,
+        dest: &mut [u8],
+        scratch: &mut [u8],
+        log: &mut Line,
+    ) -> Option<(usize, u32)> {
+        use rp_loadproto::{OS_IMAGE, OS_MANIFEST, os_entry};
+        /// The manifest's room (43 lines of ~90 bytes today), read into
+        /// the image area's end before the image fills its start.
+        const MANIFEST_MAX: usize = 16 * 1024;
+        let room = dest.len().checked_sub(MANIFEST_MAX)?;
+        let (image, tail) = dest.split_at_mut(room);
+        let (mut vol, _) = mount_path(lun, cf, OS_MANIFEST).ok()?;
+        let mut got = 0usize;
+        let mut over = false;
+        let read = vol.read_range(OS_MANIFEST, 0, u64::MAX, scratch, &mut |piece| match tail
+            .get_mut(got..got + piece.len())
+        {
+            Some(t) => {
+                t.copy_from_slice(piece);
+                got += piece.len();
+            }
+            None => over = true,
+        });
+        if read.is_err() {
+            // No OS build on this card: the loader as always, nothing said.
+            return None;
+        }
+        let Some((want, size)) = os_entry(&tail[..got], OS_IMAGE.as_bytes()).filter(|_| !over)
+        else {
+            let _ = writeln!(
+                log,
+                "OS build on the card: its manifest is unreadable, not started"
+            );
+            return None;
+        };
+        let Ok(len) = usize::try_from(size) else {
+            return None;
+        };
+        if len == 0 || len > image.len() {
+            let _ = writeln!(
+                log,
+                "OS build on the card: its image is {size} bytes, room for {}: not started",
+                image.len()
+            );
+            return None;
+        }
+        let mut crc = !0u32;
+        let mut sha = rp_crypto::Sha256::new();
+        let mut at = 0usize;
+        let t0 = rt::ticks();
+        let r = vol.read_range(OS_IMAGE, 0, size, scratch, &mut |piece| {
+            if let Some(d) = image.get_mut(at..at + piece.len()) {
+                d.copy_from_slice(piece);
+                crc = crc32_update(crc, piece);
+                sha.update(piece);
+            }
+            at += piece.len();
+        });
+        let ms = rt::ticks().wrapping_sub(t0) / (TICK_1S / 1000);
+        let digest = rp_crypto::hex(&sha.finish());
+        match r {
+            Ok((file, _)) if file == size && at == len && digest == want => {
+                let _ = writeln!(log, "OS build on the card: {len} bytes, checked in {ms} ms");
+                Some((len, !crc))
+            }
+            Ok(_) => {
+                let _ = writeln!(
+                    log,
+                    "OS build on the card: os.bin differs from its manifest (a stale or broken copy): not started"
+                );
+                None
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    log,
+                    "OS build on the card: os.bin unreadable ({})",
+                    e.name()
+                );
+                None
+            }
+        }
+    }
+
     /// `hash <file>`: the file's size, CRC-32 and SHA-256, read through the
     /// card's own file system; no data moves over USB (a 37 MB file checked
     /// in seconds, R49).
@@ -3517,6 +3610,39 @@ mod image {
         let watched = watchdog.armed() && last_run.as_ref().is_some_and(|r| r.handover);
         let started = rt::ticks();
         let mut link_proven = false;
+        // The OS build on the card (docs/design/os-build.md O2): at the
+        // loader's first start after HaRET only (a program that returned
+        // here, the OS's own "back to the loader" included, never starts
+        // it again), read and checked now, started after a countdown
+        // unless Record is held or the PC sends anything (a load or a
+        // command: the development path wins).
+        let mut card_os: Option<(usize, u32, u32)> = None;
+        let mut card_crc: Option<u32> = None;
+        let mut card_keys: Option<rp_drv_pxa_keypad::Keypad<Mmio>> = None;
+        let mut card_shown = u32::MAX;
+        let mut note = Line::new();
+        let found = if board.first {
+            card_os_read(
+                &mut *lun,
+                &mut *cf,
+                dest,
+                &mut fat_scratch[..SCRATCH],
+                &mut note,
+            )
+        } else {
+            None
+        };
+        // On the screen and the serial line (the emulator's check reads it).
+        let _ = log.write_str(note.as_str());
+        let _ = uart.write_str(note.as_str());
+        if let Some((len, crc)) = found {
+            card_keys = rt::take_keypad().map(|kp| {
+                let mut k = rp_drv_pxa_keypad::Keypad::new(kp);
+                k.enable();
+                k
+            });
+            card_os = Some((len, crc, rt::ticks()));
+        }
         loop {
             // Keeps `now_ms` counting through the timer's wrap (it must be
             // read at least once per 22 minutes).
@@ -3755,6 +3881,39 @@ mod image {
                     let (u, r) = feed_slice(&mut rx, &buf[carry.clone()], dest);
                     carry.start += u;
                     outcome = r;
+                }
+            }
+            if heard && card_os.take().is_some() {
+                let _ = writeln!(log, "The PC spoke: staying in the loader");
+                let _ = writeln!(uart, "OS: the PC spoke, staying in the loader");
+            }
+            if let Some((len, crc, t0)) = card_os {
+                const COUNT: u32 = 3;
+                let gone = rt::ticks().wrapping_sub(t0) / TICK_1S;
+                let held = card_keys
+                    .as_mut()
+                    .is_some_and(|k| k.pressed().contains(rp_drv_pxa_keypad::Button::Record));
+                if held {
+                    card_os = None;
+                    let _ = writeln!(log, "Record held: staying in the loader");
+                    let _ = writeln!(uart, "OS: Record held, staying in the loader");
+                } else if gone >= COUNT {
+                    card_os = None;
+                    card_crc = Some(crc);
+                    let _ = writeln!(uart, "OS: starting from the card");
+                    run_name[..2].copy_from_slice(b"os");
+                    run_name_len = 2;
+                    outcome = Some(Ok(Frame {
+                        kind: Kind::Image,
+                        len,
+                    }));
+                } else if gone != card_shown {
+                    card_shown = gone;
+                    let _ = writeln!(
+                        log,
+                        "Starting RetroPane in {} s (hold Record to stay in the loader)",
+                        COUNT - gone
+                    );
                 }
             }
             link_proven |= outcome.is_some();
@@ -4303,7 +4462,9 @@ mod image {
                     // the launch does? Flush, drop the cache, re-read from
                     // memory and compare with the CRC the sender gave.
                     rp_hal_pxa27x::cpu::clean_invalidate_all();
-                    let intact = rp_loadproto::crc32(&dest[..len]) == rx.expected_crc();
+                    // The card's OS: the CRC taken as it was read.
+                    let intact = rp_loadproto::crc32(&dest[..len])
+                        == card_crc.take().unwrap_or_else(|| rx.expected_crc());
                     // A fingerprint of what will run, for the PC to compare.
                     let mut ok = Line::new();
                     let digest = rp_crypto::hex(&rp_crypto::Sha256::digest(&dest[..len]));

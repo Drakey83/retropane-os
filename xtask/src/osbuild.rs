@@ -29,10 +29,10 @@ use std::path::{Path, PathBuf};
 
 /// The manifest's first line: its format.
 pub const MANIFEST_MAGIC: &str = "RPOS1";
-/// The OS image's path on the card.
-pub const OS_IMAGE: &str = "RetroPane/os/os.bin";
-/// The manifest's path on the card.
-pub const MANIFEST: &str = "RetroPane/os/manifest.txt";
+const _: () = assert!(MANIFEST_MAGIC.len() == rp_loadproto::OS_MANIFEST_MAGIC.len());
+/// The OS image's and the manifest's paths on the card: the loader's own
+/// (one source for both sides).
+pub use rp_loadproto::{OS_IMAGE, OS_MANIFEST as MANIFEST};
 
 /// Where the build is laid out.
 pub fn dir(root: &Path) -> PathBuf {

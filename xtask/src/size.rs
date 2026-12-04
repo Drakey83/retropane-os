@@ -425,9 +425,14 @@ pub const BUDGETS: &[Budget] = &[
     // another writer left unable to grow re-placed before MTP writes into
     // it (C85); `settle` kept out of line didn't shrink it; 254,176 B
     // measured (Thumb).
+    // Ratcheted 250 -> 254 KiB on 2026-12-04 (the same rule): the OS build
+    // started from the card (docs/design/os-build.md O2: the manifest read
+    // and the image checked by SHA-256 before it may run, the countdown and
+    // Record to stay); built as Thumb it grew 688 B more, so it stays ARM;
+    // 257,872 B measured.
     Budget {
         image: "rp-loader",
-        max_load: 250 * 1024,
+        max_load: 254 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality

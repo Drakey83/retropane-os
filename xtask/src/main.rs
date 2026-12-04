@@ -559,6 +559,7 @@ fn main() -> ExitCode {
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
+        | "emu-os"
         | "emu-tone"
         | "emu-audio-s1"
         | "emu-audio-sleep"
@@ -1110,6 +1111,7 @@ fn run_step(step: &str) -> Result {
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
+        "emu-os" => cross().and_then(|()| emu::boot_loader_os(&workspace_root())),
         "emu-tone" => cross().and_then(|()| emu::boot_loader_tone(&workspace_root())),
         "emu-audio-s1" => cross().and_then(|()| emu::boot_loader_audio_s1(&workspace_root())),
         "emu-audio-sleep" => cross().and_then(|()| emu::boot_loader_audio_sleep(&workspace_root())),
@@ -1185,6 +1187,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),
+                ("boot_loader_os", emu::boot_loader_os),
                 ("boot_loader_refresh", emu::boot_loader_refresh),
                 ("boot_usb_link", emu::boot_usb_link),
                 ("boot_loader_usb", emu::boot_loader_usb),

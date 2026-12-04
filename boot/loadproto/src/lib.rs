@@ -355,9 +355,94 @@ fn framed(magic: [u8; 4], payload: &[u8]) -> std::vec::Vec<u8> {
     f
 }
 
+/// The OS build's manifest (docs/design/os-build.md, `xtask/src/osbuild.rs`):
+/// its format line.
+pub const OS_MANIFEST_MAGIC: &[u8] = b"RPOS1";
+/// Where the OS build keeps its image on the card.
+pub const OS_IMAGE: &str = "RetroPane/os/os.bin";
+/// Where the OS build keeps its manifest on the card.
+pub const OS_MANIFEST: &str = "RetroPane/os/manifest.txt";
+
+/// The SHA-256 (64 lowercase hex digits) and size the manifest gives
+/// `path`: `None` if the manifest isn't one (its first line), names the
+/// path twice, or the path's line is malformed. Read as untrusted: every
+/// field checked; lines end in LF or CR LF.
+pub fn os_entry(manifest: &[u8], path: &[u8]) -> Option<([u8; 64], u64)> {
+    let mut lines = manifest
+        .split(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    if lines.next()? != OS_MANIFEST_MAGIC {
+        return None;
+    }
+    let mut found = None;
+    for l in lines {
+        if l.len() < 67 || l[64] != b' ' {
+            continue;
+        }
+        let (hash, rest) = l.split_at(64);
+        let rest = &rest[1..];
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+            continue;
+        };
+        if &rest[sp + 1..] != path {
+            continue;
+        }
+        if found.is_some()
+            || !hash
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+            || sp == 0
+            || sp > 12
+            || !rest[..sp].iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        let size = rest[..sp]
+            .iter()
+            .fold(0u64, |n, d| n * 10 + u64::from(d - b'0'));
+        let mut h = [0u8; 64];
+        h.copy_from_slice(hash);
+        found = Some((h, size));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_os_image_s_line_is_read_from_the_manifest() {
+        let h = "ab".repeat(32);
+        let m = format!("RPOS1\n{h} 12 APCALA.PAK\n{h} 933112 RetroPane/os/os.bin\n");
+        let (got, size) = os_entry(m.as_bytes(), OS_IMAGE.as_bytes()).unwrap();
+        assert_eq!(&got[..], h.as_bytes());
+        assert_eq!(size, 933_112);
+        // Windows line ends too.
+        let crlf = m.replace('\n', "\r\n");
+        assert_eq!(
+            os_entry(crlf.as_bytes(), OS_IMAGE.as_bytes()).unwrap().1,
+            933_112
+        );
+    }
+
+    #[test]
+    fn a_bad_manifest_gives_no_os() {
+        let h = "ab".repeat(32);
+        let p = OS_IMAGE.as_bytes();
+        for bad in [
+            format!("RPOS0\n{h} 1 {OS_IMAGE}\n"),
+            format!("RPOS1\n{} 1 {OS_IMAGE}\n", "AB".repeat(32)),
+            format!("RPOS1\n{h} -1 {OS_IMAGE}\n"),
+            format!("RPOS1\n{h}  {OS_IMAGE}\n"),
+            format!("RPOS1\n{h} 1234567890123 {OS_IMAGE}\n"),
+            format!("RPOS1\n{h} 1 {OS_IMAGE}\n{h} 2 {OS_IMAGE}\n"),
+            format!("RPOS1\n{h} 1 RetroPane/os/other.bin\n"),
+            String::new(),
+        ] {
+            assert_eq!(os_entry(bad.as_bytes(), p), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn crc32_matches_the_standard_check_value() {
