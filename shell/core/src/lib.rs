@@ -1698,6 +1698,17 @@ impl Shell {
         weather_app::PLACE_BTN.x + rp_app::MARGIN + 14 + name.min(self.live_room() / 2) + 6
     }
 
+    /// The place menu's tap area: the live line from its left edge through
+    /// the menu's mark and a finger's width past it, wherever the name ends
+    /// (the owner's run, 2026-12-03: a long name, "Perryville Loop
+    /// Station", put the mark past the fixed 200 px button, so the arrow
+    /// did nothing). Never under the three dots.
+    pub(crate) fn place_rect(&self) -> Rect {
+        let b = weather_app::PLACE_BTN;
+        let end = (self.place_mark_x() + 8 + 22).min(rp_app::menu::MORE.x - 8);
+        Rect::new(b.x, b.y, end.max(b.x + b.w) - b.x, b.h)
+    }
+
     /// The Weather band menu's own actions (then Settings and About, as
     /// every app's, R412): Refresh, Places, and the station's instruments
     /// once one answers. With how many there are.
@@ -2239,7 +2250,7 @@ impl Shell {
             Target::More => rp_app::menu::MORE,
             Target::MoreItem(k) => rp_app::menu::Menu::row(self.weather_actions().1, k),
             Target::Ok => OK_BOX,
-            Target::PlaceMenu => weather_app::PLACE_BTN,
+            Target::PlaceMenu => self.place_rect(),
             Target::PlaceItem(i) => Self::place_item(i),
             Target::Look(i) => self.look_segment(i),
             Target::LookSheet(i) => self.look_choice(i),

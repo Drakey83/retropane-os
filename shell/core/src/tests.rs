@@ -2891,6 +2891,29 @@ fn kit_clip(f: &Frame) -> Option<String> {
 }
 
 #[test]
+fn the_place_arrow_opens_the_menu_whatever_the_name() {
+    // The owner's run, 2026-12-03: with "Perryville Loop Station" the arrow
+    // sat past the fixed 200 px button and did nothing. The tap area
+    // follows the drawn name and arrow, for any name, never under the dots.
+    for name in [
+        "Ely",
+        "Perryville Loop Station",
+        "Llanfairpwllgwyngyll Station West",
+    ] {
+        let mut s = weather(0);
+        s.wx.place = rp_weather::Name::new(name);
+        drawn(&mut s);
+        let mx = s.place_mark_x();
+        let arrow = Rect::new(mx, weather_app::PLACE_BTN.y + 4, 8, 20);
+        tap(&mut s, arrow);
+        assert!(s.place_menu, "{name}: the arrow at x {mx}");
+        let r = s.rect_of(Target::PlaceMenu);
+        assert!(r.right() <= rp_app::menu::MORE.x, "{name}: {r:?}");
+        assert!(r.right() >= mx + 8 + 16, "{name}: room past the arrow");
+    }
+}
+
+#[test]
 fn the_place_menu_closes_on_a_tap_outside_home_and_any_screen_or_page_change() {
     // Left open, the place menu kept the page off its layer and stayed
     // drawn behind Today and the app (the owner's run, 2026-10-31;

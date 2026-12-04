@@ -3156,6 +3156,88 @@ mod moving {
         assert!(st.still > 0, "bare tiles left alone: {st:?}");
     }
 
+    /// Notes' home as the owner's run of 2026-12-03 drew it: two columns of
+    /// opaque sheets (each a paper fill and a line of text), whole sheets
+    /// only while the list is still and any part while the pen holds it
+    /// (R469's `List::shows`).
+    fn sheets(offset: i32, held: bool) -> Frame {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 100),
+            color: WHITE,
+        });
+        f.push(Cmd::Moving { r: WIN, offset });
+        let (top, bottom) = (i32::from(WIN.y), i32::from(WIN.bottom()));
+        let mut col = [0i32, 0];
+        for k in 0..24 {
+            let c = usize::from(col[1] < col[0]);
+            let h = 64 + 22 * (k % 3);
+            let y = top + col[c] - offset;
+            col[c] += h + 8;
+            let shown = if held {
+                y + h > top && y < bottom
+            } else {
+                y >= top && y + h <= bottom
+            };
+            if !shown || y < 0 {
+                continue;
+            }
+            let x = 16 + 228 * c as u16;
+            f.push(Cmd::Fill {
+                r: Rect::new(x, y as u16, 220, h as u16),
+                color: 0xFFF0_E8C0 - (k as u32) * 0x0004_0300,
+            });
+            f.text(x + 12, (y + 26) as u16, &FONT, 0xFF10_1010, b"ABCAB");
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 560, 480, 80),
+            color: 0xFF80_4020,
+        });
+        f
+    }
+
+    #[test]
+    fn notes_sheets_dragged_from_still_are_the_2d_paths_every_frame() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        // Still at the top, the pen down and dragged up 7 px a refresh,
+        // then down again, lifted and still.
+        let mut frames = std::vec![(0, false)];
+        frames.extend((1..=20).map(|k| (7 * k, true)));
+        frames.extend((0..=20).rev().map(|k| (5 * k + 3, true)));
+        frames.push((3, false));
+        let mut bad = std::vec::Vec::new();
+        for (n, &(offset, held)) in frames.iter().enumerate() {
+            let mut f = sheets(offset, held);
+            r.frame_moving(&mut f);
+            two.frame(&sheets(offset, held));
+            let mut wrong = 0;
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    if !(if inside { near565(a, b) } else { a == b }) {
+                        wrong += 1;
+                    }
+                }
+            }
+            if wrong > 0 {
+                bad.push((n, offset, held, wrong));
+            }
+        }
+        let st = r.g.compose_stats().unwrap();
+        assert!(st.frames > 0, "{st:?}");
+        assert!(
+            bad.is_empty(),
+            "frames unlike the 2D path's (n, offset, held, pixels): {bad:?}; {st:?}"
+        );
+    }
+
     /// R420: a list with Contacts' letter strip over it composed by the 3D
     /// core, the strip its overlay: held to the reference and the 2D path
     /// as the list moves, its highlight moves, and the strip goes.
