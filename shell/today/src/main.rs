@@ -5135,10 +5135,9 @@ mod image {
                     let t = st.tiles;
                     let _ = writeln!(
                         RunLog,
-                        "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}, {} still; {} by 2D (last {:?})",
+                        "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
                         st.frames,
                         st.rows,
-                        st.still,
                         st.skipped,
                         st.why.map(|w| w as u8)
                     );

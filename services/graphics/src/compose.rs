@@ -127,8 +127,6 @@ pub struct Stats {
     pub rows: u32,
     /// Tiles marked to render, by kind: content, banded, opaque, bare.
     pub tiles: [u32; KINDS],
-    /// Tiles left unrendered: the backdrop alone before and after.
-    pub still: u32,
     /// Frames with a list that went by the 2D path, and the last reason.
     pub skipped: u32,
     /// The last reason one went by the 2D path.
@@ -168,7 +166,6 @@ impl State {
             frames: 0,
             rows: 0,
             tiles: [0; KINDS],
-            still: 0,
             skipped: 0,
             why: None,
         },
@@ -938,7 +935,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 .map_err(|_| Why::Memory)?;
         }
         let st = &mut t.compose;
-        let last = st.last.filter(|(a, _)| *a == area).map(|(_, b)| b);
         let (ax, ay) = (i32::from(area.x), i32::from(area.y));
         let mut marked = r3d::Tiles::new();
         for d in frame.dirty() {
@@ -979,13 +975,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 i32::from(r.h),
             );
         }
+        // Every marked tile is drawn, a bare one too (R471, run today-0014
+        // and today-0015 on the X51v: a bare tile skipped because the last
+        // frame had it bare kept the other screen's older pixels when the
+        // render went to the screen it hadn't the frame before, a strip of
+        // a sheet left where the backdrop was; 33 of 20,400 tiles read back.
+        // The skip had saved 377 tiles of ~101,000: 0.4%).
         for k in marked.iter() {
             let (tx, ty) = (k as u32 % cols, k / cols as usize);
-            let b = 1u64 << tx;
-            if bare[ty] & b != 0 && last.is_some_and(|l| l[ty] & b != 0) {
-                st.stats.still += 1;
-                continue;
-            }
             st.stats.tiles[usize::from(kind(&kinds[ty], tx as usize))] += 1;
             s.r.invalidate(8 * tx as i32, 16 * ty as i32, 8, 16);
         }

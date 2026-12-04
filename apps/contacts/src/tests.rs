@@ -1866,3 +1866,60 @@ fn the_three_dot_menu_reaches_settings_and_a_setting_is_kept() {
     tap_rect(&mut c, &cx, rp_app::menu::Menu::row(3, 4));
     assert_eq!(c.view, View::About);
 }
+
+#[test]
+fn the_edit_form_follows_the_stylus_and_its_rows_below_take_a_tap() {
+    // R474, the owner on the X51v 2026-12-03: "I cant use the stylus to
+    // scroll up and down the edit contact list".
+    use EditField as E;
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(c.view, View::Edit(E::First));
+    draw(&mut c, &cx);
+    let row = |c: &Contacts, f: E| c.form_at[..c.n_form].iter().find(|t| t.1 == f).map(|t| t.0);
+    assert!(
+        row(&c, E::Street).is_none(),
+        "the street below the form's window"
+    );
+    // Dragged up 400 px with the stylus.
+    c.event(Event::PenDown { x: 240, y: 560 }, &cx);
+    for k in 1..=20u16 {
+        c.event(
+            Event::PenMove {
+                x: 240,
+                y: 560 - 20 * k,
+            },
+            &cx,
+        );
+    }
+    c.event(Event::PenUp { x: 240, y: 160 }, &cx);
+    assert_eq!(c.view, View::Edit(E::First), "a drag is no tap");
+    draw(&mut c, &cx);
+    let street = row(&c, E::Street).expect("the street dragged into view");
+    assert!(
+        row(&c, E::First).is_none(),
+        "the first rows dragged out of it"
+    );
+    c.event(
+        Event::PenDown {
+            x: street.x + 200,
+            y: street.y + 20,
+        },
+        &cx,
+    );
+    c.event(
+        Event::PenUp {
+            x: street.x + 200,
+            y: street.y + 20,
+        },
+        &cx,
+    );
+    assert_eq!(c.view, View::Edit(E::Street), "its row takes the tap");
+    // The new focus puts its row second, above the keyboard.
+    draw(&mut c, &cx);
+    let street = row(&c, E::Street).expect("shown");
+    assert_eq!(street.y, super::FORM_Y + 48);
+}

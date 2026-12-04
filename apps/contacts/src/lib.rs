@@ -361,6 +361,10 @@ pub struct Contacts {
     first_row: u8,
     /// The list's kinetic scroll (R414: the kit's one list).
     rows_scroll: rp_app::scroll::List,
+    /// The edit form's rows (R474: the stylus scrolls them), and the row
+    /// whose focus last placed them (a new focus puts its row second).
+    form_scroll: rp_app::scroll::List,
+    form_focus: Option<EditField>,
     pages: [u8; 12],
     n_pages: usize,
     next_row: u8,
@@ -505,6 +509,8 @@ macro_rules! contacts_start {
             places: [None; 5],
             first_row: 0,
             rows_scroll: rp_app::scroll::List::new(),
+            form_scroll: rp_app::scroll::List::new(),
+            form_focus: None,
             pages: [0; 12],
             n_pages: 0,
             next_row: 0,
@@ -830,6 +836,7 @@ impl Contacts {
     /// `view` shown, the D-pad's focus and the marks of the last one gone.
     fn go(&mut self, view: View) {
         self.view = view;
+        self.form_focus = None;
         self.need_name = false;
         self.refused = None;
         self.focus.clear();
@@ -1265,6 +1272,20 @@ impl Contacts {
     }
 
     /// The list moved: drawn, and frames kept coming while it flies.
+    /// The edit form's window (its rows under the title, to the tabs'
+    /// line).
+    const fn form_view() -> Rect {
+        Rect::new(0, FORM_Y, W, 596 - FORM_Y)
+    }
+
+    fn form_moved(&self) -> Reply {
+        if self.form_scroll.moving() {
+            Reply::Animate
+        } else {
+            Reply::Redraw
+        }
+    }
+
     fn list_moved(&self) -> Reply {
         if self.rows_scroll.moving() {
             Reply::Animate
@@ -2153,15 +2174,32 @@ impl Contacts {
         );
         y += 6;
         let home = phone::plan(*b"US").unwrap_or(&phone::PLANS[0]);
-        // The row typed is the form's second (the one before it leads, for
-        // the place), so it and what follows it sit above the keyboard.
+        // The form is a list the stylus drags and flings (R474, the owner
+        // on the X51v 2026-12-03: "I cant use the stylus to scroll up and
+        // down the edit contact list"). A new focus (a tap, the D-pad, a
+        // field filled) puts its row second (the one before it leads, for
+        // the place), so it and what follows it sit above the keyboard;
+        // so does an open list of the street's suggestions, which lie at
+        // their own place over the rows.
         let (order, n) = self.fields();
         let row = Self::row_of(at);
         let i = order[..n].iter().position(|&o| o == row).unwrap_or(0);
-        for &fld in &order[i.saturating_sub(1)..n] {
-            if y + 44 > 596 {
-                break;
+        let view = Rect::new(0, y, W, 596 - y);
+        let pinned = (i.saturating_sub(1) * 48) as i32;
+        let suggesting = row == EditField::Street && self.places.iter().any(Option::is_some);
+        self.form_scroll.fit((n * 48) as u16, view.h);
+        if self.form_focus != Some(row) || suggesting {
+            self.form_focus = Some(row);
+            self.form_scroll.scroll.set(pinned);
+        }
+        let off = self.form_scroll.offset();
+        let outer = self.form_scroll.window(f, view);
+        for (k, &fld) in order[..n].iter().enumerate() {
+            let ry = i32::from(view.y) - off + k as i32 * 48;
+            if !self.form_scroll.shows(view, ry, 44) || ry < 0 {
+                continue;
             }
+            y = ry as u16;
             let r = Rect::new(MARGIN, y, WIDE, 44);
             let on = fld == row;
             kit::panel(f, cx, r);
@@ -2340,6 +2378,7 @@ impl Contacts {
                 break;
             }
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
     }
 }
 
@@ -2820,10 +2859,19 @@ impl Program for Contacts {
                 }
                 Reply::Redraw
             }
+            // The form follows the stylus and flies on (R474).
+            (Event::PenDown { .. } | Event::PenMove { .. } | Event::Tick, View::Edit(_)) => {
+                match self.form_scroll.event(e, Self::form_view(), cx.ms) {
+                    rp_app::scroll::Answer::Moved => self.form_moved(),
+                    _ => Reply::Nothing,
+                }
+            }
             // A kept person's avatar in the editor: what is typed is
             // kept, then the chooser.
             (Event::PenUp { x, y }, View::Edit(_))
-                if EDIT_FACE.contains_point(x, y) && self.editing.is_some() =>
+                if EDIT_FACE.contains_point(x, y)
+                    && self.editing.is_some()
+                    && !self.form_scroll.scroll.held() =>
             {
                 let id = self.editing;
                 if self.keep(cx) {
@@ -2840,6 +2888,11 @@ impl Program for Contacts {
                 Reply::Redraw
             }
             (Event::PenUp { x, y }, View::Edit(at)) => {
+                let (x, y) = match self.form_scroll.event(e, Self::form_view(), cx.ms) {
+                    rp_app::scroll::Answer::Moved => return self.form_moved(),
+                    rp_app::scroll::Answer::Tap(x, y) => (x, y),
+                    _ => (x, y),
+                };
                 // The street's suggestions lie over the rows under it.
                 if at == EditField::Street
                     && let Some(k) = (0..3u16).find(|&k| {

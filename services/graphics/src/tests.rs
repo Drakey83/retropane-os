@@ -3153,7 +3153,6 @@ mod moving {
         }
         let st = r.g.compose_stats().unwrap();
         assert!(st.tiles.iter().all(|&t| t > 0), "every kind drawn: {st:?}");
-        assert!(st.still > 0, "bare tiles left alone: {st:?}");
     }
 
     /// Notes' home as the owner's run of 2026-12-03 drew it: two columns of
