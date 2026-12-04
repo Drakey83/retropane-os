@@ -28,6 +28,8 @@ pub mod align;
 pub mod apps;
 mod caps;
 pub mod chart;
+pub mod desktop;
+pub mod glass;
 mod keyboard;
 pub mod motion;
 pub mod panel;
@@ -583,11 +585,19 @@ pub enum Action {
     Redraw,
     /// The test image's "Back to loader" entry was chosen.
     BackToLoader,
-    /// App program `n` (the Start menu's organiser entries, in order:
-    /// Calendar, Contacts, Tasks, Notes, the Calculator) is to be loaded
-    /// and opened ([`Shell::open_program`]); only when the caller said it
-    /// has programs ([`Shell::use_programs`]).
+    /// App program `n` (of [`rp_app::system::APPS`]: Calendar, Contacts,
+    /// Tasks, Notes, the Calculator, Settings) is to be loaded and opened
+    /// ([`Shell::open_program`]); only when the caller said it has
+    /// programs ([`Shell::use_programs`]).
     OpenProgram(u8),
+    /// A system setting changed ([`Shell::system`] holds it already): the
+    /// caller keeps the settings and does what needs the card or the
+    /// screen (the desktop's program loaded, a wallpaper unpacked).
+    Changed(rp_app::system::Change),
+    /// Game port `n` ([`rp_app::system::GAMES`]) is to start in Game Mode
+    /// (docs/design/game-mode.md): the caller hands the device over and
+    /// restores the shell after.
+    Game(u8),
     /// The align screen finished: map touches with this from now on.
     Calibrated(Calibration),
     /// The test image's wallpaper comparison: show the wallpaper dithered
@@ -1009,6 +1019,32 @@ pub struct Shell {
     shapes: rp_app::Shapes,
     /// The app program open, if any ([`Screen::Program`]).
     program: core::cell::RefCell<Option<&'static mut dyn rp_app::Program>>,
+    /// The desktop when it is a program (Classic, [`desktop`]); `None`:
+    /// Modern, the shell's own.
+    desk: core::cell::RefCell<Option<&'static mut dyn rp_app::desktop::Home>>,
+    /// The desktop's Start menu is open (over whatever is up).
+    desk_start: bool,
+    /// The weather last told the desktop (its widget is redrawn only when
+    /// it changes).
+    desk_wx: core::cell::Cell<Option<rp_app::desktop::WeatherNow>>,
+    /// The desktop drew the bars' glass this frame (the softkey bar's
+    /// gradient left out under it).
+    desk_bars_drawn: core::cell::Cell<bool>,
+    /// The notice up is a named "Not yet" ([`Self::not_yet_name`]).
+    notice_not_yet: bool,
+    /// The card's answer in flight is the desktop's, not the app's.
+    desk_asking: bool,
+    /// The desktop's arrangement changed: to keep on the card.
+    desk_dirty: bool,
+    /// The glass at the darkness set (O3b, [`glass::Glass`]).
+    pub(crate) glass: glass::Glass,
+    /// Every darkness's glass, made once by the image ([`Self::give_glass`]).
+    glass_sets: Option<&'static [[rp_draw::PanelArt; glass::PANELS]; glass::LEVELS]>,
+    /// The system's settings ([`rp_app::system::System`]).
+    system: rp_app::system::System,
+    /// A "Not yet" notice's words for a place a program named
+    /// ([`rp_app::system::Place::NotYet`]).
+    not_yet_name: rp_app::system::Name,
     /// The organiser's entries open app programs (the caller loads them)
     /// rather than the apps built into the shell.
     programs: bool,
@@ -1342,6 +1378,17 @@ macro_rules! shell_start {
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
             shapes: rp_app::Shapes::new(),
             program: core::cell::RefCell::new(None),
+            desk: core::cell::RefCell::new(None),
+            desk_start: false,
+            desk_wx: core::cell::Cell::new(None),
+            desk_bars_drawn: core::cell::Cell::new(false),
+            notice_not_yet: false,
+            desk_asking: false,
+            desk_dirty: false,
+            glass: glass::Glass::APPROVED,
+            glass_sets: None,
+            system: rp_app::system::System::DEFAULT,
+            not_yet_name: rp_app::system::Name::of(b""),
             programs: false,
             intent: 0,
             prog_anim: None,
@@ -2460,7 +2507,12 @@ impl Shell {
             && now_ms.wrapping_sub(due) < 1 << 31
         {
             self.prog_anim = None;
-            if self.screen == Screen::Program
+            if self.desk_start || self.desk_home() {
+                // A desktop's motion or its press held (its icon menu).
+                if self.desk_tick() != Action::Nothing {
+                    return Action::Redraw;
+                }
+            } else if self.screen == Screen::Program
                 && self.program_event(rp_app::Event::Tick) != Action::Nothing
             {
                 return Action::Redraw;
@@ -2597,6 +2649,7 @@ impl Shell {
     }
 
     fn show_notice(&mut self, what: &'static str) {
+        self.notice_not_yet = false;
         self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
         self.dirty(NOTICE);
     }
@@ -2637,7 +2690,11 @@ impl Shell {
             }
         }
         match t {
-            Target::Start => self.set_menu(!self.menu_open),
+            Target::Start => {
+                if !self.desk_start_pressed() {
+                    self.set_menu(!self.menu_open);
+                }
+            }
             // The first quick button starts a note (the Notes program).
             Target::Quick(0) if self.programs => {
                 self.intent = rp_app::INTENT_NEW;
@@ -2645,6 +2702,12 @@ impl Shell {
             }
             Target::Quick(i) => {
                 self.show_notice(not_yet(QUICK[usize::from(i).min(QUICK.len() - 1)]))
+            }
+            Target::SoftLeft if self.desk_home() => {
+                return self.desk_softkey(false).unwrap_or(Action::Nothing);
+            }
+            Target::SoftRight if self.desk_home() => {
+                return self.desk_softkey(true).unwrap_or(Action::Redraw);
             }
             Target::SoftLeft => match self.screen {
                 // Today's left softkey opens Calendar (the Calendar program).
@@ -2769,13 +2832,11 @@ impl Shell {
                 let sheet = self.menu_rect();
                 self.set_menu(false);
                 if self.programs
-                    && let Some(n) = ["Calendar", "Contacts", "Tasks", "Notes", "Calculator"]
-                        .iter()
-                        .position(|&p| p == label)
+                    && let Some(n) = rp_app::system::app(label.as_bytes())
                 {
                     // (It opens out of the menu's sheet.)
                     self.open_from = Some(sheet);
-                    return Action::OpenProgram(n as u8);
+                    return Action::OpenProgram(n);
                 }
                 if label == "Today" {
                     self.go_today();
@@ -2830,11 +2891,13 @@ impl Shell {
         } else {
             (BAR_LEFT, BAR_RIGHT)
         };
-        f.push(Cmd::HGradient {
-            r: SOFTKEYS,
-            left,
-            right,
-        });
+        if !self.desk_bars_drawn.get() {
+            f.push(Cmd::HGradient {
+                r: SOFTKEYS,
+                left,
+                right,
+            });
+        }
         if app && !r.is_empty() {
             f.push(Cmd::Fill {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
@@ -2856,6 +2919,9 @@ impl Shell {
     /// The softkeys' names on the screen up.
     fn softkeys(&self) -> (&'static str, &'static str) {
         if let Some(k) = self.chart_softkeys() {
+            return k;
+        }
+        if let Some(k) = self.desk_softkeys() {
             return k;
         }
         match self.screen {
@@ -3112,8 +3178,10 @@ impl Shell {
         };
         // On the renderer's layers (R395), with the lists kept that tell
         // whether anything changed under it; else at once.
-        let opening =
-            (self.screen == Screen::Today || from_app) && self.layers && self.shown.is_some();
+        let opening = (self.screen == Screen::Today || from_app)
+            && self.layers
+            && self.shown.is_some()
+            && self.motion_allowed();
         self.set_menu(false);
         // Its pictures are its own from here, given back when it closes.
         if let Some(pics) = self.app_pics {
@@ -3181,7 +3249,7 @@ impl Shell {
     /// version 2): the pad for numbers, ".com" for e-mail, capitals ready
     /// at the start of a name, an address or a sentence.
     fn program_keyboard(&mut self) {
-        let field = self.program.borrow().as_ref().and_then(|p| p.keyboard());
+        let field = self.kb_field();
         if field != self.prog_field {
             self.prog_field = field;
             self.kb = keyboard::Keyboard {
@@ -3266,26 +3334,26 @@ impl Shell {
         rp_app::Look {
             light,
             panel: if window {
-                panel::window(light)
+                panel::window(self.glass, light)
             } else {
-                panel::art(light)
+                panel::art(self.glass, light)
             },
             pressed: if window {
-                panel::window_pressed(light)
+                panel::window_pressed(self.glass, light)
             } else {
-                panel::pressed(light)
+                panel::pressed(self.glass, light)
             },
             // The graphite keys read as holes in the frosted white: the
             // light look's keys are its glass, a shade down under the pen;
             // the chosen one is the blue glow in both.
             key: match (light, window) {
                 (true, true) => &panel_art::KEY_LIGHT,
-                (true, false) => panel::art(true),
+                (true, false) => panel::art(self.glass, true),
                 (false, _) => &panel_art::KEY,
             },
             key_down: match (light, window) {
                 (true, true) => &panel_art::KEY_LIGHT_DOWN,
-                (true, false) => panel::pressed(true),
+                (true, false) => panel::pressed(self.glass, true),
                 (false, _) => &panel_art::KEY_DOWN,
             },
             on: &panel_art::ON,
@@ -3503,7 +3571,23 @@ impl Shell {
     /// `CARDPUT`) the body's length. The device answers it with
     /// [`Shell::card_answer`]; no dock is needed.
     pub fn card_ask(&mut self) -> Option<(&'static [u8], rp_app::Text<64>, usize)> {
-        let ask = self.program.borrow_mut().as_mut()?.card_ask()?;
+        let ask = self
+            .program
+            .borrow_mut()
+            .as_mut()
+            .and_then(|p| p.card_ask());
+        // A desktop's own (its icons), when no app asks.
+        let ask = match ask {
+            Some(a) => {
+                self.desk_asking = false;
+                a
+            }
+            None => {
+                let a = self.desk.borrow_mut().as_mut()?.card_ask()?;
+                self.desk_asking = true;
+                a
+            }
+        };
         let len = if ask.what == b"CARDPUT" {
             ask.arg
                 .get()
@@ -3519,7 +3603,11 @@ impl Shell {
 
     /// The device's answer to the open program's card question.
     pub fn card_answer(&mut self, ok: bool, body: &[u8]) {
-        self.program_net(ok, body);
+        if core::mem::take(&mut self.desk_asking) {
+            self.desk_card_answer(ok, body);
+        } else {
+            self.program_net(ok, body);
+        }
     }
 
     /// Sends `e` to the open program and does what it answers.
@@ -3556,6 +3644,12 @@ impl Shell {
         self.program_keyboard();
         self.reminders_follow();
         self.program_caps();
+        // A setting the program asked to change (Settings' pages): the
+        // caller keeps it and does what needs the card.
+        if let Some(a) = self.program_change() {
+            self.restate();
+            return a;
+        }
         // What changed is found from the draw lists (R191's difference,
         // `rp_draw::changes`): a program can't say where its answer shows,
         // and marking the whole screen drew all of it again for every
@@ -3579,6 +3673,7 @@ impl Shell {
                 self.go_today();
                 Action::Redraw
             }
+            rp_app::Reply::Open(p) => self.open_place(p),
         }
     }
 
@@ -3590,8 +3685,22 @@ impl Shell {
             return None;
         }
         self.program_keyboard();
-        let field = self.prog_field;
-        let typing = field.is_some();
+        let typing = self.prog_field.is_some();
+        if let Some(a) = self.keyboard_touch(e) {
+            return Some(a);
+        }
+        let area = |x: u16, y: u16| {
+            rp_app::CONTENT.contains_point(x, y)
+                && !(typing && keyboard::PANEL.contains_point(x, y))
+        };
+        self.program_pen_and_keys(e, area)
+    }
+
+    /// The keyboard's touch, for whichever types into it (the open program,
+    /// or a desktop's Start menu: [`Self::kb_field`]); `None` when the
+    /// input isn't the keyboard's.
+    pub(crate) fn keyboard_touch(&mut self, e: Input) -> Option<Action> {
+        let typing = self.prog_field.is_some();
         // The keyboard's touch, from its landing to its lift (R416): the
         // key under the stylus is shown large above it as it goes down and
         // follows it as it slides, and the key under it when it lifts is
@@ -3630,10 +3739,6 @@ impl Shell {
                 return Some(Action::Redraw);
             }
         }
-        let area = |x: u16, y: u16| {
-            rp_app::CONTENT.contains_point(x, y)
-                && !(typing && keyboard::PANEL.contains_point(x, y))
-        };
         match e {
             Input::PenDown { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
                 self.kb_touch = Some((x, y));
@@ -3649,6 +3754,18 @@ impl Shell {
             {
                 Some(Action::Nothing)
             }
+            _ => None,
+        }
+    }
+
+    /// The program's pen in `area` and its keys (the keyboard's touch
+    /// already taken by [`Self::keyboard_touch`]).
+    fn program_pen_and_keys(
+        &mut self,
+        e: Input,
+        area: impl Fn(u16, u16) -> bool,
+    ) -> Option<Action> {
+        match e {
             Input::PenDown { x, y } if area(x, y) => {
                 Some(self.program_event(rp_app::Event::PenDown { x, y }))
             }
@@ -3730,7 +3847,7 @@ impl Shell {
                     }
                     keyboard::Cap::Com => {
                         for &c in b".co" {
-                            self.program_event(rp_app::Event::Char(c));
+                            self.kb_event(rp_app::Event::Char(c));
                         }
                         Some(rp_app::Event::Char(b'm'))
                     }
@@ -3744,7 +3861,7 @@ impl Shell {
                             None
                         } else {
                             for &c in &text[..text.len() - 1] {
-                                self.program_event(rp_app::Event::Char(c));
+                                self.kb_event(rp_app::Event::Char(c));
                             }
                             Some(rp_app::Event::Char(text[text.len() - 1]))
                         }
@@ -3761,12 +3878,13 @@ impl Shell {
                 };
                 let done = ev == rp_app::Event::Done;
                 let next = done
+                    && !self.desk_start
                     && self
                         .program
                         .borrow()
                         .as_ref()
                         .is_some_and(|p| p.keyboard_next());
-                let a = self.program_event(ev);
+                let a = self.kb_event(ev);
                 // DONE and NEXT in the run log with the program's answer
                 // (R416: nothing named the owner's DONE, so the log could
                 // not say whether it reached Contacts or what keep did).
@@ -3914,6 +4032,9 @@ impl Shell {
             };
         }
         // An app program's area, its keyboard and its keys.
+        if let Some(a) = self.desk_input(e) {
+            return a;
+        }
         if let Some(a) = self.program_input(e) {
             return a;
         }
@@ -4190,6 +4311,15 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.program_content(f);
+        // A desktop program's home, its colours its own as a program's.
+        {
+            let start = f.len();
+            self.desk_scene(f);
+            if self.light() && f.len() > start {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
         // The previews' home, over everything (bars too), its colours its
         // own as a program's are, the light look's rule after.
         #[cfg(not(target_os = "none"))]
@@ -4214,6 +4344,16 @@ impl Shell {
             // Over the app: its overlays, in the look's colours.
             let start = f.len();
             self.overlays(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+        // A desktop program's Start menu over everything (after its home
+        // and any app).
+        if self.desk_start {
+            let start = f.len();
+            self.desk_start_scene(f);
             if self.light() {
                 let style = self.style_now();
                 f.map_colors_from(start, |c, text| look_color(c, text, style));
@@ -4548,9 +4688,9 @@ impl Shell {
     /// wallpaper's elsewhere (one place decides, for every shell screen).
     pub(crate) fn card(&self, f: &mut Frame, r: Rect) {
         if self.windowed() {
-            panel::draw_window(f, r, self.light());
+            panel::draw_window(f, r, self.glass, self.light());
         } else {
-            panel::draw(f, r, self.light());
+            panel::draw(f, r, self.glass, self.light());
         }
     }
 
@@ -4693,11 +4833,17 @@ impl Shell {
         } else {
             (BAR_LEFT, BAR_RIGHT)
         };
-        f.push(Cmd::HGradient {
-            r: TITLE,
-            left,
-            right,
-        });
+        // A desktop program's glass under both bars (C3), else the
+        // shell's.
+        let desk_bars = self.desk_bars(f);
+        self.desk_bars_drawn.set(desk_bars);
+        if !desk_bars {
+            f.push(Cmd::HGradient {
+                r: TITLE,
+                left,
+                right,
+            });
+        }
         let label = self.fonts.label;
         self.press_under(f, Target::Start);
         f.push(Cmd::Outline {
@@ -4775,6 +4921,9 @@ impl Shell {
             // (The previews' home is drawn after the look's pass: frame.)
             #[cfg(not(target_os = "none"))]
             Screen::Today if self.preview_home.is_some() => {}
+            // (A desktop program's home is drawn after the look's pass:
+            // frame.)
+            Screen::Today if self.has_desk() => {}
             Screen::Today => self.today_scene(f),
             Screen::Weather => {
                 // Reveal on the 2D renderer: the app inside the opening
@@ -4824,7 +4973,9 @@ impl Shell {
             f.clip(None);
         }
         if let Some(n) = self.notice() {
-            self.centred(f, NOTICE, H - 14, ui, FOCUS, n.as_bytes());
+            let mut words = [0u8; 40];
+            let k = self.notice_words(n, &mut words);
+            self.centred(f, NOTICE, H - 14, ui, FOCUS, &words[..k]);
         }
 
         // Over an app the overlays are drawn after its content
@@ -4878,7 +5029,7 @@ impl Shell {
             *feed
         };
         if self.pressed == Some(Target::Agenda) && !self.panels_off {
-            panel::draw_pressed(f, p, self.light());
+            panel::draw_pressed(f, p, self.glass, self.light());
         } else {
             self.glass(f, p, GLASS_LEFT, GLASS_RIGHT);
         }
@@ -4966,7 +5117,7 @@ impl Shell {
         // The weather hero (a tap opens the Weather app), the living sky
         // behind its words and picture.
         if self.pressed == Some(Target::Hero) && !self.panels_off {
-            panel::draw_pressed(f, HERO, self.light());
+            panel::draw_pressed(f, HERO, self.glass, self.light());
         } else {
             self.glass(f, HERO, GLASS_LEFT, GLASS_RIGHT);
         }
@@ -4985,7 +5136,7 @@ impl Shell {
             let t = Target::Day(i as u8);
             let r = day_rect(i as u8);
             if self.pressed == Some(t) && !self.panels_off {
-                panel::draw_pressed(f, r, self.light());
+                panel::draw_pressed(f, r, self.glass, self.light());
             } else {
                 self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
             }

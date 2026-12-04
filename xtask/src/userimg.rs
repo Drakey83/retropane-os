@@ -28,6 +28,9 @@ pub const IMAGES: &[&str] = &[
     "rp-app-tasks",
     "rp-app-notes",
     "rp-app-calculator",
+    // Settings (O3-5) and the Classic desktop (O3-2), loaded the same way.
+    "rp-app-settings",
+    "rp-app-classic",
 ];
 
 const SHT_REL: u32 = 9;

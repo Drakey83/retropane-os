@@ -14,6 +14,7 @@ rp-app-contacts = { path = "../apps/contacts" }
 rp-app-tasks = { path = "../apps/tasks" }
 rp-app-notes = { path = "../apps/notes" }
 rp-app-calculator = { path = "../apps/calculator" }
+rp-app-classic = { path = "../apps/classic" }
 rp-weather = { path = "../shell/weather" }
 serde_json = "1"
 rp-drv-mbx-display = { path = "../drivers/mbx-display" }
@@ -40,6 +41,7 @@ rp-kernel-trace = { path = "../kernel/trace" }
 rp-hal-pxa27x = { path = "../hal/pxa27x" }
 rp-port = { path = "../ports/sys" }
 rp-lz4 = { path = "../kernel/lz4" }
+rp-inflate = { path = "../kernel/inflate", features = ["pack"] }
 rp-kernel-mm = { path = "../kernel/mm" }
 
 [lints]

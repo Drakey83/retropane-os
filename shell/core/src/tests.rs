@@ -4017,7 +4017,7 @@ fn the_pressed_weather_card_keeps_its_words_and_picture() {
         match *c {
             Cmd::Panel { r, art } if r == HERO => {
                 assert!(
-                    core::ptr::eq(art, panel::pressed(s.light())),
+                    core::ptr::eq(art, panel::pressed(s.glass, s.light())),
                     "pressed glass"
                 );
                 glass += 1;

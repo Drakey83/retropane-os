@@ -96,4 +96,43 @@ def main():
     print("camera", len(data))
 
 
-main()
+def expected_wall(im):
+    """The middle 3:4 at 480 x 640 (the wallpaper, O3b), then 24 x 32
+    means (each 20 x 20), as bytes."""
+    w, h = im.size
+    if w * 4 >= h * 3:
+        cw, ch = h * 3 // 4, h
+    else:
+        cw, ch = w, w * 4 // 3
+    x0, y0 = (w - cw) // 2, (h - ch) // 2
+    part = im.crop((x0, y0, x0 + cw, y0 + ch)).convert("RGB").resize((480, 640), Image.BOX)
+    return bytes(part.resize((24, 32), Image.BOX).tobytes())
+
+
+def main_wall():
+    """The wallpaper's files (python make.py wall): a wide photo cut to the
+    screen's 3:4, and the same stored on its side with Exif orientation 6
+    (its thumbnail too small to use)."""
+    im = scene(1200, 900, 11)
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=85, subsampling=2)
+    open(os.path.join(HERE, "wall.jpg"), "wb").write(b.getvalue())
+    open(os.path.join(HERE, "wall.rgb"), "wb").write(expected_wall(im))
+    # Stored turned a quarter anticlockwise; orientation 6 turns it back.
+    upright = scene(900, 1200, 13)
+    stored = upright.transpose(Image.Transpose.ROTATE_90)
+    t = io.BytesIO()
+    upright.resize((60, 80)).transpose(Image.Transpose.ROTATE_90).save(t, "JPEG", quality=70)
+    m = io.BytesIO()
+    stored.save(m, "JPEG", quality=85, subsampling=2, exif=exif_with_thumb(6, t.getvalue()))
+    open(os.path.join(HERE, "wallrot.jpg"), "wb").write(m.getvalue())
+    open(os.path.join(HERE, "wallrot.rgb"), "wb").write(expected_wall(upright))
+    print("wall", len(b.getvalue()), "wallrot", len(m.getvalue()))
+
+
+import sys
+
+if sys.argv[1:] == ["wall"]:
+    main_wall()
+else:
+    main()

@@ -780,11 +780,11 @@ fn mock_ctx() -> rp_app::Ctx<'static> {
     }));
     let look: &'static rp_app::Look = Box::leak(Box::new(rp_app::Look {
         light: false,
-        panel: rp_shell::panel::art(false),
-        pressed: rp_shell::panel::pressed(false),
-        key: rp_shell::panel::art(false),
-        key_down: rp_shell::panel::art(false),
-        on: rp_shell::panel::art(false),
+        panel: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
+        pressed: rp_shell::panel::pressed(rp_shell::glass::Glass::APPROVED, false),
+        key: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
+        key_down: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
+        on: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
     }));
     rp_app::Ctx {
         fonts,

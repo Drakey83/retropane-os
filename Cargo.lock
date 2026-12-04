@@ -82,6 +82,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-classic"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
 name = "rp-app-contacts"
 version = "0.0.0"
 dependencies = [
@@ -101,6 +111,17 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-user",
  "rp-pim",
+]
+
+[[package]]
+name = "rp-app-settings"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-inflate",
 ]
 
 [[package]]
@@ -1140,6 +1161,7 @@ name = "rp-shell"
 version = "0.0.0"
 dependencies = [
  "rp-app",
+ "rp-app-classic",
  "rp-app-contacts",
  "rp-draw",
  "rp-gfx",
@@ -1387,6 +1409,7 @@ dependencies = [
  "rp-app",
  "rp-app-calculator",
  "rp-app-calendar",
+ "rp-app-classic",
  "rp-app-contacts",
  "rp-app-notes",
  "rp-app-tasks",
@@ -1401,6 +1424,7 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
+ "rp-inflate",
  "rp-kernel-mm",
  "rp-kernel-pe",
  "rp-kernel-trace",

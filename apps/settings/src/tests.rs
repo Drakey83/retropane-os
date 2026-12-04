@@ -1,0 +1,330 @@
+//! Settings driven as the D-pad and the stylus drive it (the owner's rule
+//! of 2026-12-03: every screen by both), and its requests checked.
+
+extern crate std;
+
+use super::*;
+use rp_app::{Fonts, Look, Now, PanelArt, Shapes};
+use rp_draw::{Font, Image};
+use std::boxed::Box;
+use std::vec::Vec;
+
+static FONT: Font = Font {
+    line: 20,
+    ascent: 16,
+    first: 32,
+    glyphs: &[],
+};
+static CORNER: Image = Image {
+    w: 0,
+    h: 0,
+    px: &[],
+};
+static ROWS: [Argb; 64] = [0xFF20_2020; 64];
+static ART: PanelArt = PanelArt {
+    radius: 0,
+    rows: &ROWS,
+    top: [0, 0],
+    bottom: [0, 0],
+    side: 0,
+    corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+};
+static FONTS: Fonts = Fonts {
+    ui: &FONT,
+    label: &FONT,
+    big: &FONT,
+    num: &FONT,
+    title: &FONT,
+};
+static LOOK: Look = Look {
+    light: false,
+    panel: &ART,
+    pressed: &ART,
+    key: &ART,
+    key_down: &ART,
+    on: &ART,
+};
+
+fn ctx() -> Ctx<'static> {
+    Ctx {
+        fonts: &FONTS,
+        look: &LOOK,
+        now: Now {
+            day: 19_723,
+            minute: 720,
+        },
+        pics: None,
+        forecast: &[],
+        us: true,
+        clock12: true,
+        utc_offset: 0,
+        shapes: Box::leak(Box::new(Shapes::new())),
+        clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
+        pim: None,
+        ms: 0,
+    }
+}
+
+fn sys() -> System {
+    System {
+        wallpapers: 10,
+        ..System::DEFAULT
+    }
+}
+
+fn app() -> Box<Settings> {
+    Box::new(Settings::new(19_723, sys()))
+}
+
+fn draw(s: &mut Settings) {
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &ctx());
+}
+
+fn tap_hit(s: &mut Settings, h: Hit) -> Reply {
+    draw(s);
+    if s.hits.find(h).is_none() {
+        // Scrolled to it first, as a user drags the list.
+        let r = s.nav.find(h).expect("on the page");
+        s.list.scroll.set(i32::from(r.y) - 40);
+        draw(s);
+    }
+    let r = s.hits.find(h).expect("drawn");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    let cx = ctx();
+    s.event(Event::PenDown { x, y }, &cx);
+    s.event(Event::PenUp { x, y }, &cx)
+}
+
+fn changes(s: &mut Settings) -> Vec<Change> {
+    core::iter::from_fn(|| s.change()).collect()
+}
+
+#[test]
+fn every_built_page_is_reached_by_the_stylus_and_back() {
+    let mut s = app();
+    assert_eq!(tap_hit(&mut s, Hit::Applet(0)), Reply::Redraw);
+    assert_eq!(s.page(), Page::Themes);
+    assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
+    assert_eq!(s.page(), Page::Home);
+    tap_hit(&mut s, Hit::Applet(1));
+    assert_eq!(s.page(), Page::Wallpaper);
+    tap_hit(&mut s, Hit::Tile(11));
+    assert_eq!(s.page(), Page::Own, "the own-picture tile lists the card's");
+    assert_eq!(
+        s.card_ask().map(|a| a.what),
+        Some(&b"CARDFILES"[..]),
+        "the card's pictures asked for"
+    );
+    s.net_answer(true, b"0|beach.jpg\n3|IMG_0042.JPG\n", &ctx());
+    tap_hit(&mut s, Hit::OwnFile(1));
+    assert_eq!(s.page(), Page::Wallpaper);
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(changes(&mut s), [Change::OwnWallpaper(3)]);
+}
+
+#[test]
+fn a_not_yet_applet_says_so_through_the_shell() {
+    let mut s = app();
+    match tap_hit(&mut s, Hit::Applet(5)) {
+        Reply::Open(Place::NotYet(n)) => assert_eq!(n.get(), b"Brightness & power"),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn the_desktop_switch_asks_at_once_with_its_motion() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(0));
+    tap_hit(&mut s, Hit::Desktop(1));
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Desktop(Desktop::Classic),
+            Change::Motion(Motion::Calm)
+        ]
+    );
+    // The shell's answer is what the page shows.
+    s.system(&System {
+        desktop: Desktop::Classic,
+        motion: Motion::Calm,
+        ..sys()
+    });
+    tap_hit(&mut s, Hit::Desktop(1));
+    assert!(changes(&mut s).is_empty(), "already Classic: nothing asked");
+    tap_hit(&mut s, Hit::Motion(2));
+    assert_eq!(changes(&mut s), [Change::Motion(Motion::None)]);
+}
+
+#[test]
+fn the_picker_keeps_a_draft_until_done_and_cancel_drops_it() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Tile(4));
+    tap_hit(&mut s, Hit::Dim);
+    assert!(changes(&mut s).is_empty(), "nothing until Done");
+    s.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(s.page(), Page::Home);
+    assert!(changes(&mut s).is_empty(), "Cancel asks nothing");
+    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Tile(4));
+    tap_hit(&mut s, Hit::Dim);
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Wallpaper(Wallpaper::Pack(3)),
+            Change::DimAtNight(true)
+        ]
+    );
+}
+
+#[test]
+fn the_glass_slider_follows_the_pen_and_the_d_pad() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    // Down to the slider by the D-pad (it lies under the grid: the list
+    // scrolls to it).
+    draw(&mut s);
+    for _ in 0..12 {
+        s.event(Event::Key(Key::Down), &ctx());
+        draw(&mut s);
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Glass) {
+            break;
+        }
+    }
+    assert_eq!(
+        s.focus.rect(),
+        s.nav.find(Hit::Glass),
+        "the D-pad reaches it"
+    );
+    assert!(s.hits.find(Hit::Glass).is_some(), "and it shows");
+    assert!(s.list.offset() > 0, "the list scrolled to show it");
+    s.event(Event::Key(Key::Right), &ctx());
+    assert_eq!(s.draft_glass, 60);
+    s.event(Event::Key(Key::Left), &ctx());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(s.draft_glass, 40);
+    draw(&mut s);
+    let r = s.hits.find(Hit::Glass).expect("shown");
+    let t = slider_track(Rect::new(r.x, r.y, r.w, kit::ROW));
+    let y = r.y + r.h / 2;
+    s.event(Event::PenDown { x: t.x, y }, &ctx());
+    assert_eq!(s.draft_glass, 0);
+    s.event(Event::PenMove { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    assert_eq!(s.draft_glass, 100);
+    // Between steps: the nearest of the eleven made.
+    s.event(
+        Event::PenDown {
+            x: t.x + t.w * 33 / 100,
+            y,
+        },
+        &ctx(),
+    );
+    assert_eq!(s.draft_glass, 30);
+    s.event(
+        Event::PenMove {
+            x: t.x + t.w * 36 / 100,
+            y,
+        },
+        &ctx(),
+    );
+    assert_eq!(s.draft_glass, 40);
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenDown { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(changes(&mut s), [Change::Glass(100)]);
+}
+
+#[test]
+fn every_target_on_every_page_is_reached_by_the_d_pad() {
+    for page in [Page::Home, Page::Themes, Page::Wallpaper] {
+        let mut s = app();
+        s.go(page);
+        draw(&mut s);
+        let mut seen = Vec::new();
+        // Walk down and across from the top, as a user would.
+        for _ in 0..60 {
+            for k in [Key::Down, Key::Right, Key::Right, Key::Left, Key::Left] {
+                s.event(Event::Key(k), &ctx());
+                draw(&mut s);
+                if let Some(p) = s.focus.point()
+                    && let Some(h) = s.nav.at(p.0, p.1)
+                    && !seen.contains(&h)
+                {
+                    // Shown whenever it has the focus.
+                    assert!(
+                        s.hits.find(h).is_some(),
+                        "{page:?}: {h:?} focused off screen"
+                    );
+                    seen.push(h);
+                }
+            }
+        }
+        let all: Vec<Hit> = match page {
+            Page::Home => (0..APPLETS.len() as u8)
+                .map(Hit::Applet)
+                .chain([Hit::Find])
+                .collect(),
+            Page::Themes => [Hit::Desktop(0), Hit::Desktop(1)]
+                .into_iter()
+                .chain((0..3).map(Hit::Motion))
+                .collect(),
+            _ => (0..TILES as u8)
+                .map(Hit::Tile)
+                .chain([Hit::Glass, Hit::Dim])
+                .collect(),
+        };
+        for h in all {
+            assert!(
+                seen.contains(&h),
+                "{page:?}: {h:?} out of the D-pad's reach"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_find_line_leaves_the_applets_named() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Find);
+    assert_eq!(s.keyboard(), Some(Field::Line));
+    for &c in b"wall" {
+        s.event(Event::Char(c), &ctx());
+    }
+    draw(&mut s);
+    assert!(s.hits.find(Hit::Applet(1)).is_some());
+    assert!(s.hits.find(Hit::Applet(0)).is_none());
+}
+
+#[test]
+fn a_tile_s_picture_is_asked_for_by_its_card_file() {
+    assert_eq!(&thumb_stem(0), b"WPTBI");
+    assert_eq!(&thumb_stem(1), b"WPT00");
+    assert_eq!(&thumb_stem(10), b"WPT09");
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    draw(&mut s);
+    let a = s.card_ask().expect("the first tile's picture asked for");
+    assert_eq!(a.what, b"CARDPACK");
+    assert_eq!(a.arg.get(), b"WPTBI");
+    // A damaged answer is skipped, never a stuck page.
+    s.net_answer(true, b"not planes", &ctx());
+    draw(&mut s);
+    assert_eq!(
+        s.card_ask().map(|a| a.arg.get().to_vec()),
+        Some(b"WPT00".to_vec())
+    );
+}
+
+#[test]
+fn with_no_pack_on_the_card_only_the_built_in_and_own_can_be_picked() {
+    let mut s = Box::new(Settings::new(19_723, System::DEFAULT));
+    s.go(Page::Wallpaper);
+    draw(&mut s);
+    assert!(s.nav.find(Hit::Tile(0)).is_some());
+    assert!(s.nav.find(Hit::Tile(11)).is_some());
+    assert!(s.nav.find(Hit::Tile(1)).is_none());
+}

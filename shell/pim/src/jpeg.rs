@@ -1,6 +1,8 @@
-//! A person's picture from a JPEG file (contacts-rule0.md "Photos from a
-//! picture file on the card, and from vCard PHOTO"): the middle square of
-//! the picture, upright, 96 pixels a side, for Contacts' own small format.
+//! A picture from a JPEG file, the middle of it cut to the size asked for,
+//! upright: a person's picture (contacts-rule0.md "Photos from a picture
+//! file on the card, and from vCard PHOTO": the middle square, 96 pixels a
+//! side, [`Decoder::new`]) and the user's own wallpaper (O3b: the middle
+//! 3:4 at the screen's 480 x 640, [`Decoder::sized`]).
 //!
 //! Every file is hostile input (security.md): every length and count in
 //! it is checked against the bytes there, a damaged file ends in an error
@@ -181,14 +183,15 @@ pub struct Decoder {
     pad: u32,
     /// Pixels a block side decoded (1, 2, 4, 8).
     s: u32,
-    /// The square in the scaled picture: its corner and side, the step
-    /// between pixels taken, and its side in pixels taken.
+    /// The part cut in the scaled picture: its corner, the step between
+    /// pixels taken, and its width and height in pixels taken.
     x0: u32,
     y0: u32,
-    side: u32,
     step: u32,
-    taken: u32,
+    taken: (u32, u32),
     orient: u8,
+    /// The picture made, upright: its width and height.
+    out: (u32, u32),
 }
 
 impl Default for Decoder {
@@ -323,23 +326,52 @@ impl Decoder {
             s: 8,
             x0: 0,
             y0: 0,
-            side: 1,
             step: 1,
-            taken: 1,
+            taken: (1, 1),
             orient: 1,
+            out: (SIDE as u32, SIDE as u32),
+        }
+    }
+
+    /// Ready for a file whose middle is made `w` x `h`, upright (the
+    /// caller's words: `w * h`).
+    #[must_use]
+    pub const fn sized(w: u16, h: u16) -> Self {
+        let mut d = Self::new();
+        d.out = (
+            if w == 0 { 1 } else { w as u32 },
+            if h == 0 { 1 } else { h as u32 },
+        );
+        d
+    }
+
+    /// The words [`Decoder::feed`] adds into.
+    #[must_use]
+    pub const fn words(&self) -> usize {
+        (self.out.0 * self.out.1) as usize
+    }
+
+    /// The picture made, before the orientation turns it: its width and
+    /// height along the file's own axes.
+    const fn cut(&self) -> (u32, u32) {
+        if self.orient >= 5 {
+            (self.out.1, self.out.0)
+        } else {
+            self.out
         }
     }
 
     /// The next piece of the file, from where the last one's [`Progress::More`]
     /// said (the first piece holds the file's start and every header);
     /// `last` when it ends the file. Decoded pixels are added into `acc`
-    /// ([`WORDS`] words, zero at the start), read with [`Decoder::rgb`].
+    /// ([`Decoder::words`] words, zero at the start), read with
+    /// [`Decoder::rgb`].
     ///
     /// # Errors
     /// [`Error`]: the file isn't one this reads, or is damaged.
     #[inline(never)]
     pub fn feed(&mut self, data: &[u8], last: bool, acc: &mut [u32]) -> Result<Progress, Error> {
-        if acc.len() < WORDS {
+        if acc.len() < self.words() {
             return Err(Error::Damaged);
         }
         match self.stage {
@@ -348,9 +380,10 @@ impl Decoder {
                 let (at, thumb) = self.headers(data, false)?;
                 if let Some(t) = thumb {
                     // The camera's own thumbnail: decoded whole, here.
-                    let orient = self.orient;
+                    let (orient, out) = (self.orient, self.out);
                     *self = Self::new();
                     self.orient = orient;
+                    self.out = out;
                     let (at, _) = self.headers(t, true)?;
                     self.stage = Stage::Scan;
                     self.scan(&t[at..], true, acc)?;
@@ -413,7 +446,14 @@ impl Decoder {
                     self.orient = o;
                     if let Some((a, b)) = t
                         && let Some(t) = seg.get(a..b)
-                        && size_of(t).is_some_and(|(w, h)| w.min(h) as usize >= SIDE)
+                        && size_of(t).is_some_and(|(w, h)| {
+                            let (cw, ch) = if o >= 5 {
+                                (self.out.1, self.out.0)
+                            } else {
+                                self.out
+                            };
+                            w >= cw && h >= ch
+                        })
                     {
                         use_thumb = Some(t);
                     }
@@ -526,28 +566,39 @@ impl Decoder {
         let (bw, bh) = (8 * u32::from(self.hmax), 8 * u32::from(self.vmax));
         self.mcus_x = self.width.div_ceil(bw);
         self.mcus = self.mcus_x * self.height.div_ceil(bh);
-        // Pixels a block side: the fewest that still cover the square
+        // Pixels a block side: the fewest that still cover the part cut
         // (a progressive file's first scan has only the DC).
-        let short = self.width.min(self.height);
+        let (cw, ch) = self.cut();
         self.s = if self.progressive {
             1
         } else {
             [1, 2, 4, 8]
                 .into_iter()
-                .find(|&s| short * s / 8 >= SIDE as u32)
+                .find(|&s| self.width * s / 8 >= cw && self.height * s / 8 >= ch)
                 .unwrap_or(8)
         };
         let (w, h) = (
-            (self.width * self.s).div_ceil(8),
-            (self.height * self.s).div_ceil(8),
+            (self.width * self.s).div_ceil(8).max(1),
+            (self.height * self.s).div_ceil(8).max(1),
         );
-        self.side = w.min(h).max(1);
-        self.x0 = (w - self.side) / 2;
-        self.y0 = (h - self.side) / 2;
-        // Every pixel taken while the square has under two a pixel;
-        // past that, every step-th (a big photo's DC: 500 a side).
-        self.step = (self.side / SIDE as u32).max(1);
-        self.taken = (self.side / self.step).max(1);
+        // The largest middle of the picture in the part's shape.
+        let (pw, ph) = if u64::from(w) * u64::from(ch) >= u64::from(h) * u64::from(cw) {
+            (
+                ((u64::from(h) * u64::from(cw)) / u64::from(ch)).max(1) as u32,
+                h,
+            )
+        } else {
+            (
+                w,
+                ((u64::from(w) * u64::from(ch)) / u64::from(cw)).max(1) as u32,
+            )
+        };
+        self.x0 = (w - pw) / 2;
+        self.y0 = (h - ph) / 2;
+        // Every pixel taken while the part has under two a pixel; past
+        // that, every step-th (a big photo's DC: 500 a side).
+        self.step = (pw / cw).min(ph / ch).max(1);
+        self.taken = ((pw / self.step).max(1), (ph / self.step).max(1));
         Ok(())
     }
 
@@ -816,7 +867,7 @@ impl Decoder {
                 continue;
             }
             let ry = (sy - self.y0) / self.step;
-            if ry >= self.taken {
+            if ry >= self.taken.1 {
                 continue;
             }
             for x in 0..mw {
@@ -825,7 +876,7 @@ impl Decoder {
                     continue;
                 }
                 let rx = (sx - self.x0) / self.step;
-                if rx >= self.taken {
+                if rx >= self.taken.0 {
                     continue;
                 }
                 let (r, g, b) = if self.n == 1 {
@@ -846,27 +897,30 @@ impl Decoder {
                     )
                 };
                 let v = |c: i32| c.clamp(0, 255) as u32;
-                // Each pixel taken into the square's pixels it covers.
-                let (ox0, ox1) = span(rx, self.taken);
-                let (oy0, oy1) = span(ry, self.taken);
+                // Each pixel taken into the part's pixels it covers.
+                let (cw, ch) = self.cut();
+                let (ox0, ox1) = span(rx, self.taken.0, cw);
+                let (oy0, oy1) = span(ry, self.taken.1, ch);
                 for oy in oy0..oy1 {
                     for ox in ox0..ox1 {
-                        let (fx, fy) = turn(self.orient, ox, oy);
-                        let w = &mut acc[fy * SIDE + fx];
-                        *w = w.wrapping_add(v(r) << 20 | v(g) << 10 | v(b));
+                        let (fx, fy) = turn(self.orient, (cw, ch), ox, oy);
+                        if let Some(w) = acc.get_mut(fy * self.out.0 as usize + fx) {
+                            *w = w.wrapping_add(v(r) << 20 | v(g) << 10 | v(b));
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Pixel (x, y) of the finished square, upright: red, green, blue
+    /// Pixel (x, y) of the finished picture, upright: red, green, blue
     /// (grey where nothing was decoded).
     #[must_use]
     pub fn rgb(&self, acc: &[u32], x: usize, y: usize) -> (u8, u8, u8) {
-        let w = acc.get(y * SIDE + x).copied().unwrap_or(0);
-        let (ox, oy) = unturn(self.orient, x, y);
-        let n = covering(ox, self.taken) * covering(oy, self.taken);
+        let w = acc.get(y * self.out.0 as usize + x).copied().unwrap_or(0);
+        let (cw, ch) = self.cut();
+        let (ox, oy) = unturn(self.orient, (cw, ch), x, y);
+        let n = covering(ox, self.taken.0, cw) * covering(oy, self.taken.1, ch);
         if n == 0 {
             return (128, 128, 128);
         }
@@ -881,10 +935,10 @@ impl Decoder {
     }
 }
 
-/// The square's pixels source pixel `r` (of `taken`) covers: one when
-/// shrinking, a run when growing (a picture under 96 pixels).
-fn span(r: u32, taken: u32) -> (usize, usize) {
-    let side = SIDE as u32;
+/// The part's pixels (`side` along this axis) source pixel `r` (of
+/// `taken`) covers: one when shrinking, a run when growing (a picture
+/// smaller than the part).
+fn span(r: u32, taken: u32, side: u32) -> (usize, usize) {
     if taken >= side {
         let o = (r * side / taken) as usize;
         (o, o + 1)
@@ -896,9 +950,8 @@ fn span(r: u32, taken: u32) -> (usize, usize) {
     }
 }
 
-/// How many source pixels square pixel `o` holds.
-fn covering(o: usize, taken: u32) -> u32 {
-    let side = SIDE as u32;
+/// How many source pixels the part's pixel `o` (of `side`) holds.
+fn covering(o: usize, taken: u32, side: u32) -> u32 {
     if taken >= side {
         let o = o as u32;
         // r with r * side / taken == o.
@@ -910,32 +963,33 @@ fn covering(o: usize, taken: u32) -> u32 {
     }
 }
 
-/// A square pixel turned by the Exif orientation (1-8).
-const fn turn(o: u8, x: usize, y: usize) -> (usize, usize) {
-    let m = SIDE - 1;
+/// A pixel of the part (`cw` x `ch` along the file's axes) turned upright
+/// by the Exif orientation (1-8).
+const fn turn(o: u8, (cw, ch): (u32, u32), x: usize, y: usize) -> (usize, usize) {
+    let (mx, my) = (cw as usize - 1, ch as usize - 1);
     match o {
-        2 => (m - x, y),
-        3 => (m - x, m - y),
-        4 => (x, m - y),
+        2 => (mx - x, y),
+        3 => (mx - x, my - y),
+        4 => (x, my - y),
         5 => (y, x),
-        6 => (m - y, x),
-        7 => (m - y, m - x),
-        8 => (y, m - x),
+        6 => (my - y, x),
+        7 => (my - y, mx - x),
+        8 => (y, mx - x),
         _ => (x, y),
     }
 }
 
-/// [`turn`] undone.
-const fn unturn(o: u8, x: usize, y: usize) -> (usize, usize) {
-    let m = SIDE - 1;
+/// [`turn`] undone: an upright pixel's place in the part.
+const fn unturn(o: u8, (cw, ch): (u32, u32), x: usize, y: usize) -> (usize, usize) {
+    let (mx, my) = (cw as usize - 1, ch as usize - 1);
     match o {
-        2 => (m - x, y),
-        3 => (m - x, m - y),
-        4 => (x, m - y),
+        2 => (mx - x, y),
+        3 => (mx - x, my - y),
+        4 => (x, my - y),
         5 => (y, x),
-        6 => (y, m - x),
-        7 => (m - y, m - x),
-        8 => (m - y, x),
+        6 => (y, my - x),
+        7 => (mx - y, my - x),
+        8 => (mx - y, x),
         _ => (x, y),
     }
 }

@@ -362,8 +362,8 @@ kit.
 
 - [x] O1. `cargo xtask os-build`: the card's folders and a manifest of hashes; `--check <drive>` compares a card with it file by file *(2026-12-04: 43 files, 37.4 MB with `rp-xash`; staging rides on O2's loader, which checks the same manifest)*
 - [ ] O2. The loader starts the OS from the card (hash-checked, a 3 s countdown, the kernel given all 64 MiB); `emu-os`
-- [ ] O3. The Classic desktop and the switch (R180; C1-C10 voted 2026-12-04, all as recommended)
-- [ ] O3b. Change the wallpaper (the owner, 2026-12-04: "bare minimal functionality"): the ten approved from the card's pack, or his own JPEG, converted once and kept
+- [ ] O3. The Classic desktop and the switch (R180; C1-C10 voted 2026-12-04, all as recommended) *(built 2026-12-04: `apps/classic`, the desktop host, the settings and the arrangement kept on the card; host tests walk every Classic screen by D-pad and stylus, through the shell too; proven by O7)*
+- [ ] O3b. Change the wallpaper (the owner, 2026-12-04: "bare minimal functionality"): the ten approved from the card's pack, or his own JPEG, converted once and kept *(built 2026-12-04: the pack and its tiles on the card, the own JPEG at the screen's size, dim at night, the glass's darkness; proven by O7)*
 - [ ] O4. The HAL's user build and the runner under the kernel (Game Mode G7b, G7c; its memory measured)
 - [ ] O5. The shell as a process with its grants (K2's first part)
 - [ ] O6. The Half-Life icon, the mode manager's switch and the shell's return (G6's real hosts, G9's fast tier)

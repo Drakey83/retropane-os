@@ -21,13 +21,18 @@ use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`, ... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 5] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 6] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
     ("Notes", *b"APNOT"),
     ("Calculator", *b"APCLC"),
+    ("Settings", *b"APSET"),
 ];
+
+/// The desktops that are programs (docs/design/classic-desktop.md C1):
+/// Classic's card file. Modern is the shell's own.
+pub const CLASSIC: (&str, [u8; 5]) = ("Classic", *b"DKCLS");
 
 /// The program slot: the largest app's view and its zeroed RAM (the five
 /// measured 16-49 KB of file on 2026-11-14; the view is a little more).
@@ -140,6 +145,17 @@ mod tests {
                 assert_ne!(a, b);
             }
             assert!(a.iter().all(u8::is_ascii_uppercase));
+            assert_ne!(*a, CLASSIC.1);
+        }
+    }
+
+    #[test]
+    fn the_programs_are_in_the_api_s_order() {
+        // A program's `Place::App(n)` and the shell's `OpenProgram(n)`
+        // name the same app.
+        assert_eq!(PROGRAMS.len(), rp_app::system::APPS.len());
+        for ((name, _), api) in PROGRAMS.iter().zip(rp_app::system::APPS) {
+            assert_eq!(*name, api);
         }
     }
 }

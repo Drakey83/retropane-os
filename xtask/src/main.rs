@@ -11,6 +11,7 @@ mod calib;
 mod cc;
 mod classic_mockups;
 mod design_v3;
+mod deskicons;
 mod devlock;
 mod emu;
 mod eol;
@@ -47,6 +48,7 @@ mod ui_preview;
 mod usb;
 mod usbbench;
 mod userimg;
+mod wallpacks;
 mod xash;
 mod xashkit;
 

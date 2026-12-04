@@ -1,0 +1,273 @@
+//! The system's settings on the card (`rp_app::system::System`: the
+//! desktop, motion, light, wallpaper, glass, dim at night; O3-4 "the
+//! choice kept on the card with the settings").
+//!
+//! Iterate, don't imitate (rule 0): Windows Mobile kept such settings in
+//! the registry hive, flushed whole to flash now and then, so a reset
+//! between a change and the flush lost it, and a torn flush could lose the
+//! hive; Android rewrites a settings XML file through a temporary file and
+//! a rename (two directory writes a change). Ours is one file of two
+//! sectors found once at start-up, each save one sector written in place
+//! (a few milliseconds, no directory or FAT write) into the older of the
+//! two, with a sequence number and a CRC: a torn or failed write leaves
+//! the other sector, the last good settings, to be read; the
+//! organiser's store (pim-store.md) proved the same in-place writes.
+//! Generic over the card so the host tests run on a card image.
+
+use rp_app::desktop::KEEP;
+use rp_app::system::System;
+use rp_fat::{AnyVolume, Error};
+use rp_hal_api::BlockDevice;
+
+/// The file (its folder made when missing).
+pub const PATH: &str = "RPSYS/SYSTEM.RPS";
+const SECTOR: usize = 512;
+const MAGIC: &[u8; 4] = b"RPSY";
+
+/// Where the file lies and which sector was written last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The file's first sector on the card.
+    pub lba: u32,
+    /// The newer sector's sequence number and which sector it is.
+    seq: u32,
+    newer: u8,
+}
+
+/// The desktop's own arrangement as kept (`rp_app::desktop::Home::keep`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desk {
+    /// Its bytes.
+    pub b: [u8; KEEP],
+    /// How many.
+    pub n: u16,
+}
+
+impl Desk {
+    /// Nothing kept.
+    pub const NONE: Self = Self { b: [0; KEEP], n: 0 };
+
+    /// The bytes kept.
+    #[must_use]
+    pub fn get(&self) -> &[u8] {
+        &self.b[..usize::from(self.n).min(KEEP)]
+    }
+}
+
+/// What [`open`] finds: where the record lies, and the settings and the
+/// desktop's arrangement kept there (`None`: none whole).
+pub type Opened = (Kept, Option<(System, Desk)>);
+
+#[optimize(size)]
+fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
+    let mut b = [0u8; SECTOR];
+    b[..4].copy_from_slice(MAGIC);
+    b[4..8].copy_from_slice(&seq.to_le_bytes());
+    b[8..16].copy_from_slice(&s.encode());
+    let d = desk.get();
+    b[16..18].copy_from_slice(&(d.len() as u16).to_le_bytes());
+    b[18..18 + d.len()].copy_from_slice(d);
+    let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
+    b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
+    b
+}
+
+/// A sector's sequence number, record and desktop bytes, if it is whole.
+#[optimize(size)]
+fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk)> {
+    let crc = u32::from_le_bytes(b[SECTOR - 4..].try_into().ok()?);
+    if &b[..4] != MAGIC || rp_pim::store::crc32(&b[..SECTOR - 4]) != crc {
+        return None;
+    }
+    let n = usize::from(u16::from_le_bytes([b[16], b[17]])).min(KEEP);
+    let mut desk = Desk::NONE;
+    desk.b[..n].copy_from_slice(&b[18..18 + n]);
+    desk.n = n as u16;
+    Some((
+        u32::from_le_bytes(b[4..8].try_into().ok()?),
+        &b[8..16],
+        desk,
+    ))
+}
+
+/// The file on the card's volume at `start`, found or made (`scratch`:
+/// rp-fat's, 4 KiB), and the settings and desktop arrangement it keeps
+/// (`None`: a new file, or neither sector whole: the defaults stand);
+/// `wallpapers` the card's pack count.
+///
+/// # Errors
+/// The reason in words: no volume, or not writable.
+// The card by `&mut D`, mounted as `&mut D`: the image's other card code
+// mounts `&mut SdCard`, so one copy of rp-fat serves both (taken by value,
+// a `&mut SdCard` became `&mut &mut SdCard` and compiled rp-fat a second
+// time, 20 KB of the image).
+#[optimize(size)]
+pub fn open<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    scratch: &mut [u8],
+    wallpapers: u8,
+) -> Result<Opened, &'static str> {
+    let lba = {
+        let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
+        match vol.extent(PATH) {
+            Ok(r) if r.sectors >= 2 => r.lba,
+            Ok(_) | Err(Error::NotFound | Error::Fragmented) => {
+                vol.reserve(PATH, 2 * SECTOR, scratch)
+                    .map_err(|_| "the card not writable")?
+                    .lba
+            }
+            Err(_) => return Err("the card's folder not readable"),
+        }
+    };
+    let mut best: Option<(u32, u8, System, Desk)> = None;
+    for k in 0..2u8 {
+        let mut b = [0u8; SECTOR];
+        if card.read_blocks(lba + u32::from(k), &mut b).is_err() {
+            continue;
+        }
+        if let Some((seq, rec, desk)) = read_sector(&b)
+            && let Some(s) = System::decode(rec, wallpapers)
+            && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
+        {
+            best = Some((seq, k, s, desk));
+        }
+    }
+    Ok(match best {
+        Some((seq, newer, s, desk)) => (Kept { lba, seq, newer }, Some((s, desk))),
+        None => (
+            Kept {
+                lba,
+                seq: 0,
+                newer: 1,
+            },
+            None,
+        ),
+    })
+}
+
+/// `s` and the desktop's arrangement written into the older sector (one
+/// sector, in place).
+///
+/// # Errors
+/// The card refused the write (the other sector still holds the last).
+#[optimize(size)]
+pub fn save<D: BlockDevice>(
+    card: &mut D,
+    kept: &mut Kept,
+    s: &System,
+    desk: &Desk,
+) -> Result<(), &'static str> {
+    let (seq, k) = (kept.seq.wrapping_add(1), kept.newer ^ 1);
+    card.write_blocks(kept.lba + u32::from(k), &sector_of(s, desk, seq))
+        .map_err(|_| "the card refused the write")?;
+    kept.seq = seq;
+    kept.newer = k;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use rp_app::system::{Desktop, Wallpaper};
+    use rp_hal_api::BlockError;
+    use std::vec::Vec;
+
+    struct Card(Vec<u8>, bool);
+
+    impl BlockDevice for Card {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let src = self.0.get(o..o + buf.len()).ok_or(BlockError::OutOfRange)?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+            if self.1 {
+                return Err(BlockError::OutOfRange);
+            }
+            let o = lba as usize * 512;
+            let dst = self
+                .0
+                .get_mut(o..o + buf.len())
+                .ok_or(BlockError::OutOfRange)?;
+            dst.copy_from_slice(buf);
+            Ok(())
+        }
+    }
+
+    fn card() -> (Card, u32) {
+        let other = rp_fat::format::Entry {
+            name: "RPIC0A.PAK",
+            data: b"the icon pack",
+        };
+        let img = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: 16 * 1024 * 1024 / 512,
+            sectors_per_cluster: 8,
+            files: &[other],
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
+        (Card(img, false), start)
+    }
+
+    #[test]
+    fn a_new_card_keeps_the_defaults_then_each_save_comes_back() {
+        let (mut c, start) = card();
+        let mut scratch = [0u8; 4096];
+        let (mut kept, got) = open(&mut c, start, &mut scratch, 10).unwrap();
+        assert_eq!(got, None, "a new file: the defaults stand");
+        let mut s = System {
+            wallpapers: 10,
+            ..System::DEFAULT
+        };
+        for n in 0..5u8 {
+            s.wallpaper = Wallpaper::Pack(n);
+            let mut desk = Desk::NONE;
+            desk.b[..3].copy_from_slice(&[n, 7, 9]);
+            desk.n = 3 + u16::from(n) * 60;
+            save(&mut c, &mut kept, &s, &desk).unwrap();
+            let (_, back) = open(&mut c, start, &mut scratch, 10).unwrap();
+            assert_eq!(back, Some((s, desk)), "save {n}");
+        }
+        // The other file on the shared card untouched.
+        let mut vol = AnyVolume::mount(&mut c, start).unwrap();
+        assert!(vol.extent("RPIC0A.PAK").is_ok());
+    }
+
+    #[test]
+    fn a_torn_write_leaves_the_last_good_settings() {
+        let (mut c, start) = card();
+        let mut scratch = [0u8; 4096];
+        let (mut kept, _) = open(&mut c, start, &mut scratch, 10).unwrap();
+        let first = System {
+            desktop: Desktop::Classic,
+            wallpapers: 10,
+            ..System::DEFAULT
+        };
+        save(&mut c, &mut kept, &first, &Desk::NONE).unwrap();
+        let second = System { glass: 90, ..first };
+        save(&mut c, &mut kept, &second, &Desk::NONE).unwrap();
+        // The newer sector torn (its last bytes lost).
+        let at = (kept.lba as usize + usize::from(kept.newer)) * 512;
+        c.0[at + 300..at + 512].fill(0);
+        let (_, back) = open(&mut c, start, &mut scratch, 10).unwrap();
+        assert_eq!(back, Some((first, Desk::NONE)));
+        // A refused write keeps what was there.
+        c.1 = true;
+        let (mut kept, _) = {
+            c.1 = false;
+            let k = open(&mut c, start, &mut scratch, 10).unwrap();
+            c.1 = true;
+            k
+        };
+        assert!(save(&mut c, &mut kept, &second, &Desk::NONE).is_err());
+        c.1 = false;
+        assert_eq!(
+            open(&mut c, start, &mut scratch, 10).unwrap().1,
+            Some((first, Desk::NONE))
+        );
+    }
+}

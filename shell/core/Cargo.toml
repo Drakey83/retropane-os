@@ -22,6 +22,9 @@ rp-gfx = { path = "../../drivers/gfx" }
 # Test-only: the real Contacts behind the shell's keyboard (R416: the
 # app's own tests sent DONE straight to it, past the keyboard's touch).
 rp-app-contacts = { path = "../../apps/contacts" }
+# Test-only: the real Classic desktop behind the shell (O3: the
+# desktop host walked by the D-pad and the stylus with its program).
+rp-app-classic = { path = "../../apps/classic" }
 
 [lints]
 workspace = true

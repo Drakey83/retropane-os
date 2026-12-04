@@ -1,0 +1,703 @@
+//! The Classic desktop driven as the D-pad and the stylus drive it (the
+//! owner's rule of 2026-12-03: every screen by both), its arrangement kept
+//! and restored, and its pictures asked for and cut.
+
+extern crate std;
+
+use super::*;
+use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
+use rp_draw::{Font, Image};
+use std::boxed::Box;
+use std::vec;
+use std::vec::Vec;
+
+static FONT: Font = Font {
+    line: 20,
+    ascent: 16,
+    first: 32,
+    glyphs: &[],
+};
+static CORNER: Image = Image {
+    w: 0,
+    h: 0,
+    px: &[],
+};
+static ROWS: [Argb; 64] = [0xFF20_2020; 64];
+static ART: PanelArt = PanelArt {
+    radius: 0,
+    rows: &ROWS,
+    top: [0, 0],
+    bottom: [0, 0],
+    side: 0,
+    corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+};
+static FONTS: Fonts = Fonts {
+    ui: &FONT,
+    label: &FONT,
+    big: &FONT,
+    num: &FONT,
+    title: &FONT,
+};
+static LOOK: Look = Look {
+    light: true,
+    panel: &ART,
+    pressed: &ART,
+    key: &ART,
+    key_down: &ART,
+    on: &ART,
+};
+
+fn ctx_with(ms: u32, pics: Option<&'static Pics<'static>>) -> Ctx<'static> {
+    Ctx {
+        fonts: &FONTS,
+        look: &LOOK,
+        now: Now {
+            day: 19_723,
+            minute: 720,
+        },
+        pics,
+        forecast: &[],
+        us: true,
+        clock12: true,
+        utc_offset: 0,
+        shapes: Box::leak(Box::new(Shapes::new())),
+        clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
+        pim: None,
+        ms,
+    }
+}
+
+fn ctx(ms: u32) -> Ctx<'static> {
+    ctx_with(ms, None)
+}
+
+fn desk() -> Box<Classic> {
+    Box::new(Classic::new(System::DEFAULT))
+}
+
+fn draw(d: &mut Classic) -> Box<Frame> {
+    let mut f = Box::new(Frame::new());
+    d.draw(&mut f, &ctx(0));
+    f
+}
+
+/// Start opened, its slide done.
+fn open_start(d: &mut Classic) {
+    d.start_opened();
+    d.slide_pending = false;
+    start_draw(d);
+}
+
+fn start_draw(d: &mut Classic) {
+    let mut f = Box::new(Frame::new());
+    d.start_draw(&mut f, &ctx(0));
+}
+
+fn key(d: &mut Classic, k: Key) -> Reply {
+    let r = d.event(Event::Key(k), &ctx(0));
+    draw(d);
+    r
+}
+
+fn skey(d: &mut Classic, k: Key) -> Reply {
+    let r = d.start_event(Event::Key(k), &ctx(0));
+    start_draw(d);
+    r
+}
+
+fn tap(d: &mut Classic, x: u16, y: u16) -> Reply {
+    draw(d);
+    d.event(Event::PenDown { x, y }, &ctx(0));
+    let r = d.event(Event::PenUp { x, y }, &ctx(10));
+    draw(d);
+    r
+}
+
+fn stap(d: &mut Classic, x: u16, y: u16) -> Reply {
+    start_draw(d);
+    d.start_event(Event::PenDown { x, y }, &ctx(0));
+    let r = d.start_event(Event::PenUp { x, y }, &ctx(10));
+    start_draw(d);
+    r
+}
+
+/// A held touch: down, the clock past the hold, then `then`.
+fn hold(d: &mut Classic, x: u16, y: u16) {
+    draw(d);
+    assert_eq!(d.event(Event::PenDown { x, y }, &ctx(0)), Reply::Animate);
+    assert_eq!(d.event(Event::Tick, &ctx(200)), Reply::Animate);
+    assert_eq!(d.event(Event::Tick, &ctx(HOLD_MS + 10)), Reply::Redraw);
+}
+
+fn mid(r: Rect) -> (u16, u16) {
+    (r.x + r.w / 2, r.y + r.h / 2)
+}
+
+/// Icon place `k`'s middle on screen.
+fn icon_at(d: &mut Classic, k: u8) -> (u16, u16) {
+    draw(d);
+    mid(d.hits.find(HomeHit::Icon(k)).expect("drawn"))
+}
+
+fn place(r: Reply) -> Place {
+    match r {
+        Reply::Open(p) => p,
+        r => panic!("{r:?} opened nothing"),
+    }
+}
+
+#[test]
+fn every_icon_opens_by_a_tap_and_by_the_d_pad() {
+    let mut d = desk();
+    for k in 0..d.n {
+        let (x, y) = icon_at(&mut d, k);
+        let want = ITEMS[usize::from(d.order[usize::from(k)])].to;
+        assert_eq!(place(tap(&mut d, x, y)), want, "tap {k}");
+    }
+    // The D-pad: from nothing, the arrows reach the widget and every icon,
+    // and the centre opens what it is on.
+    let mut d = desk();
+    draw(&mut d);
+    let mut reached = Vec::new();
+    {
+        use Key::{Down as D, Left as L, Right as R};
+        for k in [D, D, R, R, R, D, L, L, L, D, R, R, R] {
+            key(&mut d, k);
+            if let Some(h) = d.fsel
+                && !reached.contains(&h)
+            {
+                reached.push(h);
+            }
+        }
+    }
+    assert!(reached.contains(&HomeHit::Widget));
+    for k in 0..d.n {
+        assert!(reached.contains(&HomeHit::Icon(k)), "icon {k} by the D-pad");
+    }
+    // Up from the top: the shell's (Start).
+    let mut d = desk();
+    draw(&mut d);
+    key(&mut d, Key::Down);
+    assert_eq!(d.fsel, Some(HomeHit::Widget));
+    assert_eq!(place(key(&mut d, Key::Enter)), Place::Weather);
+    assert_eq!(key(&mut d, Key::Up), Reply::Nothing);
+    assert_eq!(place(key(&mut d, Key::SoftLeft)), Place::App(0));
+}
+
+#[test]
+fn half_life_is_on_the_desktop_and_starts_game_mode() {
+    let mut d = desk();
+    let k = d
+        .desk()
+        .iter()
+        .position(|&id| ITEMS[usize::from(id)].label == b"Half-Life")
+        .unwrap();
+    let (x, y) = icon_at(&mut d, k as u8);
+    assert_eq!(place(tap(&mut d, x, y)), Place::Game(0));
+    // Counted, and first in Start's recent strip.
+    assert_eq!(d.recent[0], 7);
+    assert!(d.kept_changed());
+}
+
+#[test]
+fn a_hold_opens_the_icon_s_menu_and_every_row_acts() {
+    let mut d = desk();
+    let (x, y) = icon_at(&mut d, 2);
+    hold(&mut d, x, y);
+    assert_eq!(d.event(Event::PenUp { x, y }, &ctx(600)), Reply::Redraw);
+    assert_eq!(d.menu, Menu::Icon(2));
+    draw(&mut d);
+    // Open by the stylus.
+    let r = d.hits.find(HomeHit::Row(MenuRow::Open)).unwrap();
+    let (rx, ry) = mid(r);
+    assert_eq!(place(tap(&mut d, rx, ry)), Place::App(3));
+    assert_eq!(d.menu, Menu::None);
+    // The placeholders say so through the shell.
+    for (row, words) in [
+        (1u8, &b"Rename"[..]),
+        (2, b"Change icon"),
+        (5, b"Properties"),
+    ] {
+        d.menu = Menu::Icon(2);
+        d.row = 0;
+        draw(&mut d);
+        for _ in 0..row {
+            key(&mut d, Key::Down);
+        }
+        assert_eq!(
+            place(key(&mut d, Key::Enter)),
+            Place::NotYet(Name::of(words))
+        );
+    }
+    // Remove from desktop, by the keys.
+    d.menu = Menu::Icon(2);
+    d.row = 0;
+    for _ in 0..4 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Enter);
+    assert_eq!(d.n, 11);
+    assert!(!d.desk().contains(&2), "Notes gone");
+    // A tap outside closes a menu and does nothing else.
+    d.menu = Menu::Icon(0);
+    draw(&mut d);
+    assert_eq!(tap(&mut d, 470, 590), Reply::Redraw);
+    assert_eq!(d.menu, Menu::None);
+}
+
+#[test]
+fn an_icon_dragged_lands_where_it_is_let_go_and_the_others_make_room() {
+    let mut d = desk();
+    let (x, y) = icon_at(&mut d, 0);
+    let (tx, ty) = icon_at(&mut d, 5);
+    hold(&mut d, x, y);
+    assert_eq!(
+        d.event(
+            Event::PenMove {
+                x: x + 30,
+                y: y + 30
+            },
+            &ctx(700)
+        ),
+        Reply::Redraw
+    );
+    assert!(d.moving.is_some_and(|m| m.pen.is_some()));
+    draw(&mut d);
+    d.event(Event::PenMove { x: tx, y: ty }, &ctx(750));
+    assert_eq!(
+        d.event(Event::PenUp { x: tx, y: ty }, &ctx(800)),
+        Reply::Redraw
+    );
+    assert_eq!(&d.desk()[..6], &[1, 2, 3, 4, 5, 0]);
+    assert!(d.kept_changed());
+    // A plain drag without the hold scrolls (nothing moves when it fits).
+    let before = d.order;
+    let (x, y) = icon_at(&mut d, 3);
+    d.event(Event::PenDown { x, y }, &ctx(0));
+    d.event(Event::PenMove { x, y: y - 40 }, &ctx(20));
+    d.event(Event::PenUp { x, y: y - 40 }, &ctx(40));
+    assert_eq!(d.order, before);
+}
+
+#[test]
+fn move_by_the_keys_walks_an_icon_through_the_grid() {
+    let mut d = desk();
+    draw(&mut d);
+    // Edit Today with an icon focused: its menu; Move.
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Down);
+    let on = d.fsel;
+    assert_eq!(on, Some(HomeHit::Icon(0)));
+    key(&mut d, Key::SoftRight);
+    assert_eq!(d.menu, Menu::Icon(0));
+    for _ in 0..3 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Enter);
+    assert!(d.moving.is_some());
+    key(&mut d, Key::Right);
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Enter);
+    assert!(d.moving.is_none());
+    assert_eq!(d.desk()[5], 0, "one right, one down: place 5");
+    // A tap puts a key-carried icon down where it lands.
+    d.moving = Some(Moving { k: 5, pen: None });
+    let (x, y) = icon_at(&mut d, 1);
+    tap(&mut d, x, y);
+    assert_eq!(d.desk()[1], 0);
+}
+
+#[test]
+fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
+    let mut d = desk();
+    draw(&mut d);
+    // A hold on the wallpaper (below the icons).
+    hold(&mut d, 240, 580);
+    d.event(Event::PenUp { x: 240, y: 580 }, &ctx(600));
+    assert_eq!(d.menu, Menu::Desk(None));
+    draw(&mut d);
+    for m in [
+        MenuRow::NewShortcut,
+        MenuRow::NewFolder,
+        MenuRow::ArrangeBy,
+        MenuRow::AutoArrange,
+        MenuRow::AlignGrid,
+        MenuRow::IconSize,
+        MenuRow::WidgetSize,
+        MenuRow::Wallpaper,
+        MenuRow::DeskProps,
+    ] {
+        assert!(d.hits.find(HomeHit::Row(m)).is_some(), "{m:?} drawn");
+    }
+    let r = d.hits.find(HomeHit::Row(MenuRow::Wallpaper)).unwrap();
+    let (x, y) = mid(r);
+    assert_eq!(place(tap(&mut d, x, y)), Place::Wallpaper);
+    // By the keys: Edit Today, Arrange icons by > Name.
+    let mut d = desk();
+    draw(&mut d);
+    key(&mut d, Key::SoftRight);
+    assert_eq!(d.menu, Menu::Desk(None));
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Right);
+    assert_eq!(d.menu, Menu::Desk(Some(Sub::Arrange)));
+    draw(&mut d);
+    assert!(
+        d.hits
+            .find(HomeHit::Row(MenuRow::By(Arrange::Type)))
+            .is_some()
+    );
+    key(&mut d, Key::Enter);
+    let labels: Vec<&[u8]> = d
+        .desk()
+        .iter()
+        .map(|&id| ITEMS[usize::from(id)].label)
+        .collect();
+    let mut sorted = labels.clone();
+    sorted.sort_unstable();
+    assert_eq!(labels, sorted);
+    assert_eq!(d.arrange, Arrange::Name);
+    // Left leaves a sub-menu, a softkey closes the menu.
+    key(&mut d, Key::SoftRight);
+    for _ in 0..5 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Right);
+    assert_eq!(d.menu, Menu::Desk(Some(Sub::Size)));
+    key(&mut d, Key::Left);
+    assert_eq!(d.menu, Menu::Desk(None));
+    assert_eq!(d.row, 5);
+    key(&mut d, Key::Right);
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Enter);
+    assert!(d.small);
+    assert_eq!(d.cols(), 5);
+    // Weather widget > Off, then Properties > Restore default icons.
+    key(&mut d, Key::SoftRight);
+    for _ in 0..6 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Enter);
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Down);
+    key(&mut d, Key::Enter);
+    assert_eq!(d.widget, Widget::Off);
+    key(&mut d, Key::SoftRight);
+    for _ in 0..8 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Enter);
+    assert_eq!(d.menu, Menu::Props);
+    key(&mut d, Key::Enter);
+    assert_eq!(d.desk(), &DEFAULT_DESK);
+    // Auto arrange keeps the order by name, and a move by hand ends it.
+    key(&mut d, Key::SoftRight);
+    for _ in 0..3 {
+        key(&mut d, Key::Down);
+    }
+    key(&mut d, Key::Enter);
+    assert!(d.auto);
+    assert_eq!(ITEMS[usize::from(d.desk()[0])].label, b"Browser");
+    d.move_icon(0, 3);
+    assert!(!d.auto);
+    // Align to grid: always on (free placement isn't built), said so.
+    d.menu = Menu::Desk(None);
+    d.row = 4;
+    assert_eq!(
+        place(key(&mut d, Key::Enter)),
+        Place::NotYet(Name::of(b"Free placement"))
+    );
+}
+
+#[test]
+fn a_desktop_taller_than_its_window_scrolls_and_the_d_pad_reaches_the_last() {
+    let mut d = desk();
+    // All thirteen at 48 px under the large widget: a fourth row.
+    let mut all = [0u8; N_ITEMS];
+    for (k, a) in all.iter_mut().enumerate() {
+        *a = k as u8;
+    }
+    d.order = all;
+    d.n = N_ITEMS as u8;
+    draw(&mut d);
+    assert!(d.content_h() > VIEW.h);
+    assert!(
+        d.hits
+            .find(HomeHit::Icon(12))
+            .is_none_or(|r| r.bottom() > VIEW.bottom() || r.h < 94)
+    );
+    for _ in 0..8 {
+        key(&mut d, Key::Down);
+    }
+    assert!(d.list.offset() > 0, "scrolled to the last row");
+    let on = d.fsel;
+    assert_eq!(on, Some(HomeHit::Icon(12)));
+    assert_eq!(place(key(&mut d, Key::Enter)), Place::Weather);
+    // The stylus: dragged up 1:1, then a tap on it.
+    let mut d2 = desk();
+    d2.order = all;
+    d2.n = N_ITEMS as u8;
+    draw(&mut d2);
+    d2.event(Event::PenDown { x: 240, y: 500 }, &ctx(0));
+    d2.event(Event::PenMove { x: 240, y: 470 }, &ctx(20));
+    d2.event(Event::PenMove { x: 240, y: 440 }, &ctx(40));
+    assert!(d2.list.offset() > 0);
+}
+
+#[test]
+fn start_every_row_by_tap_and_keys_and_the_find_line() {
+    let mut d = desk();
+    open_start(&mut d);
+    let want: [(StartHit, Place); 4] = [
+        (StartHit::Today, Place::Home),
+        (StartHit::Item(4), Place::App(1)),
+        (StartHit::Settings, Place::App(5)),
+        (StartHit::Help, Place::NotYet(Name::of(b"Help"))),
+    ];
+    for (h, p) in want {
+        start_draw(&mut d);
+        let (x, y) = mid(d.shits.find(h).expect("drawn"));
+        assert_eq!(place(stap(&mut d, x, y)), p, "{h:?}");
+    }
+    for id in START_LIST {
+        start_draw(&mut d);
+        let (x, y) = mid(d.shits.find(StartHit::Item(id)).unwrap());
+        assert_eq!(place(stap(&mut d, x, y)), ITEMS[usize::from(id)].to);
+    }
+    for k in 0..6 {
+        assert!(d.shits.find(StartHit::Recent(k)).is_some());
+    }
+    // The D-pad reaches every row and the strip.
+    let mut seen = Vec::new();
+    for _ in 0..14 {
+        skey(&mut d, Key::Down);
+        let h = d.sfsel;
+        seen.push(h);
+    }
+    for _ in 0..6 {
+        skey(&mut d, Key::Up);
+    }
+    for h in [
+        StartHit::Find,
+        StartHit::Today,
+        StartHit::Programs,
+        StartHit::Help,
+    ] {
+        assert!(seen.contains(&Some(h)), "{h:?} by the D-pad");
+    }
+    // A tap outside closes it.
+    start_draw(&mut d);
+    assert_eq!(
+        d.start_event(Event::PenDown { x: 400, y: 300 }, &ctx(0)),
+        Reply::Close
+    );
+    // The find line: typed, one found, Done opens it.
+    let mut d = desk();
+    open_start(&mut d);
+    let (x, y) = mid(d.shits.find(StartHit::Find).unwrap());
+    stap(&mut d, x, y);
+    assert_eq!(d.keyboard(), Some(Field::Line));
+    for &c in b"CALC" {
+        d.start_event(Event::Char(c), &ctx(0));
+    }
+    start_draw(&mut d);
+    assert!(d.shits.find(StartHit::Item(9)).is_some());
+    assert_eq!(place(d.start_event(Event::Done, &ctx(0))), Place::App(4));
+    assert_eq!(d.keyboard(), None);
+    // Two found: Done only closes the keyboard; a part of a name finds.
+    open_start(&mut d);
+    for &c in b"e" {
+        d.start_event(Event::Char(c), &ctx(0));
+    }
+    assert!(d.found().count() > 1);
+    assert_eq!(d.start_event(Event::Done, &ctx(0)), Reply::Redraw);
+    d.start_event(Event::Delete, &ctx(0));
+    assert!(d.find.is_empty());
+}
+
+#[test]
+fn programs_lists_everything_and_scrolls_to_the_last_by_the_keys() {
+    let mut d = desk();
+    open_start(&mut d);
+    let (x, y) = mid(d.shits.find(StartHit::Programs).unwrap());
+    stap(&mut d, x, y);
+    assert_eq!(d.page, Page::Programs);
+    let mut seen = Vec::new();
+    for _ in 0..N_ITEMS + 2 {
+        skey(&mut d, Key::Down);
+        if let Some(StartHit::Item(id)) = d.sfsel {
+            seen.push(id);
+        }
+    }
+    for id in 0..N_ITEMS as u8 {
+        assert!(
+            seen.contains(&id),
+            "{} by the D-pad",
+            core::str::from_utf8(ITEMS[usize::from(id)].label).unwrap()
+        );
+    }
+    // Half-Life is a program here too.
+    assert!(seen.contains(&7));
+    // Left goes back.
+    for _ in 0..N_ITEMS + 2 {
+        skey(&mut d, Key::Up);
+    }
+    skey(&mut d, Key::Left);
+    skey(&mut d, Key::Left);
+    assert_eq!(d.page, Page::Main);
+}
+
+#[test]
+fn start_slides_in_only_with_motion() {
+    let mut d = desk();
+    d.start_opened();
+    let mut f = Box::new(Frame::new());
+    d.start_draw(&mut f, &ctx(0));
+    assert!(
+        d.shits.find(StartHit::Find).is_none(),
+        "hidden before its first step"
+    );
+    assert_eq!(d.start_event(Event::Tick, &ctx(1000)), Reply::Animate);
+    assert_eq!(d.start_event(Event::Tick, &ctx(1075)), Reply::Animate);
+    assert!(d.slide_off(1075) > 0 && d.slide_off(1075) < START.w);
+    assert_eq!(
+        d.start_event(Event::Tick, &ctx(1000 + SLIDE_MS)),
+        Reply::Redraw
+    );
+    assert_eq!(d.slide_off(5000), 0);
+    // Motion None: there at once.
+    let mut d = Box::new(Classic::new(System {
+        motion: Motion::None,
+        ..System::DEFAULT
+    }));
+    d.start_opened();
+    start_draw(&mut d);
+    assert!(d.shits.find(StartHit::Find).is_some());
+}
+
+#[test]
+fn the_arrangement_is_kept_and_damage_is_refused() {
+    let mut d = desk();
+    d.move_icon(0, 4);
+    d.remove_icon(2);
+    d.small = true;
+    d.widget = Widget::Small;
+    d.open(9);
+    let mut b = [0u8; KEEP];
+    let n = d.keep(&mut b);
+    assert!(n < 64);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!(e.desk(), d.desk());
+    assert_eq!(
+        (e.small, e.widget, e.recent, e.uses),
+        (d.small, d.widget, d.recent, d.uses)
+    );
+    // Damaged or another version: the default stays.
+    for bad in [
+        &b[..n - 1],
+        &[2u8, 0, 0][..],
+        &[1u8, 0, 2, 3, 3][..],
+        &[1u8, 0, 1, 99][..],
+        &[][..],
+    ] {
+        let mut e = desk();
+        e.restore(bad);
+        assert_eq!(e.desk(), &DEFAULT_DESK, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_icons_are_asked_for_by_size_and_cut_into_pictures() {
+    // A store with the kit's classes, as the shell's (program side).
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
+    let cx = ctx_with(0, Some(pics));
+    let mut d = desk();
+    let file = |side: usize| -> Vec<u8> {
+        let mut v = Vec::new();
+        for i in 0..ICONS.len() {
+            for _ in 0..side * side {
+                v.extend_from_slice(&(0xFF00_0000u32 | i as u32).to_le_bytes());
+            }
+        }
+        v
+    };
+    let mut asked = Vec::new();
+    while let Some(a) = d.card_ask() {
+        assert_eq!(a.what, b"CARDPACK");
+        let stem = a.arg.get().to_vec();
+        asked.push(stem.clone());
+        let body = match &stem[..] {
+            b"DKI48" => file(48),
+            b"DKI32" => file(32),
+            b"DKI24" => file(24),
+            b"DKIWX" => vec![0xFF; 64 * 64 * 4],
+            s => panic!("{s:?}"),
+        };
+        d.card_answer(true, &body, &cx);
+        assert!(asked.len() < 8, "never asks forever");
+    }
+    assert_eq!(asked, [&b"DKI48"[..], b"DKI32", b"DKI24", b"DKIWX"]);
+    // Every desktop icon at 48, the strip at 32, the Start rows at 24.
+    for &id in d.desk() {
+        assert!(d.pics[0][usize::from(ITEMS[usize::from(id)].icon)].is_some());
+    }
+    for &id in &d.recent {
+        assert!(d.pics[1][usize::from(ITEMS[usize::from(id)].icon)].is_some());
+    }
+    assert!(d.pics[2][usize::from(I_HELP)].is_some());
+    assert!(d.wx_pic.is_some());
+    // Only what is shown: nothing more at 48 than the desktop holds.
+    assert_eq!(d.have(0).count_ones() as usize, d.desk().len());
+    // Small icons: the 48s given back, the 32s asked for.
+    d.small = true;
+    let mut f = Box::new(Frame::new());
+    d.draw(&mut f, &cx);
+    assert_eq!(d.have(0), 0);
+    let a = d.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"DKI32");
+    d.card_answer(true, &file(32), &cx);
+    assert!(d.card_ask().is_none());
+    // A file the card lacks: drawn plainly, asked once.
+    let mut d = desk();
+    while d.card_ask().is_some() {
+        d.card_answer(false, b"not on the card", &cx);
+    }
+    let f = draw(&mut d);
+    assert!(!f.is_empty());
+}
+
+#[test]
+fn the_home_and_start_fit_one_frame_with_room_for_the_keyboard() {
+    let mut d = desk();
+    let w = WeatherNow {
+        place: Name::of(b"Seattle"),
+        temp: 68,
+        sky: Name::of(b"Partly cloudy"),
+        high: 75,
+        low: 52,
+        icon: None,
+        known: true,
+    };
+    d.weather(&w);
+    let mut f = Box::new(Frame::new());
+    let cx = ctx(0);
+    assert!(d.bars(
+        &mut f,
+        Bars {
+            title: Rect::new(0, 0, W, 36),
+            softkeys: Rect::new(0, 600, W, 40),
+            start_open: true,
+        },
+        &cx
+    ));
+    d.draw(&mut f, &cx);
+    d.start_opened();
+    d.slide_pending = false;
+    d.start_draw(&mut f, &cx);
+    // The shell's words and its keyboard take the rest (~80).
+    assert!(f.len() < rp_draw::MAX_CMDS - 90, "{} commands", f.len());
+}

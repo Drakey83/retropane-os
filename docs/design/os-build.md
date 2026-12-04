@@ -26,7 +26,7 @@ far together").
 | Boot | Windows Mobile starts HaRET by hand, HaRET starts the loader (`retropane.bin` on the card); the loader **waits for the PC** to send an image over USB | the loader can't start the OS from the card by itself |
 | The shell (`rp-today`) | the Today screen, Start menu, Weather, settings, keyboard: a **bare test image** the PC sends | not a build of its own; not under the kernel (K2, [game-mode-build.md](game-mode-build.md)) |
 | Apps | Calendar, Contacts, Tasks, Notes, Calculator: PE programs (`xtask/src/userimg.rs`) the shell loads into its app slot from the card; Weather inside the shell | already one system; they travel in the kit, not in an OS build |
-| Classic / Modern | Modern built; **Classic designed, not built**: [classic-desktop.md](classic-desktop.md), the owner's votes C1-C10 waiting since 2026-11-30 | the votes, then the build |
+| Classic / Modern | Modern built; **Classic built 2026-12-04** (`apps/classic`, the owner's votes C1-C10 "Take all"), the switch in Settings, the settings and the arrangement kept on the card (O3, below) | proven in the emulator, then on the X51v (O7) |
 | Half-Life | Xash3D's runner as a **bare image** (`cargo xtask xash-kit`), its files from `rp-xash/` and `Ports/valve` on the card | not started from the OS |
 | Game Mode | G1-G5 on the X51v or the emulator, G6 protocol and G8 tier logic, G7a kernel side (the game as a checked user process: cache, DMA, iWMMXt, I-cache, clocks, profiler) | G7b-G7d (the runner as that process), the real hosts (K2), the return (G9) |
 
@@ -139,6 +139,44 @@ far together").
   - **Proof:** host tests walk every Classic screen by D-pad and stylus;
     `ui-preview` shots of both desktops in both looks; `emu-today` switches
     both ways.
+- **O3 as built (2026-12-04), and Claude's calls in it (the owner's
+  delegation 2026-11-30):**
+  - **The record on the card:** `RPSYS/SYSTEM.RPS`, two sectors written
+    in turn (sequence number, the 8-byte `System`, the desktop's own
+    arrangement up to 256 bytes, CRC-32): a pulled card keeps the last
+    whole one. Windows Mobile wrote the registry hive to flash whole;
+    ours writes one sector in place.
+  - **Classic is `apps/classic`** (57 KB of code, loaded into a second
+    256 KiB slot that stays while it is home, so an app opens over it
+    without reloading it). Its icons are card files cut on the PC, one a
+    size (`DKI48`, `DKI32`, `DKI24`, and `DKIWX` for the widget), the
+    store's own ARGB words so the program needs no buffer, and only the
+    icons shown become pictures (13 at 48 px is 120 KB; an atlas a size
+    was the first draft and passed the 2700G's 384 KiB picture cache).
+    The picture store went to 200 slots for them.
+  - **The D-pad on Classic:** the arrows walk the widget and the icons on
+    the desktop's own layout (a row scrolled out of the window is reached
+    the same, and the list scrolls to it); Edit Today opens the focused
+    icon's menu, or the desktop's with none focused, so both menus are
+    reached by the keys; Move carries an icon with the arrows.
+  - **Defaults:** Auto arrange off, Align to grid always on (free
+    placement is not built: its row says "Not yet"); "Arrange icons by"
+    sorts once, Auto arrange keeps it sorted, a move by hand ends it (as
+    XP). The desktop's Properties shows the count and "Restore default
+    icons" (the way back for a removed icon until New shortcut is built).
+  - **Calm motion:** the Start menu opens from the Start corner in 150 ms
+    (a clipped reveal: the renderer's positions can't go left of the
+    screen) and nothing moves at rest; motion None shows it at once.
+  - **Glass darkness:** eleven levels (0-100 in tens) made once at start
+    (205 KB of the RAM pool; level 50 is the approved art itself), so a
+    change is one pointer and the slider snaps to the levels the screen
+    can show. Aero and Android recompute translucency per frame.
+  - **The user's own wallpaper:** a 1.2 MB accumulator in the RAM pool
+    (zeros until used), the JPEG decoded once at the screen's size.
+  - **Placeholders, said so on screen:** New shortcut, New folder,
+    Rename, Change icon, an icon's Properties, Inbox, Browser, Media,
+    Files, My Device, Help. Running Programs (C10's list) waits with
+    Modern's task switcher (R479).
 - **O3b. Change the wallpaper** (ui.md, decided 2026-10-13: the ten
   approved wallpapers ship as a pack on the card, the base carries one;
   a picked one is converted once and kept, so the screen never depends
@@ -206,14 +244,14 @@ out) and a fault found there is fixed as a class and run again at once.
 | [game-mode-build.md](game-mode-build.md) | G7: the runner's privileged needs as kernel grants; K2: nothing of the OS a process | the shell takes the same grants as the game (one HAL user build, O4 then O5): K2's first part done by G7's machinery, not a second design |
 | [ADR-0039](../adr/0039-big-programs-and-their-libraries.md) | the game as Game Mode's one program under the kernel, its modules placed at build time | O4 as written |
 | [ADR-0009](../adr/0009-pe-image-loading.md), [ADR-0016](../adr/0016-processes-and-ipc.md), apps v2 step 4 | each app a PE image; under the kernel each becomes its own process | the apps stay in the shell's slot for this build (they work there today, and this run is about the whole working); each app its own process is the step after, with its crash isolation (the app API is already events in and draw commands out, so it carries over IPC unchanged) |
-| [classic-desktop.md](classic-desktop.md) (R180) | C1: one `Desktop` the shell holds, apps never told, each desktop its own program | O3 builds it once the owner votes |
+| [classic-desktop.md](classic-desktop.md) (R180) | C1: one `Desktop` the shell holds, apps never told, each desktop its own program | O3 built it (2026-12-04) |
 | [principles.md](principles.md) P4 | start from a snapshot | the shell's way back from a game shows its last frame at once (kept compressed with it), then rebuilds the 2700G's pictures behind it, as design B says |
 | [ADR-0017](../adr/0017-securing-the-development-loader.md) | the loader's guard; its dev-only exposures never ship | the card start checks the OS build's hashes before running anything, and the PC path stays a development path |
 
 ## What waits on the owner
 
-- **C1-C10** of [classic-desktop.md](classic-desktop.md) (the look: his
-  to rule); O3 waits on them, nothing else does.
+- ~~**C1-C10** of [classic-desktop.md](classic-desktop.md)~~: all as
+  recommended, 2026-12-04 ("Take all"); O3 built on them.
 - Device runs (each with steps first and his "ready").
 
 Everything else is Claude's call (the owner's delegation 2026-11-30).

@@ -158,7 +158,7 @@ impl Shell {
             r: s,
             color: super::APP_TITLE_LEFT,
         });
-        panel::draw(f, s, light);
+        panel::draw(f, s, self.glass, light);
         // The time large, the date under it.
         let t = self.time;
         let now = self.region.time(t.hour, t.minute, true);

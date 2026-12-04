@@ -24,9 +24,11 @@
 
 pub mod aurora;
 pub mod clock;
+pub mod desktop;
 pub mod kit;
 pub mod menu;
 pub mod scroll;
+pub mod system;
 pub mod timepad;
 
 pub use rp_draw::pics::{Pic, Pics};
@@ -229,6 +231,9 @@ pub enum Reply {
     Animate,
     /// The app is done: back to where it was opened from.
     Close,
+    /// Send the user to another place (another app, the home, a game in
+    /// Game Mode): checked and answered by the shell ([`system::Place`]).
+    Open(system::Place),
 }
 
 /// The corner pictures of rounded shapes (`kit::round_rect`): a 24 px
@@ -346,6 +351,12 @@ pub struct Opening {
     pub intent: u8,
     /// The program, when the entry agreed to open.
     pub program: Option<&'static mut dyn Program>,
+    /// The system's settings now (Settings' pages show them; a program
+    /// changes them only by asking, [`Program::change`]).
+    pub system: system::System,
+    /// The desktop, when the program is one ([`desktop::Home`]: Classic):
+    /// the shell keeps it in the desktop's slot as home.
+    pub desktop: Option<&'static mut dyn desktop::Home>,
 }
 
 impl Opening {
@@ -371,6 +382,8 @@ impl Opening {
             today,
             intent: 0,
             program: None,
+            system: system::System::DEFAULT,
+            desktop: None,
         }
     }
 
@@ -425,6 +438,9 @@ pub struct MapAsk {
 
 /// [`Opening::intent`]: start something new at once.
 pub const INTENT_NEW: u8 = 1;
+/// [`Opening::intent`]: Settings opened on its Wallpaper page (a
+/// desktop's "Change wallpaper...", [`system::Place::Wallpaper`]).
+pub const INTENT_WALLPAPER: u8 = 2;
 
 /// Text written into a byte buffer with `write!` ([`Program::log`]'s
 /// lines): no allocation, cut short rather than overrun.
@@ -516,6 +532,18 @@ pub trait Program {
     /// to the keyboard's own rule.
     fn caps(&self) -> Option<bool> {
         None
+    }
+    /// A change to the system's settings the program asks for, taken
+    /// (Settings' pages: the desktop, the wallpaper, the glass); the shell
+    /// checks it ([`system::System::with`]) and answers with a Tick.
+    fn change(&mut self) -> Option<system::Change> {
+        None
+    }
+    /// The system's settings changed (answered after [`Program::change`],
+    /// or changed elsewhere): the program's page shows them.
+    fn system(&mut self, s: &system::System) -> Reply {
+        let _ = s;
+        Reply::Nothing
     }
     /// A question for the network, if the app has one (taken: asked once).
     fn net_ask(&mut self) -> Option<NetAsk> {

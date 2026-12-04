@@ -204,7 +204,7 @@ impl Shell {
                 art: &super::panel_art::ON,
             });
         } else if self.light() {
-            super::panel::draw_pressed(f, r, true);
+            super::panel::draw_pressed(f, r, self.glass, true);
         } else {
             f.push(Cmd::Panel {
                 r,

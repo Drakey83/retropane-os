@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 13] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -91,10 +91,13 @@ pub const PIC_CLASSES: [(u16, u16, u8); 13] = [
     rp_app::kit::PIC_CLASSES[4],
     rp_app::kit::PIC_CLASSES[5],
     rp_app::kit::PIC_CLASSES[6],
+    rp_app::kit::PIC_CLASSES[7],
+    rp_app::kit::PIC_CLASSES[8],
+    rp_app::kit::PIC_CLASSES[9],
 ];
 // Every size the app programs may ask for (a size added to the kit's
 // list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 7);
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 10);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({
@@ -104,7 +107,7 @@ const _: () = assert!({
         n += PIC_CLASSES[i].2 as usize;
         i += 1;
     }
-    n <= 160
+    n <= rp_draw::pics::SLOTS
 });
 
 pub mod cardfiles;
@@ -136,9 +139,11 @@ pub mod link;
 pub mod logpace;
 pub mod look;
 pub mod organiser;
+pub mod ownwall;
 pub mod program;
 pub mod rain;
 pub mod replay;
+pub mod syscard;
 pub mod trail;
 
 use rp_draw::Image;
@@ -605,6 +610,7 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     map: Option<&[u32]>,
     window: Option<(u32, bool)>,
     s: &mut WallScratch,
+    id: u32,
 ) {
     match map {
         Some(m) => {
@@ -623,7 +629,7 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     }
     r.wallpaper_changed();
     if map.is_none() {
-        r.wallpaper_is(WALL_BASE);
+        r.wallpaper_is(id);
     }
 }
 
@@ -831,10 +837,49 @@ pub fn show_gpu<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r.show(delay_us);
 }
 
-/// The renderer's name for the image's own wallpaper, dithered to RGB565
-/// (`Mbx2dRenderer::wallpaper_is`): every load of it writes the same
-/// pixels, so Today's kept screen stays usable after the radar's map has
-/// been written over it and the wallpaper put back.
+/// Whether `stem` names one of the system's own picture files a program
+/// may read by `CARDPACK` (O3b): Settings' wallpaper tiles (`WPTBI`,
+/// `WPT00`-`WPT09`) and a desktop's icon atlases (`DKI` and two
+/// letters or digits). Never a wallpaper, a program, the settings or the
+/// user's files.
+#[must_use]
+pub fn system_pack(stem: &[u8; 5]) -> bool {
+    let tail = |a: u8, b: u8| a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric();
+    match stem {
+        b"WPTBI" => true,
+        [b'W', b'P', b'T', b'0', d] => d.is_ascii_digit(),
+        [b'D', b'K', b'I', a, b] => tail(*a, *b),
+        _ => false,
+    }
+}
+
+/// The user's own wallpaper's card stem ([`ownwall`]).
+pub const OWN_WALL: [u8; 5] = ownwall::STEM;
+
+/// The wallpaper dimmed for the night (O3b's "Dim wallpaper at night",
+/// by the system's one day/night clock, `Shell::night`): every colour
+/// taken 40% toward black, luma and chroma alike, so it darkens without
+/// turning greyer or more vivid. Iterate, don't imitate (rule 0): Windows
+/// Mobile had no such switch, and Android's dims the whole screen by an
+/// overlay drawn every frame; ours rewrites the planes once at sunset (and
+/// reads them back at sunrise), so a night frame costs nothing more.
+pub fn dim_wallpaper(wall: &mut [u8]) {
+    let (luma, chroma) = wall.split_at_mut((W * H).min(wall.len()));
+    for y in luma {
+        *y = (16 + (i32::from(*y) - 16) * 3 / 5).clamp(0, 255) as u8;
+    }
+    for c in chroma {
+        *c = (128 + (i32::from(*c) - 128) * 3 / 5).clamp(0, 255) as u8;
+    }
+}
+
+/// The renderer's name for the image's own wallpaper as shown at start
+/// (`Mbx2dRenderer::wallpaper_is`): every load of the same wallpaper
+/// writes the same pixels, so Today's kept screen stays usable after the
+/// radar's map has been written over it and the wallpaper put back. A
+/// wallpaper the user picks (O3b) takes the next number up (the image
+/// counts them), so a screen kept over the last one is never taken for
+/// this one's.
 pub const WALL_BASE: u32 = 1;
 
 /// How the wallpaper's rows are made. The renderer keeps the wallpaper as

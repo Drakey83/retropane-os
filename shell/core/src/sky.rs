@@ -383,6 +383,7 @@ impl Shell {
     pub fn sky_live(&self) -> bool {
         LIVING_SKY
             && self.wset.living_sky
+            && self.sky_allowed()
             && self.screen == Screen::Today
             && !self.bare
             && self.align.is_none()

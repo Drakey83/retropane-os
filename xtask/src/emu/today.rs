@@ -1033,6 +1033,7 @@ pub(crate) fn backdrop(
             coloured.as_deref(),
             want.and(shell.radar_window()),
             &mut rp_today::WallScratch::new(),
+            rp_today::WALL_BASE,
         );
         if let (Some(look), Some(view)) = (want, coloured.as_deref()) {
             preview_bands(gpu, shell, view, look);

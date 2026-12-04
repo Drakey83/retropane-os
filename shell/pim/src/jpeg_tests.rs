@@ -183,3 +183,66 @@ fn hostile_files_never_panic() {
     // Pieces of one byte after the headers: never stuck.
     let (_, _) = decode(fixture!("restart").0, 1).unwrap();
 }
+
+/// The file decoded to `w` x `h`, fed `piece` bytes at a time.
+fn decode_sized(file: &[u8], w: u16, h: u16, piece: usize) -> (Decoder, Vec<u32>) {
+    let mut d = Decoder::sized(w, h);
+    let mut acc = vec![0u32; d.words()];
+    let mut at = 0;
+    loop {
+        let len = if at == 0 { piece.max(64 * 1024) } else { piece };
+        let end = (at + len).min(file.len());
+        match d
+            .feed(&file[at..end], end == file.len(), &mut acc)
+            .expect("reads")
+        {
+            Progress::Done => return (d, acc),
+            Progress::More(n) => at += n,
+        }
+    }
+}
+
+#[test]
+fn a_wallpaper_is_the_middle_3_4_at_the_screen_s_size_upright() {
+    for (name, (file, want)) in [
+        ("a wide photo", fixture!("wall")),
+        ("a photo stored on its side (Exif 6)", fixture!("wallrot")),
+    ] {
+        for piece in [usize::MAX, 5000] {
+            let (d, acc) = decode_sized(file, 480, 640, piece);
+            let mut total = 0f64;
+            for by in 0..32 {
+                for bx in 0..24 {
+                    let mut sum = [0u32; 3];
+                    for y in 0..20 {
+                        for x in 0..20 {
+                            let (r, g, b) = d.rgb(&acc, bx * 20 + x, by * 20 + y);
+                            sum[0] += u32::from(r);
+                            sum[1] += u32::from(g);
+                            sum[2] += u32::from(b);
+                        }
+                    }
+                    for c in 0..3 {
+                        let ours = f64::from(sum[c]) / 400.0;
+                        total += (ours - f64::from(want[(by * 24 + bx) * 3 + c])).abs();
+                    }
+                }
+            }
+            let diff = total / (24.0 * 32.0 * 3.0);
+            assert!(
+                diff < 6.0,
+                "{name}, pieces of {piece}: {diff:.2} levels off"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_square_is_the_same_as_before_when_asked_by_size() {
+    for (file, _) in [fixture!("base420"), fixture!("prog"), fixture!("camera")] {
+        let (a, acc_a) = decode(file, usize::MAX).unwrap();
+        let (b, acc_b) = decode_sized(file, SIDE as u16, SIDE as u16, usize::MAX);
+        assert_eq!(acc_a, acc_b);
+        assert_eq!(a.rgb(&acc_a, 10, 70), b.rgb(&acc_b, 10, 70));
+    }
+}

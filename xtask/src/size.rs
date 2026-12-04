@@ -682,9 +682,22 @@ pub const BUDGETS: &[Budget] = &[
     // variant 1.4 KB over 960 KiB). The parts are the kit's, the same
     // code the programs draw with (no copy of the menu's drawing). ~6.6 KB
     // left for the next step.
+    // 968 -> 1008 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): the OS build's O3 (the owner's 2026-12-04 "build out
+    // anything that needs to be built out"): the system's settings kept on
+    // the card (two sectors in turn), the wallpaper pack read and shown,
+    // the user's own JPEG made the wallpaper once (rp_pim's decoder, ~10
+    // KB, the largest part), the glass at eleven darknesses, the desktop
+    // host and the keyboard routed to a desktop's Start. 987,532 B before,
+    // 1,063,260 B first built. Cut first: rp-fat compiled twice (the new
+    // card code took `&mut &mut SdCard`: taken by reference now, -33 KB),
+    // the system's log lines as the record's numbers, not derived `Debug`
+    // text (-3 KB), the new cold code built for size (-1 KB): 1,026,024 B
+    // measured, ~6 KB left for the next step. Classic itself is its own
+    // program (57 KB, rp-app-classic), none of it here.
     Budget {
         image: "rp-today",
-        max_load: 968 * 1024,
+        max_load: 1008 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -702,7 +715,12 @@ pub const BUDGETS: &[Budget] = &[
         // owner's delegation 2026-11-30): R465's DMA channel for uploads
         // (its 8-descriptor chain, 128 B, in every DMA image) and the
         // staging's state in the renderer (148 B); 111,632 B measured.
-        max_zero: 110 * 1024,
+        // 119 KiB on 2026-12-04 (Claude's call, the owner's delegation
+        // 2026-11-30): O3's glass at eleven darknesses (their art and
+        // corner pictures' descriptions, 7,368 B; their pixels, 205 KB,
+        // are in the RAM pool) and the picture store's 40 more slots for
+        // Classic's icons (800 B); 120,800 B measured.
+        max_zero: 119 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

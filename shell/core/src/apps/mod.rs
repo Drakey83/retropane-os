@@ -773,7 +773,7 @@ impl Shell {
             r: card,
             color: super::APP_TITLE_LEFT,
         });
-        panel::draw(f, card, self.light());
+        panel::draw(f, card, self.glass, self.light());
         // The record's colour as a bar down its words (colour never alone:
         // the app's name says it too).
         f.push(Cmd::Fill {
@@ -912,7 +912,7 @@ impl Shell {
             r: card,
             color: super::APP_TITLE_LEFT,
         });
-        panel::draw(f, card, self.light());
+        panel::draw(f, card, self.glass, self.light());
         f.push(Cmd::Fill {
             r: Rect::new(card.x + 18, card.y + 18, 5, 44),
             color: colour_of(s, r),

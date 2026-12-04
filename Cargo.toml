@@ -109,6 +109,8 @@ members = [
     "apps/tasks",
     "apps/notes",
     "apps/calculator",
+    "apps/settings",
+    "apps/classic",
     "shell/scene",
     "personality/ce/cab",
     "personality/ce/setup",

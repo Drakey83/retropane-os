@@ -161,8 +161,9 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 7] = [
-    (24, 24, 24),
+pub const PIC_CLASSES: [(u16, u16, u8); 10] = [
+    // Marks and a desktop's 24 px menu icons (Classic's Start rows).
+    (24, 24, 40),
     (40, 40, 24),
     // The big avatars of a favourites row and small dials.
     (64, 64, 12),
@@ -173,7 +174,24 @@ pub const PIC_CLASSES: [(u16, u16, u8); 7] = [
     // bits two pixels a word (`Cmd::Pic16`), 301 KB of the 48 MiB RAM
     // pool, only while a program holds it.
     (MAP_PIC.0 / 2, MAP_PIC.1, 1),
+    // Settings' wallpaper tiles (board P): the built-in and the pack's ten
+    // at 132 x 176, the screen's 3:4, made on the PC at this size.
+    (THUMB.0, THUMB.1, 11),
+    // A desktop's icons, one picture each (Classic: the desktop's 48s,
+    // the Start menu's recent strip and the small icon size at 32). One
+    // atlas a size was the first draft: 27 icons at 48 px is 249 KB, and
+    // three sizes passed the 2700G's 384 KiB picture cache in one frame;
+    // only the icons shown are made, 13 at 48 px is 120 KB.
+    (ICON.0, ICON.1, 16),
+    (ICON_SMALL.0, ICON_SMALL.1, 12),
 ];
+
+/// A wallpaper tile's picture ([`PIC_CLASSES`]).
+pub const THUMB: (u16, u16) = (132, 176);
+/// A desktop's icon ([`PIC_CLASSES`]).
+pub const ICON: (u16, u16) = (48, 48);
+/// A desktop's small icon.
+pub const ICON_SMALL: (u16, u16) = (32, 32);
 
 /// A program's map picture in pixels ([`crate::MapAsk`]): the radar's 480
 /// x 462 view less a margin, the content's width inside its margins. It is

@@ -1074,6 +1074,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// Pictures drawn from memory that was rewritten (the glass's art made
+    /// again at another darkness, O3b; with no frame in flight): every
+    /// uploaded picture is dropped, so each is uploaded afresh when next
+    /// drawn (the cache is keyed by address, which a rewrite keeps), and
+    /// the whole screen is drawn again.
+    pub fn images_changed(&mut self) {
+        self.images = [None; IMAGES];
+        self.invalidate_all();
+    }
+
     /// Draws the whole screen afresh on the next two frames (an area that
     /// was another engine's comes back).
     pub fn invalidate_all(&mut self) {

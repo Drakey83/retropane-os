@@ -2,8 +2,9 @@
 
 Part of the design area: [README.md](README.md). **Voted by the owner
 2026-12-04: C1-C10 all as recommended** ("Take all"), for the OS build
-([os-build.md](os-build.md) step O3); nothing is built yet except the
-mock-ups' tools (the end of this page). The questions are at the end.
+([os-build.md](os-build.md) step O3); **built 2026-12-04** as
+`apps/classic` (os-build.md "O3 as built" lists the choices made in
+building it). The questions are at the end.
 
 The owner, 2026-11-01: "you haven't designed the classic view or the frame
 work behind being able to switch between retro and classic. classic should

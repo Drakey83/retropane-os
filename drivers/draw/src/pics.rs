@@ -27,8 +27,9 @@ use crate::Argb;
 /// the PC's previews pack all 88 condition pictures beside the app
 /// programs' 80 slots, 170 in all, so they get room of their own: at 160
 /// the last classes were left out in silence (Notes' ink layers past the
-/// eighth, its miniatures, a program's map: 2026-11-23).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 160 } else { 192 };
+/// eighth, its miniatures, a program's map: 2026-11-23). The desktop's
+/// icons (Classic, O3) brought the image's to 191: 200, 800 bytes more.
+pub const SLOTS: usize = if cfg!(target_os = "none") { 200 } else { 232 };
 
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.

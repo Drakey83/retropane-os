@@ -189,6 +189,14 @@ mod image {
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
+    /// Every glass darkness's corner pictures and panels (O3b,
+    /// `rp_shell::glass`; their pixels are in the RAM pool).
+    static GLASS_IMGS: rt::Slot<
+        [[rp_draw::Image; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS],
+    > = rt::Slot::new();
+    static GLASS_ARTS: rt::Slot<
+        [[rp_draw::PanelArt; rp_shell::glass::PANELS]; rp_shell::glass::LEVELS],
+    > = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
     const WALL_NAME: &str = env!("RP_TODAY_WALLPAPER_NAME");
 
@@ -1337,6 +1345,117 @@ mod image {
         Some((card, start))
     }
 
+    /// The system changes waiting for a still moment and a free answer
+    /// buffer (O3: a wallpaper read and shown, the desktop's program
+    /// loaded, the record kept on the card).
+    struct SysTodo {
+        /// The wallpaper read again (picked, or dimmed or not at night).
+        wall: bool,
+        /// The card's picture `n` to make the wallpaper.
+        own: Option<u16>,
+        /// Classic's program to load.
+        load_desk: bool,
+        /// The record to write.
+        save: bool,
+        /// Where the record lies (`None`: no card at start).
+        kept: Option<rp_today::syscard::Kept>,
+        /// The wallpaper up is dimmed (night, and asked for).
+        dimmed: bool,
+        /// The desktop's arrangement as kept (given to Classic when it
+        /// loads, written with every save).
+        desk: rp_today::syscard::Desk,
+    }
+
+    /// The system's settings in the run log, as their kept record's
+    /// numbers (`rp_app::system::System::encode`: version, desktop 0
+    /// Modern 1 Classic, motion 0 full 1 calm 2 none, light 0 auto 1 light
+    /// 2 dark, wallpaper kind 0 built-in 1 pack 2 own and its number, glass,
+    /// dim at night): a derived `Debug` of each type was 3 KB of image.
+    #[optimize(size)]
+    fn log_system(what: &str, s: &rp_app::system::System) {
+        let b = s.encode();
+        let _ = writeln!(
+            RunLog,
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {}",
+            b[1], b[2], b[3], b[4], b[5], b[6], b[7]
+        );
+    }
+
+    /// A wallpaper in the run log: `b` built-in, `p` and its number (a
+    /// pack's), `o` the user's own.
+    fn wall_tag(w: rp_app::system::Wallpaper) -> (char, u8) {
+        match w {
+            rp_app::system::Wallpaper::BuiltIn => ('b', 0),
+            rp_app::system::Wallpaper::Pack(n) => ('p', n),
+            rp_app::system::Wallpaper::Own => ('o', 0),
+        }
+    }
+
+    /// How many of the card's wallpaper pack's files are there (`WPF00`,
+    /// `WPF01`, ...: the first gap ends it; at most ten).
+    #[optimize(size)]
+    fn count_walls(card: &mut Card, start: u32) -> u8 {
+        rp_hal_x51v::cardsink::settle();
+        let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+            return 0;
+        };
+        let mut n = 0u8;
+        while n < 10 {
+            let name = [
+                b'W',
+                b'P',
+                b'F',
+                b'0',
+                b'0' + n,
+                b'A',
+                b'.',
+                b'P',
+                b'A',
+                b'K',
+            ];
+            let Ok(file) = core::str::from_utf8(&name) else {
+                break;
+            };
+            match vol.extent(file) {
+                Ok(_) | Err(rp_fat::Error::Fragmented) => n += 1,
+                Err(_) => break,
+            }
+        }
+        n
+    }
+
+    /// Wallpaper `w` into `wall` (the screen's planes, 4:2:0): the
+    /// built-in unpacked from the image, a pack's read from the card into
+    /// `buf` and unpacked, the user's own read as kept (already the
+    /// screen's planes). On an error `wall` may hold part of it: the caller
+    /// puts the built-in back.
+    #[optimize(size)]
+    fn wall_into(
+        card: &mut Option<(Card, u32)>,
+        w: rp_app::system::Wallpaper,
+        buf: &mut [u8],
+        wall: &mut [u8],
+    ) -> Result<(), &'static str> {
+        use rp_app::system::Wallpaper;
+        match (w, card.as_mut()) {
+            (Wallpaper::BuiltIn, _) => {
+                rp_today::unpack_wallpaper(WALLPAPER_PACKED, wall).map_err(|_| "built-in damaged")
+            }
+            (_, None) => Err("no card"),
+            (Wallpaper::Pack(n), Some((c, start))) => {
+                let stem = [b'W', b'P', b'F', b'0', b'0' + n.min(9)];
+                let len = read_pack(c, *start, stem, buf).ok_or("not on the card")?;
+                rp_today::unpack_wallpaper(&buf[..len], wall).map_err(|_| "damaged")
+            }
+            (Wallpaper::Own, Some((c, start))) => {
+                match read_pack(c, *start, rp_today::OWN_WALL, wall) {
+                    Some(rp_today::WALLPAPER_BYTES) => Ok(()),
+                    _ => Err("not on the card"),
+                }
+            }
+        }
+    }
+
     /// The card file `stem` from the card's root into `out`: its parts
     /// (`<stem>A.PAK`, `B`, ...: the loader takes files up to its image
     /// area's size, a pack is 1.2-1.6 MB) joined, up to the first missing
@@ -1863,6 +1982,12 @@ mod image {
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
+        // Every glass darkness's art (O3b, ~205 KB): made once below.
+        let (glass_px, rest) = rest.split_at_mut(rp_shell::glass::WORDS);
+        // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
+        // only while a picture is made the wallpaper (zeros the rest of the
+        // time, which Game Mode's compression keeps for nothing).
+        let (own_acc, rest) = rest.split_at_mut(rp_today::ownwall::ACC_WORDS);
         let (map_words, rest) = rest.split_at_mut(rp_weather::maplayers::BYTES.div_ceil(4));
         // The plane path's page drawing: the CPU's layer (ARGB8888) and the
         // picture it is flushed into (ARGB4444), the tallest page's size.
@@ -1924,6 +2049,10 @@ mod image {
         // laid out in, and the file it is read into first.
         let (slot_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
         let prog_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(slot_words);
+        // The desktop's program (O3-2: Classic), resident beside the open
+        // app's: an app opened over it never unloads it.
+        let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
+        let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
         let (file_words, rest) = rest.split_at_mut(rp_today::program::FILE / 4);
         let prog_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
@@ -1965,7 +2094,8 @@ mod image {
             crash(format_args!("wallpaper unpacking: {e:?}"))
         }
         let unpacked_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-        let wallpaper: &'static [u8] = wall_bytes;
+        // Rewritten when the user picks another (O3b), between frames.
+        let wallpaper: &'static mut [u8] = wall_bytes;
         // The radar's base map as layers (R184, rp_weather::maplayers): the
         // place's, drawn by the dock's relay; coloured into the view in the
         // look the app's appearance names, again only when the look or the
@@ -2121,6 +2251,27 @@ mod image {
         // The organiser's entries open the app programs on the card.
         shell.give_pics(pics);
         shell.use_programs(true);
+        let t0 = rt::ticks();
+        let glass = match (
+            GLASS_IMGS.put_with(|| {
+                [[rp_shell::glass::NO_IMAGE; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS]
+            }),
+            GLASS_ARTS.put_with(|| [rp_shell::glass::NO_SET; rp_shell::glass::LEVELS]),
+        ) {
+            (Some(imgs), Some(arts)) => rp_shell::glass::make(glass_px, imgs, arts),
+            _ => None,
+        };
+        shell.give_glass(glass);
+        let _ = writeln!(
+            RunLog,
+            "glass: {} darkness levels made in {} us",
+            if glass.is_some() {
+                rp_shell::glass::LEVELS + 1
+            } else {
+                1
+            },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
         // The Weather settings `cargo xtask load` put on the card (the
         // relay's record): the chosen icon pack and place known before the
         // first picture is made (the relay answers ~15 s in).
@@ -2312,6 +2463,81 @@ mod image {
                 );
             }
         }
+        // The system's settings (O3-4): the card's wallpaper pack counted,
+        // the kept record read (a new card: the defaults), the wallpaper
+        // picked shown before the first frame, Classic loaded in the loop.
+        let walls = card.as_mut().map_or(0, |(c, start)| count_walls(c, *start));
+        // The wallpaper's name for the renderer (rp_today::WALL_BASE at
+        // start, one up each change).
+        let mut wall_id = rp_today::WALL_BASE;
+        let mut sys = SysTodo {
+            wall: false,
+            own: None,
+            load_desk: false,
+            save: false,
+            kept: None,
+            dimmed: false,
+            desk: rp_today::syscard::Desk::NONE,
+        };
+        let mut system = rp_app::system::System {
+            wallpapers: walls,
+            ..rp_app::system::System::DEFAULT
+        };
+        if let Some((c, start)) = card.as_mut() {
+            rp_hal_x51v::cardsink::settle();
+            match rp_today::syscard::open(
+                &mut *c,
+                *start,
+                &mut map_scratch[..rp_today::cardfiles::SCRATCH],
+                walls,
+            ) {
+                Ok((k, s)) => {
+                    sys.kept = Some(k);
+                    if let Some((s, desk)) = s {
+                        system = s;
+                        sys.desk = desk;
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(RunLog, "system: the settings' file: {e}");
+                }
+            }
+        }
+        shell.set_system(system);
+        log_system("kept", &system);
+        let _ = writeln!(RunLog, "system: {walls} wallpapers on the card");
+        if system.wallpaper != rp_app::system::Wallpaper::BuiltIn || system.dim_at_night {
+            let t0 = rt::ticks();
+            let dim = system.dim_at_night && shell.night();
+            match wall_into(card, system.wallpaper, net_buf, wallpaper) {
+                Ok(()) => {
+                    if dim {
+                        rp_today::dim_wallpaper(wallpaper);
+                    }
+                    sys.dimmed = dim;
+                }
+                Err(e) => {
+                    let (k, n) = wall_tag(system.wallpaper);
+                    let _ = writeln!(RunLog, "wallpaper: {k}{n}: {e}");
+                    let _ = wall_into(card, rp_app::system::Wallpaper::BuiltIn, net_buf, wallpaper);
+                }
+            }
+            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+            rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+            gfx.two_d().wallpaper_changed();
+            wall_id += 1;
+            gfx.two_d().wallpaper_is(wall_id);
+            let (k, n) = wall_tag(system.wallpaper);
+            let _ = writeln!(
+                RunLog,
+                "wallpaper: {k}{n}{} up in {} us",
+                if dim { ", dimmed for the night" } else { "" },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+        }
+        sys.load_desk = system.desktop == rp_app::system::Desktop::Classic;
+        // A game asked for (Action::Game: O6's Game Mode).
+        let mut game_want: Option<u8> = None;
         // The forecast kept on the card (R155), shown before any answer.
         kept_forecast(shell, card, stream_buf, utc_offset);
 
@@ -2961,7 +3187,9 @@ mod image {
                         trail.push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
                         match shell.input(Input::Key(k)) {
                             Action::BackToLoader => back = true,
-                            a @ Action::OpenProgram(_) => key_act = a,
+                            a @ (Action::OpenProgram(_) | Action::Changed(_) | Action::Game(_)) => {
+                                key_act = a
+                            }
                             Action::Redraw => key_redraw = true,
                             _ => {}
                         }
@@ -3209,7 +3437,8 @@ mod image {
                     pending.get_or_insert(since);
                 }
                 Action::OpenProgram(n) => {
-                    let (name, stem) = rp_today::program::PROGRAMS[usize::from(n).min(4)];
+                    let programs = rp_today::program::PROGRAMS;
+                    let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
                     let t0 = rt::ticks();
                     let read = card
                         .as_mut()
@@ -3221,6 +3450,7 @@ mod image {
                     });
                     let mut opening = rp_app::Opening::new(shell.today_days());
                     opening.intent = shell.take_intent();
+                    opening.system = shell.system();
                     match loaded {
                         Some(Ok(entry)) => {
                             rt::call_program(entry as usize, prog_slot, &mut opening);
@@ -3253,6 +3483,30 @@ mod image {
                             shell.tell("This app isn't on the card");
                         }
                     }
+                    pending.get_or_insert(since);
+                }
+                Action::Changed(c) => {
+                    use rp_app::system::{Change, Desktop};
+                    match c {
+                        Change::Glass(_) => {
+                            // Another level's art: the renderer's pictures
+                            // dropped (keyed by address; each level has its
+                            // own, so nothing stale can show).
+                            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                            gfx.two_d().images_changed();
+                        }
+                        Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
+                        Change::OwnWallpaper(n) => sys.own = Some(n),
+                        Change::Desktop(Desktop::Classic) => sys.load_desk = true,
+                        Change::Desktop(Desktop::Modern) | Change::Motion(_) | Change::Light(_) => {
+                        }
+                    }
+                    sys.save = true;
+                    log_system("changed", &shell.system());
+                    pending.get_or_insert(since);
+                }
+                Action::Game(n) => {
+                    game_want = Some(n);
                     pending.get_or_insert(since);
                 }
                 Action::Nothing => {}
@@ -3560,6 +3814,18 @@ mod image {
                         rp_hal_x51v::cardsink::settle();
                         rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
                     }
+                    (Some((c, start)), b"CARDPACK", _) => {
+                        // One of the system's own picture files (O3b:
+                        // Settings' wallpaper tiles, a desktop's icons),
+                        // by stem; any other stem refused, so no app reads
+                        // another's file this way (security.md).
+                        match <[u8; 5]>::try_from(words) {
+                            Ok(stem) if rp_today::system_pack(&stem) => {
+                                read_pack(c, *start, stem, net_buf).ok_or("not on the card")
+                            }
+                            _ => Err("not a system picture"),
+                        }
+                    }
                     (Some((c, start)), b"CARDPUT", _) => {
                         // The body a piece at a time from the app, each
                         // staged on the card and linked whole at the end
@@ -3593,6 +3859,169 @@ mod image {
                 match answer {
                     Ok(n) => shell.card_answer(true, &net_buf[..n]),
                     Err(e) => shell.card_answer(false, e.as_bytes()),
+                }
+            }
+            // The system's changes (O3), while nothing moves and the answer
+            // buffer holds nothing of a network answer (the card asks'
+            // rule): the wallpaper read and shown, Classic loaded, the
+            // record kept (one sector in place).
+            {
+                let night_dim = shell.system().dim_at_night && shell.night();
+                if night_dim != sys.dimmed {
+                    sys.wall = true;
+                }
+            }
+            if still
+                && net.as_ref().is_none_or(|n| {
+                    !n.waiting || (n.hn == 0 && n.len.is_none() && n.got == 0 && !n.ping)
+                })
+            {
+                if sys.wall && backdrop_shown.is_none() {
+                    sys.wall = false;
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let s = shell.system();
+                    let dim = s.dim_at_night && shell.night();
+                    let t0 = rt::ticks();
+                    let got = wall_into(card, s.wallpaper, net_buf, wallpaper);
+                    if let Err(e) = got {
+                        let _ =
+                            wall_into(card, rp_app::system::Wallpaper::BuiltIn, net_buf, wallpaper);
+                        shell.tell(match e {
+                            "no card" | "not on the card" => "That wallpaper isn't on the card",
+                            _ => "That wallpaper's file is damaged",
+                        });
+                    }
+                    if dim {
+                        rp_today::dim_wallpaper(wallpaper);
+                    }
+                    sys.dimmed = dim;
+                    while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                    gfx.two_d().wallpaper_changed();
+                    wall_id += 1;
+                    gfx.two_d().wallpaper_is(wall_id);
+                    shell.wallpaper_changed();
+                    let (k, n) = wall_tag(s.wallpaper);
+                    let _ = writeln!(
+                        RunLog,
+                        "wallpaper: {k}{n}{}{} in {} us",
+                        if dim { ", dimmed for the night" } else { "" },
+                        match got {
+                            Ok(()) => "",
+                            Err(_) => " (refused: the built-in put back)",
+                        },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                if let Some(n) = sys.own.take() {
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let t0 = rt::ticks();
+                    let made = match card.as_mut() {
+                        Some((c, start)) => {
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::ownwall::make(
+                                &mut *c,
+                                *start,
+                                n,
+                                net_buf,
+                                own_acc,
+                                wallpaper,
+                                &mut map_scratch[..rp_today::cardfiles::SCRATCH],
+                            )
+                        }
+                        None => Err("no card"),
+                    };
+                    let _ = writeln!(
+                        RunLog,
+                        "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
+                        match made {
+                            Ok(()) => "done",
+                            Err(e) => e,
+                        },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                    if made.is_err() {
+                        shell.tell("That picture can't be made a wallpaper");
+                    }
+                    // Shown from the copy kept (or the one before, refused).
+                    sys.wall = true;
+                }
+                if sys.load_desk && !shell.has_desk() {
+                    sys.load_desk = false;
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let (name, stem) = rp_today::program::CLASSIC;
+                    let t0 = rt::ticks();
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                    let at = desk_slot.as_ptr() as u32;
+                    let loaded = read.map(|len| {
+                        rp_today::program::load(&prog_file[..len], desk_slot, at, prog_scratch)
+                    });
+                    match loaded {
+                        Some(Ok(entry)) => {
+                            let mut opening = rp_app::Opening::new(shell.today_days());
+                            opening.system = shell.system();
+                            rt::call_program(entry as usize, desk_slot, &mut opening);
+                            match opening.desktop.take() {
+                                Some(d) => {
+                                    shell.set_desktop(Some(d));
+                                    shell.restore_desk(sys.desk.get());
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "desktop: {name} loaded in {} us ({} bytes)",
+                                        rt::ticks().wrapping_sub(t0) / 13 * 4,
+                                        read.unwrap_or(0)
+                                    );
+                                }
+                                None => {
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
+                                        opening.layout, opening.theirs
+                                    );
+                                    shell.desktop_failed("Classic needs updating");
+                                }
+                            }
+                        }
+                        Some(Err(why)) => {
+                            let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                            shell.desktop_failed("Classic's file is damaged");
+                        }
+                        None => {
+                            let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                            shell.desktop_failed("Classic isn't on the card");
+                        }
+                    }
+                    // Modern again after a refusal: kept so.
+                    sys.save |= !shell.has_desk();
+                }
+                // The desktop's arrangement changed (an icon moved, its
+                // widget or size): kept with the settings.
+                let mut b = [0u8; rp_app::desktop::KEEP];
+                if let Some(n) = shell.desk_kept(&mut b) {
+                    sys.desk.b = b;
+                    sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
+                    sys.save = true;
+                }
+                if sys.save {
+                    sys.save = false;
+                    if let (Some(k), Some((c, _))) = (sys.kept.as_mut(), card.as_mut()) {
+                        rp_hal_x51v::cardsink::settle();
+                        let s = shell.system();
+                        if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &sys.desk) {
+                            let _ = writeln!(RunLog, "system: not kept: {e}");
+                        }
+                    }
                 }
             }
             if still && def_index.is_none() && !def_failed {
@@ -4615,6 +5044,7 @@ mod image {
                         want.map(|_| &*radar_view_map),
                         want.and(shell.radar_window()),
                         wall,
+                        wall_id,
                     );
                     let _ = writeln!(
                         RunLog,

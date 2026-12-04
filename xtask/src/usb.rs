@@ -1491,6 +1491,7 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-tasks",
         "rp-app-notes",
         "rp-app-calculator",
+        "rp-app-settings",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)
@@ -1499,6 +1500,16 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
         files.push((bytes, String::from_utf8_lossy(&stem).into_owned(), name));
     }
+    // The Classic desktop's program (O3-2: loaded into the desktop's slot
+    // when Classic is chosen) and its icon files.
+    let (name, stem) = rp_today::program::CLASSIC;
+    let pe = release.join("rp-app-classic.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    files.push((bytes, String::from_utf8_lossy(&stem).into_owned(), name));
+    files.extend(crate::deskicons::card_files(root)?);
+    // The wallpaper pack and Settings' tiles of it (O3b), from the
+    // owner's local copies when this checkout has them.
+    files.extend(crate::wallpacks::card_files(root)?);
     Ok(files)
 }
 
