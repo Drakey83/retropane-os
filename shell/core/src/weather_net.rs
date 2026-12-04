@@ -633,7 +633,9 @@ impl Shell {
             }
             Ask::Forecast => self.forecast_answer(body),
             Ask::Alerts => {
-                self.n_alerts = rp_weather::alerts::from_nws(body, &mut self.alerts) as u8;
+                self.n_alerts =
+                    rp_weather::alerts::from_nws(body, &mut self.alerts, &mut self.alert_text)
+                        as u8;
                 self.dirty(super::weather_app::HEAD);
             }
             Ask::Frames => self.frames_answer(body),

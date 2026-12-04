@@ -1155,6 +1155,8 @@ pub struct Shell {
     weather_menu: bool,
     /// The weather alerts in force for the place shown.
     alerts: [rp_weather::alerts::Alert; rp_weather::alerts::ALERTS_MAX],
+    /// The first alert's words (the one its screen shows).
+    alert_text: rp_weather::alerts::Long<{ rp_weather::alerts::TEXT_MAX }>,
     n_alerts: u8,
     /// Hourly's graph, one store picture ([`Shell::paint_graph`]).
     graph: Option<Pic>,
@@ -1420,6 +1422,7 @@ macro_rules! shell_start {
             place_menu: false,
             weather_menu: false,
             alerts: @each rp_weather::alerts::Alert::NONE,
+            alert_text: rp_weather::alerts::Long::EMPTY,
             n_alerts: 0,
             graph: None,
             chart_pic: None,
@@ -1987,7 +1990,10 @@ impl Shell {
         };
         let ui = self.fonts.ui;
         let mut y = top;
-        for (text, color) in [(a.headline.as_bytes(), TEXT), (a.text.as_bytes(), DIM)] {
+        for (text, color) in [
+            (a.headline.as_bytes(), TEXT),
+            (self.alert_text.as_bytes(), DIM),
+        ] {
             let mut rest = text;
             while !rest.is_empty() {
                 // Words to the line's width.
@@ -2042,7 +2048,8 @@ impl Shell {
     /// the dock's relay brings them: for the PC's previews, which have no
     /// relay.
     pub fn set_alerts_from_nws(&mut self, json: &[u8]) {
-        self.n_alerts = rp_weather::alerts::from_nws(json, &mut self.alerts) as u8;
+        self.n_alerts =
+            rp_weather::alerts::from_nws(json, &mut self.alerts, &mut self.alert_text) as u8;
         self.dirty(weather_app::HEAD);
     }
 
