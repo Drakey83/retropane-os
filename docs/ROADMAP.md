@@ -354,7 +354,7 @@ tested on the host.
 The owner: "bringing everything we have worked on as a cohesive OS that
 actually works as a whole"; "a working os test run like this is the next
 test I actually want to run". The happy path: boot from the SD card,
-switch Classic and Modern, open all six apps, tap Half-Life's icon into
+switch Classic and Modern, open all six apps, change the wallpaper, tap Half-Life's icon into
 Game Mode, leave the game back to a working OS. The plan, the rule 0 and
 the docs it was checked against: [design/os-build.md](design/os-build.md).
 Each step is proven in the emulator; the X51v sees them together in one
@@ -363,6 +363,7 @@ kit.
 - [ ] O1. `cargo xtask os-build`: the card's folders and a manifest of hashes; `--stage` with every copy checked
 - [ ] O2. The loader starts the OS from the card (hash-checked, a 3 s countdown, the kernel given all 64 MiB); `emu-os`
 - [ ] O3. The Classic desktop and the switch (R180; C1-C10 voted 2026-12-04, all as recommended)
+- [ ] O3b. Change the wallpaper (the owner, 2026-12-04: "bare minimal functionality"): the ten approved from the card's pack, or his own JPEG, converted once and kept
 - [ ] O4. The HAL's user build and the runner under the kernel (Game Mode G7b, G7c; its memory measured)
 - [ ] O5. The shell as a process with its grants (K2's first part)
 - [ ] O6. The Half-Life icon, the mode manager's switch and the shell's return (G6's real hosts, G9's fast tier)

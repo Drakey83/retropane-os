@@ -12,9 +12,12 @@ far together").
 2. Switch between the **Classic and Modern** looks.
 3. Open **all six apps**: Weather, Calendar, Contacts, Tasks, Notes,
    Calculator.
-4. Tap the **Half-Life icon** in the OS: Game Mode starts and the game
+4. **Change the wallpaper** (the owner, 2026-12-04: "bare minimal
+   functionality"): pick one of the ten approved wallpapers, or a picture
+   of your own from the card.
+5. Tap the **Half-Life icon** in the OS: Game Mode starts and the game
    launches cleanly.
-5. Close the game: the OS comes back **working, where it was**.
+6. Close the game: the OS comes back **working, where it was**.
 
 ## Where each piece stands (2026-12-04, read from the code and the docs)
 
@@ -83,7 +86,22 @@ far together").
   with no PC.
 - **O3. The Classic desktop and the switch** (R180), built once the owner
   has voted C1-C10; emulator checks and `ui-preview` shots of both looks.
-- **O4. The HAL's user build (G7b), and the runner under the kernel
+- **O3b. Change the wallpaper** (ui.md, decided 2026-10-13: the ten
+  approved wallpapers ship as a pack on the card, the base carries one;
+  a picked one is converted once and kept, so the screen never depends
+  on the card; Change wallpaper in Settings and in the desktop's menu).
+  Today the wallpaper is compiled into `rp-today` (`RP_TODAY_WALLPAPER`).
+  Built: the pack in the OS build (each wallpaper packed as the image's
+  planes already are, `rp_inflate::plane`), the shell's picker (a grid of
+  thumbnails, the D-pad and the stylus, the shared scroll list), the
+  owner's own JPEGs from the card (`rp_pim::jpeg`, scaled and cropped to
+  3:4 once), and the choice kept in the shell's settings. **Rule 0:**
+  Windows Mobile's picker decoded the JPEG on every Today redraw and
+  stretched it; Android re-decodes from the gallery at each boot. Ours
+  converts once to the exact planes the 2700G scans (no decode, no scale
+  at any later draw) and keeps that copy, so a change costs one
+  conversion and a start costs nothing more than today's built-in one.
+ (G7b), and the runner under the kernel
   (G7c):** `rp-hal-pxa27x`'s privileged calls routed to G7a's system
   calls; the runner and its modules loaded from the card into the large
   region; `emu-xash` under the kernel; then G7d on the X51v (the frame
