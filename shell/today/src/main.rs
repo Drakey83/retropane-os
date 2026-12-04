@@ -2132,13 +2132,73 @@ mod image {
         let mut card_tried = true;
         *card = take_card();
         let t0 = rt::ticks();
-        // The PC's time at the load (R182), else the build's.
-        let time_file = card
+        // The PC's time at the load (R182), carried forward by the
+        // real-time clock when the OS started from the card with no PC
+        // (os-build.md O2, docs/hw/rtc.md), else the build's.
+        let mut tf = [0u8; clock::LEN];
+        let tf_n = card
             .as_mut()
-            .and_then(|(c, start)| read_pack(c, *start, *b"RPTIM", stream_buf));
-        card_min = time_file.and_then(|n| clock::from_card(&stream_buf[..n]));
+            .and_then(|(c, start)| read_pack(c, *start, *b"RPTIM", stream_buf))
+            .map(|n| {
+                let n = n.min(clock::LEN);
+                tf[..n].copy_from_slice(&stream_buf[..n]);
+                n
+            });
+        let mut kept_anchor = [0u8; clock::ANCHOR_LEN];
+        let anchor_n = card
+            .as_mut()
+            .and_then(|(c, start)| read_pack(c, *start, *b"RPCLK", stream_buf))
+            .map(|n| {
+                let n = n.min(clock::ANCHOR_LEN);
+                kept_anchor[..n].copy_from_slice(&stream_buf[..n]);
+                n
+            });
+        let rtc_now = rp_hal_pxa27x::rtc::seconds();
+        let (time_file, how, fresh) = clock::resolve(
+            tf_n.map(|n| &tf[..n]),
+            anchor_n.map(|n| &kept_anchor[..n]),
+            rtc_now,
+        );
+        if let (Some(a), Some((c, start))) = (fresh, card.as_mut()) {
+            // A PC load's time: kept with the count, for a later start
+            // from the card.
+            rp_hal_x51v::cardsink::settle();
+            let kept = AnyVolume::mount(&mut *c, *start)
+                .ok()
+                .is_some_and(|mut vol| {
+                    rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
+                });
+            let _ = writeln!(
+                RunLog,
+                "clock: the PC's time kept with the real-time clock at {rtc_now} ({})",
+                if kept { "on the card" } else { "not written" }
+            );
+        }
+        let carried = match how {
+            clock::How::Carried(s) => i64::from(s / 60),
+            _ => 0,
+        };
+        card_min = time_file
+            .as_ref()
+            .and_then(|f| clock::from_card(f))
+            .map(|m| m + carried);
+        match how {
+            clock::How::Carried(s) => {
+                let _ = writeln!(
+                    RunLog,
+                    "clock: started from the card, the PC's last time carried {s} s by the real-time clock ({rtc_now})"
+                );
+            }
+            clock::How::Stale => {
+                let _ = writeln!(
+                    RunLog,
+                    "clock: the real-time clock's count ({rtc_now}) can't carry the PC's last time: it is stale"
+                );
+            }
+            clock::How::Pc | clock::How::None => {}
+        }
         // The zone's offset, for times kept in UTC (an online calendar's).
-        let utc_offset = time_file.and_then(|n| clock::offset_of(&stream_buf[..n]));
+        let utc_offset = time_file.as_ref().and_then(|f| clock::offset_of(f));
         if let Some(off) = utc_offset {
             shell.set_utc_offset(off);
         }
@@ -2156,7 +2216,12 @@ mod image {
                 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
                 let _ = writeln!(
                     RunLog,
-                    "clock: the PC's time at the load, set to {} {}/{} {:02}:{:02} (local)",
+                    "clock: {}, set to {} {}/{} {:02}:{:02} (local)",
+                    if carried > 0 {
+                        "carried by the real-time clock"
+                    } else {
+                        "the PC's time at the load"
+                    },
                     DAYS[usize::from(t.weekday % 7)],
                     t.month,
                     t.day,

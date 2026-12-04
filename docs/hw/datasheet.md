@@ -626,6 +626,10 @@ watching.
   `PCFR` and GPIO15); a hardware watchdog reset lands on Dell's
   factory-restore prompt (press Mail for No). Pages: [clocks.md](clocks.md),
   [README.md](README.md).
+- The real-time clock's counter `RCNR` (`0x4090_0000`, Intel's manual:
+  likely; its 1 Hz tick through HaRET and a soft reset: to check in the
+  OS kit): the OS started from the card carries the PC's last time
+  forward by it. Page: [rtc.md](rtc.md).
 
 ## 6. Open questions
 

@@ -96,6 +96,49 @@ far together").
   with no PC.
 - **O3. The Classic desktop and the switch** (R180), built once the owner
   has voted C1-C10; emulator checks and `ui-preview` shots of both looks.
+  **How O3 is built (C1 = F-D, each desktop its own program; the owner,
+  2026-12-04: "build out all of the foundation ... it needs to be able to
+  be built upon"; placeholders only for what isn't started):**
+  - **O3-1, the `Desktop` in the shell:** `desktop: Modern | Classic` in
+    the settings record; the shell's home, Start, bars, task switcher and
+    motion policy reached through one `Desktop` it holds, Modern's being
+    today's code moved behind it unchanged (its tests prove nothing moved);
+    `Ctx` gets no field for it (apps can't tell, by the compiler).
+  - **O3-2, desktop programs:** the program API (`rp_app`) grows a desktop
+    role: drawn over the wallpaper with no app window, its own bars' art
+    (F-D's skin as data: bar pictures, the Start mark, icon sizes), and
+    `Reply::Open(program)` to start an app. Classic is `apps/classic`
+    (`rp-app-classic`), loaded into the program slot like the five apps,
+    so rp-today (3.6 KB under its 991,232 B budget today) carries none of
+    it.
+  - **O3-3, Classic's parts as voted:** W1 the still weather widget (a tap
+    opens Weather); D1 48 px icons, four columns, label pills, badges; D2
+    one tap opens, hold for the icon menu; D3 hold and drag, align to grid,
+    a drop makes room; D4 the desktop's menu (Arrange by, Auto arrange,
+    Align to grid, Icon size, Weather widget, Change wallpaper...,
+    Properties); S1 Start (the find line, six recent, the list); B4 bars
+    (blue glass light, black glass dark); C10 Running Programs as a glass
+    list and the shade by a tap on the status bar; C6 calm motion. The
+    D-pad and the stylus reach every one of them (the owner's rule,
+    2026-12-03). **Placeholders, said so on screen:** New shortcut... and
+    New folder (no file manager yet), Inbox's badge (no mail yet).
+  - **O3-4, the switch:** Settings > Themes & desktop: Modern / Classic,
+    at once with a cross-fade from the last desktop's snapshot (C2, P4);
+    the choice kept on the card with the settings.
+  - **O3-5, Settings as its own program** (`apps/settings`, today the
+    Start menu's "Not yet: Settings"): its list of pages, **Themes &
+    desktop** built as the voted S0 (Modern / Classic, what Classic
+    changes, motion Full / Calm / None) and **Wallpaper** as board P (O3b);
+    the other pages listed and marked "Not yet" until their work starts
+    (the owner: placeholders are fine there). A program asks the shell
+    for a system change (desktop, motion, wallpaper) through one checked
+    request in the program API, never by touching the shell's state.
+  - **Start from what exists:** the R180 mock-ups were drawn by the
+    X51v's own renderer code (`xtask/src/classic_mockups.rs`), so Classic's
+    program and S0 start from that drawing code, made interactive.
+  - **Proof:** host tests walk every Classic screen by D-pad and stylus;
+    `ui-preview` shots of both desktops in both looks; `emu-today` switches
+    both ways.
 - **O3b. Change the wallpaper** (ui.md, decided 2026-10-13: the ten
   approved wallpapers ship as a pack on the card, the base carries one;
   a picked one is converted once and kept, so the screen never depends
