@@ -361,6 +361,9 @@ pub struct Contacts {
     first_row: u8,
     /// The list's kinetic scroll (R414: the kit's one list).
     rows_scroll: rp_app::scroll::List,
+    /// A card's lines under its keys (R475: the stylus scrolls them; they
+    /// were pages turned by a drag or the D-pad).
+    card_scroll: rp_app::scroll::List,
     /// The edit form's rows (R474: the stylus scrolls them), and the row
     /// whose focus last placed them (a new focus puts its row second).
     form_scroll: rp_app::scroll::List,
@@ -376,13 +379,9 @@ pub struct Contacts {
     card_at: [(Rect, u8); 24],
     n_card: usize,
     copied: Option<(u8, u8)>,
-    /// The card's lines (read from the record as it is drawn), the first
-    /// shown (a card of more lines than fit goes on over the page), and
-    /// whether more follow.
+    /// The card's lines (read from the record as it is drawn).
     details: [Detail; DETAILS],
     n_details: usize,
-    card_first: u8,
-    card_more: bool,
     /// The card and its fields as the store takes them: kept here, not on
     /// a frame (4 KB together, the stack rule's whole).
     work: rp_pim::vcard::Card,
@@ -509,6 +508,7 @@ macro_rules! contacts_start {
             places: [None; 5],
             first_row: 0,
             rows_scroll: rp_app::scroll::List::new(),
+            card_scroll: rp_app::scroll::List::new(),
             form_scroll: rp_app::scroll::List::new(),
             form_focus: None,
             pages: [0; 12],
@@ -521,8 +521,6 @@ macro_rules! contacts_start {
             copied: None,
             details: @each Detail::EMPTY,
             n_details: 0,
-            card_first: 0,
-            card_more: false,
             work: rp_pim::vcard::Card::new(),
             scratch: rp_pim::vcard::Scratch::new(),
             io: @with io::Io::new_in,
@@ -842,7 +840,7 @@ impl Contacts {
         self.focus.clear();
         self.confirm_delete = false;
         self.copied = None;
-        self.card_first = 0;
+        self.card_scroll = rp_app::scroll::List::new();
     }
 
     /// The editor on an empty form: a new person.
@@ -2013,7 +2011,7 @@ impl Contacts {
         // and the PC's side, and are drawn dim until then (a key that looks
         // live and does nothing is worse than one that says it is not
         // there yet).
-        let mut y = 246;
+        let y = 246;
         let has_number = p.phones.iter().any(|ph| !ph.1.is_empty());
         let has_address = !p.address[0].is_empty() || !p.address[1].is_empty();
         for (k, word) in [&b"E-mail"[..], b"Map", b"Copy", b"To PC"]
@@ -2042,21 +2040,35 @@ impl Contacts {
                 hit(self, r, if k == 1 { MAP_KEY } else { 5 });
             }
         }
-        y += 76;
-        // The details, a line each (an address two), as many as fit; a
-        // card of more goes on over the page (a drag or the D-pad), as
-        // the list does. A tap copies the line.
-        if usize::from(self.card_first) >= self.n_details {
-            self.card_first = 0;
-        }
-        let mut k = usize::from(self.card_first);
-        while k < self.n_details {
+        // The details, a line each (an address two): a list under the
+        // keys the stylus drags and flings and the D-pad walks a line at a
+        // time (R475, the owner 2026-12-03: every screen by D-pad and
+        // stylus; they were pages turned by a drag or the D-pad). A tap
+        // copies the line. Lines are kept where they lie, below the window
+        // too, so the D-pad steps onto one and the list brings it in.
+        let view = Self::card_view();
+        let content: i32 = self.details[..self.n_details]
+            .iter()
+            .map(|d| if d.more.is_empty() { 46 } else { 68 })
+            .sum();
+        self.card_scroll
+            .fit(content.clamp(0, 60_000) as u16, view.h);
+        let mut ry = i32::from(view.y) - self.card_scroll.offset();
+        let outer = self.card_scroll.window(f, view);
+        for k in 0..self.n_details {
             let d = self.details[k];
-            let h = if d.more.is_empty() { 44 } else { 66 };
-            if y + h > 590 {
-                break;
+            let h: u16 = if d.more.is_empty() { 44 } else { 66 };
+            let at = ry;
+            ry += i32::from(h) + 2;
+            if at < 0 || at > 1000 {
+                continue;
             }
-            let r = Rect::new(MARGIN, y, WIDE, h);
+            let r = Rect::new(MARGIN, at as u16, WIDE, h);
+            let kind = 10 + k as u8;
+            hit(self, r, kind);
+            if !self.card_scroll.shows(view, at, i32::from(h)) {
+                continue;
+            }
             kit::panel(f, cx, r);
             kit::fitted(
                 f,
@@ -2067,7 +2079,6 @@ impl Contacts {
                 d.label.get(),
                 92,
             );
-            let kind = 10 + k as u8;
             if copied == Some(kind) {
                 kit::right(
                     f,
@@ -2098,50 +2109,20 @@ impl Contacts {
                     r.w - 124,
                 );
             }
-            hit(self, r, kind);
-            y += h + 2;
-            k += 1;
         }
-        self.card_more = k < self.n_details;
-        if self.card_more || self.card_first > 0 {
-            let mut b = [0u8; 16];
-            let mut n = 0;
-            for (v, sep) in [
-                (usize::from(self.card_first) + 1, &b"-"[..]),
-                (k, b" of "),
-                (self.n_details, b""),
-            ] {
-                if v >= 10 {
-                    b[n] = b'0' + (v / 10) as u8;
-                    n += 1;
-                }
-                b[n] = b'0' + (v % 10) as u8;
-                n += 1;
-                for &c in sep {
-                    b[n] = c;
-                    n += 1;
-                }
-            }
-            kit::right(f, W - MARGIN - 8, 240, cx.fonts.label, DIM, &b[..n]);
-        }
+        f.push(rp_app::Cmd::Clip { r: outer });
     }
 
-    /// The card's next page of lines, if more follow; the first page from
-    /// a later one.
-    fn card_page(&mut self, on: bool) -> bool {
-        if on && self.card_more {
-            // From the first line not shown.
-            let shown = self.card_at[..self.n_card]
-                .iter()
-                .filter(|t| t.1 >= 10)
-                .count() as u8;
-            self.card_first += shown.max(1);
-            true
-        } else if !on && self.card_first > 0 {
-            self.card_first = 0;
-            true
+    /// A card's lines' window (under its four keys, to the softkeys).
+    const fn card_view() -> Rect {
+        Rect::new(0, 322, W, 592 - 322)
+    }
+
+    fn card_moved(&self) -> Reply {
+        if self.card_scroll.moving() {
+            Reply::Animate
         } else {
-            false
+            Reply::Redraw
         }
     }
 
@@ -2611,6 +2592,20 @@ impl Program for Contacts {
                 focus.step(k, self.targets())
             };
             self.focus = focus;
+            // A card's line stepped onto outside its window: brought in.
+            if moved
+                && matches!(self.view, View::Card(_))
+                && let Some(r) = self.focus.rect()
+                && self.card_at[..self.n_card]
+                    .iter()
+                    .any(|t| t.0 == r && t.1 >= 10)
+            {
+                let d = self.card_scroll.reveal(r, Self::card_view());
+                if d != 0 {
+                    self.focus
+                        .set(Rect::new(r.x, (i32::from(r.y) - d) as u16, r.w, r.h));
+                }
+            }
             if moved {
                 return Reply::Redraw;
             }
@@ -2635,13 +2630,16 @@ impl Program for Contacts {
                     }
                 }
             }
-            // A card of more lines than fit: its next page, or the first.
-            if matches!(self.view, View::Card(_))
-                && ((k == Key::Down && self.card_page(true))
-                    || (k == Key::Up && self.card_page(false)))
-            {
-                self.focus.clear();
-                return Reply::Redraw;
+            // A card's lines past the last line kept (or above the first):
+            // the list moves a line's height.
+            if matches!(self.view, View::Card(_)) && matches!(k, Key::Down | Key::Up) {
+                let off = self.card_scroll.offset();
+                self.card_scroll
+                    .scroll
+                    .set(if k == Key::Down { off + 46 } else { off - 46 });
+                if self.card_scroll.offset() != off {
+                    return Reply::Redraw;
+                }
             }
             if k == Key::Enter
                 && let Some((x, y)) = self.focus.point()
@@ -2681,26 +2679,29 @@ impl Program for Contacts {
                 self.open_edit(i, cx);
                 Reply::Redraw
             }
-            (Event::PenDown { y, .. }, View::Card(_)) => {
-                self.down_y = Some(y);
-                Reply::Nothing
+            // The card's lines follow the stylus (R475).
+            (Event::PenDown { .. } | Event::PenMove { .. }, View::Card(_)) => {
+                match self.card_scroll.event(e, Self::card_view(), cx.ms) {
+                    rp_app::scroll::Answer::Moved => self.card_moved(),
+                    _ => Reply::Nothing,
+                }
             }
             // A card's line, or its Copy key: onto the clipboard as it is
             // shown, with a mark for a second.
             (Event::PenUp { x, y }, View::Card(i)) => {
-                // A drag up or down turns the card's page.
-                if let Some(y0) = self.down_y.take()
-                    && y0.abs_diff(y) > 48
-                {
-                    return if self.card_page(y < y0) {
-                        Reply::Redraw
-                    } else {
-                        Reply::Nothing
-                    };
-                }
+                let (x, y) = match self.card_scroll.event(e, Self::card_view(), cx.ms) {
+                    rp_app::scroll::Answer::Moved => return self.card_moved(),
+                    rp_app::scroll::Answer::Tap(x, y) => (x, y),
+                    _ => (x, y),
+                };
+                // A line only inside the window (kept below it for the
+                // D-pad).
                 let hit = self.card_at[..self.n_card]
                     .iter()
-                    .find(|(r, _)| r.contains_point(x, y))
+                    .find(|(r, k)| {
+                        r.contains_point(x, y)
+                            && (*k < 10 || Self::card_view().contains_point(x, y))
+                    })
                     .map(|t| t.1);
                 if hit == Some(PICTURE) {
                     self.open_photo(i);
@@ -2718,6 +2719,12 @@ impl Program for Contacts {
                     return Reply::Animate;
                 }
                 Reply::Nothing
+            }
+            (Event::Tick, View::Card(_))
+                if self.card_scroll.event(e, Self::card_view(), cx.ms)
+                    == rp_app::scroll::Answer::Moved =>
+            {
+                self.card_moved()
             }
             (Event::Tick, View::Card(_)) => match self.copied {
                 Some((kind, left)) if left > 1 => {

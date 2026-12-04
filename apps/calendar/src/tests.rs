@@ -1989,3 +1989,84 @@ fn eight_calendars_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
     }
     assert_eq!(c.focus.rect(), Some(files::ZONE_ROW), "on past the list");
 }
+
+#[test]
+fn month_s_day_list_scrolls_with_the_stylus_and_the_d_pad_walks_it_all() {
+    // R475, the owner 2026-12-03: every screen by the D-pad and the stylus
+    // alike; Month's list of the chosen day dropped the rows past the
+    // bottom.
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let st = g.as_mut().unwrap();
+        let home = st
+            .put(Kind::Calendar, None, &[(tag::NAME, b"Home")])
+            .unwrap();
+        let titles: [&[u8]; 10] = [
+            b"One", b"Two", b"Three", b"Four", b"Five", b"Six", b"Seven", b"Eight", b"Nine", b"Ten",
+        ];
+        for (k, t) in titles.iter().enumerate() {
+            let at = (date::start_of(19_723) + 8 * 60 + k as u32 * 60).to_le_bytes();
+            st.put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, t),
+                    (tag::START, &at),
+                    (tag::CAL, &home.to_le_bytes()),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Month;
+    draw(&mut c, &cx);
+    let v = c.month_view;
+    assert!(v.h > 0 && (v.h as usize) < 10 * 42, "more than fit: {v:?}");
+    let shown = |c: &Calendar, id: u32| {
+        c.hits
+            .find(Hit::Appt(id))
+            .is_some_and(|r| r.intersect(&c.month_view) == r)
+    };
+    let (list, n) = c.on(c.day);
+    assert_eq!(n, 10);
+    let (one, ten) = (list[0].id, list[9].id);
+    assert!(shown(&c, one) && !shown(&c, ten));
+    // The D-pad: onto the first row, then down every one to the last.
+    let first = c.hits.find(Hit::Appt(one)).unwrap();
+    c.focus.set(first);
+    for _ in 0..9 {
+        c.event(Event::Key(Key::Down), &cx);
+        draw(&mut c, &cx);
+    }
+    assert!(shown(&c, ten), "the D-pad reached the last, in sight");
+    assert_eq!(c.focus.rect(), c.hits.find(Hit::Appt(ten)));
+    // The stylus drags it back to the first; a tap is still a tap.
+    for _ in 0..4 {
+        c.event(Event::PenDown { x: 200, y: v.y + 4 }, &cx);
+        c.event(
+            Event::PenMove {
+                x: 200,
+                y: v.y + v.h - 4,
+            },
+            &cx,
+        );
+        c.event(
+            Event::PenUp {
+                x: 200,
+                y: v.y + v.h - 4,
+            },
+            &cx,
+        );
+        for _ in 0..300 {
+            if c.event(Event::Tick, &cx) == Reply::Nothing {
+                break;
+            }
+        }
+        draw(&mut c, &cx);
+    }
+    assert!(shown(&c, one), "dragged back to the first");
+    assert_eq!(c.month_scroll.offset(), 0);
+}

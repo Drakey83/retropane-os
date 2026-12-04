@@ -384,6 +384,12 @@ pub struct Calendar {
     /// The calendars' list and its window (R475: the stylus scrolls it).
     cal_scroll: rp_app::scroll::List,
     cal_view: Rect,
+    /// Month's list of the chosen day under the grid, its window, the day
+    /// it shows and its rows (R475: past the bottom they were dropped).
+    month_scroll: rp_app::scroll::List,
+    month_view: Rect,
+    month_day: i32,
+    month_n: usize,
     agenda_day: i32,
     /// The alert picker over the editor (R411), and where its parts are.
     alert_pick: bool,
@@ -708,6 +714,10 @@ macro_rules! calendar_start {
             agenda_view: Rect::new(0, 0, 0, 0),
             cal_scroll: rp_app::scroll::List::new(),
             cal_view: Rect::new(0, 0, 0, 0),
+            month_scroll: rp_app::scroll::List::new(),
+            month_view: Rect::new(0, 0, 0, 0),
+            month_day: i32::MIN,
+            month_n: 0,
             agenda_day: 0,
             alert_pick: false,
             pick_at: menu::AlertRects {
@@ -3409,13 +3419,30 @@ impl Calendar {
         }
         y += rows * ch + 6;
         let (list, n) = self.on(self.day);
-        for a in &list[..n] {
-            if y + 40 > BOTTOM {
-                break;
+        // The day's appointments, a list in the window under the grid
+        // (R475, the owner 2026-12-03: every screen by D-pad and stylus;
+        // past the bottom they were dropped, out of reach). A tap only
+        // inside it; the D-pad walks it a row at a time.
+        let view = Rect::new(0, y, W, BOTTOM.saturating_sub(y));
+        self.month_view = view;
+        self.month_n = n;
+        if self.month_day != self.day {
+            self.month_day = self.day;
+            self.month_scroll = rp_app::scroll::List::new();
+        }
+        self.month_scroll.fit((n * 42) as u16, view.h);
+        let base = i32::from(y) - self.month_scroll.offset();
+        let outer = self.month_scroll.window(f, view);
+        for (k, a) in list[..n].iter().enumerate() {
+            let ry = base + k as i32 * 42;
+            if ry < 0 || !self.month_scroll.shows(view, ry, 38) {
+                continue;
             }
+            let y = ry as u16;
             let r = Rect::new(MARGIN, y, WIDE, 38);
-            if !a.task {
-                self.hits.add(r, Hit::Appt(a.id));
+            let seen = r.intersect(&view);
+            if !a.task && !seen.is_empty() {
+                self.hits.add(seen, Hit::Appt(a.id));
             }
             kit::panel(f, cx, r);
             kit::colour_bar(f, r, self.colour(a));
@@ -3441,8 +3468,8 @@ impl Calendar {
                 a.title.get(),
                 WIDE - 130,
             );
-            y += 42;
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
     }
 
     /// The quick-add sheet: the line with the understood words in the
@@ -3712,6 +3739,16 @@ impl Program for Calendar {
             && self.agenda_scroll.event(e, self.agenda_view, cx.ms) == rp_app::scroll::Answer::Moved
         {
             return if self.agenda_scroll.moving() {
+                Reply::Animate
+            } else {
+                Reply::Redraw
+            };
+        }
+        // So does Month's list of the day (R475).
+        if self.view == View::Month
+            && self.month_scroll.event(e, self.month_view, cx.ms) == rp_app::scroll::Answer::Moved
+        {
+            return if self.month_scroll.moving() {
                 Reply::Animate
             } else {
                 Reply::Redraw
@@ -3987,6 +4024,32 @@ impl Program for Calendar {
                 let i = TABS.iter().position(|v| *v == self.view).unwrap_or(0);
                 self.focus.set(kit::foot_tab(TABS.len(), i));
                 return Reply::Redraw;
+            }
+            // Month's list of the day a row at a time, brought in (R475).
+            if self.view == View::Month
+                && matches!(k, Key::Up | Key::Down)
+                && let Some(r) = self.focus.rect()
+                && r.x == MARGIN
+                && r.w == WIDE
+                && !r.intersect(&self.month_view).is_empty()
+            {
+                let v = self.month_view;
+                let off = self.month_scroll.offset();
+                // The row's place in the list (its rect may be cut at the top).
+                let bottom = i32::from(r.y) + i32::from(r.h);
+                let j = ((bottom - 38 - i32::from(v.y) + off + 21).max(0) / 42) as usize;
+                let to = if k == Key::Down {
+                    j + 1
+                } else {
+                    j.wrapping_sub(1)
+                };
+                if to < self.month_n {
+                    self.month_scroll.show(to as i32 * 42, 38, i32::from(v.h));
+                    let y = i32::from(v.y) - self.month_scroll.offset() + to as i32 * 42;
+                    let row = Rect::new(MARGIN, y.max(0) as u16, WIDE, 38).intersect(&v);
+                    self.focus.set(row);
+                    return Reply::Redraw;
+                }
             }
             if self.view == View::Calendars
                 && matches!(k, Key::Up | Key::Down)

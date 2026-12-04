@@ -1359,7 +1359,7 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
 }
 
 #[test]
-fn a_card_shows_extras_days_and_website_and_turns_its_page() {
+fn a_card_shows_extras_days_and_website_and_scrolls_to_them_all() {
     let pim = store();
     {
         let mut g = pim.borrow_mut();
@@ -1450,35 +1450,68 @@ fn a_card_shows_extras_days_and_website_and_turns_its_page() {
             "line {k}"
         );
     }
-    // More than fit: the rest on the next page, by the D-pad past the
-    // last or a drag.
-    assert!(c.card_more);
-    let first_page = c.card_at[..c.n_card].iter().filter(|t| t.1 >= 10).count();
-    assert!(first_page < 11);
-    for _ in 0..20 {
-        c.event(Event::Key(Key::Down), &cx);
-        draw(&mut c, &cx);
-        if c.card_first > 0 {
+    // More than fit: a list under the keys (R475). The D-pad walks every
+    // line down to the note, the list bringing each in.
+    let view = Rect::new(0, 322, 480, 270);
+    let in_view = |c: &Contacts, kind: u8| {
+        c.card_at[..c.n_card]
+            .iter()
+            .any(|t| t.1 == kind && t.0.intersect(&view) == t.0)
+    };
+    assert!(!in_view(&c, 10 + 10), "the note starts below the window");
+    for _ in 0..30 {
+        if c.focus.rect().is_some_and(|r| {
+            c.card_at[..c.n_card]
+                .iter()
+                .any(|t| t.0 == r && t.1 == 10 + 10)
+        }) {
             break;
         }
-    }
-    assert_eq!(usize::from(c.card_first), first_page);
-    // On to the page with the note.
-    for _ in 0..20 {
-        if c.card_at[..c.n_card].iter().any(|t| t.1 == 10 + 10) {
-            break;
-        }
         c.event(Event::Key(Key::Down), &cx);
         draw(&mut c, &cx);
     }
-    assert!(
-        c.card_at[..c.n_card].iter().any(|t| t.1 == 10 + 10),
-        "the note reached"
+    assert!(in_view(&c, 10 + 10), "the D-pad reached the note, in sight");
+    // The stylus drags it back to the top, and a tap there copies the
+    // first line (a tap, not a drag).
+    for y in (200..=560).step_by(40) {
+        c.event(Event::PenDown { x: 200, y: 360 }, &cx);
+        c.event(Event::PenMove { x: 200, y }, &cx);
+        c.event(Event::PenUp { x: 200, y }, &cx);
+        for _ in 0..200 {
+            if c.event(Event::Tick, &cx) == Reply::Nothing {
+                break;
+            }
+        }
+        draw(&mut c, &cx);
+    }
+    assert!(in_view(&c, 10), "dragged back to the first line");
+    let first = c.card_at[..c.n_card].iter().find(|t| t.1 == 10).unwrap().0;
+    c.event(
+        Event::PenDown {
+            x: first.x + 20,
+            y: first.y + 10,
+        },
+        &cx,
     );
-    // A drag down: the first page again.
-    c.event(Event::PenDown { x: 200, y: 400 }, &cx);
-    c.event(Event::PenUp { x: 200, y: 520 }, &cx);
-    assert_eq!(c.card_first, 0);
+    c.event(
+        Event::PenUp {
+            x: first.x + 20,
+            y: first.y + 10,
+        },
+        &cx,
+    );
+    assert_eq!(cx.clip.borrow().get(), b"(206) 555-0142");
+    // A drag up shows the note again.
+    c.event(Event::PenDown { x: 200, y: 560 }, &cx);
+    for y in (340..560).rev().step_by(20) {
+        c.event(Event::PenMove { x: 200, y }, &cx);
+    }
+    c.event(Event::PenUp { x: 200, y: 340 }, &cx);
+    for _ in 0..400 {
+        c.event(Event::Tick, &cx);
+    }
+    draw(&mut c, &cx);
+    assert!(c.card_scroll.offset() > 0, "the drag moved the lines");
 }
 
 #[test]
