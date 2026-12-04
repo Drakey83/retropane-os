@@ -47,7 +47,9 @@ far together").
   which the owner ruled out on 2026-11-15 (ports run in Game Mode, the
   session returned, never a separate game image).
 - **Ours:** one OS build on the card: the kernel, the shell and the
-  game all as processes under `rp-kernel`. The trick that makes it
+  game all as processes under `rp-kernel` (**revised at O4**, below: the
+  shell inside the kernel's image as CE 6.0 put GWES, the game alone a
+  user process). The trick that makes it
   buildable now rather than after all of K2: **the shell becomes a
   process the same way the game does.** G7 already plans every
   privileged thing the runner does as a kernel grant (device windows
@@ -202,22 +204,73 @@ far together").
   converts once to the exact planes the 2700G scans (no decode, no scale
   at any later draw) and keeps that copy, so a change costs one
   conversion and a start costs nothing more than today's built-in one.
-- **O4. The HAL's user build (G7b), and the runner under the kernel
-  (G7c):** `rp-hal-pxa27x`'s privileged calls routed to G7a's system
-  calls; the runner and its modules loaded from the card into the large
-  region; `emu-xash` under the kernel; then G7d on the X51v (the frame
-  time against the bare image: R270; the owner's 45 fps floor holds).
-- **O5. The shell as a process (K2's first part):** `rp-today`'s user
-  build under `rp-kernel` with its grants (2700G, touch, keys, sound,
-  the cards, the dock's USB), the apps still loaded into its slot (each
-  app its own process is a later step, ADR-0009's). The OS image becomes
-  the kernel with the shell; O2 boots it.
-- **O6. The Half-Life icon and Game Mode for real (G6's real hosts, G9's
-  return):** the icon in the Start menu and on the Classic desktop when
-  `Ports/valve` is on a card; the mode manager's switch with the 5 s
-  watchdog; the shell's suspend (its 2700G memory given up) and resume
-  (re-sent, the screen it left drawn); Power held 3 s leaves the game
-  (R366).
+- **O4-O6 revised (2026-12-04, Claude's call under the owner's delegation
+  of 2026-11-30; the game's side unchanged).** Reading the shell's code
+  for O5 showed what "the shell as a user process" costs: the shell owns
+  the FIQ (sound), a dozen interrupt lines, WFI sleep, the app slot it
+  calls programs in, and DMA on five channels; each would need a grant, a
+  system call or a kernel host before the happy path could run at all,
+  and none of it is what Game Mode protects against (the shell is the
+  OS's own checked code, ADR-0017's hashes; the game is the outside
+  code). **Rule 0 at this point:** Windows CE 5 (WM5/6) ran GWES and the
+  device manager as user processes and paid a process switch on every
+  draw and driver call; **CE 6.0 moved GWES, the device manager and the
+  file system into the kernel** (`gwes.dll`, `device.dll`, `filesys.dll`
+  as kernel-mode servers) for exactly that cost, keeping user mode for
+  applications; consoles do the same (the system UI is privileged, the
+  game is the sandboxed process). **Ours:** the shell is linked into the
+  kernel's image and runs as the kernel's first thread, privileged, on the
+  kernel's map (RAM at its own address, the devices at `devmap`'s kernel
+  windows: the HAL already reaches every register through `va`); the
+  game alone is a user process, with every protection G7 designed (its
+  devices as grants taken back on every way out, its DMA checked
+  descriptor by descriptor, its cache, clock and I-cache calls checked).
+  Game Mode is then **one call** from the shell: `run_game` suspends the
+  shell's devices, freezes the shell's memory (compressed into the
+  kernel's store, its frames given to the game), runs the game under the
+  scheduler with the shell's thread blocked in the call, and on the game's
+  way out (its exit, a fault, the 5 s watchdog, Power held 3 s) takes
+  every grant back, thaws the memory into the same frames and returns;
+  the shell re-arms its devices, re-sends its 2700G pictures and draws
+  the screen it left. **Why it wins:** the return is a function return,
+  so the session is the shell's own stack and state, exact by
+  construction (no record to serialise, nothing to rebuild but the
+  2700G's copies); the shell keeps its measured speed (no system call per
+  cache line or DMA chain, which the 2700G path makes hundreds of times a
+  frame); the kernel is resident from the first instruction, so every
+  later step (each app its own process, ADR-0009 and ADR-0016's driver
+  hosts taking drivers out of the shell one by one) builds on this image
+  rather than replacing it. The cost: a fault in the shell is a fault in
+  the kernel (as on CE 6); the shell's hashes are checked before it runs
+  (O2) and its code is the OS's own.
+- **O4a. The kernel under the shell (`kernel/os`, `rp-kernel-os`):** the
+  test kernel's run-time pieces as a library: the frames over every MiB
+  of RAM the image and the loader's records don't hold (the loader is left
+  behind on a card start, so about 58 MiB), the kernel's page tables with
+  RAM at its own address and the device windows, the abort path, and the
+  scheduler (started only for Game Mode). `rp-today` calls it first
+  thing; its RAM pool is a run of frames the kernel hands it. Every
+  existing emulator check of the shell then runs under the kernel.
+- **O4b. Game Mode in the OS:** `run_game` as above with `rp-game-probe`
+  as the game (G7a's checks, now started from the shell), the shell's
+  suspend and resume (its devices, its interrupt lines, its 2700G
+  pictures), the freeze and thaw of its memory, the watchdog and the
+  Power button's 3 s hold (R366), and the Half-Life icon wired to it.
+- **O4c. The runner's user build (G7b) and its load from the card
+  (G7c):** `rp-hal-pxa27x`'s `user` feature (the device windows at the
+  grants' user addresses, the cache, DMA, clock, I-cache and sleep calls
+  in place of the privileged instructions, the tick hook as the game's
+  second thread), the runner as a PE program, its modules placed in the
+  large region by the build, the files read from `Ports/valve` and
+  `rp-xash/` on the card; `emu-xash` under the OS. Then the X51v (R270:
+  the frame time against the bare image; the owner's 45 fps floor holds).
+- **O5. The shell as processes, later:** the shell stays the kernel's
+  privileged component in this build; each app its own process (ADR-0009)
+  and the drivers moved into ADR-0016's hosts are the steps after the
+  happy path, on this same image.
+- **O6. The Half-Life icon when `Ports/valve` is on a card**, the mode
+  manager's switch (G6's protocol, its stand-in hosts become the shell's
+  suspend and resume), the 5 s watchdog and Power held 3 s: built in O4b.
 - **O7. The happy path proven:** in the emulator first (`emu-os`
   scripted: boot from the card, switch the look both ways, open each of
   the six apps, enter Half-Life, leave, the shell's screen and state the
