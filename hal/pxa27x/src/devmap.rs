@@ -107,6 +107,16 @@ pub const KERNEL_WINDOWS: &[Window] = &[
     },
 ];
 
+/// The physical address behind kernel virtual address `virt` under
+/// `windows`, if a window holds it.
+#[must_use]
+pub fn untranslate(windows: &[Window], virt: u32) -> Option<u32> {
+    windows
+        .iter()
+        .find(|w| virt >= w.virt && virt - w.virt < w.len)
+        .map(|w| w.phys + (virt - w.virt))
+}
+
 /// The kernel virtual address of physical `phys` under `windows`.
 #[must_use]
 pub fn translate(windows: &[Window], phys: u32) -> Option<u32> {
@@ -138,6 +148,18 @@ mod target {
         }
     }
 
+    /// The physical address of `virt` for a DMA controller or a register
+    /// that takes one: a device window's under the kernel map, else `virt`
+    /// (RAM is at its own address in both maps).
+    #[must_use]
+    pub fn pa(virt: usize) -> usize {
+        if kernel_map() {
+            super::untranslate(super::KERNEL_WINDOWS, virt as u32).map_or(virt, |p| p as usize)
+        } else {
+            virt
+        }
+    }
+
     /// Whether the kernel device map is in use.
     #[must_use]
     pub fn kernel_map() -> bool {
@@ -155,13 +177,20 @@ mod target {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
-pub use target::{kernel_map, use_kernel_map, va};
+pub use target::{kernel_map, pa, use_kernel_map, va};
 
 /// Identity on the host (tests never touch hardware).
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[must_use]
 pub fn va(phys: usize) -> usize {
     phys
+}
+
+/// Identity on the host, as [`va`].
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+#[must_use]
+pub fn pa(virt: usize) -> usize {
+    virt
 }
 
 #[cfg(test)]

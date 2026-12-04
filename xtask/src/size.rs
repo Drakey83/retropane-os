@@ -695,9 +695,18 @@ pub const BUDGETS: &[Budget] = &[
     // text (-3 KB), the new cold code built for size (-1 KB): 1,026,024 B
     // measured, ~6 KB left for the next step. Classic itself is its own
     // program (57 KB, rp-app-classic), none of it here.
+    // 1008 -> 1024 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): the kernel under the shell (os-build.md O4a, CE 6.0's
+    // model: the shell in the kernel's image): the kernel's map built and
+    // switched to, the first-level table moved into on-chip SRAM, the
+    // frame allocator and the page tables' code (rp-kernel-mm, the test
+    // kernel's own), the OS's RAM lent and given back; and the HAL's DMA
+    // taking physical addresses (`devmap::pa`) so the 2700G's uploads run
+    // under the kernel's map. 1,026,024 B before, 1,041,624 B with it
+    // (+15.6 KB). Game Mode's kernel parts (O4b) are the next step.
     Budget {
         image: "rp-today",
-        max_load: 1008 * 1024,
+        max_load: 1024 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -719,8 +728,13 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-30): O3's glass at eleven darknesses (their art and
         // corner pictures' descriptions, 7,368 B; their pixels, 205 KB,
         // are in the RAM pool) and the picture store's 40 more slots for
-        // Classic's icons (800 B); 120,800 B measured.
-        max_zero: 119 * 1024,
+        // Classic's icons (800 B); 120,800 B measured. 191 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+        // the kernel under the shell (os-build.md O4a): its frame
+        // allocator over the OS's 58 MiB (14,848 frames at 5 B each,
+        // 74,240 B: the buddy lists the test kernel keeps for its 48 MiB)
+        // and its page tables' counts; 195,080 B measured.
+        max_zero: 191 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

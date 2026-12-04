@@ -932,6 +932,98 @@ pub fn take_port_pool() -> Option<&'static mut [u8]> {
     Some(unsafe { core::slice::from_raw_parts_mut(PORT_POOL_BASE as *mut u8, PORT_POOL_SIZE) })
 }
 
+/// Start of the OS's RAM ([`take_os_ram`], O4a): every MiB above the one
+/// the runtime keeps (the loader's home, its logs, the trace ring, the card
+/// log, the vectors and the cache-clean region all end by 0xA8600000).
+pub const OS_RAM_BASE: usize = 0xA860_0000;
+/// Size of the OS's RAM: to the top of SDRAM (58 MiB).
+pub const OS_RAM_SIZE: usize = RAM_POOL_BASE + RAM_POOL_SIZE - OS_RAM_BASE;
+/// Pages in the OS's RAM.
+pub const OS_RAM_PAGES: usize = OS_RAM_SIZE / 4096;
+
+/// The OS's RAM, held by the kernel (`rp-kernel-os`) and handed out page by
+/// page: a token with no address of its own, so every page it gives is a
+/// borrow of the token (one at a time), and the run it lends for good
+/// ([`OsRam::lend`]) is marked so a page inside it is refused.
+pub struct OsRam {
+    /// Pages from the start lent for good (the shell's RAM).
+    lent: usize,
+    /// The lent pages are the kernel's for a while (Game Mode: their owner
+    /// is suspended in the call, and they come back byte for byte).
+    frozen: bool,
+}
+
+/// The OS's RAM, once (the RAM pool's flag: the two are never both out).
+pub fn take_os_ram() -> Option<OsRam> {
+    // SAFETY: single core; called from main code before any interrupt
+    // handler touches the flag.
+    let taken = unsafe { core::ptr::addr_of_mut!(POOL_TAKEN).replace(true) };
+    (!taken).then_some(OsRam {
+        lent: 0,
+        frozen: false,
+    })
+}
+
+impl OsRam {
+    /// Lends the first `pages` pages for good (once): the shell's RAM, as
+    /// words. `None` if lent already or too many.
+    pub fn lend(&mut self, pages: usize) -> Option<&'static mut [u32]> {
+        if self.lent != 0 || pages == 0 || pages > OS_RAM_PAGES {
+            return None;
+        }
+        self.lent = pages;
+        // SAFETY: OS_RAM_BASE..+OS_RAM_SIZE is SDRAM no image section, stack
+        // or runtime record reaches (all below OS_RAM_BASE, boot/link.x),
+        // RAM at its own address under the bring-up map and the kernel's;
+        // the token is taken once (POOL_TAKEN) and lends once, and every
+        // page it hands out later is outside this run (`page`) except
+        // while `frozen`, when the run's owner is suspended.
+        Some(unsafe { core::slice::from_raw_parts_mut(OS_RAM_BASE as *mut u32, pages * 1024) })
+    }
+
+    /// Pages lent for good.
+    #[must_use]
+    pub fn lent(&self) -> usize {
+        self.lent
+    }
+
+    /// Makes the lent pages the kernel's (`true`, Game Mode's freeze: their
+    /// owner is suspended in the call until `false`, by which time every
+    /// byte is back as it was).
+    pub fn set_frozen(&mut self, on: bool) {
+        self.frozen = on;
+    }
+
+    /// Takes the lent run back to its first `pages` (the owner gave the
+    /// rest up, consuming its slice of it). Never grows it.
+    pub fn shrink(&mut self, pages: usize) {
+        self.lent = self.lent.min(pages);
+    }
+
+    /// Page `p` (counted from [`OS_RAM_BASE`]) for the kernel. `None` past
+    /// the end, or inside the lent run unless it is frozen.
+    pub fn page(&mut self, p: usize) -> Option<&mut [u32; 1024]> {
+        self.run(p, 1)
+            .and_then(|w| <&mut [u32; 1024]>::try_from(w).ok())
+    }
+
+    /// Pages `p..p + n` as words, as [`Self::page`] (a first-level table's
+    /// four pages).
+    pub fn run(&mut self, p: usize, n: usize) -> Option<&mut [u32]> {
+        let end = p.checked_add(n)?;
+        if n == 0 || end > OS_RAM_PAGES || (p < self.lent && !self.frozen) {
+            return None;
+        }
+        // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
+        // prefix, so a run starting past it is wholly outside it), or lent
+        // and frozen (its owner suspended); the borrow is of the token, so
+        // this is the only reference the token has out.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)
+        })
+    }
+}
+
 /// [`take_ram_pool`] as bytes, for test images that need large buffers
 /// (storage soaks): the same pool, the same one owner.
 pub fn take_ram_pool_bytes() -> Option<&'static mut [u8]> {

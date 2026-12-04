@@ -80,6 +80,13 @@ const fn dcmd_size(burst: u32) -> Option<u32> {
 }
 
 /// The DCMD width field for a port.
+/// A buffer's address as the controller takes it: physical (a device
+/// window moves under the kernel's map; RAM stays at its own address).
+/// The cache maintenance keeps the virtual one.
+fn phys(virt: u32) -> u32 {
+    crate::devmap::pa(virt as usize) as u32
+}
+
 fn width(w: Width) -> u32 {
     match w {
         Width::Byte => 1 << 14,
@@ -275,7 +282,7 @@ impl Dma {
         let cmd = DCMD_SIZE32 | width(port.width);
         let shape = if to_device {
             Shape {
-                src: addr,
+                src: phys(addr),
                 dst: port.addr,
                 src_step: CHUNK,
                 dst_step: 0,
@@ -286,7 +293,7 @@ impl Dma {
         } else {
             Shape {
                 src: port.addr,
-                dst: addr,
+                dst: phys(addr),
                 src_step: 0,
                 dst_step: CHUNK,
                 chunk: CHUNK,
@@ -343,7 +350,7 @@ impl Dma {
         // The controller reads memory, not the cache.
         cpu::clean_range(addr, len);
         let shape = Shape {
-            src: addr,
+            src: phys(addr),
             dst,
             src_step: CHUNK,
             dst_step: CHUNK,
@@ -432,8 +439,8 @@ impl Dma {
         cpu::clean_range(s, len);
         cpu::clean_invalidate_range(d, len);
         let shape = Shape {
-            src: s,
-            dst: d,
+            src: phys(s),
+            dst: phys(d),
             src_step: CHUNK,
             dst_step: CHUNK,
             chunk: CHUNK,
@@ -476,7 +483,7 @@ impl Dma {
         cpu::clean_invalidate_range(addr, len);
         let shape = Shape {
             src,
-            dst: addr,
+            dst: phys(addr),
             src_step: 0,
             dst_step: window,
             chunk: window,
@@ -497,7 +504,7 @@ impl Dma {
         let (addr, len, to_device) = self.armed?;
         // DSADR (to a device) or DTADR (from one): the memory side.
         let at = read(ddadr(self.ch) + if to_device { 4 } else { 8 });
-        Some(at.wrapping_sub(addr).min(len))
+        Some(at.wrapping_sub(phys(addr)).min(len))
     }
 
     // One copy: `done` alone ends a transfer five ways (the loader is at
@@ -634,7 +641,7 @@ impl DmaRing for Dma {
             return false;
         }
         cpu::clean_range(addr, len);
-        self.ring = self.program_ring(port, addr, len);
+        self.ring = self.program_ring(port, phys(addr), len);
         let Some(ring) = self.ring else {
             return false;
         };
@@ -660,8 +667,8 @@ impl DmaRing for Dma {
     fn filled(&mut self, part: &[u8]) {
         let (at, len) = (part.as_ptr() as u32, part.len() as u32);
         if let Some(r) = self.ring
-            && r.offset(at).is_some()
-            && r.offset(at + len).is_some()
+            && r.offset(phys(at)).is_some()
+            && r.offset(phys(at) + len).is_some()
             && len <= r.pieces() * r.piece()
         {
             cpu::clean_range(at, len);

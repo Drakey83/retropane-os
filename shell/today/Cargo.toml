@@ -47,6 +47,8 @@ rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
+# The kernel under the shell (O4a): its map, its frames, Game Mode.
+rp-kernel-os = { path = "../../kernel/os" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }

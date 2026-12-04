@@ -128,15 +128,13 @@ mod image {
     }
 
     /// The uploads' channel and the SRAM layout's staging, if both are
-    /// free and the map is the bring-up one (the DMA takes the virtual
-    /// addresses as physical: true there only).
+    /// free. The DMA takes physical addresses (`devmap::pa`: the 2700G's
+    /// and the SRAM's windows move under the kernel's map).
     fn upload_stage(vram: &[u8]) -> Option<(Upload, &'static mut [u32])> {
-        if rp_hal_pxa27x::devmap::kernel_map() {
-            return None;
-        }
         let dma = rt::take_dma(rp_hal_pxa27x::dma_map::UPLOAD)?;
         let staging = rp_hal_pxa27x::diag::take_sram_range(rp_hal_pxa27x::sram_map::STAGING)?;
-        Some((Upload(dma, vram.as_ptr() as u32), staging))
+        let at = rp_hal_pxa27x::devmap::pa(vram.as_ptr().addr()) as u32;
+        Some((Upload(dma, at), staging))
     }
 
     impl LocalMem for VramCpu {
@@ -1918,6 +1916,9 @@ mod image {
         // The image's start, for the start-to-screen time (the sheet's
         // target: under 0.5 s; P4's baseline).
         let t_image = rt::ticks();
+        // The kernel under the shell (os-build.md O4a): its map live before
+        // any device is taken (each handle carries its window's address).
+        let booted = rp_kernel_os::boot();
         let Some((regs, vram)) = rp_image::take_mbx() else {
             crash(format_args!("no display"))
         };
@@ -1974,8 +1975,14 @@ mod image {
         };
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
-        let Some(pool) = rp_hal_x51v::devices::take_ram_pool() else {
-            crash(format_args!("no RAM pool"))
+        let booted = match booted {
+            Ok(b) => b,
+            Err(e) => crash(format_args!("the kernel's map: {e}")),
+        };
+        // The shell's RAM: lent by the kernel from the OS's RAM; the part
+        // not carved below goes back as the kernel's frames (a game's).
+        let Some(pool) = rp_kernel_os::lend_shell() else {
+            crash(format_args!("no RAM from the kernel"))
         };
         let pool_words = pool.len();
         let (pics_px, rest) = pool.split_at_mut(rp_draw::pics::Pics::words(&PIC_CLASSES));
@@ -2083,6 +2090,23 @@ mod image {
             rp_draw::pics::Pics::words(&PIC_CLASSES) * 4,
             (rp_today::BIG_WORDS + rp_today::Maker::shrink_words()) * 4,
         );
+        match rp_kernel_os::give_back(rest) {
+            Ok(kept) => {
+                let (free, order) = rp_kernel_os::free_frames();
+                let _ = writeln!(
+                    RunLog,
+                    "kernel: map live (first-level table at {:#010x}{}), the shell keeps {kept} pages, {free} frames free (largest block 2^{} pages)",
+                    booted.l1,
+                    if booted.l1_in_sram {
+                        ", on-chip SRAM"
+                    } else {
+                        ""
+                    },
+                    order.unwrap_or(0),
+                );
+            }
+            Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
+        }
         let net_buf = rp_hal_mem::words_as_bytes_mut(net_words);
         let plane_bytes = rp_hal_mem::words_as_bytes_mut(plane_words);
         let wall_bytes =

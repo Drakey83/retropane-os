@@ -1,0 +1,17 @@
+[package]
+name = "rp-kernel-os"
+description = "The kernel under the OS image (O4a): its map, its frames over the RAM the image doesn't hold, the shell's RAM lent from them; Game Mode's run of a game as the one checked user process (O4b)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-kernel-mm = { path = "../mm" }
+
+[lints]
+workspace = true

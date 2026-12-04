@@ -41,6 +41,7 @@ members = [
     "kernel/inflate",
     "kernel/sched",
     "kernel/gamemode",
+    "kernel/os",
     "kernel/fat",
     "kernel/crypto",
     "kernel/ipc",
