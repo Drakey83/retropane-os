@@ -10,7 +10,8 @@
 //! probe, which reports), takes everything back and thaws. Checked:
 //!
 //! - the run log names the game read, Game Mode in and out, the probe's
-//!   report with no failed check, and the kernel stacks' margin;
+//!   own line (its `SYS_LOG`), its report with no failed check, and the
+//!   kernel stacks' margin;
 //! - the screen after the game is the screen before it, pixel for pixel
 //!   (but the top bar's clock): the shell came back whole.
 //!
@@ -56,7 +57,7 @@ fn card(root: &Path, release: &Path) -> Result<Disk, String> {
     }
     let probe = release.join("rp-game-probe.pe");
     let bytes = std::fs::read(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-    let (_, stem, _) = rp_today::program::GAMES[0];
+    let stem = rp_today::program::GAMES[0].stem;
     files.extend(card_parts(&String::from_utf8_lossy(&stem), &bytes));
     let entries: Vec<rp_fat::format::Entry> = files
         .iter()
@@ -261,7 +262,9 @@ game: the run log so far:
     let kernel = want("kernel: map live")?;
     let ended = want("game: Half-Life ended: report ")?;
     let costs = want("game: Game Mode out")?;
-    for l in [kernel, read, ended, costs] {
+    // The probe's own line through `SYS_LOG` (ports/game-probe LOG_LINE).
+    let logged = want("probe: the run log takes a game's line")?;
+    for l in [kernel, read, logged, ended, costs] {
         eprintln!("    {}", l.trim());
     }
     let report: Vec<u32> = ended

@@ -340,7 +340,10 @@ far together").
     grants for the runner (windows, clocks, channels, the CPLD's shadow
     table copied in and out); O4c-6 the module pool in the large region
     and the runner's PE; O4c-7 the shell's load into kernel frames, the card
-    log held off, the 2700G set up again on resume; O4c-8 `emu-xash`
+    log held off (the shell's own lines while frozen too: its "not
+    responding" line goes through `log_write`, which would drive the card
+    the game holds), the 2700G and the card's controller set up again on
+    resume (the runner reprograms both); O4c-8 `emu-xash`
     under the OS.
   - *Found building O4c-6 (2026-12-04): the runner sits in the large
     region too.* The first link of the modules at the pool refused 35
@@ -376,6 +379,41 @@ far together").
     pool to the 2700G's sections, 90 MiB); the runner takes whatever pool
     the board's handout gives (the board page's `BOARD_LARGE_WORD`, which
     the kernel fills in O4c-6b) and its heap is the rest.
+  - *As built (O4c-5 and O4c-6b, 2026-12-04):* `run_game` takes the
+    game's grants (`Game::grants`, the shell's `GamePort`). Each page
+    window is mapped uncached in the slot, and the 2700G's 16 MiB
+    (write-combining) and register megabyte (device) as sections at the
+    large region's top. Each grant's clock is enabled and `CKEN` put back
+    whole at the end. The board page is one of the kernel's own pages:
+    the CPLD's shadow table copied in, the region's length at
+    `BOARD_LARGE_WORD`, the game's table copied back before the thaw. The
+    shell's audio and 2700G-feed channels are lent while it is frozen and
+    halted and dropped before it thaws. `SYS_LOG` writes the run log in
+    RAM only (the card log, the shell's, catches up after), and
+    `SYS_DMA_CHAIN` checks a whole frame's chain in one pass into a
+    256 KiB block lent through the OS RAM token (its page accessors
+    refuse it while out), paced only by the lines each channel may take
+    (the card's two FIFOs; none on the feed). `SYS_DMA_CTL` runs the
+    audio's ring with the bare engine's code on the game's contiguous
+    memory (`Dma::start_ring_at`), on the I2S transmit line only.
+    `LARGE_ALL` sizes the region from the free frames less 1.5 MiB (the
+    runner's deepest stack, 645 KiB, with room), the image area's tail
+    (2 MiB, zeroed for every game) mapped first. Rule 0: Windows Mobile's
+    `VirtualCopy` gave a driver a device at 4 KiB pages with nothing taken
+    back; Linux's UIO gives registers but no DMA check; ours maps each
+    grant at one TLB entry a megabyte where it is memory, checks every
+    descriptor and takes every grant, clock and channel back.
+    Security, found building it: the kernel never reads a game page to
+    bring it in (`present` resolves the fault through the VM), so a
+    pointer into a granted FIFO can't make the kernel pop it; a fault
+    while the VM is held fails the read instead of re-entering the VM.
+    The kernel crate forbids `unsafe`, so the raw pieces are the HAL's,
+    each a safe lend: `OsRam::lend_block`, `OsRam::cpld_table` and
+    `OsRam::lend_dma` (only while frozen), and `take_image_tail`.
+    `emu-game` starts the probe exactly as the runner will be (its
+    grants, `LARGE_ALL`), and it checks each piece and its refusals:
+    54 sections (52 of frames, 2 of the tail), every check passed, the
+    shell back pixel for pixel.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

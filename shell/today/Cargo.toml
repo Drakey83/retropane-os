@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 rp-app = { path = "../../apps/api" }
 rp-hal-mem = { path = "../../hal/mem" }
+# A game's grants (Game Mode, os-build.md O4c-5).
+rp-hal-user = { path = "../../hal/user" }
 rp-draw = { path = "../../drivers/draw" }
 rp-shell = { path = "../core" }
 rp-weather = { path = "../weather" }

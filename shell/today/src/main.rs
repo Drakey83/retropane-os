@@ -3578,7 +3578,12 @@ mod image {
                     // It returns when the game has gone, the shell's RAM
                     // back byte for byte.
                     let games = rp_today::program::GAMES;
-                    let (name, stem, large) = games[usize::from(n).min(games.len() - 1)];
+                    let rp_today::program::GamePort {
+                        name,
+                        stem,
+                        large,
+                        grants,
+                    } = games[usize::from(n).min(games.len() - 1)];
                     let t0 = rt::ticks();
                     let read = card
                         .as_mut()
@@ -3629,6 +3634,7 @@ mod image {
                                 rp_kernel_os::run_game(&mut rp_kernel_os::Game {
                                     image: &prog_file[..len],
                                     large,
+                                    grants,
                                     suspend: &mut suspend,
                                     resume: &mut resume,
                                     ask: &mut ask,

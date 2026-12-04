@@ -11,17 +11,20 @@
 //! grant is taken back, every frame of the game freed, and the shell's RAM
 //! thawed into the same pages.
 
-use rp_hal_api::DmaEngine as _;
+use rp_hal_api::{DmaEngine as _, DmaRing, Port, RingEnd, Width};
 use rp_hal_pxa27x::clocks::{self, POINTS, Point};
 use rp_hal_pxa27x::dma::Dma;
 use rp_hal_pxa27x::rt::{self, Global};
 use rp_hal_pxa27x::user::{self, Frame};
-use rp_hal_pxa27x::{cpu, diag, iwmmxt, thread};
+use rp_hal_pxa27x::{cpu, diag, dma_map, iwmmxt, thread};
 use rp_hal_user::{
-    Device, GAME_THREADS, ICACHE_LOCK_MOST, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP,
-    PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE,
-    SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD,
+    BOARD_LARGE_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT, DMA_RING_START,
+    DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, ICACHE_LOCK_MOST, LOG_MOST,
+    PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA,
+    SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
+    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
+use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
 use rp_kernel_gamemode::{clock as gclock, profile as gprofile};
 use rp_kernel_mm::arm::{self, Ap, Cache};
@@ -51,9 +54,61 @@ const STACK_SPAN: u32 = rp_hal_user::STACK_SPAN;
 const STACKS_LEN: u32 = STACK_SPAN * GAME_THREADS;
 /// The game's image as a page-cache object.
 const GAME_OBJECT: u32 = 1;
-/// The physical windows a game is given read only.
-const OST_PHYS: u32 = 0x40A0_0000;
-const DMA_PHYS: u32 = 0x4000_0000;
+const MIB: u32 = 1 << 20;
+
+/// [`Game::large`] for a region as large as the memory free at the game's
+/// start allows (O4c-6b): the image area's tail first, then every whole
+/// megabyte of free frames past [`GAME_RESERVE`]. The port runner asks for
+/// this; its heap is what its modules leave of it (the board page's
+/// `BOARD_LARGE_WORD` tells it the length).
+pub const LARGE_ALL: u32 = 0;
+/// The frames a [`LARGE_ALL`] region leaves free for the rest of the
+/// game's needs, which come as it runs: its stacks' touched pages (the
+/// runner's deepest measured 645 KiB, emu-xash 2026-11-29), its slot's
+/// second-level tables and the image pages it writes. Claude's call (the
+/// owner's delegation 2026-11-30): what a frame short costs is the game's
+/// end (a fault with no frame), so the reserve is the measured deepest
+/// stack with 2.4x room, not a guess at the average.
+const GAME_RESERVE: u32 = 1536 << 10;
+
+/// The kernel's chains for a game's `SYS_DMA_CHAIN`: one order-6 block
+/// (256 KiB, 16,384 descriptors), taken from the kernel's frames at the
+/// game's start and given back at its end.
+const BULK_ORDER: usize = 6;
+const BULK_DESCS: usize = (4096 << BULK_ORDER) / 16;
+/// The card's part of the block (descriptors; a card transfer's chain is
+/// at most 64): the rest is the 2700G feed's (the bare runner's frame
+/// chain at most 12,288, `gdma::BULK_MOST`, split where its pages break).
+const BULK_SD: usize = 128;
+
+/// Which part of the chain block channel `ch` builds in: its first
+/// descriptor and how many. The audio's ring runs in the channel's own
+/// slots (`DMA_RING_START`), never a chain.
+const fn bulk_part(ch: u32) -> Option<(usize, usize)> {
+    match ch {
+        dma_map::SD => Some((0, BULK_SD)),
+        dma_map::UDC => Some((BULK_SD, BULK_DESCS - BULK_SD)),
+        _ => None,
+    }
+}
+
+/// Whether a game's chain on channel `ch` may be paced by `request` (the
+/// line's `DRCMR` mapped to the channel): the card's two FIFOs on the
+/// card's channel, nothing on the 2700G's (memory to memory into its
+/// window). The audio channel takes only its ring.
+const fn chain_allowed(ch: u32, request: Option<u8>) -> bool {
+    matches!(
+        (ch, request),
+        (dma_map::SD, None | Some(MMC_RX_REQUEST | MMC_TX_REQUEST)) | (dma_map::UDC, None)
+    )
+}
+/// The card's DMA request lines (PXA27x `DRCMR21`, `DRCMR22`;
+/// `rp_drv_pxa_mmc::DREQ_RX`, `DREQ_TX`).
+const MMC_RX_REQUEST: u8 = 21;
+const MMC_TX_REQUEST: u8 = 22;
+/// The I2S controller's transmit request line (`DRCMR3`;
+/// `rp_drv_pxa_i2s`'s port): the only one the audio's ring takes.
+const I2S_TX_REQUEST: u8 = 3;
 
 /// Error codes a call returns (`0xFFFFFFxx`, as the test kernel's).
 const ERR: u32 = 0xFFFF_FF00;
@@ -77,8 +132,13 @@ pub struct Game<'a> {
     /// Its PE image (read from the card by the shell; loaded before the
     /// shell's RAM is frozen, so it may lie there).
     pub image: &'a [u8],
-    /// Its large region's bytes (whole MiB), mapped in sections.
+    /// Its large region's bytes (whole MiB), mapped in sections, or
+    /// [`LARGE_ALL`].
     pub large: u32,
+    /// The device windows it is granted (`rp_hal_user::grants`): each
+    /// mapped at its fixed place, its clock on, and its DMA side open to
+    /// the game's chains, for the game's run only.
+    pub grants: &'a [Device],
     /// The shell's devices quieted before its RAM is frozen (nothing may
     /// write into it after: its DMA idle, its card log settled); false
     /// refuses the game with nothing changed.
@@ -195,8 +255,21 @@ struct Run {
     icache: u32,
     /// The clocks and CS3's timing as the game found them.
     clock: Option<(clocks::Raw, u32)>,
-    /// Its DMA chain armed (descriptors), on its card channel.
-    chain: Option<u8>,
+    /// Its DMA channels with a chain armed (bit `ch`).
+    armed: u8,
+    /// The audio's ring running: its physical base (`DMA_RING_BASE`).
+    ring: Option<u32>,
+    /// Its grants (bit `Device as u32`).
+    granted: u16,
+    /// The clock enables (`CKEN`) as the game found them.
+    cken: Option<u32>,
+    /// The chain block: its first frame and the token's lend of it.
+    bulk: Option<(usize, devices::Block)>,
+    /// The image area's tail mapped first in the large region (bytes).
+    tail: u32,
+    /// The board page: one of the kernel's own pages, lent to a game
+    /// granted the CPLD at `BOARD_VA`.
+    board: Option<&'static mut [u32]>,
     sink: Option<gprofile::Sink>,
     /// The kernel's own pages: a kernel stack for the idle thread and each
     /// game thread, and the profiler's sample page (taken once, kept).
@@ -222,7 +295,13 @@ static RUN: Global<Run> = Global::new(Run {
     alive: false,
     icache: 0,
     clock: None,
-    chain: None,
+    armed: 0,
+    ring: None,
+    granted: 0,
+    cken: None,
+    bulk: None,
+    tail: 0,
+    board: None,
     sink: None,
     stacks: [None, None],
     sample_page: None,
@@ -241,8 +320,19 @@ static WORK: Global<freeze::Work> = Global::new(freeze::Work::new());
 /// The frozen shell's table: an entry a shell page, in the kernel's own
 /// pages (`super::KERNEL_PAGES`).
 static TABLE: Global<Option<&'static mut [u32]>> = Global::new(None);
-/// The game's card channel (taken when a game first starts, lent to each).
-static CHANNEL: Global<Option<Dma>> = Global::new(None);
+/// The game's channels by number: the card's taken when a game first
+/// starts and kept (the shell drives the card without DMA); the audio's
+/// and the 2700G feed's lent from the frozen shell for each game
+/// (`rt::lend_dma`), halted and dropped at its end.
+static CHANNELS: Global<[Option<Dma>; 4]> = Global::new([None, None, None, None]);
+/// The VM is held (inside [`with_vm`]): a fault then can't be resolved
+/// (resolving takes the VM), so the kernel's touch of the game's memory
+/// fails instead (`rt::try_read` gives `None`, the call refuses).
+static VM_HELD: Global<bool> = Global::new(false);
+/// The image area's tail (`devices::take_image_tail`): taken at the first
+/// game, lent to each (RAM at its own address: the words' address is the
+/// physical one).
+static TAIL: Global<Option<&'static mut [u32]>> = Global::new(None);
 /// The descriptors the channel runs.
 static CHAIN: Global<gdma::Chain> = Global::new(gdma::Chain::new());
 /// Whether a game runs (the preempt hook does nothing otherwise).
@@ -255,11 +345,13 @@ type KernelVm<'a> = Vm<'a, Mem<'a>, rp_kernel_mm::frames::Frames<OS_RAM_PAGES>, 
 fn with_vm<R>(f: impl FnOnce(&mut KernelVm<'_>, &mut Run) -> R) -> R {
     let mut f = Some(f);
     let mut out = None;
+    let was = VM_HELD.with(|h| core::mem::replace(h, true));
     vm_body(&mut |vm, r| {
         if let Some(f) = f.take() {
             out = Some(f(vm, r));
         }
     });
+    VM_HELD.with(|h| *h = was);
     out.unwrap_or_else(|| unreachable!())
 }
 
@@ -435,16 +527,19 @@ impl rp_mode::Steps for Steps<'_, '_> {
     fn start(&mut self) -> Result<u8, StepFailed> {
         self.costs.free_at_start = FRAMES.with(|f| f.free_frames());
         self.started = rt::ticks();
-        match start(self.entry, self.game.large) {
+        match start(self.entry, self.game.large, self.game.grants) {
             Ok(sections) => {
                 self.costs.sections = sections;
                 Ok(RUN.with(|r| r.slot) as u8)
             }
             Err(e) => {
                 // Part of the process may be made: taken back before the
-                // thaw (its frames may be the shell's pages).
+                // thaw (its frames may be the shell's pages); with no slot
+                // yet, only the chain block may be out.
                 if RUN.with(|r| r.slot) != 0 {
                     take_back();
+                } else {
+                    block_back();
                 }
                 self.costs.stack_free = stacks_back();
                 self.why = Some(e);
@@ -616,6 +711,7 @@ fn prepare() -> Result<(), &'static str> {
             *st = pages.next();
         }
         r.sample_page = pages.next().map(rp_hal_mem::words_as_bytes_mut);
+        r.board = pages.next();
     });
     user::set_syscall_handler(on_syscall);
     user::set_user_fault_handler(on_user_fault);
@@ -703,14 +799,82 @@ fn unload_image() {
 }
 
 /// The game's process: a native slot, its image mapped with its pages'
-/// rights, its stacks, the read-only windows, its large region in
-/// sections, and its first thread. The sections mapped.
-fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
+/// rights, its stacks, its grants (windows, sections, the board page, their
+/// clocks and channels), its large region in sections, and its first
+/// thread. The sections mapped.
+fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str> {
+    let mask = granted.iter().fold(0u16, |m, d| m | 1 << *d as u32);
+    let has = |d: Device| mask & 1 << d as u32 != 0;
+    // The chain block first: what a LARGE_ALL region leaves is counted
+    // after it.
+    if has(Device::Mmc) || has(Device::MbxRegs) {
+        let first = FRAMES
+            .with(|f| FrameAlloc::alloc(f, BULK_ORDER))
+            .ok_or("no room for the DMA chains")?;
+        let lent = KERNEL.with(|k| {
+            k.ram
+                .as_mut()
+                .and_then(|ram| ram.lend_block(first, 1 << BULK_ORDER))
+        });
+        let Some(block) = lent else {
+            FRAMES.with(|f| FrameAlloc::free(f, first));
+            return Err("the DMA chains' block wasn't lent");
+        };
+        RUN.with(|r| r.bulk = Some((first, block)));
+    }
+    let top = if has(Device::Vram) {
+        grants::LARGE_TOP
+    } else {
+        layout::LARGE_END
+    };
+    let room = top - layout::LARGE_SECTIONS;
+    let (tail_at, tail_len) = image_tail();
+    let large = if large == LARGE_ALL {
+        let free = FRAMES.with(|f| f.free_frames()) as u32 * 4096;
+        (tail_len + (free.saturating_sub(GAME_RESERVE) & !(MIB - 1))).min(room)
+    } else if large > room || !large.is_multiple_of(MIB) {
+        return Err("the game asks for a large region past its room");
+    } else {
+        large
+    };
+    let tail = tail_len.min(large);
+    if tail > 0 {
+        // A run of whole megabytes of RAM no image or stack uses (its
+        // handout's slice): what the last game left there zeroed, and the
+        // lines written here dropped, so the game's mapping (another
+        // address: VIVT) reads zeros from RAM.
+        TAIL.with(|t| {
+            if let Some(w) = t.as_deref_mut() {
+                w[..(tail / 4) as usize].fill(0);
+            }
+        });
+        cpu::clean_invalidate_all();
+    }
+    let board = if has(Device::Cpld) {
+        // The shadow table as the frozen shell left it (the token lends it
+        // only while frozen).
+        let table = KERNEL
+            .with(|k| k.ram.as_mut().and_then(|ram| ram.cpld_table().map(|t| *t)))
+            .ok_or("the CPLD's table isn't the kernel's to lend")?;
+        RUN.with(|r| {
+            r.board.as_deref_mut().map(|page| {
+                page.fill(0);
+                page[..devices::CPLD_TABLE_WORDS].copy_from_slice(&table);
+                page[BOARD_LARGE_WORD] = large;
+                let at = page.as_ptr() as usize as u32;
+                cpu::clean_invalidate_range(at, 4096);
+                at
+            })
+        })
+    } else {
+        None
+    };
     let sections = with_vm(|vm, r| -> Result<u32, &'static str> {
         let slot = layout::FIRST_NATIVE_SLOT;
         let a = r.domains.activate(slot);
         r.large = AddressSpace::large(a.domain);
         r.large.set_pin_limit(large);
+        r.granted = mask;
         {
             r.space
                 .reset_process(&mut vm.region_pages(), slot, a.domain);
@@ -759,17 +923,61 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
                     },
                 )
                 .map_err(|e| e.name())?;
-            for (dev, phys) in [(Device::Ost, OST_PHYS), (Device::DmaStatus, DMA_PHYS)] {
+            drop(rp);
+            // The grants (G7's table, one for both sides): a page window in
+            // the slot, uncached; the 2700G's megabytes as sections at the
+            // large region's top, its memory write-combining (as the bare
+            // image's map and Dell's driver had it), its registers device.
+            for d in granted {
+                let g = d.grant();
+                let prot = if g.write { Prot::RW } else { Prot::R };
+                if g.sections() {
+                    let cache = if g.device == Device::Vram {
+                        Cache::WriteCombine
+                    } else {
+                        Cache::Device
+                    };
+                    vm.map_phys_sections(
+                        &mut r.large,
+                        Region {
+                            start: g.va(),
+                            len: g.len,
+                            prot,
+                            backing: Backing::Phys {
+                                base: g.phys,
+                                cache,
+                            },
+                        },
+                    )
+                    .map_err(|e| e.name())?;
+                } else {
+                    r.space
+                        .map(
+                            &mut vm.region_pages(),
+                            Region {
+                                start: base + g.va(),
+                                len: 4096,
+                                prot,
+                                backing: Backing::Phys {
+                                    base: g.phys,
+                                    cache: Cache::Device,
+                                },
+                            },
+                        )
+                        .map_err(|e| e.name())?;
+                }
+            }
+            if let Some(page) = board {
                 r.space
                     .map(
-                        &mut rp,
+                        &mut vm.region_pages(),
                         Region {
-                            start: base + dev.va() as u32,
+                            start: base + BOARD_VA as u32,
                             len: 4096,
-                            prot: Prot::R,
+                            prot: Prot::RW,
                             backing: Backing::Phys {
-                                base: phys,
-                                cache: Cache::Device,
+                                base: page,
+                                cache: Cache::WriteBack,
                             },
                         },
                     )
@@ -778,23 +986,64 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
         }
         r.slot = slot;
         r.large_len = large;
-        let sections = vm
-            .map_sections(
+        r.tail = tail;
+        if tail > 0 {
+            vm.map_phys_sections(
                 &mut r.large,
                 Region {
                     start: layout::LARGE_SECTIONS,
-                    len: large,
+                    len: tail,
+                    prot: Prot::RW,
+                    backing: Backing::Phys {
+                        base: tail_at,
+                        cache: Cache::WriteBack,
+                    },
+                },
+            )
+            .map_err(|e| e.name())?;
+        }
+        let rest = large - tail;
+        let zeroed = if rest > 0 {
+            vm.map_sections(
+                &mut r.large,
+                Region {
+                    start: layout::LARGE_SECTIONS + tail,
+                    len: rest,
                     prot: Prot::RW,
                     backing: Backing::Zero,
                 },
             )
             .map_err(|e| e.name())?
-            .sections;
-        Ok(sections)
+            .sections
+        } else {
+            0
+        };
+        Ok(zeroed + tail / MIB)
     })?;
-    CHANNEL.with(|c| {
-        if c.is_none() {
-            *c = rt::take_dma(rp_hal_pxa27x::dma_map::SD);
+    // The grants' clocks (the session's enables kept, put back whole at
+    // the end), then the channels.
+    let found = rt::clock_enables();
+    for d in granted {
+        let c = d.grant().cken;
+        if c != grants::NO_CLOCK {
+            rt::enable_clock(u32::from(c));
+        }
+    }
+    RUN.with(|r| r.cken = Some(found));
+    CHANNELS.with(|c| {
+        if c[dma_map::SD as usize].is_none() {
+            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+        }
+        // The shell, these channels' owner, is frozen (the token lends
+        // them only then): its audio ring runs only inside a chime's call
+        // and its 2700G queue was run dry by its suspend, so neither runs
+        // now; `take_back` halts and drops both before the shell thaws.
+        let lend = |ch: u32| KERNEL.with(|k| k.ram.as_mut().and_then(|ram| ram.lend_dma(ch)));
+        if has(Device::I2s) {
+            c[dma_map::AUDIO as usize] = lend(dma_map::AUDIO);
+        }
+        if has(Device::MbxRegs) {
+            c[dma_map::UDC as usize] = lend(dma_map::UDC);
         }
     });
     let stack = RUN.with(|r| r.stacks[0].take()).ok_or("no kernel stack")?;
@@ -811,6 +1060,19 @@ fn start(entry: u32, large: u32) -> Result<u32, &'static str> {
     thread::prepare(t.index(), stack, game_thread_start, entry as usize);
     IN_GAME.with(|g| *g = true);
     Ok(sections)
+}
+
+/// The image area's tail for a game's large region: taken from the board
+/// at the first game, kept for every later one; `(0, 0)` when this image
+/// has none (a test image elsewhere in RAM).
+fn image_tail() -> (u32, u32) {
+    TAIL.with(|t| {
+        if t.is_none() {
+            *t = devices::take_image_tail();
+        }
+        t.as_deref()
+            .map_or((0, 0), |w| (w.as_ptr() as usize as u32, 4 * w.len() as u32))
+    })
 }
 
 extern "C" fn idle_thread(_: usize) -> ! {
@@ -911,6 +1173,9 @@ fn on_syscall(f: &mut Frame) {
         SYS_CLOCK => f.set_result(game_clock(f.arg(0))),
         SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
         SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
+        SYS_LOG => f.set_result(game_log(f.arg(0), f.arg(1))),
+        SYS_DMA_CHAIN => f.set_result(game_dma_chain(f.arg(0), f.arg(1), f.arg(2))),
+        SYS_DMA_CTL => f.set_result(game_dma_ctl(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
         _ => f.set_result(ERR | 0xFF),
     }
 }
@@ -935,6 +1200,11 @@ fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
 
 /// The kernel's touches of the game's memory in a call (a chain read).
 fn on_abort(a: rt::Abort) -> bool {
+    // Inside the VM (a chain read under `with_vm`): not resolvable here,
+    // so the touch fails and the call refuses.
+    if VM_HELD.with(|h| *h) {
+        return false;
+    }
     let Some(access) = access_for(arm::classify(a.fsr), !a.data) else {
         return false;
     };
@@ -971,10 +1241,35 @@ fn game_mva(va: u32, slot: u32) -> Option<u32> {
     }
 }
 
-/// What the game reaches for its DMA and cache calls: its own memory.
+/// What the game reaches for its DMA and cache calls: its own memory, and
+/// for DMA the device sides of its grants.
 struct GameView<'v, 'a> {
     vm: &'v mut KernelVm<'a>,
     slot: u32,
+    /// Its grants (bit `Device as u32`).
+    granted: u16,
+}
+
+impl GameView<'_, '_> {
+    /// The granted DMA-side window holding physical `pa`, and the bytes
+    /// from it on.
+    fn window(&self, pa: u32, write: bool) -> Option<(grants::Grant, u32)> {
+        grants::ALL
+            .iter()
+            .filter(|d| self.granted & 1 << **d as u32 != 0)
+            .map(|d| d.grant())
+            .find(|g| g.dma_side && (g.write || !write) && pa >= g.phys && pa - g.phys < g.len)
+            .map(|g| (g, g.len - (pa - g.phys)))
+    }
+}
+
+fn user_may(a: rp_kernel_mm::arm::Attrs, write: bool) -> bool {
+    let allowed = match a.ap {
+        Ap::UserWrite => true,
+        Ap::UserRead => !write,
+        _ => false,
+    };
+    allowed && a.cache != Cache::Device
 }
 
 impl GameMemory for GameView<'_, '_> {
@@ -983,17 +1278,25 @@ impl GameMemory for GameView<'_, '_> {
             .vm
             .tables
             .translate(self.vm.mem, game_mva(va, self.slot)?)?;
-        let allowed = match a.ap {
-            Ap::UserWrite => true,
-            Ap::UserRead => !write,
-            _ => false,
-        };
-        (allowed && a.cache != Cache::Device).then_some(pa)
+        user_may(a, write).then_some(pa)
     }
-    /// No window a game holds is a DMA side yet (O4c grants the runner's
-    /// FIFOs).
-    fn device(&mut self, _: u32) -> Option<(u32, u32)> {
-        None
+    /// A device side by its physical address, as the hardware names it
+    /// (`SYS_DMA_CHAIN`): inside a granted DMA-side window.
+    fn device(&mut self, pa: u32) -> Option<(u32, u32)> {
+        self.window(pa, false).map(|(_, room)| (pa, room))
+    }
+    /// The game's memory a megabyte at a time where it is sections (the
+    /// bulk check's few questions); a side that moves through the 2700G's
+    /// memory (a texture's copy in) by its physical address.
+    fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
+        if let Some(mva) = game_mva(va, self.slot)
+            && let Some((pa, a, run)) = self.vm.tables.translate_run(self.vm.mem, mva)
+        {
+            return user_may(a, write).then_some((pa, run));
+        }
+        self.window(va, write)
+            .filter(|(g, _)| g.sections())
+            .map(|(_, room)| (va, room))
     }
 }
 
@@ -1006,7 +1309,18 @@ fn game_cache(op: u32, va: u32, len: u32) -> u32 {
         return ERR_BAD_CALL;
     };
     let slot = RUN.with(|r| r.slot);
-    if !with_vm(|vm, _| gdma::check_range(&mut GameView { vm, slot }, op, va, len)) {
+    if !with_vm(|vm, _| {
+        gdma::check_range(
+            &mut GameView {
+                vm,
+                slot,
+                granted: 0,
+            },
+            op,
+            va,
+            len,
+        )
+    }) {
         return ERR_NOT_YOURS;
     }
     let mva = game_mva(va, slot).unwrap_or(0);
@@ -1047,10 +1361,10 @@ fn game_dma(ch: u32, chain: u32, count: u32) -> u32 {
             cmd: w[2],
         };
     }
-    let armed = RUN.with(|r| r.chain);
-    let started = CHANNEL.with(|c| -> Result<u32, u32> {
-        let dma = c.as_mut().ok_or(ERR_BUSY)?;
-        if armed.is_some() {
+    let (armed, granted) = RUN.with(|r| (r.armed & 1 << dma_map::SD != 0, r.granted));
+    let started = CHANNELS.with(|c| -> Result<u32, u32> {
+        let dma = c[dma_map::SD as usize].as_mut().ok_or(ERR_BUSY)?;
+        if armed {
             if dma.registers()[0] & 1 << 3 == 0 {
                 return Err(ERR_BUSY);
             }
@@ -1060,7 +1374,7 @@ fn game_dma(ch: u32, chain: u32, count: u32) -> u32 {
             let out = &mut out.0;
             let base = out.as_ptr() as usize as u32;
             let k = with_vm(|vm, _| {
-                gdma::translate(&mut GameView { vm, slot }, &descs[..n], out, base)
+                gdma::translate(&mut GameView { vm, slot, granted }, &descs[..n], out, base)
             })
             .map_err(|e| match e {
                 gdma::DmaError::NotYours(_) | gdma::DmaError::NoGrant(_) => ERR_NOT_YOURS,
@@ -1075,15 +1389,270 @@ fn game_dma(ch: u32, chain: u32, count: u32) -> u32 {
     });
     match started {
         Ok(k) => {
-            RUN.with(|r| r.chain = Some(k as u8));
+            RUN.with(|r| r.armed |= 1 << dma_map::SD);
             k
         }
         Err(e) => {
-            if armed.is_some() {
-                RUN.with(|r| r.chain = None);
+            if armed {
+                RUN.with(|r| r.armed &= !(1 << dma_map::SD));
             }
             e
         }
+    }
+}
+
+/// The game's `va..va + len` made present for the kernel to read: a page
+/// not yet in resolved as its fault would be (never by a read: a granted
+/// device page read can have an effect, a FIFO's pop), and each page then
+/// the game's own readable memory, never a device window. The kernel's
+/// reads after it (`rt::try_read`) find every page in.
+fn present(va: u32, len: u32) -> bool {
+    let Some(end) = va.checked_add(len) else {
+        return false;
+    };
+    with_vm(|vm, r| {
+        let mut page = va & !0xFFF;
+        while page < end {
+            let at = page.max(va);
+            let Some(mva) = game_mva(at, r.slot) else {
+                return false;
+            };
+            if vm.tables.translate(vm.mem, mva).is_none()
+                && !resolve(vm, r, at, rp_kernel_mm::space::Access::Read)
+            {
+                return false;
+            }
+            let mine = vm
+                .tables
+                .translate(vm.mem, mva)
+                .is_some_and(|(_, a)| user_may(a, false));
+            if !mine {
+                return false;
+            }
+            page += 4096;
+        }
+        true
+    })
+}
+
+/// `SYS_LOG`: a line of the game's own memory onto the run log (RAM only:
+/// the card log is the shell's, written after the game from the run log,
+/// so the kernel never drives the card the game holds).
+#[inline(never)]
+fn game_log(va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    if len > LOG_MOST {
+        return ERR_BAD_CALL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    // Its own memory, present, never a device window.
+    if !present(va, len) {
+        return ERR_NOT_YOURS;
+    }
+    let slot = RUN.with(|r| r.slot);
+    let mut line = [0u8; LOG_MOST as usize];
+    let mut k = 0;
+    while k < len {
+        let Some(mva) = game_mva(va + k, slot) else {
+            return ERR_NOT_YOURS;
+        };
+        let Some(w) = rt::try_read((mva & !3) as usize) else {
+            return ERR_NOT_YOURS;
+        };
+        let off = mva & 3;
+        let n = (4 - off).min(len - k);
+        for j in 0..n {
+            line[(k + j) as usize] = (w >> (8 * (off + j))) as u8;
+        }
+        k += n;
+    }
+    devices::log_append(&line[..len as usize]);
+    0
+}
+
+/// `SYS_DMA_CHAIN`: a frame's chain in the controller's own form, read
+/// from the game's memory once, checked and split in one pass into the
+/// kernel's block (`gdma::translate_bulk`), then started, paced by the
+/// request line the channel may take ([`chain_allowed`]).
+#[inline(never)]
+fn game_dma_chain(r0: u32, chain: u32, count: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let ch = r0 & 0xFF;
+    let request = match (r0 >> 8) & 0xFF {
+        0 => None,
+        r => Some((r - 1) as u8),
+    };
+    if !chain_allowed(ch, request) {
+        return ERR_NOT_YOURS;
+    }
+    let n = count as usize;
+    let Some(bytes) = count.checked_mul(16) else {
+        return ERR_BAD_CALL;
+    };
+    if n == 0 || n > gdma::BULK_MOST || !chain.is_multiple_of(4) {
+        return ERR_BAD_CALL;
+    }
+    let (slot, granted, has_block, armed) =
+        RUN.with(|r| (r.slot, r.granted, r.bulk.is_some(), r.armed));
+    let (true, Some((at, room))) = (has_block, bulk_part(ch)) else {
+        return ERR_NOT_YOURS;
+    };
+    // The chain's pages present first, each one the game's memory.
+    if !present(chain, bytes) {
+        return ERR_NOT_YOURS;
+    }
+    CHANNELS.with(|c| {
+        let Some(dma) = c[ch as usize].as_mut() else {
+            return ERR_BUSY;
+        };
+        if armed & 1 << ch != 0 {
+            // `DCSR`'s stop: a chain still running is the game's to wait
+            // for (or abort).
+            if dma.registers()[0] & 1 << 3 == 0 {
+                return ERR_BUSY;
+            }
+            dma.abort();
+            RUN.with(|r| r.armed &= !(1 << ch));
+        }
+        with_vm(|vm, r| {
+            let Some((_, block)) = r.bulk.as_mut() else {
+                return ERR_NOT_YOURS;
+            };
+            // The channel's part of the block (its channel stopped above).
+            let out_phys = block.phys() + 16 * at as u32;
+            let (descs, _) = block.words().as_chunks_mut::<4>();
+            let out = &mut descs[at..at + room];
+            let mut m = GameView { vm, slot, granted };
+            // Each word read at the game's own address (the same cache
+            // lines it wrote: VIVT), the pages present; a page gone since
+            // fails the read (`VM_HELD`), never re-enters the VM.
+            let mut read = |k: usize| {
+                let at = chain + 16 * k as u32;
+                let word =
+                    |j: u32| game_mva(at + 4 * j, slot).and_then(|v| rt::try_read(v as usize));
+                Some(Desc {
+                    src: word(1)?,
+                    dst: word(2)?,
+                    cmd: word(3)?,
+                })
+            };
+            let k = match gdma::translate_bulk(&mut m, n, &mut read, out, out_phys) {
+                Ok(k) => k,
+                Err(gdma::DmaError::NotYours(_) | gdma::DmaError::NoGrant(_)) => {
+                    return ERR_NOT_YOURS;
+                }
+                Err(_) => return ERR_BAD_CALL,
+            };
+            if dma.arm_chain_paced(out[..k].as_flattened(), request) {
+                r.armed |= 1 << ch;
+                k as u32
+            } else {
+                ERR_BUSY
+            }
+        })
+    })
+}
+
+/// `SYS_DMA_CTL`: stop a channel, or run the audio's ring in the kernel's
+/// chain (the bare engine's `DmaRing`, on the game's ring at its physical
+/// address: one contiguous run of its own memory, checked here).
+#[inline(never)]
+fn game_dma_ctl(r0: u32, a: u32, b: u32, c3: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let (op, ch) = (r0 & 0xFF, (r0 >> 8) & 0xFF);
+    if ch as usize >= 4 {
+        return ERR_NOT_YOURS;
+    }
+    let ring_op = op != DMA_ABORT;
+    if ring_op && ch != dma_map::AUDIO {
+        return ERR_NOT_YOURS;
+    }
+    let (slot, granted, ring) = RUN.with(|r| (r.slot, r.granted, r.ring));
+    match op {
+        DMA_ABORT => CHANNELS.with(|c| {
+            let Some(d) = c[ch as usize].as_mut() else {
+                return ERR_NOT_YOURS;
+            };
+            d.abort();
+            RUN.with(|r| r.armed &= !(1 << ch));
+            0
+        }),
+        DMA_RING_START => {
+            let request = ((r0 >> 16) & 0xFF) as u8;
+            let width = match r0 >> 24 {
+                1 => Width::Byte,
+                2 => Width::Half,
+                4 => Width::Word,
+                _ => return ERR_BAD_CALL,
+            };
+            if request != I2S_TX_REQUEST || ring.is_some() || b == 0 {
+                return ERR_BAD_CALL;
+            }
+            // The ring: one physically contiguous run of the game's
+            // memory (its sections), read by the device; the FIFO inside
+            // a granted DMA-side window.
+            let found = with_vm(|vm, _| {
+                let mut m = GameView { vm, slot, granted };
+                let fifo = m.device(c3).filter(|&(_, room)| room >= 4)?;
+                let (pa, mut run) = m.span(a, false)?;
+                while run < b {
+                    let (next, more) = m.span(a.checked_add(run)?, false)?;
+                    if next != pa.wrapping_add(run) {
+                        return None;
+                    }
+                    run = run.saturating_add(more);
+                }
+                Some((pa, fifo.0))
+            });
+            let Some((pa, fifo)) = found else {
+                return ERR_NOT_YOURS;
+            };
+            let port = Port {
+                request,
+                addr: fifo,
+                width,
+            };
+            CHANNELS.with(|c| {
+                let Some(d) = c[ch as usize].as_mut() else {
+                    return ERR_NOT_YOURS;
+                };
+                if !d.start_ring_at(port, pa, b) {
+                    return ERR_BUSY;
+                }
+                RUN.with(|r| r.ring = Some(pa));
+                d.piece() as u32
+            })
+        }
+        DMA_RING_END_AT | DMA_RING_STOP | DMA_RING_STOPPED => CHANNELS.with(|c| {
+            let Some(d) = c[ch as usize].as_mut().filter(|_| ring.is_some()) else {
+                return ERR_BAD_CALL;
+            };
+            match op {
+                DMA_RING_END_AT => match d.end_at(a as usize) {
+                    RingEnd::Running => 0,
+                    RingEnd::Restarted => 1,
+                    RingEnd::Raced => 2,
+                    RingEnd::Stopped => 3,
+                    RingEnd::Failed => 4,
+                },
+                DMA_RING_STOP => {
+                    DmaRing::stop(d);
+                    RUN.with(|r| r.ring = None);
+                    0
+                }
+                _ => u32::from(d.stopped()),
+            }
+        }),
+        DMA_RING_BASE => ring.unwrap_or(ERR_BAD_CALL),
+        _ => ERR_BAD_CALL,
     }
 }
 
@@ -1113,7 +1682,16 @@ fn game_icache(op: u32, va: u32, len: u32) -> u32 {
                 return ERR_BAD_CALL;
             }
             let mine = with_vm(|vm, _| {
-                gdma::check_range(&mut GameView { vm, slot }, CacheOp::Clean, va, len)
+                gdma::check_range(
+                    &mut GameView {
+                        vm,
+                        slot,
+                        granted: 0,
+                    },
+                    CacheOp::Clean,
+                    va,
+                    len,
+                )
             });
             let Some(mva) = game_mva(va, slot).filter(|_| mine) else {
                 return ERR_NOT_YOURS;
@@ -1277,14 +1855,38 @@ fn copy_samples(sink: &mut gprofile::Sink, slot: u32, taken: &[u8]) {
         let room = (4096 - (to & 0xFFF)) as usize;
         let (part, rest) = from.split_at(room.min(from.len()));
         let ok = with_vm(|vm, _| {
-            let Some(pa) = (GameView { vm: &mut *vm, slot }).phys(to, true) else {
+            let Some(pa) = (GameView {
+                vm: &mut *vm,
+                slot,
+                granted: 0,
+            })
+            .phys(to, true) else {
                 return false;
             };
             cpu::clean_invalidate_range(to, part.len() as u32);
             let off = (pa & 0xFFF) as usize;
-            vm.mem.with_page(pa & !0xFFF, |p| {
-                p[off..off + part.len()].copy_from_slice(part);
-            });
+            if (BASE..BASE + OS_RAM_PAGES as u32 * 4096).contains(&pa) {
+                vm.mem.with_page(pa & !0xFFF, |p| {
+                    p[off..off + part.len()].copy_from_slice(part);
+                });
+            } else {
+                // The image area's tail (the large region's first
+                // megabytes): outside the frames, written through its
+                // handout's slice (RAM at its own address, so the lines go
+                // to RAM and are dropped: VIVT).
+                let written = TAIL.with(|t| {
+                    let w = t.as_deref_mut()?;
+                    let base = w.as_ptr() as usize as u32;
+                    let bytes = rp_hal_mem::words_as_bytes_mut(w);
+                    let at = pa.checked_sub(base)? as usize;
+                    bytes.get_mut(at..at + part.len())?.copy_from_slice(part);
+                    Some(())
+                });
+                if written.is_none() {
+                    return false;
+                }
+                cpu::clean_invalidate_range(pa, part.len() as u32);
+            }
             true
         });
         if !ok {
@@ -1337,12 +1939,48 @@ fn end_threads(keep: Option<Tid>) {
 /// freed; its kernel stacks back for the next game.
 fn take_back() {
     stop_samples();
-    if RUN.with(|r| r.chain.take()).is_some() {
-        CHANNEL.with(|c| {
-            if let Some(d) = c.as_mut() {
+    // Every channel the game had stopped (its ring, its chains); the lent
+    // ones halted and dropped before the shell, their owner, thaws.
+    let (armed, ring) = RUN.with(|r| (core::mem::take(&mut r.armed), r.ring.take()));
+    CHANNELS.with(|c| {
+        for ch in [dma_map::SD, dma_map::AUDIO, dma_map::UDC] {
+            let lent = ch != dma_map::SD;
+            let Some(d) = c[ch as usize].as_mut() else {
+                continue;
+            };
+            if ch == dma_map::AUDIO && ring.is_some() {
+                DmaRing::stop(d);
+            }
+            if armed & 1 << ch != 0 || lent {
                 d.abort();
             }
+            if lent {
+                c[ch as usize] = None;
+            }
+        }
+    });
+    block_back();
+    // The board's state the game left (its CPLD writes) is the OS's
+    // again: the game's lines to RAM first (its address isn't the
+    // kernel's: VIVT).
+    if RUN.with(|r| r.granted & 1 << Device::Cpld as u32 != 0) {
+        cpu::clean_invalidate_all();
+        let left = RUN.with(|r| {
+            r.board.as_deref().map(|page| {
+                let mut t = [0u32; devices::CPLD_TABLE_WORDS];
+                t.copy_from_slice(&page[..devices::CPLD_TABLE_WORDS]);
+                t
+            })
         });
+        if let Some(left) = left {
+            // Still frozen: the token lends the table.
+            KERNEL.with(|k| {
+                if let Some(t) = k.ram.as_mut().and_then(|ram| ram.cpld_table()) {
+                    *t = left;
+                }
+            });
+            cpu::clean_invalidate_range(devices::CPLD_TABLE as u32, 64);
+        }
     }
     if RUN.with(|r| core::mem::replace(&mut r.icache, 0)) != 0 {
         cpu::unlock_icache();
@@ -1352,11 +1990,24 @@ fn take_back() {
         let (rdf, rdn, rrr) = gclock::cs3_of(msc1);
         let _ = diag::set_cs3_vlio(rdf, rdn, rrr);
     }
+    if let Some(found) = RUN.with(|r| r.cken.take()) {
+        rt::set_clock_enables(found);
+    }
     with_vm(|vm, r| {
-        let len = r.large_len;
+        let (len, tail) = (r.large_len, core::mem::take(&mut r.tail));
         // The image's pages there too, if it ran there (nothing else is).
         let _ = vm.unmap(&mut r.large, layout::LARGE_BASE, layout::LARGE_IMAGE_SPAN);
-        let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS, len);
+        if tail > 0 {
+            let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS, tail);
+        }
+        let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS + tail, len - tail);
+        for d in grants::ALL {
+            let g = d.grant();
+            if g.sections() && r.granted & 1 << d as u32 != 0 {
+                let _ = vm.unmap(&mut r.large, g.va(), g.len);
+            }
+        }
+        r.granted = 0;
         r.large = AddressSpace::large(domains::PARKED);
         let slot = core::mem::replace(&mut r.slot, 0);
         let base = layout::slot_base(slot);
@@ -1366,6 +2017,18 @@ fn take_back() {
         r.domains.release(slot);
     });
     switch_to(0);
+}
+
+/// The chain block back to the token and its frames to the allocator.
+fn block_back() {
+    if let Some((first, block)) = RUN.with(|r| r.bulk.take()) {
+        KERNEL.with(|k| {
+            if let Some(ram) = k.ram.as_mut() {
+                ram.block_back(block);
+            }
+        });
+        FRAMES.with(|f| FrameAlloc::free(f, first));
+    }
 }
 
 /// The kernel stacks the game's threads ran on, back for the next game

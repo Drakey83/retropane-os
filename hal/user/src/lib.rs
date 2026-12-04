@@ -356,6 +356,29 @@ pub fn log(line: &[u8]) {
     }
 }
 
+/// One [`SYS_LOG`] call on the bytes at `addr` (the game's address),
+/// `len` of them: 0 or an error code (the probe's refusals; [`log`] is
+/// the writer's form).
+pub fn log_at(addr: u32, len: u32) -> u32 {
+    arch::syscall(SYS_LOG, addr, len, 0, 0)
+}
+
+/// Word `word` of the board page ([`BOARD_VA`]; [`BOARD_LARGE_WORD`] the
+/// large region's mapped length) in a game granted the CPLD; a fault (the
+/// game's end) in one that isn't.
+///
+/// # Panics
+/// Past the page's 1024 words.
+#[must_use]
+pub fn board_word(word: usize) -> u32 {
+    assert!(word < 1024, "outside the board page");
+    // SAFETY: inside the board page the kernel maps read and write at
+    // `BOARD_VA` (or an unmapped page, a fault the kernel turns into the
+    // game's end); aligned; a plain RAM word, read volatile as another
+    // writer (the kernel, before the game started) filled it.
+    unsafe { ((BOARD_VA + 4 * word) as *const u32).read_volatile() }
+}
+
 /// Ends the process.
 pub fn exit(code: u32) -> ! {
     arch::syscall(SYS_EXIT, code, 0, 0, 0);

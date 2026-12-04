@@ -2,7 +2,7 @@
 //! build, os-build.md O4c): the same names the bare image takes, each at
 //! the game's address. Device windows are the kernel's grants
 //! (`rp_hal_user::grants`); RAM is the game's large region: the scratch
-//! first, then the module pool; the CPLD's shadow table is the board page
+//! first, then the module pool to the length the kernel mapped; the CPLD's shadow table is the board page
 //! the kernel copies in and out ([`rp_hal_user::BOARD_VA`]). The run log
 //! is the kernel's (`SYS_LOG`); the end is the game's exit.
 
@@ -24,12 +24,15 @@ pub const SCRATCH_BASE: usize = sys::LARGE_SECTIONS as usize;
 pub const SCRATCH_SIZE: usize = 4 * 1024 * 1024;
 /// The module pool: after the scratch (the modules are linked for it).
 pub const PORT_POOL_BASE: usize = SCRATCH_BASE + SCRATCH_SIZE;
-/// The pool's size under the OS: what Half-Life's modules (about 4 MiB)
-/// and its heap (23.9 MiB measured) need with room, inside the 54 MiB the
-/// kernel had free at the probe's start (emu-game, 2026-12-04).
-pub const PORT_POOL_SIZE: usize = 40 * 1024 * 1024;
-/// The large region a game using these asks for: the scratch and the pool.
-pub const LARGE_SIZE: u32 = (SCRATCH_SIZE + PORT_POOL_SIZE) as u32;
+
+/// The large region's mapped length from `LARGE_SECTIONS`, as the kernel
+/// sized it at the game's start (the board page's `BOARD_LARGE_WORD`,
+/// O4c-6b: what its free memory allowed).
+fn large_len() -> usize {
+    // SAFETY: the board page, mapped read and write by the kernel at
+    // `BOARD_VA` for a game granted the CPLD (the runner is); a word read.
+    unsafe { ((sys::BOARD_VA + 4 * sys::BOARD_LARGE_WORD) as *const u32).read_volatile() as usize }
+}
 
 /// One-owner flags, one bit a handout.
 static TAKEN: Global<u32> = Global::new(0);
@@ -104,9 +107,13 @@ pub fn take_port_pool() -> Option<&'static mut [u8]> {
     if !take_once(3) {
         return None;
     }
-    // SAFETY: the large region past the scratch, mapped by the kernel; the
-    // flag makes this the only slice.
-    Some(unsafe { core::slice::from_raw_parts_mut(PORT_POOL_BASE as *mut u8, PORT_POOL_SIZE) })
+    // The pool is the rest of what the kernel mapped (none if it mapped
+    // no more than the scratch).
+    let len = large_len().checked_sub(SCRATCH_SIZE)?;
+    // SAFETY: the large region past the scratch, mapped by the kernel to
+    // the length it wrote on the board page; the flag makes this the only
+    // slice.
+    Some(unsafe { core::slice::from_raw_parts_mut(PORT_POOL_BASE as *mut u8, len) })
 }
 
 /// A line's bytes kept until its end, then one `SYS_LOG` call.

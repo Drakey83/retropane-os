@@ -3,8 +3,9 @@
 //! Mode's processes are frozen, and it checks each thing the kernel gives a
 //! game in place of what the bare test image did privileged:
 //!
-//! 1. **The large region:** 4 MiB at `LARGE_SECTIONS` in sections, each
-//!    megabyte written and read back.
+//! 1. **The large region:** every megabyte at `LARGE_SECTIONS` in
+//!    sections (4 MiB at first; since O4c-5 as many as the board page
+//!    says), each written and read back.
 //! 2. **The clock:** the OS timer's counter through its read-only window.
 //! 3. **Cache calls:** 256 write-buffer drains timed (the system call's
 //!    cost on its own).
@@ -25,6 +26,14 @@
 //! samples drained into the large region and checked; the event sampler's
 //! refusal only, R391); each with refusals.
 //!
+//! O4c-5 adds the port runner's grants (the shell starts the probe with
+//! them, its large region sized by the memory free): the board page (the
+//! region's length, every megabyte of it written, the image area's tail
+//! first), the run log (`SYS_LOG`), the bulk chain (`SYS_DMA_CHAIN`) on the
+//! 2700G feed's channel, a copy out of the 2700G's memory named by its
+//! physical address, the audio's ring started and stopped by the kernel
+//! (`SYS_DMA_CTL`), and each one's refusals.
+//!
 //! It reports (`SYS_REPORT`): the failed checks (a bit each), the drains'
 //! time, the copy's time (OS timer ticks, 3.25 MHz; the profile's samples
 //! in its top half) and the descriptors the channel ran with the refusals
@@ -33,8 +42,27 @@
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
 
-/// The large region the kernel maps for this game.
+/// The large region's first part the checks use (the kernel maps at
+/// least this; the board page says how much).
 pub const LARGE_LEN: usize = 4 << 20;
+/// The 2700G feed's channel (`dma_map::UDC`): the bulk chain's.
+pub const FEED: u32 = 3;
+/// The audio's channel (`dma_map::AUDIO`): the ring's.
+pub const AUDIO: u32 = 1;
+/// The bulk chain's copy target: 64 KiB in the third megabyte.
+pub const CHAIN_DST: usize = 0x2A_0000;
+/// The 2700G memory read's target in the large region (4 KiB).
+pub const VRAM_DST: usize = 0x2B_0000;
+/// The 2700G memory read's source: its last megabyte (physical).
+pub const VRAM_SRC: u32 = 0x0CF0_0000;
+/// The audio ring: 44 KiB (the mixer's, `DMA_RING_BYTES`) at 2.75 MiB.
+pub const RING_AT: usize = 0x2C_0000;
+/// Its length.
+pub const RING_LEN: u32 = 11 * 4096;
+/// The I2S controller's sample FIFO (`SADR`, physical).
+pub const I2S_FIFO: u32 = 0x4040_0080;
+/// The line the probe logs (the emulator check looks for it).
+pub const LOG_LINE: &[u8] = b"probe: the run log takes a game's line\n";
 /// The DMA channel the kernel grants it (`dma_map::SD`, the runner's card
 /// channel: in Game Mode the game holds the card).
 pub const CHANNEL: u32 = 0;
@@ -93,6 +121,18 @@ pub const FAIL_CLOCK_PROFILE: u32 = 1 << 12;
 pub const FAIL_LARGE_CACHE: u32 = 1 << 13;
 /// The profiler didn't start, drain, stop, or its samples aren't PCs.
 pub const FAIL_PROFILE: u32 = 1 << 14;
+/// The board page's length isn't whole megabytes of at least
+/// [`LARGE_LEN`].
+pub const FAIL_BOARD: u32 = 1 << 15;
+/// A line of its own memory wasn't taken by the run log.
+pub const FAIL_LOG: u32 = 1 << 16;
+/// The bulk chain was refused, didn't finish, or copied wrong (the large
+/// region's copy, or the 2700G memory's read).
+pub const FAIL_CHAIN: u32 = 1 << 17;
+/// The audio's ring didn't start, give its base, or stop.
+pub const FAIL_RING: u32 = 1 << 18;
+/// The O4c-5 refusals expected.
+pub const REFUSALS_O4C: u32 = 7;
 /// The second thread's sleep: 1 ms.
 pub const PUMP_TICKS: u32 = 3_250;
 /// The first thread's spin with no system call: 20 ms.
@@ -133,9 +173,11 @@ mod game {
     use super::*;
     use rp_hal_api::RegisterBus;
     use rp_hal_user::{
-        CLOCK_GAME, CLOCK_GPU_MOVING, CLOCK_QUIET, Device, DmaDesc, ICACHE_LOCK_MOST, Large,
-        PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, Window, cache, clock, dma,
-        icache, is_err, large_cache, media_roundtrip, profile, report, sleep, thread,
+        BOARD_LARGE_WORD, CLOCK_GAME, CLOCK_GPU_MOVING, CLOCK_QUIET, DMA_RING_BASE, DMA_RING_START,
+        DMA_RING_STOP, Device, DmaDesc, ICACHE_LOCK_MOST, LARGE_SECTIONS, LOG_MOST, Large,
+        PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, Window, board_word, cache,
+        clock, dma, dma_chain, dma_ctl, grants, icache, is_err, large_cache, log, log_at,
+        media_roundtrip, profile, report, sleep, thread,
     };
 
     /// The second thread: the screen pump's stand-in, a 1 ms sleep and a
@@ -160,10 +202,19 @@ mod game {
         let mut fail = 0;
         let mut ost = Window::of(Device::Ost);
         let mut status = Window::of(Device::DmaStatus);
-        let mut big = Large::new(LARGE_LEN);
+        // 0. The board page: the region's length, as the kernel sized it.
+        let mapped = board_word(BOARD_LARGE_WORD) as usize;
+        let region = if mapped >= LARGE_LEN && mapped.is_multiple_of(1 << 20) {
+            mapped
+        } else {
+            fail |= FAIL_BOARD;
+            LARGE_LEN
+        };
+        let mut big = Large::new(region);
 
-        // 1. The large region.
-        for mb in 0..LARGE_LEN >> 20 {
+        // 1. The large region, every megabyte (the image area's tail
+        // first, then the kernel's sections).
+        for mb in 0..region >> 20 {
             for off in [0, 0x4_0004, 0xF_FFFC] {
                 let at = (mb << 20) + off;
                 big.write(at, 0x1A26_0000 + at as u32);
@@ -323,11 +374,11 @@ mod game {
         // 10. Write-allocate sections: on, off, on (left on), every
         // section each time; the region's words still read back.
         for on in [true, false, true] {
-            if large_cache(on) != (LARGE_LEN >> 20) as u32 {
+            if large_cache(on) != (region >> 20) as u32 {
                 fail |= FAIL_LARGE_CACHE;
             }
         }
-        for mb in 0..LARGE_LEN >> 20 {
+        for mb in 0..region >> 20 {
             let at = (mb << 20) + 0x8_0000;
             big.write(at, 0x3A11_0C00 + mb as u32);
             if big.read(at) != 0x3A11_0C00 + mb as u32 {
@@ -368,6 +419,125 @@ mod game {
             if ours == 0 {
                 fail |= FAIL_PROFILE;
             }
+        }
+
+        // 12. The run log: a line of its own memory (the emulator check
+        // finds it), then its refusals below.
+        log(LOG_LINE);
+        if log_at(LOG_LINE.as_ptr() as u32, LOG_LINE.len() as u32) != 0 {
+            fail |= FAIL_LOG;
+        }
+
+        // 13. The bulk chain on the feed's channel: the same 64 KiB copy in
+        // the controller's own form (four words a descriptor), then a page
+        // of the 2700G's memory named by its physical address, read into
+        // the region and compared with the same page through its grant.
+        for off in (0..COPY_LEN).step_by(4) {
+            big.write(CHAIN_DST + off, 0);
+        }
+        let n = (COPY_LEN / 4096) as u32;
+        if cache(2, big.addr(CHAIN_DST), COPY_LEN as u32) != 0
+            || cache(2, big.addr(VRAM_DST), 4096) != 0
+        {
+            fail |= FAIL_CACHE;
+        }
+        let mut words = [[0u32; 4]; COPY_LEN / 4096 + 1];
+        for (k, d) in words.iter_mut().take(n as usize).enumerate() {
+            *d = [
+                0,
+                big.addr(COPY_SRC + k * 4096),
+                big.addr(CHAIN_DST + k * 4096),
+                copy_cmd(4096),
+            ];
+        }
+        words[n as usize] = [0, VRAM_SRC, big.addr(VRAM_DST), copy_cmd(4096)];
+        let ran = dma_chain(FEED, words.as_ptr().cast(), n + 1);
+        if is_err(ran) || ran < n + 1 {
+            fail |= FAIL_CHAIN;
+        } else {
+            let t0 = ost.read32(OSCR);
+            loop {
+                let s = status.read32(4 * FEED as usize);
+                if s & DCSR_BUSERR != 0 || ost.read32(OSCR).wrapping_sub(t0) > 325_000 {
+                    fail |= FAIL_CHAIN;
+                    break;
+                }
+                if s & DCSR_STOPSTATE != 0 {
+                    break;
+                }
+            }
+            if cache(1, big.addr(CHAIN_DST), COPY_LEN as u32) != 0
+                || cache(1, big.addr(VRAM_DST), 4096) != 0
+            {
+                fail |= FAIL_CACHE;
+            }
+            for off in (0..COPY_LEN).step_by(4) {
+                if big.read(CHAIN_DST + off) != pattern(off) {
+                    fail |= FAIL_CHAIN;
+                }
+            }
+            // The 2700G's memory through its grant (uncached sections at
+            // `VRAM_VA`, reached as an offset past the large region's
+            // sections: the shell is frozen, so nothing writes it).
+            let vram = Large::new((grants::LARGE_TOP + (16 << 20) - LARGE_SECTIONS) as usize);
+            let at = (grants::VRAM_VA + (VRAM_SRC - 0x0C00_0000) - LARGE_SECTIONS) as usize;
+            for off in (0..4096).step_by(4) {
+                if big.read(VRAM_DST + off) != vram.read(at + off) {
+                    fail |= FAIL_CHAIN;
+                }
+            }
+        }
+
+        // 14. The audio's ring: started by the kernel on this game's
+        // contiguous memory, paced by the I2S transmit line (nothing
+        // plays: the codec is off, so the first piece waits loaded), its
+        // base read, stopped.
+        let ring = big.addr(RING_AT);
+        if cache(0, ring, RING_LEN) != 0 {
+            fail |= FAIL_CACHE;
+        }
+        let piece = dma_ctl(
+            DMA_RING_START | AUDIO << 8 | 3 << 16 | 4 << 24,
+            ring,
+            RING_LEN,
+            I2S_FIFO,
+        );
+        let base = dma_ctl(DMA_RING_BASE | AUDIO << 8, 0, 0, 0);
+        if is_err(piece) || piece == 0 || is_err(base) || base == 0 {
+            fail |= FAIL_RING;
+        }
+        if dma_ctl(DMA_RING_STOP | AUDIO << 8, 0, 0, 0) != 0
+            || !is_err(dma_ctl(DMA_RING_BASE | AUDIO << 8, 0, 0, 0))
+        {
+            fail |= FAIL_RING;
+        }
+
+        // 15. The O4c-5 refusals: a feed chain paced by a line, a chain on
+        // the audio's channel, a device side outside every grant, a log
+        // line of the kernel's memory and one too long, a ring on the
+        // card's channel and one on the card's line.
+        let mut refused_o4c = 0;
+        let one = &words[..1];
+        refused_o4c += u32::from(is_err(dma_chain(FEED | 22 << 8, one.as_ptr().cast(), 1)));
+        refused_o4c += u32::from(is_err(dma_chain(AUDIO, one.as_ptr().cast(), 1)));
+        let stray = [[0, big.addr(COPY_SRC), 0x4130_0000, 1 << 31 | 1 << 28 | 64]];
+        refused_o4c += u32::from(is_err(dma_chain(FEED, stray.as_ptr().cast(), 1)));
+        refused_o4c += u32::from(is_err(log_at(0xA800_8000, 16)));
+        refused_o4c += u32::from(is_err(log_at(big.addr(0), LOG_MOST + 1)));
+        refused_o4c += u32::from(is_err(dma_ctl(
+            DMA_RING_START | CHANNEL << 8 | 3 << 16 | 4 << 24,
+            ring,
+            RING_LEN,
+            I2S_FIFO,
+        )));
+        refused_o4c += u32::from(is_err(dma_ctl(
+            DMA_RING_START | AUDIO << 8 | 21 << 16 | 4 << 24,
+            ring,
+            RING_LEN,
+            I2S_FIFO,
+        )));
+        if refused_o4c != REFUSALS_O4C {
+            fail |= FAIL_REFUSALS;
         }
 
         // The sleep in units of 100 us, beside the copy's pieces and the

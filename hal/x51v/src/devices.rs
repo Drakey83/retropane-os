@@ -436,14 +436,15 @@ pub fn take_image_area() -> Option<&'static mut [u8]> {
 
 static mut IMAGE_TAIL_TAKEN: bool = false;
 
-/// The image area's whole megabytes past the running image's end, once:
-/// `(phys, len)`, `len` 0 when none is left. For the OS's kernel, which
-/// runs from the area: nothing else uses the rest until the image returns
-/// to the loader (which loads the next image over the whole area), so
-/// Game Mode lends it to a game as sections (os-build.md O4c-6b: the OS's
-/// image ends about 1.3 MiB into the area's 4 MiB). `None` for an image
-/// not running from the area, or the second time.
-pub fn take_image_tail() -> Option<(u32, u32)> {
+/// The image area's whole megabytes past the running image's end, once,
+/// as words (empty when none is left). For the OS's kernel, which runs
+/// from the area: nothing else uses the rest until the image returns to
+/// the loader (which loads the next image over the whole area), so Game
+/// Mode lends it to a game as sections (os-build.md O4c-6b: the OS's image
+/// ends about 1.3 MiB into the area's 4 MiB). RAM at its own address: the
+/// slice's address is the physical one. `None` for an image not running
+/// from the area, or the second time.
+pub fn take_image_tail() -> Option<&'static mut [u32]> {
     unsafe extern "C" {
         static __abt_stack_top: [u8; 0];
     }
@@ -459,7 +460,12 @@ pub fn take_image_tail() -> Option<(u32, u32)> {
     // The image's last byte: its abort stack's top (boot/link.x).
     let end = core::ptr::addr_of!(__abt_stack_top) as usize;
     let start = end.next_multiple_of(1 << 20);
-    Some((start as u32, LOADER_BASE.saturating_sub(start) as u32))
+    let len = LOADER_BASE.saturating_sub(start);
+    // SAFETY: start..LOADER_BASE is SDRAM in the image area past every
+    // section and stack of the running image (its abort stack's top, the
+    // link script's last), below the loader's home; identity-mapped; the
+    // flag makes this the one slice.
+    Some(unsafe { core::slice::from_raw_parts_mut(start as *mut u32, len / 4) })
 }
 
 /// The run log (ADR-0012): what an image started by the loader printed,
@@ -984,6 +990,38 @@ pub struct OsRam {
     /// A second run lent for good, `start..end` (the kernel's own pages:
     /// its stacks; `0..0` until [`OsRam::lend_kernel`]).
     kernel: (usize, usize),
+    /// A run lent until given back ([`OsRam::lend_block`]), `0..0` when
+    /// none is out.
+    block: (usize, usize),
+}
+
+/// Pages of the OS's RAM lent by [`OsRam::lend_block`] until
+/// [`OsRam::block_back`]: Game Mode's chain block (the kernel builds a
+/// game's checked DMA chains in it). Its words at RAM's own address, so
+/// [`Block::phys`] is what a descriptor names. Not `Clone`: one handle.
+pub struct Block {
+    at: *mut u32,
+    words: usize,
+}
+
+// SAFETY: a run of RAM only this handle reaches (the token refuses it
+// while it is out); single core.
+unsafe impl Send for Block {}
+
+impl Block {
+    /// Its words.
+    pub fn words(&mut self) -> &mut [u32] {
+        // SAFETY: the run `lend_block` checked and marked, which the token
+        // refuses to anything else until `block_back` consumes this handle;
+        // the borrow is of the handle.
+        unsafe { core::slice::from_raw_parts_mut(self.at, self.words) }
+    }
+
+    /// Its first byte's physical address.
+    #[must_use]
+    pub fn phys(&self) -> u32 {
+        self.at as usize as u32
+    }
 }
 
 /// The OS's RAM, once (the RAM pool's flag: the two are never both out).
@@ -995,6 +1033,7 @@ pub fn take_os_ram() -> Option<OsRam> {
         lent: 0,
         frozen: false,
         kernel: (0, 0),
+        block: (0, 0),
     })
 }
 
@@ -1052,6 +1091,64 @@ impl OsRam {
         self.lent = self.lent.min(pages);
     }
 
+    /// Lends pages `p..p + n` until [`Self::block_back`] (one block at a
+    /// time): Game Mode's chain block, a run the kernel's allocator gave it
+    /// (os-build.md O4c-5). Refused by [`Self::page`] and [`Self::run`]
+    /// while out. `None` with a block out, past the end, inside the
+    /// kernel's own pages, or inside the shell's run unless it is frozen.
+    pub fn lend_block(&mut self, p: usize, n: usize) -> Option<Block> {
+        let end = p.checked_add(n)?;
+        let (ks, ke) = self.kernel;
+        if self.block.1 != 0
+            || n == 0
+            || end > OS_RAM_PAGES
+            || (p < self.lent && !self.frozen)
+            || (p < ke && ks < end)
+        {
+            return None;
+        }
+        self.block = (p, end);
+        Some(Block {
+            at: (OS_RAM_BASE + p * 4096) as *mut u32,
+            words: n * 1024,
+        })
+    }
+
+    /// The block back: its pages the token's to hand out again.
+    pub fn block_back(&mut self, b: Block) {
+        if b.phys() as usize == OS_RAM_BASE + self.block.0 * 4096 {
+            self.block = (0, 0);
+        }
+    }
+
+    /// The CPLD's shadow table ([`CPLD_TABLE`]) while the shell, its
+    /// holder (`take_cpld`), is frozen: Game Mode's kernel copies it into a
+    /// game's board page and the game's back (os-build.md O4c-5). `None`
+    /// unless frozen.
+    pub fn cpld_table(&mut self) -> Option<&mut [u32; CPLD_TABLE_WORDS]> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the shared table's 10 words in low RAM (identity-mapped);
+        // its holder is suspended in the call while frozen, and the borrow
+        // is of the token, so this is the only reference in use.
+        Some(unsafe { &mut *(CPLD_TABLE as *mut [u32; CPLD_TABLE_WORDS]) })
+    }
+
+    /// DMA channel `ch` lent from the shell while it is frozen (Game Mode's
+    /// game drives the audio's and the 2700G feed's channels the shell
+    /// holds). `None` unless frozen. The kernel halts and drops the handle
+    /// before it thaws the shell.
+    pub fn lend_dma(&mut self, ch: u32) -> Option<rp_hal_pxa27x::dma::Dma> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the channel's owner, the shell, is suspended in the call
+        // while frozen (its transfers stopped by its suspend), and the
+        // kernel drops this handle before the thaw.
+        unsafe { rp_hal_pxa27x::rt::lend_dma(ch) }
+    }
+
     /// Page `p` (counted from [`OS_RAM_BASE`]) for the kernel. `None` past
     /// the end, or inside the lent run unless it is frozen.
     pub fn page(&mut self, p: usize) -> Option<&mut [u32; 1024]> {
@@ -1064,14 +1161,20 @@ impl OsRam {
     pub fn run(&mut self, p: usize, n: usize) -> Option<&mut [u32]> {
         let end = p.checked_add(n)?;
         let (ks, ke) = self.kernel;
-        if n == 0 || end > OS_RAM_PAGES || (p < self.lent && !self.frozen) || (p < ke && ks < end) {
+        let (bs, be) = self.block;
+        if n == 0
+            || end > OS_RAM_PAGES
+            || (p < self.lent && !self.frozen)
+            || (p < ke && ks < end)
+            || (p < be && bs < end)
+        {
             return None;
         }
         // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
         // prefix, so a run starting past it is wholly outside it), or lent
         // and frozen (its owner suspended); not the kernel's own pages
-        // (checked above); the borrow is of the token, so
-        // this is the only reference the token has out.
+        // (checked above), nor the lent block; the borrow is of the
+        // token, so this is the only reference the token has out.
         Some(unsafe {
             core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)
         })

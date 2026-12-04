@@ -234,9 +234,14 @@ pub const BUDGETS: &[Budget] = &[
     // freely): G7a-2's second batch (the second thread, the clock
     // profiles, write-allocate sections, the profiler's drain and its
     // samples checked, six more refusals). 2,384 B measured + ~10%.
+    // Raised 2624 -> 3776 B on 2026-12-04 (a test image, ratcheted
+    // freely): O4c-5's checks under the runner's grants (the board page,
+    // every megabyte of a region sized by free memory, the run log, the
+    // bulk chain and a read of the 2700G's memory, the audio ring, seven
+    // more refusals). 3,428 B measured + ~10%.
     Budget {
         image: "rp-game-probe",
-        max_load: 2624,
+        max_load: 3776,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
@@ -721,10 +726,18 @@ pub const BUDGETS: &[Budget] = &[
     // (os-build.md O4c-6: the runner's modules reach it with a plain
     // branch); 1,117,380 B measured (+592 B). Found on the way: a field
     // with a non-zero start value moved the 5 KB loaded-image record from
-    // `.bss` into the file (kept zero: a flag, not an address).
+    // `.bss` into the file (kept zero: a flag, not an address). 1112 KiB
+    // on 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+    // O4c-5, the kernel's grants for the port runner: every window, the
+    // 2700G's sections, their clocks, the board page, the image area's
+    // tail and the large region sized by free memory, the shell's DMA
+    // channels lent, the bulk chain call (3.4 KB), the audio ring's calls
+    // (2 KB with the HAL's ring start at a physical address), the run log
+    // call (1 KB) and the HAL's safe lends (the kernel forbids `unsafe`);
+    // 1,137,768 B measured (+20.4 KB), all code, no one part over 3.4 KB.
     Budget {
         image: "rp-today",
-        max_load: 1092 * 1024,
+        max_load: 1112 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

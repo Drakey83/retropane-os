@@ -20,13 +20,14 @@ const L1_BUILD_PAGE: usize = OS_RAM_PAGES - 4;
 
 /// The kernel's own pages, lent for good under the OS RAM's top (or under
 /// the build-time table, if it stayed): a 4 KiB stack for the idle thread
-/// and each game thread, and the profiler's sample page (os-build.md O4b;
+/// and each game thread, the profiler's sample page, and the board page a
+/// game granted the CPLD is lent (O4c-5) (os-build.md O4b;
 /// the test kernel's G7a measured 275 of 1024 words never written on its
 /// deepest game stack, and every game's run logs the margin again). Above
 /// them, the frozen shell's table: a word a shell page, as many pages as
 /// the shell keeps needs (6 for 5,564 pages; a static sized for all of the
 /// OS's RAM was 59 KB of the image's RAM for good).
-pub(crate) const KERNEL_PAGES: usize = 2 + rp_hal_user::GAME_THREADS as usize;
+pub(crate) const KERNEL_PAGES: usize = 3 + rp_hal_user::GAME_THREADS as usize;
 
 /// Where the first-level table lives.
 enum L1 {

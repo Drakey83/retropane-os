@@ -34,12 +34,31 @@ pub const PROGRAMS: [(&str, [u8; 5]); 6] = [
 /// Classic's card file. Modern is the shell's own.
 pub const CLASSIC: (&str, [u8; 5]) = ("Classic", *b"DKCLS");
 
-/// The game ports ([`rp_app::system::GAMES`]' order), started in Game Mode
-/// (os-build.md O4b): the name, the card file's stem, and the large region
-/// the kernel maps for it (whole MiB, in sections). Half-Life's file is the
-/// G7a probe game until O4c builds the runner as a user program (the
-/// probe checks every grant and call a game has, and reports).
-pub const GAMES: [(&str, [u8; 5], u32); 1] = [("Half-Life", *b"GMHLF", 4 << 20)];
+/// A game port as Game Mode starts it (os-build.md O4b).
+#[derive(Clone, Copy, Debug)]
+pub struct GamePort {
+    /// Its name ([`rp_app::system::GAMES`]').
+    pub name: &'static str,
+    /// The card file's stem.
+    pub stem: [u8; 5],
+    /// The large region the kernel maps for it (whole MiB, in sections),
+    /// or 0 for as much as the memory free at its start allows
+    /// (`rp_kernel_os::LARGE_ALL`).
+    pub large: u32,
+    /// The device windows it is granted (`rp_hal_user::grants`).
+    pub grants: &'static [rp_hal_user::Device],
+}
+
+/// The game ports, in [`rp_app::system::GAMES`]' order. Half-Life's file
+/// is the G7a probe game until O4c-7 points the icon at the runner, started
+/// as the runner will be (its grants, its region sized by the memory free),
+/// so the probe checks every grant and call the runner has, and reports.
+pub const GAMES: [GamePort; 1] = [GamePort {
+    name: "Half-Life",
+    stem: *b"GMHLF",
+    large: 0,
+    grants: &rp_hal_user::grants::RUNNER,
+}];
 
 /// The program slot: the largest app's view and its zeroed RAM (the five
 /// measured 16-49 KB of file on 2026-11-14; the view is a little more).
@@ -162,9 +181,9 @@ mod tests {
         // name the same app.
         assert_eq!(PROGRAMS.len(), rp_app::system::APPS.len());
         assert_eq!(GAMES.len(), rp_app::system::GAMES.len());
-        for ((name, _, large), want) in GAMES.iter().zip(rp_app::system::GAMES) {
-            assert_eq!(*name, want);
-            assert!(large % (1 << 20) == 0 && *large > 0);
+        for (g, want) in GAMES.iter().zip(rp_app::system::GAMES) {
+            assert_eq!(g.name, want);
+            assert!(g.large.is_multiple_of(1 << 20));
         }
         for ((name, _), api) in PROGRAMS.iter().zip(rp_app::system::APPS) {
             assert_eq!(*name, api);
