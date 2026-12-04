@@ -234,7 +234,10 @@ def tile(z, x, y):
         p.parent.mkdir(parents=True, exist_ok=True)
         url = f'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
         req = urllib.request.Request(url, headers={'User-Agent': 'RetroPane-dev-maps'})
-        p.write_bytes(urllib.request.urlopen(req, timeout=20).read())
+        # Whole or not at all: the relay draws zooms side by side (R472).
+        t = p.with_name(p.name + f'.tmp{os.getpid()}')
+        t.write_bytes(urllib.request.urlopen(req, timeout=20).read())
+        os.replace(t, p)
     a = np.asarray(Image.open(p).convert('RGB'), dtype=np.float64)
     return a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
 

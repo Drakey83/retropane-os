@@ -3168,18 +3168,22 @@ while ($true) {{
                     }}
                 }}
                 if (-not (Test-Path $f)) {{ Refuse 404 'no map drawn'; continue }}
-                # The next zoom out drawn ahead (R472; the radar's 7 gets its 6 too, once a place: a program's map
-                # opens at 10 and its - key asks 9, then on to 6), no window, not
-                # waited on: the key then waits only for the link (asked
-                # whether the card has this one or not).
+                # Every zoom out to 6 drawn ahead at once (R472; the run
+                # today-0017 showed a zoom drawn ahead answers in 277 ms and
+                # one drawn only a step ahead in ~950 ms, the - key outrunning
+                # it), each in its own process, no window, not waited on: the
+                # key then waits only for the link. A marker a draw leaves for
+                # two minutes keeps a second ask from drawing it twice.
                 if (-not $canned -and $z -ge 7) {{
-                    $f2 = "$maps\cache\$($w[2])_$($w[3])_$($z - 1)_v2.rpml"
-                    if (-not (Test-Path $f2)) {{
+                    for ($z2 = $z - 1; $z2 -ge 6; $z2--) {{
+                        $f2 = "$maps\cache\$($w[2])_$($w[3])_$($z2)_v2.rpml"
+                        $m2 = "$f2.ahead"
+                        if ((Test-Path $f2) -or ((Test-Path $m2) -and ((Get-Date) - (Get-Item $m2).LastWriteTime).TotalSeconds -lt 120)) {{ continue }}
                         $si = New-Object Diagnostics.ProcessStartInfo 'python'
-                        $si.Arguments = "-I `"{drawer}`" `"$maps`" `"{font}`" `"$f2`" $($w[2]) $($w[3]) $($z - 1)"
+                        $si.Arguments = "-I `"{drawer}`" `"$maps`" `"{font}`" `"$f2`" $($w[2]) $($w[3]) $z2"
                         $si.UseShellExecute = $false
                         $si.CreateNoWindow = $true
-                        try {{ [void][Diagnostics.Process]::Start($si); "LAYERS $($w[2]) $($w[3]) $($z - 1) drawn ahead" }} catch {{ }}
+                        try {{ [void](New-Item -ItemType File -Force $m2); [void][Diagnostics.Process]::Start($si); "LAYERS $($w[2]) $($w[3]) $z2 drawn ahead" }} catch {{ }}
                     }}
                 }}
                 $b = [IO.File]::ReadAllBytes($f)
