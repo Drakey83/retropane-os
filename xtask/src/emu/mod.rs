@@ -151,6 +151,8 @@ mod apps;
 pub use apps::apps;
 mod game;
 pub use game::{game, game_xash};
+mod happy;
+pub use happy::happy;
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;

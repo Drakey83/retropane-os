@@ -1438,6 +1438,7 @@ dependencies = [
  "rp-app-classic",
  "rp-app-contacts",
  "rp-app-notes",
+ "rp-app-settings",
  "rp-app-tasks",
  "rp-crypto",
  "rp-display-cal",

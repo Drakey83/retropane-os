@@ -339,6 +339,9 @@ commands:
             RAM frozen and thawed; the probe's checks and the screen after.
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
+  emu-happy the OS's happy path (os-build.md O7): the OS build's card
+            started by the loader with no PC, the six apps, a wallpaper,
+            Classic, Half-Life in Game Mode and back, Modern again
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -515,6 +518,7 @@ fn main() -> ExitCode {
         | "emu"
         | "emu-apps"
         | "emu-game"
+        | "emu-happy"
         | "cc"
         | "emu-chello"
         | "xash-eval"
@@ -1052,6 +1056,7 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| xash_os())
             .and_then(|set| emu::game_xash(&workspace_root(), &set.files)),
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
+        "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
         "xash-modules" => xash_modules().map(|_| ()),

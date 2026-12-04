@@ -2518,13 +2518,17 @@ impl Shell {
             self.prog_anim = None;
             if self.desk_start || self.desk_home() {
                 // A desktop's motion or its press held (its icon menu).
-                if self.desk_tick() != Action::Nothing {
-                    return Action::Redraw;
+                let a = self.desk_tick();
+                if a != Action::Nothing {
+                    return a;
                 }
-            } else if self.screen == Screen::Program
-                && self.program_event(rp_app::Event::Tick) != Action::Nothing
-            {
-                return Action::Redraw;
+            } else if self.screen == Screen::Program {
+                // The program's answer itself: a change or a place asked
+                // on a step of its clock is the caller's to do.
+                let a = self.program_event(rp_app::Event::Tick);
+                if a != Action::Nothing {
+                    return a;
+                }
             }
         }
         if self.radar_step(now_ms) && self.anim.is_none() && self.notice.is_none() {
@@ -2723,7 +2727,7 @@ impl Shell {
                 Screen::Today if self.programs => return Action::OpenProgram(0),
                 Screen::Today => self.show_notice(not_yet("Calendar")),
                 Screen::Program => {
-                    self.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+                    return self.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
                 }
                 // Refresh (T4); the header's control goes back.
                 Screen::Weather => self.refresh(),
@@ -2747,7 +2751,7 @@ impl Shell {
                 | Screen::WeatherAbout => {}
                 Screen::Station => self.refresh(),
                 Screen::Program => {
-                    self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight));
+                    return self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight));
                 }
             },
             Target::Hero => self.open_weather(),
@@ -3619,7 +3623,12 @@ impl Shell {
         }
     }
 
-    /// Sends `e` to the open program and does what it answers.
+    /// Sends `e` to the open program and does what it answers. The answer
+    /// carries what the caller must do (a change of the system's settings
+    /// for the card, a place to open): never dropped (the soft keys did,
+    /// so Settings' Done never changed the wallpaper: emu-happy,
+    /// 2026-12-04).
+    #[must_use]
     fn program_event(&mut self, e: rp_app::Event) -> Action {
         let (fonts, look) = (self.program_fonts(), self.program_look());
         let reply = {

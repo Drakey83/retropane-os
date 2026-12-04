@@ -34,7 +34,7 @@ const NAME: &str = "game";
 /// The probe's place on Classic's default desktop (Half-Life, the eighth
 /// icon: four columns of 120 x 94 under the 36-pixel bar and the 222-pixel
 /// widget, `shell/core/src/desktop_tests.rs`).
-const HALF_LIFE: (u16, u16) = (3 * 120 + 60, 36 + 222 + 94 + 47);
+pub(super) const HALF_LIFE: (u16, u16) = (3 * 120 + 60, 36 + 222 + 94 + 47);
 /// Games run, one after the other (os-build.md O4c-6c: the second uses
 /// the swap file the shell kept and the card as the kernel started it
 /// again).
@@ -180,7 +180,7 @@ fn own_icon_files() -> Vec<(&'static str, std::path::PathBuf)> {
 /// guest's RAM (`rp_hal_x51v::devices::LOG_BASE`: a 16-byte header, its
 /// second word the bytes used): every line at once, where the card log
 /// holds a line back until its sector fills.
-fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
+pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     // `rp_hal_x51v::devices::LOG_BASE` and `LOG_SIZE` (target-only there).
     const LOG_BASE: usize = 0xA850_0000;
     const LOG_SIZE: usize = 64 * 1024;
@@ -211,7 +211,7 @@ fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
 }
 
 /// Pixels that differ below the top bar.
-fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
+pub(super) fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
     got.chunks(3)
         .zip(want.chunks(3))
         .enumerate()

@@ -537,6 +537,29 @@ far together").
   scripted: boot from the card, switch the look both ways, open each of
   the six apps, enter Half-Life, leave, the shell's screen and state the
   same), then a device kit for the owner with the five steps above.
+  *As built (2026-12-04): `cargo xtask emu-happy` passes.* The card is
+  `os-build`'s, file for file; the loader starts it with no PC (the
+  manifest checked, the countdown); then by the stylus: the six apps
+  from Start (each `program: ... read in`), Settings' Wallpaper, a tile,
+  Done (`wallpaper: p2`), Themes & desktop, Classic (`desktop: Classic
+  loaded`), Half-Life's icon into Game Mode and out (the desktop the
+  same pixel for pixel), Classic's Settings icon, Modern again. Every
+  step waits for the image's own log line; every screen is kept
+  (`target/emulator/apps-happy-*.ppm`). Settings is tapped where its PC
+  model drew each control (`Settings::spot`), so the taps follow the
+  layout. The game is the runner with the owner's `valve` when both are
+  on this PC, else the G7a probe stands in (said so). **Rule 0:** a
+  scripted UI walk (Android's UI Automator, WinAppDriver) finds controls
+  by name in a live accessibility tree the device must carry; ours asks
+  the same program on the PC where it draws, so the image carries
+  nothing for it, and checks each step by the image's own log line, not
+  by timing. **Found by its first runs (2026-12-04):** the screen's soft
+  keys dropped the program's answer, so Settings' Done never changed the
+  wallpaper on the X51v either; a step of a program's or desktop's clock
+  turned any answer into a redraw, and the image dropped the clock's
+  answers. Fixed as a class: the answer returned on every path,
+  `program_event` and `desk_event` `#[must_use]` (the compiler refuses a
+  dropped one), the image acts on the clock's, a guard test.
 
 ## The next device run is this one (the owner, 2026-12-04)
 

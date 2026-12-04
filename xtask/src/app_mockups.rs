@@ -770,7 +770,7 @@ fn calendar_synced(s: &mut rp_shell::Shell, view: View) {
 
 /// A context for driving a program before the shell hosts it (no store,
 /// no pictures: only for events that don't need them).
-fn mock_ctx() -> rp_app::Ctx<'static> {
+pub(crate) fn mock_ctx() -> rp_app::Ctx<'static> {
     let fonts: &'static rp_app::Fonts = Box::leak(Box::new(rp_app::Fonts {
         ui: &rp_today::fonts::UI,
         label: &rp_today::fonts::LABEL,

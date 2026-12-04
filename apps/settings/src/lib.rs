@@ -172,7 +172,7 @@ const OWN_MAX: usize = 16;
 
 /// What a tap can hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Hit {
+pub enum Hit {
     /// An applet row.
     Applet(u8),
     /// The find line.
@@ -301,6 +301,15 @@ impl Settings {
     #[must_use]
     pub const fn page(&self) -> Page {
         self.page
+    }
+
+    /// Where `h` was drawn last (on the screen, as the shell hosts the
+    /// app), if it was: the emulator's happy path (`cargo xtask
+    /// emu-happy`, os-build.md O7) taps its PC model's spots, so its taps
+    /// follow the layout as it is, never numbers copied from it.
+    #[must_use]
+    pub fn spot(&self, h: Hit) -> Option<Rect> {
+        self.hits.find(h)
     }
 
     fn go(&mut self, p: Page) {

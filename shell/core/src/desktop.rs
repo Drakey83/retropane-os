@@ -287,7 +287,9 @@ impl Shell {
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
-    /// One event to the desktop: its home's, or its Start menu's.
+    /// One event to the desktop: its home's, or its Start menu's. Its
+    /// answer is the caller's to do (as [`Shell::program_event`]'s).
+    #[must_use]
     fn desk_event(&mut self, e: rp_app::Event, start: bool) -> Action {
         let reply = self.desk_cx(|cx| {
             let mut d = self.desk.borrow_mut();

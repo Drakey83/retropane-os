@@ -3311,7 +3311,13 @@ mod image {
             }
             // Movement by itself (an entrance, a fling, a rebound) marks
             // what changed; it is drawn below, not counted as an answer.
-            shell.tick(now_ms as u32);
+            // What a program or desktop asked on its clock's step (a change
+            // for the card, a place to open) is acted on with the buttons'
+            // below, never dropped.
+            let tick_act = match shell.tick(now_ms as u32) {
+                a @ (Action::OpenProgram(_) | Action::Changed(_) | Action::Game(_)) => a,
+                _ => Action::Nothing,
+            };
 
             // Buttons, as Windows Mobile programs see them.
             // The scan acknowledges the controller and takes its activity
@@ -3543,8 +3549,14 @@ mod image {
             if matches!(ev, Pen::Up(..)) || raw.is_none() {
                 landed_ticks = None;
             }
-            // A program button's app, when the pen asked for nothing.
+            // A program button's app, when the pen asked for nothing; then
+            // what the clock's step asked.
             let act = if act == Action::Nothing { key_act } else { act };
+            let act = if act == Action::Nothing {
+                tick_act
+            } else {
+                act
+            };
             match act {
                 Action::BackToLoader => back = true,
                 Action::Calibrated(c) => {

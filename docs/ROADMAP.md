@@ -369,7 +369,7 @@ kit.
 - [ ] O4c. The runner's user build and its load from the card (G7b, G7c; its memory measured); `emu-xash` under the OS *(2026-12-04: O4c-1 to O4c-7 built; O4c-8: the OS card holds the runner as Half-Life's file and its OS-linked folder, `emu-game --xash` built; its run waits for the game's files, R488)*
 - [ ] O5. Each app its own process and the drivers into ADR-0016's hosts (after the happy path, on the same image)
 - [ ] O6. The mode manager's switch on the shell's real suspend and resume (G6's hosts, G9's fast tier): built with O4b *(2026-12-04: `run_game` drives `rp_mode::Manager`; proven by O7)*
-- [ ] O7. The happy path in the emulator, then the owner's kit
+- [ ] O7. The happy path in the emulator, then the owner's kit *(2026-12-04: `cargo xtask emu-happy` passes with the probe as Half-Life; with the runner it waits for the game's files, R488; found and fixed: Settings' Done never changed the wallpaper)*
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 

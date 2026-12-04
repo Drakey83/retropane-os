@@ -4788,6 +4788,69 @@ impl rp_app::Program for Plain {
     }
 }
 
+/// A program that asks the system's settings to change on its left soft
+/// key (as Settings' Done on Wallpaper) and on its clock's step.
+struct Changer(Option<rp_app::system::Change>);
+
+impl rp_app::Program for Changer {
+    fn title(&self) -> &'static str {
+        "Changer"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Done", "Cancel")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: 0x8040_4040,
+        });
+    }
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        use rp_app::system::{Change, Motion};
+        match e {
+            rp_app::Event::Key(rp_app::Key::SoftLeft) => {
+                self.0 = Some(Change::Motion(Motion::Calm));
+                rp_app::Reply::Redraw
+            }
+            rp_app::Event::PenUp { .. } => rp_app::Reply::Animate,
+            rp_app::Event::Tick => {
+                self.0 = Some(Change::Motion(Motion::None));
+                rp_app::Reply::Redraw
+            }
+            _ => rp_app::Reply::Nothing,
+        }
+    }
+    fn change(&mut self) -> Option<rp_app::system::Change> {
+        self.0.take()
+    }
+}
+
+/// A program's answer reaches the image whichever way it came: the
+/// screen's soft keys handed it nothing back, so Settings' Done never
+/// changed the wallpaper (found by `cargo xtask emu-happy`, 2026-12-04),
+/// and a step of its clock turned any answer into a plain redraw.
+#[test]
+fn a_change_asked_on_a_soft_key_or_a_clock_step_reaches_the_caller() {
+    use rp_app::system::{Change, Motion};
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Changer(None))));
+    drawn(&mut s);
+    assert_eq!(
+        tap(&mut s, SOFT_LEFT),
+        Action::Changed(Change::Motion(Motion::Calm))
+    );
+    drawn(&mut s);
+    tap(&mut s, Rect::new(20, 100, 200, 40));
+    let mut got = Action::Nothing;
+    for t in [10_000, 10_050, 10_100, 10_200] {
+        let a = s.tick(t);
+        if a != Action::Nothing && a != Action::Redraw {
+            got = a;
+        }
+    }
+    assert_eq!(got, Action::Changed(Change::Motion(Motion::None)));
+}
+
 #[test]
 fn an_app_runs_in_its_own_opaque_window() {
     use rp_weather::settings::Appearance;
