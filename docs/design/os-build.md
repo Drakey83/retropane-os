@@ -1,0 +1,138 @@
+# The OS build: everything as one RetroPane
+
+Part of the design area: [README.md](README.md). **Planned 2026-12-04**
+(the owner: "I want to work more at bringing everything we have worked on
+as a cohesive OS that actually works as a whole, not just the individual
+parts of it ... build out an OS build that packages everything we have so
+far together").
+
+## The happy path (the owner's words, the build's exit)
+
+1. Launch the OS onto the X51v **from the SD card** (no PC needed).
+2. Switch between the **Classic and Modern** looks.
+3. Open **all six apps**: Weather, Calendar, Contacts, Tasks, Notes,
+   Calculator.
+4. Tap the **Half-Life icon** in the OS: Game Mode starts and the game
+   launches cleanly.
+5. Close the game: the OS comes back **working, where it was**.
+
+## Where each piece stands (2026-12-04, read from the code and the docs)
+
+| Piece | Today | Gap to the happy path |
+|---|---|---|
+| Boot | Windows Mobile starts HaRET by hand, HaRET starts the loader (`retropane.bin` on the card); the loader **waits for the PC** to send an image over USB | the loader can't start the OS from the card by itself |
+| The shell (`rp-today`) | the Today screen, Start menu, Weather, settings, keyboard: a **bare test image** the PC sends | not a build of its own; not under the kernel (K2, [game-mode-build.md](game-mode-build.md)) |
+| Apps | Calendar, Contacts, Tasks, Notes, Calculator: PE programs (`xtask/src/userimg.rs`) the shell loads into its app slot from the card; Weather inside the shell | already one system; they travel in the kit, not in an OS build |
+| Classic / Modern | Modern built; **Classic designed, not built**: [classic-desktop.md](classic-desktop.md), the owner's votes C1-C10 waiting since 2026-11-30 | the votes, then the build |
+| Half-Life | Xash3D's runner as a **bare image** (`cargo xtask xash-kit`), its files from `rp-xash/` and `Ports/valve` on the card | not started from the OS |
+| Game Mode | G1-G5 on the X51v or the emulator, G6 protocol and G8 tier logic, G7a kernel side (the game as a checked user process: cache, DMA, iWMMXt, I-cache, clocks, profiler) | G7b-G7d (the runner as that process), the real hosts (K2), the return (G9) |
+
+## Rule 0: what others do, ours, and why it wins
+
+- **Windows Mobile** shipped the OS as one ROM image built by Platform
+  Builder, games as ordinary programs that took the screen through GAPI
+  and gave it back if they behaved; a game that died left the 2700G half
+  set. **Consoles** (PS3/PS4, Switch) suspend the system UI to a small
+  resident and give the game the machine, with the system's state kept
+  in RAM. **Linux handhelds** (Batocera, the Anbernic stocks) boot one
+  image from the card and launch an emulator as a separate process,
+  relaunching the frontend afterwards from scratch.
+- **The textbook first draft** would be to chain images: the shell saves
+  a file, the loader starts the game's bare image, the game's end
+  restarts the shell, which reads its file back. That is the Linux
+  handheld's relaunch, a cold start each way and a separate game image,
+  which the owner ruled out on 2026-11-15 (ports run in Game Mode, the
+  session returned, never a separate game image).
+- **Ours:** one OS build on the card: the kernel, the shell and the
+  game all as processes under `rp-kernel`. The trick that makes it
+  buildable now rather than after all of K2: **the shell becomes a
+  process the same way the game does.** G7 already plans every
+  privileged thing the runner does as a kernel grant (device windows
+  mapped in and taken back, DMA chains checked, cache calls, clocks by
+  profile). The shell's drivers are the same `rp-hal-pxa27x` code, so
+  **one user build of the HAL (G7b) serves both**, and Game Mode is then:
+  revoke the shell's grants, freeze it (G1, G2: compressed, ~3.7 MiB
+  measured), grant the devices to the game, run it; on its way out
+  (any way out: G6's one exit), take the grants back, thaw the shell,
+  give them back, and the shell re-sends its 2700G state (pictures,
+  atlases: the game owned that memory) and draws the screen it left.
+- **Why it wins:** a return in the time a thaw takes, not a cold boot
+  (the console's resident without its RAM cost, since the frozen shell is
+  compressed); a crash can't leave the chip half set (every grant taken
+  back, which WM never had); one kernel path for the shell and the game,
+  so every later port and every later OS service uses what this build
+  proves. The cost is that the shell must run as a user process before
+  the happy path works at all; the build order below keeps a working OS
+  at every step so nothing waits on the last one to be seen.
+
+## The build order (each step ends with something the owner can run)
+
+- **O1. The OS build, packaged.** `cargo xtask os-build` lays out
+  `target/os/` as the card wants it: `RetroPane/` with the loader, the
+  OS image, the app programs, the icon pack, the wallpaper, and
+  `rp-xash/` with the runner and its modules; a manifest with every
+  file's SHA-256 and size. `--stage` copies it to the card and checks
+  each file by `cargo xtask hash` (the card-copy rule, 2026-11-25).
+  First content: today's `rp-today` as the OS image.
+- **O2. The loader starts the OS from the card.** When the card holds
+  `RetroPane/os/os.bin` and its manifest, the loader shows a 3-second
+  countdown ("Starting RetroPane, press Record for the loader") and
+  starts it, checked against the manifest's hash first (a bad copy
+  never runs: it says so on screen and stays in the loader). The PC
+  path stays as it is. Emulator check: `emu-os` boots the card's OS
+  with no PC.
+- **O3. The Classic desktop and the switch** (R180), built once the owner
+  has voted C1-C10; emulator checks and `ui-preview` shots of both looks.
+- **O4. The HAL's user build (G7b), and the runner under the kernel
+  (G7c):** `rp-hal-pxa27x`'s privileged calls routed to G7a's system
+  calls; the runner and its modules loaded from the card into the large
+  region; `emu-xash` under the kernel; then G7d on the X51v (the frame
+  time against the bare image: R270; the owner's 45 fps floor holds).
+- **O5. The shell as a process (K2's first part):** `rp-today`'s user
+  build under `rp-kernel` with its grants (2700G, touch, keys, sound,
+  the cards, the dock's USB), the apps still loaded into its slot (each
+  app its own process is a later step, ADR-0009's). The OS image becomes
+  the kernel with the shell; O2 boots it.
+- **O6. The Half-Life icon and Game Mode for real (G6's real hosts, G9's
+  return):** the icon in the Start menu and on the Classic desktop when
+  `Ports/valve` is on a card; the mode manager's switch with the 5 s
+  watchdog; the shell's suspend (its 2700G memory given up) and resume
+  (re-sent, the screen it left drawn); Power held 3 s leaves the game
+  (R366).
+- **O7. The happy path proven:** in the emulator first (`emu-os`
+  scripted: boot from the card, switch the look both ways, open each of
+  the six apps, enter Half-Life, leave, the shell's screen and state the
+  same), then a device kit for the owner with the five steps above.
+
+## The next device run is this one (the owner, 2026-12-04)
+
+"A working os test run like this is the next test I actually want to
+run." So O1-O7 are proven in the emulator and the X51v sees them in one
+kit, the five steps above; no run of a piece on its own in between
+(Claude's call, the owner's delegation 2026-11-30, under his "fewer,
+bigger tests"). The one honest risk: G5 needed four runs to find three
+device-only faults, so the kit's first steps log each stage to the card
+(the loader's start, the kernel's, the shell's, Game Mode's way in and
+out) and a fault found there is fixed as a class and run again at once.
+
+## The plans this was checked against (rule 0 at each)
+
+| Doc | What it says | What it changes here |
+|---|---|---|
+| [DESIGN.md](../DESIGN.md) §10c | install stages: emulator, then **SD: a folder and a launcher on the card, WM kept in flash**, then flash | O1/O2 are stage 2 done properly: the folder is the OS build, the launcher is the loader's card start |
+| [memory-budget.md](../memory-budget.md) | the OS in 12 MiB, apps 52 MiB; **under the loader the kernel gets only the top 48 MiB** | the loader is left behind when the OS starts from the card, so the kernel takes **all 64 MiB** (O2); Half-Life's 23.9 MiB heap plus its modules (half-life-evaluation.md) do not fit in 48 MiB with a frozen shell beside them. O4 measures the kernel's free frames at the game's start in the emulator before the kit |
+| [game-mode.md](game-mode.md), [game-mode-b.md](game-mode-b.md) (approved 2026-11-23) | one kernel, two profiles; the fast tier (under 2 s each way, programs compressed in RAM); the desktop's pictures dropped and rebuilt; the screen never dark | O6 is design B's fast tier only; the full tier (G8's swap file) waits until a game needs it, since Half-Life fits beside a compressed shell |
+| [game-mode-build.md](game-mode-build.md) | G7: the runner's privileged needs as kernel grants; K2: nothing of the OS a process | the shell takes the same grants as the game (one HAL user build, O4 then O5): K2's first part done by G7's machinery, not a second design |
+| [ADR-0039](../adr/0039-big-programs-and-their-libraries.md) | the game as Game Mode's one program under the kernel, its modules placed at build time | O4 as written |
+| [ADR-0009](../adr/0009-pe-image-loading.md), [ADR-0016](../adr/0016-processes-and-ipc.md), apps v2 step 4 | each app a PE image; under the kernel each becomes its own process | the apps stay in the shell's slot for this build (they work there today, and this run is about the whole working); each app its own process is the step after, with its crash isolation (the app API is already events in and draw commands out, so it carries over IPC unchanged) |
+| [classic-desktop.md](classic-desktop.md) (R180) | C1: one `Desktop` the shell holds, apps never told, each desktop its own program | O3 builds it once the owner votes |
+| [principles.md](principles.md) P4 | start from a snapshot | the shell's way back from a game shows its last frame at once (kept compressed with it), then rebuilds the 2700G's pictures behind it, as design B says |
+| [ADR-0017](../adr/0017-securing-the-development-loader.md) | the loader's guard; its dev-only exposures never ship | the card start checks the OS build's hashes before running anything, and the PC path stays a development path |
+
+## What waits on the owner
+
+- **C1-C10** of [classic-desktop.md](classic-desktop.md) (the look: his
+  to rule); O3 waits on them, nothing else does.
+- Device runs (each with steps first and his "ready").
+
+Everything else is Claude's call (the owner's delegation 2026-11-30).

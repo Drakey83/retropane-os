@@ -1,8 +1,9 @@
 # The Classic desktop and the Modern / Classic switch (R180)
 
-Part of the design area: [README.md](README.md). **A design for the
-owner's votes (2026-11-30); nothing is built** except the mock-ups'
-tools (the end of this page). Questions C1-C10 are at the end.
+Part of the design area: [README.md](README.md). **Voted by the owner
+2026-12-04: C1-C10 all as recommended** ("Take all"), for the OS build
+([os-build.md](os-build.md) step O3); nothing is built yet except the
+mock-ups' tools (the end of this page). The questions are at the end.
 
 The owner, 2026-11-01: "you haven't designed the classic view or the frame
 work behind being able to switch between retro and classic. classic should
@@ -225,7 +226,7 @@ owner (or any user) can pick per device.
 - `xtask/src/classic_mockups.rs` (15 screens) and
   `tools/mockups/classic_sheet.py` (the sheet).
 
-## Questions for the owner
+## Questions for the owner (all ten taken as recommended, 2026-12-04)
 
 1. **C1, the framework:** F-D (one `Desktop` the shell holds, apps never
    told, skins as data) with each desktop its own program?
