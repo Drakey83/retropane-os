@@ -250,39 +250,33 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what is new since run today-0013 (2026-12-03) or still open (the
+Only what is new since run today-0014 (2026-12-03) or still open (the
 owner, 2026-11-24: never retest what passed unless a change could have
 broken it). Taking the X51v out of the cradle is fine: the PC link comes
 back when it is docked again.
 
- 1. Today: wait until the forecast is in (the big card shows today's
-    weather), then tap the big card and watch. Does the page now slide
-    down slowly into its place WHILE the window grows out of the card,
-    as one smooth motion that ends when the window is whole, with the
-    background and the tabs along the bottom staying still? No stop, no
-    flash or jump at the start or the end? Open it two or three times.
-    (R470, your ask of 2026-12-03, new)
- 2. Weather's top: tap the small down arrow beside your place's name
-    (Perryville Loop Station). Does the list of places drop down so you
-    can pick another? Pick one, then the arrow again and pick yours
-    back. (your step 2 of run today-0013: the arrow no longer opened it;
-    fixed, new)
- 3. Notes: drag the home list up and down with the stylus for about 20
-    seconds, slowly and fast, and flick it. Do any notes vanish, at the
-    top, the bottom or the sides? Say which and when if so. (R471: the
-    run also checks the screen itself as you drag, new)
- 4. Contacts: open Ada Kit's card, then her map page. About how many
-    seconds until the map shows? Then the map's minus key (zoom out):
-    about how long for the wider map? (R472: was 5.6 s, should be about
-    2 now, new)
- 5. Back to the loader from the Start menu. Done.
+ 1. Notes: drag the home list up and down with the stylus, slowly and
+    fast, flick it, and let it stop in different places. Does every note
+    stay? A note running past the search box at the top or the tabs at
+    the bottom should show the part of it that is not under them, cut
+    at that edge, whether the list is moving or stopped. (R471: the cause
+    was the list hiding cut notes when it stopped; fixed, new)
+ 2. The same in Contacts' people, Tasks' list and Calendar's Agenda (the
+    change is in every list): drag, let it stop part way. Does the row
+    cut by the top or bottom edge show its part, nothing vanishing?
+    (R471, every list, new)
+ 3. Contacts: open Alan Kit (the work one), Edit, tap the address field
+    and type  golden gate bridge , pick the first suggestion, then Save.
+    Open his map page: about how many seconds until the map shows? Then
+    the map's minus key: about how long for the wider map? (R472: a new
+    place, so the PC draws it; today-0014's map of Ada came from the
+    card, new)
+ 4. Back to the loader from the Start menu. Done.
 
-After the run Claude reads the card log for: the opening's lines (\"open
-1: Reveal, the page gliding\", \"Reveal done: n commits in ms\" and each
-refresh's trace), the 3D list check (\"3d check:\" lines and its total:
-any tile unlike the CPU's reference names the fault for R471 and R419),
-the map's RPNET ADDR and LAYERS times (and the relay's \"drawn ahead\"
-line), the frames' times (look-judge) and the sound line (level 22).
+After the run Claude reads the card log for: the 3D list check (\"3d
+check:\" lines and its total), the map's RPNET ADDR and LAYERS times and
+the relay's \"drawn ahead\" line, the frames' times (look-judge) and the
+sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
