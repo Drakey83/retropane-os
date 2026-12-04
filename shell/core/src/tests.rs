@@ -2388,6 +2388,55 @@ fn an_alert_in_force_shows_in_the_header_and_opens_in_full() {
     assert_eq!(s.screen(), Screen::Weather);
 }
 
+/// A long warning's words scroll by stylus and D-pad (R475, the owner
+/// 2026-12-03: every screen by D-pad and stylus; the alert's end was cut
+/// off at the card's foot).
+#[test]
+fn a_long_alert_scrolls_to_its_last_words() {
+    let mut s = weather(0);
+    let words = "Heavy snow and blowing snow are expected over the passes. ".repeat(25);
+    let json = format!(
+        r#"{{"type": "FeatureCollection", "features": [{{"properties": {{
+          "ends": "2026-11-02T11:00:00-07:00", "severity": "Severe",
+          "event": "Winter Storm Warning",
+          "headline": "Winter Storm Warning issued November 1 by NWS Seattle WA",
+          "description": "{words}THE LAST WORDS."}}}}]}}"#
+    );
+    s.set_alerts_from_nws(json.as_bytes());
+    let chip = s.alert_rect();
+    tap(&mut s, chip);
+    assert_eq!(s.screen(), Screen::Alert);
+    let last = |s: &mut Shell| {
+        let f = drawn(s);
+        texts(&f).iter().any(|t| t.ends_with(b"WORDS."))
+    };
+    assert!(!last(&mut s), "the end below the card at first");
+    // The D-pad scrolls it down to the end.
+    for _ in 0..20 {
+        s.input(Input::Key(Key::Down));
+    }
+    assert!(last(&mut s), "the D-pad reached the last words");
+    // The stylus drags it back to the top: the headline in sight again.
+    for _ in 0..6 {
+        s.input(Input::PenDown { x: 200, y: 140 });
+        for y in (150..=540).step_by(30) {
+            s.input(Input::PenMove { x: 200, y });
+        }
+        s.input(Input::PenUp { x: 200, y: 540 });
+        for t in 0..200 {
+            s.tick(10_000 + t * 16);
+        }
+    }
+    let f = drawn(&mut s);
+    assert!(
+        texts(&f)
+            .iter()
+            .any(|t| t.starts_with(b"Winter Storm Warning issued")),
+        "dragged back to the headline"
+    );
+    assert!(!last(&mut s));
+}
+
 /// A Tempest answer: the station's place and its reading now.
 const STATION_JSON: &[u8] = br#"{"latitude": 37.7, "longitude": -89.86,
   "location_name": "Perryville Loop Station",

@@ -730,6 +730,9 @@ const FORECAST_TOP: u16 = 306;
 const FORECAST_H: u16 = 74;
 const FORECAST_W: u16 = 83;
 const FORECAST_STEP: u16 = 91;
+/// The alert's words' window on its card (under its name and times, over
+/// the line of how many more).
+const ALERT_BOX: Rect = Rect::new(12, 112, 456, 448);
 /// Today's day tiles (tomorrow and the four after it).
 const DAY_TILES: u8 = 5;
 
@@ -1143,6 +1146,9 @@ pub struct Shell {
     offline_told: bool,
     /// The hour Hourly's card shows.
     hour_pick: u8,
+    /// The alert's words (R475: a long warning scrolls by stylus and
+    /// D-pad; its end was cut off).
+    alert_scroll: motion::Scroll,
     /// The header's place menu is open.
     place_menu: bool,
     /// The Weather band's menu (its three dots) is open.
@@ -1410,6 +1416,7 @@ macro_rules! shell_start {
             prog_turn: false,
             offline_told: false,
             hour_pick: 0,
+            alert_scroll: motion::Scroll::new(0),
             place_menu: false,
             weather_menu: false,
             alerts: @each rp_weather::alerts::Alert::NONE,
@@ -1546,7 +1553,10 @@ impl Shell {
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.scroll.moving() || self.opening_app()
+        self.anim.is_some()
+            || self.scroll.moving()
+            || (self.screen == Screen::Alert && self.alert_scroll.moving())
+            || self.opening_app()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -1951,33 +1961,64 @@ impl Shell {
             .push(b"  UNTIL ")
             .push(until.as_bytes());
         f.text(r.x + 16, r.y + 58, label, DIM, meta.as_bytes());
-        let mut y = r.y + 92;
-        for (text, font, color) in [
-            (a.headline.as_bytes(), ui, TEXT),
-            (a.text.as_bytes(), ui, DIM),
-        ] {
-            let mut rest = text;
-            while !rest.is_empty() && y + 8 < r.y + r.h {
-                // Words to the line's width.
-                let mut end = rest.len();
-                while font.width(&rest[..end]) > r.w - 32 {
-                    end = rest[..end]
-                        .iter()
-                        .rposition(|&b| b == b' ')
-                        .unwrap_or(end - 1);
-                }
-                f.text(r.x + 16, y, font, color, &rest[..end]);
-                rest = rest[end..].strip_prefix(b" ").unwrap_or(&rest[end..]);
-                y += 26;
-            }
-            y += 12;
-        }
+        // The headline and the words, all of them, in a window the stylus
+        // drags and the D-pad scrolls (R475, the owner 2026-12-03: every
+        // screen by D-pad and stylus; a long warning's end was cut off).
+        f.push(Cmd::Clip { r: ALERT_BOX });
+        let top = i32::from(ALERT_BOX.y) + 26 - self.alert_scroll.offset();
+        self.alert_words(Some(f), top);
+        f.push(Cmd::Clip {
+            r: Rect::new(0, 0, W, H),
+        });
         if self.n_alerts > 1 {
             let more = Line::new()
                 .num(i32::from(self.n_alerts - 1))
                 .push(b" more in force");
             f.text(r.x + 16, r.y + r.h - 12, label, DIM, more.as_bytes());
         }
+    }
+
+    /// The alert's headline and words from `top` (the first line's
+    /// baseline), each line to the card's width, drawn into `f` where they
+    /// show in [`ALERT_BOX`]; returns how tall they are.
+    fn alert_words(&self, mut f: Option<&mut Frame>, top: i32) -> i32 {
+        let Some(a) = self.alerts.first().filter(|_| self.n_alerts > 0) else {
+            return 0;
+        };
+        let ui = self.fonts.ui;
+        let mut y = top;
+        for (text, color) in [(a.headline.as_bytes(), TEXT), (a.text.as_bytes(), DIM)] {
+            let mut rest = text;
+            while !rest.is_empty() {
+                // Words to the line's width.
+                let mut end = rest.len();
+                while ui.width(&rest[..end]) > ALERT_BOX.w - 32 {
+                    end = rest[..end]
+                        .iter()
+                        .rposition(|&b| b == b' ')
+                        .unwrap_or(end - 1);
+                }
+                let (lo, hi) = (
+                    i32::from(ALERT_BOX.y),
+                    i32::from(ALERT_BOX.y) + i32::from(ALERT_BOX.h),
+                );
+                if let Some(f) = f.as_deref_mut()
+                    && y + 8 > lo
+                    && y - 22 < hi
+                {
+                    f.text(ALERT_BOX.x + 16, y as u16, ui, color, &rest[..end]);
+                }
+                rest = rest[end..].strip_prefix(b" ").unwrap_or(&rest[end..]);
+                y += 26;
+            }
+            y += 12;
+        }
+        y - top
+    }
+
+    /// How far the alert's words scroll (their height past the window).
+    fn alert_max(&self) -> u16 {
+        (self.alert_words(None, 0) + 8 - i32::from(ALERT_BOX.h)).clamp(0, 30_000) as u16
     }
 
     /// The app's name in the title bar.
@@ -2424,6 +2465,10 @@ impl Shell {
         if self.sky_step(now_ms) && self.notice.is_none() {
             return Action::Redraw;
         }
+        if self.screen == Screen::Alert && self.alert_scroll.step(now_ms) {
+            self.dirty(ALERT_BOX);
+            return Action::Redraw;
+        }
         if self.screen == Screen::Weather && self.scroll.step(now_ms) {
             self.page_moved();
             if self.anim.is_none() && self.notice.is_none() {
@@ -2845,6 +2890,18 @@ impl Shell {
         }
         match self.gesture {
             Gesture::None => {}
+            // The alert's words: up and down only.
+            Gesture::Pending { x0, y0 } if self.screen == Screen::Alert => {
+                let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
+                if dy.abs() >= SLOP && dy.abs() >= dx.abs() {
+                    self.gesture = Gesture::Scroll;
+                    self.set_pressed(None);
+                    self.scroll_to_pen(y);
+                } else if dx.abs() >= SLOP {
+                    self.gesture = Gesture::None;
+                    self.alert_scroll.release(self.now);
+                }
+            }
             Gesture::Pending { x0, y0 } => {
                 let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
                 if dy.abs() >= SLOP && dy.abs() >= dx.abs() && self.tab == weather_app::RADAR {
@@ -2876,6 +2933,14 @@ impl Shell {
 
     /// The list follows the pen to `y`.
     fn scroll_to_pen(&mut self, y: u16) {
+        if self.screen == Screen::Alert {
+            let before = self.alert_scroll.offset();
+            self.alert_scroll.drag(y, self.now);
+            if self.alert_scroll.offset() != before {
+                self.dirty(ALERT_BOX);
+            }
+            return;
+        }
         let before = self.scroll.offset();
         self.scroll.drag(y, self.now);
         if self.scroll.offset() != before {
@@ -2892,6 +2957,19 @@ impl Shell {
             self.pen_move(x, y);
         }
         let g = core::mem::replace(&mut self.gesture, Gesture::None);
+        if self.screen == Screen::Alert {
+            return match g {
+                Gesture::Scroll => {
+                    self.alert_scroll.release(self.now);
+                    Some(Action::Redraw)
+                }
+                Gesture::Pending { .. } => {
+                    self.alert_scroll.release(self.now);
+                    None
+                }
+                _ => None,
+            };
+        }
         match g {
             Gesture::Scroll => {
                 // T4: let go pulled past the top's rebound: refresh.
@@ -3844,6 +3922,15 @@ impl Shell {
                     } else {
                         Gesture::Pending { x0: x, y0: y }
                     };
+                } else if self.screen == Screen::Alert && ALERT_BOX.contains_point(x, y) {
+                    // The alert's words the same way (R475).
+                    let moving = self.alert_scroll.moving();
+                    self.alert_scroll.press(y, self.now);
+                    self.gesture = if moving {
+                        Gesture::Scroll
+                    } else {
+                        Gesture::Pending { x0: x, y0: y }
+                    };
                 }
                 let t = self.hit(x, y);
                 if t.is_none() && self.menu_open && !self.menu_rect().contains_point(x, y) {
@@ -3942,6 +4029,18 @@ impl Shell {
                 self.set_tab(t);
                 if self.focus.is_some() {
                     self.set_focus(Some(Target::Tab(self.tab)));
+                }
+                Action::Nothing
+            }
+            // The alert's words by three lines (R475).
+            Input::Key(k @ (Key::Up | Key::Down))
+                if self.screen == Screen::Alert && self.alert_scroll.max() > 0 =>
+            {
+                let before = self.alert_scroll.offset();
+                self.alert_scroll
+                    .set(before + if k == Key::Up { -78 } else { 78 });
+                if self.alert_scroll.offset() != before {
+                    self.dirty(ALERT_BOX);
                 }
                 Action::Nothing
             }

@@ -267,6 +267,9 @@ impl Shell {
         self.anim = None;
         self.removing = false;
         self.gesture = super::Gesture::None;
+        if s == Screen::Alert {
+            self.alert_scroll = super::motion::Scroll::new(self.alert_max());
+        }
         if self.has_keyboard() {
             self.forget_typed();
             self.kb = keyboard::Keyboard::default();

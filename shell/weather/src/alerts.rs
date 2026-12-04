@@ -9,28 +9,39 @@
 use super::json::Json;
 use super::{Name, fold_into};
 
-/// Longer text kept by value (a headline, an alert's description).
+/// Longer text kept by value, up to `N` bytes (a headline, an alert's
+/// description).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Long {
-    buf: [u8; 600],
+pub struct Long<const N: usize> {
+    buf: [u8; N],
     n: u16,
 }
 
-impl Long {
+/// An alert's headline (the service's one line: NWS's run ~120 bytes).
+pub const HEADLINE_MAX: usize = 300;
+/// An alert's description: NWS's run 500 to ~2,000 bytes (WHAT, WHERE,
+/// WHEN, IMPACTS, the precautions). It was cut at 600 while the card could
+/// show no more; the card scrolls now (R475), so the words are kept whole
+/// up to this (3 alerts: ~8 KB of the shell's state, filled in place).
+pub const TEXT_MAX: usize = 2400;
+
+impl<const N: usize> Long<N> {
     /// Empty.
-    pub const EMPTY: Self = Self {
-        buf: [0; 600],
-        n: 0,
-    };
+    pub const EMPTY: Self = Self { buf: [0; N], n: 0 };
 
     /// A source's text folded to printable ASCII ([`Name::from_text`]'s
     /// rules: escapes and Latin letters folded, control bytes dropped,
-    /// line breaks a space), cut at 600 bytes.
+    /// line breaks a space), cut at `N` bytes.
     #[must_use]
     pub fn from_text(raw: &[u8]) -> Self {
         let mut out = Self::EMPTY;
-        out.n = fold_into(raw, &mut out.buf) as u16;
+        out.set_text(raw);
         out
+    }
+
+    /// [`Self::from_text`] in place (no copy of `N` bytes on the stack).
+    pub fn set_text(&mut self, raw: &[u8]) {
+        self.n = fold_into(raw, &mut self.buf) as u16;
     }
 
     /// The text.
@@ -40,7 +51,7 @@ impl Long {
     }
 }
 
-impl core::fmt::Debug for Long {
+impl<const N: usize> core::fmt::Debug for Long<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -71,13 +82,13 @@ pub struct Alert {
     /// Its name ("Winter Weather Advisory").
     pub event: Name,
     /// The service's one-line headline.
-    pub headline: Long,
+    pub headline: Long<HEADLINE_MAX>,
     /// How severe.
     pub severity: Severity,
     /// Until when (the service's local ISO time, `ends` else `expires`).
     pub until: Name,
     /// What it says (the description, cut).
-    pub text: Long,
+    pub text: Long<TEXT_MAX>,
 }
 
 impl Alert {
@@ -107,7 +118,10 @@ pub fn from_nws(json: &[u8], out: &mut [Alert; ALERTS_MAX]) -> usize {
             if n >= ALERTS_MAX {
                 return;
             }
-            let mut a = Alert::NONE;
+            // Filled in place (an alert is ~2.7 KB: never a copy on the
+            // stack), kept only if it has a name.
+            let a = &mut out[n];
+            *a = Alert::NONE;
             let (mut ends, mut expires) = (Name::EMPTY, Name::EMPTY);
             let _ = v.object(|k, v| {
                 if k != b"properties" {
@@ -115,8 +129,8 @@ pub fn from_nws(json: &[u8], out: &mut [Alert; ALERTS_MAX]) -> usize {
                 }
                 let _ = v.object(|k, v| match k {
                     b"event" => a.event = v.string().map_or(Name::EMPTY, Name::from_text),
-                    b"headline" => a.headline = v.string().map_or(Long::EMPTY, Long::from_text),
-                    b"description" => a.text = v.string().map_or(Long::EMPTY, Long::from_text),
+                    b"headline" => a.headline.set_text(v.string().unwrap_or(b"")),
+                    b"description" => a.text.set_text(v.string().unwrap_or(b"")),
                     b"severity" => {
                         a.severity = match v.string() {
                             Some(b"Minor") => Severity::Minor,
@@ -133,7 +147,6 @@ pub fn from_nws(json: &[u8], out: &mut [Alert; ALERTS_MAX]) -> usize {
             });
             a.until = if ends.is_empty() { expires } else { ends };
             if !a.event.is_empty() {
-                out[n] = a;
                 n += 1;
             }
         });
