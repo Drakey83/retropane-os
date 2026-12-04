@@ -250,43 +250,55 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what is new since run today-0015 (2026-12-03) or still open (the
+Only what is new since run today-0016 (2026-12-03) or still open (the
 owner, 2026-11-24: never retest what passed unless a change could have
 broken it). Taking the X51v out of the cradle is fine: the PC link comes
 back when it is docked again.
 
- 1. Contacts' edit form scrolls with the stylus (R474, new):
-    a. Start menu > Contacts.
-    b. Tap  Alan Kit  in the list (either one: there are two).
-    c. His card opens. Press the right softkey,  Edit .
-    d. The Edit contact form opens with First name at the top. Put the
-       stylus on the form and drag it up, then down, then flick it. Does
-       the form follow the stylus and glide, like the other lists, with
-       the rows at the edges cut, nothing vanishing?
- 2. The map of a place no cache holds (R472, new), carrying on from
-    step 1 on Alan Kit's Edit contact form:
-    a. Drag the form up until you see the row  STREET  (it says
-       \"Start typing an address\"). Tap that row: the keyboard opens.
-    b. Type  golden gate bridge  . A list of places drops down under the
-       row. Tap the first one (Golden Gate Bridge, San Francisco).
-    c. Press the right softkey,  Done . His card shows again.
-    d. On his card, tap the  Map  key (the second of the four keys:
-       E-mail, Map, Copy, To PC). Count roughly: how many seconds until
-       the map shows?
-    e. On the map, tap the minus key (the lower of the two round keys at
-       the map's right edge). How many seconds until the wider map
-       shows?
-    f. Press the left softkey,  Back , twice.
- 3. Notes: drag the home list up and down and let it stop a few times.
-    Any thin strip of a note left behind where a note was, or anything
-    else odd? (R471: the last run's screen check found a few left-over
-    strips; fixed, new)
- 4. Back to the loader from the Start menu. Done.
+ 1. Today's five days (new): on the Today screen, tap  FRI  (the first
+    of the five small day cards under the big weather card). Does
+    Weather open on its  10 Day  page? Press  Back  (left softkey).
+    Then press the D-pad down until the glow is on the big weather card,
+    down once more: is the glow on the middle day card? Left and right
+    walk the five; the centre button opens 10 Day too. Back again.
+ 2. Contacts' card scrolls with the stylus (new):
+    a. Start menu > Contacts. Tap  Ada Lovelace .
+    b. Her card opens: the keys E-mail, Map, Copy, To PC, and her lines
+       under them (phones, e-mails, the address...). Put the stylus on
+       the lines and drag up, then down, then flick. Do they follow the
+       stylus and glide, cut at the edges, down to her NOTE line at the
+       very end?
+    c. Press the D-pad down a few times: does the glow walk line by line,
+       the list moving to keep it in sight?
+    d. Press  Back  (left softkey) twice, back to Today.
+ 3. A faster map, and two more steps out (new):
+    a. Start menu > Contacts. Tap  Alan Kit  (either one).
+    b. Press  Edit  (right softkey). Drag the form up to the  STREET
+       row and tap it; the keyboard opens.
+    c. Type  space needle  . Tap the first place in the list that drops
+       down (Space Needle, Seattle). Press  Done  (right softkey).
+    d. On his card tap  Map . Roughly how many seconds until the map
+       shows? (The last run: 2-3 seconds.)
+    e. Tap the minus key (the lower round key at the map's right edge)
+       four times, waiting for each map. Each step should show twice as
+       much land, the last the whole region round Seattle. Roughly how
+       many seconds each? Does the minus key stop after four?
+    f. Press  Back  (left softkey) twice.
+ 4. Calendar's time zones scroll with the stylus (new):
+    a. Start menu > Calendar. Press the right softkey  Menu  and tap
+        Calendars  (or however you reach the list of calendars).
+    b. Tap the  Time zone  row under the calendars.
+    c. The list of zones opens. Drag it up and down and flick it. Does
+       it follow the stylus and glide? Press the D-pad down several
+       times: does the glow walk row by row with the list following?
+    d. Press  Back  (left softkey) twice, then Home.
+ 5. Back to the loader from the Start menu. Done.
 
-After the run Claude reads the card log for: the 3D list check (\"3d
-check:\" total, which should read 0 unlike the reference), the map's
-RPNET ADDR and LAYERS times and the relay's \"drawn ahead\" line, the
-frames' times (look-judge) and the sound line (level 22).
+After the run Claude reads the card log for: the screen check (\"3d
+check:\" total, which should read 0 now that the check counts Contacts'
+letter strip), the map's RPNET LAYERS times (the link's cap lifted: each
+zoom should arrive in well under a second once drawn), the frames' times
+(look-judge) and the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
