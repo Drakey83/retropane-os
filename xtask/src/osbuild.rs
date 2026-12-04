@@ -225,8 +225,20 @@ pub fn check(root: &Path, card: &Path) -> Result<(), String> {
             Ok(_) => {}
         }
     }
+    let boot = boot_files(&root.join("target/sdkit"), card, &crate::usb::KIT_FILES);
+    if !boot.is_empty() {
+        bad.extend(boot);
+        bad.push(
+            "the boot files are read only on the card: `cargo xtask install` writes them through the X51v's loader (USB, the loader up)"
+                .into(),
+        );
+    }
     if bad.is_empty() {
-        eprintln!("    the card matches the OS build: {} files", entries.len());
+        eprintln!(
+            "    the card matches the OS build: {} files, and the boot files ({}) are this build's",
+            entries.len(),
+            crate::usb::KIT_FILES.len()
+        );
         Ok(())
     } else {
         Err(format!(
@@ -289,6 +301,28 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
     check(root, card)
 }
 
+/// The card's boot files (HaRET, its script, the loader and the drive's
+/// icons) unlike the SD kit's in `kit`, one line each. The OS starts from
+/// the card only through a loader that knows it (O2), and a stage can't
+/// write them (read only and system on the card): 2026-12-04's stage said
+/// "the card matches" over a loader older than O2, which would have waited
+/// for the PC instead of starting the OS.
+fn boot_files(kit: &Path, card: &Path, files: &[(&str, &str)]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|(local, name)| {
+            let Ok(want) = std::fs::read(kit.join(local)) else {
+                return Some(format!("no SD kit file {local}: run `cargo xtask sdkit`"));
+            };
+            match std::fs::read(card.join(name)) {
+                Err(_) => Some(format!("missing boot file: {name}")),
+                Ok(b) if b != want => Some(format!("boot file not this build's: {name}")),
+                Ok(_) => None,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +376,39 @@ mod tests {
             parse(&format!("{good}{h} 3 a/b c\n")).unwrap()[3].path,
             "a/b c"
         );
+    }
+
+    #[test]
+    fn a_boot_file_unlike_the_kit_s_is_named_and_a_matching_card_passes() {
+        let at = std::env::temp_dir().join(format!("rp-osbuild-boot-{}", std::process::id()));
+        let (kit, card) = (at.join("kit"), at.join("card"));
+        std::fs::create_dir_all(kit.join("loader")).unwrap();
+        std::fs::create_dir_all(&card).unwrap();
+        let files = [
+            ("loader/retropane.bin", "retropane.bin"),
+            ("haret.exe", "haret.exe"),
+        ];
+        std::fs::write(kit.join("loader/retropane.bin"), b"new loader").unwrap();
+        std::fs::write(kit.join("haret.exe"), b"haret").unwrap();
+        std::fs::write(card.join("haret.exe"), b"haret").unwrap();
+        // Missing, then older, then this build's.
+        assert_eq!(
+            boot_files(&kit, &card, &files),
+            ["missing boot file: retropane.bin"]
+        );
+        std::fs::write(card.join("retropane.bin"), b"old loader").unwrap();
+        assert_eq!(
+            boot_files(&kit, &card, &files),
+            ["boot file not this build's: retropane.bin"]
+        );
+        std::fs::write(card.join("retropane.bin"), b"new loader").unwrap();
+        assert!(boot_files(&kit, &card, &files).is_empty());
+        // A kit without the file is said, never passed.
+        std::fs::remove_file(kit.join("haret.exe")).unwrap();
+        assert_eq!(
+            boot_files(&kit, &card, &files),
+            ["no SD kit file haret.exe: run `cargo xtask sdkit`"]
+        );
+        let _ = std::fs::remove_dir_all(&at);
     }
 }

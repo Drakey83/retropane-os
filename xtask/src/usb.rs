@@ -1719,7 +1719,7 @@ fn run_refinding(script: &str) -> Result<String, String> {
 /// the card). The loader is what HaRET starts (the kit's loader folder);
 /// the icon pair is the card's drive icon on the PC; `device.ico` the
 /// Axim's own (the CF card gets it too).
-const KIT_FILES: [(&str, &str); 7] = [
+pub(crate) const KIT_FILES: [(&str, &str); 7] = [
     ("loader/retropane.bin", "retropane.bin"),
     ("loader/startup.txt", "startup.txt"),
     ("default.txt", "default.txt"),

@@ -90,6 +90,13 @@ far together").
   runner each module's XXH32 (ADR-0039), the shell each program's PE
   layout; so a stale or damaged copy is refused on the device, said on
   its screen, never run.
+  *The boot files too (2026-12-04):* the first stage said "the card
+  matches" over a loader older than O2, which would have waited for the
+  PC instead of counting down to the OS. `--stage` and `--check` now
+  build the SD kit fresh and compare the card's boot files (HaRET, its
+  script, the loader, the drive's icons) with it, failing with the way
+  to fix it: they are read only and system on the card, so
+  `cargo xtask install` writes them through the X51v's loader.
 - *O1 built 2026-12-04 (`xtask/src/osbuild.rs`): `target/os/card/`, 43
   files; the manifest's lines are checked as the loader will read them
   (a hash of 64 lowercase hex digits, a size, a path with no `..`, no

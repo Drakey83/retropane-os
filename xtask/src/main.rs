@@ -616,12 +616,22 @@ fn main() -> ExitCode {
             eprintln!("==> os-build {flag}");
             if flag == "--check" {
                 match args().nth(3) {
-                    Some(card) => osbuild::check(&workspace_root(), Path::new(&card)),
+                    // The SD kit built fresh: its boot files are what the
+                    // card's are checked against.
+                    Some(card) => cross()
+                        .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| {
+                            osbuild::check(&workspace_root(), Path::new(&format!("{card}/")))
+                        }),
                     None => Err("usage: cargo xtask os-build --check <card drive, e.g. I:>".into()),
                 }
             } else if flag == "--stage" {
                 match args().nth(3) {
-                    Some(card) => osbuild::stage(&workspace_root(), Path::new(&format!("{card}/"))),
+                    Some(card) => cross()
+                        .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| {
+                            osbuild::stage(&workspace_root(), Path::new(&format!("{card}/")))
+                        }),
                     None => Err("usage: cargo xtask os-build --stage <card drive, e.g. I:>".into()),
                 }
             } else if flag.is_empty() {
