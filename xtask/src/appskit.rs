@@ -250,64 +250,39 @@ files in Documents\\RetroPane; then `cargo xtask apps-kit --load`, which
 builds quiet again, refuses an image that isn't, and loads it with the relay.
 Each step: do it, then answer yes or no (and what you saw if no).
 
-Only what is new since run today-0012 (2026-12-03) or still open (the
+Only what is new since run today-0013 (2026-12-03) or still open (the
 owner, 2026-11-24: never retest what passed unless a change could have
 broken it). Taking the X51v out of the cradle is fine: the PC link comes
 back when it is docked again.
 
  1. Today: wait until the forecast is in (the big card shows today's
-    weather), then tap the big card and watch. Does the app open in two
-    steps: first the window grows out of the card with nothing moving
-    inside it, then the whole page eases down a short way into place,
-    with the background and the tabs along the bottom staying still? No
-    flash or jump at the start, between the steps, or at the end? (R469,
-    your pick of 2026-12-03, new)
- 2. Weather's top: does it read  Weather  with the three dots at the
-    right, and under it your place with a small down arrow, a dot, then
-    a short sentence about the sky (like  Partly cloudy, rain at 3 PM)?
-    Does the Now page fit, its last cards above the tabs with nothing
-    cut, and not scroll when you drag it? (R469, new)
- 3. Tap the three dots. Does one glass panel drop from the top with
-    Refresh, Places, then Settings and About? Tap outside it: does it
-    close and do nothing else? Then the right softkey (Menu): the same
-    panel? Tap About: the icon credit, then Back. (R468, R469, new)
- 4. Three dots > Settings, then the look: Light, then Dark. Does each
-    change fade over about a quarter of a second, smooth, with no flash
-    or tear at its start or end? Back to Weather. (R449, new)
- 5. Start menu > Sky test (tap it a few times: rain, snow, a storm). Is
-    the big weather picture on the Today card there, and full size, for
-    each? Then Sky test until it says off. (R467 and R207: run today-0012
-    lost the picture; fixed, new)
- 6. Tasks, Contacts, Notes, Calendar and Calculator, one after another
-    from the Start menu: does each open the same way, its name large at
-    the top with one line under it and the three dots at the right, its
-    views as tabs along the bottom (where it has more than one), and
-    nothing cut off anywhere, at the edges or at the tabs? Each one's
-    three dots: its own actions, then Settings and About? (R469, R468,
-    new)
- 7. Lists: drag Contacts' people, Tasks' list, Notes' home and
-    Calendar's Agenda up and down with the stylus, and flick them. Does
-    each follow the pen and spring back at the ends, the rows the same
-    moving as still, with no stripes or odd colours? In Calendar, drag
-    the day strip and let go, and zoom between Day, Week and Month: say
-    how each feels. (R419, R381; R469 changed every app's top, so this
-    rechecks the lists under it)
- 8. Contacts: open Ada Kit's card, Edit, tap her mobile number. DEL its
-    last digit, type a different one, then tap the keyboard's DONE: back
-    on her card with the new number, first time? Then Edit, tap the
-    number, press 1 and slide the pen up off the keyboard before
-    lifting: nothing typed? Cancel. (R416, still open)
- 9. Ada Kit's card: her map page. Is a pin shown (near her town if her
-    street isn't found), never \"Address wasn't found on map\"? (R415,
-    still open)
-10. Back to the loader from the Start menu. Done.
+    weather), then tap the big card and watch. Does the page now slide
+    down slowly into its place WHILE the window grows out of the card,
+    as one smooth motion that ends when the window is whole, with the
+    background and the tabs along the bottom staying still? No stop, no
+    flash or jump at the start or the end? Open it two or three times.
+    (R470, your ask of 2026-12-03, new)
+ 2. Weather's top: tap the small down arrow beside your place's name
+    (Perryville Loop Station). Does the list of places drop down so you
+    can pick another? Pick one, then the arrow again and pick yours
+    back. (your step 2 of run today-0013: the arrow no longer opened it;
+    fixed, new)
+ 3. Notes: drag the home list up and down with the stylus for about 20
+    seconds, slowly and fast, and flick it. Do any notes vanish, at the
+    top, the bottom or the sides? Say which and when if so. (R471: the
+    run also checks the screen itself as you drag, new)
+ 4. Contacts: open Ada Kit's card, then her map page. About how many
+    seconds until the map shows? Then the map's minus key (zoom out):
+    about how long for the wider map? (R472: was 5.6 s, should be about
+    2 now, new)
+ 5. Back to the loader from the Start menu. Done.
 
 After the run Claude reads the card log for: the opening's lines (\"open
-1: Reveal in two steps\", \"Reveal done\", the \"rest:\" hand-over and each
-refresh's trace), the look lines (\"look: ... a cross-fade\"), the icons
-line (no picture missing), \"keyboard: DONE to Contacts, down x,y up x,y:
-...\", the map's RPNET ADDR questions, the frames' times (look-judge) and
-the sound line (level 22).
+1: Reveal, the page gliding\", \"Reveal done: n commits in ms\" and each
+refresh's trace), the 3D list check (\"3d check:\" lines and its total:
+any tile unlike the CPU's reference names the fault for R471 and R419),
+the map's RPNET ADDR and LAYERS times (and the relay's \"drawn ahead\"
+line), the frames' times (look-judge) and the sound line (level 22).
 ";
 
 /// `cargo xtask cross` with `RP_KIT_QUIET` set for it alone: rp-today's
