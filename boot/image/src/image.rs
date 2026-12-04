@@ -3,7 +3,12 @@
 use core::fmt::Write;
 
 use rp_drv_mbx_display::crash::emergency_console;
+#[cfg(not(feature = "user"))]
 use rp_drv_pxa_uart::PxaUart;
+// Linked in the bare build only; named so the user build's manifest stays
+// one (the serial driver is small and never called there).
+#[cfg(feature = "user")]
+use rp_drv_pxa_uart as _;
 use rp_hal_pxa27x::rt::{self, Global};
 #[cfg(rp_frame_pointers)]
 use rp_hal_pxa27x::{backtrace, mmu};
@@ -41,7 +46,8 @@ static SCREEN: Global<Option<fn(&dyn Fn(&mut dyn Write)) -> bool>> = Global::new
 pub fn install() {
     rt::set_fault_handler(fault);
     // A card the program takes is marked so (the loader then has the PC
-    // re-read it; reminder R22).
+    // re-read it; reminder R22). A game's card log is the kernel's.
+    #[cfg(not(feature = "user"))]
     rp_hal_x51v::cardsink::arm();
 }
 
@@ -246,6 +252,8 @@ fn report(what: Line, fp: u32) -> ! {
     {
         put_back();
     }
+    // A game has no serial port (its lines are the run log's).
+    #[cfg(not(feature = "user"))]
     if steps.report {
         let mut uart = PxaUart::new(rt::emergency_uart());
         // The report starts on a line of its own (ignored as in `both`).
@@ -266,11 +274,20 @@ fn report(what: Line, fp: u32) -> ! {
     stop()
 }
 
+/// The clean end in Game Mode's game: its exit (the kernel logs it and
+/// takes everything back).
+#[cfg(feature = "user")]
+pub fn finish() -> ! {
+    devices::return_to_loader();
+    stop()
+}
+
 /// The clean end: the deepest stack into the run log, then back to the
 /// loader (which sends the log to the PC). Without a loader (the emulator
 /// boots some images directly), the deepest stack goes on the serial port
 /// instead, so the emulator's 80% rule sees those images too (quality audit
 /// C50: `rp-probe` ran at 99% of its stack on the device unseen), then stops.
+#[cfg(not(feature = "user"))]
 pub fn finish() -> ! {
     devices::return_to_loader();
     let (used, size) = rt::stack_used();

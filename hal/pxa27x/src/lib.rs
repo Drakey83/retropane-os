@@ -15,11 +15,17 @@ use rp_hal_api::{RegisterBus, RegisterBus8, RegisterBus16};
 pub mod backtrace;
 pub mod buscheck;
 pub mod clocks;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod cpu;
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+#[path = "ucpu.rs"]
 pub mod cpu;
 pub mod devmap;
 pub mod diag;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod dma;
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+#[path = "udma.rs"]
 pub mod dma;
 pub mod dma_map;
 pub mod dmachain;
@@ -28,24 +34,27 @@ pub mod elapsed;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod global;
 pub mod handback;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod handoff;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 pub mod iwmmxt;
 pub mod mmu;
 pub mod pmu;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod rt;
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+#[path = "urt.rs"]
 pub mod rt;
 pub mod rtc;
 pub mod soc;
 pub mod sram_map;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod testprog;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod thread;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod unaligned;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod user;
 
 // Every bare-metal image gets RetroPane's memcpy family (ldm/stm bulk loops)

@@ -12,11 +12,14 @@ pub mod atags;
 pub mod board;
 pub mod bootlog;
 pub mod cardlog;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod cardsink;
 pub mod cardwrite;
 pub mod carve;
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub mod devices;
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+#[path = "udevices.rs"]
 pub mod devices;
 pub mod kept;
 pub mod vcore;

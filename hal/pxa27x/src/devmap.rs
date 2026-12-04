@@ -126,7 +126,7 @@ pub fn translate(windows: &[Window], phys: u32) -> Option<u32> {
         .map(|w| w.virt + (phys - w.phys))
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     static mut KERNEL_MAP: bool = false;
 
@@ -176,8 +176,44 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::{kernel_map, pa, use_kernel_map, va};
+
+/// Game Mode's game (the `user` build, os-build.md O4c): every device at
+/// its grant's address in the game (`rp_hal_user::grants`, the table the
+/// kernel mapped from), RAM at the game's own addresses.
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+mod game {
+    use rp_hal_user::grants;
+
+    /// The game's address of device physical address `phys`.
+    ///
+    /// # Panics
+    /// If no granted window holds it (a device the game wasn't given: a
+    /// bug, never a silent wrong address).
+    #[must_use]
+    pub fn va(phys: usize) -> usize {
+        grants::va_of(&grants::RUNNER, phys as u32).expect("device not granted to the game")
+            as usize
+    }
+
+    /// The address a DMA descriptor names for `virt`: the game's own (the
+    /// kernel translates it, and names a device side by its physical
+    /// address).
+    #[must_use]
+    pub fn pa(virt: usize) -> usize {
+        virt
+    }
+
+    /// The game's map is never the kernel's.
+    #[must_use]
+    pub fn kernel_map() -> bool {
+        false
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+pub use game::{kernel_map, pa, va};
 
 /// Identity on the host (tests never touch hardware).
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]

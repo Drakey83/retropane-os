@@ -279,7 +279,7 @@ pub fn read_word(buf: &[u8], at: usize) -> u32 {
     unsafe { word.as_ptr().cast::<u32>().read() }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     use super::{CKEN_SRAM, Cp, GROUPS, SRAM_BASE, SRAM_SIZE};
 
@@ -1106,7 +1106,49 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+/// Game Mode's game (the `user` build): the memory controller's timings,
+/// the on-chip SRAM and the MMU are the kernel's. The bus timings a game
+/// needs come with its clock profile (`SYS_CLOCK`); hot code on the SRAM is
+/// refused (the kernel's first-level table lives there).
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+mod game {
+    /// CS3's timing is the clock profile's: nothing changed.
+    #[must_use]
+    pub fn set_cs3_vlio(_: u32, _: u32, _: u32) -> Option<u32> {
+        None
+    }
+    /// CS4's timing is the kernel's: nothing changed.
+    #[must_use]
+    pub fn set_cs4_vlio(_: u32, _: u32, _: u32) -> Option<u32> {
+        None
+    }
+    /// The memory controller isn't granted: `MSC2` as RetroPane sets it
+    /// (the CPLD at its timing, `rp_hal_x51v`'s `CPLD_TIMING`) is the
+    /// kernel's to keep.
+    #[must_use]
+    pub fn msc2() -> u32 {
+        0
+    }
+    /// The on-chip SRAM is the kernel's.
+    #[must_use]
+    pub fn take_sram() -> Option<&'static mut [u8]> {
+        None
+    }
+    /// Refused in a game (see the module).
+    pub fn hot_code_on_sram(_: &[(u32, u32)]) -> Result<(u32, usize), &'static str> {
+        Err("the on-chip SRAM is the kernel's in Game Mode")
+    }
+    /// Nothing was put there.
+    #[must_use]
+    pub fn hot_code_off_sram() -> bool {
+        false
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+pub use game::{hot_code_off_sram, hot_code_on_sram, msc2, set_cs3_vlio, set_cs4_vlio, take_sram};
+
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::{
     CoSurvey, coprocessor_survey, coprocessors, hot_code_off_sram, hot_code_on_sram, move_l1_table,
     move_l1_table_at, msc1, msc2, put_msc1, set_cs2_half, set_cs3_sram, set_cs3_timing,

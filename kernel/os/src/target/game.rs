@@ -46,8 +46,8 @@ pub const IMAGE_PAGES: usize = 1024;
 /// The game's stacks: thread `k`'s top is `STACKS_TOP - k * STACK_SPAN`,
 /// each `STACK_SPAN` long, demand-zero (only what a thread touches costs a
 /// frame); the runner's first thread wants 2 MiB.
-const STACKS_TOP: u32 = 0x0200_0000;
-const STACK_SPAN: u32 = 4 << 20;
+const STACKS_TOP: u32 = rp_hal_user::STACKS_TOP;
+const STACK_SPAN: u32 = rp_hal_user::STACK_SPAN;
 const STACKS_LEN: u32 = STACK_SPAN * GAME_THREADS;
 /// The game's image as a page-cache object.
 const GAME_OBJECT: u32 = 1;

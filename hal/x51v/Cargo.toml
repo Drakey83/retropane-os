@@ -14,6 +14,13 @@ rp-hal-api = { path = "../api" }
 # Device access (`devices`) exists only in bare-metal builds.
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-pxa27x = { path = "../pxa27x" }
+# The `user` build's system calls (os-build.md O4c).
+rp-hal-user = { path = "../user", optional = true }
+
+[features]
+# The board as Game Mode's game sees it (os-build.md O4c): `devices` hands
+# out the grants and the large region; the card log is the kernel's.
+user = ["dep:rp-hal-user", "rp-hal-pxa27x/user"]
 
 # The card log's writes are checked against the drivers' own, register for
 # register (cardwrite tests): tests only, exempt from layering.

@@ -620,6 +620,7 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-mock",
  "rp-hal-simd",
+ "rp-hal-user",
 ]
 
 [[package]]
@@ -642,6 +643,7 @@ dependencies = [
  "rp-drv-sdcard",
  "rp-hal-api",
  "rp-hal-pxa27x",
+ "rp-hal-user",
 ]
 
 [[package]]

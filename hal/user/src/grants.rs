@@ -122,14 +122,15 @@ impl Device {
                 dma_side: true,
             },
             // The megabyte holding the 2700G's 128 KiB register block
-            // (CS3 + 0x3FE0000).
+            // (CS3 + 0x3FE0000): a DMA side (the frame's chain feeds the
+            // tile accelerator's window there).
             Self::MbxRegs => Grant {
                 device: self,
                 phys: 0x0FF0_0000,
                 len: MIB,
                 write: true,
                 cken: NO_CLOCK,
-                dma_side: false,
+                dma_side: true,
             },
         }
     }

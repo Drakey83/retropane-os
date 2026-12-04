@@ -106,6 +106,52 @@ pub const PROFILE_DRAIN: u32 = 3;
 pub const SYS_LOG: u32 = 17;
 /// The most bytes one [`SYS_LOG`] call writes.
 pub const LOG_MOST: u32 = 256;
+/// Game Mode's game only (O4c): a frame's chain in the controller's own
+/// form (`r0` the channel, `r1` the address of `r2` descriptors of four
+/// words: `DDADR` (not read: the chain is the array, in order), source,
+/// target, `DCMD`). Memory sides are the game's addresses; device sides
+/// the device's physical address inside a granted DMA-side window, as the
+/// hardware names it. Checked in one pass and copied into the kernel's
+/// chain (`rp_kernel_gamemode::dma::translate_bulk`), then started.
+pub const SYS_DMA_CHAIN: u32 = 18;
+/// Game Mode's game only (O4c): a DMA channel's control (`r0`: the
+/// operation in bits 0-7, the channel in 8-15; for [`DMA_RING_START`] the
+/// request line in 16-23 and the FIFO's width in 24-31). [`DMA_ABORT`]
+/// stops the channel; the ring operations run the audio's looping ring in
+/// the kernel's chain ([`DMA_RING_START`]: `r1` the ring's address, `r2`
+/// its length, `r3` the FIFO's physical address; the answer the piece's
+/// bytes), move its end ([`DMA_RING_END_AT`]: `r1` the offset; the answer
+/// `rp_hal_api::RingEnd` as a number), stop it, say whether it stopped,
+/// and give the ring's physical base (to read the position from the
+/// status page with no call).
+pub const SYS_DMA_CTL: u32 = 19;
+/// [`SYS_DMA_CTL`]: stop the channel.
+pub const DMA_ABORT: u32 = 0;
+/// [`SYS_DMA_CTL`]: start the ring.
+pub const DMA_RING_START: u32 = 1;
+/// [`SYS_DMA_CTL`]: move the ring's end.
+pub const DMA_RING_END_AT: u32 = 2;
+/// [`SYS_DMA_CTL`]: stop the ring.
+pub const DMA_RING_STOP: u32 = 3;
+/// [`SYS_DMA_CTL`]: 1 if the ring stopped at its end, else 0.
+pub const DMA_RING_STOPPED: u32 = 4;
+/// [`SYS_DMA_CTL`]: the ring's physical base (the status page's `DSADR`
+/// minus it is the position).
+pub const DMA_RING_BASE: u32 = 5;
+
+/// The board page (O4c): the CPLD's shadow table, which the bare image
+/// keeps at a fixed place in low RAM; the kernel copies the OS's table
+/// into this page of the game's (`rp_hal_x51v`'s `CPLD_TABLE_WORDS` words
+/// at offset 0) at the start and back at the end, so the board's state the
+/// game left is the OS's again. Its own page, after the device windows.
+pub const BOARD_VA: usize = GRANT_VA + 12 * 4096;
+
+/// The top of a game's first thread's stack; thread `k`'s top is
+/// `STACKS_TOP - k * STACK_SPAN` (the kernel maps them; the user build of
+/// the HAL tells its threads apart by the stack they run on).
+pub const STACKS_TOP: u32 = 0x0200_0000;
+/// Each game thread's stack span.
+pub const STACK_SPAN: u32 = 4 << 20;
 
 /// The most code a game may keep locked in the I-cache: half of its 32 KiB
 /// (a set keeps at most 28 of 32 lines locked; the rest stays for the
@@ -210,6 +256,25 @@ pub fn dma(channel: u32, chain: &[DmaDesc]) -> u32 {
         chain.len() as u32,
         0,
     )
+}
+
+/// Hands a frame's chain of `count` four-word descriptors at `chain` to
+/// channel `channel` ([`SYS_DMA_CHAIN`]); 0 or an error code.
+#[must_use]
+pub fn dma_chain(channel: u32, chain: *const u32, count: u32) -> u32 {
+    arch::syscall(SYS_DMA_CHAIN, channel, chain as usize as u32, count, 0)
+}
+
+/// A channel's control ([`SYS_DMA_CTL`]).
+#[must_use]
+pub fn dma_ctl(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    arch::syscall(SYS_DMA_CTL, op, a, b, c)
+}
+
+/// The game thread this code runs on (0 the first), from its stack.
+#[must_use]
+pub fn thread_index(sp: u32) -> u32 {
+    STACKS_TOP.wrapping_sub(sp).wrapping_sub(1) / STACK_SPAN
 }
 
 /// Sleeps `ticks` of the OS timer ([`SYS_SLEEP`]); 0 or an error code.
