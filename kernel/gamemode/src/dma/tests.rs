@@ -313,3 +313,14 @@ fn cache_calls_cover_only_the_games_memory() {
     assert_eq!(CacheOp::from_u32(3), Some(CacheOp::Drain));
     assert_eq!(CacheOp::from_u32(4), None);
 }
+
+#[test]
+fn the_chain_sits_on_the_controllers_16_byte_boundary() {
+    // `Dma::arm_chain` refuses a chain whose address has any of the low
+    // four bits set (`DDADR`'s flags): the type carries the alignment.
+    assert_eq!(core::mem::align_of::<Chain>(), 16);
+    let chains = [Chain::new(), Chain::new()];
+    for c in &chains {
+        assert_eq!(c.0.as_ptr() as usize % 16, 0);
+    }
+}

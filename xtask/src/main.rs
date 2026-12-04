@@ -330,6 +330,9 @@ commands:
   emu-apps  the organiser's app programs (version 2) on the image: each
             read from the card, loaded, hosted, its screen pixel-exact
             against the PC's model
+  emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
+            icon runs the probe game as the one user process, the shell's
+            RAM frozen and thawed; the probe's checks and the screen after
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -505,6 +508,7 @@ fn main() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "emu-game"
         | "cc"
         | "emu-chello"
         | "xash-eval"
@@ -1037,6 +1041,7 @@ fn run_step(step: &str) -> Result {
         "stacks" => stack_check(),
         "scope" => scope_check(),
         "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
         "xash-modules" => xash_modules().map(|_| ()),
@@ -1181,6 +1186,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_noise", emu::boot_loader_noise),
                 ("boot_loader_today", emu::boot_loader_today),
                 ("apps", emu::apps),
+                ("game", emu::game),
                 ("boot_loader_crash", emu::boot_loader_crash),
                 ("boot_loader_handover", emu::boot_loader_handover),
                 ("boot_loader_nightlight", emu::boot_loader_nightlight),

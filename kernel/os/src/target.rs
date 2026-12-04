@@ -18,6 +18,16 @@ pub const KERNEL_DOMAIN: u32 = 0;
 /// four pages (16 KiB aligned), until it moves into on-chip SRAM.
 const L1_BUILD_PAGE: usize = OS_RAM_PAGES - 4;
 
+/// The kernel's own pages, lent for good under the OS RAM's top (or under
+/// the build-time table, if it stayed): a 4 KiB stack for the idle thread
+/// and each game thread, and the profiler's sample page (os-build.md O4b;
+/// the test kernel's G7a measured 275 of 1024 words never written on its
+/// deepest game stack, and every game's run logs the margin again). Above
+/// them, the frozen shell's table: a word a shell page, as many pages as
+/// the shell keeps needs (6 for 5,564 pages; a static sized for all of the
+/// OS's RAM was 59 KB of the image's RAM for good).
+pub(crate) const KERNEL_PAGES: usize = 2 + rp_hal_user::GAME_THREADS as usize;
+
 /// Where the first-level table lives.
 enum L1 {
     /// In the OS's RAM, at page `L1_BUILD_PAGE` (while the map is built).
@@ -33,21 +43,23 @@ pub struct Kernel {
     l1: L1,
     /// The pages the kernel's frames start at (the shell's run before it).
     first_frame: usize,
-    /// A page being copied (`PhysMem::copy` holds one page of the token at a
-    /// time).
-    bounce: [u32; 1024],
+    /// The kernel's own pages ([`KERNEL_PAGES`]), until Game Mode takes them.
+    own: Option<&'static mut [u32]>,
 }
 
 static KERNEL: Global<Kernel> = Global::new(Kernel {
     ram: None,
     l1: L1::Ram,
     first_frame: 0,
-    bounce: [0; 1024],
+    own: None,
 });
 /// The frame allocator and the page tables: all-zero when empty, in their
 /// own statics so they cost the image nothing but `.bss`.
 static FRAMES: Global<Frames<OS_RAM_PAGES>> = Global::new(Frames::new());
 static TABLES: Global<PageTables> = Global::new(PageTables::new());
+/// A page being copied (`PhysMem::copy` holds one page of the token at a
+/// time); its own static so the kernel's record stays small (`.data`).
+static BOUNCE: Global<[u32; 1024]> = Global::new([0; 1024]);
 
 /// The OS's RAM seen as physical memory by the page tables.
 pub struct Mem<'a> {
@@ -113,10 +125,10 @@ impl PhysMem for Mem<'_> {
         cpu::clean_invalidate_range(phys, 4096);
     }
     fn copy(&mut self, dst: u32, src: u32) {
-        let mut b = core::mem::replace(&mut self.k.bounce, [0; 1024]);
-        b.copy_from_slice(self.page(src));
-        self.page(dst).copy_from_slice(&b);
-        self.k.bounce = b;
+        BOUNCE.with(|b| {
+            b.copy_from_slice(self.page(src));
+            self.page(dst).copy_from_slice(b);
+        });
         cpu::clean_invalidate_range(dst, 4096);
     }
     fn with_page<R>(&mut self, phys: u32, f: impl FnOnce(&mut [u8; 4096]) -> R) -> R {
@@ -243,8 +255,11 @@ pub fn lend_shell() -> Option<&'static mut [u32]> {
 }
 
 /// The shell's unused tail, back to the kernel: every whole page of it (and
-/// any past the lent run) become the kernel's frames. The pages the shell
-/// keeps. `rest` must be the lent run's tail.
+/// any past the lent run) become the kernel's frames, but the kernel's own
+/// ([`KERNEL_PAGES`], at the top). The shell's pages become frames too,
+/// held (allocated, one each) while the shell runs: Game Mode's freeze
+/// frees them for the game and its thaw takes them back. The pages the
+/// shell keeps. `rest` must be the lent run's tail.
 ///
 /// # Errors
 /// `rest` isn't the lent run's tail, or the frames refused it.
@@ -258,13 +273,26 @@ pub fn give_back(rest: &'static mut [u32]) -> Result<usize, &'static str> {
         }
         let keep = (start - OS_RAM_BASE).div_ceil(4096);
         ram.shrink(keep);
+        let own = KERNEL_PAGES + keep.div_ceil(1024);
         let top = match k.l1 {
             L1::Ram => L1_BUILD_PAGE,
             L1::Sram(_) => OS_RAM_PAGES,
-        };
-        FRAMES
-            .with(|f| f.add_range(keep, top - keep))
-            .map_err(|e| e.name())?;
+        }
+        .checked_sub(own)
+        .filter(|&t| t >= keep)
+        .ok_or("no room for the kernel's pages")?;
+        k.own = Some(
+            ram.lend_kernel(top, own)
+                .ok_or("no room for the kernel's pages")?,
+        );
+        FRAMES.with(|f| -> Result<(), &'static str> {
+            f.add_range(0, top).map_err(|e| e.name())?;
+            if (0..keep).all(|p| f.take(p)) {
+                Ok(())
+            } else {
+                Err("the shell's pages wouldn't hold")
+            }
+        })?;
         k.first_frame = keep;
         Ok(keep)
     })
@@ -274,6 +302,11 @@ pub fn give_back(rest: &'static mut [u32]) -> Result<usize, &'static str> {
 #[must_use]
 pub fn free_frames() -> (usize, Option<usize>) {
     FRAMES.with(|f| (f.free_frames(), f.largest_free_order()))
+}
+
+/// The kernel's own pages, once (Game Mode's stacks).
+pub(crate) fn take_own() -> Option<&'static mut [u32]> {
+    KERNEL.with(|k| k.own.take())
 }
 
 /// Runs `f` with the frames, the tables and the memory (O4b's VM).
@@ -287,3 +320,6 @@ pub fn with_memory<R>(
 pub fn allocate(order: usize) -> Option<usize> {
     FRAMES.with(|f| FrameAlloc::alloc(f, order))
 }
+
+mod game;
+pub use game::*;

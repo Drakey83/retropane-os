@@ -201,6 +201,10 @@ mod image {
     /// Touch screen chip select and pen interrupt (docs/hw/touch.md).
     const TS_CS: u8 = 24;
     const TS_PENIRQ: u8 = 94;
+    /// The Power button's line (docs/hw/README.md: GPIO0, 0 at rest; read
+    /// as held at 1, the emulator's model, R-row "Power's pressed level"
+    /// until a run on the X51v confirms it).
+    const POWER_GPIO: u8 = 0;
     /// OS timer ticks per millisecond.
     const TICKS_MS: u32 = 3250;
     /// An answer's body read on within a pass (R472): until the link is
@@ -1376,6 +1380,44 @@ mod image {
             RunLog,
             "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {}",
             b[1], b[2], b[3], b[4], b[5], b[6], b[7]
+        );
+    }
+
+    /// A game's run in the run log (os-build.md O4b): how it ended, and
+    /// what Game Mode cost (OS timer ticks shown as microseconds).
+    #[optimize(size)]
+    fn log_game(name: &str, o: &rp_kernel_os::Outcome, c: &rp_kernel_os::Costs) {
+        use rp_kernel_os::Outcome;
+        let us = |t: u32| t / 13 * 4;
+        let _ = match *o {
+            Outcome::Ended(r) => writeln!(
+                RunLog,
+                "game: {name} ended: report {:#x} {:#x} {:#x} {:#x}",
+                r[0], r[1], r[2], r[3]
+            ),
+            Outcome::Fault { addr, pc } => {
+                writeln!(
+                    RunLog,
+                    "game: {name} faulted at {addr:#010x} (pc {pc:#010x})"
+                )
+            }
+            Outcome::Power => writeln!(RunLog, "game: {name} ended by Power held 3 s"),
+            Outcome::Refused(why) => writeln!(RunLog, "game: {name} refused: {why}"),
+        };
+        let f = &c.frozen;
+        let _ = writeln!(
+            RunLog,
+            "game: Game Mode out: the shell's {} pages frozen in {} us ({} zero, {} whole, {} store frames), thawed in {} us; the game ran {} us with {} frames free at its start, {} large-region sections; kernel stack margin {} words",
+            f.pages,
+            us(c.freeze_ticks),
+            f.zero,
+            f.whole,
+            f.store_frames,
+            us(c.thaw_ticks),
+            us(c.game_ticks),
+            c.free_at_start,
+            c.sections,
+            c.stack_free
         );
     }
 
@@ -2560,8 +2602,6 @@ mod image {
             );
         }
         sys.load_desk = system.desktop == rp_app::system::Desktop::Classic;
-        // A game asked for (Action::Game: O6's Game Mode).
-        let mut game_want: Option<u8> = None;
         // The forecast kept on the card (R155), shown before any answer.
         kept_forecast(shell, card, stream_buf, utc_offset);
 
@@ -3530,7 +3570,81 @@ mod image {
                     pending.get_or_insert(since);
                 }
                 Action::Game(n) => {
-                    game_want = Some(n);
+                    // Game Mode (os-build.md O4b): the game's file read, the
+                    // card log and the 2700G's queue settled (nothing may
+                    // write into the shell's RAM once it is frozen: the
+                    // audio ring only runs inside a chime's call, the card
+                    // reads only inside this loop), then the kernel's call.
+                    // It returns when the game has gone, the shell's RAM
+                    // back byte for byte.
+                    let games = rp_today::program::GAMES;
+                    let (name, stem, large) = games[usize::from(n).min(games.len() - 1)];
+                    let t0 = rt::ticks();
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                    match read {
+                        None => {
+                            let _ = writeln!(RunLog, "game: {name}: no file on the card");
+                            shell.tell("This game isn't on the card");
+                        }
+                        Some(len) => {
+                            let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                            let _ = writeln!(
+                                RunLog,
+                                "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
+                            );
+                            // The shell's suspend: the 2700G's queue run
+                            // dry (its uploads are DMA from the shell's
+                            // RAM) and the card log on the card (a game
+                            // that hangs the device leaves it).
+                            let mut suspend = || {
+                                while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                                rp_hal_x51v::cardsink::flush();
+                                rt::check_in();
+                                true
+                            };
+                            // Its resume: nothing of the shell's devices
+                            // was the game's (the probe draws nothing; the
+                            // runner's 2700G hand-back is O4c's); the
+                            // screen is redrawn below.
+                            let mut resume = || rt::check_in();
+                            // The "Game not responding" question: its look
+                            // is still to be drawn (the shell is frozen
+                            // while it is up, so the kernel's plane will
+                            // show it); Power held 3 s closes the game.
+                            let mut ask = |up: bool| {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: {name} {}",
+                                    if up {
+                                        "not responding (5 s with no system call)"
+                                    } else {
+                                        "responding again"
+                                    }
+                                );
+                            };
+                            let mut power = || gpio.borrow_mut().read(POWER_GPIO);
+                            let (outcome, costs) =
+                                rp_kernel_os::run_game(&mut rp_kernel_os::Game {
+                                    image: &prog_file[..len],
+                                    large,
+                                    suspend: &mut suspend,
+                                    resume: &mut resume,
+                                    ask: &mut ask,
+                                    power_held: &mut power,
+                                });
+                            log_game(name, &outcome, &costs);
+                            // Whatever was pressed meanwhile was the game's.
+                            let _ = pen_irq.take();
+                            if let rp_kernel_os::Outcome::Refused(_) = outcome {
+                                shell.tell("This game didn't start");
+                            }
+                        }
+                    }
+                    // The game's result on the card at once (refused or
+                    // run: the line a person asks about first).
+                    rp_hal_x51v::cardsink::flush();
                     pending.get_or_insert(since);
                 }
                 Action::Nothing => {}

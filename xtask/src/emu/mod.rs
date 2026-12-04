@@ -149,6 +149,8 @@ mod today;
 pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
+mod game;
+pub use game::game;
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;

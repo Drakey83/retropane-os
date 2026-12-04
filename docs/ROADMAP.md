@@ -365,10 +365,10 @@ kit.
 - [ ] O3. The Classic desktop and the switch (R180; C1-C10 voted 2026-12-04, all as recommended) *(built 2026-12-04: `apps/classic`, the desktop host, the settings and the arrangement kept on the card; host tests walk every Classic screen by D-pad and stylus, through the shell too; proven by O7)*
 - [ ] O3b. Change the wallpaper (the owner, 2026-12-04: "bare minimal functionality"): the ten approved from the card's pack, or his own JPEG, converted once and kept *(built 2026-12-04: the pack and its tiles on the card, the own JPEG at the screen's size, dim at night, the glass's darkness; proven by O7)*
 - [ ] O4a. The kernel under the shell: `rp-kernel-os` (frames over the RAM the image doesn't hold, the kernel's map, the abort path, the scheduler for Game Mode); `rp-today` starts on it (revised 2026-12-04: the shell inside the kernel's image, as CE 6.0 put GWES; os-build.md)
-- [ ] O4b. Game Mode from the shell: `run_game` (the shell's devices suspended, its memory frozen, the game run as G7's checked user process, every grant taken back, the memory thawed, the screen redrawn), the watchdog and Power held 3 s, the Half-Life icon wired, `rp-game-probe` as the first game
+- [ ] O4b. Game Mode from the shell: `run_game` (the shell's devices suspended, its memory frozen, the game run as G7's checked user process, every grant taken back, the memory thawed, the screen redrawn), the watchdog and Power held 3 s, the Half-Life icon wired, `rp-game-probe` as the first game *(built 2026-12-04: `cargo xtask emu-game` passes: Classic's Half-Life icon runs the probe, every check clean; the shell's 5,564 pages frozen in 207 ms, thawed in 26 ms, 13,919 frames free at the game's start; the screen back pixel for pixel; proven by O7)*
 - [ ] O4c. The runner's user build and its load from the card (G7b, G7c; its memory measured); `emu-xash` under the OS
 - [ ] O5. Each app its own process and the drivers into ADR-0016's hosts (after the happy path, on the same image)
-- [ ] O6. The mode manager's switch on the shell's real suspend and resume (G6's hosts, G9's fast tier): built with O4b
+- [ ] O6. The mode manager's switch on the shell's real suspend and resume (G6's hosts, G9's fast tier): built with O4b *(2026-12-04: `run_game` drives `rp_mode::Manager`; proven by O7)*
 - [ ] O7. The happy path in the emulator, then the owner's kit
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)

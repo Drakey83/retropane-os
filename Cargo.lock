@@ -740,10 +740,17 @@ dependencies = [
 name = "rp-kernel-os"
 version = "0.0.0"
 dependencies = [
+ "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
+ "rp-hal-user",
  "rp-hal-x51v",
+ "rp-kernel-gamemode",
  "rp-kernel-mm",
+ "rp-kernel-pe",
+ "rp-kernel-sched",
+ "rp-lz4",
+ "rp-mode",
 ]
 
 [[package]]

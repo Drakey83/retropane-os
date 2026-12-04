@@ -17,12 +17,15 @@
 //!   the OS's RAM's start (`rp_hal_x51v::devices::OS_RAM_BASE`), lent for
 //!   good; whatever it doesn't use comes back as the kernel's frames, which
 //!   a game gets (with the shell's own pages, frozen, in Game Mode).
+//! - [`freeze`]: the shell's RAM frozen for a game and thawed after (pure,
+//!   host tested).
 //!
-//! Host builds hold only the pure parts (none yet); the target's code is in
-//! `target`.
+//! Host builds hold only the pure parts; the target's code is in `target`.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![forbid(unsafe_code)]
+
+pub mod freeze;
 
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 mod target;

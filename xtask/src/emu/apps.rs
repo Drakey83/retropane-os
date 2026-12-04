@@ -35,7 +35,7 @@ const CRATES: [&str; 5] = [
 
 /// A card file's parts as the image reads them (`<stem>A.PAK`, ..., and
 /// an empty one after the last).
-fn parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn card_parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out: Vec<(String, Vec<u8>)> = data
         .chunks(rp_today::PACK_PART)
         .enumerate()
@@ -59,13 +59,13 @@ fn card(release: &Path) -> Result<(Disk, u32), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     if !pack.is_empty() {
-        files.extend(parts("RPIC0", &pack));
+        files.extend(card_parts("RPIC0", &pack));
     }
-    files.extend(parts("RPTIM", &rp_today::clock::card_time(NOON, 0)));
+    files.extend(card_parts("RPTIM", &rp_today::clock::card_time(NOON, 0)));
     for (krate, (_, stem)) in CRATES.iter().zip(rp_today::program::PROGRAMS) {
         let pe = release.join(format!("{krate}.pe"));
         let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
-        files.extend(parts(&String::from_utf8_lossy(&stem), &bytes));
+        files.extend(card_parts(&String::from_utf8_lossy(&stem), &bytes));
     }
     let entries: Vec<rp_fat::format::Entry> = files
         .iter()
@@ -138,13 +138,13 @@ fn ink_differ(got: &[u8], want: &[u8]) -> usize {
 }
 
 /// What a run needs to tap the image and look at its screen.
-struct Hands<'a> {
-    root: &'a Path,
-    wsl: bool,
+pub(crate) struct Hands<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) wsl: bool,
 }
 
 impl Hands<'_> {
-    fn dump(&self, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn dump(&self, name: &str) -> Result<Vec<u8>, String> {
         let shot = scratch(self.root, &format!("apps-{name}.ppm"))?;
         let guest = if self.wsl {
             to_wsl_path(&shot)
@@ -157,7 +157,7 @@ impl Hands<'_> {
         Ok(img.rgb)
     }
 
-    fn hold(&self, ms: u32) -> Result<(), String> {
+    pub(crate) fn hold(&self, ms: u32) -> Result<(), String> {
         guest_hold(
             &mut crate::screen::Monitor::connect(monitor_port())?,
             ms,
@@ -167,7 +167,7 @@ impl Hands<'_> {
 
     /// A button pressed and let go, until the screen answers it, held in
     /// the PC's time (an idle image's clock moves only when it wakes).
-    fn press_key(&self, qmp: &mut crate::screen::Qmp, code: &str) -> Result<(), String> {
+    pub(crate) fn press_key(&self, qmp: &mut crate::screen::Qmp, code: &str) -> Result<(), String> {
         let before = self.dump("key")?;
         for _ in 0..4 {
             qmp.key(code, true)?;
@@ -185,7 +185,7 @@ impl Hands<'_> {
     }
 
     /// The inputs as the stylus and the buttons.
-    fn play(&self, qmp: &mut crate::screen::Qmp, steps: &[Input]) -> Result<(), String> {
+    pub(crate) fn play(&self, qmp: &mut crate::screen::Qmp, steps: &[Input]) -> Result<(), String> {
         for step in steps {
             match *step {
                 Input::PenDown { x, y } | Input::PenMove { x, y } => {

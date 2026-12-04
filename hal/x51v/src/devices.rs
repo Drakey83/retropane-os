@@ -951,6 +951,9 @@ pub struct OsRam {
     /// The lent pages are the kernel's for a while (Game Mode: their owner
     /// is suspended in the call, and they come back byte for byte).
     frozen: bool,
+    /// A second run lent for good, `start..end` (the kernel's own pages:
+    /// its stacks; `0..0` until [`OsRam::lend_kernel`]).
+    kernel: (usize, usize),
 }
 
 /// The OS's RAM, once (the RAM pool's flag: the two are never both out).
@@ -961,6 +964,7 @@ pub fn take_os_ram() -> Option<OsRam> {
     (!taken).then_some(OsRam {
         lent: 0,
         frozen: false,
+        kernel: (0, 0),
     })
 }
 
@@ -979,6 +983,24 @@ impl OsRam {
         // page it hands out later is outside this run (`page`) except
         // while `frozen`, when the run's owner is suspended.
         Some(unsafe { core::slice::from_raw_parts_mut(OS_RAM_BASE as *mut u32, pages * 1024) })
+    }
+
+    /// Lends pages `p..p + n` for good (once): the kernel's own pages (its
+    /// threads' stacks, os-build.md O4b), as words; never again handed out
+    /// by [`Self::page`] or [`Self::run`]. `None` if lent already, past the
+    /// end, or inside the shell's run.
+    pub fn lend_kernel(&mut self, p: usize, n: usize) -> Option<&'static mut [u32]> {
+        let end = p.checked_add(n)?;
+        if self.kernel.1 != 0 || n == 0 || end > OS_RAM_PAGES || p < self.lent {
+            return None;
+        }
+        self.kernel = (p, end);
+        // SAFETY: inside the OS's RAM (above, as for `lend`) and outside the
+        // shell's run; lent once, and `run` refuses any page of it from now
+        // on, so this is the one reference to these pages.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)
+        })
     }
 
     /// Pages lent for good.
@@ -1011,12 +1033,14 @@ impl OsRam {
     /// four pages).
     pub fn run(&mut self, p: usize, n: usize) -> Option<&mut [u32]> {
         let end = p.checked_add(n)?;
-        if n == 0 || end > OS_RAM_PAGES || (p < self.lent && !self.frozen) {
+        let (ks, ke) = self.kernel;
+        if n == 0 || end > OS_RAM_PAGES || (p < self.lent && !self.frozen) || (p < ke && ks < end) {
             return None;
         }
         // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
         // prefix, so a run starting past it is wholly outside it), or lent
-        // and frozen (its owner suspended); the borrow is of the token, so
+        // and frozen (its owner suspended); not the kernel's own pages
+        // (checked above); the borrow is of the token, so
         // this is the only reference the token has out.
         Some(unsafe {
             core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)

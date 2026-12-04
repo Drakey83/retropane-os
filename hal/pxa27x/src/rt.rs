@@ -1573,11 +1573,13 @@ static mut SPARE_PERIOD: u32 = 0;
 /// match 1: for a kernel, whose scheduler's tickless alarm is match 1 (the
 /// tick would have replaced it). Each match takes a sample and sets the
 /// next one `period` after it (not after the interrupt, so the rate holds).
-/// IRQs are left as they were. False (nothing started, `buf` dropped) if
-/// the spare channel is taken ([`take_spare_timer`]) or a sampler runs.
+/// IRQs are left as they were. `Err(buf)` (nothing started, the buffer
+/// back: os-build.md O4b, a kernel's one sample page isn't lost to a
+/// refusal) if the spare channel is taken ([`take_spare_timer`]) or a
+/// sampler runs.
 /// [`stop_sampling`] stops it and gives the channel and the buffer back;
 /// [`drain_samples`] reads what it took meanwhile.
-pub fn start_spare_sampling(buf: &'static mut [u8], hz: u32) -> bool {
+pub fn start_spare_sampling(buf: &'static mut [u8], hz: u32) -> Result<(), &'static mut [u8]> {
     let was = irq_save();
     // SAFETY: IRQs masked: the handler can't read these meanwhile; the
     // spare channel's flag is shared with `take_spare_timer` (single core).
@@ -1604,7 +1606,7 @@ pub fn start_spare_sampling(buf: &'static mut [u8], hz: u32) -> bool {
         intc().enable(crate::soc::irq::OST2);
     }
     irq_restore(was);
-    ok
+    if ok { Ok(()) } else { Err(buf) }
 }
 
 /// The spare channel's registers (match 2), for the sampler.

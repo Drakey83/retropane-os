@@ -3035,9 +3035,7 @@ mod image {
     /// game's chain, physical addresses only, 16-byte aligned (the
     /// controller's rule); identity mapped, so its address is its physical
     /// one. 1.5 KiB, `.bss`.
-    #[repr(C, align(16))]
-    struct GameChain([gdma::HwDesc; gdma::MAX_OUT]);
-    static GAME_CHAIN: Global<GameChain> = Global::new(GameChain([[0; 4]; gdma::MAX_OUT]));
+    static GAME_CHAIN: Global<gdma::Chain> = Global::new(gdma::Chain::new());
     /// The game's DMA channel (taken when a game first starts, lent to
     /// each) and the descriptors started on it (`None`: nothing armed). Its
     /// own static: `Option<Dma>`'s `None` isn't all zero, and in `RUN` it
@@ -3499,7 +3497,8 @@ mod image {
                 return ERR_BUSY;
             };
             if op & 0xFF == PROFILE_TIMER {
-                if !rt::start_spare_sampling(page, arg) {
+                if let Err(page) = rt::start_spare_sampling(page, arg) {
+                    g.page = Some(page);
                     return ERR_BUSY;
                 }
             } else {

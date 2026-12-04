@@ -80,6 +80,27 @@ pub struct Desc {
 /// `DCMD`), 16 bytes.
 pub type HwDesc = [u32; 4];
 
+/// The kernel's chain, on the 16-byte boundary the controller needs of a
+/// descriptor (`DDADR`'s low four bits are flags; `Dma::arm_chain` refuses
+/// any other). The alignment lives in the type so no kernel's chain can
+/// lose it: a bare `[HwDesc; N]` static is only 4-byte aligned (2026-12-04:
+/// the OS kernel's was, and every game DMA was refused).
+#[repr(C, align(16))]
+pub struct Chain(pub [HwDesc; MAX_OUT]);
+
+impl Chain {
+    /// An empty chain.
+    pub const fn new() -> Self {
+        Self([[0; 4]; MAX_OUT])
+    }
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Why a chain was refused (nothing was written).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]

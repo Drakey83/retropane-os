@@ -256,6 +256,26 @@ far together").
   suspend and resume (its devices, its interrupt lines, its 2700G
   pictures), the freeze and thaw of its memory, the watchdog and the
   Power button's 3 s hold (R366), and the Half-Life icon wired to it.
+  *Built 2026-12-04:* `rp_kernel_os::run_game` drives G6's mode manager
+  (`rp-mode`: the one way in and out, the 5 s watchdog on system calls,
+  Power held 3 s as the reserved way back) over the kernel's steps: the
+  image loaded into kernel frames first, the shell's RAM frozen
+  (`freeze`: zero pages free, LZ4 into the compressed store, the rest
+  whole), the game's process with G7's grants and checked calls, every
+  thing taken back, the thaw. The shell's suspend drains the 2700G's
+  queue and flushes the card log; its resume and the redraw follow the
+  call. The kernel's own pages (a 4 KiB stack each for the idle thread and
+  the game's two threads, the profiler's page, the frozen table sized to
+  the shell) are lent once at the top of the OS's RAM; a game thread's
+  stack comes back after each game (`thread::reclaim`). Proven by
+  `cargo xtask emu-game` (Classic's Half-Life icon runs `rp-game-probe`;
+  the probe's checks, the card log, the screen before and after). The first run's one failure, a found class: the OS kernel's DMA chain was a
+  bare `[HwDesc; N]` static (4-byte aligned) and `Dma::arm_chain` refuses
+  any chain off a 16-byte boundary, so every game DMA was refused; the
+  alignment now lives in the type (`rp_kernel_gamemode::dma::Chain`,
+  both kernels, a guard test). Parked:
+  the question's look (R482), Power's pressed level (R481), the test
+  kernel's duplicate (R483).
 - **O4c. The runner's user build (G7b) and its load from the card
   (G7c):** `rp-hal-pxa27x`'s `user` feature (the device windows at the
   grants' user addresses, the cache, DMA, clock, I-cache and sleep calls
@@ -264,6 +284,11 @@ far together").
   large region by the build, the files read from `Ports/valve` and
   `rp-xash/` on the card; `emu-xash` under the OS. Then the X51v (R270:
   the frame time against the bare image; the owner's 45 fps floor holds).
+  Found building O4b, for O4c: the runner's file is read straight into
+  kernel frames (the shell's 192 KiB program buffer holds the probe, not
+  the runner); the card log stays off the SD controller while the runner
+  drives it (the shell's check-ins write it today); the shell's resume
+  sets the 2700G up again and re-sends its pictures when the game drew.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

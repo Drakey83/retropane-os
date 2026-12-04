@@ -703,10 +703,21 @@ pub const BUDGETS: &[Budget] = &[
     // kernel's own), the OS's RAM lent and given back; and the HAL's DMA
     // taking physical addresses (`devmap::pa`) so the 2700G's uploads run
     // under the kernel's map. 1,026,024 B before, 1,041,624 B with it
-    // (+15.6 KB). Game Mode's kernel parts (O4b) are the next step.
+    // (+15.6 KB). 1091 KiB on 2026-12-04 (Claude's call, the owner's
+    // delegation 2026-11-30): Game Mode under the shell (os-build.md O4b):
+    // the scheduler, the game's process (the VM's fault, map, unmap and
+    // copy-on-write paths over the kernel's frames, 26 KB), the PE loader,
+    // LZ4 both ways and the compressed store (the freeze), G7's checked
+    // calls ported from the test kernel (cache, DMA, threads, clocks,
+    // I-cache, profiler: 34 KB with the run's setup and take-back), and
+    // the shell's hand-over through G6's mode manager (rp-mode: the one
+    // way in and out, the 5 s watchdog); 1,116,788 B measured (+75.2 KB). Shrunk
+    // before measuring: the image's page rights as a byte each and the
+    // copy page out of the kernel's record (12 KB of loaded `.data` moved
+    // to `.bss`).
     Budget {
         image: "rp-today",
-        max_load: 1024 * 1024,
+        max_load: 1091 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -733,8 +744,16 @@ pub const BUDGETS: &[Budget] = &[
         // the kernel under the shell (os-build.md O4a): its frame
         // allocator over the OS's 58 MiB (14,848 frames at 5 B each,
         // 74,240 B: the buddy lists the test kernel keeps for its 48 MiB)
-        // and its page tables' counts; 195,080 B measured.
-        max_zero: 191 * 1024,
+        // and its page tables' counts; 195,080 B measured. 240 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+        // Game Mode (O4b): the scheduler's records (7.4 KB), LZ4's table
+        // and a work page shared by the freeze and the VM (16 KB), the
+        // loaded image's frames and rights (5 KB), the compressed store's
+        // classes (2 KB), the DMA chain (1.5 KB), the HAL's stack lengths
+        // (1 KB); the frozen shell's table is in the kernel's own pages,
+        // sized to the shell (a static for all 14,848 pages was 59 KB);
+        // 245,440 B measured.
+        max_zero: 240 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
