@@ -2060,7 +2060,7 @@ impl Contacts {
             let h: u16 = if d.more.is_empty() { 44 } else { 66 };
             let at = ry;
             ry += i32::from(h) + 2;
-            if at < 0 || at > 1000 {
+            if !(0..=1000).contains(&at) {
                 continue;
             }
             let r = Rect::new(MARGIN, at as u16, WIDE, h);
