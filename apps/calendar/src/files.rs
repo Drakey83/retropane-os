@@ -85,6 +85,11 @@ pub const IMPORT_KEY: Rect = Rect::new(MARGIN, 480, WIDE / 2 - 4, 40);
 pub const EXPORT_KEY: Rect = Rect::new(MARGIN + WIDE / 2 + 4, 480, WIDE / 2 - 4, 40);
 /// The pickers' search field.
 const FIELD: Rect = Rect::new(MARGIN, 36 + kit::TITLE_BAND + 4, WIDE, 38);
+/// The zones' rows' window (under the field, to the content's foot).
+const fn zone_view() -> Rect {
+    let top = FIELD.y + FIELD.h + 8;
+    Rect::new(0, top, rp_app::W, kit::CONTENT.y + kit::CONTENT.h - top)
+}
 /// The export's two keys.
 const TO_CARD: Rect = Rect::new(MARGIN, 220, WIDE, 52);
 const TO_PC: Rect = Rect::new(MARGIN, 284, WIDE, 52);
@@ -114,7 +119,9 @@ macro_rules! io_start {
                 typing: false,
                 zones_at: [(Rect::new(0, 0, 0, 0), None); ZONE_ROWS],
                 n_zones: 0,
-                zone_first: 0,
+                zone_k: [0; ZONE_ROWS],
+                zone_total: 0,
+                zone_scroll: rp_app::scroll::List::new(),
                 device: None,
                 guessed: false,
         })
@@ -142,13 +149,17 @@ pub struct Io {
     chosen: Text,
     export: Option<Export>,
     pub status: &'static [u8],
-    /// The zone picker's search, its rows on screen, the first shown.
+    /// The zone picker's search, its rows on screen and each one's place
+    /// in the list, how many the list holds, and its scroll (R475: the
+    /// stylus scrolls it; it was paged by the D-pad).
     query: [u8; 24],
     query_n: usize,
     pub typing: bool,
     zones_at: [(Rect, Option<Zone>); ZONE_ROWS],
     n_zones: usize,
-    zone_first: usize,
+    zone_k: [u16; ZONE_ROWS],
+    zone_total: usize,
+    zone_scroll: rp_app::scroll::List,
     /// The device's zone (chosen, else guessed) as the views use it.
     pub device: Option<Zone>,
     pub guessed: bool,
@@ -222,12 +233,6 @@ fn zone_line(z: Zone, utc: i64) -> Buf<48> {
 
 pub use rp_pim::zone::{kept, shown};
 
-fn digits(n: usize) -> Buf<8> {
-    let mut b = Buf::new();
-    b.num(n as u32);
-    b
-}
-
 impl Calendar {
     // ---- The calendars' screen's new rows ----------------------------
 
@@ -294,7 +299,7 @@ impl Calendar {
             self.view = View::Zones;
             self.io.typing = false;
             self.io.query_n = 0;
-            self.io.zone_first = 0;
+            self.io.zone_scroll = rp_app::scroll::List::new();
             return true;
         }
         if IMPORT_KEY.contains_point(x, y) {
@@ -843,26 +848,37 @@ impl Calendar {
         }
         let utc =
             i64::from(cx.now.day) * 1440 + i64::from(cx.now.minute) - i64::from(cx.utc_offset);
-        let mut y = FIELD.bottom() + 8;
-        // First row: from the PC (the guess), then the matches.
-        let r = Rect::new(MARGIN, y, WIDE, 44);
-        kit::panel(f, cx, r);
-        kit::text(f, r.x + 14, r.y + 28, cx.fonts.ui, TEXT, b"As your PC says");
-        if self.io.guessed {
-            kit::right(
-                f,
-                r.right() - 14,
-                r.y + 28,
-                cx.fonts.label,
-                tint::CALENDAR,
-                b"IN USE",
-            );
+        // The rows, a list under the field the stylus drags and the D-pad
+        // walks a row at a time (R475, the owner 2026-12-03: every screen
+        // by D-pad and stylus; it was paged by the D-pad). First the PC's
+        // guess, then the matches.
+        let view = zone_view();
+        let base = i32::from(view.y) - self.io.zone_scroll.offset();
+        let outer = self.io.zone_scroll.window(f, view);
+        let shows = |s: &rp_app::scroll::List, k: usize| {
+            let y = base + k as i32 * 48;
+            (y >= 0 && s.shows(view, y, 44)).then_some(y as u16)
+        };
+        if let Some(y) = shows(&self.io.zone_scroll, 0) {
+            let r = Rect::new(MARGIN, y, WIDE, 44);
+            kit::panel(f, cx, r);
+            kit::text(f, r.x + 14, r.y + 28, cx.fonts.ui, TEXT, b"As your PC says");
+            if self.io.guessed {
+                kit::right(
+                    f,
+                    r.right() - 14,
+                    r.y + 28,
+                    cx.fonts.label,
+                    tint::CALENDAR,
+                    b"IN USE",
+                );
+            }
+            self.io.zones_at[0] = (r.intersect(&view), None);
+            self.io.zone_k[0] = 0;
+            self.io.n_zones = 1;
         }
-        self.io.zones_at[0] = (r, None);
-        self.io.n_zones = 1;
-        y += 48;
         let mut name = [0u8; 48];
-        let mut skipped = 0;
+        let mut k = 0;
         // Nothing typed: the zones most people pick, US first; else every
         // zone whose name holds what is typed.
         let matching = zone::all().filter(|z| {
@@ -883,12 +899,12 @@ impl Calendar {
             &mut matching
         };
         for z in list {
-            if skipped < self.io.zone_first {
-                skipped += 1;
+            k += 1;
+            let Some(y) = shows(&self.io.zone_scroll, k) else {
                 continue;
-            }
+            };
             if self.io.n_zones >= ZONE_ROWS {
-                break;
+                continue;
             }
             let r = Rect::new(MARGIN, y, WIDE, 44);
             kit::panel(f, cx, r);
@@ -907,26 +923,46 @@ impl Calendar {
                     b"IN USE",
                 );
             }
-            self.io.zones_at[self.io.n_zones] = (r, Some(z));
+            self.io.zones_at[self.io.n_zones] = (r.intersect(&view), Some(z));
+            self.io.zone_k[self.io.n_zones] = k as u16;
             self.io.n_zones += 1;
-            y += 48;
         }
-        if self.io.zone_first > 0 {
-            let more = digits(self.io.zone_first + 1);
-            let mut b = Buf::<24>::new();
-            b.s(b"from ").s(more.get());
-            kit::right(
-                f,
-                FIELD.right() - 14,
-                FIELD.y + 24,
-                cx.fonts.label,
-                DIM,
-                b.get(),
-            );
-        }
+        f.push(rp_app::Cmd::Clip { r: outer });
+        self.io.zone_total = k + 1;
+        self.io
+            .zone_scroll
+            .fit((self.io.zone_total * 48) as u16, view.h);
+    }
+
+    /// The D-pad on a zone's row: the next or the one before, the list
+    /// bringing it in (R475). `None` when the focus is not on a row or
+    /// none is that way.
+    pub(crate) fn zone_step(&mut self, k: Key) -> Option<Rect> {
+        let r = self.focus.rect()?;
+        let j = self.io.zones_at[..self.io.n_zones]
+            .iter()
+            .position(|t| t.0 == r)?;
+        let at = usize::from(self.io.zone_k[j]);
+        let to = if k == Key::Down {
+            Some(at + 1).filter(|&t| t < self.io.zone_total)?
+        } else {
+            at.checked_sub(1)?
+        };
+        let v = zone_view();
+        self.io.zone_scroll.show(to as i32 * 48, 44, i32::from(v.h));
+        let y = i32::from(v.y) - self.io.zone_scroll.offset() + to as i32 * 48;
+        Some(Rect::new(MARGIN, y.max(0) as u16, WIDE, 44).intersect(&v))
     }
 
     fn zones_event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        // The rows follow the stylus (R475).
+        if self.io.zone_scroll.event(e, zone_view(), cx.ms) == rp_app::scroll::Answer::Moved {
+            return if self.io.zone_scroll.moving() {
+                Reply::Animate
+            } else {
+                Reply::Redraw
+            };
+        }
         match e {
             Event::Key(Key::SoftLeft) if self.io.typing => {
                 self.io.typing = false;
@@ -939,25 +975,16 @@ impl Calendar {
             Event::Char(c) if self.io.typing && self.io.query_n < self.io.query.len() => {
                 self.io.query[self.io.query_n] = c;
                 self.io.query_n += 1;
-                self.io.zone_first = 0;
+                self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }
             Event::Delete if self.io.typing => {
                 self.io.query_n = self.io.query_n.saturating_sub(1);
-                self.io.zone_first = 0;
+                self.io.zone_scroll = rp_app::scroll::List::new();
                 Reply::Redraw
             }
             Event::Done => {
                 self.io.typing = false;
-                Reply::Redraw
-            }
-            // Past the last row: the next page; before the first, back.
-            Event::Key(Key::Down) if self.io.n_zones == ZONE_ROWS => {
-                self.io.zone_first += ZONE_ROWS - 1;
-                Reply::Redraw
-            }
-            Event::Key(Key::Up) if self.io.zone_first > 0 => {
-                self.io.zone_first = self.io.zone_first.saturating_sub(ZONE_ROWS - 1);
                 Reply::Redraw
             }
             Event::PenUp { x, y } if FIELD.contains_point(x, y) => {
@@ -967,7 +994,7 @@ impl Calendar {
             Event::PenUp { x, y } => {
                 let Some(&(_, z)) = self.io.zones_at[..self.io.n_zones]
                     .iter()
-                    .find(|(r, _)| r.contains_point(x, y))
+                    .find(|(r, _)| r.contains_point(x, y) && zone_view().contains_point(x, y))
                 else {
                     return Reply::Nothing;
                 };
@@ -1136,7 +1163,15 @@ impl Calendar {
         self.io.rows_at[..self.io.n_at].get(k).map(|r| r.0)
     }
     pub(crate) fn zone_row(&self, k: usize) -> Option<Rect> {
-        self.io.zones_at[..self.io.n_zones].get(k).map(|r| r.0)
+        let j = self.io.zone_k[..self.io.n_zones]
+            .iter()
+            .position(|&z| usize::from(z) == k)?;
+        Some(self.io.zones_at[j].0)
+    }
+
+    /// The zones' list's rows, the PC's guess among them (the tests).
+    pub(crate) fn io_zone_total(&self) -> usize {
+        self.io.zone_total
     }
 }
 

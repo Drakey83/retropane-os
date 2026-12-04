@@ -406,8 +406,12 @@ pub struct Calendar {
     find_n: usize,
     find_typing: bool,
     find_rows: [(Rect, u32); 9],
+    /// Each shown row's place among the matches.
+    find_k: [u16; 9],
     n_find: usize,
-    find_first: u16,
+    /// The matches, a list under the field (R475: the stylus scrolls it;
+    /// it was paged by the D-pad).
+    find_scroll: rp_app::scroll::List,
     find_total: u16,
     /// The calendars' rows as drawn (a tap shows or hides one).
     cal_rows: [(Rect, u32); 8],
@@ -735,8 +739,9 @@ macro_rules! calendar_start {
             find_n: 0,
             find_typing: false,
             find_rows: [(Rect::new(0, 0, 0, 0), 0); 9],
+            find_k: [0; 9],
             n_find: 0,
-            find_first: 0,
+            find_scroll: rp_app::scroll::List::new(),
             find_total: 0,
             n_cal_rows: 0,
             want_list: false,
@@ -2124,7 +2129,7 @@ impl Calendar {
             Pick::Action(1) => {
                 self.view = View::Find;
                 self.find_typing = true;
-                self.find_first = 0;
+                self.find_scroll = rp_app::scroll::List::new();
             }
             Pick::Action(_) => {
                 // As the calendars' screen's time zone row opens it.
@@ -3770,6 +3775,13 @@ impl Program for Calendar {
         // The files' and zones' screens: the D-pad walks their rows, the
         // centre takes one; the rest is theirs.
         if matches!(self.view, View::Files | View::Zones) {
+            if self.view == View::Zones
+                && let Event::Key(k @ (Key::Up | Key::Down)) = e
+                && let Some(r) = self.zone_step(k)
+            {
+                self.focus.set(r);
+                return Reply::Redraw;
+            }
             if let Event::Key(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) = e {
                 let mut focus = self.focus;
                 let moved = focus.step(k, self.targets());
@@ -3918,7 +3930,7 @@ impl Program for Calendar {
                 Hit::Find => {
                     self.view = View::Find;
                     self.find_typing = true;
-                    self.find_first = 0;
+                    self.find_scroll = rp_app::scroll::List::new();
                     self.focus.clear();
                 }
             }
@@ -3941,17 +3953,26 @@ impl Program for Calendar {
             return self.go(TABS[i.map_or(0, |i| (i + 1) % TABS.len())], cx);
         }
         if self.view == View::Find {
-            let page = self.find_rows.len() as u16;
+            // The matches follow the stylus (R475).
+            if self.find_scroll.event(e, Self::matches_view(), cx.ms)
+                == rp_app::scroll::Answer::Moved
+            {
+                return if self.find_scroll.moving() {
+                    Reply::Animate
+                } else {
+                    Reply::Redraw
+                };
+            }
             match e {
                 Event::Char(c) if self.find_n < self.find.len() => {
                     self.find[self.find_n] = c;
                     self.find_n += 1;
-                    self.find_first = 0;
+                    self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
                 Event::Delete => {
                     self.find_n = self.find_n.saturating_sub(1);
-                    self.find_first = 0;
+                    self.find_scroll = rp_app::scroll::List::new();
                     return Reply::Redraw;
                 }
                 Event::Done => {
@@ -3975,7 +3996,9 @@ impl Program for Calendar {
                     }
                     let hit = self.find_rows[..self.n_find]
                         .iter()
-                        .find(|(r, _)| r.contains_point(x, y))
+                        .find(|(r, _)| {
+                            r.contains_point(x, y) && Self::matches_view().contains_point(x, y)
+                        })
                         .map(|t| t.1);
                     if let Some(id) = hit {
                         self.find_typing = false;
@@ -3984,23 +4007,35 @@ impl Program for Calendar {
                     }
                     return Reply::Nothing;
                 }
-                // The arrows walk the field and the rows; past the last
-                // row or the first, the next page or the one before.
+                // The arrows walk the field and the matches a row at a
+                // time, the list bringing each in (R475).
                 Event::Key(k @ (Key::Up | Key::Down)) => {
+                    if let Some(r) = self.focus.rect()
+                        && let Some(j) = self.find_rows[..self.n_find].iter().position(|t| t.0 == r)
+                    {
+                        let at = self.find_k[j];
+                        let to = if k == Key::Down {
+                            Some(at + 1).filter(|&t| t < self.find_total)
+                        } else {
+                            at.checked_sub(1)
+                        };
+                        if let Some(to) = to {
+                            let v = Self::matches_view();
+                            self.find_scroll
+                                .show(i32::from(to) * 50, 46, i32::from(v.h));
+                            let y = i32::from(v.y) - self.find_scroll.offset() + i32::from(to) * 50;
+                            self.focus
+                                .set(Rect::new(MARGIN, y.max(0) as u16, WIDE, 46).intersect(&v));
+                            return Reply::Redraw;
+                        }
+                        if k == Key::Down {
+                            return Reply::Nothing;
+                        }
+                    }
                     let mut focus = self.focus;
                     let moved = focus.step(k, self.targets());
                     self.focus = focus;
-                    if !moved {
-                        if k == Key::Down && self.find_first + page < self.find_total {
-                            self.find_first += page;
-                        } else if k == Key::Up && self.find_first > 0 {
-                            self.find_first = self.find_first.saturating_sub(page);
-                        } else {
-                            return Reply::Nothing;
-                        }
-                        self.focus.clear();
-                    }
-                    return Reply::Redraw;
+                    return if moved { Reply::Redraw } else { Reply::Nothing };
                 }
                 Event::Key(Key::Enter) => {
                     return match self.focus.point() {
@@ -4322,6 +4357,13 @@ impl Calendar {
     /// drawn (`hits`), Agenda's task rows (ticked by a tap) and the
     /// Calendars key; in the calendars' list its rows and the key that
     /// asks the PC; on the quick-add sheet its way to the full editor.
+    /// The search's matches' window (under the field, to the content's
+    /// foot).
+    const fn matches_view() -> Rect {
+        let top = FIND_FIELD.y + FIND_FIELD.h + 8;
+        Rect::new(0, top, W, BOTTOM - top)
+    }
+
     fn targets(&self) -> impl Iterator<Item = Rect> + '_ {
         use core::iter::once;
         let view = self.view;
@@ -4420,14 +4462,21 @@ impl Calendar {
             }
         }
         self.find_total = n as u16;
-        if usize::from(self.find_first) >= n {
-            self.find_first = 0;
-        }
-        let first = usize::from(self.find_first);
-        let mut y = FIND_FIELD.y + FIND_FIELD.h + 8;
-        for &(start, id) in found[first..n].iter().take(self.find_rows.len()) {
+        // The matches, a list under the field the stylus drags and the
+        // D-pad walks a row at a time (R475, the owner 2026-12-03: every
+        // screen by D-pad and stylus; they were pages turned by the D-pad).
+        let view = Self::matches_view();
+        self.find_scroll.fit((n * 50) as u16, view.h);
+        let base = i32::from(view.y) - self.find_scroll.offset();
+        let outer = self.find_scroll.window(f, view);
+        for (k, &(start, id)) in found[..n].iter().enumerate() {
+            let y = base + k as i32 * 50;
+            if y < 0 || !self.find_scroll.shows(view, y, 46) || self.n_find >= self.find_rows.len()
+            {
+                continue;
+            }
             let Some(r) = store.get(id) else { continue };
-            let row = Rect::new(MARGIN, y, WIDE, 46);
+            let row = Rect::new(MARGIN, y as u16, WIDE, 46);
             kit::panel(f, cx, row);
             let d = date::date_of(date::day_of(start));
             let mut when = Buf::<24>::new();
@@ -4456,21 +4505,18 @@ impl Calendar {
                     }
                 }
             }
-            self.find_rows[self.n_find] = (row, id);
+            self.find_rows[self.n_find] = (row.intersect(&view), id);
+            self.find_k[self.n_find] = k as u16;
             self.n_find += 1;
-            y += 50;
         }
+        f.push(rp_app::Cmd::Clip { r: outer });
         let mut b = Buf::<24>::new();
         if q.is_empty() {
             b.s(b"Type to search");
         } else if n == 0 {
             b.s(b"Nothing holds that");
         } else {
-            b.num(first as u32 + 1)
-                .s(b"-")
-                .num((first + self.n_find) as u32)
-                .s(b" of ")
-                .num(n as u32);
+            b.num(n as u32).s(b" found");
         }
         kit::right(
             f,

@@ -2070,3 +2070,140 @@ fn month_s_day_list_scrolls_with_the_stylus_and_the_d_pad_walks_it_all() {
     assert!(shown(&c, one), "dragged back to the first");
     assert_eq!(c.month_scroll.offset(), 0);
 }
+
+#[test]
+fn fifteen_matches_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
+    // R475, the owner 2026-12-03: every screen by the D-pad and the stylus
+    // alike; the search's matches were pages turned by the D-pad.
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let st = g.as_mut().unwrap();
+        let home = st
+            .put(Kind::Calendar, None, &[(tag::NAME, b"Home")])
+            .unwrap();
+        for k in 0..15u32 {
+            let at = (date::start_of(19_723 + k as i32) + 9 * 60).to_le_bytes();
+            st.put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, b"Choir practice"),
+                    (tag::START, &at),
+                    (tag::CAL, &home.to_le_bytes()),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Find;
+    for ch in b"choir" {
+        c.event(Event::Char(*ch), &cx);
+    }
+    c.event(Event::Done, &cx);
+    draw(&mut c, &cx);
+    assert_eq!(c.find_total, 15);
+    let v = Calendar::matches_view();
+    let last_in = |c: &Calendar| c.find_k[..c.n_find].contains(&14);
+    assert!(!last_in(&c), "the last match below the window");
+    // The D-pad: onto the first match, then down all of them.
+    c.focus.set(c.find_rows[0].0);
+    for _ in 0..14 {
+        c.event(Event::Key(Key::Down), &cx);
+        draw(&mut c, &cx);
+    }
+    let j = c.find_k[..c.n_find]
+        .iter()
+        .position(|&k| k == 14)
+        .expect("the last shown");
+    assert_eq!(c.focus.rect(), Some(c.find_rows[j].0));
+    // The stylus drags back to the first.
+    for _ in 0..4 {
+        c.event(Event::PenDown { x: 200, y: v.y + 4 }, &cx);
+        c.event(
+            Event::PenMove {
+                x: 200,
+                y: v.y + v.h - 4,
+            },
+            &cx,
+        );
+        c.event(
+            Event::PenUp {
+                x: 200,
+                y: v.y + v.h - 4,
+            },
+            &cx,
+        );
+        for _ in 0..300 {
+            if c.event(Event::Tick, &cx) == Reply::Nothing {
+                break;
+            }
+        }
+        draw(&mut c, &cx);
+    }
+    assert_eq!(c.find_scroll.offset(), 0);
+    assert!(c.find_k[..c.n_find].contains(&0));
+}
+
+#[test]
+fn the_zones_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
+    // R475, the owner 2026-12-03: every screen by the D-pad and the stylus
+    // alike; the time zones were pages turned by the D-pad.
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    c.view = View::Calendars;
+    draw(&mut c, &cx);
+    tap(&mut c, &cx, files::ZONE_ROW);
+    assert_eq!(c.view, View::Zones);
+    draw(&mut c, &cx);
+    let total = c.io_zone_total();
+    assert!(total > 10, "more than fit: {total}");
+    // The D-pad: onto the first row (the PC's guess), then down them all.
+    let first = c.zone_row(0).unwrap();
+    c.focus.set(first);
+    for _ in 1..total {
+        c.event(Event::Key(Key::Down), &cx);
+        draw(&mut c, &cx);
+    }
+    assert_eq!(
+        c.focus.rect(),
+        c.zone_row(total - 1),
+        "the last row, in sight"
+    );
+    // Up again to the first.
+    for _ in 1..total {
+        c.event(Event::Key(Key::Up), &cx);
+        draw(&mut c, &cx);
+    }
+    assert_eq!(c.focus.rect(), c.zone_row(0));
+    // The stylus drags it up, and a tap is still a tap.
+    let v = c.zone_row(0).unwrap();
+    c.event(
+        Event::PenDown {
+            x: 200,
+            y: v.y + 300,
+        },
+        &cx,
+    );
+    for y in (v.y + 10..v.y + 300).rev().step_by(20) {
+        c.event(Event::PenMove { x: 200, y }, &cx);
+    }
+    c.event(
+        Event::PenUp {
+            x: 200,
+            y: v.y + 10,
+        },
+        &cx,
+    );
+    for _ in 0..300 {
+        if c.event(Event::Tick, &cx) == Reply::Nothing {
+            break;
+        }
+    }
+    draw(&mut c, &cx);
+    assert!(c.zone_row(0).is_none(), "the first row scrolled away");
+    assert_eq!(c.view, View::Zones);
+}
