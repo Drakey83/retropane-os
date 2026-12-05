@@ -27,6 +27,7 @@
 pub mod align;
 pub mod apps;
 mod caps;
+pub mod carousel;
 pub mod chart;
 pub mod desktop;
 pub mod glass;
@@ -1149,6 +1150,9 @@ pub struct Shell {
     /// Where a stroke on Modern's Today went down (spb-pages.md SPB-7f:
     /// a swipe across Today turns the ring to the page beside it).
     today_stroke: Option<(u16, u16)>,
+    /// The carousel (SPB-3e), while the swipe lifts it, it is open, or it
+    /// swoops into a card.
+    carousel: Option<carousel::Carousel>,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -1445,6 +1449,7 @@ macro_rules! shell_start {
             scroll: motion::Scroll::new(0),
             gesture: Gesture::None,
             today_stroke: None,
+            carousel: None,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -1603,11 +1608,41 @@ impl Shell {
         }
     }
 
+    /// The carousel to draw over Today's page area, if it is up (SPB-3e).
+    #[must_use]
+    pub fn carousel_view(&self) -> Option<carousel::View> {
+        self.carousel.map(|c| c.view(self.now))
+    }
+
+    /// Closes the carousel where it is: Today again, drawn whole.
+    fn close_carousel(&mut self) {
+        if self.carousel.take().is_some() {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// The carousel moved (`o`): a frame, Today again, or a card's page.
+    fn carousel_out(&mut self, o: carousel::Out) -> Action {
+        match o {
+            carousel::Out::Still => Action::Nothing,
+            carousel::Out::Moved => Action::Redraw,
+            carousel::Out::Today => {
+                self.close_carousel();
+                Action::Redraw
+            }
+            carousel::Out::Page(n) => {
+                self.close_carousel();
+                self.open_place(rp_app::system::Place::Page(n as u8 - 1))
+            }
+        }
+    }
+
     /// Whether something moves by itself (a page's entrance, a fling or a
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
         self.anim.is_some()
+            || self.carousel.is_some_and(|c| c.moving())
             || self.scroll.moving()
             || (self.screen == Screen::Alert && self.alert_scroll.moving())
             || self.opening_app()
@@ -2488,6 +2523,13 @@ impl Shell {
     /// notice past its time goes.
     pub fn tick(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        if self.carousel.is_some() && self.screen != Screen::Today {
+            self.close_carousel();
+        }
+        if let Some(c) = self.carousel.as_mut() {
+            let o = c.tick(now_ms);
+            return self.carousel_out(o);
+        }
         self.net_tick();
         // An alarm rings again, louder, until answered (R411).
         self.alarm_tick();
@@ -4035,6 +4077,22 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // The carousel over Today: every touch and the D-pad are its; a
+        // key it doesn't take (the program buttons) closes it and goes on.
+        if let Some(c) = self.carousel.as_mut() {
+            let now = self.now;
+            let out = match e {
+                Input::PenDown { x, y } => Some(c.pen_down(x, y, now)),
+                Input::PenMove { x, y } => Some(c.pen_move(x, y, now)),
+                Input::PenUp { x, y } => Some(c.pen_up(x, y, now)),
+                Input::Key(k) => c.key(k, now),
+                _ => Some(carousel::Out::Still),
+            };
+            match out {
+                Some(o) => return self.carousel_out(o),
+                None => self.close_carousel(),
+            }
+        }
         // The shade before anything (R448): open, every touch is its.
         if let Some(a) = self.shade_input(e) {
             return a;
@@ -4175,6 +4233,19 @@ impl Shell {
                 Action::Nothing
             }
             Input::PenMove { x, y } => {
+                // A swipe across Modern's Today lifts the carousel as it
+                // moves (the owner, 2026-12-05: right to left the overview
+                // with Games in the glow, left to right with System).
+                if let Some((x0, y0)) = self.today_stroke {
+                    let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
+                    if dx.abs() >= carousel::START_PX && dx.abs() > 2 * dy.abs() {
+                        self.today_stroke = None;
+                        self.set_pressed(None);
+                        self.gesture = Gesture::None;
+                        self.carousel = Some(carousel::Carousel::lift(x0, dx, self.now));
+                        return Action::Redraw;
+                    }
+                }
                 self.pen_move(x, y);
                 Action::Nothing
             }
@@ -4183,20 +4254,7 @@ impl Shell {
                     self.set_pressed(None);
                     return a;
                 }
-                // A swipe across Modern's Today: the ring turns to the page
-                // beside it (left: Games, the next; right: System, the
-                // last), as Weather's pages turn.
-                if let Some((x0, y0)) = self.today_stroke.take() {
-                    let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
-                    if dx.abs() >= SWIPE_TURN && dx.abs() > 2 * dy.abs() {
-                        self.set_pressed(None);
-                        return self.open_place(rp_app::system::Place::Page(if dx < 0 {
-                            0
-                        } else {
-                            6
-                        }));
-                    }
-                }
+                self.today_stroke = None;
                 let t = self.pressed;
                 self.set_pressed(None);
                 if t == Some(Target::Timeline) && weather_app::TIMELINE.contains_point(x, y) {

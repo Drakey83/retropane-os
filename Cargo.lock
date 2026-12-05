@@ -1210,6 +1210,7 @@ dependencies = [
  "rp-gfx",
  "rp-hal-mem",
  "rp-pim",
+ "rp-ring",
  "rp-touch-cal",
  "rp-weather",
 ]

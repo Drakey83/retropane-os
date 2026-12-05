@@ -6549,3 +6549,85 @@ fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
     tap(&mut s, START);
     assert!(!s.shade_open());
 }
+
+#[test]
+fn a_swipe_across_today_opens_the_carousel_and_enter_opens_the_glowing_card() {
+    // The owner, 2026-12-05: "right to left opening up games, but you
+    // should have it hover over the games card in carousel navigation
+    // view, and then left to right being setting, but in carousel
+    // navigation view".
+    for (dx, focus, page) in [(-200i32, 1usize, 0u8), (200, 7, 6)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        assert_eq!(s.screen(), Screen::Today);
+        let x0: u16 = if dx < 0 { 400 } else { 80 };
+        s.input(Input::PenDown { x: x0, y: 300 });
+        for k in 1..=20 {
+            t += 10;
+            s.tick(t);
+            let x = (i32::from(x0) + dx * k / 20) as u16;
+            s.input(Input::PenMove { x, y: 302 });
+            if k == 10 {
+                let v = s
+                    .carousel_view()
+                    .expect("the ring lifts as the stylus moves");
+                assert!(v.pull > 0.3 && v.pull < 0.6, "{v:?}");
+            }
+        }
+        s.input(Input::PenUp {
+            x: (i32::from(x0) + dx) as u16,
+            y: 302,
+        });
+        // It settles in the overview, the card in the glow, not opened.
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        let v = s.carousel_view().expect("open");
+        assert_eq!((v.pull, v.focus), (1.0, focus));
+        assert!(!s.animating());
+        assert_eq!(s.screen(), Screen::Today);
+        // Enter swoops into it and opens it.
+        assert_eq!(s.input(Input::Key(Key::Enter)), Action::Redraw);
+        let mut opened = None;
+        for _ in 0..40 {
+            t += 16;
+            if let a @ Action::OpenProgram(_) = s.tick(t) {
+                opened = Some(a);
+                break;
+            }
+        }
+        assert_eq!(opened, Some(Action::OpenProgram(rp_app::system::PAGES)));
+        assert!(s.carousel_view().is_none());
+        assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + page);
+    }
+}
+
+#[test]
+fn home_in_the_carousel_swoops_back_into_today_and_a_program_button_still_works() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    s.input(Input::PenDown { x: 400, y: 300 });
+    s.input(Input::PenMove { x: 380, y: 300 });
+    s.input(Input::PenMove { x: 150, y: 300 });
+    s.input(Input::PenUp { x: 150, y: 300 });
+    assert!(s.carousel_view().is_some());
+    s.input(Input::Key(Key::Home));
+    for _ in 0..60 {
+        t += 16;
+        s.tick(t);
+    }
+    assert!(s.carousel_view().is_none());
+    assert_eq!(s.screen(), Screen::Today);
+    // Again, then the Calendar button: the carousel closes, Calendar opens.
+    s.input(Input::PenDown { x: 400, y: 300 });
+    s.input(Input::PenMove { x: 380, y: 300 });
+    s.input(Input::PenMove { x: 150, y: 300 });
+    s.input(Input::PenUp { x: 150, y: 300 });
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
+    assert!(s.carousel_view().is_none());
+}

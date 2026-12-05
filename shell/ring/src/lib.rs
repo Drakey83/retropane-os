@@ -14,6 +14,11 @@
 //! image has no `libm`), so the host's model and the X51v get the same
 //! corners bit for bit.
 
+#[cfg(test)]
+extern crate std;
+
+pub mod motion;
+
 use rp_mbx3d_render::{Draw, Paint, Point, SUB, Texture, UV_ONE, projected_rhw};
 
 /// The screen.
@@ -204,7 +209,13 @@ pub fn overview() -> Cam {
 /// The swoop from `a` to `b`, `s` 0 to 1, eased (smootherstep).
 #[must_use]
 pub fn swoop(a: &Cam, b: &Cam, s: f32) -> Cam {
-    let s = s * s * s * (s * (6.0 * s - 15.0) + 10.0);
+    between(a, b, s * s * s * (s * (6.0 * s - 15.0) + 10.0))
+}
+
+/// The camera `s` of the way from `a` to `b` (0 to 1, not eased: a
+/// gesture or a spring drives it).
+#[must_use]
+pub fn between(a: &Cam, b: &Cam, s: f32) -> Cam {
     let eye = add(a.eye, mul(sub(b.eye, a.eye), s));
     let ta = add(a.eye, mul(a.f, 3.0));
     let tb = add(b.eye, mul(b.f, 3.0));
