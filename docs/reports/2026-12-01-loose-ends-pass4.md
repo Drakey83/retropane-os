@@ -294,3 +294,22 @@ clean on exactly 35cbfa52; checked with `git ls-remote origin` after the
 push. GitHub's run 47563538390 on cc36f4b8 failed only in "boot in x51v
 emulator" (every other job green); run 47573088232 on 35cbfa52 was in
 progress when this was written.
+
+**Merge record, 2026-12-05 (fourth push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from 35cbfa52 to da46b02b (the third
+push's merge record 603f4f63; boot_kernel's test-kernel start word
+ef791eaf; Classic's sky icon 0eac532d; run os-0007's reminders d9dd40ee;
+R509's window glass on the CPU fdd59c8d; R504's faces drawn behind Today
+25bf667c; rp-gpubench's test budget 43533605; the stack rule's two frames
+1ad4370a; R511's carousel in both looks b641e2f6 and the owner's pick, L2
+pearl, da46b02b), a fast-forward, never forced; pull request 18 to `main`
+follows it; `main` untouched (de678cd5). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly da46b02b (its run on 43533605 was refused
+by the stack rule: `paint_backdrop` 7,168 B and `CpuRenderer::set_columns`
+5,352 B, fixed by 1ad4370a); checked with `git ls-remote origin` after the
+push. The emulator suite here from boot_kernel on (35cbfa52 with
+ef791eaf's fix) passed every check through tabench run 8, then stopped on
+rp-gpubench's size (fixed by 43533605); emu-game and emu-happy passed on
+the R504 and R511 builds. GitHub's run 47573088232 on 35cbfa52 failed in
+boot_kernel (the cause fixed by ef791eaf); the run on da46b02b had not
+started when this was written.
