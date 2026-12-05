@@ -224,9 +224,9 @@ Before the run (Claude does these on your go): the OS build copied onto
 the card and checked file by file; everything plays at 5%.
 Each step: do it, then answer yes or no (and what you saw if no).
 
- 1. Start from the card: soft reset, start HaRET as always and leave the
-    PC alone. Does the loader count down and start RetroPane by itself,
-    Today showing?
+ 1. Tap HaRET (the one thing the PC can't do in Windows Mobile). The
+    loader starts RetroPane from the card by itself; Claude checks that
+    in the log. Is Today showing?
  2. The glass: look at Today. Is the wallpaper soft and blurred behind
     the cards, with faint diagonal streaks of light in the glass? Open
     Start > Calendar: is its window glass over the dimmed wallpaper too?
