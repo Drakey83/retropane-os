@@ -175,7 +175,126 @@ def gif(name, fns, slow=1):
                    duration=step * slow, loop=0, optimize=False)
 
 
-sheet()
-gif('app-opening-anywhere.gif', [fn for _, _, fn in LOOKS])
-gif('app-opening-anywhere-slow.gif', [fn for _, _, fn in LOOKS], slow=4)
-print('ok')
+
+
+# Calendar's Month <-> Week (the owner, 2026-12-05: "not a huge fan of the
+# animation in calendar of week to month and month to week"). Only the body
+# moves: the header above and the tabs below stay still.
+month = Image.open(ROOT + '/target/ui-preview/v2-calendar-month-dark.png').convert('RGB')
+week = Image.open(ROOT + '/target/ui-preview/v2-calendar-week-dark.png').convert('RGB')
+BODY = (0, 112, W, 556)
+BW, BH = W, BODY[3] - BODY[1]
+ROW = (16, 58, 464, 104)  # the chosen week's row inside the month's body
+mb, wb = month.crop(BODY), week.crop(BODY)
+
+
+def body_quad(base, pic, l, t, r, b, alpha=1.0):
+    """`pic` at a rectangle of the body, clipped to the body."""
+    src = [(0, 0), (pic.width, 0), (pic.width, pic.height), (0, pic.height)]
+    c = coeffs(rect(l, t, r, b), src)
+    layer = pic.transform((BW, BH), Image.PERSPECTIVE, c, Image.BILINEAR)
+    mask = Image.new('L', pic.size, int(255 * max(0.0, min(1.0, alpha)))).transform(
+        (BW, BH), Image.PERSPECTIVE, c, Image.BILINEAR)
+    out = base.copy()
+    out.paste(layer, (0, 0), mask)
+    return out
+
+
+def framed(body):
+    out = month.copy()
+    out.paste(week.crop((0, 556, W, H)), (0, 556))  # the Week tab lit
+    out.paste(body, (0, BODY[1]))
+    return out
+
+
+def scaled(s):
+    return (BW / 2 * (1 - s), BH / 2 * (1 - s), BW - BW / 2 * (1 - s), BH - BH / 2 * (1 - s))
+
+
+def cal_now(t):
+    """Today's: two frames of capture, then the week grows out of its row."""
+    u = min(1.0, max(0.0, (t - 60) / 180.0))
+    p = 1 - (1 - u) ** 3
+    if u <= 0:
+        return framed(mb)
+    l, tp, r, b = (lerp(s, d, p) for s, d in zip(ROW, (0, 0, BW, BH)))
+    return framed(body_quad(mb, wb, l, tp, r, b))
+
+
+def cal_depth(t):
+    p = spring(t)
+    black = Image.new('RGB', (BW, BH))
+    back = body_quad(black, dim(mb, 1.0 - 0.6 * p), *scaled(lerp(1.0, 0.94, p)))
+    return framed(Image.blend(back, body_quad(back, wb, *scaled(lerp(1.06, 1.0, p))), min(1.0, p / 0.6)))
+
+
+def cal_fade(t):
+    return framed(Image.blend(mb, wb, min(1.0, t / 150.0)))
+
+
+def cal_fold(t):
+    """The chosen week's row glides up to the week's header; the other rows
+    part and fade; the hours come in under it."""
+    p = spring(t)
+    out = Image.blend(mb, wb, min(1.0, p / 0.7))
+    row = mb.crop(ROW)
+    y = int(round(lerp(ROW[1], 8, p)))
+    k = max(0.0, 1.0 - p / 0.8)
+    if k > 0:
+        under = out.crop((ROW[0], y, ROW[2], y + row.height))
+        out.paste(Image.blend(under, row, k), (ROW[0], y))
+    return framed(out)
+
+
+def cal_slide(t):
+    """As pages under the tabs: Week is left of Month, so it comes from the left."""
+    p = spring(t)
+    out = Image.new('RGB', (BW, BH))
+    x = int(round(BW * p))
+    out.paste(mb, (x, 0))
+    out.paste(wb, (x - BW, 0))
+    return framed(out)
+
+
+CAL = [
+    ('1', 'Depth: the month sinks back, the week comes forward (as the app opening)', cal_depth),
+    ('2', 'Fade: one plain cross-fade, 150 ms', cal_fade),
+    ('3', "Fold: the chosen week's row glides up to become the week's header", cal_fold),
+    ('4', 'Slide: as pages under the tabs (Week is left of Month)', cal_slide),
+]
+
+
+def cal_sheet():
+    fw, fh, pad, head = 240, 320, 14, 46
+    rows = [('NOW', "Today's: a wait, then the week grows out of its row", cal_now,
+             [0, 60, 100, 140, 190, 240])] + [(a, b, c, TIMES) for a, b, c in CAL]
+    sw = pad + len(TIMES) * (fw + pad)
+    sh = 60 + len(rows) * (head + fh + 26 + pad)
+    s = Image.new('RGB', (sw, sh), (24, 26, 30))
+    d = ImageDraw.Draw(s)
+    d.text((pad, 14), 'Calendar, Month to Week (Week to Month is the same backwards): four looks',
+           font=font(24), fill=(240, 240, 240))
+    y = 60
+    for tag, name, fn, times in rows:
+        d.text((pad, y + 8), f'{tag}   {name}', font=font(22), fill=(150, 200, 255))
+        y += head
+        for i, t in enumerate(times):
+            x = pad + i * (fw + pad)
+            s.paste(fn(t).resize((fw, fh), Image.LANCZOS), (x, y))
+            d.text((x + 2, y + fh + 2), f'{t} ms', font=font(16), fill=(190, 190, 190))
+        y += fh + 26 + pad
+    s.save(OUT + 'calendar-month-week.jpg', quality=90)
+    s.resize((sw // 2, sh // 2), Image.LANCZOS).save(OUT + 'calendar-month-week-half.jpg', quality=88)
+
+
+if len(sys.argv) > 2 and sys.argv[2] == 'opening':
+    sheet()
+    gif('app-opening-anywhere.gif', [fn for _, _, fn in LOOKS])
+    gif('app-opening-anywhere-slow.gif', [fn for _, _, fn in LOOKS], slow=4)
+    print('ok')
+if len(sys.argv) > 2 and sys.argv[2] == 'calendar':
+    cal_sheet()
+    _name = 'calendar-month-week'
+    gif(_name + '.gif', [fn for _, _, fn in CAL])
+    gif(_name + '-slow.gif', [fn for _, _, fn in CAL], slow=4)
+    print('calendar ok')

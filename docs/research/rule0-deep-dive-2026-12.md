@@ -207,6 +207,37 @@ thing arrived" from any starting point, it is what the eye knows from
 Windows, and 2 is already how the pages of the ring and Today move
 sideways, so a slide would say "the next page", not "an app opened".
 
+### The owner's pick (2026-12-05): 4, Depth
+
+"4". The home screen sinks back to 94% and dims while the app comes
+forward from 106% as it fades in; closing is the same backwards; the same
+from the Start menu, a button, an icon or a card.
+
+**Rule 0 for building it.** *Theirs:* a phone draws both screens into a
+third every frame on its GPU (two blended full-screen layers); on the
+2700G's 3D core that is two page quads a frame, the upper one blended:
+past 16.7 ms by the ring's own numbers (a page 7 ms point sampled, 11
+bilinear; a blended layer shaded everywhere it covers, CR3). *Ours:* the
+display already does two of the three jobs while it scans out, for a
+register write a refresh:
+
+| Part of the look | Done by | Cost a frame | Proven on the X51v? |
+|---|---|---|---|
+| The app fading in | the video plane over the graphics plane at one global alpha (`VBBASE`), as the look's cross-fade does (`services/graphics/src/fade.rs`) | 0-8 us | yes (`rp-blend` 2026-10-12; R449's fade is built, its device look still open) |
+| The app coming forward, 106% to 100% | the video plane's own scaler: the middle 94.3% of the app's picture enlarged to the screen, less each refresh (ADR-0034, the scaler: "free scaling is then the app-opening animation's way") | a register write | the scaler yes (P9); an enlargement that is not 2x keeps mbxfb's filter set, never looked at for text in motion: **to look at** |
+| The home screen sinking to 94% and dimming | one quad on the 3D core: the screen's own picture, point sampled, its corners' tint going down, on black | about 6-7 ms (CR4: a page 7 ms point sampled at 149.50 / 2) | the quad yes (the ring); **a 3D scene under a live video plane is not proven** (the fade refuses to start with a scene open today, for its own reason: it shows the back picture) |
+| The app's picture | drawn once into the renderer's second picture, as today (`LayerOp::Capture`) | 16-25 ms a quarter, four quarters, while the home screen is already sinking | yes (R395) |
+
+*Why it wins:* one opaque quad a frame where the phone's way needs two
+layers and a blend; about 7 ms against 16.7, so 60 fps on paper, and the
+motion starts on the tap (the home screen sinks at once; the app fades in
+from the frame its picture is whole). *What would overturn it:* the
+scene and the video plane refusing to share a refresh (then the home
+screen dims by the fade alone and does not sink, which is his look 1's
+cousin, and is put to him, not swapped in); the 106% enlargement
+shimmering on text (then the app comes forward by the 3D core too, at 30
+fps, under the 33 ms rule).
+
 **Claude's call (the owner's delegation 2026-11-30):** the route (the 3D
 core, the spring, starting on the tap, the reverse to close) is
 technical and is decided as above. **The look is the owner's** (question
@@ -501,12 +532,16 @@ would overturn it; nothing better was found in this pass.
 
 ## Questions for the owner (look and feel are his)
 
-1. **The app opening's look**, the same from anywhere (his correction,
-   2026-12-05), drawn in `docs/design/mockups/app-opening/`
-   (`app-opening-anywhere`: a sheet and two moving pictures): (1) Rise,
-   from 92% in the middle with a fade; (2) Slide, in from the right
-   edge; (3) Lift, up a short way from below with a fade; (4) Depth, the
-   home screen sinks back as the app comes forward. Recommended: 1.
+1. **The app opening's look:** answered 2026-12-05: "4", Depth (the home
+   screen sinks back and dims, the app comes forward), the same from
+   anywhere. Section A holds how it is built.
+1b. **Calendar's Month to Week and back** (the owner, 2026-12-05: "not a
+   huge fan of the animation"): four looks drawn beside today's in
+   `docs/design/mockups/app-opening/calendar-month-week.jpg` (and two
+   moving pictures): (1) Depth, as the app opening; (2) a plain fade;
+   (3) Fold, the chosen week's row glides up to become the week's
+   header; (4) Slide, as pages under the tabs. Recommended: 1, so going
+   a level in or out is one motion everywhere (section C). R514.
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).
