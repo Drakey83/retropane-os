@@ -3609,7 +3609,7 @@ fn a_game_s_hand_back_shows_the_last_screen_at_once_and_draws_right_after() {
             0x8000_0000 | (0x80_0000 >> 4),
         );
         bus.write32(rp_drv_mbx_display::reg::GSCTRL, 0x1234);
-        bus.write32(MBXCLK, 0x6);
+        rp_drv_mbx_display::clock::restore(bus, 0x6);
     }
     assert!(r.g.take_back(&lent, Some(&kept)) >= 3);
     let after = [
