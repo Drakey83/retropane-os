@@ -540,8 +540,14 @@ ms): R495 holds the two leads.
        faulted; rule 0 below); the D-pad moves the glow a card at a time; a tap
        on the glowing card (or Enter) swoops in (K5) and opens it
        (`Place::Page`), Today's card goes back to Today; Home leaves.
-    4. The dock's carousel key and the D-pad: the overview (K3/K4), a drag
-       spins it, a tap swoops in (K5).
+    4. The carousel key: the owner, 2026-12-05, "build the carousel
+       button in the middle of the bottom bar like the default SPB mobile
+       shell flow has". A Vista-style glass orb (this page's look) in the
+       bar's middle on Today and the ring's pages: a tap, or Enter with
+       the D-pad on it, lifts the overview with the page shown in front
+       and in the glow; a drag up from it lifts the ring with the stylus
+       and, let go short, falls back into that page. The D-pad and a drag
+       spin it, a tap swoops in (K5).
     **Built 2026-12-05 (not yet on the X51v):** `rp-ring` (the bench's
     geometry, shared) with its motion (the one spring, the flick's fit,
     the hit test) and the focus glow (`halo`, our selection blue round the
@@ -562,7 +568,8 @@ ms): R495 holds the two leads.
     under the ring (Claude's call, the owner's delegation 2026-11-30).
     The scene is marked closed only once the service has closed it (a
     close refused as Busy had left it live and refused every face after
-    it: emu-happy, 2026-12-05). Step 4's dock key waits for the dock (SPB-3c2's look, the owner's).
+    it: emu-happy, 2026-12-05). Step 4's orb built the same day (above);
+    a dock, if the owner wants one (SPB-3c2), would hold the same key.
     Each step: its host test against the 3D core's model, emu-happy's ring
     walk by the swipe, then the X51v's frame times (CR5).
     **Rule 0 for the build (the owner, 2026-12-05: "rule 0 the plan"),
@@ -572,6 +579,7 @@ ms): R495 holds the two leads.
     |---|---|---|---|
     | The ring's maths | Textbook: a 4x4 matrix stack per frame; SPB: its own engine | `ring.rs` (CR1-CR4, held to the 3D core's model and timed on the X51v) moved into one crate, `rp-ring`, used by both the bench and the shell | The code the X51v timed is the code that ships; no second copy to drift. Its floats are a few hundred per frame (soft float, well under 0.1 ms), so fixed point gains nothing measurable |
     | Half pictures | iOS / Android: the compositor shrinks a snapshot on the GPU; SPB on WM: GDI `StretchBlt` on the CPU (point sampled, text shimmers) | The 3D core draws the page's picture 1:1 with `0x644` bits 0 and 1 set: its write-out stores each 2 x 2 block's average (docs/hw/2700g.md runs T2, T3: measured on the X51v, costs nothing, saves ~1.4 ms of write-out); no CPU work | The 2D scaler can't write to memory (it feeds the screen's planes); point sampling aliases text; the CPU would spend ~10 ms a page |
+    | The carousel key | SPB 3.x: a tab at the bottom left; Shell 3D: the bottom centre button, tapped or dragged up, then a fixed 1 s move; Android: an overview key; Vista's orb: a bitmap drawn by hand per size | A glass orb computed offline (`tools/shell-assets/orb_art.py`: the sphere, gloss cap, blue foot and the ring of cards inside, 4 x 4 samples a pixel), one 34 px picture; tap or Enter opens on the page shown; a drag up follows the stylus 1:1 as the swipe does | SPB's flow and look, but the gesture is the animation and the page you are on stays in front, so the ring opens where you are; no drawing at run time |
     | Swipe into the overview | iOS app switcher: interactive, follows the finger; SPB: a fixed 1 s animation after the gesture | The camera's pull follows the stylus 1:1 from the first 8 px (`level(pull)` toward `overview()`); on lift, distance plus projected velocity decide open or fall back | Nothing plays at the user; the gesture is the animation |
     | Momentum and snap | iOS: exponential decay (0.998 a ms) then a separate paging snap; Android: `OverScroller` spline fling, then a snap; the old plan: smootherstep | Project where the flick lands (position + velocity x 0.12 s), round to the nearest card, then **one critically damped spring** from the current angle and velocity to it, in closed form (x(t) = (x0 + (v0 + w x0) t) e^-wt, w for 98% in 250 ms) | One motion, velocity continuous: no slow-down-then-correct kink that two phases (and smootherstep, which starts at rest) give; frame-rate independent and exact, so the emulator's hashes hold |
     | The flick's speed | WM / classic: the last two samples (the resistive panel's jitter makes it noisy); Android `VelocityTracker`: least squares over 100 ms | A least-squares line over the last 64 ms of pen samples, their own timestamps | Steady on a resistive panel, without a quadratic fit's cost |

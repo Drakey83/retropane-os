@@ -414,6 +414,10 @@ mod image {
         drawn: Option<rp_shell::carousel::View>,
         /// The ring page on screen as last seen (its face taken as it goes).
         shown: Option<u8>,
+        /// A page was left for the ring (its orb) and Today not drawn since:
+        /// the screen shown is that page's, so the opening keeps Today's
+        /// face as it was.
+        left_page: bool,
         /// Its frames since it opened (R502, CR5 on the OS): how many, the
         /// time between them summed and the longest (ticks), the last's.
         frames: u32,
@@ -472,6 +476,7 @@ mod image {
                 refused: false,
                 drawn: None,
                 shown: None,
+                left_page: false,
                 frames: 0,
                 gaps: 0,
                 worst: 0,
@@ -553,6 +558,8 @@ mod image {
         ) -> bool {
             let Some(v) = view else {
                 self.refused = false;
+                // Left some other way (Home, Back): Today is drawn next.
+                self.left_page = false;
                 if self.open {
                     // Refused while the core still renders the last frame
                     // (Busy): kept open and closed on a later pass (the loop
@@ -584,7 +591,10 @@ mod image {
             }
             if !self.open {
                 // Today is on the screen as the swipe starts: its face.
-                self.take_face(gfx, 0, rp_graphics::Shot::Shown, clock);
+                // Opened from a page's orb, the screen is still that page.
+                if !core::mem::take(&mut self.left_page) {
+                    self.take_face(gfx, 0, rp_graphics::Shot::Shown, clock);
+                }
                 let (x, y, w, h) = RING_AREA;
                 match gfx.open_scene(self.c, x, y, w, h) {
                     Ok(()) => {
@@ -721,6 +731,11 @@ mod image {
                 && !gfx.busy()
             {
                 self.take_face(gfx, usize::from(p) + 1, rp_graphics::Shot::Shown, clock);
+            }
+            if self.shown.is_some() && now.is_none() {
+                self.left_page = true;
+            } else if now.is_some() {
+                self.left_page = false;
             }
             self.shown = now;
         }

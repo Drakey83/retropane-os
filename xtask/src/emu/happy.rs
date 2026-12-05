@@ -255,6 +255,8 @@ fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
 
 /// The right softkey's tap.
 const SOFT_RIGHT: rp_draw::Rect = rp_draw::Rect::new(320, rp_today::H as u16 - 40, 160, 40);
+/// The carousel's orb in the bar's middle (`rp_shell`'s `ORB`).
+const ORB: rp_draw::Rect = rp_draw::Rect::new(220, rp_today::H as u16 - 40, 40, 40);
 
 /// The ring's seven pages beside Today, as the owner walks them: a swipe
 /// left on Today opens the carousel on Games, Enter opens it, the right
@@ -325,6 +327,19 @@ fn ring(
         count(l, line) > before
     })?;
     at_rest(hands, "happy-ring-agenda-dpad")?;
+    // The orb in the bar's middle (the owner, 2026-12-05): tapped on
+    // Agenda, the ring lifts with Agenda in front; Open swoops back in.
+    let c2 = carousels(&seen.borrow());
+    hands.play(qmp, &tap(ORB))?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from the orb", &|l| {
+        carousels(l) > c2
+    })?;
+    at_rest(hands, "happy-carousel-orb")?;
+    // (A page opened logs its read-in; ": on" lines are page turns.)
+    let n4 = opened(&seen.borrow());
+    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    *seen.borrow_mut() = until(hands, 60, "Agenda by Open", &|l| opened(l) > n4)?;
+    at_rest(hands, "happy-ring-agenda-open")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
     // Start > Programs: Applications; its Notes tile where the PC's
     // model of the same program drew it.
@@ -550,7 +565,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         eprintln!("    {}", l.trim());
     }
     eprintln!(
-        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in) and by the orb on Agenda (Open back in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
 }

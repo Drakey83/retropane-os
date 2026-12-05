@@ -34,6 +34,7 @@ pub mod desktop;
 pub mod glass;
 mod keyboard;
 pub mod motion;
+mod orb_art;
 pub mod panel;
 mod panel_art;
 pub mod prog_map;
@@ -652,6 +653,11 @@ pub enum Target {
     SoftLeft,
     /// The right softkey (Edit Today).
     SoftRight,
+    /// The carousel's glass orb in the middle of the bottom bar (the
+    /// owner, 2026-12-05, as SPB Mobile Shell's): on Today and the ring's
+    /// pages, a tap or Enter lifts the ring, a drag up lifts it with the
+    /// stylus.
+    Orb,
     /// A Start menu entry.
     Menu(u8),
     /// The Today screen's weather hero (opens the Weather app).
@@ -770,6 +776,9 @@ const SOFT_LEFT: Rect = Rect::new(0, H - 40, 160, 40);
 const SOFT_RIGHT: Rect = Rect::new(W - 160, H - 40, 160, 40);
 /// Where the "Not yet" notice and the title clock sit.
 const NOTICE: Rect = Rect::new(160, H - 40, 160, 40);
+/// The carousel orb's target: 40 x 40 in the bar's middle, its picture
+/// (34 px) centred in it.
+const ORB: Rect = Rect::new(W / 2 - 20, H - 40, 40, 40);
 
 /// The run-log lines kept between two looks by the loop (a few DONEs).
 const LOG_BYTES: usize = 384;
@@ -1159,6 +1168,9 @@ pub struct Shell {
     /// The carousel's softkey a stroke went down on (Home for Today, Enter
     /// for Open): pressed when the stroke lifts on it.
     carousel_soft: Option<Key>,
+    /// Where a stroke on the orb went down (its row): a drag up from it
+    /// lifts the ring.
+    orb_down: Option<u16>,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -1458,6 +1470,7 @@ macro_rules! shell_start {
             carousel: None,
             carousel_staged: false,
             carousel_soft: None,
+            orb_down: None,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -1629,6 +1642,34 @@ impl Shell {
             .iter()
             .position(|&n| n == t)
             .map(|i| i as u8)
+    }
+
+    /// Whether the carousel's orb is in the bar: Modern's Today and the
+    /// ring's pages, the carousel not up.
+    fn orb_shown(&self) -> bool {
+        self.programs
+            && !self.has_desk()
+            && self.carousel.is_none()
+            && (self.screen == Screen::Today || self.ring_page_shown().is_some())
+    }
+
+    /// The orb pressed: the ring lifted from the page shown (its card in
+    /// front), by itself (`y0` none: a tap or Enter) or with a drag up
+    /// from `y0`.
+    fn orb_open(&mut self, y0: Option<u16>) -> Action {
+        let card = self.ring_page_shown().map_or(0, |p| usize::from(p) + 1);
+        self.set_pressed(None);
+        self.orb_down = None;
+        self.today_stroke = None;
+        self.gesture = Gesture::None;
+        if self.screen != Screen::Today {
+            self.go_today();
+        }
+        self.carousel = Some(match y0 {
+            Some(y) => carousel::Carousel::rise(y, card, self.now),
+            None => carousel::Carousel::open_at(card, self.now),
+        });
+        self.carousel_out(carousel::Out::Moved)
     }
 
     /// The carousel to draw over Today's page area, if it is up (SPB-3e).
@@ -2442,6 +2483,7 @@ impl Shell {
             Target::Quick(i) => quick_rect(i),
             Target::SoftLeft => SOFT_LEFT,
             Target::SoftRight => SOFT_RIGHT,
+            Target::Orb => ORB,
             Target::Menu(i) => Self::menu_entry(i),
             Target::Hero => HERO,
             Target::Day(i) => day_rect(i),
@@ -2538,7 +2580,9 @@ impl Shell {
                     .map(Target::Reading),
             )
             .chain((0..2).filter(|_| self.chart.is_some()).map(Target::Span))
-            .chain([Target::SoftLeft, Target::SoftRight])
+            .chain([Target::SoftLeft])
+            .chain(self.orb_shown().then_some(Target::Orb))
+            .chain([Target::SoftRight])
             // With the menu open only Start (to close it) and the menu act;
             // with a chart open, Start, its chips and the softkeys.
             .filter(|t| !self.menu_open || *t == Target::Start)
@@ -2794,6 +2838,7 @@ impl Shell {
             }
         }
         match t {
+            Target::Orb => return self.orb_open(None),
             Target::Start => {
                 if !self.desk_start_pressed() {
                     self.set_menu(!self.menu_open);
@@ -3014,7 +3059,8 @@ impl Shell {
                 right,
             });
         }
-        if app && !r.is_empty() {
+        let orb = self.orb_shown();
+        if app && !r.is_empty() && !orb {
             f.push(Cmd::Fill {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
                 color: if solid {
@@ -3030,6 +3076,15 @@ impl Shell {
         self.centred(f, SOFT_RIGHT, H - 14, ui, TEXT, r.as_bytes());
         self.decorate(f, Target::SoftLeft);
         self.decorate(f, Target::SoftRight);
+        if orb {
+            self.press_under(f, Target::Orb);
+            f.push(Cmd::Image {
+                x: ORB.x + (ORB.w - orb_art::ORB.w) / 2,
+                y: ORB.y + (ORB.h - orb_art::ORB.h) / 2,
+                img: &orb_art::ORB,
+            });
+            self.decorate(f, Target::Orb);
+        }
     }
 
     /// The softkeys' names on the screen up.
@@ -4297,10 +4352,18 @@ impl Shell {
                 } else {
                     t
                 };
+                self.orb_down = (t == Some(Target::Orb)).then_some(y);
                 self.set_pressed(t);
                 Action::Nothing
             }
             Input::PenMove { x, y } => {
+                // A drag up from the orb lifts the ring with the stylus
+                // (SPB Shell 3D's bottom centre button, dragged up).
+                if let Some(y0) = self.orb_down
+                    && i32::from(y0) - i32::from(y) >= carousel::START_PX
+                {
+                    return self.orb_open(Some(y0));
+                }
                 // A swipe across Modern's Today lifts the carousel as it
                 // moves (the owner, 2026-12-05: right to left the overview
                 // with Games in the glow, left to right with System).
@@ -4323,6 +4386,7 @@ impl Shell {
                     return a;
                 }
                 self.today_stroke = None;
+                self.orb_down = None;
                 let t = self.pressed;
                 self.set_pressed(None);
                 if t == Some(Target::Timeline) && weather_app::TIMELINE.contains_point(x, y) {

@@ -32,6 +32,9 @@ enum Phase {
     /// Following the swipe that opened it (`dir` +1 toward Games, -1
     /// toward System).
     Lifting { x0: u16, dir: f32 },
+    /// Following a drag up from the orb that began at `y0` (SPB Shell 3D's
+    /// bottom centre button, dragged up), the card in front kept.
+    Rising { y0: u16 },
     /// The overview, the ring free.
     Open,
     /// Falling back to Today (a short swipe).
@@ -58,7 +61,8 @@ pub enum Out {
     Moved,
     /// It ended on Today (fell back, or swooped into Today's card).
     Today,
-    /// It swooped into card `n` (1 ..= 7: the ring's pages after Today).
+    /// It swooped into card `n` (1 ..= 7: the ring's pages after Today),
+    /// or fell back to it (a drag up from that page's orb let go short).
     Page(usize),
 }
 
@@ -117,7 +121,7 @@ impl Carousel {
             last: now,
         };
         c.flick.add(now, f32::from(x0));
-        c.follow(i32::from(x0) + dx, now);
+        c.follow(i32::from(x0) + dx, 0, now);
         c
     }
 
@@ -145,15 +149,48 @@ impl Carousel {
         }
     }
 
-    /// The swipe moved to `x`.
-    fn follow(&mut self, x: i32, now: u32) {
-        let Phase::Lifting { x0, dir } = self.phase else {
-            return;
-        };
-        let p = ((i32::from(x0) - x) as f32 * dir / LIFT_PX).clamp(0.0, 1.0);
-        self.pull = Spring::at(p);
-        self.spin = Spring::at(dir * p);
-        self.flick.add(now, x as f32);
+    /// Opened by the orb (a tap, or Enter on it) on card `card`'s page
+    /// (0 Today): the ring lifts into the overview by itself, that card in
+    /// front and in the glow.
+    #[must_use]
+    pub fn open_at(card: usize, now: u32) -> Self {
+        let mut c = Self::by_key(true, now);
+        c.spin = Spring::at(signed(card));
+        c
+    }
+
+    /// A drag up from the orb began at `y0` on card `card`'s page: the
+    /// camera rises with the stylus, the card kept in front.
+    #[must_use]
+    pub fn rise(y0: u16, card: usize, now: u32) -> Self {
+        let mut c = Self::open_at(card, now);
+        c.phase = Phase::Rising { y0 };
+        c.pull = Spring::at(0.0);
+        c.flick.add(now, f32::from(y0));
+        c
+    }
+
+    /// Whether the stylus leads it (a swipe or a drag up lifting it).
+    fn led(&self) -> bool {
+        matches!(self.phase, Phase::Lifting { .. } | Phase::Rising { .. })
+    }
+
+    /// The swipe moved to `(x, y)`.
+    fn follow(&mut self, x: i32, y: i32, now: u32) {
+        match self.phase {
+            Phase::Lifting { x0, dir } => {
+                let p = ((i32::from(x0) - x) as f32 * dir / LIFT_PX).clamp(0.0, 1.0);
+                self.pull = Spring::at(p);
+                self.spin = Spring::at(dir * p);
+                self.flick.add(now, x as f32);
+            }
+            Phase::Rising { y0 } => {
+                let p = ((i32::from(y0) - y) as f32 / LIFT_PX).clamp(0.0, 1.0);
+                self.pull = Spring::at(p);
+                self.flick.add(now, y as f32);
+            }
+            _ => {}
+        }
     }
 
     /// What to draw.
@@ -178,7 +215,7 @@ impl Carousel {
     pub fn moving(&self) -> bool {
         matches!(self.phase, Phase::Swoop { .. } | Phase::Closing)
             || (self.press.is_none()
-                && !matches!(self.phase, Phase::Lifting { .. })
+                && !self.led()
                 && !(self.pull.resting() && self.spin.resting()))
     }
 
@@ -188,7 +225,7 @@ impl Carousel {
     pub fn tick(&mut self, now: u32) -> Out {
         let dt = now.wrapping_sub(self.last);
         self.last = now;
-        if matches!(self.phase, Phase::Lifting { .. }) || self.press.is_some() {
+        if self.led() || self.press.is_some() {
             return Out::Still;
         }
         let was = (self.pull, self.spin);
@@ -203,7 +240,12 @@ impl Carousel {
                 };
             }
             Phase::Swoop { .. } => return Out::Moved,
-            Phase::Closing if self.pull.resting() && self.spin.resting() => return Out::Today,
+            Phase::Closing if self.pull.resting() && self.spin.resting() => {
+                return match front(self.spin.target) {
+                    0 => Out::Today,
+                    n => Out::Page(n),
+                };
+            }
             _ => {}
         }
         if (self.pull, self.spin) == was {
@@ -236,8 +278,8 @@ impl Carousel {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn pen_move(&mut self, x: u16, y: u16, now: u32) -> Out {
-        if matches!(self.phase, Phase::Lifting { .. }) {
-            self.follow(i32::from(x), now);
+        if self.led() {
+            self.follow(i32::from(x), i32::from(y), now);
             return Out::Moved;
         }
         let Some(mut p) = self.press else {
@@ -264,7 +306,7 @@ impl Carousel {
     pub fn pen_up(&mut self, x: u16, y: u16, now: u32) -> Out {
         self.last = now;
         if let Phase::Lifting { dir, .. } = self.phase {
-            self.follow(i32::from(x), now);
+            self.follow(i32::from(x), i32::from(y), now);
             // Lift speed, shares a second (the flick is in pixels).
             let v = -self.flick.speed(now) * dir / LIFT_PX;
             let open = self.pull.x + v * rp_ring::motion::PROJECT_S >= OPEN_AT;
@@ -278,6 +320,22 @@ impl Carousel {
                 self.phase = Phase::Closing;
                 self.pull.target = 0.0;
                 self.spin.target = 0.0;
+            }
+            return Out::Moved;
+        }
+        if let Phase::Rising { y0 } = self.phase {
+            self.follow(i32::from(x), i32::from(y), now);
+            // Rise speed, shares a second (the flick is in pixels, up
+            // negative). Hardly moved is a tap: it opens.
+            let v = -self.flick.speed(now) / LIFT_PX;
+            let tap = (i32::from(y0) - i32::from(y)).abs() < TAP_PX;
+            self.pull.v = v;
+            if tap || self.pull.x + v * rp_ring::motion::PROJECT_S >= OPEN_AT {
+                self.phase = Phase::Open;
+                self.pull.target = 1.0;
+            } else {
+                self.phase = Phase::Closing;
+                self.pull.target = 0.0;
             }
             return Out::Moved;
         }
@@ -350,8 +408,18 @@ impl Carousel {
     /// Whether it is following the swipe that opened it.
     #[must_use]
     pub fn lifting(&self) -> bool {
-        matches!(self.phase, Phase::Lifting { .. })
+        self.led()
     }
+}
+
+/// Card `card` as a turn of the ring the short way from Today (7: -1).
+fn signed(card: usize) -> f32 {
+    let c = (card % PAGES) as i32;
+    (if c > PAGES as i32 / 2 {
+        c - PAGES as i32
+    } else {
+        c
+    }) as f32
 }
 
 #[cfg(test)]

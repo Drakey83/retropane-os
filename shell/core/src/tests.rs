@@ -6717,3 +6717,122 @@ fn the_d_pad_past_todays_last_target_opens_the_carousel_both_ways() {
         assert!(s.carousel_view().is_none());
     }
 }
+
+/// A ring page as a program (its title one of `RING_PAGES`).
+struct RingPage(&'static str);
+impl rp_app::Program for RingPage {
+    fn title(&self) -> &'static str {
+        self.0
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Today", "Next")
+    }
+    fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+    fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Redraw
+    }
+}
+
+/// Ticks `s` on 16 ms at a time for `n` frames from `*t`; the last
+/// action that opened a program, if any.
+fn run_frames(s: &mut Shell, t: &mut u32, n: u32) -> Option<Action> {
+    let mut opened = None;
+    for _ in 0..n {
+        *t += 16;
+        if let a @ Action::OpenProgram(_) = s.tick(*t) {
+            opened = Some(a);
+        }
+    }
+    opened
+}
+
+#[test]
+fn the_orb_in_the_bars_middle_lifts_the_ring_by_tap_by_enter_and_by_a_drag_up() {
+    // The owner, 2026-12-05: "build the carousel button in the middle of
+    // the bottom bar like the default SPB mobile shell flow has".
+    let (cx, cy) = (ORB.x + ORB.w / 2, ORB.y + ORB.h / 2);
+    // A tap on Today: the overview with Today in front and in the glow.
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    assert!(s.orb_shown());
+    assert_eq!(s.hit(cx, cy), Some(Target::Orb));
+    s.input(Input::PenDown { x: cx, y: cy });
+    assert_eq!(s.input(Input::PenUp { x: cx, y: cy }), Action::Redraw);
+    run_frames(&mut s, &mut t, 40);
+    let v = s.carousel_view().expect("the orb lifts the ring");
+    assert_eq!((v.pull, v.focus), (1.0, 0));
+    assert!(!s.orb_shown(), "the orb gives the bar to Today and Open");
+    s.input(Input::Key(Key::Home));
+    assert_eq!(run_frames(&mut s, &mut t, 40), None);
+    assert!(s.carousel_view().is_none());
+    assert!(s.orb_shown());
+
+    // By the D-pad: the orb is a target between the softkeys; Enter on it.
+    s.focus = Some(Target::SoftLeft);
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus, Some(Target::Orb));
+    s.input(Input::Key(Key::Enter));
+    run_frames(&mut s, &mut t, 40);
+    assert_eq!(s.carousel_view().expect("by Enter").focus, 0);
+    s.input(Input::Key(Key::Home));
+    run_frames(&mut s, &mut t, 40);
+
+    // On a ring page (Music, card 3): a drag up follows the stylus, the
+    // page's card kept in front; let go past the open share, it opens.
+    let page = rp_app::system::RING_PAGES[2];
+    s.open_program(Box::leak(Box::new(RingPage(page))));
+    run_frames(&mut s, &mut t, 40);
+    assert_eq!(s.ring_page_shown(), Some(2));
+    assert!(s.orb_shown());
+    s.input(Input::PenDown { x: cx, y: cy });
+    let mut y = cy;
+    for _ in 0..12 {
+        t += 16;
+        s.tick(t);
+        y -= 10;
+        s.input(Input::PenMove { x: cx, y });
+    }
+    assert_eq!(s.screen(), Screen::Today, "the page left for the ring");
+    let v = s.carousel_view().expect("the drag lifts it");
+    assert!(v.pull > 0.4 && v.pull < 0.6, "{v:?}");
+    assert_eq!(v.focus, 3);
+    s.input(Input::PenUp { x: cx, y });
+    run_frames(&mut s, &mut t, 40);
+    let v = s.carousel_view().expect("open");
+    assert_eq!((v.pull, v.focus), (1.0, 3));
+    s.input(Input::Key(Key::Home));
+    run_frames(&mut s, &mut t, 40);
+
+    // A short, slow drag up from a page falls back into that page.
+    s.open_program(Box::leak(Box::new(RingPage(page))));
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::PenDown { x: cx, y: cy });
+    let mut y = cy;
+    for _ in 0..3 {
+        t += 200;
+        s.tick(t);
+        y -= 9;
+        s.input(Input::PenMove { x: cx, y });
+    }
+    t += 200;
+    s.tick(t);
+    s.input(Input::PenUp { x: cx, y });
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + 2);
+    assert!(s.carousel_view().is_none());
+}
+
+#[test]
+fn the_orb_is_on_modern_today_and_the_ring_pages_only() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(RingPage("Calendar"))));
+    s.tick(20_000);
+    assert!(!s.orb_shown(), "an app's bar keeps its own middle");
+    assert!(!s.targets().any(|t| t == Target::Orb));
+}
