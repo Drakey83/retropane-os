@@ -251,3 +251,15 @@ fast-forward, never forced; new backup branch `backup/main-2026-12-03` at
 966d30c3; `main` untouched (de678cd5). `cargo xtask ci` (this PC,
 Windows) passed clean on exactly 966d30c3; checked with `git ls-remote
 origin` after the push. Branch pushes have no GitHub workflow run.
+
+**Merge record, 2026-12-05** (the owner: "why has nothing been pushed live
+since november?", then "I already said so"): `fix/core-apps-2026-11-13`
+pushed from 966d30c3 to df9cc6e7 (the carousel, the orb, the owner's
+2026-12-05 run answers, the ring library moved to `drivers/ring`), a
+fast-forward, never forced; new backup branch `backup/main-2026-12-05` at
+df9cc6e7; pull request 18 opened to `main`
+(https://github.com/Drakey83/retropane-os/pull/18); `main` untouched
+(de678cd5) until it is merged. `cargo xtask ci` (this PC, Windows) passed
+clean on exactly df9cc6e7; checked with `git ls-remote origin` after the
+push. GitHub's workflow (Linux) started on the pull request (run
+47559564520), its result not in when this was written.
