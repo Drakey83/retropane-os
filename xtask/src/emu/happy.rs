@@ -243,15 +243,20 @@ fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The carousel floor's glow in a screen dump (RGB, a row `rp_today::W`
-/// pixels): the pixels below the middle where blue clearly leads.
+/// pixels): the floor at the sides below the cards (rows 480-595, x under
+/// 110 or past 370, where no card or reflection reaches), the pixels where
+/// blue leads. (The whole lower half counted the front card's reflection:
+/// Games' plain cyan card read as twice the glow of Today's face.)
 fn blue_glow(px: &[u8]) -> usize {
     px.chunks(3)
         .enumerate()
         .filter(|(i, p)| {
-            i / rp_today::W >= 400
+            let (x, y) = (i % rp_today::W, i / rp_today::W);
+            (480..596).contains(&y)
+                && !(110..370).contains(&x)
                 && p.len() == 3
-                && p[2] >= 120
-                && u16::from(p[2]) >= u16::from(p[0]) + 50
+                && p[2] >= 40
+                && u16::from(p[2]) >= u16::from(p[0]) + 25
         })
         .count()
 }
