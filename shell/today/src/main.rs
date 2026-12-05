@@ -259,6 +259,23 @@ mod image {
         Some(v) => parse_u64(v),
         None => 0,
     };
+    /// The unattended game test (`RP_TODAY_AUTO_GAME=<s>`, a test image
+    /// only, never the OS's card kit): the first game started this many
+    /// seconds after the start as if its icon were tapped, Power held for
+    /// the player [`AUTO_GAME_END_S`] seconds into it, then the loader
+    /// again 15 s after the desktop is back, so a run on the X51v proves
+    /// Game Mode with no one at the device and the PC reads its log.
+    const AUTO_GAME_S: u64 = match option_env!("RP_TODAY_AUTO_GAME") {
+        Some(v) => parse_u64(v),
+        None => 0,
+    };
+    /// How long the unattended game test plays before its Power hold
+    /// (`RP_TODAY_AUTO_GAME_END=<s>`, 90 by default; a map's load can take
+    /// a minute).
+    const AUTO_GAME_END_S: u32 = match option_env!("RP_TODAY_AUTO_GAME_END") {
+        Some(v) => parse_u64(v) as u32,
+        None => 90,
+    };
     /// R185's look check (`RP_TODAY_LOOK_CHECK`, sheet
     /// `docs/research/sheets/r185-look-check-unattended.md`): while the
     /// Weather app is up and nothing is in flight, the look the panel
@@ -2959,6 +2976,10 @@ mod image {
         let mut last_ticks = rt::ticks();
         let mut sub_ms = 0u32;
         let mut now_ms = 0u64;
+        // The unattended game test (`AUTO_GAME_S`): still to start, and
+        // when to go back to the loader after it.
+        let mut auto_game = AUTO_GAME_S > 0;
+        let mut auto_back_ms: Option<u64> = None;
         // When a picture was last kept under a moving sky (below).
         let mut kept_moving_ms = 0u64;
         let start_min = card_min.unwrap_or_else(start_minutes);
@@ -3557,6 +3578,18 @@ mod image {
             } else {
                 act
             };
+            // The unattended game test: the first game as if its icon were
+            // tapped, then the loader again once the desktop is back.
+            let act = if act == Action::Nothing && auto_game && now_ms >= AUTO_GAME_S * 1000 {
+                auto_game = false;
+                let _ = writeln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
+                Action::Game(0)
+            } else if act == Action::Nothing && auto_back_ms.is_some_and(|t| now_ms >= t) {
+                let _ = writeln!(RunLog, "auto: the game test goes back to the loader");
+                Action::BackToLoader
+            } else {
+                act
+            };
             match act {
                 Action::BackToLoader => back = true,
                 Action::Calibrated(c) => {
@@ -3767,7 +3800,15 @@ mod image {
                                     }
                                 );
                             };
-                            let mut power = || gpio.borrow_mut().read(POWER_GPIO);
+                            // The unattended game test holds Power for the
+                            // player after `AUTO_GAME_END_S`.
+                            let auto_t0 = rt::ticks();
+                            let mut power = || {
+                                gpio.borrow_mut().read(POWER_GPIO)
+                                    || (AUTO_GAME_S > 0
+                                        && rt::ticks().wrapping_sub(auto_t0)
+                                            > AUTO_GAME_END_S * 3_250_000)
+                            };
                             let swap = swap_place.zip(card.as_ref()).map(|(p, (c, _))| {
                                 rp_kernel_os::Swap {
                                     lba: p.lba,
@@ -3791,6 +3832,9 @@ mod image {
                                     swap,
                                 });
                             log_game(name, &outcome, &costs);
+                            if AUTO_GAME_S > 0 {
+                                auto_back_ms = Some(now_ms + 15_000);
+                            }
                             // The card as the kernel started it again after
                             // the game (which may have given it another
                             // address): driven as it is from now on.

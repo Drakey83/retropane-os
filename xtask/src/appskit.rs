@@ -324,6 +324,24 @@ pub fn quiet_cross() -> Result<(), String> {
 /// (`# env-dep:RP_KIT_QUIET=1`; no `=` when it was unset). The newest
 /// record is the build that made the binary.
 pub fn built_quiet(release: &Path) -> Result<bool, String> {
+    Ok(says_quiet(&build_record(release)?))
+}
+
+/// Whether the rp-today in `release` holds the unattended game test
+/// (`RP_TODAY_AUTO_GAME` set: it starts Half-Life by itself and holds
+/// Power for the player), which never goes into the OS's card kit.
+pub fn built_auto_game(release: &Path) -> Result<bool, String> {
+    Ok(says_auto_game(&build_record(release)?))
+}
+
+fn says_auto_game(dep_info: &str) -> bool {
+    dep_info
+        .lines()
+        .any(|l| l.trim().starts_with("# env-dep:RP_TODAY_AUTO_GAME="))
+}
+
+/// The newest rp-today build's dep-info.
+fn build_record(release: &Path) -> Result<String, String> {
     let dir = release.join("build").join("rp-today");
     let newest = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -332,8 +350,7 @@ pub fn built_quiet(release: &Path) -> Result<bool, String> {
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .max()
         .ok_or("no rp-today build record: build the kit first")?;
-    let text = std::fs::read_to_string(&newest.1).map_err(|e| format!("{e}"))?;
-    Ok(says_quiet(&text))
+    std::fs::read_to_string(&newest.1).map_err(|e| format!("{e}"))
 }
 
 fn says_quiet(dep_info: &str) -> bool {
@@ -451,6 +468,25 @@ mod tests {
 "
         ));
         assert!(!says_quiet(""));
+    }
+
+    #[test]
+    fn a_build_holding_the_unattended_game_test_is_named_and_an_ordinary_one_is_not() {
+        assert!(says_auto_game(
+            "x.rs:
+# env-dep:RP_TODAY_AUTO_GAME=8
+"
+        ));
+        assert!(!says_auto_game(
+            "x.rs:
+# env-dep:RP_TODAY_AUTO_GAME
+"
+        ));
+        assert!(!says_auto_game(
+            "x.rs:
+# env-dep:RP_KIT_QUIET=1
+"
+        ));
     }
 
     #[test]

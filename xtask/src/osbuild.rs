@@ -137,6 +137,11 @@ pub fn build(root: &Path) -> Result<(), String> {
     if !crate::appskit::built_quiet(&release)? {
         return Err("rp-today isn't the quiet build: not packaged".into());
     }
+    if crate::appskit::built_auto_game(&release)? {
+        return Err(
+            "rp-today holds the unattended game test (RP_TODAY_AUTO_GAME): not packaged".into(),
+        );
+    }
     let out = dir(root);
     let _ = std::fs::remove_dir_all(&out);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();

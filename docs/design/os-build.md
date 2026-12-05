@@ -568,6 +568,31 @@ far together").
     checked: `emu-happy` now plays the owner's line with no end past the
     30 s limit and leaves by Power held 3 s through the emulator's
     button, as he does (the emulator draws in software: R490).
+    *Both fixes proven on the X51v (2026-12-04 evening, `os-0002`), by an
+    unattended game test (the owner: "test whatever on your own, the
+    loader is up"):* the OS image built with `RP_TODAY_AUTO_GAME=10` (a
+    test switch: the first game started 10 s in as if its icon were
+    tapped, Power held for the player after `RP_TODAY_AUTO_GAME_END`
+    seconds, then the loader again; `os-build` refuses to package an
+    image holding it), sent over USB: the loader runs it down the same
+    path as the card's start. Half-Life started under the OS, the 2700G
+    drew its menu at 40.0 fps for 90 s (the last software kit counted
+    11.0), no run-limit fault, no TA hang; "Half-Life ended by Power held
+    3 s", Game Mode out (the shell frozen in 0.75 s, thawed in 0.20 s, the
+    store's 747 frames to the card and back), the 2700G's display put
+    back (17 registers), the desktop back, the loader again. **Rule 0:**
+    Windows Mobile's and Android's game tests need a person or a UI
+    automation layer on the device; ours drives the one real path (the
+    shell's own action, the kernel's own Power watch) from a compile-time
+    switch, so the PC reads the whole run's log with no one at the X51v.
+    *A map under the OS (the same evening, `os-0003`): the card's play
+    line with `+map c1a0` for that run only (the kit's line put back after
+    it, hash checked), 240 s:* the map played at a steady 27.1 fps (25.7
+    over all 46 reports, the load's included), Power held ended it, Game
+    Mode out as before (the shell frozen in 0.75 s, thawed in 0.20 s). The
+    last bare kits averaged 20.6-24.9 fps on c2a5f, a heavier map, so the
+    figures are not like for like; what the run shows is that the OS under
+    the game costs no frame rate anyone can see.
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the
