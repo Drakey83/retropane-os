@@ -207,7 +207,16 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     };
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let text = &bytes[16..(16 + used).min(LOG_SIZE)];
-    Ok(String::from_utf8_lossy(text).replace("\r\n", "\n"))
+    let mut log = String::from_utf8_lossy(text).replace("\r\n", "\n");
+    // The header's overflow flag (bit 0): past the 64 KiB the image's lines
+    // go to the card alone, so a wait for one timed out saying nothing
+    // (2026-12-05: emu-happy's "the map playing never came" was a full
+    // log). Said as the loader says it on the device.
+    let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if flags & 1 != 0 {
+        log.push_str("\n[run log full: later output dropped]\n");
+    }
+    Ok(log)
 }
 
 /// Pixels that differ below the top bar.

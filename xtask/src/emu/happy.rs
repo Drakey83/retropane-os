@@ -207,6 +207,13 @@ fn until(
         if done(&log) {
             return Ok(log);
         }
+        // A full log never brings the line: said at once, not after the
+        // wait (`ram_log`'s marker).
+        if log.contains("[run log full") {
+            return Err(format!(
+                "happy: {what}: the run log filled first (its 64 KiB):\n{log}"
+            ));
+        }
         hands.hold(1000)?;
     }
     let log = ram_log(hands.root, hands.wsl)?;

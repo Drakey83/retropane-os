@@ -2350,8 +2350,8 @@ mod image {
         );
         // The comparison's frame after a depth switch: its time is logged.
         let mut compare_frame = false;
-        // The 3D compose's counts last logged: (frames skipped, composed).
-        let mut compose_seen = (0u32, 0u32);
+        // The 3D compose's line's pace (`logpace::Compose`).
+        let mut compose_seen = rp_today::logpace::Compose::default();
         // R471's check of the 3D-composed lists on the X51v: the composed
         // frames seen, checks made, tiles read and found wrong, lines logged.
         let mut check_seen = 0u32;
@@ -6040,14 +6040,12 @@ mod image {
                     _ => gfx.frame_moving(frame, &mut gclock),
                 });
                 // The 3D-composed lists (R414): a line when a list stops
-                // going by the 3D core, at its first composed frame, and
-                // every 256 frames it composed (emu-apps requires one).
+                // going by the 3D core or its reason changes, at its first
+                // composed frame, and every 256 frames of either kind
+                // (emu-apps requires one; `logpace::Compose`).
                 if let Some(st) = gfx.compose_stats()
-                    && (st.skipped != compose_seen.0
-                        || st.frames >= compose_seen.1 + 256
-                        || (st.frames != 0 && compose_seen.1 == 0))
+                    && compose_seen.line(st.skipped, st.frames, st.why.map(|w| w as u8))
                 {
-                    compose_seen = (st.skipped, st.frames);
                     let t = st.tiles;
                     let _ = writeln!(
                         RunLog,

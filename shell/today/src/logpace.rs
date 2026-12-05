@@ -36,9 +36,96 @@ pub fn next_gap(gap: u64, before: u32, now: u32) -> u64 {
     }
 }
 
+/// When the 3D-composed lists' line (R414's "3d list: ...") is written:
+/// at the first composed frame, when a list goes from the 3D core to the
+/// 2D path or the 2D path's reason changes, and every 256 frames of
+/// either kind (the totals).
+///
+/// Iterate, don't imitate (rule 0): the first rule wrote a line at every
+/// change of the skipped count, so each frame of an app's opening (its
+/// window growing over the list: `Covered`, about 35 frames) was a line,
+/// 29 KB of the run log's 64 KiB by the emulator's happy path's game
+/// (2026-12-05: the game's own lines had no room left and the check timed
+/// out). A transition log, as a state machine's trace is, says the same
+/// with one line an opening.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compose {
+    /// The counts at the last line: (skipped, composed).
+    logged: (u32, u32),
+    /// The counts at the last frame.
+    last: (u32, u32),
+    /// The last frame went by the 2D path, for this reason.
+    in_2d: bool,
+    why: Option<u8>,
+    /// A frame has been composed.
+    seen_3d: bool,
+}
+
+impl Compose {
+    /// After a frame whose totals are `skipped` and `frames` with the last
+    /// skip's reason `why`: whether to write the line.
+    pub fn line(&mut self, skipped: u32, frames: u32, why: Option<u8>) -> bool {
+        let skipped_now = skipped != self.last.0;
+        let composed_now = frames != self.last.1;
+        let write = (composed_now && !self.seen_3d)
+            || (skipped_now && (!self.in_2d || why != self.why))
+            || skipped >= self.logged.0 + 256
+            || frames >= self.logged.1 + 256;
+        self.seen_3d |= composed_now;
+        if skipped_now {
+            (self.in_2d, self.why) = (true, why);
+        } else if composed_now {
+            self.in_2d = false;
+        }
+        self.last = (skipped, frames);
+        if write {
+            self.logged = (skipped, frames);
+        }
+        write
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_skipped_for_one_opening_writes_one_line_not_one_a_frame() {
+        let mut c = Compose::default();
+        let mut lines = 0;
+        let (mut skipped, mut frames) = (0, 0);
+        // Composed, then an opening of 35 covered frames, composed again,
+        // three times over.
+        for _ in 0..3 {
+            for _ in 0..10 {
+                frames += 1;
+                lines += u32::from(c.line(skipped, frames, Some(5)));
+            }
+            for _ in 0..35 {
+                skipped += 1;
+                lines += u32::from(c.line(skipped, frames, Some(5)));
+            }
+        }
+        // The first composed frame, then one line at each opening.
+        assert_eq!(lines, 4);
+    }
+
+    #[test]
+    fn a_new_reason_writes_and_the_totals_come_every_256() {
+        let mut c = Compose::default();
+        assert!(c.line(1, 0, Some(5)), "the first skip");
+        assert!(!c.line(2, 0, Some(5)));
+        assert!(c.line(3, 0, Some(8)), "a new reason");
+        let mut lines = 0;
+        for k in 4..4 + 600 {
+            lines += u32::from(c.line(k, 0, Some(8)));
+        }
+        assert_eq!(lines, 2, "every 256 skipped");
+        let mut c = Compose::default();
+        assert!(c.line(0, 1, None), "the first composed frame");
+        let n = (2..=600).filter(|&f| c.line(0, f, None)).count();
+        assert_eq!(n, 2, "every 256 composed");
+    }
 
     #[test]
     fn a_steady_pace_doubles_the_gap_up_to_five_minutes() {
