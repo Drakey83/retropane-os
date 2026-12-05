@@ -81,17 +81,27 @@ pub const STAGE: u32 = 0xFF04_060A;
 
 /// The ring's look (ui.md "Light and dark, from the start": every colour a
 /// light and a dark value, both designed together; R511). The dark look
-/// is the owner's black stage as built; the light look its mirror (the
-/// stage's lightness mirrored in the same cool hue, L1's rule), the floor
-/// glow's blue kept (an accent), the focus glow in the light accent twin
-/// (`rp_shell::look_color`'s for `0xFF66BBFF`), far pages fading toward
-/// the stage as the dark look's fade toward black.
+/// is the owner's black stage as built; the light look his pick of the
+/// three light stages (2026-12-05, "L2 pearl stage",
+/// `docs/design/mockups/ring/stage-light-dark-sheet.jpg`): a pale grey
+/// darkening down to the floor, the floor glow's blue kept (an accent),
+/// the focus glow in the light accent twin (`rp_shell::look_color`'s for
+/// `0xFF66BBFF`), far pages fading toward the pearl as the dark look's
+/// fade toward black.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// The stage's colour, `0xAARRGGBB` (opaque).
+    /// The floor's colour, `0xAARRGGBB` (opaque): the stage below the
+    /// floor glow's far edge, what the glow is baked over, the strip under
+    /// the 3D area.
     pub stage: u32,
-    /// The light look: the depth fade toward the stage by a wash quad
-    /// over each page (the dark look's tint can only darken).
+    /// The stage's colour at the top of the view, shaded down to
+    /// [`Self::stage`] at the floor glow's far edge (the dark look: the
+    /// same, one flat colour).
+    pub top: u32,
+    /// What a far page fades toward (the light look's wash over it).
+    pub fade: u32,
+    /// The light look: the depth fade by a wash quad over each page (the
+    /// dark look's tint can only darken).
     pub light: bool,
 }
 
@@ -99,11 +109,15 @@ impl Look {
     /// The owner's black stage.
     pub const DARK: Self = Self {
         stage: STAGE,
+        top: STAGE,
+        fade: STAGE,
         light: false,
     };
-    /// Its light twin.
+    /// The owner's light stage: L2, pearl.
     pub const LIGHT: Self = Self {
-        stage: 0xFFF3_F5F9,
+        stage: 0xFFC4_CCD8,
+        top: 0xFFE8_ECF2,
+        fade: 0xFFE8_ECF2,
         light: true,
     };
 
@@ -114,10 +128,11 @@ impl Look {
     }
 }
 
-/// The scene's slots in both looks: the glow, the reflections, then each
+/// The scene's slots in both looks: the stage's shading (the light look's
+/// pearl; none in the dark look), the glow, the reflections, then each
 /// page followed by its wash (the light look's depth fade; none in the
 /// dark look).
-pub const LOOK_SLOTS: usize = 3 * PAGES + 1;
+pub const LOOK_SLOTS: usize = 3 * PAGES + 2;
 
 /// A page's width and height in the ring's units.
 const PW: f32 = 1.0;
@@ -337,9 +352,9 @@ pub fn glow_over_stage(x: u32, y: u32) -> u16 {
     glow_over(Look::DARK, x, y)
 }
 
-/// [`glow_over_stage`] over the light look's stage, the glow at 0x70
-/// rather than 0xC0 (a pale blue pool on the light floor, as the mock-up
-/// `stage-light-dark-sheet.jpg`'s L1).
+/// [`glow_over_stage`] over the light look's floor, the glow at 0x80
+/// rather than 0xC0 (a pale blue pool on the pearl floor, as the mock-up
+/// `stage-light-dark-sheet.jpg`'s L2).
 #[must_use]
 pub fn glow_over_light_stage(x: u32, y: u32) -> u16 {
     glow_over(Look::LIGHT, x, y)
@@ -347,7 +362,7 @@ pub fn glow_over_light_stage(x: u32, y: u32) -> u16 {
 
 fn glow_over(look: Look, x: u32, y: u32) -> u16 {
     let t = u32::from(glow(x, y));
-    let strength = if look.light { 0x70 } else { 0xC0 };
+    let strength = if look.light { 0x80 } else { 0xC0 };
     let a = ((t >> 12) & 15) * 17 * strength / 255;
     let mix = |src: u32, dst: u32| (src * a + dst * (255 - a) + 127) / 255;
     let ch = |sh: u32, st: u32| mix(((t >> sh) & 15) * 17, (look.stage >> st) & 0xFF);
@@ -466,9 +481,9 @@ pub fn scene(
 ) -> [Option<Draw>; SLOTS] {
     let all = scene_in(Look::DARK, cam, spin, pages, halves, glow_tex, glow_tex);
     let mut out = [None; SLOTS];
-    out[..=PAGES].copy_from_slice(&all[..=PAGES]);
+    out[..=PAGES].copy_from_slice(&all[1..=PAGES + 1]);
     for k in 0..PAGES {
-        out[1 + PAGES + k] = all[1 + PAGES + 2 * k];
+        out[1 + PAGES + k] = all[2 + PAGES + 2 * k];
     }
     out
 }
@@ -566,8 +581,36 @@ pub fn scene_each(
     // The floor's glow: a square under the ring, opaque, blended over the
     // stage beforehand (`glow_over_stage`).
     let g = APOTHEM * 1.5;
+    // The stage's shading (the light look's pearl): an opaque quad from
+    // the view's top down to the glow's far edge, the top colour to the
+    // floor's, the white wash texture tinted per corner (the pages' own
+    // path); below it the background, the floor's colour, which the glow
+    // is baked over, so its edges meet the floor exactly.
+    let shade_to = cam.project([0.0, floor, -g]).1;
+    let backdrop = (look.top != look.stage && shade_to > TOP).then(|| {
+        let bottom = shade_to.min(TOP + VIEW_H);
+        let at = |x: f32, y: f32| point((x, y, 1.0));
+        Draw {
+            corners: [
+                at(0.0, TOP),
+                at(W as f32, TOP),
+                at(W as f32, bottom),
+                at(0.0, bottom),
+            ],
+            paint: Paint::Projected {
+                tex: wash_tex,
+                uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+                tints: [look.top, look.top, look.stage, look.stage],
+                rhw: projected_rhw([1.0; 4]),
+            },
+            blend: None,
+            depth: None,
+            alpha: None,
+        }
+    });
+    put(0, backdrop);
     put(
-        0,
+        1,
         quad(
             [
                 [-g, floor, -g],
@@ -606,7 +649,7 @@ pub fn scene_each(
                 (shade, (0x60 as f32 * shade * facing) as u32)
             };
             put(
-                1 + k,
+                2 + k,
                 quad(
                     [bl, br, add(br, drop), add(bl, drop)],
                     tex,
@@ -616,7 +659,7 @@ pub fn scene_each(
                 .map(Draw::over),
             );
         } else {
-            put(1 + k, None);
+            put(2 + k, None);
         }
         let corners = [tl, tr, br, bl];
         let depth = corners.map(|p| depth_shade(dot(sub(p, cam.eye), cam.f)));
@@ -646,7 +689,7 @@ pub fn scene_each(
         } else {
             [(u1, 0), (0, 0), (0, v1), (u1, v1)]
         };
-        put(1 + PAGES + 2 * k, quad(corners, tex, uv, tints));
+        put(2 + PAGES + 2 * k, quad(corners, tex, uv, tints));
         let mut wash = None;
         if look.light {
             // The fade toward the light stage: the stage blended over the
@@ -663,7 +706,7 @@ pub fn scene_each(
                 (f * 255.0) as u32
             });
             if alpha.iter().any(|&a| a >= 8) {
-                let rgb = look.stage & 0x00FF_FFFF;
+                let rgb = look.fade & 0x00FF_FFFF;
                 wash = quad(
                     corners,
                     wash_tex,
@@ -673,7 +716,7 @@ pub fn scene_each(
                 .map(Draw::over);
             }
         }
-        put(2 + PAGES + 2 * k, wash);
+        put(3 + PAGES + 2 * k, wash);
     }
 }
 
@@ -714,36 +757,52 @@ mod look_tests {
             let dark = ring(Look::DARK, &cam);
             for k in 0..PAGES {
                 assert!(
-                    dark[2 + PAGES + 2 * k].is_none(),
+                    dark[3 + PAGES + 2 * k].is_none(),
                     "no wash in the dark look"
                 );
             }
             let pages: [Texture; PAGES] = core::array::from_fn(|k| tex(k as u32));
             let old = scene(&cam, 0.0, &pages, None, tex(20));
             for k in 0..PAGES {
-                assert_eq!(old[1 + PAGES + k], dark[1 + PAGES + 2 * k]);
+                assert_eq!(old[1 + PAGES + k], dark[2 + PAGES + 2 * k]);
             }
+            assert!(dark[0].is_none(), "the black stage is one colour");
             let light = ring(Look::LIGHT, &cam);
+            // The pearl shaded from the top down to the floor, opaque.
+            let back = light[0].expect("the pearl's shading");
+            let Paint::Projected { tints, .. } = back.paint else {
+                panic!()
+            };
+            assert_eq!(
+                tints,
+                [
+                    Look::LIGHT.top,
+                    Look::LIGHT.top,
+                    Look::LIGHT.stage,
+                    Look::LIGHT.stage
+                ]
+            );
+            assert!(back.blend.is_none());
             let washes: std::vec::Vec<u32> = (0..PAGES)
-                .map(|k| light[2 + PAGES + 2 * k].map_or(0, |d| alphas(&d).iter().sum::<u32>()))
+                .map(|k| light[3 + PAGES + 2 * k].map_or(0, |d| alphas(&d).iter().sum::<u32>()))
                 .collect();
             assert!(washes[0] > 0, "the farthest page washed toward the stage");
             // The front page all but as it is (its far corners a touch, as
             // the dark look darkens them a touch).
             assert!(washes[PAGES - 1] * 8 < washes[0], "{washes:?}");
             for k in 0..PAGES {
-                if let Some(d) = light[2 + PAGES + 2 * k] {
+                if let Some(d) = light[3 + PAGES + 2 * k] {
                     let Paint::Projected { tints, .. } = d.paint else {
                         panic!()
                     };
                     assert!(
                         tints
                             .iter()
-                            .all(|t| t & 0xFF_FFFF == Look::LIGHT.stage & 0xFF_FFFF)
+                            .all(|t| t & 0xFF_FFFF == Look::LIGHT.fade & 0xFF_FFFF)
                     );
                     assert!(d.blend.is_some(), "blended over its page");
                 }
-                if let Some(d) = light[1 + PAGES + 2 * k] {
+                if let Some(d) = light[2 + PAGES + 2 * k] {
                     let Paint::Projected { tints, .. } = d.paint else {
                         panic!()
                     };

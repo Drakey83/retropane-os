@@ -12,8 +12,9 @@ built, beside three light stages:
   near-white in the same cool hue; the blue floor glow; far pages fading
   toward the stage (white), as the dark look's fade toward black; backs
   through frosted white glass; the focus glow in the light accent twin.
-- L2 pearl stage: a light grey, darker toward the floor, so the floor
-  and the reflections read; the rest as L1.
+- L2 pearl stage (the owner's pick, 2026-12-05): a light grey, darker
+  toward the floor, so the floor and the reflections read; the rest as
+  L1. Built: `rp_ring::Look::LIGHT`.
 - L3 frosted wallpaper: the wallpaper under the light look's frosted veil
   (ui.md: "a light veil over the wallpaper instead of a dark one"), the
   light twin of the smoked-wallpaper option.
@@ -83,12 +84,15 @@ def stage(kind, pgs, cam):
         bg = Image.new('RGBA', (W, H), WHITE_STAGE + (255,))
         strength = 70
     elif kind == 'pearl':
-        cx, cy, _, _ = floor_ellipse(cam)
+        # As built (rp_ring::Look::LIGHT): shaded from the view's top to
+        # the floor glow's far edge, the floor's colour below it.
+        g = c3.APOTHEM * 1.5
+        cy = cam.project([0, -c3.PH / 2, -g])[1]
         t = np.clip((np.arange(H) - TOP) / max(cy - TOP, 1), 0, 1)[:, None]
         col = np.array(PEARL_TOP) * (1 - t) + np.array(PEARL_FLOOR) * t
         arr = np.repeat(col[:, None, :], W, axis=1).astype(np.uint8)
         bg = Image.fromarray(arr).convert('RGBA')
-        strength = 80
+        strength = 128
     else:  # frosted wallpaper: the home page blurred under a light veil
         wall = pgs[0].resize((W // 8, VH // 8), Image.BOX).resize((W, VH), Image.BILINEAR)
         wall = wall.filter(ImageFilter.GaussianBlur(6))
@@ -202,7 +206,7 @@ def main():
     dark, light = pages(True), pages(False)
     cams = [('overview', c3.overview_camera(), 0.0), ('level', c3.level_camera(0.6), 1.0)]
     looks = [('dark', 'Dark (as built: black stage)'), ('white', 'L1 white stage'),
-             ('pearl', 'L2 pearl stage'), ('frost', 'L3 frosted wallpaper')]
+             ('pearl', 'L2 pearl stage (picked)'), ('frost', 'L3 frosted wallpaper')]
     rows = []
     for cname, cam, spin in cams:
         row = []

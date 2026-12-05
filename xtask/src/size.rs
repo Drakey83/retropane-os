@@ -807,8 +807,11 @@ pub const BUDGETS: &[Budget] = &[
         // stage, its glow and focus glow, the far pages' fade toward it,
         // remade at a look switch, `rp_ring::scene_each` slot by slot), and
         // the stack rule's frames (the backdrop's rows a row a write, the
-        // aurora's rows out of line); 1,249,028 B measured.
-        max_load: 1220 * 1024,
+        // aurora's rows out of line); 1,249,028 B measured. 1221 KiB the
+        // same day: the owner's pick of the light stage, L2 pearl (its
+        // shading quad from the view's top to the floor); 1,249,936 B
+        // measured.
+        max_load: 1221 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

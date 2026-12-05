@@ -421,11 +421,16 @@ flick to Games, the swoop in), drawn from the real pages
   look): the dark look as built beside **L1 white stage** (the black stage
   mirrored in lightness, `0xF3F5F9` in its cool hue, L1's rule), **L2
   pearl stage** (light grey, darker toward the floor) and **L3 frosted
-  wallpaper** (the wallpaper under the light look's frosted veil). Built
-  as L1 until the owner picks (`rp_ring::Look`): the floor glow's blue
-  kept (an accent) at 0x70 over the light stage, the focus glow in the
+  wallpaper** (the wallpaper under the light look's frosted veil). **The
+  owner picked L2 (2026-12-05: "L2 pearl stage")**, built
+  (`rp_ring::Look::LIGHT`): the stage `0xE8ECF2` at the view's top shaded
+  down to the floor's `0xC4CCD8` at the floor glow's far edge (one
+  opaque quad, the pages' textured path, tinted per corner), the floor's
+  colour below it as the background, so the glow, baked over the floor
+  colour, meets it exactly; the floor glow's blue
+  kept (an accent) at 0x80 over the floor, the focus glow in the
   light accent twin (`0xFF437DAB`), far pages faded toward the stage by a
-  stage-coloured quad blended over each (the reflections' path, proven
+  pearl-coloured quad blended over each (the reflections' path, proven
   on the X51v; the dark look's tint can only darken), backs through
   frosted white glass, reflections faded by their alpha alone; the ring
   made again at a look switch, its faces drawn again behind Today (R504).
