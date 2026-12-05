@@ -607,7 +607,7 @@ pub fn boot_hello(root: &Path) -> Result<(), String> {
         &Boot {
             image: &image,
             marker: HELLO_MARKER,
-            screenshot: Some(&shot),
+            screenshot: Some((&shot, crate::screen::check_boot_screen)),
             sd_image: Some(&sd),
             steps: HELLO_STEPS,
             extra: &[],
@@ -1524,7 +1524,7 @@ pub fn boot_xash_game(
         &Boot {
             image: &image,
             marker: &until,
-            screenshot: Some(&shot),
+            screenshot: Some((&shot, crate::screen::check_panel_screen)),
             sd_image: Some(&sd),
             steps: &[],
             extra: &[],
@@ -2072,7 +2072,7 @@ pub fn boot_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<Vec<Strin
             // report), after the engine stopped: the runner's stack is
             // ports/runner/build.rs's 2 MiB.
             marker: "of 2097152 bytes",
-            screenshot: Some(&shot),
+            screenshot: Some((&shot, crate::screen::check_panel_screen)),
             sd_image: Some(&sd),
             steps: &[],
             extra: &[],
@@ -3340,18 +3340,7 @@ pub fn boot_probe(root: &Path) -> Result<(), String> {
     };
     let screen = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
-        let mut last = String::new();
-        for _ in 0..20 {
-            let _ = std::fs::remove_file(&shot);
-            mon.screendump(&guest, &shot)?;
-            let ppm = std::fs::read(&shot).map_err(|e| format!("{}: {e}", shot.display()))?;
-            match crate::screen::check_text_screen(&ppm) {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
-            }
-            poll_pause(Duration::from_millis(500));
-        }
-        Err(last)
+        screen_until(&mut mon, &guest, &shot, crate::screen::check_text_screen)?
     };
     let output = boot(
         root,
@@ -3950,7 +3939,11 @@ struct Boot<'a> {
     image: &'a Path,
     /// Serial text that means the image is up (or done).
     marker: &'a str,
-    screenshot: Option<&'a Path>,
+    /// Where the screen goes once `marker` is seen, and what it must show.
+    /// The emulated display reaches the screendump at its next refresh, not
+    /// when the guest writes it, so a screen is taken until the check
+    /// passes (up to 10 s), never once ([`screen_until`]).
+    screenshot: Option<(&'a Path, ScreenCheck)>,
     sd_image: Option<&'a Path>,
     steps: &'a [Step],
     /// Extra QEMU arguments.
@@ -4270,12 +4263,42 @@ fn send_input(
     }
 }
 
+/// What a screenshot must show (`crate::screen`'s checks).
+type ScreenCheck = fn(&[u8]) -> Result<(), String>;
+
+/// Screendumps to `path` every half second until `check` passes, for up to
+/// 10 s: the emulated display reaches a screendump at its next refresh,
+/// not when the guest draws, so one taken the moment a serial line says
+/// "done" can show the screen before it (boot_hello on GitHub, 2026-12-05:
+/// its top 160 rows black once the monitor stopped waiting 300 ms before
+/// each command). `Err` is a screendump QEMU refused; `Ok(Err)` is the
+/// check's last complaint, the last screen kept at `path`.
+fn screen_until(
+    mon: &mut crate::screen::Monitor,
+    guest: &str,
+    path: &Path,
+    check: ScreenCheck,
+) -> Result<Result<(), String>, String> {
+    let mut last = String::from("no screendump");
+    for _ in 0..20 {
+        let _ = std::fs::remove_file(path);
+        mon.screendump(guest, path)?;
+        let ppm = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        match check(&ppm) {
+            Ok(()) => return Ok(Ok(())),
+            Err(e) => last = e,
+        }
+        poll_pause(Duration::from_millis(500));
+    }
+    Ok(Err(last))
+}
+
 fn run_session(
     serial: &mut Serial,
     marker: &str,
     port: u16,
     wsl: bool,
-    screenshot: Option<&Path>,
+    screenshot: Option<(&Path, ScreenCheck)>,
     steps: &[Step],
 ) -> Result<(), String> {
     if !serial.wait_for(marker, 0) {
@@ -4285,14 +4308,15 @@ fn run_session(
         return Ok(());
     }
     let mut mon = crate::screen::Monitor::connect(port)?;
-    if let Some(path) = screenshot {
-        let _ = std::fs::remove_file(path);
+    if let Some((path, check)) = screenshot {
         let guest = if wsl {
             to_wsl_path(path)
         } else {
             path.display().to_string()
         };
-        mon.screendump(&guest, path)?;
+        // A check that never passes leaves the last screen for the
+        // caller's check to report; a screendump QEMU refused is the error.
+        let _ = screen_until(&mut mon, &guest, path, check)?;
     }
     let mut qmp: Option<crate::screen::Qmp> = None;
     for step in steps {
