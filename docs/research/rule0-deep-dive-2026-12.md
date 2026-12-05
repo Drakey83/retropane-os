@@ -286,6 +286,42 @@ for the new ones they are the two to look at hardest.
 - **What would overturn it:** the owner wanting brightness free as well
   (then a second strip, clamped to the range the contrast checks pass).
 
+### Built (2026-12-05, the owner: "make 2 the default and build it")
+
+- **The painter** (`apps/api/src/aurora.rs`): the ten styles, Soft
+  ribbons the default. The light of every style is worked out on the
+  8 x 8 grid as before; the four materials (Brushed metal, Fine weave,
+  Frosted grain, Linen) add a grain a pixel at a time, made as the rows
+  are painted from a hashed noise blurred by running sums (no file, no
+  table, under 1 KB of stack). A test holds every style, colour, look and
+  contrast within 3 of 255 of the per-pixel light, so the beads' class
+  cannot come back; R504's per-pixel core is not needed.
+- **Contrast** (the owner, the same day: "add a dark to light contrast
+  slider"): 0 to 100, 50 the style as drawn; under it the style's darks
+  and lights close toward its one flat color (a quarter of them left at
+  0), over it they spread (one and three quarters at 100), with a soft
+  knee so a large title keeps 3:1 on the bare backdrop at any setting.
+- **The setting** (`rp_app::system::AppBackground`): style, contrast, "A
+  color for each app", and the one color (the wallpaper's leading hue,
+  found from the 60 x 80 means the frost already makes; Graphite; or a
+  hue in two-degree steps). Eight bytes in `RPSYS/SYSTEM.RPS`; a record
+  from before the setting reads as the default.
+- **The page** (Settings > App background): ten tiles drawn by the
+  painter itself (`aurora::thumb`, one a frame, 16-bit pictures: 152 KB
+  of the pool, not 304), the Contrast slider, the switch, and the color
+  choices. Every control by the D-pad and the stylus; taller than its
+  window it scrolls; every choice shows at once and Cancel puts back what
+  the page opened with.
+- **Shown by the X51v's renderer:**
+  `docs/design/mockups/app-backdrop/app-background-built.jpg`.
+- **Not yet shown to the owner, his to rule on the X51v:** the light
+  look's versions of styles 3 to 10 (the mock-ups were dark only; these
+  are drafts by the same rules) and how far the Contrast slider's two
+  ends go.
+- **Not measured yet:** the paint time on the X51v of each style (the
+  log's `backdrop: <style> ... painted in N us` line gives it at the next
+  kit; the materials do a multiply a channel a pixel more than the rest).
+
 ## C. One motion, not four
 
 Today: the app opening uses smoothstep over 540 ms; app to app comes from
@@ -391,11 +427,11 @@ would overturn it; nothing better was found in this pass.
    fades in from about 90%; (c) the ring's swoop: the app's glass panel
    flies forward as a page does when the carousel lands. Recommended:
    (c), so opening an app and landing on a page are one motion.
-2. **The app background:** which of the ten styles on
-   `app-backdrop-solutions.jpg` ship as choices, and which is the
-   default? Is the colour page (`app-backdrop-settings.jpg`: the switch,
-   Match wallpaper, eight swatches, any hue) the way to pick the general
-   colour?
+2. **The app background:** answered 2026-12-05: all ten styles are
+   choices, Soft ribbons the default, the color page as drawn ("i like
+   your color solution"), a Contrast slider added; built (section B).
+   Left for his eye on the X51v: the light look's styles 3 to 10 and the
+   slider's two ends.
 3. **Lists:** if a list on the display's planes scrolls at 60 fps but its
    glass differs from today's by a shade the camera can find and the eye
    may not, is that acceptable? (Asked only if R506's run shows a

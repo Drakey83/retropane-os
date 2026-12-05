@@ -15,6 +15,10 @@
 //! answers each in one place, and under the kernel (ADR-0016) the same
 //! two values cross IPC as they are.
 
+use crate::Argb;
+use crate::aurora::{Backdrop, Style};
+use rp_draw::look::theme;
+
 /// Where a program can send the user.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
@@ -180,6 +184,197 @@ pub struct System {
     pub dim_at_night: bool,
     /// How many wallpapers the card's pack holds (0: no pack on the card).
     pub wallpapers: u8,
+    /// The apps' background (Settings > App background).
+    pub backdrop: AppBackground,
+    /// The wallpaper's leading hue ([`leading_hue`]; [`NO_HUE`]: a grey
+    /// one), worked out by the shell whenever the wallpaper changes, never
+    /// kept.
+    pub wall_hue: u8,
+}
+
+/// No hue: a grey picture ([`leading_hue`]).
+pub const NO_HUE: u8 = 255;
+
+/// The one color of the apps' backgrounds when each app doesn't have its
+/// own.
+///
+/// Iterate, don't imitate (rule 0). **Windows Vista** gave a color mixer
+/// (hue, saturation, brightness: most mixes made the glass unreadable);
+/// **Windows Mobile** a list of fixed themes; **Android 12** takes the
+/// colors from the wallpaper and nothing else. **Ours** lets the user pick
+/// only the hue (from the wallpaper, a swatch, or anywhere on a strip):
+/// how strong and how bright it is stay the look's, as the apps' own
+/// colors are, so every choice keeps the words' contrast and no check can
+/// fail on a user's color. One byte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Color {
+    /// The wallpaper's leading hue (a grey wallpaper: [`Color::Graphite`]).
+    #[default]
+    Wallpaper,
+    /// A cool grey.
+    Graphite,
+    /// A hue, in steps of two degrees (0 to 179: red, round through green
+    /// and blue).
+    Hue(u8),
+}
+
+/// The swatches the page offers: their names and colors ([`Color::Hue`]s
+/// but the first).
+pub const SWATCHES: [(&str, Color); 8] = [
+    ("Graphite", Color::Graphite),
+    ("Sky", Color::Hue(105)),
+    ("Teal", Color::Hue(85)),
+    ("Moss", Color::Hue(50)),
+    ("Amber", Color::Hue(15)),
+    ("Clay", Color::Hue(6)),
+    ("Rose", Color::Hue(170)),
+    ("Violet", Color::Hue(125)),
+];
+
+impl Color {
+    /// The color itself, as an app's own is (muted for the glass, the
+    /// look's curve on it), the wallpaper's hue `wall_hue` given.
+    #[must_use]
+    pub const fn tint(self, wall_hue: u8) -> Argb {
+        let h = match self {
+            Self::Wallpaper if wall_hue < 180 => wall_hue,
+            Self::Hue(h) if h < 180 => h,
+            _ => return theme(0xFF8E_96A0),
+        };
+        // The apps' own colors' strength and brightness (47%, 85%).
+        let (v, s) = (217i32, 120i32);
+        let (sector, f) = (h as i32 / 30, h as i32 % 30);
+        let p = v * (256 - s) / 256;
+        let q = v * (256 - s * f / 30) / 256;
+        let t = v * (256 - s * (30 - f) / 30) / 256;
+        let (r, g, b) = match sector {
+            0 => (v, t, p),
+            1 => (q, v, p),
+            2 => (p, v, t),
+            3 => (p, q, v),
+            4 => (t, p, v),
+            _ => (v, p, q),
+        };
+        theme(0xFF00_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32)
+    }
+
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Hue(h) => h,
+            Self::Graphite => 254,
+            Self::Wallpaper => 255,
+        }
+    }
+
+    const fn of(b: u8) -> Option<Self> {
+        match b {
+            0..180 => Some(Self::Hue(b)),
+            254 => Some(Self::Graphite),
+            255 => Some(Self::Wallpaper),
+            _ => None,
+        }
+    }
+}
+
+/// The leading hue of a picture given as small cells (`0xRRGGBB` each: the
+/// 60 x 80 means the frost is made from, so it costs no pass of its own):
+/// the hue most of its color lies near, in [`Color::Hue`]'s steps, or
+/// [`NO_HUE`] for a picture with next to no color.
+///
+/// Android 12 clusters the wallpaper's pixels in a perceptual color space
+/// and scores the clusters (its Monet engine: thousands of lines, floating
+/// point). All a backdrop needs is one hue, so ours is twelve bins of hue
+/// weighted by how colorful each cell is, and the heaviest bin's own mean:
+/// whole numbers, one pass over 4,800 cells.
+#[must_use]
+pub fn leading_hue(cells: &[u32]) -> u8 {
+    let mut weight = [0u32; 12];
+    let mut sum = [0u32; 12];
+    for &c in cells {
+        let (r, g, b) = (
+            ((c >> 16) & 0xFF) as i32,
+            ((c >> 8) & 0xFF) as i32,
+            (c & 0xFF) as i32,
+        );
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let chroma = max - min;
+        if chroma < 20 {
+            continue;
+        }
+        let h = if max == r {
+            30 * (g - b) / chroma
+        } else if max == g {
+            60 + 30 * (b - r) / chroma
+        } else {
+            120 + 30 * (r - g) / chroma
+        }
+        .rem_euclid(180) as u32;
+        let bin = (h / 15) as usize;
+        weight[bin] += chroma as u32;
+        sum[bin] += h * chroma as u32;
+    }
+    let best = (0..12).max_by_key(|&k| weight[k]).unwrap_or(0);
+    // Next to no color: under three levels of it a cell, in its best bin.
+    if weight[best] < 3 * cells.len().max(1) as u32 {
+        return NO_HUE;
+    }
+    (sum[best] / weight[best]) as u8
+}
+
+/// The apps' background: what Settings > App background keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AppBackground {
+    /// Its style.
+    pub style: Style,
+    /// Each app in its own color ("A color for each app").
+    pub per_app: bool,
+    /// The one color when they don't.
+    pub color: Color,
+    /// How far the darks and lights stand apart, 0 to 100
+    /// (`aurora::Backdrop::contrast`).
+    pub contrast: u8,
+}
+
+impl AppBackground {
+    /// A new device's: Soft ribbons (the owner, 2026-12-05: "make 2 the
+    /// default"), each app its own color as before.
+    pub const DEFAULT: Self = Self {
+        style: Style::SoftRibbons,
+        per_app: true,
+        color: Color::Wallpaper,
+        contrast: crate::aurora::CONTRAST,
+    };
+
+    /// The bytes [`AppBackground::decode`] reads (the last three spare).
+    #[must_use]
+    pub const fn encode(&self) -> [u8; 8] {
+        [
+            0xB1,
+            self.style as u8,
+            self.per_app as u8,
+            self.color.byte(),
+            self.contrast,
+            0,
+            0,
+            0,
+        ]
+    }
+
+    /// What `b` keeps; `None` for anything else (a record from before the
+    /// setting, damage: the default stands).
+    #[must_use]
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let b: &[u8; 8] = b.get(..8)?.try_into().ok()?;
+        if b[0] != 0xB1 || b[2] > 1 || b[4] > 100 {
+            return None;
+        }
+        Some(Self {
+            style: Style::of(b[1])?,
+            per_app: b[2] == 1,
+            color: Color::of(b[3])?,
+            contrast: b[4],
+        })
+    }
 }
 
 impl System {
@@ -192,7 +387,25 @@ impl System {
         glass: 50,
         dim_at_night: false,
         wallpapers: 0,
+        backdrop: AppBackground::DEFAULT,
+        wall_hue: NO_HUE,
     };
+
+    /// The backdrop behind an app whose own color is `app`, in the `light`
+    /// or the dark look.
+    #[must_use]
+    pub const fn backdrop_for(&self, app: Argb, light: bool) -> Backdrop {
+        Backdrop {
+            tint: if self.backdrop.per_app {
+                app
+            } else {
+                self.backdrop.color.tint(self.wall_hue)
+            },
+            light,
+            style: self.backdrop.style,
+            contrast: self.backdrop.contrast,
+        }
+    }
 
     /// `c` applied, if it is allowed now (a pack number past the card's
     /// pack, a darkness over 100: refused, `None`).
@@ -209,6 +422,12 @@ impl System {
             Change::Glass(g) if g > 100 => return None,
             Change::Glass(g) => s.glass = g,
             Change::DimAtNight(d) => s.dim_at_night = d,
+            Change::BackdropStyle(v) => s.backdrop.style = v,
+            Change::BackdropPerApp(v) => s.backdrop.per_app = v,
+            Change::BackdropColor(Color::Hue(h)) if h >= 180 => return None,
+            Change::BackdropColor(v) => s.backdrop.color = v,
+            Change::BackdropContrast(v) if v > 100 => return None,
+            Change::BackdropContrast(v) => s.backdrop.contrast = v,
         }
         Some(s)
     }
@@ -239,7 +458,9 @@ impl System {
     /// The settings `b` keeps, any value out of range refused whole (a
     /// damaged record never half applies), the card's pack count
     /// `wallpapers` given; a pack wallpaper past it falls back to the
-    /// built-in (the pack taken off the card).
+    /// built-in (the pack taken off the card). The apps' background is
+    /// kept beside these bytes ([`AppBackground::encode`]): the default
+    /// here, as the wallpaper's hue is.
     #[must_use]
     pub fn decode(b: &[u8], wallpapers: u8) -> Option<Self> {
         let b: &[u8; 8] = b.get(..8)?.try_into().ok()?;
@@ -267,6 +488,8 @@ impl System {
             glass: b[6],
             dim_at_night: b[7] == 1,
             wallpapers,
+            backdrop: AppBackground::DEFAULT,
+            wall_hue: NO_HUE,
         })
     }
 }
@@ -295,6 +518,14 @@ pub enum Change {
     Glass(u8),
     /// The wallpaper dimmed at night.
     DimAtNight(bool),
+    /// The apps' background's style.
+    BackdropStyle(Style),
+    /// Each app's background in its own color, or all in one.
+    BackdropPerApp(bool),
+    /// The one color.
+    BackdropColor(Color),
+    /// How far the apps' background's darks and lights stand apart, 0-100.
+    BackdropContrast(u8),
 }
 
 #[cfg(test)]
@@ -340,6 +571,7 @@ mod tests {
             glass: 80,
             dim_at_night: true,
             wallpapers: 10,
+            ..System::DEFAULT
         };
         assert_eq!(System::decode(&s.encode(), 10), Some(s));
         // The pack gone from the card: the built-in, the rest kept.
@@ -358,6 +590,86 @@ mod tests {
             ..System::DEFAULT
         };
         assert_eq!(System::decode(&own.encode(), 0), Some(own));
+    }
+
+    #[test]
+    fn the_apps_background_comes_back_as_kept_and_damage_is_the_default() {
+        assert_eq!(AppBackground::DEFAULT.style, Style::SoftRibbons);
+        for style in Style::ALL {
+            for per_app in [false, true] {
+                for color in [
+                    Color::Wallpaper,
+                    Color::Graphite,
+                    Color::Hue(0),
+                    Color::Hue(179),
+                ] {
+                    for contrast in [0, 50, 100] {
+                        let b = AppBackground {
+                            style,
+                            per_app,
+                            color,
+                            contrast,
+                        };
+                        assert_eq!(AppBackground::decode(&b.encode()), Some(b));
+                    }
+                }
+            }
+        }
+        // A record from before the setting (zeros), and each byte wrong.
+        assert_eq!(AppBackground::decode(&[0; 8]), None);
+        assert_eq!(AppBackground::decode(&[0xB1, 1]), None, "short");
+        for (at, bad) in [(0, 0xB0), (1, 10), (2, 2), (3, 180), (3, 253), (4, 101)] {
+            let mut b = AppBackground::DEFAULT.encode();
+            b[at] = bad;
+            assert_eq!(AppBackground::decode(&b), None, "byte {at} = {bad}");
+        }
+        let s = System::DEFAULT;
+        assert_eq!(s.with(Change::BackdropColor(Color::Hue(180))), None);
+        assert_eq!(s.with(Change::BackdropContrast(101)), None);
+        assert_eq!(
+            s.with(Change::BackdropContrast(100))
+                .map(|s| s.backdrop_for(1, false).contrast),
+            Some(100)
+        );
+        assert_eq!(
+            s.with(Change::BackdropStyle(Style::Linen))
+                .map(|s| s.backdrop.style),
+            Some(Style::Linen)
+        );
+    }
+
+    #[test]
+    fn one_color_for_every_app_or_each_its_own() {
+        let app = 0xFF12_3456;
+        let mut s = System::DEFAULT;
+        assert_eq!(s.backdrop_for(app, false).tint, app);
+        assert_eq!(s.backdrop_for(app, true).style, Style::SoftRibbons);
+        s.backdrop.per_app = false;
+        // No wallpaper hue known, or a grey wallpaper: graphite.
+        assert_eq!(s.backdrop_for(app, false).tint, Color::Graphite.tint(0));
+        s.wall_hue = 105;
+        assert_eq!(s.backdrop_for(app, false).tint, Color::Hue(105).tint(0));
+        s.backdrop.color = Color::Hue(6);
+        assert_eq!(s.backdrop_for(app, false).tint, Color::Hue(6).tint(99));
+        assert_eq!(SWATCHES[0].1, Color::Graphite);
+        assert_ne!(Color::Hue(0).tint(0), Color::Hue(90).tint(0));
+    }
+
+    #[test]
+    fn a_pictures_leading_hue_is_where_most_of_its_color_is() {
+        // A blue sky over a little orange sand: blue (hue 105, 210
+        // degrees), the grey cells counting for nothing.
+        let mut cells = [0x0080_8080u32; 4800];
+        cells[..3000].fill(0x0040_80C0);
+        cells[3000..3600].fill(0x00D0_9040);
+        assert_eq!(leading_hue(&cells), 105);
+        assert_eq!(leading_hue(&[0x00C0_4040; 100]), 0);
+        // A grey picture, a nearly grey one, and none at all: no hue.
+        assert_eq!(leading_hue(&[0x0070_7070; 4800]), NO_HUE);
+        let mut faint = [0x0070_7070u32; 4800];
+        faint[..50].fill(0x00FF_0000);
+        assert_eq!(leading_hue(&faint), NO_HUE);
+        assert_eq!(leading_hue(&[]), NO_HUE);
     }
 
     #[test]

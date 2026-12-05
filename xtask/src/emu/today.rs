@@ -108,7 +108,7 @@ pub(crate) fn today_screens(
     let mut painted = None;
     let mut chart_painted = None;
     // The window backdrop painted last.
-    let mut window: Option<(u32, bool)> = None;
+    let mut window: Option<rp_app::aurora::Backdrop> = None;
     for step in std::iter::once(None).chain(steps.iter().map(Some)) {
         if let Some(&e) = step
             && let rp_shell::Action::OpenProgram(n) = shell.input(e)
@@ -161,7 +161,7 @@ pub(crate) fn window_backdrop(
     mem: &rp_mbx_render::model::Shared,
     shell: &rp_shell::Shell,
     frame: &rp_draw::Frame,
-    painted: &mut Option<(u32, bool)>,
+    painted: &mut Option<rp_app::aurora::Backdrop>,
 ) {
     /// Its place in the model's 16 MB (the pool's far end).
     const AT: usize = 0xF0_0000;
@@ -169,9 +169,9 @@ pub(crate) fn window_backdrop(
         return;
     }
     *painted = shell.backdrop_key();
-    if let Some((tint, light)) = *painted {
+    if let Some(b) = *painted {
         let mut m = mem.borrow_mut();
-        rp_app::aurora::rows(tint, light, |y, row| {
+        rp_app::aurora::rows(b, |y, row| {
             for (x, p) in row.iter().enumerate() {
                 let i = AT + y * rp_mbx_render::STRIDE16 + x * 2;
                 m[i..i + 2].copy_from_slice(&p.to_le_bytes());

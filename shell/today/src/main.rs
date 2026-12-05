@@ -3036,6 +3036,8 @@ mod image {
             }
         }
         shell.set_system(system);
+        // The built-in wallpaper's hue (loaded at start: `show_gpu`).
+        shell.set_wall_hue(wall.hue());
         log_system("kept", &system);
         let _ = writeln!(RunLog, "system: {walls} wallpapers on the card");
         if system.wallpaper != rp_app::system::Wallpaper::BuiltIn || system.dim_at_night {
@@ -3056,6 +3058,7 @@ mod image {
             }
             while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+            shell.set_wall_hue(wall.hue());
             gfx.two_d().wallpaper_changed();
             wall_id += 1;
             gfx.two_d().wallpaper_is(wall_id);
@@ -3413,7 +3416,7 @@ mod image {
         // RGB565 in the 2700G's pool, painted when the screen up wants
         // another (an app opened, the look changed), and the one painted.
         let window_pic = pc.and_then(|pc| gfx.picture_rgb565(pc).ok());
-        let mut window_key: Option<(u32, bool)> = None;
+        let mut window_key: Option<rp_app::aurora::Backdrop> = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
             let _ = writeln!(
@@ -3987,6 +3990,7 @@ mod image {
                     let t0 = rt::ticks();
                     let depth = if dithered { Depth::Rgb565 } else { Depth::Full };
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, depth, wall);
+                    shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();
                     let _ = writeln!(
                         RunLog,
@@ -4071,8 +4075,15 @@ mod image {
                         Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
                         Change::OwnWallpaper(n) => sys.own = Some(n),
                         Change::Desktop(Desktop::Classic) => sys.load_desk = true,
-                        Change::Desktop(Desktop::Modern) | Change::Motion(_) | Change::Light(_) => {
-                        }
+                        // The apps' background: the next frame paints the
+                        // one wanted (its key differs from the one up).
+                        Change::Desktop(Desktop::Modern)
+                        | Change::Motion(_)
+                        | Change::Light(_)
+                        | Change::BackdropStyle(_)
+                        | Change::BackdropPerApp(_)
+                        | Change::BackdropColor(_)
+                        | Change::BackdropContrast(_) => {}
                     }
                     sys.save = true;
                     log_system("changed", &shell.system());
@@ -4230,6 +4241,7 @@ mod image {
                             let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
                             px.fill(0);
                             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                            shell.set_wall_hue(wall.hue());
                             gfx.two_d().wallpaper_changed();
                             wall_id += 1;
                             gfx.two_d().wallpaper_is(wall_id);
@@ -4670,6 +4682,7 @@ mod image {
                     sys.dimmed = dim;
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                    shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();
                     wall_id += 1;
                     gfx.two_d().wallpaper_is(wall_id);
@@ -6329,14 +6342,14 @@ mod image {
                     // rows a write (no 600 KB in RAM), with the engine idle.
                     if frame.floor_picture()
                         && shell.backdrop_key() != window_key
-                        && let (Some(pc), Some(h), Some((tint, light))) =
+                        && let (Some(pc), Some(h), Some(backdrop)) =
                             (pc, window_pic, shell.backdrop_key())
                     {
                         while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                         let t0 = rt::ticks();
                         let mut pair = [0u32; rp_app::aurora::W];
                         let mut ok = true;
-                        rp_app::aurora::rows(tint, light, |y, row| {
+                        rp_app::aurora::rows(backdrop, |y, row| {
                             let at = (y & 1) * (rp_app::aurora::W / 2);
                             for (w, p) in pair[at..].iter_mut().zip(row.chunks_exact(2)) {
                                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
@@ -6350,8 +6363,11 @@ mod image {
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
-                            "backdrop: tint {tint:08X}, {} look, painted in {} us{}",
-                            if light { "light" } else { "dark" },
+                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us{}",
+                            rp_app::aurora::Style::NAMES[backdrop.style as usize],
+                            backdrop.tint,
+                            backdrop.contrast,
+                            if backdrop.light { "light" } else { "dark" },
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
                             if ok { "" } else { " (a write was refused)" }
                         );

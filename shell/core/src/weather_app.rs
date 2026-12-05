@@ -1925,9 +1925,11 @@ impl Shell {
     /// where the screens are in windows: the host paints it into the
     /// wallpaper's rows above and below the map.
     #[must_use]
-    pub fn radar_window(&self) -> Option<(Argb, bool)> {
-        (self.backdrops && self.backdrop().is_some())
-            .then(|| (rp_app::kit::tint::WEATHER, self.light()))
+    pub fn radar_window(&self) -> Option<rp_app::aurora::Backdrop> {
+        (self.backdrops && self.backdrop().is_some()).then(|| {
+            self.system
+                .backdrop_for(rp_app::kit::tint::WEATHER, self.light())
+        })
     }
 
     /// The radar: the rain cells over the map (the backdrop), a chip naming

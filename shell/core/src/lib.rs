@@ -4900,12 +4900,25 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
-    /// The backdrop the screen up wants: its tint and whether the look is
-    /// light; `None` where there is no window (Today, the radar).
+    /// The backdrop the screen up wants (its colour, look and style, as
+    /// Settings > App background has them); `None` where there is no
+    /// window (Today, the radar).
     #[must_use]
-    pub fn backdrop_key(&self) -> Option<(Argb, bool)> {
+    pub fn backdrop_key(&self) -> Option<rp_app::aurora::Backdrop> {
         self.floor()?;
-        Some((self.window_tint()?, self.light()))
+        Some(self.system.backdrop_for(self.window_tint()?, self.light()))
+    }
+
+    /// The wallpaper's leading hue (`rp_app::system::leading_hue`), told
+    /// by the host whenever it loads a wallpaper: the apps' backgrounds
+    /// follow it where they match the wallpaper, and the open program is
+    /// told.
+    pub fn set_wall_hue(&mut self, hue: u8) {
+        if self.system.wall_hue != hue {
+            self.system.wall_hue = hue;
+            self.tell_program_system();
+            self.dirty(Rect::new(0, 0, W, H));
+        }
     }
 
     /// The tint of the window up: the app's accent, Weather's sky.

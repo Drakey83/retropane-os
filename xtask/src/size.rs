@@ -831,8 +831,13 @@ pub const BUDGETS: &[Budget] = &[
         // frost's small copy (SPB-7b: the wallpaper's 8 x 8 blocks, 60 x 80
         // words, 19,200 B, summed as the wallpaper's rows are made, so no
         // second pass over the wallpaper; the full-size blur would be 600
-        // KB) and a row of block sums (720 B); 268,300 B measured.
-        max_zero: 263 * 1024,
+        // KB) and a row of block sums (720 B); 268,300 B measured. 264 KiB
+        // on 2026-12-05 (Claude's call, the owner's delegation 2026-11-30):
+        // the picture store's 8 more slots for Settings' ten App background
+        // style tiles (160 B; their pixels, 152 KB at 16 bits, are in the
+        // RAM pool) and the wallpaper's leading hue (1 B); 269,388 B
+        // measured.
+        max_zero: 264 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

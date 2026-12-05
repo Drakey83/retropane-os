@@ -15,7 +15,7 @@
 //! Generic over the card so the host tests run on a card image.
 
 use rp_app::desktop::KEEP;
-use rp_app::system::System;
+use rp_app::system::{AppBackground, System};
 use rp_fat::{AnyVolume, Error};
 use rp_hal_api::BlockDevice;
 
@@ -23,6 +23,10 @@ use rp_hal_api::BlockDevice;
 pub const PATH: &str = "RPSYS/SYSTEM.RPS";
 const SECTOR: usize = 512;
 const MAGIC: &[u8; 4] = b"RPSY";
+/// Where the apps' background is kept in a sector (eight bytes, past the
+/// desktop's 18 + [`KEEP`]).
+const BACKDROP: usize = SECTOR - 12;
+const _: () = assert!(18 + KEEP <= BACKDROP);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,9 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     let d = desk.get();
     b[16..18].copy_from_slice(&(d.len() as u16).to_le_bytes());
     b[18..18 + d.len()].copy_from_slice(d);
+    // The apps' background, in the sector's last bytes before its check
+    // (a record from before the setting has zeros there: the default).
+    b[BACKDROP..SECTOR - 4].copy_from_slice(&s.backdrop.encode());
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -74,7 +81,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
 
 /// A sector's sequence number, record and desktop bytes, if it is whole.
 #[optimize(size)]
-fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk)> {
+fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk, AppBackground)> {
     let crc = u32::from_le_bytes(b[SECTOR - 4..].try_into().ok()?);
     if &b[..4] != MAGIC || rp_pim::store::crc32(&b[..SECTOR - 4]) != crc {
         return None;
@@ -87,6 +94,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk)> {
         u32::from_le_bytes(b[4..8].try_into().ok()?),
         &b[8..16],
         desk,
+        AppBackground::decode(&b[BACKDROP..SECTOR - 4]).unwrap_or(AppBackground::DEFAULT),
     ))
 }
 
@@ -126,8 +134,8 @@ pub fn open<D: BlockDevice>(
         if card.read_blocks(lba + u32::from(k), &mut b).is_err() {
             continue;
         }
-        if let Some((seq, rec, desk)) = read_sector(&b)
-            && let Some(s) = System::decode(rec, wallpapers)
+        if let Some((seq, rec, desk, backdrop)) = read_sector(&b)
+            && let Some(s) = System::decode(rec, wallpapers).map(|s| System { backdrop, ..s })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
         {
             best = Some((seq, k, s, desk));

@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 17] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -95,10 +95,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 17] = [
     rp_app::kit::PIC_CLASSES[8],
     rp_app::kit::PIC_CLASSES[9],
     rp_app::kit::PIC_CLASSES[10],
+    rp_app::kit::PIC_CLASSES[11],
 ];
 // Every size the app programs may ask for (a size added to the kit's
 // list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 11);
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 12);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({
@@ -611,7 +612,7 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     wallpaper: &[u8],
     map: Option<&[u32]>,
-    window: Option<(u32, bool)>,
+    window: Option<rp_app::aurora::Backdrop>,
     s: &mut WallScratch,
     id: u32,
 ) {
@@ -647,10 +648,10 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 #[optimize(size)]
 pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
-    window: Option<(u32, bool)>,
+    window: Option<rp_app::aurora::Backdrop>,
 ) {
-    if let Some((tint, light)) = window {
-        rp_app::aurora::rows(tint, light, |y, row| {
+    if let Some(b) = window {
+        rp_app::aurora::rows(b, |y, row| {
             if y < usize::from(MAP_TOP) || y >= usize::from(MAP_TOP) + MAP_H {
                 r.wallpaper_row565(y as u16, row);
             }
@@ -914,6 +915,9 @@ pub struct WallScratch {
     small: [u32; rp_draw::frost::WORDS],
     /// One row of blocks' sums, per channel.
     acc: [[u32; 3]; rp_draw::frost::FW],
+    /// The wallpaper's leading hue (`rp_app::system::leading_hue`), from
+    /// the small copy before its blur.
+    hue: u8,
 }
 
 impl Default for WallScratch {
@@ -931,7 +935,16 @@ impl WallScratch {
             err: [[[0; 3]; W + 2]; 2],
             small: [0; rp_draw::frost::WORDS],
             acc: [[0; 3]; rp_draw::frost::FW],
+            hue: rp_app::system::NO_HUE,
         }
+    }
+
+    /// The leading hue of the wallpaper loaded last
+    /// ([`load_wallpaper`]): what an app's background takes where it
+    /// matches the wallpaper (`rp_shell::Shell::set_wall_hue`).
+    #[must_use]
+    pub const fn hue(&self) -> u8 {
+        self.hue
     }
 }
 
@@ -954,6 +967,7 @@ pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     s: &mut WallScratch,
 ) {
     wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
+    s.hue = rp_app::system::leading_hue(&s.small);
     write_frost(r, s);
 }
 
