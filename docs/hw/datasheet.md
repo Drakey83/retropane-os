@@ -289,6 +289,12 @@ watching.
   TEX2 or render-block bit sets it otherwise. Texels sampled at the pixel's
   corner. **With TEX1 bit 29 the stride is the declared width** (across
   code; 32-1,024 texels; GC2CI), no cost against twiddled reads (GC2CJ).
+  Rectangles too: 512 x 1,024 declared, read at a 512 stride, point and
+  bilinear (CR1, CR2, 2026-12-04).
+- **3D combine word `0xD688_6610` replaces the colour** (`rp-gpubench` CR1,
+  CR2, X51v, 2026-12-04): the texel's colour, the corner's alpha; Dell's
+  MODULATE `0x8608_6610` multiplies both. Per-corner 1/w perspective works
+  in our objects path (CR1, CR2, 0 hangs).
 - **2D placements beside a 3D render** (`rp-gpubench` GC2CP low, X51v,
   2026-10-29): clean at WM clock; 16-38 stray words a 240 x 320 frame at
   74.75 / 1 (as at 143.00 / 1); with the 2D finished first, none.

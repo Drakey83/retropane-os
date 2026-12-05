@@ -91,6 +91,8 @@ const fn texture(code: u8, f: u32, mode: u32) -> Texture {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     }
 }
 

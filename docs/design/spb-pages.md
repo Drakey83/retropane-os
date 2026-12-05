@@ -158,10 +158,12 @@ needs OpenGL ES 2.0).
 **Ours, drawn by the 2700G (an MBX Lite) as the mock-ups below are:**
 
 - **Each page is a texture of its last-drawn picture**, not drawn again:
-  480 x 564 between the bars, kept at 512 x 512 and 256 x 256 mip levels
-  in RGB565; eight pages are about 2.6 MiB of the 16 MB video memory
-  (a third of that with only the 256 level kept for pages off screen).
-  Today's pages already keep their pictures.
+  480 x 564 between the bars in RGB565, read by the 3D core straight from
+  its rows at a 512-texel stride (no copy into the twiddled order; proven
+  by CR1), with a half-size picture beside it for pages small on the
+  screen (the row mode has no mip levels); eight pages and their halves
+  are about 5.8 MiB of the 16 MB video memory. Today's pages already keep
+  their pictures.
 - **About 17 projective textured quads a frame**: the pages, their floor
   reflections (the same texture flipped, faded by a vertex alpha), the
   floor's glow. The MBX's tiles make overdraw cheap, so painter's order
@@ -239,7 +241,8 @@ flick to Games, the swoop in), drawn from the real pages
 - **R4 spun to Games**: after a drag or the D-pad.
 - **R5 the swoop**: a tap on Games, mid-flight down into it.
 - R2 and R3 again on our own wallpaper, smoked, instead of SPB's black
-  stage: the stage is the look question for the owner.
+  stage. **The owner picked the black stage (2026-12-04: "Black stage")**:
+  near-black around the ring, the blue glow on the floor under it.
 
 **The Games page**: `docs/design/mockups/games/games-sheet.jpg`
 (`RP_PREVIEW_ONLY=games- cargo xtask ui-preview`, then
@@ -251,6 +254,58 @@ Games icon (Valve's never goes into the repository).
 The first drafts (G1 cards, G2 grid, G3 hero; carousel C1-C3, blank glass
 on a drum) were drawn before this research and are retired.
 
+## The ring measured on the X51v (CR1 and CR2, 2026-12-04)
+
+`rp-gpubench` runs CR1 and CR2 (`RP_GPUBENCH_RING`, `boot/gpubench/src/ring_run.rs`)
+drew the ring exactly as planned above: 8 page pictures 480 x 564 in RGB565
+read in row order at a 512-texel stride (a rectangle, no copy into the
+twiddled order), 8 reflections, the floor glow, 17 perspective quads, in
+painter's order on the black stage. Five views (level at rest, mid-swipe,
+the overview, the overview half a page turned, the swoop) were checked
+against the model of the 3D core, then the overview spun and the level
+view swiped through one page, 120 frames each. **0 renders hung in either
+run.**
+
+- **Drawn right.** CR1 put every page, reflection and the glow where the
+  model does, but the pages came out undimmed: the combine word for opaque
+  textures replaces the colour with the texel's (2700g.md "The carousel's
+  ring"). The driver now modulates for tinted perspective quads; in CR2 the
+  device's mean colour matches the model's (view 0: 34/51/118 against
+  33/48/116; the overview: 13/26/53 against 15/28/54). The pixels that
+  differ are all on page edges, 1-pixel lines and the 2 x 2 checker test
+  patch: where the core's sub-texel rounding and the model's part by a
+  texel (R494).
+- **Speed** (the whole frame: setting the 17 quads, about 0.9 ms, plus the
+  render; median fps, then the slowest frame's):
+
+| View | Pictures | Sampling | WM's 99.67 / 2 | The OS's 149.50 / 2 |
+|---|---|---|---|---|
+| Overview spin | full only | point | 41 (28) | 52 (26) |
+| Overview spin | full only | bilinear | 29 (28) | 35 (34) |
+| Overview spin | **with halves** | point | 44 (36) | **60 (43)** |
+| Overview spin | **with halves** | bilinear | 37 (36) | **49 (48)** |
+| Level swipe | full only | point | 36 (33) | 50 (45) |
+| Level swipe | full only | bilinear | 27 (26) | 37 (36) |
+| Level swipe | with halves | point | 36 (32) | 51 (45) |
+| Level swipe | with halves | bilinear | 29 (27) | 40 (38) |
+
+CR1 (WM's clock, the target outside the safe region): 35 / 31 fps point,
+23 bilinear. **What it means:** on the OS's clock every way holds the
+30 fps floor at the median, so the overturn line above is not crossed: 8
+pages and their reflections stay. The half-size pictures pay in the
+overview (+7 to +40% in frame rate, most with bilinear), not in the level view, where the pages are big.
+60 fps is reached only by the overview, point sampled; the level swipe's
+render (17-24 ms) is the part still short of the aim.
+
+**The next lever (rule 0, CR3):** painter's order textures every layer
+of every tile, but the front page is opaque and covers most of the
+screen. The 2700G is a tile-based deferred renderer: drawn with depth,
+opaque pages front to back, its hidden-surface pass drops what the front
+page hides before any texel is read, and only the reflections and the
+glow blend. SPB's GLES path and the textbook draw the ring far to near;
+on this core depth costs nothing per pixel. CR3 measures the level swipe
+that way, bilinear, at the OS's clock.
+
 ## Steps (ROADMAP, under O8's SPB work)
 
 - [ ] SPB-1. This page, and the mock-ups for the owner's pick.
@@ -260,7 +315,20 @@ on a drum) were drawn before this research and are retired.
   Classic's Games icon and Start → Programs → Games opening it.
 - [ ] SPB-3. Modern's carousel (O8): the views on the 3D ring as
   measured above (page textures, 17 quads, the overview, drag with
-  momentum, the swoop); first a 2700G timing of the 17 quads (the
-  overturn test).
+  momentum, the swoop).
+  - [x] SPB-3a. The driver: `Paint::Projected` (per-corner 1/w), row-order
+    rectangle textures (`Texture::rows_at`), the modulate combine word for
+    tinted opaque textures; the host model reads rows and the replace word
+    as the device does (2026-12-04).
+  - [x] SPB-3b. The overturn test on the X51v: CR1, CR2 (above): 0 hangs,
+    the floor held on the OS's clock; 60 fps in the overview.
+  - [ ] SPB-3c. CR3: the ring drawn with depth (opaque pages front to
+    back, the hidden-surface pass dropping what the front page hides),
+    the level swipe bilinear at the OS's clock toward 60 fps.
+  - [ ] SPB-3d. The graphics service: `Fill::Projected`, page pictures kept
+    at a 512 stride as row textures, the half pictures made by the 2D
+    engine's scaled copy rather than the CPU.
+  - [ ] SPB-3e. The shell: the swipe, the overview, the drag with momentum
+    and snap, the swoop; D-pad and stylus (and finger in Modern).
 - [ ] SPB-4. The launcher (SPB's, WM's Start → Programs): every program by
   category, three big icons across in Modern, WM's folder list in Classic.

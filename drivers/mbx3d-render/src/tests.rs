@@ -703,6 +703,8 @@ fn no_quad_sets_a_tsp_bit_that_hangs_the_core() {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     };
     let paints = [
         Paint::Flat(RED),
@@ -1160,6 +1162,8 @@ fn texels_a_pixel_follow_the_quads_size_and_its_textures_span() {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     };
     let full = [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)];
     let at = |w, h, uv| {
@@ -1837,6 +1841,8 @@ fn rectangular_textures_draw_as_the_device_did() {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     };
     g.set(0, Some(Draw::rect(64, 64, 64, 32, Paint::texture(t))));
     // TEX0 as the renderer built it (64 x 64), its height code made 2.
@@ -2864,8 +2870,10 @@ mod quad_objects {
             // flipped diagonal (a measurement's, run GC2BU) can't: a strip's
             // diagonal is `v1`-`v2`, so its first triangle leads with
             // another corner and the model's sums round otherwise at exact
-            // ties (10 pixels of 307,200 here).
-            let most = if flip { 16 } else { 0 };
+            // ties (26 pixels of 307,200 here since CR1, 2026-12-04: the
+            // tinted opaque quads show their texels' colour unmodulated, as
+            // the X51v draws them, so a tie's texel shows whole; 10 before).
+            let most = if flip { 32 } else { 0 };
             assert!(wrong <= most, "flip {flip}: {wrong} pixels differ");
             assert_eq!((quads.tiles, quads.quads), (tris.tiles, tris.quads));
             // Fewer words: a third of each quad's objects, and one list word
@@ -3417,4 +3425,116 @@ fn the_rings_texels_blend_by_their_own_alpha() {
     assert_eq!(g.px(5, 1), 0xBF7F_007F);
     let opaque = upload32(&mut g.pool, &mut g.mem, 0, &[0x8000_00FF; 64]).unwrap();
     assert!(!opaque.has_alpha());
+}
+
+/// A 32 x 64 ARGB8888 picture in row order (texel `(x, y)` =
+/// `0xFF00_0000 | x << 16 | y << 8`), read in place as a texture.
+fn rows_picture(g: &mut Rig) -> Texture {
+    let t = Texture::rows_at(0, 2, 1, format::ARGB8888);
+    assert_eq!((t.side(), t.height(), t.bytes()), (32, 64, 32 * 64 * 4));
+    let at = g.pool.alloc(t.bytes(), 128).unwrap();
+    for y in 0..64u32 {
+        let row: Vec<u32> = (0..32u32).map(|x| 0xFF00_0000 | x << 16 | y << 8).collect();
+        g.mem.store((at + 4 * 32 * y) as usize, &row);
+    }
+    Texture { at, ..t }
+}
+
+#[test]
+fn a_row_order_picture_is_a_texture_as_it_stands() {
+    // R491 / R31: GC2CI on the X51v read TEX0 bit 0 with TEX1 bit 29 as
+    // rows at the declared width; 256 x 512 drew in order.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let [tex0, tex1, _] = t.words();
+    assert_eq!(tex0 & TEX0_ROWS, TEX0_ROWS);
+    assert_eq!(tex1 & 0x6000_0000, tex::TEX1_MIP_NEAREST);
+    g.set(0, Some(Draw::rect(64, 64, 32, 64, Paint::texture(t))));
+    g.frame();
+    for (x, y) in [(0, 0), (31, 0), (0, 63), (17, 40), (31, 63)] {
+        assert_eq!(
+            g.px(64 + x, 64 + y),
+            0xFF00_0000 | x << 16 | y << 8,
+            "({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn a_projected_quad_maps_its_texture_in_perspective() {
+    // A page turned away (R491): its left edge near (w 1), its right edge
+    // twice as far (w 2), drawn 100 -> 300 across. Perspective
+    // interpolates u / w and 1 / w across the screen, so u = 0.5 sits where
+    // s / 2 / (1 - s / 2) = 0.5, s = 2 / 3: x = 233.3 (the far half
+    // squeezed), where an affine quad puts it at 200.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let corners = [
+        Point::px(100, 100),
+        Point::px(300, 150),
+        Point::px(300, 250),
+        Point::px(100, 300),
+    ];
+    let quad = |rhw| Draw {
+        corners,
+        paint: Paint::Projected {
+            tex: t,
+            uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+            tints: [0xFFFF_FFFF; 4],
+            rhw,
+        },
+        blend: None,
+        depth: None,
+        alpha: None,
+    };
+    let column = |g: &Rig, x: u32| (g.px(x, 200) >> 16) & 0xFF;
+    g.set(0, Some(quad(projected_rhw([1.0, 2.0, 2.0, 1.0]))));
+    g.frame();
+    assert!(column(&g, 228) < 16 && column(&g, 238) >= 16, "perspective");
+    // All corners alike: the affine quad Paint::Texture draws.
+    g.set(0, Some(quad(projected_rhw([1.0; 4]))));
+    g.frame();
+    assert!(column(&g, 195) < 16 && column(&g, 205) >= 16, "affine");
+}
+
+#[test]
+fn a_projected_quads_corner_colours_fade_its_reflection() {
+    // The floor reflection (R491): the page's texture, alpha 0x60 at the
+    // top corners and 0 at the bottom, blended over black: brightest at
+    // the top, fading to nothing.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let d = Draw {
+        corners: [
+            Point::px(64, 64),
+            Point::px(96, 64),
+            Point::px(96, 128),
+            Point::px(64, 128),
+        ],
+        paint: Paint::Projected {
+            tex: t,
+            uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+            tints: [0x60FF_FFFF, 0x60FF_FFFF, 0x00FF_FFFF, 0x00FF_FFFF],
+            rhw: projected_rhw([1.0; 4]),
+        },
+        blend: None,
+        depth: None,
+        alpha: None,
+    }
+    .over();
+    g.set(
+        0,
+        Some(Draw::rect(0, 0, 480, 640, Paint::Flat(0xFF00_0000))),
+    );
+    g.set(1, Some(d));
+    g.frame();
+    let red = |y: u32| (g.px(95, y) >> 16) & 0xFF;
+    assert!(
+        red(65) > red(96) && red(96) > red(126),
+        "{} {} {}",
+        red(65),
+        red(96),
+        red(126)
+    );
+    assert!(red(65) <= 31 * 0x60 / 0xFF + 1);
 }

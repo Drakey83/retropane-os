@@ -1092,6 +1092,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             linear: false,
             levels,
             alpha32: false,
+            rows: false,
+            taller: 0,
         }
         .bytes();
         let three_d = self.three_d.as_deref_mut().ok_or(Error::No3d)?;

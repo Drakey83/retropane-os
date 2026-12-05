@@ -681,7 +681,17 @@ impl Obj {
                     if tw[2] & (1 << 13) != 0 {
                         t |= 0xFF00_0000;
                     }
-                    src = modulate(t, src);
+                    // TEX2 bits 31-28 0xD (Dell's display word and GLES's
+                    // DECAL / REPLACE): the texel's colour, the corner's
+                    // alpha (`rp-gpubench` CR1, 2026-12-04: dark corner
+                    // colours left opaque pages bright, the reflections'
+                    // corner alpha faded them); 0x8 (MODULATE) multiplies
+                    // both.
+                    src = if tw[2] >> 28 == 0xD {
+                        (modulate(t, src) & 0xFF00_0000) | (t & 0x00FF_FFFF)
+                    } else {
+                        modulate(t, src)
+                    };
                 }
                 // The alpha test (the second word; `rp-glesfeat` A): a
                 // pixel that fails is neither drawn nor writes its depth.
@@ -787,7 +797,13 @@ fn texel(m: &[u8], [tex0, tex1, _]: [u32; 3], level: u32, x: u32, y: u32) -> u32
         + (0..level)
             .map(|k| ((1usize << bu) >> k) * ((1usize << bv) >> k) * texel_bytes)
             .sum::<usize>();
-    let i = tex::twiddle_rect(x, y, bu.saturating_sub(level), bv.saturating_sub(level)) as usize;
+    // TEX0 bit 0 with TEX1 bit 29: row order at a stride of the width
+    // (`rp-gpubench` GC2CH, GC2CI on the X51v), no levels.
+    let i = if tex0 & crate::TEX0_ROWS != 0 && tex1 & tex::TEX1_MIP_NEAREST != 0 {
+        (y << bu | x) as usize
+    } else {
+        tex::twiddle_rect(x, y, bu.saturating_sub(level), bv.saturating_sub(level)) as usize
+    };
     let word = |a: usize| u32::from_le_bytes([m[a], m[a + 1], m[a + 2], m[a + 3]]);
     let wide = |c: u32, bits: u32| match bits {
         5 => c << 3 | c >> 2,

@@ -1,0 +1,430 @@
+//! Run CR1's scene (R491, docs/design/spb-pages.md "Rule 0 for the
+//! carousel on the X51v"), shared by the image and its host test: the
+//! carousel's ring of eight pages as the OS will draw it, each page a
+//! picture in row order read as a texture where it lies (TEX0 bit 0, TEX1
+//! bit 29: GC2CI), each page and its floor reflection one quad seen in
+//! perspective (each corner's 1/w: `Paint::Projected`), dimmed by depth
+//! with a colour per corner, the floor's glow one more quad: 17 quads.
+//!
+//! The geometry is `tools/mockups/carousel_3d.py`'s (the mock-ups the
+//! owner judged), in `f32` with this file's own square root and sine (the
+//! image has no `libm`), so the host's model and the X51v get the same
+//! corners bit for bit.
+
+use rp_mbx3d_render::{Draw, Paint, Point, SUB, Texture, UV_ONE, projected_rhw};
+
+/// The screen.
+pub const W: u32 = 480;
+pub const H: u32 = 640;
+/// The ring lives between the shell's bars.
+pub const TOP: f32 = 36.0;
+pub const VIEW_H: f32 = 564.0;
+/// Pages on the ring.
+pub const PAGES: usize = 8;
+/// A page's picture: 480 x 564 at a 512-texel stride, RGB565.
+pub const PAGE_W: u32 = 480;
+pub const PAGE_H: u32 = 564;
+pub const STRIDE: u32 = 512;
+/// Its texture: 512 across (size code 6), declared 1,024 down (one step
+/// taller); only the page's 564 rows are read (clamped), so only they are
+/// held.
+pub const CODE: u8 = 6;
+pub const TALLER: u8 = 1;
+pub const PAGE_BYTES: u32 = STRIDE * PAGE_H * 2;
+/// A page's half-size picture (the mip level the row mode can't hold:
+/// TEX1 bit 29 is the row stride's and the levels' bit both): 240 x 282
+/// at a 256-texel stride (code 5), declared 512 down. On the OS the 3D
+/// core makes it from the page with `0x644`'s 2 x 2 average (run T3: free);
+/// here the CPU averages.
+pub const HALF_W: u32 = PAGE_W / 2;
+pub const HALF_H: u32 = PAGE_H / 2;
+pub const HALF_STRIDE: u32 = STRIDE / 2;
+pub const HALF_CODE: u8 = CODE - 1;
+pub const HALF_BYTES: u32 = HALF_STRIDE * HALF_H * 2;
+/// A page drawn narrower than this (pixels across its top edge) takes its
+/// half-size picture: below 0.6 of the page's own width, a texel of the
+/// full picture is under 0.6 of a pixel, so point sampling skips texels.
+pub const HALF_BELOW_PX: f32 = 288.0;
+
+/// The floor glow's texture: 64 x 64 ARGB4444 (size code 3).
+pub const GLOW_CODE: u8 = 3;
+/// Quads a frame: the glow, eight reflections, eight pages.
+pub const SLOTS: usize = 2 * PAGES + 1;
+/// The stage: near black (the owner's pick, 2026-12-04).
+pub const STAGE: u32 = 0xFF04_060A;
+
+/// A page's width and height in the ring's units.
+const PW: f32 = 1.0;
+const PH: f32 = PW * VIEW_H / W as f32;
+/// The ring's radius to a page's middle: 1.3 x edge to edge (gaps).
+const APOTHEM: f32 = 1.3 * PW / (2.0 * 0.414_213_57); // tan(pi / 8)
+const PI: f32 = core::f32::consts::PI;
+/// How far down the floor reflection runs, as a share of the page.
+const REFLECT: f32 = 0.55;
+
+/// Square root by Newton's method from a bit-trick start (exact enough
+/// for corners, and the same on both sides).
+#[must_use]
+pub fn sqrt(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FBD_1DF5);
+    for _ in 0..4 {
+        y = 0.5 * (y + x / y);
+    }
+    y
+}
+
+/// Sine by range reduction to [-pi, pi] and the odd series to x^13.
+#[must_use]
+pub fn sin(x: f32) -> f32 {
+    let mut x = x % (2.0 * PI);
+    if x > PI {
+        x -= 2.0 * PI;
+    } else if x < -PI {
+        x += 2.0 * PI;
+    }
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    let mut k = 1.0;
+    for _ in 0..6 {
+        term *= -x2 / ((2.0 * k) * (2.0 * k + 1.0));
+        sum += term;
+        k += 1.0;
+    }
+    sum
+}
+
+#[must_use]
+pub fn cos(x: f32) -> f32 {
+    sin(x + PI / 2.0)
+}
+
+type V3 = [f32; 3];
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: V3, s: f32) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: V3) -> V3 {
+    mul(a, 1.0 / sqrt(dot(a, a)))
+}
+
+/// A camera: where it is, its forward, right and up, and its focal length
+/// in pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Cam {
+    eye: V3,
+    f: V3,
+    r: V3,
+    u: V3,
+    focal: f32,
+}
+
+impl Cam {
+    #[must_use]
+    pub fn look(eye: V3, target: V3, focal: f32) -> Self {
+        let f = norm(sub(target, eye));
+        let r = norm(cross(f, [0.0, 1.0, 0.0]));
+        let u = cross(r, f);
+        Self {
+            eye,
+            f,
+            r,
+            u,
+            focal,
+        }
+    }
+
+    /// Screen x, y (pixels) and the view depth of `p`.
+    fn project(&self, p: V3) -> (f32, f32, f32) {
+        let d = sub(p, self.eye);
+        let z = dot(d, self.f);
+        (
+            W as f32 / 2.0 + self.focal * dot(d, self.r) / z,
+            TOP + VIEW_H / 2.0 - self.focal * dot(d, self.u) / z,
+            z,
+        )
+    }
+}
+
+/// The level camera: `pull` 0, the front page fills the window exactly.
+#[must_use]
+pub fn level(pull: f32) -> Cam {
+    let d = 1.0 / (1.0 - pull * 0.6);
+    Cam::look([0.0, 0.0, APOTHEM + d], [0.0, 0.0, 0.0], W as f32 / PW)
+}
+
+/// The overview: up 27 degrees and back, the whole ring in view.
+#[must_use]
+pub fn overview() -> Cam {
+    let t = 27.0 * PI / 180.0;
+    let dist = 4.7;
+    Cam::look(
+        [0.0, dist * sin(t), dist * cos(t)],
+        [0.0, -0.2, 0.25],
+        W as f32 * 1.2,
+    )
+}
+
+/// The swoop from `a` to `b`, `s` 0 to 1, eased (smootherstep).
+#[must_use]
+pub fn swoop(a: &Cam, b: &Cam, s: f32) -> Cam {
+    let s = s * s * s * (s * (6.0 * s - 15.0) + 10.0);
+    let eye = add(a.eye, mul(sub(b.eye, a.eye), s));
+    let ta = add(a.eye, mul(a.f, 3.0));
+    let tb = add(b.eye, mul(b.f, 3.0));
+    Cam::look(
+        eye,
+        add(ta, mul(sub(tb, ta), s)),
+        a.focal + (b.focal - a.focal) * s,
+    )
+}
+
+/// Page `page`'s texel `(x, y)`, RGB565: a card that shows its place (a
+/// title bar, a 40-pixel grid, the page's number as bars, a fine checker
+/// that shimmers if minified badly) in the page's own colour.
+#[must_use]
+pub fn texel(page: usize, x: u32, y: u32) -> u16 {
+    const BODY: [u16; PAGES] = [
+        0x3A9F, 0x2D7C, 0x7B5F, 0x5D2A, 0xC2AB, 0x4C9E, 0x2B92, 0x8A3F,
+    ];
+    if x >= PAGE_W || y >= PAGE_H {
+        return 0;
+    }
+    if y < 48 {
+        return if (12..36).contains(&y) && (16..16 + 24 * (page as u32 + 1)).contains(&x) {
+            0xFFFF
+        } else {
+            0x18E3
+        };
+    }
+    if x % 40 == 0 || y % 40 == 0 {
+        return 0xDEFB;
+    }
+    if (100..300).contains(&y) && x >= 40 && x < 40 + 40 * (page as u32 + 1) && (x - 40) % 40 < 30 {
+        return 0xFFFF;
+    }
+    if (380..540).contains(&y) && (300..460).contains(&x) {
+        return if (x / 2 + y / 2) % 2 == 0 {
+            0x0000
+        } else {
+            0xFFFF
+        };
+    }
+    BODY[page]
+}
+
+/// The half-size picture's texel `(x, y)`: the 2 x 2 average of the
+/// page's texels, each channel (as `0x644`'s box, truncated).
+#[must_use]
+pub fn half_texel(page: usize, x: u32, y: u32) -> u16 {
+    let t = [
+        texel(page, 2 * x, 2 * y),
+        texel(page, 2 * x + 1, 2 * y),
+        texel(page, 2 * x, 2 * y + 1),
+        texel(page, 2 * x + 1, 2 * y + 1),
+    ];
+    let ch =
+        |sh: u32, m: u16| (t.iter().map(|&v| u32::from((v >> sh) & m)).sum::<u32>() / 4) as u16;
+    ch(11, 31) << 11 | ch(5, 63) << 5 | ch(0, 31)
+}
+
+/// The floor glow's texel `(x, y)`, ARGB4444: blue, its alpha falling off
+/// from the middle.
+#[must_use]
+pub fn glow(x: u32, y: u32) -> u16 {
+    let (dx, dy) = (x as i32 * 2 - 63, y as i32 * 2 - 63);
+    let r2 = (dx * dx + dy * dy) as u32;
+    let a = 15u32.saturating_sub(r2 * 15 / (63 * 63));
+    (a << 12 | 0x3 << 8 | 0x7 << 4 | 0xD) as u16
+}
+
+/// A corner on the screen, clamped far off (the core draws corners 6
+/// million pixels away right: R289).
+fn point((x, y, _): (f32, f32, f32)) -> Point {
+    let c = |v: f32| (v.clamp(-1.0e6, 1.0e6) * SUB as f32) as i32;
+    Point { x: c(x), y: c(y) }
+}
+
+fn grey(shade: f32, alpha: u32) -> u32 {
+    let c = (shade.clamp(0.0, 1.0) * 255.0) as u32;
+    alpha << 24 | c << 16 | c << 8 | c
+}
+
+/// The ring seen by `cam`, turned by `spin` pages, as the renderer's
+/// slots in painter's order (the glow, the reflections far to near, the
+/// pages far to near); a quad with a corner behind the camera is left out.
+/// `pages` the page textures, `halves` their half-size pictures (a page
+/// drawn narrower than [`HALF_BELOW_PX`] takes its own), `glow_tex` the
+/// floor's.
+#[must_use]
+pub fn scene(
+    cam: &Cam,
+    spin: f32,
+    pages: &[Texture; PAGES],
+    halves: Option<&[Texture; PAGES]>,
+    glow_tex: Texture,
+) -> [Option<Draw>; SLOTS] {
+    let mut out = [None; SLOTS];
+    let floor = -PH / 2.0;
+    // Each page's centre, its right-pointing edge, its normal, its depth.
+    let mut order = [(0.0f32, 0usize); PAGES];
+    let mut frames = [([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]); PAGES];
+    for (i, f) in frames.iter_mut().enumerate() {
+        let th = (i as f32 - spin) * 2.0 * PI / PAGES as f32;
+        let (s, c) = (sin(th), cos(th));
+        *f = ([APOTHEM * s, 0.0, APOTHEM * c], [c, 0.0, -s], [s, 0.0, c]);
+        order[i] = (dot(sub(f.0, cam.eye), cam.f), i);
+    }
+    // Far first (insertion sort: the same order on both sides).
+    for k in 1..PAGES {
+        let mut j = k;
+        while j > 0 && order[j - 1].0 < order[j].0 {
+            order.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    let (near, far) = (order[PAGES - 1].0, order[0].0);
+    let depth_shade = |z: f32| 1.0 - 0.55 * (z - near) / (far - near).max(1e-6);
+    let u1 = UV_ONE * PAGE_W as i32 / STRIDE as i32;
+    let v1 = (i64::from(UV_ONE) * i64::from(PAGE_H) / (i64::from(STRIDE) << TALLER)) as i32;
+    let v_reflect = (i64::from(v1) * ((1.0 - REFLECT) * 1000.0) as i64 / 1000) as i32;
+    // The half-size pictures' corners: the same share of their textures.
+    let hu1 = UV_ONE * HALF_W as i32 / HALF_STRIDE as i32;
+    let hv1 = (i64::from(UV_ONE) * i64::from(HALF_H) / (i64::from(HALF_STRIDE) << TALLER)) as i32;
+    let hv_reflect = (i64::from(hv1) * ((1.0 - REFLECT) * 1000.0) as i64 / 1000) as i32;
+    let quad = |corners: [V3; 4], tex: Texture, uv: [(i32, i32); 4], tints: [u32; 4]| {
+        let p = corners.map(|c| cam.project(c));
+        if p.iter().any(|c| c.2 <= 0.05) {
+            return None;
+        }
+        Some(Draw {
+            corners: p.map(point),
+            paint: Paint::Projected {
+                tex,
+                uv,
+                tints,
+                rhw: projected_rhw(p.map(|c| c.2)),
+            },
+            blend: None,
+            depth: None,
+            alpha: None,
+        })
+    };
+    // The floor's glow: a square under the ring, blended.
+    let g = APOTHEM * 1.5;
+    out[0] = quad(
+        [
+            [-g, floor, -g],
+            [g, floor, -g],
+            [g, floor, g],
+            [-g, floor, g],
+        ],
+        glow_tex,
+        [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+        [0xC0FF_FFFF; 4],
+    )
+    .map(Draw::over);
+    for (k, &(z, i)) in order.iter().enumerate() {
+        let (c, u, n) = frames[i];
+        let facing = dot(n, norm(sub(cam.eye, c)));
+        let half = mul(u, PW / 2.0);
+        let tl = add(sub(c, half), [0.0, PH / 2.0, 0.0]);
+        let tr = add(add(c, half), [0.0, PH / 2.0, 0.0]);
+        let br = add(add(c, half), [0.0, -PH / 2.0, 0.0]);
+        let bl = add(sub(c, half), [0.0, -PH / 2.0, 0.0]);
+        let shade = depth_shade(z);
+        // The picture for its size on the screen: its top edge's width.
+        let wide = (cam.project(tr).0 - cam.project(tl).0).abs();
+        let (tex, u1, v1, v_reflect) = match halves {
+            Some(h) if wide < HALF_BELOW_PX => (h[i], hu1, hv1, hv_reflect),
+            _ => (pages[i], u1, v1, v_reflect),
+        };
+        if facing > 0.05 {
+            // The reflection: the page's foot mirrored down the floor.
+            let drop = [0.0, -PH * REFLECT, 0.0];
+            let a = (0x60 as f32 * shade * facing) as u32;
+            out[1 + k] = quad(
+                [bl, br, add(br, drop), add(bl, drop)],
+                tex,
+                [(0, v1), (u1, v1), (u1, v_reflect), (0, v_reflect)],
+                [
+                    grey(shade, a),
+                    grey(shade, a),
+                    grey(shade, 0),
+                    grey(shade, 0),
+                ],
+            )
+            .map(Draw::over);
+        }
+        let corners = [tl, tr, br, bl];
+        let tints = corners.map(|p| {
+            let s = depth_shade(dot(sub(p, cam.eye), cam.f));
+            if facing > 0.0 {
+                grey(s * (0.35 + 0.65 * facing), 0xFF)
+            } else {
+                // Its back: the page through dark glass.
+                let s = s * 0.5;
+                0xFF00_0000
+                    | ((s * 90.0) as u32) << 16
+                    | ((s * 130.0) as u32) << 8
+                    | (s * 200.0) as u32
+            }
+        });
+        let uv = if facing > 0.0 {
+            [(0, 0), (u1, 0), (u1, v1), (0, v1)]
+        } else {
+            [(u1, 0), (0, 0), (0, v1), (u1, v1)]
+        };
+        out[1 + PAGES + k] = quad(corners, tex, uv, tints);
+    }
+    out
+}
+
+/// The views CR1 checks and times: (name, camera, spin).
+#[must_use]
+pub fn views() -> [(&'static str, Cam, f32); 5] {
+    [
+        ("level, at rest", level(0.55), 0.0),
+        ("level, mid-swipe", level(0.28), 0.32),
+        ("overview", overview(), 0.0),
+        ("overview, half a page turned", overview(), 0.5),
+        (
+            "the swoop into page 7",
+            swoop(&overview(), &level(0.0), 0.55),
+            7.0,
+        ),
+    ]
+}
+
+/// The picture's band hashes (16 rows each), RGB565 words.
+pub const BAND_ROWS: u32 = 16;
+pub const BANDS: usize = (H / BAND_ROWS) as usize;
+pub const BAND_WORDS: u32 = W * BAND_ROWS * 2 / 4;
+
+/// Each view's band hashes, point sampled then bilinear, as the model of
+/// the 3D core renders them (the host test holds this table to the model;
+/// regenerate it from the test's message).
+pub const MODEL: [[u32; BANDS]; 10] = include!("ring_model.in");
+
+#[cfg(test)]
+#[path = "ring_tests.rs"]
+mod tests;

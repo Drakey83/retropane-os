@@ -105,6 +105,9 @@ mod g21;
 #[cfg(any(target_os = "none", test))]
 mod wg;
 
+#[cfg(any(target_os = "none", test))]
+mod ring;
+
 #[cfg(target_os = "none")]
 // The nested modules' files sit beside this one: `src` named outright, so
 // no path goes through `src/image/..`, which Windows resolves and Linux
@@ -161,6 +164,10 @@ mod image {
     /// Run LIM, the 3D core's limits (the gate's P14).
     #[path = "limits.rs"]
     mod limits;
+    /// Run CR2, the carousel's ring on the 3D core (R491,
+    /// docs/design/spb-pages.md).
+    #[path = "ring_run.rs"]
+    mod ring_run;
     /// Run FI2, the status bits run FI left (the gate's P18).
     #[path = "statusbits.rs"]
     mod statusbits;
@@ -178,6 +185,9 @@ mod image {
     /// Run WG (`RP_GPUBENCH_WEATHER`): the Weather app's movement on the
     /// planes, the sheet's device tests M1-M5 and M7 (see [`weather`]).
     const WEATHER: bool = option_env!("RP_GPUBENCH_WEATHER").is_some();
+    /// Run CR2 (`RP_GPUBENCH_RING`): R491's carousel ring, unattended
+    /// (see [`ring_run`]).
+    const RING: bool = option_env!("RP_GPUBENCH_RING").is_some();
     /// Run LIM: the 3D core's limits (the gate's P14; unattended).
     const LIMITS: bool = option_env!("RP_GPUBENCH_LIMITS").is_some();
     /// Run FI2: the status bits run FI left (the gate's P18; reads only).
@@ -1159,6 +1169,8 @@ mod image {
             linear: false,
             levels,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         t.at = g.pool.alloc(t.bytes(), 128)?;
         let bits = u32::from(code) + 3;
@@ -1177,6 +1189,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.side() * t.side();
@@ -1207,6 +1221,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.bytes() / 4;
@@ -1381,6 +1397,8 @@ mod image {
                 linear: false,
                 levels: 1,
                 alpha32: false,
+                rows: false,
+                taller: 0,
             };
             let (x0, y0) = if w == 480 { (0, 0) } else { (64, 64) };
             // The uv: (w / 2^bu, h / 2^bv) of the texture, 1:1.
@@ -2111,6 +2129,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let base = t.words()[0];
         let quarter = UV_ONE / 4;
@@ -2512,6 +2532,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         })
     }
 
@@ -6491,6 +6513,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let bytes = 512 * 512;
         let Some(at) = g.pool.alloc(bytes, 128) else {
@@ -24722,6 +24746,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let target = Target {
@@ -25257,6 +25283,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         // Rows (bit 0), 512 down (code 5 -> 6), the width as stride (TEX1
@@ -25782,6 +25810,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -26031,6 +26061,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -29249,6 +29281,8 @@ mod image {
             linear: false,
             levels: 1,
             alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let cards = (card(at16, format::RGB565), card(at32, format::ARGB8888));
         let Some(mut r) = Renderer::new(&mut g.pool, 32, 32) else {
@@ -36329,6 +36363,8 @@ mod image {
             "{MARKER}: run {}, MBXCLK 0x{clk0:x}",
             if PROBES {
                 "B (texture-word probes)"
+            } else if RING {
+                "CR2 (the carousel's ring: 8 row-order pages and their halves, 17 perspective quads in the safe region, checked against the model and timed at two clocks)"
             } else if WEATHER {
                 "WG (the Weather movement on the planes: M1-M5 judged by DSIG, a watched block, M7 last)"
             } else if TARGETS2 {
@@ -36475,6 +36511,8 @@ mod image {
             probes(&mut g);
         } else if HARNESS {
             harness::run(&mut g);
+        } else if RING {
+            ring_run::run(&mut g);
         } else if WEATHER {
             weather::run(&mut g);
         } else if LIMITS {

@@ -101,10 +101,22 @@ pub mod address {
     pub use rp_drv_mbx3d::tex::{CLAMP, MIRROR, WRAP};
 }
 
+/// TEX0 bit 0: the texels in row order (`rp-gpubench` GC2CH, 2026-10-28:
+/// 1,751 of 1,786 tries plain rows), the stride set by TEX1 bit 29 to the
+/// declared width (GC2CI). [`Texture::rows`].
+pub const TEX0_ROWS: u32 = 1;
+
 /// TEX2 (the combine word) for textures without alpha: Dell's (version 21:
 /// the 8 x 8 checker drew exactly).
 // inherited: iv-A8, Dell's libGLES_CL combine word
 pub const TEX2_OPAQUE: u32 = 0xD688_6610;
+/// TEX2 for an opaque texture whose texels a corner colour multiplies:
+/// Dell's GLES driver's MODULATE for kind 1 (its table, 2700g.md "The
+/// combine word"; DoomGLES's captured word, its lit walls drawn on the
+/// X51v). [`TEX2_OPAQUE`] is the table's DECAL / REPLACE neighbour: the
+/// texel's colour, the corner's alpha (CR1, 2026-12-04).
+// inherited: Dell's libGLES_CL MODULATE (kind 1), device-proven by DoomGLES
+pub const TEX2_MODULATE_OPAQUE: u32 = 0x8608_6610;
 /// TEX2 for textures with alpha: the GLES driver's RGBA modulate (version
 /// 23: an ARGB4444 texture at alpha 8/15 blended exactly).
 // inherited: iv-A8, Dell's libGLES_CL RGBA modulate
@@ -189,6 +201,18 @@ pub struct Texture {
     /// (R419: version 24 drew alpha 0x80 as 0xFF under Dell's opaque
     /// word); only the rows ring sets it ([`ring`]).
     pub alpha32: bool,
+    /// Texels in row order at a stride of the texture's width, not
+    /// twiddled (TEX0 bit 0 with TEX1 bit 29: `rp-gpubench` GC2CH and
+    /// GC2CI on the X51v, 2026-10-28, point sampled, 32 to 1,024 across):
+    /// a picture the 2D engine or the 3D core drew at that stride is a
+    /// texture as it stands, with no copy (R31; R491's carousel pages). No
+    /// mip levels (bit 29 is the levels' field too); bilinear on rows is
+    /// unproven on the device (R491's probe CR1).
+    pub rows: bool,
+    /// The texture's height over its width as a power of two: `side() <<
+    /// taller` rows (0: square). Rectangles drew right twiddled (G4a) and
+    /// in rows (GC2CI's 256 x 512).
+    pub taller: u8,
 }
 
 impl Texture {
@@ -196,6 +220,27 @@ impl Texture {
     #[must_use]
     pub const fn side(&self) -> u32 {
         8 << self.code
+    }
+
+    /// A picture already in 2700G memory at `at` (128-byte aligned), its
+    /// rows `8 << code` texels apart, `8 << (code + taller)` rows, in
+    /// `format`, read as a texture in place ([`Texture::rows`]): no
+    /// upload, no copy (R491: a carousel page's own picture). Clamped,
+    /// point sampled, opaque.
+    #[must_use]
+    pub const fn rows_at(at: u32, code: u8, taller: u8, format: u32) -> Self {
+        Self {
+            at,
+            rows: true,
+            taller,
+            ..texture(code, format)
+        }
+    }
+
+    /// Rows (texels down): [`Texture::side`] times `2^taller`.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.side() << self.taller
     }
 
     /// Bytes it takes, its mip levels included.
@@ -210,7 +255,7 @@ impl Texture {
         };
         while k < levels {
             let side = self.side() >> k;
-            let texels = side * side;
+            let texels = side * (self.height() >> k);
             total += match self.format as u32 {
                 tex::ARGB8888 => texels * 4,
                 tex::PVRTC4 => texels / 2,
@@ -256,11 +301,20 @@ impl Texture {
     #[must_use]
     pub fn words(&self) -> [u32; 3] {
         let mut tex0 = tex::with_address(
-            tex::tex0(self.code as u32, self.format as u32),
+            tex::tex0_rect(
+                self.code as u32,
+                (self.code + self.taller) as u32,
+                self.format as u32,
+            ),
             self.u_mode as u32,
             self.v_mode as u32,
         );
-        let filter = if self.levels > 1 {
+        let filter = if self.rows {
+            // Row order, the stride its width (GC2CI); bilinear with it
+            // is CR1's question.
+            tex0 |= TEX0_ROWS;
+            tex::TEX1_MIP_NEAREST | if self.linear { tex::TEX1_LINEAR } else { 0 }
+        } else if self.levels > 1 {
             tex0 |= (u32::from(self.levels) - 1) << 9;
             tex::TEX1_MIP_NEAREST
         } else if self.linear {
@@ -293,9 +347,61 @@ pub enum Paint {
         tex: Texture,
         /// Coordinates per corner.
         uv: [(i32, i32); 4],
-        /// Colour the texels are multiplied by.
+        /// Colour the texels are multiplied by: alpha always, the colour
+        /// only for textures with alpha. An opaque texture's combine word
+        /// ([`TEX2_OPAQUE`]) replaces the colour with the texel's (`rp-gpubench`
+        /// CR1 on the X51v, 2026-12-04: dark tints left opaque pages at full
+        /// brightness); [`Paint::Projected`] modulates it.
         tint: u32,
     },
+    /// A texture on a quad seen in perspective (R491, the carousel's
+    /// pages): as [`Paint::Texture`], with each corner's `1/w` so the core
+    /// interpolates the coordinates perspective-correct (the game path's
+    /// corners carry the same word, and Half-Life's walls draw right on
+    /// the X51v: `ports/xash/ref_rp/r_emit.c`), and a colour per corner
+    /// blended between them (TSP bit 22) for depth dimming and the floor
+    /// reflection's fade: the colour modulates the texels for opaque
+    /// textures too ([`TEX2_MODULATE_OPAQUE`]). `rhw` all equal draws the
+    /// coordinates as [`Paint::Texture`] does.
+    Projected {
+        /// The texture.
+        tex: Texture,
+        /// Coordinates per corner (top left, top right, bottom right,
+        /// bottom left).
+        uv: [(i32, i32); 4],
+        /// Colour per corner the texels are multiplied by.
+        tints: [u32; 4],
+        /// Each corner's `1/w` (`f32` bits; [`projected_rhw`] makes them).
+        rhw: [u32; 4],
+    },
+}
+
+/// The `rhw` words of [`Paint::Projected`] for corners at view depths `w`
+/// (any unit, larger farther), scaled so the nearest is 1.0: the core
+/// needs only their ratios, and a nearest of 1.0 keeps them in the range
+/// the device has drawn (`rhw` 1.0 on every UI quad).
+#[must_use]
+pub fn projected_rhw(w: [f32; 4]) -> [u32; 4] {
+    let near = w.iter().copied().fold(f32::INFINITY, f32::min);
+    w.map(|d| if d > 0.0 { (near / d).to_bits() } else { 0 })
+}
+
+/// A textured paint's parts: texture, coordinates, a colour and a `1/w`
+/// per corner, and whether the colours differ (Gouraud).
+fn textured(p: &Paint) -> Option<(Texture, [(i32, i32); 4], [u32; 4], [f32; 4], bool)> {
+    match *p {
+        Paint::Texture { tex, uv, tint } => Some((tex, uv, [tint; 4], [1.0; 4], false)),
+        Paint::Projected {
+            tex,
+            uv,
+            tints,
+            rhw,
+        } => {
+            let gouraud = tints.iter().any(|&c| c != tints[0]);
+            Some((tex, uv, tints, rhw.map(f32::from_bits), gouraud))
+        }
+        Paint::Flat(_) | Paint::Gouraud(_) => None,
+    }
 }
 
 impl Paint {
@@ -616,9 +722,7 @@ pub const fn quad_cost(texels16: Option<u32>, blended: bool) -> u32 {
 /// [`quad_cost`]: `None` unless it is textured with a size.
 #[must_use]
 pub fn texels16(d: &Draw) -> Option<u32> {
-    let Paint::Texture { tex, uv, .. } = d.paint else {
-        return None;
-    };
+    let (tex, uv, ..) = textured(&d.paint)?;
     let span = |f: &dyn Fn(usize) -> i64| {
         let (lo, hi) = (0..4).fold((i64::MAX, i64::MIN), |(lo, hi), k| {
             (lo.min(f(k)), hi.max(f(k)))
@@ -816,6 +920,30 @@ fn draw_tiles(d: &Draw, cols: u32, rows: u32) -> TileRect {
     )
 }
 
+/// A textured paint's TEX0-2: a [`Paint::Projected`] colour that isn't
+/// white modulates an opaque texture ([`TEX2_MODULATE_OPAQUE`]).
+fn paint_words(p: &Paint, t: &Texture, tints: &[u32; 4]) -> [u32; 3] {
+    let mut w = t.words();
+    if matches!(p, Paint::Projected { .. })
+        && !t.has_alpha()
+        && tints.iter().any(|&c| c | 0xFF00_0000 != 0xFFFF_FFFF)
+    {
+        w[2] = TEX2_MODULATE_OPAQUE;
+    }
+    w
+}
+
+/// A textured quad's TSP word: Dell's textured word, with bit 22 when its
+/// corners' colours differ ([`Paint::Projected`]: the game path's lit
+/// corners use the same bit).
+const fn textured_tsp(gouraud: bool) -> u32 {
+    if gouraud {
+        m3::ta::TSP_DELL_TEXTURED | m3::TSP_GOURAUD
+    } else {
+        m3::ta::TSP_DELL_TEXTURED
+    }
+}
+
 /// A quad's objects (two triangles, or one four-corner object): the words
 /// and their kind.
 fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WORDS], usize, Kind) {
@@ -865,6 +993,7 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                 let (colours, tsp) = match d.paint {
                     Paint::Gouraud(c) => (c, m3::TSP_DELL | m3::TSP_GOURAUD),
                     Paint::Flat(c) | Paint::Texture { tint: c, .. } => ([c; 4], m3::TSP_DELL),
+                    Paint::Projected { tints, .. } => (tints, m3::TSP_DELL | m3::TSP_GOURAUD),
                 };
                 let v = strip.map(|k| {
                     let (x, y) = pos(k);
@@ -879,21 +1008,29 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                 w[..m3::QUAD_WORDS].copy_from_slice(&m3::quad(isp, state(tsp), &v));
                 (w, m3::QUAD_WORDS, Kind::FlatQuad)
             }
-            Paint::Texture { tex: t, uv, tint } => {
-                let tsp = state(m3::ta::TSP_DELL_TEXTURED);
+            Paint::Texture { .. } | Paint::Projected { .. } => {
+                let Some((t, uv, tints, rhws, gouraud)) = textured(&d.paint) else {
+                    unreachable!()
+                };
+                let tsp = state(textured_tsp(gouraud));
                 let v = strip.map(|k| {
                     let (x, y) = pos(k);
                     tex::Vertex {
                         x,
                         y,
                         z,
-                        rhw,
-                        argb: tint,
+                        rhw: rhw * rhws[k],
+                        argb: tints[k],
                         u: f32::from_bits(fixed::f32_bits(uv[k].0, 16)),
                         v: f32::from_bits(fixed::f32_bits(uv[k].1, 16)),
                     }
                 });
-                w[..tex::QUAD_WORDS].copy_from_slice(&tex::quad(isp, t.words(), tsp, &v));
+                w[..tex::QUAD_WORDS].copy_from_slice(&tex::quad(
+                    isp,
+                    paint_words(&d.paint, &t, &tints),
+                    tsp,
+                    &v,
+                ));
                 (w, tex::QUAD_WORDS, Kind::TexturedQuad)
             }
         };
@@ -903,6 +1040,7 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
             let (colours, tsp) = match d.paint {
                 Paint::Gouraud(c) => (c, m3::TSP_DELL | m3::TSP_GOURAUD),
                 Paint::Flat(c) | Paint::Texture { tint: c, .. } => ([c; 4], m3::TSP_DELL),
+                Paint::Projected { tints, .. } => (tints, m3::TSP_DELL | m3::TSP_GOURAUD),
             };
             let tsp = state(tsp);
             for (t, tri) in tris.iter().enumerate() {
@@ -923,8 +1061,11 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
             }
             (w, 2 * m3::TRIANGLE_WORDS, Kind::Flat)
         }
-        Paint::Texture { tex: t, uv, tint } => {
-            let tsp = state(m3::ta::TSP_DELL_TEXTURED);
+        Paint::Texture { .. } | Paint::Projected { .. } => {
+            let Some((t, uv, tints, rhws, gouraud)) = textured(&d.paint) else {
+                unreachable!()
+            };
+            let tsp = state(textured_tsp(gouraud));
             for (n, tri) in tris.iter().enumerate() {
                 let v = tri.map(|k| {
                     let (x, y) = pos(k);
@@ -932,14 +1073,19 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                         x,
                         y,
                         z,
-                        rhw,
-                        argb: tint,
+                        rhw: rhw * rhws[k],
+                        argb: tints[k],
                         u: f32::from_bits(fixed::f32_bits(uv[k].0, 16)),
                         v: f32::from_bits(fixed::f32_bits(uv[k].1, 16)),
                     }
                 });
                 let at = n * tex::WORDS;
-                w[at..at + tex::WORDS].copy_from_slice(&tex::triangle(isp, t.words(), tsp, &v));
+                w[at..at + tex::WORDS].copy_from_slice(&tex::triangle(
+                    isp,
+                    paint_words(&d.paint, &t, &tints),
+                    tsp,
+                    &v,
+                ));
             }
             (w, 2 * tex::WORDS, Kind::Textured)
         }
@@ -969,6 +1115,8 @@ const fn texture(code: u8, format: u32) -> Texture {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     }
 }
 
