@@ -131,6 +131,115 @@ WM's folder window (S3).
   owner: "build this into the happy path test ... but everything needs to
   be built first").
 
+## SPB Mobile Shell's design language and functions (studied 2026-12-04)
+
+The owner, 2026-12-04, after the first redraw looked "VERY basic": "research
+SPB mobile shells design language, borrow from that, and make it look even
+cooler, big xp/visa/areo/glass inspiration!!!" and "dont just borrow from
+the design language but also the functionality". Studied from Mobile Shell
+3.0/3.5's own screens (Brighthub's panel overview, generation-nt's 3.5
+carousel, eprice.com.hk's 3.0 shots, Windows Central's review shots,
+Gunther Willemsen's Clockworks widget) and Shell 3D's (Android Authority's
+2012 review, the owner's five shots).
+
+**The look (what makes it SPB):**
+
+- **Panels are objects**, not flat screens: each page in a thick
+  brushed-silver bezel, a metal name strip across its top with the name
+  centred in white ("Lifestyle Home", "Professional Home", "Launcher"),
+  chrome corner keys (a back triangle, the keyboard) and a glossy grey
+  bar at the foot with icon-and-word buttons (Launcher, Contacts).
+- **The hero is a big physical clock**: an LCD flip clock in glossy
+  dark-blue tiles split by a hinge line ("20:21"), the date above and the
+  next alarm under it; or a large glass analog clock in a chrome ring
+  (the Clockworks skeleton clock with gold gears).
+- **Status as 3D objects with their values**: a battery cell (100%), a
+  sun-and-cloud with 19°, Wi-Fi, the speaker; mail and SMS tiles with
+  counters, a red badge when something is new.
+- **Two moods**: Lifestyle, a photo sky behind glossy icons; Professional,
+  dark with a gold tint, a big clock, a month grid and the next
+  appointments.
+- **Shell 3D's panels**: dark glass slabs with a metal header, the page's
+  colour glowing up from the bottom edge and down the sides (green,
+  purple, teal, yellow), widgets standing in them (a 3D globe with world
+  clocks over it, sticky notes on cork, a photo stack fanned in
+  perspective), the panels see-through, a mirror floor, a chrome capsule
+  for the carousel.
+
+**The functions (what SPB let you do):**
+
+1. **Widgets you place**: "Choose Widget" (Shortcut, Contact, Analog
+   Clock, Digital Clock, Tasks, Picture...), dragged where you want them
+   in an edit mode; pages added, removed, renamed, reordered.
+2. **Live tiles**: unread mail and messages counted on their tiles, the
+   badge red when new; the next appointment and the next alarm shown
+   where the clock is.
+3. **Status you tap**: battery opens power, Wi-Fi and Bluetooth toggle,
+   the speaker mutes, the clock opens alarms.
+4. **The launcher**: Favorites at the top, Recently used under them, then
+   every program; big icons for the finger.
+5. **People first**: favourite contacts as a grid of photos, a contacts
+   carousel, the call log.
+6. **Weather**: the widget with four days, a full-screen animated view
+   of the current conditions on a tap.
+7. **The carousel and the flat view**: every page as a panel to spin
+   through, or all of them flat in a grid to pick from.
+8. **The task manager**: running programs listed and closed from the
+   shell.
+
+**Ours, from that base (rule 0: borrow the winner, beat it on the X51v):**
+
+- **Aero glass instead of SPB's grey chrome**: every panel and widget in
+  smoked glass over the wallpaper blurred once (the blur made when the
+  wallpaper changes, so the glass costs one texture, not a filter a
+  frame), a diagonal specular sheen, a light inner edge and a dark outer
+  one, a soft shadow under; Vista's colourisation: each page's colour
+  tints its glass frame and glows from its foot as Shell 3D's did.
+- **XP Luna's gel and Vista's orb**: the carousel button a glass orb (the
+  Vista Start orb's sphere and highlight, in our blue), keys as gel
+  capsules, the focused thing in our blue glow.
+- **Bigger, flashier heroes**: the flip clock in glass tiles with a
+  reflection under them and the hinge's shadow, the seconds as a thin
+  light running round its frame; weather as a 3D glyph standing out of
+  its glass; a light sweep across the chrome when a page lands.
+- **SPB's functions, all of them**, on the X51v's own facts: widgets
+  placed in an edit mode (D-pad and stylus), live counts from our own
+  stores, status tiles that toggle the real hardware, the launcher's
+  Favorites and Recently used counted on the device, the flat grid, the
+  task manager over our program slots.
+- **Why ours wins**: SPB's sense of objects and depth, Aero's glass and
+  glow, at the frame rate SPB never had (CR4: 50-90 fps), every widget
+  live from the device's own data with nothing to install.
+
+## The look, second pass: realistic Aero in SPB's layout (2026-12-04)
+
+The owner, on the first pass: "VERY basic", then "not so cartoony and not
+so colorful, hints of color is ok", and the aim: "chrome glass sleek
+modern retro, realism Areo", "window vista styler". The redraw
+(`tools/mockups/spb_aero.py` for the eight pages, `tools/mockups/carousel_ring.py`
+for the ring; sheets in `docs/design/mockups/ring/` locally) keeps SPB's
+layout and functions above and dresses them as Vista's window glass:
+
+- **Panels:** the wallpaper blurred once (one texture, made when it
+  changes) seen through smoked glass; Vista's soft diagonal light streaks;
+  a bright band along the top edge; a thin chrome rim lit at top and
+  bottom; a black outer line and a faint inner light line; a soft shadow.
+- **Keys:** Vista taskbar-style black gloss: near-black, the upper half
+  lit, the page's colour only as a faint glow from the key's foot.
+- **Colour as a hint:** page colours mixed toward their grey and used only
+  as a thin line on a panel's foot, the ring panels' header line and the
+  gauges' arcs; the wallpaper partly desaturated; the blue focus glow
+  stays (ui.md's selection).
+- **Ring panels:** a brushed-metal header with the page's name pressed in
+  and a thin colour line under it, a chrome rim, the colour faint at the
+  foot; the dock's carousel key is a Vista-style glass orb.
+- **How the X51v draws it:** blurred backing and streaks are pictures made
+  once (2D engine blends at draw time, ARGB4444 or pre-blended RGB565 as
+  CR4 did for the floor); chrome rims and gloss keys are small nine-slice
+  pictures; cover flow, the photo stack and reflections are 3D-core quads
+  (`Paint::Projected`, proven by CR1-CR4). Nothing per-frame beyond what
+  the pages already draw.
+
 ## The owner's reference shots of SPB Shell 3D (2026-12-04)
 
 The owner sent five shots of SPB Shell 3D (its level view on three
