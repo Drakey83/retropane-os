@@ -8,7 +8,6 @@ mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;
-mod carousel_mockups;
 mod cc;
 mod classic_mockups;
 mod design_v3;

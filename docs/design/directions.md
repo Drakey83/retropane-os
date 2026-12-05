@@ -90,6 +90,13 @@ what is parked; ADRs keep the votes on architecture.
   started to store the game Icon for HL like how the mobile shell would
   have. I also want you to start building out the looks and functionality
   of both modern and classic view". [spb-pages.md](spb-pages.md), R493.
+- **SPB's carousel researched, then Rule 0'd for the X51v** (2026-12-04):
+  "research it as in figure out how it worked", the Games page included,
+  "all of this should just be a baseline for what we are going to build";
+  mock-ups drawn from the real pages. [spb-pages.md](spb-pages.md).
+- **Widgets only where they make sense** (2026-12-04): "not everything
+  needs to be available as a widget, only the things that make sense as
+  widgets". [spb-pages.md](spb-pages.md).
 - **US units by default, any country supported** (2026-10-30): °F, mph,
   12-hour times; every feature works internationally.
 

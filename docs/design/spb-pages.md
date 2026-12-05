@@ -33,11 +33,8 @@ later Android Shell 3D, Android Authority and Engadget.
 - **The bottom bar**: two big buttons, Launcher and Contacts, between the
   Windows Mobile softkeys; a Menu tab at the bottom right (a pop-up
   window of icons, not a list) and the Carousel tab at the bottom left.
-- **The carousel**: every page (the home pages, Launcher, Contacts,
-  Weather, Agenda, the phone profile, the time, the contact carousel) on a
-  3D ring turned by the finger; a tap brings one to full screen. A flat
-  tile view instead, and tilting with the G-sensor, were options. 3.5 added
-  3D message views (a message a 3D page).
+- **The carousel**: every page on a 3D ring; how it worked, measured
+  frame by frame, is in "How SPB's carousel worked" below.
 - **The launcher**: either favourites plus the recently used, or **folders
   by category**: Internet, Tools, Programs... These were Windows Mobile's
   own Start Menu groups, so **Games was a folder**, as WM5's
@@ -105,51 +102,154 @@ from a server. Ours shows the facts the device measured itself (fps, time,
 space), offline, with the game's own icon, at stylus and D-pad scale, and
 never hides a game whose files are missing.
 
-**What would overturn it:** more than a handful of ports with long names
-(then a grid like SPB's launcher wins on space; G2 is that look), or the
-owner preferring the folder's plainness in Classic (then Classic's Games is
-a WM folder window and Modern keeps the cards).
+**What would overturn it:** the owner preferring plain folders with no
+facts (then the Continue card goes and the folder stays); the research
+below moved the cards into SPB's smart folder (S1, S2), and Classic is
+WM's folder window (S3).
 
-## The looks for the owner's pick (mock-ups)
+## How SPB's carousel worked (measured, 2026-12-04)
 
-Drawn by the image's own renderer code (`cargo xtask ui-preview`,
-`RP_PREVIEW_ONLY=games-`), each in the light and dark looks, Half-Life's
-icon shown by the stand-in Games icon (Valve's never goes into the
-repository; on the X51v it is the game's own). The sheet:
-`docs/design/mockups/games/games-sheet.jpg`.
+The owner, 2026-12-04: "you need to research it like I told you to and
+rule 0 it to work on this hardware ... i said research it as in figure out
+how it worked!" Sources: SPB's own demo video *SPB Shell 3D*
+(youtube.com/watch?v=hVU84J1ShSQ, spbsoftware), stepped frame by frame
+(25-32 s the carousel, 36-56 s the smart folders); the 3.5.3 carousel
+videos on a Touch Pro 2 (f9bAfUL2F7Y) and an HD2 (8N0kJxOGuyo); the
+owner's four screenshots; reviews by Pocketnow (SPB Mobile Shell 3.0),
+Windows Central (the 3.0 update), GearDiary (2009), Engadget (Shell 3D,
+2011), Mobile-Review (Shell 3D), FoneArena, Softpedia and ITC.ua (Shell 3D
+needs OpenGL ES 2.0).
 
-- **G1 Cards**: a glass card per game, its icon at 64 px, name, the facts,
-  a Play key (Steam's page made small).
-- **G2 Grid**: SPB's launcher: big icons three across with names, the facts
-  of the one in focus in a strip at the foot.
-- **G3 Hero**: the last played game large at the top with Play and its
-  facts, the others as rows of a grouped card below.
-- **Classic**: the chosen look in Classic's bars, opened from the Games
-  folder icon.
+- **What is on the ring: the screens themselves.** Each face is a whole
+  live page with its own title bar and colours (the Professional and
+  Lifestyle homes, the launcher, SPB Menu, the call log, favourite
+  contacts, the weather, the agenda...): up to 12 on Windows Mobile, 16
+  panels in Shell 3D. Not icons, not cards: the real screen, small.
+- **How it opens.** A button (3.0's carousel tab at the bottom left; Shell
+  3D's bottom centre button, tapped or dragged up). The camera rises and
+  pulls back in about 1 s (25 → 26 s in the video) to an **elevated view
+  looking down on the ring**: the front pages low and large, the back ones
+  higher and smaller, a glowing floor under them, black around.
+- **How it turns.** A horizontal drag spins the ring under the finger;
+  let go and it runs on with momentum, slows, and stops with a page in
+  front. The D-pad (and a swipe on the home screen in 3.5) turned one face
+  at a time.
+- **How a page is chosen.** A tap on any page swoops the camera down and
+  in until that page fills the screen (about 1 s, 30.5 → 32 s); the page
+  is live from then on.
+- **At rest in 3.5** (the owner's third shot): a level camera, the page
+  full face, its neighbours turned at both edges on black.
+- **Options:** a flat panel view instead of the ring; pages named,
+  coloured, reordered and hidden; favourite contacts had a carousel of
+  their own.
+- **What the reviews faulted:** it stuttered on the phones of the day,
+  and the 1 s camera moves felt slow once learned; Shell 3D needed a GLES
+  2.0 GPU.
 
-## The carousel's looks for the owner's pick (O8, R491)
+## Rule 0 for the carousel on the X51v
 
-Drawn the same way (`RP_PREVIEW_ONLY=carousel-`): each page one quad on
-a six-sided drum in perspective, its floor reflection the quad mirrored
-and faded, as the 2700G will draw it. Glass with names and icons stand for
-the pages; on the X51v each is the page's own picture, kept as last drawn
-(Today's pages already are). The sheet:
-`docs/design/mockups/games/carousel-sheet.jpg`.
+| Who | How | What it lacked |
+|---|---|---|
+| SPB Mobile Shell 3.x (WM) | The ring of live pages, an elevated overview, drag with momentum, tap to swoop in | Stutter on 2009 phones; 1 s camera moves every time |
+| SPB Shell 3D (Android) | The same in GLES 2.0, 16 panels, the flat panel view as an option | Needed a newer GPU; still slow moves |
+| Android home / iOS | Flat pages swiped 1:1; an overview of thumbnails (the task switcher) | No sense of a place: a strip, not a ring |
+| The textbook 3D way | Draw every page's whole UI in 3D each frame | Far too much work for a 624 MHz ARM |
 
-- **C1 Black stage**: SPB's near-black stage and glossy floor.
-- **C2 Smoked**: the same drum over our own wallpaper, smoked, so the
-  glass language and the owner's wallpaper stay.
-- **C3 Turning**: mid-turn, the camera pulled back, every page small,
-  the nearest lit.
+**Ours, drawn by the 2700G (an MBX Lite) as the mock-ups below are:**
 
-Motion (not a look question, Claude's call, the owner's delegation
-2026-11-30): the drum follows the finger 1:1 and settles on the nearest
-page with the window's own ease; the D-pad's left and right turn a page a
-press, with SPB's pull-back only for a turn of more than one page. **Rule
-0:** SPB pulled back on every turn (1.5-2 s in its demo); Android's cube
-follows the finger without one. Ours follows the finger (Android's
-directness) and keeps SPB's pull-back where it helps: a long jump, where
-seeing the ring tells the user where they are going.
+- **Each page is a texture of its last-drawn picture**, not drawn again:
+  480 x 564 between the bars, kept at 512 x 512 and 256 x 256 mip levels
+  in RGB565; eight pages are about 2.6 MiB of the 16 MB video memory
+  (a third of that with only the 256 level kept for pages off screen).
+  Today's pages already keep their pictures.
+- **About 17 projective textured quads a frame**: the pages, their floor
+  reflections (the same texture flipped, faded by a vertex alpha), the
+  floor's glow. The MBX's tiles make overdraw cheap, so painter's order
+  far to near; distant pages dimmed by vertex colour; bilinear on the mip
+  level nearest the page's size on screen. The mock-ups are drawn the same
+  way (`tools/mockups/carousel_3d.py`) and cut to RGB565.
+- **60 fps the aim, never below 30**, what SPB couldn't hold: the textures
+  change only when a page does; the CPU sends 17 quads.
+- **Faster where SPB was slow**: the lift and the swoop take 0.4 s, not
+  1 s, eased (smootherstep), so the place is seen but nothing waits on it;
+  a drag follows the finger 1:1, runs on after a flick, then a critically
+  damped snap to the nearest page (no overshoot, no bounce).
+- **Every way in** (D-pad and stylus everywhere, no new button jobs): in
+  Modern a swipe left or right turns the ring one page in the level view
+  (R1, R2), its neighbours turned at the edges; the carousel tab opens the
+  overview (R3); a drag or the D-pad spins it, the focused page in our blue
+  glow; a tap or Enter swoops into it (R5).
+- **The flat view** (SPB's option) stays an option: the same textures as a
+  grid.
+
+**Why ours wins:** SPB's look and sense of place, at the frame rate SPB
+never had, with motion that never makes the user wait, drawn from pictures
+the pages already keep.
+
+**What would overturn it:** a 2700G measurement under 30 fps for 17 quads
+with eight 512 x 512 textures (then the 256 level only, or six pages), or
+the owner preferring SPB's slower 1 s moves.
+
+## The Games page, the SPB way (the smart folder)
+
+SPB's demo (36-56 s) shows how games lived in its shell: a glass
+**"Games" smart folder** on a page, filled by itself by category, shown
+closed as a row of the games' icons, beside a "Tools" folder of toggles.
+**A tap opens it in place**, growing into a grid of every game; the same
+tap closes it. Shell 3D also let a folder be an icon, a quick-launch panel
+of four, or a two-level panel.
+
+**Ours** (with "Rule 0 for the Games page" above): the Games page is a
+page on the ring like any other, holding:
+
+- **Continue**: the last played game large with Play and the facts the
+  X51v measured itself (played today, 25 min in all, 27.1 fps last time,
+  509 MB); SPB had nothing of the kind.
+- **The Games folder**: SPB's smart folder, filled by itself from `Ports`
+  on the card, closed to one row of big icons; a tap or Enter opens it in
+  place to its grid, the focused game's facts and Play at its foot.
+  Half-Life's icon is its own `game.ico`; "Add a game" says where the next
+  port goes rather than hiding the space.
+- **Classic**: Windows Mobile 5's Start → Programs → Games folder window,
+  at stylus scale, the focused game's facts in a line at its foot.
+
+**Widgets only where they make sense** (the owner, 2026-12-04: "not
+everything needs to be available as a widget, only the things that make
+sense as widgets"). SPB offered nearly everything as a widget; ours offers
+a widget only for something with live, glanceable facts or one-tap
+actions: the clock, the weather, the next appointments, tasks due,
+messages and missed calls, the connection and battery, now playing, and
+the Games folder (its icons and Continue). Whole apps (Notes, the
+calculator, the settings) stay apps, reached from the launcher or the
+ring, not shrunk into widgets.
+
+## The mock-ups (for the owner's eye)
+
+**The carousel**: `docs/design/mockups/games/carousel-sheet.jpg` and the
+motion `carousel-motion.gif` (a drag released, the lift to the ring, a
+flick to Games, the swoop in), drawn from the real pages
+(`cargo xtask ui-preview`, then `python tools/mockups/carousel_3d.py`):
+
+- **R1 pages held**: the level view, Today full face, the neighbours
+  turned at the edges (SPB 3.5's look).
+- **R2 a swipe**: the ring turning under the finger, level, pulled back a
+  little.
+- **R3 the overview**: the camera up and back, the whole ring of real
+  pages, Today focused in the blue glow.
+- **R4 spun to Games**: after a drag or the D-pad.
+- **R5 the swoop**: a tap on Games, mid-flight down into it.
+- R2 and R3 again on our own wallpaper, smoked, instead of SPB's black
+  stage: the stage is the look question for the owner.
+
+**The Games page**: `docs/design/mockups/games/games-sheet.jpg`
+(`RP_PREVIEW_ONLY=games- cargo xtask ui-preview`, then
+`python tools/mockups/games_sheet.py`), light and dark: **S1** the page
+(Continue and the folder closed), **S2** the folder opened in place,
+**S3** Classic's Programs → Games. Half-Life's icon shown by the stand-in
+Games icon (Valve's never goes into the repository).
+
+The first drafts (G1 cards, G2 grid, G3 hero; carousel C1-C3, blank glass
+on a drum) were drawn before this research and are retired.
 
 ## Steps (ROADMAP, under O8's SPB work)
 
@@ -158,6 +258,9 @@ seeing the ring tells the user where they are going.
   frame), its facts kept with the system's settings (last played, time,
   last fps from the runner's log line); Modern's Games button and
   Classic's Games icon and Start → Programs → Games opening it.
-- [ ] SPB-3. Modern's carousel (O8): the views on the 3D ring.
+- [ ] SPB-3. Modern's carousel (O8): the views on the 3D ring as
+  measured above (page textures, 17 quads, the overview, drag with
+  momentum, the swoop); first a 2700G timing of the 17 quads (the
+  overturn test).
 - [ ] SPB-4. The launcher (SPB's, WM's Start → Programs): every program by
   category, three big icons across in Modern, WM's folder list in Classic.

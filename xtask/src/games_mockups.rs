@@ -9,13 +9,15 @@
 //! cut from its `game.ico` (`shell/today/src/gameicon.rs`).
 //!
 //! Iterate, don't imitate (rule 0), the finding per look:
-//! - **Windows Mobile 5 / SPB Mobile Shell:** the Games folder, icons and
-//!   names only (G2 keeps SPB's three-across grid and adds the facts).
-//! - **Steam Deck / Big Picture:** a page per game, its art, last played,
-//!   play time, a big Play button, all from Steam's servers (G1 and G3).
-//! - **Ours:** the facts the X51v measures itself (last played, time
-//!   played, the last run's average fps, the files' space), offline, with
-//!   the game's own icon; a game whose files are missing still shown.
+//! - **SPB Shell's smart folder** (its demo video, 36-56 s): a glass
+//!   "Games" folder on a page, a row of icons, opened in place to its grid
+//!   with a tap; icons and names only (S1, S2).
+//! - **Windows Mobile 5:** Start > Programs > Games, a folder window (S3).
+//! - **Steam Deck / Big Picture:** last played first with a big Play, its
+//!   facts from Steam's servers.
+//! - **Ours:** SPB's folder plus a Continue card with the facts the X51v
+//!   measures itself (last played, time played, the last run's average
+//!   fps, the files' space), offline, with the game's own icon.
 
 use rp_app::kit::{self, DIM, KeyState, TEXT, keep};
 use rp_app::{Cmd, Ctx, Frame, Rect};
@@ -58,117 +60,142 @@ fn play_key(f: &mut Frame, cx: &Ctx, r: Rect, on: bool) {
     kit::centred(f, r, r.y + r.h / 2 + 7, cx.fonts.ui, TEXT, b"Play");
 }
 
-/// The "add a game" card: where a port's files go.
-fn add_card(f: &mut Frame, cx: &Ctx, r: Rect) {
+/// SPB's smart folder, ours: a glass folder titled with its count, the
+/// games as big icons, filled by itself from `Ports` on the cards.
+/// `open`: grown in place to its grid (SPB opened a folder where it
+/// stood); closed: one row.
+fn folder(f: &mut Frame, cx: &Ctx, r: Rect, open: bool) {
     kit::panel(f, cx, r);
-    icon(f, "Folder", 48, r.x + 16, r.y + (r.h - 48) / 2);
-    kit::text(f, r.x + 80, r.y + 32, cx.fonts.ui, TEXT, b"Add a game");
-    kit::text(
+    kit::text(f, r.x + 16, r.y + 26, cx.fonts.label, DIM, b"GAMES  1");
+    kit::right(
         f,
-        r.x + 80,
-        r.y + 56,
-        cx.fonts.ui,
+        r.right() - 16,
+        r.y + 26,
+        cx.fonts.label,
         DIM,
-        b"Its files go in Ports on the card",
+        if open { b"CLOSE" } else { b"OPEN" },
     );
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x + 12, r.y + 36, r.w - 24, 1),
+        color: keep(0x40FF_FFFF),
+    });
+    let cw = (r.w - 24) / 3;
+    let tile =
+        |k: u16, row: u16| Rect::new(r.x + 12 + k * cw + 4, r.y + 46 + row * 128, cw - 8, 120);
+    // Half-Life, in focus (the D-pad's glow).
+    let hl = tile(0, 0);
+    kit::key(f, cx, hl, KeyState::On);
+    icon(f, "Games", 64, hl.x + (hl.w - 64) / 2, hl.y + 12);
+    kit::centred(f, hl, hl.y + 104, cx.fonts.ui, TEXT, b"Half-Life");
+    // Where the next port's icon will be: said, not hidden.
+    let add = tile(1, 0);
+    kit::key(f, cx, add, KeyState::Rest);
+    icon(f, "Folder", 64, add.x + (add.w - 64) / 2, add.y + 12);
+    kit::centred(f, add, add.y + 104, cx.fonts.ui, DIM, b"Add a game");
+    if open {
+        // The open folder's foot: the game in focus, its facts and Play.
+        let foot = Rect::new(r.x + 12, r.bottom() - 108, r.w - 24, 96);
+        f.push(Cmd::Fill {
+            r: Rect::new(foot.x, foot.y - 6, foot.w, 1),
+            color: keep(0x40FF_FFFF),
+        });
+        f.text(foot.x + 4, foot.y + 26, cx.fonts.title, TEXT, b"Half-Life");
+        facts(f, cx, foot.x + 4, foot.y + 54);
+        play_key(
+            f,
+            cx,
+            Rect::new(foot.right() - 120, foot.y + 40, 116, 44),
+            true,
+        );
+    }
 }
 
-/// G1: a glass card per game, its icon at 64 px, the facts, a Play key.
-fn cards_body(f: &mut Frame, cx: &Ctx) {
-    frame(f, cx);
-    let card = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 150);
-    kit::panel(f, cx, card);
-    // The focus: the D-pad's ring on the card.
-    f.push(Cmd::Outline {
-        r: card,
-        color: keep(0xFF6C_B4FF),
-    });
-    icon(f, "Games", 64, card.x + 16, card.y + 18);
-    f.text(card.x + 96, card.y + 48, cx.fonts.title, TEXT, b"Half-Life");
-    facts(f, cx, card.x + 96, card.y + 78);
+/// The last played game, large: the page's first thing (ours: the
+/// device's own facts; SPB had none).
+fn continue_card(f: &mut Frame, cx: &Ctx, r: Rect) {
+    kit::panel(f, cx, r);
+    kit::text(f, r.x + 16, r.y + 26, cx.fonts.label, DIM, b"CONTINUE");
+    icon(f, "Games", 64, r.x + 16, r.y + 40);
+    f.text(r.x + 96, r.y + 70, cx.fonts.title, TEXT, b"Half-Life");
+    facts(f, cx, r.x + 96, r.y + 96);
     play_key(
         f,
         cx,
-        Rect::new(card.right() - 132, card.y + 98, 116, 40),
+        Rect::new(r.right() - 132, r.bottom() - 56, 116, 44),
+        false,
+    );
+}
+
+/// S1: the Games page on the ring (a page as SPB's Media or
+/// Communication were): the last played large, the Games folder closed.
+fn page(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    let top = kit::CONTENT.y;
+    continue_card(f, cx, Rect::new(MARGIN, top, WIDE, 168));
+    folder(f, cx, Rect::new(MARGIN, top + 180, WIDE, 184), false);
+}
+
+/// S2: the folder opened in place over the dimmed page, its grid and the
+/// game in focus with Play.
+fn opened(f: &mut Frame, cx: &Ctx) {
+    frame(f, cx);
+    f.push(Cmd::Tint {
+        r: Rect::new(0, 36, W, 564),
+        color: keep(0x7000_0000),
+    });
+    folder(
+        f,
+        cx,
+        Rect::new(MARGIN, kit::CONTENT.y - 40, WIDE, 470),
         true,
     );
-    add_card(f, cx, Rect::new(MARGIN, card.bottom() + 12, WIDE, 88));
 }
 
-fn cards(f: &mut Frame, cx: &Ctx) {
-    cards_body(f, cx);
-}
-
-/// G2: SPB's launcher grid, three across, the focused game's facts in a
-/// strip at the foot.
-fn grid(f: &mut Frame, cx: &Ctx) {
-    frame(f, cx);
-    let cw = WIDE / 3;
-    let tile = |k: u16| Rect::new(MARGIN + k * cw + 4, kit::CONTENT.y, cw - 8, 132);
-    let hl = tile(0);
+/// S3: Classic: Windows Mobile 5's Programs > Games folder, at stylus
+/// scale, in Classic's bars: the folder's icons with their names, the
+/// focused game's facts in a line at its foot.
+fn classic_folder(f: &mut Frame, cx: &Ctx) {
+    f.push(Cmd::Tint {
+        r: Rect::new(0, 36, W, 564),
+        color: keep(0x6000_0000),
+    });
+    let r = Rect::new(8, 44, W - 16, 548);
+    kit::panel(f, cx, r);
+    icon(f, "Folder", 32, r.x + 12, r.y + 10);
+    f.text(r.x + 54, r.y + 34, cx.fonts.ui, TEXT, b"Programs  >  Games");
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x + 8, r.y + 50, r.w - 16, 1),
+        color: keep(0x40FF_FFFF),
+    });
+    let cell = |k: u16| Rect::new(r.x + 8 + k * 112, r.y + 60, 108, 100);
+    let hl = cell(0);
     kit::key(f, cx, hl, KeyState::On);
-    icon(f, "Games", 64, hl.x + (hl.w - 64) / 2, hl.y + 16);
-    kit::centred(f, hl, hl.y + 112, cx.fonts.ui, TEXT, b"Half-Life");
-    let add = tile(1);
-    kit::key(f, cx, add, KeyState::Rest);
-    icon(f, "Folder", 64, add.x + (add.w - 64) / 2, add.y + 16);
-    kit::centred(f, add, add.y + 112, cx.fonts.ui, DIM, b"Add a game");
-    let strip = Rect::new(MARGIN, kit::FOOT.y - 8 - 96, WIDE, 96);
-    kit::panel(f, cx, strip);
+    icon(f, "Games", 48, hl.x + 30, hl.y + 10);
+    kit::centred(f, hl, hl.y + 84, cx.fonts.ui, TEXT, b"Half-Life");
+    let add = cell(1);
+    icon(f, "Folder", 48, add.x + 30, add.y + 10);
+    kit::centred(f, add, add.y + 84, cx.fonts.ui, DIM, b"Add a game");
+    let foot = Rect::new(r.x + 8, r.bottom() - 64, r.w - 16, 56);
+    f.push(Cmd::Fill {
+        r: Rect::new(foot.x, foot.y, foot.w, 1),
+        color: keep(0x40FF_FFFF),
+    });
     kit::text(
         f,
-        strip.x + 16,
-        strip.y + 30,
+        foot.x + 6,
+        foot.y + 24,
         cx.fonts.ui,
         TEXT,
-        b"Half-Life",
+        b"Half-Life: played today, 25 min",
     );
-    facts(f, cx, strip.x + 16, strip.y + 56);
-}
-
-/// G3: the last played game large with Play, the rest as grouped rows.
-fn hero(f: &mut Frame, cx: &Ctx) {
-    frame(f, cx);
-    let h = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 220);
-    kit::panel(f, cx, h);
-    kit::text(f, h.x + 16, h.y + 26, cx.fonts.label, DIM, b"LAST PLAYED");
-    icon(f, "Games", 64, h.x + 16, h.y + 40);
-    f.text(h.x + 96, h.y + 76, cx.fonts.title, TEXT, b"Half-Life");
-    facts(f, cx, h.x + 96, h.y + 104);
-    play_key(
+    kit::text(
         f,
-        cx,
-        Rect::new(h.x + 16, h.bottom() - 60, h.w - 32, 44),
-        true,
-    );
-    let g = kit::group(f, cx, MARGIN, h.bottom() + 12, WIDE, 2, 0);
-    let row = |k: u16| Rect::new(g.x, g.y + 4 + k * kit::ROW, g.w, kit::ROW);
-    kit::row_words(
-        f,
-        cx,
-        row(0),
-        0,
-        b"Add a game",
-        b"Its files go in Ports on the card",
-        b"",
+        foot.x + 6,
+        foot.y + 48,
+        cx.fonts.ui,
         DIM,
+        b"27.1 fps last time, 509 MB on the card",
     );
-    kit::row_words(
-        f,
-        cx,
-        row(1),
-        0,
-        b"Controls",
-        b"The D-pad, the keys and touch in games",
-        b"",
-        DIM,
-    );
-}
-
-/// The chosen look under Classic: its bars, opened from the Games icon.
-fn classic(f: &mut Frame, cx: &Ctx) {
-    cards_body(f, cx);
-    // B4: blue glass in the light look, black in the dark.
     bars(
         f,
         cx,
@@ -186,26 +213,21 @@ type Look = (&'static str, &'static str, fn(&mut Frame, &Ctx));
 
 /// Every Games page look, light and dark.
 pub fn mocks() -> Vec<Mock> {
-    let looks: [Look; 4] = [
+    let looks: [Look; 3] = [
         (
-            "games-g1-cards",
-            "Games G1: a glass card per game, its facts and Play",
-            cards,
+            "games-s1-page",
+            "Games S1: the Games page on the ring: the last played large, SPB's Games folder closed",
+            page,
         ),
         (
-            "games-g2-grid",
-            "Games G2: SPB's launcher grid, the focused game's facts at the foot",
-            grid,
+            "games-s2-opened",
+            "Games S2: the Games folder opened in place (SPB's smart folder), the game in focus and Play",
+            opened,
         ),
         (
-            "games-g3-hero",
-            "Games G3: the last played large, the rest as grouped rows",
-            hero,
-        ),
-        (
-            "games-classic",
-            "Games under Classic (G1 in Classic's bars: blue light, black dark)",
-            classic,
+            "games-s3-classic",
+            "Games S3: Classic, WM5's Programs > Games folder at stylus scale",
+            classic_folder,
         ),
     ];
     let mut all = Vec::new();
