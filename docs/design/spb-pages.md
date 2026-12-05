@@ -297,14 +297,29 @@ overview (+7 to +40% in frame rate, most with bilinear), not in the level view, 
 60 fps is reached only by the overview, point sampled; the level swipe's
 render (17-24 ms) is the part still short of the aim.
 
-**The next lever (rule 0, CR3):** painter's order textures every layer
-of every tile, but the front page is opaque and covers most of the
-screen. The 2700G is a tile-based deferred renderer: drawn with depth,
-opaque pages front to back, its hidden-surface pass drops what the front
-page hides before any texel is read, and only the reflections and the
-glow blend. SPB's GLES path and the textbook draw the ring far to near;
-on this core depth costs nothing per pixel. CR3 measures the level swipe
-that way, bilinear, at the OS's clock.
+**Where the time went (CR3) and the fix (CR4), 2026-12-04, at 149.50 / 2,
+halves on.** The textbook lever, the pages drawn with depth so the
+hidden-surface pass drops what the front page hides, changed nothing (the
+same picture, the same times to 0.1%): G2 had already shown hidden opaque
+layers are almost free with painter's order. Taking parts out found the
+cost: **the blended floor glow 5-6 ms a frame**, the reflections about 3
+ms, the front page alone 7 ms (point) to 11 ms (bilinear) in the level
+view. A blended layer is shaded everywhere it covers, pages or not. The
+stage is one flat colour, so the glow is now blended over it once, ahead
+(`ring::glow_over_stage`), and drawn opaque: the same picture (at most
+9 of 255 in a channel, about one RGB565 step), skipped under the pages.
+
+| View | Sampling | CR2 | **CR4 (opaque glow)** | CR4 without reflections |
+|---|---|---|---|---|
+| Overview spin | point | 60 (43) | **90 (72)** | 116 (62) |
+| Overview spin | bilinear | 49 (48) | **68 (66)** | 86 (84) |
+| Level swipe | point | 51 (45) | **70 (62)** | 89 (68) |
+| Level swipe | bilinear | 40 (38) | **50 (48)** | 62 (59) |
+
+**What it means:** the ring as designed, bilinear, runs 50-68 fps; point
+sampled, 70-90. The only way left under 60 is the level swipe bilinear,
+bound by the front page's own texels (11 ms) and the reflections (3-4
+ms): R495 holds the two leads.
 
 ## Steps (ROADMAP, under O8's SPB work)
 
@@ -322,9 +337,9 @@ that way, bilinear, at the OS's clock.
     as the device does (2026-12-04).
   - [x] SPB-3b. The overturn test on the X51v: CR1, CR2 (above): 0 hangs,
     the floor held on the OS's clock; 60 fps in the overview.
-  - [ ] SPB-3c. CR3: the ring drawn with depth (opaque pages front to
-    back, the hidden-surface pass dropping what the front page hides),
-    the level swipe bilinear at the OS's clock toward 60 fps.
+  - [x] SPB-3c. CR3, CR4: where the frame's time goes; depth gains
+    nothing, the glow blended beforehand and drawn opaque gains 1.4-1.5x
+    (2026-12-04).
   - [ ] SPB-3d. The graphics service: `Fill::Projected`, page pictures kept
     at a 512 stride as row textures, the half pictures made by the 2D
     engine's scaled copy rather than the CPU.

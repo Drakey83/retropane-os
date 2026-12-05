@@ -36364,7 +36364,7 @@ mod image {
             if PROBES {
                 "B (texture-word probes)"
             } else if RING {
-                "CR2 (the carousel's ring: 8 row-order pages and their halves, 17 perspective quads in the safe region, checked against the model and timed at two clocks)"
+                "CR4 (the carousel's ring with the glow blended beforehand and drawn opaque, at the OS's rung)"
             } else if WEATHER {
                 "WG (the Weather movement on the planes: M1-M5 judged by DSIG, a watched block, M7 last)"
             } else if TARGETS2 {

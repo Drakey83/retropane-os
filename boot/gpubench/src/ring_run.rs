@@ -151,7 +151,8 @@ pub(super) fn run(g: &mut Rig) {
         HALF_CODE,
         ring::half_texel,
     );
-    let glow = tex16(g, GLOW_CODE, format::ARGB4444, 1, &ring::glow).map(|t| t.with_linear(true));
+    let glow =
+        tex16(g, GLOW_CODE, format::RGB565, 1, &ring::glow_over_stage).map(|t| t.with_linear(true));
     let all = pages.iter().chain(&halves).all(Option::is_some);
     let (Some(glow), true) = (glow, all) else {
         log!("  CR2: no memory for the pictures and the glow: stopped");
@@ -194,25 +195,40 @@ pub(super) fn run(g: &mut Rig) {
         }
     }
 
-    // 2: the spins, on both rungs, as the OS would pay them a frame.
-    for (rung, step) in [
-        ("WM 99.67/2", WM_STEP),
-        ("OS 149.50/2", gc2_step(23, 2, 0, 2)),
-    ] {
-        if clock_apply(g, step).is_none() {
-            log!("  CR2 {rung}: the clock did not take; its spins skipped");
-            continue;
+    // 2 (CR3): where the frame's time goes, on the OS's rung, the halves
+    // on: the ring as planned, then with depth, then with parts taken out.
+    if clock_apply(g, gc2_step(23, 2, 0, 2)).is_none() {
+        log!("  CR4: the OS's rung did not take; the ways skipped");
+    } else {
+        // The depth way must draw the same picture: its views against the
+        // model, as the planned way's above.
+        let pt = full.map(|t| t.with_linear(false));
+        for (v, (name, cam, spin)) in ring::views().iter().enumerate() {
+            set_scene(
+                g,
+                &mut r,
+                &shape(Way::Depth, ring::scene(cam, *spin, &pt, None, glow)),
+            );
+            let _ = g.full(&mut r, T16, 1);
+            let got = bands(g);
+            let right = got
+                .iter()
+                .zip(ring::MODEL[v])
+                .filter(|(a, b)| **a == *b)
+                .count();
+            log!("  CR4 depth view {v} ({name}), point: {right} of {BANDS} bands as the model");
+            rt::check_in();
         }
-        for (what, cam) in [
-            ("overview spin", ring::overview()),
-            ("level swipe", ring::level(0.28)),
-        ] {
-            for halves_on in [false, true] {
+        for way in Way::ALL {
+            for (what, cam) in [
+                ("overview spin", ring::overview()),
+                ("level swipe", ring::level(0.28)),
+            ] {
                 for linear in [false, true] {
                     spin(
                         g,
                         &mut r,
-                        (rung, what, halves_on, linear),
+                        (way, what, true, linear),
                         &cam,
                         &full,
                         &half,
@@ -223,24 +239,24 @@ pub(super) fn run(g: &mut Rig) {
         }
     }
     if clock_apply(g, WM_STEP).is_none() {
-        log!("  CR2: Windows Mobile's rung did not come back");
+        log!("  CR4: Windows Mobile's rung did not come back");
     }
 
     // 3: hangs.
     log!(
-        "  CR2: {} renders hung and were recovered",
+        "  CR4: {} renders hung and were recovered",
         g.hangs - hangs0
     );
     let _ = show_screen(&mut g.e.regs);
     release_all(g, r, &pages, &halves, Some(glow));
-    log!("CR2: done");
+    log!("CR4: done");
 }
 
 /// One spin: 120 frames of `cam` turning the ring through one page.
 fn spin(
     g: &mut Rig,
     r: &mut Renderer,
-    (rung, what, halves_on, linear): (&str, &str, bool, bool),
+    (way, what, halves_on, linear): (Way, &str, bool, bool),
     cam: &ring::Cam,
     full: &[Texture; PAGES],
     half: &[Texture; PAGES],
@@ -262,7 +278,7 @@ fn spin(
     for f in 0..FRAMES {
         let s = f as f32 / FRAMES as f32;
         let t0 = g.clock.now_us();
-        set_scene(g, r, &ring::scene(cam, s, &pf, halves, glow));
+        set_scene(g, r, &shape(way, ring::scene(cam, s, &pf, halves, glow)));
         let t1 = g.clock.now_us();
         if let Some(us) = g.frame(r, T16) {
             set[n] = t1.wrapping_sub(t0);
@@ -273,14 +289,18 @@ fn spin(
         rt::check_in();
     }
     if n == 0 {
-        log!("  CR2 {rung} {what}, {pics}, {kind}: no frame finished");
+        log!(
+            "  CR4 {} {what}, {pics}, {kind}: no frame finished",
+            way.name()
+        );
         return;
     }
     let (sm, smin, smax) = spread(&mut set[..n]);
     let (dm, dmin, dmax) = spread(&mut draw[..n]);
     let (wm, wmin, wmax) = spread(&mut whole[..n]);
     log!(
-        "  CR2 {rung} {what}, {pics}, {kind}: {n} of {FRAMES} frames; set {sm} us (min {smin}, max {smax}), rendered {dm} us (min {dmin}, max {dmax}), the whole frame {wm} us (min {wmin}, max {wmax}) = {} fps at the median, {} at the slowest",
+        "  CR4 {} {what}, {pics}, {kind}: {n} of {FRAMES} frames; set {sm} us (min {smin}, max {smax}), rendered {dm} us (min {dmin}, max {dmax}), the whole frame {wm} us (min {wmin}, max {wmax}) = {} fps at the median, {} at the slowest",
+        way.name(),
         1_000_000 / wm.max(1),
         1_000_000 / wmax.max(1)
     );
@@ -309,4 +329,71 @@ fn release_all(
         let _ = rp_mbx3d_render::release(&mut g.pool, t);
     }
     let _ = r.release(&mut g.pool);
+}
+
+/// CR3's ways of drawing the ring: as planned, and with one thing changed
+/// or taken out, so each part's share of the frame is measured.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// CR2's: painter's order, no depth test.
+    Planned,
+    /// The pages with a depth test (greater passes, written), each its own
+    /// depth by rank: the hidden-surface pass resolves them, not the order.
+    Depth,
+    /// No reflections.
+    NoReflections,
+    /// No floor glow.
+    NoGlow,
+    /// The nearest page alone.
+    FrontOnly,
+    /// Nothing but the stage: the render's fixed cost.
+    StageOnly,
+}
+
+impl Way {
+    /// CR4: the opaque glow (as planned), then without the reflections.
+    const ALL: [Way; 2] = [Way::Planned, Way::NoReflections];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Way::Planned => "as planned",
+            Way::Depth => "with depth",
+            Way::NoReflections => "no reflections",
+            Way::NoGlow => "no glow",
+            Way::FrontOnly => "front page only",
+            Way::StageOnly => "stage only",
+        }
+    }
+}
+
+/// The scene `s` drawn `way`: slot 0 the glow, 1-8 the reflections, 9-16
+/// the pages far to near.
+fn shape(way: Way, mut s: [Option<Draw>; SLOTS]) -> [Option<Draw>; SLOTS] {
+    let pages = 1 + PAGES..SLOTS;
+    match way {
+        Way::Planned => {}
+        Way::Depth => {
+            for (k, d) in s[pages].iter_mut().enumerate() {
+                *d = d.map(|d| {
+                    d.with_depth(rp_mbx3d_render::Depth {
+                        mode: rp_mbx3d_render::depth::GREATER,
+                        write: true,
+                        z: 4000 * (k as u16 + 1),
+                    })
+                });
+            }
+        }
+        Way::NoReflections => s[1..1 + PAGES].fill(None),
+        Way::NoGlow => s[0] = None,
+        Way::FrontOnly => {
+            let front = pages.clone().rev().find(|&k| s[k].is_some());
+            for k in 0..SLOTS {
+                if Some(k) != front {
+                    s[k] = None;
+                }
+            }
+        }
+        Way::StageOnly => s.fill(None),
+    }
+    s
 }

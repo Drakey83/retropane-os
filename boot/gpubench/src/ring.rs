@@ -46,7 +46,8 @@ pub const HALF_BYTES: u32 = HALF_STRIDE * HALF_H * 2;
 /// full picture is under 0.6 of a pixel, so point sampling skips texels.
 pub const HALF_BELOW_PX: f32 = 288.0;
 
-/// The floor glow's texture: 64 x 64 ARGB4444 (size code 3).
+/// The floor glow's texture: 64 x 64, [`glow_over_stage`]'s RGB565 (size
+/// code 3).
 pub const GLOW_CODE: u8 = 3;
 /// Quads a frame: the glow, eight reflections, eight pages.
 pub const SLOTS: usize = 2 * PAGES + 1;
@@ -247,6 +248,22 @@ pub fn half_texel(page: usize, x: u32, y: u32) -> u16 {
     ch(11, 31) << 11 | ch(5, 63) << 5 | ch(0, 31)
 }
 
+/// The floor glow's texel `(x, y)` as the ring draws it: [`glow`] blended
+/// once, here, over the stage at the quad's alpha (0xC0), in RGB565 and
+/// drawn opaque. The stage is one flat colour, so the pixels are the
+/// blend's; opaque, the 3D core's hidden-surface pass skips it under the
+/// pages, where a blended layer is shaded everywhere (CR3, 2026-12-04: the
+/// blended glow cost 5-6 ms a frame at 149.50 / 2).
+#[must_use]
+pub fn glow_over_stage(x: u32, y: u32) -> u16 {
+    let t = u32::from(glow(x, y));
+    let a = ((t >> 12) & 15) * 17 * 0xC0 / 255;
+    let mix = |src: u32, dst: u32| (src * a + dst * (255 - a) + 127) / 255;
+    let ch = |sh: u32, st: u32| mix(((t >> sh) & 15) * 17, (STAGE >> st) & 0xFF);
+    let (r, g, b) = (ch(8, 16), ch(4, 8), ch(0, 0));
+    ((r >> 3) << 11 | (g >> 2) << 5 | b >> 3) as u16
+}
+
 /// The floor glow's texel `(x, y)`, ARGB4444: blue, its alpha falling off
 /// from the middle.
 #[must_use]
@@ -329,7 +346,8 @@ pub fn scene(
             alpha: None,
         })
     };
-    // The floor's glow: a square under the ring, blended.
+    // The floor's glow: a square under the ring, opaque, blended over the
+    // stage beforehand (`glow_over_stage`).
     let g = APOTHEM * 1.5;
     out[0] = quad(
         [
@@ -340,9 +358,8 @@ pub fn scene(
         ],
         glow_tex,
         [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
-        [0xC0FF_FFFF; 4],
-    )
-    .map(Draw::over);
+        [0xFFFF_FFFF; 4],
+    );
     for (k, &(z, i)) in order.iter().enumerate() {
         let (c, u, n) = frames[i];
         let facing = dot(n, norm(sub(cam.eye, c)));

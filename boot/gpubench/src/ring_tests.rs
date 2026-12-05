@@ -37,16 +37,12 @@ fn model_views() -> ([[u32; BANDS]; 10], Vec<Vec<u32>>) {
         Texture::rows_at(at, CODE, TALLER, format::RGB565)
     });
     let side = 8u32 << GLOW_CODE;
-    let glow_texels: Vec<u16> = (0..side * side).map(|i| glow(i % side, i / side)).collect();
-    let glow_tex = upload(
-        &mut pool,
-        &mut mem,
-        GLOW_CODE,
-        format::ARGB4444,
-        &glow_texels,
-    )
-    .expect("glow")
-    .with_linear(true);
+    let glow_texels: Vec<u16> = (0..side * side)
+        .map(|i| glow_over_stage(i % side, i / side))
+        .collect();
+    let glow_tex = upload(&mut pool, &mut mem, GLOW_CODE, format::RGB565, &glow_texels)
+        .expect("glow")
+        .with_linear(true);
     let at = pool.alloc(W * H * 2, 128).expect("target");
     let t = Target {
         picture: Picture::packed(at, W as u16, H as u16, PixelFormat::Rgb565),
@@ -102,7 +98,7 @@ fn the_maths_is_the_textbooks() {
 fn the_front_page_fills_the_window_at_rest() {
     // level(0): the front page's edges on the screen's edges.
     let pages = [Texture::rows_at(0, CODE, TALLER, format::RGB565); PAGES];
-    let glow_tex = Texture::rows_at(0, GLOW_CODE, 0, format::ARGB4444);
+    let glow_tex = Texture::rows_at(0, GLOW_CODE, 0, format::RGB565);
     let s = scene(&level(0.0), 0.0, &pages, None, glow_tex);
     let front = s[SLOTS - 1].expect("the front page drawn last");
     let px = front.corners.map(|p| (p.x / SUB, p.y / SUB));
@@ -149,7 +145,7 @@ fn the_model_table_is_what_the_model_renders() {
 fn small_pages_take_their_half_size_pictures() {
     let full = [Texture::rows_at(0x10_0000, CODE, TALLER, format::RGB565); PAGES];
     let half = [Texture::rows_at(0x20_0000, HALF_CODE, TALLER, format::RGB565); PAGES];
-    let glow_tex = Texture::rows_at(0, GLOW_CODE, 0, format::ARGB4444);
+    let glow_tex = Texture::rows_at(0, GLOW_CODE, 0, format::RGB565);
     let is_half = |d: &Draw| matches!(d.paint, rp_mbx3d_render::Paint::Projected { tex, .. } if tex.at == 0x20_0000);
     // At rest the front page is full size; in the overview every page is small.
     let rest = scene(&level(0.0), 0.0, &full, Some(&half), glow_tex);
