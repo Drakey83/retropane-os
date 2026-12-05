@@ -3620,6 +3620,7 @@ mod image {
         let mut card_crc: Option<u32> = None;
         let mut card_keys: Option<rp_drv_pxa_keypad::Keypad<Mmio>> = None;
         let mut card_shown = u32::MAX;
+        let mut card_stray: Option<u8> = None;
         let mut note = Line::new();
         let found = if board.first {
             card_os_read(
@@ -3866,15 +3867,22 @@ mod image {
             }
             let mut outcome = None;
             let mut heard = false;
+            // The first stray byte while the card start counts down, and
+            // where it came from: named on the screen, never acted on.
+            let mut stray: Option<(&str, u8)> = None;
             while outcome.is_none() {
                 let Some(b) = uart.read_byte() else { break };
                 heard = true;
+                stray.get_or_insert(("the serial line", b));
                 outcome = feed_slice(&mut rx, &[b], dest).1;
             }
             if outcome.is_none() {
                 if carry.is_empty() {
                     let n = udc.read(&mut buf);
                     heard |= n > 0;
+                    if n > 0 {
+                        stray.get_or_insert(("USB", buf[0]));
+                    }
                     carry = 0..n;
                 }
                 while outcome.is_none() && !carry.is_empty() {
@@ -3883,9 +3891,23 @@ mod image {
                     outcome = r;
                 }
             }
-            if heard && card_os.take().is_some() {
-                let _ = writeln!(log, "The PC spoke: staying in the loader");
-                let _ = writeln!(uart, "OS: the PC spoke, staying in the loader");
+            // Only a whole frame's magic (a load or a command) keeps the
+            // loader: a stray byte (line noise, a port probe) cannot spell
+            // it, so it no longer stops the card start (2026-12-05: the
+            // X51v said "The PC spoke" with no command sent).
+            if card_os.is_some() && (rx.started() || outcome.is_some()) {
+                card_os = None;
+                let _ = writeln!(log, "The PC sent a command: staying in the loader");
+                let _ = writeln!(uart, "OS: the PC sent a command, staying in the loader");
+            } else if card_os.is_some()
+                && card_stray.is_none()
+                && let Some((from, b)) = stray
+            {
+                card_stray = Some(b);
+                let _ = writeln!(
+                    log,
+                    "A stray byte {b:#04x} on {from} during the countdown: ignored"
+                );
             }
             if let Some((len, crc, t0)) = card_os {
                 const COUNT: u32 = 3;

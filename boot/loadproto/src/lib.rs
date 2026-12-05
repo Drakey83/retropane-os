@@ -216,6 +216,14 @@ impl Receiver {
         (self.state == State::Payload).then_some((self.got, self.len))
     }
 
+    /// Whether a frame's whole magic ("RP", a kind, "1") has arrived: the PC
+    /// is sending a load or a command, not a stray byte (line noise, a
+    /// port probe), which can never spell it.
+    #[must_use]
+    pub fn started(&self) -> bool {
+        !matches!(self.state, State::Magic(_))
+    }
+
     /// Feeds one byte. The payload goes into `dest[..len]`. Returns the
     /// frame when it completes intact, or why it was refused; either way the
     /// receiver is ready for the next frame.
@@ -410,6 +418,23 @@ pub fn os_entry(manifest: &[u8], path: &[u8]) -> Option<([u8; 64], u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_bytes_never_start_a_frame_and_a_real_one_does() {
+        let mut dest = [0u8; 64];
+        let mut rx = Receiver::new();
+        // Line noise, a modem probe, a half magic: never "started".
+        for &b in b"AT\r\n\x00\xffRPRP\x7eR" {
+            assert!(rx.feed(b, &mut dest).is_none());
+            assert!(!rx.started(), "byte {b:#04x}");
+        }
+        // A real frame's magic: started at its fourth byte.
+        let f = frame(&[1, 2, 3]);
+        let (_, r) = feed_slice(&mut rx, &f[..4], &mut dest);
+        assert!(r.is_none() && rx.started());
+        let (_, r) = feed_slice(&mut rx, &f[4..], &mut dest);
+        assert!(matches!(r, Some(Ok(_))) && !rx.started());
+    }
 
     #[test]
     fn the_os_image_s_line_is_read_from_the_manifest() {

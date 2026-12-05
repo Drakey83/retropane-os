@@ -1886,11 +1886,23 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
     // (3) The PC speaks first: the loader stays and runs what it sends.
     let frame = rp_loadproto::frame(&os);
     let out = run(&good, LOADER_MARKER, Some((&frame, "RPL END")), None)?;
-    if !out.contains("OS: the PC spoke") || out.contains("OS: starting from the card") {
+    if !out.contains("OS: the PC sent a command") || out.contains("OS: starting from the card") {
         return Err(format!("os: the PC's load did not keep the loader:\n{out}"));
     }
+    // (4) Stray bytes during the countdown (line noise, a port probe; the
+    // X51v stayed in the loader on one, 2026-12-05): ignored, the card
+    // start goes on.
+    let out = run(
+        &good,
+        LOADER_MARKER,
+        Some((b"AT\r\n\x00\xffR P", "OS: starting from the card")),
+        Some(LIGHT_MARKER),
+    )?;
+    if out.contains("OS: the PC sent a command") {
+        return Err(format!("os: stray bytes kept the loader:\n{out}"));
+    }
     eprintln!(
-        "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader",
+        "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader; stray bytes did not",
         os.len()
     );
     Ok(())
