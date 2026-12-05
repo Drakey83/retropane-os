@@ -62,9 +62,50 @@ impl Heard {
     }
 }
 
+/// The PC's "back to the loader" (`cargo xtask home`, the owner 2026-12-05:
+/// "make you being able to do this a high priority"): the relay sends it
+/// between answers. Development only: it does what the Start menu's
+/// "back to the loader" does, in the images that have that entry.
+pub const HOME: &[u8] = b"RPCMD HOME\n";
+
+/// Finds [`HOME`] in the bytes heard between answers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Command {
+    at: usize,
+}
+
+impl Command {
+    /// One byte heard; true when it completes the line.
+    pub fn feed(&mut self, b: u8) -> bool {
+        if b == HOME[self.at] {
+            self.at += 1;
+            if self.at == HOME.len() {
+                self.at = 0;
+                return true;
+            }
+        } else {
+            self.at = usize::from(b == HOME[0]);
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_line_is_found_whole_and_only_whole() {
+        let mut c = Command::default();
+        let hits = |c: &mut Command, s: &[u8]| s.iter().filter(|&&b| c.feed(b)).count();
+        assert_eq!(hits(&mut c, b"RPCMD HOME\n"), 1);
+        assert_eq!(hits(&mut c, b"RRPCMD HOME\nxx"), 1, "a stray R before it");
+        assert_eq!(hits(&mut c, b"RPCMD HOM\nRPCMD HOMEX\n"), 0);
+        assert_eq!(hits(&mut c, b"RPNET 200 0\n"), 0);
+        // Split across reads.
+        assert_eq!(hits(&mut c, b"RPCMD "), 0);
+        assert_eq!(hits(&mut c, b"HOME\n"), 1);
+    }
 
     #[test]
     fn never_heard_is_down_and_pings_at_once() {

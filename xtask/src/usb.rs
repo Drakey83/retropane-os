@@ -2568,6 +2568,66 @@ pub fn net_session(root: &std::path::Path, secs: u64) -> Result<(), String> {
     }
 }
 
+/// `cargo xtask home`: RetroPane back to the loader from the PC (the owner,
+/// 2026-12-05: "make you being able to do this a high priority"; before it
+/// only the Start menu could). A running relay sends `RPCMD HOME` between
+/// answers; with none, the line goes straight onto the OS's own port (never
+/// the loader's). Done when the loader's port is back. Development images
+/// only: a shipped OS has no such entry and refuses the line.
+pub fn home(root: &std::path::Path) -> Result<(), String> {
+    let req = root.join("target").join("load").join("home-request");
+    std::fs::create_dir_all(req.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+    let loader_up = format!(
+        "if (Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\\{VID_PID}*' -and $_.PNPDeviceID -like '*MI_*' -and $_.Name -match '\\(COM\\d+\\)' }}) {{ 'LOADER' }}"
+    );
+    let direct = format!(
+        r#"$d = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.PNPDeviceID -notlike '*MI_*' -and $_.Name -match '\(COM\d+\)' }} | Select-Object -First 1
+if (-not $d) {{ 'NOPORT'; exit 0 }}
+$p = [regex]::Match($d.Name, 'COM\d+').Value
+try {{
+    $sp = New-Object System.IO.Ports.SerialPort $p, 115200
+    $sp.DtrEnable = $true
+    $sp.Open()
+    $sp.Write("RPCMD HOME`n")
+    Start-Sleep -Milliseconds 200
+    $sp.Close()
+    "SENT $p"
+}} catch {{ "HELD $($_.Exception.Message)" }}"#
+    );
+    if String::from_utf8_lossy(&powershell(&loader_up)?.stdout).contains("LOADER") {
+        eprintln!("    the loader is already up");
+        return Ok(());
+    }
+    std::fs::write(&req, b"RPCMD HOME\n").map_err(|e| format!("{}: {e}", req.display()))?;
+    let start = std::time::Instant::now();
+    let mut last_direct: Option<std::time::Instant> = None;
+    while start.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if String::from_utf8_lossy(&powershell(&loader_up)?.stdout).contains("LOADER") {
+            let _ = std::fs::remove_file(&req);
+            eprintln!(
+                "    RetroPane went back to the loader in {} s",
+                start.elapsed().as_secs()
+            );
+            return Ok(());
+        }
+        // No relay took the request in 3 s: straight to the OS's port.
+        if req.exists()
+            && start.elapsed().as_secs() >= 3
+            && last_direct.is_none_or(|t| t.elapsed().as_secs() >= 4)
+        {
+            last_direct = Some(std::time::Instant::now());
+            let out = powershell(&direct)?;
+            eprintln!(
+                "    no relay took it: {}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            );
+        }
+    }
+    let _ = std::fs::remove_file(&req);
+    Err("RetroPane didn't go back to the loader in 30 s (is a development image running with its USB up?)".into())
+}
+
 /// Whether an image waits for the dock's relay: it holds the line it logs
 /// when nothing answers. Read from the image itself, so the OS build's
 /// `os.bin` loaded by path gets the relay as `rp-today` by name does (the
@@ -2812,9 +2872,19 @@ function Degrees($v, $max) {{
     if ([math]::Abs($d) -gt $max) {{ return $null }}
     $v
 }}
+$homeReq = Join-Path $root 'target\load\home-request'
 while ($true) {{
     try {{ $line = $sp.ReadLine().Trim() }}
-    catch [System.TimeoutException] {{ continue }}
+    catch [System.TimeoutException] {{
+        # `cargo xtask home`: the OS back to the loader, sent between
+        # answers (the device looks for it only then).
+        if (Test-Path $homeReq) {{
+            Remove-Item $homeReq -ErrorAction SilentlyContinue
+            Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPCMD HOME`n"))
+            'SENT HOME'
+        }}
+        continue
+    }}
     catch {{
         "PORT LOST: $($_.Exception.Message)"
         if (@(Reopen)[-1] -ne $true) {{ 'PORT GONE'; break }}

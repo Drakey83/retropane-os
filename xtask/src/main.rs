@@ -158,8 +158,10 @@ commands:
             waits while another holds it (--no-wait, or RP_AXIM_NO_WAIT=1:
             fail at once instead; RP_AXIM_WHO=<label> names the holder)
   net       the dock's dev-only relay (R132, audit C95): answers a running
-            image's Tempest request with the forecast for local/tempest-key.txt
-  usb       talk to an X51v running the USB link test (target/sdkit/usb) over
+            image's Tempest request with the forecast for local/tempest-key.txt;
+            `net --wait <secs>` serves the OS's port a whole session
+  home      RetroPane (a development image) back to the loader from the PC
+  usb     talk to an X51v running the USB link test (target/sdkit/usb) over
             its sync cable: find the COM port, check the banner and echo
   codegen-variant <image> <label> <--config ...>...
             build a measurement variant of an image with other build
@@ -661,6 +663,10 @@ fn main() -> ExitCode {
         "usb" => {
             eprintln!("==> usb");
             usb::run()
+        }
+        "home" => {
+            eprintln!("==> home (RetroPane back to the loader, from the PC)");
+            usb::home(&workspace_root())
         }
         "net" => {
             eprintln!("==> net (the dock's dev relay: settings, place search, forecasts, Tempest)");

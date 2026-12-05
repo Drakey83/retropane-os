@@ -1994,6 +1994,10 @@ mod image {
         ping: bool,
         /// When the relay last answered anything (R406, `rp_today::link`).
         heard: rp_today::link::Heard,
+        /// The PC's "back to the loader" line, looked for between answers.
+        cmd: rp_today::link::Command,
+        /// It came: acted on once the frame's input is read.
+        home: bool,
     }
 
     impl Net {
@@ -2951,6 +2955,8 @@ mod image {
                             streamed: 0,
                             ping: false,
                             heard: rp_today::link::Heard::new(),
+                            cmd: rp_today::link::Command::default(),
+                            home: false,
                         });
                     }
                     Err(e) => {
@@ -3587,6 +3593,17 @@ mod image {
             } else if act == Action::Nothing && auto_back_ms.is_some_and(|t| now_ms >= t) {
                 let _ = writeln!(RunLog, "auto: the game test goes back to the loader");
                 Action::BackToLoader
+            } else if act == Action::Nothing
+                && let Some(n) = net.as_mut()
+                && core::mem::take(&mut n.home)
+            {
+                if shell.dev_exit() {
+                    let _ = writeln!(RunLog, "pc: RPCMD HOME, back to the loader");
+                    Action::BackToLoader
+                } else {
+                    let _ = writeln!(RunLog, "pc: RPCMD HOME refused (not a development image)");
+                    act
+                }
             } else {
                 act
             };
@@ -4769,12 +4786,18 @@ mod image {
                         break;
                     }
                     heard_at = rt::ticks();
-                    // Nothing counts before a question (a loader command
-                    // from the PC on the same port, say).
-                    if !n.waiting {
-                        continue;
-                    }
                     for &b in &chunk[..k] {
+                        // Between answers only the PC's own command line
+                        // counts (a loader command from the PC on the same
+                        // port, say, is dropped).
+                        // While a ping waits too (with no relay the device
+                        // pings nearly all the time): any line answers it.
+                        if !n.waiting || n.ping {
+                            n.home |= n.cmd.feed(b);
+                            if !n.waiting {
+                                continue;
+                            }
+                        }
                         match n.len {
                             None => {
                                 if b == b'\n' {

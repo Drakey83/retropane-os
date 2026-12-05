@@ -2290,6 +2290,13 @@ impl Shell {
         core::mem::take(&mut self.from_kept)
     }
 
+    /// Whether this is a development image (its Start menu has "Back to
+    /// loader"): only then does the PC's `RPCMD HOME` do the same.
+    #[must_use]
+    pub const fn dev_exit(&self) -> bool {
+        self.dev_exit
+    }
+
     fn menu_len(&self) -> u8 {
         Self::menu_entries(self.dev_exit)
     }
