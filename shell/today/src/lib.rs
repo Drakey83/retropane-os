@@ -625,7 +625,7 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
             // rows above and below it take the window's backdrop (its tint
             // and look) while it is up; leaving puts the wallpaper back
             // whole, as it already did for the map's rows.
-            show_window(r, window);
+            show_window(r, wallpaper, window);
         }
         None => load_wallpaper(r, wallpaper, Depth::Rgb565, s),
     }
@@ -646,10 +646,11 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 #[optimize(size)]
 pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    wallpaper: &[u8],
     window: Option<(u32, bool)>,
 ) {
     if let Some((tint, light)) = window {
-        rp_app::aurora::rows(tint, light, |y, row| {
+        glass_backdrop_rows(wallpaper, tint, light, |y, row| {
             if y < usize::from(MAP_TOP) || y >= usize::from(MAP_TOP) + MAP_H {
                 r.wallpaper_row565(y as u16, row);
             }
@@ -1020,6 +1021,62 @@ pub fn wallpaper_rows(
                 *a = [0; 3];
             }
         }
+    }
+}
+
+/// An app window's backdrop in the glass look (the owner, 2026-12-04, on
+/// the signed-off sheet: "use this look on the today screen and the apps
+/// we have made"): the wallpaper itself behind the app's Aero glass,
+/// partly greyed, dimmed in the dark look and lifted toward white in the
+/// light, with a hint of the app's own colour (`tint`), dithered into
+/// RGB565 (4 x 4 ordered) row by row, as `rp_app::aurora::rows` was
+/// (never 600 KB in RAM). Iterate: Vista's DWM blurred and tinted the
+/// desktop behind every window per frame; the backdrop it replaces was a
+/// calm gradient of the app's colour with no wallpaper at all; ours is the
+/// user's own picture made once an app opens, its glass frosted by the
+/// frost already made, so the apps read as Today's glass at no frame cost.
+pub fn glass_backdrop_rows(
+    wallpaper: &[u8],
+    tint: u32,
+    light: bool,
+    mut emit: impl FnMut(usize, &[u16; W]),
+) {
+    use rp_drv_mbx_display::scanout::yuv_to_rgb;
+    const BAYER: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let (luma, chroma) = wallpaper.split_at((W * H).min(wallpaper.len()));
+    let (u, v) = chroma.split_at((W * H / 4).min(chroma.len()));
+    let tc = [(tint >> 16) & 0xFF, (tint >> 8) & 0xFF, tint & 0xFF];
+    let mut row = [0u16; W];
+    for y in 0..H {
+        let b = BAYER[y & 3];
+        for (x, o) in row.iter_mut().enumerate() {
+            let c = (y / 2) * (W / 2) + x / 2;
+            let (r8, g8, b8) = yuv_to_rgb(
+                luma.get(y * W + x).copied().unwrap_or(16),
+                u.get(c).copied().unwrap_or(128),
+                v.get(c).copied().unwrap_or(128),
+            );
+            let (r8, g8, b8) = if rp_draw::look::ON {
+                rp_draw::look::apply(r8, g8, b8)
+            } else {
+                (r8, g8, b8)
+            };
+            let px = [u32::from(r8), u32::from(g8), u32::from(b8)];
+            let grey = (px[0] * 77 + px[1] * 150 + px[2] * 29) >> 8;
+            // In 1/256 steps: 65% colour, 35% its grey; then the look's
+            // dim or lift and the app's hint (10%).
+            let out = |k: usize, max: u32| {
+                let c = (px[k] * 166 + grey * 90) >> 8;
+                let c = if light {
+                    (c * 120 + 255 * 112 + tc[k] * 24) >> 8
+                } else {
+                    (c * 128 + tc[k] * 26) >> 8
+                };
+                ((c.min(255) * max * 16 + b[x & 3] * 255) / (255 * 16)).min(max)
+            };
+            *o = (out(0, 31) << 11 | out(1, 63) << 5 | out(2, 31)) as u16;
+        }
+        emit(y, &row);
     }
 }
 

@@ -548,6 +548,15 @@ ms): R495 holds the two leads.
     there and nowhere else, at no cost): `rp_draw::frost::STREAKS`, three
     diagonal waves made offline, at 65% of white under the glass (~13%
     seen through it, the mock-up's).
+  - [x] SPB-7e. The glass look everywhere (the owner, 2026-12-04: "I like
+    these shiny glass transparency textures, use this look on the today
+    screen and the apps we have made"): the light look's panels and keys
+    and the apps' windows (dark and light) frosted with the streaks and
+    the chrome rim, their opacities the lightest every contrast test
+    passes (light 0.82, the dark window 0.70); the apps' window backdrop
+    is the wallpaper itself, greyed a third and dimmed (dark) or lifted
+    (light) with a tenth of the app's colour (`rp_today::glass_backdrop_rows`),
+    replacing the calm gradient (`rp_app::aurora`), made once an app opens.
   - [ ] SPB-7d. The pages in the new look, from the shell's real data:
     Today (flip clock, weather, status tiles, live counts), Applications,
     Agenda, System, then Music, Videos, Pictures (the card's media) and

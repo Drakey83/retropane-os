@@ -5148,7 +5148,7 @@ mod image {
                     rp_today::show_radar(gfx.two_d(), radar_view_map, None);
                     // Its window round the map (R214: this path never
                     // painted it).
-                    rp_today::show_window(gfx.two_d(), shell.radar_window());
+                    rp_today::show_window(gfx.two_d(), wallpaper, shell.radar_window());
                     backdrop_shown = look;
                     let _ = writeln!(
                         RunLog,
@@ -5946,7 +5946,7 @@ mod image {
                         let t0 = rt::ticks();
                         let mut pair = [0u32; rp_app::aurora::W];
                         let mut ok = true;
-                        rp_app::aurora::rows(tint, light, |y, row| {
+                        rp_today::glass_backdrop_rows(wallpaper, tint, light, |y, row| {
                             let at = (y & 1) * (rp_app::aurora::W / 2);
                             for (w, p) in pair[at..].iter_mut().zip(row.chunks_exact(2)) {
                                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;

@@ -22,8 +22,19 @@ OUT = os.path.join(os.path.dirname(__file__), "..", "..", "shell", "core", "src"
 K = 12  # the corners' radius (px)
 RIM = 2.2  # the rim's width (px)
 
+# The glass look everywhere since the owner's word of 2026-12-04 ("I like
+# these shiny glass transparency textures, use this look on the today
+# screen and the apps we have made"): every glass panel frosted with
+# Vista's streaks and a chrome rim, the light look and the apps' windows
+# as the dark look already was. Each opacity is the most see-through that
+# keeps every word at WCAG AA over a black and a white wallpaper (the
+# shell's and the apps' contrast tests).
+ALPHA_LIGHT = 0.82
+ALPHA_WINDOW = 0.70
+ALPHA_WINDOW_LIGHT = 0.68
+
 LOOKS = {
-    "LIGHT": dict(top=(176, 178, 183), bottom=(140, 142, 148), alpha=0.93, rim=0.85, sheen=0.26),
+    "LIGHT": dict(top=(176, 178, 183), bottom=(140, 142, 148), alpha=ALPHA_LIGHT, rim=0.85, sheen=0.26, chrome=True, frost=True),
     # The dark look is Vista's Aero since the owner's sign-off of 2026-12-04
     # ("chrome glass sleek modern retro, realism Areo", "window vista
     # styler"; docs/design/spb-pages.md "The look, second pass"): smoked
@@ -57,7 +68,7 @@ LOOKS["ON"] = dict(top=(120, 196, 246), bottom=(22, 92, 176), alpha=0.95, rim=0.
 # backdrop the glass can be Aero's: two thirds opaque in the dark so the
 # light glows through it, a brighter rim; in the light look white frost
 # with a cool darker edge (a white rim on white glass has no edge).
-LOOKS["WINDOW_DARK"] = dict(top=(86, 92, 108), bottom=(20, 24, 32), alpha=0.64, rim=0.95, sheen=0.24)
+LOOKS["WINDOW_DARK"] = dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=ALPHA_WINDOW, rim=0.95, sheen=0.20, chrome=True, frost=True)
 LOOKS["WINDOW_DARK_PRESSED"] = dict(LOOKS["WINDOW_DARK"], dim=0.70)
 LOOKS["WINDOW_LIGHT"] = dict(
     # Soft, not white (the owner on the X51v, 2026-11-15: light mode "WAY
@@ -65,12 +76,12 @@ LOOKS["WINDOW_LIGHT"] = dict(
     # at 0.72).
     # Then 226-204, "still seems too blinding": set by measurement, the
     # glass near 40% of white's light over its backdrop (aurora.rs).
-    top=(190, 194, 201), bottom=(170, 176, 186), alpha=0.68, rim=0.55, sheen=0.0, edge=(78, 90, 110)
+    top=(190, 194, 201), bottom=(170, 176, 186), alpha=ALPHA_WINDOW_LIGHT, rim=0.55, sheen=0.0, edge=(78, 90, 110), chrome=True, frost=True
 )
 LOOKS["WINDOW_LIGHT_PRESSED"] = dict(LOOKS["WINDOW_LIGHT"], dim=0.88)
 # The light look's gel key: white gloss over a cool foot, the same edge.
 LOOKS["KEY_LIGHT"] = dict(
-    top=(186, 191, 199), bottom=(146, 154, 168), alpha=0.94, rim=0.6, sheen=0.0, gloss=0.3, k=8, edge=(72, 84, 104)
+    top=(186, 191, 199), bottom=(146, 154, 168), alpha=0.94, rim=0.6, sheen=0.0, gloss=0.3, k=8, edge=(72, 84, 104), chrome=True
 )
 LOOKS["KEY_LIGHT_DOWN"] = dict(LOOKS["KEY_LIGHT"], dim=0.86, gloss=0.2)
 
