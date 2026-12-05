@@ -188,6 +188,9 @@ pub fn build(root: &Path) -> Result<(), String> {
         }
         std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
     }
+    let steps = root.join("target").join("os").join("STEPS.txt");
+    std::fs::write(&steps, STEPS.replace('\n', "\r\n"))
+        .map_err(|e| format!("{}: {e}", steps.display()))?;
     let m = manifest(&files);
     // Read back as the loader will: a manifest that doesn't parse is never written.
     let entries = parse(&m)?;
@@ -206,6 +209,73 @@ pub fn build(root: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The owner's steps for the OS build on the X51v: the happy path
+/// (os-build.md, his six), the glass (SPB-7b/7c/7e, R497) and the ring's
+/// seven pages (SPB-7f, R498), in the order he'd use them; Power held in
+/// the game answers R481. Beside the card's files, never on the card.
+/// The same walk `cargo xtask emu-happy` drives in the emulator, so a step
+/// that fails here and passed there is a device fact.
+pub const STEPS: &str = "\
+RetroPane OS happy path - steps for the X51v
+============================================
+
+Before the run (Claude does these on your go): the OS build copied onto
+the card and checked file by file; everything plays at 5%.
+Each step: do it, then answer yes or no (and what you saw if no).
+
+ 1. Start from the card: soft reset, start HaRET as always and leave the
+    PC alone. Does the loader count down and start RetroPane by itself,
+    Today showing?
+ 2. The glass: look at Today. Is the wallpaper soft and blurred behind
+    the cards, with faint diagonal streaks of light in the glass? Open
+    Start > Calendar: is its window glass over the dimmed wallpaper too?
+    Press Home.
+ 3. The pages, by swipe: on Today put the stylus on the right side of
+    the screen and drag it to the left. Does the Games page open (a
+    Half-Life card with a Play key, the GAMES list)? Its softkeys say
+    Today (left) and Applications (right).
+ 4. Every page: press the right softkey six times, looking at each page:
+      Applications - icons for every program (FAVORITES, ALL PROGRAMS);
+      Music, Videos - the card's own songs and videos listed (or \"No
+        music on the card\" / \"No videos on the card\" if there are none);
+      Pictures - small pictures of the card's JPEGs;
+      Agenda - today's appointments and the tasks due;
+      System - STATUS, LOOK, MOTION, GLASS, DESKTOP.
+    Did each page show that? Press the right softkey once more (it says
+    Today): are you back on Today?
+ 5. The other way: on Today drag the stylus from the left side to the
+    right. Does System open? Press the D-pad left twice: does the page
+    turn to Agenda? Drag the page itself left or right: does it turn?
+    Press Home.
+ 6. Today's keys: tap Games on the row of keys at the bottom of Today
+    (Games page?), Home; tap Media (Music page?), Home. Then Start >
+    Programs: does Applications open? Tap Notes on it: does Notes open?
+    Press Home.
+ 7. Switches on System (swipe right from Today): under LOOK tap Light,
+    then Dark: does everything change look each time? Under GLASS tap
+    Clear, then Dark, then Medium: does the glass behind the cards get
+    lighter and darker? Leave it on Medium.
+ 8. Your own wallpaper: on the Pictures page tap a picture, then tap
+    MAKE IT THE WALLPAPER. Press Home: is it Today's wallpaper? Then
+    System > Wallpaper... : pick one of the ten, Done: does it change?
+ 9. Classic and back: System > DESKTOP > Classic. Does the Classic
+    desktop come up with its icons? Open its Settings icon and choose
+    Modern again (Themes & desktop): Today back?
+10. All six apps: Start > Weather, Calendar, Contacts, Tasks, Notes,
+    Calculator in turn, Home after each. Did each open?
+11. Half-Life: swipe left to Games, press Play. Does Half-Life load to
+    its menu (the frame rate in the corner)? Play a moment if you like.
+    Then hold Power for 3 seconds: does the game close and Today come
+    back as it was?
+12. Back to the loader from the Start menu. Done.
+
+After the run Claude reads the card log for: each program's `read in`
+line and the pages' card questions (icons, the file lists, the
+thumbnails), the frost's `wallpaper: ... up in` time against the last
+kit's, `game: ... ended by Power held 3 s` (R481), Game Mode's way in and
+out, and the frames' times.
+";
 
 /// Compares a card (a drive's root, e.g. `I:`) with the build's manifest,
 /// file by file: missing, wrong size and wrong hash each named.
@@ -340,6 +410,34 @@ fn boot_files(kit: &Path, card: &Path, files: &[(&str, &str)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner's steps walk what the build holds: every page of the
+    /// ring, every app of Start's, and the controls they name are the
+    /// programs' own words (a renamed page or key fails here, not on the
+    /// X51v).
+    #[test]
+    fn the_steps_name_every_page_and_app() {
+        for page in rp_app_home::PAGES {
+            assert!(STEPS.contains(page), "{page}");
+        }
+        for (name, _) in &rp_today::program::PROGRAMS[..6] {
+            assert!(STEPS.contains(name), "{name}");
+        }
+        for word in [
+            "MAKE IT THE WALLPAPER",
+            "Wallpaper...",
+            "LOOK",
+            "GLASS",
+            "DESKTOP",
+            "Play",
+        ] {
+            assert!(STEPS.contains(word), "{word}");
+        }
+        assert!(
+            STEPS.lines().all(|l| l.len() <= 76),
+            "a line too long for the owner's screen"
+        );
+    }
 
     fn files() -> Vec<(String, Vec<u8>)> {
         vec![

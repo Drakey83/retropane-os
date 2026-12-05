@@ -652,6 +652,19 @@ device-only faults, so the kit's first steps log each stage to the card
 (the loader's start, the kernel's, the shell's, Game Mode's way in and
 out) and a fault found there is fixed as a class and run again at once.
 
+*The kit's steps (2026-12-05):* `cargo xtask os-build` writes them to
+`target/os/STEPS.txt` beside the card's files (`osbuild::STEPS`): the six
+above, with the glass of SPB-7b/7c/7e (R497) and the ring's seven pages of
+SPB-7f (R498) folded in as the owner would use them, and Power held in
+the game answering R481; twelve steps in all. A guard test checks they
+name every page, every app and the programs' own key words, so a renamed
+control fails on the PC. `emu-happy` drives the same walk in the
+emulator first (its step 0 the pages), so a step that fails on the X51v
+and passed there is a device fact. **Rule 0:** a vendor test pass hands
+the tester a checklist written apart from the build; ours is written by
+the build, beside its files, and checked against the programs' own
+words.
+
 ## The plans this was checked against (rule 0 at each)
 
 | Doc | What it says | What it changes here |
