@@ -373,6 +373,30 @@ kit.
 - [ ] O8. **Modern's SPB 3D carousel** (the owner, 2026-12-04: "remember we are working on a SPB 3d carousel view when swiping left and right to switch views in modern theme"; designed in ui.md "The home carousel" and its SPB study, 2026-10-19, never built): swiping left and right between Modern's views turns them on a 3D ring (each view a textured quad on the 3D core, the pull-back and turn, the glossy floor reflection), following the finger and the D-pad. First: buildable mock-ups of its look and motion for the owner's pick (ui-preview stills of the turn's frames), with the rule 0 sheet; then built straight after O7's kit (R491).
 - [ ] O9. **SPB's pages and the Games page** (the owner, 2026-12-04: "research how SPB pages are laid out and its design language, and I want there to be a game page started to store the game Icon for HL like how the mobile shell would have. I also want you to start building out the looks and functionality of both modern and classic view"): [design/spb-pages.md](design/spb-pages.md) SPB-1 to SPB-4 (the research and Rule 0 written; the Games page's looks G1-G3 for his pick; then `apps/games`, Modern's Games button, Classic's Games icon and Start → Programs → Games; the launcher) (R493)
 - [ ] O10. **Every app keeps all its WM counterpart's data** (the owner, 2026-12-04, through ActiveSync and later LegacySync): [design/wm-compat.md](design/wm-compat.md) W1-W5, the store's missing fields first (R492)
+- [ ] O11. **The app opening rebuilt: Depth** (the owner's pick "4", 2026-12-05; the same from the
+  Start menu, a button, an icon or a card; R503;
+  [research/rule0-deep-dive-2026-12.md](research/rule0-deep-dive-2026-12.md) section A, "The
+  owner's pick"). Steps, each checked on the PC before the next, the X51v at the first kit:
+  - [ ] O11a. `services/graphics`: `depth.rs` beside `fade.rs`: the app's frame drawn into the back
+    picture and held (the fade's own frame path, the flip kept back), the video plane on that
+    picture at alpha 0 with the scaler showing its middle 94.3% (`VideoPlane::scale_to`,
+    `SCALER_FILTER` written once), then each blanking one alpha and one scale (rule 4: lines
+    640-642), on `rp-ring`'s spring over 250 ms; at the end the flip and the plane off. Host
+    tests as the fade's (every write in the blanking, alpha only rising, the scale only falling
+    to 1:1, a frame in flight ends it whole).
+  - [ ] O11b. The home screen sinking: the shown screen's picture as a row texture
+    (`picture_texture`, `copy_rows_into` from `Shot::Shown`), one quad in a whole-screen scene,
+    100% to 94%, its tint to 50%, on black; started on the tap, before the app's frame is whole.
+    First to settle on the PC: a scene's copies into the shown screen under a live video plane
+    (the fade refuses a scene today because it shows the back picture; this plane does too).
+  - [ ] O11c. `shell/core`: `OpenStep` and `prog_window` give way to one timeline (no window, no
+    `from` rectangle); every way in uses it (Start menu rows, softkeys, buttons, icons, cards,
+    Weather's Reveal last, with its eight rules in `design/app-opening.md` kept or retired one
+    by one with their proof); Back and Home turn it round mid-flight; closing is it backwards.
+  - [ ] O11d. `rp-today`'s loop, the emulator's model (`xtask/src/emu/today.rs`), `motion-cost`
+    pricing each frame, the size budgets (the image has about 29 KB of its area left).
+  - [ ] O11e. On the X51v: 60 fps in the log's opening lines, the 106% enlargement's picture on
+    text, the scene under the plane; then Calendar's Month and Week on the same parts (R514).
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 
