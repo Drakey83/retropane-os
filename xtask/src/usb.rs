@@ -848,6 +848,13 @@ fn parse(output: &str) -> Outcome {
 /// ends (crate::devlock; a test keeps this the only way).
 pub(crate) fn powershell(script: &str) -> Result<std::process::Output, String> {
     crate::devlock::ensure_held()?;
+    powershell_beside(script)
+}
+
+/// [`powershell`] without taking the device's lock: for `home`, which runs
+/// beside the load that holds it (it waited for that lock all run, the
+/// first try 2026-12-05) and only asks the relay or the OS's own port.
+fn powershell_beside(script: &str) -> Result<std::process::Output, String> {
     let mut cmd = Command::new("powershell");
     let encoded = encode_command(script);
     // Windows takes a command line of 32,767 characters at most; the dock
@@ -2594,7 +2601,7 @@ try {{
     "SENT $p"
 }} catch {{ "HELD $($_.Exception.Message)" }}"#
     );
-    if String::from_utf8_lossy(&powershell(&loader_up)?.stdout).contains("LOADER") {
+    if String::from_utf8_lossy(&powershell_beside(&loader_up)?.stdout).contains("LOADER") {
         eprintln!("    the loader is already up");
         return Ok(());
     }
@@ -2603,7 +2610,7 @@ try {{
     let mut last_direct: Option<std::time::Instant> = None;
     while start.elapsed().as_secs() < 30 {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        if String::from_utf8_lossy(&powershell(&loader_up)?.stdout).contains("LOADER") {
+        if String::from_utf8_lossy(&powershell_beside(&loader_up)?.stdout).contains("LOADER") {
             let _ = std::fs::remove_file(&req);
             eprintln!(
                 "    RetroPane went back to the loader in {} s",
@@ -2617,7 +2624,7 @@ try {{
             && last_direct.is_none_or(|t| t.elapsed().as_secs() >= 4)
         {
             last_direct = Some(std::time::Instant::now());
-            let out = powershell(&direct)?;
+            let out = powershell_beside(&direct)?;
             eprintln!(
                 "    no relay took it: {}",
                 String::from_utf8_lossy(&out.stdout).trim()
