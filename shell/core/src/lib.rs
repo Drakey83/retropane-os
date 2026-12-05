@@ -22,6 +22,7 @@
 //! the same forecast.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod align;
@@ -1153,6 +1154,11 @@ pub struct Shell {
     /// The carousel (SPB-3e), while the swipe lifts it, it is open, or it
     /// swoops into a card.
     carousel: Option<carousel::Carousel>,
+    /// The carousel's stage drawn under it since it opened.
+    carousel_staged: bool,
+    /// The carousel's softkey a stroke went down on (Home for Today, Enter
+    /// for Open): pressed when the stroke lifts on it.
+    carousel_soft: Option<Key>,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -1450,6 +1456,8 @@ macro_rules! shell_start {
             gesture: Gesture::None,
             today_stroke: None,
             carousel: None,
+            carousel_staged: false,
+            carousel_soft: None,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -1608,6 +1616,21 @@ impl Shell {
         }
     }
 
+    /// The ring page shown now (0 ..= 6, `rp_app::system::RING_PAGES`), if
+    /// the pages program is open: its picture is kept as its carousel face
+    /// when it is left (SPB-3e step 1).
+    #[must_use]
+    pub fn ring_page_shown(&self) -> Option<u8> {
+        if self.screen != Screen::Program || self.opening_app() {
+            return None;
+        }
+        let t = self.title();
+        rp_app::system::RING_PAGES
+            .iter()
+            .position(|&n| n == t)
+            .map(|i| i as u8)
+    }
+
     /// The carousel to draw over Today's page area, if it is up (SPB-3e).
     #[must_use]
     pub fn carousel_view(&self) -> Option<carousel::View> {
@@ -1617,6 +1640,8 @@ impl Shell {
     /// Closes the carousel where it is: Today again, drawn whole.
     fn close_carousel(&mut self) {
         if self.carousel.take().is_some() {
+            self.carousel_staged = false;
+            self.carousel_soft = None;
             self.dirty(Rect::new(0, 0, W, H));
         }
     }
@@ -1625,7 +1650,20 @@ impl Shell {
     fn carousel_out(&mut self, o: carousel::Out) -> Action {
         match o {
             carousel::Out::Still => Action::Nothing,
-            carousel::Out::Moved => Action::Redraw,
+            carousel::Out::Moved => {
+                // The first frame of it draws the stage under the ring and
+                // the softkeys it answers to (Today, Open).
+                if !self.carousel_staged {
+                    self.carousel_staged = true;
+                    self.dirty(Rect::new(
+                        0,
+                        rp_ring::TOP as u16,
+                        W,
+                        H - rp_ring::TOP as u16,
+                    ));
+                }
+                Action::Redraw
+            }
             carousel::Out::Today => {
                 self.close_carousel();
                 Action::Redraw
@@ -3003,6 +3041,10 @@ impl Shell {
             return k;
         }
         match self.screen {
+            // The carousel's own (D-pad and stylus everywhere): Today
+            // swoops back as Home does, Open into the card in the glow as
+            // Enter does; Today's would be dead under it.
+            Screen::Today if self.carousel_staged => ("Today", "Open"),
             Screen::Today => ("Calendar", "Edit"),
             // T4: Refresh, and Menu (the settings list); the header's
             // control goes back.
@@ -4081,6 +4123,32 @@ impl Shell {
         // key it doesn't take (the program buttons) closes it and goes on.
         if let Some(c) = self.carousel.as_mut() {
             let now = self.now;
+            // Its softkeys by stylus: a stroke down on one presses it as it
+            // lifts there (Windows Mobile's softkeys act on the lift).
+            let soft = |x, y| {
+                if !self.carousel_staged {
+                    None
+                } else if SOFT_LEFT.contains_point(x, y) {
+                    Some(Key::Home)
+                } else if SOFT_RIGHT.contains_point(x, y) {
+                    Some(Key::Enter)
+                } else {
+                    None
+                }
+            };
+            match e {
+                Input::PenDown { x, y } if soft(x, y).is_some() => {
+                    self.carousel_soft = soft(x, y);
+                    return Action::Nothing;
+                }
+                Input::PenMove { .. } if self.carousel_soft.is_some() => return Action::Nothing,
+                Input::PenUp { x, y } if self.carousel_soft.is_some() => {
+                    let k = self.carousel_soft.take().filter(|&k| soft(x, y) == Some(k));
+                    let out = k.and_then(|k| c.key(k, now));
+                    return out.map_or(Action::Nothing, |o| self.carousel_out(o));
+                }
+                _ => {}
+            }
             let out = match e {
                 Input::PenDown { x, y } => Some(c.pen_down(x, y, now)),
                 Input::PenMove { x, y } => Some(c.pen_move(x, y, now)),
@@ -4243,7 +4311,7 @@ impl Shell {
                         self.set_pressed(None);
                         self.gesture = Gesture::None;
                         self.carousel = Some(carousel::Carousel::lift(x0, dx, self.now));
-                        return Action::Redraw;
+                        return self.carousel_out(carousel::Out::Moved);
                     }
                 }
                 self.pen_move(x, y);
@@ -4316,6 +4384,22 @@ impl Shell {
                 Action::Nothing
             }
             Input::Key(k) => {
+                // Modern's Today: the D-pad past the last target on the
+                // right opens the carousel on Games, past the left on
+                // System (the swipe's two ways, D-pad and stylus
+                // everywhere).
+                if let Some(f) = self.focus
+                    && matches!(k, Key::Left | Key::Right)
+                    && self.screen == Screen::Today
+                    && !self.has_desk()
+                    && !self.menu_open
+                    && self.programs
+                    && self.neighbour(f, k).is_none()
+                {
+                    self.set_focus(None);
+                    self.carousel = Some(carousel::Carousel::by_key(k == Key::Right, self.now));
+                    return self.carousel_out(carousel::Out::Moved);
+                }
                 let next = match self.focus {
                     None => Some(if self.menu_open {
                         Target::Menu(0)
@@ -4448,6 +4532,15 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.program_content(f);
+        // The carousel over Today: its stage under the 3D area (the area is
+        // whole 16-row tiles, 560 of the window's 564 rows: the last four
+        // are 2D's, in the stage's colour; the scene draws the rest).
+        if self.carousel.is_some() && self.screen == Screen::Today {
+            f.push(Cmd::Fill {
+                r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
+                color: rp_ring::STAGE,
+            });
+        }
         // A desktop program's home, its colours its own as a program's.
         {
             let start = f.len();

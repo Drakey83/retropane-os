@@ -42,15 +42,7 @@ use rp_app::{
 };
 
 /// The pages, in the ring's order after Today.
-pub const PAGES: [&str; 7] = [
-    "Games",
-    "Applications",
-    "Music",
-    "Videos",
-    "Pictures",
-    "Agenda",
-    "System",
-];
+pub const PAGES: [&str; 7] = rp_app::system::RING_PAGES;
 /// Page numbers.
 pub const GAMES: u8 = 0;
 /// Applications.

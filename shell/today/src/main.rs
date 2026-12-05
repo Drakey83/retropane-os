@@ -383,6 +383,349 @@ mod image {
         key
     }
 
+    /// A half picture's rows held: 288 (the halved render of 576 rows: 36
+    /// tiles; the ring reads its first 282).
+    const FACE_ROWS: u16 = 288;
+    /// The page picture a face is halved from: 576 rows (36 tiles) at the
+    /// 512 stride, the window's 564 copied in.
+    const PAGE_ROWS: u16 = 576;
+    /// The carousel's 2700G memory: eight faces, one page picture while a
+    /// face is made, the glow, eight plain cards.
+    const RING_QUOTA: u32 =
+        8 * 512 * FACE_ROWS as u32 + 1024 * PAGE_ROWS as u32 + 2 * 64 * 64 * 2 + 8 * 128 + 4096;
+    /// The 3D area: whole 16-row tiles from the window's top (560 of its
+    /// 564 rows; the shell draws the stage under it).
+    const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
+
+    /// The carousel drawn by the 3D core (SPB-3d, SPB-3e): its client, the
+    /// cards' faces (half pictures, kept as each page is left), the plain
+    /// cards for pages never shown, the floor's glow, the scene's state.
+    struct Ring {
+        c: ClientId,
+        faces: [Option<Handle>; rp_ring::PAGES],
+        plain: [Option<Handle>; rp_ring::PAGES],
+        glow: Option<Handle>,
+        /// The focus glow round the card in focus (`rp_ring::halo`).
+        halo: Option<Handle>,
+        open: bool,
+        /// The scene refused this opening: logged once, the 2D stage
+        /// shown until the carousel closes (never tried every pass).
+        refused: bool,
+        drawn: Option<rp_shell::carousel::View>,
+        /// The ring page on screen as last seen (its face taken as it goes).
+        shown: Option<u8>,
+        /// Its frames since it opened (R502, CR5 on the OS): how many, the
+        /// time between them summed and the longest (ticks), the last's.
+        frames: u32,
+        gaps: u32,
+        worst: u32,
+        last: Option<u32>,
+    }
+
+    impl Ring {
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn new(gfx: &mut Graphics<'static, Mmio, Vram>) -> Option<Self> {
+            let c = gfx.client(RING_QUOTA)?;
+            let mut glow = [0u16; 64 * 64];
+            for (k, t) in glow.iter_mut().enumerate() {
+                *t = rp_ring::glow_over_stage((k % 64) as u32, (k / 64) as u32);
+            }
+            let glow = gfx
+                .upload_texture(
+                    c,
+                    rp_ring::GLOW_CODE,
+                    rp_mbx3d_render::format::RGB565,
+                    &glow,
+                )
+                .ok();
+            let mut halo = [0u16; 64 * 64];
+            for (k, t) in halo.iter_mut().enumerate() {
+                *t = rp_ring::halo_texel((k % 64) as u32, (k / 64) as u32);
+            }
+            let halo = gfx
+                .upload_texture(
+                    c,
+                    rp_ring::HALO_CODE,
+                    rp_mbx3d_render::format::ARGB4444,
+                    &halo,
+                )
+                .ok();
+            let mut plain = [None; rp_ring::PAGES];
+            for (i, p) in plain.iter_mut().enumerate() {
+                *p = gfx
+                    .upload_texture(
+                        c,
+                        0,
+                        rp_mbx3d_render::format::RGB565,
+                        &[rp_ring::PAGE_COLOURS[i]; 64],
+                    )
+                    .ok();
+            }
+            Some(Self {
+                c,
+                faces: [None; rp_ring::PAGES],
+                plain,
+                glow,
+                halo,
+                open: false,
+                refused: false,
+                drawn: None,
+                shown: None,
+                frames: 0,
+                gaps: 0,
+                worst: 0,
+                last: None,
+            })
+        }
+
+        /// Card `card`'s face made from the screen shown now (`Shot::Shown`)
+        /// or the kept one: its window's rows copied into a page picture,
+        /// halved by the 3D core into the card's face, the page picture
+        /// given back. Logged; `false` if anything refused.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn take_face(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            card: usize,
+            from: rp_graphics::Shot,
+            clock: &mut impl Clock,
+        ) -> bool {
+            let t0 = rt::ticks();
+            let face = match self.faces[card] {
+                Some(h) => Some(h),
+                None => gfx
+                    .picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
+                    .ok(),
+            };
+            self.faces[card] = face;
+            let Some(face) = face else {
+                let _ = writeln!(RunLog, "carousel: card {card}'s face: no room");
+                return false;
+            };
+            let Ok(page) = gfx.picture_texture(self.c, rp_ring::CODE, rp_ring::TALLER, PAGE_ROWS)
+            else {
+                let _ = writeln!(RunLog, "carousel: card {card}'s face: no room for the page");
+                return false;
+            };
+            let r = gfx
+                .copy_rows_into(
+                    self.c,
+                    page,
+                    from,
+                    rp_ring::TOP as u16,
+                    rp_ring::PAGE_H as u16,
+                )
+                .and_then(|()| gfx.halve_into(self.c, page, face, (480, PAGE_ROWS), clock));
+            let _ = gfx.free(self.c, page);
+            let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            match r {
+                Ok(()) => {
+                    let _ = writeln!(RunLog, "carousel: card {card}'s face taken in {us} us");
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: card {card}'s face refused ({e:?}) in {us} us"
+                    );
+                }
+            }
+            if r.is_err() {
+                // A face half made is never shown: the plain card instead.
+                if let Some(h) = self.faces[card].take() {
+                    let _ = gfx.free(self.c, h);
+                }
+            }
+            r.is_ok()
+        }
+
+        /// The carousel's state on this pass: the scene opened (Today's face
+        /// taken first) or closed, and the ring's quads set when the view
+        /// changed. Returns whether a frame is due for it.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn step(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            view: Option<rp_shell::carousel::View>,
+            clock: &mut impl Clock,
+        ) -> bool {
+            let Some(v) = view else {
+                self.refused = false;
+                if self.open {
+                    // Refused while the core still renders the last frame
+                    // (Busy): kept open and closed on a later pass (the loop
+                    // passes while it is busy). Marked closed only once the
+                    // service has closed it: a scene left live refuses every
+                    // face and opening after it (emu-happy, 2026-12-05).
+                    if gfx.close_scene(self.c) == Err(rp_graphics::Error::Busy) {
+                        return false;
+                    }
+                    let us = |t: u32| t / 13 * 4;
+                    let n = self.frames.saturating_sub(1).max(1);
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: closed, {} frames, {} us apart on average, the longest {} us",
+                        self.frames,
+                        us(self.gaps) / n,
+                        us(self.worst)
+                    );
+                    (self.open, self.drawn) = (false, None);
+                    (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
+                }
+                return false;
+            };
+            if gfx.busy() {
+                return self.drawn != Some(v);
+            }
+            if self.refused {
+                return false;
+            }
+            if !self.open {
+                // Today is on the screen as the swipe starts: its face.
+                self.take_face(gfx, 0, rp_graphics::Shot::Shown, clock);
+                let (x, y, w, h) = RING_AREA;
+                match gfx.open_scene(self.c, x, y, w, h) {
+                    Ok(()) => {
+                        let _ = gfx.set_background(self.c, Some(rp_ring::STAGE));
+                        self.open = true;
+                        let faces = self.faces.iter().filter(|f| f.is_some()).count();
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: opened, {faces} of {} cards with their faces",
+                            rp_ring::PAGES
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(RunLog, "carousel: the scene refused ({e:?})");
+                        self.refused = true;
+                        return false;
+                    }
+                }
+            }
+            if self.drawn == Some(v) {
+                return false;
+            }
+            // Tags for the ring's textures (its `at`): the card for a page
+            // or its half, the glow; mapped to this client's handles.
+            let tag = |k: u32| {
+                rp_mbx3d_render::Texture::rows_at(
+                    k,
+                    rp_ring::CODE,
+                    rp_ring::TALLER,
+                    rp_mbx3d_render::format::RGB565,
+                )
+            };
+            let full: [rp_mbx3d_render::Texture; rp_ring::PAGES] =
+                core::array::from_fn(|k| tag(k as u32));
+            let half: [rp_mbx3d_render::Texture; rp_ring::PAGES] =
+                core::array::from_fn(|k| tag((rp_ring::PAGES + k) as u32));
+            let glow_tag = tag(2 * rp_ring::PAGES as u32);
+            let cam = v.cam();
+            let draws = rp_ring::scene(&cam, v.spin, &full, Some(&half), glow_tag);
+            let top = rp_ring::TOP as i32 * rp_mbx3d_render::SUB;
+            for (slot, d) in draws.iter().enumerate() {
+                let q = d.and_then(|d| {
+                    let rp_mbx3d_render::Paint::Projected {
+                        tex,
+                        uv,
+                        tints,
+                        rhw,
+                    } = d.paint
+                    else {
+                        return None;
+                    };
+                    let k = tex.at as usize;
+                    let h = if k == 2 * rp_ring::PAGES {
+                        self.glow
+                    } else {
+                        let card = k % rp_ring::PAGES;
+                        self.faces[card].or(self.plain[card])
+                    }?;
+                    Some(rp_graphics::Quad {
+                        corners: d.corners.map(|p| rp_mbx3d_render::Point {
+                            x: p.x,
+                            y: p.y - top,
+                        }),
+                        fill: rp_graphics::Fill::Projected {
+                            tex: h,
+                            uv,
+                            tints,
+                            rhw,
+                        },
+                        blend: d.blend,
+                        depth: d.depth,
+                        alpha: d.alpha,
+                    })
+                });
+                let _ = gfx.set(self.c, slot, q.as_ref());
+            }
+            // The card in focus in our blue glow, after the ring (in the
+            // overview; not while swooping in).
+            let halo = (v.swoop.is_none() && v.pull > 0.5)
+                .then_some(())
+                .and(self.halo)
+                .and_then(|h| {
+                    let d = rp_ring::halo(&cam, v.spin, v.focus, glow_tag)?;
+                    let rp_mbx3d_render::Paint::Projected { uv, tints, rhw, .. } = d.paint else {
+                        return None;
+                    };
+                    Some(rp_graphics::Quad {
+                        corners: d.corners.map(|p| rp_mbx3d_render::Point {
+                            x: p.x,
+                            y: p.y - top,
+                        }),
+                        fill: rp_graphics::Fill::Projected {
+                            tex: h,
+                            uv,
+                            tints,
+                            rhw,
+                        },
+                        blend: d.blend,
+                        depth: d.depth,
+                        alpha: d.alpha,
+                    })
+                });
+            let _ = gfx.set(self.c, rp_ring::SLOTS, halo.as_ref());
+            self.drawn = Some(v);
+            // A frame while it moves: the time since the last one (a pause
+            // at rest, over 100 ms, isn't a frame's time).
+            let t = rt::ticks();
+            if let Some(l) = self.last.replace(t) {
+                let gap = t.wrapping_sub(l);
+                if gap < 100_000 / 4 * 13 {
+                    self.gaps = self.gaps.wrapping_add(gap);
+                    self.worst = self.worst.max(gap);
+                    self.frames += 1;
+                }
+            } else {
+                self.frames = 1;
+            }
+            true
+        }
+
+        /// A ring page left (`shown` before, not now): its face taken from
+        /// the screen still showing it.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn watch(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            now: Option<u8>,
+            clock: &mut impl Clock,
+        ) {
+            if let Some(p) = self.shown
+                && now != self.shown
+                && !self.open
+                && !gfx.busy()
+            {
+                self.take_face(gfx, usize::from(p) + 1, rp_graphics::Shot::Shown, clock);
+            }
+            self.shown = now;
+        }
+    }
+
     /// Page `tab` drawn once by the CPU, band by band, into its layer in
     /// SDRAM (straight alpha) and out as ARGB4444 with the shipped dither
     /// (V3), then written into a new picture of the pages' client: the
@@ -2737,6 +3080,8 @@ mod image {
         let Some(rc) = gfx.client(RADAR_QUOTA) else {
             crash(format_args!("no graphics client for the radar"))
         };
+        // The carousel (SPB-3e): its own client, its faces and the scene.
+        let mut ring3d = if pc.is_some() { Ring::new(gfx) } else { None };
         let Some(cpu_layer) = Layer::new(layer_px, W as u32, PIC_ROWS as u32, W) else {
             crash(format_args!("page layer"))
         };
@@ -5939,7 +6284,14 @@ mod image {
                     }
                 }
             }
-            if (commit.is_some() || shell.needs_frame() && !revealing)
+            // The carousel: a ring page's face taken as it is left (the
+            // screen still shows it), the scene opened, set or closed.
+            let mut ring_due = false;
+            if let Some(r) = ring3d.as_mut() {
+                r.watch(gfx, shell.ring_page_shown(), &mut gclock);
+                ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
+            }
+            if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
                 && !gfx.busy()
                 && !gfx.aside_held()
             {

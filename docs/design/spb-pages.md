@@ -542,6 +542,27 @@ ms): R495 holds the two leads.
        (`Place::Page`), Today's card goes back to Today; Home leaves.
     4. The dock's carousel key and the D-pad: the overview (K3/K4), a drag
        spins it, a tap swoops in (K5).
+    **Built 2026-12-05 (not yet on the X51v):** `rp-ring` (the bench's
+    geometry, shared) with its motion (the one spring, the flick's fit,
+    the hit test) and the focus glow (`halo`, our selection blue round the
+    card in focus, 1.2 times it, clear over it); the shell's carousel
+    (steps 2 and 3: the lift following the stylus, open or fall back, the
+    drag, the D-pad, the tap, Enter, Home, a program button closing it;
+    the D-pad past Today's last target opens it as the swipe does, Right
+    on Games, Left on System: D-pad and stylus everywhere);
+    the service's faces (SPB-3d: `picture_texture`, `copy_rows_into`,
+    `halve_into` by `0x644`, `Fill::Projected`; the compose yields the 3D
+    core to them); the Today image's ring (Today's face taken as the swipe
+    starts, each ring page's as it is left, the plain card in its colour
+    before that; the scene over the window's 560 tile rows, the shell's
+    stage under the last four; a frame-time line as it closes, R502).
+    In the overview the softkeys are the carousel's own, **Today** (back,
+    as Home) and **Open** (into the card in the glow, as Enter), pressed
+    by a tap that lifts on them: Today's Calendar and Edit would be dead
+    under the ring (Claude's call, the owner's delegation 2026-11-30).
+    The scene is marked closed only once the service has closed it (a
+    close refused as Busy had left it live and refused every face after
+    it: emu-happy, 2026-12-05). Step 4's dock key waits for the dock (SPB-3c2's look, the owner's).
     Each step: its host test against the 3D core's model, emu-happy's ring
     walk by the swipe, then the X51v's frame times (CR5).
     **Rule 0 for the build (the owner, 2026-12-05: "rule 0 the plan"),

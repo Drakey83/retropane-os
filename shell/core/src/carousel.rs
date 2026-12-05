@@ -79,6 +79,8 @@ pub struct View {
 impl View {
     /// Its camera.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn cam(&self) -> Cam {
         let lifted = rp_ring::between(&rp_ring::level(0.0), &rp_ring::overview(), self.pull);
         match self.swoop {
@@ -119,6 +121,30 @@ impl Carousel {
         c
     }
 
+    /// Opened by the D-pad (the key past Today's last target on that side,
+    /// as a swipe that way): the ring lifts into the overview by itself,
+    /// turning toward Games (`toward_games`) or System.
+    #[must_use]
+    pub fn by_key(toward_games: bool, now: u32) -> Self {
+        let dir = if toward_games { 1.0 } else { -1.0 };
+        Self {
+            phase: Phase::Open,
+            pull: Spring {
+                x: 0.0,
+                v: 0.0,
+                target: 1.0,
+            },
+            spin: Spring {
+                x: 0.0,
+                v: 0.0,
+                target: dir,
+            },
+            press: None,
+            flick: Flick::default(),
+            last: now,
+        }
+    }
+
     /// The swipe moved to `x`.
     fn follow(&mut self, x: i32, now: u32) {
         let Phase::Lifting { x0, dir } = self.phase else {
@@ -157,6 +183,8 @@ impl Carousel {
     }
 
     /// Time on to `now`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn tick(&mut self, now: u32) -> Out {
         let dt = now.wrapping_sub(self.last);
         self.last = now;
@@ -205,6 +233,8 @@ impl Carousel {
     }
 
     /// The pen moved to `(x, y)`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn pen_move(&mut self, x: u16, y: u16, now: u32) -> Out {
         if matches!(self.phase, Phase::Lifting { .. }) {
             self.follow(i32::from(x), now);
@@ -229,6 +259,8 @@ impl Carousel {
     }
 
     /// The pen lifted at `(x, y)`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn pen_up(&mut self, x: u16, y: u16, now: u32) -> Out {
         self.last = now;
         if let Phase::Lifting { dir, .. } = self.phase {
@@ -282,6 +314,8 @@ impl Carousel {
 
     /// A key: Left and Right move the glow a card, Enter swoops into it,
     /// Home swoops back into Today. `None` for a key it doesn't take.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn key(&mut self, k: crate::Key, now: u32) -> Option<Out> {
         if self.phase != Phase::Open || self.press.is_some() {
             return Some(Out::Still);
@@ -411,6 +445,18 @@ mod tests {
         let (end, o) = run(&mut c, t, t + 1000);
         assert_eq!(o, Out::Page(2));
         assert!(end - t >= SWOOP_MS && end - t < SWOOP_MS + 32);
+    }
+
+    #[test]
+    fn the_d_pad_opens_it_lifting_by_itself() {
+        let mut c = Carousel::by_key(true, 0);
+        assert!(c.moving());
+        run(&mut c, 0, 600);
+        let v = c.view(600);
+        assert_eq!((v.pull, v.focus), (1.0, 1));
+        let mut c = Carousel::by_key(false, 0);
+        run(&mut c, 0, 600);
+        assert_eq!(c.view(600).focus, 7);
     }
 
     #[test]

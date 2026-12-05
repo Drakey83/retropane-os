@@ -16,6 +16,8 @@ use super::{Cam, PAGES, PH, PW, add, cos, dot, mul, norm, sin, sub};
 /// `e^-y` for `y >= 0` (no `libm` in the image): `2^-(y log2 e)`, its
 /// whole part an exponent, its fraction the series to degree 8 (within 1e-5 of the textbook).
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn exp_neg(y: f32) -> f32 {
     if y <= 0.0 {
         return 1.0;
@@ -68,6 +70,8 @@ impl Spring {
     }
 
     /// `dt_ms` on: x(t) = target + (e0 + (v0 + w e0) t) e^-wt.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn step(&mut self, dt_ms: u32) {
         let t = dt_ms.min(1000) as f32 / 1000.0;
         let e0 = self.x - self.target;
@@ -140,6 +144,8 @@ impl Flick {
     /// least-squares line through the samples of the last [`FLICK_MS`]
     /// (0 with fewer than two, or a pen held still past the window).
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     pub fn speed(&self, now_ms: u32) -> f32 {
         let (mut n, mut st, mut sx, mut stt, mut stx) = (0.0f32, 0.0, 0.0, 0.0, 0.0);
         for k in 0..self.n {
@@ -171,6 +177,8 @@ pub type Card = ([(f32, f32); 4], f32, bool);
 /// bottom left), its depth and whether it faces the camera, with the ring
 /// turned `spin` (as [`super::scene`] places it); `None` behind the camera.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn card(cam: &Cam, spin: f32, i: usize) -> Option<Card> {
     let th = (i as f32 - spin) * 2.0 * core::f32::consts::PI / PAGES as f32;
     let (s, c) = (sin(th), cos(th));
@@ -193,6 +201,8 @@ pub fn card(cam: &Cam, spin: f32, i: usize) -> Option<Card> {
 
 /// The nearest card facing the camera under `(x, y)`, if any.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn card_at(cam: &Cam, spin: f32, x: f32, y: f32) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for i in 0..PAGES {
@@ -218,6 +228,8 @@ pub fn card_at(cam: &Cam, spin: f32, x: f32, y: f32) -> Option<usize> {
 /// turn of the ring near rest: a drag of this many pixels turns it a card,
 /// so the card under the stylus follows it.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn px_per_page(cam: &Cam) -> f32 {
     let mid = |spin: f32| {
         card(cam, spin, 0).map_or(0.0, |(q, _, _)| (q[0].0 + q[1].0 + q[2].0 + q[3].0) / 4.0)
@@ -340,5 +352,26 @@ mod tests {
         let lv = px_per_page(&level(0.0));
         assert!(lv > 300.0, "{lv}");
         assert_eq!(card_at(&level(0.0), 0.0, 10.0, 50.0), Some(0));
+    }
+
+    #[test]
+    fn the_focus_glow_frames_its_card_and_is_clear_over_it() {
+        let cam = overview();
+        let h = crate::halo(&cam, 0.0, 0, crate::tests_tex()).expect("the front card's glow");
+        let (q, _, _) = card(&cam, 0.0, 0).unwrap();
+        // Wider than the card on both sides.
+        let x = |p: rp_mbx3d_render::Point| p.x as f32 / rp_mbx3d_render::SUB as f32;
+        assert!(x(h.corners[0]) < q[0].0 && x(h.corners[1]) > q[1].0);
+        // Clear in the middle, blue and opaque-ish at the card's edge,
+        // nothing at the quad's rim.
+        assert_eq!(crate::halo_texel(32, 32) >> 12, 0);
+        assert!(crate::halo_texel(0, 32) >> 12 <= 2);
+        assert!(
+            crate::halo_texel(4, 32) >> 12 >= 8,
+            "{:x}",
+            crate::halo_texel(4, 32)
+        );
+        // A card facing away has none.
+        assert!(crate::halo(&cam, 0.0, 4, crate::tests_tex()).is_none());
     }
 }

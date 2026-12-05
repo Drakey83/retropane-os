@@ -1271,6 +1271,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.held(to) < stride * u32::from(h / 2) || u32::from(w / 2) > dst.side() {
             return Err(Error::BadHandle);
         }
+        if self.job == Job::None {
+            self.compose_yield();
+        }
         if self.open().is_some() || self.job != Job::None {
             return Err(Error::Busy);
         }
@@ -1358,6 +1361,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         // A scene's frames copy into the shown screen: no fade under it.
         self.fade_frame(false);
+        if self.job == Job::None {
+            self.compose_yield();
+        }
         if self.open().is_some() || self.job != Job::None {
             return Err(Error::Busy);
         }
@@ -1524,7 +1530,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         tints,
                         rhw,
                     } => Paint::Projected {
-                        tex: self.texture(c, tex)?,
+                        // Seen in perspective: always filtered.
+                        tex: self.texture(c, tex)?.with_linear(true),
                         uv,
                         tints,
                         rhw,

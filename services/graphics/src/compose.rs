@@ -620,6 +620,28 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
     }
 
+    /// The compose's scene closed if it holds the 3D core: it is only a
+    /// speed-up, so a client's own scene (the carousel's) or a one-off
+    /// render (a face halved) comes first. Its area goes back to 2D, the
+    /// next frame drawn whole. `true` if it was open.
+    pub(crate) fn compose_yield(&mut self) -> bool {
+        let Some(t) = self.three_d.as_deref_mut() else {
+            return false;
+        };
+        let Some(c) = t.compose.client else {
+            return false;
+        };
+        let Some(s) = t.scene.as_mut().filter(|s| s.live && s.owner == c.0) else {
+            return false;
+        };
+        let freed = s.r.release_in_place(&mut self.pool);
+        debug_assert!(freed, "the scene's regions not in the pool");
+        s.live = false;
+        t.compose.last = None;
+        self.two_d.invalidate_all();
+        true
+    }
+
     /// Ends the compose for this frame: the scene closed (its area back to
     /// 2D, the frame told to draw it if a held render owed it pixels), and
     /// with no list at all the ring and backdrop given back.

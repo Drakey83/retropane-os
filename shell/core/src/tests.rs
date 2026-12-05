@@ -6606,6 +6606,59 @@ fn a_swipe_across_today_opens_the_carousel_and_enter_opens_the_glowing_card() {
 }
 
 #[test]
+fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
+    // No dead control under the ring (D-pad and stylus everywhere): Open
+    // swoops into the card in the glow as Enter does, Today back as Home.
+    for (x, opens) in [(SOFT_RIGHT.x + 40, true), (SOFT_LEFT.x + 40, false)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        assert_eq!(s.softkeys(), ("Calendar", "Edit"));
+        s.input(Input::PenDown { x: 400, y: 300 });
+        for k in 1..=20 {
+            t += 10;
+            s.tick(t);
+            s.input(Input::PenMove {
+                x: 400 - 10 * k,
+                y: 302,
+            });
+        }
+        s.input(Input::PenUp { x: 200, y: 302 });
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        assert_eq!(s.carousel_view().expect("open").focus, 1);
+        assert_eq!(s.softkeys(), ("Today", "Open"));
+        // A stroke down on the key and off it presses nothing.
+        let y = SOFT_LEFT.y + 20;
+        s.input(Input::PenDown { x, y });
+        s.input(Input::PenUp { x: 240, y: 300 });
+        assert_eq!(s.carousel_view().expect("still open").pull, 1.0);
+        // Down and up on it: pressed.
+        s.input(Input::PenDown { x, y });
+        assert_eq!(s.input(Input::PenUp { x, y }), Action::Redraw);
+        let mut opened = None;
+        for _ in 0..40 {
+            t += 16;
+            if let a @ Action::OpenProgram(_) = s.tick(t) {
+                opened = Some(a);
+            }
+        }
+        assert!(s.carousel_view().is_none());
+        if opens {
+            assert_eq!(opened, Some(Action::OpenProgram(rp_app::system::PAGES)));
+            assert_eq!(s.take_intent(), rp_app::INTENT_PAGE);
+        } else {
+            assert_eq!(opened, None);
+            assert_eq!(s.screen(), Screen::Today);
+            assert_eq!(s.softkeys(), ("Calendar", "Edit"));
+        }
+    }
+}
+
+#[test]
 fn home_in_the_carousel_swoops_back_into_today_and_a_program_button_still_works() {
     let mut s = shell(true);
     s.use_programs(true);
@@ -6630,4 +6683,37 @@ fn home_in_the_carousel_swoops_back_into_today_and_a_program_button_still_works(
     s.input(Input::PenUp { x: 150, y: 300 });
     assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
     assert!(s.carousel_view().is_none());
+}
+
+#[test]
+fn the_d_pad_past_todays_last_target_opens_the_carousel_both_ways() {
+    // D-pad and stylus everywhere (the owner, 2026-12-03): the swipe's
+    // carousel by the keys too, Right toward Games, Left toward System.
+    for (k, focus) in [(Key::Right, 1usize), (Key::Left, 7)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        let mut opened = false;
+        for _ in 0..40 {
+            s.input(Input::Key(k));
+            if s.carousel_view().is_some() {
+                opened = true;
+                break;
+            }
+        }
+        assert!(opened, "{k:?} never left Today's targets");
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        let v = s.carousel_view().unwrap();
+        assert_eq!((v.pull, v.focus), (1.0, focus), "{k:?}");
+        s.input(Input::Key(Key::Home));
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        assert!(s.carousel_view().is_none());
+    }
 }

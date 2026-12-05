@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 //! The carousel's ring (R491, docs/design/spb-pages.md "Rule 0 for the
 //! carousel on the X51v" and "Rule 0 for the build"), shared by run CR1-CR4
@@ -69,6 +70,11 @@ pub const HALF_BELOW_PX: f32 = 288.0;
 pub const GLOW_CODE: u8 = 3;
 /// Quads a frame: the glow, eight reflections, eight pages.
 pub const SLOTS: usize = 2 * PAGES + 1;
+/// Each card's own colour (RGB565): its plain face before its page has
+/// been shown, and run CR1's test cards.
+pub const PAGE_COLOURS: [u16; PAGES] = [
+    0x3A9F, 0x2D7C, 0x7B5F, 0x5D2A, 0xC2AB, 0x4C9E, 0x2B92, 0x8A3F,
+];
 /// The stage: near black (the owner's pick, 2026-12-04).
 pub const STAGE: u32 = 0xFF04_060A;
 
@@ -84,6 +90,8 @@ const REFLECT: f32 = 0.55;
 /// Square root by Newton's method from a bit-trick start (exact enough
 /// for corners, and the same on both sides).
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn sqrt(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
@@ -97,6 +105,8 @@ pub fn sqrt(x: f32) -> f32 {
 
 /// Sine by range reduction to [-pi, pi] and the odd series to x^13.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn sin(x: f32) -> f32 {
     let mut x = x % (2.0 * PI);
     if x > PI {
@@ -215,6 +225,8 @@ pub fn swoop(a: &Cam, b: &Cam, s: f32) -> Cam {
 /// The camera `s` of the way from `a` to `b` (0 to 1, not eased: a
 /// gesture or a spring drives it).
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn between(a: &Cam, b: &Cam, s: f32) -> Cam {
     let eye = add(a.eye, mul(sub(b.eye, a.eye), s));
     let ta = add(a.eye, mul(a.f, 3.0));
@@ -231,9 +243,7 @@ pub fn between(a: &Cam, b: &Cam, s: f32) -> Cam {
 /// that shimmers if minified badly) in the page's own colour.
 #[must_use]
 pub fn texel(page: usize, x: u32, y: u32) -> u16 {
-    const BODY: [u16; PAGES] = [
-        0x3A9F, 0x2D7C, 0x7B5F, 0x5D2A, 0xC2AB, 0x4C9E, 0x2B92, 0x8A3F,
-    ];
+    const BODY: [u16; PAGES] = PAGE_COLOURS;
     if x >= PAGE_W || y >= PAGE_H {
         return 0;
     }
@@ -301,6 +311,69 @@ pub fn glow(x: u32, y: u32) -> u16 {
     (a << 12 | 0x3 << 8 | 0x7 << 4 | 0xD) as u16
 }
 
+/// The focus glow's texture: 64 x 64 (size code 3), ARGB4444.
+pub const HALO_CODE: u8 = 3;
+/// The focus glow's quad: this many times the card's size, in its plane.
+const HALO_SCALE: f32 = 1.2;
+
+/// The focus glow's texel `(x, y)`, ARGB4444: clear over the card (the
+/// middle `1 / HALO_SCALE` of the quad), our selection blue fading out
+/// from its edge (the Aero look's glow, not a flat frame).
+#[must_use]
+pub fn halo_texel(x: u32, y: u32) -> u16 {
+    let edge = 0.5 / HALO_SCALE;
+    let at = |c: u32| ((c as f32 + 0.5) / 64.0 - 0.5).abs();
+    let out = (at(x) - edge).max(at(y) - edge).max(0.0);
+    let k = 1.0 - out / (0.5 - edge);
+    let a = if at(x) <= edge && at(y) <= edge {
+        0
+    } else {
+        (15.0 * k * k) as u32
+    };
+    (a << 12 | 0x6 << 8 | 0xB << 4 | 0xF) as u16
+}
+
+/// The glow round card `i` (the card in focus) seen by `cam`, the ring
+/// turned `spin`: a quad [`HALO_SCALE`] times the card in its plane, `tex`
+/// [`halo_texel`]'s, blended; drawn after the ring's quads. `None` when the
+/// card faces away or is behind the camera.
+#[must_use]
+pub fn halo(cam: &Cam, spin: f32, i: usize, tex: Texture) -> Option<Draw> {
+    let th = (i as f32 - spin) * 2.0 * PI / PAGES as f32;
+    let (s, c) = (sin(th), cos(th));
+    let mid = [APOTHEM * s, 0.0, APOTHEM * c];
+    if dot([s, 0.0, c], norm(sub(cam.eye, mid))) <= 0.05 {
+        return None;
+    }
+    let u = mul([c, 0.0, -s], PW / 2.0 * HALO_SCALE);
+    let up = [0.0, PH / 2.0 * HALO_SCALE, 0.0];
+    let corners = [
+        add(sub(mid, u), up),
+        add(add(mid, u), up),
+        sub(add(mid, u), up),
+        sub(sub(mid, u), up),
+    ];
+    let p = corners.map(|q| cam.project(q));
+    if p.iter().any(|q| q.2 <= 0.05) {
+        return None;
+    }
+    Some(
+        Draw {
+            corners: p.map(point),
+            paint: Paint::Projected {
+                tex,
+                uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+                tints: [0xFFFF_FFFF; 4],
+                rhw: projected_rhw(p.map(|q| q.2)),
+            },
+            blend: None,
+            depth: None,
+            alpha: None,
+        }
+        .over(),
+    )
+}
+
 /// A corner on the screen, clamped far off (the core draws corners 6
 /// million pixels away right: R289).
 fn point((x, y, _): (f32, f32, f32)) -> Point {
@@ -320,6 +393,8 @@ fn grey(shade: f32, alpha: u32) -> u32 {
 /// drawn narrower than [`HALF_BELOW_PX`] takes its own), `glow_tex` the
 /// floor's.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
 pub fn scene(
     cam: &Cam,
     spin: f32,
@@ -441,4 +516,10 @@ pub fn scene(
         out[1 + PAGES + k] = quad(corners, tex, uv, tints);
     }
     out
+}
+
+/// A texture for the host tests.
+#[cfg(test)]
+pub(crate) fn tests_tex() -> Texture {
+    Texture::rows_at(0, CODE, TALLER, rp_mbx3d_render::format::RGB565)
 }

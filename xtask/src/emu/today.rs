@@ -134,7 +134,7 @@ pub(crate) fn today_screens(
                 within
             ));
         }
-        window_backdrop(&mut gpu, &mem, wall, &shell, &frame, &mut window);
+        window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -159,7 +159,6 @@ pub(crate) fn today_screens(
 pub(crate) fn window_backdrop(
     gpu: &mut rp_mbx_render::Mbx2dRenderer<rp_mbx_render::model::Bus, rp_mbx_render::model::Mem>,
     mem: &rp_mbx_render::model::Shared,
-    wall: &[u8],
     shell: &rp_shell::Shell,
     frame: &rp_draw::Frame,
     painted: &mut Option<(u32, bool)>,
@@ -282,7 +281,7 @@ pub(crate) fn today_page_on_planes(
     }
     let mut frame = Frame::new();
     shell.frame(&mut frame);
-    window_backdrop(&mut gpu, &mem, wall, &shell, &frame, &mut None);
+    window_backdrop(&mut gpu, &mem, &shell, &frame, &mut None);
     gpu.draw(&frame);
     while !gpu.poll() {}
     let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);

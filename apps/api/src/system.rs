@@ -86,6 +86,18 @@ pub const APPS: [&str; 7] = [
 /// [`APPS`]' index of the ring's pages program.
 pub const PAGES: u8 = 6;
 
+/// The ring's pages after Today, in its order (the pages program's titles;
+/// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).
+pub const RING_PAGES: [&str; 7] = [
+    "Games",
+    "Applications",
+    "Music",
+    "Videos",
+    "Pictures",
+    "Agenda",
+    "System",
+];
+
 /// [`APPS`]' index of `name`, if it is an app program.
 #[must_use]
 pub fn app(name: &[u8]) -> Option<u8> {

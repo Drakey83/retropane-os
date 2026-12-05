@@ -9,9 +9,11 @@
 //! by the run log's own line and its screen kept
 //! (`target/emulator/apps-happy-*.ppm`):
 //!
-//! 0. The ring's pages beside Today (spb-pages.md SPB-7f): a swipe left
-//!    to Games, the right softkey through all seven to Today, a swipe
-//!    right to System, the D-pad past its left side to Agenda, Start >
+//! 0. The ring's pages beside Today (spb-pages.md SPB-7f, SPB-3e): a swipe
+//!    left opens the carousel on Games (`carousel: opened`), Enter opens
+//!    it, the right softkey through all seven to Today (each page's face
+//!    taken as it is left), a swipe right opens the carousel on System
+//!    with all eight faces, Enter, the D-pad past its left side to Agenda, Start >
 //!    Programs to Applications and its Notes tile (`program: Pages read
 //!    in`, `program: <page>: on <page>`).
 //! 1. Modern's home at rest; the six apps opened from Start one by one
@@ -255,8 +257,10 @@ fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
 const SOFT_RIGHT: rp_draw::Rect = rp_draw::Rect::new(320, rp_today::H as u16 - 40, 160, 40);
 
 /// The ring's seven pages beside Today, as the owner walks them: a swipe
-/// left on Today to Games, the right softkey through every page to
-/// System and on to Today, a swipe right on Today to System, the D-pad
+/// left on Today opens the carousel on Games, Enter opens it, the right
+/// softkey through every page to System and on to Today (each page's face
+/// taken as it is left), a swipe right opens the carousel on System with
+/// all eight faces, Enter opens it, the D-pad
 /// past System's left side to Agenda, then Start > Programs to
 /// Applications and its Notes tile; each turn waited for by the
 /// program's own line (`program: <page>: on <page>`).
@@ -268,9 +272,21 @@ fn ring(
     use rp_app_home::{APPLICATIONS, PAGES, Pages};
     let count = |log: &str, s: &str| log.matches(s).count();
     let opened = |log: &str| count(log, "program: Pages read in");
+    let carousels = |log: &str| count(log, "carousel: opened");
     let n0 = opened(&seen.borrow());
+    // The swipe opens the carousel with Games in the glow (the owner,
+    // 2026-12-05), Today's face taken; Enter swoops into Games.
+    let c0 = carousels(&seen.borrow());
     hands.play(qmp, &swipe(470, 400, 140))?;
-    *seen.borrow_mut() = until(hands, 60, "the pages from a swipe", &|l| opened(l) > n0)?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe", &|l| {
+        carousels(l) > c0
+    })?;
+    if !seen.borrow().contains("carousel: card 0's face taken") {
+        return Err("happy: the carousel opened without Today's face".into());
+    }
+    at_rest(hands, "happy-carousel-games")?;
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
+    *seen.borrow_mut() = until(hands, 60, "Games from the carousel", &|l| opened(l) > n0)?;
     at_rest(hands, "happy-ring-games")?;
     for page in &PAGES[1..] {
         let line = format!(": on {page}");
@@ -282,9 +298,23 @@ fn ring(
     // Past System: Today.
     hands.play(qmp, &tap(SOFT_RIGHT))?;
     at_rest(hands, "happy-ring-today")?;
+    // Every page left has left its face: the carousel again, right to
+    // left this time, all eight cards with theirs and System in the glow.
     let n1 = opened(&seen.borrow());
+    let c1 = carousels(&seen.borrow());
     hands.play(qmp, &swipe(470, 140, 400))?;
-    *seen.borrow_mut() = until(hands, 60, "System from a swipe right", &|l| opened(l) > n1)?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe right", &|l| {
+        carousels(l) > c1
+    })?;
+    if !seen
+        .borrow()
+        .contains("carousel: opened, 8 of 8 cards with their faces")
+    {
+        return Err("happy: the carousel's second opening lacks a page's face".into());
+    }
+    at_rest(hands, "happy-carousel-system")?;
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
+    *seen.borrow_mut() = until(hands, 60, "System from the carousel", &|l| opened(l) > n1)?;
     at_rest(hands, "happy-ring-system-again")?;
     // The D-pad: the first press puts the glow on System's first key, the
     // next finds nothing left of it and turns to Agenda.
@@ -520,7 +550,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         eprintln!("    {}", l.trim());
     }
     eprintln!(
-        "    happy OK: the OS from the card with no PC; the ring's seven pages by swipe, softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
 }

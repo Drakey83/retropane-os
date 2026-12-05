@@ -769,8 +769,22 @@ pub const BUDGETS: &[Budget] = &[
         // glass, every kept picture made again when a frost starts or is
         // whole); 1,177,704 B measured. 1152 KiB the same day: Vista's
         // streaks lit into the frost (SPB-7c, their 833-byte table made
-        // offline); 1,178,632 B measured.
-        max_load: 1155 * 1024,
+        // offline); 1,178,632 B measured. 1155 KiB on 2026-12-05 (Claude's
+        // call): the glass corners' frost under their curve (the owner's
+        // kit); 1,182,552 B measured. 1186 KiB the same day (Claude's call,
+        // the owner's delegation 2026-11-30; his "you havent started the
+        // carousel yet?!"): the carousel (SPB-3e): `rp-ring`'s geometry
+        // and motion (~11 KB), the image's faces and scene (~7 KB), the
+        // shell's carousel state (~4 KB), the f32 helpers it links (2.4 KB,
+        // quality audit C108), each built for size and out of line;
+        // 1,213,848 B measured. 1189 KiB with the focus glow (its quad and
+        // 64 x 64 texture made at start) and the carousel's frame-time line
+        // (R502); 1,216,560 B measured. 1190 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30): the carousel's close
+        // kept until the service has closed the scene (a close refused as
+        // Busy had left it live, refusing every face after it: emu-happy);
+        // 1,217,544 B measured (8 B over).
+        max_load: 1190 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -899,10 +913,12 @@ pub const BUDGETS: &[Budget] = &[
     // two new fields in the service's tables).
     // Then load 200 -> 201 KiB (2026-12-04, test image): the 2D renderer's
     // frost rows and its clear under Aero glass (SPB-7b); 204,804 B
-    // measured, 4 B over.
+    // measured, 4 B over. 202 KiB on 2026-12-05 (test image): the
+    // service's `Fill::Projected` (the carousel's perspective quads, SPB-3d)
+    // in its quad path; 206,304 B measured.
     Budget {
         image: "rp-scene",
-        max_load: 201 * 1024,
+        max_load: 202 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
@@ -1631,10 +1647,16 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
 /// tens to over a hundred cycles; hot code uses fixed point, and floats
 /// the 3D core consumes are built from integers or folded at compile
 /// time). Empty: no image needs one (checked 2026-10-15).
-const FLOAT_ALLOWED: &[(&str, &str)] = &[(
-    "rp-port-runner",
-    "times the compiler's generic float routines against ours with `-rpfloat` (R282): the generic ones are what it measures",
-)];
+const FLOAT_ALLOWED: &[(&str, &str)] = &[
+    (
+        "rp-port-runner",
+        "times the compiler's generic float routines against ours with `-rpfloat` (R282): the generic ones are what it measures",
+    ),
+    (
+        "rp-today",
+        "the carousel's ring (rp-ring, SPB-3e) is the f32 geometry runs CR1-CR4 timed on the X51v, bit for bit with the 3D core's model: a few hundred float operations a frame while it moves (~0.2 ms), none at rest; its fixed-point form is quality audit C108",
+    ),
+];
 
 /// Whether `name` is a software floating-point helper (EABI or
 /// compiler-rt names) or float formatting (`core::fmt` printing an `f32`

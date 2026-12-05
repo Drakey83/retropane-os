@@ -3093,6 +3093,36 @@ mod moving {
         );
     }
 
+    /// The compose is a speed-up: with its scene open (an app's list just
+    /// composed), a client's own scene (the carousel's, SPB-3e) and a
+    /// face's halving take the 3D core from it, its area drawn by 2D next.
+    #[test]
+    fn a_clients_scene_and_a_halving_take_the_3d_core_from_the_compose() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list(0, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        assert!(r.g.open().is_some(), "the compose holds its scene");
+        let c = r.g.client(2 << 20).unwrap();
+        let full = r.g.picture_texture(c, 6, 1, 576).unwrap();
+        let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+        assert_eq!(
+            r.g.halve_into(c, full, half, (480, 576), &mut r.clock),
+            Ok(())
+        );
+        let mut f = list(13, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert!(r.g.open().is_some(), "composed again");
+        r.g.open_scene(c, 0, 36, 480, 560).unwrap();
+        assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
+        // The compose stays off while the client's scene is open.
+        let mut f = list(26, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
+        r.g.close_scene(c).unwrap();
+    }
+
     #[test]
     fn a_moving_list_composed_by_the_3d_core_is_the_references_and_the_2d_paths() {
         let back = backdrop();
