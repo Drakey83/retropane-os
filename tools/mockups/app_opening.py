@@ -221,50 +221,80 @@ def cal_now(t):
     return framed(body_quad(mb, wb, l, tp, r, b))
 
 
-def cal_part(t):
-    """A: the month parts at the chosen week: the rows above slide up and
-    away, the rows below slide down and away, the week's own row glides to
-    the top and becomes the week's header; the hours are there under them."""
+# The backdrop alone (`RP_AURORA_DUMP=<dir> cargo test -p rp-app
+# dump_for_the_eye`, its aurora-calendar-dark.ppm saved as a PNG beside the
+# stills), so a view's own marks can be lifted off it and moved.
+bk = Image.open(ROOT + '/target/ui-preview/aurora-calendar-dark.png').convert('RGB').crop(BODY)
+
+
+def ink(pic):
+    """The marks `pic` puts on the backdrop, as a mask."""
+    d = np.abs(np.asarray(pic).astype(int) - np.asarray(bk).astype(int)).max(axis=2)
+    return Image.fromarray(np.clip((d - 6) * 12, 0, 255).astype('uint8'))
+
+
+M_INK, W_INK = ink(mb), ink(wb)
+
+
+def lay(out, pic, mask, box, at, k=1.0):
+    """`pic`'s marks inside `box`, put at `at`, at strength `k`."""
+    if k <= 0:
+        return
+    m = mask.crop(box)
+    if k < 1:
+        m = Image.eval(m, lambda v: int(v * k))
+    out.paste(pic.crop(box), (int(round(at[0])), int(round(at[1]))), m)
+
+
+# The chosen week's seven dates: where each stands in the month, and where
+# its number stands in the week's header.
+M_X = [47 + 64 * i for i in range(7)]
+W_X = [70, 178, 283, 323, 363, 404, 443]
+# A day's bar in the month that becomes its block in the week: colour,
+# the bar (l, t, r, b), the block.
+MORPH = [
+    ((247, 150, 112), (152, 84, 198, 88), (266, 54, 300, 110)),
+    ((95, 200, 240), (216, 89, 262, 93), (306, 113, 340, 140)),
+    ((178, 222, 106), (344, 82, 390, 86), (386, 374, 420, 429)),
+]
+
+
+def ramp(p, a, b):
+    return max(0.0, min(1.0, (p - a) / (b - a)))
+
+
+def cal_unfold(t, back=False):
+    """The week's row itself becomes the week: its dates glide to the
+    header, each day's bar grows into its block, the rows below drop away
+    under it and the hours come in where they were. Drawn from parts, not
+    a picture stretched: every frame is sharp."""
     p = spring(t)
-    out = wb.copy()
-    k = max(0.0, 1.0 - p / 0.85)
-    row = mb.crop((0, ROW[1], BW, ROW[3]))
-    y = int(round(lerp(ROW[1], 6, p)))
-    out.paste(Image.blend(out.crop((0, y, BW, y + row.height)), row, k), (0, y))
-    up = int(round(ROW[1] * p))
-    if ROW[1] - up > 0:
-        out.paste(mb.crop((0, up, BW, ROW[1])), (0, 0))
-    down = int(round(lerp(ROW[3], BH, p)))
-    if down < BH:
-        out.paste(mb.crop((0, ROW[3], BW, ROW[3] + BH - down)), (0, down))
+    q = ramp(p, 0.0, 0.6)  # the moving parts arrive before the hours are in
+    out = Image.blend(bk, wb, ramp(p, 0.55, 1.0))
+    # The rows below the week (and the day's list) drop away, fading.
+    lay(out, mb, M_INK, (0, 106, BW, BH), (0, 106 + p * (BH - 106) * 0.8), 1.0 - ramp(p, 0.3, 0.9))
+    # The month's name and weekday letters lift away.
+    lay(out, mb, M_INK, (0, 0, BW, 56), (0, -24 * p), 1.0 - ramp(p, 0.0, 0.5))
+    # The chosen day's glass and the week's own bars fade where they stand.
+    lay(out, mb, M_INK, (0, 82, BW, 106), (0, lerp(82, 60, p)), 1.0 - ramp(p, 0.0, 0.45))
+    # The dates glide from their cells to the week's header.
+    for mx, wx in zip(M_X, W_X):
+        box = (mx - 24, 58, mx + 24, 82)
+        lay(out, mb, M_INK, box, (lerp(mx, wx, q) - 24, lerp(58, 25, q)), 1.0 - ramp(p, 0.6, 0.85))
+    # Each bar grows into its block.
+    d = ImageDraw.Draw(out)
+    k = 1.0 - ramp(p, 0.7, 0.95)
+    if k > 0:
+        for col, bar, blk in MORPH:
+            r = [lerp(a, b, q) for a, b in zip(bar, blk)]
+            under = out.crop((int(r[0]), int(r[1]), int(r[2]) + 1, int(r[3]) + 1))
+            out.paste(Image.blend(under, Image.new('RGB', under.size, col), k), (int(r[0]), int(r[1])))
     return framed(out)
 
 
-def cal_stretch(t):
-    """B: the week's row stretches down to fill the page, pushing the other
-    rows off the top and bottom, and its days turn into the week's columns."""
-    p = spring(t)
-    full = BH / (ROW[3] - ROW[1])
-    sc = math.exp(p * math.log(full))
-    rc = (ROW[1] + ROW[3]) / 2
-    c = lerp(rc, BH / 2, p)
-    top = c - rc * sc
-    grown = body_quad(Image.new('RGB', (BW, BH)), mb, 0, top, BW, top + BH * sc)
-    return framed(Image.blend(grown, wb, max(0.0, min(1.0, (p - 0.25) / 0.6))))
-
-
-def cal_grow(t):
-    """C: the week view grows out of the whole week's row (today's idea,
-    without the wait, on the spring, the month dimming behind)."""
-    p = spring(t)
-    l, tp, r, b = (lerp(s, d, p) for s, d in zip((0, ROW[1], BW, ROW[3]), (0, 0, BW, BH)))
-    return framed(body_quad(dim(mb, 1.0 - 0.5 * p), wb, l, tp, r, b, alpha=min(1.0, 0.35 + p)))
-
-
 CAL = [
-    ('A', "Part: the month opens at that week; its row rises to become the week's header", cal_part),
-    ('B', "Stretch: the week's row stretches to fill the page and turns into the week", cal_stretch),
-    ('C', "Grow: the week grows out of its whole row (today's idea, no wait, on the spring)", cal_grow),
+    ('1', "Unfold: the week's row becomes the week (dates glide to the header, bars grow into blocks)",
+     cal_unfold),
 ]
 
 
@@ -276,7 +306,7 @@ def cal_sheet():
     sh = 60 + len(rows) * (head + fh + 26 + pad)
     s = Image.new('RGB', (sw, sh), (24, 26, 30))
     d = ImageDraw.Draw(s)
-    d.text((pad, 14), 'Calendar, Month to Week from the place of the week itself (Week to Month: the same backwards, into its row)',
+    d.text((pad, 14), 'Calendar, Month to Week: the row itself becomes the week (Week to Month: the same backwards)',
            font=font(24), fill=(240, 240, 240))
     y = 60
     for tag, name, fn, times in rows:
@@ -287,8 +317,8 @@ def cal_sheet():
             s.paste(fn(t).resize((fw, fh), Image.LANCZOS), (x, y))
             d.text((x + 2, y + fh + 2), f'{t} ms', font=font(16), fill=(190, 190, 190))
         y += fh + 26 + pad
-    s.save(OUT + 'calendar-week-place.jpg', quality=90)
-    s.resize((sw // 2, sh // 2), Image.LANCZOS).save(OUT + 'calendar-week-place-half.jpg', quality=88)
+    s.save(OUT + 'calendar-unfold.jpg', quality=90)
+    s.resize((sw // 2, sh // 2), Image.LANCZOS).save(OUT + 'calendar-unfold-half.jpg', quality=88)
 
 
 if len(sys.argv) > 2 and sys.argv[2] == 'opening':
@@ -298,7 +328,7 @@ if len(sys.argv) > 2 and sys.argv[2] == 'opening':
     print('ok')
 if len(sys.argv) > 2 and sys.argv[2] == 'calendar':
     cal_sheet()
-    _name = 'calendar-week-place'
+    _name = 'calendar-unfold'
     gif(_name + '.gif', [fn for _, _, fn in CAL])
     gif(_name + '-slow.gif', [fn for _, _, fn in CAL], slow=4)
     print('calendar ok')

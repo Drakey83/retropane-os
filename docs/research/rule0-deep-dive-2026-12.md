@@ -535,22 +535,40 @@ would overturn it; nothing better was found in this pass.
 1. **The app opening's look:** answered 2026-12-05: "4", Depth (the home
    screen sinks back and dims, the app comes forward), the same from
    anywhere. Section A holds how it is built.
-1b. **Calendar's Month to Week and back** (the owner, 2026-12-05: "not a
-   huge fan of the animation"; then, of four place-free looks: "none of
-   thoes animation make sense ... these should be location based
-   transition animations"). **His rule, recorded:** opening an app is one
-   motion from anywhere; moving between levels of the same content
-   (a month and one of its weeks) starts and ends at that content's own
-   place. The place-free drawings are removed. Three location-based
-   looks drawn beside today's in
-   `docs/design/mockups/app-opening/calendar-week-place.jpg` (and two
-   moving pictures): (A) Part, the month opens at that week: the rows
-   above slide up, the rows below slide down, the week's row rises to
-   become the week's header; (B) Stretch, the week's row stretches to
-   fill the page and turns into the week; (C) Grow, the week grows out
-   of its whole row (today's idea without its wait, on the spring).
-   Recommended: A (nothing is scaled, so every frame is sharp, and it is
-   plane and copy work the 2D engine does cheaply). R514.
+1b. **Calendar's Month to Week and back** (R514; the owner, 2026-12-05,
+   three times: "not a huge fan of the animation"; of four place-free
+   looks, "these should be location based transition animations"; of
+   three location-based drawings, "none of those look good either, did
+   you rule 0 this and research how others handled this"). **The honest
+   answer was no:** both sets were Claude's own ideas drawn before any
+   research, and all of them moved or faded two finished pictures. The
+   research, done after:
+
+   | Who | What moves between month and week | Source (read 2026-12-05) |
+   |---|---|---|
+   | Microsoft (Windows 8's calendar work) | "the week view may smoothly expand while the view of the other weeks in the month smoothly decrease in size"; appointments "progressively" show more as a day grows: the layout itself changes, step by step, under the finger | patent EP3008557A2, "Navigating a calendar" |
+   | Apple, iOS 18 | the month view pinches through three densities (bars, stacked bars, titles), down to a few weeks on screen: the rows grow and each day shows more | 9to5Mac 2025-02-10 and MacRumors 2024-06-18 (reports, not Apple's own page) |
+   | Apple, month to day | the view is "pulled into", the parts "slide vertically, almost as if one is pushing the other off-screen" | a developer's description, Apple Developer Forums thread 795666; no answer from Apple there |
+   | Google Calendar, SAP Fiori (Android) | the month grid collapses to the one week's strip, which stays as the header, by a drag on a handle | Android Authority 2025 (a report); SAP's design system, calendar, "expandable view" |
+
+   **What they share:** the chosen week is the same object before and
+   after. Its row stays, its days keep their numbers, the other weeks
+   leave, and what each day shows grows from a mark into the real thing.
+   Nobody stretches or cross-fades a picture.
+
+   **Ours, drawn from that** (`calendar-unfold.jpg` and two moving
+   pictures in `docs/design/mockups/app-opening/`): "Unfold". The week's
+   seven dates glide from their cells to the week's header; each day's
+   colored bar grows into that day's block at its hour; the rows below
+   drop away; the hour lines come in where they were. Drawn from parts
+   (numbers moved, rectangles resized), so every frame is sharp, and on
+   the X51v it is fills and small copies, the 2D engine's cheapest work.
+   Week to Month is the same backwards. Where it goes past the others:
+   Microsoft's and Apple's run under a finger on a GPU that lays the page
+   out again every frame; ours gives the same continuity from two layouts
+   the app already knows, with nothing laid out twice. **Not priced yet,
+   and drawn on the PC from the X51v renderer's stills and its backdrop,
+   not by the app.**
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).
