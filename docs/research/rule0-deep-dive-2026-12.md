@@ -25,10 +25,10 @@ gate line.
 |---|---|
 | Read in full, claims checked against code or measurements | `os-build.md`, `compositor.md`, `spb-pages.md`, `list-3d-compose.md`, `app-opening.md`, `principles.md`, `backlog.md`, the gate section of `ROADMAP.md`; the opening's code (`shell/core/src/lib.rs` `OpenStep`, `prog_window`); the app backdrop's painter (`apps/api/src/aurora.rs`), run and measured; `docs/hw/2700g.md` on the scaler, the harness table and the ring runs |
 | Read in part (headers, decisions, the rule 0 sections, searched for named topics) | `design/README.md`, `ui.md`, `interaction.md`, `design-language.md`, `perf-ratchet.md`, `display-calibration.md`, `game-mode*.md`, the two full-potential ledgers, `imitation-audit.md`, `quality-audit.md`, ADRs 0010, 0021, 0023, 0026, 0030, 0034, the Phase 6 list |
-| Scanned only (status line, counts of rule 0 / measured / vendor mentions) | the other ADRs, `ref-rp.md` (159 KB, Half-Life's own rule 0 table of 90+ rows), `apps-and-packs.md`, the six `*-rule0.md` app sheets, `weather-*.md`, `radar-maps.md`, the storage and audio ADRs |
+| Second pass, 2026-12-05 (section H): the rule 0 tables, status rows, open points and "what would overturn" read; three sheets in full | `calculator-rule0.md`, `tasks-rule0.md`, `notes-rule0.md` in full; `calendar-rule0.md`, `contacts-rule0.md`, `weather-rule0.md` by their build lists and targets; ADR-0032 (audio) by its votes, steps and as-built notes; the storage ADRs (0005, 0014, 0036, 0037) by their rules, status notes and open points; `ref-rp.md` by its budget, step table and kits 113-120; `apps-and-packs.md`, `display-calibration.md`, `radar-maps.md`, `weather-flows.md` by headings and every line marked estimate, unmeasured or from memory |
+| Still scanned only | the ADRs not named above; `ref-rp.md`'s rows between kits 40 and 112 (each has its vendor / ours / why column and a run number; none was re-derived) |
 
-A finding on a "scanned" area is a lead, marked so. The second pass those
-areas are owed is on the reminders list (R510).
+A finding on a "scanned" area is a lead, marked so.
 
 ## The short answer
 
@@ -54,10 +54,11 @@ a better design was already measurable from numbers the project holds.
 | 9 | `principles.md`'s survey table stopped at its first seven rows; the 2026-10-13 imitation audit's 15 open items were never recounted (section G) | housekeeping | the next session finds every rule 0 table in one place | docs only |
 | 10 | The backlog page predates the shell; the UI's optimizations live only in reminders (section G) | housekeeping | one ordered list again | docs only |
 
-Not a finding, said plainly: Half-Life at 20-27 fps against the owner's
-45 fps floor is the largest open performance gap in the project, and this
-audit did not re-derive it. `ref-rp.md` holds its own rule 0 table and
-plan; it was scanned, not audited (R510).
+Not a finding, said plainly: Half-Life at 24.5-27.7 fps in the fight and
+31-37 in the cascade (kit 120, runs 261-272) against the owner's 45 fps
+floor is the largest open performance gap in the project. The second
+pass (section H) read `ref-rp.md`'s budget and latest kits and found its
+method sound; it did not re-derive its numbers.
 
 ## A. The app opening (the owner's ask)
 
@@ -451,6 +452,24 @@ whether this is worth 50 ms or 500 (R507).
   reminders. **Claude's call:** they join the backlog's table in payoff
   order when the kit's results are in (R511).
 
+## H. The second pass (2026-12-05, R510)
+
+The areas the first pass only scanned. Verdict first: **no new imitation
+found.** These pages are the project's best rule 0 work after the
+hardware pages. What the pass found is of one class: **a measurement or a
+decision promised in a page and carried by no reminder**, so the rule
+"nothing parked is lost" had three holes. Each is on the list now.
+
+| Area | Verdict | What was found |
+|---|---|---|
+| The app sheets (Calculator, Tasks, Notes, Calendar, Contacts) | sound | every "borrow and beat" row is on the build list as built with its code, or blocked by the owner's own sign-off of 2026-11-15 (online sync, internal storage, mail); nothing left under "Later". Notes' group D names the textbook way and a measurement for each of its five parts (the 1 Euro filter swept over 168 pairs; a PNG of 5.6 KB against 100 KB raw). Its pen latency on the X51v is already R378 |
+| Weather's redo (`weather-rule0.md`) | sound, **one hole** | its targets table (RAM under 8 MB, a pack pick under 0.1 s, start to shown under 0.5 s, 30+ fps in touch) has a "Now" and a "Target" column and **no "Measured" column**: step 6 of its own order ("a device run with the targets table filled in from its log") never happened. P4 (snapshot start, R153) and the icons' start wait (R178) are open since 2026-11-01. Its "how others did it" is marked "from memory, not verified", the same class as section A's table was before today. New: R512 |
+| Audio (ADR-0032) | sound | a survey, five owner votes, hardware facts measured, S1 and S2 passed by the owner's ear on the X51v, 19 mutants killed. **Two holes:** the idle-power measurement that decides whether audio powers down between sounds ("carried forward" on 2026-10-19, `rp-wmpower`) and A7's speaker sweep and blind A/B (the owner voted B the same day) are on no reminder. S3 to S6 (volumes and routing, old programs' sound calls, recording, Bluetooth) are steps not yet started, not parked. New: R513 |
+| Storage (ADRs 0005, 0014, 0036, 0037) | sound | 0036 and 0037 state the specifications, what Windows does, and device proof (formats checked by Windows' own `chkdsk`); 0037's four "open points to measure" ride on R52's Windows 11 step. **One link to section E:** ADR-0005's rules 1 and 3 (code paged in on demand; one page cache for files and code) are the decided design, and an app read whole from the card at every opening is the bring-up stand-in for them, not a second design. R507 (programs kept compressed) should be read as a step toward rule 3, and is noted there |
+| Half-Life (`ref-rp.md`) | sound in method | 120 kits, each change with its vendor / ours / why row and a run on the X51v; a refuted idea is taken out and said so (the corner-code sort). The 45 fps budget's lines are being worked in order. The open causes are named with proof (R336: the soldiers' planning asks dozens of traces in one frame). Nothing to add without a run |
+| The display's calibration | sound | measured with a colorimeter; what the panel cannot do is stated from the measurement |
+| `apps-and-packs.md`, `radar-maps.md`, `weather-flows.md` | plans | every unmeasured figure is labelled an estimate where it stands; the ports are the owner's |
+
 ## What was audited and found sound
 
 Each of these states the vendors' way, a measurement on the X51v and what
@@ -495,7 +514,8 @@ would overturn it; nothing better was found in this pass.
 R503 the opening rebuilt; R504 the backdrop's fix; R505 the backdrop's
 solution; R506 the list on the planes; R507 programs kept compressed;
 R508 the sub-pixel pattern; R509 the sixth bit; R510 the second pass over
-the scanned areas; R511 the three housekeeping items.
+the scanned areas (done, section H); R511 the three housekeeping items;
+R512 Weather's targets read back; R513 audio's two carried measurements.
 
 Reminders that came due in this session: none were worked. It ran no
 device run and built no image; the `session` rows are the main session's
