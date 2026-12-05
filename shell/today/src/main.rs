@@ -430,9 +430,10 @@ mod image {
     const WARM_CAP_MS: u64 = 4000;
 
     /// The window's backdrop painted straight into the renderer's picture
-    /// `h` (and `frost`, its twin lit by the glass's streaks), two rows a
-    /// write (no 600 KB in RAM), with the engine idle; the renderer pointed
-    /// at them. Whether every write landed.
+    /// `h` (and `frost`, its twin lit by the glass's streaks), a row a
+    /// write (no 600 KB in RAM, and under the stack rule's 4 KiB: two
+    /// rows a write held 7 KB in this frame), with the engine idle; the
+    /// renderer pointed at them. Whether every write landed.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn paint_backdrop(
@@ -443,22 +444,19 @@ mod image {
         (tint, light): (u32, bool),
     ) -> bool {
         while matches!(gfx.poll(gclock), Step::Wait(_)) {}
-        let mut pair = [0u32; rp_app::aurora::W];
-        let mut lit = [0u32; rp_app::aurora::W];
+        let mut row_px = [0u32; rp_app::aurora::W / 2];
+        let mut lit = [0u32; rp_app::aurora::W / 2];
         let mut ok = true;
         rp_app::aurora::rows(tint, light, |y, row| {
-            let at = (y & 1) * (rp_app::aurora::W / 2);
-            for (i, (w, p)) in pair[at..].iter_mut().zip(row.chunks_exact(2)).enumerate() {
+            for (i, (w, p)) in row_px.iter_mut().zip(row.chunks_exact(2)).enumerate() {
                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
                 let s = |k: usize| u32::from(rp_draw::frost::streaked(p[k], 2 * i + k, y));
-                lit[at + i] = s(0) | s(1) << 16;
+                lit[i] = s(0) | s(1) << 16;
             }
-            if y & 1 == 1 {
-                let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
-                ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
-                if let Some(hf) = frost {
-                    ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
-                }
+            let off = (y * rp_app::aurora::W * 2) as u32;
+            ok &= gfx.write_picture(pc, h, off, &row_px).is_ok();
+            if let Some(hf) = frost {
+                ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
             }
         });
         ok &= gfx.floor_picture(pc, Some(h)).is_ok();

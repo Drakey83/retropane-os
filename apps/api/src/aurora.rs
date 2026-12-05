@@ -192,6 +192,10 @@ pub fn paint(out: &mut [u16], tint: Argb, light: bool) {
 /// [`paint`] a row at a time, top to bottom, each given to `emit` with its
 /// number: the X51v writes them straight into the renderer's picture and
 /// never holds the picture in RAM (600 KB).
+// Out of line: its rows and nodes in its own frame, not its caller's (the
+// stack rule: inlined into the X51v's backdrop paint they made one 5.2 KB
+// frame with the caller's rows).
+#[inline(never)]
 pub fn rows(tint: Argb, light: bool, mut emit: impl FnMut(usize, &[u16; W])) {
     // Two rows of nodes at a time: nothing kept but them.
     let mut row = [0u16; W];

@@ -259,20 +259,26 @@ impl<'a> CpuRenderer<'a> {
         if self.streak_floor {
             // The streaks are per pixel: row by row, each over its floor
             // pixel lit.
-            let mut row = [0; MAX_W];
+            // In runs of 64 columns, as the picture's (the stack rule:
+            // a whole row here made this frame 5.3 KB).
+            let mut run = [0; 64];
             for y in top..bottom {
                 let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
-                for (k, c) in row.iter_mut().take(w).enumerate() {
-                    let x = to.x + k as u32;
-                    *c = if x >= fr.x && x < fr.right() {
-                        let under = rp_draw::frost::lit(g.step(), x as usize, y as usize);
-                        layer::over(cols[k], under)
-                    } else {
-                        cols[k]
-                    };
+                for k0 in (0..w).step_by(64) {
+                    let n = (w - k0).min(64);
+                    for (i, c) in run.iter_mut().take(n).enumerate() {
+                        let k = k0 + i;
+                        let x = to.x + k as u32;
+                        *c = if x >= fr.x && x < fr.right() {
+                            let under = rp_draw::frost::lit(g.step(), x as usize, y as usize);
+                            layer::over(cols[k], under)
+                        } else {
+                            cols[k]
+                        };
+                    }
+                    self.layer
+                        .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
                 }
-                self.layer
-                    .fill_columns(Rect::new(to.x, y, to.w, 1), &row[..w]);
             }
             return;
         }
