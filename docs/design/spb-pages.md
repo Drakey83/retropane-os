@@ -543,6 +543,15 @@ ms): R495 holds the two leads.
        spins it, a tap swoops in (K5).
     Each step: its host test against the 3D core's model, emu-happy's ring
     walk by the swipe, then the X51v's frame times (CR5).
+    **Memory (rule 0, 2026-12-05):** SPB-3d's plan held eight full page
+    pictures (8 x 577 KB at the 512 stride, plus halves: 5.8 MB of the
+    pool's 7.75 MiB). With the swipe opening the overview, where a card is
+    under ~200 px across (`HALF_BELOW_PX` 288), the ring holds only the
+    half pictures (240 x 282 at a 256 stride, 144 KB each, 1.15 MB), made
+    by the 2D engine's scaled copy as each page is left; the swoop's
+    target alone gets its full picture (one 577 KB upload at the swoop's
+    start, or the live page in its last frames). Freed when the carousel
+    closes, so Half-Life's Game Mode and the apps see the pool as today.
 - [ ] SPB-5. The ring's new pages, each built after the owner's look:
   Applications (with SPB-4), Music, Videos, Pictures (the card's media,
   thumbnails cut once), Agenda (Calendar's and Tasks' stores), System.
