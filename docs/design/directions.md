@@ -1,0 +1,136 @@
+# The owner's directions, in one place
+
+The owner, 2026-12-04: "document all of these directions I have been giving
+you". This page lists every standing direction he has given, newest first in
+each group, with the date and where its detail lives. It is the index; the
+linked pages hold the designs. A direction is changed only by the owner. A
+new one goes here in the same commit as the work it starts.
+
+[README.md](README.md) "Owner decisions, by date" keeps the early design
+votes (2026-10-12 to 10-19); [docs/reminders.md](../reminders.md) keeps
+what is parked; ADRs keep the votes on architecture.
+
+## How to work
+
+- **Rule 0: iterate, don't imitate; be clever, modern and efficient**
+  (2026-10-25, repeated 2026-11-15 "always consider rule 0, for each
+  problem", and 2026-12-04 "make sure we are utilizing rule 0"). Every
+  design and every problem met mid-task: what Windows Mobile, Dell, Linux,
+  Android, iOS or the textbook do (a finding), the best today's tools allow,
+  and why ours beats them, written before building. CLAUDE.md rule 0;
+  enforced by `tools/remind/rules_gate.py`.
+- **Nothing is impossible or a limit without proof** (2026-10-23, divide 1):
+  every idea and every "did we do it wrong?" check first.
+- **One session; Claude decides the small things** (2026-11-30): technical,
+  test, tooling and order questions are Claude's, recorded as "Claude's
+  call (the owner's delegation 2026-11-30)". The owner is asked only about
+  **how things look** and **the game ports**, in one sheet. Never end a
+  turn asking whether to keep going (2026-11-23 "keep going").
+- **Do agreed fixes now** (2026-11-21): what he agrees to is built that
+  session and is in the next kit; all known fixes in one kit before a
+  manual test.
+- **Finish before he tests** (2026-11-15): nothing left open that the code
+  or the emulator can settle; every screen audited for dead controls.
+- **Prove the cause first** (2026-10-30): the symptom quantified in the
+  log and the code read before any fix; the evidence named.
+- **Fix the class, not the instance**: siblings audited, a guard test.
+- **Nothing parked is lost** (CLAUDE.md rule 4): docs/reminders.md, with a
+  trigger, in the same reply.
+- **No hour-long gates** (2026-11-13): targeted emulator checks for what
+  changed; the full suite in the background.
+- **Results are not decisions**: a test result is recorded with its
+  options; the owner decides what is his (look, ports).
+- **Plain results**: after every test, what it means first, the
+  comparison named; Half-Life tests end with the average fps beside the
+  last kit's (2026-11-17).
+
+## The device and its tests
+
+- **The device is an X51v** (with a replacement X50v bezel); he also has a
+  real X50v to port to later. Tune for every X51v, never his unit only.
+- **Proven on hardware**: nothing works until a run on the real X51v shows
+  it.
+- **Device runs**: plain steps in a final message, then wait for his
+  "ready"; "run it" means the loader is up. For Half-Life he lets Claude
+  run kits at will (2026-11-16) and, 2026-12-04, "keep working and test
+  whatever on your own, the loader is up".
+- **Tests at 5% volume** (2026-11-23, -27): every device test, played ones
+  too (`-rpvol 22`).
+- **Never retest passed steps** (2026-11-24); **fast tests** (hash first,
+  fewest renders); **logs on the card** as the run goes.
+- **The card is shared**: tests write only inside their own folder; card
+  copies verified by hash before a run.
+
+## The look
+
+- **SPB Mobile Shell's whole experience as the reference, our own take**
+  (2026-10-19): two desktops, **Modern** (the default, SPB's shape) and
+  **Classic** (Windows Mobile 5 at stylus scale), switchable; every app
+  has one design under either (2026-10-30). [ui.md](ui.md),
+  [classic-desktop.md](classic-desktop.md).
+- **Aero/XP glass, not Metro** (2026-11-14): glossy glass buttons, chips
+  and cards, the blue glow for selection; colour only as accents.
+  [design-language.md](design-language.md).
+- **Apps ship modern and designed** (2026-11-14): Rule 0's wins go into
+  version 1; one app frame (R469, 2026-12-03).
+- **Never trade away an agreed look** (2026-11-21): its cost is solved by
+  rule 0, never by changing the look.
+- **Mock-ups first, several, unasked, and buildable** (2026-10-30, -31):
+  drawn by the image's own renderer code (`cargo xtask ui-preview`),
+  nothing the X51v can't draw.
+- **D-pad and stylus everywhere** (2026-12-03): every screen by D-pad and
+  stylus (the finger too in Modern); anything taller than its window
+  scrolls 1:1 on the shared list.
+- **The weather screen is the default home** (2026-10-19); everything
+  customisable, themes included.
+- **The SPB 3D carousel** (2026-12-04): swiping left and right in Modern
+  turns its views on a 3D ring (ROADMAP O8, R491).
+- **SPB's pages and the Games page** (2026-12-04): "research how SPB pages
+  are laid out and its design language, and I want there to be a game page
+  started to store the game Icon for HL like how the mobile shell would
+  have. I also want you to start building out the looks and functionality
+  of both modern and classic view". [spb-pages.md](spb-pages.md), R493.
+- **US units by default, any country supported** (2026-10-30): °F, mph,
+  12-hour times; every feature works internationally.
+
+## The apps
+
+- **Every WM5 default app rebuilt and modernized** (2026-10-16), five at a
+  time. [core-apps-list.md](core-apps-list.md).
+- **Every app keeps all its WM counterpart's data, through ActiveSync and
+  later LegacySync** (2026-12-04): "make sure all of the apps that we are
+  building now work with and are compatible with all of the information
+  that would work with there WM counterparts, especially through
+  ActiveSync... and eventually LegacySync once we build it out".
+  [wm-compat.md](wm-compat.md), R492.
+- **Legacy programs never locked out**: security refuses only damaged or
+  dangerous programs, never old ones for lacking modern features.
+- **Turnkey sign-in** (2026-11-15): any user just signs in to Google or
+  mail; never per-user OAuth set-up or file editing.
+- **Security first**: an internet-connected device; security in every ADR
+  and parser ([../security.md](../security.md)).
+
+## The system
+
+- **Bare metal first** (2026-11-14, -15): the flash-installed OS is the
+  target; every app its own program; the base OS fits internal flash and
+  RAM, a card adds more.
+- **The OS's happy path from the card** (2026-12-04, ROADMAP O1-O7): the
+  card into the X51v, HaRET, the countdown, the OS, the apps, Classic, the
+  Half-Life icon, back. Worked on until it passes on the X51v.
+- **Memory first**: designed for 64 MB of RAM and non-XIP flash; no brute
+  force.
+
+## The game ports
+
+- **Half-Life in the OS as its showcase** (2026-11-15), started in **Game
+  Mode** (the OS frozen, the session returned), never a separate image;
+  **45 fps or more on average** (2026-11-16), 60 the aim; every trick that
+  doesn't change the look or the sound. [game-mode.md](game-mode.md),
+  [ref-rp.md](ref-rp.md).
+- **Every port 30 fps minimum, 60 the target**; draw everything (2026-11-16:
+  no mesh skipped; a missing feature draws plainly, never vanishes).
+- **Controls as DoomGLES** (2026-11-15): the D-pad under the left thumb,
+  touch fires.
+- **Game files in `Ports\<game>` at the card's root**; Valve's files and
+  art never in the repository.
