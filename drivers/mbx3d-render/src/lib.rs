@@ -388,7 +388,10 @@ pub fn projected_rhw(w: [f32; 4]) -> [u32; 4] {
 
 /// A textured paint's parts: texture, coordinates, a colour and a `1/w`
 /// per corner, and whether the colours differ (Gouraud).
-fn textured(p: &Paint) -> Option<(Texture, [(i32, i32); 4], [u32; 4], [f32; 4], bool)> {
+type Textured = (Texture, [(i32, i32); 4], [u32; 4], [f32; 4], bool);
+
+/// [`Textured`] from a paint, if it is textured.
+fn textured(p: &Paint) -> Option<Textured> {
     match *p {
         Paint::Texture { tex, uv, tint } => Some((tex, uv, [tint; 4], [1.0; 4], false)),
         Paint::Projected {

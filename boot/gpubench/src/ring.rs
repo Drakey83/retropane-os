@@ -40,6 +40,8 @@ pub const HALF_W: u32 = PAGE_W / 2;
 pub const HALF_H: u32 = PAGE_H / 2;
 pub const HALF_STRIDE: u32 = STRIDE / 2;
 pub const HALF_CODE: u8 = CODE - 1;
+// Read by the device's run only (`ring_run`).
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
 pub const HALF_BYTES: u32 = HALF_STRIDE * HALF_H * 2;
 /// A page drawn narrower than this (pixels across its top edge) takes its
 /// half-size picture: below 0.6 of the page's own width, a texel of the
@@ -217,14 +219,14 @@ pub fn texel(page: usize, x: u32, y: u32) -> u16 {
             0x18E3
         };
     }
-    if x % 40 == 0 || y % 40 == 0 {
+    if x.is_multiple_of(40) || y.is_multiple_of(40) {
         return 0xDEFB;
     }
     if (100..300).contains(&y) && x >= 40 && x < 40 + 40 * (page as u32 + 1) && (x - 40) % 40 < 30 {
         return 0xFFFF;
     }
     if (380..540).contains(&y) && (300..460).contains(&x) {
-        return if (x / 2 + y / 2) % 2 == 0 {
+        return if (x / 2 + y / 2).is_multiple_of(2) {
             0x0000
         } else {
             0xFFFF

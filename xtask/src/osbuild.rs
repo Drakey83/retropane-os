@@ -283,7 +283,16 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
         .next()
         .filter(char::is_ascii_alphabetic)
         .ok_or_else(|| format!("{}: not a drive", card.display()))?;
-    let out = std::process::Command::new("powershell")
+    // The PC's own card reader, never the Axim (no lock: devlock's test
+    // names this one call), and no window over the owner's work
+    // (2026-10-26).
+    let mut ps = std::process::Command::new("powershell");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        ps.creation_flags(crate::usb::CREATE_NO_WINDOW);
+    }
+    let out = ps
         .args([
             "-NoProfile",
             "-Command",

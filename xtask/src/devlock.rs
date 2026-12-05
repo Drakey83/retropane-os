@@ -530,6 +530,15 @@ mod tests {
                 let body = text.split("pub fn open(").nth(1).unwrap();
                 let lock = body.find("crate::devlock::ensure_held()?").unwrap();
                 assert!(lock < body.find("Command::new(\"powershell").unwrap());
+            } else if name == "osbuild.rs" {
+                // The staged card's cache written out on the PC's own
+                // reader (a drive letter, never a port): one host, hidden.
+                assert_eq!((spawns, ports), (1, 0), "osbuild.rs: one PowerShell host");
+                assert_eq!(text.matches("Write-VolumeCache -DriveLetter").count(), 1);
+                assert!(
+                    text.contains("creation_flags(crate::usb::CREATE_NO_WINDOW)"),
+                    "osbuild.rs must start PowerShell without a window"
+                );
             } else {
                 assert_eq!(
                     spawns + ports,
