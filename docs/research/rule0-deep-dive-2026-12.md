@@ -242,7 +242,7 @@ build.
 | 6 | Falling light | lit under the title, deep at the foot, nothing else | the grid painter |
 | 7 | Silk | slow folds of the one colour, like draped cloth | the grid painter |
 | 8 | Frosted grain | etched glass: a fine, even grain with no direction | a 64 x 64 grain tile over a gradient |
-| 9 | Smoke | two or three broad, slow wisps of the one colour (the owner: "9 is too busy, keep it simple") | a coarse noise grid, warped and spread smoothly |
+| 9 | Linen | woven cloth: fine threads across and down, each a little uneven (the owner, after Smoke: "do something with a texture to it for 9 more like 4 and 5") | a 64 x 64 thread tile over a gradient |
 | 10 | Ripples | smooth rings from beyond the lower right corner: one plain sine in brightness (the owner: "maybe smooth out the ripple and thatll work") | the grid painter |
 
 **The owner's rules for the set (2026-12-05), each style held to them:**
@@ -251,8 +251,8 @@ have dark and light obviously": Two tones is gone); no harsh edges
 (Dunes went; Ripples was redrawn smooth); and no five placings of one
 soft light ("6-10 are too similar"). The script prints each style's
 steepest step between neighbouring pixels: Solid 0, Falling light 0.2,
-Smoke 0.4, Ripples 0.6, Silk 0.8, Soft ribbons 1.1, The stage 1.5 of
-255; the three with a grain on purpose are Fine weave 16, Frosted
+Ripples 0.6, Silk 0.8, Soft ribbons 1.1, The stage 1.5 of 255; the four
+materials, grained on purpose, are Fine weave 16, Linen 17, Frosted
 grain 20 and Brushed metal 23.
 
 Brushed metal and Fine weave were kept from the first sheet because he

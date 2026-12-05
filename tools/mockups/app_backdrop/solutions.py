@@ -131,15 +131,23 @@ def silk(t):
     return aero(c * (1 + fold * 0.55)[..., None], 0.08)
 
 
-def smoke(t):
-    """Two or three broad, slow wisps rising: one layer of soft noise,
-    stretched upward and gently bent. Kept simple (the owner: "too busy")."""
+def linen(t):
+    """Woven cloth: fine threads across and down, each a little uneven, in
+    the one colour (a material, as Brushed metal and Fine weave are)."""
     tv = tintv(t)
-    wx = (noise_at(21, x / 300, y / 380) - 0.5) * 1.1
-    n = noise_at(8, x / 190 + wx, y / 620)
-    n = n * n * (3 - 2 * n)
-    c = fall(tv, 0.12, 0.06) + 4
-    return aero(c + (tv * 0.46 + 10 - c) * (n * 0.50)[..., None], 0.07)
+    rng = np.random.default_rng(12)
+
+    def threads(axis, run):
+        g = rng.normal(0, 1, (H, W))
+        k = np.ones(run) / run
+        g = np.apply_along_axis(lambda v: np.convolve(v, k, mode='same'), axis, g)
+        k2 = np.array([1, 2, 1.]) / 4
+        return np.apply_along_axis(lambda v: np.convolve(v, k2, mode='same'), 1 - axis, g)
+
+    weft = threads(1, 61) * 5.2      # threads running across
+    warp = threads(0, 61) * 5.2      # threads running down
+    c = aero(fall(tv, 0.30, 0.13) + 10, 0.12)
+    return c * (1 + (weft + warp) * 0.11)[..., None] + ((weft + warp) * 1.6)[..., None]
 
 
 def ripples(t):
@@ -154,7 +162,7 @@ def ripples(t):
 
 STYLES = [('Solid', solid), ('Soft ribbons', soft_ribbons), ('The stage', stage),
           ('Brushed metal', metal), ('Fine weave', weave), ('Falling light', falling_light),
-          ('Silk', silk), ('Frosted grain', frost), ('Smoke', smoke), ('Ripples', ripples)]
+          ('Silk', silk), ('Frosted grain', frost), ('Linen', linen), ('Ripples', ripples)]
 
 
 def to565(c):
