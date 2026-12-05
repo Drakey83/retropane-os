@@ -240,20 +240,20 @@ def thumb(t, style=soft_ribbons):
 
 s2 = Image.new('RGB', (8 * (tw + pad) + pad, 2 * (thh + 2 * lab + pad) + pad), BG)
 d2 = ImageDraw.Draw(s2)
-d2.text((pad, pad), '"A colour for each app" on: each app keeps its own (Soft ribbons shown)',
+d2.text((pad, pad), '"A color for each app" on: each app keeps its own (Soft ribbons shown)',
         fill=INK, font=font(20))
 for i, (n, t) in enumerate(APPS):
     xx = pad + i * (tw + pad)
     s2.paste(thumb(t), (xx, pad + lab))
     d2.text((xx, pad + lab + thh + 2), n, fill=INK, font=font(17))
 y2 = pad + thh + 2 * lab + pad
-d2.text((pad, y2), 'Off: one colour for every app, picked from these, any hue, or matched to the wallpaper',
+d2.text((pad, y2), 'Off: one color for every app, picked from these, any hue, or matched to the wallpaper',
         fill=INK, font=font(20))
 for i, (n, t) in enumerate(SWATCHES):
     xx = pad + i * (tw + pad)
     s2.paste(thumb(t), (xx, y2 + lab))
     d2.text((xx, y2 + lab + thh + 2), n, fill=INK, font=font(17))
-s2.save(d + '/app-backdrop-colour.jpg', quality=92, subsampling=0)
+s2.save(d + '/app-backdrop-color.jpg', quality=92, subsampling=0)
 
 # Sheet 3: Settings > App background (a sketch of the controls).
 st = to565(falling_light(th.theme(0xFF8E96A0))).convert('RGBA')
@@ -269,12 +269,12 @@ for i, (cx, cy) in enumerate(spots):
                          outline=(127, 208, 255, 255) if i == 0 else (255, 255, 255, 50),
                          width=3 if i == 0 else 1)
 card(d3, 362, 58)
-d3.text((28, 378), 'A colour for each app', fill=TEXT, font=font(20))
+d3.text((28, 378), 'A color for each app', fill=TEXT, font=font(20))
 d3.rounded_rectangle((W - 92, 376, W - 30, 406), 15, fill=(60, 66, 76, 255))
 d3.ellipse((W - 90, 378, W - 64, 404), fill=(214, 219, 226, 255))
 d3.text((W - 60, 381), 'Off', fill=DIM, font=font(14))
 card(d3, 430, 158)
-d3.text((28, 438), 'COLOUR', fill=DIM, font=font(14))
+d3.text((28, 438), 'COLOR', fill=DIM, font=font(14))
 d3.rounded_rectangle((28, 462, 226, 500), 10, fill=(40, 46, 56, 255),
                      outline=(127, 208, 255, 255), width=2)
 d3.text((44, 470), 'Match wallpaper', fill=TEXT, font=font(18))

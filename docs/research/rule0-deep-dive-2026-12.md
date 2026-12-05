@@ -255,7 +255,7 @@ did not strike them; both have fine straight grain, so by his own rule
 for the new ones they are the two to look at hardest.
 
 **The colour (Claude's proposal for how; the look is his):**
-`app-backdrop-colour.jpg` and `app-backdrop-settings.jpg`.
+`app-backdrop-color.jpg` and `app-backdrop-settings.jpg`.
 
 - **Theirs:** Vista's Window Color gave eight swatches and a mixer for
   hue, saturation and brightness, so a user could pick a colour that made
@@ -263,8 +263,8 @@ for the new ones they are the two to look at hardest.
   wallpaper and offers a handful of results, nothing free. Windows Mobile
   had fixed theme files.
 - **Ours:** one page, Settings > App background, three controls.
-  **Style:** the ten, as thumbnails. **A colour for each app:** a switch;
-  on is today's behaviour (each app its own tint). **Colour** (used when
+  **Style:** the ten, as thumbnails. **A color for each app:** a switch;
+  on is today's behaviour (each app its own tint). **Color** (used when
   the switch is off): *Match wallpaper* (the wallpaper's own leading hue,
   taken once when the wallpaper changes from the 60 x 80 sums the frost
   already makes, so it costs nothing), eight muted swatches, or any hue
@@ -275,6 +275,9 @@ for the new ones they are the two to look at hardest.
   Match wallpaper gives Material You's result with no work on the
   device. The choice is three bytes in the system's settings record
   (style, the switch, the hue), and a change repaints one backdrop.
+- **Its words** are American on the screen (the owner, 2026-12-05: "i like
+  your color solution but we spell it color"): "Color", "A color for each
+  app".
 - **What would overturn it:** the owner wanting brightness free as well
   (then a second strip, clamped to the range the contrast checks pass).
 
