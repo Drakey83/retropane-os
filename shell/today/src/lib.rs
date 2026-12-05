@@ -908,6 +908,11 @@ pub struct WallScratch {
     /// Error per channel for this row and the next, one column of margin
     /// each side.
     err: [[[i16; 3]; W + 2]; 2],
+    /// The frost's small copy (`rp_draw::frost`), its blocks summed as the
+    /// rows go by (SPB-7b: no second pass over the wallpaper).
+    small: [u32; rp_draw::frost::WORDS],
+    /// One row of blocks' sums, per channel.
+    acc: [[u32; 3]; rp_draw::frost::FW],
 }
 
 impl Default for WallScratch {
@@ -923,6 +928,8 @@ impl WallScratch {
         Self {
             row: [0; W],
             err: [[[0; 3]; W + 2]; 2],
+            small: [0; rp_draw::frost::WORDS],
+            acc: [[0; 3]; rp_draw::frost::FW],
         }
     }
 }
@@ -946,6 +953,7 @@ pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     s: &mut WallScratch,
 ) {
     wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
+    write_frost(r, s);
 }
 
 /// `wallpaper` (planar 4:2:0) as XRGB8888 rows at `depth`, each handed to
@@ -995,8 +1003,39 @@ pub fn wallpaper_rows(
             };
             s.row[x] =
                 0xFF00_0000 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2]);
+            let a = &mut s.acc[x / rp_draw::frost::CELL];
+            a[0] += u32::from(r8);
+            a[1] += u32::from(g8);
+            a[2] += u32::from(b8);
         }
         f(y as u16, &s.row);
+        // A row of blocks done: their means into the frost's small copy.
+        let cell = rp_draw::frost::CELL;
+        if y % cell == cell - 1 {
+            let n = (cell * cell) as u32;
+            for (cx, a) in s.acc.iter_mut().enumerate() {
+                let m = |v: u32| (v + n / 2) / n;
+                s.small[(y / cell) * rp_draw::frost::FW + cx] =
+                    m(a[0]) << 16 | m(a[1]) << 8 | m(a[2]);
+                *a = [0; 3];
+            }
+        }
+    }
+}
+
+/// The frost (SPB-7b, `rp_draw::frost`) from the small copy the last
+/// [`wallpaper_rows`] summed: blurred, then written into the renderer row
+/// by row after the wallpaper (a wallpaper row written forgets the last
+/// frost); Aero glass reads it from the last row on.
+pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    s: &mut WallScratch,
+) {
+    rp_draw::frost::blur(&mut s.small);
+    let mut row = [0u16; W];
+    for y in 0..H {
+        rp_draw::frost::row(&s.small, y, &mut row);
+        r.frost_row(y as u16, &row);
     }
 }
 

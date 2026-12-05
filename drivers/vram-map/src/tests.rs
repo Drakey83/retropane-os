@@ -113,7 +113,9 @@ fn l1_frees_at_least_1_2_mib_and_keeps_the_32_bit_pictures() {
     assert_eq!(CACHE.size, SCREEN_BYTES);
     assert_eq!(WORK.size, 480 * 640 * 4);
     assert_eq!(BACKGROUND.size, PICTURE32_BYTES);
-    const { assert!(POOL.size >= bench32::POOL.size + 1_200 * 1024) };
+    // The frost (SPB-7b, 2026-12-04) spends 600 KiB of what L1 freed, by
+    // name: the pool and it together still hold L1's 1.2 MiB more.
+    const { assert!(POOL.size + FROST.size >= bench32::POOL.size + 1_200 * 1024) };
     // The parameter memory and its block didn't move.
     assert_eq!((PARAMS, PM_TABLE), (bench32::PARAMS, bench32::PM_TABLE));
 }

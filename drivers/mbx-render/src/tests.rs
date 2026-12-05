@@ -314,6 +314,7 @@ static PANEL: PanelArt = PanelArt {
     bottom: [0xF090_9298, 0xF0A0_A2A8],
     side: 0xF0C8_C8CC,
     corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
+    frost: false,
 };
 
 /// A scene with every command, glass under text and icons.
@@ -2289,4 +2290,68 @@ fn opaque_paper_is_drawn_once_not_once_a_fill() {
         assert!(r.last.hidden >= 4, "frame {k}: {} hidden", r.last.hidden);
         same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
     }
+}
+
+static FROSTED: PanelArt = PanelArt {
+    radius: 4,
+    rows: &[0; 64],
+    top: [0; 2],
+    bottom: [0; 2],
+    side: 0,
+    corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
+    frost: true,
+};
+
+/// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
+/// as it is) the wallpaper until every frost row is in, then the frost;
+/// a new frost (from row 0) is read once it is whole.
+#[test]
+fn aero_glass_reads_the_frost_once_it_is_whole() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    let body = (300usize, 200usize); // a pixel inside the body
+    let draw = |r: &mut Mbx2dRenderer<Bus, Mem>, f: &mut Frame| {
+        f.clear();
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 100, 300, 200),
+            art: &FROSTED,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(f);
+        assert!(r.poll());
+    };
+    let at = |v: &[u32]| v[body.1 * 480 + body.0];
+    let frost = 0x07E0u16; // green
+    let row = [frost; W as usize];
+    // Half the rows: not yet.
+    for y in 0..H / 2 {
+        r.frost_row(y, &row);
+    }
+    draw(&mut r, &mut f);
+    assert_eq!(at(&shown(&mut r, &mem)), wall(300, 200) & 0xFF_FFFF);
+    for y in H / 2..H {
+        r.frost_row(y, &row);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+        assert_eq!(at(&shown(&mut r, &mem)), model::widen(frost) & 0xFF_FFFF);
+    }
+    // Outside the panel: the wallpaper, sharp.
+    assert_eq!(shown(&mut r, &mem)[50 * 480 + 50], wall(50, 50) & 0xFF_FFFF);
+    // A new frost: not read until it is whole, then read.
+    let blue = [0x001Fu16; W as usize];
+    for y in 0..H / 2 {
+        r.frost_row(y, &blue);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+    }
+    assert_eq!(at(&shown(&mut r, &mem)), wall(300, 200) & 0xFF_FFFF);
+    for y in H / 2..H {
+        r.frost_row(y, &blue);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+    }
+    assert_eq!(at(&shown(&mut r, &mem)), model::widen(0x001F) & 0xFF_FFFF);
 }

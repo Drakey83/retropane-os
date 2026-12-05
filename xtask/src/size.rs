@@ -763,7 +763,12 @@ pub const BUDGETS: &[Budget] = &[
     // 1,174,752 B measured (+2.1 KB).
     Budget {
         image: "rp-today",
-        max_load: 1148 * 1024,
+        // 1151 KiB on 2026-12-04 (Claude's call, the owner's delegation
+        // 2026-11-30): the frost (SPB-7b: `rp_draw::frost`'s blur and
+        // bilinear rows, the renderer's frost rows and its clear under Aero
+        // glass, every kept picture made again when a frost starts or is
+        // whole); 1,177,704 B measured.
+        max_load: 1151 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -801,8 +806,13 @@ pub const BUDGETS: &[Budget] = &[
         // 245,440 B measured. 244 KiB on 2026-12-04 (Claude's call, the
         // owner's delegation 2026-11-30): the full tier's page map (the
         // store's frame set and a hash a run, 2,428 B, G8's map; the
-        // hashes never leave RAM); 248,124 B measured.
-        max_zero: 244 * 1024,
+        // hashes never leave RAM); 248,124 B measured. 263 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30): the
+        // frost's small copy (SPB-7b: the wallpaper's 8 x 8 blocks, 60 x 80
+        // words, 19,200 B, summed as the wallpaper's rows are made, so no
+        // second pass over the wallpaper; the full-size blur would be 600
+        // KB) and a row of block sums (720 B); 268,300 B measured.
+        max_zero: 263 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -885,9 +895,12 @@ pub const BUDGETS: &[Budget] = &[
     // Then load 198 -> 200 KiB and zeroed RAM 55 -> 56 KiB (2026-12-04,
     // test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 204,672 B and 56,400 B measured (the textures'
     // two new fields in the service's tables).
+    // Then load 200 -> 201 KiB (2026-12-04, test image): the 2D renderer's
+    // frost rows and its clear under Aero glass (SPB-7b); 204,804 B
+    // measured, 4 B over.
     Budget {
         image: "rp-scene",
-        max_load: 200 * 1024,
+        max_load: 201 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

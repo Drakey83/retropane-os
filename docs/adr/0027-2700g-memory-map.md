@@ -87,6 +87,15 @@ check; a frame whose lists outgrow it moves them to `PARAMS` once
 (`Renderer::set_spill`, counted); a program showing the video band with a
 scene open keeps them in `PARAMS` (`Graphics::lists_on_die(false)`).
 
+### The frost (2026-12-04, SPB-7b)
+`FROST` (`0x79A000`, 600 KiB, RGB565 laid out as the screen): the
+wallpaper blurred, read under Aero glass in place of the wallpaper
+(docs/design/spb-pages.md SPB-7b). It moved the pool's start to
+`0x840000` (~7.75 MiB, from ~8.4); the pool and the frost together still
+hold the 1.2 MiB ADR-0023's L1 freed (`rp-vram-map`'s test). A smaller
+frost scaled up by the 2D engine was ruled out: its scaler is nearest
+pixel only (B9), so a quarter-size blur showed 4-pixel blocks.
+
 ## The pool
 
 `rp_vram_map::Pool`: first fit, any power-of-two alignment (the 3D

@@ -157,6 +157,9 @@ pub struct Layout {
     pub cache: (usize, usize),
     /// A screen kept for a return (RGB565, [`Mbx2dRenderer::keep_shown`]).
     pub kept: usize,
+    /// The wallpaper blurred (RGB565, laid out as the screen): read under
+    /// Aero glass (`PanelArt::frost`) once written ([`Mbx2dRenderer::frost_row`]).
+    pub frost: usize,
 }
 
 impl Layout {
@@ -178,6 +181,7 @@ impl Layout {
             fence: m::FENCE.at as usize,
             cache: (m::CACHE.at as usize, m::CACHE.size as usize),
             kept: m::KEPT.at as usize,
+            frost: m::FROST.at as usize,
         }
     };
 }
@@ -737,6 +741,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// so the background and every cached area made over the old wallpaper
     /// are made again.
     wall_gen: u32,
+    /// Rows of the frost written since the wallpaper last changed: read
+    /// under Aero glass only once all of them are ([`Self::frost_row`]).
+    frost_rows: u16,
     /// Per command: in the background (scratch for `draw`).
     hoist: [bool; MAX_CMDS],
     /// Per command: its bounds (scratch for `draw`).
@@ -893,6 +900,7 @@ macro_rules! renderer_start {
             row_used: [0; ROWS],
             epoch: 1,
             wall_gen: 0,
+            frost_rows: 0,
             front_whole: false,
             pending_whole: false,
             pending_hidden: false,
@@ -937,6 +945,41 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 self.l.wallpaper + usize::from(y) * STRIDE16 + 4 * CHUNK * k,
                 &buf[..words],
             );
+        }
+    }
+
+    /// Row `y` of the frost (the wallpaper blurred, `rp_draw::frost::row`),
+    /// RGB565. Once every row is in, Aero glass reads it in place of the
+    /// wallpaper (the background made again then); rows written in order
+    /// after the wallpaper's, row 0 starting a new frost. The living sky's
+    /// rows and the radar's map leave it as it is: a blur of the picture
+    /// under them, and Aero glass is over the wallpaper only.
+    pub fn frost_row(&mut self, y: u16, px: &[u16]) {
+        let n = px.len().min(usize::from(W)) & !1;
+        let mut buf = [0u32; CHUNK];
+        for (k, pair) in px[..n].chunks(2 * CHUNK).enumerate() {
+            let words = pair.len() / 2;
+            for (i, w) in buf[..words].iter_mut().enumerate() {
+                *w = u32::from(pair[2 * i]) | u32::from(pair[2 * i + 1]) << 16;
+            }
+            self.mem.store(
+                self.l.frost + usize::from(y) * STRIDE16 + 4 * CHUNK * k,
+                &buf[..words],
+            );
+        }
+        // Row 0 starts a new frost: the old one isn't read until it's whole.
+        // What the glass shows changes when a frost starts or is whole:
+        // every picture and area kept from before is made again
+        // (`wallpaper_changed`).
+        if y == 0 && self.frost_rows != 0 {
+            self.frost_rows = 0;
+            self.wallpaper_changed();
+        }
+        if y == self.frost_rows {
+            self.frost_rows += 1;
+            if self.frost_rows == H {
+                self.wallpaper_changed();
+            }
         }
     }
 
@@ -1398,6 +1441,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.row_used = [0; ROWS];
         self.epoch = self.epoch.wrapping_add(1);
         self.wall_gen = self.wall_gen.wrapping_add(1);
+        self.frost_rows = 0;
         self.wall_id = None;
         self.front_whole = false;
         self.pending_whole = false;
@@ -2280,7 +2324,14 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                         let t = f.intersect(&clip);
                         if t.is_empty() {
                         } else if color == rp_draw::CLEAR {
-                            self.wallpaper(dst, t);
+                            if art.frost && self.frost_rows == H {
+                                // Aero glass: the wallpaper blurred under it
+                                // (SPB-7b), one copy as the wallpaper's.
+                                let f = self.l.frost;
+                                self.copy_as(wide(dst), narrow(f), t);
+                            } else {
+                                self.wallpaper(dst, t);
+                            }
                         } else {
                             self.over(dst, t, color);
                         }

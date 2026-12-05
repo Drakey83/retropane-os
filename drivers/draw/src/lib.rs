@@ -417,6 +417,10 @@ pub struct PanelArt {
     pub side: Argb,
     /// The corners: top left, top right, bottom left, bottom right.
     pub corners: [&'static Image; 4],
+    /// Aero glass (the owner's sign-off of 2026-12-04, SPB-7b): the body's
+    /// clears read the wallpaper blurred ([`frost`]) where a renderer
+    /// holds it, the sharp wallpaper where it doesn't.
+    pub frost: bool,
 }
 
 /// A panel's clear (fully see-through): see [`panel_cmds`].
@@ -1035,6 +1039,7 @@ pub trait Renderer {
 }
 
 pub mod changes;
+pub mod frost;
 pub mod pics;
 pub mod shrink;
 

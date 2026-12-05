@@ -28,6 +28,7 @@ static ART: PanelArt = PanelArt {
     bottom: [0, 0],
     side: 0,
     corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+    frost: false,
 };
 static FONTS: Fonts = Fonts {
     ui: &FONT,

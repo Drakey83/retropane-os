@@ -530,10 +530,17 @@ ms): R495 holds the two leads.
     smoked glass with the bright top band, the chrome rim lit at top and
     bottom, the black outer line; the black gloss key; Modern's dark look
     drawn with it.
-  - [ ] SPB-7b. Frost: the wallpaper blurred once when it changes, kept
+  - [x] SPB-7b. Frost: the wallpaper blurred once when it changes, kept
     beside it, and read under Aero glass in place of the sharp wallpaper
-    (both renderers: the CPU's and the 2D engine's; a blit, nothing per
-    frame).
+    (2026-12-04). `rp_draw::frost` sums the wallpaper's 8 x 8 blocks as
+    its rows are made (60 x 80 cells, 19 KB), three box passes, then
+    bilinear rows with a 4 x 4 ordered dither into the `FROST` region
+    (RGB565, 600 KB, the pool 8.4 -> 7.75 MiB, ADR-0027); the 2D engine's
+    renderer copies it under a panel whose art has `frost` (the dark
+    look's) exactly as it copies the wallpaper. The CPU renderer has no
+    frost: it draws the Weather app's pages, whose glass is the window's,
+    not Aero over the wallpaper; the ring's page pictures (SPB-3d) are
+    made by the 2D engine's renderer and carry it. On the X51v: R497.
   - [ ] SPB-7c. Vista's streaks: one coverage picture of the light streaks
     drawn in white over the glass (the 2D engine's 4 bpp coverage path,
     `Cmd::Cover`).

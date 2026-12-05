@@ -31,7 +31,7 @@ LOOKS = {
     # most see-through that keeps every word at WCAG AA over a white
     # wallpaper, `every_word_reads_in_both_looks`), a bright band at the
     # top, a chrome rim lit at the top and the foot.
-    "DARK": dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=0.80, rim=0.9, sheen=0.20, chrome=True),
+    "DARK": dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=0.80, rim=0.9, sheen=0.20, chrome=True, frost=True),
 }
 # A pressed panel (the weather card under the pen): the same glass a shade
 # darker, words and pictures kept (a dark fill over it replaced them all,
@@ -212,6 +212,7 @@ def art(name, look):
     out.append(f"    bottom: [0x{bottom[0]:08X}, 0x{bottom[1]:08X}],")
     out.append(f"    side: 0x{side:08X},")
     out.append(f"    corners: [&{name}_C0, &{name}_C1, &{name}_C2, &{name}_C3],")
+    out.append(f"    frost: {'true' if look.get('frost') else 'false'},")
     out.append("};")
     return out
 

@@ -83,6 +83,7 @@ pub const NO_ART: PanelArt = PanelArt {
     bottom: [0; 2],
     side: 0,
     corners: [&NO_IMAGE; 4],
+    frost: false,
 };
 
 /// A set's places before [`make`] fills them.
@@ -158,6 +159,7 @@ pub fn make(
                 bottom: src.bottom.map(|c| scale(c, level)),
                 side: scale(src.side, level),
                 corners: [a, b, c, d],
+                frost: src.frost,
             };
         }
     }
