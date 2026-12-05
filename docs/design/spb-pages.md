@@ -557,6 +557,12 @@ ms): R495 holds the two leads.
     is the wallpaper itself, greyed a third and dimmed (dark) or lifted
     (light) with a tenth of the app's colour (`rp_today::glass_backdrop_rows`),
     replacing the calm gradient (`rp_app::aurora`), made once an app opens.
+    **Taken back 2026-12-05** (the owner on the kit: "full screen apps
+    shouldnt be transparent and shouldnt show the wallpaper, we already
+    established this", R201 in ADR-0023): the apps' windows are the calm
+    gradient again, opaque; their glass panels keep the frost, streaks and
+    rims, and read the window's floor, never the wallpaper. The wallpaper
+    backdrop was Claude's over-reading of "use this look ... on the apps".
   - [x] SPB-7f. The seven new pages as one program, `apps/home`
     (rp-app-home, the card's `APHOM`), Claude's call (the owner's
     delegation 2026-11-30), so the owner can walk every page tonight

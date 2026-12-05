@@ -2307,6 +2307,39 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// What an Aero panel's clear shows in `r`: the frost, but inside an
+    /// app's window its floor, as [`Self::wallpaper`] gives (R201, the
+    /// owner: apps run "full screen into their own full sized window, so no
+    /// wallpaper behind them"; the frost read straight past the floor, and
+    /// the kit of 2026-12-05 showed the wallpaper through every app).
+    fn frost_under(&mut self, dst: usize, r: Rect) {
+        let f = self.l.frost;
+        if let Some((fr, _, _)) = self.floor {
+            let inside = r.intersect(&fr);
+            if !inside.is_empty() {
+                self.wallpaper(dst, inside);
+                let (top, bottom) = (inside.y, inside.y + inside.h);
+                for part in [
+                    Rect::new(r.x, r.y, r.w, top - r.y),
+                    Rect::new(r.x, bottom, r.w, r.y + r.h - bottom),
+                    Rect::new(r.x, top, inside.x - r.x, inside.h),
+                    Rect::new(
+                        inside.x + inside.w,
+                        top,
+                        r.x + r.w - (inside.x + inside.w),
+                        inside.h,
+                    ),
+                ] {
+                    if !part.is_empty() {
+                        self.copy_as(wide(dst), narrow(f), part);
+                    }
+                }
+                return;
+            }
+        }
+        self.copy_as(wide(dst), narrow(f), r);
+    }
+
     /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
     /// angles on all 4 corners ... these need to be blended in"): the body
     /// sits on the frost, but a corner's square sat on the sharp wallpaper,
@@ -2320,8 +2353,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if sq.is_empty() {
             return;
         }
-        let f = self.l.frost;
-        self.copy_as(wide(dst), narrow(f), sq);
+        self.frost_under(dst, sq);
         let w = usize::from(img.w);
         let spans = |ry: usize| -> (u16, u16) {
             let row = img.px.get(ry * w..ry * w + w).unwrap_or(&[]);
@@ -2375,8 +2407,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                             if art.frost && self.frost_rows == H {
                                 // Aero glass: the wallpaper blurred under it
                                 // (SPB-7b), one copy as the wallpaper's.
-                                let f = self.l.frost;
-                                self.copy_as(wide(dst), narrow(f), t);
+                                self.frost_under(dst, t);
                             } else {
                                 self.wallpaper(dst, t);
                             }

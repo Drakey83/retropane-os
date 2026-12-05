@@ -172,7 +172,7 @@ pub(crate) fn window_backdrop(
     *painted = shell.backdrop_key();
     if let Some((tint, light)) = *painted {
         let mut m = mem.borrow_mut();
-        rp_today::glass_backdrop_rows(wall, tint, light, |y, row| {
+        rp_app::aurora::rows(tint, light, |y, row| {
             for (x, p) in row.iter().enumerate() {
                 let i = AT + y * rp_mbx_render::STRIDE16 + x * 2;
                 m[i..i + 2].copy_from_slice(&p.to_le_bytes());

@@ -2364,6 +2364,54 @@ fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
     assert!(near(v[101 * 480 + 110], green));
 }
 
+/// R201 under the frost (the kit of 2026-12-05 showed the wallpaper through
+/// every app): an Aero panel inside an app's window reads the window's
+/// floor, never the frost; outside the window, the frost.
+#[test]
+fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    let floor = 0xFF20_4060u32;
+    let mut f = Frame::new();
+    // The window: the lower half; the panel across both halves.
+    f.set_floor(Some((Rect::new(0, 320, W, 320), floor, floor)));
+    f.push(Cmd::Panel {
+        r: Rect::new(100, 200, 300, 300),
+        art: &FROSTED_CURVE,
+    });
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 4)
+    };
+    let green = model::widen(0x07E0) & 0xFF_FFFF;
+    assert!(
+        near(v[250 * 480 + 250], green),
+        "above the window: the frost"
+    );
+    assert!(
+        near(v[400 * 480 + 250], floor & 0xFF_FFFF),
+        "in the window: its floor, {:08X}",
+        v[400 * 480 + 250]
+    );
+    // The corners inside the window too (bottom ones at y 496..500).
+    // (The test corner's alpha of 1 is a sixteenth in the engine: ~6%.)
+    let dim = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 10)
+    };
+    assert!(
+        dim(v[498 * 480 + 102], floor & 0xFF_FFFF) && !near(v[498 * 480 + 102], green),
+        "a corner in the window: {:08X} (the body beside it {:08X})",
+        v[498 * 480 + 102],
+        v[498 * 480 + 150]
+    );
+}
+
 /// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
 /// as it is) the wallpaper until every frost row is in, then the frost;
 /// a new frost (from row 0) is read once it is whole.
