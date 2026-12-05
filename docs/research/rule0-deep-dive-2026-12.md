@@ -86,9 +86,21 @@ plan; it was scanned, not audited (R510).
 |---|---|---|
 | Windows Mobile 5 | no motion: the new window paints over the old | no sense of where the app came from |
 | Vista / Windows 7 | the window fades in while it scales up from about 90% with a slight tilt, about 250 ms, on the GPU | fine; needs a blend over the whole window |
-| iOS | the icon itself grows into the app: the motion starts on the touch, a launch picture stands in until the app has drawn, a spring carries it, and the same motion runs backwards to close; it can be grabbed mid-flight (Apple, WWDC 2018 "Designing Fluid Interfaces", from memory, not fetched this session) | needs a compositor that scales a kept picture |
-| Android | a "starting window" in the app's colour appears at once and the real first frame replaces it; Material's motion guidance puts such a move at 250-400 ms with an ease that starts fast (from memory) | the swap can flash |
+| iOS | the icon itself grows into the app ("the icon elastically stretches down to become the app as it opens"); the motion is redirectable: "I can launch an app and realize, oh, that was the wrong app. And, I can shoot it back home, while I'm launching it"; springs described by damping and response, "we recommend starting with 100% damping, or no overshoot", with bounce (80%) only where the finger gave the motion momentum (Apple, WWDC 2018 session 803 "Designing Fluid Interfaces", transcript read 2026-12-05) | needs a compositor that scales a kept picture |
+| Android | since Android 12 every cold or warm start shows a system starting window at once (one opaque color and the app's icon) with "an into-app motion at launch"; it is "dismissed as soon as your app draws its first frame"; never on a hot start (developer.android.com, "Splash screens", read 2026-12-05). Material 3 names this move a container transform ("used when opening an app and a card", the pattern with "the strongest relationship between elements"); its old timing for "a card expanding to full screen" is 500 ms on the emphasized curve, cubic-bezier(0.2, 0, 0, 1); the 2025 Expressive update replaces curves with springs (default spatial spring about 500 ms, fast 350 ms) and marks the curve system "no longer maintained" (m3.material.io, motion specs and transition patterns, read 2026-12-05) | the swap from starting window to app can flash; 500 ms is long for a tap |
+| Windows 11 | entering things use a curve that starts at full speed and brakes hard, cubic-bezier(0, 0, 0, 1), over 167, 250 or 333 ms; "Elements that change position and size should visually connect from one state to another"; an exit is 167 ms and always with a fade (Microsoft Learn, "Motion in Windows" and "Timing and easing", read 2026-12-05) | a desktop's windows, not an icon growing; no interruption rule written |
 | Ours today | a cut-out growing over a picture made first, on the 2D engine | waits, starts slowly, 35 fps, and is not a zoom |
+
+**What the three agree on (fetched 2026-12-05, sources in the table):**
+(1) the motion starts at once and the app's own picture arrives inside
+it, never the other way round; (2) the thing touched becomes the app, so
+the eye is led; (3) the curve starts fast and brakes, or is a spring with
+no bounce for a tap; (4) a quarter to a third of a second where the
+maker is strict (Windows 167-333 ms; iOS's default feel), half a second
+where it is showy (Material); (5) only Apple writes down that it must
+turn round mid-flight. Ours takes all five and the shortest time: 250 ms
+is inside Windows' band and half Material's, on the spring Apple
+recommends (100% damping), which `rp-ring` already has in closed form.
 
 **The best the X51v allows, from numbers already measured:**
 
@@ -145,6 +157,41 @@ picture of 577 KB held for the flight. **What would overturn it:** a
 frame over 16.7 ms on the X51v (then the half picture while the window is
 under 288 px across, as the ring does); or the app's first frame arriving
 so late that the stand-in shows for long (then finding 6 comes first).
+
+### The looks drawn (2026-12-05, for the owner's pick)
+
+[app-opening-looks.jpg](../design/mockups/app-opening/app-opening-looks.jpg)
+(frames at 0, 33, 67, 100, 150 and 250 ms beside today's opening), and
+moving: [app-opening-looks.gif](../design/mockups/app-opening/app-opening-looks.gif)
+(real time, opening then closing) and
+[app-opening-looks-slow.gif](../design/mockups/app-opening/app-opening-looks-slow.gif)
+(a quarter speed).
+
+- **A, Zoom:** the card touched grows into the app; its own pixels turn
+  into the app's in the first 40% of the way.
+- **B, Tilt and fade:** Vista's: the app stands in the middle at 88%,
+  leaning back 14 degrees, and comes upright as it fades in. It does not
+  say where the app came from.
+- **C, Swoop:** the card touched swings round from 62 degrees to face on
+  while it grows, as a page of the ring does.
+
+**How they were made, so nothing is claimed that is not so:** composed on
+the PC from two stills by the X51v's renderer (`cargo xtask ui-preview`:
+the home screen and Calendar), each frame one page picture as a bilinear
+quad, which is what the 3D core draws; the motion is `rp-ring`'s spring
+(`OMEGA = 5.83 / 0.25`). They are not the shell's code and not frames
+from the X51v. **One part is unpriced:** the home screen dimming behind
+(45% here). The plane mix is one alpha for the whole upper plane, so it
+cannot dim the home screen under an opaque quad on that plane; the dim
+would be the home picture drawn as a second quad (7 ms point sampled at
+full size), to be priced with `cargo xtask motion-cost` beside the rest.
+If it does not fit in 16.7 ms the dim goes, the motion stays.
+
+**Recommended (the look is the owner's):** A and C as one rule, "the
+thing touched flies to the full screen from however it sits": from a
+flat card or icon that is A; from a page of the ring, which is already a
+tilted card, that is C with no extra code. B is the weakest of the three
+by the makers' own rule (2) above.
 
 **Claude's call (the owner's delegation 2026-11-30):** the route (the 3D
 core, the spring, starting on the tap, the reverse to close) is
@@ -422,11 +469,14 @@ would overturn it; nothing better was found in this pass.
 
 ## Questions for the owner (look and feel are his)
 
-1. **The app opening's look**, on the route in section A: (a) a straight
-   zoom out of the icon, as iOS; (b) Vista's: the window tilts up and
-   fades in from about 90%; (c) the ring's swoop: the app's glass panel
-   flies forward as a page does when the carousel lands. Recommended:
-   (c), so opening an app and landing on a page are one motion.
+1. **The app opening's look**, on the route in section A, drawn in
+   `docs/design/mockups/app-opening/` (a sheet and two moving pictures):
+   (A) zoom: the card or icon touched grows into the app; (B) Vista's:
+   the app leans up and fades in in the middle; (C) swoop: the card
+   swings round to face you as a page of the ring does. Recommended: A
+   from flat things and C from the ring's pages, as one rule (the thing
+   touched flies to full screen from however it sits). Also his: whether
+   the home screen dims behind (drawn at 45%; its cost is to be priced).
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).
