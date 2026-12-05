@@ -263,3 +263,19 @@ df9cc6e7; pull request 18 opened to `main`
 clean on exactly df9cc6e7; checked with `git ls-remote origin` after the
 push. GitHub's workflow (Linux) started on the pull request (run
 47559564520), its result not in when this was written.
+
+**Merge record, 2026-12-05 (second push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from df9cc6e7 to cc36f4b8 (the merge
+record above, the Windows Mobile data work b47afe6a: wm-compat.md W1, W4
+and W2's data, and the iCal reader's stack fix cc36f4b8), a fast-forward,
+never forced; pull request 18 to `main` follows it; `main` untouched
+(de678cd5). `cargo xtask ci` (this PC, Windows) passed clean on exactly
+cc36f4b8 (its first try on b47afe6a was refused by the stack rule: the
+iCal reader's frame at 4,416 B, fixed by cc36f4b8); checked with
+`git ls-remote origin` after the push. GitHub's workflow (Linux) on
+df9cc6e7 (run 47559564520) failed in `cargo xtask emu`'s first check:
+`boot_hello`'s screen has its top 160 rows black (62,367 to 122,287
+pixels wrong, varying by machine). It fails the same here on emulators
+rp-v0.34.0 and rp-v0.35.3, so the cause is in the code since de678cd5
+(main's last green run, 2026-11-14): being found by bisection. Run
+47563538390 on cc36f4b8 was queued when this was written.
