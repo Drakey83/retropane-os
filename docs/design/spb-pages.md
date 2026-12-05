@@ -107,6 +107,55 @@ facts (then the Continue card goes and the folder stays); the research
 below moved the cards into SPB's smart folder (S1, S2), and Classic is
 WM's folder window (S3).
 
+## The owner's rulings for the carousel (2026-12-04)
+
+- **How it works: swipe and overview** (the owner's pick on the card,
+  "Swipe + overview"): a swipe left or right on a page turns the ring to
+  the next page, seen turning in 3D, and lands flat on it; the carousel
+  button lifts the camera to the whole ring on the black stage, a drag
+  spins it, a tap swoops into a page.
+- **The ring's eight pages, in order** (the owner: "1 Today 2 Games 3
+  application 4 music 5 videos 6 pictures 7 time/calendar 8 misc.? unless
+  you can think of better options for the last 2?"; Claude offered Agenda
+  and System, the owner picked "Agenda + System"):
+  1. **Today** (built).
+  2. **Games** (SPB-2; mock-ups S1-S3 below).
+  3. **Applications**: every program (SPB-4, the launcher).
+  4. **Music**, 5. **Videos**, 6. **Pictures**: the card's media.
+  7. **Agenda**: the clock, today's events and tasks due on one page.
+  8. **System**: Wi-Fi, Bluetooth, brightness, volume, battery, card
+     space, the Classic / Modern switch.
+- This replaces the mock-up's ring (Today, Weather's four pages, Calendar,
+  Tasks, Games): Weather stays an app with its own page swipe; the
+  carousel goes into the happy path's kit once every page is built (the
+  owner: "build this into the happy path test ... but everything needs to
+  be built first").
+
+## The owner's reference shots of SPB Shell 3D (2026-12-04)
+
+The owner sent five shots of SPB Shell 3D (its level view on three
+phones, an overview on black, an elevated overview); what they show
+that the first mock-ups and the probe lacked, each to be drawn into the
+carousel's next mock-ups for his eye before it is built:
+
+1. **Each page is a glass panel with its name on a tab above it**
+   ("Home", "Weather", "Calendar", "Game", "Main"), and **each page has
+   its own colour on its frame and glow** (green, red, purple, yellow,
+   teal). Ours: each page's tint (the app tints) on its frame and tab.
+2. **The panels are see-through**: the pages behind show through them,
+   the far ones from behind with their names mirrored. A blended layer
+   costs where it covers (CR3), so this is measured (CR5) and its cost
+   won back by rule 0, never by dropping the look.
+3. **A mirror floor**: the reflections strong and clear.
+4. **A dock under the ring**: the page dots with a home mark, then Back
+   (left), the carousel button (middle) and the grid of pages (right,
+   the flat view).
+5. **The level view**: the front page flat and large under its name
+   tab, its neighbours bending away in an arc, the back of the ring
+   above and behind through the glass.
+
+The black stage he picked stays (his fourth shot, "Main", is on black).
+
 ## How SPB's carousel worked (measured, 2026-12-04)
 
 The owner, 2026-12-04: "you need to research it like I told you to and
@@ -227,6 +276,18 @@ ring, not shrunk into widgets.
 
 ## The mock-ups (for the owner's eye)
 
+**The six new pages** (2026-12-04, his rulings above):
+`docs/design/mockups/ring/ring-pages-dark.jpg` and `-light.jpg`
+(`RP_PREVIEW_ONLY=ring- cargo xtask ui-preview`, `xtask/src/ring_pages_mockups.rs`,
+rule 0 per page in its header): **A1** Applications (SPB's big icons
+three across, WM's folders as chips, More for page 2), **M1** Music (now
+playing as a glass card, the library's four lists as foot tabs), **V1**
+Videos (continue first, thumbnails two across), **P1** Pictures (four
+across, by month), **G1** Agenda (the clock, today's events, the tasks
+due), **Y1** System (battery, card, Wi-Fi, Bluetooth, brightness,
+volume, the desktop switch). Photos and covers are stand-in colour (no
+pictures in the repository).
+
 **The carousel**: `docs/design/mockups/games/carousel-sheet.jpg` and the
 motion `carousel-motion.gif` (a drag released, the lift to the ring, a
 flick to Games, the swoop in), drawn from the real pages
@@ -340,10 +401,20 @@ ms): R495 holds the two leads.
   - [x] SPB-3c. CR3, CR4: where the frame's time goes; depth gains
     nothing, the glow blended beforehand and drawn opaque gains 1.4-1.5x
     (2026-12-04).
+  - [ ] SPB-3c2. The carousel's look to the owner's reference shots
+    (above: page frames and name tabs in each page's colour, see-through
+    glass, the mirror floor, the dock): mock-ups first, then CR5 times it
+    on the X51v.
   - [ ] SPB-3d. The graphics service: `Fill::Projected`, page pictures kept
     at a 512 stride as row textures, the half pictures made by the 2D
     engine's scaled copy rather than the CPU.
   - [ ] SPB-3e. The shell: the swipe, the overview, the drag with momentum
     and snap, the swoop; D-pad and stylus (and finger in Modern).
+- [ ] SPB-5. The ring's new pages, each built after the owner's look:
+  Applications (with SPB-4), Music, Videos, Pictures (the card's media,
+  thumbnails cut once), Agenda (Calendar's and Tasks' stores), System.
+- [ ] SPB-6. The carousel in the happy path (os-build.md): a swipe
+  between two pages and the overview, a tap into a page, by stylus and
+  D-pad, checked by the image's own log lines, once every page is built.
 - [ ] SPB-4. The launcher (SPB's, WM's Start → Programs): every program by
   category, three big icons across in Modern, WM's folder list in Classic.

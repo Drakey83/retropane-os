@@ -251,6 +251,8 @@ pub fn render3d(r: &mut Runner) {
         linear: false,
         levels: 1,
         alpha32: false,
+        rows: false,
+        taller: 0,
     };
     let (vga, half) = ((480, 640), (480, 320));
     let (tris, quads) = (Objects::Triangles, Objects::Quads);

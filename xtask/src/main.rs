@@ -36,6 +36,7 @@ mod pim_mockups;
 mod policy;
 mod profile;
 mod reminders;
+mod ring_pages_mockups;
 mod sampled;
 mod screen;
 mod sdkit;

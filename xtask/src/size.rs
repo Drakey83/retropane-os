@@ -96,7 +96,9 @@ pub const BUDGETS: &[Budget] = &[
         // renderer's CPU set-up benchmarked (R88, R78 item 3: `rp-mbx3d-
         // render` whole, its frames into a stand-in bus); 96.6 KiB measured,
         // +~8%.
-        max_load: 104 * 1024,
+        // Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 107,648 B
+        // measured.
+        max_load: 106 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -757,9 +759,11 @@ pub const BUDGETS: &[Budget] = &[
     // shown at once on the way back, the wallpaper, pages and radar bands
     // made again; built for size, it runs once a game); 1,172,684 B
     // measured (+5.3 KB).
+    // 1148 KiB on 2026-12-04: the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30);
+    // 1,174,752 B measured (+2.1 KB).
     Budget {
         image: "rp-today",
-        max_load: 1146 * 1024,
+        max_load: 1148 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -878,10 +882,13 @@ pub const BUDGETS: &[Budget] = &[
     // tile kinds (the renderer's per-tile selection, 600 B) and the 3D
     // compose's state (R414 step 3, ~400 B): 55,256 B measured; its load
     // 3 KB smaller (the graphics service built for size, ADR-0005 rule 8).
+    // Then load 198 -> 200 KiB and zeroed RAM 55 -> 56 KiB (2026-12-04,
+    // test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 204,672 B and 56,400 B measured (the textures'
+    // two new fields in the service's tables).
     Budget {
         image: "rp-scene",
-        max_load: 198 * 1024,
-        max_zero: 55 * 1024,
+        max_load: 200 * 1024,
+        max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),
