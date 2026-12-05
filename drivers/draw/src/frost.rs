@@ -190,9 +190,117 @@ pub fn streaked(p: u16, x: usize, y: usize) -> u16 {
     (lit(p >> 11, 31) << 11 | lit((p >> 5) & 63, 63) << 5 | lit(p & 31, 31)) as u16
 }
 
+/// The streaks' share of white at screen pixel (`x`, `y`), 0-255 (what
+/// [`streaked`] and [`row`] light by).
+#[must_use]
+pub fn streak_at(x: usize, y: usize) -> u8 {
+    STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)]
+}
+
+/// A straight-alpha ARGB pixel `p` of a layer drawn over a picture (the
+/// page layer over an app's backdrop, or an opaque floor) changed so that
+/// what shows is the picture under it lit by the streaks at screen pixel
+/// (`x`, `y`), as [`streaked`] lights the GPU's twin (R509: the CPU's
+/// glass the GPU's in every window). Exact for any picture under it: with
+/// the streak's share `k`, `p` over (`s` lit toward white by `k`) equals
+/// (alpha `a + (1 - a) k`, colour `(a p + (1 - a) k white) / that`) over
+/// `s`. An opaque pixel hides the picture, so it stays as it is; clear
+/// becomes white at alpha `k`. (A pixel that *is* the picture: [`lit`].)
+#[must_use]
+pub fn streak_argb(p: u32, x: usize, y: usize) -> u32 {
+    let k = u32::from(streak_at(x, y));
+    if k == 0 {
+        return p;
+    }
+    let a = p >> 24;
+    // In 255ths: a' = a + (255 - a) k / 255.
+    let rest = (255 - a) * k; // (1 - a) k, in 255^2
+    let a2 = (a * 255 + rest + 127) / 255;
+    if a2 == 0 {
+        return p;
+    }
+    let ch = |shift: u32| {
+        let c = (p >> shift) & 0xFF;
+        // (a c + (1 - a) k 255) / a', all in 255ths.
+        let num = a * c * 255 + rest * 255;
+        (num / 255 + a2 / 2) / a2
+    };
+    a2.min(255) << 24 | ch(16).min(255) << 16 | ch(8).min(255) << 8 | ch(0).min(255)
+}
+
+/// ARGB pixel `p` lit toward white by the streaks at screen pixel (`x`,
+/// `y`), its alpha kept: [`streaked`] at 8 bits a channel, for a picture
+/// under the glass held at 32 bits (the CPU's floor, R509).
+#[must_use]
+pub fn lit(p: u32, x: usize, y: usize) -> u32 {
+    let k = u32::from(streak_at(x, y));
+    let ch = |s: u32| {
+        let v = (p >> s) & 0xFF;
+        (v + ((255 - v) * k + 127) / 255) << s
+    };
+    p & 0xFF00_0000 | ch(16) | ch(8) | ch(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `p` (straight alpha) over opaque `s`, each channel rounded.
+    fn over(p: u32, s: u32) -> u32 {
+        let a = p >> 24;
+        let ch = |sh: u32| (((p >> sh) & 0xFF) * a + ((s >> sh) & 0xFF) * (255 - a) + 127) / 255;
+        ch(16) << 16 | ch(8) << 8 | ch(0)
+    }
+
+    #[test]
+    fn a_streaked_layer_pixel_over_the_picture_is_the_pixel_over_the_streaked_picture() {
+        // Every streak share the table has, layer alphas from clear to
+        // opaque, pictures from black to white: within a step of 8 bits'
+        // rounding twice.
+        for (x, y) in [(0usize, 0usize), (37, 5), (120, 40), (300, 300), (479, 639)] {
+            let k = u32::from(streak_at(x, y));
+            for a in [0u32, 1, 40, 128, 200, 254, 255] {
+                for c in [0x00_0000u32, 0x20_4060, 0x80_8080, 0xFF_FFFF] {
+                    let p = a << 24 | c;
+                    for s in [0x00_0000u32, 0x10_2030, 0x7F_7F7F, 0xFF_FFFF] {
+                        let lit = |v: u32| v + ((255 - v) * k + 127) / 255;
+                        let st =
+                            lit(s >> 16 & 0xFF) << 16 | lit(s >> 8 & 0xFF) << 8 | lit(s & 0xFF);
+                        let want = over(p, st);
+                        let got = over(streak_argb(p, x, y), s);
+                        for sh in [0, 8, 16] {
+                            let d = ((want >> sh) & 0xFF).abs_diff((got >> sh) & 0xFF);
+                            assert!(
+                                d <= 2,
+                                "x {x} y {y} a {a} c {c:06X} s {s:06X}: {want:06X} {got:06X}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_streak_changes_nothing_and_clear_becomes_the_streak_s_white() {
+        let (x, y) = (0..480)
+            .map(|x| (x, 0))
+            .find(|&(x, y)| streak_at(x, y) > 0)
+            .expect("a streak on the top row");
+        let k = u32::from(streak_at(x, y));
+        assert_eq!(streak_argb(0, x, y), k << 24 | 0xFF_FFFF);
+        assert_eq!(
+            streak_argb(0xFF12_3456, x, y) >> 24,
+            0xFF,
+            "opaque stays opaque"
+        );
+        if let Some((x0, y0)) = (0..480)
+            .map(|x| (x, 0))
+            .find(|&(x, y)| streak_at(x, y) == 0)
+        {
+            assert_eq!(streak_argb(0x8012_3456, x0, y0), 0x8012_3456);
+        }
+    }
 
     #[test]
     fn a_streaked_pixel_only_ever_lightens_and_keeps_white() {

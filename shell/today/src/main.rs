@@ -3488,6 +3488,15 @@ mod image {
         if window_pic.is_some() && window_frost.is_none() {
             let _ = writeln!(RunLog, "backdrop: no room for its streaked twin");
         }
+        // The Weather pages' window glass, drawn by the CPU onto the page
+        // layer, lit by the same streaks as every app's (R509: Weather full
+        // screen an app like the others). Its picture's row 0 is this
+        // screen row at rest (the page below its clear margin).
+        cpu.set_streaks(
+            window_frost.map(|_| {
+                i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
+            }),
+        );
         let mut window_key: Option<(u32, bool)> = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {

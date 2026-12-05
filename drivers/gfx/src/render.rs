@@ -129,9 +129,24 @@ pub struct CpuRenderer<'a> {
     /// frame's floor is it ([`Self::set_floor_picture`]).
     floor_px: Option<&'a [u16]>,
     floor_is_pic: bool,
+    /// Aero glass's streaks on a layer shown over a window's backdrop (the
+    /// Weather pages on the page layer): the screen row of the layer's
+    /// row 0 ([`Self::set_streaks`]).
+    streaks: Option<i32>,
+    /// While an Aero panel is drawn on a floor: the backdrop under its
+    /// fills lit by the streaks.
+    streak_floor: bool,
 }
 
 impl<'a> CpuRenderer<'a> {
+    /// Aero glass drawn with the streaks of a window's glass (R509): the
+    /// frames drawn next are a layer shown over a window's backdrop whose
+    /// row 0 is screen row `dy` (the Weather pages on the page layer), or
+    /// `None` (the streaks only inside a floor's window).
+    pub fn set_streaks(&mut self, dy: Option<i32>) {
+        self.streaks = dy;
+    }
+
     /// Draws into `layer`, flushing to `plane` (rows `stride` bytes apart,
     /// the layer's size) in `fmt`.
     pub fn new(layer: Layer<'a>, plane: &'a mut [u8], stride: usize, fmt: PlaneFormat) -> Self {
@@ -145,6 +160,8 @@ impl<'a> CpuRenderer<'a> {
             floor: None,
             floor_px: None,
             floor_is_pic: false,
+            streaks: None,
+            streak_floor: false,
         }
     }
 
@@ -225,12 +242,37 @@ impl<'a> CpuRenderer<'a> {
                                 | ((r << 3) | (r >> 2)) << 16
                                 | ((g << 2) | (g >> 4)) << 8
                                 | ((b << 3) | (b >> 2));
+                            let under = if self.streak_floor {
+                                rp_draw::frost::lit(under, x as usize, y as usize)
+                            } else {
+                                under
+                            };
                             *c = layer::over(cols[k0 + i], under);
                         }
                     }
                     self.layer
                         .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
                 }
+            }
+            return;
+        }
+        if self.streak_floor {
+            // The streaks are per pixel: row by row, each over its floor
+            // pixel lit.
+            let mut row = [0; MAX_W];
+            for y in top..bottom {
+                let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
+                for (k, c) in row.iter_mut().take(w).enumerate() {
+                    let x = to.x + k as u32;
+                    *c = if x >= fr.x && x < fr.right() {
+                        let under = rp_draw::frost::lit(g.step(), x as usize, y as usize);
+                        layer::over(cols[k], under)
+                    } else {
+                        cols[k]
+                    };
+                }
+                self.layer
+                    .fill_columns(Rect::new(to.x, y, to.w, 1), &row[..w]);
             }
             return;
         }
@@ -344,7 +386,43 @@ impl<'a> CpuRenderer<'a> {
         match *cmd {
             // Its fills and images, each drawn as such.
             Cmd::Panel { r, art } => {
-                rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                // Aero glass in a window shows the backdrop lit by the
+                // streaks under it, as the GPU's twin does (R509).
+                if !art.frost {
+                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                } else if let Some(dy) = self.streaks {
+                    // On the page layer: each glass pixel made to show over
+                    // the plain backdrop as it would over the lit one
+                    // (`streak_argb`, exact), its clear pixels left clear.
+                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                    self.layer
+                        .streak(rect(r).intersect(&clip), dy, |_, _, p| p >> 24 != 0);
+                } else if let Some((win, ..)) = self.floor {
+                    // On a floor: the backdrop under the glass lit as the
+                    // fills compose over it ([`Self::set_columns`]), and
+                    // under each corner's curve before it is drawn over.
+                    self.streak_floor = true;
+                    let within = clip.intersect(&win);
+                    rp_draw::panel_cmds(r, art, |p| {
+                        if let Cmd::Image { x, y, img } = p {
+                            let at = Rect::new(
+                                u32::from(x),
+                                u32::from(y),
+                                u32::from(img.w),
+                                u32::from(img.h),
+                            );
+                            self.layer.light(at.intersect(&within), |px, py| {
+                                let i = (py - u32::from(y)) as usize * usize::from(img.w)
+                                    + (px - u32::from(x)) as usize;
+                                img.px.get(i).is_some_and(|&c| c >> 24 != 0)
+                            });
+                        }
+                        self.command(frame, &p, clip);
+                    });
+                    self.streak_floor = false;
+                } else {
+                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                }
             }
             Cmd::Fill { r, color } if self.floor.is_some() => {
                 self.set_columns(rect(r).intersect(&clip), (color, color, 0, 1));

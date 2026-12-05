@@ -288,6 +288,42 @@ impl<'a> Layer<'a> {
         self.view().get(x, y)
     }
 
+    /// Every pixel of `r` (clipped) where `under(x, y, pixel)` holds made to show
+    /// what is under the layer lit by the glass's streaks
+    /// ([`rp_draw::frost::streak_argb`]), the streaks read at screen pixel
+    /// (`x`, `y + dy`): an app window's glass on the CPU (R509).
+    #[inline(never)]
+    pub fn streak(&mut self, r: Rect, dy: i32, under: impl Fn(u32, u32, Argb) -> bool) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y..r.bottom() {
+            let sy = (y as i32 + dy).max(0) as usize;
+            let row = self.span(r.x, y, r.w);
+            for (x, p) in (r.x..).zip(row.iter_mut()) {
+                if under(x, y, *p) {
+                    *p = rp_draw::frost::streak_argb(*p, x as usize, sy);
+                }
+            }
+        }
+    }
+
+    /// Every pixel of `r` (clipped) where `under(x, y)` holds lit toward
+    /// white by the streaks at screen pixel (`x`, `y`)
+    /// ([`rp_draw::frost::lit`]): a floor's own pixels under a corner of
+    /// an app window's glass on the CPU, before the corner is drawn over
+    /// them (R509).
+    #[inline(never)]
+    pub fn light(&mut self, r: Rect, under: impl Fn(u32, u32) -> bool) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y..r.bottom() {
+            let row = self.span(r.x, y, r.w);
+            for (x, p) in (r.x..).zip(row.iter_mut()) {
+                if under(x, y) {
+                    *p = rp_draw::frost::lit(*p, x as usize, y as usize);
+                }
+            }
+        }
+    }
+
     /// Row `y`, columns `x..x + w` (already clipped by the caller).
     fn span(&mut self, x: u32, y: u32, w: u32) -> &mut [Argb] {
         let at = (y - self.oy) as usize * self.stride + x as usize;

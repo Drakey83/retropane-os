@@ -211,6 +211,37 @@ pub fn check_mbxclk_writes(path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files a program may name glass art in: the kit's panel and the
+/// `Ctx` look that carries the setting's art (R509).
+const GLASS_HOMES: [&str; 2] = ["apps/api/src/kit.rs", "apps/api/src/lib.rs"];
+
+/// A program (an app, a desktop, every one written later) drawing glass
+/// that isn't the setting's: a `Cmd::Panel` or a `PanelArt` of its own
+/// outside the kit. Every program's glass is `kit::panel` with
+/// `cx.look`'s art, which the shell fills from the glass setting in both
+/// looks and both desktops (`Shell::program_look`), so the setting reaches
+/// every app, now and later (the owner, run os-0007, 2026-12-05: "make sure
+/// that glass setting work on all app ... even the ones that ... havent
+/// even been made yet, universally").
+pub fn check_program_glass(path: &str, text: &str) -> Vec<String> {
+    // Tests build a `Ctx` with art of their own (no setting to follow).
+    let test = path.ends_with("tests.rs") || path.contains("/tests/");
+    if !path.starts_with("apps/") || !path.ends_with(".rs") || test || GLASS_HOMES.contains(&path) {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .filter(|(_, l)| l.contains("Cmd::Panel") || l.contains("PanelArt"))
+        .map(|(i, _)| {
+            format!(
+                "{path}:{}: a program's own glass: draw panels with rp_app::kit::panel (cx.look's art follows the glass setting in every look, R509)",
+                i + 1
+            )
+        })
+        .collect()
+}
+
 /// A `#[path]` inside an inline module (indented, as rustfmt lays it out)
 /// that climbs with `..`: the module's folder (`src/<module>/`) needn't
 /// exist, and Windows resolves `<module>/..` while Linux can't. GitHub's
@@ -602,6 +633,21 @@ mod image {
 mod frame;
 ";
         assert!(check_climbing_paths("xtask/src/g7.rs", top).is_empty());
+    }
+
+    #[test]
+    fn programs_draw_glass_only_through_the_kit() {
+        let own = "        f.push(Cmd::Panel { r, art: &MY_GLASS });";
+        assert_eq!(check_program_glass("apps/notes/src/lib.rs", own).len(), 1);
+        assert_eq!(
+            check_program_glass("apps/future/src/lib.rs", "static G: PanelArt = x;").len(),
+            1
+        );
+        assert!(check_program_glass("apps/api/src/kit.rs", own).is_empty());
+        assert!(check_program_glass("apps/notes/src/lib.rs", "kit::panel(f, cx, r);").is_empty());
+        assert!(check_program_glass("apps/notes/src/lib.rs", "// a Cmd::Panel").is_empty());
+        assert!(check_program_glass("shell/core/src/panel.rs", own).is_empty());
+        assert!(check_program_glass("apps/notes/src/tests.rs", own).is_empty());
     }
 
     #[test]
