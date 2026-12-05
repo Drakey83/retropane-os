@@ -93,22 +93,11 @@ def weave(t):
 def solid(t):
     tv = tintv(t)
     g = tv.mean()
-    return np.zeros((H, W, 3)) + (g + (tv - g) * 0.18) * 0.26 + 6
+    return np.zeros((H, W, 3)) + (g + (tv - g) * 0.62) * 0.30 + 5
 
 
 def falling_light(t):
     return aero(fall(tintv(t), 0.46, 0.05), 0.10)
-
-
-def duotone(t):
-    """Two hues: the colour from the top left into its neighbour on the wheel."""
-    tv = tintv(t) / 255
-    h, sat, v = colorsys.rgb_to_hsv(*tv)
-    other = np.array(colorsys.hsv_to_rgb((h + 0.62) % 1, sat * 0.9, v)) * 255
-    k = np.clip((x / W * 0.55 + y / H * 0.75 - 0.15), 0, 1)
-    k = (k * k * (3 - 2 * k))[..., None]
-    c = (tintv(t) * 0.50 + 6) * (1 - k) + (other * 0.34 + 4) * k
-    return aero(c * (1 - (y / H)[..., None] * 0.35), 0.08)
 
 
 def frost(t):
@@ -122,32 +111,51 @@ def frost(t):
     return c * (1 + g * 0.22)[..., None] + (g * 3.5)[..., None]
 
 
-def dunes(t):
-    """Soft hills layered up from the foot, each a little nearer and lighter."""
+def noise_at(seed, px, py, n=64):
+    """Smooth value noise at any point: px, py in cells."""
+    r = np.random.default_rng(seed).uniform(0, 1, (n, n))
+    x0, y0 = np.floor(px).astype(int), np.floor(py).astype(int)
+    fx, fy = px - x0, py - y0
+    fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+    g = lambda ix, iy: r[iy % n, ix % n]
+    return (g(x0, y0) * (1 - fx) * (1 - fy) + g(x0 + 1, y0) * fx * (1 - fy)
+            + g(x0, y0 + 1) * (1 - fx) * fy + g(x0 + 1, y0 + 1) * fx * fy)
+
+
+def silk(t):
+    """Draped cloth: slow folds of the one colour running down the screen."""
     tv = tintv(t)
-    c = aero(fall(tv, 0.14, 0.10) + 4, 0.12)
-    for i, (base, amp, wave, ph, lift) in enumerate(
-            ((0.50, 46, 330, 0.4, 0.10), (0.63, 38, 250, 2.1, 0.17), (0.76, 30, 300, 4.0, 0.25), (0.89, 24, 210, 5.3, 0.34))):
-        crest = H * base + np.sin(x / wave * 2 * np.pi + ph) * amp + np.sin(x / (wave * 0.37) + ph * 2) * amp * 0.25
-        inside = np.clip((y - crest) / 26.0, 0, 1)
-        inside = inside * inside * (3 - 2 * inside)
-        fade = np.clip(1 - (y - crest) / (H * 0.30), 0.25, 1)
-        c = c + (tv * (0.16 + lift * 0.8) + 8 - c) * (inside * fade * 0.8)[..., None]
-    return c
+    u = (x * 0.85 + y * 0.42) / 46.0 + np.sin(y / 170.0 + x / 400.0) * 1.6
+    fold = np.sin(u) * 0.6 + np.sin(u * 0.47 + 1.3) * 0.4
+    c = fall(tv, 0.30, 0.12) + 5
+    return aero(c * (1 + fold * 0.55)[..., None], 0.08)
+
+
+def smoke(t):
+    """Wisps rising: soft noise pulled and stretched upward, the one colour."""
+    tv = tintv(t)
+    wx = (noise_at(21, x / 170, y / 240) - 0.5) * 3.2
+    wy = (noise_at(4, x / 200, y / 200) - 0.5) * 1.4
+    n = noise_at(8, x / 85 + wx, y / 300 + wy) * 0.65 + noise_at(2, x / 40 + wx * 2, y / 170 + wy) * 0.35
+    n = np.clip((n - 0.25) * 1.5, 0, 1)
+    n = n * n * (3 - 2 * n)
+    c = fall(tv, 0.10, 0.06) + 4
+    return aero(c + (tv * 0.50 + 10 - c) * (n * 0.55)[..., None], 0.07)
 
 
 def ripples(t):
-    """Slow rings spreading from beyond the lower right corner, very faint."""
+    """Slow, smooth rings spreading from beyond the lower right corner: one
+    plain sine in brightness, fading with distance, nothing sharp."""
     tv = tintv(t)
-    c = aero(fall(tv, 0.24, 0.07), 0.10)
+    c = aero(fall(tv, 0.26, 0.09) + 4, 0.10)
     r = np.sqrt((x - W * 1.15) ** 2 + (y - H * 1.05) ** 2)
-    wave = np.sin(r / 22.0) * np.exp(-r / 520.0)
-    return c + (np.minimum(tv + 40, 255) - c) * (np.clip(wave, 0, 1) * 0.16)[..., None] - c * (np.clip(-wave, 0, 1) * 0.14)[..., None]
+    wave = np.sin(r / 19.0) * np.exp(-r / 600.0)
+    return c * (1 + wave * 0.36)[..., None]
 
 
 STYLES = [('Solid', solid), ('Soft ribbons', soft_ribbons), ('The stage', stage),
           ('Brushed metal', metal), ('Fine weave', weave), ('Falling light', falling_light),
-          ('Two tones', duotone), ('Frosted grain', frost), ('Dunes', dunes), ('Ripples', ripples)]
+          ('Silk', silk), ('Frosted grain', frost), ('Smoke', smoke), ('Ripples', ripples)]
 
 
 def to565(c):
@@ -214,7 +222,11 @@ BG = (16, 16, 18)
 INK = (232, 232, 236)
 
 # Sheet 1: the ten styles, bare and under an app's glass.
-bgs = [to565(f(cal)) for _, f in STYLES]
+fields = [f(cal) for _, f in STYLES]
+for (n, _), c in zip(STYLES, fields):
+    step = max(np.abs(np.diff(c, axis=0)).max(), np.abs(np.diff(c, axis=1)).max())
+    print('%-14s steepest step between neighbouring pixels: %.1f of 255' % (n, step))
+bgs = [to565(c) for c in fields]
 cols = 5
 sheet = Image.new('RGB', (cols * (W + pad) + pad, 4 * (H + lab + pad) + pad), BG)
 dr = ImageDraw.Draw(sheet)

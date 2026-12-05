@@ -234,21 +234,26 @@ build.
 
 | # | Style | What it is | On the X51v |
 |---|---|---|---|
-| 1 | Solid | one dark, desaturated colour, nothing else (the owner, 2026-12-05: "i want 1 to just be a solid desaturated color") | one fill |
+| 1 | Solid | one dark colour, nothing else (the owner, 2026-12-05: "i want 1 to just be a solid desaturated color"; then, of the first try, "too desaturated": the colour now plainly there) | one fill |
 | 2 | Soft ribbons | today's ribbons, wide and faint, no thin cores | today's painter with the cores taken out: nothing finer than its 8 px grid, so the pixelation cannot come back |
 | 3 | The stage | the carousel's black stage, the colour glowing from the floor | the grid painter, less work than today's |
 | 4 | Brushed metal | brushed aluminium with a faint tint | a 64 x 64 grain tile over a gradient |
 | 5 | Fine weave | near-black with a fine diagonal weave | a 6 x 6 tile over a gradient |
 | 6 | Falling light | lit under the title, deep at the foot, nothing else | the grid painter |
-| 7 | Two tones | the colour blending into a second hue across the screen | the grid painter |
+| 7 | Silk | slow folds of the one colour, like draped cloth | the grid painter |
 | 8 | Frosted grain | etched glass: a fine, even grain with no direction | a 64 x 64 grain tile over a gradient |
-| 9 | Dunes | soft hills layered up from the foot | the grid painter (the crests are 26 px wide: to be checked against the grid as the ribbons' cores were) |
-| 10 | Ripples | faint rings spreading from beyond the lower right corner | the grid painter |
+| 9 | Smoke | soft wisps of the one colour rising | a coarse noise grid, warped and spread smoothly |
+| 10 | Ripples | smooth rings from beyond the lower right corner: one plain sine in brightness (the owner: "maybe smooth out the ripple and thatll work") | the grid painter |
 
-Styles 7 to 10 are a second set (the owner, 2026-12-05, on the first:
-"6-10 are too similar": five placings of one soft light). Only Falling
-light stayed; the others now differ in kind: two hues, a material, a
-shape, a pattern.
+**The owner's rules for the set (2026-12-05), each style held to them:**
+one colour only, in its darks and lights ("no 2 colors other then you can
+have dark and light obviously": Two tones is gone); no harsh edges
+(Dunes went; Ripples was redrawn smooth); and no five placings of one
+soft light ("6-10 are too similar"). The script prints each style's
+steepest step between neighbouring pixels: Solid 0, Falling light 0.2,
+Ripples 0.6, Silk 0.8, Soft ribbons 1.1, The stage 1.5, Smoke
+2.1 of 255; the three with a grain on purpose are Fine weave 16, Frosted
+grain 20 and Brushed metal 23.
 
 Brushed metal and Fine weave were kept from the first sheet because he
 did not strike them; both have fine straight grain, so by his own rule
