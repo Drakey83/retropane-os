@@ -105,7 +105,9 @@ what is parked; ADRs keep the votes on architecture.
 - **Every WM5 default app rebuilt and modernized** (2026-10-16), five at a
   time. [core-apps-list.md](core-apps-list.md).
 - **Every app keeps all its WM counterpart's data, through ActiveSync and
-  later LegacySync** (2026-12-04): "make sure all of the apps that we are
+  later LegacySync** (2026-12-04, repeated 2026-12-05 "which we need to
+  start working on building in", beside the happy path: O10 is the work
+  after the happy-path kit, W1 first): "make sure all of the apps that we are
   building now work with and are compatible with all of the information
   that would work with there WM counterparts, especially through
   ActiveSync... and eventually LegacySync once we build it out".
@@ -117,6 +119,21 @@ what is parked; ADRs keep the votes on architecture.
 - **Security first**: an internet-connected device; security in every ADR
   and parser ([../security.md](../security.md)).
 
+- **An app's entrance like today's OSes, rule 0'd** (2026-12-05: "I don't
+  really dig the entry app animation"): the real window grows out of what
+  was touched on the carousel's spring, 300 ms. [app-opening.md](app-opening.md).
+- **Settings shown live** (2026-12-05): the wallpaper picker shows the
+  wallpaper and the glass as each option is chosen; every look setting
+  (glass level, streaks) is the same in every app.
+- **A game's icon is its own** (2026-12-05): Half-Life's icon only for
+  Half-Life; the generic Games icon for games in general.
+- **No sloppy hand-offs** (2026-12-05): from one screen to the next (an app
+  opening, a page swooped into, a game starting) nothing old or half-made
+  shows between; a picture glitching, vanishing and reloading is a bug.
+- **The carousel by the D-pad as by the stylus** (2026-12-05): the orb in
+  the bar's middle reachable by the D-pad from any page; a key that lifts
+  the ring without walking to it (Home on Today).
+
 ## The system
 
 - **Bare metal first** (2026-11-14, -15): the flash-installed OS is the
@@ -127,6 +144,14 @@ what is parked; ADRs keep the votes on architecture.
   Half-Life icon, back. Worked on until it passes on the X51v.
 - **Memory first**: designed for 64 MB of RAM and non-XIP flash; no brute
   force.
+- **A whole session's log on the card** (2026-12-05: "we should be able to
+  capture an entire session ... and its supposed to fall back onto the CF
+  card if anything happens for any reason"): the run's file grows to a
+  session's size where the card has room; the CF card takes over at the
+  same offsets. R503.
+- **Push it live** (2026-12-05: "why has nothing been pushed live since
+  november?"; "I already said so"): work goes to GitHub and a PR to main
+  after `cargo xtask ci` passes, not kept on the PC for weeks.
 
 ## The game ports
 

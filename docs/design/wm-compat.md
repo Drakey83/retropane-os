@@ -6,6 +6,11 @@ building now work with and are compatible with all of the information that
 would work with there WM counterparts, especially through ActiveSync... and
 eventually LegacySync once we build it out."
 
+He repeated it on 2026-12-05, to be documented and started while the
+happy path is worked on. Claude's order (the owner's delegation
+2026-11-30): the happy-path kit first, then O10's W1 (the store's missing
+fields with their round-trip tests), app by app in the table's order.
+
 So this is a standing rule for every app, built now and later:
 
 1. **Nothing a WM5 app could hold is lost here.** Every field its Windows
