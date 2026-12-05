@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 //! The carousel's ring (R491, docs/design/spb-pages.md "Rule 0 for the
