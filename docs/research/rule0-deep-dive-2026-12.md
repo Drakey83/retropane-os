@@ -1,0 +1,359 @@
+# Rule 0 deep dive: every design so far (2026-12-05)
+
+The owner, 2026-12-05: "do a deep dive into everything we have designed so
+far, rule 0 it and make sure it is as optimized and as well designed as it
+can be". During the audit he added two asks, both answered first below:
+"I specifically asked for a better solution for an open app animation, i
+dont like our solution", and "our full screen app background solution
+looks OK, but it looks very pixelated ... come up with some mockups of
+some different ideas, but at the very least make our current solution not
+look so pixelated" (then: different *solutions*, not variations of one).
+
+Written on branch `claude/awesome-kapitsa-e6fe33`, brought up to
+`773a8102` first (the branch was 870 commits behind the current docs).
+No code changed, nothing pushed, no device run, no image built.
+
+**Gate count (`cargo xtask gate`, run for this report):** phases 2, 4, 5:
+30 of 30 architectural lines ticked (lifted); phase 7: 0 of 2 (2 partial);
+phase 9: 4 of 11 (2 partial, 5 open); the backlog: 24 optimizations, 7
+ticked, 16 partial, 1 open. No phase is held; nothing below waits on a
+gate line.
+
+## How deep each area was read (so no verdict claims more than it has)
+
+| Depth | Areas |
+|---|---|
+| Read in full, claims checked against code or measurements | `os-build.md`, `compositor.md`, `spb-pages.md`, `list-3d-compose.md`, `app-opening.md`, `principles.md`, `backlog.md`, the gate section of `ROADMAP.md`; the opening's code (`shell/core/src/lib.rs` `OpenStep`, `prog_window`); the app backdrop's painter (`apps/api/src/aurora.rs`), run and measured; `docs/hw/2700g.md` on the scaler, the harness table and the ring runs |
+| Read in part (headers, decisions, the rule 0 sections, searched for named topics) | `design/README.md`, `ui.md`, `interaction.md`, `design-language.md`, `perf-ratchet.md`, `display-calibration.md`, `game-mode*.md`, the two full-potential ledgers, `imitation-audit.md`, `quality-audit.md`, ADRs 0010, 0021, 0023, 0026, 0030, 0034, the Phase 6 list |
+| Scanned only (status line, counts of rule 0 / measured / vendor mentions) | the other ADRs, `ref-rp.md` (159 KB, Half-Life's own rule 0 table of 90+ rows), `apps-and-packs.md`, the six `*-rule0.md` app sheets, `weather-*.md`, `radar-maps.md`, the storage and audio ADRs |
+
+A finding on a "scanned" area is a lead, marked so. The second pass those
+areas are owed is on the reminders list (R510).
+
+## The short answer
+
+The engineering under the OS (clocks, Game Mode, the kernel's memory, the
+ring, the 3D list) is rule 0 work of a high standard: each part names
+what the vendors did, what was measured on the X51v, and what would
+overturn it. The imitation that is left is not in the hardware work. It
+is in **motion and finish**: three places where a first draft shipped and
+a better design was already measurable from numbers the project holds.
+
+## The ten findings, by payoff
+
+| # | Finding | Kind | Gain | Cost |
+|---|---|---|---|---|
+| 1 | The app opening runs on the slow path and starts late (section A) | first draft kept | an opening that starts on the tap and runs at 60 fps in about 250 ms, where the X51v measured 640-1,000 ms at about 35 fps | a build of a few days on parts already proven (the ring's) |
+| 2 | The app backdrop's "pixelated" look is a proven sampling fault (section B) | a wrong claim in the code | the ribbons smooth; no look change | small, in one file, plus the emulator's pictures |
+| 3 | The app backdrop as a solution: six different ones drawn (section B) | the owner's look | his pick | none until he picks |
+| 4 | Four different motions for one act (section C) | drift | every opening, sheet and turn moves alike and can be interrupted | folds into finding 1's build |
+| 5 | Lists price at 30 fps, not 60; one route to 60 was ruled out without a measurement (section D) | unmeasured ruling | 60 fps list scrolling, the thing a hand feels most | one watched run to answer |
+| 6 | An app is read from the card at every opening (section E) | textbook | reopening an app with no card read | RAM already there (the compressed store) |
+| 7 | Sub-pixel text has waited on "one eye check" since 2026-10-30 (section F) | parked, never triggered | sharper small text, free at run time | one test pattern in a kit |
+| 8 | The 16-bit screen drops a bit the 6-bit panel can show (section F) | measured choice, one lead left | smoother dark gradients | a lead only, behind a battery reading |
+| 9 | `principles.md`'s survey table stopped at its first seven rows; the 2026-10-13 imitation audit's 15 open items were never recounted (section G) | housekeeping | the next session finds every rule 0 table in one place | docs only |
+| 10 | The backlog page predates the shell; the UI's optimizations live only in reminders (section G) | housekeeping | one ordered list again | docs only |
+
+Not a finding, said plainly: Half-Life at 20-27 fps against the owner's
+45 fps floor is the largest open performance gap in the project, and this
+audit did not re-derive it. `ref-rp.md` holds its own rule 0 table and
+plan; it was scanned, not audited (R510).
+
+## A. The app opening (the owner's ask)
+
+### What it is today, from the code and the X51v's own log
+
+- **What moves:** a window grows from the thing touched (or comes from
+  the right edge), showing the app's picture through it. It is a growing
+  cut-out, not a zoom: the app's picture stays where it is and the window
+  uncovers it (`OpenStep`: "the window's part of B copied as it is (no
+  scale word)").
+- **How it is drawn:** the 2D engine. The app is drawn once into a second
+  picture over four frames (`CAPTURE_PARTS = 4`, priced 16.4-25.2 ms
+  each), then each step copies the window's part.
+- **When it starts:** after the program is read from the card *and* the
+  four capture frames (`prog_window`: "the clock starts after the
+  capture"). Nothing on screen moves until then.
+- **Its curve:** smoothstep over the whole time, which starts at rest, so
+  the first frames barely move.
+- **Measured on the X51v (R395, run today-0014):** six openings, 21 to 38
+  frames in 642 to 1,008 ms. That is about 27-31 ms a frame (33-37 fps)
+  and up to a full second from tap to landed.
+
+### Rule 0
+
+| Who | How | What it lacks |
+|---|---|---|
+| Windows Mobile 5 | no motion: the new window paints over the old | no sense of where the app came from |
+| Vista / Windows 7 | the window fades in while it scales up from about 90% with a slight tilt, about 250 ms, on the GPU | fine; needs a blend over the whole window |
+| iOS | the icon itself grows into the app: the motion starts on the touch, a launch picture stands in until the app has drawn, a spring carries it, and the same motion runs backwards to close; it can be grabbed mid-flight (Apple, WWDC 2018 "Designing Fluid Interfaces", from memory, not fetched this session) | needs a compositor that scales a kept picture |
+| Android | a "starting window" in the app's colour appears at once and the real first frame replaces it; Material's motion guidance puts such a move at 250-400 ms with an ease that starts fast (from memory) | the swap can flash |
+| Ours today | a cut-out growing over a picture made first, on the 2D engine | waits, starts slowly, 35 fps, and is not a zoom |
+
+**The best the X51v allows, from numbers already measured:**
+
+- The 3D core draws one page-sized picture as a quad in **7 ms point
+  sampled, 11 ms bilinear** at the OS's clock (CR3/CR4, 2026-12-04), and
+  it reads a row-order picture **in place** (CR1), so the app's captured
+  picture needs no upload and no copy.
+- The compositor harness already timed this very frame in October: **W3
+  app opening, 15 frames, render 10.1 ms median (5.8-15.8)**, at Windows
+  Mobile's slower clock (`docs/hw/2700g.md`, the harness table). The
+  shipped opening never used it.
+- A cross-fade costs nothing: the display mixes its two planes with one
+  global alpha (`VBBASE`, the wake fade: 0-8 us a frame).
+- The motion exists: `rp-ring`'s critically damped spring in closed form
+  (98% in 250 ms, velocity carried, exact in the emulator).
+
+### The design proposed ("Lift")
+
+1. **It starts on the tap.** In the refresh after the stylus lifts, the
+   icon or card touched begins to rise: the 3D core draws that piece of
+   the screen's own picture (Today's is kept already, R191) as a quad
+   that grows. Nothing has to be loaded for this: it is pixels already on
+   the glass.
+2. **The app draws behind the motion,** into its second picture as now.
+   Which way is cheaper is to be priced with `cargo xtask motion-cost`
+   before any code: (a) the 2D engine in more, smaller bands that take
+   turns with the 3D frames (ADR-0030 G2: one queue), or (b) the CPU
+   renderer into SDRAM with the upload by DMA (ADR-0034 C1 A: 18.5 ms,
+   the CPU free). Not guessed here.
+3. **The quad's picture becomes the app** when its first frame is whole.
+   Until then it shows the app's frame as the ring shows a page never
+   opened: its band, name and colour (the draw-everything rule), which is
+   Android's starting window done with our one app frame (R469). Never an
+   old picture (app-opening.md rule 1 holds).
+4. **One spring carries it** from the icon's rectangle to the full window:
+   fast at first, settling with no bounce, 98% there in 250 ms. The home
+   screen behind dims by the plane alpha, free.
+5. **It can be turned round.** Back or Home in flight gives the spring a
+   new target (the icon); closing an app is the same motion backwards, so
+   the user always sees where the app went.
+6. **It lands on the app's own pixels:** the last frames are 1:1, point
+   sampled (the same pixels as the 2D path), then the screen is the
+   app's. app-opening.md's rules 3, 4, 5 and 8 hold as written (plane
+   writes in lines 640-642, the layer never off and on, every opening
+   logged).
+
+**Why it beats both:** iOS's and Vista's motion, at the frame rate the
+ring already reached on this chip, starting a quarter of a second sooner
+than today because it does not wait for the card. **Expected:** 60 fps
+(11 ms a frame at full size, less while small), tap to landed in about
+300 ms where the card is quick. **Cost:** the shell's opening rebuilt on
+the ring's parts (`Paint::Projected`, row textures, the spring); one page
+picture of 577 KB held for the flight. **What would overturn it:** a
+frame over 16.7 ms on the X51v (then the half picture while the window is
+under 288 px across, as the ring does); or the app's first frame arriving
+so late that the stand-in shows for long (then finding 6 comes first).
+
+**Claude's call (the owner's delegation 2026-11-30):** the route (the 3D
+core, the spring, starting on the tap, the reverse to close) is
+technical and is decided as above. **The look is the owner's** (question
+1 at the end): a straight zoom, Vista's tilt and fade, or the ring's own
+swoop.
+
+The main session is repairing today's opening in the kit; this is the
+design to replace it, not a patch on it (R503).
+
+## B. The app's full-screen background
+
+### "Pixelated": the cause, proven
+
+`apps/api/src/aurora.rs` works the light out on a grid, one node every
+8 x 8 pixels, and spreads it between nodes. Its header says "the picture
+has nothing finer in it". That is wrong for one part: each ribbon has "a
+bright thin core" whose width is `wide / 6 + 2`, which is **11, 9 and 7
+pixels**. A feature 7 pixels wide cannot be carried by samples 8 pixels
+apart on a slanted line: the core lands on a node in one cell and between
+nodes in the next, so it comes out as a chain of beads and steps.
+
+Measured (a port of the painter held to the device code's own dump,
+within one dither step; Calendar's backdrop, dark look):
+
+| Sampling | Largest error against the true picture (of 255) | Pixels off by more than 4 |
+|---|---|---|
+| Today's 8 x 8 grid | **13.5** | 1.60% |
+| A 4 x 4 grid (four times the work) | 5.0 | 0.05% |
+| Everything *but* the thin cores, on today's 8 x 8 grid | **1.3** | 0% |
+
+Along a ribbon's ridge the brightness wobbles by 6.3 levels with an
+8-pixel period. So the thin cores are the whole fault; the rest of the
+picture is right on the grid it has. The before and after, with 3x
+close-ups: `docs/design/mockups/app-backdrop/app-backdrop-ideas-dark.jpg`
+(A now, B fixed) and `app-backdrop-fix-light.jpg`.
+
+**The dither was checked and cleared.** Five ways of cutting to 16 bits
+(today's 4 x 4 matrix, the R2 sequence, R2 with green in anti-phase,
+interleaved gradient noise, Floyd-Steinberg) were scored by the
+brightness error left after a 1 and 2 pixel blur: all between 0.585 and
+0.636, no winner. The matrix stays (it is the 3D core's own, so drawn and
+composed areas match).
+
+### The fix (Claude's call, the owner's delegation 2026-11-30)
+
+- **Theirs:** Vista painted Aurora by hand at 1920 x 1440; a textbook
+  procedural picture is evaluated at every pixel (307,200 nodes: over a
+  second on this CPU).
+- **Ours:** split the picture by how fine each part is. The smooth parts
+  stay on the 8 x 8 grid (exact to 1.3). The three thin cores leave the
+  grid and are added per pixel, only in the band of rows near each
+  ribbon, from a one-line profile worked out once per ribbon; each node
+  carries what one unit of core adds to the final colour at that spot
+  (the later steps, the glow and the vignette, are all "move toward a
+  colour by a share", so that weight is exact).
+- **Why it wins:** the true picture at about the grid's price; about
+  115,000 pixel additions instead of four times the nodes.
+- **Its test:** the painter against the per-pixel formula, every pixel
+  within 2 levels, in both looks, for all six tints.
+
+**Not built in this session, and why:** the kit's image is the main
+session's, the emulator's checks hold this picture's pixels, and
+`rp-today` has about 3 KB of its code budget left, so the change belongs
+in the kit's own build, measured there (`backdrop: ... painted in N us`
+is already logged). The hand-over note is in the shared notes folder;
+R504. If the X51v still looks pixelated with the ribbons smooth, the next
+evidence is a close photo of the screen, not a guess.
+
+### Different solutions (the owner's look; question 2)
+
+`docs/design/mockups/app-backdrop/app-backdrop-solutions.jpg`: each bare,
+then under an app's glass cards. Concept sketches: the backdrops are
+computed and cut to RGB565 as the device would, but the glass frame over
+them is drawn on the PC, not by the X51v's renderer; whichever he likes
+gets a `ui-preview` sheet before any build.
+
+| # | Solution | What it is | On the X51v |
+|---|---|---|---|
+| 1 | Light ribbons | today's, fixed | as above |
+| 2 | **The stage** | the carousel's black stage with the app's colour glowing from the floor: an app is where the ring's swoop lands, so the two are one place | computed, cheaper than today's (no ribbons) |
+| 3 | Brushed metal | a material, not light: brushed aluminium with a faint tint, Vista's media player | a 64 x 64 grain tile and a gradient |
+| 4 | The app's emblem | the app's own glyph, huge and embossed in its colour | one 8-bit mask an app, made on the PC |
+| 5 | Soft lights | out-of-focus discs of light in the app's colour | one disc picture, blended a few times when the app opens |
+| 6 | Fine weave | near-black with a fine diagonal weave, a hint of the tint | a 6 x 6 tile and a gradient |
+
+## C. One motion, not four
+
+Today: the app opening uses smoothstep over 540 ms; app to app comes from
+the right in 270 ms; Classic's Start menu is a 150 ms clipped reveal; the
+carousel uses a critically damped spring fitted to the flick. Vendors
+drifted the same way until Apple and Google wrote one motion system down.
+
+**Claude's call:** `rp-ring`'s spring is the system's one motion (it is
+already the only one proven exact in the emulator and timed on the X51v):
+openings, sheets, the Start menu and page turns take their time and
+velocity from it, and every one can be interrupted and reversed. Calm
+keeps shorter travel; None stays instant. Built with finding 1.
+
+## D. Lists at 60 fps
+
+`list-3d-compose.md` is the strongest rule 0 sheet in the design area: it
+priced the textbook compositor, found it short, and invented per-tile
+object lists to get every list to 30 fps (18.8-31.9 ms a frame, priced;
+the X51v's own numbers are owed: R419, R381). Its own text says 60 is not
+reached by any list: every listed tile pays 5.2 us bare plus 5.6 us for
+the backdrop before any glass.
+
+One route to 60 was closed in one line: "the video plane is not an option
+(a look change)". The display mixes two planes for nothing (pan under
+glass, measured smooth): the still backdrop on one, the rows as a tall
+per-pixel-alpha picture on the other, moved by one register write a
+frame. Why that changes the look is not written down, and no run shows
+it. If the only difference is the mix's rounding (the 3D route already
+accepts "within one RGB565 step"), it is not a look change.
+
+**Lead, not a ruling (R506):** one watched run of a list window on the
+planes beside the 3D compose, photographed. Whether a difference the eye
+can find is acceptable is the owner's (question 3).
+
+## E. An app is read from the card every time
+
+Each opening logs `program: ... read in ... loaded in`: the program comes
+off the card into the one app slot. The principles page's own P4 says
+"start from a snapshot". Android keeps recent apps alive; iOS keeps them
+suspended; both spend RAM the X51v does not have spare.
+
+**Ours (Claude's call, to build after the opening):** the kernel's
+compressed store already freezes the whole shell in 0.75 s and thaws it
+in 0.20 s (os-0002). The last programs opened stay in it compressed
+(57 KB of code for Classic's program; a few hundred KB each), and a
+reopen is a thaw, no card. It is dropped first when anything needs the
+room. Measure first: the `loaded in` times in the last kit's log decide
+whether this is worth 50 ms or 500 (R507).
+
+## F. Text and depth
+
+- **Sub-pixel text** (`interaction.md` section 8): "a candidate ... one
+  eye check decides", written 2026-10-30. No reminder carried it, so no
+  kit ever showed the pattern. At 216 px an inch the gain may be nothing,
+  which is exactly what one look answers (question 4; R508).
+- **The panel shows 6 bits a channel; the 16-bit screen gives red and
+  blue 5** (`rp_draw::look`: "this 6-bit panel"). The 16-bit screen is a
+  measured choice (ADR-0023: half the memory and upload, the owner's
+  "indistinguishable"), and it stays. One lead recovers the lost bit for
+  a still picture: two copies with opposite dither phases, swapped each
+  refresh by the free plane repoint, as the panel makers' own frame-rate
+  control does. It wakes the CPU every refresh on a still screen, so it
+  is not proposed until battery drain can be read (gate line P16 is
+  declined for that reason): R509.
+
+## G. Housekeeping the next session will trip on
+
+- `principles.md` promises "new rows are added as each new problem is
+  surveyed (lists, text input, the keyboard, transitions, the task
+  switcher, sleep and wake, fonts)". Lists, transitions and the carousel
+  have since been surveyed in other pages; the table still has its first
+  seven rows, marked "leads from memory". **Claude's call:** the table
+  becomes an index pointing at each sheet (R511).
+- `imitation-audit.md` (2026-10-13) left 15 items marked as missed. Many
+  were closed by later work (the clocks, the interrupts rule, the CPU
+  deep dive); nobody recounted. Owed with R511.
+- `backlog.md` ranks 19 rows, all from October's hardware lines. The
+  shell's open optimizations (R495 the ring's swipe, R381 and R419 the
+  list's device times, R484 hot code under Game Mode) sit only in
+  reminders. **Claude's call:** they join the backlog's table in payoff
+  order when the kit's results are in (R511).
+
+## What was audited and found sound
+
+Each of these states the vendors' way, a measurement on the X51v and what
+would overturn it; nothing better was found in this pass.
+
+| Area | Why it stands |
+|---|---|
+| The 2700G's clocks (ADR-0035) | every divider and step measured, soaked warm and cold; "limit" never said without a run |
+| Game Mode in the OS (`os-build.md` O4) | the return is a function return; grants taken back on every way out; measured 0.75 s in, 0.20 s out, 27.1 fps under the OS |
+| The swap tier | only packed frames written, encrypted (ChaCha12), one DMA command a megabyte |
+| The carousel (`spb-pages.md`) | SPB's frame-by-frame study, then CR1-CR4: 50-90 fps; the glow's 1.4x found by measurement where the textbook lever gained nothing |
+| The compositor's modes (ADR-0034) | pan and pan-under-glass cost a register write; the frame is priced from measured tiles, not estimates |
+| The scheduler's time slice (ADR-0010) | 20 ms and a 1 ms wake slice, measured, in place of CE's 100 ms |
+| Stack and size budgets (P6) | enforced by the build, not by habit |
+| Phase 6's plan | WPA3 and TLS 1.3 from the start, not WM's stack copied |
+
+## Questions for the owner (look and feel are his)
+
+1. **The app opening's look**, on the route in section A: (a) a straight
+   zoom out of the icon, as iOS; (b) Vista's: the window tilts up and
+   fades in from about 90%; (c) the ring's swoop: the app's glass panel
+   flies forward as a page does when the carousel lands. Recommended:
+   (c), so opening an app and landing on a page are one motion.
+2. **The app background:** which of the six solutions on
+   `app-backdrop-solutions.jpg` (or none: say what is missing)? The
+   pixelation fix goes into today's whichever he picks.
+3. **Lists:** if a list on the display's planes scrolls at 60 fps but its
+   glass differs from today's by a shade the camera can find and the eye
+   may not, is that acceptable? (Asked only if R506's run shows a
+   difference.)
+4. **Sub-pixel text:** one look at a test pattern in the next kit: is
+   text drawn at three times the detail across sharper, or does it show
+   colour at its edges?
+
+## Set aside (docs/reminders.md)
+
+R503 the opening rebuilt; R504 the backdrop's fix; R505 the backdrop's
+solution; R506 the list on the planes; R507 programs kept compressed;
+R508 the sub-pixel pattern; R509 the sixth bit; R510 the second pass over
+the scanned areas; R511 the three housekeeping items.
+
+Reminders that came due in this session: none were worked. It ran no
+device run and built no image; the `session` rows are the main session's
+to fold in.
