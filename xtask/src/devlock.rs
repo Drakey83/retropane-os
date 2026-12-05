@@ -523,8 +523,12 @@ mod tests {
                     "fn powershell must start PowerShell through powershell_beside"
                 );
                 let beside = text.split("fn powershell_beside(").nth(1).unwrap();
-                let beside = &beside[..beside.find("
-}").unwrap()];
+                let beside = &beside[..beside
+                    .find(
+                        "
+}",
+                    )
+                    .unwrap()];
                 assert!(
                     beside.contains("creation_flags(CREATE_NO_WINDOW)"),
                     "fn powershell_beside must start PowerShell without a window"
