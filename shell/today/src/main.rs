@@ -479,6 +479,12 @@ mod image {
         faces: [Option<Handle>; rp_ring::PAGES],
         plain: [Option<Handle>; rp_ring::PAGES],
         glow: Option<Handle>,
+        /// White, tinted the stage over a far page: the light look's depth
+        /// fade (`rp_ring::scene_in`).
+        wash: Option<Handle>,
+        /// The look its glow, focus glow and faces were made in (ui.md:
+        /// both looks designed together, R511): a switch makes them again.
+        light: bool,
         /// The focus glow round the card in focus (`rp_ring::halo`).
         halo: Option<Handle>,
         open: bool,
@@ -517,6 +523,8 @@ mod image {
                 plain: [None; rp_ring::PAGES],
                 glow: None,
                 halo: None,
+                wash: None,
+                light: false,
                 open: false,
                 refused: false,
                 drawn: None,
@@ -538,12 +546,11 @@ mod image {
         #[inline(never)]
         fn make(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
             let c = self.c;
-            for h in self
-                .faces
-                .iter_mut()
-                .chain(self.plain.iter_mut())
-                .chain([&mut self.glow, &mut self.halo])
-            {
+            for h in self.faces.iter_mut().chain(self.plain.iter_mut()).chain([
+                &mut self.glow,
+                &mut self.halo,
+                &mut self.wash,
+            ]) {
                 if let Some(h) = h.take() {
                     let _ = gfx.free(c, h);
                 }
@@ -556,7 +563,11 @@ mod image {
                     c,
                     rp_ring::GLOW_CODE,
                     rp_mbx3d_render::format::RGB565,
-                    rp_ring::glow_over_stage,
+                    if self.light {
+                        rp_ring::glow_over_light_stage
+                    } else {
+                        rp_ring::glow_over_stage
+                    },
                 )
                 .ok();
             let halo = gfx
@@ -564,7 +575,11 @@ mod image {
                     c,
                     rp_ring::HALO_CODE,
                     rp_mbx3d_render::format::ARGB4444,
-                    rp_ring::halo_texel,
+                    if self.light {
+                        rp_ring::halo_light_texel
+                    } else {
+                        rp_ring::halo_texel
+                    },
                 )
                 .ok();
             for (i, p) in self.plain.iter_mut().enumerate() {
@@ -577,8 +592,26 @@ mod image {
                     )
                     .ok();
             }
+            self.wash = gfx
+                .upload_texture(c, 0, rp_mbx3d_render::format::RGB565, &[0xFFFF; 64])
+                .ok();
             (self.glow, self.halo) = (glow, halo);
             self.drawn = None;
+        }
+
+        /// The ring in the shell's look: its glow, focus glow and stage
+        /// made for it, the faces (pictures of the other look's screens)
+        /// dropped to be drawn again (behind Today, [`Warm`]).
+        fn set_look(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>, light: bool) {
+            if self.light != light && !self.open {
+                self.light = light;
+                self.make(gfx);
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: made for the {} look, the faces to be drawn again",
+                    if light { "light" } else { "dark" }
+                );
+            }
         }
 
         /// Made again if a game had the 2700G since they were made.
@@ -720,7 +753,8 @@ mod image {
                 let (x, y, w, h) = RING_AREA;
                 match gfx.open_scene(self.c, x, y, w, h) {
                     Ok(()) => {
-                        let _ = gfx.set_background(self.c, Some(rp_ring::STAGE));
+                        let _ =
+                            gfx.set_background(self.c, Some(rp_ring::Look::of(self.light).stage));
                         self.open = true;
                         let faces = self.faces.iter().filter(|f| f.is_some()).count();
                         let _ = writeln!(
@@ -754,45 +788,57 @@ mod image {
             let half: [rp_mbx3d_render::Texture; rp_ring::PAGES] =
                 core::array::from_fn(|k| tag((rp_ring::PAGES + k) as u32));
             let glow_tag = tag(2 * rp_ring::PAGES as u32);
+            let wash_tag = tag(2 * rp_ring::PAGES as u32 + 1);
             let cam = v.cam();
-            let draws = rp_ring::scene(&cam, v.spin, &full, Some(&half), glow_tag);
             let top = rp_ring::TOP as i32 * rp_mbx3d_render::SUB;
-            for (slot, d) in draws.iter().enumerate() {
-                let q = d.and_then(|d| {
-                    let rp_mbx3d_render::Paint::Projected {
-                        tex,
-                        uv,
-                        tints,
-                        rhw,
-                    } = d.paint
-                    else {
-                        return None;
-                    };
-                    let k = tex.at as usize;
-                    let h = if k == 2 * rp_ring::PAGES {
-                        self.glow
-                    } else {
-                        let card = k % rp_ring::PAGES;
-                        self.faces[card].or(self.plain[card])
-                    }?;
-                    Some(rp_graphics::Quad {
-                        corners: d.corners.map(|p| rp_mbx3d_render::Point {
-                            x: p.x,
-                            y: p.y - top,
-                        }),
-                        fill: rp_graphics::Fill::Projected {
-                            tex: h,
+            let (c, glow, wash) = (self.c, self.glow, self.wash);
+            let (faces, plain) = (&self.faces, &self.plain);
+            rp_ring::scene_each(
+                rp_ring::Look::of(self.light),
+                &cam,
+                v.spin,
+                &full,
+                Some(&half),
+                (glow_tag, wash_tag),
+                &mut |slot, d| {
+                    let q = d.and_then(|d| {
+                        let rp_mbx3d_render::Paint::Projected {
+                            tex,
                             uv,
                             tints,
                             rhw,
-                        },
-                        blend: d.blend,
-                        depth: d.depth,
-                        alpha: d.alpha,
-                    })
-                });
-                let _ = gfx.set(self.c, slot, q.as_ref());
-            }
+                        } = d.paint
+                        else {
+                            return None;
+                        };
+                        let k = tex.at as usize;
+                        let h = if k == 2 * rp_ring::PAGES {
+                            glow
+                        } else if k == 2 * rp_ring::PAGES + 1 {
+                            wash
+                        } else {
+                            let card = k % rp_ring::PAGES;
+                            faces[card].or(plain[card])
+                        }?;
+                        Some(rp_graphics::Quad {
+                            corners: d.corners.map(|p| rp_mbx3d_render::Point {
+                                x: p.x,
+                                y: p.y - top,
+                            }),
+                            fill: rp_graphics::Fill::Projected {
+                                tex: h,
+                                uv,
+                                tints,
+                                rhw,
+                            },
+                            blend: d.blend,
+                            depth: d.depth,
+                            alpha: d.alpha,
+                        })
+                    });
+                    let _ = gfx.set(c, slot, q.as_ref());
+                },
+            );
             // The card in focus in our blue glow, after the ring (in the
             // overview; not while swooping in).
             let halo = (v.swoop.is_none() && v.pull > 0.5)
@@ -819,7 +865,7 @@ mod image {
                         alpha: d.alpha,
                     })
                 });
-            let _ = gfx.set(self.c, rp_ring::SLOTS, halo.as_ref());
+            let _ = gfx.set(self.c, rp_ring::LOOK_SLOTS, halo.as_ref());
             self.drawn = Some(v);
             // A frame while it moves: the time since the last one (a pause
             // at rest, over 100 ms, isn't a frame's time).
@@ -5697,9 +5743,10 @@ mod image {
                     no_band_room = false;
                     let t0 = rt::ticks();
                     if layers_of != Some(MapOf::Place) {
-                        // The place's map failed: dark water, never another
-                        // place's map.
-                        radar_view_map.fill(0xFF06_0E18);
+                        // The place's map failed: the map look's own water
+                        // (dark water in the light look's Paper too, until
+                        // R511's audit), never another place's map.
+                        radar_view_map.fill(look.map_or(0xFF06_0E18, rp_weather::maplayers::water));
                         coloured = None;
                     }
                     rp_today::show_radar(gfx.two_d(), radar_view_map, None);
@@ -6609,6 +6656,7 @@ mod image {
             // screen still shows it), the scene opened, set or closed.
             let mut ring_due = false;
             if let Some(r) = ring3d.as_mut() {
+                r.set_look(gfx, shell.light());
                 r.watch(gfx, shell.ring_page_shown(), &mut gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
             }

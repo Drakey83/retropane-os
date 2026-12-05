@@ -800,8 +800,15 @@ pub const BUDGETS: &[Budget] = &[
         // behind Today before the ring first lifts (R504: the pages program
         // held unseen, its card questions answered, composed into the kept
         // picture and halved; the backdrop's paint made one out-of-line
-        // function for both callers); 1,239,556 B measured.
-        max_load: 1211 * 1024,
+        // function for both callers); 1,239,556 B measured. 1220 KiB the
+        // same day (Claude's call, the owner's delegation 2026-11-30; his
+        // "we are supposed to be designing the light mode and dark mode
+        // simultaneously!!"): the carousel in both looks (R511: the light
+        // stage, its glow and focus glow, the far pages' fade toward it,
+        // remade at a look switch, `rp_ring::scene_each` slot by slot), and
+        // the stack rule's frames (the backdrop's rows a row a write, the
+        // aurora's rows out of line); 1,249,028 B measured.
+        max_load: 1220 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -7048,3 +7048,41 @@ fn a_ring_page_behind_today_reads_and_draws_its_face_unseen() {
     s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
     assert!(!s.hold_behind(other), "only behind Today");
 }
+
+/// R511 (the owner, 2026-12-05: "we are supposed to be designing the light
+/// mode and dark mode simultaneously!!"): the carousel's stage under the
+/// ring is each look's own, never the dark one in the light look.
+#[test]
+fn the_carousel_s_stage_is_each_look_s_own() {
+    for (appearance, look) in [
+        (rp_weather::settings::Appearance::Dark, rp_ring::Look::DARK),
+        (
+            rp_weather::settings::Appearance::Light,
+            rp_ring::Look::LIGHT,
+        ),
+    ] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.wset.appearance = appearance;
+        let mut t = 10_000;
+        s.tick(t);
+        let _ = drawn(&mut s);
+        for _ in 0..40 {
+            s.input(Input::Key(Key::Right));
+            if s.carousel_view().is_some() {
+                break;
+            }
+        }
+        assert!(s.carousel_view().is_some());
+        run_frames(&mut s, &mut t, 20);
+        let mut f = Frame::new();
+        s.redraw_all();
+        s.frame(&mut f);
+        let stage = Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16);
+        assert!(
+            f.cmds()
+                .any(|c| matches!(*c, Cmd::Fill { r, color } if r == stage && color == look.stage)),
+            "{appearance:?}: the stage in its look's colour"
+        );
+    }
+}

@@ -4704,7 +4704,8 @@ impl Shell {
         if self.carousel.is_some() && self.screen == Screen::Today {
             f.push(Cmd::Fill {
                 r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
-                color: rp_ring::STAGE,
+                // The stage in the look's own colour (R511: both looks).
+                color: rp_ring::Look::of(self.light()).stage,
             });
         }
         // A desktop program's home, its colours its own as a program's.

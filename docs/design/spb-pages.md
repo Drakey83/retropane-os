@@ -413,6 +413,25 @@ flick to Games, the swoop in), drawn from the real pages
 - R2 and R3 again on our own wallpaper, smoked, instead of SPB's black
   stage. **The owner picked the black stage (2026-12-04: "Black stage")**:
   near-black around the ring, the blue glow on the floor under it.
+- **Its light twin (R511, 2026-12-05)**: those sheets were drawn dark
+  only, against ui.md's "Light and dark, from the start"; the owner:
+  "we are supposed to be designing the light mode and dark mode
+  simultaneously!!". `docs/design/mockups/ring/stage-light-dark-sheet.jpg`
+  (`python tools/mockups/carousel_light.py`, the real ring pages of each
+  look): the dark look as built beside **L1 white stage** (the black stage
+  mirrored in lightness, `0xF3F5F9` in its cool hue, L1's rule), **L2
+  pearl stage** (light grey, darker toward the floor) and **L3 frosted
+  wallpaper** (the wallpaper under the light look's frosted veil). Built
+  as L1 until the owner picks (`rp_ring::Look`): the floor glow's blue
+  kept (an accent) at 0x70 over the light stage, the focus glow in the
+  light accent twin (`0xFF437DAB`), far pages faded toward the stage by a
+  stage-coloured quad blended over each (the reflections' path, proven
+  on the X51v; the dark look's tint can only darken), backs through
+  frosted white glass, reflections faded by their alpha alone; the ring
+  made again at a look switch, its faces drawn again behind Today (R504).
+  Rule: the 3D scene is outside `look_color`, so every colour it uses
+  comes from `rp_ring::Look` (`the_carousel_s_stage_is_each_look_s_own`,
+  `the_light_ring_fades_toward_its_own_stage_and_the_dark_one_is_as_built`).
 
 **The Games page**: `docs/design/mockups/games/games-sheet.jpg`
 (`RP_PREVIEW_ONLY=games- cargo xtask ui-preview`, then
