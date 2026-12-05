@@ -221,8 +221,14 @@ static void RP_Step( void )
 	if( !said )
 	{
 		said = 1;
-		fprintf( stderr, "rp-step: 3/5 Half-Life is up: the|software renderer%s.|Loading the map can|take minutes. The|game's picture is|not shown in this|test: its frames are|counted, not drawn.\n",
-			XASH_LOW_MEMORY ? ", an|experiment build" : "" );
+		/* What the screen shows next (2026-12-04: the OS's line, the 2700G
+		   drawing, still said "not drawn" while the game loaded) */
+		if( Cvar_VariableValue( "rp_emit" ) == 2.0f )
+			fprintf( stderr, "rp-step: 3/5 Half-Life is up:|the 2700G draws|it%s. Its picture|comes next; loading|can take a minute.\n",
+				XASH_LOW_MEMORY ? " (an|experiment build)" : "" );
+		else
+			fprintf( stderr, "rp-step: 3/5 Half-Life is up: the|software renderer%s.|Loading the map can|take minutes. The|game's picture is|not shown in this|test: its frames are|counted, not drawn.\n",
+				XASH_LOW_MEMORY ? ", an|experiment build" : "" );
 	}
 }
 

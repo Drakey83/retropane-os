@@ -17,8 +17,11 @@
 //! 4. Classic's Half-Life icon: Game Mode in and out (`game: Game Mode
 //!    out`), the desktop after it the desktop before it, pixel for pixel
 //!    (but the bar's clock). The game is the runner with the owner's
-//!    `valve` when the build has it and his files are here (its first map
-//!    for 15 s, its own end), else the G7a probe stands in, said so.
+//!    `valve` when the build has it and his files are here (his play
+//!    line, no end, but from the first map in software: the emulator's TA
+//!    can't finish Half-Life's 2700G frames, R490; 45 s in, past the
+//!    loader's 30 s run limit, then Power held 3 s), else the G7a probe
+//!    stands in, said so.
 //! 5. Classic's Settings icon, Themes & desktop, Modern (`system: changed:
 //!    desktop 0`), Home: Modern's home again.
 //!
@@ -46,10 +49,13 @@ const CLASSIC_SETTINGS: (u16, u16) = (2 * 120 + 60, 36 + 222 + 2 * 94 + 47);
 const MENU_ROWS: [u8; 6] = [1, 2, 3, 4, 5, 11];
 /// What the run says the game is when it is the real one.
 const RUNNER: &str = "the runner";
-/// The emulator's game: its first map and its own end (seconds on its clock).
-const PLAY: u32 = 15;
+/// The probe's end (seconds on its clock): the stand-in when the game's
+/// files aren't on the PC.
 const LIMIT: u32 = 900;
-
+/// The real game plays the owner's own line (its menu, no end) this long
+/// before Power is held: past the loader's 30 s run limit, which ended the
+/// OS on the X51v on 2026-12-04 while the watcher couldn't run.
+const IN_GAME: u32 = 45;
 /// The tap at `r`'s middle.
 fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
@@ -151,14 +157,24 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
         vol.put(name, data, &mut work)
             .map_err(|e| format!("happy: {name} onto the card: {}", e.name()))
     };
+    // The owner's play line (no end: he leaves by Power) but for the two
+    // words the emulator can't play: its TA model never finishes the
+    // 2700G's frames of Half-Life (R490), so the software renderer draws
+    // (`+rp_emit 0`), from the first map (the menu's banner in software
+    // fills the 64 KiB run log a frame at a time). The picture on the
+    // owner's line is the X51v's to show and `os_args`' test's to hold.
     for (name, path) in files.iter().chain(&valve) {
         let mut data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if name == "rp-xash/args.txt" {
-            data = crate::xashkit::os_args(&format!(
-                "+map {} -rpend {PLAY} -rplimit {LIMIT}",
-                crate::xashkit::MAP
-            ))
-            .into_bytes();
+            let play = String::from_utf8_lossy(&data).trim().to_string();
+            let emu = crate::xashkit::os_args(&format!("+map {}", crate::xashkit::MAP))
+                .replace("+rp_emit 2", "+rp_emit 0");
+            if crate::xashkit::os_args("") != play {
+                return Err(format!(
+                    "happy: the card's play line isn't os_args': {play}"
+                ));
+            }
+            data = emu.into_bytes();
         }
         put(name, &data)?;
     }
@@ -278,6 +294,36 @@ pub fn happy(root: &Path) -> Result<(), String> {
         let before = at_rest(&hands, "happy-classic")?;
         // 4. Half-Life and back.
         hands.play(&mut qmp, &tap_at(HALF_LIFE))?;
+        if game == RUNNER {
+            // In the game past the run limit, still in; then Power held 3 s,
+            // the owner's way out.
+            until(&hands, 600, "the map playing", &|l| {
+                l.contains("rp-step: 4/5")
+            })?;
+            for _ in 0..IN_GAME {
+                hands.hold(1000)?;
+                let log = ram_log(root, hands.wsl)?;
+                if log.contains("game: Game Mode out") || crashed(&log) {
+                    return Err(format!(
+                        "happy: the game ended before Power was held:
+{log}"
+                    ));
+                }
+                *seen.borrow_mut() = log;
+            }
+            hands.dump("happy-game")?;
+            // Power held 3 s. The monitor serves one client: each press is
+            // its own connection, closed before the hold reads the clock
+            // through it.
+            let power = |on: bool| {
+                crate::screen::Monitor::connect(monitor_port())?
+                    .query(&format!("qom-set /machine/peripheral/power pressed {on}"))
+                    .map(drop)
+            };
+            power(true)?;
+            hands.hold(3500)?;
+            power(false)?;
+        }
         *seen.borrow_mut() = until(&hands, LIMIT + 300, "Game Mode's way out", &|l| {
             l.contains("game: Game Mode out")
         })?;
@@ -326,8 +372,13 @@ pub fn happy(root: &Path) -> Result<(), String> {
     if crashed(&log) {
         return Err(format!("happy: the image crashed:{log}"));
     }
-    if !log.contains("game: Half-Life ended: report 0x0 ") {
-        return Err(format!("happy: Half-Life didn't end cleanly:{log}"));
+    let ended = if game == RUNNER {
+        "game: Half-Life ended by Power held 3 s"
+    } else {
+        "game: Half-Life ended: report 0x0 "
+    };
+    if !log.contains(ended) {
+        return Err(format!("happy: no `{ended}` in the run log:{log}"));
     }
     // The 3D-composed lists read back right (R471's check, R489).
     if let Some(l) = log
@@ -342,11 +393,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
                 return Err(format!("happy: `{bad}` in the run log:{log}"));
             }
         }
-        for want in [
-            XASH_BANNER,
-            "runner: the program returned 0",
-            "rp-note: frame rate:|",
-        ] {
+        for want in [XASH_BANNER, "rp-note: frame rate:|"] {
             if !log.contains(want) {
                 return Err(format!("happy: no `{want}` in the run log:{log}"));
             }
@@ -370,7 +417,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         eprintln!("    {}", l.trim());
     }
     eprintln!(
-        "    happy OK: the OS from the card with no PC; six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+        "    happy OK: the OS from the card with no PC; six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
 }

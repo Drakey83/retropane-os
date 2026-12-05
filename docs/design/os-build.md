@@ -547,6 +547,27 @@ far together").
     at build time, and the kernel still gives the game the measured
     lever (power-down off), so nothing is lost by taking the register
     away.
+    *The X51v's first run of the OS from the card (2026-12-04, `os-0001`):
+    the OS started from the card with no PC, the apps, the wallpaper and
+    Classic as planned; Half-Life's icon started the game, which loaded
+    and ran its menu at 11 fps, but the screen kept the runner's step
+    text ("not shown in this test") and about 30 s in the OS ended,
+    `FAULT RunLimit` in the game's code.* Two causes, both proven in the
+    log and the code: (1) the play line left out `+rp_emit 2` (every
+    played kit had added it through the kit's extra words), so the game
+    drew in software into a buffer nothing shows; `os_args` now carries
+    it, held by its test. (2) The shell's watcher ran at priority 150,
+    below the game's 100 and 99, so while the game was busy it never ran:
+    no check-in for the loader's 30 s run limit, and the 5 s watchdog and
+    Power held 3 s were as deaf. It now runs at 90, above both, held by a
+    compile-time assertion; it sleeps between watches, so the game loses
+    microseconds every 100 ms. **Rule 0:** Windows CE's shell thread
+    simply runs at a higher priority than applications, and Android's
+    watchdog is a separate process. Ours keeps the one watcher thread,
+    which costs nothing while it sleeps, ranked above the game, and
+    checked: `emu-happy` now plays the owner's line with no end past the
+    30 s limit and leaves by Power held 3 s through the emulator's
+    button, as he does (the emulator draws in software: R490).
 - **O5. The shell as processes, later:** the shell stays the kernel's
   privileged component in this build; each app its own process (ADR-0009)
   and the drivers moved into ADR-0016's hosts are the steps after the

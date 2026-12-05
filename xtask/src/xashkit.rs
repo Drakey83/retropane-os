@@ -925,11 +925,18 @@ pub fn lay_out(
 /// level (the owner 2026-11-23: every test at 5%; a play kit he asks for
 /// names its own `-rpvol`). `more` goes first: an emulator check's map
 /// and end.
+///
+/// `+rp_emit 2`: the 2700G draws every frame, the menu's 2D included.
+/// The kit's base words never carry it (each played kit added it through
+/// [`EXTRA`]), so the first OS line left it out and the X51v (2026-12-04)
+/// ran the menu in software into a buffer nothing shows, its step screen
+/// up until the loader's run limit: on this line it is the game's
+/// picture, not an experiment's switch.
 #[must_use]
 pub fn os_args(more: &str) -> String {
     quiet_tests(
         format!(
-            "{more} -rpfps -rpbase /{FOLDER}/game -rodir /Ports -rpclock {} -console +cl_nopred 0 +cl_lw 1 +rp_defaults {LAYOUT}",
+            "{more} -rpfps -rpbase /{FOLDER}/game -rodir /Ports -rpclock {} -console +cl_nopred 0 +cl_lw 1 +rp_defaults {LAYOUT} +rp_emit 2",
             clock()
         )
         .trim()
@@ -1118,6 +1125,14 @@ engine c
         }
         for want in ["-rpfps", "-console"] {
             assert!(words.contains(&want), "{want} missing from {line}");
+        }
+        // The 2700G draws the game: without it nothing is on the screen.
+        assert!(
+            words.windows(2).any(|w| w == ["+rp_emit", "2"]),
+            "the picture: {line}"
+        );
+        for test in ["-rpplay", "-rpnoholdend"] {
+            assert!(!words.contains(&test), "{test} in {line}");
         }
         assert!(line.contains(&format!("-rpbase /{FOLDER}/game -rodir /Ports")));
         assert!(line.ends_with(" -rpvol 22"), "{line}");

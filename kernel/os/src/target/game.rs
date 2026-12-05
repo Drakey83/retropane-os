@@ -123,11 +123,19 @@ const ERR_NOT_YOURS: u32 = ERR | 0xFA;
 const ERR_BAD_CALL: u32 = ERR | 0xF9;
 const ERR_BUSY: u32 = ERR | 0xF8;
 
-/// The priorities: the shell's thread waits in the call; a game's first
-/// thread, its second one step more urgent (the screen pump pre-empts the
-/// frame, as the bare image's timer interrupt did).
-const SHELL_PRIORITY: u8 = 150;
+/// The priorities: a game's first thread, its second one step more urgent
+/// (the screen pump pre-empts the frame, as the bare image's timer
+/// interrupt did), and the shell's thread more urgent than both: it waits
+/// in the call and wakes every 100 ms to watch (the run limit's check-in,
+/// the 5 s watchdog, Power held 3 s), microseconds of work. Below the game
+/// (150, until 2026-12-04) it never ran while the game was busy: on the
+/// X51v the game's menu ran 30 s with no check-in and the loader's run
+/// limit ended the OS (`FAULT RunLimit` in the game's code), with Power
+/// and the watchdog as deaf.
+const SHELL_PRIORITY: u8 = 90;
 const GAME_PRIORITY: u8 = 100;
+// The watcher outranks every game thread (the second is `GAME_PRIORITY - 1`).
+const _: () = assert!(SHELL_PRIORITY < GAME_PRIORITY - 1);
 /// The shell's watch over the game: every 100 ms (the OS timer's 3.25 MHz).
 const WATCH_TICKS: u32 = 325_000;
 /// Power held this many watches leaves the game (3 s, R366).
