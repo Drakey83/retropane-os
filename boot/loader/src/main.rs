@@ -3638,9 +3638,13 @@ mod image {
         } else {
             None
         };
-        // On the screen and the serial line (the emulator's check reads it).
+        // On the screen and the serial line (the emulator's check reads it),
+        // and in the start-up log on the cards (R500: the kit's run of
+        // 2026-12-05 kept no line of the card start, so its failure could
+        // not be read back).
         let _ = log.write_str(note.as_str());
         let _ = uart.write_str(note.as_str());
+        blog!("card start: {}", note.as_str().trim_end());
         if let Some((len, crc)) = found {
             card_keys = rt::take_keypad().map(|kp| {
                 let mut k = rp_drv_pxa_keypad::Keypad::new(kp);
@@ -3903,6 +3907,7 @@ mod image {
             if card_os.is_some() && (rx.started() || outcome.is_some()) {
                 card_os = None;
                 let _ = writeln!(log, "The PC sent a command: staying in the loader");
+                blog!("card start: the PC sent a command, staying in the loader");
                 let _ = writeln!(uart, "OS: the PC sent a command, staying in the loader");
             } else if card_os.is_some()
                 && card_stray.is_none()
@@ -3913,6 +3918,7 @@ mod image {
                     log,
                     "A stray byte {b:#04x} on {from} during the countdown: ignored"
                 );
+                blog!("card start: a stray byte {b:#04x} on {from} during the countdown, ignored");
             }
             if let Some((len, crc, t0)) = card_os {
                 const COUNT: u32 = 3;
@@ -3923,11 +3929,13 @@ mod image {
                 if held {
                     card_os = None;
                     let _ = writeln!(log, "Record held: staying in the loader");
+                    blog!("card start: Record held, staying in the loader");
                     let _ = writeln!(uart, "OS: Record held, staying in the loader");
                 } else if gone >= COUNT {
                     card_os = None;
                     card_crc = Some(crc);
                     let _ = writeln!(uart, "OS: starting from the card");
+                    blog!("card start: starting RetroPane from the card");
                     run_name[..2].copy_from_slice(b"os");
                     run_name_len = 2;
                     outcome = Some(Ok(Frame {
@@ -4882,11 +4890,24 @@ mod image {
             let n = cardlog::slot_path(slot, &mut path);
             let p = core::str::from_utf8(&path[..n]).ok()?;
             let file = match vol.extent(p) {
-                Ok(r) if r.sectors as usize * 512 >= cardlog::FILE_BYTES => r,
-                // A slot gone (removed on the PC): made again.
-                _ => {
+                Ok(r) if r.sectors as usize * 512 >= cardlog::RUN_BYTES => r,
+                // A slot from before whole sessions (256 KiB), or gone:
+                // made a whole session's size where the card has a free
+                // run that long, else the size it had (the owner,
+                // 2026-12-05: "we should be able to capture an entire
+                // session").
+                old => {
                     made = true;
-                    vol.reserve(p, cardlog::FILE_BYTES, work).ok()?
+                    let roomy = vol.bytes() >= cardlog::GROW_CARD_BYTES;
+                    match roomy.then(|| vol.reserve(p, cardlog::RUN_BYTES, work)) {
+                        Some(Ok(r)) => r,
+                        _ => match old {
+                            Ok(r) if r.sectors as usize * 512 >= cardlog::FILE_BYTES => {
+                                vol.reserve(p, r.sectors as usize * 512, work).ok()?
+                            }
+                            _ => vol.reserve(p, cardlog::FILE_BYTES, work).ok()?,
+                        },
+                    }
                 }
             };
             Some((
@@ -5292,7 +5313,9 @@ mod image {
             t.beat_at = now;
         }
         let write = &mut |u, lba, s: &[u8; 512]| cardsink::LoaderCards::write(cards, u, lba, s);
-        if configured {
+        // Not before the card start has decided (its read and 3 s
+        // countdown: R500, the log closed at 2.3 s, before any of it).
+        if configured && now.wrapping_sub(t.start) >= bootlog::DECIDED_MS {
             b.close("the PC configured the device", write);
         } else if now.wrapping_sub(t.start) >= bootlog::LIFE_MS {
             b.close("5 minutes without the PC configuring the device", write);

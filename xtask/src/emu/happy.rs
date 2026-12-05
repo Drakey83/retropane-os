@@ -242,6 +242,20 @@ fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
     Err(format!("happy: the {name} screen never came to rest"))
 }
 
+/// The carousel floor's glow in a screen dump (RGB, a row `rp_today::W`
+/// pixels): the pixels below the middle where blue clearly leads.
+fn blue_glow(px: &[u8]) -> usize {
+    px.chunks(3)
+        .enumerate()
+        .filter(|(i, p)| {
+            i / rp_today::W >= 400
+                && p.len() == 3
+                && p[2] >= 120
+                && u16::from(p[2]) >= u16::from(p[0]) + 50
+        })
+        .count()
+}
+
 /// A stroke across the screen at row `y`, from `x0` to `x1`.
 fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
     let mid = (x0 + x1) / 2;
@@ -270,7 +284,7 @@ fn ring(
     hands: &Hands,
     qmp: &mut crate::screen::Qmp,
     seen: &std::cell::RefCell<String>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     use rp_app_home::{APPLICATIONS, PAGES, Pages};
     let count = |log: &str, s: &str| log.matches(s).count();
     let opened = |log: &str| count(log, "program: Pages read in");
@@ -286,7 +300,7 @@ fn ring(
     if !seen.borrow().contains("carousel: card 0's face taken") {
         return Err("happy: the carousel opened without Today's face".into());
     }
-    at_rest(hands, "happy-carousel-games")?;
+    let glow = blue_glow(&at_rest(hands, "happy-carousel-games")?);
     hands.play(qmp, &[Input::Key(Key::Enter)])?;
     *seen.borrow_mut() = until(hands, 60, "Games from the carousel", &|l| opened(l) > n0)?;
     at_rest(hands, "happy-ring-games")?;
@@ -365,7 +379,7 @@ fn ring(
     at_rest(hands, "happy-ring-notes")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
     at_rest(hands, "happy-ring-home")?;
-    Ok(())
+    Ok(glow)
 }
 
 /// Modern's Start menu row of Programs (`shell/core` MENU).
@@ -390,7 +404,8 @@ pub fn happy(root: &Path) -> Result<(), String> {
         at_rest(&hands, "happy-modern")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         // 0. The ring's pages (spb-pages.md SPB-7f).
-        ring(&hands, &mut qmp, &seen)?;
+        // (The glow's blue pixels at its first opening.)
+        let glow0 = ring(&hands, &mut qmp, &seen)?;
         // 1. The six apps from Start.
         for (n, (name, _)) in rp_today::program::PROGRAMS[..MENU_ROWS.len()]
             .iter()
@@ -497,6 +512,24 @@ pub fn happy(root: &Path) -> Result<(), String> {
         })?;
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         at_rest(&hands, "happy-modern-again")?;
+        // Home on Today lifts the ring (the owner's run, 2026-12-05), and
+        // after Half-Life and Classic its floor's glow is still there (his
+        // run: "the carousel no longer has a background texture").
+        let c = count(&seen.borrow(), "carousel: opened");
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        *seen.borrow_mut() = until(&hands, 60, "the carousel by Home", &|l| {
+            count(l, "carousel: opened") > c
+        })?;
+        let glow = blue_glow(&at_rest(&hands, "happy-carousel-after-classic")?);
+        if glow * 2 < glow0 {
+            return Err(format!(
+                "happy: the carousel's glow after Half-Life and Classic: {glow} blue pixels, {glow0} at the first opening"
+            ));
+        }
+        eprintln!(
+            "    happy: the carousel's glow {glow} blue pixels after Classic ({glow0} at first)"
+        );
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         *seen.borrow_mut() = ram_log(root, hands.wsl)?;
         Ok(())
     };

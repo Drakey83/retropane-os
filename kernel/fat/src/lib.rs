@@ -2183,6 +2183,16 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// The volume's data area in bytes (its clusters times their size).
+    #[must_use]
+    #[optimize(size)]
+    pub fn bytes(&self) -> u64 {
+        match self {
+            Self::Fat(v) => u64::from(v.clusters()) * v.cluster_bytes() as u64,
+            Self::ExFat(v) => u64::from(v.clusters()) * v.cluster_bytes() as u64,
+        }
+    }
+
     /// Reads the file in order, calling `f` with each piece.
     ///
     /// # Panics

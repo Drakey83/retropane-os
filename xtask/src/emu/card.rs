@@ -278,11 +278,17 @@ pub(crate) fn joined_card_log(
         return Err(format!("{file} is on neither card"));
     }
     for part in [&sd_part, &cf_part].into_iter().flatten() {
-        if part.len() != rp_hal_x51v::cardlog::FILE_BYTES {
+        if ![
+            rp_hal_x51v::cardlog::FILE_BYTES,
+            rp_hal_x51v::cardlog::RUN_BYTES,
+        ]
+        .contains(&part.len())
+        {
             return Err(format!(
-                "{file} is {} bytes, reserved {}",
+                "{file} is {} bytes, reserved {} or {}",
                 part.len(),
-                rp_hal_x51v::cardlog::FILE_BYTES
+                rp_hal_x51v::cardlog::FILE_BYTES,
+                rp_hal_x51v::cardlog::RUN_BYTES
             ));
         }
     }
@@ -752,11 +758,17 @@ pub(crate) fn gpubench_card_log(
 ) -> Result<(), String> {
     let file = slot_file(sd, "gpubench", number).map_err(|e| format!("gpubench {name}: {e}"))?;
     let raw = card_file(sd, &file).map_err(|e| format!("gpubench {name}: card log: {e}"))?;
-    if raw.len() != rp_hal_x51v::cardlog::FILE_BYTES {
+    if ![
+        rp_hal_x51v::cardlog::FILE_BYTES,
+        rp_hal_x51v::cardlog::RUN_BYTES,
+    ]
+    .contains(&raw.len())
+    {
         return Err(format!(
-            "gpubench {name}: {file} is {} bytes, reserved {}",
+            "gpubench {name}: {file} is {} bytes, reserved {} or {}",
             raw.len(),
-            rp_hal_x51v::cardlog::FILE_BYTES
+            rp_hal_x51v::cardlog::FILE_BYTES,
+            rp_hal_x51v::cardlog::RUN_BYTES
         ));
     }
     let card: Vec<u8> = rp_hal_x51v::cardlog::join(Some(&raw), None).collect();

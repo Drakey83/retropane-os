@@ -29,6 +29,10 @@ pub const QUEUE: usize = 4 * 1024;
 /// How long the log stays open at most (milliseconds): the first few
 /// minutes (the X50v's 30 bus resets came within them).
 pub const LIFE_MS: u32 = 5 * 60 * 1000;
+/// The log stays open after the PC configures the device until this long
+/// after the start: the card start's read and countdown (3 s) are in it
+/// (R500).
+pub const DECIDED_MS: u32 = 10_000;
 /// USB quiet for this long (milliseconds) lets the queue go to the cards.
 pub const QUIET_MS: u32 = 100;
 /// The heartbeat's period (milliseconds): the port registers and counters

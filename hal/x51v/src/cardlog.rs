@@ -29,8 +29,22 @@
 /// The folder every card log goes in (the card is shared: nothing else is
 /// written, docs/hw/sd.md).
 pub const FOLDER: &str = "rplog";
-/// Each run's file: 4x the SDRAM run log, for long soaks.
+/// The least a run's file holds: 4x the SDRAM run log (the slots' first
+/// size, kept where a card has no free run for [`RUN_BYTES`]).
 pub const FILE_BYTES: usize = 256 * 1024;
+/// A run's file as the loader makes it now: a whole session (the owner,
+/// 2026-12-05: "we should be able to capture an entire session"; the kit
+/// run's 256 KiB filled at 710 s, ~360 bytes a second: 4 MiB holds about
+/// three hours). Android's logcat and Windows' event tracing keep a ring
+/// and lose the oldest lines; ours keeps the run whole, 128 MiB a card for
+/// all [`SLOTS`]. The program writes up to the file's own size (the
+/// state's [`File::sectors`]), so either size reads back the same way.
+pub const RUN_BYTES: usize = 4 * 1024 * 1024;
+/// Only a card this large has its slots grown to [`RUN_BYTES`] (all 32
+/// then take an eighth of it at most): a small card (the emulator's 32
+/// MiB, an old CF card) keeps its room for the files a run needs (Game
+/// Mode's swap file, the pages).
+pub const GROW_CARD_BYTES: u64 = 1024 * 1024 * 1024;
 /// Sector size on both cards.
 pub const SECTOR: usize = 512;
 /// The longest image name a file may carry (`name` command).
