@@ -520,7 +520,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         eprintln!("    {}", l.trim());
     }
     eprintln!(
-        "    happy OK: the OS from the card with no PC; six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+        "    happy OK: the OS from the card with no PC; the ring's seven pages by swipe, softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
 }
