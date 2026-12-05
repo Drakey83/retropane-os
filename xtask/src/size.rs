@@ -767,8 +767,10 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-30): the frost (SPB-7b: `rp_draw::frost`'s blur and
         // bilinear rows, the renderer's frost rows and its clear under Aero
         // glass, every kept picture made again when a frost starts or is
-        // whole); 1,177,704 B measured.
-        max_load: 1151 * 1024,
+        // whole); 1,177,704 B measured. 1152 KiB the same day: Vista's
+        // streaks lit into the frost (SPB-7c, their 833-byte table made
+        // offline); 1,178,632 B measured.
+        max_load: 1152 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

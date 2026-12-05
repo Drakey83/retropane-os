@@ -541,9 +541,13 @@ ms): R495 holds the two leads.
     frost: it draws the Weather app's pages, whose glass is the window's,
     not Aero over the wallpaper; the ring's page pictures (SPB-3d) are
     made by the 2D engine's renderer and carry it. On the X51v: R497.
-  - [ ] SPB-7c. Vista's streaks: one coverage picture of the light streaks
-    drawn in white over the glass (the 2D engine's 4 bpp coverage path,
-    `Cmd::Cover`).
+  - [x] SPB-7c. Vista's streaks (2026-12-04): lit into the frost itself
+    rather than drawn over each panel as first planned (a coverage picture
+    over a panel leaked past its rounded corners and cost commands every
+    frame; the frost is read only under Aero glass, so the streaks are
+    there and nowhere else, at no cost): `rp_draw::frost::STREAKS`, three
+    diagonal waves made offline, at 65% of white under the glass (~13%
+    seen through it, the mock-up's).
   - [ ] SPB-7d. The pages in the new look, from the shell's real data:
     Today (flip clock, weather, status tiles, live counts), Applications,
     Agenda, System, then Music, Videos, Pictures (the card's media) and

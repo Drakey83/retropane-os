@@ -29,6 +29,71 @@ pub const WORDS: usize = FW * FH;
 const PASSES: usize = 3;
 const RADIUS: usize = 1;
 
+/// Vista's glass streaks, lit into the frost (SPB-7c): soft diagonal
+/// bands of light, a pixel's at `x + 0.55 y` (screen pixels). Three
+/// waves of unequal width, as the owner's signed-off mock-up
+/// (`tools/mockups/spb_aero.py`), computed offline (the X51v has no FPU
+/// for `sin`) at 65% of white at most: under the dark glass's 80% they
+/// show as the mock-up's ~13% light; white words over them stay near
+/// 7:1 on a black wallpaper (a white one is white already).
+/// Fixed to the screen as Vista's were to the window: Today's panels
+/// don't move.
+pub const STREAKS: [u8; 833] = [
+    42, 53, 60, 60, 53, 42, 30, 20, 13, 9, 8, 9, 10, 11, 13, 16,
+    19, 22, 26, 31, 36, 42, 48, 55, 63, 71, 79, 87, 95, 103, 111, 118,
+    124, 129, 134, 138, 140, 141, 142, 141, 139, 136, 133, 129, 124, 119, 114, 109,
+    104, 100, 96, 92, 90, 91, 95, 103, 113, 125, 134, 137, 133, 124, 112, 101,
+    92, 86, 84, 83, 82, 83, 83, 83, 83, 83, 83, 82, 82, 81, 81, 80,
+    80, 79, 78, 77, 76, 75, 74, 73, 71, 70, 69, 67, 66, 64, 63, 61,
+    59, 58, 56, 54, 53, 51, 49, 47, 45, 44, 42, 40, 40, 40, 43, 49,
+    58, 69, 79, 84, 83, 75, 62, 48, 36, 27, 21, 17, 15, 14, 13, 12,
+    11, 10, 9, 8, 7, 7, 6, 5, 5, 4, 4, 3, 3, 3, 2, 2,
+    2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 2, 3, 4,
+    6, 8, 11, 14, 18, 24, 32, 43, 58, 76, 95, 112, 122, 126, 123, 117,
+    110, 104, 101, 100, 100, 100, 98, 96, 93, 89, 84, 79, 73, 66, 60, 53,
+    46, 40, 34, 28, 23, 19, 15, 12, 9, 6, 5, 3, 2, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 7,
+    14, 25, 38, 49, 57, 58, 52, 41, 28, 17, 9, 4, 1, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 2, 4, 10, 19, 31, 43, 53, 58, 56, 47,
+    35, 23, 13, 6, 2, 1, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3,
+    5, 7, 9, 12, 16, 20, 24, 29, 35, 41, 48, 54, 61, 68, 74, 80,
+    85, 90, 94, 97, 99, 99, 99, 98, 95, 91, 87, 82, 76, 70, 64, 59,
+    56, 57, 61, 68, 74, 77, 75, 66, 52, 37, 23, 13, 7, 3, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2,
+    2, 2, 3, 3, 4, 4, 5, 7, 10, 16, 25, 37, 51, 62, 68, 68,
+    61, 50, 39, 30, 24, 21, 20, 21, 22, 24, 25, 27, 28, 30, 32, 33,
+    35, 37, 38, 40, 42, 44, 45, 47, 49, 51, 52, 54, 56, 57, 59, 61,
+    62, 64, 66, 67, 68, 70, 71, 73, 74, 75, 76, 77, 79, 80, 82, 84,
+    87, 93, 103, 116, 131, 147, 160, 168, 168, 164, 157, 152, 149, 150, 153, 157,
+    162, 166, 169, 172, 173, 173, 172, 170, 167, 162, 157, 151, 144, 136, 128, 120,
+    111, 103, 95, 87, 80, 73, 67, 61, 56, 51, 47, 44, 40, 38, 35, 33,
+    31, 29, 28, 26, 24, 23, 22, 21, 20, 21, 25, 32, 42, 54, 64, 68,
+    67, 58, 46, 33, 21, 13, 8, 6, 5, 4, 3, 3, 3, 2, 2, 2,
+    1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 2, 6, 12, 22, 34, 46, 55, 58, 54, 44, 32, 20, 11, 5, 2,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2,
+    3, 5, 7, 9, 12, 16, 20, 24, 29, 35, 41, 48, 54, 61, 67, 74,
+    80, 85, 90, 94, 97, 99, 99, 99, 98, 96, 95, 95, 98, 103, 109, 114,
+    114, 107, 94, 76, 58, 41, 29, 20, 14, 10, 8, 6, 4, 3, 2, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 2, 5, 11, 21, 33, 45, 54, 58, 55, 45, 33, 21, 12, 5,
+    2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 8, 16, 27, 40,
+    53, 61, 63, 59, 51, 41, 34, 30, 30, 33, 38, 44, 51, 57, 64, 71,
+    77, 83, 88, 92, 96, 98, 100, 100, 99, 97, 94, 91, 86, 81, 75, 69,
+    62, 56, 50, 44, 38, 33, 29, 25, 21, 19, 17, 15, 14, 14, 13, 14,
+    14, 15, 16, 19, 23, 30, 40, 53, 67, 79, 84, 83, 76, 66, 55, 47,
+    42, 40, 40, 41, 43, 45, 47, 48, 50, 52, 54, 55, 57, 59, 60, 62,
+    64, 65, 67, 68, 69, 71, 72, 73, 75, 76, 77, 78, 79, 79, 80, 81,
+    81,
+];
+
 /// The 4 x 4 ordered dither's thresholds (Bayer's), 0-15.
 const BAYER: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
@@ -94,8 +159,9 @@ fn blur_line(c: &mut [u32; WORDS], n: usize, step: usize, lines: usize, next: us
 }
 
 /// Row `y` of the frost at the screen's size, RGB565: the small copy read
-/// by bilinear steps (cell centres at `CELL / 2`), then dithered.
-pub fn row(small: &[u32; WORDS], y: usize, out: &mut [u16; W]) {
+/// by bilinear steps (cell centres at `CELL / 2`), lit by Vista's streaks
+/// ([`STREAKS`]) when `streaks`, then dithered.
+pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
     // Positions in 1/256 of a cell, the cell's centre at its middle pixel.
     let pos = |p: usize, n: usize| -> (usize, usize, u32) {
         let v = (p * 256 + 128) / CELL;
@@ -117,9 +183,16 @@ pub fn row(small: &[u32; WORDS], y: usize, out: &mut [u16; W]) {
         };
         let t = b[x & 3] * 2 + 1; // in 1/32 of a step
         let q = |v: u32, max: u32| ((v / 255 * max + (t << 11)) >> 16).min(max);
-        let r = q(mix(16), 31);
-        let g = q(mix(8), 63);
-        let bl = q(mix(0), 31);
+        // The streak's light: toward white by its share, at 8 + 16 bits.
+        let k = if streaks {
+            u32::from(STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)])
+        } else {
+            0
+        };
+        let lit = |v: u32| v + ((255 << 16) - v) / 255 * k;
+        let r = q(lit(mix(16)), 31);
+        let g = q(lit(mix(8)), 63);
+        let bl = q(lit(mix(0)), 31);
         *o = (r << 11 | g << 5 | bl) as u16;
     }
 }
@@ -145,7 +218,7 @@ mod tests {
         let mut sum = (0, 0, 0);
         let mut out = [0; W];
         for y in 0..4 {
-            row(&small, y, &mut out);
+            row(&small, y, false, &mut out);
             for &p in &out {
                 let (r, g, b) = rgb(p);
                 sum = (sum.0 + r, sum.1 + g, sum.2 + b);
@@ -165,7 +238,7 @@ mod tests {
         let mut small = [0; WORDS];
         make(&mut small, |x, _| if x < W / 2 { 0 } else { 0x00FF_FFFF });
         let mut out = [0; W];
-        row(&small, 320, &mut out);
+        row(&small, 320, false, &mut out);
         let g: std::vec::Vec<u32> = out.iter().map(|&p| rgb(p).1).collect();
         // Far from the edge: the halves' own colours.
         assert!(g[0] < 8 && g[W - 1] > 247);
@@ -193,7 +266,35 @@ mod tests {
             }
         });
         let mut out = [0; W];
-        row(&small, H - 1, &mut out);
+        row(&small, H - 1, false, &mut out);
         assert!(rgb(out[W - 1]).2 > 240);
+    }
+
+    #[test]
+    fn the_streaks_only_lighten_run_on_the_diagonal_and_stay_faint() {
+        let mut small = [0; WORDS];
+        make(&mut small, |_, _| 0x0010_1010);
+        let (mut a, mut b) = ([0; W], [0; W]);
+        let mut lifted = 0;
+        for y in [0, 100, 400] {
+            row(&small, y, false, &mut a);
+            row(&small, y, true, &mut b);
+            for x in 0..W {
+                let (p, q) = (rgb(a[x]).1, rgb(b[x]).1);
+                assert!(q + 8 >= p, "darker at {x}, {y}");
+                assert!(q <= 0x10 + 255 * 68 / 100, "too bright at {x}, {y}: {q}");
+                if q > p + 24 {
+                    lifted += 1;
+                }
+            }
+        }
+        assert!(lifted > 100, "no streaks: {lifted}");
+        // Along the streak (x + 0.55 y the same) the light is the same.
+        row(&small, 0, true, &mut a);
+        row(&small, 200, true, &mut b);
+        let g = |v: &[u16; W], x: usize| rgb(v[x]).1;
+        for x in 120..300 {
+            assert!(g(&a, x + 110).abs_diff(g(&b, x)) <= 12, "at {x}");
+        }
     }
 }

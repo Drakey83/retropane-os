@@ -1024,7 +1024,8 @@ pub fn wallpaper_rows(
 }
 
 /// The frost (SPB-7b, `rp_draw::frost`) from the small copy the last
-/// [`wallpaper_rows`] summed: blurred, then written into the renderer row
+/// [`wallpaper_rows`] summed: blurred, lit by Vista's streaks (SPB-7c),
+/// then written into the renderer row
 /// by row after the wallpaper (a wallpaper row written forgets the last
 /// frost); Aero glass reads it from the last row on.
 pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
@@ -1034,7 +1035,7 @@ pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     rp_draw::frost::blur(&mut s.small);
     let mut row = [0u16; W];
     for y in 0..H {
-        rp_draw::frost::row(&s.small, y, &mut row);
+        rp_draw::frost::row(&s.small, y, true, &mut row);
         r.frost_row(y as u16, &row);
     }
 }
