@@ -82,7 +82,13 @@ four apps' sheets point at this page. Follows
   0: removed), body length (u16), id (u32), then fields: tag (u8), length
   (u16), bytes. Text is UTF-8; numbers are 4 bytes little-endian. Unknown
   tags are skipped, so fields can be added without a new version. The
-  newest record of an id wins.
+  newest record of an id wins. At most 32 fields a record (16 before
+  2026-12-05).
+- **Windows Mobile's data** (wm-compat.md, 2026-12-05): tags 41
+  `CATEGORIES` (names, one a line), 42 `KEEP` (the vCard or iCal lines no
+  field maps, each whole and ended by CR LF, written back on export), 43
+  `UID`, 44 `ADDRESS_KIND`, 26 `START_DAY`, 55-59 a contact's prefix,
+  middle name, suffix, nickname and department.
 
 ## On the device (rp-today, `shell/today/src/organiser.rs`)
 

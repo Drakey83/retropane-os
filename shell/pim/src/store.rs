@@ -28,6 +28,9 @@ pub const SLOT_SECTORS: u32 = 2048;
 pub const INDEX_MAX: usize = 2048;
 /// The longest field (a note's text).
 pub const TEXT_MAX: usize = 2000;
+/// The most fields a record holds (a contact with every field Windows
+/// Mobile kept is 25: wm-compat.md; it was 16 before them).
+pub const FIELDS_MAX: usize = 32;
 /// Bytes of the caller's memory the index takes (the arena gets the rest).
 pub const INDEX_BYTES: usize = 8 * INDEX_MAX;
 /// The memory a store is given on the device: a 256 KiB arena and the index.
@@ -117,7 +120,8 @@ pub mod tag {
     pub const ADDRESS: u8 = 17;
     /// Task: the day it is due (days from 1970; absent: no date).
     pub const DUE: u8 = 20;
-    /// Task: 0 low, 1 normal, 2 high.
+    /// Task: its flag, 0 none, 1 low, 2 medium, 3 high (Tasks' own scale;
+    /// version 1's doc said 0 low, 1 normal, 2 high, which no app wrote).
     pub const PRIORITY: u8 = 21;
     /// Task: when it was completed, local minutes (absent: open).
     pub const DONE: u8 = 22;
@@ -205,6 +209,34 @@ pub mod tag {
     pub const RING: u8 = 80;
     /// Appointment or task: its tone, 0-5 (`rp_audio::chime::TONES`).
     pub const TONE: u8 = 81;
+
+    // Windows Mobile compatibility (wm-compat.md W1/W2, 2026-12-05; a
+    // reader of an older version skips them). 41-44 are any record's.
+    /// Appointment, contact, task: its categories, one name a line
+    /// (Windows Mobile's one list shared by the three apps).
+    pub const CATEGORIES: u8 = 41;
+    /// Appointment, contact, task: the vCard or iCal lines it came with
+    /// that no field here maps, each whole and ended by CR LF
+    /// ([`crate::keep`]): written back after the mapped fields.
+    pub const KEEP: u8 = 42;
+    /// Appointment, contact, task: the UID it came with (Outlook and a
+    /// sync partner match records by it); absent: made from the id.
+    pub const UID: u8 = 43;
+    /// Contact: what its address is (vCard's TYPE: "home", "work",
+    /// "postal"); absent: home.
+    pub const ADDRESS_KIND: u8 = 44;
+    /// Task: the day it starts (days from 1970, as [`DUE`]).
+    pub const START_DAY: u8 = 26;
+    /// Contact: the name's title before it ("Dr.").
+    pub const PREFIX: u8 = 55;
+    /// Contact: middle name.
+    pub const MIDDLE: u8 = 56;
+    /// Contact: the suffix after it ("Jr.").
+    pub const SUFFIX: u8 = 57;
+    /// Contact: nickname.
+    pub const NICKNAME: u8 = 58;
+    /// Contact: department (vCard's ORG after the company).
+    pub const DEPARTMENT: u8 = 59;
 }
 
 /// A record as stored: read-only.
@@ -620,8 +652,8 @@ impl<'a> Store<'a> {
                 self.next_id
             }
         };
-        // Empty fields aren't stored: at most 16 a record.
-        let mut kept = [(0u8, &[][..]); 16];
+        // Empty fields aren't stored: at most [`FIELDS_MAX`] a record.
+        let mut kept = [(0u8, &[][..]); FIELDS_MAX];
         let mut k = 0;
         for f in fields.iter().filter(|f| !f.1.is_empty()) {
             *kept.get_mut(k).ok_or(Error::TooLong)? = *f;
@@ -640,7 +672,7 @@ impl<'a> Store<'a> {
     /// the stack.
     ///
     /// # Errors
-    /// [`Error::NotFound`], [`Error::TooLong`] (over 16 fields, a field
+    /// [`Error::NotFound`], [`Error::TooLong`] (over [`FIELDS_MAX`] fields, a field
     /// over [`TEXT_MAX`], or a record over a group), [`Error::Full`],
     /// [`Error::Loading`].
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
@@ -673,7 +705,7 @@ impl<'a> Store<'a> {
         let (kind, kept, n_kept) = measure(self).ok_or(Error::NotFound)?;
         let fresh = changes.iter().filter(|c| !c.1.is_empty());
         let body = kept + fresh.clone().map(|c| 3 + c.1.len()).sum::<usize>();
-        if n_kept + fresh.count() > 16 {
+        if n_kept + fresh.count() > FIELDS_MAX {
             return Err(Error::TooLong);
         }
         let len = REC_HEAD + body;

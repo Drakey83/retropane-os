@@ -120,8 +120,11 @@ fn a_40_file_with_uris_dates_without_years_and_two_cards() {
     assert_eq!(c.anniversary.and_then(|d| d.year), Some(1930));
     let mut px = [0u8; 8];
     assert_eq!(photo_bytes(V4, c.photo.unwrap(), &mut px), Some(6));
-    // The nickname and the linked picture: counted, not kept.
-    assert_eq!(c.skipped, 2);
+    // The nickname read, the linked picture kept as it came (wm-compat.md
+    // rule 1: nothing read is lost).
+    assert_eq!(c.skipped, 0);
+    assert!(!c.nickname.is_empty());
+    assert!(c.keep.get().starts_with(b"PHOTO"));
     assert_eq!(cards[1].company.get(), b"Acme Corp");
     assert!(!cards[1].is_empty());
 }
@@ -294,7 +297,15 @@ fn hostile_files_never_panic() {
     assert_eq!(got.len(), 1);
     assert!(got[0].note.is_full());
     assert_eq!(got[0].n_phones, PHONES);
-    assert_eq!(usize::from(got[0].skipped), 5000 - PHONES);
+    // The phones past the card's room are kept whole while the keep has
+    // room (wm-compat.md), and only the rest counted.
+    let mut kept = 0;
+    crate::keep::each_line(got[0].keep.get(), |l| {
+        assert_eq!(l, b"TEL:1");
+        kept += 1;
+    });
+    assert!(kept > 100);
+    assert_eq!(usize::from(got[0].skipped) + kept, 5000 - PHONES);
     // A picture that isn't base64, or bigger than its room: refused.
     assert_eq!(
         photo_bytes(b"@@@@", Photo { start: 0, end: 4 }, &mut [0; 8]),
@@ -429,4 +440,111 @@ fn duplicates_are_found_by_a_number_or_a_mail_and_merged_whole() {
     }
     merge(&mut full, &b);
     assert!(full.skipped >= 1);
+}
+
+/// A contact as Outlook writes one with every field Windows Mobile 5's
+/// Contacts held (wm-compat.md's table; the `X-MS-` names are Outlook's,
+/// **likely** until a real export from the owner's PC is read).
+const OUTLOOK_WM: &[u8] = b"BEGIN:VCARD\r\nVERSION:2.1\r\nN:Smith;John;Quincy;Dr.;Jr.\r\nFN:Dr. John Quincy Smith Jr.\r\nNICKNAME:Jack\r\nORG:Contoso;Research\r\nTITLE:Engineer\r\nTEL;WORK;VOICE:(425) 555-0100\r\nTEL;WORK;VOICE:(425) 555-0101\r\nTEL;HOME;VOICE:(425) 555-0102\r\nTEL;HOME;VOICE:(425) 555-0103\r\nTEL;CELL;VOICE:(425) 555-0104\r\nTEL;CAR;VOICE:(425) 555-0105\r\nTEL;PAGER;VOICE:(425) 555-0106\r\nTEL;WORK;FAX:(425) 555-0107\r\nTEL;HOME;FAX:(425) 555-0108\r\nADR;WORK;PREF:;Office 12;1 Microsoft Way;Redmond;WA;98052;United States of America\r\nADR;HOME:;;2 Home St;Redmond;WA;98052;USA\r\nADR;POSTAL:;;PO Box 9;Redmond;WA;98073;USA\r\nURL;WORK:http://contoso.example\r\nEMAIL;PREF;INTERNET:john@contoso.example\r\nEMAIL;INTERNET:jq@home.example\r\nEMAIL;INTERNET:jack@other.example\r\nX-MS-IMADDRESS:jack@im.example\r\nX-MS-SPOUSE:Jane\r\nX-MS-CHILD:Ann\r\nX-MS-ASSISTANT:Sam\r\nX-MS-MANAGER:Pat\r\nX-MS-OFFICE:Building 9\r\nX-MS-OL-DEFAULT-POSTAL-ADDRESS:2\r\nBDAY:19700412\r\nX-MS-ANNIVERSARY:19950610\r\nCATEGORIES:Business,VIP\r\nNOTE:Met at TechEd\r\nUID:040000008200E00074C5B7101A82E008\r\nEND:VCARD\r\n";
+
+/// A card through the store: filled, put, read back.
+fn through_store(c: &Card) -> Card {
+    use crate::store::{Kind, Store};
+    let mut m = store_mem();
+    let mut s = Store::sized(&mut m, 64);
+    s.load_start(None);
+    let home = crate::phone::plan(*b"US").unwrap();
+    let mut sc = Scratch::new();
+    sc.fill(c, home);
+    let id = s.put(Kind::Contact, None, &sc.fields(c)).unwrap();
+    card_of(&s.get(id).unwrap())
+}
+
+fn written(c: &Card, v: Version) -> Vec<u8> {
+    let mut out = Vec::new();
+    write(c, None, v, |b| out.extend_from_slice(b));
+    out
+}
+
+#[test]
+fn a_windows_mobile_contact_keeps_every_field_through_the_store_and_back_out() {
+    let read = &all(OUTLOOK_WM)[0];
+    // The fields Windows Mobile's Contacts showed, in fields of ours.
+    assert_eq!(
+        (read.prefix.get(), read.middle.get(), read.suffix.get()),
+        (&b"Dr."[..], &b"Quincy"[..], &b"Jr."[..])
+    );
+    assert_eq!(read.nickname.get(), b"Jack");
+    assert_eq!(read.department.get(), b"Research");
+    assert_eq!(read.adr_kind.get(), b"work");
+    assert_eq!(read.categories.get(), b"Business\nVIP");
+    assert_eq!(read.uid.get(), b"040000008200E00074C5B7101A82E008");
+    assert_eq!(read.n_phones, PHONES);
+    assert_eq!(read.phones[5].label.get(), b"Car");
+    // The rest kept whole: the eighth phone past the room, two more
+    // addresses, the IM address, family and office lines.
+    let mut kept = Vec::new();
+    crate::keep::each_line(read.keep.get(), |l| kept.push(l.to_vec()));
+    for want in [
+        &b"TEL;HOME;FAX:(425) 555-0108"[..],
+        b"ADR;HOME:;;2 Home St;Redmond;WA;98052;USA",
+        b"ADR;POSTAL:;;PO Box 9;Redmond;WA;98073;USA",
+        b"X-MS-IMADDRESS:jack@im.example",
+        b"X-MS-SPOUSE:Jane",
+        b"X-MS-CHILD:Ann",
+        b"X-MS-ASSISTANT:Sam",
+        b"X-MS-MANAGER:Pat",
+        b"X-MS-OFFICE:Building 9",
+    ] {
+        assert!(
+            kept.iter().any(|k| k == want),
+            "{:?}",
+            core::str::from_utf8(want)
+        );
+    }
+    assert_eq!(read.skipped, 0);
+    // Through the store, out as 3.0 and 4.0, in again, through the store:
+    // the same contact each time.
+    let first = through_store(read);
+    for v in [Version::V3, Version::V4] {
+        let file = written(&first, v);
+        let again = through_store(&all(&file)[0]);
+        assert_eq!(
+            again,
+            first,
+            "{v:?}:\n{}",
+            std::string::String::from_utf8_lossy(&file)
+        );
+    }
+    let file = written(&first, Version::V3);
+    let text = std::string::String::from_utf8_lossy(&file);
+    for line in [
+        "N:Smith;John;Quincy;Dr.;Jr.",
+        "ORG:Contoso;Research",
+        "NICKNAME:Jack",
+        "CATEGORIES:Business,VIP",
+        "ADR;TYPE=work:;;",
+        "UID:040000008200E00074C5B7101A82E008",
+        "X-MS-SPOUSE:Jane",
+    ] {
+        assert!(text.contains(line), "{line} in\n{text}");
+    }
+}
+
+#[test]
+fn a_damaged_store_field_never_writes_a_broken_card() {
+    let mut c = Card::new();
+    c.first.push(b"Eve");
+    c.adr_kind.push(b"work:\r\nEND:VCARD");
+    c.address[0].push(b"1 Main St");
+    // A store's kept field with a card's end and a bare break inside.
+    c.keep
+        .push(b"X-OK:1\r\nEND:VCARD\r\nBEGIN:VCARD\r\nX-A:b\nN:x\r\n");
+    let file = written(&c, Version::V3);
+    let text = std::string::String::from_utf8_lossy(&file);
+    assert_eq!(text.matches("END:VCARD").count(), 1, "{text}");
+    assert_eq!(text.matches("BEGIN:VCARD").count(), 1, "{text}");
+    assert!(text.contains("ADR;TYPE=home:"), "{text}");
+    assert!(text.contains("X-OK:1\r\n"), "{text}");
+    assert_eq!(all(&file).len(), 1);
 }

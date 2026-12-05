@@ -490,7 +490,7 @@ impl<'a> EventFields<'a> {
         }
     }
 
-    fn list(&self) -> [(u8, &[u8]); 11] {
+    fn list(&self) -> [(u8, &[u8]); 14] {
         let e = self.e;
         [
             (tag::TITLE, e.title.get()),
@@ -503,6 +503,11 @@ impl<'a> EventFields<'a> {
             (tag::REPEAT, self.rule.as_ref().map_or(&[][..], |r| &r[..])),
             (tag::ZONE, e.zone.get()),
             (tag::REMIND, self.alarm.as_ref().map_or(&[][..], |r| &r[..])),
+            // What Windows Mobile and Outlook keep and no screen here shows
+            // yet: written back on export (wm-compat.md rule 1).
+            (tag::UID, e.uid.get()),
+            (tag::CATEGORIES, e.categories.get()),
+            (tag::KEEP, e.keep.get()),
             (0, &[]),
         ]
     }

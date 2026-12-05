@@ -69,8 +69,14 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// The program slot: the largest app's view and its zeroed RAM (the five
 /// measured 16-49 KB of file on 2026-11-14; the view is a little more).
 pub const SLOT: usize = 256 * 1024;
-/// The largest program file read.
-pub const FILE: usize = 192 * 1024;
+/// The largest program file read: the slot's size. A file whose program
+/// fits the slot is never much bigger than it (its headers and the
+/// relocations' few KB), so a smaller buffer only refused programs that
+/// would run (2026-12-05: Contacts' file 201,728 bytes past 192 KiB,
+/// its program 250 KiB of the slot's 256). 64 KB of the RAM pool more.
+/// The better way, reading each page from the card straight into the slot
+/// with no file buffer (192 KiB back), is R507.
+pub const FILE: usize = SLOT;
 /// The largest relocation table read.
 pub const RELOCS: usize = 16 * 1024;
 /// The scratch [`load`] needs: the relocation table and a page.

@@ -493,8 +493,14 @@ fn a_change_packs_when_the_arena_is_full_and_refuses_what_cannot_fit() {
         s.change(id + 100, &[(tag::TEXT, b"x")]),
         Err(Error::NotFound)
     );
-    let many: Vec<(u8, &[u8])> = (100..117).map(|t| (t, &b"x"[..])).collect();
-    assert_eq!(s.change(id, &many), Err(Error::TooLong), "over 16 fields");
+    let many: Vec<(u8, &[u8])> = (100..100 + FIELDS_MAX as u8 + 1)
+        .map(|t| (t, &b"x"[..]))
+        .collect();
+    assert_eq!(
+        s.change(id, &many),
+        Err(Error::TooLong),
+        "over FIELDS_MAX fields"
+    );
     assert_eq!(
         s.get(id).unwrap().text(tag::TITLE),
         b"T",

@@ -1130,6 +1130,9 @@ fn emit_from(
             rule,
             zone: zone.get(),
             alarm: r.num(tag::REMIND),
+            uid: r.text(tag::UID),
+            categories: r.text(tag::CATEGORIES),
+            keep: r.text(tag::KEEP),
         };
         rp_pim::ics::event(&e, stamp, |b| go = go && sink(k + 1, b));
     }

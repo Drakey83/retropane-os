@@ -23,6 +23,7 @@
 //! with a fixed buffer.
 
 use crate::contact::{Address, Day};
+use crate::keep::{self, Kept};
 use crate::net::Short;
 
 /// Phones a card keeps.
@@ -86,8 +87,27 @@ pub struct Card {
     pub note: Short<400>,
     /// The picture, when the file carries one inline.
     pub photo: Option<Photo>,
-    /// Fields read but not kept: a second address, a picture only linked,
-    /// numbers past [`PHONES`], nicknames, chat names.
+    /// The name's title before it ("Dr."; N's fourth part).
+    pub prefix: Short<16>,
+    /// Middle name (N's third part).
+    pub middle: Short<24>,
+    /// The suffix after it ("Jr."; N's fifth part).
+    pub suffix: Short<16>,
+    /// Nickname.
+    pub nickname: Short<32>,
+    /// Department (ORG's second part).
+    pub department: Short<32>,
+    /// What the address is ("work", "home", "other"; empty: home).
+    pub adr_kind: Short<16>,
+    /// Categories, one name a line ([`keep::categories_read`]).
+    pub categories: Short<128>,
+    /// The UID it came with.
+    pub uid: Short<96>,
+    /// The lines no field maps (a second address, a spouse, chat names,
+    /// a car phone past [`PHONES`]), kept whole ([`crate::keep`]).
+    pub keep: Kept,
+    /// Lines read but not kept: a picture only linked, a 2.1
+    /// quoted-printable line nothing maps, lines past [`keep::KEEP`].
     pub skipped: u16,
 }
 
@@ -124,6 +144,15 @@ impl Card {
             url: Short::new(),
             note: Short::new(),
             photo: None,
+            prefix: Short::new(),
+            middle: Short::new(),
+            suffix: Short::new(),
+            nickname: Short::new(),
+            department: Short::new(),
+            adr_kind: Short::new(),
+            categories: Short::new(),
+            uid: Short::new(),
+            keep: Kept::new(),
             skipped: 0,
         }
     }
@@ -144,7 +173,23 @@ impl Card {
         self.url.clear();
         self.note.clear();
         self.photo = None;
+        self.prefix.clear();
+        self.middle.clear();
+        self.suffix.clear();
+        self.nickname.clear();
+        self.department.clear();
+        self.adr_kind.clear();
+        self.categories.clear();
+        self.uid.clear();
+        self.keep.clear();
         self.skipped = 0;
+    }
+
+    /// `raw` (a whole line of the file) kept, or counted when it can't be.
+    fn carry(&mut self, raw: &[u8]) {
+        if !keep::carry(&mut self.keep, raw) {
+            self.skipped += 1;
+        }
     }
 
     /// Whether anything was read into it (a card of only a VERSION line is
@@ -529,6 +574,14 @@ fn phone_label(h: &Head) -> &'static [u8] {
         b"WORK"
     } else if h.has_type(b"MAIN") {
         b"Main"
+    } else if h.has_type(b"CAR") {
+        b"Car"
+    } else if h.has_type(b"TEXT") || h.has_type(b"MSG") {
+        b"Text"
+    } else if h.has_type(b"VIDEO") {
+        b"Video"
+    } else if h.has_type(b"ISDN") {
+        b"ISDN"
     } else {
         b"Other"
     }
@@ -549,7 +602,7 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
     let mut fname: Short<48> = Short::new();
     let mut have_n = false;
     let mut have_adr = false;
-    let mut abdate: Option<(Day, Short<8>)> = None;
+    let mut abdate: Option<(Day, Short<8>, (usize, usize))> = None;
     let mut buf = [0u8; VALUE];
     for (start, line) in (Lines { text, at: 0 }) {
         let Some((h, value)) = split_line(line) else {
@@ -570,8 +623,8 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
         }
         if name == b"END" {
             inside = false;
-            if abdate.take().is_some() {
-                card.skipped += 1;
+            if let Some((_, _, (a, b))) = abdate.take() {
+                card.carry(&text[a..b]);
             }
             if !have_n && !fname.is_empty() {
                 // FN alone: the last word the family name.
@@ -592,6 +645,7 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
         }
         if name == b"PHOTO" || name == b"LOGO" {
             if name == b"LOGO" {
+                card.carry(line);
                 continue;
             }
             // Located, not copied: the value's raw bytes (folds and all).
@@ -602,7 +656,8 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 || (raw.len() > 5 && raw[..5].eq_ignore_ascii_case(b"http:"))
                 || (raw.len() > 6 && raw[..6].eq_ignore_ascii_case(b"https:"));
             if is_uri || card.photo.is_some() {
-                card.skipped += 1;
+                // A linked picture, or a second one: kept as it came.
+                card.carry(line);
             } else {
                 let s = start + value.at.min(line.len());
                 card.photo = Some(Photo {
@@ -619,9 +674,20 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 have_n = true;
                 component(v, 0, &mut card.last);
                 component(v, 1, &mut card.first);
+                component(v, 2, &mut card.middle);
+                component(v, 3, &mut card.prefix);
+                component(v, 4, &mut card.suffix);
             }
             b"FN" => plain(v, &mut fname),
-            b"ORG" => component(v, 0, &mut card.company),
+            b"ORG" => {
+                component(v, 0, &mut card.company);
+                component(v, 1, &mut card.department);
+            }
+            b"NICKNAME" if card.nickname.is_empty() => plain(v, &mut card.nickname),
+            b"CATEGORIES" => keep::categories_read(v, &mut card.categories),
+            b"UID" if card.uid.is_empty() => plain(v, &mut card.uid),
+            // Made again on the way out.
+            b"VERSION" | b"PRODID" | b"REV" => {}
             b"TITLE" => plain(v, &mut card.job),
             b"TEL" => {
                 let num = v.strip_prefix(b"tel:").unwrap_or(v);
@@ -630,7 +696,7 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 if card.add_phone(phone_label(&h), number.get()).is_some() {
                     card.phones[card.n_phones - 1].group.push(h.group());
                 } else {
-                    card.skipped += 1;
+                    card.carry(line);
                 }
             }
             b"EMAIL" => {
@@ -646,11 +712,21 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 if card.add_email(label, addr.get()).is_some() {
                     card.emails[card.n_emails - 1].group.push(h.group());
                 } else {
-                    card.skipped += 1;
+                    card.carry(line);
                 }
             }
             b"ADR" if !have_adr => {
                 have_adr = true;
+                for (t, kind) in [
+                    (&b"WORK"[..], &b"work"[..]),
+                    (b"HOME", b"home"),
+                    (b"OTHER", b"other"),
+                    (b"POSTAL", b"postal"),
+                ] {
+                    if card.adr_kind.is_empty() && h.has_type(t) {
+                        card.adr_kind.push(kind);
+                    }
+                }
                 // PO box; extended; street; locality; region; code; country.
                 let mut street: Short<48> = Short::new();
                 let mut ext: Short<48> = Short::new();
@@ -674,9 +750,6 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                     component(v, k + 2, part);
                 }
             }
-            b"ADR" | b"NICKNAME" | b"IMPP" | b"X-SOCIALPROFILE" | b"RELATED" | b"GEO" => {
-                card.skipped += 1;
-            }
             b"BDAY" => card.birthday = day(v, h.param(b"X-APPLE-OMIT-YEAR")),
             b"ANNIVERSARY" | b"X-ANNIVERSARY" | b"X-MS-ANNIVERSARY" => {
                 card.anniversary = day(v, h.param(b"X-APPLE-OMIT-YEAR"));
@@ -684,12 +757,16 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
             // Apple's other dates: "item2.X-ABDATE", its label on a later
             // line says which.
             b"X-ABDATE" => {
-                if abdate.is_some() {
-                    card.skipped += 1;
+                if let Some((_, _, (a, b))) = abdate.take() {
+                    card.carry(&text[a..b]);
                 }
                 let mut g = Short::new();
                 g.push(h.group());
-                abdate = day(v, h.param(b"X-APPLE-OMIT-YEAR")).map(|d| (d, g));
+                let span = (start, start + line.len());
+                match day(v, h.param(b"X-APPLE-OMIT-YEAR")) {
+                    Some(d) => abdate = Some((d, g, span)),
+                    None => card.carry(line),
+                }
             }
             b"URL" if card.url.is_empty() => plain(v, &mut card.url),
             b"NOTE" => plain(v, &mut card.note),
@@ -697,14 +774,18 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 let mut label: Short<24> = Short::new();
                 plain(apple_label(v), &mut label);
                 let g = h.group();
-                if let Some((d, dg)) = abdate
+                let mut used = false;
+                if let Some((d, dg, (a, b))) = abdate
                     && !g.is_empty()
                     && dg.get().eq_ignore_ascii_case(g)
                 {
                     if contains_nocase(label.get(), b"ANNIVERSARY") && card.anniversary.is_none() {
                         card.anniversary = Some(d);
+                        used = true;
                     } else {
-                        card.skipped += 1;
+                        // Another of the person's dates: the date kept,
+                        // and its label below.
+                        card.carry(&text[a..b]);
                     }
                     abdate = None;
                 }
@@ -714,9 +795,15 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                     .filter(|p| !g.is_empty() && p.group.get().eq_ignore_ascii_case(g))
                 {
                     p.label = label;
+                    used = true;
+                }
+                if !used {
+                    card.carry(line);
                 }
             }
-            _ => {}
+            // Everything else (a second address, chat names, a spouse,
+            // Outlook's and Apple's own lines) kept as it came.
+            _ => card.carry(line),
         }
     }
     cards
@@ -860,6 +947,28 @@ impl Folder<'_> {
     }
 }
 
+/// A CATEGORIES line from a list of names one a line (none: no line).
+pub(crate) fn categories(f: &mut Folder<'_>, list: &[u8]) {
+    let mut first = true;
+    for n in keep::names(list) {
+        f.put(if first { b"CATEGORIES:" } else { b"," });
+        f.escaped(n);
+        first = false;
+    }
+    if !first {
+        f.end();
+    }
+}
+
+/// The kept lines written back as they came ([`keep::each_line`]: only
+/// whole, safe lines).
+pub(crate) fn kept(f: &mut Folder<'_>, kept: &[u8]) {
+    keep::each_line(kept, |line| {
+        (f.out)(line);
+        f.end();
+    });
+}
+
 /// A day as vCard writes it: "1815-12-10", or with no year "--1210" (4.0)
 /// or Apple's "1604-12-10" with `X-APPLE-OMIT-YEAR` (3.0, which has no
 /// form for it).
@@ -917,6 +1026,14 @@ fn label_type(label: &[u8], phone: bool) -> Option<&'static [u8]> {
         b"pager"
     } else if is(b"Main") {
         if phone { b"main" } else { return None }
+    } else if is(b"Car") && phone {
+        b"car"
+    } else if is(b"Text") && phone {
+        b"text"
+    } else if is(b"Video") && phone {
+        b"video"
+    } else if is(b"ISDN") && phone {
+        b"isdn"
     } else if is(b"Other") || l.is_empty() {
         if phone { b"voice" } else { b"internet" }
     } else {
@@ -942,11 +1059,27 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         Version::V4 => b"VERSION:4.0",
     });
     f.end();
+    if !card.uid.is_empty() {
+        f.put(b"UID:");
+        f.escaped(card.uid.get());
+        f.end();
+    }
     f.put(b"N:");
-    f.escaped(card.last.get());
-    f.put(b";");
-    f.escaped(card.first.get());
-    f.put(b";;;");
+    for (k, part) in [
+        card.last.get(),
+        card.first.get(),
+        card.middle.get(),
+        card.prefix.get(),
+        card.suffix.get(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if k > 0 {
+            f.put(b";");
+        }
+        f.escaped(part);
+    }
     f.end();
     // FN is required: the name, or the company for a company's card.
     f.put(b"FN:");
@@ -960,9 +1093,18 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.escaped(card.last.get());
     }
     f.end();
-    if !card.company.is_empty() {
+    if !card.company.is_empty() || !card.department.is_empty() {
         f.put(b"ORG:");
         f.escaped(card.company.get());
+        if !card.department.is_empty() {
+            f.put(b";");
+            f.escaped(card.department.get());
+        }
+        f.end();
+    }
+    if !card.nickname.is_empty() {
+        f.put(b"NICKNAME:");
+        f.escaped(card.nickname.get());
         f.end();
     }
     if !card.job.is_empty() {
@@ -1014,7 +1156,18 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         labelled(&mut f, b"EMAIL", e, false);
     }
     if !card.address().is_empty() {
-        f.put(b"ADR;TYPE=home:;;");
+        f.put(b"ADR;TYPE=");
+        // Only a plain word goes into the parameter (the store's text
+        // could be anything).
+        let kind = card.adr_kind.get();
+        f.put(
+            if kind.is_empty() || !kind.iter().all(u8::is_ascii_alphabetic) {
+                b"home"
+            } else {
+                kind
+            },
+        );
+        f.put(b":;;");
         for (k, part) in card.address.iter().enumerate() {
             if k > 0 {
                 f.put(b";");
@@ -1047,6 +1200,8 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.escaped(card.note.get());
         f.end();
     }
+    categories(&mut f, card.categories.get());
+    kept(&mut f, card.keep.get());
     if let Some((bytes, mime)) = photo {
         match v {
             Version::V3 => {
@@ -1098,7 +1253,7 @@ const MORE_BYTES: usize = (PHONES + EMAILS) * (3 + crate::contact::LABEL_MAX + 6
 
 /// The store's fields a contact has, in the order [`Scratch::fields`]
 /// lists them (an empty one is taken off a record that had it).
-pub const FIELDS: usize = 14;
+pub const FIELDS: usize = 23;
 
 /// Where a card's fields are put together for the store: the numbers as
 /// E.164, the address's five lines, the extra entries packed, the days.
@@ -1245,6 +1400,15 @@ impl Scratch {
             (tag::ANNIVERSARY, day(1)),
             (tag::WEBSITE, card.url.get()),
             (tag::NOTE, card.note.get()),
+            (tag::PREFIX, card.prefix.get()),
+            (tag::MIDDLE, card.middle.get()),
+            (tag::SUFFIX, card.suffix.get()),
+            (tag::NICKNAME, card.nickname.get()),
+            (tag::DEPARTMENT, card.department.get()),
+            (tag::ADDRESS_KIND, card.adr_kind.get()),
+            (tag::CATEGORIES, card.categories.get()),
+            (tag::UID, card.uid.get()),
+            (tag::KEEP, card.keep.get()),
         ]
     }
 }
@@ -1297,6 +1461,39 @@ pub fn read_into(r: &crate::store::Rec<'_>, c: &mut Card) {
     c.anniversary = Day::of_field(r.text(tag::ANNIVERSARY));
     c.url.push(r.text(tag::WEBSITE));
     c.note.push(r.text(tag::NOTE));
+    unshown_into(r, c);
+}
+
+/// The fields Contacts' form doesn't show yet (Windows Mobile's name parts,
+/// nickname, department, the address's kind, categories, the UID and the
+/// kept lines: wm-compat.md) read from `r` into `c`, so a save from the
+/// form keeps them.
+pub fn unshown_into(r: &crate::store::Rec<'_>, c: &mut Card) {
+    use crate::store::tag;
+    c.prefix.clear();
+    c.middle.clear();
+    c.suffix.clear();
+    c.nickname.clear();
+    c.department.clear();
+    c.adr_kind.clear();
+    c.categories.clear();
+    c.uid.clear();
+    c.keep.clear();
+    c.prefix.push(r.text(tag::PREFIX));
+    c.middle.push(r.text(tag::MIDDLE));
+    c.suffix.push(r.text(tag::SUFFIX));
+    c.nickname.push(r.text(tag::NICKNAME));
+    c.department.push(r.text(tag::DEPARTMENT));
+    c.adr_kind.push(r.text(tag::ADDRESS_KIND));
+    c.categories.push(r.text(tag::CATEGORIES));
+    c.uid.push(r.text(tag::UID));
+    // Whole lines only: a field cut short by a damaged store loses its
+    // last line, never writes half of one.
+    crate::keep::each_line(r.text(tag::KEEP), |l| {
+        if !crate::keep::carry(&mut c.keep, l) {
+            c.skipped += 1;
+        }
+    });
 }
 
 /// Whether two cards are one person: a phone number or an e-mail in
@@ -1341,6 +1538,27 @@ pub fn merge(keep: &mut Card, other: &Card) {
     take!(company);
     take!(job);
     take!(url);
+    take!(prefix);
+    take!(middle);
+    take!(suffix);
+    take!(nickname);
+    take!(department);
+    take!(uid);
+    if keep.address().is_empty() {
+        keep.adr_kind = other.adr_kind;
+    }
+    for n in keep::names(other.categories.get()) {
+        keep::add_name(&mut keep.categories, n);
+    }
+    let theirs = other.keep;
+    keep::each_line(theirs.get(), |l| {
+        let mine = keep.keep;
+        let mut had = false;
+        keep::each_line(mine.get(), |m| had |= m == l);
+        if !had && !keep::carry(&mut keep.keep, l) {
+            keep.skipped += 1;
+        }
+    });
     if keep.address().is_empty() {
         keep.address = other.address;
     } else if !other.address().is_empty() && keep.address != other.address {

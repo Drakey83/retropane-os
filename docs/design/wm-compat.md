@@ -33,7 +33,7 @@ they keep and exchange.
 
 | Way | What it is | State |
 |---|---|---|
-| **Files** | vCard 3/4, iCalendar (events and to-dos), text/Markdown notes, on the card or over the dock | vCard both ways and iCal reading are built (contacts-rule0.md, calendar-rule0.md) |
+| **Files** | vCard 3/4, iCalendar (events and to-dos), text/Markdown notes, on the card or over the dock | vCard and iCal events both ways in the apps; iCal to-dos both ways in `rp_pim::todo` (Tasks' menu for them: R506); every line a file brings is kept (W1, 2026-12-05) |
 | **ActiveSync / WMDC** | A PC (Windows XP's ActiveSync 4.5, Vista/7's Windows Mobile Device Center, and WMDC where it still runs on Windows 10/11) sees the X51v as a Windows Mobile device and syncs Outlook's contacts, calendar, tasks, notes and mail with it | Not started. See "The ActiveSync way" below |
 | **LegacySync** | Our Windows program doing ActiveSync's jobs on today's Windows over our own secure link (ADR-0028) | Research and the CAB/setup parsers are done; the link waits on the random number generator (ADR-0029) and `rp-crypto` |
 
@@ -134,14 +134,47 @@ paired, encrypted link stays the default (docs/security.md).
   RNDIS right: then the ActiveSync way is for XP/Vista/7 PCs only, and
   LegacySync covers Windows 11.
 
+## As built (2026-12-05, W1, W2's data and W4)
+
+The owner, 2026-12-05: "you document things and then never address them
+again, i want you to look into it now". Built the same day:
+
+- **Rule 0 for the gaps.** Windows Mobile left a field it couldn't hold
+  to the PC's copy, Palm dropped it, iOS keeps unknown vCard and iCal
+  properties. Ours: the fields a WM screen showed get fields of ours
+  (contacts' title, middle, suffix, nickname, department, address kind;
+  tasks' start day; categories and the UID on all three), and **every
+  other line comes in and goes out whole** in one `KEEP` field per record
+  (`rp_pim::keep`, 768 bytes, store tag 42), checked on the way out so a
+  damaged store can never break the file it is written into. Why ours
+  wins: no table of WM fields to keep in step, nothing lost through any
+  number of edits, one field per record.
+- **Tags** (pim-store.md, version 4): 41 `CATEGORIES`, 42 `KEEP`, 43
+  `UID`, 44 `ADDRESS_KIND`, 26 `START_DAY`, 55-59 contacts' name parts,
+  nickname and department. A record holds 32 fields (it was 16; a full
+  WM contact is 25).
+- **Per app:** each sheet's "WM data" section (W4) says what is kept as a
+  field, what is kept whole, the round-trip test and what is not done.
+- **Contacts' form** keeps what it doesn't show when it saves.
+- **Tasks:** `rp_pim::todo` reads and writes iCal to-dos with every WM
+  Tasks field; the app's Import and Export are R506.
+- **Still open:** Notes' `.pwi` (W3), the screens for the new fields, the
+  calendar views honouring kept exceptions, the wire (W5), and checking
+  the `X-MS-` names against a real Outlook export (R508).
+
 ## Steps (ROADMAP, the "WM compatibility" line)
 
-- [ ] W1. The store's missing fields, app by app (the table), each with a
+- [x] W1. The store's missing fields, app by app (the table), each with a
   round-trip test: the record in through vCard/iCal with every field, out
-  again equal.
-- [ ] W2. `CATEGORIES` across Calendar, Contacts and Tasks.
+  again equal. Contacts, Calendar and Tasks 2026-12-05 ("As built");
+  Notes' fields come with W3's `.pwi` reader.
+- [ ] W2. `CATEGORIES` across Calendar, Contacts and Tasks: the data
+  (one store tag, read and written by all three) built 2026-12-05; the
+  screens that show and set them, and calendars and lists mapped onto
+  them, are left.
 - [ ] W3. Read a WM5 `pim.vol` and `.pwi` notes copied off a WM device
   (import, on the PC side first): the owner's X50v, if it still runs WM, is a source.
-- [ ] W4. Each app's Rule 0 sheet gets its "WM data" line.
+- [x] W4. Each app's Rule 0 sheet gets its "WM data" line (Contacts,
+  Calendar, Tasks 2026-12-05; Notes with W3).
 - [ ] W5. The ActiveSync wire (RNDIS, RAPI, EAS sync), after LegacySync's
   link.

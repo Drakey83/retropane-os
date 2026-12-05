@@ -1961,3 +1961,40 @@ fn the_edit_form_follows_the_stylus_and_its_rows_below_take_a_tap() {
     let street = row(&c, E::Street).expect("shown");
     assert_eq!(street.y, super::FORM_Y + 48);
 }
+
+/// A person from Outlook or a WM device keeps the fields the form doesn't
+/// show yet (name parts, nickname, department, categories, the UID and
+/// the lines kept whole) when the form saves a change (wm-compat.md
+/// rule 1).
+#[test]
+fn an_edit_keeps_the_windows_mobile_fields_the_form_does_not_show() {
+    let pim = store();
+    let cx = ctx(pim);
+    let wm: [(u8, &[u8]); 8] = [
+        (tag::FIRST, b"John"),
+        (tag::MIDDLE, b"Quincy"),
+        (tag::PREFIX, b"Dr."),
+        (tag::NICKNAME, b"Jack"),
+        (tag::DEPARTMENT, b"Research"),
+        (tag::CATEGORIES, b"Business\nVIP"),
+        (tag::UID, b"0400000082"),
+        (tag::KEEP, b"X-MS-SPOUSE:Jane\r\nX-MS-MANAGER:Pat\r\n"),
+    ];
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::Contact, None, &wm)
+        .unwrap();
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    c.open_edit(0, &cx);
+    c.put(EditField::Last, b"Smith");
+    assert!(c.keep(&cx));
+    let g = pim.borrow();
+    let s = g.as_ref().unwrap();
+    let r = s.all(Kind::Contact).next().unwrap();
+    assert_eq!(r.text(tag::LAST), b"Smith");
+    for (t, v) in &wm {
+        assert_eq!(r.text(*t), *v, "tag {t}");
+    }
+}

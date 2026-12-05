@@ -93,6 +93,23 @@ tick it off with a satisfying tap.
 | Its own program, loaded when opened and released when left | owner 2026-11-14 | built | apps/tasks/src/main.rs, shell/today/src/program.rs |
 | Records in internal storage (the card only as the test stage's stand-in) | owner 2026-11-14 | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format | |
 
+## WM data (wm-compat.md W1 and W4, 2026-12-05)
+
+- **Windows Mobile 5's Tasks kept:** subject, priority, status, start,
+  due, complete and date completed, reminder, recurrence (regenerating or
+  fixed), sensitivity, categories, notes.
+- **Kept in fields of ours:** all but sensitivity: the start day (tag
+  26), due day and time, the flag (iCal 1-3 high, 4 medium, 5 or none no
+  flag as Outlook means "Normal", 6-9 low), done and when, repeats with
+  "after done" for WM's regenerating ones (`X-RETROPANE-REGENERATE` in a
+  file; Exchange ActiveSync's `Regenerate` on the wire), categories, the
+  UID, and a step's task (`RELATED-TO`).
+- **Kept whole:** sensitivity (`CLASS`), percent done, an in-process
+  status and Outlook's own lines, in `KEEP` (`rp_pim::todo`).
+- **Proof:** `a_windows_mobile_task_reads_into_the_stores_fields_and_keeps_the_rest`,
+  `tasks_go_through_the_store_and_a_written_file_unchanged`.
+- **Not yet:** Tasks' own Import and Export (R506).
+
 ## What would overturn it
 
 - Swipes misfiring with the stylus on the real panel: then the swipe

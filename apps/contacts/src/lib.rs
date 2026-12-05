@@ -987,6 +987,9 @@ impl Contacts {
         // The note isn't the form's: kept as it is.
         if let Some(r) = self.editing.and_then(|id| store.get(id)) {
             self.work.note.push(r.text(tag::NOTE));
+            // So are the Windows Mobile fields it doesn't show yet
+            // (wm-compat.md rule 1).
+            rp_pim::vcard::unshown_into(&r, &mut self.work);
         }
         self.scratch.fill(&self.work, home);
         let f = self.scratch.fields(&self.work);

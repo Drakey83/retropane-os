@@ -95,6 +95,9 @@ fn out<'a>(e: &'a Event, id: u32) -> Out<'a> {
         rule: e.rule,
         zone: e.zone.get(),
         alarm: e.alarm,
+        uid: e.uid.get(),
+        categories: e.categories.get(),
+        keep: e.keep.get(),
     }
 }
 
@@ -227,4 +230,50 @@ fn hostile_files_never_panic() {
     assert!(ev[0].title.is_full());
     assert_eq!(utc_offset(b"+9999"), None);
     assert_eq!(utc_offset(b"0100"), None);
+}
+
+/// An Outlook meeting with what Windows Mobile 5's Calendar kept and the
+/// store has no field for (wm-compat.md's table): private, out of office,
+/// its organizer and attendees (one line folded), an instance taken out,
+/// a rule the store can't hold, and categories.
+const OUTLOOK_MEETING: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Microsoft Corporation//Outlook 16.0 MIMEDIR//EN\r\nBEGIN:VEVENT\r\nCLASS:PRIVATE\r\nCREATED:20261201T120000Z\r\nDTSTART:20261207T170000Z\r\nDTEND:20261207T180000Z\r\nDTSTAMP:20261205T120000Z\r\nUID:040000008200E00074C5B7101A82E0080000000010\r\nSUMMARY:Design review\r\nLOCATION:Room 4\r\nCATEGORIES:Business,Red Category\r\nORGANIZER;CN=Pat Lee:mailto:pat@contoso.example\r\nATTENDEE;CN=Ada Lovelace;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mai\r\n lto:ada@contoso.example\r\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1\r\nEXDATE:20270104T170000Z\r\nTRANSP:OPAQUE\r\nX-MICROSOFT-CDO-BUSYSTATUS:OOF\r\nX-MICROSOFT-CDO-IMPORTANCE:2\r\nSEQUENCE:3\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
+    let ev = all(OUTLOOK_MEETING);
+    assert_eq!(ev.len(), 1);
+    let e = &ev[0];
+    assert_eq!(e.title.get(), b"Design review");
+    assert_eq!(e.uid.get(), b"040000008200E00074C5B7101A82E0080000000010");
+    assert_eq!(e.categories.get(), b"Business\nRed Category");
+    assert_eq!(e.alarm, Some(15));
+    assert_eq!(e.rule, None, "BYSETPOS isn't the store's");
+    let mut kept = Vec::new();
+    crate::keep::each_line(e.keep.get(), |l| kept.push(l.to_vec()));
+    for want in [
+        &b"CLASS:PRIVATE"[..],
+        b"X-MICROSOFT-CDO-BUSYSTATUS:OOF",
+        b"TRANSP:OPAQUE",
+        b"ORGANIZER;CN=Pat Lee:mailto:pat@contoso.example",
+        b"ATTENDEE;CN=Ada Lovelace;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mai\r\n lto:ada@contoso.example",
+        b"RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1",
+        b"EXDATE:20270104T170000Z",
+        b"SEQUENCE:3",
+    ] {
+        assert!(kept.iter().any(|k| k == want), "{:?}", std::string::String::from_utf8_lossy(want));
+    }
+    // Nothing of the alarm or the mapped lines kept twice.
+    assert!(!kept.iter().any(|k| k.starts_with(b"TRIGGER")
+        || k.starts_with(b"SUMMARY")
+        || k.starts_with(b"DTSTAMP")));
+    // Written and read again: the same event, line for line.
+    let file = write_all(&ev);
+    let again = all(&file);
+    assert_eq!(again, ev, "{}", std::string::String::from_utf8_lossy(&file));
+    let text = std::string::String::from_utf8_lossy(&file);
+    assert_eq!(text.matches("UID:").count(), 1, "{text}");
+    assert!(
+        text.contains("CATEGORIES:Business,Red Category\r\n"),
+        "{text}"
+    );
 }

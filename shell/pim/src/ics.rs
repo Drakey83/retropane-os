@@ -20,6 +20,7 @@
 //! needs one) and Google (which doesn't) both read them.
 
 use crate::date::{self, Date};
+use crate::keep::{self, Kept};
 use crate::net::Short;
 use crate::repeat::{Every, Rule};
 use crate::zone::{self, Edge};
@@ -46,6 +47,14 @@ pub struct Event {
     pub zone: Short<40>,
     /// The first alarm, minutes before the start.
     pub alarm: Option<u32>,
+    /// Its UID (Outlook and a sync partner match events by it).
+    pub uid: Short<96>,
+    /// Its categories, one name a line ([`keep::categories_read`]).
+    pub categories: Short<128>,
+    /// The lines the store doesn't map (Outlook's busy status, private,
+    /// attendees and organizer, the instances moved or taken out, a repeat
+    /// rule the store can't hold), kept whole ([`crate::keep`]).
+    pub keep: Kept,
 }
 
 impl Event {
@@ -60,22 +69,36 @@ impl Event {
             rule: None,
             zone: Short::new(),
             alarm: None,
+            uid: Short::new(),
+            categories: Short::new(),
+            keep: Kept::new(),
         }
     }
 }
 
 /// The file's lines unfolded (RFC 5545 3.1: a line starting with a space
 /// or a tab continues the one before), one at a time, into `buf`.
-struct Lines<'a> {
-    text: &'a [u8],
-    at: usize,
+pub(crate) struct Lines<'a> {
+    pub(crate) text: &'a [u8],
+    pub(crate) at: usize,
+    /// Where the line last handed out starts, folds and all.
+    pub(crate) from: usize,
 }
 
-impl Lines<'_> {
-    fn next_into<'b>(&mut self, buf: &'b mut [u8; 256]) -> Option<&'b [u8]> {
+impl<'a> Lines<'a> {
+    /// The line last handed out as it is in the file (folds and all, no
+    /// length cut), without its final line break.
+    pub(crate) fn raw(&self) -> &'a [u8] {
+        let r = &self.text[self.from..self.at.min(self.text.len())];
+        let r = r.strip_suffix(b"\n").unwrap_or(r);
+        r.strip_suffix(b"\r").unwrap_or(r)
+    }
+
+    pub(crate) fn next_into<'b>(&mut self, buf: &'b mut [u8; 256]) -> Option<&'b [u8]> {
         if self.at >= self.text.len() {
             return None;
         }
+        self.from = self.at;
         let mut n = 0;
         loop {
             let rest = &self.text[self.at..];
@@ -110,7 +133,7 @@ fn num(a: &[u8]) -> Option<i32> {
 /// it was a date alone, and whether it was in UTC. A date before 1970 (a
 /// birthday) is moved to the same day of 1970: the caller keeps it only
 /// when it repeats yearly ([`early`]).
-fn time(v: &[u8]) -> Option<(u32, bool, bool)> {
+pub(crate) fn time(v: &[u8]) -> Option<(u32, bool, bool)> {
     let mut d = Date {
         year: num(v.get(0..4)?)?,
         month: num(v.get(4..6)?)? as u8,
@@ -140,12 +163,12 @@ fn time(v: &[u8]) -> Option<(u32, bool, bool)> {
 }
 
 /// Whether a DTSTART's date is before 1970.
-fn early(v: &[u8]) -> bool {
+pub(crate) fn early(v: &[u8]) -> bool {
     v.get(0..4).and_then(num).is_some_and(|y| y < 1970)
 }
 
 /// "PT1H30M", "P1D", "-PT15M" as minutes (the sign apart).
-fn duration(v: &[u8]) -> Option<(bool, u32)> {
+pub(crate) fn duration(v: &[u8]) -> Option<(bool, u32)> {
     let (neg, v) = match v.first() {
         Some(b'-') => (true, &v[1..]),
         Some(b'+') => (false, &v[1..]),
@@ -171,7 +194,7 @@ fn duration(v: &[u8]) -> Option<(bool, u32)> {
 
 /// An RRULE's value onto the store's rule; `None` for one it doesn't keep
 /// (the event is then kept once).
-fn rrule(v: &[u8], start_day: i32) -> Option<Rule> {
+pub(crate) fn rrule(v: &[u8], start_day: i32) -> Option<Rule> {
     let mut every = None;
     let mut n = 1u8;
     let mut days = 0u8;
@@ -257,7 +280,7 @@ fn rrule(v: &[u8], start_day: i32) -> Option<Rule> {
 
 /// RFC 5545's text escapes undone (`\,` `\;` `\n` `\\`), a line break as
 /// `nl`.
-fn unescape<const N: usize>(v: &[u8], nl: u8, out: &mut Short<N>) {
+pub(crate) fn unescape<const N: usize>(v: &[u8], nl: u8, out: &mut Short<N>) {
     let mut esc = false;
     for &c in v {
         if esc {
@@ -358,7 +381,11 @@ fn yearly_edge(v: &[u8], at: i16) -> Option<Edge> {
 /// its rule.
 #[inline(never)]
 fn file_zones(text: &[u8], out: &mut [Option<FileZone>; FILE_ZONES]) {
-    let mut lines = Lines { text, at: 0 };
+    let mut lines = Lines {
+        text,
+        at: 0,
+        from: 0,
+    };
     let mut buf = [0u8; 256];
     let mut tzid: Short<64> = Short::new();
     let (mut std, mut dst) = (Part::default(), Part::default());
@@ -488,7 +515,7 @@ fn zone_of(tzid: &[u8], files: &[Option<FileZone>; FILE_ZONES]) -> Option<(Short
 }
 
 /// The value of a parameter (`TZID=...`) in a property's name part.
-fn param<'a>(name: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn param<'a>(name: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     name.split(|&c| c == b';').skip(1).find_map(|p| {
         let eq = p.iter().position(|&c| c == b'=')?;
         p[..eq].eq_ignore_ascii_case(key).then(|| &p[eq + 1..])
@@ -555,11 +582,17 @@ pub fn ics_each(text: &[u8], mut take: impl FnMut(&Event) -> bool) {
 fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
     let mut files = [None; FILE_ZONES];
     file_zones(text, &mut files);
-    let mut lines = Lines { text, at: 0 };
+    let mut lines = Lines {
+        text,
+        at: 0,
+        from: 0,
+    };
     let mut buf = [0u8; 256];
     let mut cur: Option<Event> = None;
     let mut rule_of_zone: Option<zone::Rule> = None;
     let (mut end, mut dur, mut rr) = (None::<u32>, None::<u32>, Short::<128>::new());
+    // The RRULE as it came: kept when the store can't hold its rule.
+    let mut rr_raw: &[u8] = &[];
     let mut is_early = false;
     let mut alarm = false;
     while let Some(line) = lines.next_into(&mut buf) {
@@ -573,6 +606,7 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 cur = Some(Event::new());
                 rule_of_zone = None;
                 (end, dur, rr) = (None, None, Short::new());
+                rr_raw = &[];
                 is_early = false;
                 alarm = false;
             }
@@ -590,6 +624,11 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                     };
                     if !rr.is_empty() {
                         e.rule = rrule(rr.get(), date::day_of(e.start));
+                        if e.rule.is_none() {
+                            // A rule the store can't hold (BYSETPOS, a
+                            // second BYDAY): written back as it came.
+                            let _ = keep::carry(&mut e.keep, rr_raw);
+                        }
                     }
                     // Before 1970 only a yearly repeat (a birthday) is kept,
                     // from its 1970 day.
@@ -656,8 +695,30 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
             b"RRULE" => {
                 rr = Short::new();
                 rr.push(value);
+                rr_raw = lines.raw();
             }
-            _ => {}
+            b"UID" => {
+                if let Some(e) = cur.as_mut()
+                    && e.uid.is_empty()
+                {
+                    unescape(value, b' ', &mut e.uid);
+                }
+            }
+            b"CATEGORIES" => {
+                if let Some(e) = cur.as_mut() {
+                    keep::categories_read(value, &mut e.categories);
+                }
+            }
+            // Made again on the way out.
+            b"DTSTAMP" => {}
+            // Everything else of the event (Outlook's busy status and
+            // private flag, attendees, the instances moved or taken out)
+            // kept as it came (wm-compat.md rule 1).
+            _ => {
+                if let Some(e) = cur.as_mut() {
+                    let _ = keep::carry(&mut e.keep, lines.raw());
+                }
+            }
         }
     }
 }
@@ -688,11 +749,18 @@ pub struct Out<'a> {
     pub zone: &'a [u8],
     /// Remind this many minutes before.
     pub alarm: Option<u32>,
+    /// The UID it came with (empty: one made from [`Out::id`]).
+    pub uid: &'a [u8],
+    /// Its categories, one name a line.
+    pub categories: &'a [u8],
+    /// The lines it came with that the store doesn't map, written back
+    /// as they came ([`crate::keep::each_line`]).
+    pub keep: &'a [u8],
 }
 
 type Folder<'f> = crate::vcard::Folder<'f>;
 
-fn digits(f: &mut Folder<'_>, v: u32, width: usize) {
+pub(crate) fn digits(f: &mut Folder<'_>, v: u32, width: usize) {
     let mut d = [b'0'; 10];
     let mut k = d.len();
     let mut v = v;
@@ -709,7 +777,7 @@ fn digits(f: &mut Folder<'_>, v: u32, width: usize) {
 }
 
 /// "20261123" or "20261123T090000".
-fn put_time(f: &mut Folder<'_>, t: i64, with_time: bool) {
+pub(crate) fn put_time(f: &mut Folder<'_>, t: i64, with_time: bool) {
     let day = t.div_euclid(1440) as i32;
     let d = date::date_of(day);
     digits(f, d.year.clamp(0, 9999) as u32, 4);
@@ -812,6 +880,68 @@ fn head_dyn(zones: &[&[u8]], out: &mut dyn FnMut(&[u8])) {
     }
 }
 
+/// An RRULE line for `r`, its first day `start`'s (wall minutes); an
+/// UNTIL as a date when `all_day`, else in UTC through `zone` (RFC 5545:
+/// a zoned start's UNTIL is in UTC; `None`: the wall time as UTC).
+pub(crate) fn put_rule(
+    f: &mut Folder<'_>,
+    r: Rule,
+    start: u32,
+    all_day: bool,
+    zone: Option<zone::Rule>,
+) {
+    let day = date::day_of(start);
+    f.put(b"RRULE:FREQ=");
+    f.put(match r.every {
+        Every::Day => b"DAILY",
+        Every::Week => b"WEEKLY",
+        Every::MonthDate | Every::MonthWeekday => b"MONTHLY",
+        Every::Year => b"YEARLY",
+    });
+    if r.n > 1 {
+        f.put(b";INTERVAL=");
+        digits(f, u32::from(r.n), 1);
+    }
+    const DAYS: [&[u8]; 7] = [b"MO", b"TU", b"WE", b"TH", b"FR", b"SA", b"SU"];
+    match r.every {
+        Every::Week if r.days != 0 => {
+            f.put(b";BYDAY=");
+            let mut first = true;
+            for (k, d) in DAYS.iter().enumerate() {
+                if r.days & (1 << k) != 0 {
+                    if !first {
+                        f.put(b",");
+                    }
+                    f.put(d);
+                    first = false;
+                }
+            }
+        }
+        Every::MonthWeekday => {
+            let d = date::date_of(day);
+            f.put(b";BYDAY=");
+            if (d.day - 1) / 7 >= 4 {
+                f.put(b"-1");
+            } else {
+                digits(f, u32::from((d.day - 1) / 7 + 1), 1);
+            }
+            f.put(DAYS[usize::from(date::weekday(day))]);
+        }
+        _ => {}
+    }
+    if let Some(u) = r.until {
+        f.put(b";UNTIL=");
+        let end = i64::from(u) * 1440 + 1439;
+        if all_day {
+            put_time(f, end, false);
+        } else {
+            put_time(f, zone.map_or(end, |r| r.utc_of(end)), true);
+            f.put(b"Z");
+        }
+    }
+    f.end();
+}
+
 /// One event, `stamp` the export's moment (UTC minutes from 1970).
 pub fn event(e: &Out<'_>, stamp: i64, mut out: impl FnMut(&[u8])) {
     event_dyn(e, stamp, &mut out);
@@ -823,8 +953,12 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
     f.put(b"BEGIN:VEVENT");
     f.end();
     f.put(b"UID:");
-    digits(&mut f, e.id, 1);
-    f.put(b"@retropane.local");
+    if e.uid.is_empty() {
+        digits(&mut f, e.id, 1);
+        f.put(b"@retropane.local");
+    } else {
+        f.escaped(e.uid);
+    }
     f.end();
     f.put(b"DTSTAMP:");
     put_time(&mut f, stamp, true);
@@ -874,62 +1008,12 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
         }
     }
     if let Some(r) = e.rule {
-        let day = date::day_of(e.start);
-        f.put(b"RRULE:FREQ=");
-        f.put(match r.every {
-            Every::Day => b"DAILY",
-            Every::Week => b"WEEKLY",
-            Every::MonthDate | Every::MonthWeekday => b"MONTHLY",
-            Every::Year => b"YEARLY",
-        });
-        if r.n > 1 {
-            f.put(b";INTERVAL=");
-            digits(&mut f, u32::from(r.n), 1);
-        }
-        const DAYS: [&[u8]; 7] = [b"MO", b"TU", b"WE", b"TH", b"FR", b"SA", b"SU"];
-        match r.every {
-            Every::Week if r.days != 0 => {
-                f.put(b";BYDAY=");
-                let mut first = true;
-                for (k, d) in DAYS.iter().enumerate() {
-                    if r.days & (1 << k) != 0 {
-                        if !first {
-                            f.put(b",");
-                        }
-                        f.put(d);
-                        first = false;
-                    }
-                }
-            }
-            Every::MonthWeekday => {
-                let d = date::date_of(day);
-                f.put(b";BYDAY=");
-                if (d.day - 1) / 7 >= 4 {
-                    f.put(b"-1");
-                } else {
-                    digits(&mut f, u32::from((d.day - 1) / 7 + 1), 1);
-                }
-                f.put(DAYS[usize::from(date::weekday(day))]);
-            }
-            _ => {}
-        }
-        if let Some(u) = r.until {
-            f.put(b";UNTIL=");
-            let end = i64::from(u) * 1440 + 1439;
-            if e.all_day {
-                put_time(&mut f, end, false);
-            } else {
-                // RFC 5545: a zoned start's UNTIL is in UTC.
-                let rule = if known {
-                    zone::find(e.zone).map(|z| z.rule())
-                } else {
-                    None
-                };
-                put_time(&mut f, rule.map_or(end, |r| r.utc_of(end)), true);
-                f.put(b"Z");
-            }
-        }
-        f.end();
+        let rule = if known {
+            zone::find(e.zone).map(|z| z.rule())
+        } else {
+            None
+        };
+        put_rule(&mut f, r, e.start, e.all_day, rule);
     }
     if let Some(a) = e.alarm {
         for l in [
@@ -947,6 +1031,8 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
         f.put(b"END:VALARM");
         f.end();
     }
+    crate::vcard::categories(&mut f, e.categories);
+    crate::vcard::kept(&mut f, e.keep);
     f.put(b"END:VEVENT");
     f.end();
 }

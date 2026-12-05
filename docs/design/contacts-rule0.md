@@ -158,6 +158,31 @@ fixed 0adbd838).
   both (the picture the kept one lacks moved over), **Keep both** is
   remembered and never asked again.
 
+## WM data (wm-compat.md W1 and W4, 2026-12-05)
+
+- **Windows Mobile 5's Contacts kept:** name parts (title, first, middle,
+  last, suffix), nickname, company, department, job title, office, three
+  e-mails, about 15 phone kinds, three addresses in parts, web page, IM,
+  birthday, anniversary, spouse, children, assistant, manager,
+  categories, notes, picture, ringtone, account IDs.
+- **Kept in fields of ours:** everything Contacts shows, plus title,
+  middle name, suffix, nickname, department, the address's kind (home,
+  work, other, postal), categories and the UID (store tags 41-44 and
+  55-59). Phone kinds: mobile, home, work in their own fields; car, text,
+  video, ISDN, pager, the faxes and Main by label (vCard's TYPE both ways).
+- **Kept whole:** every other line of the vCard (a second and third
+  address, IM, spouse, children, assistant, manager, office, Outlook's and
+  Apple's own lines, phones past eight) in the record's `KEEP` field
+  (`rp_pim::keep`, 768 bytes), written back after the fields we map, so a
+  contact from Outlook or a WM device goes out with all it came with. A
+  save from the form keeps them (`vcard::unshown_into`).
+- **Proof:** `a_windows_mobile_contact_keeps_every_field_through_the_store_and_back_out`
+  (Outlook's card through the store, out as 3.0 and 4.0, in again: the
+  same contact), `a_damaged_store_field_never_writes_a_broken_card`, and
+  the app's `an_edit_keeps_the_windows_mobile_fields_the_form_does_not_show`.
+- **Not yet:** the form showing the new fields; the ringtone per contact
+  (WM kept it on the device, not in the vCard); the ActiveSync wire (W5).
+
 ## What would overturn it
 
 - The favourites grid pushing the list too far down for him: then it

@@ -168,6 +168,25 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   card or the PC, a piece at a time; a calendar link's VTIMEZONEs now
   reach the device too.
 
+## WM data (wm-compat.md W1 and W4, 2026-12-05)
+
+- **Windows Mobile 5's Calendar kept:** subject, location, start, end, all
+  day, reminder, recurrence and its exceptions, busy status, sensitivity,
+  categories, notes, attendees and meeting status, time zone.
+- **Kept in fields of ours:** what Calendar shows, plus categories and the
+  UID (an export keeps the UID it came with, so Outlook updates the event
+  instead of doubling it).
+- **Kept whole:** every other line of the VEVENT (busy status
+  `X-MICROSOFT-CDO-BUSYSTATUS` and `TRANSP`, private `CLASS`, organizer,
+  attendees, `EXDATE` and `RECURRENCE-ID`, `SEQUENCE`, and an `RRULE` the
+  store can't hold) in `KEEP`, written back on export. An edit changes
+  only its own fields (`Store::change`), so the kept lines stay.
+- **Proof:** `an_outlook_meeting_keeps_every_line_through_a_written_file`.
+- **Not yet:** the views honouring what is kept (an `EXDATE`'s day still
+  shows the event; a moved instance shows as its own event; busy status
+  and private aren't drawn). Each becomes a field of ours when a screen
+  needs it; until then nothing is lost.
+
 ## What would overturn it
 
 - The owner finding the week strip or the zoom slower to use than plain
