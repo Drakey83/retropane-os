@@ -20,8 +20,10 @@ mod program {
         }
         static SLOT: AppSlot<rp_app_home::Pages> = AppSlot::new();
         let (system, intent) = (o.system, o.intent);
+        // Made in its slot, a field at a time (made whole and moved it
+        // took a 7,240 B frame here).
         o.program = SLOT
-            .put_with(|| rp_app_home::Pages::opened(system, intent))
+            .put_in(|m| rp_app_home::Pages::opened_in(m, system, intent))
             .map(|p| p as &mut dyn rp_app::Program);
     }
 

@@ -265,6 +265,37 @@ struct Stroke {
     across: bool,
 }
 
+/// Every field's start, made as a value or straight into a slot
+/// (`rp_hal_mem::in_place!`): one list for [`Pages::opened`] and
+/// [`Pages::opened_in`].
+macro_rules! pages_start {
+    ($page:expr, $sys:expr; $($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Pages {
+            page: $page,
+            sys: $sys,
+            list: List::new(),
+            spots: Hits::new(),
+            dots: Hits::new(),
+            fsel: None,
+            tall: 0,
+            stroke: None,
+            down: None,
+            icons: @each None,
+            icons_got: Got::No,
+            files: @each Files::new(),
+            thumbs: @each Thumb::No,
+            dec: rp_pim::jpeg::Decoder::new(),
+            acc: None,
+            reading: 0,
+            started: false,
+            asking: None,
+            chosen: None,
+            change: None,
+            said: $page,
+        })
+    };
+}
+
 /// The pages.
 pub struct Pages {
     page: u8,
@@ -306,33 +337,29 @@ impl Pages {
     /// (Games when it names none).
     #[must_use]
     pub fn opened(sys: System, intent: u8) -> Self {
-        let page = intent
+        let page = Self::first_page(intent);
+        pages_start!(page, sys; value)
+    }
+
+    /// [`Self::opened`] made straight into the program's slot, a field at a
+    /// time (`rp_hal_mem::in_place!`): made whole and moved it took a
+    /// 7,240 B frame in the program's entry (`cargo xtask ci`'s stack
+    /// rule, 2026-12-05).
+    pub fn opened_in(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        sys: System,
+        intent: u8,
+    ) -> &mut Self {
+        let page = Self::first_page(intent);
+        pages_start!(page, sys; slot,)
+    }
+
+    /// The page an opening names (Games when it names none).
+    fn first_page(intent: u8) -> u8 {
+        intent
             .checked_sub(rp_app::INTENT_PAGE)
             .filter(|&p| usize::from(p) < PAGES.len())
-            .unwrap_or(GAMES);
-        Self {
-            page,
-            sys,
-            list: List::new(),
-            spots: Hits::new(),
-            dots: Hits::new(),
-            fsel: None,
-            tall: 0,
-            stroke: None,
-            down: None,
-            icons: [None; ICONS],
-            icons_got: Got::No,
-            files: [Files::new(); 3],
-            thumbs: [Thumb::No; THUMBS],
-            dec: rp_pim::jpeg::Decoder::new(),
-            acc: None,
-            reading: 0,
-            started: false,
-            asking: None,
-            chosen: None,
-            change: None,
-            said: page,
-        }
+            .unwrap_or(GAMES)
     }
 
     /// The page up.
