@@ -211,6 +211,13 @@ pub struct Settings {
     /// The picker's draft (Cancel drops it).
     draft_wall: Wallpaper,
     draft_own: Option<u16>,
+    /// The wallpaper when the picker opened: Cancel puts it back (a tile
+    /// changes the wallpaper at once, the owner 2026-12-05).
+    was_wall: Wallpaper,
+    /// The picker's own picture is already the wallpaper (made at its tap).
+    live_own: bool,
+    /// The tile already made the wallpaper (asked at its tap).
+    live_wall: Option<Wallpaper>,
     draft_glass: u8,
     draft_dim: bool,
     /// The tiles' pictures, when in.
@@ -250,6 +257,9 @@ macro_rules! settings_start {
             changes: [None; 4],
             draft_wall: $sys.wallpaper,
             draft_own: None,
+            was_wall: $sys.wallpaper,
+            live_own: false,
+            live_wall: None,
             draft_glass: $sys.glass,
             draft_dim: $sys.dim_at_night,
             thumbs: [None; TILES],
@@ -316,6 +326,9 @@ impl Settings {
         if p == Page::Wallpaper && self.page != Page::Own {
             self.draft_wall = self.sys.wallpaper;
             self.draft_own = None;
+            self.was_wall = self.sys.wallpaper;
+            self.live_own = false;
+            self.live_wall = None;
             self.draft_glass = self.sys.glass;
             self.draft_dim = self.sys.dim_at_night;
         }
@@ -853,6 +866,14 @@ impl Settings {
                         Wallpaper::Pack((n - 1) as u8)
                     };
                     self.draft_own = None;
+                    // At once (the owner on the kit, 2026-12-05: "clicking
+                    // on a wallpaper thumbnail doesnt switch the wallpaper
+                    // in real time"); Cancel puts the old one back.
+                    let now = self.live_wall.unwrap_or(self.sys.wallpaper);
+                    if self.draft_wall != now {
+                        self.queue(Change::Wallpaper(self.draft_wall));
+                        self.live_wall = Some(self.draft_wall);
+                    }
                 }
                 Reply::Redraw
             }
@@ -862,8 +883,12 @@ impl Settings {
                 Reply::Redraw
             }
             Hit::OwnFile(k) => {
-                self.draft_own = Some(self.own[usize::from(k)].0);
+                let n = self.own[usize::from(k)].0;
+                self.draft_own = Some(n);
                 self.draft_wall = Wallpaper::Own;
+                self.queue(Change::OwnWallpaper(n));
+                self.live_own = true;
+                self.live_wall = Some(Wallpaper::Own);
                 self.go(Page::Wallpaper);
                 Reply::Redraw
             }
@@ -873,9 +898,11 @@ impl Settings {
     /// Done on the picker: the draft asked for, each part that changed.
     fn done(&mut self) {
         match (self.draft_wall, self.draft_own) {
-            (Wallpaper::Own, Some(n)) => self.queue(Change::OwnWallpaper(n)),
-            (Wallpaper::Own, None) => {}
-            (w, _) if w != self.sys.wallpaper => self.queue(Change::Wallpaper(w)),
+            (Wallpaper::Own, Some(n)) if !self.live_own => self.queue(Change::OwnWallpaper(n)),
+            (Wallpaper::Own, _) => {}
+            (w, _) if w != self.sys.wallpaper && Some(w) != self.live_wall => {
+                self.queue(Change::Wallpaper(w));
+            }
             _ => {}
         }
         if self.draft_glass != self.sys.glass {
@@ -894,10 +921,24 @@ impl Settings {
                 Reply::Redraw
             }
             _ => {
+                if self.page == Page::Wallpaper {
+                    self.cancel_wallpaper();
+                }
                 self.go(Page::Home);
                 Reply::Redraw
             }
         }
+    }
+
+    /// Leaving the picker without Done: the wallpaper it opened with, back.
+    /// (An own picture picked over an own picture can't be: the shell keeps
+    /// one converted own picture, so the new one stays; quality audit C107.)
+    fn cancel_wallpaper(&mut self) {
+        if self.live_wall.is_some_and(|w| w != self.was_wall) || self.live_own {
+            self.queue(Change::Wallpaper(self.was_wall));
+        }
+        self.live_own = false;
+        self.live_wall = None;
     }
 
     fn slide_to(&mut self, x: u16) -> Reply {
@@ -999,7 +1040,8 @@ impl Settings {
             }
             Key::SoftRight => {
                 if self.page == Page::Wallpaper {
-                    // Cancel: the draft dropped.
+                    // Cancel: the draft dropped, the wallpaper put back.
+                    self.cancel_wallpaper();
                     self.go(Page::Home);
                     return Reply::Redraw;
                 }

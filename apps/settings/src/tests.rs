@@ -158,15 +158,28 @@ fn the_desktop_switch_asks_at_once_with_its_motion() {
 }
 
 #[test]
-fn the_picker_keeps_a_draft_until_done_and_cancel_drops_it() {
+fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
+    // The owner on the kit, 2026-12-05: "clicking on a wallpaper thumbnail
+    // doesnt switch the wallpaper in real time".
     let mut s = app();
     tap_hit(&mut s, Hit::Applet(1));
     tap_hit(&mut s, Hit::Tile(4));
+    assert_eq!(
+        changes(&mut s),
+        [Change::Wallpaper(Wallpaper::Pack(3))],
+        "at the tap"
+    );
+    tap_hit(&mut s, Hit::Tile(4));
+    assert!(changes(&mut s).is_empty(), "the same tile again: nothing");
     tap_hit(&mut s, Hit::Dim);
-    assert!(changes(&mut s).is_empty(), "nothing until Done");
+    assert!(changes(&mut s).is_empty(), "the dim waits for Done");
     s.event(Event::Key(Key::SoftRight), &ctx());
     assert_eq!(s.page(), Page::Home);
-    assert!(changes(&mut s).is_empty(), "Cancel asks nothing");
+    assert_eq!(
+        changes(&mut s),
+        [Change::Wallpaper(Wallpaper::BuiltIn)],
+        "Cancel: the old one back"
+    );
     tap_hit(&mut s, Hit::Applet(1));
     tap_hit(&mut s, Hit::Tile(4));
     tap_hit(&mut s, Hit::Dim);
@@ -176,7 +189,8 @@ fn the_picker_keeps_a_draft_until_done_and_cancel_drops_it() {
         [
             Change::Wallpaper(Wallpaper::Pack(3)),
             Change::DimAtNight(true)
-        ]
+        ],
+        "Done: the tile's change once, then the dim"
     );
 }
 
