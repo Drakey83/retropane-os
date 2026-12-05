@@ -45,7 +45,7 @@ a better design was already measurable from numbers the project holds.
 |---|---|---|---|---|
 | 1 | The app opening runs on the slow path and starts late (section A) | first draft kept | an opening that starts on the tap and runs at 60 fps in about 250 ms, where the X51v measured 640-1,000 ms at about 35 fps | a build of a few days on parts already proven (the ring's) |
 | 2 | The app backdrop's "pixelated" look is a proven sampling fault (section B) | a wrong claim in the code | the ribbons smooth; no look change | small, in one file, plus the emulator's pictures |
-| 3 | The app backdrop as a solution: six different ones drawn (section B) | the owner's look | his pick | none until he picks |
+| 3 | The app backdrop as a choice: ten styles, a colour for each app as a switch, a general colour to pick (section B) | the owner's look | his pick | none until he picks |
 | 4 | Four different motions for one act (section C) | drift | every opening, sheet and turn moves alike and can be interrupted | folds into finding 1's build |
 | 5 | Lists price at 30 fps, not 60; one route to 60 was ruled out without a measurement (section D) | unmeasured ruling | 60 fps list scrolling, the thing a hand feels most | one watched run to answer |
 | 6 | An app is read from the card at every opening (section E) | textbook | reopening an app with no card read | RAM already there (the compressed store) |
@@ -216,20 +216,62 @@ evidence is a close photo of the screen, not a guess.
 
 ### Different solutions (the owner's look; question 2)
 
-`docs/design/mockups/app-backdrop/app-backdrop-solutions.jpg`: each bare,
-then under an app's glass cards. Concept sketches: the backdrops are
-computed and cut to RGB565 as the device would, but the glass frame over
-them is drawn on the PC, not by the X51v's renderer; whichever he likes
-gets a `ui-preview` sheet before any build.
+**Second sheet, the owner's rulings of 2026-12-05:** ten styles; light
+ribbons replaced by soft ribbons with no thin cores; the embossed emblem
+and the soft lights gone, replaced by plainer ones with "no straight
+lines and hard edges that can look distracting behind the transparent
+glass", one of them a dark solid desaturated colour; the styles
+"eventually presented as a customizable option"; the colour per app "a
+toggle that you can switch on and off"; and, with it off, the general
+colour "an option that can be selected".
 
-| # | Solution | What it is | On the X51v |
+`docs/design/mockups/app-backdrop/app-backdrop-solutions.jpg`: each
+style bare, then under an app's glass cards. Concept sketches: the
+backdrops are computed and cut to RGB565 with the device's own dither
+matrix, but the glass frame over them is drawn on the PC, not by the
+X51v's renderer; the styles he keeps get a `ui-preview` sheet before any
+build.
+
+| # | Style | What it is | On the X51v |
 |---|---|---|---|
-| 1 | Light ribbons | today's, fixed | as above |
-| 2 | **The stage** | the carousel's black stage with the app's colour glowing from the floor: an app is where the ring's swoop lands, so the two are one place | computed, cheaper than today's (no ribbons) |
-| 3 | Brushed metal | a material, not light: brushed aluminium with a faint tint, Vista's media player | a 64 x 64 grain tile and a gradient |
-| 4 | The app's emblem | the app's own glyph, huge and embossed in its colour | one 8-bit mask an app, made on the PC |
-| 5 | Soft lights | out-of-focus discs of light in the app's colour | one disc picture, blended a few times when the app opens |
-| 6 | Fine weave | near-black with a fine diagonal weave, a hint of the tint | a 6 x 6 tile and a gradient |
+| 1 | Soft ribbons | today's ribbons, wide and faint, no thin cores | today's painter with the cores taken out: nothing finer than its 8 px grid, so the pixelation cannot come back |
+| 2 | The stage | the carousel's black stage, the colour glowing from the floor | the grid painter, less work than today's |
+| 3 | Brushed metal | brushed aluminium with a faint tint | a 64 x 64 grain tile over a gradient |
+| 4 | Fine weave | near-black with a fine diagonal weave | a 6 x 6 tile over a gradient |
+| 5 | Solid | one dark, desaturated colour | one fill |
+| 6 | Falling light | lit under the title, deep at the foot, nothing else | the grid painter |
+| 7 | Two lights | the Aero light from the top left, the colour rising from the bottom right | the grid painter |
+| 8 | Mist | slow, soft clouds of the colour | a coarse noise grid, spread smoothly |
+| 9 | Dusk | a low, bowed band of the colour, dark above and below | the grid painter |
+| 10 | Spotlight | a soft pool of light behind the content | the grid painter |
+
+Styles 3 and 4 were kept from the first sheet because he did not strike
+them; both have fine straight grain, so by his own rule for the new ones
+they are the two to look at hardest.
+
+**The colour (Claude's proposal for how; the look is his):**
+`app-backdrop-colour.jpg` and `app-backdrop-settings.jpg`.
+
+- **Theirs:** Vista's Window Color gave eight swatches and a mixer for
+  hue, saturation and brightness, so a user could pick a colour that made
+  text unreadable. Android's Material You takes the colour from the
+  wallpaper and offers a handful of results, nothing free. Windows Mobile
+  had fixed theme files.
+- **Ours:** one page, Settings > App background, three controls.
+  **Style:** the ten, as thumbnails. **A colour for each app:** a switch;
+  on is today's behaviour (each app its own tint). **Colour** (used when
+  the switch is off): *Match wallpaper* (the wallpaper's own leading hue,
+  taken once when the wallpaper changes from the 60 x 80 sums the frost
+  already makes, so it costs nothing), eight muted swatches, or any hue
+  on a strip.
+- **Why it wins:** the user picks only the hue. Saturation and brightness
+  stay the look's own, so every choice passes the contrast checks the
+  build already runs on glass, and no pick can make an app unreadable;
+  Match wallpaper gives Material You's result with no work on the
+  device. The choice is three bytes in the system's settings record
+  (style, the switch, the hue), and a change repaints one backdrop.
+- **What would overturn it:** the owner wanting brightness free as well
+  (then a second strip, clamped to the range the contrast checks pass).
 
 ## C. One motion, not four
 
@@ -336,9 +378,11 @@ would overturn it; nothing better was found in this pass.
    fades in from about 90%; (c) the ring's swoop: the app's glass panel
    flies forward as a page does when the carousel lands. Recommended:
    (c), so opening an app and landing on a page are one motion.
-2. **The app background:** which of the six solutions on
-   `app-backdrop-solutions.jpg` (or none: say what is missing)? The
-   pixelation fix goes into today's whichever he picks.
+2. **The app background:** which of the ten styles on
+   `app-backdrop-solutions.jpg` ship as choices, and which is the
+   default? Is the colour page (`app-backdrop-settings.jpg`: the switch,
+   Match wallpaper, eight swatches, any hue) the way to pick the general
+   colour?
 3. **Lists:** if a list on the display's planes scrolls at 60 fps but its
    glass differs from today's by a shade the camera can find and the eye
    may not, is that acceptable? (Asked only if R506's run shows a

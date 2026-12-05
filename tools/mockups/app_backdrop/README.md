@@ -9,6 +9,7 @@ renderer. Any idea he picks gets a `ui-preview` sheet before it is built.
     python solutions.py <output folder>
 
 `field.py`: the port of `aurora::node` and the dithers; `look.py`: the
-default picture's curve (`rp_draw::look::theme`); `solutions.py`: the six
-solutions' sheet (docs/design/mockups/app-backdrop/).
+default picture's curve (`rp_draw::look::theme`); `solutions.py`: the ten
+styles' sheet, the colour sheet and the Settings page's sketch
+(docs/design/mockups/app-backdrop/).
 Needs numpy and Pillow.
