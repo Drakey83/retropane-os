@@ -454,6 +454,10 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     shell.use_planes(true);
     shell.use_layers(true);
     shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+    // Today's list and picture kept as it is left, as the image keeps
+    // them: the way back starts from them (R191; an app closing in depth
+    // captures Today from them, R503).
+    shell.keep_today_list(vec![0u32; rp_shell::LIST_WORDS].leak());
     crate::app_mockups::sample_week(&mut shell);
     crate::app_mockups::sample_tasks(&mut shell);
     shell.give_pics(crate::emu::preview_pics());
@@ -464,6 +468,12 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>, file: &str| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
+        if shell.take_left_today() {
+            gpu.keep_shown();
+        }
+        if shell.take_from_kept() && !gpu.seed() {
+            frame.damage(rp_draw::Rect::new(0, 0, 480, 640));
+        }
         gpu.draw(&frame);
         while !gpu.poll() {}
         // The glass as the display mixes its planes (the opening in
@@ -521,6 +531,7 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     for (k, name) in [
         "app open: Calendar out of Today",
         "app switch: Tasks over Calendar",
+        "app close: Tasks back to Today",
     ]
     .into_iter()
     .enumerate()
@@ -528,10 +539,12 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         if k == 0 {
             let c = rp_app_calendar::Calendar::new(&crate::app_mockups::CALS, 19_723);
             shell.open_program(Box::leak(Box::new(c)));
-        } else {
+        } else if k == 1 {
             let mut t = rp_app_tasks::Tasks::new(&crate::app_mockups::LISTS);
             t.show(rp_app_tasks::View::Home);
             shell.open_program(Box::leak(Box::new(t)));
+        } else {
+            let _ = shell.input(Input::Key(rp_shell::Key::Home));
         }
         // A tick every 16 ms (the image's pace while something moves)
         // until the window is whole.
@@ -545,7 +558,7 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
             frames.push(draw(
                 &mut shell,
                 &mut gpu,
-                ["open-depth", "switch-depth"][k],
+                ["open-depth", "switch-depth", "close-depth"][k],
             ));
             if !open {
                 break;

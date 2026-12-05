@@ -5320,6 +5320,82 @@ fn an_app_opens_in_depth_the_same_from_anywhere() {
 }
 
 #[test]
+fn an_app_closes_in_depth_backwards() {
+    use rp_draw::LayerOp;
+    // The owner's pick "4", 2026-12-05: "closing is the same backwards".
+    // Home from an app: Today captured in one frame (its kept picture is
+    // the renderer's base), then depth frames marked `back` for the
+    // motion's length, then the landing on Today, nothing drawn again.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.tick(5_000);
+    s.input(Input::Key(Key::Home));
+    assert_eq!(s.screen(), Screen::Today);
+    assert!(s.closing_app() && s.animating());
+    assert_eq!(
+        layer_op(&drawn(&mut s)),
+        Some(LayerOp::Capture { part: 0, of: 1 })
+    );
+    let mut steps = std::vec::Vec::new();
+    for ms in (5_016..6_000).step_by(16) {
+        assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+        match layer_op(&drawn(&mut s)) {
+            Some(LayerOp::Depth { p, back }) => {
+                assert!(back);
+                steps.push((ms - 5_016, p));
+            }
+            Some(LayerOp::Land) => break,
+            op => panic!("{op:?} at {ms} ms"),
+        }
+    }
+    assert!(!s.opening_app() && !s.closing_app() && !s.animating());
+    assert_eq!(steps[0].1, 0);
+    assert!(steps.windows(2).all(|w| w[1].1 >= w[0].1));
+    let (last_ms, last_p) = *steps.last().unwrap();
+    assert_eq!(last_p, 255);
+    assert!((rp_draw::depth::MS..rp_draw::depth::MS + 50).contains(&last_ms));
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().is_empty(), "nothing drawn again: {:?}", f.dirty());
+
+    // Another app opened as this one closes: the closing gives way to the
+    // opening (never two motions).
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.tick(7_000);
+    s.input(Input::Key(Key::Home));
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(s.opening_app() && !s.closing_app());
+    assert_eq!(
+        layer_op(&drawn(&mut s)),
+        Some(LayerOp::Capture {
+            part: 0,
+            of: CAPTURE_PARTS
+        })
+    );
+    // With the window look (the switch off) closing is at once, as before.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.open_in_depth(false);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.opening_app());
+}
+
+#[test]
 fn one_app_comes_over_another_from_the_right_edge() {
     use rp_draw::LayerOp;
     // The owner on the X51v, 2026-11-15: "the switching animation from

@@ -1074,6 +1074,10 @@ pub struct Shell {
     /// The opening's use of the renderer's two layers (R395): which frame
     /// comes next ([`OpenStep`]); `None` when nothing opens.
     prog_step: Option<OpenStep>,
+    /// The motion under way is an app closing back to Today (the opening
+    /// in depth backwards: Today captured, then rising under the app
+    /// leaving), not one opening.
+    prog_back: bool,
     /// The renderer keeps two layers (`rp_draw::LayerOp`): an app opens on
     /// them, else at once.
     layers: bool,
@@ -1428,6 +1432,7 @@ macro_rules! shell_start {
             depth: true,
             tap: None,
             prog_fresh: false,
+            prog_back: false,
             open_from: None,
             left_app: false,
             prog_field: None,
@@ -1628,6 +1633,13 @@ impl Shell {
         self.prog_open.is_some() || self.prog_step.is_some()
     }
 
+    /// Whether that motion is an app closing back to Today (in depth,
+    /// backwards), not one opening.
+    #[must_use]
+    pub fn closing_app(&self) -> bool {
+        self.prog_back && self.opening_app()
+    }
+
     /// The opening's next frame ([`OpenStep`]).
     #[must_use]
     pub fn open_step(&self) -> Option<OpenStep> {
@@ -1640,6 +1652,7 @@ impl Shell {
         if self.prog_open.take().is_some() | self.prog_step.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
+        self.prog_back = false;
     }
 
     /// The ring page shown now (0 ..= 6, `rp_app::system::RING_PAGES`), if
@@ -2630,7 +2643,14 @@ impl Shell {
         self.alarm_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
-        if self.prog_step.is_some() && self.screen != Screen::Program {
+        // (Opening, the app's screen; closing, Today's: anywhere else it
+        // was left mid-way.)
+        let its_screen = if self.prog_back {
+            Screen::Today
+        } else {
+            Screen::Program
+        };
+        if self.prog_step.is_some() && self.screen != its_screen {
             self.end_opening();
             return Action::Redraw;
         }
@@ -3024,7 +3044,20 @@ impl Shell {
 
     /// Back to the Today screen (from anywhere).
     fn go_today(&mut self) {
+        // Left mid-way, an opening or a closing ends here.
+        self.end_opening();
         if self.screen == Screen::Program {
+            // The app closes as it opened, backwards (the owner's pick
+            // "4", 2026-12-05: "closing is the same backwards"): Today is
+            // captured (from its kept picture where there is one: one
+            // frame), then rises from 94% and brightens under the app's
+            // last picture going forward to 106% and fading out.
+            if self.depth && self.layers && self.shown.is_some() && self.motion_allowed() {
+                self.prog_open = Some((self.now, Rect::default(), rp_draw::depth::MS + 34));
+                self.prog_step = Some(OpenStep::Capture(0));
+                self.prog_fresh = true;
+                self.prog_back = true;
+            }
             self.left_app = true;
             *self.program.borrow_mut() = None;
             self.prog_held = None;
@@ -3386,6 +3419,7 @@ impl Shell {
         self.focus = None;
         self.prog_open = None;
         self.prog_step = None;
+        self.prog_back = false;
         if opening {
             // Captured into layer B over four frames, then the window grows
             // over the screen as it was (layer A) to the whole window, then
@@ -4734,11 +4768,10 @@ impl Shell {
                         (Some(m), Some(n)) => last[..m * k] == now[..n * k],
                         _ => false,
                     };
+            // (Closing: Today in one frame, its kept picture under it.)
+            let parts = if self.prog_back { 1 } else { CAPTURE_PARTS };
             let op = match step {
-                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture {
-                    part,
-                    of: CAPTURE_PARTS,
-                }),
+                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture { part, of: parts }),
                 OpenStep::Show if self.depth => {
                     // Its place by the shell's clock (the frame's key: each
                     // step is a new frame; the renderer keeps its own
@@ -4752,7 +4785,7 @@ impl Shell {
                     });
                     Some(rp_draw::LayerOp::Depth {
                         p: rp_draw::depth::progress(us),
-                        back: false,
+                        back: self.prog_back,
                     })
                 }
                 OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
@@ -4769,16 +4802,18 @@ impl Shell {
                 Some(op) => {
                     f.push(Cmd::Layers { op });
                     self.prog_step = match step {
-                        OpenStep::Capture(k) if k + 1 < CAPTURE_PARTS => {
-                            Some(OpenStep::Capture(k + 1))
-                        }
+                        OpenStep::Capture(k) if k + 1 < parts => Some(OpenStep::Capture(k + 1)),
                         OpenStep::Capture(_) | OpenStep::Show => Some(OpenStep::Show),
-                        OpenStep::Land => None,
+                        OpenStep::Land => {
+                            self.prog_back = false;
+                            None
+                        }
                     };
                 }
                 None => {
                     self.prog_open = None;
                     self.prog_step = None;
+                    self.prog_back = false;
                     f.damage(Rect::new(0, 0, W, H));
                 }
             }

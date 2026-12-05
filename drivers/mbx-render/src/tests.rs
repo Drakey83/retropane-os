@@ -2471,8 +2471,80 @@ fn aero_glass_reads_the_frost_once_it_is_whole() {
 fn mixed(r: &mut Mbx2dRenderer<Bus, Mem>, mem: &model::Shared) -> Vec<[u8; 3]> {
     let mut out = vec![0u8; usize::from(W) * usize::from(H) * 3];
     let regs = &r.parts().0.regs;
-    rp_drv_mbx_display::scanout::compose(|o| regs.reg(o), &mem.borrow(), &mut out);
+    // (The rig never starts the panel's sync, which the model takes for a
+    // dark screen: every picture would compare equal, black.)
+    let read = |o| regs.reg(o) | u32::from(o == rp_drv_mbx_display::reg::DSCTRL) << 31;
+    rp_drv_mbx_display::scanout::compose(read, &mem.borrow(), &mut out);
     out.as_chunks::<3>().0.to_vec()
+}
+
+/// An app closing in depth captures Today in one frame: the kept picture
+/// of Today is layer B's base (`seed`), so only what the frame marks is
+/// drawn, never Today whole, and never the app's pixels under it. The
+/// motion then runs backwards from the app whole and ends on Today.
+#[test]
+fn an_app_closing_in_depth_starts_todays_picture_from_the_kept_one() {
+    use rp_draw::LayerOp;
+    let frame = |k: u32, op: Option<LayerOp>, mark: Rect| {
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(mark);
+        f
+    };
+    let whole = Rect::new(0, 0, W, H);
+    let show = |r: &mut Mbx2dRenderer<Bus, Mem>, f: &Frame| {
+        r.draw(f);
+        assert!(r.poll());
+        r.flip();
+    };
+    let (mut r, mem) = gpu();
+    show(&mut r, &frame(1, None, whole));
+    let home = mixed(&mut r, &mem);
+    // Today left: kept by the next draw, the app's.
+    r.keep_shown();
+    show(&mut r, &frame(2, None, whole));
+    let app = mixed(&mut r, &mem);
+    assert_ne!(home, app);
+    // Back: Today's frame differs from the kept picture nowhere but a
+    // corner it marks; one captured frame.
+    assert!(r.seed());
+    let blits0 = r.last.blits;
+    let _ = blits0;
+    show(
+        &mut r,
+        &frame(
+            1,
+            Some(LayerOp::Capture { part: 0, of: 1 }),
+            Rect::new(0, 0, 40, 40),
+        ),
+    );
+    assert!(r.last.seeded, "from the kept picture");
+    assert_eq!(mixed(&mut r, &mem), app, "captured, not shown");
+    let back = LayerOp::Depth { p: 0, back: true };
+    show(&mut r, &frame(1, Some(back), Rect::default()));
+    assert!(r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), app, "nothing changes as it starts");
+    for _ in 0..20 {
+        NOW.with(|n| n.set(n.get().wrapping_add(18)));
+        show(&mut r, &frame(1, Some(back), Rect::default()));
+    }
+    assert!(r.depth_tick());
+    assert_eq!(mixed(&mut r, &mem), home, "Today whole as the motion ends");
+    show(&mut r, &frame(1, Some(LayerOp::Land), Rect::default()));
+    assert!(!r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), home, "landed on Today, every pixel");
 }
 
 /// An app opening in depth (`LayerOp::Depth`, the owner's pick of
@@ -2515,6 +2587,10 @@ fn an_opening_in_depth_mixes_the_two_layers_on_the_planes() {
         mixed(&mut r, &mem)
     };
     let (home, app) = (plain(1), plain(2));
+    assert!(
+        home != app && home.iter().any(|p| *p != [0; 3]),
+        "pictures read"
+    );
     let solo = |r: &mut Mbx2dRenderer<Bus, Mem>| {
         let regs = &r.parts().0.regs;
         let g = regs.reg(rp_drv_mbx_display::reg::GSCADR);

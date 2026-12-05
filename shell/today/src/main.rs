@@ -3395,6 +3395,7 @@ mod image {
         // Whether the opening under way was seen on the display's planes
         // (in depth: R503), for its log line.
         let mut open_planes = false;
+        let mut closing = false;
         // When the worst frame was drawn and on what (R171: the budget's
         // failures name their frame).
         let mut draw_worst_at = (0u64, rp_shell::Screen::Today, 0u8, false);
@@ -6509,6 +6510,7 @@ mod image {
                         )
                     });
                     if shell.opening_app() || landed {
+                        closing |= shell.closing_app();
                         let o = app_open.get_or_insert((now_ms, 0, 0));
                         o.1 += 1;
                         o.2 = o.2.max(wait);
@@ -6518,7 +6520,12 @@ mod image {
                     {
                         let _ = writeln!(
                             RunLog,
-                            "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
+                            "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
+                            if core::mem::take(&mut closing) {
+                                "close"
+                            } else {
+                                "open"
+                            },
                             if landed {
                                 "landed"
                             } else {

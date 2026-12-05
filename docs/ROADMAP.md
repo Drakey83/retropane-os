@@ -389,8 +389,9 @@ kit.
   - [x] O11c. `shell/core`: an app opening asks for Depth from anywhere (`open_in_depth`, the
     window look kept behind it); `rp-today`'s loop polls it; `motion-cost` prices it by the
     renderer's clock and keeps the mixed frames (worst 28.8 ms) (built 2026-12-05).
-  - [ ] O11d. Closing: the same backwards (the renderer does it; the shell's closing path asks
-    for it: the app copied to layer A, the kept Today picture as the far screen).
+  - [x] O11d. Closing: the same backwards (`Shell::closing_app`; Today captured in one frame from
+    its kept picture, `seed` under a capture; priced worst 28.8 ms; the emulator: seven of seven
+    on the planes, 288-301 ms) (built 2026-12-05).
   - [ ] O11e. Weather's Reveal: his ruling whether it joins this motion; its eight rules in
     `design/app-opening.md` kept or retired one by one with their proof.
   - [ ] O11f. On the X51v, at the first kit: the graphics plane at a part alpha over the video

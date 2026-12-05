@@ -305,8 +305,21 @@ four frames among them, engine stalls 0, every app's first screen
 exact. Emulator times are not the X51v's. The run ends red on its stack
 check for a reason that is not this (R517).
 
-**Not built yet:** closing (the same backwards: the renderer and its
-test do both directions, the shell asks only for opening); Weather's
+**Closing, built the same day** (his pick: "closing is the same
+backwards"). Home or Back out of an app: Today is captured in one frame,
+its kept picture the base (R191's picture, one copy, only what changed
+since drawn: Today is not drawn again), then it rises from 94% and
+brightens under the app's last picture going forward to 106.7% and
+fading out. Priced: the capture 28.8 ms, then 27.2, 18.4, 19.2, 9.6,
+19.2 ms and the frames between nothing; worst 28.8 ms. In the emulator
+on the image: seven closings, each "in depth on the planes: yes", landed
+288-301 ms after the key. Frames: `depth-close-built.jpg`. A fault found
+on the way: the renderer's every-pixel test of the first commit compared
+a dark screen with a dark screen (its rig never starts the panel's sync,
+which the display's model takes for black); its helper now sets that
+bit, the test asserts its pictures differ, and it passes on real pixels.
+
+**Not built yet:** Weather's
 Reveal, which keeps its own motion until he rules; the old window look
 stays behind a switch (`Shell::open_in_depth(false)`) until the X51v
 has shown this one.

@@ -3300,8 +3300,11 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // the list differs from the kept screen's) is drawn. Asked for but
         // unusable now, or the pictures' contents unknown (a reset, a new
         // wallpaper): drawn whole, as the caller's damage assumed the base.
+        // (A captured frame too: an app closing in depth captures Today,
+        // and Today's kept picture is its base in layer B, whatever the
+        // screens hold: one copy, not Today drawn again.)
         let asked = core::mem::take(&mut self.seed_next);
-        let seeded = asked && self.kept_ok() && self.fresh <= 1 && !capture;
+        let seeded = asked && self.kept_ok() && (self.fresh <= 1 || capture);
         if asked && !seeded {
             self.fresh = 2;
         }
@@ -3315,7 +3318,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // shell's difference), as a seeded frame starts from the kept
         // picture; whole while the screens' contents are unknown.
         let unknown = self.fresh > 1 || (self.fresh == 1 && !self.front_whole);
-        let capture_seeded = capture && !unknown;
+        let capture_seeded = capture && (!unknown || seeded);
         if let Some(part) = part {
             // Part 0's damage (the whole screen while the screens' contents
             // are unknown) kept for the parts after; each part its own band
@@ -3447,7 +3450,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // The screen shown under the capture, where its damage won't draw
         // (none of it when the whole screen is damaged: an app opening out
         // of Today, R395, where the copy was 9.6 ms for nothing).
-        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN {
+        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN && !seeded {
             self.copy_as(narrow(dst), narrow(shown), SCREEN);
             drawn.pixels += u64::from(W) * u64::from(H);
         }
@@ -3560,7 +3563,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.pending_hidden = true;
             self.prev_n = prev_n;
         }
-        if seeded {
+        if seeded && !capture {
             // The other picture differs from this one everywhere: the next
             // frame brings the whole screen forward (as after a whole one).
             self.fresh = self.fresh.max(2);
