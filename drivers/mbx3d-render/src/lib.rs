@@ -1142,15 +1142,39 @@ pub fn upload<M: LocalMem>(
     {
         return None;
     }
-    let t = texture(code, format);
-    let side = t.side();
+    let side = texture(code, format).side();
     if texels.len() != (side * side) as usize {
         return None;
     }
+    upload_by(pool, mem, code, format, |x, y| {
+        texels[(y * side + x) as usize]
+    })
+}
+
+/// [`upload`] with each texel made by `texel(x, y)` as it is written: no
+/// picture held anywhere (a texture made by a formula, the carousel's glow:
+/// 8 KB off the caller's stack).
+pub fn upload_by<M: LocalMem>(
+    pool: &mut Pool,
+    mem: &mut M,
+    code: u8,
+    format: u32,
+    texel: impl Fn(u32, u32) -> u16,
+) -> Option<Texture> {
+    if code > 7
+        || !matches!(
+            format,
+            tex::ARGB1555 | tex::RGB565 | tex::ARGB4444 | tex::RGB332
+        )
+    {
+        return None;
+    }
+    let t = texture(code, format);
+    let side = t.side();
     let at = pool.alloc(t.bytes(), 128)?;
     let texel = |i: u32| {
         let (x, y) = untwiddle(i);
-        u32::from(texels[(y * side + x) as usize])
+        u32::from(texel(x, y))
     };
     let mut buf = [0u32; 32];
     let words = side * side / 2;

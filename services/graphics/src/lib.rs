@@ -1074,6 +1074,21 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         })
     }
 
+    /// [`Self::upload_texture`] with each texel made by `texel(x, y)` as it
+    /// is written (`rp_mbx3d_render::upload_by`): a texture made by a
+    /// formula needs no picture in RAM.
+    pub fn upload_texture_by(
+        &mut self,
+        c: ClientId,
+        code: u8,
+        format: u32,
+        texel: impl Fn(u32, u32) -> u16,
+    ) -> Result<Handle, Error> {
+        self.upload_with(c, code, format, 1, |pool, mem| {
+            r3d::upload_by(pool, mem, code, format, texel)
+        })
+    }
+
     /// Uploads a texture of 16-bit texels with its mip levels made on the
     /// CPU (see `rp_mbx3d_render::upload_mipmapped`) for client `c`: a
     /// third more against its quota.

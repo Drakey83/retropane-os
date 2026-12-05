@@ -483,24 +483,22 @@ mod image {
                 }
             }
             self.epoch = gfx.memory_epoch();
-            // One 8 KB buffer for both pictures in turn (the stack rule:
-            // two at once were 16 KB of this frame, 92% of the stack).
-            let mut tex = [0u16; 64 * 64];
-            for (k, t) in tex.iter_mut().enumerate() {
-                *t = rp_ring::glow_over_stage((k % 64) as u32, (k / 64) as u32);
-            }
+            // Each texel made as it is written (the stack rule: the two
+            // 64 x 64 pictures were 16 KB of this frame).
             let glow = gfx
-                .upload_texture(c, rp_ring::GLOW_CODE, rp_mbx3d_render::format::RGB565, &tex)
+                .upload_texture_by(
+                    c,
+                    rp_ring::GLOW_CODE,
+                    rp_mbx3d_render::format::RGB565,
+                    rp_ring::glow_over_stage,
+                )
                 .ok();
-            for (k, t) in tex.iter_mut().enumerate() {
-                *t = rp_ring::halo_texel((k % 64) as u32, (k / 64) as u32);
-            }
             let halo = gfx
-                .upload_texture(
+                .upload_texture_by(
                     c,
                     rp_ring::HALO_CODE,
                     rp_mbx3d_render::format::ARGB4444,
-                    &tex,
+                    rp_ring::halo_texel,
                 )
                 .ok();
             for (i, p) in self.plain.iter_mut().enumerate() {
