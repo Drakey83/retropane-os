@@ -1796,6 +1796,54 @@ fn write_out_downsample_as_run_t_measured() {
     }
 }
 
+/// [`Renderer::set_halve`] (SPB-3d's half pictures): a 32 x 32 picture
+/// drawn 1:1 with the write-out halved lands as its 2 x 2 averages in a
+/// 16 x 16 picture at that picture's own stride; off again, full size.
+#[test]
+fn set_halve_writes_each_2x2_block_averaged_at_the_half_stride() {
+    let mut g = rig(32, 32);
+    let texels: Vec<u32> = (0..1024u32)
+        .map(|i| 0xFF00_00A0 | ((i % 32) << 3) << 16 | ((i / 32) << 3) << 8)
+        .collect();
+    let tex = upload32(&mut g.pool, &mut g.mem, 2, &texels).unwrap();
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::texture(tex))));
+    let half = Picture {
+        stride: 16 * 4,
+        ..Picture::packed(0x00A0_0000, 32, 32, PixelFormat::Argb8888)
+    };
+    g.r.set_halve(true);
+    g.frame_into(Target {
+        picture: half,
+        x: 0,
+        y: 0,
+    });
+    let px = |g: &Rig, x: u32, y: u32| {
+        g.mem
+            .load((half.at + y * half.stride + 4 * x) as usize)
+            .unwrap()
+    };
+    // Pixel (x, y) averages rendered (2x..2x+1, 2y..2y+1): red 8 * (2x +
+    // 0.5), green 8 * (2y + 0.5), truncated.
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (15, 15)] {
+        let want = 0xFF00_00A0 | (16 * x + 4) << 16 | (16 * y + 4) << 8;
+        assert_eq!(px(&g, x, y), want, "({x}, {y})");
+    }
+    // Nothing written past the half picture's 16 rows.
+    assert_eq!(g.mem.load((half.at + 16 * half.stride) as usize), Some(0));
+    g.r.set_halve(false);
+    g.r.invalidate_all();
+    let full = Picture::packed(0x00B0_0000, 32, 32, PixelFormat::Argb8888);
+    g.frame_into(Target {
+        picture: full,
+        x: 0,
+        y: 0,
+    });
+    assert_eq!(
+        g.mem.load((full.at + 31 * full.stride + 4 * 31) as usize),
+        Some(0xFF00_00A0 | (31 * 8) << 16 | (31 * 8) << 8)
+    );
+}
+
 #[test]
 fn slot_words_at_finds_the_texture_words_set_stored() {
     let mut g = rig(480, 640);

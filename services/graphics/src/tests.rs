@@ -3650,3 +3650,78 @@ fn a_game_s_hand_back_shows_the_last_screen_at_once_and_draws_right_after() {
         });
     }
 }
+
+/// SPB-3d's faces: a page's rows of the shown screen copied into a picture
+/// read in place (a 512-texel stride), then drawn 1:1 into a half picture
+/// by the 3D core with its averaging write-out: each half pixel the
+/// average of its 2 x 2 block, nothing past the half's rows; freed whole.
+#[test]
+fn a_page_picture_is_copied_from_the_screen_and_halved_by_the_3d_core() {
+    let mut r = rig();
+    let c = r.g.client(2 << 20).unwrap();
+    let free = |r: &Rig| r.g.pool.free_bytes();
+    let before = free(&r);
+    // The screen's rows 36..600: red the column pair, blue by the pixel's
+    // place in its 2 x 2 block (0, 8, 16, 24: their average 12).
+    let shown = r.shown();
+    let px565 = |x: u32, y: u32| -> u16 {
+        let red = (x / 2) % 32;
+        let blue = (x & 1) * 16 + ((y - 36) & 1) * 8;
+        (red << 11 | blue) as u16
+    };
+    {
+        let mut m = r.mem.borrow_mut();
+        for y in 36..600u32 {
+            for x in 0..480u32 {
+                let a = (shown.at + y * shown.stride + 2 * x) as usize;
+                m[a..a + 2].copy_from_slice(&px565(x, y).to_le_bytes());
+            }
+        }
+    }
+    let full = r.g.picture_texture(c, 6, 1, 564).unwrap();
+    let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    assert_eq!(r.g.used(c), 512 * 2 * 564 + 256 * 2 * 288);
+    r.g.copy_rows_into(c, full, Shot::Shown, 36, 564).unwrap();
+    let (ft, ht) = (r.g.texture(c, full).unwrap(), r.g.texture(c, half).unwrap());
+    let at = |pic: u32, stride: u32, x: u32, y: u32| {
+        let a = (pic + y * stride + 2 * x) as usize;
+        let m = r.mem.borrow();
+        u16::from_le_bytes([m[a], m[a + 1]])
+    };
+    for (x, y) in [(0, 0), (479, 0), (17, 300), (479, 563)] {
+        assert_eq!(at(ft.at, 1024, x, y), px565(x, y + 36), "full ({x}, {y})");
+    }
+    r.g.halve_into(c, full, half, (480, 576), &mut r.clock)
+        .unwrap();
+    for (x, y) in [(0, 0), (1, 0), (239, 140), (100, 281)] {
+        let want = (((2 * x / 2) % 32) << 11 | 12) as u16;
+        assert_eq!(at(ht.at, 512, x, y), want, "half ({x}, {y})");
+    }
+    // A scene opens after it as before (the room given back).
+    let (x, y, w, h) = AREA;
+    r.g.open_scene(c, x, y, w, h).unwrap();
+    r.g.set(
+        c,
+        0,
+        Some(&Quad {
+            fill: Fill::Projected {
+                tex: half,
+                uv: [
+                    (0, 0),
+                    (r3d::UV_ONE, 0),
+                    (r3d::UV_ONE, r3d::UV_ONE),
+                    (0, r3d::UV_ONE),
+                ],
+                tints: [WHITE; 4],
+                rhw: r3d::projected_rhw([1.0; 4]),
+            },
+            ..Quad::rect(0, 0, 32, 32, Fill::Flat(0))
+        }),
+    )
+    .unwrap();
+    r.g.close_scene(c).unwrap();
+    r.g.free(c, full).unwrap();
+    r.g.free(c, half).unwrap();
+    assert_eq!(r.g.used(c), 0);
+    assert_eq!(free(&r), before);
+}

@@ -143,6 +143,28 @@ pub enum Fill {
         /// Bilinear filtering (smooth when scaled), or point sampling.
         linear: bool,
     },
+    /// One of the client's textures seen in perspective (R491, the
+    /// carousel's ring): `rp_mbx3d_render::Paint::Projected`.
+    Projected {
+        /// The client's handle for it.
+        tex: Handle,
+        /// Coordinates per corner (16.16).
+        uv: [(i32, i32); 4],
+        /// Colour per corner the texels are multiplied by.
+        tints: [u32; 4],
+        /// Each corner's `1/w` (`rp_mbx3d_render::projected_rhw`).
+        rhw: [u32; 4],
+    },
+}
+
+/// A picture the service can take a page's rows from
+/// ([`Service::copy_rows_into`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    /// The screen shown now.
+    Shown,
+    /// The kept screen (R191: Today's last picture), if it holds one.
+    Kept,
 }
 
 impl Fill {
@@ -207,12 +229,16 @@ struct Block {
     owner: u8,
     generation: u16,
     tex: Option<Texture>,
+    /// Bytes held when fewer than the texture declares (a picture read in
+    /// place: only its rows), else 0.
+    held: u32,
 }
 
 const NO_BLOCK: Block = Block {
     owner: 0,
     generation: 0,
     tex: None,
+    held: 0,
 };
 
 /// The 3D scene: its owner, its renderer, its area of the screen.
@@ -1006,12 +1032,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         let b = &mut three_d.blocks[k];
         if let Some(t) = b.tex.take() {
+            let n = if b.held != 0 { b.held } else { t.bytes() };
+            b.held = 0;
             // A false here is the service's own bookkeeping gone wrong (a
             // block freed twice), never a run-time condition.
-            let freed = r3d::release(&mut self.pool, t);
+            let freed = self.pool.free(t.at, n);
             debug_assert!(freed, "texture block not in the pool");
             let owner = usize::from(b.owner);
-            self.clients[owner].used = self.clients[owner].used.saturating_sub(t.bytes());
+            self.clients[owner].used = self.clients[owner].used.saturating_sub(n);
             b.generation = b.generation.wrapping_add(1);
         }
     }
@@ -1110,6 +1138,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let b = &mut three_d.blocks[k];
         b.owner = c.0;
         b.tex = Some(t);
+        b.held = 0;
         self.clients[usize::from(c.0)].used += t.bytes();
         Ok(Handle {
             slot: k as u16,
@@ -1142,6 +1171,180 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         self.drop_block(usize::from(h.slot));
         Ok(())
+    }
+
+    /// A picture block for client `c` read in place as a row texture (R491,
+    /// SPB-3d: a carousel face): RGB565, `rows` rows held at a stride of
+    /// `8 << code` texels, declared `2^taller` times taller than wide (the
+    /// rows past `rows` never read: clamped), bilinear. Nothing is
+    /// uploaded: [`Self::copy_rows_into`] or [`Self::halve_into`] fill it.
+    pub fn picture_texture(
+        &mut self,
+        c: ClientId,
+        code: u8,
+        taller: u8,
+        rows: u16,
+    ) -> Result<Handle, Error> {
+        let rec = self.rec(c)?;
+        let t = r3d::Texture::rows_at(0, code.min(7), taller.min(1), r3d::format::RGB565);
+        let held = (t.side() * 2 * u32::from(rows)).min(t.bytes());
+        let three_d = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
+        if rec.used.saturating_add(held) > rec.quota {
+            return Err(Error::Quota);
+        }
+        let k = three_d
+            .blocks
+            .iter()
+            .position(|b| b.tex.is_none())
+            .ok_or(Error::NoMemory)?;
+        let at = self.pool.alloc(held, 128).ok_or(Error::NoMemory)?;
+        let b = &mut three_d.blocks[k];
+        b.owner = c.0;
+        b.tex = Some(r3d::Texture { at, ..t }.with_linear(true));
+        b.held = held;
+        self.clients[usize::from(c.0)].used += held;
+        Ok(Handle {
+            slot: k as u16,
+            generation: b.generation,
+        })
+    }
+
+    /// Copies `rows` rows of `from` (whole width) from row `y0` into client
+    /// `c`'s picture `h` ([`Self::picture_texture`]) from its first row, on
+    /// the 2D engine (one copy, waited for). Refused while the 3D core is
+    /// busy, or from the kept screen when it holds nothing usable.
+    pub fn copy_rows_into(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        from: Shot,
+        y0: u16,
+        rows: u16,
+    ) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let src = match from {
+            Shot::Shown => self.two_d.front(),
+            Shot::Kept if self.two_d.kept_ok() => self.two_d.kept_at(),
+            Shot::Kept => return Err(Error::BadHandle),
+        };
+        let stride = t.side() * 2;
+        let rows = rows.min((self.held(h) / stride) as u16);
+        if self
+            .two_d
+            .copy_rows_out(t.at as usize, stride, src, y0, rows)
+        {
+            Ok(())
+        } else {
+            Err(Error::Busy)
+        }
+    }
+
+    /// Bytes block `h` holds.
+    fn held(&self, h: Handle) -> u32 {
+        self.three_d
+            .as_deref()
+            .and_then(|t| t.blocks.get(usize::from(h.slot)))
+            .and_then(|b| b.tex.map(|t| if b.held != 0 { b.held } else { t.bytes() }))
+            .unwrap_or(0)
+    }
+
+    /// Client `c`'s picture `from`'s top-left `w` x `h` pixels drawn 1:1
+    /// into its picture `to` at half the size, each 2 x 2 block averaged by
+    /// the 3D core's write-out (`0x644`, runs T2 and T3: measured free on
+    /// the X51v): a carousel face's half picture (SPB-3d), no CPU work.
+    /// `w` x `h` whole 8 x 16 tiles; `to` must hold `h / 2` rows. Runs to
+    /// the end (one render, ~15 ms for a page); refused while a scene is
+    /// open or the core is busy.
+    pub fn halve_into<C: Clock>(
+        &mut self,
+        c: ClientId,
+        from: Handle,
+        to: Handle,
+        (w, h): (u16, u16),
+        clock: &mut C,
+    ) -> Result<(), Error> {
+        let (src, dst) = (self.texture(c, from)?, self.texture(c, to)?);
+        let stride = dst.side() * 2;
+        if self.held(to) < stride * u32::from(h / 2) || u32::from(w / 2) > dst.side() {
+            return Err(Error::BadHandle);
+        }
+        if self.open().is_some() || self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        if self.layer().is_some() || self.layer_due() {
+            return Err(Error::LayerAnd3d);
+        }
+        let params = if self.lists_on_die {
+            rp_vram_map::LISTS_ON_DIE
+        } else {
+            rp_vram_map::PARAMS
+        };
+        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
+            self.scene_room()?;
+        }
+        self.reopen(c, Rect::new(0, 0, w, h), params)?;
+        let u1 = (i64::from(r3d::UV_ONE) * i64::from(w) / i64::from(src.side())) as i32;
+        let v1 = (i64::from(r3d::UV_ONE) * i64::from(h) / i64::from(src.height())) as i32;
+        let draw = Draw::rect(
+            0,
+            0,
+            i32::from(w),
+            i32::from(h),
+            Paint::Texture {
+                tex: src.with_linear(false),
+                uv: [(0, 0), (u1, 0), (u1, v1), (0, v1)],
+                tint: 0xFFFF_FFFF,
+            },
+        );
+        let target = Target {
+            picture: Picture {
+                at: dst.at,
+                stride,
+                w,
+                h,
+                format: r3d::PixelFormat::Rgb565,
+            },
+            x: 0,
+            y: 0,
+        };
+        let res = {
+            let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+                return Err(Error::No3d);
+            };
+            let (e, mem) = self.two_d.parts();
+            let mut res = s.r.set(mem, 0, Some(&draw)).map_err(Error::Scene);
+            if res.is_ok() {
+                s.r.set_halve(true);
+                res = match s.r.render(&mut e.regs, mem, clock, target) {
+                    Ok(_) => {
+                        let t0 = clock.now_us();
+                        loop {
+                            match s.r.poll(&mut e.regs, mem, clock) {
+                                r3d::Poll::Done(_) | r3d::Poll::Idle => break Ok(()),
+                                r3d::Poll::Wait(at)
+                                    if clock.now_us().wrapping_sub(t0) < 200_000 =>
+                                {
+                                    let now = clock.now_us();
+                                    clock.delay_us(at.wrapping_sub(now).clamp(1, 2_000));
+                                }
+                                _ => break Err(Error::Busy),
+                            }
+                        }
+                    }
+                    Err(e) => Err(Error::Scene(e)),
+                };
+                s.r.set_halve(false);
+            }
+            let freed = s.r.release_in_place(&mut self.pool);
+            debug_assert!(freed, "the scene's regions not in the pool");
+            s.live = false;
+            res
+        };
+        self.after_3d();
+        res
     }
 
     /// Opens the 3D scene for client `c`: the area `w` x `h` at `(x, y)`
@@ -1314,6 +1517,17 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                             .with_linear(linear),
                         uv,
                         tint,
+                    },
+                    Fill::Projected {
+                        tex,
+                        uv,
+                        tints,
+                        rhw,
+                    } => Paint::Projected {
+                        tex: self.texture(c, tex)?,
+                        uv,
+                        tints,
+                        rhw,
                     },
                 };
                 Some(Draw {

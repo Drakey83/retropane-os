@@ -1296,6 +1296,46 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         ok
     }
 
+    /// Copies the screen picture at `src`'s rows `y0 .. y0 + rows`, whole
+    /// width, into the RGB565 picture at `dst` whose rows lie `stride`
+    /// bytes apart, on the 2D engine, and waits: a carousel face taken as
+    /// its page is left (SPB-3d: read in place by the 3D core at a power
+    /// of two stride, which a 480-pixel screen row isn't). `false`: the
+    /// engine stalled (reset on the next frame, drawn whole).
+    pub fn copy_rows_out(
+        &mut self,
+        dst: usize,
+        stride: u32,
+        src: usize,
+        y0: u16,
+        rows: u16,
+    ) -> bool {
+        self.last.px_copy += u32::from(W) * u32::from(rows);
+        self.last.blits += 1;
+        let ok = match cmd::blit(
+            (Format::RGB565, dst, stride as i32),
+            narrow(src),
+            (0, y0),
+            (0, 0, W, rows),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            Some((w, n)) => self.e.submit(&w[..n]).is_ok(),
+            None => {
+                self.refused += 1;
+                return false;
+            }
+        };
+        let mem = &self.mem;
+        let ok = ok && self.e.finish_with(200_000, |at| mem.load(at)).is_ok();
+        if !ok {
+            self.stalls += 1;
+            self.fresh = 2;
+        }
+        ok
+    }
+
     /// The rectangles the last frame drew afresh (the whole screen for a
     /// whole frame), not those copied forward.
     #[must_use]

@@ -1470,6 +1470,10 @@ pub fn release(pool: &mut Pool, t: Texture) -> bool {
 /// Its resets reset the whole MBX: the 2D engine must be idle then, and its
 /// stream restarts ([`Self::core_resets`]).
 pub struct Renderer {
+    /// `0x644` bits 0 and 1 at the next start: the write-out stores each
+    /// 2 x 2 block's average (docs/hw/2700g.md runs T2, T3: free on the
+    /// X51v), the target a quarter of the pixels ([`Self::set_halve`]).
+    halve: bool,
     params: Region,
     pm_table: Region,
     regions: u32,
@@ -1674,6 +1678,7 @@ impl Renderer {
             rows,
             shadow: Shadow::new(),
             gate: Gate::new(CLOCK_IDLE_US),
+            halve: false,
             ready: false,
             background: Some(0xFF00_0000),
             bg_stale: true,
@@ -1754,6 +1759,7 @@ impl Renderer {
         (self.w, self.h, self.cols, self.rows) = (w, h, cols, rows);
         self.shadow = Shadow::new();
         self.gate = Gate::new(CLOCK_IDLE_US);
+        self.halve = false;
         (self.ready, self.background, self.bg_stale) = (false, Some(0xFF00_0000), true);
         (self.underlay, self.under_kind) = (false, Kind::Empty);
         (self.overlay, self.over_kind) = (false, Kind::Empty);
@@ -2285,6 +2291,15 @@ impl Renderer {
         }
     }
 
+    /// Halves the write-out from the next render on (`0x644` bits 0 and
+    /// 1, runs T2 and T3): each 2 x 2 block of rendered pixels stored as
+    /// its average, the target's rows and columns half the renderer's
+    /// (its stride the halved picture's). A carousel face's half picture
+    /// (SPB-3d): the page drawn 1:1, a quarter written, no CPU work.
+    pub fn set_halve(&mut self, on: bool) {
+        self.halve = on;
+    }
+
     /// Starts rendering the changed tiles into `target` (with the changes
     /// that picture missed while another was rendered: double buffering).
     /// Returns the time to [`Self::poll`] at, or `None` if nothing changed.
@@ -2365,9 +2380,12 @@ impl Renderer {
         target: Target,
     ) -> Result<Option<Staged>, Error> {
         let pic = target.picture;
+        // Halved, the picture's rows hold half its width (its size the
+        // rendered one's).
+        let row_px = u32::from(pic.w) >> u32::from(self.halve);
         if u32::from(target.x) + u32::from(self.w) > u32::from(pic.w)
             || u32::from(target.y) + u32::from(self.h) > u32::from(pic.h)
-            || pic.stride < u32::from(pic.w) * pic.format.bytes()
+            || pic.stride < row_px * pic.format.bytes()
             || !pic.stride.is_multiple_of(4)
             || !pic.at.is_multiple_of(4)
             || !target.addr().is_multiple_of(2)
@@ -2456,7 +2474,11 @@ impl Renderer {
             s.pic.stride,
         );
         for &(off, v) in &t[..14] {
-            let v = if off == 0x650 { s.pic.format.code() } else { v };
+            let v = match off {
+                0x650 => s.pic.format.code(),
+                0x644 if self.halve => 3,
+                _ => v,
+            };
             self.shadow.write(bus, off, v);
         }
         self.shadow.write(bus, 0x65C, s.addr);
