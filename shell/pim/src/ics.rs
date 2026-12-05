@@ -573,13 +573,16 @@ pub fn ics(text: &[u8], out: &mut [Event]) -> usize {
 /// 27 KB), until it answers false. Each keeps its wall time and its zone
 /// ([`Event::zone`]): a time in a zone no tzdata name has is moved to UTC.
 pub fn ics_each(text: &[u8], mut take: impl FnMut(&Event) -> bool) {
-    each_dyn(text, &mut take);
+    // The event read into is held here, a frame above the reader's (the
+    // stack rule's 4 KiB a frame: an event with its kept lines is 1.6 KB).
+    let mut ev = Event::new();
+    each_dyn(text, &mut ev, &mut take);
 }
 
 /// [`ics_each`] built once (a reader per caller's closure was 14 KB in an
 /// app built for speed).
 #[inline(never)]
-fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
+fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
     let mut files = [None; FILE_ZONES];
     file_zones(text, &mut files);
     let mut lines = Lines {
@@ -588,7 +591,8 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
         from: 0,
     };
     let mut buf = [0u8; 256];
-    let mut cur: Option<Event> = None;
+    // Whether `ev` is an event being read.
+    let mut inside = false;
     let mut rule_of_zone: Option<zone::Rule> = None;
     let (mut end, mut dur, mut rr) = (None::<u32>, None::<u32>, Short::<128>::new());
     // The RRULE as it came: kept when the store can't hold its rule.
@@ -603,7 +607,8 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
         let key = &name[..name.iter().position(|&c| c == b';').unwrap_or(name.len())];
         match key {
             b"BEGIN" if value == b"VEVENT" => {
-                cur = Some(Event::new());
+                *ev = Event::new();
+                inside = true;
                 rule_of_zone = None;
                 (end, dur, rr) = (None, None, Short::new());
                 rr_raw = &[];
@@ -613,9 +618,8 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
             b"BEGIN" if value == b"VALARM" => alarm = true,
             b"END" if value == b"VALARM" => alarm = false,
             b"END" if value == b"VEVENT" => {
-                if let Some(mut e) = cur.take()
-                    && (e.start != 0 || is_early)
-                {
+                let e = &mut *ev;
+                if core::mem::take(&mut inside) && (e.start != 0 || is_early) {
                     e.minutes = match (end, dur) {
                         (Some(t), _) if t > e.start => t - e.start,
                         (_, Some(m)) if m > 0 => m,
@@ -632,7 +636,7 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                     }
                     // Before 1970 only a yearly repeat (a birthday) is kept,
                     // from its 1970 day.
-                    if (!is_early || e.rule.is_some_and(|r| r.every == Every::Year)) && !take(&e) {
+                    if (!is_early || e.rule.is_some_and(|r| r.every == Every::Year)) && !take(e) {
                         return;
                     }
                 }
@@ -641,7 +645,7 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 // The first alarm before the start (an absolute or after-
                 // the-start one is left: the store reminds before).
                 if key == b"TRIGGER"
-                    && let Some(e) = cur.as_mut()
+                    && let Some(e) = inside.then_some(&mut *ev)
                     && e.alarm.is_none()
                     && param(name, b"VALUE").is_none_or(|v| v == b"DURATION")
                     && param(name, b"RELATED").is_none_or(|v| v == b"START")
@@ -652,22 +656,22 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 }
             }
             b"SUMMARY" => {
-                if let Some(e) = cur.as_mut() {
+                if let Some(e) = inside.then_some(&mut *ev) {
                     unescape(value, b' ', &mut e.title);
                 }
             }
             b"LOCATION" => {
-                if let Some(e) = cur.as_mut() {
+                if let Some(e) = inside.then_some(&mut *ev) {
                     unescape(value, b' ', &mut e.place);
                 }
             }
             b"DESCRIPTION" => {
-                if let Some(e) = cur.as_mut() {
+                if let Some(e) = inside.then_some(&mut *ev) {
                     unescape(value, b'\n', &mut e.note);
                 }
             }
             b"DTSTART" => {
-                if let Some(e) = cur.as_mut()
+                if let Some(e) = inside.then_some(&mut *ev)
                     && let Some((t, all, z)) = wall_in(name, value, None, &files)
                 {
                     e.start = t;
@@ -698,14 +702,14 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 rr_raw = lines.raw();
             }
             b"UID" => {
-                if let Some(e) = cur.as_mut()
+                if let Some(e) = inside.then_some(&mut *ev)
                     && e.uid.is_empty()
                 {
                     unescape(value, b' ', &mut e.uid);
                 }
             }
             b"CATEGORIES" => {
-                if let Some(e) = cur.as_mut() {
+                if let Some(e) = inside.then_some(&mut *ev) {
                     keep::categories_read(value, &mut e.categories);
                 }
             }
@@ -715,7 +719,7 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
             // private flag, attendees, the instances moved or taken out)
             // kept as it came (wm-compat.md rule 1).
             _ => {
-                if let Some(e) = cur.as_mut() {
+                if let Some(e) = inside.then_some(&mut *ev) {
                     let _ = keep::carry(&mut e.keep, lines.raw());
                 }
             }
