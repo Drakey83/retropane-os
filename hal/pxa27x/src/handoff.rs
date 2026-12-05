@@ -25,6 +25,8 @@ rp_reloc_entry:
     b       0f
     .ascii  "RPLOADER"             @ +4: images check this before returning here
 0:  msr     cpsr_c, #0xD3          @ SVC, IRQ and FIQ masked
+    mov     r8, r0                 @ the starter's r0 (0 from HaRET, a token
+                                   @ from launch_with), given back to _start
     adr     r0, rp_reloc_entry     @ where HaRET (or launch) put us
     ldr     r1, =rp_reloc_entry    @ where we're linked
     cmp     r0, r1
@@ -46,7 +48,8 @@ rp_reloc_entry:
     bne     3b
     mov     r3, #0
     mcr     p15, 0, r3, c7, c5, 0  @ invalidate the I-cache and BTB
-2:  ldr     pc, =_start
+2:  mov     r0, r8
+    ldr     pc, =_start
     .ltorg
 "#
 );

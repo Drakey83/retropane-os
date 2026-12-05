@@ -3622,7 +3622,12 @@ mod image {
         let mut card_shown = u32::MAX;
         let mut card_stray: Option<u8> = None;
         let mut note = Line::new();
-        let found = if board.first {
+        // From HaRET only: `r0` is 0 from HaRET, a start's token when a
+        // loader started this one as an image (`cargo xtask install` runs
+        // the new loader from RAM: it started the card's OS, 2026-12-05,
+        // once stray bytes no longer stopped the countdown).
+        let from_haret = rt::handoff().r0 == 0;
+        let found = if board.first && from_haret {
             card_os_read(
                 &mut *lun,
                 &mut *cf,
