@@ -113,7 +113,7 @@ fn icons() -> &'static Vec<[&'static Image; 4]> {
 }
 
 /// Icon `name` at `size` (one of [`SIZES`]) with its top left at x, y.
-fn icon(f: &mut Frame, name: &str, size: u16, x: u16, y: u16) {
+pub(crate) fn icon(f: &mut Frame, name: &str, size: u16, x: u16, y: u16) {
     let i = NAMES.iter().position(|n| *n == name).expect(name);
     let k = SIZES.iter().position(|&s| s == size).expect("a size");
     f.push(Cmd::Image {
@@ -194,7 +194,7 @@ fn lerp(a: Argb, b: Argb, k: u32) -> Argb {
 
 /// How the Classic desktop's bars look (question C3).
 #[derive(Clone, Copy, PartialEq)]
-enum Bars {
+pub(crate) enum Bars {
     /// B1: blue glass, XP's Luna and WM5's own blue bar (our art).
     Blue,
     /// B2: Vista's black glass with the blue glow.
@@ -217,7 +217,7 @@ const BLACK: [(u16, Argb); 4] = [
 ];
 
 /// The title bar and softkeys in a look (B3 leaves the shell's).
-fn bars(f: &mut Frame, cx: &Ctx, b: Bars, start_on: bool) {
+pub(crate) fn bars(f: &mut Frame, cx: &Ctx, b: Bars, start_on: bool) {
     let stops: &[(u16, Argb)] = match b {
         Bars::Shared => return,
         Bars::Blue => &BLUE,

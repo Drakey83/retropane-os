@@ -862,6 +862,10 @@ pub fn mocks() -> Vec<Mock> {
     }
     // R180: the Classic desktop's concepts (crate::classic_mockups).
     all.extend(crate::classic_mockups::mocks());
+    // R493: the Games page's looks (crate::games_mockups).
+    all.extend(crate::games_mockups::mocks());
+    // R491: the carousel's concepts (crate::carousel_mockups).
+    all.extend(crate::carousel_mockups::mocks());
     all
 }
 
