@@ -3632,6 +3632,13 @@ impl Screen for Chip {
         // Windows Mobile and the loader leave it on the X51v; the QEMU
         // fork starts its plane at 0x60000 (docs/hw/emulator.md, as
         // `rp-crash` does): the plane moved there for the program's time.
+        // The panel's picture copied there first (the owner's run,
+        // 2026-12-05: "it goes back to the desktop for a second": 0x0 still
+        // held the shell's last screen, shown until the game's first frame).
+        let screen = H as usize * STRIDE;
+        if offset != 0 && offset + screen <= vram.len() {
+            vram.copy_within(offset..offset + screen, 0);
+        }
         let moved = (offset != 0).then(|| {
             let at = |o: usize| Plane {
                 format: PlaneFormat::Rgb565,
