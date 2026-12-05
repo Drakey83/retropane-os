@@ -515,8 +515,9 @@ ms): R495 holds the two leads.
     glass, the mirror floor, the dock): mock-ups first, then CR5 times it
     on the X51v.
   - [ ] SPB-3d. The graphics service: `Fill::Projected`, page pictures kept
-    at a 512 stride as row textures, the half pictures made by the 2D
-    engine's scaled copy rather than the CPU.
+    at a 512 stride as row textures, the half pictures made by the 3D
+    core (rule 0 below: the 2D engine's scaler only feeds the screen's
+    planes, it can't write a picture to memory).
   - [ ] SPB-3e. The shell: the swipe, the overview, the drag with momentum
     and snap, the swoop; D-pad and stylus (and finger in Modern).
     **Order (Claude's call, the owner's delegation 2026-11-30; his kit
@@ -534,15 +535,32 @@ ms): R495 holds the two leads.
        right to left, the overview (K3) with the Games card in the blue
        glow (hovered, not opened); left to right, the overview with System
        in the glow. The ring follows the stylus 1:1 while it moves.
-    3. In the carousel view: a drag spins it with momentum and snaps to
-       the nearest card (smootherstep, under 300 ms, not SPB's 1 s the
-       reviews faulted); the D-pad moves the glow a card at a time; a tap
+    3. In the carousel view: a drag spins it with momentum and lands on
+       a card (one damped spring, under 300 ms, not SPB's 1 s the reviews
+       faulted; rule 0 below); the D-pad moves the glow a card at a time; a tap
        on the glowing card (or Enter) swoops in (K5) and opens it
        (`Place::Page`), Today's card goes back to Today; Home leaves.
     4. The dock's carousel key and the D-pad: the overview (K3/K4), a drag
        spins it, a tap swoops in (K5).
     Each step: its host test against the 3D core's model, emu-happy's ring
     walk by the swipe, then the X51v's frame times (CR5).
+    **Rule 0 for the build (the owner, 2026-12-05: "rule 0 the plan"),
+    each part before its code:**
+
+    | Part | SPB / iOS / Android / textbook | Ours | Why ours wins |
+    |---|---|---|---|
+    | The ring's maths | Textbook: a 4x4 matrix stack per frame; SPB: its own engine | `ring.rs` (CR1-CR4, held to the 3D core's model and timed on the X51v) moved into one crate, `rp-ring`, used by both the bench and the shell | The code the X51v timed is the code that ships; no second copy to drift. Its floats are a few hundred per frame (soft float, well under 0.1 ms), so fixed point gains nothing measurable |
+    | Half pictures | iOS / Android: the compositor shrinks a snapshot on the GPU; SPB on WM: GDI `StretchBlt` on the CPU (point sampled, text shimmers) | The 3D core draws the page's picture into a 240 x 282 target, bilinear, every sample at the shared corner of a 2 x 2 block: an exact box average, no CPU work, ~1 ms | The 2D scaler can't write to memory (it feeds the screen's planes); point sampling aliases text; the CPU would spend ~10 ms a page |
+    | Swipe into the overview | iOS app switcher: interactive, follows the finger; SPB: a fixed 1 s animation after the gesture | The camera's pull follows the stylus 1:1 from the first 8 px (`level(pull)` toward `overview()`); on lift, distance plus projected velocity decide open or fall back | Nothing plays at the user; the gesture is the animation |
+    | Momentum and snap | iOS: exponential decay (0.998 a ms) then a separate paging snap; Android: `OverScroller` spline fling, then a snap; the old plan: smootherstep | Project where the flick lands (position + velocity x 0.12 s), round to the nearest card, then **one critically damped spring** from the current angle and velocity to it, in closed form (x(t) = (x0 + (v0 + w x0) t) e^-wt, w for 98% in 250 ms) | One motion, velocity continuous: no slow-down-then-correct kink that two phases (and smootherstep, which starts at rest) give; frame-rate independent and exact, so the emulator's hashes hold |
+    | The flick's speed | WM / classic: the last two samples (the resistive panel's jitter makes it noisy); Android `VelocityTracker`: least squares over 100 ms | A least-squares line over the last 64 ms of pen samples, their own timestamps | Steady on a resistive panel, without a quadratic fit's cost |
+    | The D-pad | Jump a card at once, or a fixed tween per press | Each press moves the spring's target one card; held or repeated presses carry the speed on | Smooth spinning under the key, the same motion as the stylus |
+    | When it draws | A game loop: every refresh | Frames only while the spring moves (stops under 1/64 card and 1/64 card a second); the screen keeps the last one | No CPU or GPU at rest; the battery sees nothing |
+
+    **What would overturn it:** the X51v's CR5 frame time over 16.7 ms with
+    the spring (then the landing is drawn at 30 fps, still one motion), or
+    the box-averaged halves reading soft to the owner (then 3:4 pictures).
+
     **Memory (rule 0, 2026-12-05):** SPB-3d's plan held eight full page
     pictures (8 x 577 KB at the 512 stride, plus halves: 5.8 MB of the
     pool's 7.75 MiB). With the swipe opening the overview, where a card is
