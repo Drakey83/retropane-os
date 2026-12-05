@@ -1154,10 +1154,13 @@ pub const BUDGETS: &[Budget] = &[
     // Load 200 -> 204 KiB on 2026-11-07 (test image): the GC2 writeout,
     // renders and force variant measured 207,108 B with every image's stack
     // guard check (quality audit C27) and the service's cures by clock
-    // (ADR-0035 amendment E, proposed).
+    // (ADR-0035 amendment E, proposed). Load 204 -> 208 KiB on 2026-12-05
+    // (test image, the budget rule): the shared renderers' growth since
+    // (the carousel's 3D service, R509's glass) put the same variant at
+    // 210,120 B (the emulator suite's build in the CI worktree).
     Budget {
         image: "rp-gpubench",
-        max_load: 204 * 1024,
+        max_load: 208 * 1024,
         max_zero: 76 * 1024,
         device: OnDevice::Returns,
     },
