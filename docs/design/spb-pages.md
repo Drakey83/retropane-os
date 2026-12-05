@@ -522,6 +522,25 @@ ms): R495 holds the two leads.
 - [ ] SPB-5. The ring's new pages, each built after the owner's look:
   Applications (with SPB-4), Music, Videos, Pictures (the card's media,
   thumbnails cut once), Agenda (Calendar's and Tasks' stores), System.
+- [ ] SPB-7. The look the owner signed off ("Yes, build it", 2026-12-04, on
+  the second pass above), built into Modern (Claude's call, the owner's
+  delegation 2026-11-30: the order below, each step committed and checked
+  by its own tests and ui-preview before the next):
+  - [x] SPB-7a. The Aero panel art (`tools/shell-assets/panel_art.py`):
+    smoked glass with the bright top band, the chrome rim lit at top and
+    bottom, the black outer line; the black gloss key; Modern's dark look
+    drawn with it.
+  - [ ] SPB-7b. Frost: the wallpaper blurred once when it changes, kept
+    beside it, and read under Aero glass in place of the sharp wallpaper
+    (both renderers: the CPU's and the 2D engine's; a blit, nothing per
+    frame).
+  - [ ] SPB-7c. Vista's streaks: one coverage picture of the light streaks
+    drawn in white over the glass (the 2D engine's 4 bpp coverage path,
+    `Cmd::Cover`).
+  - [ ] SPB-7d. The pages in the new look, from the shell's real data:
+    Today (flip clock, weather, status tiles, live counts), Applications,
+    Agenda, System, then Music, Videos, Pictures (the card's media) and
+    Games (SPB-2).
 - [ ] SPB-6. The carousel in the happy path (os-build.md): a swipe
   between two pages and the overview, a tap into a page, by stylus and
   D-pad, checked by the image's own log lines, once every page is built.

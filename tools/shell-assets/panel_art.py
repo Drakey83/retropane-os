@@ -24,7 +24,14 @@ RIM = 2.2  # the rim's width (px)
 
 LOOKS = {
     "LIGHT": dict(top=(176, 178, 183), bottom=(140, 142, 148), alpha=0.93, rim=0.85, sheen=0.26),
-    "DARK": dict(top=(64, 66, 74), bottom=(40, 42, 48), alpha=0.90, rim=0.65, sheen=0.18),
+    # The dark look is Vista's Aero since the owner's sign-off of 2026-12-04
+    # ("chrome glass sleek modern retro, realism Areo", "window vista
+    # styler"; docs/design/spb-pages.md "The look, second pass"): smoked
+    # glass (0.80, from 0.90: the frosted backing, SPB-7b, is under it; the
+    # most see-through that keeps every word at WCAG AA over a white
+    # wallpaper, `every_word_reads_in_both_looks`), a bright band at the
+    # top, a chrome rim lit at the top and the foot.
+    "DARK": dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=0.80, rim=0.9, sheen=0.20, chrome=True),
 }
 # A pressed panel (the weather card under the pen): the same glass a shade
 # darker, words and pictures kept (a dark fill over it replaced them all,
@@ -37,7 +44,9 @@ LOOKS["DARK_PRESSED"] = dict(LOOKS["DARK"], dim=0.70)
 # middle, a deeper lower half, a bright rim. KEY is a chip or key at rest,
 # KEY_DOWN under the pen, ON the chosen one (the blue glow of XP and Vista
 # selection).
-LOOKS["KEY"] = dict(top=(92, 98, 112), bottom=(30, 34, 42), alpha=0.92, rim=0.75, sheen=0.0, gloss=0.30, k=8)
+# Since 2026-12-04 the dark key is Vista's black gloss (the taskbar's):
+# near black, the upper half lit, a chrome rim.
+LOOKS["KEY"] = dict(top=(44, 48, 56), bottom=(12, 13, 17), alpha=0.95, rim=0.8, sheen=0.0, gloss=0.30, k=8, chrome=True)
 LOOKS["KEY_DOWN"] = dict(LOOKS["KEY"], dim=0.65, gloss=0.12)
 LOOKS["ON"] = dict(top=(120, 196, 246), bottom=(22, 92, 176), alpha=0.95, rim=0.85, sheen=0.0, gloss=0.38, k=8)
 # Window glass (design-language.md version 3, 2026-11-14): the glass of a
@@ -86,6 +95,21 @@ def body(look, f):
     return [(c[i] * (1 - g) + 255 * g) * look.get("dim", 1.0) for i in range(3)]
 
 
+# The chrome rim's tones (Aero looks, `chrome`): bright at the top edge, a
+# darker band beneath it, a lighter line again at the foot (a polished
+# metal edge reflecting a sky above and a floor below).
+CHROME_TOP = [(238, 240, 246), (168, 172, 182)]
+CHROME_BOTTOM = [(112, 116, 126), (196, 200, 210)]
+CHROME_SIDE = (146, 150, 160)
+
+
+def chrome_at(f):
+    """The chrome's tone at fraction f down the panel."""
+    if f < 0.5:
+        return mix(CHROME_TOP[0], min(1.0, f * 4), CHROME_SIDE)
+    return mix(CHROME_SIDE, max(0.0, (f - 0.75) * 4), CHROME_BOTTOM[1])
+
+
 def rim_at(look, inward, lit):
     """The rim's strength `inward` px inside the edge, lit by `lit`."""
     return (1 - smooth(0, RIM, inward)) * lit * look["rim"]
@@ -131,7 +155,10 @@ def corner(look, k):
                     f = (y if top else 63 - (K - 1 - y)) / 63
                     rgb = shown(body(look, f))
                     lit = 0.55 + 0.45 * max(0.0, min(1.0, 1 - (0 if left else 0.5) - (0 if top else 0.7)))
-                    rgb = mix(rgb, rim_at(look, -d, lit), look.get("edge", (255, 255, 255)))
+                    if look.get("chrome"):
+                        rgb = mix(rgb, 1 - smooth(0, RIM, -d), chrome_at(y / K * 0.15 if top else 0.85 + y / K * 0.15))
+                    else:
+                        rgb = mix(rgb, rim_at(look, -d, lit), look.get("edge", (255, 255, 255)))
                     a = cover * look["alpha"]
                     for i in range(3):
                         acc_rgb[i] += rgb[i] * a
@@ -160,6 +187,11 @@ def art(name, look):
     top = [argb(mix(body(look, 0.0), rim_at(look, y + 0.5, top_lit), edge), look["alpha"]) for y in range(2)]
     bottom = [argb(mix(body(look, 1.0), rim_at(look, 1.5 - y, bottom_lit), edge), look["alpha"]) for y in range(2)]
     side = argb(mix(body(look, 0.5), rim_at(look, 0.5, side_lit), edge), look["alpha"])
+    if look.get("chrome"):
+        a = max(look["alpha"], 0.92)
+        top = [argb(c, a) for c in CHROME_TOP]
+        bottom = [argb(c, a) for c in CHROME_BOTTOM]
+        side = argb(CHROME_SIDE, a)
     corners = [corner(look, k) for k in range(4)]
     out = []
     for k, c in enumerate(corners):
