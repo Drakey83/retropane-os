@@ -221,7 +221,8 @@ RetroPane OS happy path - steps for the X51v
 ============================================
 
 Before the run (Claude does these on your go): the OS build copied onto
-the card and checked file by file; everything plays at 5%.
+the card and checked file by file; the dock's internet relay started on
+the PC (cargo xtask net --wait); everything plays at 5%.
 Each step: do it, then answer yes or no (and what you saw if no).
 
  1. Tap HaRET (the one thing the PC can't do in Windows Mobile). The

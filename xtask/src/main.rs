@@ -664,7 +664,14 @@ fn main() -> ExitCode {
         }
         "net" => {
             eprintln!("==> net (the dock's dev relay: settings, place search, forecasts, Tempest)");
-            usb::net(&workspace_root(), flag == "--canned")
+            if flag == "--wait" {
+                match args().nth(3).map(|n| n.parse::<u64>()) {
+                    Some(Ok(s)) => usb::net_session(&workspace_root(), s),
+                    _ => Err("usage: cargo xtask net --wait <seconds>".into()),
+                }
+            } else {
+                usb::net(&workspace_root(), flag == "--canned")
+            }
         }
         "adr-index" => adrs::write(&workspace_root()),
         "perf" => {

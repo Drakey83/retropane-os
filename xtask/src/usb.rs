@@ -1093,13 +1093,14 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     // internet: the owner, 2026-10-31). It ends when the image's port goes.
     // While it runs, a file says so, and the wait for the run's log
     // leaves the port to it (`load_script_opts`).
-    if what == "rp-today" {
+    let shell = what == "rp-today" || wants_relay(&payload);
+    if shell {
         LONG_RUN_WAIT.store(SHELL_WAIT_SECS, std::sync::atomic::Ordering::Relaxed);
     }
     let relay_flag = root.join("target").join("load").join("relay-up");
     let _ = std::fs::remove_file(&relay_flag);
     let _ = std::fs::remove_file(image_sent_flag(root));
-    let relay = (what == "rp-today").then(|| {
+    let relay = shell.then(|| {
         let root = root.to_path_buf();
         let flag = relay_flag.clone();
         eprintln!("    the dock's relay runs alongside (cargo xtask net)");
@@ -2503,6 +2504,15 @@ mod format_tests {
         assert_eq!(autorun_icon(b"icon=a/b.ico"), None);
         assert_eq!(autorun_icon(b"label=X51V"), None);
     }
+
+    #[test]
+    fn an_image_that_asks_for_the_relay_gets_it_whatever_its_name() {
+        assert!(super::wants_relay(
+            b"\0\0net: USB serial up, waiting for the PC's relay (cargo xtask net)\0"
+        ));
+        assert!(!super::wants_relay(b"rp-light: no network here"));
+        assert!(!super::wants_relay(b""));
+    }
 }
 
 /// `cargo xtask net`: the dock's **dev-only** relay (R132, quality audit C95;
@@ -2524,6 +2534,47 @@ mod format_tests {
 /// when the port goes. Prints what it did, never the key.
 pub fn net(root: &std::path::Path, canned: bool) -> Result<(), String> {
     net_for(root, canned, 60, None)
+}
+
+/// `cargo xtask net --wait <secs>`: the relay for a whole session with no
+/// load (the OS build started from the card, the owner's kit 2026-12-05
+/// had no internet: nothing on the PC answered). It waits for the OS's
+/// port (the loader's is another device: never opened, so the card
+/// start's countdown hears nothing), serves it, and when the port goes
+/// (Game Mode, back to the loader) waits again, until `secs` run out.
+pub fn net_session(root: &std::path::Path, secs: u64) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let mut served = 0u32;
+    loop {
+        let left = secs.saturating_sub(start.elapsed().as_secs());
+        if left == 0 {
+            eprintln!("    net: the session's {secs} s are over ({served} times served)");
+            return Ok(());
+        }
+        match net_for(root, false, left, None) {
+            Ok(()) => {
+                served += 1;
+                eprintln!("    net: the port went; waiting for it again");
+            }
+            Err(e) if e.contains("no RetroPane port") => {
+                eprintln!("    net: the session's {secs} s are over ({served} times served)");
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("    net: {e}; waiting again");
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// Whether an image waits for the dock's relay: it holds the line it logs
+/// when nothing answers. Read from the image itself, so the OS build's
+/// `os.bin` loaded by path gets the relay as `rp-today` by name does (the
+/// kit's run 2026-12-05 loaded os.bin and had no internet all run).
+fn wants_relay(payload: &[u8]) -> bool {
+    const ASKS: &[u8] = b"waiting for the PC's relay";
+    payload.windows(ASKS.len()).any(|w| w == ASKS)
 }
 
 /// [`net`], looking for the image's port for up to `wait_secs` (a load's
