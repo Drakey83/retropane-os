@@ -132,15 +132,14 @@ def silk(t):
 
 
 def smoke(t):
-    """Wisps rising: soft noise pulled and stretched upward, the one colour."""
+    """Two or three broad, slow wisps rising: one layer of soft noise,
+    stretched upward and gently bent. Kept simple (the owner: "too busy")."""
     tv = tintv(t)
-    wx = (noise_at(21, x / 170, y / 240) - 0.5) * 3.2
-    wy = (noise_at(4, x / 200, y / 200) - 0.5) * 1.4
-    n = noise_at(8, x / 85 + wx, y / 300 + wy) * 0.65 + noise_at(2, x / 40 + wx * 2, y / 170 + wy) * 0.35
-    n = np.clip((n - 0.25) * 1.5, 0, 1)
+    wx = (noise_at(21, x / 300, y / 380) - 0.5) * 1.1
+    n = noise_at(8, x / 190 + wx, y / 620)
     n = n * n * (3 - 2 * n)
-    c = fall(tv, 0.10, 0.06) + 4
-    return aero(c + (tv * 0.50 + 10 - c) * (n * 0.55)[..., None], 0.07)
+    c = fall(tv, 0.12, 0.06) + 4
+    return aero(c + (tv * 0.46 + 10 - c) * (n * 0.50)[..., None], 0.07)
 
 
 def ripples(t):
