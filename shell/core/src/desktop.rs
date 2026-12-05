@@ -492,6 +492,15 @@ impl Shell {
                 self.tell_not_yet(name);
                 Action::Redraw
             }
+            // The ring's pages program on page n (spb-pages.md SPB-7f).
+            Place::Page(n) if n < 7 && self.programs => {
+                self.intent = rp_app::INTENT_PAGE + n;
+                Action::OpenProgram(rp_app::system::PAGES)
+            }
+            Place::Page(_) => {
+                self.tell_not_yet(b"Pages");
+                Action::Redraw
+            }
             Place::Wallpaper if self.programs => {
                 self.intent = rp_app::INTENT_WALLPAPER;
                 Action::OpenProgram(5)

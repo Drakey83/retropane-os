@@ -30,6 +30,9 @@ pub enum Place {
     /// The game port `n` of [`GAMES`], in Game Mode
     /// (docs/design/game-mode.md).
     Game(u8),
+    /// The ring's page `n` beside Today (0 Games ..= 6 System,
+    /// docs/design/spb-pages.md SPB-7f): the pages program opened on it.
+    Page(u8),
     /// Something not built yet, by its name: the shell's "Not yet" notice
     /// (the owner, 2026-12-04: placeholders are fine for what hasn't
     /// started).
@@ -68,14 +71,20 @@ impl Name {
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 6] = [
+pub const APPS: [&str; 7] = [
     "Calendar",
     "Contacts",
     "Tasks",
     "Notes",
     "Calculator",
     "Settings",
+    // The ring's pages beside Today (spb-pages.md SPB-7f): opened on a
+    // page (`crate::INTENT_PAGE`), never a Start menu row of its own.
+    "Pages",
 ];
+
+/// [`APPS`]' index of the ring's pages program.
+pub const PAGES: u8 = 6;
 
 /// [`APPS`]' index of `name`, if it is an app program.
 #[must_use]

@@ -10,10 +10,7 @@
 //! records a change, not one a frame, and nothing is copied out of the
 //! store but the two rows and three numbers drawn.
 
-use rp_pim::date;
-use rp_pim::repeat::Rule;
-use rp_pim::store::{Kind, Store, tag};
-use rp_pim::zone;
+use rp_pim::store::Store;
 
 /// The rows the panel has room for.
 pub(crate) const ROWS: usize = 2;
@@ -151,63 +148,15 @@ fn feed(s: &Store<'_>, today: i32, minute: u16, utc_offset: i32) -> Feed {
         best: [None; ROWS + 1],
         today: 0,
     };
-    // Hidden calendars stay off the panel as they do off Calendar's views.
-    let hidden = |cal: Option<u32>| {
-        cal.and_then(|c| s.get(c))
-            .is_some_and(|c| c.num(tag::HIDDEN) == Some(1))
-    };
-    let local = i64::from(today) * 1440 + i64::from(minute);
-    let device = zone::device(s, local, utc_offset).0;
-    for r in s.all(Kind::Appointment) {
-        if hidden(r.num(tag::CAL)) {
-            continue;
+    // The one walk Calendar's views agree with (rp_pim::agenda): today's
+    // that have ended are past.
+    rp_pim::agenda::each(s, today, minute, utc_offset, |o| {
+        if o.ended(minute) {
+            return;
         }
-        let start = r.num(tag::START).unwrap_or(0);
-        let first = date::day_of(start);
-        let wall = (start % date::DAY_MIN) as u16;
-        let all_day = r.num(tag::ALL_DAY) == Some(1);
-        let len = r.num(tag::MINUTES).unwrap_or(60).clamp(1, 24 * 60) as u16;
-        let rule = r.num(tag::REPEAT).and_then(|v| Rule::unpack(v, first));
-        // A time kept in another zone shows in the device's, as Calendar
-        // shows it (rp_pim::zone::shown, one occurrence at a time: a clock
-        // change between two moves one and not the other); a shift can
-        // bring yesterday's occurrence into today or push one past it.
-        let zone = r.text(tag::ZONE);
-        for occ in today - 1..today + 2 {
-            let on = match rule {
-                Some(x) => x.occurs(first, occ),
-                None => first == occ,
-            };
-            if !on {
-                continue;
-            }
-            let (day, at) = if all_day || zone.is_empty() {
-                (occ, wall)
-            } else {
-                let t = zone::shown(device, zone, date::start_of(occ) + u32::from(wall));
-                (date::day_of(t), (t % date::DAY_MIN) as u16)
-            };
-            let Ok(off) = u8::try_from(day - today) else {
-                continue;
-            };
-            // Today's that have ended are past.
-            if off > 1 || (off == 0 && !all_day && at + len <= minute) {
-                continue;
-            }
-            let row = Row::of((!all_day).then_some(at), off == 1, r.text(tag::TITLE));
-            pick.add((off, if all_day { 0 } else { 1 + at }, row));
-        }
-    }
-    // The Birthdays calendar's days, unless it is hidden.
-    if !rp_pim::birthdays::calendar(s).is_some_and(|c| hidden(Some(c))) {
-        rp_pim::birthdays::all(s, today, 2, |e| {
-            let Some(r) = s.get(e.id) else { return };
-            let mut t = [0u8; TITLE];
-            let n = rp_pim::birthdays::title(&r, &e, &mut t);
-            let off = (e.day - today) as u8;
-            pick.add((off, 0, Row::of(None, off == 1, &t[..n])));
-        });
-    }
+        let row = Row::of(o.at, o.off == 1, o.title);
+        pick.add((o.off, o.at.map_or(0, |a| 1 + a), row));
+    });
     // The earliest: today's first, tomorrow's in the room they leave.
     let mut n = 0;
     let mut shown_today = 0u16;
@@ -219,27 +168,18 @@ fn feed(s: &Store<'_>, today: i32, minute: u16, utc_offset: i32) -> Feed {
     out.n = n as u8;
     out.more = pick.today.saturating_sub(shown_today).min(255) as u8;
     // The tasks: open ones (steps aside) due today or before.
-    for r in s.all(Kind::Task) {
-        if r.num(tag::DONE).is_some() || r.num(tag::PARENT).is_some() {
-            continue;
-        }
-        let Some(due) = r.num(tag::DUE).map(|d| d as i32) else {
-            continue;
-        };
-        if due > today {
-            continue;
-        }
+    rp_pim::agenda::due(s, today, |_, _, late| {
         out.due = out.due.saturating_add(1);
-        if due < today {
-            out.late = out.late.saturating_add(1);
-        }
-    }
+        out.late = out.late.saturating_add(u16::from(late));
+    });
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rp_pim::date;
+    use rp_pim::store::{Kind, tag};
     use std::vec;
 
     const TODAY: i32 = 19_723;

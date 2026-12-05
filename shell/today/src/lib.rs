@@ -52,7 +52,7 @@ const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_
 const CONDITIONS: u8 = 22;
 
 /// The picture store's classes (see above).
-pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 17] = [
     // Each class holds the most its screens can ask for at once (R467:
     // the hours' seventh condition took the hero's spare slot, the
     // smallest free one that fit, and the sky test's big picture had none:
@@ -94,10 +94,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 16] = [
     rp_app::kit::PIC_CLASSES[7],
     rp_app::kit::PIC_CLASSES[8],
     rp_app::kit::PIC_CLASSES[9],
+    rp_app::kit::PIC_CLASSES[10],
 ];
 // Every size the app programs may ask for (a size added to the kit's
 // list and not here fails the build).
-const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 10);
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 11);
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
 const _: () = assert!({
@@ -2198,6 +2199,12 @@ mod tests {
             1,
         );
         show_gpu(&mut gpu, &wall, |_| {}, &mut WallScratch::new());
+        // The CPU's reference has no frost (it draws the Weather pages,
+        // whose glass is the window's): the frost restarted, so the engine
+        // clears its panels to the sharp wallpaper as the reference does.
+        // The frost's own path: mbx-render's
+        // `aero_glass_reads_the_frost_once_it_is_whole`.
+        gpu.frost_row(0, &[0; W]);
         gpu.dither = false;
         let mut work = vec![0u8; PICTURE_BYTES];
         let mut plane = vec![0u8; PICTURE_BYTES];

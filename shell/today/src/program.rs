@@ -21,13 +21,15 @@ use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`, ... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 6] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 7] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
     ("Notes", *b"APNOT"),
     ("Calculator", *b"APCLC"),
     ("Settings", *b"APSET"),
+    // The ring's pages beside Today (spb-pages.md SPB-7f).
+    ("Pages", *b"APHOM"),
 ];
 
 /// The desktops that are programs (docs/design/classic-desktop.md C1):

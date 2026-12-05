@@ -112,6 +112,7 @@ members = [
     "apps/calculator",
     "apps/settings",
     "apps/classic",
+    "apps/home",
     "shell/scene",
     "personality/ce/cab",
     "personality/ce/setup",

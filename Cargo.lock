@@ -103,6 +103,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-home"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
 name = "rp-app-notes"
 version = "0.0.0"
 dependencies = [
@@ -1437,6 +1447,7 @@ dependencies = [
  "rp-app-calendar",
  "rp-app-classic",
  "rp-app-contacts",
+ "rp-app-home",
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",

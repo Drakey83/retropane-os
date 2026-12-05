@@ -201,6 +201,12 @@ impl Hands<'_> {
                 Input::Key(Key::Calendar) => self.press_key(qmp, "f1")?,
                 Input::Key(Key::Contacts) => self.press_key(qmp, "f2")?,
                 Input::Key(Key::Record) => self.press_key(qmp, "f5")?,
+                // The D-pad (the loader's checks press the same names).
+                Input::Key(Key::Left) => self.press_key(qmp, "left")?,
+                Input::Key(Key::Right) => self.press_key(qmp, "right")?,
+                Input::Key(Key::Up) => self.press_key(qmp, "up")?,
+                Input::Key(Key::Down) => self.press_key(qmp, "down")?,
+                Input::Key(Key::Enter) => self.press_key(qmp, "ret")?,
                 _ => return Err(format!("apps: an input the check can't play: {step:?}")),
             }
         }

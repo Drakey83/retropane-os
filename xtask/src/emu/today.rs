@@ -196,6 +196,10 @@ pub(crate) fn model_program(
         2 => Box::leak(Box::new(rp_app_tasks::opened(today))),
         3 => Box::leak(Box::new(rp_app_notes::opened_for(today, intent))),
         4 => Box::leak(Box::new(rp_app_calculator::opened(today))),
+        6 => Box::leak(Box::new(rp_app_home::Pages::opened(
+            rp_app::system::System::DEFAULT,
+            intent,
+        ))),
         _ => return None,
     })
 }

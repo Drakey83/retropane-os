@@ -9,6 +9,11 @@
 //! by the run log's own line and its screen kept
 //! (`target/emulator/apps-happy-*.ppm`):
 //!
+//! 0. The ring's pages beside Today (spb-pages.md SPB-7f): a swipe left
+//!    to Games, the right softkey through all seven to Today, a swipe
+//!    right to System, the D-pad past its left side to Agenda, Start >
+//!    Programs to Applications and its Notes tile (`program: Pages read
+//!    in`, `program: <page>: on <page>`).
 //! 1. Modern's home at rest; the six apps opened from Start one by one
 //!    (`program: <name> read in`), Home after each but Settings.
 //! 2. Settings' Wallpaper, the fourth tile, Done (`wallpaper:`).
@@ -228,6 +233,92 @@ fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
     Err(format!("happy: the {name} screen never came to rest"))
 }
 
+/// A stroke across the screen at row `y`, from `x0` to `x1`.
+fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
+    let mid = (x0 + x1) / 2;
+    [
+        Input::PenDown { x: x0, y },
+        Input::PenMove { x: mid, y },
+        Input::PenMove { x: x1, y },
+        Input::PenUp { x: x1, y },
+    ]
+}
+
+/// The right softkey's tap.
+const SOFT_RIGHT: rp_draw::Rect = rp_draw::Rect::new(320, rp_today::H as u16 - 40, 160, 40);
+
+/// The ring's seven pages beside Today, as the owner walks them: a swipe
+/// left on Today to Games, the right softkey through every page to
+/// System and on to Today, a swipe right on Today to System, the D-pad
+/// past System's left side to Agenda, then Start > Programs to
+/// Applications and its Notes tile; each turn waited for by the
+/// program's own line (`program: <page>: on <page>`).
+fn ring(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    seen: &std::cell::RefCell<String>,
+) -> Result<(), String> {
+    use rp_app_home::{APPLICATIONS, PAGES, Pages};
+    let count = |log: &str, s: &str| log.matches(s).count();
+    let opened = |log: &str| count(log, "program: Pages read in");
+    let n0 = opened(&seen.borrow());
+    hands.play(qmp, &swipe(470, 400, 140))?;
+    *seen.borrow_mut() = until(hands, 60, "the pages from a swipe", &|l| opened(l) > n0)?;
+    at_rest(hands, "happy-ring-games")?;
+    for page in &PAGES[1..] {
+        let line = format!(": on {page}");
+        let before = count(&seen.borrow(), &line);
+        hands.play(qmp, &tap(SOFT_RIGHT))?;
+        *seen.borrow_mut() = until(hands, 60, &line, &|l| count(l, &line) > before)?;
+        at_rest(hands, &format!("happy-ring-{}", page.to_ascii_lowercase()))?;
+    }
+    // Past System: Today.
+    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    at_rest(hands, "happy-ring-today")?;
+    let n1 = opened(&seen.borrow());
+    hands.play(qmp, &swipe(470, 140, 400))?;
+    *seen.borrow_mut() = until(hands, 60, "System from a swipe right", &|l| opened(l) > n1)?;
+    at_rest(hands, "happy-ring-system-again")?;
+    // The D-pad: the first press puts the glow on System's first key, the
+    // next finds nothing left of it and turns to Agenda.
+    let line = ": on Agenda";
+    let before = count(&seen.borrow(), line);
+    hands.play(qmp, &[Input::Key(Key::Left), Input::Key(Key::Left)])?;
+    *seen.borrow_mut() = until(hands, 60, "Agenda by the D-pad", &|l| {
+        count(l, line) > before
+    })?;
+    at_rest(hands, "happy-ring-agenda-dpad")?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    // Start > Programs: Applications; its Notes tile where the PC's
+    // model of the same program drew it.
+    let n2 = opened(&seen.borrow());
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    *seen.borrow_mut() = until(hands, 60, "Applications from Start", &|l| opened(l) > n2)?;
+    at_rest(hands, "happy-ring-applications-start")?;
+    let cx = crate::app_mockups::mock_ctx();
+    let mut m = Pages::opened(
+        rp_app::system::System::DEFAULT,
+        rp_app::INTENT_PAGE + APPLICATIONS,
+    );
+    m.draw(&mut rp_draw::Frame::new(), &cx);
+    let notes = m
+        .spot(rp_app_home::Hit::Program(4))
+        .ok_or("happy: Applications drew no Notes tile")?;
+    let n3 = count(&seen.borrow(), "program: Notes read in");
+    hands.play(qmp, &tap(notes))?;
+    *seen.borrow_mut() = until(hands, 60, "Notes from Applications", &|l| {
+        count(l, "program: Notes read in") > n3
+    })?;
+    at_rest(hands, "happy-ring-notes")?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    at_rest(hands, "happy-ring-home")?;
+    Ok(())
+}
+
+/// Modern's Start menu row of Programs (`shell/core` MENU).
+const PROGRAMS_ROW: u8 = 10;
+
 pub fn happy(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;
     let release = crate::arm_release(root);
@@ -246,8 +337,13 @@ pub fn happy(root: &Path) -> Result<(), String> {
     let run = || -> Result<(), String> {
         at_rest(&hands, "happy-modern")?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // 0. The ring's pages (spb-pages.md SPB-7f).
+        ring(&hands, &mut qmp, &seen)?;
         // 1. The six apps from Start.
-        for (n, (name, _)) in rp_today::program::PROGRAMS.iter().enumerate() {
+        for (n, (name, _)) in rp_today::program::PROGRAMS[..MENU_ROWS.len()]
+            .iter()
+            .enumerate()
+        {
             hands.play(&mut qmp, &tap(rp_shell::START))?;
             hands.play(&mut qmp, &tap(Shell::menu_entry(MENU_ROWS[n])))?;
             let line = format!("program: {name} read in");

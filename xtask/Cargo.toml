@@ -16,6 +16,7 @@ rp-app-notes = { path = "../apps/notes" }
 rp-app-calculator = { path = "../apps/calculator" }
 rp-app-classic = { path = "../apps/classic" }
 rp-app-settings = { path = "../apps/settings" }
+rp-app-home = { path = "../apps/home" }
 rp-weather = { path = "../shell/weather" }
 serde_json = "1"
 rp-drv-mbx-display = { path = "../drivers/mbx-display" }

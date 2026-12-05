@@ -1,0 +1,545 @@
+//! The ring's pages driven as the D-pad, the stylus and a finger drive
+//! them (the owner's rule of 2026-12-03: every screen by both), turned by
+//! swipe, softkey and D-pad, their card questions asked and answered, and
+//! the agenda read from the one store.
+
+extern crate std;
+
+use super::*;
+use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
+use rp_draw::{Font, Image};
+use std::boxed::Box;
+use std::vec;
+use std::vec::Vec;
+
+static FONT: Font = Font {
+    line: 20,
+    ascent: 16,
+    first: 32,
+    glyphs: &[],
+};
+static CORNER: Image = Image {
+    w: 0,
+    h: 0,
+    px: &[],
+};
+static ROWS: [Argb; 64] = [0xFF20_2020; 64];
+static ART: PanelArt = PanelArt {
+    radius: 0,
+    rows: &ROWS,
+    top: [0, 0],
+    bottom: [0, 0],
+    side: 0,
+    corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+    frost: false,
+};
+static FONTS: Fonts = Fonts {
+    ui: &FONT,
+    label: &FONT,
+    big: &FONT,
+    num: &FONT,
+    title: &FONT,
+};
+static LOOK: Look = Look {
+    light: false,
+    panel: &ART,
+    pressed: &ART,
+    key: &ART,
+    key_down: &ART,
+    on: &ART,
+};
+
+type Pim = core::cell::RefCell<Option<rp_pim::store::Store<'static>>>;
+
+fn ctx_full(
+    ms: u32,
+    pics: Option<&'static Pics<'static>>,
+    pim: Option<&'static Pim>,
+) -> Ctx<'static> {
+    Ctx {
+        fonts: &FONTS,
+        look: &LOOK,
+        now: Now {
+            day: 19_723,
+            minute: 9 * 60,
+        },
+        pics,
+        forecast: &[],
+        us: true,
+        clock12: true,
+        utc_offset: 0,
+        shapes: Box::leak(Box::new(Shapes::new())),
+        clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
+        pim,
+        ms,
+    }
+}
+
+fn ctx(ms: u32) -> Ctx<'static> {
+    ctx_full(ms, None, None)
+}
+
+fn pics() -> &'static Pics<'static> {
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)))
+}
+
+fn on(page: u8) -> Box<Pages> {
+    let mut p = Box::new(Pages::opened(System::DEFAULT, rp_app::INTENT_PAGE + page));
+    draw(&mut p);
+    p
+}
+
+fn draw(p: &mut Pages) -> Box<Frame> {
+    draw_in(p, &ctx(0))
+}
+
+fn draw_in(p: &mut Pages, cx: &Ctx) -> Box<Frame> {
+    let mut f = Box::new(Frame::new());
+    p.draw(&mut f, cx);
+    f
+}
+
+fn key(p: &mut Pages, k: Key) -> Reply {
+    let r = p.event(Event::Key(k), &ctx(0));
+    draw(p);
+    r
+}
+
+fn tap(p: &mut Pages, x: u16, y: u16) -> Reply {
+    draw(p);
+    p.event(Event::PenDown { x, y }, &ctx(0));
+    let r = p.event(Event::PenUp { x, y }, &ctx(10));
+    draw(p);
+    r
+}
+
+fn tap_on(p: &mut Pages, h: Hit) -> Reply {
+    let r = p
+        .spot(h)
+        .unwrap_or_else(|| panic!("{h:?} not on the screen"));
+    tap(p, r.x + r.w / 2, r.y + r.h / 2)
+}
+
+fn swipe(p: &mut Pages, x0: u16, x1: u16) -> Reply {
+    let y = 300;
+    p.event(Event::PenDown { x: x0, y }, &ctx(0));
+    let mid = (x0 + x1) / 2;
+    p.event(Event::PenMove { x: mid, y: y + 3 }, &ctx(20));
+    p.event(Event::PenMove { x: x1, y: y + 5 }, &ctx(40));
+    let r = p.event(Event::PenUp { x: x1, y: y + 5 }, &ctx(60));
+    draw(p);
+    r
+}
+
+fn texts(f: &Frame) -> Vec<Vec<u8>> {
+    f.cmds()
+        .filter_map(|c| match c {
+            Cmd::Text { text, .. } => Some(f.text_of(*text).to_vec()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_opening_names_its_page_and_anything_else_is_games() {
+    for k in 0..PAGES.len() as u8 {
+        assert_eq!(on(k).page(), k);
+    }
+    assert_eq!(Pages::opened(System::DEFAULT, 0).page(), GAMES);
+    assert_eq!(
+        Pages::opened(System::DEFAULT, rp_app::INTENT_PAGE + 9).page(),
+        GAMES
+    );
+}
+
+#[test]
+fn the_softkeys_name_the_pages_beside_and_turn_to_them_today_past_the_ends() {
+    let mut p = on(GAMES);
+    assert_eq!(p.softkeys(), ("Today", "Applications"));
+    assert_eq!(key(&mut p, Key::SoftRight), Reply::Redraw);
+    assert_eq!(p.page(), APPLICATIONS);
+    assert_eq!(p.title(), "Applications");
+    assert_eq!(key(&mut p, Key::SoftLeft), Reply::Redraw);
+    assert_eq!(key(&mut p, Key::SoftLeft), Reply::Close);
+    let mut p = on(SYSTEM);
+    assert_eq!(p.softkeys(), ("Agenda", "Today"));
+    assert_eq!(key(&mut p, Key::SoftRight), Reply::Close);
+}
+
+#[test]
+fn a_swipe_turns_the_page_and_a_short_one_does_nothing() {
+    let mut p = on(MUSIC);
+    assert_eq!(swipe(&mut p, 400, 200), Reply::Redraw);
+    assert_eq!(p.page(), VIDEOS, "a swipe left shows the page on the right");
+    assert_eq!(swipe(&mut p, 100, 300), Reply::Redraw);
+    assert_eq!(p.page(), MUSIC);
+    swipe(&mut p, 300, 260);
+    assert_eq!(p.page(), MUSIC, "under the swipe's distance");
+    let mut p = on(GAMES);
+    assert_eq!(
+        swipe(&mut p, 100, 300),
+        Reply::Close,
+        "Today is left of Games"
+    );
+    let mut p = on(SYSTEM);
+    assert_eq!(
+        swipe(&mut p, 400, 200),
+        Reply::Close,
+        "Today is right of System"
+    );
+}
+
+#[test]
+fn a_swipe_is_never_a_tap_on_what_it_started_on() {
+    let mut p = on(APPLICATIONS);
+    let r = p.spot(Hit::Program(0)).unwrap();
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    p.event(Event::PenDown { x, y }, &ctx(0));
+    p.event(Event::PenMove { x: x + 40, y }, &ctx(20));
+    let out = p.event(Event::PenUp { x: x + 40, y }, &ctx(40));
+    assert_eq!(out, Reply::Redraw);
+    assert_eq!(p.page(), APPLICATIONS);
+}
+
+/// Every target a page draws, walked by the D-pad from nothing focused:
+/// each must be reached (no dead control), and the page must stay put
+/// except at a side's last.
+fn reached_by_d_pad(page: u8) {
+    let p = on(page);
+    let all: Vec<Hit> = {
+        let mut v: Vec<Hit> = p
+            .spots
+            .rects()
+            .filter_map(|r| p.spots.at(r.x + r.w / 2, r.y + r.h / 2))
+            .collect();
+        v.dedup();
+        v
+    };
+    let mut seen = Vec::new();
+    // Breadth first over the focus states, the D-pad's four ways.
+    let mut todo = vec![None::<Hit>];
+    while let Some(from) = todo.pop() {
+        for k in [Key::Down, Key::Right, Key::Up, Key::Left] {
+            let mut q = on(page);
+            q.fsel = from;
+            if let Some(h) = from
+                && let Some(r) = q.spots.find(h)
+            {
+                q.list
+                    .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+            }
+            draw(&mut q);
+            let _ = key(&mut q, k);
+            if q.page() != page {
+                continue;
+            }
+            if let Some(h) = q.focus()
+                && !seen.contains(&h)
+            {
+                seen.push(h);
+                todo.push(Some(h));
+            }
+        }
+    }
+    for h in all {
+        assert!(
+            seen.contains(&h),
+            "page {page}: {h:?} not reached by the D-pad"
+        );
+    }
+}
+
+#[test]
+fn every_page_s_every_target_is_reached_by_the_d_pad() {
+    for page in 0..PAGES.len() as u8 {
+        reached_by_d_pad(page);
+    }
+}
+
+#[test]
+fn the_d_pad_turns_the_page_past_a_side_s_last_target() {
+    let mut p = on(GAMES);
+    assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
+    assert_eq!(p.focus(), Some(Hit::Play));
+    // Nothing right of Play: the page on the right.
+    assert_eq!(key(&mut p, Key::Right), Reply::Redraw);
+    assert_eq!(p.page(), APPLICATIONS);
+}
+
+#[test]
+fn play_starts_the_game_and_its_tile_too() {
+    let mut p = on(GAMES);
+    key(&mut p, Key::Down);
+    assert_eq!(key(&mut p, Key::Enter), Reply::Open(Place::Game(0)));
+    let mut p = on(GAMES);
+    assert_eq!(tap_on(&mut p, Hit::Game(0)), Reply::Open(Place::Game(0)));
+    assert!(matches!(
+        tap_on(&mut p, Hit::AddGame),
+        Reply::Open(Place::NotYet(_))
+    ));
+}
+
+#[test]
+fn every_program_opens_where_it_says() {
+    let mut p = on(APPLICATIONS);
+    assert_eq!(tap_on(&mut p, Hit::Program(0)), Reply::Open(Place::App(0)));
+    assert_eq!(tap_on(&mut p, Hit::Program(3)), Reply::Open(Place::Weather));
+    // A page's program turns to its page.
+    for (k, (_, _, go)) in PROGRAMS.iter().enumerate() {
+        let mut p = on(APPLICATIONS);
+        let h = Hit::Program(k as u8);
+        let r = p.spots.find(h).unwrap();
+        p.list
+            .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+        draw(&mut p);
+        let out = tap_on(&mut p, h);
+        match go {
+            Go::Place(pl) => assert_eq!(out, Reply::Open(*pl)),
+            Go::Page(pg) => {
+                assert_eq!(out, Reply::Redraw);
+                assert_eq!(p.page(), *pg);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_taller_than_its_window_scrolls_and_the_d_pad_brings_its_last_in() {
+    let mut p = on(APPLICATIONS);
+    assert!(p.tall > VIEW.h, "Applications is taller than its window");
+    let last = Hit::Program(PROGRAMS.len() as u8 - 1);
+    assert!(
+        p.spot(last).is_none_or(|r| r.h < 92),
+        "the last row starts cut by the window"
+    );
+    for _ in 0..8 {
+        key(&mut p, Key::Down);
+    }
+    assert!(p.list.offset() > 0);
+    // The pen drags the page 1:1.
+    let mut p = on(APPLICATIONS);
+    p.event(Event::PenDown { x: 240, y: 500 }, &ctx(0));
+    p.event(Event::PenMove { x: 240, y: 440 }, &ctx(30));
+    p.event(Event::PenMove { x: 240, y: 400 }, &ctx(60));
+    assert!(p.list.offset() > 0);
+}
+
+#[test]
+fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(MUSIC);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDPACK"[..], &b"DKI48"[..]));
+    assert!(p.card_ask().is_none(), "one question at a time");
+    let mut file = Vec::new();
+    for i in 0..ICONS {
+        for _ in 0..48 * 48 {
+            file.extend_from_slice(&(0xFF00_0000u32 | i as u32).to_le_bytes());
+        }
+    }
+    p.net_answer(true, &file, &cx);
+    assert!(
+        p.icons
+            .iter()
+            .enumerate()
+            .all(|(i, pic)| pic.is_some() == wanted(i as u8))
+    );
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDFILES"[..], &b"mus"[..]));
+    p.net_answer(true, b"0|Blue Monday.mp3\n1|Violator.mp3\n", &cx);
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"Blue Monday.mp3".to_vec()));
+    assert!(p.card_ask().is_none(), "nothing more on Music");
+    assert!(matches!(
+        tap_on(&mut p, Hit::File(1)),
+        Reply::Open(Place::NotYet(_))
+    ));
+}
+
+#[test]
+fn a_card_that_cant_be_read_says_so_and_is_not_asked_again() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(VIDEOS);
+    p.card_ask();
+    p.net_answer(false, b"no card", &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"vid");
+    p.net_answer(false, b"no card", &cx);
+    assert!(p.card_ask().is_none());
+    let f = draw_in(&mut p, &cx);
+    assert!(texts(&f).contains(&b"The card can't be read".to_vec()));
+}
+
+#[test]
+fn a_picture_chosen_becomes_the_wallpaper() {
+    let mut p = on(PICTURES);
+    p.take_list(2, b"0|a.jpg\n1|b.jpg\n2|c.jpg\n");
+    draw(&mut p);
+    assert_eq!(
+        tap_on(&mut p, Hit::MakeWallpaper),
+        Reply::Nothing,
+        "none chosen yet"
+    );
+    assert_eq!(p.change(), None);
+    tap_on(&mut p, Hit::Picture(2));
+    tap_on(&mut p, Hit::MakeWallpaper);
+    assert_eq!(p.change(), Some(Change::OwnWallpaper(2)));
+    // By the D-pad: a picture, Enter, up to the key, Enter.
+    let mut p = on(PICTURES);
+    p.take_list(2, b"0|a.jpg\n1|b.jpg\n");
+    draw(&mut p);
+    key(&mut p, Key::Down);
+    key(&mut p, Key::Down);
+    assert_eq!(p.focus(), Some(Hit::Picture(0)));
+    key(&mut p, Key::Enter);
+    key(&mut p, Key::Up);
+    assert_eq!(p.focus(), Some(Hit::MakeWallpaper));
+    key(&mut p, Key::Enter);
+    assert_eq!(p.change(), Some(Change::OwnWallpaper(0)));
+}
+
+#[test]
+fn the_pictures_are_read_a_piece_at_a_time_into_thumbnails() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(PICTURES);
+    p.icons_got = Got::Yes;
+    p.take_list(2, b"0|a.jpg\n");
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDFILE"[..], &b"0 pic 0"[..]));
+    // Not a JPEG: that picture fails and is not asked again.
+    let mut body = 8u32.to_le_bytes().to_vec();
+    body.extend_from_slice(b"notjpeg!");
+    p.net_answer(true, &body, &cx);
+    assert!(p.card_ask().is_none());
+    assert_eq!(p.thumbs[0], Thumb::Failed);
+}
+
+#[test]
+fn the_agenda_reads_today_and_the_tasks_due_from_the_store() {
+    use rp_pim::store::{Kind, Store, tag};
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut s = Store::new(mem);
+    s.load_start(None);
+    let day = 19_723;
+    let at = |m: u32| (rp_pim::date::start_of(day) + m).to_le_bytes();
+    let (a, b) = (at(10 * 60 + 30), at(13 * 60));
+    let len = 60u32.to_le_bytes();
+    s.put(
+        Kind::Appointment,
+        None,
+        &[
+            (tag::TITLE, b"Dentist"),
+            (tag::START, &a),
+            (tag::MINUTES, &len),
+        ],
+    )
+    .unwrap();
+    s.put(
+        Kind::Appointment,
+        None,
+        &[
+            (tag::TITLE, b"Lunch with Sam"),
+            (tag::START, &b),
+            (tag::MINUTES, &len),
+        ],
+    )
+    .unwrap();
+    let due = (day as u32).to_le_bytes();
+    s.put(
+        Kind::Task,
+        None,
+        &[(tag::TITLE, b"Renew library books"), (tag::DUE, &due)],
+    )
+    .unwrap();
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(s))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut p = on(AGENDA);
+    let f = draw_in(&mut p, &cx);
+    let t = texts(&f);
+    for w in [
+        &b"Dentist"[..],
+        b"Lunch with Sam",
+        b"Renew library books",
+        b"Next: Dentist at 10:30 AM",
+    ] {
+        assert!(
+            t.contains(&w.to_vec()),
+            "{:?} missing",
+            core::str::from_utf8(w)
+        );
+    }
+    for (h, to) in [
+        (Hit::Event(0), Place::App(0)),
+        (Hit::Task(0), Place::App(2)),
+    ] {
+        let r = p.spot(h).unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        p.event(Event::PenDown { x, y }, &cx);
+        assert_eq!(p.event(Event::PenUp { x, y }, &cx), Reply::Open(to));
+        draw_in(&mut p, &cx);
+    }
+}
+
+#[test]
+fn the_agenda_without_a_store_says_it_is_coming() {
+    let mut p = on(AGENDA);
+    let f = draw(&mut p);
+    assert!(texts(&f).contains(&b"Calendar loading".to_vec()));
+}
+
+#[test]
+fn system_s_switches_ask_the_system_s_own_changes() {
+    let mut p = on(SYSTEM);
+    for (h, c) in [
+        (Hit::Look(2), Change::Light(Light::Dark)),
+        (Hit::Motion(1), Change::Motion(Motion::Calm)),
+        (Hit::Glass(0), Change::Glass(25)),
+        (Hit::Desk(1), Change::Desktop(Desktop::Classic)),
+    ] {
+        let r = p.spots.find(h).unwrap();
+        p.list
+            .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+        draw(&mut p);
+        tap_on(&mut p, h);
+        assert_eq!(p.change(), Some(c), "{h:?}");
+    }
+    // The page shows what the system answers.
+    let s = System {
+        light: Light::Dark,
+        ..System::DEFAULT
+    };
+    assert_eq!(p.system(&s), Reply::Redraw);
+    assert_eq!(p.sys.light, Light::Dark);
+    let mut p = on(SYSTEM);
+    assert!(matches!(
+        tap_on(&mut p, Hit::Status(0)),
+        Reply::Open(Place::NotYet(_))
+    ));
+}
+
+#[test]
+fn the_page_dots_go_to_any_page_and_the_first_to_today() {
+    let mut p = on(GAMES);
+    assert_eq!(tap_on(&mut p, Hit::Dot(5)), Reply::Redraw);
+    assert_eq!(p.page(), PICTURES);
+    assert_eq!(tap_on(&mut p, Hit::Dot(0)), Reply::Close);
+}
+
+#[test]
+fn nothing_drawn_leaves_the_window() {
+    // Every page at rest and scrolled to its end: no command outside the
+    // screen, the title band and the window's rows drawn where they are.
+    for page in 0..PAGES.len() as u8 {
+        let mut p = on(page);
+        p.take_list(0, b"0|x.mp3\n");
+        p.take_list(1, b"0|y.mp4\n");
+        p.take_list(2, b"0|z.jpg\n1|w.jpg\n");
+        for _ in 0..2 {
+            let f = draw(&mut p);
+            assert!(!f.overflowed(), "page {page}: the frame overflowed");
+            p.list.show(i32::from(p.tall), 0, i32::from(VIEW.h));
+        }
+    }
+}

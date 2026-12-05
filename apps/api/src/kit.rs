@@ -161,7 +161,7 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 10] = [
+pub const PIC_CLASSES: [(u16, u16, u8); 11] = [
     // Marks and a desktop's 24 px menu icons (Classic's Start rows).
     (24, 24, 40),
     (40, 40, 24),
@@ -184,7 +184,16 @@ pub const PIC_CLASSES: [(u16, u16, u8); 10] = [
     // only the icons shown are made, 13 at 48 px is 120 KB.
     (ICON.0, ICON.1, 16),
     (ICON_SMALL.0, ICON_SMALL.1, 12),
+    // The ring's Pictures page (spb-pages.md SPB-7f): the card's first
+    // sixteen pictures as 96 px squares at 16 bits, two pixels a word
+    // (`Cmd::Pic16`): 295 KB of the pool while the page's program is up,
+    // half of 32 bits, and under the 2700G's 384 KiB picture cache for a
+    // screenful.
+    (PHOTO.0 / 2, PHOTO.1, 16),
 ];
+
+/// A card picture's thumbnail ([`PIC_CLASSES`], 16 bits).
+pub const PHOTO: (u16, u16) = (96, 96);
 
 /// A wallpaper tile's picture ([`PIC_CLASSES`]).
 pub const THUMB: (u16, u16) = (132, 176);

@@ -557,6 +557,37 @@ ms): R495 holds the two leads.
     is the wallpaper itself, greyed a third and dimmed (dark) or lifted
     (light) with a tenth of the app's colour (`rp_today::glass_backdrop_rows`),
     replacing the calm gradient (`rp_app::aurora`), made once an app opens.
+  - [x] SPB-7f. The seven new pages as one program, `apps/home`
+    (rp-app-home, the card's `APHOM`), Claude's call (the owner's
+    delegation 2026-11-30), so the owner can walk every page tonight
+    before the carousel's 3D turn (SPB-3d, SPB-3e) is in the shell:
+    an app program the shell opens on a page (`rp_app::INTENT_PAGE`
+    plus the page), in the apps' frosted glass window over the
+    wallpaper. Reached from Today by a swipe across it (left: Games,
+    right: System, the ring's two sides of Today), Today's Games and
+    Media keys, and Start's Programs; inside, a swipe or the softkeys
+    (named for the pages beside) turn the page, the D-pad moves the
+    blue glow and turns the page past the last thing on a side; the
+    page past Games or System is Today (the program closes). Each page
+    from the data there is: Games (Half-Life, Play starting it in Game
+    Mode), Applications (favourites and every program with its icon
+    from the card's `DKI48`), Music and Videos (the card's files by
+    kind, listed: no player yet, said so), Pictures (the card's
+    pictures as thumbnails cut once by `rp_pim::jpeg`, a tap making
+    one the wallpaper), Agenda (the clock, today's events and the tasks
+    due from the one store, a tap opening Calendar or Tasks), System
+    (the look, the motion, the glass, the desktop, the wallpaper and
+    all Settings working; battery, Wi-Fi, Bluetooth, brightness and
+    volume shown plainly as not read yet: no drivers for them yet).
+    Every page scrolls 1:1 when taller than its window.
+    Built 2026-12-04: `rp_pim::agenda` (one walk of the store for Today's
+    panel and the Agenda page), the 16-bit thumbnail class
+    (`rp_app::kit::PHOTO`, the store's slots 200 -> 216), the previews
+    (`ring-2-games` .. `ring-8-system`, the program itself); each page's
+    every target reached by the D-pad (a test walks them). On the X51v:
+    R498. Not in this step: Applications' "Recently used" (the program
+    keeps nothing between openings yet; R499), players for Music and
+    Videos, battery, Wi-Fi, Bluetooth, brightness and volume (no drivers).
   - [ ] SPB-7d. The pages in the new look, from the shell's real data:
     Today (flip clock, weather, status tiles, live counts), Applications,
     Agenda, System, then Music, Videos, Pictures (the card's media) and

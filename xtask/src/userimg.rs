@@ -31,6 +31,8 @@ pub const IMAGES: &[&str] = &[
     // Settings (O3-5) and the Classic desktop (O3-2), loaded the same way.
     "rp-app-settings",
     "rp-app-classic",
+    // The ring's pages beside Today (spb-pages.md SPB-7f).
+    "rp-app-home",
 ];
 
 const SHT_REL: u32 = 9;

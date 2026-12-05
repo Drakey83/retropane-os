@@ -1146,6 +1146,9 @@ pub struct Shell {
     scroll: motion::Scroll,
     /// What the pen is doing on the Weather app's page.
     gesture: Gesture,
+    /// Where a stroke on Modern's Today went down (spb-pages.md SPB-7f:
+    /// a swipe across Today turns the ring to the page beside it).
+    today_stroke: Option<(u16, u16)>,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -1441,6 +1444,7 @@ macro_rules! shell_start {
             tab: 0,
             scroll: motion::Scroll::new(0),
             gesture: Gesture::None,
+            today_stroke: None,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -2713,6 +2717,13 @@ impl Shell {
                 self.intent = rp_app::INTENT_NEW;
                 return Action::OpenProgram(3);
             }
+            // Media and Games: the ring's Music and Games pages.
+            Target::Quick(3) if self.programs => {
+                return self.open_place(rp_app::system::Place::Page(2));
+            }
+            Target::Quick(4) if self.programs => {
+                return self.open_place(rp_app::system::Place::Page(0));
+            }
             Target::Quick(i) => {
                 self.show_notice(not_yet(QUICK[usize::from(i).min(QUICK.len() - 1)]))
             }
@@ -2850,6 +2861,11 @@ impl Shell {
                     // (It opens out of the menu's sheet.)
                     self.open_from = Some(sheet);
                     return Action::OpenProgram(n);
+                }
+                if label == "Programs" && self.programs {
+                    // Every program: the ring's Applications page.
+                    self.open_from = Some(sheet);
+                    return self.open_place(rp_app::system::Place::Page(1));
                 }
                 if label == "Today" {
                     self.go_today();
@@ -3654,6 +3670,25 @@ impl Shell {
                 None => rp_app::Reply::Nothing,
             }
         };
+        // What the program says it did, when it says (the ring's pages: the
+        // page turned to), as a run-log line: the keyboard's DONE has its
+        // own (`log_done`), and the clock's ticks say nothing.
+        if !matches!(e, rp_app::Event::Done | rp_app::Event::Tick) {
+            let mut said = [0u8; 96];
+            let (title, n) = match self.program.borrow_mut().as_mut() {
+                Some(p) => (p.title(), p.log(&mut said)),
+                None => ("", 0),
+            };
+            if n > 0 {
+                let mut buf = [0u8; 160];
+                let mut line = rp_app::Bytes::new(&mut buf[..159]);
+                let _ = core::fmt::Write::write_fmt(&mut line, format_args!("program: {title}: "));
+                line.push(&said[..n.min(said.len())]);
+                let k = line.len();
+                buf[k] = b'\n';
+                self.push_log(&buf[..=k]);
+            }
+        }
         // A Settings page's Sound row tapped: its tone (R411).
         let tone = self.program.borrow_mut().as_mut().and_then(|p| p.sound());
         if let Some(t) = tone {
@@ -4059,6 +4094,11 @@ impl Shell {
         let act = match e {
             Input::PenDown { x, y } => {
                 self.gesture = Gesture::None;
+                self.today_stroke = (self.screen == Screen::Today
+                    && !self.has_desk()
+                    && !self.menu_open
+                    && self.programs)
+                    .then_some((x, y));
                 if self.on_page(x, y) {
                     // A touch catches a moving list; it may still be a tap.
                     let moving = self.scroll.moving();
@@ -4135,6 +4175,20 @@ impl Shell {
                 if let Some(a) = self.pen_lift(x, y) {
                     self.set_pressed(None);
                     return a;
+                }
+                // A swipe across Modern's Today: the ring turns to the page
+                // beside it (left: Games, the next; right: System, the
+                // last), as Weather's pages turn.
+                if let Some((x0, y0)) = self.today_stroke.take() {
+                    let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
+                    if dx.abs() >= SWIPE_TURN && dx.abs() > 2 * dy.abs() {
+                        self.set_pressed(None);
+                        return self.open_place(rp_app::system::Place::Page(if dx < 0 {
+                            0
+                        } else {
+                            6
+                        }));
+                    }
                 }
                 let t = self.pressed;
                 self.set_pressed(None);
