@@ -1546,6 +1546,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// Copies the wallpaper (RGB565) under `r` into the 32 bpp picture
     /// `dst` (the engine widens it).
     fn wallpaper(&mut self, dst: usize, r: Rect) {
+        self.under(dst, r, false);
+    }
+
+    /// The floor inside an app's window, and around it the wallpaper, or
+    /// (`frost`) the frost: [`Self::wallpaper`] and [`Self::frost_under`]
+    /// in one (the two copies cost rp-today its size budget, 2026-12-05).
+    fn under(&mut self, dst: usize, r: Rect, frost: bool) {
         if let Some((fr, a, b)) = self.floor {
             let inside = r.intersect(&fr);
             if !inside.is_empty() {
@@ -1578,13 +1585,24 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     ),
                 ] {
                     if !part.is_empty() {
-                        self.wallpaper_only(dst, part);
+                        self.around(dst, part, frost);
                     }
                 }
                 return;
             }
         }
-        self.wallpaper_only(dst, r);
+        self.around(dst, r, frost);
+    }
+
+    /// The wallpaper, or (`frost`) the frost, copied into `r` of `dst`.
+    #[inline(never)]
+    fn around(&mut self, dst: usize, r: Rect, frost: bool) {
+        if frost {
+            let f = self.l.frost;
+            self.copy_as(wide(dst), narrow(f), r);
+        } else {
+            self.wallpaper_only(dst, r);
+        }
     }
 
     /// The wallpaper (its bands) copied into `r` of `dst`.
@@ -2313,31 +2331,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// wallpaper behind them"; the frost read straight past the floor, and
     /// the kit of 2026-12-05 showed the wallpaper through every app).
     fn frost_under(&mut self, dst: usize, r: Rect) {
-        let f = self.l.frost;
-        if let Some((fr, _, _)) = self.floor {
-            let inside = r.intersect(&fr);
-            if !inside.is_empty() {
-                self.wallpaper(dst, inside);
-                let (top, bottom) = (inside.y, inside.y + inside.h);
-                for part in [
-                    Rect::new(r.x, r.y, r.w, top - r.y),
-                    Rect::new(r.x, bottom, r.w, r.y + r.h - bottom),
-                    Rect::new(r.x, top, inside.x - r.x, inside.h),
-                    Rect::new(
-                        inside.x + inside.w,
-                        top,
-                        r.x + r.w - (inside.x + inside.w),
-                        inside.h,
-                    ),
-                ] {
-                    if !part.is_empty() {
-                        self.copy_as(wide(dst), narrow(f), part);
-                    }
-                }
-                return;
-            }
-        }
-        self.copy_as(wide(dst), narrow(f), r);
+        self.under(dst, r, true);
     }
 
     /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
@@ -2346,8 +2340,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// so each showed as a square of another tone. Now the frost goes under
     /// the whole square and the sharp wallpaper back only where the corner
     /// is wholly clear (outside its curve): the glass inside the curve
-    /// matches the body, the wallpaper outside it the screen. Runs of rows
-    /// with the same clear spans are one copy each (a 12 px corner: six).
+    /// matches the body, the wallpaper outside it the screen: a copy a row
+    /// where the corner is clear (a 12 px corner: seven).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
         let sq = Rect::new(x, y, img.w, img.h).intersect(&clip);
         if sq.is_empty() {
@@ -2355,35 +2351,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
         self.frost_under(dst, sq);
         let w = usize::from(img.w);
-        let spans = |ry: usize| -> (u16, u16) {
-            let row = img.px.get(ry * w..ry * w + w).unwrap_or(&[]);
-            let lead = row.iter().take_while(|&&p| p >> 24 == 0).count();
-            let trail = if lead == row.len() {
-                0
-            } else {
-                row.iter().rev().take_while(|&&p| p >> 24 == 0).count()
-            };
-            (lead as u16, trail as u16)
-        };
-        let mut ry = 0;
-        while ry < usize::from(img.h) {
-            let s = spans(ry);
-            let mut n = 1;
-            while ry + n < usize::from(img.h) && spans(ry + n) == s {
-                n += 1;
-            }
-            let (lead, trail) = s;
-            let top = y + ry as u16;
-            for r in [
-                Rect::new(x, top, lead, n as u16),
-                Rect::new(x + img.w - trail, top, trail, n as u16),
-            ] {
-                let t = r.intersect(&clip);
-                if !t.is_empty() {
+        for (ry, row) in img.px.chunks_exact(w.max(1)).enumerate() {
+            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(w);
+            let last = row.iter().rposition(|&p| p >> 24 != 0).map_or(w, |k| k + 1);
+            for (x0, n) in [(0, lead), (last, w - last)] {
+                let t = Rect::new(x + x0 as u16, y + ry as u16, n as u16, 1).intersect(&clip);
+                if n > 0 && !t.is_empty() {
                     self.wallpaper(dst, t);
                 }
             }
-            ry += n;
         }
     }
 

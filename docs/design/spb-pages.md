@@ -527,13 +527,18 @@ ms): R495 holds the two leads.
        (the pages program draws through the same renderer); a page never
        shown yet is drawn plainly (its name tab and colour, the
        draw-everything rule), never left out.
-    2. The swipe on Today: from the first move past the slop the level
-       view (K1/K2) follows the stylus 1:1 (a screen's width is one page),
-       the 3D core drawing the ring (`ring::scene`) between the bars.
-    3. The release: momentum from the stroke's last 100 ms, then the snap
-       to the nearest page (smootherstep, under 300 ms, not SPB's 1 s the
-       reviews faulted); landing on a page opens it (`Place::Page`), on
-       Today goes back to Today.
+    2. The swipe on Today **opens the carousel view** (the owner,
+       2026-12-05: "right to left opening up games, but you should have it
+       hover over the games card in carousel navigation view, and then
+       left to right being setting, but in carousel navigation view"):
+       right to left, the overview (K3) with the Games card in the blue
+       glow (hovered, not opened); left to right, the overview with System
+       in the glow. The ring follows the stylus 1:1 while it moves.
+    3. In the carousel view: a drag spins it with momentum and snaps to
+       the nearest card (smootherstep, under 300 ms, not SPB's 1 s the
+       reviews faulted); the D-pad moves the glow a card at a time; a tap
+       on the glowing card (or Enter) swoops in (K5) and opens it
+       (`Place::Page`), Today's card goes back to Today; Home leaves.
     4. The dock's carousel key and the D-pad: the overview (K3/K4), a drag
        spins it, a tap swoops in (K5).
     Each step: its host test against the 3D core's model, emu-happy's ring

@@ -19,6 +19,7 @@
 //! app can't break them; the kit makes the version 2 look one call each,
 //! so five apps cost one look.
 
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![no_std]
 #![forbid(unsafe_code)]
 

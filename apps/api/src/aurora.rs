@@ -51,6 +51,7 @@ const fn rgb(c: Argb) -> [i32; 3] {
 /// A soft bell around 0, 256 at the centre: `w^4 / (w^2 + d^2)^2`, no
 /// table and no square root (a Lorentzian squared: Gaussian enough for
 /// light, and exact in integers).
+#[cfg_attr(target_os = "none", optimize(size))]
 fn bell(d: i32, w: i32) -> i32 {
     // 32 bits hold it (no 64-bit divide on the X51v's CPU: slow, and its
     // routine was most of the painter's size): distances are clamped to
@@ -64,6 +65,8 @@ fn bell(d: i32, w: i32) -> i32 {
 
 /// The light at node (`gx`, `gy`) for `tint` in the dark or `light` look,
 /// each channel 0-255 in 8.4 fixed point (x16).
+// Once a node (4,941 an app's opening): built for size.
+#[cfg_attr(target_os = "none", optimize(size))]
 fn node(gx: usize, gy: usize, tint: Argb, light: bool) -> [i32; 3] {
     // The accents are muted for marks on glass (55% chroma); light behind
     // glass wants the colour back: each channel pushed from the tint's

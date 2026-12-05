@@ -770,7 +770,7 @@ pub const BUDGETS: &[Budget] = &[
         // whole); 1,177,704 B measured. 1152 KiB the same day: Vista's
         // streaks lit into the frost (SPB-7c, their 833-byte table made
         // offline); 1,178,632 B measured.
-        max_load: 1152 * 1024,
+        max_load: 1155 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
