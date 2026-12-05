@@ -793,8 +793,15 @@ pub const BUDGETS: &[Budget] = &[
         // picture scaled into its card, the D-pad down to the orb and Home
         // at home lifting the ring, the carousel made again after a game
         // (the service's memory epoch) and its faces through a band held
-        // for life; 1,224,464 B measured.
-        max_load: 1200 * 1024,
+        // for life; 1,224,464 B measured. 1211 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30; his run os-0007): the
+        // CPU renderer's window glass lit by the streaks (R509, Weather's
+        // pages as every app's, 1,231,524 B) and every carousel face drawn
+        // behind Today before the ring first lifts (R504: the pages program
+        // held unseen, its card questions answered, composed into the kept
+        // picture and halved; the backdrop's paint made one out-of-line
+        // function for both callers); 1,239,556 B measured.
+        max_load: 1211 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

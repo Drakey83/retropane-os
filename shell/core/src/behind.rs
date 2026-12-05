@@ -1,0 +1,132 @@
+//! A ring page drawn behind Today for its carousel face (R504, the owner's
+//! run os-0007, 2026-12-05: "Cards in carousel navigation view are still
+//! originally just loading as colored cards until they are selected the
+//! first time, this is not acceptable"; and the cards "reload their icons
+//! on startup, looks janky").
+//!
+//! Iterate, don't imitate (rule 0): SPB Mobile Shell 3 kept every panel
+//! a plug-in in memory and drew the carousel from them live; iOS's and
+//! Android's app switchers save a snapshot when an app is left, so a card
+//! never shown has none (exactly our first build's fault). Ours draws each
+//! page while Today is up and nothing moves: the pages program held here,
+//! never shown and given no input but its card answers, its page drawn
+//! whole (its window, its glass, its files and pictures read) into the
+//! kept picture, its face taken from that, the program dropped. Every face
+//! is there before the ring first lifts, and again after a game took the
+//! 2700G, at the cost of idle time only (one step a pass while still).
+
+use rp_draw::{Frame, Rect};
+
+use super::{H, Screen, Shell, W};
+
+impl Shell {
+    /// Holds `p` (the pages program, entered on a page) behind Today:
+    /// `false` (and nothing held) unless Today is up with no program, on
+    /// Modern (the ring's desktop).
+    pub fn hold_behind(&mut self, p: &'static mut dyn rp_app::Program) -> bool {
+        if !self.can_hold_behind() {
+            return false;
+        }
+        self.behind = Some(p);
+        true
+    }
+
+    /// Whether a page could be held behind now ([`Self::hold_behind`]'s
+    /// rule): asked before the program is loaded at all.
+    #[must_use]
+    pub fn can_hold_behind(&self) -> bool {
+        self.screen == Screen::Today
+            && self.program.borrow().is_none()
+            && !self.has_desk()
+            && self.behind.is_none()
+    }
+
+    /// Whether the page behind has a card question out, unanswered.
+    #[must_use]
+    pub fn behind_asking(&self) -> bool {
+        self.behind_asking
+    }
+
+    /// The kept picture was drawn over for a page's face: a return to
+    /// Today never starts from it (Today's picture is kept again as it is
+    /// next left).
+    pub fn kept_reused(&mut self) {
+        self.today_kept_n = None;
+        self.from_kept = false;
+    }
+
+    /// Whether a program is held behind Today.
+    #[must_use]
+    pub fn holds_behind(&self) -> bool {
+        self.behind.is_some()
+    }
+
+    /// The program behind Today let go, with what it asked the picture
+    /// store for: before anything else is loaded into the program slot.
+    /// Whether one was held.
+    pub fn drop_behind(&mut self) -> bool {
+        if self.behind.take().is_none() {
+            return false;
+        }
+        self.behind_asking = false;
+        if let Some(pics) = self.app_pics {
+            pics.free_owned(super::PROGRAM_PICS);
+        }
+        true
+    }
+
+    /// `f` run with the program behind as the open one on its own screen
+    /// (nothing else changed: menus, focus, the press, the opening),
+    /// then put back behind.
+    fn with_behind<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let p = self.behind.take()?;
+        let saved = (self.screen, self.menu_open, self.focus, self.pressed);
+        (self.screen, self.menu_open, self.focus, self.pressed) =
+            (Screen::Program, false, None, None);
+        *self.program.borrow_mut() = Some(p);
+        let r = f(self);
+        self.behind = self.program.borrow_mut().take();
+        (self.screen, self.menu_open, self.focus, self.pressed) = saved;
+        Some(r)
+    }
+
+    /// The page behind drawn whole into `f` as its screen would show it
+    /// (its window, bars and glass): for the kept picture. `false` if none
+    /// is held.
+    pub fn behind_frame(&mut self, f: &mut Frame) -> bool {
+        self.with_behind(|s| {
+            // As `frame` draws a program's screen (its window floor, the
+            // scene, the look, the program), without `frame`'s bookkeeping
+            // (drawn screen, kept list, damage): that is Today's.
+            f.clear();
+            f.damage(Rect::new(0, 0, W, H));
+            let floor = s.floor();
+            f.set_floor(floor);
+            f.set_floor_picture(s.backdrops && floor.is_some());
+            s.scene(f);
+            s.look(f);
+            s.program_content(f);
+        })
+        .is_some()
+    }
+
+    /// The window backdrop the page behind wants ([`Self::backdrop_key`]).
+    pub fn behind_backdrop_key(&mut self) -> Option<(rp_draw::Argb, bool)> {
+        self.with_behind(|s| s.backdrop_key()).flatten()
+    }
+
+    /// The page behind's card question, taken ([`Self::card_ask`]'s form).
+    pub(crate) fn behind_card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        let a = self.with_behind(|s| s.program.borrow_mut().as_mut().and_then(|p| p.card_ask()));
+        let a = a.flatten();
+        self.behind_asking = a.is_some();
+        a
+    }
+
+    /// The device's answer to the page behind's card question.
+    pub(crate) fn behind_card_answer(&mut self, ok: bool, body: &[u8]) {
+        self.behind_asking = false;
+        // Quietly: Today, on the screen, is not redrawn for it.
+        let _ = self.with_behind(|s| s.program_net_reply(ok, body));
+    }
+}

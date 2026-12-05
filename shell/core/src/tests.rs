@@ -6959,3 +6959,92 @@ fn the_d_pad_reaches_the_orb_below_a_page_and_home_on_today_lifts_the_ring() {
     s.input(Input::Key(Key::Home));
     assert!(s.carousel_view().is_none());
 }
+
+/// A ring page that reads one file from the card, then draws a panel.
+static BEHIND_EVENTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+struct BehindPage {
+    asked: bool,
+    answered: bool,
+}
+impl rp_app::Program for BehindPage {
+    fn title(&self) -> &'static str {
+        rp_app::system::RING_PAGES[4]
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Agenda", "Media")
+    }
+    fn draw(&mut self, f: &mut rp_app::Frame, cx: &rp_app::Ctx) {
+        if self.answered {
+            rp_app::kit::panel(f, cx, Rect::new(16, 120, 448, 200));
+        }
+    }
+    fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        BEHIND_EVENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        rp_app::Reply::Redraw
+    }
+    fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        (!core::mem::replace(&mut self.asked, true)).then(|| rp_app::NetAsk {
+            what: b"CARDLIST",
+            arg: rp_app::Text::of(b"pictures"),
+        })
+    }
+    fn net_answer(&mut self, ok: bool, _: &[u8], _: &rp_app::Ctx) -> rp_app::Reply {
+        self.answered = ok;
+        rp_app::Reply::Redraw
+    }
+}
+
+/// R504: a ring page held behind Modern's Today reads its files, draws in
+/// its own window into a frame for its face, and never shows or takes
+/// input; Today isn't redrawn for it; it is let go before anything else.
+#[test]
+fn a_ring_page_behind_today_reads_and_draws_its_face_unseen() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let page: &'static mut BehindPage = Box::leak(Box::new(BehindPage {
+        asked: false,
+        answered: false,
+    }));
+    assert!(s.hold_behind(page));
+    assert!(s.holds_behind());
+    assert_eq!(s.screen(), Screen::Today);
+    // Its card question, answered quietly.
+    drawn(&mut s);
+    let (what, arg, _) = s.card_ask().expect("the page's question");
+    assert_eq!((what, arg.get()), (&b"CARDLIST"[..], &b"pictures"[..]));
+    s.card_answer(true, b"a.jpg\n");
+    assert!(!s.needs_frame(), "Today is not redrawn for it");
+    assert!(s.card_ask().is_none(), "nothing more to read");
+    // Input is Today's.
+    s.input(Input::Key(Key::Down));
+    s.tick(t + 16);
+    t += 16;
+    let _ = t;
+    // Its face's frame: the page in its window, its glass at the setting.
+    let mut f = Frame::new();
+    assert!(s.behind_frame(&mut f));
+    assert!(f.floor().is_some(), "drawn in its window");
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Panel { r, .. } if *r == Rect::new(16, 120, 448, 200))),
+        "its panel"
+    );
+    assert_eq!(s.screen(), Screen::Today, "Today still up");
+    assert!(s.drop_behind());
+    assert!(!s.holds_behind() && !s.drop_behind());
+    assert_eq!(
+        BEHIND_EVENTS.load(core::sync::atomic::Ordering::Relaxed),
+        0,
+        "no input reached the page behind"
+    );
+    // Not on a program's screen, nor under Classic.
+    let other: &'static mut BehindPage = Box::leak(Box::new(BehindPage {
+        asked: true,
+        answered: true,
+    }));
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    assert!(!s.hold_behind(other), "only behind Today");
+}

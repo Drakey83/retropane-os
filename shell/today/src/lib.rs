@@ -1377,7 +1377,12 @@ mod tests {
             let _ = cpu.draw(f);
         });
         let rows = usize::from(rp_shell::picture_rows(0));
+        // The page's glass lit by the streaks where its row 0 is on screen
+        // at this moment (R509; the image bakes the resting phase, see
+        // `the_page_layer_s_streaks_rest_where_the_image_bakes_them`).
+        let v = shell.page_layer().expect("the Now page on the layer");
         let page = draw(W, rows, &mut |f, cpu| {
+            cpu.set_streaks(Some(i32::from(v.win.y) - i32::from(v.row)));
             let mut top = 0;
             while top < rows {
                 let n = usize::from(PAGE_BAND).min(rows - top);
@@ -1386,7 +1391,6 @@ mod tests {
                 top += n;
             }
         });
-        let v = shell.page_layer().expect("the Now page on the layer");
         let mut flat = opened(false);
         // The 2D path at the same point (its height not rounded to even).
         let rf = flat.reveal_window().expect("opening in 2D");
@@ -1539,6 +1543,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The image lights Weather's page glass once, at the page's resting
+    /// phase (`PAGE.y - LAYER_MARGIN`, shell/today's `set_streaks`): at
+    /// rest, scrolled to the top, the page's row 0 is there on screen, so
+    /// its streaks meet the GPU's under every other window's glass.
+    #[test]
+    fn the_page_layer_s_streaks_rest_where_the_image_bakes_them() {
+        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+        shell.use_planes(true);
+        shell.set_motion(rp_shell::Motion::Reveal);
+        shell.tick(1_000);
+        let mut f = rp_draw::Frame::new();
+        shell.frame(&mut f);
+        shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
+        shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
+        assert_eq!(shell.screen(), rp_shell::Screen::Weather);
+        shell.tick(6_000);
+        assert!(shell.reveal_window().is_none(), "at rest");
+        let v = shell.page_layer().expect("the Now page on the layer");
+        assert_eq!(
+            i32::from(v.win.y) - i32::from(v.row),
+            i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
+        );
     }
 
     /// The text a storm's Today frame draws, by day and by night, fits the

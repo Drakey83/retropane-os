@@ -295,8 +295,26 @@ fn ring(
     let opened = |log: &str| count(log, "program: Pages read in");
     let carousels = |log: &str| count(log, "carousel: opened");
     let n0 = opened(&seen.borrow());
+    // Every page's face drawn behind Today while it was still, before the
+    // ring first lifts (R504, the owner's run os-0007: "just loading as
+    // colored cards until they are selected the first time, this is not
+    // acceptable"): each of the seven, none left plain.
+    let behind = |l: &str| {
+        (1..=PAGES.len())
+            .filter(|k| l.contains(&format!("carousel: card {k}'s face drawn behind Today")))
+            .count()
+    };
+    *seen.borrow_mut() = until(hands, 120, "every page's face drawn behind Today", &|l| {
+        behind(l) == PAGES.len()
+    })?;
+    if seen.borrow().contains("not all answered") {
+        return Err(
+            "happy: a page behind Today was drawn before its card questions were answered".into(),
+        );
+    }
     // The swipe opens the carousel with Games in the glow (the owner,
-    // 2026-12-05), Today's face taken; Enter swoops into Games.
+    // 2026-12-05), Today's face taken, and every page's already there;
+    // Enter swoops into Games.
     let c0 = carousels(&seen.borrow());
     hands.play(qmp, &swipe(470, 400, 140))?;
     *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe", &|l| {
@@ -304,6 +322,12 @@ fn ring(
     })?;
     if !seen.borrow().contains("carousel: card 0's face taken") {
         return Err("happy: the carousel opened without Today's face".into());
+    }
+    if !seen
+        .borrow()
+        .contains("carousel: opened, 8 of 8 cards with their faces")
+    {
+        return Err("happy: the carousel's first opening lacks a page's face".into());
     }
     let glow = blue_glow(&at_rest(hands, "happy-carousel-games")?);
     hands.play(qmp, &[Input::Key(Key::Enter)])?;

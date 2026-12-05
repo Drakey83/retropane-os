@@ -27,6 +27,7 @@
 
 pub mod align;
 pub mod apps;
+mod behind;
 mod caps;
 pub mod carousel;
 pub mod chart;
@@ -1048,6 +1049,10 @@ pub struct Shell {
     shapes: rp_app::Shapes,
     /// The app program open, if any ([`Screen::Program`]).
     program: core::cell::RefCell<Option<&'static mut dyn rp_app::Program>>,
+    /// A ring page held behind Today for its carousel face ([`behind`]).
+    behind: Option<&'static mut dyn rp_app::Program>,
+    /// Whether the card question being answered is the page behind's.
+    behind_asking: bool,
     /// The desktop when it is a program (Classic, [`desktop`]); `None`:
     /// Modern, the shell's own.
     desk: core::cell::RefCell<Option<&'static mut dyn rp_app::desktop::Home>>,
@@ -1424,6 +1429,8 @@ macro_rules! shell_start {
             clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
             shapes: rp_app::Shapes::new(),
             program: core::cell::RefCell::new(None),
+            behind: None,
+            behind_asking: false,
             desk: core::cell::RefCell::new(None),
             desk_start: false,
             desk_wx: core::cell::Cell::new(None),
@@ -3734,8 +3741,16 @@ impl Shell {
 
     /// The answer to the open program's network question.
     pub(crate) fn program_net(&mut self, ok: bool, body: &[u8]) {
+        if self.program_net_reply(ok, body) != rp_app::Reply::Nothing {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// The open program's answer to `body`, nothing marked to redraw (the
+    /// page behind Today: R504).
+    pub(crate) fn program_net_reply(&mut self, ok: bool, body: &[u8]) -> rp_app::Reply {
         let (fonts, look) = (self.program_fonts(), self.program_look());
-        let reply = {
+        {
             let cx = rp_app::Ctx {
                 fonts: &fonts,
                 look: &look,
@@ -3757,9 +3772,6 @@ impl Shell {
                 Some(p) => self.owning(|| p.net_answer(ok, body, &cx)),
                 None => rp_app::Reply::Nothing,
             }
-        };
-        if reply != rp_app::Reply::Nothing {
-            self.dirty(Rect::new(0, 0, W, H));
         }
     }
 
@@ -3797,6 +3809,12 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .and_then(|p| p.card_ask());
+        // The page behind Today's (R504), when no app is open.
+        let ask = match ask {
+            Some(a) => Some(a),
+            None if self.behind.is_some() => self.behind_card_ask(),
+            None => None,
+        };
         // A desktop's own (its icons), when no app asks.
         let ask = match ask {
             Some(a) => {
@@ -3824,7 +3842,9 @@ impl Shell {
 
     /// The device's answer to the open program's card question.
     pub fn card_answer(&mut self, ok: bool, body: &[u8]) {
-        if core::mem::take(&mut self.desk_asking) {
+        if self.behind_asking {
+            self.behind_card_answer(ok, body);
+        } else if core::mem::take(&mut self.desk_asking) {
             self.desk_card_answer(ok, body);
         } else {
             self.program_net(ok, body);

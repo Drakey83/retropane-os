@@ -400,6 +400,74 @@ mod image {
     /// 564 rows; the shell draws the stage under it).
     const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
 
+    /// The ring's pages drawn behind Today for their faces (R504, the
+    /// owner's run os-0007: cards "just loading as colored cards until they
+    /// are selected the first time, this is not acceptable"). Each card
+    /// with no face, while Today is up and still: the pages program entered
+    /// on that page and held behind Today (`Shell::hold_behind`), its card
+    /// questions answered as an open program's are, then, once they stop,
+    /// its page composed whole into the kept picture and the card's face
+    /// halved from it; the program let go. One step a pass.
+    #[derive(Default)]
+    struct Warm {
+        /// The pages program's file in `prog_file` (its length): read once
+        /// for every page, forgotten when anything else reads into it.
+        file: Option<usize>,
+        /// The card held behind Today (1 ..= 7) and since when (ms).
+        card: Option<(usize, u64)>,
+        /// Passes with the card free and nothing asked, since the last ask.
+        quiet: u8,
+        /// Cards that failed in this memory epoch (a bit each): not tried
+        /// again every pass.
+        failed: u8,
+        epoch: u32,
+        /// Since when Today has been up and still (ms).
+        still_since: u64,
+    }
+
+    /// A page held this long is drawn as it is (its questions unanswered:
+    /// a card slow or gone), never held for ever.
+    const WARM_CAP_MS: u64 = 4000;
+
+    /// The window's backdrop painted straight into the renderer's picture
+    /// `h` (and `frost`, its twin lit by the glass's streaks), two rows a
+    /// write (no 600 KB in RAM), with the engine idle; the renderer pointed
+    /// at them. Whether every write landed.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn paint_backdrop(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        gclock: &mut TickClock,
+        pc: ClientId,
+        (h, frost): (Handle, Option<Handle>),
+        (tint, light): (u32, bool),
+    ) -> bool {
+        while matches!(gfx.poll(gclock), Step::Wait(_)) {}
+        let mut pair = [0u32; rp_app::aurora::W];
+        let mut lit = [0u32; rp_app::aurora::W];
+        let mut ok = true;
+        rp_app::aurora::rows(tint, light, |y, row| {
+            let at = (y & 1) * (rp_app::aurora::W / 2);
+            for (i, (w, p)) in pair[at..].iter_mut().zip(row.chunks_exact(2)).enumerate() {
+                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+                let s = |k: usize| u32::from(rp_draw::frost::streaked(p[k], 2 * i + k, y));
+                lit[at + i] = s(0) | s(1) << 16;
+            }
+            if y & 1 == 1 {
+                let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
+                ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
+                if let Some(hf) = frost {
+                    ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
+                }
+            }
+        });
+        ok &= gfx.floor_picture(pc, Some(h)).is_ok();
+        if frost.is_some() {
+            ok &= gfx.floor_frost_picture(pc, frost).is_ok();
+        }
+        ok
+    }
+
     /// The carousel drawn by the 3D core (SPB-3d, SPB-3e): its client, the
     /// cards' faces (half pictures, kept as each page is left), the plain
     /// cards for pages never shown, the floor's glow, the scene's state.
@@ -3163,6 +3231,7 @@ mod image {
         };
         // The carousel (SPB-3e): its own client, its faces and the scene.
         let mut ring3d = if pc.is_some() { Ring::new(gfx) } else { None };
+        let mut warm = Warm::default();
         let Some(cpu_layer) = Layer::new(layer_px, W as u32, PIC_ROWS as u32, W) else {
             crash(format_args!("page layer"))
         };
@@ -4094,6 +4163,14 @@ mod image {
                     pending.get_or_insert(since);
                 }
                 Action::OpenProgram(n) => {
+                    // The slot and the file buffer are this program's now.
+                    if shell.drop_behind() {
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: the page behind Today let go for a program"
+                        );
+                    }
+                    (warm.card, warm.file) = (None, None);
                     let programs = rp_today::program::PROGRAMS;
                     let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
                     let t0 = rt::ticks();
@@ -4163,6 +4240,8 @@ mod image {
                     pending.get_or_insert(since);
                 }
                 Action::Game(n) => {
+                    shell.drop_behind();
+                    warm.card = None;
                     // Game Mode (os-build.md O4b): the game's file read, the
                     // card log and the 2700G's queue settled (nothing may
                     // write into the shell's RAM once it is frozen: the
@@ -4623,7 +4702,7 @@ mod image {
             // as none of its answer is in the buffer yet (the port's bytes
             // wait in the controller while the card is read) and it isn't
             // the program's own.
-            if still
+            let card_free = still
                 && net.as_ref().is_none_or(|n| {
                     !n.waiting
                         || (n.hn == 0
@@ -4632,9 +4711,18 @@ mod image {
                             && !n.ping
                             && !shell.program_asking())
                         || (n.ping && n.hn == 0)
-                })
-                && let Some((what, arg, len)) = shell.card_ask()
-            {
+                });
+            let asked = if card_free { shell.card_ask() } else { None };
+            // A page held behind Today (R504) settles once its questions
+            // stop: passes with the card free and nothing asked.
+            if shell.holds_behind() {
+                match (card_free, asked.is_some()) {
+                    (true, false) => warm.quiet = warm.quiet.saturating_add(1),
+                    (_, true) => warm.quiet = 0,
+                    _ => {}
+                }
+            }
+            if let Some((what, arg, len)) = asked {
                 if !card_tried {
                     card_tried = true;
                     *card = take_card();
@@ -4812,6 +4900,10 @@ mod image {
                         card_tried = true;
                         *card = take_card();
                     }
+                    // Classic has no ring: no page behind it; the file
+                    // buffer is the desktop's now.
+                    shell.drop_behind();
+                    (warm.card, warm.file) = (None, None);
                     let (name, stem) = rp_today::program::CLASSIC;
                     let t0 = rt::ticks();
                     let read = card
@@ -6223,6 +6315,138 @@ mod image {
                     }
                     frame.clear();
                 }
+                // The ring's pages drawn behind Today for their faces
+                // (R504, [`Warm`]): every face there before the ring first
+                // lifts, and again after a game took the 2700G.
+                if let Some(r) = ring3d.as_mut() {
+                    r.check_memory(gfx);
+                    if warm.epoch != r.epoch {
+                        (warm.epoch, warm.failed) = (r.epoch, 0);
+                    }
+                    let today_still = shell.screen() == rp_shell::Screen::Today
+                        && shell.carousel_view().is_none()
+                        && !shell.animating()
+                        && !filter.down()
+                        && !shell.needs_frame()
+                        && commit.is_none()
+                        && !revealing;
+                    if !today_still {
+                        warm.still_since = now_ms;
+                    }
+                    let idle = !gfx.busy() && !gfx.commit_pending() && !gfx.aside_held();
+                    let quiet = now_ms.saturating_sub(warm.still_since) >= 1000;
+                    match warm.card {
+                        None if today_still && idle && quiet && shell.can_hold_behind() => {
+                            if let Some(k) = (1..rp_ring::PAGES)
+                                .find(|&k| r.faces[k].is_none() && warm.failed & 1 << k == 0)
+                            {
+                                let t0 = rt::ticks();
+                                let (_, stem) =
+                                    rp_today::program::PROGRAMS[usize::from(rp_app::system::PAGES)];
+                                if warm.file.is_none() {
+                                    if !card_tried {
+                                        card_tried = true;
+                                        *card = take_card();
+                                    }
+                                    warm.file = card.as_mut().and_then(|(c, start)| {
+                                        read_pack(c, *start, stem, prog_file)
+                                    });
+                                }
+                                let at = prog_slot.as_ptr() as u32;
+                                let loaded = warm.file.map(|len| {
+                                    rp_today::program::load(
+                                        &prog_file[..len],
+                                        prog_slot,
+                                        at,
+                                        prog_scratch,
+                                    )
+                                });
+                                let mut opening = rp_app::Opening::new(shell.today_days());
+                                opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
+                                opening.system = shell.system();
+                                let held = match loaded {
+                                    Some(Ok(entry)) => {
+                                        rt::call_program(entry as usize, prog_slot, &mut opening);
+                                        opening.program.take().is_some_and(|p| shell.hold_behind(p))
+                                    }
+                                    _ => false,
+                                };
+                                if held {
+                                    warm.card = Some((k, now_ms));
+                                    warm.quiet = 0;
+                                    // Drawn once now, so what it shows asks
+                                    // for its files and pictures.
+                                    let _ = shell.behind_frame(frame);
+                                    frame.clear();
+                                } else {
+                                    warm.failed |= 1 << k;
+                                }
+                                let _ = writeln!(
+                                    RunLog,
+                                    "carousel: card {k}'s page {} behind Today in {} us",
+                                    if held { "held" } else { "not loaded" },
+                                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                                );
+                            }
+                        }
+                        Some((k, since))
+                            if idle
+                                && today_still
+                                && ((warm.quiet >= 2 && !shell.behind_asking())
+                                    || now_ms.saturating_sub(since) >= WARM_CAP_MS) =>
+                        {
+                            let t0 = rt::ticks();
+                            let mut ok = shell.behind_frame(frame);
+                            if ok
+                                && frame.floor_picture()
+                                && shell.behind_backdrop_key() != window_key
+                                && let (Some(h), Some(key)) =
+                                    (window_pic, shell.behind_backdrop_key())
+                            {
+                                ok &= paint_backdrop(gfx, &mut gclock, pc, (h, window_frost), key);
+                                window_key = shell.behind_backdrop_key();
+                            }
+                            let composed = ok
+                                && match gfx.compose_kept(pc, frame, &mut gclock) {
+                                    Ok(mut st) => {
+                                        while let Step::Wait(_) = st {
+                                            st = gfx.poll(&mut gclock);
+                                        }
+                                        true
+                                    }
+                                    Err(e) => {
+                                        let _ = writeln!(
+                                            RunLog,
+                                            "carousel: card {k}'s page not composed ({e:?})"
+                                        );
+                                        false
+                                    }
+                                };
+                            // The kept picture is this page's now, not Today's.
+                            shell.kept_reused();
+                            frame.clear();
+                            let taken = composed
+                                && r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut gclock);
+                            shell.drop_behind();
+                            if !taken {
+                                warm.failed |= 1 << k;
+                            }
+                            warm.card = None;
+                            let _ = writeln!(
+                                RunLog,
+                                "carousel: card {k}'s face drawn behind Today {} ms after its page was held{}, in {} us",
+                                now_ms.saturating_sub(since),
+                                if now_ms.saturating_sub(since) >= WARM_CAP_MS {
+                                    " (its questions not all answered)"
+                                } else {
+                                    ""
+                                },
+                                rt::ticks().wrapping_sub(t0) / 13 * 4
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 // A replaced picture goes back once nothing shows it.
                 if let Some(h) = retire
                     && !gfx.commit_pending()
@@ -6416,34 +6640,9 @@ mod image {
                         && let (Some(pc), Some(h), Some((tint, light))) =
                             (pc, window_pic, shell.backdrop_key())
                     {
-                        while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                         let t0 = rt::ticks();
-                        let mut pair = [0u32; rp_app::aurora::W];
-                        let mut lit = [0u32; rp_app::aurora::W];
-                        let mut ok = true;
-                        rp_app::aurora::rows(tint, light, |y, row| {
-                            let at = (y & 1) * (rp_app::aurora::W / 2);
-                            for (i, (w, p)) in
-                                pair[at..].iter_mut().zip(row.chunks_exact(2)).enumerate()
-                            {
-                                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
-                                let s = |k: usize| {
-                                    u32::from(rp_draw::frost::streaked(p[k], 2 * i + k, y))
-                                };
-                                lit[at + i] = s(0) | s(1) << 16;
-                            }
-                            if y & 1 == 1 {
-                                let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
-                                ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
-                                if let Some(hf) = window_frost {
-                                    ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
-                                }
-                            }
-                        });
-                        ok &= gfx.floor_picture(pc, Some(h)).is_ok();
-                        if window_frost.is_some() {
-                            ok &= gfx.floor_frost_picture(pc, window_frost).is_ok();
-                        }
+                        let ok =
+                            paint_backdrop(gfx, &mut gclock, pc, (h, window_frost), (tint, light));
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
