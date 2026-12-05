@@ -2621,6 +2621,37 @@ fn the_screens_draw_only_wanted_pictures_and_every_hour_s_card_is_wanted() {
 }
 
 #[test]
+fn classic_s_widget_sky_is_wanted_even_when_no_forecast_card_shows_it() {
+    // The owner's run, 2026-12-05: Overcast now, no card Overcast, and
+    // the Classic widget drew the Weather app's own icon.
+    let mut s = shell(true);
+    // Overcast now (WMO 3, full cover) and every card clear by day.
+    s.wx.now.sky = rp_weather::Sky {
+        wmo: 3,
+        night: false,
+        cover: 100,
+        wind: 0,
+    };
+    let now = s.wx.now.sky;
+    for d in &mut s.wx.days[1..6] {
+        d.sky = rp_weather::Sky {
+            wmo: 0,
+            night: false,
+            cover: 0,
+            wind: 0,
+        };
+    }
+    assert!(
+        s.wx.days[1..6]
+            .iter()
+            .all(|d| Icon::of(d.sky) != Icon::of(now)),
+        "no card shares the sky now"
+    );
+    let k = usize::from(Icon::of(s.sky_now()).id() - 1);
+    assert!(s.wanted().has(Size::Card, k), "the widget's picture");
+}
+
+#[test]
 fn the_default_pack_is_asked_by_offset_after_the_forecast_and_kept_by_the_device() {
     // Option C: an image with no card fills its copy of the default icon
     // pack from the PC a piece at a time; the shell only asks.

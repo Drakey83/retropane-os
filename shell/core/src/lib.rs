@@ -1869,6 +1869,15 @@ impl Shell {
         // beside it (the store has two big slots): back from the test
         // without a decode.
         w.add(Size::Hero, id(self.sky_now()));
+        // The same sky at the cards' 66 px: Classic's weather widget draws
+        // it ([`Self::weather_now`]). It was made only when a forecast card
+        // had that sky, so on a day whose sky no card showed the widget
+        // drew the Weather app's own icon (the owner on the X51v,
+        // 2026-12-05, after the first fix: "still not using the proper
+        // weather icon"). Wanted always, not only under Classic: the
+        // desktop changes with no new forecast, and one more 66 px picture
+        // in the store costs less than a widget drawn wrong until the next.
+        w.add(Size::Card, id(self.sky_now()));
         for d in &self.wx.days[1..6] {
             w.add(Size::Card, id(d.sky));
         }
