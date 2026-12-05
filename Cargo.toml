@@ -114,6 +114,7 @@ members = [
     "apps/classic",
     "apps/home",
     "shell/scene",
+    "shell/ring",
     "personality/ce/cab",
     "personality/ce/setup",
     "tools/romdump",
