@@ -2307,6 +2307,54 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
+    /// angles on all 4 corners ... these need to be blended in"): the body
+    /// sits on the frost, but a corner's square sat on the sharp wallpaper,
+    /// so each showed as a square of another tone. Now the frost goes under
+    /// the whole square and the sharp wallpaper back only where the corner
+    /// is wholly clear (outside its curve): the glass inside the curve
+    /// matches the body, the wallpaper outside it the screen. Runs of rows
+    /// with the same clear spans are one copy each (a 12 px corner: six).
+    fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
+        let sq = Rect::new(x, y, img.w, img.h).intersect(&clip);
+        if sq.is_empty() {
+            return;
+        }
+        let f = self.l.frost;
+        self.copy_as(wide(dst), narrow(f), sq);
+        let w = usize::from(img.w);
+        let spans = |ry: usize| -> (u16, u16) {
+            let row = img.px.get(ry * w..ry * w + w).unwrap_or(&[]);
+            let lead = row.iter().take_while(|&&p| p >> 24 == 0).count();
+            let trail = if lead == row.len() {
+                0
+            } else {
+                row.iter().rev().take_while(|&&p| p >> 24 == 0).count()
+            };
+            (lead as u16, trail as u16)
+        };
+        let mut ry = 0;
+        while ry < usize::from(img.h) {
+            let s = spans(ry);
+            let mut n = 1;
+            while ry + n < usize::from(img.h) && spans(ry + n) == s {
+                n += 1;
+            }
+            let (lead, trail) = s;
+            let top = y + ry as u16;
+            for r in [
+                Rect::new(x, top, lead, n as u16),
+                Rect::new(x + img.w - trail, top, trail, n as u16),
+            ] {
+                let t = r.intersect(&clip);
+                if !t.is_empty() {
+                    self.wallpaper(dst, t);
+                }
+            }
+            ry += n;
+        }
+    }
+
     // Out of line: called from two places in `draw` (under a panel and
     // not), one copy (inlined twice it grew rp-scene ~5 KB).
     #[inline(never)]
@@ -2335,6 +2383,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                         } else {
                             self.over(dst, t, color);
                         }
+                    }
+                    Cmd::Image { x, y, img } if art.frost && self.frost_rows == H => {
+                        self.frost_corner(dst, x, y, img, clip);
+                        self.command(frame, &p, clip, dst);
                     }
                     p => self.command(frame, &p, clip, dst),
                 });

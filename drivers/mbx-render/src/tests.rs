@@ -2302,6 +2302,68 @@ static FROSTED: PanelArt = PanelArt {
     frost: true,
 };
 
+/// A corner clear only at its outer pixel, and all but clear elsewhere.
+static CURVE_PX: [u32; 16] = {
+    let mut p = [0x0100_0000u32; 16];
+    p[0] = 0;
+    p
+};
+static CURVE: Image = Image {
+    w: 4,
+    h: 4,
+    px: &CURVE_PX,
+};
+static FROSTED_CURVE: PanelArt = PanelArt {
+    radius: 4,
+    rows: &[0; 64],
+    top: [0; 2],
+    bottom: [0; 2],
+    side: 0,
+    corners: [&CURVE, &CURVE, &CURVE, &CURVE],
+    frost: true,
+};
+
+/// The owner's photo, 2026-12-05 (square corners on every glass plate):
+/// inside a corner's curve the frost, as under the body; outside it (the
+/// corner clear there) the sharp wallpaper.
+#[test]
+fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    f.clear();
+    f.push(Cmd::Panel {
+        r: Rect::new(100, 100, 300, 200),
+        art: &FROSTED_CURVE,
+    });
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 2)
+    };
+    let green = model::widen(0x07E0) & 0xFF_FFFF;
+    assert_eq!(
+        v[100 * 480 + 100],
+        wall(100, 100) & 0xFF_FFFF,
+        "outside the curve"
+    );
+    assert!(
+        near(v[101 * 480 + 101], green),
+        "inside the curve: the frost"
+    );
+    assert!(
+        near(v[103 * 480 + 102], green),
+        "the corner's square, inside"
+    );
+    // The body beside it, the frost too: no square seam.
+    assert!(near(v[101 * 480 + 110], green));
+}
+
 /// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
 /// as it is) the wallpaper until every frost row is in, then the frost;
 /// a new frost (from row 0) is read once it is whole.
