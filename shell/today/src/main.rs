@@ -3419,7 +3419,11 @@ mod image {
         // The window's backdrop (design-language.md version 3): a screen of
         // RGB565 in the 2700G's pool, painted when the screen up wants
         // another (an app opened, the look changed), and the one painted.
-        let window_pic = pc.and_then(|pc| gfx.picture_rgb565(pc).ok());
+        // Two screens where the pool has room: the second is the first
+        // lit by the glass streaks, for the glass in the window (the
+        // owner, 2026-12-05: "the glass planes should be universal").
+        let window_lit = pc.and_then(|pc| gfx.picture_rgb565_rows(pc, 1280).ok());
+        let window_pic = window_lit.or_else(|| pc.and_then(|pc| gfx.picture_rgb565(pc).ok()));
         let mut window_key: Option<rp_app::aurora::Backdrop> = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
@@ -6353,27 +6357,43 @@ mod image {
                         let t0 = rt::ticks();
                         let mut pair = [0u32; rp_app::aurora::W];
                         let mut ok = true;
+                        let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
                         rp_app::aurora::rows(backdrop, |y, row| {
-                            let at = (y & 1) * (rp_app::aurora::W / 2);
+                            let half = rp_app::aurora::W / 2;
+                            let at = (y & 1) * half;
                             for (w, p) in pair[at..].iter_mut().zip(row.chunks_exact(2)) {
                                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
                             }
                             if y & 1 == 1 {
                                 let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
                                 ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
+                                if window_lit.is_some() {
+                                    // The same two rows under the glass
+                                    // streaks, lit in place, into the
+                                    // picture's second screen.
+                                    let (a, b) = pair.split_at_mut(half);
+                                    rp_draw::frost::light_packed(y - 1, a);
+                                    rp_draw::frost::light_packed(y, b);
+                                    ok &= gfx.write_picture(pc, h, second + off, &pair).is_ok();
+                                }
                             }
                         });
                         ok &= gfx.floor_picture(pc, Some(h)).is_ok();
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
-                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us{}",
+                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us{}{}",
                             rp_app::aurora::Style::NAMES[backdrop.style as usize],
                             backdrop.tint,
                             backdrop.contrast,
                             if backdrop.light { "light" } else { "dark" },
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
-                            if ok { "" } else { " (a write was refused)" }
+                            if ok { "" } else { " (a write was refused)" },
+                            if window_lit.is_some() {
+                                ", with its copy lit for the glass"
+                            } else {
+                                ", no room for its copy lit for the glass (app glass has no streaks)"
+                            }
                         );
                     }
                     // Today left: its picture kept by the next draw (one

@@ -797,6 +797,10 @@ pub struct Mbx2dRenderer<R, M> {
     /// The window's backdrop picture (RGB565, laid out as the screen), and
     /// whether this frame's floor is it ([`Self::set_floor_picture`]).
     floor_pic: Option<usize>,
+    /// The backdrop picture holds a second screen under its first, itself
+    /// lit by the glass streaks ([`Self::set_floor_frost`]): what Aero
+    /// glass inside the window reads.
+    floor_frost: bool,
     floor_is_pic: bool,
     /// Counts [`Self::set_floor_picture`] calls: new pixels, maybe at the
     /// same place (R414: the 3D compose's backdrop copy follows it).
@@ -930,6 +934,7 @@ macro_rules! renderer_start {
             wall_box: ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0),
             floor: None,
             floor_pic: None,
+            floor_frost: false,
             floor_is_pic: false,
             floor_gen: 0,
             floor_box: None,
@@ -1088,6 +1093,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// (another app's backdrop painted into it); `None` gives it back.
     pub fn set_floor_picture(&mut self, at: Option<usize>) {
         self.floor_pic = at;
+        self.floor_frost = false;
         self.floor_gen = self.floor_gen.wrapping_add(1);
         // What was drawn over the old picture is stale.
         if let Some((r, _, _)) = self.floor {
@@ -1098,6 +1104,18 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if at.is_none() {
             self.floor_is_pic = false;
         }
+    }
+
+    /// The backdrop picture just set holds a second screen right under its
+    /// first (`STRIDE16 x H` bytes on): the same picture lit by the glass
+    /// streaks (`rp_draw::frost::light`). Aero glass inside the window
+    /// reads that one, as glass over the wallpaper reads the frost, so the
+    /// streaks are in every glass panel, an app's too (the owner,
+    /// 2026-12-05: "the glass planes should be universal"). Call after
+    /// each [`Self::set_floor_picture`]; without it glass in a window
+    /// reads the backdrop as it is.
+    pub fn set_floor_frost(&mut self, on: bool) {
+        self.floor_frost = on && self.floor_pic.is_some();
     }
 
     /// The wallpaper changed under `c`: its background made again there,
@@ -1509,6 +1527,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.wall_box = ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0);
         self.floor = None;
         self.floor_pic = None;
+        self.floor_frost = false;
         self.floor_is_pic = false;
         self.floor_gen = self.floor_gen.wrapping_add(1);
         self.floor_box = None;
@@ -1757,8 +1776,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 // The window's row inside it, the wallpaper around it
                 // (above, below, left, right: disjoint).
                 match self.floor_pic.filter(|_| self.floor_is_pic) {
-                    // The backdrop picture: a copy, as the wallpaper's.
-                    Some(at) => self.copy_as(wide(dst), narrow(at), inside),
+                    // The backdrop picture: a copy, as the wallpaper's
+                    // (under Aero glass its lit copy, as the frost).
+                    Some(at) => {
+                        let at = if frost && self.floor_frost {
+                            at + SCREEN_BYTES
+                        } else {
+                            at
+                        };
+                        self.copy_as(wide(dst), narrow(at), inside);
+                    }
                     None => {
                         let key = RowKey {
                             a,

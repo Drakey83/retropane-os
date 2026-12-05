@@ -163,8 +163,10 @@ pub(crate) fn window_backdrop(
     frame: &rp_draw::Frame,
     painted: &mut Option<rp_app::aurora::Backdrop>,
 ) {
-    /// Its place in the model's 16 MB (the pool's far end).
-    const AT: usize = 0xF0_0000;
+    /// Its place in the model's 16 MB (the pool's far end): two screens,
+    /// the second the first lit by the glass streaks, as the image paints
+    /// them.
+    const AT: usize = 0xE6_0000;
     if !frame.floor_picture() || shell.backdrop_key() == *painted {
         return;
     }
@@ -172,13 +174,18 @@ pub(crate) fn window_backdrop(
     if let Some(b) = *painted {
         let mut m = mem.borrow_mut();
         rp_app::aurora::rows(b, |y, row| {
-            for (x, p) in row.iter().enumerate() {
-                let i = AT + y * rp_mbx_render::STRIDE16 + x * 2;
-                m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+            let mut lit = *row;
+            rp_draw::frost::light(y, &mut lit);
+            for (at, row) in [(AT, row), (AT + rp_mbx_render::SCREEN_BYTES, &lit)] {
+                for (x, p) in row.iter().enumerate() {
+                    let i = at + y * rp_mbx_render::STRIDE16 + x * 2;
+                    m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+                }
             }
         });
         drop(m);
         gpu.set_floor_picture(Some(AT));
+        gpu.set_floor_frost(true);
     }
 }
 

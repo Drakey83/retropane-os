@@ -177,9 +177,111 @@ pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
     }
 }
 
+/// Row `y` of an RGB565 picture lit by Vista's streaks ([`STREAKS`]) as
+/// [`row`] lights the frost: toward white by the streak's share, dithered
+/// again where it is lit, left exactly as it is where no streak falls.
+/// For glass over something that is not the wallpaper (an app's window
+/// backdrop: the owner, 2026-12-05, "the glass planes should be universal
+/// ... universal means universal"): the same light, at the same place on
+/// the screen, under every glass panel.
+pub fn light(y: usize, px: &mut [u16]) {
+    let (base, b) = (y * 11 / 20, BAYER[y & 3]);
+    for (x, o) in px.iter_mut().enumerate().take(W) {
+        *o = lit(base + x, b[x & 3], *o);
+    }
+}
+
+/// [`light`] on a row packed two pixels a word (the low half first), in
+/// place: the image paints an app's backdrop a pair of rows at a time into
+/// the 2700G's memory and lights the same words for its second copy
+/// (nothing more on its stack).
+pub fn light_packed(y: usize, words: &mut [u32]) {
+    let (base, b) = (y * 11 / 20, BAYER[y & 3]);
+    for (i, w) in words.iter_mut().enumerate().take(W / 2) {
+        let x = 2 * i;
+        let lo = lit(base + x, b[x & 3], *w as u16);
+        let hi = lit(base + x + 1, b[(x + 1) & 3], (*w >> 16) as u16);
+        *w = u32::from(lo) | u32::from(hi) << 16;
+    }
+}
+
+/// A pixel under the streak at `at` (`x + y * 11 / 20`), `t` its dither
+/// threshold (0 ..= 15): each channel toward its full value by the
+/// streak's share. In the channel's own bits (three multiplies a pixel, no
+/// divide: the X51v paints 307,200 of these as an app opens; the first
+/// version widened to 24 bits and divided, 175 ms in the emulator's
+/// count).
+#[inline]
+fn lit(at: usize, t: u32, p: u16) -> u16 {
+    let k = u32::from(STREAKS[at.min(STREAKS.len() - 1)]);
+    if k == 0 {
+        return p;
+    }
+    let p = u32::from(p);
+    let (r, g, b) = (p >> 11, (p >> 5) & 0x3F, p & 0x1F);
+    // (max - c) * k / 255, rounded by the dither's threshold: k of 255 as
+    // k * 257 of 65,536, the threshold in sixteenths of a step.
+    let k = k * 257;
+    let d = t << 12 | 0x800;
+    let up = |c: u32, max: u32| c + (((max - c) * k + d) >> 16);
+    (up(r, 31) << 11 | up(g, 63) << 5 | up(b, 31)) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_row_is_lit_as_the_row_is() {
+        for y in [0, 1, 2, 3, 333, 639] {
+            let mut row = [0u16; W];
+            for (x, p) in row.iter_mut().enumerate() {
+                *p = (x * 131 + y * 17) as u16;
+            }
+            let mut words = [0u32; W / 2];
+            for (w, p) in words.iter_mut().zip(row.chunks_exact(2)) {
+                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+            }
+            light(y, &mut row);
+            light_packed(y, &mut words);
+            for (w, p) in words.iter().zip(row.chunks_exact(2)) {
+                assert_eq!(*w, u32::from(p[0]) | u32::from(p[1]) << 16, "row {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_finished_row_takes_the_same_light_as_the_frost() {
+        // The same streaks at the same place: a flat picture lit by
+        // `light` is the frost of that flat picture lit by `row`, within
+        // the two ditherings' one step.
+        let mut small = [0; WORDS];
+        make(&mut small, |_, _| 0x0020_3040);
+        let (mut plain, mut frost, mut lit) = ([0; W], [0; W], [0; W]);
+        let mut changed = 0;
+        for y in [0, 37, 300, 639] {
+            row(&small, y, false, &mut plain);
+            row(&small, y, true, &mut frost);
+            lit = plain;
+            light(y, &mut lit);
+            for x in 0..W {
+                let (a, b) = (rgb(frost[x]), rgb(lit[x]));
+                assert!(
+                    a.0.abs_diff(b.0) <= 9 && a.1.abs_diff(b.1) <= 5 && a.2.abs_diff(b.2) <= 9,
+                    "({x}, {y}): {a:?} against {b:?}"
+                );
+                // Never darker; untouched where no streak falls.
+                assert!(rgb(lit[x]).1 + 4 >= rgb(plain[x]).1);
+                if STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)] == 0 {
+                    assert_eq!(lit[x], plain[x]);
+                } else if lit[x] != plain[x] {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 400, "no light: {changed}");
+        let _ = lit;
+    }
 
     fn rgb(p: u16) -> (u32, u32, u32) {
         let p = u32::from(p);

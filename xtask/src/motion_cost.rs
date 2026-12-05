@@ -463,11 +463,15 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     shell.give_pics(crate::emu::preview_pics());
     let mut frame = Frame::new();
     let mut shown = None;
+    let mut window = None;
     let mut now = 1000u32;
     let mut shot = 0;
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>, file: &str| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
+        // The window's backdrop as the image paints it (and its copy lit
+        // for the glass).
+        crate::emu::window_backdrop(gpu, &mem, shell, &frame, &mut window);
         if shell.take_left_today() {
             gpu.keep_shown();
         }

@@ -334,15 +334,20 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let at = match h {
             Some(h) => {
                 let p = self.pic(c.0, h)?;
-                if !p.rgb565 || p.w != 480 || p.h != 640 {
+                // One screen, or two: the second the first lit by the
+                // glass streaks, read under Aero glass in the window
+                // (`Mbx2dRenderer::set_floor_frost`).
+                if !p.rgb565 || p.w != 480 || (p.h != 640 && p.h != 1280) {
                     return Err(Error::BadWindow);
                 }
-                Some((p.at as usize, h.slot))
+                Some((p.at as usize, h.slot, p.h == 1280))
             }
             None => None,
         };
-        self.layer.floor = at.map(|(_, slot)| slot);
-        self.two_d.set_floor_picture(at.map(|(a, _)| a));
+        self.layer.floor = at.map(|(_, slot, _)| slot);
+        self.two_d.set_floor_picture(at.map(|(a, _, _)| a));
+        self.two_d
+            .set_floor_frost(at.is_some_and(|(_, _, lit)| lit));
         Ok(())
     }
 

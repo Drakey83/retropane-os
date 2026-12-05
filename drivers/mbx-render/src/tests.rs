@@ -2412,6 +2412,62 @@ fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
     );
 }
 
+/// The glass streaks in every glass panel (the owner, 2026-12-05: "the
+/// glass planes should be universal ... universal means universal"): with
+/// a backdrop picture of two screens, Aero glass inside the window reads
+/// the second (the first lit by the streaks); the window's bare backdrop,
+/// and glass that is not Aero, read the first.
+#[test]
+fn aero_glass_in_an_app_window_reads_the_backdrops_lit_copy() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    // The backdrop: a screen of dark blue, and under it a screen of red
+    // (standing for its lit copy: unmistakable).
+    let at = rp_vram_map::POOL.at as usize;
+    let (plain, lit) = (0x0010u16, 0xF800u16);
+    {
+        let mut m = mem.borrow_mut();
+        for (k, px) in [plain, lit].into_iter().enumerate() {
+            for i in 0..usize::from(W) * usize::from(H) {
+                let o = at + k * crate::SCREEN_BYTES + i * 2;
+                m[o..o + 2].copy_from_slice(&px.to_le_bytes());
+            }
+        }
+    }
+    let draw = |r: &mut Mbx2dRenderer<Bus, Mem>, art: &'static PanelArt| {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF00_0000, 0xFF00_0000)));
+        f.set_floor_picture(true);
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 200, 300, 300),
+            art,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+    };
+    let near = |a: u32, b: u16| {
+        let b = model::widen(b);
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 8)
+    };
+    let (body, bare) = (350 * 480 + 250, 50 * 480 + 250);
+    // One screen only: glass reads the backdrop as it is (as before).
+    r.set_floor_picture(Some(at));
+    draw(&mut r, &FROSTED);
+    let v = shown(&mut r, &mem);
+    assert!(near(v[body], plain) && near(v[bare], plain));
+    // Two: Aero glass reads the lit copy, the bare backdrop the plain one.
+    r.set_floor_picture(Some(at));
+    r.set_floor_frost(true);
+    draw(&mut r, &FROSTED);
+    let v = shown(&mut r, &mem);
+    assert!(near(v[body], lit), "under Aero glass: {:08X}", v[body]);
+    assert!(near(v[bare], plain), "the bare backdrop: {:08X}", v[bare]);
+}
+
 /// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
 /// as it is) the wallpaper until every frost row is in, then the frost;
 /// a new frost (from row 0) is read once it is whole.
