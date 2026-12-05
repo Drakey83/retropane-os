@@ -536,12 +536,21 @@ would overturn it; nothing better was found in this pass.
    screen sinks back and dims, the app comes forward), the same from
    anywhere. Section A holds how it is built.
 1b. **Calendar's Month to Week and back** (the owner, 2026-12-05: "not a
-   huge fan of the animation"): four looks drawn beside today's in
-   `docs/design/mockups/app-opening/calendar-month-week.jpg` (and two
-   moving pictures): (1) Depth, as the app opening; (2) a plain fade;
-   (3) Fold, the chosen week's row glides up to become the week's
-   header; (4) Slide, as pages under the tabs. Recommended: 1, so going
-   a level in or out is one motion everywhere (section C). R514.
+   huge fan of the animation"; then, of four place-free looks: "none of
+   thoes animation make sense ... these should be location based
+   transition animations"). **His rule, recorded:** opening an app is one
+   motion from anywhere; moving between levels of the same content
+   (a month and one of its weeks) starts and ends at that content's own
+   place. The place-free drawings are removed. Three location-based
+   looks drawn beside today's in
+   `docs/design/mockups/app-opening/calendar-week-place.jpg` (and two
+   moving pictures): (A) Part, the month opens at that week: the rows
+   above slide up, the rows below slide down, the week's row rises to
+   become the week's header; (B) Stretch, the week's row stretches to
+   fill the page and turns into the week; (C) Grow, the week grows out
+   of its whole row (today's idea without its wait, on the spring).
+   Recommended: A (nothing is scaled, so every frame is sharp, and it is
+   plane and copy work the 2D engine does cheaply). R514.
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).
