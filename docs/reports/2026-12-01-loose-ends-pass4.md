@@ -279,3 +279,18 @@ pixels wrong, varying by machine). It fails the same here on emulators
 rp-v0.34.0 and rp-v0.35.3, so the cause is in the code since de678cd5
 (main's last green run, 2026-11-14): being found by bisection. Run
 47563538390 on cc36f4b8 was queued when this was written.
+
+**Merge record, 2026-12-05 (third push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from cc36f4b8 to 35cbfa52 (the second
+push's merge record 876d20d0 and the emulator screenshot fix 35cbfa52), a
+fast-forward, never forced; pull request 18 to `main` follows it; `main`
+untouched (de678cd5). The bisection (de678cd5 good, cc36f4b8 bad) named
+6f860f12 (O4c-6a), whose non-blocking monitor drain took away the 300 ms
+the screendump used to wait: `boot_hello`'s one screenshot caught the
+screen before the emulated display's refresh. Every Boot screenshot now
+retries until its check passes (`screen_until`); `boot_hello` and
+`boot_probe` pass here alone. `cargo xtask ci` (this PC, Windows) passed
+clean on exactly 35cbfa52; checked with `git ls-remote origin` after the
+push. GitHub's run 47563538390 on cc36f4b8 failed only in "boot in x51v
+emulator" (every other job green); run 47573088232 on 35cbfa52 was in
+progress when this was written.
