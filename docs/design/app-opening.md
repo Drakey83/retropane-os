@@ -30,3 +30,23 @@ card log, `cargo xtask cardlog`, when the PC's copy is missing), then his
 video split into frames (`ffmpeg`, a contact sheet, the bad frames at full
 size, offsets measured in screen pixels), the two matched by time; the
 cause named with its evidence before any fix.
+
+## An app's entrance out of Today (rule 0, 2026-12-05)
+
+The owner, 2026-12-05: "I don't really dig the entry app animation ... rule
+0 that". It was a mask: the app's window revealed through a square that
+grew out of the touch on a 0.8 s smoothstep, the app itself never moving.
+
+| | What it does |
+|---|---|
+| iOS (WWDC23 10158) | The app's picture zooms out of the touched icon on a spring (about 0.4-0.6 s, a small bounce), interruptible |
+| Android 12+ | The icon grows into a splash screen, dismissed at the app's first frame (at or under 1 s) |
+| Windows (Fluent motion) | Entrances 167-333 ms, `cubic-bezier(0, 0, 0, 1)`, scale and fade |
+| Ours | The app's **whole window scaled into** a card that starts in the window's own shape (480 x 604) round the touch and grows to the window on the carousel's critically damped spring (`x = 1 - (1 + wt)e^-wt`, normalised to reach the window on its last step), 300 ms; 200 ms from another app (the right edge's strip, unchanged); a menu's sheet starts as the sheet |
+
+Why ours: the picture is the real app at every step (iOS's zoom, not a
+mask), no overshoot on a 640-line LCD that ghosts a bounce, Fluent's
+speed, the same spring as the carousel so every motion in the shell has
+one feel; the 2D engine scales the captured window (`LayerOp::Show`'s
+`from` the whole window), so it costs the CPU nothing a pixel. A page
+swooped into from the carousel opens in place: the swoop is its entrance.
