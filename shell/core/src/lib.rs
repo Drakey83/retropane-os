@@ -1077,6 +1077,11 @@ pub struct Shell {
     /// The renderer keeps two layers (`rp_draw::LayerOp`): an app opens on
     /// them, else at once.
     layers: bool,
+    /// An app opens in depth ([`rp_draw::depth`], the owner's pick of
+    /// 2026-12-05: one motion, the same from the Start menu, a button, an
+    /// icon or a card); off, its window grows from what was touched as
+    /// before (R395).
+    depth: bool,
     /// The Start menu's sheet an app was picked from (what its window
     /// opens out of), and whether an app was left with no frame drawn
     /// since (it is still on the screen): another opened now comes over
@@ -1420,6 +1425,7 @@ macro_rules! shell_start {
             prog_open: None,
             prog_step: None,
             layers: false,
+            depth: true,
             tap: None,
             prog_fresh: false,
             open_from: None,
@@ -1606,6 +1612,13 @@ impl Shell {
     /// opens at once.
     pub fn use_layers(&mut self, on: bool) {
         self.layers = on;
+    }
+
+    /// Whether an app opens in depth (the default) or as a window growing
+    /// from what was touched (R395's look, kept for a renderer or a fault
+    /// that needs it).
+    pub fn open_in_depth(&mut self, on: bool) {
+        self.depth = on;
     }
 
     /// An app's window is opening (its capture, its steps or its landing
@@ -3378,7 +3391,12 @@ impl Shell {
             // over the screen as it was (layer A) to the whole window, then
             // B lands ([`OpenStep`]). (Over another app in half the time:
             // a switch, not an entrance.)
-            let ms = if from_app {
+            // In depth: the motion's own length, and a frame more for its
+            // last alpha to be on the glass before it lands (the motion's
+            // clock is the renderer's, started at its first flip).
+            let ms = if self.depth {
+                rp_draw::depth::MS + 34
+            } else if from_app {
                 weather_app::ANIM_MS / 2
             } else {
                 weather_app::ANIM_MS
@@ -4721,6 +4739,22 @@ impl Shell {
                     part,
                     of: CAPTURE_PARTS,
                 }),
+                OpenStep::Show if self.depth => {
+                    // Its place by the shell's clock (the frame's key: each
+                    // step is a new frame; the renderer keeps its own
+                    // clock for what it shows).
+                    let us = self.prog_open.map_or(u32::MAX, |(start, _, _)| {
+                        if self.prog_fresh {
+                            0
+                        } else {
+                            self.now.wrapping_sub(start).saturating_mul(1000)
+                        }
+                    });
+                    Some(rp_draw::LayerOp::Depth {
+                        p: rp_draw::depth::progress(us),
+                        back: false,
+                    })
+                }
                 OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
                     card,
                     from: card,

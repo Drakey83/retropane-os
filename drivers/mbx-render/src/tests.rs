@@ -2465,3 +2465,189 @@ fn aero_glass_reads_the_frost_once_it_is_whole() {
     }
     assert_eq!(at(&shown(&mut r, &mem)), model::widen(0x001F) & 0xFF_FFFF);
 }
+
+/// The screen as the display mixes it (the reference the emulator matches:
+/// `rp_drv_mbx_display::scanout`), RGB888 a pixel.
+fn mixed(r: &mut Mbx2dRenderer<Bus, Mem>, mem: &model::Shared) -> Vec<[u8; 3]> {
+    let mut out = vec![0u8; usize::from(W) * usize::from(H) * 3];
+    let regs = &r.parts().0.regs;
+    rp_drv_mbx_display::scanout::compose(|o| regs.reg(o), &mem.borrow(), &mut out);
+    out.as_chunks::<3>().0.to_vec()
+}
+
+/// An app opening in depth (`LayerOp::Depth`, the owner's pick of
+/// 2026-12-05): from its first frame the display mixes the two layers (the
+/// leaving one on the video plane over black, the arriving one on the
+/// graphics plane over it); nothing changes on the glass as it starts, the
+/// mix on the way is the two layers at their size steps and alphas, and it
+/// ends on the arriving layer with the planes as they always are. Closing
+/// runs it backwards; left mid-way, or with the video plane taken, the
+/// screen is simply right.
+#[test]
+fn an_opening_in_depth_mixes_the_two_layers_on_the_planes() {
+    use rp_draw::{LayerOp, depth};
+    use rp_drv_mbx_display::layers::reg as lreg;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(k, None));
+        assert!(r.poll());
+        mixed(&mut r, &mem)
+    };
+    let (home, app) = (plain(1), plain(2));
+    let solo = |r: &mut Mbx2dRenderer<Bus, Mem>| {
+        let regs = &r.parts().0.regs;
+        let g = regs.reg(rp_drv_mbx_display::reg::GSCADR);
+        (
+            g & (3 << 27 | 3 << 24),
+            regs.reg(lreg::VSCADR) >> 31,
+            regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24,
+        )
+    };
+    let captured = || {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(1, None));
+        assert!(r.poll());
+        for part in 0..2 {
+            r.draw(&frame(2, Some(LayerOp::Capture { part, of: 2 })));
+            assert!(r.poll());
+        }
+        assert_eq!(mixed(&mut r, &mem), home);
+        (r, mem)
+    };
+    let later = |ms: u32| NOW.with(|n| n.set(n.get().wrapping_add(ms)));
+    let at = |pic: &[[u8; 3]], x: u32, y: u32| pic[(y * u32::from(W) + x) as usize];
+    for back in [false, true] {
+        let (mut r, mem) = captured();
+        // Opening: A (home) leaves, B (the app) arrives. Closing: B rises
+        // under A leaving, so it starts on A whole as well.
+        let (far, near) = if back { (&app, &home) } else { (&home, &app) };
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+        assert!(r.poll());
+        r.flip();
+        assert!(r.depth_shown());
+        if !back {
+            assert_eq!(mixed(&mut r, &mem), home, "nothing changes as it starts");
+        }
+        let mut seen_steps = std::collections::BTreeSet::new();
+        for _ in 0..12 {
+            later(18);
+            r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+            assert!(r.poll());
+            r.flip();
+            let regs = &r.parts().0.regs;
+            let a = regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24;
+            let d = regs.reg(lreg::VBBASE) >> 24;
+            // The alphas are one place of the motion's.
+            let q = a as u8;
+            assert_eq!(d, u32::from(depth::dim(q)), "the dimming with the fade");
+            // The mix is the two layers at the size steps drawn (a frame
+            // ahead of the alphas' place at most), every pixel.
+            let dp = r.depth.expect("under way");
+            let (fs, ns) = (
+                u32::from(dp.far.unwrap()),
+                u32::from(dp.near[r.front].unwrap()),
+            );
+            let (sunk, crop) = (
+                Rect::new(
+                    (W - (u32::from(W) * 32 / fs) as u16) / 2,
+                    (H - (u32::from(H) * 32 / fs) as u16) / 2,
+                    (u32::from(W) * 32 / fs) as u16,
+                    (u32::from(H) * 32 / fs) as u16,
+                ),
+                (
+                    (W - (u32::from(W) * ns / 32) as u16) / 2,
+                    (H - (u32::from(H) * ns / 32) as u16) / 2,
+                ),
+            );
+            let got = mixed(&mut r, &mem);
+            for y in 0..u32::from(H) {
+                for x in 0..u32::from(W) {
+                    let n = at(
+                        near,
+                        u32::from(crop.0) + ((x * ns) >> 5),
+                        u32::from(crop.1) + ((y * ns) >> 5),
+                    );
+                    let f = if sunk.contains_point(x as u16, y as u16) {
+                        at(
+                            far,
+                            ((x - u32::from(sunk.x)) * fs) >> 5,
+                            ((y - u32::from(sunk.y)) * fs) >> 5,
+                        )
+                    } else {
+                        [0; 3]
+                    };
+                    for ch in 0..3 {
+                        let v = (u32::from(f[ch]) * d + 127) / 255;
+                        let want = (u32::from(n[ch]) * a + v * (255 - a) + 127) / 255;
+                        assert_eq!(
+                            u32::from(at(&got, x, y)[ch]),
+                            want,
+                            "({x}, {y}) at alpha {a}, dim {d}, steps {fs} {ns}, closing {back}"
+                        );
+                    }
+                }
+            }
+            seen_steps.insert((fs, ns));
+        }
+        assert!(seen_steps.len() >= 3, "the sizes stepped: {seen_steps:?}");
+        // Past its length: the arriving layer whole and opaque; landed,
+        // the planes are the graphics plane alone and the picture B.
+        later(300);
+        assert!(r.depth_tick());
+        let end = mixed(&mut r, &mem);
+        r.draw(&frame(2, Some(LayerOp::Land)));
+        assert!(r.poll());
+        r.flip();
+        assert_eq!(solo(&mut r), (0, 0, 0xFF), "the planes as they always are");
+        assert!(!r.depth_shown());
+        assert_eq!(mixed(&mut r, &mem), app, "landed on layer B");
+        if !back {
+            assert_eq!(end, app, "nothing pops as it lands");
+        }
+    }
+    // Left mid-way by an ordinary frame: the planes put back, the screen
+    // drawn whole, right.
+    let (mut r, mem) = captured();
+    for _ in 0..3 {
+        later(30);
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+        assert!(r.poll());
+        r.flip();
+    }
+    assert!(r.depth_shown());
+    r.draw(&frame(2, None));
+    assert_eq!(solo(&mut r), (0, 0, 0xFF), "put back before it draws");
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(mixed(&mut r, &mem), app);
+    // The video plane taken (the page layer, the look's fade): the frame
+    // lands at once, the planes untouched.
+    let (mut r, mem) = captured();
+    r.allow_depth(false);
+    r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(solo(&mut r), (0, 0, 0xFF));
+    assert_eq!(mixed(&mut r, &mem), app);
+}

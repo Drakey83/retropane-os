@@ -1,5 +1,10 @@
 # Opening an app from a card: the rules (proven 2026-11-01)
 
+> **2026-12-05:** every app but Weather now opens by one place-free
+> motion, Depth (the owner's pick "4"; `rp_draw::depth`; the report
+> `docs/research/rule0-deep-dive-2026-12.md`, section A, "Built"). This
+> page is Weather's Reveal, unchanged until he rules on it (ROADMAP O11e).
+
 The Weather app opens from the Today card by Reveal: the app grows out of
 the card in a video-plane window, then rests as the app. Since R470 (the
 owner on the X51v 2026-12-03) in one motion on the app's own planes from

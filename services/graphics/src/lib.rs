@@ -728,9 +728,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let window = if px > COPY_MAX_PX {
             self.starts.flips_large += 1;
             None
-        } else if self.fade_wants_flip() {
+        } else if self.fade_wants_flip() || self.two_d.depth_busy() {
             // The fade's frame: the old picture stays whole under the video
-            // plane, so the new one is flipped, never copied into it.
+            // plane, so the new one is flipped, never copied into it. An
+            // opening in depth's frames and its landing: the planes change
+            // with the flip.
             None
         } else if at == self.two_d.front() {
             // Drawn into the picture shown (never, as the 2D renderer draws
@@ -1615,6 +1617,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if seed && !self.two_d.seed() {
             self.two_d.invalidate_all();
         }
+        // An app opening in depth needs the video plane: free unless the
+        // page layer, a scene or the look's fade has it (then its frames
+        // land at once).
+        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        self.two_d.allow_depth(free);
         self.two_d.draw(frame);
         // A commit held by a drop (E6): this frame is its 2D part, its
         // layer flipped with it (no scene: one waits for the layer).

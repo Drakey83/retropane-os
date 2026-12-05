@@ -247,6 +247,75 @@ swoop.
 The main session is repairing today's opening in the kit; this is the
 design to replace it, not a patch on it (R503).
 
+### Built (2026-12-05), by a different recipe: the table above is withdrawn
+
+The owner: "i thought you already made that". It was designed, not
+coded; it is built now (`rp_draw::depth`, `LayerOp::Depth`), for opening.
+
+**Why the table above could not be built as written.** Its second row
+sized the app with the video plane's scaler. `docs/hw/2700g.md` (run
+GC2CD, 2026-10-28) already says that scaler gets RGB pictures wrong on
+the X51v ("the horizontal scaler doesn't scale RGB right in any setting
+tried"; a 480-wide RGB picture through the vertical scaler fails too),
+and the emulator does not model it. The row quoted ADR-0034's hope, not
+that run: my mistake, caught reading the hardware page before coding.
+Its third row (a 3D scene under a live video plane) broke ADR-0034 rule
+4 as well: a plane reading outside the safe region only while the 3D
+core is idle.
+
+**Rule 0 again, on parts that are proven or modelled.** *Theirs:* as
+above, two blended full-screen layers a frame on a GPU. *Ours:*
+
+| Part of the look | Done by | Cost | Proven on the X51v? |
+|---|---|---|---|
+| The app fading in | the graphics plane (the app) at one global alpha over the video plane, written each blanking | a register write a refresh, 60 a second | the mixing model yes (`scanout::compose`, the emulator matches it); **the graphics plane at a part alpha over a video plane: not yet run** |
+| The home screen dimming | the video plane (the home screen's picture) at one global alpha over a black background colour | the same write | **a bottom plane's alpha over `BGCOLOR`: not yet run** |
+| Both sizes | the 2D engine's scale word, a scaled copy when a size changes | 17.6-19.2 ms a change, four changes a motion, never two in a frame | the scale word yes (`rp-mbx-blend` B9) |
+| The app's picture | drawn once into the second layer, as before (`LayerOp::Capture`) | 15-25 ms a quarter | yes (R395) |
+
+**The honest limit: the sizes move in three places, not smoothly.** The
+scale word has five fraction bits, so near full size it makes only 97.0%
+and 94.1% (smaller) and 103.2% and 106.7% (larger). The home screen goes
+100, 97, 94%; the app 106.7, 103.2, 100%. The fade and the dimming are
+smooth (every refresh). Each size change sits where it shows least (the
+app reaches its own size while still half clear; the home screen its
+smallest once two thirds covered and dimmed). Whether three places read
+as "sinking back" is for his eye on the X51v; the recorded way to smooth
+it is a bilinear quad on the 3D core for one of the two screens, which
+needs the 3D core and the plane to share a refresh (ADR-0034 rule 4
+would have to be amended on a run).
+
+**Priced** (`cargo xtask motion-cost`, 2026-12-05, Calendar out of
+Today): the app's picture 24.1, 24.6, 15.0, 19.6 ms (as before); then
+the motion's frames 28.8, 19.2, 18.4, 9.6, 17.6 ms and thirteen that
+queue nothing (alphas only); the landing 9.6 ms. Worst 28.8 ms, inside
+the 33 ms rule. The first build priced 42.0 ms on one frame (both sizes
+changing together, and the far picture zeroed whole): fixed by putting
+the four size changes at four places of the way, clearing only the
+border, and flipping pictures only when the app's own size changes.
+
+**As built, on the PC's model of the display:**
+`docs/design/mockups/app-opening/depth-built.jpg` (twelve frames in
+order) and `depth-built-slow.gif` (slowed about four times).
+
+**In the emulator** (`cargo xtask emu-apps`, 2026-12-05, the image
+itself): nine openings, each "in depth on the planes: yes" in the run's
+`open:` lines (new), landed 323-354 ms after the tap with the picture's
+four frames among them, engine stalls 0, every app's first screen
+exact. Emulator times are not the X51v's. The run ends red on its stack
+check for a reason that is not this (R517).
+
+**Not built yet:** closing (the same backwards: the renderer and its
+test do both directions, the shell asks only for opening); Weather's
+Reveal, which keeps its own motion until he rules; the old window look
+stays behind a switch (`Shell::open_in_depth(false)`) until the X51v
+has shown this one.
+
+**Not proven on the X51v (nothing "works" until it is):** the two plane
+alphas above; the look of the three size steps; whether rewriting the
+home screen's picture while it is shown tears for a refresh (quality
+audit C109); the times.
+
 ## B. The app's full-screen background
 
 ### "Pixelated": the cause, proven
@@ -532,7 +601,7 @@ would overturn it; nothing better was found in this pass.
 
 ## Questions for the owner (look and feel are his)
 
-1. **The app opening's look:** answered 2026-12-05: "4", Depth (the home
+1. **The app opening's look:** answered 2026-12-05: "4", Depth; built the same day for opening, see "Built (2026-12-05)" in section A (the home
    screen sinks back and dims, the app comes forward), the same from
    anywhere. Section A holds how it is built.
 1b. **Calendar's Month to Week and back** (R514; the owner, 2026-12-05,

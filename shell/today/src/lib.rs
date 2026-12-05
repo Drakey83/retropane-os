@@ -1262,6 +1262,9 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                 if let rp_draw::LayerOp::Capture { part, of } = op {
                     mix(u32::from(part) | u32::from(of) << 8);
                 }
+                if let rp_draw::LayerOp::Depth { p, back } = op {
+                    mix(0x4400 | u32::from(p) | u32::from(back) << 16);
+                }
                 if let rp_draw::LayerOp::Show {
                     card,
                     from,

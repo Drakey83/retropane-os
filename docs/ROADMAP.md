@@ -375,28 +375,29 @@ kit.
 - [ ] O10. **Every app keeps all its WM counterpart's data** (the owner, 2026-12-04, through ActiveSync and later LegacySync): [design/wm-compat.md](design/wm-compat.md) W1-W5, the store's missing fields first (R492)
 - [ ] O11. **The app opening rebuilt: Depth** (the owner's pick "4", 2026-12-05; the same from the
   Start menu, a button, an icon or a card; R503;
-  [research/rule0-deep-dive-2026-12.md](research/rule0-deep-dive-2026-12.md) section A, "The
-  owner's pick"). Steps, each checked on the PC before the next, the X51v at the first kit:
-  - [ ] O11a. `services/graphics`: `depth.rs` beside `fade.rs`: the app's frame drawn into the back
-    picture and held (the fade's own frame path, the flip kept back), the video plane on that
-    picture at alpha 0 with the scaler showing its middle 94.3% (`VideoPlane::scale_to`,
-    `SCALER_FILTER` written once), then each blanking one alpha and one scale (rule 4: lines
-    640-642), on `rp-ring`'s spring over 250 ms; at the end the flip and the plane off. Host
-    tests as the fade's (every write in the blanking, alpha only rising, the scale only falling
-    to 1:1, a frame in flight ends it whole).
-  - [ ] O11b. The home screen sinking: the shown screen's picture as a row texture
-    (`picture_texture`, `copy_rows_into` from `Shot::Shown`), one quad in a whole-screen scene,
-    100% to 94%, its tint to 50%, on black; started on the tap, before the app's frame is whole.
-    First to settle on the PC: a scene's copies into the shown screen under a live video plane
-    (the fade refuses a scene today because it shows the back picture; this plane does too).
-  - [ ] O11c. `shell/core`: `OpenStep` and `prog_window` give way to one timeline (no window, no
-    `from` rectangle); every way in uses it (Start menu rows, softkeys, buttons, icons, cards,
-    Weather's Reveal last, with its eight rules in `design/app-opening.md` kept or retired one
-    by one with their proof); Back and Home turn it round mid-flight; closing is it backwards.
-  - [ ] O11d. `rp-today`'s loop, the emulator's model (`xtask/src/emu/today.rs`), `motion-cost`
-    pricing each frame, the size budgets (the image has about 29 KB of its area left).
-  - [ ] O11e. On the X51v: 60 fps in the log's opening lines, the 106% enlargement's picture on
-    text, the scene under the plane; then Calendar's Month and Week on the same parts (R514).
+  [research/rule0-deep-dive-2026-12.md](research/rule0-deep-dive-2026-12.md) section A, "Built
+  (2026-12-05)": the first steps here named the video plane's scaler and a 3D scene under the
+  plane; the scaler gets RGB wrong on the X51v and ADR-0034 rule 4 bars the scene, so the steps
+  are these).
+  - [x] O11a. `rp_draw::depth` (the motion's numbers: 250 ms, the spring, the alphas, the size
+    steps) and `LayerOp::Depth`; `rp-mbx-render`: the leaving screen on the video plane over
+    black, the arriving one on the graphics plane, sizes by the 2D engine's scale word, alphas
+    each blanking; every pixel of the mix checked both directions (built 2026-12-05).
+  - [x] O11b. `services/graphics`: the opening's frames flipped (never copied into the shown
+    screen), `depth_poll` writing the alphas in the blanking between frames, given up at once
+    where the video plane is taken (the page layer, a scene, the look's fade) (built 2026-12-05).
+  - [x] O11c. `shell/core`: an app opening asks for Depth from anywhere (`open_in_depth`, the
+    window look kept behind it); `rp-today`'s loop polls it; `motion-cost` prices it by the
+    renderer's clock and keeps the mixed frames (worst 28.8 ms) (built 2026-12-05).
+  - [ ] O11d. Closing: the same backwards (the renderer does it; the shell's closing path asks
+    for it: the app copied to layer A, the kept Today picture as the far screen).
+  - [ ] O11e. Weather's Reveal: his ruling whether it joins this motion; its eight rules in
+    `design/app-opening.md` kept or retired one by one with their proof.
+  - [ ] O11f. On the X51v, at the first kit: the graphics plane at a part alpha over the video
+    plane, the video plane's alpha over the background colour, the three size steps for his
+    eye, a tear at a size change (C109), the times; then the switch and the window look go.
+  - [ ] O11g. The look-check's eyes (`layers::shown_parts_at`) read a video plane under the
+    graphics plane (R516).
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 

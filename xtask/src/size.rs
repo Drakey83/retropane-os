@@ -927,10 +927,12 @@ pub const BUDGETS: &[Budget] = &[
     // in its quad path; 206,304 B measured. 203 KiB the same day (test
     // image): the damage list folding to the one rectangle round it once
     // its pieces add up to more (`rp_draw::add_damage`, R514); 207,212 B
-    // measured.
+    // measured. 209 KiB the same day (test image): the 2D renderer's
+    // opening in depth (`LayerOp::Depth`, R503: its two scaled copies, the
+    // border's fills and the planes' switch); 213,036 B measured.
     Budget {
         image: "rp-scene",
-        max_load: 203 * 1024,
+        max_load: 209 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

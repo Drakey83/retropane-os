@@ -3392,6 +3392,9 @@ mod image {
         // began (ms), its frames and the worst wait for the frame before
         // it (the engine's time; a slow frame's CPU has its own line).
         let mut app_open: Option<(u64, u32, u32)> = None;
+        // Whether the opening under way was seen on the display's planes
+        // (in depth: R503), for its log line.
+        let mut open_planes = false;
         // When the worst frame was drawn and on what (R171: the budget's
         // failures name their frame).
         let mut draw_worst_at = (0u64, rp_shell::Screen::Today, 0u8, false);
@@ -6515,13 +6518,18 @@ mod image {
                     {
                         let _ = writeln!(
                             RunLog,
-                            "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us",
+                            "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
                             if landed {
                                 "landed"
                             } else {
                                 "ended early, drawn whole"
                             },
-                            now_ms - t0
+                            now_ms - t0,
+                            if core::mem::take(&mut open_planes) {
+                                "yes"
+                            } else {
+                                "no"
+                            }
                         );
                     }
                 }
@@ -6698,7 +6706,11 @@ mod image {
 
             // The look's fade: its next alpha, in the blanking (woken each
             // millisecond meanwhile, its last 2.2 ms waited on the CPU).
-            let fading = gfx.fade_poll(&mut gclock).is_some();
+            // An app opening in depth: its fade and dimming, each
+            // refresh, between its frames (rp_draw::depth).
+            let in_depth = gfx.depth_poll(&mut gclock).is_some();
+            open_planes |= in_depth;
+            let fading = gfx.fade_poll(&mut gclock).is_some() | in_depth;
             // Sleep until the next reason to wake.
             // Never a loop without a pause (2026-10-13: sampling back to
             // back while the pen-detect line read "down" hung touch on the

@@ -3464,6 +3464,32 @@ impl Rig {
         rp_drv_mbx_display::layers::shown_at(regs, load, vram, x, y).expect("the glass read")
     }
 
+    /// The glass at (`x`, `y`) by the display's whole mixing model
+    /// (`rp_drv_mbx_display::scanout`: any plane order, the background
+    /// colour under them), 0xRRGGBB. [`Self::glass`] reads a video plane
+    /// only over the graphics plane.
+    fn mixed(&mut self, x: usize, y: usize) -> u32 {
+        let mut out = std::vec![0u8; 480 * 640 * 3];
+        let mem = self.mem.clone();
+        let regs = std::cell::RefCell::new(&mut self.g.two_d().parts().0.regs);
+        rp_drv_mbx_display::scanout::compose(
+            // (The rig never starts the panel's sync, which the model
+            // takes for a dark screen.)
+            |o| {
+                let v = regs.borrow_mut().read32(o);
+                if o == rp_drv_mbx_display::reg::DSCTRL {
+                    v | 1 << 31
+                } else {
+                    v
+                }
+            },
+            &mem.borrow(),
+            &mut out,
+        );
+        let p = &out[(y * 480 + x) * 3..][..3];
+        u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])
+    }
+
     /// The video plane's stream bit and global alpha.
     fn video(&mut self) -> (bool, u32) {
         let regs = &mut self.g.two_d().parts().0.regs;
@@ -3557,6 +3583,95 @@ fn a_frame_during_the_fade_ends_it_before_drawing_into_the_old_picture() {
     assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
     assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
     assert_eq!(r.g.fade_poll(&mut r.clock), None);
+}
+
+/// A whole-screen frame of one colour with a layers step.
+fn layered(c: u32, op: rp_draw::LayerOp) -> Frame {
+    let mut f = fill(Rect::new(0, 0, 480, 640), c);
+    f.push(Cmd::Layers { op });
+    f
+}
+
+#[test]
+fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
+    // R503 (the owner's pick "4", 2026-12-05): the leaving screen on the
+    // video plane, the arriving one on the graphics plane over it; their
+    // alphas written once a refresh in the blanking, between the frames;
+    // the landing back to one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "captured, not shown");
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+    assert_eq!(r.frame(&depth), Step::Shown);
+    assert!(r.video().0, "the leaving screen is on the video plane");
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Busy));
+    let galpha = |r: &mut Rig| {
+        r.g.two_d()
+            .parts()
+            .0
+            .regs
+            .read32(rp_drv_mbx_display::reg::GBBASE)
+            >> 24
+    };
+    let (mut last, mut writes) = (galpha(&mut r), 0);
+    for _ in 0..40 {
+        NOW.with(|n| n.set(n.get().wrapping_add(16)));
+        let t = r.g.depth_poll(&mut r.clock).expect("an opening is shown");
+        let a = galpha(&mut r);
+        if a != last {
+            let line = r.g.scan_line();
+            assert!(
+                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                "alpha {a} written at line {line}"
+            );
+            assert!(a > last, "{a} after {last}");
+            // Blue's red 0 under white's 255: the glass's red follows the
+            // arriving screen's alpha (through the panel's gamma table).
+            let red = r.mixed(240, 320) >> 16;
+            assert!(red.abs_diff(a) <= 2 + a / 24, "red {red} at alpha {a}");
+            (last, writes) = (a, writes + 1);
+        }
+        assert!(t.wrapping_sub(r.clock.0.get()) as i32 >= 0);
+        r.clock.set(t);
+    }
+    assert!(writes >= 8, "{writes} alphas in the motion");
+    assert_eq!(last, 255, "the arriving screen ends opaque");
+    // The landing: one plane again, the app whole.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    assert!(!r.video().0);
+    assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    assert!(r.g.fade_begin().is_ok(), "the video plane is free again");
+}
+
+#[test]
+fn an_opening_in_depth_gives_way_where_the_video_plane_is_taken() {
+    // A scene's frames copy into the shown screen (and the page layer
+    // owns the video plane): there the opening shows the arriving screen
+    // at once, on the one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    let (_c, _tex) = scene(&mut r);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let _ = r.frame(&layered(WHITE, LayerOp::Depth { p: 0, back: false }));
+    assert_eq!(
+        r.g.depth_poll(&mut r.clock),
+        None,
+        "no opening on the planes"
+    );
+    assert!(!r.video().0);
+    let _ = r.frame(&layered(WHITE, LayerOp::Land));
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
 }
 
 #[test]

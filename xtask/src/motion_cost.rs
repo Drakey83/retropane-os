@@ -436,12 +436,15 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
 /// window growing (or coming over from the right edge) priced as drawn,
 /// planes on as on the device. The worst frame priced.
 fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
+    // The renderer's clock, ms: the opening in depth's place is by it
+    // (`rp_draw::depth`), so it runs with the shell's here.
+    static CLOCK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
         Bus::new(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
-        || 0,
+        || CLOCK.load(std::sync::atomic::Ordering::Relaxed),
         1,
     );
     gpu.set_pics(crate::emu::preview_pics());
@@ -463,11 +466,28 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         shell.frame(&mut frame);
         gpu.draw(&frame);
         while !gpu.poll() {}
-        let _ = file;
+        // The glass as the display mixes its planes (the opening in
+        // depth is two of them: `rp_drv_mbx_display::scanout`, the model
+        // the emulator matches), kept: the frames the owner is shown.
+        let _ = gpu.depth_tick();
+        let mut rgb = vec![0u8; 480 * 640 * 3];
+        {
+            let regs = &gpu.parts().0.regs;
+            // (This rig never starts the panel's sync, which the model
+            // takes for a dark screen.)
+            let read = |o| {
+                let on = u32::from(o == rp_drv_mbx_display::reg::DSCTRL) << 31;
+                regs.reg(o) | on
+            };
+            rp_drv_mbx_display::scanout::compose(read, &mem.borrow(), &mut rgb);
+        }
+        let _ = std::fs::write(
+            out.join(format!("{file}-{shot:02}.png")),
+            crate::ui_preview::png_rgb(480, 640, &rgb),
+        );
         shot += 1;
         (price(&gpu.last), gpu.last.blits)
     };
-    let _ = out;
     for _ in 0..3 {
         shell.settle();
         draw(&mut shell, &mut gpu, "today");
@@ -518,10 +538,15 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         let mut frames = Vec::new();
         for _ in 0..60 {
             now += 16;
+            CLOCK.store(now, std::sync::atomic::Ordering::Relaxed);
             let _ = shell.tick(now);
-            // (Its capture, steps and landing: R395.)
+            // (Its capture, steps and landing: R395, R503.)
             let open = shell.opening_app();
-            frames.push(draw(&mut shell, &mut gpu, name));
+            frames.push(draw(
+                &mut shell,
+                &mut gpu,
+                ["open-depth", "switch-depth"][k],
+            ));
             if !open {
                 break;
             }
