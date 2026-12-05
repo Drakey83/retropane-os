@@ -515,10 +515,19 @@ mod tests {
                     "fn powershell must take the Axim lock before anything else"
                 );
                 // Every device command without a window over the owner's
-                // work (2026-10-26).
+                // work (2026-10-26): `fn powershell` starts it only through
+                // `fn powershell_beside` (`home`'s way past the lock,
+                // 05fbc3a1), which sets the flag.
                 assert!(
-                    body.contains("creation_flags(CREATE_NO_WINDOW)"),
-                    "fn powershell must start PowerShell without a window"
+                    body.contains("powershell_beside(script)"),
+                    "fn powershell must start PowerShell through powershell_beside"
+                );
+                let beside = text.split("fn powershell_beside(").nth(1).unwrap();
+                let beside = &beside[..beside.find("
+}").unwrap()];
+                assert!(
+                    beside.contains("creation_flags(CREATE_NO_WINDOW)"),
+                    "fn powershell_beside must start PowerShell without a window"
                 );
             } else if name == "spot.rs" {
                 // The colorimeter's pseudo-console host: once, after the lock.
