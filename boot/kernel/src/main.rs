@@ -1941,6 +1941,21 @@ mod image {
         user::enter_user_at(entry as u32, stack_top(me, 0), 0)
     }
 
+    /// Game Mode's game's first thread, at `entry`: as [`process_thread`],
+    /// with `r0` saying this kernel started it
+    /// ([`rp_hal_user::START_TEST_KERNEL`]: none of the OS's port-runner
+    /// grants here, so the test game leaves their checks to the OS's
+    /// `emu-game`).
+    extern "C" fn test_game_start(entry: usize) -> ! {
+        let (me, slot) = RUN.with(|r| (r.current, r.slots[r.current.index()]));
+        switch_to(u32::from(slot));
+        user::enter_user_at(
+            entry as u32,
+            stack_top(me, 0),
+            rp_hal_user::START_TEST_KERNEL,
+        )
+    }
+
     /// A process ends (its one thread called `SYS_EXIT`): its ports close,
     /// its handles go, its whole address space is unmapped (every frame and
     /// page-cache reference back), its domain and record are freed, and
@@ -3615,7 +3630,7 @@ mod image {
             r.slots[t.index()] = slot as u8;
             r.game_threads[0] = Some(t);
         });
-        thread::prepare(t.index(), stack, process_thread, entry as usize);
+        thread::prepare(t.index(), stack, test_game_start, entry as usize);
         // Its report within ~2 s.
         let mut waited = 0;
         while RUN.with(|r| r.game_report.is_none()) && waited < 2000 {

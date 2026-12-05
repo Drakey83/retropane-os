@@ -36,6 +36,14 @@ pub const SYS_EXIT: u32 = 5;
 pub const SYS_IRQ_WAIT: u32 = 7;
 /// A test program's report (`r0`-`r3`); its thread then ends.
 pub const SYS_REPORT: u32 = 8;
+/// The word in `r0` a game's first thread starts with when the test kernel
+/// (`boot/kernel`, Game Mode G7a) starts it: that kernel gives a game its
+/// large region, clock, cache, DMA and profile calls but none of the OS's
+/// grants for the port runner (the board page, `SYS_LOG`, the bulk chain,
+/// the audio's ring: os-build.md O4c-5), so a game that checks those
+/// (`ports/game-probe`) checks them only when started without it. The OS
+/// starts a game's first thread with 0.
+pub const START_TEST_KERNEL: u32 = 0x6737_A000;
 /// Game Mode's game only (G7): a cache operation on its own memory (`r0`
 /// the operation: 0 clean, 1 discard, 2 clean then discard, 3 drain the
 /// write buffer; `r1` the address, `r2` the length, at most 64 KiB).
