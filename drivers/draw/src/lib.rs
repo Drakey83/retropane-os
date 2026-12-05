@@ -1082,6 +1082,16 @@ pub fn add_damage(list: &mut [Rect], n: &mut usize, r: Rect) {
         .min_by_key(|&i| area(&list[i].union(&r)) - area(&list[i]))
         .unwrap_or(0);
     list[best] = list[best].union(&r);
+    // A full list merged this way overlaps itself: once the rectangles
+    // listed add up to more than the one rectangle round them all, that
+    // one is fewer pixels and drawn once (R514, 2026-12-05: Calendar's
+    // unfolding listed eight overlapping pieces of its window, and the
+    // engine copied 486,000 pixels for a 229,000-pixel change).
+    let round = list[1..*n].iter().fold(list[0], |a, d| a.union(d));
+    if area(&round) <= list[..*n].iter().map(area).sum() {
+        list[0] = round;
+        *n = 1;
+    }
 }
 
 #[cfg(test)]

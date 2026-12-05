@@ -137,6 +137,43 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   Calendar button all zoom between levels. Priced: capture halves ~30 ms,
   moving frames 10-27 ms, landing 10 ms. A renderer without layers makes
   the change at once.
+- **Month to Week and back: "Unfold"** (R514, built 2026-12-05; the
+  owner: "not a huge fan of the animation", then "these should be location
+  based transition animations", then, of the drawing made after the
+  research, "Yes, build it"). It replaces the zoom between these two
+  levels only. *Theirs:* Microsoft's calendar (patent EP3008557A2) grows
+  the chosen week while the other weeks shrink, each day showing more as
+  it grows; iOS 18's month pinches through densities the same way; both
+  lay the page out again every frame on a GPU. *Ours:* both views'
+  geometry is closed-form (`week_col`, `week_block`, the month's 64 x 46
+  cells), so a frame is each part drawn once between its two places
+  (`unfold_view`): the week's dates and weekday names glide from their
+  row to the week's header, each appointment's bar grows into its block
+  at its hour, the chosen day's glass grows into the wide column, the
+  other weeks part and fade, the day's list drops away, the hours come
+  in. Six frames on the same ease table; it starts on the tap (no capture
+  frames) and nothing is scaled, so every frame is sharp. The ends are
+  the views' own pictures (a test holds the last frame equal to the view),
+  and the arriving view's targets answer from the first frame (a tap or
+  key mid-motion lands it). *Why it wins:* the same continuity as theirs
+  with no layout pass, and Week's drawing now *is* the unfolding's last
+  step (one code path for its header and blocks), so the program grew
+  4 KB, not a second view. Priced (`cargo xtask motion-cost`): Month to
+  Week 29.5-35.5 ms a frame (the last three at 34-35.5, which is what
+  Week's own whole redraw prices at), Week to Month 29.5-31.8 ms; the
+  zoom it replaces spent two frames (25 and 37 ms) with nothing moving,
+  then 9-19 ms a frame on a stretched picture. As built, by the program
+  through the X51v renderer:
+  [mockups/app-opening/calendar-unfold-built.jpg](mockups/app-opening/calendar-unfold-built.jpg).
+  **Not run on the X51v yet** (the price runs high by the tool's own
+  word; device times owed). Month to Day and Week to Day keep the zoom
+  out of the day's cell (his pick D, and location-based already).
+- **Found on the way (R514):** a full damage list merged into overlapping
+  pieces: one unfolding frame copied 486,000 pixels for a 229,000-pixel
+  change (46.5 ms priced). `rp_draw::add_damage` now folds the list to the
+  one rectangle round it once its pieces add up to more (never more
+  pixels, by construction; ADR-0021's "8 dirty rectangles (more merge)");
+  that frame prices at 29.5 ms.
 - **Found and fixed on the way:** every app reply drew the whole screen
   (~47 ms for Day); replies now go through R191's draw-list difference
   (shell `program_event`).

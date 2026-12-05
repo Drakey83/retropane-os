@@ -566,9 +566,16 @@ would overturn it; nothing better was found in this pass.
    Week to Month is the same backwards. Where it goes past the others:
    Microsoft's and Apple's run under a finger on a GPU that lays the page
    out again every frame; ours gives the same continuity from two layouts
-   the app already knows, with nothing laid out twice. **Not priced yet,
-   and drawn on the PC from the X51v renderer's stills and its backdrop,
-   not by the app.**
+   the app already knows, with nothing laid out twice. **Built 2026-12-05
+   (the owner: "Yes, build it"):** `unfold_view` in `apps/calendar`, six
+   frames from the tap, no capture, nothing scaled; priced 29.5-35.5 ms a
+   frame into Week and 29.5-31.8 back (`cargo xtask motion-cost`; the
+   33 ms rule is met going back and missed by up to 2.5 ms on the three
+   frames nearest Week, which is Week's own whole-redraw price). The
+   app's own frames:
+   `docs/design/mockups/app-opening/calendar-unfold-built.jpg`; how it is
+   built: `docs/design/calendar-rule0.md`, "Motion as built". Not run on
+   the X51v yet.
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).

@@ -924,10 +924,13 @@ pub const BUDGETS: &[Budget] = &[
     // frost rows and its clear under Aero glass (SPB-7b); 204,804 B
     // measured, 4 B over. 202 KiB on 2026-12-05 (test image): the
     // service's `Fill::Projected` (the carousel's perspective quads, SPB-3d)
-    // in its quad path; 206,304 B measured.
+    // in its quad path; 206,304 B measured. 203 KiB the same day (test
+    // image): the damage list folding to the one rectangle round it once
+    // its pieces add up to more (`rp_draw::add_damage`, R514); 207,212 B
+    // measured.
     Budget {
         image: "rp-scene",
-        max_load: 202 * 1024,
+        max_load: 203 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

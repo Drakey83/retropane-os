@@ -301,6 +301,18 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
             view: View::Week,
             start: tap(150, 140),
         },
+        Scene {
+            name: "unfold: Month into Week (the Week tab; R514)",
+            file: "month-week",
+            view: View::Month,
+            start: tap(327, 578),
+        },
+        Scene {
+            name: "unfold: Week back to Month (the Month tab; R514)",
+            file: "week-month",
+            view: View::Week,
+            start: tap(416, 578),
+        },
     ];
     let out = root.join("target").join("motion-cost");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -349,6 +361,7 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
                 crate::ui_preview::png_rgb(480, 640, &rgb),
             );
             shot += 1;
+            detail(&gpu.last, &frame);
             (price(&gpu.last), gpu.last.blits)
         };
         // Settled first (the whole screen once: not the motion's).
