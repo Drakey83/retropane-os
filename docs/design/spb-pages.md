@@ -519,6 +519,25 @@ ms): R495 holds the two leads.
     engine's scaled copy rather than the CPU.
   - [ ] SPB-3e. The shell: the swipe, the overview, the drag with momentum
     and snap, the swoop; D-pad and stylus (and finger in Modern).
+    **Order (Claude's call, the owner's delegation 2026-11-30; his kit
+    answer 2026-12-05: a swipe on Today "should trigger the carousel menu
+    navigation", not open the page flat):**
+    1. The ring's faces: Today's kept picture (the shell keeps it already,
+       R191) and each page's picture kept from the last time it was shown
+       (the pages program draws through the same renderer); a page never
+       shown yet is drawn plainly (its name tab and colour, the
+       draw-everything rule), never left out.
+    2. The swipe on Today: from the first move past the slop the level
+       view (K1/K2) follows the stylus 1:1 (a screen's width is one page),
+       the 3D core drawing the ring (`ring::scene`) between the bars.
+    3. The release: momentum from the stroke's last 100 ms, then the snap
+       to the nearest page (smootherstep, under 300 ms, not SPB's 1 s the
+       reviews faulted); landing on a page opens it (`Place::Page`), on
+       Today goes back to Today.
+    4. The dock's carousel key and the D-pad: the overview (K3/K4), a drag
+       spins it, a tap swoops in (K5).
+    Each step: its host test against the 3D core's model, emu-happy's ring
+    walk by the swipe, then the X51v's frame times (CR5).
 - [ ] SPB-5. The ring's new pages, each built after the owner's look:
   Applications (with SPB-4), Music, Videos, Pictures (the card's media,
   thumbnails cut once), Agenda (Calendar's and Tasks' stores), System.
