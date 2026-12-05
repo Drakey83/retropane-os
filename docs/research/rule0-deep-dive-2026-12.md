@@ -159,40 +159,53 @@ frame over 16.7 ms on the X51v (then the half picture while the window is
 under 288 px across, as the ring does); or the app's first frame arriving
 so late that the stand-in shows for long (then finding 6 comes first).
 
-### The looks drawn (2026-12-05, for the owner's pick)
+### The owner's correction (2026-12-05): not from where the touch was
 
-[app-opening-looks.jpg](../design/mockups/app-opening/app-opening-looks.jpg)
+"dont base the animation on the card location ... the apps can be open in
+mutiple different ways, start menu, buttons, icon, and cards, that is not
+the right approach". **So steps 1, 4 and 5 above change:** nothing grows
+out of the thing touched; the opening is one motion, the same from
+anywhere, and closing is that motion backwards. What stays: it starts on
+the tap, the app draws behind it, the spring, 250 ms, the 60 fps route.
+The first drawings (zoom from the card, the ring's swoop) are withdrawn
+and their files removed.
+
+**What the makers do when there is no one place to grow from** (the
+first research read only the icon's case; this is the part it missed):
+
+| Who | The motion that does not depend on the start | Source |
+|---|---|---|
+| Android | a new task slides in whole from the right edge (105% to 0) over 500 ms on its "fast out, extra slow in" curve; a screen inside an app slides 96 dp with an 83 ms fade | AOSP `frameworks/base/core/res/res/anim/task_open_enter.xml` and `activity_open_enter.xml`, main branch, read 2026-12-05 |
+| Windows 11 | a thing entering scales or moves on cubic-bezier(0, 0, 0, 1) over 167-333 ms; surfaces that share an entry point "should invoke and dismiss the same way" | Microsoft Learn, "Motion in Windows", read 2026-12-05. That every app window opens with one scale-and-fade however it was started is from use, not from a page found today |
+| iOS | grows from the icon when there is one | WWDC 2018 session 803. What it does from search or a notification was not found on a page today: unverified |
+
+### The looks drawn again (2026-12-05), none tied to a place
+
+[app-opening-anywhere.jpg](../design/mockups/app-opening/app-opening-anywhere.jpg)
 (frames at 0, 33, 67, 100, 150 and 250 ms beside today's opening), and
-moving: [app-opening-looks.gif](../design/mockups/app-opening/app-opening-looks.gif)
+moving: [app-opening-anywhere.gif](../design/mockups/app-opening/app-opening-anywhere.gif)
 (real time, opening then closing) and
-[app-opening-looks-slow.gif](../design/mockups/app-opening/app-opening-looks-slow.gif)
+[app-opening-anywhere-slow.gif](../design/mockups/app-opening/app-opening-anywhere-slow.gif)
 (a quarter speed).
 
-- **A, Zoom:** the card touched grows into the app; its own pixels turn
-  into the app's in the first 40% of the way.
-- **B, Tilt and fade:** Vista's: the app stands in the middle at 88%,
-  leaning back 14 degrees, and comes upright as it fades in. It does not
-  say where the app came from.
-- **C, Swoop:** the card touched swings round from 62 degrees to face on
-  while it grows, as a page of the ring does.
+| | Look | What the X51v does for it |
+|---|---|---|
+| 1 | **Rise:** the app comes up from 92% in the middle as it fades in | one page quad on the 3D core (7-11 ms) and the plane mix for the fade (free) |
+| 2 | **Slide:** the app comes in whole from the right edge | the plane moved by a register write (ADR-0034's pan): no 3D, no copy, the cheapest of the four |
+| 3 | **Lift:** the app comes up 96 px from below as it fades in | the plane moved and the plane mix: also no 3D |
+| 4 | **Depth:** the home screen sinks back to 94% and dims while the app comes forward from 106%, fading in | two quads a frame (the home picture point sampled, the app bilinear): **unpriced**, the one look that may not fit 16.7 ms |
 
-**How they were made, so nothing is claimed that is not so:** composed on
-the PC from two stills by the X51v's renderer (`cargo xtask ui-preview`:
-the home screen and Calendar), each frame one page picture as a bilinear
-quad, which is what the 3D core draws; the motion is `rp-ring`'s spring
-(`OMEGA = 5.83 / 0.25`). They are not the shell's code and not frames
-from the X51v. **One part is unpriced:** the home screen dimming behind
-(45% here). The plane mix is one alpha for the whole upper plane, so it
-cannot dim the home screen under an opaque quad on that plane; the dim
-would be the home picture drawn as a second quad (7 ms point sampled at
-full size), to be priced with `cargo xtask motion-cost` beside the rest.
-If it does not fit in 16.7 ms the dim goes, the motion stays.
+Vista's tilt and fade (the first sheet's B) is also free of the place and
+stands as a fifth if he wants it back.
 
-**Recommended (the look is the owner's):** A and C as one rule, "the
-thing touched flies to the full screen from however it sits": from a
-flat card or icon that is A; from a page of the ring, which is already a
-tilted card, that is C with no extra code. B is the weakest of the three
-by the makers' own rule (2) above.
+**How they were made:** composed on the PC from two stills by the X51v's
+renderer (`cargo xtask ui-preview`), by `tools/mockups/app_opening.py`, on
+`rp-ring`'s spring. Not the shell's code, not frames from the X51v.
+
+**Recommended (the look is the owner's):** 1, Rise. It reads as "a new
+thing arrived" from any starting point, it is what the eye knows from
+Windows, and 2 is already how the pages of the ring and Today move
+sideways, so a slide would say "the next page", not "an app opened".
 
 **Claude's call (the owner's delegation 2026-11-30):** the route (the 3D
 core, the spring, starting on the tap, the reverse to close) is
@@ -488,14 +501,12 @@ would overturn it; nothing better was found in this pass.
 
 ## Questions for the owner (look and feel are his)
 
-1. **The app opening's look**, on the route in section A, drawn in
-   `docs/design/mockups/app-opening/` (a sheet and two moving pictures):
-   (A) zoom: the card or icon touched grows into the app; (B) Vista's:
-   the app leans up and fades in in the middle; (C) swoop: the card
-   swings round to face you as a page of the ring does. Recommended: A
-   from flat things and C from the ring's pages, as one rule (the thing
-   touched flies to full screen from however it sits). Also his: whether
-   the home screen dims behind (drawn at 45%; its cost is to be priced).
+1. **The app opening's look**, the same from anywhere (his correction,
+   2026-12-05), drawn in `docs/design/mockups/app-opening/`
+   (`app-opening-anywhere`: a sheet and two moving pictures): (1) Rise,
+   from 92% in the middle with a fade; (2) Slide, in from the right
+   edge; (3) Lift, up a short way from below with a fade; (4) Depth, the
+   home screen sinks back as the app comes forward. Recommended: 1.
 2. **The app background:** answered 2026-12-05: all ten styles are
    choices, Soft ribbons the default, the color page as drawn ("i like
    your color solution"), a Contrast slider added; built (section B).

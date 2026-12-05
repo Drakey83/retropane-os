@@ -1,4 +1,5 @@
-"""The app opening's three looks as frame strips and GIFs.
+"""The app opening's looks as frame strips and GIFs: none depends on
+what was touched (the owner, 2026-12-05).
 
 Composed on the PC from two stills by the X51v's renderer (ui-preview): the
 home screen and Calendar. Each frame is what the 2700G's 3D core would
@@ -59,51 +60,50 @@ def rect(l, t, r, b):
     return [(l, t), (r, t), (r, b), (l, b)]
 
 
-def zoom(t):
-    """A: the thing touched grows into the app (iOS's way, our spring)."""
+def fade_over(base, top, k):
+    """The plane mix: one alpha for the whole upper plane."""
+    return Image.blend(base, top, max(0.0, min(1.0, k)))
+
+
+def rise(t):
+    """1: the app comes up from 92% in the middle as it fades in
+    (Windows' way for any window, however it was started)."""
     p = spring(t)
-    l, tp, r, b = (lerp(s, d, p) for s, d in zip(SRC, (0, 0, W, H)))
-    base = dim(home, 1.0 - 0.45 * p)
-    # The touched card's own pixels first, the app's through them by 40%.
-    k = min(1.0, p / 0.4)
-    piece = home.crop(SRC).resize((W, H), Image.BILINEAR)
-    pic = Image.blend(piece, app, k)
-    return quad(base, pic, rect(l, tp, r, b))
+    s = lerp(0.92, 1.0, p)
+    l, tp = W / 2 * (1 - s), H / 2 * (1 - s)
+    return quad(home, app, rect(l, tp, W - l, H - tp), alpha=min(1.0, p / 0.6))
 
 
-def project(pts, cx, cy, d=900.0):
-    return [(cx + (x - cx) * d / (d + z), cy + (y - cy) * d / (d + z)) for x, y, z in pts]
-
-
-def tilt(t):
-    """B: Vista's: from 90% with a slight tilt, fading in, in the middle."""
+def side(t):
+    """2: the app slides in whole from the right edge (Android's default
+    for a new task: 105% to 0)."""
     p = spring(t)
-    s = lerp(0.88, 1.0, p)
-    ang = math.radians(lerp(14.0, 0.0, p))
-    hw, hh = W / 2 * s, H / 2 * s
-    pts = []
-    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-        y = sy * hh
-        # Tilted about the bottom edge: the top leans away.
-        dy = (y - hh)
-        pts.append((W / 2 + sx * hw, H / 2 + hh + dy * math.cos(ang), -dy * math.sin(ang)))
-    return quad(dim(home, 1.0 - 0.45 * p), app, project(pts, W / 2, H / 2), alpha=min(1.0, p / 0.7))
+    out = dim(home, 1.0 - 0.3 * p)
+    out.paste(app, (int(round(W * (1 - p))), 0))
+    return out
 
 
-def swoop(t):
-    """C: the ring's: a card swinging round from the touched side to face on."""
+def lift(t):
+    """3: the app comes up a short way from below as it fades in."""
     p = spring(t)
-    l, tp, r, b = (lerp(s, d, p) for s, d in zip(SRC, (0, 0, W, H)))
-    ang = math.radians(lerp(62.0, 0.0, p))
-    cx, cy = (l + r) / 2, (tp + b) / 2
-    hw, hh = (r - l) / 2, (b - tp) / 2
-    pts = []
-    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
-        x = sx * hw
-        pts.append((cx + x * math.cos(ang), cy + sy * hh, x * math.sin(ang) + 260.0 * (1 - p)))
-    k = min(1.0, p / 0.4)
-    piece = home.crop(SRC).resize((W, H), Image.BILINEAR)
-    return quad(dim(home, 1.0 - 0.45 * p), Image.blend(piece, app, k), project(pts, W / 2, H / 2))
+    under = Image.new('RGB', (W, H))
+    under.paste(home, (0, 0))
+    moved = home.copy()
+    moved.paste(app, (0, int(round(96 * (1 - p)))))
+    return fade_over(home, moved, p / 0.6)
+
+
+def depth(t):
+    """4: the home screen sinks back and dims; the app comes forward from
+    106% as it fades in."""
+    p = spring(t)
+    hs = lerp(1.0, 0.94, p)
+    hl, ht = W / 2 * (1 - hs), H / 2 * (1 - hs)
+    back = quad(Image.new('RGB', (W, H)), dim(home, 1.0 - 0.5 * p), rect(hl, ht, W - hl, H - ht))
+    s = lerp(1.06, 1.0, p)
+    l, tp = W / 2 * (1 - s), H / 2 * (1 - s)
+    front = quad(back, app, rect(l, tp, W - l, H - tp))
+    return fade_over(back, front, p / 0.6)
 
 
 def today(t):
@@ -119,9 +119,10 @@ def today(t):
 
 
 LOOKS = [
-    ('A', 'Zoom: the card you touched grows into the app', zoom),
-    ('B', 'Tilt and fade: the app leans up and fades in (Vista)', tilt),
-    ('C', "Swoop: the card swings round to face you (the ring's turn)", swoop),
+    ('1', 'Rise: comes up from 92% in the middle, fading in', rise),
+    ('2', 'Slide: comes in whole from the right edge', side),
+    ('3', 'Lift: comes up a short way from below, fading in', lift),
+    ('4', 'Depth: home sinks back and dims, the app comes forward', depth),
 ]
 TIMES = [0, 33, 67, 100, 150, 250]
 
@@ -143,8 +144,8 @@ def sheet():
     sh = 60 + len(rows) * (head + fh + 26 + pad)
     s = Image.new('RGB', (sw, sh), (24, 26, 30))
     d = ImageDraw.Draw(s)
-    d.text((pad, 14), 'Opening an app: three looks, each landing in a quarter of a second '
-           '(closing is the same motion backwards)', font=font(24), fill=(240, 240, 240))
+    d.text((pad, 14), 'Opening an app, the same from anywhere (Start menu, button, icon, card): '
+           'four looks, a quarter of a second each', font=font(24), fill=(240, 240, 240))
     y = 60
     for tag, name, fn, times in rows:
         d.text((pad, y + 8), f'{tag}   {name}', font=font(22), fill=(150, 200, 255))
@@ -154,8 +155,8 @@ def sheet():
             s.paste(fn(t).resize((fw, fh), Image.LANCZOS), (x, y))
             d.text((x + 2, y + fh + 2), f'{t} ms', font=font(16), fill=(190, 190, 190))
         y += fh + 26 + pad
-    s.save(OUT + 'app-opening-looks.jpg', quality=90)
-    s.resize((sw // 2, sh // 2), Image.LANCZOS).save(OUT + 'app-opening-looks-half.jpg', quality=88)
+    s.save(OUT + 'app-opening-anywhere.jpg', quality=90)
+    s.resize((sw // 2, sh // 2), Image.LANCZOS).save(OUT + 'app-opening-anywhere-half.jpg', quality=88)
 
 
 def gif(name, fns, slow=1):
@@ -175,6 +176,6 @@ def gif(name, fns, slow=1):
 
 
 sheet()
-gif('app-opening-looks.gif', [fn for _, _, fn in LOOKS])
-gif('app-opening-looks-slow.gif', [fn for _, _, fn in LOOKS], slow=4)
+gif('app-opening-anywhere.gif', [fn for _, _, fn in LOOKS])
+gif('app-opening-anywhere-slow.gif', [fn for _, _, fn in LOOKS], slow=4)
 print('ok')
