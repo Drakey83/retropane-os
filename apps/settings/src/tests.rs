@@ -171,27 +171,38 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
     );
     tap_hit(&mut s, Hit::Tile(4));
     assert!(changes(&mut s).is_empty(), "the same tile again: nothing");
+    // The owner's run, 2026-12-05: every choice seen on the wallpaper as
+    // it is made (the picker is over the wallpaper).
+    assert!(s.over_wallpaper());
     tap_hit(&mut s, Hit::Dim);
-    assert!(changes(&mut s).is_empty(), "the dim waits for Done");
-    s.event(Event::Key(Key::SoftRight), &ctx());
-    assert_eq!(s.page(), Page::Home);
     assert_eq!(
         changes(&mut s),
-        [Change::Wallpaper(Wallpaper::BuiltIn)],
-        "Cancel: the old one back"
+        [Change::DimAtNight(true)],
+        "the dim at once"
+    );
+    s.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(s.page(), Page::Home);
+    assert!(!s.over_wallpaper(), "the other pages keep their window");
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Wallpaper(Wallpaper::BuiltIn),
+            Change::DimAtNight(false)
+        ],
+        "Cancel: the old ones back"
     );
     tap_hit(&mut s, Hit::Applet(1));
     tap_hit(&mut s, Hit::Tile(4));
     tap_hit(&mut s, Hit::Dim);
-    s.event(Event::Key(Key::SoftLeft), &ctx());
     assert_eq!(
         changes(&mut s),
         [
             Change::Wallpaper(Wallpaper::Pack(3)),
             Change::DimAtNight(true)
         ],
-        "Done: the tile's change once, then the dim"
     );
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert!(changes(&mut s).is_empty(), "Done: all asked already");
 }
 
 #[test]

@@ -82,7 +82,7 @@ const SWIPE: u16 = 80;
 const ICON_FILE: [u8; 5] = *b"DKI48";
 const ICON: u16 = 48;
 /// How many icons the file holds.
-const ICONS: usize = 27;
+const ICONS: usize = 28;
 const I_CALENDAR: u8 = 0;
 const I_TASKS: u8 = 1;
 const I_NOTES: u8 = 2;
@@ -91,8 +91,10 @@ const I_CONTACTS: u8 = 4;
 const I_WEATHER: u8 = 5;
 const I_BROWSER: u8 = 6;
 const I_MEDIA: u8 = 7;
-/// The Games slot: the shell puts the game's own icon in it.
+/// The generic games icon.
 const I_GAMES: u8 = 8;
+/// Half-Life's slot: the shell puts the game's own icon in it.
+const I_HALF_LIFE: u8 = rp_app::system::GAME_ICONS[0];
 const I_SETTINGS: u8 = 9;
 const I_CALCULATOR: u8 = 14;
 const I_FILES: u8 = 15;
@@ -832,7 +834,7 @@ impl Pages {
         Self::section(f, cx, top, 0, b"CONTINUE");
         let card = Rect::new(MARGIN, 24, WIDE, 168);
         self.panel(f, cx, card);
-        self.icon(f, cx, I_GAMES, b"Half-Life", card.x + 20, top + 24 + 28);
+        self.icon(f, cx, I_HALF_LIFE, b"Half-Life", card.x + 20, top + 24 + 28);
         Self::text(
             f,
             top,
@@ -873,7 +875,7 @@ impl Pages {
             if let Some(s) = self.screen(t) {
                 kit::key(f, cx, s, self.state(h));
             }
-            let i = if k == 0 { I_GAMES } else { I_FILES };
+            let i = if k == 0 { I_HALF_LIFE } else { I_FILES };
             self.icon(f, cx, i, name, t.x + 44, top + i32::from(t.y) + 24);
             Self::text(
                 f,
@@ -1559,7 +1561,11 @@ fn to565(r: u8, g: u8, b: u8, x: usize, y: usize) -> u16 {
 
 /// Whether icon `i` is drawn by any page (only those are cut).
 fn wanted(i: u8) -> bool {
-    PROGRAMS.iter().any(|p| p.0 == i) || i == I_GAMES || i == I_FILES || i == I_MEDIA
+    PROGRAMS.iter().any(|p| p.0 == i)
+        || i == I_GAMES
+        || i == I_HALF_LIFE
+        || i == I_FILES
+        || i == I_MEDIA
 }
 
 const WEEKDAYS: [&[u8]; 7] = [

@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use rp_app_classic::{ICONS, PACKS, WX_PACK, WX_SIDE};
+use rp_app_classic::{ATLAS_ICONS, ICONS, PACKS, WX_PACK, WX_SIDE};
 
 /// The atlas's sizes, stacked from the top, each icon in a 64 px column.
 const SIZES: [u16; 4] = [64, 48, 32, 24];
@@ -25,7 +25,7 @@ pub fn card_files(root: &Path) -> Result<Vec<crate::usb::CardFile>, String> {
     let png_path = root.join("docs/design/mockups/classic/icon-atlas.png");
     let png = std::fs::read(&png_path).map_err(|e| format!("{}: {e}", png_path.display()))?;
     let (w, h) = (
-        ICONS.len() * 64,
+        ATLAS_ICONS * 64,
         SIZES.iter().map(|&s| usize::from(s)).sum::<usize>(),
     );
     let mut px = vec![0u32; w * h];
@@ -51,11 +51,17 @@ pub fn card_files(root: &Path) -> Result<Vec<crate::usb::CardFile>, String> {
         }
         out
     };
+    // The games' slots past the atlas: the Games icon until the shell
+    // puts each game's own in.
+    let games = ICONS
+        .iter()
+        .position(|n| *n == "Games")
+        .expect("in the set");
     let mut files = Vec::new();
     for (stem, side) in PACKS {
         let mut f = Vec::new();
         for i in 0..ICONS.len() {
-            f.extend(cut(i, side));
+            f.extend(cut(if i < ATLAS_ICONS { i } else { games }, side));
         }
         files.push((
             f,
@@ -89,9 +95,10 @@ mod tests {
             // Something drawn in each (not a transparent file).
             assert!(bytes.chunks(4).any(|p| p[3] > 0), "{stem}");
         }
-        assert_eq!(files[0].0.len(), 27 * 48 * 48 * 4);
+        assert_eq!(files[0].0.len(), 28 * 48 * 48 * 4);
         assert_eq!(files[3].0.len(), 64 * 64 * 4);
         // The atlas's order is the program's: the mock-ups' names.
-        assert_eq!(ICONS.len(), 27);
+        assert_eq!(ATLAS_ICONS, 27);
+        assert_eq!(ICONS.len(), 28);
     }
 }

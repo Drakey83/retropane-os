@@ -214,6 +214,10 @@ pub struct Settings {
     /// The wallpaper when the picker opened: Cancel puts it back (a tile
     /// changes the wallpaper at once, the owner 2026-12-05).
     was_wall: Wallpaper,
+    /// The glass and the night dimming when the picker opened: both
+    /// change at once too, and Cancel puts them back.
+    was_glass: u8,
+    was_dim: bool,
     /// The picker's own picture is already the wallpaper (made at its tap).
     live_own: bool,
     /// The tile already made the wallpaper (asked at its tap).
@@ -258,6 +262,8 @@ macro_rules! settings_start {
             draft_wall: $sys.wallpaper,
             draft_own: None,
             was_wall: $sys.wallpaper,
+            was_glass: $sys.glass,
+            was_dim: $sys.dim_at_night,
             live_own: false,
             live_wall: None,
             draft_glass: $sys.glass,
@@ -331,6 +337,8 @@ impl Settings {
             self.live_wall = None;
             self.draft_glass = self.sys.glass;
             self.draft_dim = self.sys.dim_at_night;
+            self.was_glass = self.sys.glass;
+            self.was_dim = self.sys.dim_at_night;
         }
         if p == Page::Own && !self.own_read {
             self.ask = Some(NetAsk {
@@ -350,9 +358,26 @@ impl Settings {
         self.sliding = false;
     }
 
+    /// Asks for `c`; one of the same kind still waiting is replaced (a
+    /// slider dragged asks once a step: only the last matters, and the
+    /// four slots never fill with it).
     fn queue(&mut self, c: Change) {
-        if let Some(slot) = self.changes.iter_mut().find(|c| c.is_none()) {
-            *slot = Some(c);
+        let kind = core::mem::discriminant(&c);
+        let same = self.changes.iter().position(|s| {
+            s.as_ref()
+                .is_some_and(|s| core::mem::discriminant(s) == kind)
+        });
+        if let Some(k) = same.or_else(|| self.changes.iter().position(Option::is_none)) {
+            self.changes[k] = Some(c);
+        }
+    }
+
+    /// The glass at `v`, at once (the picker is over the wallpaper: the
+    /// glass is seen as it will be).
+    fn live_glass(&mut self, v: u8) {
+        if v != self.draft_glass {
+            self.draft_glass = v;
+            self.queue(Change::Glass(v));
         }
     }
 
@@ -880,6 +905,7 @@ impl Settings {
             Hit::Glass => Reply::Nothing,
             Hit::Dim => {
                 self.draft_dim = !self.draft_dim;
+                self.queue(Change::DimAtNight(self.draft_dim));
                 Reply::Redraw
             }
             Hit::OwnFile(k) => {
@@ -905,12 +931,7 @@ impl Settings {
             }
             _ => {}
         }
-        if self.draft_glass != self.sys.glass {
-            self.queue(Change::Glass(self.draft_glass));
-        }
-        if self.draft_dim != self.sys.dim_at_night {
-            self.queue(Change::DimAtNight(self.draft_dim));
-        }
+        // The glass and the dimming were asked for as they changed.
     }
 
     fn back(&mut self) -> Reply {
@@ -937,6 +958,14 @@ impl Settings {
         if self.live_wall.is_some_and(|w| w != self.was_wall) || self.live_own {
             self.queue(Change::Wallpaper(self.was_wall));
         }
+        if self.draft_glass != self.was_glass {
+            self.queue(Change::Glass(self.was_glass));
+            self.draft_glass = self.was_glass;
+        }
+        if self.draft_dim != self.was_dim {
+            self.queue(Change::DimAtNight(self.was_dim));
+            self.draft_dim = self.was_dim;
+        }
         self.live_own = false;
         self.live_wall = None;
     }
@@ -958,7 +987,7 @@ impl Settings {
         if v == self.draft_glass {
             return Reply::Nothing;
         }
-        self.draft_glass = v;
+        self.live_glass(v);
         Reply::Redraw
     }
 
@@ -1052,7 +1081,7 @@ impl Settings {
                     && self.focus.rect() == self.nav.find(Hit::Glass) =>
             {
                 let step: i16 = if k == Key::Left { -10 } else { 10 };
-                self.draft_glass = (i16::from(self.draft_glass) + step).clamp(0, 100) as u8;
+                self.live_glass((i16::from(self.draft_glass) + step).clamp(0, 100) as u8);
                 Reply::Redraw
             }
             Key::Up | Key::Down | Key::Left | Key::Right => {
@@ -1216,6 +1245,10 @@ impl Program for Settings {
 
     fn accent(&self) -> Option<Argb> {
         Some(tint::WEATHER)
+    }
+
+    fn over_wallpaper(&self) -> bool {
+        self.page == Page::Wallpaper
     }
 
     fn keyboard(&self) -> Option<Field> {

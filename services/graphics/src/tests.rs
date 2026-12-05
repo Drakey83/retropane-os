@@ -933,9 +933,10 @@ fn the_service_stays_small() {
     // its backdrop picture) and the floor picture's slot, 40 bytes.
     // 1,056 since 2026-11-25: the 3D compose's lent RAM (R414), a slice.
     // 1,088 since 2026-12-02: each schedule's lower bounds (quality audit
-    // C92), eight half-words in each of the two.
+    // C92), eight half-words in each of the two. 1,096 since 2026-12-05:
+    // the memory epoch (a game's return heard by every client).
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
-    assert!(size <= 1088, "{size} bytes");
+    assert!(size <= 1096, "{size} bytes");
 }
 
 #[test]
@@ -3108,7 +3109,7 @@ mod moving {
         let full = r.g.picture_texture(c, 6, 1, 576).unwrap();
         let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
         assert_eq!(
-            r.g.halve_into(c, full, half, (480, 576), &mut r.clock),
+            r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock),
             Ok(())
         );
         let mut f = list(13, None);
@@ -3641,7 +3642,10 @@ fn a_game_s_hand_back_shows_the_last_screen_at_once_and_draws_right_after() {
         bus.write32(rp_drv_mbx_display::reg::GSCTRL, 0x1234);
         rp_drv_mbx_display::clock::restore(bus, 0x6);
     }
+    let epoch = r.g.memory_epoch();
     assert!(r.g.take_back(&lent, Some(&kept)) >= 3);
+    // Every client hears its memory came back holding the game's bytes.
+    assert_eq!(r.g.memory_epoch(), epoch.wrapping_add(1));
     let after = [
         rp_drv_mbx_display::reg::GSCADR,
         rp_drv_mbx_display::reg::GSCTRL,
@@ -3721,12 +3725,27 @@ fn a_page_picture_is_copied_from_the_screen_and_halved_by_the_3d_core() {
     for (x, y) in [(0, 0), (479, 0), (17, 300), (479, 563)] {
         assert_eq!(at(ft.at, 1024, x, y), px565(x, y + 36), "full ({x}, {y})");
     }
-    r.g.halve_into(c, full, half, (480, 576), &mut r.clock)
+    r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock)
         .unwrap();
     for (x, y) in [(0, 0), (1, 0), (239, 140), (100, 281)] {
         let want = (((2 * x / 2) % 32) << 11 | 12) as u16;
         assert_eq!(at(ht.at, 512, x, y), want, "half ({x}, {y})");
     }
+    // In bands (the image's 288-row band, made twice): the second band's
+    // half lands from row 144, the first band's rows left as they were.
+    let mark = at(ht.at, 512, 10, 10);
+    r.g.halve_into(c, full, half, (480, 288), 144, &mut r.clock)
+        .unwrap();
+    assert_eq!(at(ht.at, 512, 10, 10), mark, "the first band untouched");
+    for (x, y) in [(0, 0), (239, 100), (100, 143)] {
+        let want = (((2 * x / 2) % 32) << 11 | 12) as u16;
+        assert_eq!(at(ht.at, 512, x, 144 + y), want, "band 2 ({x}, {y})");
+    }
+    // Past the face's rows: refused, nothing written.
+    assert_eq!(
+        r.g.halve_into(c, full, half, (480, 288), 145, &mut r.clock),
+        Err(Error::BadHandle)
+    );
     // A scene opens after it as before (the room given back).
     let (x, y, w, h) = AREA;
     r.g.open_scene(c, x, y, w, h).unwrap();

@@ -2412,6 +2412,64 @@ fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
     );
 }
 
+/// The owner's run, 2026-12-05 ("the streaked glass look ... doesnt persist
+/// across all applications"): inside an app's window an Aero panel reads
+/// the backdrop's streaked twin, the bare window the backdrop itself.
+#[test]
+fn aero_glass_in_an_app_window_reads_the_backdrops_streaked_twin() {
+    let (mut r, mem) = gpu();
+    for y in 0..H {
+        r.frost_row(y, &[0x07E0u16; W as usize]);
+    }
+    let (plain, lit) = (0xF0_0000usize, 0xD0_0000usize);
+    {
+        let mut m = mem.borrow_mut();
+        for (at, p) in [(plain, 0x001Fu16), (lit, 0xF800u16)] {
+            for y in 0..usize::from(H) {
+                for x in 0..usize::from(W) {
+                    let i = at + y * STRIDE16 + x * 2;
+                    m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+                }
+            }
+        }
+    }
+    r.set_floor_picture(Some(plain));
+    r.set_floor_frost_picture(Some(lit));
+    let mut f = Frame::new();
+    f.set_floor(Some((Rect::new(0, 36, W, 564), 0xFF20_4060, 0xFF20_4060)));
+    f.set_floor_picture(true);
+    f.push(Cmd::Panel {
+        r: Rect::new(100, 200, 300, 200),
+        art: &FROSTED_CURVE,
+    });
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    let red = model::widen(0xF800) & 0xFF_FFFF;
+    let blue = model::widen(0x001F) & 0xFF_FFFF;
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 4)
+    };
+    assert!(
+        near(v[300 * 480 + 250], red),
+        "under the glass: {:08X}",
+        v[300 * 480 + 250]
+    );
+    assert!(
+        near(v[500 * 480 + 250], blue),
+        "the bare window: {:08X}",
+        v[500 * 480 + 250]
+    );
+    // Given back: the plain backdrop under the glass again.
+    r.set_floor_frost_picture(None);
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    assert!(near(v[300 * 480 + 250], blue), "{:08X}", v[300 * 480 + 250]);
+}
+
 /// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
 /// as it is) the wallpaper until every frost row is in, then the frost;
 /// a new frost (from row 0) is read once it is whole.

@@ -42,7 +42,7 @@ use rp_app::{
 
 /// The icon files' order (tools/mockups/classic_icon_atlas.py's NAMES;
 /// `cargo xtask` cuts the card's `DKI` files in it).
-pub const ICONS: [&str; 27] = [
+pub const ICONS: [&str; 28] = [
     "Calendar",
     "Tasks",
     "Notes",
@@ -70,7 +70,13 @@ pub const ICONS: [&str; 27] = [
     "Themes & desktop",
     "Record",
     "Reader",
+    // The games' own slots (`rp_app::system::GAME_ICONS`): the pack holds
+    // the Games icon there until the shell puts the game's in.
+    "Half-Life",
 ];
+
+/// The icons the atlas draws ([`ICONS`] up to the games' slots).
+pub const ATLAS_ICONS: usize = 27;
 
 /// The icon files on the card, by size: their stems (`<stem>A.PAK`), each
 /// every icon of [`ICONS`] in order, `size * size` pixels each, a pixel a
@@ -389,7 +395,7 @@ pub struct Classic {
     spress: Option<(StartHit, u16, u16)>,
 
     /// Each icon's picture at each size of [`PACKS`].
-    pics: [[Option<Pic>; 27]; 3],
+    pics: [[Option<Pic>; ICONS.len()]; 3],
     wx_pic: Option<Pic>,
     /// The pack asked and not answered.
     asking: Option<u8>,
@@ -476,7 +482,7 @@ impl Classic {
             slide: None,
             slide_pending: false,
             spress: None,
-            pics: [[None; 27]; 3],
+            pics: [[None; ICONS.len()]; 3],
             wx_pic: None,
             asking: None,
             missing: 0,
@@ -800,10 +806,12 @@ impl Classic {
             *out = Text::of(&v[..=n]);
         };
         let pic = w.icon.or(self.wx_pic);
+        // The sky's picture (the forecast cards' 66 px) or the Weather
+        // icon (64), centred on the box of `side`.
         let draw_pic = |f: &mut Frame, side: u16, x: u16, y: u16| match pic {
-            Some(p) if p.w == side => f.push(Cmd::Pic {
-                x,
-                y: y as i16,
+            Some(p) if p.w.abs_diff(side) <= 2 && p.h.abs_diff(side) <= 2 => f.push(Cmd::Pic {
+                x: (i32::from(x) - (i32::from(p.w) - i32::from(side)) / 2) as u16,
+                y: (i32::from(y) - (i32::from(p.h) - i32::from(side)) / 2) as i16,
                 pic: p,
             }),
             _ => {}

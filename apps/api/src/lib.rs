@@ -502,6 +502,14 @@ pub trait Program {
     fn accent(&self) -> Option<Argb> {
         None
     }
+    /// Whether the window shows the wallpaper behind its glass instead of
+    /// its own backdrop: only where the wallpaper is what is being chosen
+    /// (Settings' picker, the owner's run of 2026-12-05: "the wallpaper
+    /// selection screen should show the wallpaper in real time"). Every
+    /// other app keeps its own window (R201).
+    fn over_wallpaper(&self) -> bool {
+        false
+    }
     /// The keyboard to show (docked above the softkeys, 208 px), if a
     /// field is being typed, and up to three suggestions for its strip.
     fn keyboard(&self) -> Option<Field> {

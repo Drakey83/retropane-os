@@ -386,13 +386,16 @@ mod image {
     /// A half picture's rows held: 288 (the halved render of 576 rows: 36
     /// tiles; the ring reads its first 282).
     const FACE_ROWS: u16 = 288;
-    /// The page picture a face is halved from: 576 rows (36 tiles) at the
-    /// 512 stride, the window's 564 copied in.
-    const PAGE_ROWS: u16 = 576;
-    /// The carousel's 2700G memory: eight faces, one page picture while a
-    /// face is made, the glow, eight plain cards.
+    /// The band a face is halved from, held for the ring's life: 288 rows
+    /// (18 tiles) at the 512 stride, half the window's; a face is made in
+    /// two bands. Held, so a face never waits on the pool for a large free
+    /// block (the owner's run, 2026-12-05: "no room for the page" from the
+    /// 21st face on); half height, so holding it costs 288 KiB, not 576.
+    const BAND_ROWS: u16 = 288;
+    /// The carousel's 2700G memory: eight faces, the band, the glow and the
+    /// focus glow, eight plain cards.
     const RING_QUOTA: u32 =
-        8 * 512 * FACE_ROWS as u32 + 1024 * PAGE_ROWS as u32 + 2 * 64 * 64 * 2 + 8 * 128 + 4096;
+        8 * 512 * FACE_ROWS as u32 + 1024 * BAND_ROWS as u32 + 2 * 64 * 64 * 2 + 8 * 128 + 4096;
     /// The 3D area: whole 16-row tiles from the window's top (560 of its
     /// 564 rows; the shell draws the stage under it).
     const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
@@ -402,6 +405,11 @@ mod image {
     /// cards for pages never shown, the floor's glow, the scene's state.
     struct Ring {
         c: ClientId,
+        /// The band faces are halved from ([`BAND_ROWS`]).
+        band: Option<Handle>,
+        /// The service's memory epoch its textures were made in: a game's
+        /// return moves it, and everything here is made again.
+        epoch: u32,
         faces: [Option<Handle>; rp_ring::PAGES],
         plain: [Option<Handle>; rp_ring::PAGES],
         glow: Option<Handle>,
@@ -431,6 +439,50 @@ mod image {
         #[inline(never)]
         fn new(gfx: &mut Graphics<'static, Mmio, Vram>) -> Option<Self> {
             let c = gfx.client(RING_QUOTA)?;
+            // The band first, while the pool is whole.
+            let band = gfx
+                .picture_texture(c, rp_ring::CODE, rp_ring::TALLER, BAND_ROWS)
+                .ok();
+            let mut r = Self {
+                c,
+                band,
+                epoch: gfx.memory_epoch(),
+                faces: [None; rp_ring::PAGES],
+                plain: [None; rp_ring::PAGES],
+                glow: None,
+                halo: None,
+                open: false,
+                refused: false,
+                drawn: None,
+                shown: None,
+                left_page: false,
+                frames: 0,
+                gaps: 0,
+                worst: 0,
+                last: None,
+            };
+            r.make(gfx);
+            Some(r)
+        }
+
+        /// The glow, the focus glow and the plain cards made (again: what
+        /// was there before freed first); the faces dropped, each made
+        /// again as its page is next shown.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn make(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
+            let c = self.c;
+            for h in self
+                .faces
+                .iter_mut()
+                .chain(self.plain.iter_mut())
+                .chain([&mut self.glow, &mut self.halo])
+            {
+                if let Some(h) = h.take() {
+                    let _ = gfx.free(c, h);
+                }
+            }
+            self.epoch = gfx.memory_epoch();
             let mut glow = [0u16; 64 * 64];
             for (k, t) in glow.iter_mut().enumerate() {
                 *t = rp_ring::glow_over_stage((k % 64) as u32, (k / 64) as u32);
@@ -455,8 +507,7 @@ mod image {
                     &halo,
                 )
                 .ok();
-            let mut plain = [None; rp_ring::PAGES];
-            for (i, p) in plain.iter_mut().enumerate() {
+            for (i, p) in self.plain.iter_mut().enumerate() {
                 *p = gfx
                     .upload_texture(
                         c,
@@ -466,22 +517,19 @@ mod image {
                     )
                     .ok();
             }
-            Some(Self {
-                c,
-                faces: [None; rp_ring::PAGES],
-                plain,
-                glow,
-                halo,
-                open: false,
-                refused: false,
-                drawn: None,
-                shown: None,
-                left_page: false,
-                frames: 0,
-                gaps: 0,
-                worst: 0,
-                last: None,
-            })
+            (self.glow, self.halo) = (glow, halo);
+            self.drawn = None;
+        }
+
+        /// Made again if a game had the 2700G since they were made.
+        fn check_memory(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
+            if self.epoch != gfx.memory_epoch() {
+                self.make(gfx);
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: the 2700G came back from a game: its glow and cards made again, the faces to be taken again"
+                );
+            }
         }
 
         /// Card `card`'s face made from the screen shown now (`Shot::Shown`)
@@ -509,21 +557,35 @@ mod image {
                 let _ = writeln!(RunLog, "carousel: card {card}'s face: no room");
                 return false;
             };
-            let Ok(page) = gfx.picture_texture(self.c, rp_ring::CODE, rp_ring::TALLER, PAGE_ROWS)
-            else {
-                let _ = writeln!(RunLog, "carousel: card {card}'s face: no room for the page");
+            let Some(band) = self.band else {
+                let _ = writeln!(RunLog, "carousel: card {card}'s face: no band");
                 return false;
             };
-            let r = gfx
-                .copy_rows_into(
-                    self.c,
-                    page,
-                    from,
-                    rp_ring::TOP as u16,
-                    rp_ring::PAGE_H as u16,
-                )
-                .and_then(|()| gfx.halve_into(self.c, page, face, (480, PAGE_ROWS), clock));
-            let _ = gfx.free(self.c, page);
+            // Two bands of 288 rows (the window's 564 and the 12 under
+            // it), each halved into its half of the face.
+            let mut r = Ok(());
+            for k in 0..2u16 {
+                r = r
+                    .and_then(|()| {
+                        gfx.copy_rows_into(
+                            self.c,
+                            band,
+                            from,
+                            rp_ring::TOP as u16 + k * BAND_ROWS,
+                            BAND_ROWS,
+                        )
+                    })
+                    .and_then(|()| {
+                        gfx.halve_into(
+                            self.c,
+                            band,
+                            face,
+                            (480, BAND_ROWS),
+                            k * BAND_ROWS / 2,
+                            clock,
+                        )
+                    });
+            }
             let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
             match r {
                 Ok(()) => {
@@ -725,6 +787,7 @@ mod image {
             now: Option<u8>,
             clock: &mut impl Clock,
         ) {
+            self.check_memory(gfx);
             if let Some(p) = self.shown
                 && now != self.shown
                 && !self.open
@@ -1905,19 +1968,28 @@ mod image {
     /// Each game's own icon, from its files on the card, into the desktop
     /// icon pack just read into `buf[..n]` (`DKI` and its side: the owner,
     /// 2026-12-04, "use the one from the game file"; `rp_today::gameicon`).
-    /// The file and the work room are `buf`'s spare bytes past the pack (13
-    /// KB at 48 px); a game without its file keeps the generic icon.
-    fn game_icons(card: &mut Card, start: u32, stem: [u8; 5], buf: &mut [u8], n: usize) {
+    /// The file and the work room are `room` (the radar map's write
+    /// scratch, idle while a pack is read: the pack's spare bytes shrank
+    /// to 4 KB once the games had slots of their own); a game without its
+    /// file keeps the generic icon.
+    fn game_icons(
+        card: &mut Card,
+        start: u32,
+        stem: [u8; 5],
+        buf: &mut [u8],
+        n: usize,
+        room: &mut [u8],
+    ) {
         let side = match stem {
             [b'D', b'K', b'I', a @ b'0'..=b'9', b @ b'0'..=b'9'] => {
                 usize::from(a - b'0') * 10 + usize::from(b - b'0')
             }
             _ => return,
         };
-        let Some((pack, spare)) = buf.split_at_mut_checked(n) else {
+        let Some(pack) = buf.get_mut(..n) else {
             return;
         };
-        let (file, work) = spare.split_at_mut(spare.len() - (spare.len() / 2).min(16 * 1024));
+        let (file, work) = room.split_at_mut(room.len() - (room.len() / 2).min(16 * 1024));
         let games = rp_today::program::GAMES;
         for (g, &slot) in games.iter().zip(&rp_app::system::GAME_ICONS) {
             let at = usize::from(slot) * side * side * 4;
@@ -3413,6 +3485,15 @@ mod image {
         // RGB565 in the 2700G's pool, painted when the screen up wants
         // another (an app opened, the look changed), and the one painted.
         let window_pic = pc.and_then(|pc| gfx.picture_rgb565(pc).ok());
+        // Its twin lit by the glass's streaks, read under the window's glass
+        // (the owner's run, 2026-12-05: the streaked glass in every app);
+        // without room for it the glass is plain over the backdrop.
+        let window_frost = window_pic
+            .and(pc)
+            .and_then(|pc| gfx.picture_rgb565(pc).ok());
+        if window_pic.is_some() && window_frost.is_none() {
+            let _ = writeln!(RunLog, "backdrop: no room for its streaked twin");
+        }
         let mut window_key: Option<(u32, bool)> = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
@@ -4587,7 +4668,7 @@ mod image {
                             Ok(stem) if rp_today::system_pack(&stem) => {
                                 match read_pack(c, *start, stem, net_buf) {
                                     Some(n) => {
-                                        game_icons(c, *start, stem, net_buf, n);
+                                        game_icons(c, *start, stem, net_buf, n, map_scratch);
                                         Ok(n)
                                     }
                                     None => Err("not on the card"),
@@ -6335,18 +6416,31 @@ mod image {
                         while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                         let t0 = rt::ticks();
                         let mut pair = [0u32; rp_app::aurora::W];
+                        let mut lit = [0u32; rp_app::aurora::W];
                         let mut ok = true;
                         rp_app::aurora::rows(tint, light, |y, row| {
                             let at = (y & 1) * (rp_app::aurora::W / 2);
-                            for (w, p) in pair[at..].iter_mut().zip(row.chunks_exact(2)) {
+                            for (i, (w, p)) in
+                                pair[at..].iter_mut().zip(row.chunks_exact(2)).enumerate()
+                            {
                                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+                                let s = |k: usize| {
+                                    u32::from(rp_draw::frost::streaked(p[k], 2 * i + k, y))
+                                };
+                                lit[at + i] = s(0) | s(1) << 16;
                             }
                             if y & 1 == 1 {
                                 let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
                                 ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
+                                if let Some(hf) = window_frost {
+                                    ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
+                                }
                             }
                         });
                         ok &= gfx.floor_picture(pc, Some(h)).is_ok();
+                        if window_frost.is_some() {
+                            ok &= gfx.floor_frost_picture(pc, window_frost).is_ok();
+                        }
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,

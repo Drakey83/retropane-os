@@ -788,6 +788,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// whether this frame's floor is it ([`Self::set_floor_picture`]).
     floor_pic: Option<usize>,
     floor_is_pic: bool,
+    /// The same backdrop lit by the glass's streaks, read under Aero glass
+    /// inside the window ([`Self::set_floor_frost_picture`]).
+    floor_frost: Option<usize>,
     /// Counts [`Self::set_floor_picture`] calls: new pixels, maybe at the
     /// same place (R414: the 3D compose's backdrop copy follows it).
     floor_gen: u32,
@@ -918,6 +921,7 @@ macro_rules! renderer_start {
             floor: None,
             floor_pic: None,
             floor_is_pic: false,
+            floor_frost: None,
             floor_gen: 0,
             floor_box: None,
             kept: None,
@@ -1085,6 +1089,17 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if at.is_none() {
             self.floor_is_pic = false;
         }
+    }
+
+    /// The window's backdrop lit by the glass's streaks
+    /// (`rp_draw::frost::streaked`), as the frost is the wallpaper lit by
+    /// them: inside the window an Aero panel's clear reads it in place of
+    /// the backdrop, so the glass is the same glass in every app (the
+    /// owner's run, 2026-12-05). Laid out as [`Self::set_floor_picture`]'s;
+    /// `None`: the plain backdrop under the glass.
+    pub fn set_floor_frost_picture(&mut self, at: Option<usize>) {
+        self.floor_frost = at;
+        self.set_floor_picture(self.floor_pic);
     }
 
     /// The wallpaper changed under `c`: its background made again there,
@@ -1497,6 +1512,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.floor = None;
         self.floor_pic = None;
         self.floor_is_pic = false;
+        self.floor_frost = None;
         self.floor_gen = self.floor_gen.wrapping_add(1);
         self.floor_box = None;
         self.kept = None;
@@ -1598,7 +1614,14 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             if !inside.is_empty() {
                 // The window's row inside it, the wallpaper around it
                 // (above, below, left, right: disjoint).
-                match self.floor_pic.filter(|_| self.floor_is_pic) {
+                let pic = self.floor_pic.filter(|_| self.floor_is_pic);
+                // Under the glass, the backdrop with the glass's streaks.
+                let pic = if frost {
+                    self.floor_frost.filter(|_| pic.is_some()).or(pic)
+                } else {
+                    pic
+                };
+                match pic {
                     // The backdrop picture: a copy, as the wallpaper's.
                     Some(at) => self.copy_as(wide(dst), narrow(at), inside),
                     None => {

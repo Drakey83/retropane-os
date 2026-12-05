@@ -112,8 +112,10 @@ pub const GAMES: [&str; 1] = ["Half-Life"];
 /// The desktop icon packs' slot (Classic's `ICONS`) each of [`GAMES`]
 /// shows: the shell fills it with the game's own icon from the game's
 /// files when it gives a pack out (`rp_today::gameicon`), so each game
-/// needs a slot of its own.
-pub const GAME_ICONS: [u8; 1] = [8];
+/// needs a slot of its own, past the set's own icons: Games (slot 8) stays
+/// the generic games icon (the owner's run, 2026-12-05: "the half life
+/// icon should only be used for its self not just generic games").
+pub const GAME_ICONS: [u8; 1] = [27];
 
 /// The desktops (docs/design/classic-desktop.md C1): which one is home.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

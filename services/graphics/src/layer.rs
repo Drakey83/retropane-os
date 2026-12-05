@@ -168,6 +168,9 @@ pub(crate) struct LayerRec {
     /// The picture that is the 2D renderer's floor (by slot): never given
     /// back while it is ([`Graphics::floor_picture`]).
     floor: Option<u16>,
+    /// The floor's streaked twin (by slot), held as the floor is
+    /// ([`Graphics::floor_frost_picture`]).
+    floor_frost: Option<u16>,
     /// A 2D frame held aside (shown only through the layer).
     aside: bool,
 }
@@ -205,6 +208,7 @@ impl LayerRec {
         }
         self.bands = 0;
         self.floor = None;
+        self.floor_frost = None;
         self.aside = false;
         self.staged = None;
     }
@@ -343,6 +347,27 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         };
         self.layer.floor = at.map(|(_, slot)| slot);
         self.two_d.set_floor_picture(at.map(|(a, _)| a));
+        Ok(())
+    }
+
+    /// The floor picture's twin lit by the glass's streaks
+    /// (`Mbx2dRenderer::set_floor_frost_picture`): read under Aero glass
+    /// inside the window. Checked as [`Self::floor_picture`]'s; `None`
+    /// gives it back.
+    pub fn floor_frost_picture(&mut self, c: ClientId, h: Option<Handle>) -> Result<(), Error> {
+        self.rec(c)?;
+        let at = match h {
+            Some(h) => {
+                let p = self.pic(c.0, h)?;
+                if !p.rgb565 || p.w != 480 || p.h != 640 {
+                    return Err(Error::BadWindow);
+                }
+                Some((p.at as usize, h.slot))
+            }
+            None => None,
+        };
+        self.layer.floor_frost = at.map(|(_, slot)| slot);
+        self.two_d.set_floor_frost_picture(at.map(|(a, _)| a));
         Ok(())
     }
 
@@ -497,6 +522,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             || self.layer.staged.is_some_and(|s| uses(s.layer))
             || self.layer.bands & 1 << h.slot != 0
             || self.layer.floor == Some(h.slot)
+            || self.layer.floor_frost == Some(h.slot)
         {
             return Err(Error::Busy);
         }

@@ -776,6 +776,24 @@ const SOFT_LEFT: Rect = Rect::new(0, H - 40, 160, 40);
 const SOFT_RIGHT: Rect = Rect::new(W - 160, H - 40, 160, 40);
 /// Where the "Not yet" notice and the title clock sit.
 const NOTICE: Rect = Rect::new(160, H - 40, 160, 40);
+/// An app's entrance out of Today (rule 0, spb-pages.md's motion: the
+/// owner, 2026-12-05, "I don't really dig the entry app animation"):
+/// Fluent's entrances are 167-333 ms, iOS's zoom about 0.4 s; ours 300 ms
+/// on the spring, the scaling by the 2D engine.
+const ENTRANCE_MS: u32 = 300;
+/// One app over another: a switch, quicker than an entrance.
+const SWITCH_MS: u32 = 200;
+
+/// `r` as the window's shape (480 x 600) round its centre, as wide as it
+/// is: the picture grows out of it without being squashed.
+fn window_shaped(r: Rect) -> Rect {
+    let wh = H - TITLE.h;
+    let h = (u32::from(r.w) * u32::from(wh) / u32::from(W)).min(u32::from(wh)) as u16;
+    let cy = r.y + r.h / 2;
+    let y = cy.saturating_sub(h / 2).clamp(TITLE.h, H - h);
+    Rect::new(r.x, y, r.w, h)
+}
+
 /// The carousel orb's target: 40 x 40 in the bar's middle, its picture
 /// (34 px) centred in it.
 const ORB: Rect = Rect::new(W / 2 - 20, H - 40, 40, 40);
@@ -1171,6 +1189,9 @@ pub struct Shell {
     /// Where a stroke on the orb went down (its row): a drag up from it
     /// lifts the ring.
     orb_down: Option<u16>,
+    /// The next program opens in place, without its window's entrance:
+    /// the carousel's swoop has already brought its page to full size.
+    open_in_place: bool,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -1471,6 +1492,7 @@ macro_rules! shell_start {
             carousel_staged: false,
             carousel_soft: None,
             orb_down: None,
+            open_in_place: false,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -1711,6 +1733,10 @@ impl Shell {
             }
             carousel::Out::Page(n) => {
                 self.close_carousel();
+                // The swoop was the entrance (the owner's run, 2026-12-05:
+                // a second one after it, the window landing, read as the
+                // page glitching, vanishing and loading again).
+                self.open_in_place = true;
                 self.open_place(rp_app::system::Place::Page(n as u8 - 1))
             }
         }
@@ -3022,6 +3048,9 @@ impl Shell {
             self.shapes.forget();
             self.prog_map_closed();
         }
+        // A swoop's page that never opened (its program refused) leaves
+        // no in-place opening behind for the next one.
+        self.open_in_place = false;
         if self.screen != Screen::Today {
             // A key half typed is forgotten on the way.
             self.typed = [0; rp_weather::settings::KEY_MAX];
@@ -3343,20 +3372,25 @@ impl Shell {
         } else if from_app {
             Rect::new(W - 8, TITLE.h, 8, H - TITLE.h)
         } else {
+            // The window's own shape round the touch (the app grows out
+            // of it unsquashed); a menu's sheet and a switch's strip are
+            // the shapes they are.
             let (x, y) = self.tap.unwrap_or((W / 2, H / 2));
-            Rect::new(
+            window_shaped(Rect::new(
                 x.saturating_sub(48).min(W - 96),
-                y.saturating_sub(48).clamp(TITLE.h, H - 96),
+                y.saturating_sub(48),
                 96,
                 96,
-            )
+            ))
         };
         // On the renderer's layers (R395), with the lists kept that tell
         // whether anything changed under it; else at once.
+        let in_place = core::mem::take(&mut self.open_in_place);
         let opening = (self.screen == Screen::Today || from_app)
             && self.layers
             && self.shown.is_some()
-            && self.motion_allowed();
+            && self.motion_allowed()
+            && !in_place;
         self.set_menu(false);
         // Its pictures are its own from here, given back when it closes.
         if let Some(pics) = self.app_pics {
@@ -3378,11 +3412,7 @@ impl Shell {
             // over the screen as it was (layer A) to the whole window, then
             // B lands ([`OpenStep`]). (Over another app in half the time:
             // a switch, not an entrance.)
-            let ms = if from_app {
-                weather_app::ANIM_MS / 2
-            } else {
-                weather_app::ANIM_MS
-            };
+            let ms = if from_app { SWITCH_MS } else { ENTRANCE_MS };
             self.prog_open = Some((self.now, from, ms));
             self.prog_step = Some(OpenStep::Capture(0));
             self.prog_fresh = true;
@@ -3390,19 +3420,26 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
-    /// While an app opens out of Today: the window it shows through so
-    /// far (smoothstep, as Weather's Reveal: from rest, fastest half-way).
+    /// While an app opens out of Today: the card its whole window is drawn
+    /// into, scaled, so far: out of what was touched, on the carousel's
+    /// critically damped spring (fastest at the start, settling without
+    /// overshoot, 98% in the opening's time).
     #[must_use]
     pub fn prog_window(&self) -> Option<Rect> {
         let (start, from, ms) = self.prog_open.filter(|_| self.screen == Screen::Program)?;
         // (Where it began until its first step: the clock starts after
         // the capture.)
         let t = if self.prog_fresh {
-            0
+            0.0
         } else {
-            i64::from(self.now.wrapping_sub(start).min(ms)) * 1024 / i64::from(ms)
+            self.now.wrapping_sub(start).min(ms) as f32 / ms as f32
         };
-        let left = (1024 - t * t * (3 * 1024 - 2 * t) / (1024 * 1024)) as i32;
+        // x(t) = 1 - (1 + wt) e^-wt, w for 98% at the end (wT = 5.83),
+        // over x(1) so the last step is the whole window: no 2% jump when
+        // it lands.
+        let x = |t: f32| 1.0 - (1.0 + 5.83 * t) * rp_ring::motion::exp_neg(5.83 * t);
+        let done = (x(t) / x(1.0)).clamp(0.0, 1.0);
+        let left = ((1.0 - done) * 1024.0) as i32;
         let lerp =
             |a: u16, b: u16| (i32::from(b) + (i32::from(a) - i32::from(b)) * left / 1024) as u16;
         Some(Rect::new(
@@ -3988,10 +4025,31 @@ impl Shell {
                 }
                 _ => Action::Nothing,
             }),
+            // The orb from inside a ring page (the owner on the X51v,
+            // 2026-12-05: "i cant get the dpad down to it in most
+            // applications"): Down, where the app has nothing lower to go
+            // to, lands on it, as Up lands on Start; the centre lifts the
+            // ring, up gives the arrows back.
+            Input::Key(k) if self.focus == Some(Target::Orb) => Some(match k {
+                Key::Enter => self.activate(Target::Orb),
+                Key::Up => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
             Input::Key(Key::Up) => {
                 let a = self.program_event(rp_app::Event::Key(rp_app::Key::Up));
                 if a == Action::Nothing && self.prog_field.is_none() {
                     self.set_focus(Some(Target::Start));
+                    return Some(Action::Redraw);
+                }
+                Some(a)
+            }
+            Input::Key(Key::Down) if self.orb_shown() && self.prog_field.is_none() => {
+                let a = self.program_event(rp_app::Event::Key(rp_app::Key::Down));
+                if a == Action::Nothing {
+                    self.set_focus(Some(Target::Orb));
                     return Some(Action::Redraw);
                 }
                 Some(a)
@@ -4397,6 +4455,21 @@ impl Shell {
                     _ => Action::Nothing,
                 }
             }
+            // Home on Today itself lifts the carousel (the owner,
+            // 2026-12-05: "I dont see a dpad way to trigger the carousel
+            // without navigating to it"; HTC Sense's Leap and TouchWiz's
+            // overview are the home key pressed at home). Anywhere else
+            // Home goes to Today, as Windows Mobile's; a second press is
+            // the ring.
+            Input::Key(Key::Home)
+                if self.screen == Screen::Today
+                    && !self.menu_open
+                    && self.ring_page_shown().is_none()
+                    && self.orb_shown() =>
+            {
+                self.set_focus(None);
+                self.orb_open(None)
+            }
             Input::Key(Key::Home) => {
                 self.set_menu(false);
                 self.set_focus(None);
@@ -4723,7 +4796,10 @@ impl Shell {
                 }),
                 OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
                     card,
-                    from: card,
+                    // The whole window, scaled into the card: the app
+                    // comes out of what was touched (iOS, Android 12,
+                    // Fluent alike), not a mask wiping over it.
+                    from: Rect::new(0, TITLE.h, W, H - TITLE.h),
                     arriving_in_card: true,
                     // The arriving app's title bar with its window's
                     // first step, as the window grows.
@@ -4937,6 +5013,16 @@ impl Shell {
         // as the device's picture of it has it (R469).
         let weather = self.screen != Screen::Today && self.screen != Screen::Program;
         if self.screen == Screen::Today || weather && self.backdrop().is_some() {
+            return None;
+        }
+        // The wallpaper picker: the wallpaper itself behind its glass.
+        if self.screen == Screen::Program
+            && self
+                .program
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.over_wallpaper())
+        {
             return None;
         }
         let light = self.light();

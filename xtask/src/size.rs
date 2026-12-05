@@ -787,8 +787,14 @@ pub const BUDGETS: &[Budget] = &[
         // call, the owner's delegation 2026-11-30): the carousel's glass
         // orb in the bar's middle (the owner's ask, 2026-12-05), its 34 px
         // picture 4,624 B (made offline, `tools/shell-assets/orb_art.py`)
-        // and its tap, drag up and D-pad; 1,222,080 B measured.
-        max_load: 1195 * 1024,
+        // and its tap, drag up and D-pad; 1,222,080 B measured. 1200 KiB
+        // the same day (Claude's call, the owner's delegation 2026-11-30;
+        // his run's answers): the app entrance on the spring, the window's
+        // picture scaled into its card, the D-pad down to the orb and Home
+        // at home lifting the ring, the carousel made again after a game
+        // (the service's memory epoch) and its faces through a band held
+        // for life; 1,224,464 B measured.
+        max_load: 1200 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -163,13 +163,19 @@ impl Shell {
         }
         let (wx, rg) = (&self.wx, &self.region);
         let d = &wx.days[0];
+        // The sky drawn by Modern's hero (`sky_now`: the forecast's, or a
+        // sky test's), its picture at the forecast cards' 66 px (the
+        // owner's run, 2026-12-05: "the widget for the classic mode doesnt
+        // show the correct weather icon": none was lent, so the widget
+        // drew the Weather app's own icon whatever the sky).
+        let icon = rp_weather::Icon::of(self.sky_now());
         WeatherNow {
             place: Name::of(wx.place.as_str().as_bytes()),
             temp: rg.degrees(wx.now.temp) as i16,
-            sky: Name::of(rp_weather::Icon::of(wx.now.sky).words().as_bytes()),
+            sky: Name::of(icon.words().as_bytes()),
             high: rg.degrees(d.high) as i16,
             low: rg.degrees(d.low) as i16,
-            icon: None,
+            icon: self.icons.card[usize::from(icon.id() - 1)],
             known: true,
         }
     }

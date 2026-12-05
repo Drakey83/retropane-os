@@ -502,6 +502,9 @@ pub struct Graphics<'a, R, M> {
     /// from the kept picture ([`Graphics::seed_next_frame`]); taken by that
     /// call whether it draws or not.
     seed: bool,
+    /// Counts the times the 2700G's memory was lent out and taken back
+    /// ([`Self::memory_epoch`]).
+    epoch: u32,
     starts: Starts,
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
@@ -563,6 +566,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
             fade: None,
+            epoch: 0,
             #[cfg(test)]
             before_copy: None,
         }
@@ -966,7 +970,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.kept_owner = None;
         self.seed = false;
         self.fade = None;
+        self.epoch = self.epoch.wrapping_add(1);
         n
+    }
+
+    /// Moves on each time the 2700G's memory comes back from a game
+    /// ([`Self::take_back`]): what a client holds there (its textures,
+    /// pictures) is still its own but no longer holds what it put there.
+    /// A client keeps the value it last saw and makes its things again when
+    /// it moves (the carousel's faces read whatever the game left: the
+    /// owner's run, 2026-12-05).
+    #[must_use]
+    pub const fn memory_epoch(&self) -> u32 {
+        self.epoch
     }
 
     /// The 2D renderer (wallpaper, showing the picture: the service's own
@@ -1255,7 +1271,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// into its picture `to` at half the size, each 2 x 2 block averaged by
     /// the 3D core's write-out (`0x644`, runs T2 and T3: measured free on
     /// the X51v): a carousel face's half picture (SPB-3d), no CPU work.
-    /// `w` x `h` whole 8 x 16 tiles; `to` must hold `h / 2` rows. Runs to
+    /// `w` x `h` whole 8 x 16 tiles; `to` must hold `to_row + h / 2` rows, written from its row `to_row` (a face made in bands). Runs to
     /// the end (one render, ~15 ms for a page); refused while a scene is
     /// open or the core is busy.
     pub fn halve_into<C: Clock>(
@@ -1264,11 +1280,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         from: Handle,
         to: Handle,
         (w, h): (u16, u16),
+        to_row: u16,
         clock: &mut C,
     ) -> Result<(), Error> {
         let (src, dst) = (self.texture(c, from)?, self.texture(c, to)?);
         let stride = dst.side() * 2;
-        if self.held(to) < stride * u32::from(h / 2) || u32::from(w / 2) > dst.side() {
+        if self.held(to) < stride * (u32::from(to_row) + u32::from(h / 2))
+            || u32::from(w / 2) > dst.side()
+        {
             return Err(Error::BadHandle);
         }
         if self.job == Job::None {
@@ -1304,7 +1323,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         );
         let target = Target {
             picture: Picture {
-                at: dst.at,
+                at: dst.at + stride * u32::from(to_row),
                 stride,
                 w,
                 h,

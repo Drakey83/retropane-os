@@ -177,9 +177,35 @@ pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
     }
 }
 
+/// Screen pixel (`x`, `y`) of RGB565 `p` lit by Vista's streaks as the
+/// frost lights them ([`row`]): the glass's streaks over a picture that is
+/// not the wallpaper (an app's backdrop under its window's glass, the
+/// owner's run of 2026-12-05: "the streaked glass look ... doesnt persist
+/// across all applications").
+#[must_use]
+pub fn streaked(p: u16, x: usize, y: usize) -> u16 {
+    let k = u32::from(STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)]);
+    let lit = |v: u32, max: u32| v + ((max - v) * k + 127) / 255;
+    let p = u32::from(p);
+    (lit(p >> 11, 31) << 11 | lit((p >> 5) & 63, 63) << 5 | lit(p & 31, 31)) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streaked_pixel_only_ever_lightens_and_keeps_white() {
+        for (x, y) in [(0, 0), (100, 300), (479, 639)] {
+            for p in [0u16, 0x1234, 0x8410, 0xFFFF] {
+                let s = streaked(p, x, y);
+                assert!(s >> 11 >= p >> 11 && (s >> 5) & 63 >= (p >> 5) & 63 && s & 31 >= p & 31);
+            }
+        }
+        assert_eq!(streaked(0xFFFF, 200, 200), 0xFFFF);
+        // Somewhere on the screen a streak lights black.
+        assert!((0..480).any(|x| streaked(0, x, 0) != 0));
+    }
 
     fn rgb(p: u16) -> (u32, u32, u32) {
         let p = u32::from(p);

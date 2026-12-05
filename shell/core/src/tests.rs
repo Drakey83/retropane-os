@@ -5169,7 +5169,9 @@ fn opening_steps(s: &mut Shell, t: u32) -> std::vec::Vec<Rect> {
                 arriving_in_card,
                 band,
             }) => {
-                assert!(arriving_in_card && from == card && u16::from(band) == TITLE.h);
+                // The whole window, scaled into the card.
+                assert!(arriving_in_card && u16::from(band) == TITLE.h);
+                assert_eq!(from, Rect::new(0, TITLE.h, W, H - TITLE.h));
                 assert!(f.dirty().is_empty(), "nothing drawn: {:?}", f.dirty());
                 cards.push(card);
             }
@@ -5208,7 +5210,9 @@ fn an_app_opens_out_of_today_on_the_layers() {
     s.input(Input::PenUp { x: 100, y: 300 });
     s.open_program(Box::leak(Box::new(Plain)));
     let first = s.prog_window().expect("opening");
-    assert_eq!(first, Rect::new(52, 252, 96, 96));
+    // The window's own shape (480 x 600) round the touch, as wide as the
+    // tile: 96 x 120 centred on y 300.
+    assert_eq!(first, Rect::new(52, 240, 96, 120));
     // Drawn whole into its layer: the floor is the whole screen's.
     assert_eq!(s.floor().map(|f| f.0), Some(Rect::new(0, 0, W, H)));
     // The capture: the whole app, a band of rows a frame from the top, the
@@ -5228,15 +5232,18 @@ fn an_app_opens_out_of_today_on_the_layers() {
     assert_eq!(s.open_step(), Some(OpenStep::Show));
     // The steps: from the touch, only ever larger, to the whole window.
     let cards = opening_steps(&mut s, 1_516);
-    assert!(cards.len() > 20, "{} steps", cards.len());
+    // 300 ms at 16 ms a frame.
+    assert!(cards.len() > 15, "{} steps", cards.len());
     assert_eq!(cards[0], first, "the first step where it began");
     for w in cards.windows(2) {
         assert_eq!(w[1].union(&w[0]), w[1], "the window only grows");
     }
-    assert_eq!(
-        *cards.last().unwrap(),
-        Rect::new(0, TITLE.h, W, H - TITLE.h).union(&cards[cards.len() - 1]),
-    );
+    // The last step within a frame's 2 px of the whole window (the spring
+    // reaches it exactly at the end, where it lands).
+    let last = *cards.last().unwrap();
+    let whole = Rect::new(0, TITLE.h, W, H - TITLE.h);
+    assert_eq!(whole.union(&last), whole);
+    assert!(last.w + 2 >= whole.w && last.h + 2 >= whole.h, "{last:?}");
     // Landed: nothing more, and the next frame draws nothing again.
     assert!(!s.opening_app() && !s.animating());
     assert_eq!(s.prog_window(), None);
@@ -6728,8 +6735,13 @@ impl rp_app::Program for RingPage {
         ("Today", "Next")
     }
     fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
-    fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
-        rp_app::Reply::Redraw
+    fn event(&mut self, e: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        // A page with nothing to move to: its keys go unused.
+        if matches!(e, rp_app::Event::Key(_)) {
+            rp_app::Reply::Nothing
+        } else {
+            rp_app::Reply::Redraw
+        }
     }
 }
 
@@ -6835,4 +6847,84 @@ fn the_orb_is_on_modern_today_and_the_ring_pages_only() {
     s.tick(20_000);
     assert!(!s.orb_shown(), "an app's bar keeps its own middle");
     assert!(!s.targets().any(|t| t == Target::Orb));
+}
+
+#[test]
+fn a_page_swooped_into_opens_in_place_and_keeps_its_orb() {
+    // The owner's run, 2026-12-05: after the swoop the page's window came in
+    // again (the landing), read as it glitching, vanishing and loading, the
+    // orb gone meanwhile. The swoop is the entrance.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_layers(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Right));
+    let mut opened = false;
+    for _ in 0..40 {
+        s.input(Input::Key(Key::Right));
+        if s.carousel_view().is_some() {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened);
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    assert!(!s.opening_app(), "no second entrance");
+    assert!(s.orb_shown(), "the orb stays in the bar");
+    // The next app opened from it has its entrance again.
+    let _ = drawn(&mut s);
+    s.input(Input::PenUp { x: 100, y: 300 });
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(s.opening_app());
+}
+
+#[test]
+fn the_d_pad_reaches_the_orb_below_a_page_and_home_on_today_lifts_the_ring() {
+    // The owner's run, 2026-12-05: "i cant get the dpad down to it in most
+    // applications and I dont see a dpad way to trigger the carousel
+    // without navigating to it".
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_layers(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    // Home on Today: the ring, Today's card in front.
+    s.input(Input::Key(Key::Home));
+    assert!(s.carousel_view().is_some(), "Home at home lifts the ring");
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Right));
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    let _ = drawn(&mut s);
+    // Down past the page's last: the orb; Up gives the arrows back.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus, Some(Target::Orb));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus, None);
+    // Down again and the centre: the ring, this page's card in front.
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.carousel_view().is_some(), "the orb by the D-pad");
+    // On a page Home is still Today (Windows Mobile's), not the ring.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.input(Input::Key(Key::Home));
+    assert!(s.carousel_view().is_none());
 }
