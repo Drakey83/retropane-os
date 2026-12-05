@@ -93,48 +93,61 @@ def weave(t):
 def solid(t):
     tv = tintv(t)
     g = tv.mean()
-    return np.zeros((H, W, 3)) + (g + (tv - g) * 0.35) * 0.30 + 6
+    return np.zeros((H, W, 3)) + (g + (tv - g) * 0.18) * 0.26 + 6
 
 
 def falling_light(t):
     return aero(fall(tintv(t), 0.46, 0.05), 0.10)
 
 
-def two_lights(t):
+def duotone(t):
+    """Two hues: the colour from the top left into its neighbour on the wheel."""
+    tv = tintv(t) / 255
+    h, sat, v = colorsys.rgb_to_hsv(*tv)
+    other = np.array(colorsys.hsv_to_rgb((h + 0.62) % 1, sat * 0.9, v)) * 255
+    k = np.clip((x / W * 0.55 + y / H * 0.75 - 0.15), 0, 1)
+    k = (k * k * (3 - 2 * k))[..., None]
+    c = (tintv(t) * 0.50 + 6) * (1 - k) + (other * 0.34 + 4) * k
+    return aero(c * (1 - (y / H)[..., None] * 0.35), 0.08)
+
+
+def frost(t):
+    """Etched glass: a fine, even grain with no direction, over a soft fall."""
+    rng = np.random.default_rng(3)
+    g = rng.normal(0, 1, (H + 8, W + 8))
+    k = np.array([1, 3, 5, 3, 1.]) / 13
+    g = np.apply_along_axis(lambda v: np.convolve(v, k, mode='same'), 0, g)
+    g = np.apply_along_axis(lambda v: np.convolve(v, k, mode='same'), 1, g)[4:-4, 4:-4]
+    c = aero(fall(tintv(t), 0.26, 0.10) + 14, 0.16)
+    return c * (1 + g * 0.22)[..., None] + (g * 3.5)[..., None]
+
+
+def dunes(t):
+    """Soft hills layered up from the foot, each a little nearer and lighter."""
     tv = tintv(t)
-    c = aero(fall(tv, 0.22, 0.06), 0.22)
-    b = m.bell((x - W * 1.02) * 0.8, 300) * m.bell(y - H * 1.0, 300) / 256 / 256
-    return c + (np.minimum(tv * 1.05 + 10, 255) - c) * np.minimum(b * 0.75, 1)[..., None]
+    c = aero(fall(tv, 0.14, 0.10) + 4, 0.12)
+    for i, (base, amp, wave, ph, lift) in enumerate(
+            ((0.50, 46, 330, 0.4, 0.10), (0.63, 38, 250, 2.1, 0.17), (0.76, 30, 300, 4.0, 0.25), (0.89, 24, 210, 5.3, 0.34))):
+        crest = H * base + np.sin(x / wave * 2 * np.pi + ph) * amp + np.sin(x / (wave * 0.37) + ph * 2) * amp * 0.25
+        inside = np.clip((y - crest) / 26.0, 0, 1)
+        inside = inside * inside * (3 - 2 * inside)
+        fade = np.clip(1 - (y - crest) / (H * 0.30), 0.25, 1)
+        c = c + (tv * (0.16 + lift * 0.8) + 8 - c) * (inside * fade * 0.8)[..., None]
+    return c
 
 
-def mist(t):
+def ripples(t):
+    """Slow rings spreading from beyond the lower right corner, very faint."""
     tv = tintv(t)
-    c = fall(tv, 0.30, 0.07)
-    n = smooth_noise(11, (2, 3)) * 0.7 + smooth_noise(5, (3, 4)) * 0.3
-    n = n * n * (3 - 2 * n) * (1 - y / H * 0.6)
-    return aero(c + (np.minimum(tv * 0.95 + 28, 255) - c) * (n * 0.5)[..., None], 0.08)
+    c = aero(fall(tv, 0.24, 0.07), 0.10)
+    r = np.sqrt((x - W * 1.15) ** 2 + (y - H * 1.05) ** 2)
+    wave = np.sin(r / 22.0) * np.exp(-r / 520.0)
+    return c + (np.minimum(tv + 40, 255) - c) * (np.clip(wave, 0, 1) * 0.16)[..., None] - c * (np.clip(-wave, 0, 1) * 0.14)[..., None]
 
 
-def dusk(t):
-    tv = tintv(t)
-    c = fall(tv, 0.12, 0.04) + 4
-    bow = ((x - W * 0.5) / W) ** 2 * 150
-    band = m.bell(y - H * 0.66 - bow, 170) / 256 * (0.75 + 0.25 * m.bell(x - W * 0.55, 420) / 256)
-    c += (np.minimum(tv * 1.0 + 12, 255) - c) * (band * 0.62)[..., None]
-    low = np.clip((y - H * 0.72) / (H * 0.28), 0, 1)
-    return c * (1 - low * 0.45)[..., None]
-
-
-def spotlight(t):
-    tv = tintv(t)
-    c = np.zeros((H, W, 3)) + tv * 0.07 + 4
-    pool = m.bell((x - W * 0.5) * 0.9, 330) * m.bell(y - H * 0.36, 300) / 256 / 256
-    return c + (np.minimum(tv * 0.85 + 22, 255) - c) * (pool * 0.62)[..., None]
-
-
-STYLES = [('Soft ribbons', soft_ribbons), ('The stage', stage), ('Brushed metal', metal),
-          ('Fine weave', weave), ('Solid', solid), ('Falling light', falling_light),
-          ('Two lights', two_lights), ('Mist', mist), ('Dusk', dusk), ('Spotlight', spotlight)]
+STYLES = [('Solid', solid), ('Soft ribbons', soft_ribbons), ('The stage', stage),
+          ('Brushed metal', metal), ('Fine weave', weave), ('Falling light', falling_light),
+          ('Two tones', duotone), ('Frosted grain', frost), ('Dunes', dunes), ('Ripples', ripples)]
 
 
 def to565(c):

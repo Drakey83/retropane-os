@@ -234,20 +234,25 @@ build.
 
 | # | Style | What it is | On the X51v |
 |---|---|---|---|
-| 1 | Soft ribbons | today's ribbons, wide and faint, no thin cores | today's painter with the cores taken out: nothing finer than its 8 px grid, so the pixelation cannot come back |
-| 2 | The stage | the carousel's black stage, the colour glowing from the floor | the grid painter, less work than today's |
-| 3 | Brushed metal | brushed aluminium with a faint tint | a 64 x 64 grain tile over a gradient |
-| 4 | Fine weave | near-black with a fine diagonal weave | a 6 x 6 tile over a gradient |
-| 5 | Solid | one dark, desaturated colour | one fill |
+| 1 | Solid | one dark, desaturated colour, nothing else (the owner, 2026-12-05: "i want 1 to just be a solid desaturated color") | one fill |
+| 2 | Soft ribbons | today's ribbons, wide and faint, no thin cores | today's painter with the cores taken out: nothing finer than its 8 px grid, so the pixelation cannot come back |
+| 3 | The stage | the carousel's black stage, the colour glowing from the floor | the grid painter, less work than today's |
+| 4 | Brushed metal | brushed aluminium with a faint tint | a 64 x 64 grain tile over a gradient |
+| 5 | Fine weave | near-black with a fine diagonal weave | a 6 x 6 tile over a gradient |
 | 6 | Falling light | lit under the title, deep at the foot, nothing else | the grid painter |
-| 7 | Two lights | the Aero light from the top left, the colour rising from the bottom right | the grid painter |
-| 8 | Mist | slow, soft clouds of the colour | a coarse noise grid, spread smoothly |
-| 9 | Dusk | a low, bowed band of the colour, dark above and below | the grid painter |
-| 10 | Spotlight | a soft pool of light behind the content | the grid painter |
+| 7 | Two tones | the colour blending into a second hue across the screen | the grid painter |
+| 8 | Frosted grain | etched glass: a fine, even grain with no direction | a 64 x 64 grain tile over a gradient |
+| 9 | Dunes | soft hills layered up from the foot | the grid painter (the crests are 26 px wide: to be checked against the grid as the ribbons' cores were) |
+| 10 | Ripples | faint rings spreading from beyond the lower right corner | the grid painter |
 
-Styles 3 and 4 were kept from the first sheet because he did not strike
-them; both have fine straight grain, so by his own rule for the new ones
-they are the two to look at hardest.
+Styles 7 to 10 are a second set (the owner, 2026-12-05, on the first:
+"6-10 are too similar": five placings of one soft light). Only Falling
+light stayed; the others now differ in kind: two hues, a material, a
+shape, a pattern.
+
+Brushed metal and Fine weave were kept from the first sheet because he
+did not strike them; both have fine straight grain, so by his own rule
+for the new ones they are the two to look at hardest.
 
 **The colour (Claude's proposal for how; the look is his):**
 `app-backdrop-colour.jpg` and `app-backdrop-settings.jpg`.
