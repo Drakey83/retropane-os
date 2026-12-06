@@ -117,7 +117,8 @@ pub(crate) fn today_screens(
     for step in std::iter::once(None).chain(steps.iter().map(Some)) {
         if let Some(&e) = step
             && let rp_shell::Action::OpenProgram(n) = shell.input(e)
-            && let Some(p) = model_program(n, shell.today_days(), shell.take_intent())
+            && let Some(p) =
+                model_program(n, shell.today_days(), shell.take_intent(), shell.system())
         {
             shell.open_program(p);
         }
@@ -146,11 +147,17 @@ pub(crate) fn today_screens(
         {
             use rp_graphics::compose::{LITS, Piece, eligible, lit_pieces};
             let mut ps = [Piece::default(); LITS];
-            let n = eligible(&frame)
-                .ok()
-                .and_then(|(_, _, area)| lit_pieces(&frame, area, &mut ps).ok())
+            let area = eligible(&frame).ok().map(|(_, _, area)| area);
+            let n = area
+                .and_then(|area| lit_pieces(&frame, area, &mut ps).ok())
                 .unwrap_or(0);
-            GLASS.lock().unwrap().push(ps[..n].to_vec());
+            let mut ps = ps[..n].to_vec();
+            // With glass in it, the list's whole area a step too (what
+            // is see-through between the cards: `Piece::whole`).
+            if let Some(a) = area.filter(|_| n > 0) {
+                ps.push(Piece::whole(a));
+            }
+            GLASS.lock().unwrap().push(ps);
         }
         gpu.draw(&frame);
         while !gpu.poll() {}
@@ -212,6 +219,7 @@ pub(crate) fn model_program(
     n: u8,
     today: i32,
     intent: u8,
+    sys: rp_app::system::System,
 ) -> Option<&'static mut dyn rp_app::Program> {
     Some(match n {
         0 => Box::leak(Box::new(rp_app_calendar::opened(today))),
@@ -219,10 +227,12 @@ pub(crate) fn model_program(
         2 => Box::leak(Box::new(rp_app_tasks::opened(today))),
         3 => Box::leak(Box::new(rp_app_notes::opened_for(today, intent))),
         4 => Box::leak(Box::new(rp_app_calculator::opened(today))),
-        6 => Box::leak(Box::new(rp_app_home::Pages::opened(
-            rp_app::system::System::DEFAULT,
-            intent,
-        ))),
+        // (As the image's entries make them: from the shell's settings.)
+        5 if intent == rp_app::INTENT_WALLPAPER => Box::leak(Box::new(
+            rp_app_settings::Settings::at(today, sys, rp_app_settings::Page::Wallpaper),
+        )),
+        5 => Box::leak(Box::new(rp_app_settings::Settings::new(today, sys))),
+        6 => Box::leak(Box::new(rp_app_home::Pages::opened(sys, intent))),
         _ => return None,
     })
 }

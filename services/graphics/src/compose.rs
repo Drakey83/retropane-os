@@ -442,6 +442,37 @@ impl Piece {
         2 * x + 1 >= 2 * self.left as i32 + d && 2 * x + 1 < 2 * self.right as i32 - d
     }
 
+    /// The whole of `area` as a piece, for [`Self::slack`]: everything
+    /// in a composed list's area is blended by the 3D core, so what is
+    /// see-through over the plain backdrop too (a heading's letters
+    /// between two glass cards) may be a step from the 2D path's (R520:
+    /// `emu-apps`, the pages' Applications, 185 pixels, none past a step).
+    #[must_use]
+    pub const fn whole(area: Rect) -> Self {
+        Self {
+            y0: area.y as i16,
+            y1: (area.y + area.h) as i16,
+            left: area.x as i16,
+            right: (area.x + area.w) as i16,
+            slope: 0,
+        }
+    }
+
+    /// Whether `r` meets the piece (its panel's sides, the cut's wide
+    /// end).
+    const fn meets(&self, r: Rect) -> bool {
+        let d = self.slope as i32 * (self.y1 as i32 - self.y0 as i32);
+        let (l, rt) = (self.left as i32, self.right as i32);
+        let (l, rt) = (
+            if d < 0 { l + d } else { l },
+            if d < 0 { rt - d } else { rt },
+        );
+        (r.y as i32) < self.y1 as i32
+            && r.y as i32 + r.h as i32 > self.y0 as i32
+            && (r.x as i32) < rt
+            && r.x as i32 + r.w as i32 > l
+    }
+
     /// How far pixel `(x, y)` of a composed frame may be from the 2D
     /// path's own frame because of this piece: 0 not at all (the piece
     /// isn't there), 1 a step of RGB565 (under the piece: the same lit
@@ -530,11 +561,32 @@ pub const fn cut(k: u16) -> i32 {
 /// rows), clipped to the area's rows, into `out`. `Err(Why::Glass)` if a
 /// panel crosses the area's sides (the 2D path draws the rest of the
 /// window, and a quad cut by a side isn't one) or the pieces outnumber
-/// `out`.
+/// `out`; or if something of the list over a lit piece starts from the
+/// plain backdrop, where the lit piece would lie under it here (R520): a
+/// panel that isn't Aero, or a see-through fill or gradient not wholly on
+/// a panel's glass (`rp_draw::on_glass`: wholly on it the 2D path reads
+/// the lit copy under it too, Contacts' dividers and the pages' letter
+/// tiles; across its edge or a corner square, the plain one).
 pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<usize, Why> {
     let (top, bottom) = (i32::from(area.y), i32::from(area.bottom()));
     let (mut n, mut inside) = (0, false);
     for c in frame.cmds() {
+        // What starts from the plain backdrop, over a piece so far.
+        let plain = match *c {
+            Cmd::Fill { r, color } if color >> 24 != 0xFF => {
+                (!rp_draw::on_glass(frame, c, r)).then_some(r)
+            }
+            Cmd::HGradient { r, left, right } if (left & right) >> 24 != 0xFF => {
+                (!rp_draw::on_glass(frame, c, r)).then_some(r)
+            }
+            Cmd::Panel { r, art } if !art.frost => Some(r),
+            _ => None,
+        };
+        if let Some(r) = plain.filter(|_| inside)
+            && out[..n].iter().any(|p| p.meets(r))
+        {
+            return Err(Why::Glass);
+        }
         match *c {
             Cmd::Moving { .. } if !inside => inside = true,
             Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,

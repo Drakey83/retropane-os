@@ -438,6 +438,41 @@ pub struct PanelArt {
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
+/// Whether `r`, drawn by command `c` of `frame`, lies wholly on the glass
+/// of an Aero panel (`PanelArt::frost`) drawn before it, off the panel's
+/// corner squares. A see-through fill or gradient writes the backdrop
+/// first (ADR-0023 rule 3); on such glass that is the backdrop the glass
+/// reads, lit by the streaks, so the streaks run on under a divider or a
+/// tile on a glass card as under the card (the owner, 2026-12-05: "the
+/// glass planes should be universal ... universal means universal"; R520:
+/// `emu-apps` found the plain backdrop under them, a gap in each streak,
+/// and the 3D core's moving list, whose lit piece spans the whole panel,
+/// 2 to 9 steps of RGB565 from the 2D path's there). One rule for the 2D
+/// path and the list's 3D compose (`rp_graphics::compose::lit_pieces`).
+/// `false` for a command that isn't the frame's own (a panel's parts).
+#[must_use]
+pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
+    let mut on = false;
+    for k in frame.cmds() {
+        if core::ptr::eq(k, c) {
+            return on;
+        }
+        if let Cmd::Panel { r: p, art } = *k
+            && art.frost
+            && p.w >= 2 * art.radius + 2
+            && p.h >= 2 * art.radius + 2
+        {
+            let a = art.radius;
+            let inside =
+                r.x >= p.x && r.right() <= p.right() && r.y >= p.y && r.bottom() <= p.bottom();
+            let off_corners = (r.x >= p.x + a && r.right() <= p.right() - a)
+                || (r.y >= p.y + a && r.bottom() <= p.bottom() - a);
+            on |= inside && off_corners && !r.is_empty();
+        }
+    }
+    false
+}
+
 /// Panel `r` in `art` as fills and images, each passed to `emit`: first
 /// the body's area (all but the corners) cleared, as fills of
 /// [`CLEAR`]; then the body row by row (rows of one colour joined), the

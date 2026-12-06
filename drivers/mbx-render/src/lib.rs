@@ -2601,6 +2601,20 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// The backdrop under `t` of a see-through fill or gradient `c` (its
+    /// whole rectangle `r`): the wallpaper or the window's floor, as
+    /// always; but on an Aero panel's glass inside a window whose backdrop
+    /// has its lit copy, that copy, as the glass under it reads
+    /// (`rp_draw::on_glass`, R520).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn see_through(&mut self, frame: &Frame, c: &Cmd, r: Rect, t: Rect, dst: usize) {
+        let lit = self.floor_lit().is_some()
+            && self.floor.is_some_and(|(fr, _, _)| fr.intersect(&t) == t)
+            && rp_draw::on_glass(frame, c, r);
+        self.under(dst, t, lit);
+    }
+
     // Out of line: called from two places in `draw` (under a panel and
     // not), one copy (inlined twice it grew rp-scene ~5 KB).
     #[inline(never)]
@@ -2642,7 +2656,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     return;
                 }
                 if color >> 24 != 255 {
-                    self.wallpaper(dst, t);
+                    self.see_through(frame, c, r, t, dst);
                 }
                 self.over(dst, t, color);
             }
@@ -2655,7 +2669,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 // Alpha runs linearly from one end's to the other's.
                 let opaque = left >> 24 == 255 && right >> 24 == 255;
                 if !opaque {
-                    self.wallpaper(dst, t);
+                    self.see_through(frame, c, r, t, dst);
                 }
                 let key = if left == right {
                     RowKey {
