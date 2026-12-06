@@ -4991,6 +4991,13 @@ impl Shell {
                     f.damage(Rect::new(0, 0, W, H));
                 }
             }
+            // The opening over, the ring's pages show the orb: this frame's
+            // bar was drawn while it ran (no orb), so the next one draws it
+            // (emu-apps' Pages screen kept its divider, 2026-12-06).
+            // (Today's orb never waits on an opening: only a page's.)
+            if !self.opening_app() && self.ring_page_shown().is_some() && self.orb_shown() {
+                self.dirty(SOFTKEYS);
+            }
         }
         self.shown_at ^= 1;
         self.shown_n = n;

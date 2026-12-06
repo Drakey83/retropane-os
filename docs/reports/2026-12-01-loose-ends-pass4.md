@@ -361,3 +361,21 @@ emulator" (`today: the run had no SD card`, R556's cause); 47664074467
 written. fe5cfa6e's fix was checked first in a worktree with no local/
 (today OK, every screen pixel-exact). Nothing in these pushes has run on
 the X51v.
+
+**Merge record, 2026-12-06 (ninth push)**: the branch and
+`backup/main-2026-12-06` pushed from fe5cfa6e to af70fb7c, a
+fast-forward, never forced; `main` untouched. In it: the eighth push's
+record (17c6f715), the recorder's bar mark A (685ca67c), the recorder
+proved on the PC (f98d3ccd), then built into the X51v image and proved
+end to end in the emulator (4a0fe238: the shade's RECORD SCREEN, the
+dot and time, the saved banner, the card's reserved run, LegacySync's
+replay; `cargo xtask emu-rec` replays all eight screens pixel-exact),
+rp-capture's `forbid(unsafe_code)` (a8eef63b), the recorder's state in a
+slot for the stack rule (3264e526) and its measured figure (af70fb7c).
+`cargo xtask ci` passed clean on exactly af70fb7c, and `cargo xtask
+emu-rec` passed on it; checked with `git ls-remote origin` after the
+push. GitHub's run 47666256815 on fe5cfa6e failed in "boot in x51v
+emulator" on emu-apps' Pages screen (855 pixels from its model, on a
+runner with no art); today passed there, so R556's own cause is fixed.
+The Pages difference is being reproduced in a worktree with no local/.
+Nothing in this push has run on the X51v.

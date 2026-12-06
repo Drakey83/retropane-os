@@ -521,9 +521,13 @@ pub fn apps(root: &Path) -> Result<(), String> {
         {
             *failed.borrow_mut() = Some(e);
         }
-        // Back to the loader through Start (Home first: an app may be up).
-        hands.press_key(&mut qmp, "f4").ok();
-        hands.hold(1000)?;
+        // Back to the loader through Start. Home first only after a
+        // failure (an app may be up): on Today, Home lifts the carousel
+        // (2026-12-05), and Start is not there over it.
+        if failed.borrow().is_some() {
+            hands.press_key(&mut qmp, "f4").ok();
+            hands.hold(1000)?;
+        }
         let entries = Shell::menu_entries(true);
         hands.play(&mut qmp, &tap(rp_shell::START))?;
         hands.hold(1000)?;

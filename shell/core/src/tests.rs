@@ -7460,3 +7460,37 @@ fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
         Action::Recorder(recorder::RecAct::Delete)
     );
 }
+
+#[test]
+fn a_ring_page_opened_in_depth_gets_its_orb_once_it_lands() {
+    // emu-apps, 2026-12-06: the Pages program's bar kept the divider the
+    // opening drew under it; the orb came only when something else moved.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_layers(true);
+    s.open_in_depth(false);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.input(Input::PenUp { x: 100, y: 300 });
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[1]))));
+    assert!(s.opening_app());
+    let mut t = 1_000;
+    while s.opening_app() {
+        t += 16;
+        let _ = s.tick(t);
+        let _ = drawn(&mut s);
+        assert!(t < 5_000, "the opening lands");
+    }
+    assert!(s.orb_shown());
+    assert!(s.needs_frame(), "the bar drawn again with the orb");
+    let f = drawn(&mut s);
+    assert!(
+        f.dirty().iter().any(|d| d.union(&ORB) == *d),
+        "{:?}",
+        f.dirty()
+    );
+    assert!(f.cmds().any(|c| matches!(
+        c,
+        Cmd::Image { x, y, .. } if ORB.contains_point(*x, *y)
+    )));
+}
