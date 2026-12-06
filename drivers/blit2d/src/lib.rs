@@ -75,6 +75,15 @@ pub const FIFO_WORDS: u32 = 0x1FE;
 /// No scaling: the driver sends it once at start-up.
 pub const SCALE_1_TO_1: u32 = 0x6080_0200;
 
+/// The scale word: `sx` and `sy` 32nds of a source pixel a destination
+/// pixel (32: 1:1; 64: half size; 16: twice), nearest pixel, no filtering
+/// (rp-mbx-blend B9 on the X51v, docs/hw/2700g.md: source `(i * s) >> 5`).
+/// Each is 1-1023.
+#[must_use]
+pub const fn scale(sx: u32, sy: u32) -> u32 {
+    0x6000_0000 | (sx & 0x3FF) << 18 | (sy & 0x3FF) << 4
+}
+
 /// Operation header bit: no colour word follows.
 pub const OP_NO_COLOUR: u32 = 1 << 16;
 /// Operation header bit: the blend state applies (likely: Dell's
@@ -487,8 +496,6 @@ impl<R: RegisterBus> Engine<R> {
 mod tests {
     extern crate std;
 
-    use core::sync::atomic::{AtomicU32, Ordering};
-
     use rp_hal_mock::MockBus;
 
     use super::*;
@@ -696,10 +703,20 @@ mod tests {
         assert_eq!(Format::code(0xC), Format::BPP32);
     }
 
-    // Starts just short of the wrap: timeouts must survive it.
-    static NOW: AtomicU32 = AtomicU32::new(u32::MAX - 5_000);
+    // Each test's own clock (R389): a static shared by the tests let one
+    // test's reads move another's time (libtest runs them on parallel
+    // threads, one thread a test), and a 20 ms limit ran out in another
+    // test's ticks (6 of 300 runs). Starts just short of the wrap: timeouts
+    // must survive it.
+    std::thread_local! {
+        static NOW: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX - 5_000) };
+    }
     fn tick() -> u32 {
-        NOW.fetch_add(1_000, Ordering::Relaxed)
+        NOW.with(|n| {
+            let t = n.get();
+            n.set(t.wrapping_add(1_000));
+            t
+        })
     }
 
     #[test]

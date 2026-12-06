@@ -55,6 +55,20 @@ row a run, the owner present, would). The whole-cache clean's own use of
 it (a reserved region, then invalidated) is unaffected and in use. Until
 isolated: line allocate stays out of data paths.
 
+## Write-allocate on 4 KiB pages: the extended small page
+
+A coarse second-level descriptor of type `0b11` is, on the XScale, an
+*extended small page*: 4 KiB, base in bits 31:12, one AP field in bits
+5:4, TEX in bits 9:6 with the X bit as bit 6 (Intel's XScale Core
+Developer's Manual, "Second-level descriptor"; QEMU's ARMv5 walk takes the
+same layout for XScale cores). X with C and B set is write-allocate, as on
+a section (bit 12 there). RetroPane writes it for write-allocate pages
+only (`rp-kernel-mm::arm::l2_small`, os-build.md O4c-6c), every other
+policy staying a plain small page. **Claim, not yet seen on the X51v:**
+the emulator models the mapping, not the cache; the device's first Game
+Mode run under the OS with Half-Life's region partly paged shows it
+(the probe's check 10 reads the words back through it).
+
 ## The mini data cache (the CPU gate's V1 and C5, 2026-10-24)
 
 A section with the X bit (bit 12) and C 1, B 0 is cached in the mini data
@@ -141,3 +155,83 @@ missed the cache). Each locked entry leaves one fewer of the 32 for
 everything else: locking pays for pages that are hot but would be evicted
 (the vectors, the kernel's stacks, KData), a choice for the memory ADR.
 
+
+## The performance monitor's interrupt and I-cache locking (2026-11-18, R324)
+
+**Verified on the X51v (Half-Life runs 89-95, port-runner):**
+
+- **An event counter's overflow interrupts at the interrupt controller's
+  source 12** (Linux's `IRQ_PMU`). `INTEN` is CP14 c4, c1 (bit 1: `PMN0`);
+  the overflow flags are c5, c1 (written 1 to clear); `PMN0`-`PMN3` are c0-c3,
+  c2 (`PMN3` at c3, c2, as Intel's manual has it). `rt::start_event_sampling`
+  preloads `PMN0` with `-every`, takes a sample on each overflow and preloads
+  it again. Run 89: 40,903 samples, one every 200,000 stall cycles (event 0x02).
+- **Fetch-and-lock of I-cache lines** (`mcr p15, 0, va, c9, c1, 0`; unlock
+  all `c9, c1, 1`; `cpu::lock_icache_line` and `cpu::unlock_icache`).
+  Runs 93-95: 512 and 741 lines locked (16 and 23 KiB, at most 24 a set).
+  The locked code's I-cache stalls fell (run 93: the heavy half's stall
+  cycles 7.2 to 6.0 billion), and every run drew the same last picture.
+
+**What the events say about Half-Life (run 90, the cascade's heavy half at
+624 MHz):** of 16.0 billion cycles, the I-cache could not deliver for 44.5%,
+loads in flight stalled 19.1% (event 0x02), and the write and fill buffers
+were full 3.7% (event 0x08). There were 6 data-cache misses per thousand
+cycles. The calm half: 22%, 33% and 8%. Event 0x01 counts cycles, not
+misses, so a stall that overlaps another counts in both.
+
+**Not modellable in the emulator:** its event counters read 0, so no event
+sample is ever taken there. Its I-cache has no lock: the lock instructions
+are accepted and do nothing.
+
+## Coprocessors asked directly (2026-11-18, `rp-probe` `RP_PROBE_HW`, card log probe-0075)
+
+With every access bit of `CPAR` set (it reads `0x3FFF` as Windows Mobile
+leaves it), each of CP0-CP13 read once (`MRC pN, 0, r0, c0, c0, 0`, a trap
+meaning absent: the undefined entry resumes at a registered fixup, rt.rs):
+**CP1** answers (iWMMXt's `wCID` `0x69051020`), **CP6** (the PXA27x's
+interrupt controller) and **CP7** answer, both `0` at c0; CP7 is not in our
+documents (open). **No FPU:** the VFP's FPSID (`MRC p10, 7, r0, c0, c0, 0`)
+traps with CP10 access granted: the X51v's CPU has no floating-point unit,
+shown on the device.
+
+**CP7, mapped (2026-11-18, probe-0078):** read at every CRn x CRm
+(`MRC p7, 0, r0, cN, cM, 0`, 256 reads): **every pair answers and reads 0**
+(no trap anywhere); one earlier run read `0x15` at every cN, c0
+(probe-0077), so its value changes with the system's state. Windows
+Mobile's only use (found by scanning `nk.exe`'s instruction words; Ghidra
+had not made the code a function): its interrupt entry at `0x8C246678`
+(reached through the pointer at `0x8C20D770`, right after the idle routine
+that writes PWRMODE 1) opens CP0-CP9 (`CPAR 0x3FF`), reads `c4, c1`, tests
+**bit 5**, then goes on into the kernel's interrupt path. A status
+register read on every interrupt, with no state to configure and nothing
+to compute with: not a hidden processor. Likely a bus or interrupt status
+word (Intel's other XScale chips reach their bus controller's error
+registers through a coprocessor); its exact meaning open.
+
+**The PXA270's buses scanned (probe-0078, pass C):** the first word of every
+4 KiB page from `0x40000000`, read through `try_read`, runs of pages whose
+first word is non-zero: `0x40000000`-`0x400FFFFF`, `0x40300000`-`0x40400FFF`,
+`0x40600000`-`0x406FFFFF`, `0x40900000`-`0x40AFFFFF`, `0x40C00000`-
+`0x40CFFFFF`, `0x40E00000`-`0x40EFFFFF`, `0x41000000`-`0x410FFFFF`,
+`0x41300000`-`0x413FFFFF`, `0x41500000`-`0x416FFFFF`, `0x43000000`-
+`0x43FFFFFF`, `0x48000000`-`0x4C000FFF`; past `0x4C000FFF` (the USB host's
+page) a read raised an imprecise data abort the fault catch could not
+resume (the image stopped and the loader took over by itself). **The whole space, a MiB at a time (probe-0079 to 0082):** every MiB our
+page table leaves unmapped mapped as a device section for the scan, each
+MiB's 256 pages counted by what their first word does. Against Intel's map:
+`0x40000000`-`0x41600000` answer at the documented units (DMA, I2C, I2S,
+UDC, RTC, OS timers, PWM, GPIO, SSP, clocks, keypad, USIM; the others read
+0); **`0x41A00000`-`0x43FFFFFF` is open bus**, not a unit: `0x41A00004`
+returns exactly the OS timer value read just before it (each page echoes
+the bus's last value, which is why the first words seemed to count); **one
+real register there: `0x43000000` reads a steady `0x8A12E004`** (open);
+`0x44000000`-`0x47FFFFFF` read 0 (the LCD controller, unused here);
+`0x48000000`-`0x4BFFFFFF` repeat the memory controller (`0x0ACB2BCC`);
+`0x4C000000` the USB host (its first page only: past it a read raised a
+late abort); `0x4C100000`-`0x4FFFFFFF` read 0; `0x50000000`-`0x53FFFFFF`
+repeat `0x3FF` (the camera interface's reset value). **`0x54000000`,
+`0x55000000` and `0x58000000` each raise a late (imprecise) bus abort on
+their first word**, the internal memory's clock on or off, so those MiBs
+were not read; `0x5C000000` is the SRAM (in use, kit 93). No unit outside
+Intel's map answers anywhere a word read reaches; what remains unread is
+`0x54000000`-`0x5BFFFFFF`, which faults instead of answering.

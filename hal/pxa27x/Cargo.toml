@@ -15,11 +15,22 @@ rp-hal-api = { path = "../api" }
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-mem = { path = "../mem" }
 rp-hal-simd = { path = "../simd" }
+# The `user` build's system calls and grant table (os-build.md O4c).
+rp-hal-user = { path = "../user", optional = true }
 
 [features]
+# The HAL as Game Mode's game sees it (os-build.md O4c): `rt`, `cpu` and
+# `dma` become the user runtime's (system calls, the grant table's
+# windows, a mask the game's threads share); the privileged modules
+# (exception entry, threads, the loader's hand-off) are left out. Only a
+# game links it: never the kernel or a bare image.
+user = ["dep:rp-hal-user"]
 # `clocks::change_past_rating`: the core past Intel's 624 MHz, for the
 # overclock test image only (rp-clocks' C2b; ADR-0031: nothing ships there).
 past-rating = []
+# `rt::start_event_sampling`: samples on a performance counter's overflow
+# (the port runner's `-rpsampleon`, R324); kept out of every other image.
+event-sampling = []
 
 [dev-dependencies]
 rp-hal-mock = { path = "../mock" }

@@ -494,18 +494,56 @@ mod tests {
                 + text.matches("Command::new(\"pwsh").count();
             let ports = text.matches("System.IO.Ports").count();
             if name == "usb.rs" {
-                assert_eq!(spawns, 1, "usb.rs: PowerShell only from fn powershell");
-                let body = text.split("fn powershell(").nth(1).unwrap();
-                let body = &body[..body.find("\n}").unwrap()];
+                // Besides fn powershell, only the test's parser check (the
+                // relay's script parsed, never run): it names no port and
+                // runs the parser alone.
+                let parse = text.split("fn parse_only_powershell(").nth(1).unwrap();
+                let parse = &parse[..parse.find("\n    }").unwrap()];
+                assert!(parse.contains("Command::new(\"powershell"));
+                assert!(parse.contains("Language.Parser]::ParseFile("));
                 assert!(
-                    body.contains("crate::devlock::ensure_held()?"),
+                    !parse.contains("Ports") && !parse.contains("& {") && !parse.contains("Invoke")
+                );
+                assert_eq!(
+                    spawns, 2,
+                    "usb.rs: PowerShell only from fn powershell (and the parser check)"
+                );
+                let whole = |name: &str| {
+                    let body = text.split(name).nth(1).unwrap();
+                    // (A whole line: `home`'s script has lines that start
+                    // with a brace.)
+                    &body[..body.find("\n}\n").unwrap()]
+                };
+                // The lock, then the one launcher, nothing between.
+                let body = whole("fn powershell(");
+                let (lock, start) = (
+                    body.find("crate::devlock::ensure_held()?"),
+                    body.find("powershell_beside(script)"),
+                );
+                assert!(
+                    lock.is_some() && lock < start,
                     "fn powershell must take the Axim lock before anything else"
                 );
                 // Every device command without a window over the owner's
-                // work (2026-10-26).
+                // work (2026-10-26). The launcher both ways share since
+                // `home` runs beside a load (05fbc3a1; R546: this test
+                // still read fn powershell's own text for the flag).
+                let beside = whole("fn powershell_beside(");
                 assert!(
-                    body.contains("creation_flags(CREATE_NO_WINDOW)"),
-                    "fn powershell must start PowerShell without a window"
+                    beside.contains("Command::new(\"powershell")
+                        && beside.contains("creation_flags(CREATE_NO_WINDOW)"),
+                    "fn powershell_beside must start PowerShell without a window"
+                );
+                // Past the lock only from `home` (three calls: is the
+                // loader up, twice, and its own word to the OS's port).
+                let home = whole("pub fn home(");
+                assert_eq!(
+                    (
+                        text.matches("powershell_beside(").count(),
+                        home.matches("powershell_beside(").count()
+                    ),
+                    (5, 3),
+                    "usb.rs: powershell_beside only from fn powershell and fn home"
                 );
             } else if name == "spot.rs" {
                 // The colorimeter's pseudo-console host: once, after the lock.
@@ -517,6 +555,15 @@ mod tests {
                 let body = text.split("pub fn open(").nth(1).unwrap();
                 let lock = body.find("crate::devlock::ensure_held()?").unwrap();
                 assert!(lock < body.find("Command::new(\"powershell").unwrap());
+            } else if name == "osbuild.rs" {
+                // The staged card's cache written out on the PC's own
+                // reader (a drive letter, never a port): one host, hidden.
+                assert_eq!((spawns, ports), (1, 0), "osbuild.rs: one PowerShell host");
+                assert_eq!(text.matches("Write-VolumeCache -DriveLetter").count(), 1);
+                assert!(
+                    text.contains("creation_flags(crate::usb::CREATE_NO_WINDOW)"),
+                    "osbuild.rs must start PowerShell without a window"
+                );
             } else {
                 assert_eq!(
                     spawns + ports,

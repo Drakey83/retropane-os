@@ -145,6 +145,58 @@ on the engine, not the CPU, and only where something changed.
      command (pixel-checked against the reference); the Start menu over
      Today no longer draws Today's commands under its glass (run
      today-0140, frame 191: 38.6 ms, 610 blits).
+     *(Refined 2026-11-25, R414, same pixels: the background copy goes
+     only outside every panel's clears and every fill drawn in the
+     rectangle, since each writes its whole rectangle; last frame's
+     damage comes forward (rule 2) only where this frame's misses it;
+     glass goes into the background the second frame it stays in place,
+     and a frame that draws nothing leaves the background as it is. A
+     dragged list's frames: Contacts 54.7 -> 47.7 ms worst, Notes 66.5 ->
+     57.5 ms median, priced by `cargo xtask motion-cost`.)*
+   - `Pic16` *(added 2026-11-23, group E: a program's map)*: an opaque
+     picture at 16 bits (RGB565, two pixels a word, the first in the low
+     half) from the RAM store, uploaded to the image cache as its words
+     and copied into the work picture with no blend (the engine widens
+     each channel, as it does the wallpaper's). Half a 32-bit picture's
+     bytes in the store, the upload and the cache (ADR-0034 C2: opaque
+     pictures at 16 bits): a 448 x 336 map is 301 KB, where at 32 bits it
+     was 602 KB, past the 384 KiB cache, and never drawn. Checked against
+     the reference (rule 6): the same pixels widened, as a 32-bit `Pic`,
+     in both renderers.
+   - `Layers` *(added 2026-11-23, group E: Calendar's zoom, the owner's
+     pick D)*: a frame-level operation, not a drawing. `Capture { part }`
+     draws the frame into layer B (the area cache's room) in two halves on
+     two frames, starting from a copy of the screen shown and drawing only
+     the shell's damage, and keeps the screen shown in layer A (the work
+     picture's room, free between frames); nothing is shown. `Show` copies
+     one layer whole into the back picture and the other's content area
+     through the scale word into a card (nearest pixel, `s = 32 x source /
+     destination`, B9), both 16-bit to 16-bit with no dither or conversion
+     pass. `Land` shows layer B whole as the screen's and goes on from it
+     (the other picture brought forward once), nothing drawn again; a zoom
+     left before it lands has the screens drawn whole. Every frame priced
+     under 33 ms (`cargo xtask motion-cost`, R381 for the device's times);
+     host-checked against the scaler's arithmetic and the CPU reference.
+     *(Extended 2026-11-24, R395: an app's window opening out of Today,
+     or one app coming over another, runs on the same layers. Its `Show`
+     card is the window and its `from` the same rectangle, so the card is
+     a plain copy with no scale word (the scaler's half speed bought
+     nothing at 1:1), and its `band`, the arriving app's title bar, is
+     copied in place beside it. The renderer remembers, per screen
+     picture, which layer a show left in it whole and round what card and
+     band; a show whose card and band hold those copies only them, not the
+     whole layer again (any other frame, a landing, a stall or a dropped
+     frame forgets it). A growing window so costs its window, one copy,
+     from its second frame; the first copies A whole. `Capture` names its
+     parts (`of`: Calendar's zoom two, an opening four, a band of rows
+     each), skips the copy of the screen under it when its damage is the
+     whole screen (nothing of it would show), and its middle part takes
+     the kept screen (R191) when one is asked for, so leaving Today by an
+     opening keeps Today, not the app. Calendar out of Today priced 35
+     steps rising to 72.9 ms drawn through a clip; on the layers four
+     capture frames of 16.4 to 25.2 ms, then steps of 0.8 to 10.4 ms,
+     1,120 ms of drawing down to 258; guarded by
+     `an_opening_window_shows_its_part_of_b_and_copies_only_what_grew`.)*
    Nothing in today's shell needs the CPU to draw pixels; the trait's
    "which commands did you take" (ADR-0022) stays for later commands.
 4. **2700G memory layout** (a table in docs/memory-budget.md): two
@@ -530,3 +582,53 @@ glyph only for the line being typed. Measured (`rp-gpubench` F7, X51v
 CPU's part 0.07 ms against 12; about 600 KB of 2700G memory for a screen
 of cached lines (affordable). Copies down over themselves (a scrolled
 list) set header bit 24 by themselves (quality audit C72).
+
+## An app's own window: the floor (R201, 2026-11-14)
+
+The owner: an app runs "full screen into their own full sized window, so
+no wallpaper behind them", as a full-screen Windows Mobile program does.
+Rule 3's glass reads the wallpaper under every see-through fill (one copy
+and a blend, never a blend over whatever was drawn before), so an opaque
+body drawn first was undone by the first glass over it.
+
+- **Windows Mobile:** a full-screen program paints its own window in the
+  system's window colour; nothing under it.
+- **The textbook:** draw an opaque rectangle first, blend everything over
+  the destination (two passes over the area per frame), or keep a second
+  wallpaper-sized picture (541 KB of 2700G memory for 480 x 564 RGB565).
+- **Ours:** the renderer's **floor** (`set_floor`, both renderers alike):
+  inside the app's window, wherever the wallpaper would be read, one row
+  of the body's colours from the row cache is drawn down with source
+  stride 0. Glass blends over the window exactly as it did over the
+  photo, no extra pass, no picture kept, 1,920 bytes. A floor that comes
+  or goes rebuilds the background there but forces no screen redraw, so
+  Today's kept picture (R191) still seeds the way back. The graphics
+  service takes colours and a screen rectangle only (rule 7: nothing
+  addressed). Guarded by `a_window_floor_matches_the_reference_and_goes`.
+
+## The floor as a picture: light behind the glass (2026-11-14)
+
+Design language version 3 (docs/design/design-language.md) puts a backdrop
+of light under an app's glass. The floor above is one row; a backdrop
+varies down the screen.
+
+- **Vista** kept Aurora as a full painted picture under its glass; the
+  textbook draws the picture first and blends over the destination.
+- **Ours:** the frame's floor may be the renderer's **floor picture**
+  (`Frame::set_floor_picture`, `Mbx2dRenderer::set_floor_picture`): a
+  screen of RGB565 from the allocator, read exactly where and how the
+  wallpaper is read (one copy, widened by the engine), so glass over it
+  costs what glass over the wallpaper costs and nothing new is asked of
+  the engine. The picture is painted by `rp_app::aurora` when an app
+  opens (4,941 nodes of integer work). A frame without the flag, or a
+  renderer without a picture, falls back to the floor's row. Carried by
+  the frame like the floor, so a picture composed ahead for another
+  screen never inherits it. Guarded by
+  `a_backdrop_picture_under_the_glass_matches_the_reference`.
+
+**Panel corners (the same day).** `rp_draw::panel_cmds` draws a panel's
+top and bottom corner-high bands with the art's first and last rows as
+they are and stretches only the rows between; the corner pictures are
+painted with those rows (`panel_art.py`). Before, corners were one flat
+colour beside a stretched gradient: 2 to 5 levels off on a glass with a
+real gradient (measured on the version 3 concepts), a visible square.

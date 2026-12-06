@@ -37,6 +37,9 @@ struct Mem {
     /// Fail the next write with this.
     fail_write: Option<StoreError>,
     writes: u32,
+    /// A folder that must be written again elsewhere before it takes new
+    /// objects (an exFAT folder left in a sector's last slot, C85).
+    edge: Option<Loc>,
 }
 
 fn t(s: &str) -> Text {
@@ -60,6 +63,7 @@ impl Mem {
             initiator: None,
             fail_write: None,
             writes: 0,
+            edge: None,
         };
         m.add(0, ROOT, "haret.exe", false, b"HARET", true);
         let docs = m.add(0, ROOT, "Docs", true, b"", false);
@@ -228,10 +232,33 @@ impl Device for Mem {
         buf[..k].copy_from_slice(&n.data[off..off + k]);
         Ok(k)
     }
+    fn resettle(&mut self, s: u8, dir: Loc, loc: Loc) -> Result<Loc, StoreError> {
+        if self.edge != Some(loc) {
+            return Ok(loc);
+        }
+        // The folder's entry again, at a new place; its children follow.
+        let n = self.node(s, loc)?.clone();
+        assert_eq!(n.parent, dir, "resettled with its own parent");
+        self.nodes[loc as usize - 1].gone = true;
+        self.nodes.push(n);
+        let new = self.nodes.len() as Loc;
+        for c in &mut self.nodes {
+            if c.parent == loc && c.store == s {
+                c.parent = new;
+            }
+        }
+        self.edge = None;
+        Ok(new)
+    }
     fn create(&mut self, s: u8, dir: Loc, new: &NewObject) -> Result<Loc, StoreError> {
         if !self.writable[usize::from(s)] {
             return Err(StoreError::ReadOnly);
         }
+        assert_ne!(
+            self.edge,
+            Some(dir),
+            "created in a folder not readied (C85)"
+        );
         let name = format!("{:?}", new.name);
         if bad_name(&new.name) {
             return Err(StoreError::BadName);
@@ -387,6 +414,11 @@ struct TestPipe {
     flushes: u32,
     /// IN packets the pipe accepts before refusing (a slow host).
     in_room: Option<usize>,
+    /// No DMA (the CPU's packets only).
+    no_dma: bool,
+    /// Polls a DMA transfer still runs for; transfers made.
+    dma_running: u32,
+    dma_transfers: u32,
 }
 
 impl Pipe for TestPipe {
@@ -417,6 +449,46 @@ impl Pipe for TestPipe {
     fn flush(&mut self) {
         self.flushes += 1;
         self.out.clear();
+    }
+    // The UDC's DMA as the loader's pipe gives it: whole packets, done a
+    // poll later. A slow host (`in_room`) keeps to packets.
+    fn send_dma(&mut self, data: &[u8]) -> bool {
+        if self.no_dma || self.in_room.is_some() {
+            return false;
+        }
+        assert_eq!(data.len() % PACKET, 0, "whole packets only");
+        for p in data.chunks(PACKET) {
+            self.inp.push_back(p.to_vec());
+        }
+        self.dma_running = 1;
+        self.dma_transfers += 1;
+        true
+    }
+    fn receive_dma(&mut self, buf: &mut [u8]) -> bool {
+        assert_eq!(buf.len() % PACKET, 0, "whole packets only");
+        let need = buf.len() / PACKET;
+        if self.no_dma
+            || self.out.len() < need
+            || self.out.iter().take(need).any(|p| p.len() != PACKET)
+        {
+            return false;
+        }
+        for chunk in buf.chunks_mut(PACKET) {
+            chunk.copy_from_slice(&self.out.pop_front().unwrap());
+        }
+        self.dma_running = 1;
+        self.dma_transfers += 1;
+        true
+    }
+    fn dma_done(&mut self) -> Option<bool> {
+        if self.dma_running > 0 {
+            self.dma_running -= 1;
+            return None;
+        }
+        Some(true)
+    }
+    fn dma_abort(&mut self) {
+        self.dma_running = 0;
     }
 }
 
@@ -1095,6 +1167,42 @@ fn a_sent_file_appears_only_once_complete() {
     );
     assert_eq!(pc.name_of(h), "new.txt");
     assert_eq!(pc.op(op::GET_OBJECT, &[h], None).data, body);
+}
+
+/// C85: a folder the device must write again elsewhere to grow is moved
+/// before anything is created in it, its handle following: the PC's file
+/// lands in it, and the folder's handle still lists it.
+#[test]
+fn a_folder_that_must_move_to_grow_is_moved_before_a_create() {
+    pc!(pc);
+    pc.open();
+    let docs = pc.handle(u32::MAX, "Docs");
+    pc.dev.edge = pc.dev.find(0, "Docs");
+    let a = pc.op(
+        op::SEND_OBJECT_INFO,
+        &[store_id(0, true), docs],
+        Some(&object_info("new.txt", 3, fmt::TEXT)),
+    );
+    assert_eq!(a.rc, rc::OK);
+    assert_eq!(a.params[1], docs, "the same folder handle");
+    assert_eq!(pc.op(op::SEND_OBJECT, &[], Some(b"new")).rc, rc::OK);
+    assert!(pc.dev.edge.is_none(), "moved");
+    assert!(pc.dev.find(0, "Docs/new.txt").is_some());
+    let mut names: Vec<String> = pc.list(docs).into_iter().map(|h| pc.name_of(h)).collect();
+    names.sort();
+    assert_eq!(names, ["Sub", "a.txt", "new.txt"]);
+    // A copy into a folder that must move: moved first too.
+    let sub = pc.handle(docs, "Sub");
+    pc.dev.edge = pc.dev.find(0, "Docs/Sub");
+    let big = pc.handle(u32::MAX, "big.bin");
+    let c = pc.op(op::COPY_OBJECT, &[big, store_id(0, true), sub], None);
+    assert_eq!(c.rc, rc::OK);
+    assert!(pc.dev.find(0, "Docs/Sub/big.bin").is_some());
+    assert!(
+        pc.list(sub)
+            .into_iter()
+            .any(|h| pc.name_of(h) == "deep.png")
+    );
 }
 
 #[test]

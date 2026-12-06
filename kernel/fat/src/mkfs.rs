@@ -116,7 +116,9 @@ pub struct Options<'a> {
     pub fs: Option<Fs>,
     /// Bytes per cluster (a power of two); `None`: by size (Q2 A).
     pub cluster_bytes: Option<u32>,
-    /// The erase unit, in sectors (a power of two); `None`: by size (Q3 A).
+    /// The erase unit, in sectors (a power of two): the SD card's own
+    /// allocation unit when it reports one (ACMD13, quality audit C84);
+    /// `None`: by size (Q3 A). Raised to a cluster when smaller.
     pub align_sectors: Option<u32>,
     /// The volume label: up to 11 characters, ASCII, none of `"*+,./:;<=>?[\]|`.
     pub label: &'a str,
@@ -261,7 +263,11 @@ pub fn plan(total: u32, opts: &Options<'_>) -> Result<Layout, PlanError> {
         if spc > fs.max_cluster() {
             return Err(PlanError::ClusterSize);
         }
-        let align = opts.align_sectors.unwrap_or(default_align(total, spc));
+        // At least a cluster: both powers of two, so the larger is a
+        // multiple of the erase unit and no cluster straddles one.
+        let align = opts
+            .align_sectors
+            .map_or(default_align(total, spc), |a| a.max(spc));
         let mut l = layout(fs, total, spc, align)?;
         l.label = label;
         l.label_len = label_len;
@@ -467,6 +473,7 @@ fn chs(lba: u32) -> [u8; 3] {
 const BOOT_CODE: [u8; 4] = [0xCD, 0x18, 0xEB, 0xFE];
 
 /// Writes `count` zero sectors from `lba`, in runs as long as `scratch`.
+#[optimize(size)]
 fn zero<D: BlockDevice>(
     dev: &mut D,
     lba: u32,
@@ -491,6 +498,7 @@ fn zero<D: BlockDevice>(
 /// [`Error::NoRoom`] for a scratch under a sector or a layout that doesn't
 /// fit the device; the device's errors (the card is then unformatted: its
 /// boot sector cleared, not yet written).
+#[optimize(size)]
 pub fn write<D: BlockDevice>(dev: &mut D, l: &Layout, scratch: &mut [u8]) -> Result<(), Error> {
     let len = scratch.len() / SECTOR * SECTOR;
     if len == 0 || l.part_start.checked_add(l.part_sectors) != Some(l.total) {
@@ -547,6 +555,7 @@ pub fn write<D: BlockDevice>(dev: &mut D, l: &Layout, scratch: &mut [u8]) -> Res
 
 /// FAT: the FATs and fixed root zeroed, their first entries, the root's
 /// label, FSInfo.
+#[optimize(size)]
 fn write_fat<D: BlockDevice>(dev: &mut D, l: &Layout, s: &mut [u8]) -> Result<(), Error> {
     let p = l.part_start;
     let fat_start = p + l.fat_offset;
@@ -661,6 +670,7 @@ fn fat_boot_sector(l: &Layout) -> [u8; SECTOR] {
 }
 
 /// exFAT: the FAT, the bitmap, the up-case table and the root directory.
+#[optimize(size)]
 fn write_exfat<D: BlockDevice>(dev: &mut D, l: &Layout, s: &mut [u8]) -> Result<(), Error> {
     let p = l.part_start;
     let spc = l.sectors_per_cluster;

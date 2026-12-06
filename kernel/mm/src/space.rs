@@ -35,7 +35,7 @@ use crate::arm::{Ap, Attrs, Cache};
 use crate::layout;
 use crate::pagetable::{FrameAlloc, MapError, Mmu, PageTables, PhysMem};
 use crate::regions::{RegionList, RegionPages};
-use crate::zpool::{Handle, Pages, ZBuffers, ZPool};
+use crate::zpool::{Handle, Moves, Pages, ZBuffers, ZPool};
 
 const PAGE: u32 = 4096;
 
@@ -87,15 +87,37 @@ impl Prot {
         self.0 & 8 != 0
     }
 
-    /// The raw bits (read 1, write 2, exec 4, pinned 8), for the region
-    /// list's encoding.
+    /// The same permissions, its write-back memory cached *write-allocate*
+    /// (a write miss fills a line, the XScale's X bit): sections and 4 KiB
+    /// pages alike, those mapped already ([`Vm::set_cache`]) and those a
+    /// fault maps later. Not a permission, but kept beside them so a
+    /// region's every page follows it with no field more.
+    #[must_use]
+    pub const fn allocating(self) -> Self {
+        Self(self.0 | 16)
+    }
+
+    /// The same permissions, write-allocate off.
+    #[must_use]
+    pub const fn not_allocating(self) -> Self {
+        Self(self.0 & !16)
+    }
+
+    /// Whether write-allocate.
+    #[must_use]
+    pub const fn is_allocating(self) -> bool {
+        self.0 & 16 != 0
+    }
+
+    /// The raw bits (read 1, write 2, exec 4, pinned 8, write-allocate 16),
+    /// for the region list's encoding.
     pub(crate) const fn bits(self) -> u8 {
         self.0
     }
 
     /// From raw bits; unknown bits are dropped.
     pub(crate) const fn from_bits(b: u8) -> Self {
-        Self(b & 15)
+        Self(b & 31)
     }
 }
 
@@ -172,6 +194,21 @@ impl Region {
             backing,
         }
     }
+}
+
+/// 1 MiB: a section.
+const MIB: u32 = 1 << 20;
+/// The frame order of a 1 MiB block (2^8 frames).
+const SECTION_ORDER: usize = 8;
+
+/// What [`Vm::map_sections`] did, in megabytes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Sections {
+    /// Mapped now, each as one section.
+    pub sections: u32,
+    /// Left to demand paging (no free 1 MiB block for them).
+    pub paged: u32,
 }
 
 /// Pinned memory a space may hold unless the kernel raises its limit (a
@@ -262,7 +299,16 @@ impl AddressSpace {
     /// The shared area for memory-mapped files.
     #[must_use]
     pub const fn shared(domain: u32) -> Self {
-        Self::window(layout::SHARED_BASE, layout::KERNEL_BASE, domain)
+        Self::window(layout::SHARED_BASE, layout::SHARED_END, domain)
+    }
+
+    /// The large-allocation region ([`layout::LARGE_BASE`], R363): the one
+    /// Game Mode port's second window, in its process's ARM `domain`, so
+    /// only that process reaches it. Its big blocks go in with
+    /// [`Vm::map_sections`].
+    #[must_use]
+    pub const fn large(domain: u32) -> Self {
+        Self::window(layout::LARGE_BASE, layout::LARGE_END, domain)
     }
 
     const fn window(lo: u32, hi: u32, domain: u32) -> Self {
@@ -342,7 +388,7 @@ impl AddressSpace {
 
     fn is_shared_area(&self) -> bool {
         // Only CE's shared area: the native slots lie above the kernel.
-        self.lo >= layout::SHARED_BASE && self.lo < layout::KERNEL_BASE
+        self.lo >= layout::SHARED_BASE && self.lo < layout::SHARED_END
     }
 
     /// The regions, in address order.
@@ -487,7 +533,8 @@ impl AddressSpace {
     }
 
     /// Changes the permissions of `start..start + len`, which must be fully
-    /// covered by regions. Pinned pieces stay pinned; `prot` may pin more
+    /// covered by regions. Pinned pieces stay pinned, and write-allocate
+    /// ones write-allocate; `prot` may pin more
     /// (within the pin limit). Checked in full first, then split in place at
     /// the two edges (at most two new entries, reserved up front): atomic,
     /// and nothing region-sized on the kernel stack.
@@ -538,11 +585,57 @@ impl AddressSpace {
             } else {
                 prot
             };
+            let prot = if r.prot.is_allocating() {
+                prot.allocating()
+            } else {
+                prot
+            };
             self.list.set(rp, i, &Region { prot, ..r });
             i += 1;
         }
         // Reserved room not used goes back.
         self.list.trim(rp);
+        Ok(())
+    }
+
+    /// Turns write-allocate on or off for the regions making up
+    /// `start..start + len` exactly (whole regions only: `BadRange`
+    /// otherwise, nothing changed), each keeping its permissions: the
+    /// record pages to come follow ([`Vm::set_cache`] changes those
+    /// mapped already). Whole regions, not [`Self::protect`]'s split at the
+    /// edges: the one user switches a game's whole region, and a split
+    /// would cost the kernel image the edge logic a second time.
+    pub fn set_allocating(
+        &mut self,
+        rp: &mut impl RegionPages,
+        start: u32,
+        len: u32,
+        on: bool,
+    ) -> Result<(), SpaceError> {
+        let end = u64::from(start) + u64::from(len);
+        let first = self.first_ending_after(rp, start);
+        let mut at = u64::from(start);
+        let mut i = first;
+        while at < end {
+            let r = (i < self.list.len())
+                .then(|| self.list.get(rp, i))
+                .filter(|r| u64::from(r.start) == at && r.end() <= end)
+                .ok_or(SpaceError::BadRange)?;
+            at = r.end();
+            i += 1;
+        }
+        if len == 0 {
+            return Err(SpaceError::BadRange);
+        }
+        for k in first..i {
+            let r = self.list.get(rp, k);
+            let prot = if on {
+                r.prot.allocating()
+            } else {
+                r.prot.not_allocating()
+            };
+            self.list.set(rp, k, &Region { prot, ..r });
+        }
         Ok(())
     }
 }
@@ -717,6 +810,11 @@ fn attrs_for(r: &Region, writable_now: bool) -> Attrs {
     let cache = match r.backing {
         Backing::Phys { cache, .. } => cache,
         _ => Cache::WriteBack,
+    };
+    let cache = if cache == Cache::WriteBack && r.prot.is_allocating() {
+        Cache::WriteAllocate
+    } else {
+        cache
     };
     let ap = if !r.prot.read() {
         Ap::None
@@ -1075,8 +1173,272 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
         Ok(done)
     }
 
+    /// After Game Mode's full tier brought the compressed store back with
+    /// some frames somewhere else (`moves`, [`ZPool::attach`]), points every
+    /// compressed handle in `space` that named a moved frame at its new one;
+    /// how many changed. Aged pages' entries name resident frames, never the
+    /// store's, and are left alone. Walks only the megabytes that have
+    /// tables.
+    pub fn rehome(&mut self, space: &AddressSpace, moves: &Moves) -> u32 {
+        if moves.is_empty() {
+            return 0;
+        }
+        let mut n = 0;
+        for i in 0..space.region_count() {
+            let r = space.list.get(&mut self.region_pages(), i);
+            // An aged page's payload (class 0xFF) is no handle: `rehome`
+            // leaves it.
+            n += self
+                .tables
+                .rewrite_stored(self.mem, r.start, r.len, |raw| moves.rehome(raw));
+        }
+        n
+    }
+
+    /// Game Mode's freeze, fast tier (design B step 5, docs/design/game-mode-b.md;
+    /// ADR-0011 tier 2 run to the end instead of to a watermark): every page
+    /// of `space` in one pass, with no second chance (the process isn't
+    /// running, so no page can be "recently used"). A page the process owns
+    /// (anonymous memory, a private copy, resident or aged) that is all zero
+    /// is let go to demand-zero (anonymous only: a private file page would
+    /// reload from its file), costing no store space at all; any other is
+    /// compressed into the store, or stays resident if it won't compress.
+    /// Page-cache pages are let go when `drop_file_pages` (they reload on
+    /// demand from the cache or the card) and kept otherwise. Device windows
+    /// and pinned regions are never touched. Every page comes back on its
+    /// first touch, by the fault path the reclaim clock already uses: thawing
+    /// is lazy, so the way back costs only what the person uses.
+    ///
+    /// Rule 0: CE has no freeze; Android's freezer (cgroup v2) stops a
+    /// process and leaves its pages to zram's later LRU scans under
+    /// pressure; iOS compresses suspended apps' pages on pressure too, and
+    /// zram, zswap and iOS's compressor all special-case same-filled pages.
+    /// Ours compresses the whole process at once when the mode changes
+    /// (no LRU walk, no aging faults, the memory free before the game asks)
+    /// and sends zero pages straight back to demand-zero (not even a
+    /// 64-byte slot); the zero test reads a page only until its first
+    /// non-zero word, cheap against the 183 us a compression costs.
+    pub fn freeze(
+        &mut self,
+        space: &AddressSpace,
+        drop_file_pages: bool,
+    ) -> Result<Frozen, FaultError> {
+        let base = self.mem.frame_phys(0);
+        let mut done = Frozen::default();
+        let n = space.region_count();
+        for i in 0..n {
+            let r = space.list.get(&mut self.region_pages(), i);
+            if !reclaimable(&r) {
+                continue;
+            }
+            let end = u64::from(r.start) + u64::from(r.len);
+            let mut page = r.start;
+            while u64::from(page) < end {
+                self.freeze_page(&r, page, base, drop_file_pages, &mut done)?;
+                page = page.wrapping_add(PAGE);
+            }
+        }
+        Ok(done)
+    }
+
+    fn freeze_page(
+        &mut self,
+        r: &Region,
+        page: u32,
+        base: u32,
+        drop_file_pages: bool,
+        done: &mut Frozen,
+    ) -> Result<(), FaultError> {
+        // Where the page's frame is: mapped, or aged by the reclaim clock
+        // (still resident, its lines already written back).
+        let (phys, mapped) = if let Some((phys, _)) = self.tables.translate(self.mem, page) {
+            (phys, true)
+        } else {
+            match self.tables.stored(self.mem, page) {
+                Some(raw) => match decode_aged(raw) {
+                    Some(f) => (self.mem.frame_phys(f), false),
+                    None => {
+                        done.already += 1;
+                        return Ok(());
+                    }
+                },
+                None => return Ok(()), // never touched
+            }
+        };
+        if mapped {
+            // VIVT: the process's dirty lines for it, written back first.
+            self.mmu.clean_page(page);
+        }
+        let owned = match r.backing {
+            Backing::Zero => true,
+            Backing::File { shared, .. } => !shared && !self.cache.holds(phys),
+            Backing::Phys { .. } => return Ok(()),
+        };
+        if !owned {
+            if !drop_file_pages {
+                done.resident += 1;
+                return Ok(());
+            }
+            self.let_go(r, page, phys, base, mapped);
+            done.dropped += 1;
+            return Ok(());
+        }
+        if r.backing == Backing::Zero && self.mem.with_page(phys, |p| all_zero(p)) {
+            self.let_go(r, page, phys, base, mapped);
+            done.zeroed += 1;
+            return Ok(());
+        }
+        let Some(h) = self.pack(phys)? else {
+            done.resident += 1;
+            return Ok(());
+        };
+        let kept = if mapped {
+            self.tables
+                .store(self.mem, self.mmu, page, h.raw())
+                .is_some()
+        } else {
+            self.tables.replace_stored(self.mem, page, h.raw())
+        };
+        if !kept {
+            self.zpool.free(self.frames, &mut ZPages(&mut *self.mem), h);
+            done.resident += 1;
+            return Ok(());
+        }
+        self.frames.free(self.mem.phys_frame(phys));
+        done.compressed += 1;
+        Ok(())
+    }
+
+    /// Lets `page` go: its next touch fills it again from its region (zero,
+    /// or the page cache). A mapped page is unmapped; an aged one's stored
+    /// entry cleared. The frame (or the cache's reference) is returned.
+    fn let_go(&mut self, r: &Region, page: u32, phys: u32, base: u32, mapped: bool) {
+        if mapped {
+            let cache = &mut *self.cache;
+            self.tables
+                .unmap(self.mem, self.frames, self.mmu, page, PAGE, |u, frames| {
+                    release_page(r, u.phys, base, frames, cache);
+                });
+        } else {
+            self.tables.replace_stored(self.mem, page, 0);
+            release_page(r, phys, base, self.frames, self.cache);
+        }
+    }
+
+    /// Adds `r` (zero-filled, megabyte aligned start and length) as a
+    /// pinned region and maps each of its megabytes it can now as one 1 MiB
+    /// section of contiguous RAM, zeroed: one TLB entry a megabyte and no
+    /// page walks, as the bare test image's 1:1 map gives a game (ADR-0039
+    /// rule 1, Game Mode G4). A megabyte with no free 1 MiB block left is
+    /// left to demand paging (4 KiB pages as it is touched), so a
+    /// fragmented RAM costs speed, never the allocation. Pinned: never aged,
+    /// compressed or frozen, and counted against the space's pin limit
+    /// (the kernel raises it for the game). CE5 maps its large
+    /// `VirtualAlloc`s at 4 KiB pages; Linux's huge pages come later, by a
+    /// daemon; ours are there at the allocation.
+    pub fn map_sections(
+        &mut self,
+        space: &mut AddressSpace,
+        r: Region,
+    ) -> Result<Sections, SpaceError> {
+        if r.backing != Backing::Zero || !r.start.is_multiple_of(MIB) || !r.len.is_multiple_of(MIB)
+        {
+            return Err(SpaceError::BadRange);
+        }
+        let r = Region {
+            prot: r.prot.pinned(),
+            ..r
+        };
+        space.map(&mut self.region_pages(), r)?;
+        let attrs = attrs_for(&r, r.prot.write());
+        let mut done = Sections::default();
+        let mut mb = r.start;
+        while u64::from(mb) < r.end() {
+            let block = self.frames.alloc(SECTION_ORDER);
+            let mapped = block.is_some_and(|f| {
+                let phys = self.mem.frame_phys(f);
+                for k in 0..(MIB / PAGE) {
+                    self.mem.zero(phys + k * PAGE);
+                }
+                let ok = self
+                    .tables
+                    .map_section(self.mem, mb, phys, space.domain(), attrs)
+                    .is_ok();
+                if !ok {
+                    // An empty table left in this megabyte: pages instead.
+                    self.frames.free(f);
+                }
+                ok
+            });
+            if mapped {
+                done.sections += 1;
+            } else {
+                done.paged += 1;
+            }
+            mb += MIB;
+        }
+        Ok(done)
+    }
+
+    /// Adds `r`, a fixed physical window ([`Backing::Phys`], its base, start
+    /// and length whole megabytes), mapped at once as 1 MiB sections of
+    /// that window: a device's registers and memory (Game Mode's 2700G and
+    /// CPLD, O4c) at one TLB entry a megabyte, as the bare image's 1:1 map
+    /// gave them. No frames are taken and none are freed when it goes
+    /// ([`Vm::unmap`]); never aged, compressed or frozen (a device window
+    /// isn't RAM); not counted against the pin limit (it holds no RAM).
+    /// Windows Mobile's `VirtualCopy` mapped a device at 4 KiB pages, a TLB
+    /// entry each; Linux's `ioremap` uses sections only for whole
+    /// megabytes, as here.
+    pub fn map_phys_sections(
+        &mut self,
+        space: &mut AddressSpace,
+        r: Region,
+    ) -> Result<u32, SpaceError> {
+        let Backing::Phys { base, .. } = r.backing else {
+            return Err(SpaceError::BadRange);
+        };
+        if !r.start.is_multiple_of(MIB)
+            || !r.len.is_multiple_of(MIB)
+            || r.len == 0
+            || !base.is_multiple_of(MIB)
+            || base.checked_add(r.len - 1).is_none()
+        {
+            return Err(SpaceError::BadRange);
+        }
+        space.map(&mut self.region_pages(), r)?;
+        let attrs = attrs_for(&r, r.prot.write());
+        let mut n = 0;
+        while n * MIB < r.len {
+            if self
+                .tables
+                .map_section(
+                    self.mem,
+                    r.start + n * MIB,
+                    base + n * MIB,
+                    space.domain(),
+                    attrs,
+                )
+                .is_err()
+            {
+                // Nothing half done: the megabytes mapped so far, and the
+                // region, taken back.
+                for k in 0..n {
+                    let _ = self
+                        .tables
+                        .unmap_section(self.mem, self.mmu, r.start + k * MIB);
+                }
+                let _ = space.carve_next(&mut self.region_pages(), r.start, r.len);
+                return Err(SpaceError::BadRange);
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Removes `start..start + len` from `space`, unmapping its pages and
-    /// returning their frames.
+    /// returning their frames. A megabyte mapped as a section must be
+    /// removed whole ([`SpaceError::BadRange`] before anything changes).
     pub fn unmap(
         &mut self,
         space: &mut AddressSpace,
@@ -1084,10 +1446,40 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
         len: u32,
     ) -> Result<(), SpaceError> {
         let base = self.mem.frame_phys(0);
+        let end = u64::from(start) + u64::from(len);
+        if len > 0 {
+            let last = start.saturating_add(len - 1) >> 20;
+            for idx in (start >> 20)..=last {
+                let mb = idx << 20;
+                let whole = mb >= start && u64::from(mb) + u64::from(MIB) <= end;
+                if !whole && self.tables.is_section(self.mem, mb) {
+                    return Err(SpaceError::BadRange);
+                }
+            }
+        }
         // One piece at a time: carved out of the list, then its pages freed
         // (no list-sized copy on the kernel stack).
         while let Some(piece) = space.carve_next(&mut self.region_pages(), start, len)? {
             let p = &piece;
+            // Its sections first: written back whole while still mapped,
+            // then each megabyte's block freed.
+            let mut mb = p.start.next_multiple_of(MIB);
+            let mut cleaned = false;
+            while u64::from(mb) + u64::from(MIB) <= p.end() {
+                if self.tables.is_section(self.mem, mb) {
+                    if !cleaned {
+                        self.mmu.clean_all();
+                        cleaned = true;
+                    }
+                    if let Some(phys) = self.tables.unmap_section(self.mem, self.mmu, mb)
+                        && !matches!(p.backing, Backing::Phys { .. })
+                    {
+                        // RAM's megabyte back; a device window's is no frame.
+                        self.frames.free(self.mem.phys_frame(phys));
+                    }
+                }
+                mb += MIB;
+            }
             // Compressed pages first: free their copies, in bounded batches.
             let end = p.start + p.len;
             let mut at = p.start;
@@ -1148,6 +1540,35 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
         Ok(())
     }
 
+    /// Turns write-allocate on (`cache` = [`Cache::WriteAllocate`]) or off
+    /// ([`Cache::WriteBack`]) for `start..start + len`, covered by regions:
+    /// the regions record it, so pages a fault maps later take it, and
+    /// every write-back section and 4 KiB page mapped there now is
+    /// switched (a page as the XScale's extended small page). A megabyte
+    /// left to demand pages because RAM had no free 1 MiB block allocates
+    /// as a section does. Returns the descriptors switched. G7a-2's game
+    /// asks for it on its large region; sections only (the first form)
+    /// left a fragmented megabyte write-back.
+    #[inline(never)]
+    pub fn set_cache(
+        &mut self,
+        space: &mut AddressSpace,
+        start: u32,
+        len: u32,
+        cache: Cache,
+    ) -> Result<u32, SpaceError> {
+        let on = match cache {
+            Cache::WriteAllocate => true,
+            Cache::WriteBack => false,
+            _ => return Err(SpaceError::BadRange),
+        };
+        space.set_allocating(&mut self.region_pages(), start, len, on)?;
+        Ok(self
+            .tables
+            .set_cache(self.mem, self.mmu, start, len, cache)
+            .unwrap_or(0))
+    }
+
     /// Makes `start..start + len` safe for the kernel to write on behalf of
     /// the process: every page is present and privately writable (copying on
     /// write where needed). Required because ARMv5 lets privileged code write
@@ -1175,6 +1596,32 @@ impl<M: PhysMem, F: FrameAlloc, U: Mmu, C: PageCache> Vm<'_, M, F, U, C> {
 
 /// Gives back the frame of a page leaving region `r`. `base` is the physical
 /// address of frame 0 (frames are linear in physical memory).
+/// What [`Vm::freeze`] did with a process's pages.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Frozen {
+    /// Pages compressed into the store (their frames freed).
+    pub compressed: u32,
+    /// All-zero anonymous pages let go to demand-zero (their frames freed,
+    /// nothing stored).
+    pub zeroed: u32,
+    /// Page-cache pages let go (they reload on demand).
+    pub dropped: u32,
+    /// Pages left resident: incompressible, or page-cache pages kept.
+    pub resident: u32,
+    /// Pages already compressed before the freeze.
+    pub already: u32,
+}
+
+/// Whether a page is all zero, read a word at a time and only until the
+/// first non-zero word.
+fn all_zero(p: &[u8; PAGE as usize]) -> bool {
+    p.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|w| u32::from_ne_bytes(*w) == 0)
+}
+
 /// What a [`Vm::reclaim`] step did.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(test, derive(Debug))]
@@ -1237,16 +1684,18 @@ fn release_page<F: FrameAlloc, C: PageCache>(
     frames: &mut F,
     cache: &mut C,
 ) {
-    let frame = ((phys - base) / PAGE) as usize;
+    // Only RAM frames have a frame number: a device window's page lies
+    // below the RAM's base (computing it first overflowed unmapping one).
+    let frame = || ((phys - base) / PAGE) as usize;
     match r.backing {
-        Backing::Zero => frames.free(frame),
+        Backing::Zero => frames.free(frame()),
         Backing::File { shared: true, .. } => cache.release(phys),
         // Private: the cache's page, or the process's copy.
         Backing::File { shared: false, .. } => {
             if cache.holds(phys) {
                 cache.release(phys);
             } else {
-                frames.free(frame);
+                frames.free(frame());
             }
         }
         Backing::Phys { .. } => {}
@@ -1407,6 +1856,13 @@ mod tests {
             .unwrap();
         let first = access_for(crate::arm::FaultKind::Translation, false).unwrap();
         assert_eq!(w.vm().handle_fault(&s, a, first), Ok(Outcome::Mapped));
+        // A page's run is the rest of the page (`translate_run`).
+        let (pa, _, run) = w.tables.translate_run(&mut w.ram, a + 0x10).unwrap();
+        assert_eq!(run, 0x1000 - 0x10);
+        assert_eq!(
+            Some(pa),
+            w.tables.translate(&mut w.ram, a + 0x10).map(|t| t.0)
+        );
         let second = access_for(crate::arm::FaultKind::Permission, false).unwrap();
         assert_eq!(
             w.vm().handle_fault(&s, a, second),
@@ -2194,6 +2650,622 @@ mod tests {
             let (phys, _) = w.tables.translate(&mut w.ram, a + k * 0x1000).unwrap();
             w.ram.page(phys)[3] = 0xA6E0_0000 + k;
         }
+    }
+
+    /// Fills the page at `mva` with words that don't compress.
+    fn noise(w: &mut World, mva: u32) {
+        let (phys, _) = w.tables.translate(&mut w.ram, mva).unwrap();
+        let mut x = 0x1234_5678u32;
+        for word in w.ram.page(phys).iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *word = x;
+        }
+    }
+
+    // ---- Game Mode G4: the large region's sections -------------------------
+
+    /// A world whose RAM is 8 MiB, so several 1 MiB blocks are free.
+    fn big_world() -> (
+        PageTables,
+        Ram,
+        Frames<2048>,
+        Log,
+        Cache,
+        ZPool,
+        Box<ZBuffers>,
+    ) {
+        let mut frames = Frames::<2048>::new();
+        frames.add_range(0, 2048).unwrap();
+        (
+            PageTables::new(),
+            Ram::new(),
+            frames,
+            Log::default(),
+            Cache::default(),
+            ZPool::new(),
+            Box::new(ZBuffers::new()),
+        )
+    }
+
+    macro_rules! big_vm {
+        ($w:expr) => {
+            Vm {
+                tables: &mut $w.0,
+                mem: &mut $w.1,
+                frames: &mut $w.2,
+                mmu: &mut $w.3,
+                cache: &mut $w.4,
+                zpool: &mut $w.5,
+                zbuf: &mut $w.6,
+            }
+        };
+    }
+
+    #[test]
+    fn big_blocks_map_as_zeroed_sections_and_go_back_whole() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        s.set_pin_limit(64 << 20);
+        let a = layout::LARGE_BASE + (3 << 20);
+        let free0 = w.2.free_frames();
+        // Dirty the RAM first, so the zeroing is seen.
+        for f in 0..2048u32 {
+            w.1.page(layout::RAM_PHYS + f * 4096).fill(0x5A5A_5A5A);
+        }
+        let done = big_vm!(w)
+            .map_sections(&mut s, zero(a, 3 << 20, Prot::RW))
+            .unwrap();
+        assert_eq!(
+            done,
+            Sections {
+                sections: 3,
+                paged: 0
+            }
+        );
+        let r = s
+            .find(
+                &mut KernelPages {
+                    mem: &mut w.1,
+                    frames: &mut w.2,
+                },
+                a,
+            )
+            .unwrap();
+        assert!(
+            r.prot.is_pinned(),
+            "pinned: never aged, compressed or frozen"
+        );
+        for mb in 0..3u32 {
+            let va = a + (mb << 20);
+            assert!(w.0.is_section(&mut w.1, va));
+            let (phys, attrs) = w.0.translate(&mut w.1, va + 0x1_2344).unwrap();
+            assert_eq!(phys & 0xF_FFFF, 0x1_2344, "one contiguous megabyte");
+            assert_eq!(attrs.ap, Ap::UserWrite);
+            for k in [0u32, 0x7F000, 0xFF000] {
+                assert_eq!(w.1.page((phys & !0xF_FFFF) + k)[7], 0, "zeroed");
+            }
+            assert_eq!(
+                crate::arm::l1_decode(w.1.l1[(va >> 20) as usize]),
+                crate::arm::L1::Section {
+                    phys: phys & !0xF_FFFF,
+                    domain: 4,
+                    attrs
+                },
+                "in the space's domain"
+            );
+        }
+        // Touching it never faults: it is mapped.
+        assert!(
+            big_vm!(w)
+                .handle_fault(&s, a + 0x2_0000, Access::Read)
+                .is_err()
+                || w.0.translate(&mut w.1, a + 0x2_0000).is_some()
+        );
+        // Reclaim and freeze leave it alone.
+        let mut hand = a;
+        let rec = big_vm!(w).reclaim(&s, &mut hand, 4096, 4096).unwrap();
+        assert_eq!((rec.scanned, rec.aged, rec.compressed), (0, 0, 0));
+        let f = big_vm!(w).freeze(&s, true).unwrap();
+        assert_eq!(f, Frozen::default());
+        assert!(w.0.is_section(&mut w.1, a));
+        // A piece of a megabyte can't be removed; the whole can.
+        assert_eq!(
+            big_vm!(w).unmap(&mut s, a + 0x1000, 0x1000),
+            Err(SpaceError::BadRange)
+        );
+        assert_eq!(
+            big_vm!(w).unmap(&mut s, a, (1 << 20) + 0x1000),
+            Err(SpaceError::BadRange)
+        );
+        assert!(
+            w.0.is_section(&mut w.1, a),
+            "a refused unmap changed nothing"
+        );
+        big_vm!(w).unmap(&mut s, a, 3 << 20).unwrap();
+        for mb in 0..3u32 {
+            assert!(!w.0.is_section(&mut w.1, a + (mb << 20)));
+        }
+        assert_eq!(
+            w.3.0.first().map(String::as_str),
+            Some("clean all"),
+            "written back while mapped"
+        );
+        assert_eq!(
+            w.2.free_frames(),
+            free0,
+            "every frame back, region pages too"
+        );
+        assert_eq!(s.region_count(), 0);
+    }
+
+    #[test]
+    fn without_a_free_megabyte_a_block_falls_back_to_pages() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        s.set_pin_limit(64 << 20);
+        // Take every 1 MiB block but one, as single frames scattered in
+        // each (so none can merge back).
+        let mut held = Vec::new();
+        while let Some(f) = w.2.alloc(SECTION_ORDER) {
+            held.push(f);
+        }
+        let spare = held.pop().unwrap();
+        for &f in &held {
+            w.2.free(f).unwrap();
+            // Pin one frame inside each block again: the block can't form.
+            let mut taken = Vec::new();
+            loop {
+                let g = w.2.alloc(0).unwrap();
+                if (f..f + 256).contains(&g) {
+                    break;
+                }
+                taken.push(g);
+            }
+            for g in taken {
+                w.2.free(g).unwrap();
+            }
+        }
+        w.2.free(spare).unwrap();
+        let a = layout::LARGE_BASE;
+        let done = big_vm!(w)
+            .map_sections(&mut s, zero(a, 2 << 20, Prot::RW))
+            .unwrap();
+        assert_eq!(
+            done,
+            Sections {
+                sections: 1,
+                paged: 1
+            }
+        );
+        assert!(w.0.is_section(&mut w.1, a));
+        // The paged megabyte works page by page, zero-filled on demand.
+        let b = a + (1 << 20) + 0x5000;
+        assert!(w.0.translate(&mut w.1, b).is_none());
+        big_vm!(w).handle_fault(&s, b, Access::Write).unwrap();
+        let (phys, _) = w.0.translate(&mut w.1, b).unwrap();
+        assert_eq!(w.1.page(phys)[0], 0);
+        // Write-allocate reaches the paged megabyte too: the page there now
+        // and the pages faulted in after, as well as the section; and back.
+        let wa = crate::arm::Cache::WriteAllocate;
+        let wb = crate::arm::Cache::WriteBack;
+        assert_eq!(big_vm!(w).set_cache(&mut s, a, 2 << 20, wa), Ok(2));
+        let c = b + 0x3000;
+        big_vm!(w).handle_fault(&s, c, Access::Write).unwrap();
+        for va in [a, b, c] {
+            assert_eq!(w.0.translate(&mut w.1, va).unwrap().1.cache, wa, "{va:#x}");
+        }
+        assert_eq!(big_vm!(w).set_cache(&mut s, a, 2 << 20, wb), Ok(3));
+        let d = c + 0x3000;
+        big_vm!(w).handle_fault(&s, d, Access::Write).unwrap();
+        for va in [a, b, c, d] {
+            assert_eq!(w.0.translate(&mut w.1, va).unwrap().1.cache, wb, "{va:#x}");
+        }
+        assert_eq!(
+            big_vm!(w).set_cache(&mut s, a, 2 << 20, crate::arm::Cache::Device),
+            Err(SpaceError::BadRange),
+            "only the two write-back policies"
+        );
+        assert_eq!(
+            big_vm!(w).set_cache(&mut s, a, 3 << 20, wa),
+            Err(SpaceError::BadRange),
+            "a range past the region changes nothing"
+        );
+        assert_eq!(w.0.translate(&mut w.1, a).unwrap().1.cache, wb);
+        let free_before = w.2.free_frames();
+        big_vm!(w).unmap(&mut s, a, 2 << 20).unwrap();
+        assert_eq!(
+            w.2.free_frames(),
+            free_before + 256 + 3 + 1 + 1,
+            "the section, the three pages, their table, the emptied region list's page"
+        );
+    }
+
+    #[test]
+    fn sections_are_refused_off_megabytes_or_for_other_backings_and_count_as_pinned() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        let a = layout::LARGE_BASE;
+        for r in [
+            zero(a + 0x1000, 1 << 20, Prot::RW),
+            zero(a, (1 << 20) + 0x1000, Prot::RW),
+            file(a, 1 << 20, Prot::R, false),
+        ] {
+            assert_eq!(
+                big_vm!(w).map_sections(&mut s, r),
+                Err(SpaceError::BadRange)
+            );
+        }
+        // The default pin limit (64 KiB) refuses a megabyte until the kernel
+        // raises it; outside the window is refused too.
+        assert_eq!(
+            big_vm!(w).map_sections(&mut s, zero(a, 1 << 20, Prot::RW)),
+            Err(SpaceError::PinLimit)
+        );
+        s.set_pin_limit(1 << 20);
+        assert_eq!(
+            big_vm!(w).map_sections(&mut s, zero(layout::LARGE_END, 1 << 20, Prot::RW)),
+            Err(SpaceError::BadRange)
+        );
+        let free0 = w.2.free_frames();
+        assert!(
+            big_vm!(w)
+                .map_sections(&mut s, zero(a, 1 << 20, Prot::R))
+                .is_ok()
+        );
+        assert!(w.2.free_frames() < free0);
+        // The large window takes no shared writable file mappings.
+        let mut t = AddressSpace::large(4);
+        assert_eq!(
+            t.map(
+                &mut KernelPages {
+                    mem: &mut w.1,
+                    frames: &mut w.2
+                },
+                file(a, 0x1000, Prot::RW, true)
+            ),
+            Err(SpaceError::SharedWriteNotGlobal)
+        );
+    }
+
+    #[test]
+    fn a_device_window_maps_as_sections_of_itself_and_frees_no_frame() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        let a = layout::LARGE_END - (4 << 20);
+        let free0 = w.2.free_frames();
+        let dev = |start, len, base| Region {
+            start,
+            len,
+            prot: Prot::RW,
+            backing: Backing::Phys {
+                base,
+                cache: crate::arm::Cache::Device,
+            },
+        };
+        // Off megabytes, empty, or past the address space: refused.
+        for r in [
+            dev(a + 0x1000, 1 << 20, 0x0C00_0000),
+            dev(a, (1 << 20) + 0x1000, 0x0C00_0000),
+            dev(a, 1 << 20, 0x0C00_1000),
+            dev(a, 0, 0x0C00_0000),
+            dev(a, 2 << 20, 0xFFF0_0000),
+            zero(a, 1 << 20, Prot::RW),
+        ] {
+            assert_eq!(
+                big_vm!(w).map_phys_sections(&mut s, r),
+                Err(SpaceError::BadRange)
+            );
+        }
+        assert_eq!(s.region_count(), 0, "a refusal maps nothing");
+        // The 2700G's window (no pin limit raised: it isn't RAM).
+        assert_eq!(
+            big_vm!(w).map_phys_sections(&mut s, dev(a, 3 << 20, 0x0C00_0000)),
+            Ok(3)
+        );
+        for mb in 0..3u32 {
+            let (phys, attrs) = w.0.translate(&mut w.1, a + (mb << 20) + 0x44).unwrap();
+            assert_eq!(phys, 0x0C00_0000 + (mb << 20) + 0x44, "the window itself");
+            assert_eq!(
+                (attrs.ap, attrs.cache),
+                (Ap::UserWrite, crate::arm::Cache::Device)
+            );
+            // The run: to the section's end, never past it.
+            let (p, _, run) = w.0.translate_run(&mut w.1, a + (mb << 20) + 0x44).unwrap();
+            assert_eq!((p, run), (phys, (1 << 20) - 0x44));
+        }
+        assert!(
+            w.0.translate_run(&mut w.1, a + (3 << 20)).is_none(),
+            "unmapped: none"
+        );
+        assert_eq!(w.2.free_frames() + 1, free0, "the region list's page only");
+        // Freeze and reclaim leave it alone; the unmap frees no frame of it.
+        assert_eq!(big_vm!(w).freeze(&s, true).unwrap(), Frozen::default());
+        big_vm!(w).unmap(&mut s, a, 3 << 20).unwrap();
+        assert!(!w.0.is_section(&mut w.1, a));
+        assert_eq!(w.2.free_frames(), free0, "nothing more freed than taken");
+    }
+
+    #[test]
+    fn a_section_changes_permissions_and_domain_whole() {
+        let mut w = big_world();
+        let mut s = AddressSpace::large(4);
+        s.set_pin_limit(4 << 20);
+        let a = layout::LARGE_BASE + (8 << 20);
+        big_vm!(w)
+            .map_sections(&mut s, zero(a, 2 << 20, Prot::RW))
+            .unwrap();
+        // Part of a megabyte leaves it as it was; the whole changes.
+        assert_eq!(w.0.protect(&mut w.1, &mut w.3, a, 0x1000, Ap::UserRead), 0);
+        assert_eq!(w.0.protect(&mut w.1, &mut w.3, a, 2 << 20, Ap::UserRead), 2);
+        assert_eq!(w.0.translate(&mut w.1, a).unwrap().1.ap, Ap::UserRead);
+        assert_eq!(w.0.retag(&mut w.1, &mut w.3, a, 2 << 20, 9), 2);
+        match crate::arm::l1_decode(w.1.l1[(a >> 20) as usize]) {
+            crate::arm::L1::Section { domain, .. } => assert_eq!(domain, 9),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            w.0.retag(&mut w.1, &mut w.3, a, 2 << 20, 9),
+            0,
+            "already there"
+        );
+    }
+
+    #[test]
+    fn freeze_compresses_lets_zero_pages_go_and_everything_comes_back() {
+        let mut w = World::new();
+        let mut s = AddressSpace::process(SLOT, 2);
+        let a = base() + 0x10000;
+        s.map(&mut w.rp(), zero(a, 0x6000, Prot::RW)).unwrap();
+        resident(&mut w, &s, a, 3); // pages 0-2: a word each, compressible
+        // Page 3: touched, written, but all zero again; page 4: noise;
+        // page 5: never touched.
+        w.vm().handle_fault(&s, a + 0x3000, Access::Write).unwrap();
+        w.vm().handle_fault(&s, a + 0x4000, Access::Write).unwrap();
+        noise(&mut w, a + 0x4000);
+        let free0 = w.frames.free_frames();
+        let f = w.vm().freeze(&s, true).unwrap();
+        assert_eq!(
+            f,
+            Frozen {
+                compressed: 3,
+                zeroed: 1,
+                dropped: 0,
+                resident: 1,
+                already: 0
+            }
+        );
+        let (zframes, objects, _) = w.zpool.stats();
+        assert_eq!(objects, 3, "the zero page took no slot");
+        assert_eq!(w.frames.free_frames(), free0 + 4 - zframes);
+        // The process's lines were written back before each page was read.
+        assert!(w.mmu.0.iter().any(|l| l.contains("clean")), "{:?}", w.mmu.0);
+        // A second freeze finds nothing new.
+        let again = w.vm().freeze(&s, true).unwrap();
+        assert_eq!(
+            (
+                again.compressed,
+                again.zeroed,
+                again.already,
+                again.resident
+            ),
+            (0, 0, 3, 1)
+        );
+        // Every page comes back on its first touch, as it was.
+        for k in 0..3 {
+            assert_eq!(
+                w.vm().handle_fault(&s, a + k * 0x1000, Access::Read),
+                Ok(Outcome::Restored)
+            );
+            assert_eq!(w.peek(a + k * 0x1000).map(|_| ()), Some(()));
+            let (phys, attrs) = w.tables.translate(&mut w.ram, a + k * 0x1000).unwrap();
+            assert_eq!(w.ram.page(phys)[3], 0xA6E0_0000 + k);
+            assert_eq!(attrs.ap, Ap::UserWrite);
+        }
+        assert_eq!(
+            w.vm().handle_fault(&s, a + 0x3000, Access::Read),
+            Ok(Outcome::Mapped),
+            "demand-zero again"
+        );
+        let (phys, _) = w.tables.translate(&mut w.ram, a + 0x3000).unwrap();
+        assert!(w.ram.page(phys).iter().all(|&x| x == 0));
+        let (phys, _) = w.tables.translate(&mut w.ram, a + 0x4000).unwrap();
+        assert_ne!(w.ram.page(phys)[0], 0, "the noise page never left");
+        w.vm().unmap(&mut s, a, 0x6000).unwrap();
+        assert_eq!(w.zpool.stats(), (0, 0, 0));
+        assert_eq!(w.frames.free_frames(), 512);
+    }
+
+    /// Game Mode G8: the store goes to the card and comes back with its frame
+    /// somewhere else (a kernel allocation took it meanwhile); the store's
+    /// links and every handle in the page tables follow it.
+    #[test]
+    fn a_store_frame_that_comes_back_elsewhere_is_rehomed() {
+        use crate::zpool::{Moves, Parked};
+        let mut w = World::new();
+        let mut s = AddressSpace::process(SLOT, 2);
+        let a = base() + 0x10000;
+        s.map(&mut w.rp(), zero(a, 0x3000, Prot::RW)).unwrap();
+        resident(&mut w, &s, a, 3);
+        w.vm().freeze(&s, true).unwrap();
+        let set = w.zpool.frame_set().clone();
+        assert_eq!(set.len(), 1, "three small copies share a frame");
+        let old = set.iter().next().unwrap();
+        let mut parked = Parked::new();
+        w.zpool.detach(&mut parked);
+        assert_eq!(w.zpool.stats(), (0, 0, 0));
+        assert!(w.zpool.frame_set().is_empty());
+        // Out to the card: copied aside, the frame freed, then taken by
+        // someone else; it comes back to another frame.
+        let bytes = *ZPages(&mut w.ram).page(old);
+        w.frames.free(old).unwrap();
+        assert!(w.frames.take(old));
+        let new = w.frames.alloc(0).unwrap();
+        ZPages(&mut w.ram).page(new).copy_from_slice(&bytes);
+        let mut moves = Moves::new();
+        assert!(moves.push(old, new));
+        // Nothing to rehome without moves; with them, all three handles.
+        assert_eq!(w.vm().rehome(&s, &Moves::new()), 0);
+        w.zpool
+            .attach(&mut ZPages(&mut w.ram), &parked, &moves)
+            .unwrap();
+        assert!(w.zpool.frame_set().contains(new) && !w.zpool.frame_set().contains(old));
+        assert_eq!(w.vm().rehome(&s, &moves), 3);
+        // An aged page's payload names a resident frame, never the store's.
+        assert_eq!(moves.rehome(aged(old)), None);
+        assert_eq!(w.vm().rehome(&s, &moves), 0, "already pointing there");
+        for k in 0..3 {
+            assert_eq!(
+                w.vm().handle_fault(&s, a + k * 0x1000, Access::Read),
+                Ok(Outcome::Restored)
+            );
+            let (phys, _) = w.tables.translate(&mut w.ram, a + k * 0x1000).unwrap();
+            assert_eq!(w.ram.page(phys)[3], 0xA6E0_0000 + k);
+        }
+        // The store's own lists hold: the frame was freed when its last copy
+        // went, and the store is empty.
+        assert_eq!(w.zpool.stats(), (0, 0, 0));
+        assert!(w.frames.is_free(new));
+        w.vm().unmap(&mut s, a, 0x3000).unwrap();
+        w.frames.free(old).unwrap();
+        assert_eq!(w.frames.free_frames(), 512);
+        // A store holding anything refuses a parked one.
+        let mut busy = ZPool::new();
+        busy.store(&mut w.frames, &mut ZPages(&mut w.ram), &[1, 2, 3])
+            .unwrap();
+        assert_eq!(
+            busy.attach(&mut ZPages(&mut w.ram), &parked, &moves),
+            Err(crate::zpool::AttachError::Busy)
+        );
+    }
+
+    #[test]
+    fn freeze_keeps_or_lets_go_page_cache_pages_and_compresses_a_zero_private_copy() {
+        for drop_file_pages in [false, true] {
+            let mut w = World::new();
+            let mut s = AddressSpace::process(SLOT, 2);
+            let a = base() + 0x10000;
+            s.map(&mut w.rp(), file(a, 0x1000, Prot::R, true)).unwrap();
+            s.map(&mut w.rp(), file(a + 0x1000, 0x2000, Prot::RW, false))
+                .unwrap();
+            w.vm().handle_fault(&s, a, Access::Read).unwrap(); // shared
+            w.vm().handle_fault(&s, a + 0x1000, Access::Read).unwrap(); // cache's
+            // A private copy that happens to be all zero: it must be
+            // compressed, never let go (it would reload the file's bytes).
+            w.vm().handle_fault(&s, a + 0x2000, Access::Write).unwrap();
+            let (copy, _) = w.tables.translate(&mut w.ram, a + 0x2000).unwrap();
+            w.ram.page(copy).fill(0);
+            assert_eq!(w.cache.total_refs(), 2);
+            let f = w.vm().freeze(&s, drop_file_pages).unwrap();
+            assert_eq!((f.compressed, f.zeroed), (1, 0), "{f:?}");
+            if drop_file_pages {
+                assert_eq!((f.dropped, f.resident), (2, 0));
+                assert_eq!(w.cache.total_refs(), 0, "every reference returned");
+                assert_eq!(
+                    w.vm().handle_fault(&s, a + 0x1000, Access::Read),
+                    Ok(Outcome::Mapped),
+                    "reloaded from the cache"
+                );
+            } else {
+                assert_eq!((f.dropped, f.resident), (0, 2));
+                assert_eq!(w.cache.total_refs(), 2);
+            }
+            assert_eq!(
+                w.vm().handle_fault(&s, a + 0x2000, Access::Write),
+                Ok(Outcome::Restored)
+            );
+            let (_, attrs) = w.tables.translate(&mut w.ram, a + 0x2000).unwrap();
+            assert_eq!(attrs.ap, Ap::UserWrite, "still the process's own copy");
+        }
+    }
+
+    #[test]
+    fn a_page_cache_page_let_go_then_unmapped_frees_its_table() {
+        // Reclaim's drop clears a stored entry: the table's use count must
+        // fall with it, or the table outlives every page in it (found
+        // 2026-11-22 by the freeze's tests: one frame short after unmap).
+        let mut w = World::new();
+        let mut s = AddressSpace::process(SLOT, 2);
+        let a = base() + 0x10000;
+        s.map(&mut w.rp(), file(a, 0x2000, Prot::R, true)).unwrap();
+        w.vm().handle_fault(&s, a, Access::Read).unwrap();
+        let mut hand = a;
+        w.vm().reclaim(&s, &mut hand, 1, u32::MAX).unwrap();
+        let mut hand = a;
+        let r = w.vm().reclaim(&s, &mut hand, 1, u32::MAX).unwrap();
+        assert_eq!(r.dropped, 1);
+        // Touched again, let go again: still counted once.
+        w.vm().handle_fault(&s, a, Access::Read).unwrap();
+        let mut hand = a;
+        w.vm().reclaim(&s, &mut hand, 1, u32::MAX).unwrap();
+        let mut hand = a;
+        w.vm().reclaim(&s, &mut hand, 1, u32::MAX).unwrap();
+        w.vm().unmap(&mut s, a, 0x2000).unwrap();
+        assert_eq!(w.frames.free_frames(), 512);
+    }
+
+    #[test]
+    fn freeze_takes_aged_pages_and_never_touches_devices_or_pinned_memory() {
+        let mut w = World::new();
+        let mut s = AddressSpace::process(SLOT, 2);
+        let a = base() + 0x10000;
+        s.map(
+            &mut w.rp(),
+            Region {
+                start: a,
+                len: 0x1000,
+                prot: Prot::RW,
+                backing: Backing::Phys {
+                    base: 0x4400_0000,
+                    cache: crate::arm::Cache::Device,
+                },
+            },
+        )
+        .unwrap();
+        let z = a + 0x8000;
+        s.map(&mut w.rp(), zero(z, 0x2000, Prot::RW)).unwrap();
+        let p = a + 0x10000;
+        s.set_pin_limit(0x1000);
+        s.map(&mut w.rp(), zero(p, 0x1000, Prot::RW.pinned()))
+            .unwrap();
+        w.vm().handle_fault(&s, a, Access::Write).unwrap();
+        resident(&mut w, &s, z, 1);
+        w.vm().handle_fault(&s, z + 0x1000, Access::Write).unwrap(); // zero
+        resident(&mut w, &s, p, 1);
+        // One reclaim sweep ages both of the anonymous region's pages.
+        let mut hand = z;
+        let r = w.vm().reclaim(&s, &mut hand, 2, u32::MAX).unwrap();
+        assert_eq!(r.aged, 2);
+        let f = w.vm().freeze(&s, true).unwrap();
+        assert_eq!(
+            f,
+            Frozen {
+                compressed: 1,
+                zeroed: 1,
+                dropped: 0,
+                resident: 0,
+                already: 0
+            }
+        );
+        assert!(
+            w.tables.translate(&mut w.ram, a).is_some(),
+            "device window kept"
+        );
+        assert_eq!(w.peek(p), Some(0), "pinned page kept, mapped");
+        let (phys, _) = w.tables.translate(&mut w.ram, p).unwrap();
+        assert_eq!(w.ram.page(phys)[3], 0xA6E0_0000);
+        assert_eq!(
+            w.vm().handle_fault(&s, z, Access::Read),
+            Ok(Outcome::Restored)
+        );
+        assert_eq!(
+            w.vm().handle_fault(&s, z + 0x1000, Access::Read),
+            Ok(Outcome::Mapped)
+        );
+        w.vm().unmap(&mut s, a, 0x11000).unwrap();
+        assert_eq!(w.zpool.stats(), (0, 0, 0));
+        assert_eq!(w.frames.free_frames(), 512);
     }
 
     #[test]

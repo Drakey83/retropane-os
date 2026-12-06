@@ -147,6 +147,12 @@ pub struct StreamConfig {
     pub refill: u32,
     /// The program asks for low latency (games, the shell's sounds, calls).
     pub low_latency: bool,
+    /// The program wakes the mixer itself, from its own loop, and nothing
+    /// else does (a single-threaded game before the audio host has a
+    /// thread of its own): never counted interactive by its write pattern,
+    /// so the mix runs as far ahead as its data goes and a frame that
+    /// takes longer than the short interval is not heard.
+    pub own_pace: bool,
     /// An old Windows Mobile program (its media is muted on unplug, not
     /// paused: it can't be paused from outside).
     pub legacy: bool,
@@ -167,6 +173,7 @@ impl StreamConfig {
             channels,
             refill,
             low_latency: role.interactive_by_default(),
+            own_pace: false,
             legacy: false,
             start: Start::Asap,
             volume: UNITY,
@@ -282,6 +289,31 @@ pub struct Stats {
     /// The ring's end couldn't be moved as meant (registers making no
     /// sense, or the rule broken): never expected, never hidden.
     pub ring_failed: u32,
+    /// Core cycles in each stage, when a clock was given
+    /// ([`Mixer::set_clock`]; R306 item 3, Half-Life run 51: the mixer
+    /// took ~520 cycles a frame and the samples can't see inside it): the
+    /// streams added into a block, the chain (speaker filter, limiter,
+    /// dither), the cache written back for the DMA, and each wake whole.
+    /// This one: the streams added.
+    pub cyc_add: u64,
+    /// The chain (speaker filter, limiter, dither).
+    pub cyc_chain: u64,
+    /// The cache written back for the DMA.
+    pub cyc_filled: u64,
+    /// Each wake whole.
+    pub cyc_tick: u64,
+    /// Kit 69 (the ~130 cycles a frame outside the stages above, Half-Life
+    /// runs 54-66): a wake's clock read and the clearing of what played
+    /// ([`Mixer::advance_clock`]).
+    pub cyc_clock: u64,
+    /// A wake's mixing whole ([`Mixer::mix`] and the mix-on loop), its
+    /// stages above included.
+    pub cyc_mix: u64,
+    /// A wake's end of the ring moved ([`Mixer::end_ring`]: the rest of
+    /// the piece cleared and written back, the descriptor moved).
+    pub cyc_end: u64,
+    /// The programs' samples copied into their streams ([`Mixer::write`]).
+    pub cyc_write: u64,
 }
 
 struct Slot<'a> {
@@ -295,6 +327,8 @@ struct Slot<'a> {
     role: Role,
     legacy: bool,
     hint: bool,
+    /// May be counted interactive by its write pattern.
+    pattern: bool,
     write: u64,
     ended: bool,
     start: Start,
@@ -406,8 +440,8 @@ impl Slot<'_> {
 
     /// Adds this stream into one block starting at output frame `b`.
     /// Returns whether it ran out of data in the block.
-    fn add(&mut self, b: u64, acc: &mut [i32; 2 * BLOCK]) -> bool {
-        if self.add_fast(b, acc) {
+    fn add(&mut self, b: u64, acc: &mut [i32; 2 * BLOCK], fresh: bool) -> bool {
+        if self.add_fast(b, acc, fresh) {
             return false;
         }
         self.add_exact(b, acc)
@@ -420,7 +454,11 @@ impl Slot<'_> {
     /// coefficients are worked out once per frame for both channels. Gives
     /// exactly what [`Self::add_exact`] gives (a test holds them equal);
     /// false (nothing added) when it doesn't apply.
-    fn add_fast(&self, b: u64, acc: &mut [i32; 2 * BLOCK]) -> bool {
+    ///
+    /// `fresh`: `acc` is all zeros (the block's first stream): a stereo
+    /// stream at the output's rate and full volume is then written in,
+    /// where adding would give the same values (`0 + v` never saturates).
+    fn add_fast(&self, b: u64, acc: &mut [i32; 2 * BLOCK], fresh: bool) -> bool {
         let Some((ao, asrc)) = self.anchor else {
             return false;
         };
@@ -469,9 +507,36 @@ impl Slot<'_> {
                 acc[2 * f + c] = acc[2 * f + c].saturating_add(v);
             }
         };
+        if bypass && fresh && g == UNITY && self.ch == 2 {
+            // Half-Life's case (one 44.1 kHz stereo stream, R306 item 3:
+            // the add was ~128 cycles a frame in run 53): the block's
+            // samples written in a run at a time up to the ring's wrap.
+            let cap = self.cap as usize;
+            let mut pos = rem(i0, self.cap) as usize;
+            let mut f = 0;
+            while f < BLOCK {
+                let n = (BLOCK - f).min(cap - pos);
+                let src = &self.buf[4 * pos..4 * (pos + n)];
+                let dst = &mut acc[2 * f..2 * (f + n)];
+                if let Some(h) = rp_hal_simd::halves(src) {
+                    // R360: a halfword load a sample (the stream's ring is
+                    // the program's, aligned), the same values
+                    for (d, &s) in dst.iter_mut().zip(h) {
+                        *d = i32::from(i16::from_le(s)) << 8;
+                    }
+                } else {
+                    for (d, s) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
+                        *d = i32::from(i16::from_le_bytes(*s)) << 8;
+                    }
+                }
+                f += n;
+                pos = (pos + n) % cap;
+            }
+            return true;
+        }
         if bypass {
             // Straight from the ring, a frame at a time.
-            let mut pos = (i0 % self.cap) as usize;
+            let mut pos = rem(i0, self.cap) as usize;
             for f in 0..BLOCK {
                 let at = pos * self.ch * 2;
                 for c in 0..self.ch {
@@ -498,7 +563,7 @@ impl Slot<'_> {
         // Each channel's window 16-bit and 8-aligned, with room past it
         // for the dot product's padded reads (`rp-hal-simd`).
         let mut win = [Aligned([0i16; WINDOW + ROW]); 2];
-        let mut pos = (w0 % self.cap) as usize;
+        let mut pos = rem(w0, self.cap) as usize;
         for k in 0..n {
             let at = pos * self.ch * 2;
             for (c, w) in win.iter_mut().enumerate().take(self.ch) {
@@ -657,7 +722,7 @@ impl Slot<'_> {
 
     /// Ran out and was given more since, or never placed but written.
     fn interactive(&self, now_ms: u32) -> bool {
-        if !(self.hint || self.small_run >= SMALL_RUN) || self.paused_at.is_some() {
+        if !(self.hint || self.pattern && self.small_run >= SMALL_RUN) || self.paused_at.is_some() {
             return false;
         }
         self.write > self.played || now_ms.wrapping_sub(self.last_write_ms) < HOLD_MS
@@ -669,7 +734,28 @@ fn align_up(v: u64, a: u64) -> u64 {
 }
 
 fn align_down(v: u64, a: u64) -> u64 {
-    v / a * a
+    v - rem(v, a)
+}
+
+/// `v % d`, by a 32-bit divide when both fit (kit 70, Half-Life run 67:
+/// the mixer made about five 64-bit divides a 32-frame block, each a
+/// library call on the PXA270; a 32-bit one by a constant is a multiply).
+/// The same remainder.
+#[inline]
+fn rem(v: u64, d: u64) -> u64 {
+    match (u32::try_from(v), u32::try_from(d)) {
+        (Ok(v), Ok(d)) => u64::from(v % d),
+        _ => v % d,
+    }
+}
+
+/// `v % RING_FRAMES` ([`rem`]'s constant case).
+#[inline]
+fn ring_rem(v: u64) -> u64 {
+    match u32::try_from(v) {
+        Ok(v) => u64::from(v % RING_FRAMES as u32),
+        Err(_) => v % RING_FRAMES,
+    }
 }
 
 fn min_opt(a: Option<u64>, b: u64) -> Option<u64> {
@@ -707,6 +793,10 @@ pub struct Mixer<'a> {
     /// The output frame the ring's end was last put at.
     end_frame: u64,
     stats: Stats,
+    clock: Option<fn() -> u32>,
+    /// The chain the old way ([`chain::State::run_reference`]), for the
+    /// A/B against R360's fused pass (the same output bit for bit).
+    reference_chain: bool,
 }
 
 impl<'a> Mixer<'a> {
@@ -738,7 +828,26 @@ impl<'a> Mixer<'a> {
             piece: 0,
             end_frame: 0,
             stats: Stats::default(),
+            clock: None,
+            reference_chain: false,
         }
+    }
+
+    /// Runs the chain the old way (R360's A/B: the same samples, the old
+    /// cycles), or the fused pass (the default).
+    pub fn set_reference_chain(&mut self, on: bool) {
+        self.reference_chain = on;
+    }
+
+    /// A free-running core cycle counter to time the mix's stages with
+    /// ([`Stats::cyc_add`] and on); none by default (nothing read).
+    pub fn set_clock(&mut self, clock: fn() -> u32) {
+        self.clock = Some(clock);
+    }
+
+    #[inline]
+    fn now(&self) -> u32 {
+        self.clock.map_or(0, |c| c())
     }
 
     /// Opens a stream over `buf` (its ring, sized by [`min_ring_bytes`]: a
@@ -772,6 +881,7 @@ impl<'a> Mixer<'a> {
             role: cfg.role,
             legacy: cfg.legacy,
             hint: cfg.low_latency,
+            pattern: !cfg.own_pace,
             write: 0,
             ended: false,
             start: cfg.start,
@@ -875,7 +985,7 @@ impl<'a> Mixer<'a> {
         }
         s.last_commit_ms = Some(now_ms);
         s.last_write_ms = now_ms;
-        let interactive = s.hint || s.small_run >= SMALL_RUN;
+        let interactive = s.hint || s.pattern && s.small_run >= SMALL_RUN;
         // Not placed yet: the next wake places it. Ran out: re-mix from
         // where it stopped.
         match (s.anchor, s.starved_at) {
@@ -898,18 +1008,21 @@ impl<'a> Mixer<'a> {
     /// Copies `samples` (interleaved) into the stream: as much as there is
     /// room for, in whole frames; how many frames.
     pub fn write(&mut self, id: StreamId, samples: &[i16], now_ms: u32) -> Result<u64, WriteError> {
+        let t0 = self.now();
         let ch = self.slot(id).ok_or(WriteError::NoStream)?.ch;
         let (a, b) = self.writable(id).ok_or(WriteError::NoStream)?;
         let n = (samples.len() / ch * ch).min((a.len() + b.len()) / 2);
-        for (d, s) in a
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .chain(b.as_chunks_mut::<2>().0.iter_mut())
-            .zip(&samples[..n])
-        {
+        // Kit 69: the ring's two parts each copied by a plain loop (a
+        // chained iterator tested which part every sample); the same bytes.
+        let (a, b) = (a.as_chunks_mut::<2>().0, b.as_chunks_mut::<2>().0);
+        let na = n.min(a.len());
+        for (d, s) in a[..na].iter_mut().zip(&samples[..na]) {
             *d = s.to_le_bytes();
         }
+        for (d, s) in b.iter_mut().zip(&samples[na..n]) {
+            *d = s.to_le_bytes();
+        }
+        self.stats.cyc_write += u64::from(self.now().wrapping_sub(t0));
         self.commit(id, (n / ch) as u64, now_ms)?;
         Ok((n / ch) as u64)
     }
@@ -1101,6 +1214,13 @@ impl<'a> Mixer<'a> {
     /// again. Call it on that timer and after every commit, volume change,
     /// pause or open (ADR-0010's events, later).
     pub fn tick(&mut self, dma: &mut dyn DmaRing, now_ms: u32) -> Tick {
+        let t0 = self.now();
+        let t = self.tick_inner(dma, now_ms);
+        self.stats.cyc_tick += u64::from(self.now().wrapping_sub(t0));
+        t
+    }
+
+    fn tick_inner(&mut self, dma: &mut dyn DmaRing, now_ms: u32) -> Tick {
         self.stats.wakes += 1;
         if !self.running {
             return Tick {
@@ -1112,7 +1232,9 @@ impl<'a> Mixer<'a> {
         if self.ended && dma.stopped() {
             self.stats.stops += 1;
         }
+        let c0 = self.now();
         self.advance_clock(dma);
+        self.stats.cyc_clock += u64::from(self.now().wrapping_sub(c0));
         let mut tick = Tick::default();
 
         // The earliest frame we may still write.
@@ -1201,6 +1323,7 @@ impl<'a> Mixer<'a> {
             .min(self.max_end())
             .max(self.mixed_to);
         let from = self.mixed_to;
+        let m0 = self.now();
         self.mix(from, target, dma);
         // The end's piece must start past the engine by the margin (it
         // moved while mixing): mix on until it does (only on a nearly-late
@@ -1213,10 +1336,13 @@ impl<'a> Mixer<'a> {
             }
             self.mix(self.mixed_to, next, dma);
         }
+        self.stats.cyc_mix += u64::from(self.now().wrapping_sub(m0));
         tick.mixed = self.mixed_to - from;
         self.stats.mixed += tick.mixed;
         self.stats.rewritten += tick.rewrote;
+        let e0 = self.now();
         self.end_ring(dma);
+        self.stats.cyc_end += u64::from(self.now().wrapping_sub(e0));
 
         self.update_played();
 
@@ -1268,7 +1394,7 @@ impl<'a> Mixer<'a> {
     /// written for its time, the rest of its piece silence).
     fn set_end(&mut self, dma: &mut dyn DmaRing, at: u64) {
         self.end_frame = at;
-        match dma.end_at((at % RING_FRAMES) as usize * 4) {
+        match dma.end_at(ring_rem(at) as usize * 4) {
             RingEnd::Running | RingEnd::Stopped => {}
             RingEnd::Restarted => self.stats.restarts += 1,
             RingEnd::Raced => {
@@ -1362,15 +1488,28 @@ impl<'a> Mixer<'a> {
                 self.keep(b);
             }
             let mut acc = [0i32; 2 * BLOCK];
+            let t0 = self.now();
+            let mut fresh = true;
             for s in self.slots.iter_mut().flatten() {
-                s.add(b, &mut acc);
+                s.add(b, &mut acc, fresh);
+                fresh = false;
             }
-            let at = (b % RING_FRAMES) as usize * 4;
+            let t1 = self.now();
+            let at = ring_rem(b) as usize * 4;
             let out = &mut self.ring[at..at + 4 * BLOCK];
-            let r = self.state.run(&mut acc, self.speaker, out);
+            let r = if self.reference_chain {
+                self.state.run_reference(&mut acc, self.speaker, out)
+            } else {
+                self.state.run(&mut acc, self.speaker, out)
+            };
+            let t2 = self.clock.map_or(0, |c| c());
             // Handed to the engine at once, nearest first: the margin need
             // only cover one block's mixing, however long the stretch.
             dma.filled(out);
+            let t3 = self.now();
+            self.stats.cyc_add += u64::from(t1.wrapping_sub(t0));
+            self.stats.cyc_chain += u64::from(t2.wrapping_sub(t1));
+            self.stats.cyc_filled += u64::from(t3.wrapping_sub(t2));
             self.stats.clipped += r.clipped;
             self.stats.limited += u32::from(r.limited);
             b += BLOCK as u64;
@@ -1383,16 +1522,37 @@ impl<'a> Mixer<'a> {
             // wake's last move (moving the end under it each piece found it
             // in the old end's piece again and again after a restart, and
             // waited for it every time: found by emu-audio-e3).
-            if self.ended
-                && b.is_multiple_of(self.piece)
-                && b > self.piece_end(self.end_frame)
-                && dma.stopped()
-            {
-                self.mixed_to = b;
-                self.set_end(dma, b - 1);
+            //
+            // And before it stops (quality audit C19): an engine still in a
+            // piece before the end's hasn't loaded the end's STOP, so the
+            // end moves under it with no race and no wait, and a CPU slower
+            // than the sound's lead (the emulator's 28%) never lets it
+            // reach the old end. One position read per piece mixed; on the
+            // X51v (30x real time) the engine is never that close.
+            if self.ended && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {
+                let early = !dma.stopped() && self.before_end(dma);
+                if early || dma.stopped() {
+                    self.mixed_to = b;
+                    self.set_end(dma, b - 1);
+                }
             }
         }
         self.mixed_to = to;
+    }
+
+    /// Whether the engine plays a piece before the one the ring's end is
+    /// in (so it hasn't loaded the end's STOP): the end may move under it
+    /// with no race (C19).
+    fn before_end(&self, dma: &mut dyn DmaRing) -> bool {
+        let Some(pos) = dma.position() else {
+            return false;
+        };
+        let pieces = RING_FRAMES / self.piece;
+        let engine = (pos as u64 / 4) / self.piece;
+        let end = rem(self.end_frame, RING_FRAMES) / self.piece;
+        // Pieces from the engine's on to the end's, round the ring.
+        let ahead = (end + pieces - engine) % pieces;
+        ahead >= 1
     }
 
     /// Calls `f` on the ring's bytes for frames `[from, to)`, one
@@ -1400,7 +1560,7 @@ impl<'a> Mixer<'a> {
     fn each_piece(&mut self, from: u64, to: u64, f: &mut dyn FnMut(&mut [u8])) {
         let mut t = from;
         while t < to {
-            let at = (t % RING_FRAMES) as usize;
+            let at = ring_rem(t) as usize;
             let n = ((to - t) as usize).min(RING_FRAMES as usize - at);
             f(&mut self.ring[at * 4..(at + n) * 4]);
             t += n as u64;

@@ -17,52 +17,75 @@
 
 use rp_draw::{Argb, Cmd, Frame, PanelArt, Rect};
 
-use crate::panel_art;
+use crate::glass::{Glass, Which};
 
-/// The panel art for the look (`light` the light look).
+/// The panel art for the look (`light` the light look), at the glass's
+/// darkness `g` (O3b; [`Glass::APPROVED`] is the owner's pick itself).
 #[must_use]
-pub fn art(light: bool) -> &'static PanelArt {
-    if light {
-        &panel_art::LIGHT
-    } else {
-        &panel_art::DARK
-    }
+pub fn art(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::Panel, light)
 }
 
-/// The body's colour at its middle: a box too small for the corners (a
-/// thin row, a chip under 26 px) is one fill of it.
-#[must_use]
-pub fn body(light: bool) -> Argb {
-    art(light).rows[32]
-}
-
-/// Whether `c` is the panels' own (the light look keeps it).
+/// Whether `c` is the panels' own body colour at any darkness (the light
+/// look keeps it): the colour without its alpha, which the darkness sets.
 #[must_use]
 pub fn is_panel(c: Argb) -> bool {
-    c == body(true) || c == pressed(true).rows[32]
+    let g = Glass::APPROVED;
+    c >> 24 != 0
+        && [
+            art(g, true),
+            pressed(g, true),
+            window(g, true),
+            window_pressed(g, true),
+        ]
+        .iter()
+        .any(|a| a.rows[32] & 0x00FF_FFFF == c & 0x00FF_FFFF)
+}
+
+/// Draws box `r` as the window's glass in the look ([`window`]).
+pub fn draw_window(f: &mut Frame, r: Rect, g: Glass, light: bool) {
+    let art = window(g, light);
+    draw_art(f, r, art, art.rows[32]);
+}
+
+/// Draws box `r` as the window's glass under the pen.
+pub fn draw_window_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
+    let art = window_pressed(g, light);
+    draw_art(f, r, art, art.rows[32]);
 }
 
 /// Draws box `r` as glass in the look.
-pub fn draw(f: &mut Frame, r: Rect, light: bool) {
-    draw_art(f, r, art(light), body(light));
+pub fn draw(f: &mut Frame, r: Rect, g: Glass, light: bool) {
+    let art = art(g, light);
+    draw_art(f, r, art, art.rows[32]);
+}
+
+/// The glass of a card inside an app's own window, over its backdrop
+/// (design-language.md version 3): Aero's thin glass, not the wallpaper's
+/// near-opaque one.
+#[must_use]
+pub fn window(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::Window, light)
+}
+
+/// [`window`]'s glass under the pen.
+#[must_use]
+pub fn window_pressed(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::WindowPressed, light)
 }
 
 /// The pressed glass for the look: the same panel a shade darker (the
 /// weather card under the pen).
 #[must_use]
-pub fn pressed(light: bool) -> &'static PanelArt {
-    if light {
-        &panel_art::LIGHT_PRESSED
-    } else {
-        &panel_art::DARK_PRESSED
-    }
+pub fn pressed(g: Glass, light: bool) -> &'static PanelArt {
+    g.art(Which::Pressed, light)
 }
 
 /// Draws box `r` as pressed glass in the look: a dark fill over the card
 /// replaced its glass, words and picture (a fill sets its pixels), the
 /// card gone for the press (the owner's video, 2026-11-01).
-pub fn draw_pressed(f: &mut Frame, r: Rect, light: bool) {
-    let art = pressed(light);
+pub fn draw_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
+    let art = pressed(g, light);
     draw_art(f, r, art, art.rows[32]);
 }
 
@@ -72,5 +95,5 @@ fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {
         f.push(Cmd::Fill { r, color: flat });
         return;
     }
-    f.push(Cmd::Panel { r, art });
+    f.push(Cmd::Panel { r, art, cut: 0 });
 }

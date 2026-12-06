@@ -12,6 +12,45 @@ pub struct Bad;
 /// [MTP 3.2.3].
 pub const STR_MAX: usize = 255;
 
+/// The device's name kept on the SD card (quality audit C87): what the PC
+/// set (Explorer's rename) read back at the next start. Plain UTF-8, its
+/// first line, so the owner can also edit it on the PC.
+pub const NAME_FILE: &str = "RPNAME.TXT";
+/// The most of [`NAME_FILE`] read or written: the longest name MTP carries
+/// (254 UTF-16 units, 3 bytes each at most) and its line end.
+pub const NAME_FILE_MAX: usize = 768;
+
+/// The name in a [`NAME_FILE`]'s bytes: the first line, without a UTF-8
+/// byte-order mark (Notepad's) or surrounding spaces; `None` when it is
+/// empty, not UTF-8, or longer than MTP can carry.
+#[must_use]
+pub fn name_from_file(b: &[u8]) -> Option<Text> {
+    let b = b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b);
+    let line = b.split(|&c| c == b'\n' || c == b'\r').next()?;
+    // ASCII spaces only: Unicode's whitespace tables would cost the
+    // loader a kilobyte for nothing a name file holds.
+    let line = line.trim_ascii();
+    if line.is_empty() {
+        return None;
+    }
+    Text::from_text(core::str::from_utf8(line).ok()?)
+}
+
+/// `name` as a [`NAME_FILE`]: UTF-8 and a line end (CR LF, Notepad's);
+/// returns the length used in `out`.
+#[must_use]
+pub fn name_file(name: &Text, out: &mut [u8; NAME_FILE_MAX]) -> usize {
+    let mut n = 0;
+    for c in char::decode_utf16(name.units().iter().copied()) {
+        let mut b = [0u8; 4];
+        let e = c.unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf8(&mut b);
+        out[n..n + e.len()].copy_from_slice(e.as_bytes());
+        n += e.len();
+    }
+    out[n..n + 2].copy_from_slice(b"\r\n");
+    n + 2
+}
+
 /// A name or text as UTF-16 units (at most [`STR_MAX`] - 1, no NUL).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Text {

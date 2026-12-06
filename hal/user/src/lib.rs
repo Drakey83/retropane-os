@@ -19,6 +19,9 @@
 
 use rp_hal_api::RegisterBus;
 
+pub mod app;
+pub mod grants;
+
 /// Call a port (`r0` handle, `r1`-`r3` arguments): the server's answer.
 pub const SYS_CALL: u32 = 1;
 /// End the call this activation serves, answering `r0`.
@@ -33,6 +36,154 @@ pub const SYS_EXIT: u32 = 5;
 pub const SYS_IRQ_WAIT: u32 = 7;
 /// A test program's report (`r0`-`r3`); its thread then ends.
 pub const SYS_REPORT: u32 = 8;
+/// The word in `r0` a game's first thread starts with when the test kernel
+/// (`boot/kernel`, Game Mode G7a) starts it: that kernel gives a game its
+/// large region, clock, cache, DMA and profile calls but none of the OS's
+/// grants for the port runner (the board page, `SYS_LOG`, the bulk chain,
+/// the audio's ring: os-build.md O4c-5), so a game that checks those
+/// (`ports/game-probe`) checks them only when started without it. The OS
+/// starts a game's first thread with 0.
+pub const START_TEST_KERNEL: u32 = 0x6737_A000;
+/// Game Mode's game only (G7): a cache operation on its own memory (`r0`
+/// the operation: 0 clean, 1 discard, 2 clean then discard, 3 drain the
+/// write buffer; `r1` the address, `r2` the length, at most 64 KiB).
+pub const SYS_CACHE: u32 = 9;
+/// Game Mode's game only (G7): start DMA channel `r0` (one the game holds)
+/// on the chain at `r1`, `r2` descriptors of [`DmaDesc`], in its own
+/// addresses; the kernel checks and translates it and starts the channel.
+/// The descriptors the channel runs (a descriptor splits where its pages
+/// aren't physically contiguous), or an error code.
+pub const SYS_DMA: u32 = 10;
+/// Sleep `r0` ticks of the OS timer (3.25 MHz, at most one second): a
+/// thread's timed wait (G7a-2: the screen pump a bare image ran from a
+/// timer interrupt).
+pub const SYS_SLEEP: u32 = 11;
+/// Game Mode's game only (G7a-2): `r0` 0 locks the I-cache lines of its
+/// own code at `r1`, `r2` bytes (at most [`ICACHE_LOCK_MOST`] in all);
+/// 1 unlocks them all. The kernel unlocks them on every way out.
+pub const SYS_ICACHE: u32 = 12;
+/// Game Mode's game only (G7a-2): start the game's second thread at `r0`
+/// (an address in its own code: `extern "C" fn(u32) -> !`), `r1` passed in
+/// its `r0`. It runs one step more urgent than the game's first thread (a
+/// screen pump woken by [`SYS_SLEEP`] pre-empts the frame, as the bare
+/// image's timer interrupt did); a game has at most [`GAME_THREADS`]. The
+/// kernel ends every thread of the game on its way out. 0 or an error code.
+pub const SYS_THREAD: u32 = 13;
+/// Threads a game may have (its first included).
+pub const GAME_THREADS: u32 = 2;
+/// Game Mode's game only (G7a-2): run the clock profile `r0` ([`CLOCK_FULL`]
+/// and the rest): never a register, never past 624 MHz or the clock the
+/// session ran. The core clock in kHz after it, or an error code. The
+/// kernel puts the session's clocks back on every way out.
+pub const SYS_CLOCK: u32 = 14;
+/// The session's clocks and CS3 timing, as the game found them.
+pub const CLOCK_FULL: u32 = 0;
+/// Dell's 624 MHz, CS3 at Windows Mobile's tier (the 2700G on a rung of
+/// ADR-0035's ladder).
+pub const CLOCK_GAME: u32 = 1;
+/// 624 MHz with CS3's long tier: while the game moves its 2700G's clock.
+pub const CLOCK_GPU_MOVING: u32 = 2;
+/// 208 MHz: a menu or a pause.
+pub const CLOCK_QUIET: u32 = 3;
+/// Game Mode's game only (G7a-2): `r0` 1 maps its large region
+/// write-allocate (the XScale's X bit: sections and 4 KiB pages, those
+/// mapped and those to come), 0 write-back again. The region's megabytes,
+/// or an error code.
+pub const SYS_LARGE_CACHE: u32 = 15;
+/// Game Mode's game only (G7a-2): the kernel's profiler of the game's PC.
+/// `r0` [`PROFILE_TIMER`] starts it at `r3` Hz (10 to 10,000) into the
+/// game's buffer at `r1`, `r2` bytes (in its large region, written only by
+/// a drain); [`PROFILE_EVENT`] | event << 8 starts it every `r3` events
+/// (at least 1,000) of a performance-monitor event; [`PROFILE_DRAIN`]
+/// copies the samples taken since into the buffer; [`PROFILE_STOP`] drains
+/// and stops. Drain and stop return the samples in the buffer so far.
+/// Each sample is 8 bytes: the PC, then its caller.
+pub const SYS_PROFILE: u32 = 16;
+/// [`SYS_PROFILE`]: stop (after a last drain).
+pub const PROFILE_STOP: u32 = 0;
+/// [`SYS_PROFILE`]: start on the timer.
+pub const PROFILE_TIMER: u32 = 1;
+/// [`SYS_PROFILE`]: start on an event (`| event << 8`).
+pub const PROFILE_EVENT: u32 = 2;
+/// [`SYS_PROFILE`]: drain.
+pub const PROFILE_DRAIN: u32 = 3;
+/// Game Mode's game only (O4c): a line for the run log (`r0` the address,
+/// `r1` the length, at most [`LOG_MOST`] bytes of the game's own memory).
+/// The bare runner wrote its lines to the serial port and the loader's
+/// log; under the kernel they go to the kernel's run log, which the PC and
+/// the card log read.
+pub const SYS_LOG: u32 = 17;
+/// The most bytes one [`SYS_LOG`] call writes.
+pub const LOG_MOST: u32 = 256;
+/// Game Mode's game only (O4c): a frame's chain in the controller's own
+/// form (`r0` the channel, `r1` the address of `r2` descriptors of four
+/// words: `DDADR` (not read: the chain is the array, in order), source,
+/// target, `DCMD`). Memory sides are the game's addresses; device sides
+/// the device's physical address inside a granted DMA-side window, as the
+/// hardware names it. Checked in one pass and copied into the kernel's
+/// chain (`rp_kernel_gamemode::dma::translate_bulk`), then started.
+pub const SYS_DMA_CHAIN: u32 = 18;
+/// Game Mode's game only (O4c): a DMA channel's control (`r0`: the
+/// operation in bits 0-7, the channel in 8-15; for [`DMA_RING_START`] the
+/// request line in 16-23 and the FIFO's width in 24-31). [`DMA_ABORT`]
+/// stops the channel; the ring operations run the audio's looping ring in
+/// the kernel's chain ([`DMA_RING_START`]: `r1` the ring's address, `r2`
+/// its length, `r3` the FIFO's physical address; the answer the piece's
+/// bytes), move its end ([`DMA_RING_END_AT`]: `r1` the offset; the answer
+/// `rp_hal_api::RingEnd` as a number), stop it, say whether it stopped,
+/// and give the ring's physical base (to read the position from the
+/// status page with no call).
+pub const SYS_DMA_CTL: u32 = 19;
+/// [`SYS_DMA_CTL`]: stop the channel.
+pub const DMA_ABORT: u32 = 0;
+/// [`SYS_DMA_CTL`]: start the ring.
+pub const DMA_RING_START: u32 = 1;
+/// [`SYS_DMA_CTL`]: move the ring's end.
+pub const DMA_RING_END_AT: u32 = 2;
+/// [`SYS_DMA_CTL`]: stop the ring.
+pub const DMA_RING_STOP: u32 = 3;
+/// [`SYS_DMA_CTL`]: 1 if the ring stopped at its end, else 0.
+pub const DMA_RING_STOPPED: u32 = 4;
+/// [`SYS_DMA_CTL`]: the ring's physical base (the status page's `DSADR`
+/// minus it is the position).
+pub const DMA_RING_BASE: u32 = 5;
+
+/// The board page (O4c): the CPLD's shadow table, which the bare image
+/// keeps at a fixed place in low RAM; the kernel copies the OS's table
+/// into this page of the game's (`rp_hal_x51v`'s `CPLD_TABLE_WORDS` words
+/// at offset 0) at the start and back at the end, so the board's state the
+/// game left is the OS's again. Its own page, after the device windows.
+pub const BOARD_VA: usize = GRANT_VA + 12 * 4096;
+/// The board page's word holding the large region's mapped length from
+/// [`LARGE_SECTIONS`] (the kernel sizes it by the memory free at the
+/// game's start, O4c-6), after the CPLD's table.
+pub const BOARD_LARGE_WORD: usize = 16;
+
+/// The top of a game's first thread's stack; thread `k`'s top is
+/// `STACKS_TOP - k * STACK_SPAN` (the kernel maps them; the user build of
+/// the HAL tells its threads apart by the stack they run on).
+pub const STACKS_TOP: u32 = 0x0200_0000;
+/// Each game thread's stack span.
+pub const STACK_SPAN: u32 = 4 << 20;
+
+/// The most code a game may keep locked in the I-cache: half of its 32 KiB
+/// (a set keeps at most 28 of 32 lines locked; the rest stays for the
+/// game's other code and the kernel's).
+pub const ICACHE_LOCK_MOST: u32 = 16 * 1024;
+
+/// A DMA descriptor as a game writes it for [`SYS_DMA`]: its own source
+/// and target addresses (a device side: an address in its granted window)
+/// and the PXA27x `DCMD` word (no interrupts, fly-by or compare).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct DmaDesc {
+    /// The source.
+    pub src: u32,
+    /// The target.
+    pub dst: u32,
+    /// `DCMD`.
+    pub cmd: u32,
+}
 
 /// The first error code: results at or above it are errors.
 pub const ERR: u32 = 0xFFFF_FF00;
@@ -100,6 +251,143 @@ pub fn report(a: u32, b: u32, c: u32, d: u32) -> ! {
     exit(ERR | 8)
 }
 
+/// A cache operation on this process's own memory ([`SYS_CACHE`]); 0 or an
+/// error code.
+#[must_use]
+pub fn cache(op: u32, addr: u32, len: u32) -> u32 {
+    arch::syscall(SYS_CACHE, op, addr, len, 0)
+}
+
+/// Starts DMA channel `channel` on `chain` ([`SYS_DMA`]): the descriptors
+/// the channel runs, or an error code.
+#[must_use]
+pub fn dma(channel: u32, chain: &[DmaDesc]) -> u32 {
+    arch::syscall(
+        SYS_DMA,
+        channel,
+        chain.as_ptr() as usize as u32,
+        chain.len() as u32,
+        0,
+    )
+}
+
+/// Hands a frame's chain of `count` four-word descriptors at `chain` to
+/// channel `channel` ([`SYS_DMA_CHAIN`]); 0 or an error code.
+#[must_use]
+pub fn dma_chain(channel: u32, chain: *const u32, count: u32) -> u32 {
+    arch::syscall(SYS_DMA_CHAIN, channel, chain as usize as u32, count, 0)
+}
+
+/// A channel's control ([`SYS_DMA_CTL`]).
+#[must_use]
+pub fn dma_ctl(op: u32, a: u32, b: u32, c: u32) -> u32 {
+    arch::syscall(SYS_DMA_CTL, op, a, b, c)
+}
+
+/// The game thread this code runs on (0 the first), from its stack.
+#[must_use]
+pub fn thread_index(sp: u32) -> u32 {
+    STACKS_TOP.wrapping_sub(sp).wrapping_sub(1) / STACK_SPAN
+}
+
+/// Sleeps `ticks` of the OS timer ([`SYS_SLEEP`]); 0 or an error code.
+#[must_use]
+pub fn sleep(ticks: u32) -> u32 {
+    arch::syscall(SYS_SLEEP, ticks, 0, 0, 0)
+}
+
+/// Locks (`op` 0) this game's code at `addr`, `len` bytes, in the I-cache,
+/// or unlocks it all (`op` 1) ([`SYS_ICACHE`]); 0 or an error code.
+#[must_use]
+pub fn icache(op: u32, addr: u32, len: u32) -> u32 {
+    arch::syscall(SYS_ICACHE, op, addr, len, 0)
+}
+
+/// Starts this game's second thread at `entry` with `arg` ([`SYS_THREAD`]);
+/// 0 or an error code.
+#[must_use]
+pub fn thread(entry: extern "C" fn(u32) -> !, arg: u32) -> u32 {
+    arch::syscall(SYS_THREAD, entry as usize as u32, arg, 0, 0)
+}
+
+/// Runs clock profile `profile` ([`SYS_CLOCK`]): the core clock in kHz
+/// after it, or an error code.
+#[must_use]
+pub fn clock(profile: u32) -> u32 {
+    arch::syscall(SYS_CLOCK, profile, 0, 0, 0)
+}
+
+/// Maps the large region write-allocate (`on`) or write-back
+/// ([`SYS_LARGE_CACHE`]): the region's megabytes, or an error code.
+#[must_use]
+pub fn large_cache(on: bool) -> u32 {
+    arch::syscall(SYS_LARGE_CACHE, u32::from(on), 0, 0, 0)
+}
+
+/// The profiler ([`SYS_PROFILE`]): `op`, the buffer at `addr`, `len`
+/// bytes, and the rate or period `arg`.
+#[must_use]
+pub fn profile(op: u32, addr: u32, len: u32, arg: u32) -> u32 {
+    arch::syscall(SYS_PROFILE, op, addr, len, arg)
+}
+
+/// The XScale's media unit (iWMMXt) from user mode: `v` written to the
+/// general control register `wCGR0` and read back. The kernel switches the
+/// unit lazily (a thread's first media instruction traps once), so a
+/// thread that uses it pays nothing until it does.
+#[must_use]
+pub fn media_roundtrip(v: u32) -> u32 {
+    #[cfg(target_os = "none")]
+    {
+        let r: u32;
+        // SAFETY: coprocessor 1's `wCGR0` (TMCR then TMRC), a register
+        // of this thread's own media state; no memory is touched.
+        unsafe {
+            core::arch::asm!(
+                "mcr p1, 0, {v}, c8, c0, 0",
+                "mrc p1, 0, {r}, c8, c0, 0",
+                v = in(reg) v,
+                r = out(reg) r,
+                options(nomem, nostack)
+            );
+        }
+        r
+    }
+    #[cfg(not(target_os = "none"))]
+    v
+}
+
+/// Writes `line` to the run log ([`SYS_LOG`]), in pieces of at most
+/// [`LOG_MOST`] bytes.
+pub fn log(line: &[u8]) {
+    for piece in line.chunks(LOG_MOST as usize) {
+        arch::syscall(SYS_LOG, piece.as_ptr() as u32, piece.len() as u32, 0, 0);
+    }
+}
+
+/// One [`SYS_LOG`] call on the bytes at `addr` (the game's address),
+/// `len` of them: 0 or an error code (the probe's refusals; [`log`] is
+/// the writer's form).
+pub fn log_at(addr: u32, len: u32) -> u32 {
+    arch::syscall(SYS_LOG, addr, len, 0, 0)
+}
+
+/// Word `word` of the board page ([`BOARD_VA`]; [`BOARD_LARGE_WORD`] the
+/// large region's mapped length) in a game granted the CPLD; a fault (the
+/// game's end) in one that isn't.
+///
+/// # Panics
+/// Past the page's 1024 words.
+#[must_use]
+pub fn board_word(word: usize) -> u32 {
+    assert!(word < 1024, "outside the board page");
+    // SAFETY: inside the board page the kernel maps read and write at
+    // `BOARD_VA` (or an unmapped page, a fault the kernel turns into the
+    // game's end); aligned; a plain RAM word, read volatile as another
+    // writer (the kernel, before the game started) filled it.
+    unsafe { ((BOARD_VA + 4 * word) as *const u32).read_volatile() }
+}
+
 /// Ends the process.
 pub fn exit(code: u32) -> ! {
     arch::syscall(SYS_EXIT, code, 0, 0, 0);
@@ -118,6 +406,31 @@ pub const GRANT_VA: usize = 0x0060_0000;
 pub enum Device {
     /// PXA27x PWM0 (the X51v's backlight).
     Pwm0 = 0,
+    /// The OS timer's registers, read only (a game's clock: `OSCR0` at
+    /// offset 0x10, 3.25 MHz).
+    Ost = 1,
+    /// The DMA controller's first page, read only (a game reads its
+    /// channels' `DCSR`; it starts them through [`SYS_DMA`]).
+    DmaStatus = 2,
+    /// The GPIO controller.
+    Gpio = 3,
+    /// The keypad controller.
+    Keypad = 4,
+    /// The I2C page (the codec's control bus).
+    I2c = 5,
+    /// The I2S controller (the codec's samples).
+    I2s = 6,
+    /// SSP1 (the touch screen's controller).
+    Ssp1 = 7,
+    /// The card controller.
+    Mmc = 8,
+    /// The board's CPLD.
+    Cpld = 9,
+    /// The 2700G's 16 MiB of memory (sections, [`grants::VRAM_VA`]).
+    Vram = 10,
+    /// The megabyte holding the 2700G's registers (a section,
+    /// [`grants::MBX_REGS_VA`]).
+    MbxRegs = 11,
 }
 
 impl Device {
@@ -161,6 +474,61 @@ impl RegisterBus for Window {
     }
     fn write32(&mut self, offset: usize, value: u32) {
         // SAFETY: as above.
+        unsafe { self.at(offset).write_volatile(value) }
+    }
+}
+
+/// Where Game Mode's large region starts in the game's process (G4,
+/// `rp_kernel_mm::layout::LARGE_BASE`; the kernel checks they agree).
+pub const LARGE_BASE: u32 = 0x7800_0000;
+/// The large region's first part: a game's image when it is linked there
+/// (`rp_kernel_mm::layout::LARGE_IMAGE_SPAN`; the port runner is, so its
+/// modules reach it with a plain branch).
+pub const LARGE_IMAGE_SPAN: u32 = 2 << 20;
+/// Where the kernel maps a game's sections (`layout::LARGE_SECTIONS`).
+pub const LARGE_SECTIONS: u32 = LARGE_BASE + LARGE_IMAGE_SPAN;
+
+/// The game's part of Game Mode's large region (G7): `len` bytes from
+/// [`LARGE_SECTIONS`] the kernel mapped in 1 MiB sections, read and written a
+/// word at a time by offset. A word outside the mapped part faults (the
+/// kernel ends the game): nothing else can be reached through it.
+pub struct Large {
+    len: usize,
+}
+
+impl Large {
+    /// The first `len` bytes of the region (what the kernel mapped).
+    #[must_use]
+    pub const fn new(len: usize) -> Self {
+        Self { len }
+    }
+
+    /// The address of byte `offset` (for a DMA descriptor or a cache call).
+    #[must_use]
+    pub const fn addr(&self, offset: usize) -> u32 {
+        LARGE_SECTIONS + offset as u32
+    }
+
+    fn at(&self, offset: usize) -> *mut u32 {
+        assert!(
+            offset.is_multiple_of(4) && offset < self.len,
+            "outside the large region"
+        );
+        (LARGE_SECTIONS as usize + offset) as *mut u32
+    }
+
+    /// The word at `offset`.
+    #[must_use]
+    pub fn read(&self, offset: usize) -> u32 {
+        // SAFETY: inside the mapped part (`at` checks), aligned; memory
+        // only this process maps and no Rust value lives in (it is outside
+        // the image), and a device may have written it: volatile.
+        unsafe { self.at(offset).read_volatile() }
+    }
+
+    /// Writes the word at `offset`.
+    pub fn write(&mut self, offset: usize, value: u32) {
+        // SAFETY: as in `read`.
         unsafe { self.at(offset).write_volatile(value) }
     }
 }

@@ -8,9 +8,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rp-app = { path = "../../apps/api" }
 rp-hal-mem = { path = "../../hal/mem" }
+rp-capture = { path = "../../services/capture" }
+# A game's grants (Game Mode, os-build.md O4c-5).
+rp-hal-user = { path = "../../hal/user" }
 rp-draw = { path = "../../drivers/draw" }
 rp-shell = { path = "../core" }
+rp-ring = { path = "../../drivers/ring" }
 rp-weather = { path = "../weather" }
 # Also on the host: the emulator check builds its reference screen with
 # the same set-up code (`show`).
@@ -24,6 +29,10 @@ rp-inflate = { path = "../../kernel/inflate" }
 # The radar map kept on the card (R184 step 3, `kept`): also on the host,
 # where its tests write and read a card image.
 rp-fat = { path = "../../kernel/fat" }
+# The organiser store on the card (`organiser`).
+rp-pim = { path = "../pim" }
+# App programs loaded from storage (`program`): the kernel's own PE loader.
+rp-kernel-pe = { path = "../../kernel/pe" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }
@@ -42,6 +51,8 @@ rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
+# The kernel under the shell (O4a): its map, its frames, Game Mode.
+rp-kernel-os = { path = "../../kernel/os" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
@@ -50,6 +61,12 @@ rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-cf = { path = "../../drivers/cf" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-i2s = { path = "../../drivers/pxa-i2s" }
+# The backlight: the light look's level (R235, R542).
+rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
+rp-audio = { path = "../../services/audio" }
+rp-audio-x51v = { path = "../../services/audio-x51v" }
 
 [lints]
 workspace = true

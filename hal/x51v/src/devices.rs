@@ -14,6 +14,8 @@ use crate::{MBX_REG_OFFSET, MBX_REG_SIZE, MBX_VRAM_SIZE, region};
 static mut MBX_TAKEN: bool = false;
 static mut CPLD_TAKEN: bool = false;
 static mut CF_TAKEN: bool = false;
+/// The Wi-Fi socket's windows handed out ([`take_wifi`]).
+static mut WIFI_TAKEN: bool = false;
 static mut SCRATCH_TAKEN: bool = false;
 
 /// Hands out the Intel 2700G once: its register block and its local memory.
@@ -135,14 +137,16 @@ pub fn beacon(a: u16, b: u16) {
 
 /// The CPLD's shared shadow table in RAM (`rp_drv_cpld::handover`):
 /// Windows Mobile's at HaRET's hand-off, RetroPane's from the first program
-/// that adopts it, shared by the loader and every image it starts.
-const CPLD_TABLE: usize = 0xA800_1320;
+/// that adopts it, shared by the loader and every image it starts. Public
+/// for the OS's kernel, which copies it into Game Mode's board page and
+/// back (os-build.md O4c-5).
+pub const CPLD_TABLE: usize = 0xA800_1320;
 /// The table's size in words (`rp_drv_cpld::handover::WORDS`).
 pub const CPLD_TABLE_WORDS: usize = 10;
 
 /// `MSC2` as Windows Mobile leaves it: CS4 (the CPLD) `0x7FFC`, the slowest
 /// VLIO timing the PXA27x has (probe 2026-10-11).
-// inherited: R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
+// inherited: iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
 pub const CPLD_TIMING_WM: (u32, u32, u32) = (15, 15, 7);
 
 /// RetroPane's CS4 timing for the CPLD (the owner's ruling, 2026-10-24,
@@ -221,7 +225,7 @@ const MCATT1: usize = 0x34;
 const MCIO1: usize = 0x3C;
 /// Windows Mobile's common-memory timing for the socket, what [`take_cf`]
 /// sets (`MCMEM1`; docs/research/storage-speed.md A1).
-// inherited: R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)
+// inherited: iv-A4 R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)
 pub const CF_MEM_TIMING_WM: u32 = 0x0002_0508;
 
 /// The physical address of the CompactFlash socket's common memory (what
@@ -261,13 +265,53 @@ pub fn take_cf() -> Option<(Mmio, Mmio)> {
         // socket's and are only written here, under the flag above.
         unsafe { mc.byte_add(reg).write_volatile(value) };
     }
-    let base = va(region("pcmcia1_cf")?.base as usize);
-    let attr = NonNull::new((base + CF_ATTR) as *mut u32)?;
-    let common = NonNull::new((base + CF_COMMON) as *mut u32)?;
+    // Each window translated at its own address: the socket's base (its
+    // I/O space) has no window under the kernel's device map.
+    let base = region("pcmcia1_cf")?.base as usize;
+    let attr = NonNull::new(va(base + CF_ATTR) as *mut u32)?;
+    let common = NonNull::new(va(base + CF_COMMON) as *mut u32)?;
     // SAFETY: the socket's attribute and common memory windows (64 MiB
     // each; 4 KiB handed out), identity-mapped device memory; the flag
     // guarantees one owner.
     Some(unsafe { (Mmio::new(attr, 0x1000), Mmio::new(common, 0x1000)) })
+}
+
+/// Socket 0's timings (the Wi-Fi chip's, docs/hw/acx100.md): read only.
+const MCMEM0: usize = 0x28;
+const MCATT0: usize = 0x30;
+const MCIO0: usize = 0x38;
+
+/// What [`take_wifi`] gives: the Wi-Fi socket's attribute and common
+/// memory windows, and the memory controller's socket-0 timings and `MECR`
+/// as found (`[MCMEM0, MCATT0, MCIO0, MECR]`).
+pub type WifiWindows = (Mmio, Mmio, [u32; 4]);
+
+/// Hands out the Wi-Fi chip's windows once (PC Card socket 0, the ACX100's
+/// host interface at common memory `0x2C000000`, docs/hw/acx100.md),
+/// **writing nothing**: the memory controller's socket-0 timings and
+/// `MECR` are only read, so the socket stays as Windows Mobile left it
+/// (Phase 6's first step, R444: the chip powered and loaded by Windows
+/// Mobile, read by us). Touch the windows only while the chip is powered.
+pub fn take_wifi() -> Option<WifiWindows> {
+    // SAFETY: single core, IRQs masked by `_start` and not re-enabled yet.
+    let taken = unsafe { core::ptr::addr_of_mut!(WIFI_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    let mc = va(region("memory_ctrl")?.base as usize) as *const u32;
+    let mut timings = [0u32; 4];
+    for (t, reg) in timings.iter_mut().zip([MCMEM0, MCATT0, MCIO0, MECR]) {
+        // SAFETY: memory controller registers (PXA27x memory map,
+        // identity-mapped device memory), read only.
+        *t = unsafe { mc.byte_add(reg).read_volatile() };
+    }
+    let base = region("pcmcia0_wifi")?.base as usize;
+    let attr = NonNull::new(va(base + CF_ATTR) as *mut u32)?;
+    let common = NonNull::new(va(base + CF_COMMON) as *mut u32)?;
+    // SAFETY: socket 0's attribute and common memory windows (4 KiB of
+    // each handed out), identity-mapped device memory; the flag above
+    // guarantees one owner.
+    Some(unsafe { (Mmio::new(attr, 0x1000), Mmio::new(common, 0x1000), timings) })
 }
 
 /// The CompactFlash socket's common-memory timing (`MCMEM1`), once this
@@ -323,8 +367,8 @@ pub(crate) fn cf_if_untaken() -> Option<Mmio> {
     // SAFETY: `MCMEM1`, the CF socket's own timing; no owner exists in this
     // program (the flag above), single core.
     unsafe { mc.byte_add(MCMEM1).write_volatile(CF_MEM_TIMING_WM) };
-    let base = va(region("pcmcia1_cf")?.base as usize);
-    let common = NonNull::new((base + CF_COMMON) as *mut u32)?;
+    let base = region("pcmcia1_cf")?.base as usize;
+    let common = NonNull::new(va(base + CF_COMMON) as *mut u32)?;
     // SAFETY: as in `take_cf` (its common memory window); the flag
     // (checked above) says no handle from `take_cf` exists in this program.
     Some(unsafe { Mmio::new(common, 0x1000) })
@@ -359,8 +403,10 @@ pub fn arm_board_reset() -> Option<()> {
 
 /// Where every image is loaded and started (HaRET's `ramaddr` + 32 KiB).
 pub const IMAGE_BASE: usize = 0xA800_8000;
-/// The most an image may occupy: up to the reserved vector page (boot/link.x).
-pub const IMAGE_MAX: usize = 0xA80F_0000 - IMAGE_BASE;
+/// The most an image may occupy, zeroed RAM and stacks included: up to the
+/// resident loader's home (boot/link.x; R208, 2026-12-01: 4,064 KiB, was
+/// 928 KiB below the vector page).
+pub const IMAGE_MAX: usize = LOADER_BASE - IMAGE_BASE;
 /// The resident loader's home (ADR-0012 U3): 1 MiB reserved at 4 MiB into
 /// SDRAM, clear of images, the scratch region and the kernel's RAM pool.
 pub const LOADER_BASE: usize = 0xA840_0000;
@@ -388,6 +434,40 @@ pub fn take_image_area() -> Option<&'static mut [u8]> {
     Some(unsafe { core::slice::from_raw_parts_mut(IMAGE_BASE as *mut u8, IMAGE_MAX) })
 }
 
+static mut IMAGE_TAIL_TAKEN: bool = false;
+
+/// The image area's whole megabytes past the running image's end, once,
+/// as words (empty when none is left). For the OS's kernel, which runs
+/// from the area: nothing else uses the rest until the image returns to
+/// the loader (which loads the next image over the whole area), so Game
+/// Mode lends it to a game as sections (os-build.md O4c-6b: the OS's image
+/// ends about 1.3 MiB into the area's 4 MiB). RAM at its own address: the
+/// slice's address is the physical one. `None` for an image not running
+/// from the area, or the second time.
+pub fn take_image_tail() -> Option<&'static mut [u32]> {
+    unsafe extern "C" {
+        static __abt_stack_top: [u8; 0];
+    }
+    let here = take_image_tail as *const () as usize;
+    if !(IMAGE_BASE..IMAGE_BASE + IMAGE_MAX).contains(&here) {
+        return None;
+    }
+    // SAFETY: single core; the kernel asks once, before any game runs.
+    let taken = unsafe { core::ptr::addr_of_mut!(IMAGE_TAIL_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    // The image's last byte: its abort stack's top (boot/link.x).
+    let end = core::ptr::addr_of!(__abt_stack_top) as usize;
+    let start = end.next_multiple_of(1 << 20);
+    let len = LOADER_BASE.saturating_sub(start);
+    // SAFETY: start..LOADER_BASE is SDRAM in the image area past every
+    // section and stack of the running image (its abort stack's top, the
+    // link script's last), below the loader's home; identity-mapped; the
+    // flag makes this the one slice.
+    Some(unsafe { core::slice::from_raw_parts_mut(start as *mut u32, len / 4) })
+}
+
 /// The run log (ADR-0012): what an image started by the loader printed,
 /// kept in RAM for the loader to send to the PC when the image returns.
 /// 64 KiB reserved right after the loader's home.
@@ -396,7 +476,8 @@ pub const LOG_BASE: usize = 0xA850_0000;
 pub const LOG_SIZE: usize = 64 * 1024;
 const LOG_MAGIC: u32 = u32::from_le_bytes(*b"RPLG");
 /// Header words: magic, bytes used, flags (bit 0 overflow, bit 1 the image
-/// returned to the loader, bit 2 it crashed), !magic.
+/// returned to the loader, bit 2 it crashed, bit 3 a hand-over; bits 4..32
+/// the start's token, C77), !magic.
 const LOG_HEADER: usize = 16;
 const LOG_CAPACITY: usize = LOG_SIZE - LOG_HEADER;
 
@@ -419,14 +500,17 @@ fn log_used() -> Option<usize> {
     (magic == LOG_MAGIC && check == !LOG_MAGIC && used <= LOG_CAPACITY).then_some(used)
 }
 
-/// Starts an empty run log (the loader, just before starting an image).
+/// Starts an empty run log (the loader, just before starting an image),
+/// with the start's `token` ([`rp_hal_pxa27x::handback::token`]): the image
+/// is launched with the same token in `r0`, and hands back only if the two
+/// match (quality audit C77).
 #[inline(never)]
-pub fn log_start() {
+pub fn log_start(token: u32) {
     // SAFETY: the run log's reserved header words (see `log_used`).
     unsafe {
         log_word(0).write_volatile(LOG_MAGIC);
         log_word(1).write_volatile(0);
-        log_word(2).write_volatile(0);
+        log_word(2).write_volatile(token & !0xF);
         log_word(3).write_volatile(!LOG_MAGIC);
     }
 }
@@ -551,11 +635,11 @@ pub fn kept_open(mut report: impl FnMut(usize, Result<&str, &'static str>)) -> b
 
 static mut KEPT_SPARE_TAKEN: bool = false;
 
-/// While the kept log holds the internal SRAM ([`kept_open`]), the part
-/// below its first copy (`kept::COPIES[0]`, 64 KiB), which it never
-/// writes: handed out once, as words. `None` without the kept log, or the
-/// second time. For staging buffers beside the kept log (the performance
-/// gate's T2).
+/// While the kept log holds the internal SRAM ([`kept_open`]), the
+/// layout's upload staging (`sram_map::STAGING`, 64 KiB between the
+/// copies), which it never writes: handed out once, as words. `None`
+/// without the kept log, or the second time. For staging buffers beside the
+/// kept log (the performance gate's T2).
 pub fn kept_spare() -> Option<&'static mut [u32]> {
     let base = kept_base() & !1;
     if base == 0 {
@@ -565,10 +649,12 @@ pub fn kept_spare() -> Option<&'static mut [u32]> {
     if unsafe { core::ptr::addr_of_mut!(KEPT_SPARE_TAKEN).replace(true) } {
         return None;
     }
-    // SAFETY: SRAM from `base` (word-aligned, mapped by the bring-up map,
-    // owned by the kept log) up to its first copy, which nothing else
-    // uses: the kept log writes only its copies; the flag hands it out once.
-    Some(unsafe { core::slice::from_raw_parts_mut(base as *mut u32, crate::kept::COPIES[0] / 4) })
+    let s = rp_hal_pxa27x::sram_map::STAGING;
+    // SAFETY: the staging range of the SRAM taken by `kept_open` (inside
+    // its 256 KiB and apart from both copies: the layout's build check and
+    // `kept`'s), on whole cache lines; the kept log writes only its copies,
+    // and the flag hands this out once.
+    Some(unsafe { core::slice::from_raw_parts_mut((base + s.at) as *mut u32, s.size / 4) })
 }
 
 /// Starts an empty kept log in both copies: from here every [`RunLog`]
@@ -673,13 +759,22 @@ pub fn log_take() -> Option<PreviousRun> {
     }
 }
 
-/// Whether the resident loader is in memory and started this run.
+/// Whether the resident loader is in memory and started this run: its
+/// signature at home, its run log open, and that log's token the one this
+/// image was started with (`r0`, C77). A loader and log left in RAM from
+/// before a soft reset don't count: HaRET starts with `r0` = 0.
 #[must_use]
 #[inline(never)]
 pub fn loader_present() -> bool {
     // SAFETY: reads 8 bytes of the loader's reserved home.
     let sig = unsafe { core::ptr::read_volatile((LOADER_BASE + 4) as *const [u8; 8]) };
-    sig == rp_hal_pxa27x::handoff::LOADER_SIGNATURE && log_used().is_some()
+    sig == rp_hal_pxa27x::handoff::LOADER_SIGNATURE
+        && log_used().is_some()
+        // SAFETY: the run log's flags word (valid: checked just above).
+        && rp_hal_pxa27x::handback::is_ours(
+            rp_hal_pxa27x::rt::handoff().r0,
+            unsafe { log_word(2).read_volatile() } & !0xF,
+        )
 }
 
 /// Ends this run: back to the resident loader if it started it (which then
@@ -843,6 +938,261 @@ pub fn take_ram_pool() -> Option<&'static mut [u32]> {
     // the first MiB, scratch at 8 MiB); word aligned; identity-mapped; the
     // flag guarantees one owner.
     Some(unsafe { core::slice::from_raw_parts_mut(RAM_POOL_BASE as *mut u32, RAM_POOL_SIZE / 4) })
+}
+
+/// Start of the port runner's pool ([`take_port_pool`]): right after the
+/// scratch region, 4 MiB below [`RAM_POOL_BASE`]. Half-Life ran out of heap
+/// at 35 of the X51v's 64 MiB (R298, runs 37-41) while the 4 MiB between
+/// the scratch region and the pool sat unused: a port's modules and heap
+/// take it (nothing else is placed there while the runner runs: the
+/// loader's resident copy and its log blocks sit below 0xA8800000).
+pub const PORT_POOL_BASE: usize = SCRATCH_BASE + SCRATCH_SIZE;
+/// Size of the port runner's pool: from [`PORT_POOL_BASE`] to the top of
+/// SDRAM (52 MiB).
+pub const PORT_POOL_SIZE: usize = RAM_POOL_BASE + RAM_POOL_SIZE - PORT_POOL_BASE;
+
+/// The port runner's pool as bytes: [`RAM_POOL_BASE`]'s pool and the 4 MiB
+/// below it, under the same one-owner flag as [`take_ram_pool`] (the two
+/// never both handed out).
+pub fn take_port_pool() -> Option<&'static mut [u8]> {
+    // SAFETY: single core; called from main code before any interrupt
+    // handler touches the flag.
+    let taken = unsafe { core::ptr::addr_of_mut!(POOL_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    // SAFETY: PORT_POOL_BASE..+PORT_POOL_SIZE is SDRAM (64 MiB from
+    // 0xA8000000) past the scratch region and every image section, stack,
+    // loader copy and log block (all below 0xA8800000); identity-mapped;
+    // the flag guarantees one owner (the RAM pool is the same flag's).
+    Some(unsafe { core::slice::from_raw_parts_mut(PORT_POOL_BASE as *mut u8, PORT_POOL_SIZE) })
+}
+
+/// Start of the OS's RAM ([`take_os_ram`], O4a): every MiB above the one
+/// the runtime keeps (the loader's home, its logs, the trace ring, the card
+/// log, the vectors and the cache-clean region all end by 0xA8600000).
+pub const OS_RAM_BASE: usize = 0xA860_0000;
+/// Size of the OS's RAM: to the top of SDRAM (58 MiB).
+pub const OS_RAM_SIZE: usize = RAM_POOL_BASE + RAM_POOL_SIZE - OS_RAM_BASE;
+/// Pages in the OS's RAM.
+pub const OS_RAM_PAGES: usize = OS_RAM_SIZE / 4096;
+
+/// The OS's RAM, held by the kernel (`rp-kernel-os`) and handed out page by
+/// page: a token with no address of its own, so every page it gives is a
+/// borrow of the token (one at a time), and the run it lends for good
+/// ([`OsRam::lend`]) is marked so a page inside it is refused.
+pub struct OsRam {
+    /// Pages from the start lent for good (the shell's RAM).
+    lent: usize,
+    /// The lent pages are the kernel's for a while (Game Mode: their owner
+    /// is suspended in the call, and they come back byte for byte).
+    frozen: bool,
+    /// A second run lent for good, `start..end` (the kernel's own pages:
+    /// its stacks; `0..0` until [`OsRam::lend_kernel`]).
+    kernel: (usize, usize),
+    /// A run lent until given back ([`OsRam::lend_block`]), `0..0` when
+    /// none is out.
+    block: (usize, usize),
+}
+
+/// Pages of the OS's RAM lent by [`OsRam::lend_block`] until
+/// [`OsRam::block_back`]: Game Mode's chain block (the kernel builds a
+/// game's checked DMA chains in it). Its words at RAM's own address, so
+/// [`Block::phys`] is what a descriptor names. Not `Clone`: one handle.
+pub struct Block {
+    at: *mut u32,
+    words: usize,
+}
+
+// SAFETY: a run of RAM only this handle reaches (the token refuses it
+// while it is out); single core.
+unsafe impl Send for Block {}
+
+impl Block {
+    /// Its words.
+    pub fn words(&mut self) -> &mut [u32] {
+        // SAFETY: the run `lend_block` checked and marked, which the token
+        // refuses to anything else until `block_back` consumes this handle;
+        // the borrow is of the handle.
+        unsafe { core::slice::from_raw_parts_mut(self.at, self.words) }
+    }
+
+    /// Its first byte's physical address.
+    #[must_use]
+    pub fn phys(&self) -> u32 {
+        self.at as usize as u32
+    }
+}
+
+/// The OS's RAM, once (the RAM pool's flag: the two are never both out).
+pub fn take_os_ram() -> Option<OsRam> {
+    // SAFETY: single core; called from main code before any interrupt
+    // handler touches the flag.
+    let taken = unsafe { core::ptr::addr_of_mut!(POOL_TAKEN).replace(true) };
+    (!taken).then_some(OsRam {
+        lent: 0,
+        frozen: false,
+        kernel: (0, 0),
+        block: (0, 0),
+    })
+}
+
+impl OsRam {
+    /// Lends the first `pages` pages for good (once): the shell's RAM, as
+    /// words. `None` if lent already or too many.
+    pub fn lend(&mut self, pages: usize) -> Option<&'static mut [u32]> {
+        if self.lent != 0 || pages == 0 || pages > OS_RAM_PAGES {
+            return None;
+        }
+        self.lent = pages;
+        // SAFETY: OS_RAM_BASE..+OS_RAM_SIZE is SDRAM no image section, stack
+        // or runtime record reaches (all below OS_RAM_BASE, boot/link.x),
+        // RAM at its own address under the bring-up map and the kernel's;
+        // the token is taken once (POOL_TAKEN) and lends once, and every
+        // page it hands out later is outside this run (`page`) except
+        // while `frozen`, when the run's owner is suspended.
+        Some(unsafe { core::slice::from_raw_parts_mut(OS_RAM_BASE as *mut u32, pages * 1024) })
+    }
+
+    /// Lends pages `p..p + n` for good (once): the kernel's own pages (its
+    /// threads' stacks, os-build.md O4b), as words; never again handed out
+    /// by [`Self::page`] or [`Self::run`]. `None` if lent already, past the
+    /// end, or inside the shell's run.
+    pub fn lend_kernel(&mut self, p: usize, n: usize) -> Option<&'static mut [u32]> {
+        let end = p.checked_add(n)?;
+        if self.kernel.1 != 0 || n == 0 || end > OS_RAM_PAGES || p < self.lent {
+            return None;
+        }
+        self.kernel = (p, end);
+        // SAFETY: inside the OS's RAM (above, as for `lend`) and outside the
+        // shell's run; lent once, and `run` refuses any page of it from now
+        // on, so this is the one reference to these pages.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)
+        })
+    }
+
+    /// Pages lent for good.
+    #[must_use]
+    pub fn lent(&self) -> usize {
+        self.lent
+    }
+
+    /// Makes the lent pages the kernel's (`true`, Game Mode's freeze: their
+    /// owner is suspended in the call until `false`, by which time every
+    /// byte is back as it was).
+    pub fn set_frozen(&mut self, on: bool) {
+        self.frozen = on;
+    }
+
+    /// Takes the lent run back to its first `pages` (the owner gave the
+    /// rest up, consuming its slice of it). Never grows it.
+    pub fn shrink(&mut self, pages: usize) {
+        self.lent = self.lent.min(pages);
+    }
+
+    /// Lends pages `p..p + n` until [`Self::block_back`] (one block at a
+    /// time): Game Mode's chain block, a run the kernel's allocator gave it
+    /// (os-build.md O4c-5). Refused by [`Self::page`] and [`Self::run`]
+    /// while out. `None` with a block out, past the end, inside the
+    /// kernel's own pages, or inside the shell's run unless it is frozen.
+    pub fn lend_block(&mut self, p: usize, n: usize) -> Option<Block> {
+        let end = p.checked_add(n)?;
+        let (ks, ke) = self.kernel;
+        if self.block.1 != 0
+            || n == 0
+            || end > OS_RAM_PAGES
+            || (p < self.lent && !self.frozen)
+            || (p < ke && ks < end)
+        {
+            return None;
+        }
+        self.block = (p, end);
+        Some(Block {
+            at: (OS_RAM_BASE + p * 4096) as *mut u32,
+            words: n * 1024,
+        })
+    }
+
+    /// The block back: its pages the token's to hand out again.
+    pub fn block_back(&mut self, b: Block) {
+        if b.phys() as usize == OS_RAM_BASE + self.block.0 * 4096 {
+            self.block = (0, 0);
+        }
+    }
+
+    /// The CPLD's shadow table ([`CPLD_TABLE`]) while the shell, its
+    /// holder (`take_cpld`), is frozen: Game Mode's kernel copies it into a
+    /// game's board page and the game's back (os-build.md O4c-5). `None`
+    /// unless frozen.
+    pub fn cpld_table(&mut self) -> Option<&mut [u32; CPLD_TABLE_WORDS]> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the shared table's 10 words in low RAM (identity-mapped);
+        // its holder is suspended in the call while frozen, and the borrow
+        // is of the token, so this is the only reference in use.
+        Some(unsafe { &mut *(CPLD_TABLE as *mut [u32; CPLD_TABLE_WORDS]) })
+    }
+
+    /// DMA channel `ch` lent from the shell while it is frozen (Game Mode's
+    /// game drives the audio's and the 2700G feed's channels the shell
+    /// holds). `None` unless frozen. The kernel halts and drops the handle
+    /// before it thaws the shell.
+    pub fn lend_dma(&mut self, ch: u32) -> Option<rp_hal_pxa27x::dma::Dma> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the channel's owner, the shell, is suspended in the call
+        // while frozen (its transfers stopped by its suspend), and the
+        // kernel drops this handle before the thaw.
+        unsafe { rp_hal_pxa27x::rt::lend_dma(ch) }
+    }
+
+    /// The MMC/SD controller lent from the shell while it is frozen (Game
+    /// Mode's swap file: the shell's own card driver sits frozen between
+    /// commands, its card log settled by its suspend). `None` unless
+    /// frozen. The kernel drops the handle before it thaws the shell.
+    pub fn lend_mmc(&mut self) -> Option<Mmio> {
+        if !self.frozen {
+            return None;
+        }
+        // SAFETY: the controller's owner, the shell, is suspended in the
+        // call while frozen (its card log flushed by its suspend, no card
+        // command in flight), and the kernel drops this before the thaw.
+        unsafe { rp_hal_pxa27x::rt::lend_mmc() }
+    }
+
+    /// Page `p` (counted from [`OS_RAM_BASE`]) for the kernel. `None` past
+    /// the end, or inside the lent run unless it is frozen.
+    pub fn page(&mut self, p: usize) -> Option<&mut [u32; 1024]> {
+        self.run(p, 1)
+            .and_then(|w| <&mut [u32; 1024]>::try_from(w).ok())
+    }
+
+    /// Pages `p..p + n` as words, as [`Self::page`] (a first-level table's
+    /// four pages).
+    pub fn run(&mut self, p: usize, n: usize) -> Option<&mut [u32]> {
+        let end = p.checked_add(n)?;
+        let (ks, ke) = self.kernel;
+        let (bs, be) = self.block;
+        if n == 0
+            || end > OS_RAM_PAGES
+            || (p < self.lent && !self.frozen)
+            || (p < ke && ks < end)
+            || (p < be && bs < end)
+        {
+            return None;
+        }
+        // SAFETY: inside the OS's RAM (above); not lent (the lent run is a
+        // prefix, so a run starting past it is wholly outside it), or lent
+        // and frozen (its owner suspended); not the kernel's own pages
+        // (checked above), nor the lent block; the borrow is of the
+        // token, so this is the only reference the token has out.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)
+        })
+    }
 }
 
 /// [`take_ram_pool`] as bytes, for test images that need large buffers

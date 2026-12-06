@@ -1040,7 +1040,16 @@ pub fn boot_loader_drive(root: &Path) -> Result<(), String> {
                 "drive: the loader napped with a drive command under way: {status:?}"
             ));
         }
-        eprintln!("    drive read-ahead OK: {ahead} reads found their first chunk already read");
+        // Naps that waited on the emulated PC are the PC's pace, not a
+        // fault (R52): shown, never judged.
+        let on_pc = status
+            .split("waiting on the PC ")
+            .nth(1)
+            .and_then(|t| t.split(',').next())
+            .unwrap_or("?");
+        eprintln!(
+            "    drive read-ahead OK: {ahead} reads found their first chunk already read; naps waiting on the PC {on_pc}"
+        );
         Ok(())
     };
     boot(

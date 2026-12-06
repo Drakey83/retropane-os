@@ -146,13 +146,17 @@ pub const BACKGROUND: Region = r("background", 0x005D_6000, PICTURE32_BYTES, 0x1
 pub const DITHER: Region = r("dither rows", 0x0070_2000, 4 * 480 * 4, 4);
 /// Finished areas kept for reuse: screen pixels, RGB565.
 pub const CACHE: Region = r("area cache", 0x0070_4000, SCREEN_BYTES, 0x1000);
+/// The wallpaper blurred (RGB565, laid out as the screen): read under Aero
+/// glass in place of the wallpaper (SPB-7b, the owner's sign-off of
+/// 2026-12-04; `rp_draw::frost`), written once a wallpaper change.
+pub const FROST: Region = r("frost", 0x0079_A000, SCREEN_BYTES, 0x1000);
 /// The 2D engine's fence word (its page).
 pub const FENCE: Region = r("2D fence", 0x00FF_F000, 0x1000, 4);
 
 /// Every fixed region, in address order.
-pub const MAP: [Region; 16] = [
+pub const MAP: [Region; 17] = [
     SCREENS[0], PLANES, PM_TABLE, PARAMS, KEPT, SCREENS[1], WORK, WALLPAPER, ROWS, IMAGES, GLYPHS,
-    BACKGROUND, DITHER, CACHE, POOL, FENCE,
+    BACKGROUND, DITHER, CACHE, FROST, POOL, FENCE,
 ];
 
 /// Screen 0 inside the safe region, the video band after it, and nothing
@@ -175,10 +179,11 @@ pub const fn safe_holds_only(map: &[Region], n: usize) -> bool {
 }
 
 /// The space handed out at run time (textures, the 3D core's per-tile
-/// buffer and region arrays, depth, video frames): from the area cache's
-/// end (rounded up to 128 KiB, the 3D per-tile buffer's alignment) to the
-/// fence, ~8.4 MiB (6.75 MiB with 32-bit screens).
-pub const POOL: Region = r("pool", 0x007A_0000, 0x00FF_F000 - 0x007A_0000, 0x2_0000);
+/// buffer and region arrays, depth, video frames): from the frost's end
+/// (rounded up to 128 KiB, the 3D per-tile buffer's alignment) to the
+/// fence, ~7.75 MiB (~8.4 before the frost, 2026-12-04; 6.75 MiB with
+/// 32-bit screens).
+pub const POOL: Region = r("pool", 0x0084_0000, 0x00FF_F000 - 0x0084_0000, 0x2_0000);
 
 /// The map as it was with 32-bit screens (ADR-0023 before its
 /// 2026-10-21 amendment), kept unchanged for the test images measured
@@ -398,6 +403,9 @@ impl Pool {
         self.n += 1;
     }
 }
+
+pub mod staged;
+pub use staged::{Sender, Staged, StagedStats, StagingMem};
 
 #[cfg(test)]
 mod tests;

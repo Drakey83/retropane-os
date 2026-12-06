@@ -42,6 +42,78 @@ pub fn gradient_at(left: Argb, right: Argb, k: u32, w: u32) -> Argb {
     out
 }
 
+/// [`gradient_at`]'s columns in order from column `first`, with no
+/// division a column: each channel's quotient and remainder stepped
+/// (four divisions a row, where `gradient_at` a column took four each:
+/// 140 us a 480-column row on the X51v's CPU as the emulator counts it,
+/// and a glass window's rows are written by the dozen, R209). The same
+/// values exactly (`steps_are_gradient_at`).
+pub struct Gradient {
+    /// A channel: its value, the remainder, and a step's two parts.
+    ch: [(i32, i32, i32, i32); 4],
+    span: i32,
+    left: u32,
+}
+
+impl Gradient {
+    /// From column `first` of `w` going from `left` to `right`.
+    #[must_use]
+    #[inline(never)]
+    pub fn new(left: Argb, right: Argb, first: u32, w: u32) -> Self {
+        let span = w.saturating_sub(1).max(1) as i32;
+        let k = first.min(span as u32) as i32;
+        let mut ch = [(0, 0, 0, 0); 4];
+        for (c, shift) in ch.iter_mut().zip([0, 8, 16, 24]) {
+            let (a, b) = (
+                ((left >> shift) & 0xFF) as i32,
+                ((right >> shift) & 0xFF) as i32,
+            );
+            let n = a * (span - k) + b * k + span / 2;
+            *c = (
+                n / span,
+                n % span,
+                (b - a).div_euclid(span),
+                (b - a).rem_euclid(span),
+            );
+        }
+        Self {
+            ch,
+            span,
+            left: (span - k) as u32,
+        }
+    }
+
+    /// The next columns' colours into `out` (the last one's held past the
+    /// gradient's end). One copy of the loop, not one a caller (rp-today's
+    /// size budget).
+    #[inline(never)]
+    pub fn fill(&mut self, out: &mut [Argb]) {
+        for c in out {
+            *c = self.step();
+        }
+    }
+
+    /// This column's colour; then on to the next (the last one's held).
+    #[inline(never)]
+    pub fn step(&mut self) -> Argb {
+        let mut out = 0;
+        let go = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        for (c, shift) in self.ch.iter_mut().zip([0, 8, 16, 24]) {
+            out |= (c.0 as u32) << shift;
+            if go {
+                c.0 += c.2;
+                c.1 += c.3;
+                if c.1 >= self.span {
+                    c.1 -= self.span;
+                    c.0 += 1;
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Draws frames on the CPU into a layer, out to a plane.
 pub struct CpuRenderer<'a> {
     layer: Layer<'a>,
@@ -51,9 +123,32 @@ pub struct CpuRenderer<'a> {
     pics: Option<&'a rp_draw::pics::Pics<'static>>,
     /// Pictures not drawn so far, and the last (R181: never silent).
     pub missed: rp_draw::pics::Misses,
+    /// An app's window body ([`Self::set_floor`]).
+    floor: Option<(Rect, rp_draw::Rect, Argb, Argb)>,
+    /// The window's backdrop picture (a screen of RGB565) and whether this
+    /// frame's floor is it ([`Self::set_floor_picture`]).
+    floor_px: Option<&'a [u16]>,
+    floor_is_pic: bool,
+    /// Aero glass's streaks on a layer shown over a window's backdrop (the
+    /// Weather pages on the page layer): the screen row of the layer's
+    /// row 0 ([`Self::set_streaks`]).
+    streaks: Option<i32>,
+    /// While an Aero panel is drawn on a floor: the backdrop under its
+    /// fills lit by the streaks.
+    streak_floor: bool,
+    /// The look's streaks, the frame's (R542).
+    streak_look: rp_draw::frost::Streaks,
 }
 
 impl<'a> CpuRenderer<'a> {
+    /// Aero glass drawn with the streaks of a window's glass (R509): the
+    /// frames drawn next are a layer shown over a window's backdrop whose
+    /// row 0 is screen row `dy` (the Weather pages on the page layer), or
+    /// `None` (the streaks only inside a floor's window).
+    pub fn set_streaks(&mut self, dy: Option<i32>) {
+        self.streaks = dy;
+    }
+
     /// Draws into `layer`, flushing to `plane` (rows `stride` bytes apart,
     /// the layer's size) in `fmt`.
     pub fn new(layer: Layer<'a>, plane: &'a mut [u8], stride: usize, fmt: PlaneFormat) -> Self {
@@ -64,7 +159,146 @@ impl<'a> CpuRenderer<'a> {
             fmt,
             pics: None,
             missed: rp_draw::pics::Misses::default(),
+            floor: None,
+            floor_px: None,
+            floor_is_pic: false,
+            streaks: None,
+            streak_floor: false,
+            streak_look: rp_draw::frost::Streaks::DARK,
         }
+    }
+
+    /// An app's own window, as the 2D engine's renderer has it
+    /// (`set_floor` there): inside `r` what is under everything is the
+    /// row `left` to `right` (opaque), so glass sets the window's colour
+    /// under it, not the wallpaper. Taken from each frame drawn.
+    fn set_floor(&mut self, floor: Option<(rp_draw::Rect, Argb, Argb)>) {
+        self.floor = floor.map(|(r, a, b)| (rect(r), r, a | 0xFF00_0000, b | 0xFF00_0000));
+    }
+
+    /// The window's backdrop picture, as the 2D engine's renderer has it
+    /// (`set_floor_picture` there): a screen of RGB565, read where a frame
+    /// whose floor is the picture would read the wallpaper.
+    pub fn set_floor_picture(&mut self, px: Option<&'a [u16]>) {
+        self.floor_px = px;
+    }
+
+    /// Sets `to` to `col(x)` per column, over the floor where there is one
+    /// (the rule every fill and gradient takes; outside it, as before).
+    /// One row of columns on the stack: the rows outside the floor take it
+    /// as it is, then it is blended over the floor in place for the rows
+    /// inside (the device's stack, emu-apps' measurement).
+    #[inline(never)]
+    /// `(left, right, x0, span)`: column `x` takes the gradient's
+    /// `x - x0` of `span` (`left == right`: one colour). One copy of it,
+    /// not one per caller (rp-today's size budget).
+    fn set_columns(&mut self, to: Rect, (left, right, x0, span): (Argb, Argb, u32, u32)) {
+        if to.is_empty() {
+            return;
+        }
+        let mut cols = [0; MAX_W];
+        let w = (to.w as usize).min(MAX_W);
+        if left == right {
+            cols[..w].fill(left);
+        } else {
+            let mut g = Gradient::new(left, right, to.x - x0, span);
+            g.fill(&mut cols[..w]);
+        }
+        let Some((fr, d, a, b)) = self.floor else {
+            self.layer.fill_columns(to, &cols[..w]);
+            return;
+        };
+        let inside = fr.intersect(&to);
+        if inside.is_empty() {
+            self.layer.fill_columns(to, &cols[..w]);
+            return;
+        }
+        let (top, bottom) = (inside.y, inside.bottom());
+        for y in [to.y..top, bottom..to.bottom()] {
+            if !y.is_empty() {
+                self.layer
+                    .fill_columns(Rect::new(to.x, y.start, to.w, y.end - y.start), &cols[..w]);
+            }
+        }
+        if let Some(px) = self.floor_px.filter(|_| self.floor_is_pic) {
+            // The backdrop picture: each row its own pixels under the
+            // columns (widened as the engine widens RGB565: the top bits).
+            let stride = self.layer.bounds().w as usize;
+            // In runs of 64 columns: a small row on the stack (the device
+            // runs this renderer too).
+            let mut run = [0; 64];
+            for y in top..bottom {
+                for k0 in (0..w).step_by(64) {
+                    let n = (w - k0).min(64);
+                    for (i, c) in run.iter_mut().take(n).enumerate() {
+                        let x = to.x + (k0 + i) as u32;
+                        *c = cols[k0 + i];
+                        if x >= fr.x
+                            && x < fr.right()
+                            && let Some(&p) = px.get(y as usize * stride + x as usize)
+                        {
+                            // Widened as the engine widens RGB565: each
+                            // channel's top bits repeated below it.
+                            let p = u32::from(p);
+                            let (r, g, b) = (p >> 11, (p >> 5) & 0x3F, p & 0x1F);
+                            let under = 0xFF00_0000
+                                | ((r << 3) | (r >> 2)) << 16
+                                | ((g << 2) | (g >> 4)) << 8
+                                | ((b << 3) | (b >> 2));
+                            let under = if self.streak_floor {
+                                rp_draw::frost::lit(under, x as usize, y as usize, self.streak_look)
+                            } else {
+                                under
+                            };
+                            *c = layer::over(cols[k0 + i], under);
+                        }
+                    }
+                    self.layer
+                        .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
+                }
+            }
+            return;
+        }
+        if self.streak_floor {
+            // The streaks are per pixel: row by row, each over its floor
+            // pixel lit.
+            // In runs of 64 columns, as the picture's (the stack rule:
+            // a whole row here made this frame 5.3 KB).
+            let mut run = [0; 64];
+            for y in top..bottom {
+                let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
+                for k0 in (0..w).step_by(64) {
+                    let n = (w - k0).min(64);
+                    for (i, c) in run.iter_mut().take(n).enumerate() {
+                        let k = k0 + i;
+                        let x = to.x + k as u32;
+                        *c = if x >= fr.x && x < fr.right() {
+                            let under = rp_draw::frost::lit(
+                                g.step(),
+                                x as usize,
+                                y as usize,
+                                self.streak_look,
+                            );
+                            layer::over(cols[k], under)
+                        } else {
+                            cols[k]
+                        };
+                    }
+                    self.layer
+                        .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
+                }
+            }
+            return;
+        }
+        let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
+        for (k, c) in cols.iter_mut().take(w).enumerate() {
+            let x = to.x + k as u32;
+            if x >= fr.x && x < fr.right() {
+                *c = layer::over(*c, g.step());
+            }
+        }
+        self.layer
+            .fill_columns(Rect::new(to.x, top, to.w, bottom - top), &cols[..w]);
     }
 
     /// The picture store `Cmd::Pic` reads from (none: they draw nothing).
@@ -76,6 +310,14 @@ impl<'a> CpuRenderer<'a> {
     #[must_use]
     pub fn layer(&self) -> &Layer<'a> {
         &self.layer
+    }
+
+    /// The layer's pixels as scratch while this renderer draws nothing (Game
+    /// Mode keeps the screen shown there, `rp-today`); whatever is left in
+    /// them is drawn over by the next draw's damage, so a caller that may
+    /// leave anything clears them first.
+    pub fn scratch(&mut self) -> &mut [Argb] {
+        self.layer.pixels_mut().0
     }
 
     /// Paints `r` of the layer with `paint(pixels, stride)` (what the
@@ -98,27 +340,132 @@ impl<'a> CpuRenderer<'a> {
         self.plane
     }
 
+    /// The frame's moving list (its first [`Cmd::Moving`], R414) drawn
+    /// alone: its window's part on screen rows `rows` (clipped to the
+    /// window and the layer, which may be a strip: [`Layer::at_row`])
+    /// cleared to [`CLEAR`], then the list's own commands over it with no
+    /// floor: the rows' pixels with their alpha, the content a compositor
+    /// (the 3D core) lays over the window's backdrop. Over that backdrop
+    /// they give [`Renderer::draw`]'s pixels within rounding (straight
+    /// alpha's `over` is associative up to it: a fill over the floor and
+    /// text over that, against text over the fill laid over the floor).
+    /// Returns the window and its offset; `None` (nothing drawn) when the
+    /// frame has no moving list. Nothing goes to the plane.
+    pub fn draw_moving(&mut self, frame: &Frame, rows: Rect) -> Option<(rp_draw::Rect, i32)> {
+        let floor = self.floor.take();
+        let mut found = None;
+        let mut clip = Rect::default();
+        for cmd in frame.cmds() {
+            match *cmd {
+                Cmd::Moving { r, offset } if found.is_none() => {
+                    found = Some((r, offset));
+                    clip = rect(r).intersect(&rows).intersect(&self.layer.bounds());
+                    self.layer.fill(clip, CLEAR);
+                }
+                // The list ends at the next clip (or a second list).
+                Cmd::Moving { .. } | Cmd::Clip { .. } => clip = Rect::default(),
+                _ if clip.is_empty() => {}
+                _ => {
+                    if !rect(cmd.bounds(frame)).intersect(&clip).is_empty() {
+                        self.command(frame, cmd, clip);
+                    }
+                }
+            }
+        }
+        self.floor = floor;
+        found
+    }
+
+    /// The moving list's overlay in `area` ([`Frame::over_cmds`], R420:
+    /// what lies over the list, Contacts' letter strip) drawn alone into
+    /// the layer's `rows`, over clear: `area` cleared there, then each of
+    /// its commands in its clip. Its commands draw over what is there (text
+    /// and pictures: `compose::eligible` takes no other), so laid over the
+    /// window composed without it, it gives [`Renderer::draw`]'s pixels
+    /// within rounding. Nothing goes to the plane.
+    pub fn draw_over(&mut self, frame: &Frame, rows: Rect, area: rp_draw::Rect) {
+        let floor = self.floor.take();
+        let a = rect(area).intersect(&rows).intersect(&self.layer.bounds());
+        self.layer.fill(a, CLEAR);
+        frame.over_cmds(area, &mut |cmd, clip| {
+            let clip = rect(clip).intersect(&a);
+            if !clip.is_empty() {
+                self.command(frame, cmd, clip);
+            }
+        });
+        self.floor = floor;
+    }
+
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.
-            Cmd::Panel { r, art } => {
-                rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+            Cmd::Panel { r, art, cut } => {
+                // Aero glass in a window shows the backdrop lit by the
+                // streaks under it, as the GPU's twin does (R509).
+                if !art.frost {
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                } else if let Some(dy) = self.streaks {
+                    // On the page layer: each glass pixel made to show over
+                    // the plain backdrop as it would over the lit one
+                    // (`streak_argb`, exact), its clear pixels left clear.
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                    self.layer
+                        .streak(rect(r).intersect(&clip), dy, self.streak_look, |_, _, p| {
+                            p >> 24 != 0
+                        });
+                } else if let Some((win, ..)) = self.floor {
+                    // On a floor: the backdrop under the glass lit as the
+                    // fills compose over it ([`Self::set_columns`]), and
+                    // under each corner's curve before it is drawn over.
+                    self.streak_floor = true;
+                    let within = clip.intersect(&win);
+                    rp_draw::panel_cmds(r, art, cut, |p| {
+                        if let Cmd::Image { x, y, img } = p {
+                            let at = Rect::new(
+                                u32::from(x),
+                                u32::from(y),
+                                u32::from(img.w),
+                                u32::from(img.h),
+                            );
+                            let look = self.streak_look;
+                            self.layer.light(at.intersect(&within), look, |px, py| {
+                                let i = (py - u32::from(y)) as usize * usize::from(img.w)
+                                    + (px - u32::from(x)) as usize;
+                                img.px.get(i).is_some_and(|&c| c >> 24 != 0)
+                            });
+                        }
+                        self.command(frame, &p, clip);
+                    });
+                    self.streak_floor = false;
+                } else {
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                }
+            }
+            Cmd::Fill { r, color } if self.floor.is_some() => {
+                self.set_columns(rect(r).intersect(&clip), (color, color, 0, 1));
             }
             Cmd::Fill { r, color } => self.layer.fill(rect(r).intersect(&clip), color),
-            Cmd::Clip { .. } => {}
+            // No layers here: the frame's other commands hold the arriving
+            // view whole (the change made at once).
+            Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => {}
             Cmd::HGradient { r, left, right } => {
                 let full = rect(r);
                 let to = full.intersect(&clip);
                 if to.is_empty() {
                     return;
                 }
-                let mut cols = [0; MAX_W];
-                let first = to.x - full.x;
-                for (k, c) in cols.iter_mut().take(to.w as usize).enumerate() {
-                    *c = gradient_at(left, right, first + k as u32, full.w);
+                if self.floor.is_some() {
+                    self.set_columns(to, (left, right, full.x, full.w));
+                    return;
                 }
+                let mut cols = [0; MAX_W];
+                let mut g = Gradient::new(left, right, to.x - full.x, full.w);
+                g.fill(&mut cols[..(to.w as usize).min(MAX_W)]);
                 self.layer
                     .fill_columns(to, &cols[..(to.w as usize).min(MAX_W)]);
+            }
+            Cmd::Tint { r, color } => {
+                self.layer.fill_over(rect(r).intersect(&clip), color);
             }
             Cmd::Outline { r, color } => {
                 let r = rect(r);
@@ -162,6 +509,56 @@ impl<'a> CpuRenderer<'a> {
                     self.missed.note(pic, pics.why_not(pic));
                 }
             }
+            Cmd::Pic16 { x, y, pic } => {
+                let Some(pics) = self.pics else {
+                    self.missed.note(pic, rp_draw::pics::Miss::NoStore);
+                    return;
+                };
+                let layer = &mut self.layer;
+                let drawn = pics.read(pic, |words| {
+                    // Each row widened to opaque ARGB as the engine widens
+                    // RGB565 (each channel's top bits repeated below).
+                    let w = usize::from(pic.w) * 2;
+                    let mut row = [0u32; MAX_W];
+                    for (k, line) in words.chunks_exact(usize::from(pic.w)).enumerate() {
+                        for (i, &pair) in line.iter().enumerate() {
+                            if 2 * i + 1 < MAX_W {
+                                row[2 * i] = from565(pair as u16);
+                                row[2 * i + 1] = from565((pair >> 16) as u16);
+                            }
+                        }
+                        let src = ArgbImage {
+                            px: &row[..w.min(MAX_W)],
+                            w: w.min(MAX_W) as u32,
+                            h: 1,
+                        };
+                        layer.draw_over_in(&src, i32::from(x), i32::from(y) + k as i32, clip);
+                    }
+                });
+                if drawn.is_none() {
+                    self.missed.note(pic, pics.why_not(pic));
+                }
+            }
+            Cmd::Cover { x, y, pic, color } => {
+                let Some(pics) = self.pics else {
+                    self.missed.note(pic, rp_draw::pics::Miss::NoStore);
+                    return;
+                };
+                let layer = &mut self.layer;
+                let drawn = pics.read(pic, |words| {
+                    layer.draw_cover4_in(
+                        words,
+                        (u32::from(pic.w) * 8, u32::from(pic.h)),
+                        color,
+                        i32::from(x),
+                        i32::from(y),
+                        clip,
+                    );
+                });
+                if drawn.is_none() {
+                    self.missed.note(pic, pics.why_not(pic));
+                }
+            }
             Cmd::Text {
                 x,
                 baseline,
@@ -197,12 +594,19 @@ impl Renderer for CpuRenderer<'_> {
         let mut drawn = Drawn::default();
         let mut out = [Rect::default(); MAX_DIRTY];
         let mut n = 0;
+        self.set_floor(frame.floor());
+        self.floor_is_pic = frame.floor_picture() && self.floor_px.is_some();
+        self.streak_look = frame.streak_look();
         for d in frame.dirty() {
             let clip = rect(*d).intersect(&self.layer.bounds());
             if clip.is_empty() {
                 continue;
             }
-            self.layer.fill(clip, CLEAR);
+            if self.floor.is_some() {
+                self.set_columns(clip, (CLEAR, CLEAR, 0, 1));
+            } else {
+                self.layer.fill(clip, CLEAR);
+            }
             for (cmd, own) in frame.cmds_clipped() {
                 let clip = rect(own).intersect(&clip);
                 if rect(cmd.bounds(frame)).intersect(&clip).is_empty() {
@@ -229,3 +633,15 @@ impl Renderer for CpuRenderer<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// An RGB565 pixel as opaque ARGB, each channel's top bits repeated below
+/// (the 2D engine's widening: rp-mbx-blend B1-B3, modelled in the fork).
+#[must_use]
+pub const fn from565(p: u16) -> u32 {
+    let (r, g, b) = (
+        (p >> 11) as u32,
+        ((p >> 5) & 0x3F) as u32,
+        (p & 0x1F) as u32,
+    );
+    0xFF00_0000 | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2)
+}

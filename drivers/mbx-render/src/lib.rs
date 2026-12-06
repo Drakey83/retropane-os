@@ -58,11 +58,13 @@
 
 #![cfg_attr(not(any(test, feature = "model")), no_std)]
 #![forbid(unsafe_code)]
+// Cold code built for size on the device (ADR-0005 rule 8).
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 
-use rp_draw::{Argb, Cmd, Drawn, Frame, MAX_CMDS, MAX_DIRTY, Rect, Renderer};
+use rp_draw::{Argb, Cmd, Drawn, Frame, LayerOp, MAX_CMDS, MAX_DIRTY, Rect, Renderer};
 use rp_drv_blit2d::{self as cmd, BLEND_DELL_TEXT, Engine, Format, OP_BLEND, ROP_SRCCOPY};
 use rp_hal_api::RegisterBus;
 
@@ -109,10 +111,13 @@ const GCHUNK: usize = 2048;
 /// 2026-11-10: 279 KiB of glyphs for every pair on the look route, at most
 /// 64 KiB more part-filled).
 const GCHUNKS: usize = 192;
-/// Glyphs a font may have.
-// 130: the largest shipped font has 129 (BIG; UI and LABEL 97), and every
-// slot's table is this long (32 slots: the RAM is the slots' tables).
-const GLYPHS: usize = 130;
+/// Glyphs a font may have (a font with more draws nothing on the engine:
+/// rp-today checks every shipped font against this as it builds).
+// 133: the largest shipped font has 133 (BIG, 0x2C to 0xB0, since the
+// calculator's point, comma and minus joined the clock's digits, R399; UI
+// and LABEL 97), and every slot's table is this long (32 slots: the RAM is
+// the slots' tables, 6 bytes more each than at 130).
+pub const GLYPHS: usize = 133;
 /// Areas kept in the cache at once.
 const CACHED: usize = 8;
 /// Keys of areas drawn recently: an area is kept the second time it's
@@ -121,6 +126,9 @@ const SEEN: usize = 16;
 /// Areas smaller than this (pixels) are drawn, not cached: the copy saves
 /// little.
 const CACHE_MIN_PX: u32 = 16 * 1024;
+/// Glass commands a frame remembers for the next ([`Mbx2dRenderer`]'s
+/// `glass_seen`): Notes' home 40, Calendar's agenda 23.
+const SEEN_GLASS: usize = 48;
 
 /// Where everything lives in 2700G local memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +157,9 @@ pub struct Layout {
     pub cache: (usize, usize),
     /// A screen kept for a return (RGB565, [`Mbx2dRenderer::keep_shown`]).
     pub kept: usize,
+    /// The wallpaper blurred (RGB565, laid out as the screen): read under
+    /// Aero glass (`PanelArt::frost`) once written ([`Mbx2dRenderer::frost_row`]).
+    pub frost: usize,
 }
 
 impl Layout {
@@ -170,6 +181,7 @@ impl Layout {
             fence: m::FENCE.at as usize,
             cache: (m::CACHE.at as usize, m::CACHE.size as usize),
             kept: m::KEPT.at as usize,
+            frost: m::FROST.at as usize,
         }
     };
 }
@@ -267,48 +279,132 @@ struct RowKey {
     w: u16,
 }
 
-/// The most pieces an area splits into around a panel's body (a rect
-/// over a panel: its four corners and up to four sides outside it).
-const UNDER: usize = 8;
+/// The most pieces an area splits into around panels' bodies (a rect
+/// over a panel: its four corners and up to four sides outside it; a
+/// list of cards a few more each, [`background_pieces`]).
+const UNDER: usize = 48;
 
 /// Disjoint pieces of an area ([`under_panel`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pieces {
     r: [Rect; UNDER],
     n: usize,
 }
 
+impl Default for Pieces {
+    fn default() -> Self {
+        Self {
+            r: [Rect::new(0, 0, 0, 0); UNDER],
+            n: 0,
+        }
+    }
+}
+
 impl Pieces {
-    /// These pieces less `hole`, each split into at most four around it:
-    /// `None` if they don't fit.
+    /// These pieces less `hole`, each split into at most four around it;
+    /// false, and left as they were, if they don't fit.
     #[inline(never)]
-    fn minus(&self, hole: Rect) -> Option<Self> {
+    fn cut(&mut self, hole: Rect) -> bool {
         let mut out = Self::default();
-        let mut push = |r: Rect| {
-            if r.is_empty() {
-                return Some(());
-            }
-            *out.r.get_mut(out.n)? = r;
-            out.n += 1;
-            Some(())
-        };
         for q in &self.r[..self.n] {
             let t = q.intersect(&hole);
-            if t.is_empty() {
-                push(*q)?;
-                continue;
+            let parts = if t.is_empty() {
+                [*q, Rect::default(), Rect::default(), Rect::default()]
+            } else {
+                [
+                    Rect::new(q.x, q.y, q.w, t.y - q.y),
+                    Rect::new(q.x, t.bottom(), q.w, q.bottom() - t.bottom()),
+                    Rect::new(q.x, t.y, t.x - q.x, t.h),
+                    Rect::new(t.right(), t.y, q.right() - t.right(), t.h),
+                ]
+            };
+            for r in parts {
+                if r.is_empty() {
+                    continue;
+                }
+                if out.n == UNDER {
+                    out.merge();
+                }
+                let Some(slot) = out.r.get_mut(out.n) else {
+                    return false;
+                };
+                *slot = r;
+                out.n += 1;
             }
-            push(Rect::new(q.x, q.y, q.w, t.y - q.y))?;
-            push(Rect::new(q.x, t.bottom(), q.w, q.bottom() - t.bottom()))?;
-            push(Rect::new(q.x, t.y, t.x - q.x, t.h))?;
-            push(Rect::new(t.right(), t.y, q.right() - t.right(), t.h))?;
         }
-        Some(out)
+        *self = out;
+        true
+    }
+
+    /// Joins pieces that share a whole edge into one (the slivers beside a
+    /// column of cards, cut again at each card's top and bottom: R414,
+    /// Notes' sheets split the background past [`UNDER`] pieces). The area
+    /// is the same.
+    #[inline(never)]
+    fn merge(&mut self) {
+        let mut k = 0;
+        while k < self.n {
+            let a = self.r[k];
+            let joins = |b: &Rect| {
+                (a.x == b.x && a.w == b.w && (a.bottom() == b.y || b.bottom() == a.y))
+                    || (a.y == b.y && a.h == b.h && (a.right() == b.x || b.right() == a.x))
+            };
+            if let Some(j) = (k + 1..self.n).find(|&j| joins(&self.r[j])) {
+                self.r[k] = a.union(&self.r[j]);
+                self.n -= 1;
+                self.r[j] = self.r[self.n];
+                // (`k` again: the larger piece may join another.)
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// [`Self::cut`] as a new set (`None` if they don't fit).
+    #[cfg(test)]
+    fn minus(&self, hole: Rect) -> Option<Self> {
+        let mut p = *self;
+        p.cut(hole).then_some(p)
     }
 
     fn all(&self) -> &[Rect] {
         &self.r[..self.n]
     }
+
+    /// `r` as one piece.
+    #[inline(never)]
+    fn one(r: Rect) -> Self {
+        let mut p = Self::default();
+        p.r[0] = r;
+        p.n = 1;
+        p
+    }
+
+    /// These pieces less every one of `holes` (`None` if they don't fit).
+    #[inline(never)]
+    fn less(mut self, holes: &[Rect]) -> Option<Self> {
+        holes.iter().all(|&h| self.cut(h)).then_some(self)
+    }
+}
+
+/// `panel_cmds`' clears of panel `r` in `art`, inside `within` (`None`:
+/// a panel smaller than its corners, drawn without them).
+fn clears(r: Rect, art: &rp_draw::PanelArt, cut: u16, within: Rect) -> Option<[Rect; 3]> {
+    let mut out = [Rect::default(); 3];
+    let mut n = 0;
+    // As `rp_draw::panel_cmds` clears them (a cut panel's too, R540).
+    rp_draw::panel_cmds(r, art, cut, |c| {
+        if let Cmd::Fill {
+            r: q,
+            color: rp_draw::CLEAR,
+        } = c
+            && let Some(o) = out.get_mut(n)
+        {
+            *o = q.intersect(&within);
+            n += 1;
+        }
+    });
+    (n > 0).then_some(out)
 }
 
 /// The panel that hides the most of `clip`, and the pieces of `clip`
@@ -322,40 +418,109 @@ impl Pieces {
 /// (run today-0140, frame 191). Commands before the panel are drawn in
 /// the pieces only, the background copied only there; the pixels are
 /// the same. `None`: no panel clears any of `clip`, or the pieces
-/// don't fit (drawn as before).
+/// don't fit (drawn as before). Second: where the background shows at
+/// all, outside every panel's clears and fill drawn there. Into `covers`:
+/// those clears and fills, in order ([`Covers`]).
 #[inline(never)]
-fn under_panel(frame: &Frame, cmds: usize, clip: Rect) -> Option<(usize, Pieces)> {
+fn under_panel(
+    frame: &Frame,
+    cmds: usize,
+    clip: Rect,
+    hoisted: &[bool],
+    covers: &mut Covers,
+) -> (Option<(usize, Pieces)>, Pieces) {
     let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
     let mut best: Option<(usize, u32, [Rect; 3])> = None;
+    // Where the background is needed at all: outside every panel's clears
+    // and every fill drawn here (each writes its whole rectangle, the
+    // wallpaper first where it is see-through, so the background under
+    // one is never seen). R414: a list of letter cards copied the
+    // background under all but the largest card's body and then the
+    // wallpaper over it again (~70k pixels a frame), and Tasks' rows the
+    // background under each opaque row (~135k). A hole that would split
+    // it past [`UNDER`] pieces is left out (copied under, as before).
+    let mut every = Pieces::one(clip);
+    covers.n = 0;
     for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
-        let Cmd::Panel { r, art } = *c else {
-            continue;
+        let within = own.intersect(&clip);
+        let holes = match *c {
+            Cmd::Panel { r, art, cut } => {
+                let Some(clears) = clears(r, art, cut, within) else {
+                    continue;
+                };
+                // (The three don't overlap.)
+                let a = clears.iter().map(area).sum::<u32>();
+                if a > 0 && best.is_none_or(|(_, b, _)| a >= b) {
+                    best = Some((i, a, clears));
+                }
+                clears
+            }
+            Cmd::Fill { r, .. } | Cmd::HGradient { r, .. } if !hoisted[i] => {
+                [r.intersect(&within), Rect::default(), Rect::default()]
+            }
+            _ => continue,
         };
-        let k = art.radius;
-        if r.w < 2 * k + 2 || r.h < 2 * k + 2 {
-            continue;
-        }
-        // `panel_cmds`' clears, in the panel's own clip.
-        let clears = [
-            Rect::new(r.x + k, r.y, r.w - 2 * k, k),
-            Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
-            Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
-        ]
-        .map(|q| q.intersect(&own).intersect(&clip));
-        // (The three don't overlap.)
-        let a = clears.iter().map(area).sum::<u32>();
-        if a > 0 && best.is_none_or(|(_, b, _)| a >= b) {
-            best = Some((i, a, clears));
+        for h in holes {
+            if h.is_empty() {
+                continue;
+            }
+            every.cut(h);
+            if let Some(slot) = covers.r.get_mut(covers.n) {
+                *slot = (i, h);
+                covers.n += 1;
+            }
         }
     }
-    let (p, _, clears) = best?;
-    let mut pieces = Pieces::default();
-    pieces.r[0] = clip;
-    pieces.n = 1;
-    for hole in clears {
-        pieces = pieces.minus(hole)?;
+    let Some((p, _, clears)) = best else {
+        return (None, every);
+    };
+    (Pieces::one(clip).less(&clears).map(|q| (p, q)), every)
+}
+
+/// The most fills and clears a drawn area remembers as covering what came
+/// before them ([`Covers`]); past it, the later ones cover nothing.
+const COVERS: usize = 32;
+
+/// The fills, gradients and panels' clears drawn in an area (not in the
+/// background), each with its command's index and the part of the area
+/// it writes, in order ([`under_panel`]). Each writes every pixel of its
+/// part whatever was under it (an opaque fill its colour; a see-through
+/// one or a clear the wallpaper first, `command`), so nothing drawn there
+/// before it is ever seen.
+struct Covers {
+    r: [(usize, Rect); COVERS],
+    n: usize,
+}
+
+impl Covers {
+    /// Those after command `i`.
+    fn after(&self, i: usize) -> &[(usize, Rect)] {
+        let all = &self.r[..self.n];
+        &all[all.partition_point(|&(j, _)| j <= i)..]
     }
-    Some((p, pieces))
+}
+
+/// What of command `c` drawn in `t` (where it shows: `seen`) is left to
+/// draw once the fills and clears after it (`later`) are written over it:
+/// a fill or gradient split into the pieces they leave (R414: Notes'
+/// paper, each rounded sheet two crossing fills and the binding under it,
+/// copied 2.1 and blended 1.7 times its damage a frame); any other
+/// command none if they hide all it shows. `None`: draw all of `t` (not
+/// hidden, or the pieces don't fit). The pixels are the same.
+#[inline(never)]
+fn left_of(c: &Cmd, t: Rect, seen: Rect, later: &[(usize, Rect)]) -> Option<Pieces> {
+    let mut p = Pieces::one(seen);
+    let mut cut = false;
+    for &(_, h) in later {
+        if !h.intersect(&seen).is_empty() {
+            if !p.cut(h) {
+                return None;
+            }
+            cut = true;
+        }
+    }
+    let fill = matches!(c, Cmd::Fill { .. } | Cmd::HGradient { .. });
+    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)
 }
 
 /// What one frame cost, for the run log (microseconds).
@@ -561,6 +726,15 @@ pub struct Mbx2dRenderer<R, M> {
     bg_n: usize,
     /// Per command: its key if hoisted (scratch for `draw`).
     keys: [u32; MAX_CMDS],
+    /// The last frame's glass, each one's own key (its first [`SEEN_GLASS`];
+    /// past them glass is hoisted at first sight, as before R414). Glass
+    /// goes into the background the second frame it is seen in place:
+    /// moving glass rebuilt the background under it every frame (R414:
+    /// Notes' sheets dragged, 204k pixels rebuilt and drawn again, ~25 ms
+    /// a frame; a 256-bit set of them still matched ~14% falsely, 23-57k
+    /// pixels rebuilt a frame).
+    glass_seen: [u32; SEEN_GLASS],
+    glass_n: usize,
     /// What each row of the ring holds, kept across frames so a row of
     /// the same colours is written once ([`RowKey`]), and the use stamp
     /// that says whether the engine may still read it.
@@ -573,6 +747,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// so the background and every cached area made over the old wallpaper
     /// are made again.
     wall_gen: u32,
+    /// Rows of the frost written since the wallpaper last changed: read
+    /// under Aero glass only once all of them are ([`Self::frost_row`]).
+    frost_rows: u16,
     /// Per command: in the background (scratch for `draw`).
     hoist: [bool; MAX_CMDS],
     /// Per command: its bounds (scratch for `draw`).
@@ -582,6 +759,30 @@ pub struct Mbx2dRenderer<R, M> {
     front_whole: bool,
     /// The frame queued finished without a stall.
     pending_whole: bool,
+    /// The frame queued was drawn into layer B (`LayerOp::Capture`): never
+    /// shown.
+    pending_hidden: bool,
+    /// A capture's damage, its bounding box, from its part 0 for its part 1
+    /// (whose own list is part 0's: it differs from the screen nowhere the
+    /// shell can see). A box, not the list: the views a zoom joins differ
+    /// almost everywhere, and rp-today's zeroed RAM had 48 bytes left.
+    capture_damage: Rect,
+    /// Per screen picture, what a layer show left in it (R395): the layer
+    /// it holds whole (true: A) except inside its card and band, so the
+    /// next show into it whose card and band hold those copies the card
+    /// and band alone, not the whole layer again. Cleared by every frame
+    /// that is not a show (an ordinary frame draws over the layers' rooms).
+    layer_held: [Option<(bool, Rect, Rect)>; 2],
+    /// An opening in depth (`LayerOp::Depth`, [`rp_draw::depth`]) under
+    /// way on the display's planes ([`Depth`]); `None`: the graphics plane
+    /// alone, as ever.
+    depth: Option<Depth>,
+    /// The frame queued is the opening's: what its flip shows.
+    depth_next: bool,
+    /// The video plane is free for an opening in depth (the caller's word:
+    /// the page layer and the look's fade hold it otherwise). Without it a
+    /// `LayerOp::Depth` frame lands at once.
+    depth_ok: bool,
     /// Cached areas: (key, rectangle, address).
     cached: [(u32, Rect, usize); CACHED],
     cached_n: usize,
@@ -596,6 +797,24 @@ pub struct Mbx2dRenderer<R, M> {
     /// Where the wallpaper changed since the last frame (a band switch):
     /// its background made again and its screen area drawn there only.
     wall_box: ([Rect; WALL_BOXES], usize),
+    /// An app's window body ([`Self::set_floor`]): where, and its row's
+    /// left and right colours (opaque).
+    floor: Option<(Rect, Argb, Argb)>,
+    /// The window's backdrop picture (RGB565, laid out as the screen), and
+    /// whether this frame's floor is it ([`Self::set_floor_picture`]).
+    floor_pic: Option<usize>,
+    /// The backdrop picture holds a second screen under its first, itself
+    /// lit by the glass streaks ([`Self::set_floor_frost`]): what Aero
+    /// glass inside the window reads.
+    floor_frost: bool,
+    floor_is_pic: bool,
+    /// Counts [`Self::set_floor_picture`] calls: new pixels, maybe at the
+    /// same place (R414: the 3D compose's backdrop copy follows it).
+    floor_gen: u32,
+    /// Where the floor came or went since the last frame: the background
+    /// made again there, the screen only where the frame says (a screen
+    /// kept from before, Today's, is still right).
+    floor_box: Option<Rect>,
     /// The kept picture ([`Layout::kept`]): the wallpaper generation the
     /// screen copied into it was drawn over, and whether the frame that
     /// copied it landed whole (`None`: nothing kept, or not usable).
@@ -632,6 +851,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// [`Self::show`].
     pub fn new(regs: R, mem: M, l: Layout, now: fn() -> u32, ticks_per_ms: u32) -> Self {
         renderer_start!(regs, mem, l, now, ticks_per_ms; value)
+    }
+
+    /// The 2700G memory it stores through (its upload counters, if it
+    /// keeps any).
+    #[must_use]
+    pub fn mem(&self) -> &M {
+        &self.mem
     }
 
     /// [`Self::new`] made straight into `slot`, a field at a time: made on
@@ -688,12 +914,21 @@ macro_rules! renderer_start {
             bg_keys: [(0, Rect::new(0, 0, 0, 0)); MAX_CMDS],
             bg_n: 0,
             keys: [0; MAX_CMDS],
+            glass_seen: [0; SEEN_GLASS],
+            glass_n: 0,
             row_keys: [None; ROWS],
             row_used: [0; ROWS],
             epoch: 1,
             wall_gen: 0,
+            frost_rows: 0,
             front_whole: false,
             pending_whole: false,
+            pending_hidden: false,
+            capture_damage: Rect::new(0, 0, 0, 0),
+            layer_held: [None; 2],
+            depth: None,
+            depth_next: false,
+            depth_ok: true,
             cached: [(0, Rect::new(0, 0, 0, 0), 0); CACHED],
             cached_n: 0,
             cache_top: 0,
@@ -703,6 +938,12 @@ macro_rules! renderer_start {
             bounds: [Rect::new(0, 0, 0, 0); MAX_CMDS],
             bands: (0, 1, [None; BANDS]),
             wall_box: ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0),
+            floor: None,
+            floor_pic: None,
+            floor_frost: false,
+            floor_is_pic: false,
+            floor_gen: 0,
+            floor_box: None,
             kept: None,
             wall_id: None,
             keep_next: false,
@@ -714,6 +955,58 @@ macro_rules! renderer_start {
 use renderer_start;
 
 impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
+    /// Row `y` of the wallpaper set from RGB565 pixels (a window's
+    /// backdrop round the radar's map: `rp_app::aurora::rows`).
+    pub fn wallpaper_row565(&mut self, y: u16, px: &[u16]) {
+        let n = px.len().min(usize::from(W)) & !1;
+        let mut buf = [0u32; CHUNK];
+        for (k, pair) in px[..n].chunks(2 * CHUNK).enumerate() {
+            let words = pair.len() / 2;
+            for (i, w) in buf[..words].iter_mut().enumerate() {
+                *w = u32::from(pair[2 * i]) | u32::from(pair[2 * i + 1]) << 16;
+            }
+            self.mem.store(
+                self.l.wallpaper + usize::from(y) * STRIDE16 + 4 * CHUNK * k,
+                &buf[..words],
+            );
+        }
+    }
+
+    /// Row `y` of the frost (the wallpaper blurred, `rp_draw::frost::row`),
+    /// RGB565. Once every row is in, Aero glass reads it in place of the
+    /// wallpaper (the background made again then); rows written in order
+    /// after the wallpaper's, row 0 starting a new frost. The living sky's
+    /// rows and the radar's map leave it as it is: a blur of the picture
+    /// under them, and Aero glass is over the wallpaper only.
+    pub fn frost_row(&mut self, y: u16, px: &[u16]) {
+        let n = px.len().min(usize::from(W)) & !1;
+        let mut buf = [0u32; CHUNK];
+        for (k, pair) in px[..n].chunks(2 * CHUNK).enumerate() {
+            let words = pair.len() / 2;
+            for (i, w) in buf[..words].iter_mut().enumerate() {
+                *w = u32::from(pair[2 * i]) | u32::from(pair[2 * i + 1]) << 16;
+            }
+            self.mem.store(
+                self.l.frost + usize::from(y) * STRIDE16 + 4 * CHUNK * k,
+                &buf[..words],
+            );
+        }
+        // Row 0 starts a new frost: the old one isn't read until it's whole.
+        // What the glass shows changes when a frost starts or is whole:
+        // every picture and area kept from before is made again
+        // (`wallpaper_changed`).
+        if y == 0 && self.frost_rows != 0 {
+            self.frost_rows = 0;
+            self.wallpaper_changed();
+        }
+        if y == self.frost_rows {
+            self.frost_rows += 1;
+            if self.frost_rows == H {
+                self.wallpaper_changed();
+            }
+        }
+    }
+
     /// Stores line `y` of the wallpaper (`W` XRGB8888 pixels) as RGB565,
     /// each channel's top bits: pass a row already quantised to 16 bits
     /// (`rp-today`'s Floyd-Steinberg, the look the owner approved on
@@ -769,28 +1062,106 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
         self.bands = (top, h.max(1), b);
         for c in changed {
-            let c = c.intersect(&SCREEN);
-            if c.is_empty() {
-                continue;
-            }
-            let (boxes, n) = &mut self.wall_box;
-            if *n < WALL_BOXES {
-                boxes[*n] = c;
-                *n += 1;
+            self.wall_moved(*c);
+        }
+    }
+
+    /// An app's own window (R201, the owner, 2026-11-14: "full screen into
+    /// their own full sized window, so no wallpaper behind them"): inside
+    /// `r` the floor under everything is one row, `left` to `right`
+    /// (opaque), drawn down it with source stride 0, where the wallpaper
+    /// would be read. Glass over it blends over the window, not the
+    /// wallpaper; no picture is kept for it (a 960-word row from the row
+    /// cache, not a 541 KB band). `None`: the wallpaper again. Taken from
+    /// each frame drawn (`Frame::floor`), so a picture composed ahead for
+    /// another screen never inherits it.
+    fn set_floor(&mut self, floor: Option<(Rect, Argb, Argb)>, picture: bool) {
+        let floor = floor.map(|(r, a, b)| (r, a | 0xFF00_0000, b | 0xFF00_0000));
+        let picture = picture && self.floor_pic.is_some() && floor.is_some();
+        if floor == self.floor && picture == self.floor_is_pic {
+            return;
+        }
+        self.floor_is_pic = picture;
+        for (r, _, _) in [self.floor, floor].into_iter().flatten() {
+            let r = r.intersect(&SCREEN);
+            self.floor_box = Some(self.floor_box.map_or(r, |b| b.union(&r)));
+            self.drop_cached(r);
+        }
+        self.floor = floor;
+    }
+
+    /// The window's backdrop picture (design-language.md version 3: light
+    /// behind the glass): `at` holds a screen of RGB565, laid out as the
+    /// wallpaper is, from the allocator (the graphics service checks it,
+    /// ADR-0023 rule 7); a frame whose floor is the picture
+    /// (`Frame::floor_picture`) reads it where it would read the wallpaper,
+    /// one copy, as the wallpaper costs. Call again when its pixels change
+    /// (another app's backdrop painted into it); `None` gives it back.
+    pub fn set_floor_picture(&mut self, at: Option<usize>) {
+        self.floor_pic = at;
+        self.floor_frost = false;
+        self.floor_gen = self.floor_gen.wrapping_add(1);
+        // What was drawn over the old picture is stale.
+        if let Some((r, _, _)) = self.floor {
+            let r = r.intersect(&SCREEN);
+            self.floor_box = Some(self.floor_box.map_or(r, |b| b.union(&r)));
+            self.drop_cached(r);
+        }
+        if at.is_none() {
+            self.floor_is_pic = false;
+        }
+    }
+
+    /// The backdrop picture just set holds a second screen right under its
+    /// first (`STRIDE16 x H` bytes on): the same picture lit by the glass
+    /// streaks (`rp_draw::frost::light`). Aero glass inside the window
+    /// reads that one, as glass over the wallpaper reads the frost, so the
+    /// streaks are in every glass panel, an app's too (the owner,
+    /// 2026-12-05: "the glass planes should be universal"). Call after
+    /// each [`Self::set_floor_picture`]; without it glass in a window
+    /// reads the backdrop as it is.
+    pub fn set_floor_frost(&mut self, on: bool) {
+        self.floor_frost = on && self.floor_pic.is_some();
+    }
+
+    /// The wallpaper changed under `c`: its background made again there,
+    /// and cached areas over it (holding the old) dropped.
+    fn wall_moved(&mut self, c: Rect) {
+        let c = c.intersect(&SCREEN);
+        if c.is_empty() {
+            return;
+        }
+        let (boxes, n) = &mut self.wall_box;
+        if *n < WALL_BOXES {
+            boxes[*n] = c;
+            *n += 1;
+        } else {
+            boxes[WALL_BOXES - 1] = boxes[WALL_BOXES - 1].union(&c);
+        }
+        self.drop_cached(c);
+    }
+
+    /// Cached areas over `c` dropped (they hold what was under them).
+    fn drop_cached(&mut self, c: Rect) {
+        let mut k = 0;
+        while k < self.cached_n {
+            if self.cached[k].1.intersect(&c).is_empty() {
+                k += 1;
             } else {
-                boxes[WALL_BOXES - 1] = boxes[WALL_BOXES - 1].union(&c);
-            }
-            // A cached area over the change holds the old wallpaper.
-            let mut k = 0;
-            while k < self.cached_n {
-                if self.cached[k].1.intersect(&c).is_empty() {
-                    k += 1;
-                } else {
-                    self.cached_n -= 1;
-                    self.cached[k] = self.cached[self.cached_n];
-                }
+                self.cached_n -= 1;
+                self.cached[k] = self.cached[self.cached_n];
             }
         }
+    }
+
+    /// Pictures drawn from memory that was rewritten (the glass's art made
+    /// again at another darkness, O3b; with no frame in flight): every
+    /// uploaded picture is dropped, so each is uploaded afresh when next
+    /// drawn (the cache is keyed by address, which a rewrite keeps), and
+    /// the whole screen is drawn again.
+    pub fn images_changed(&mut self) {
+        self.images = [None; IMAGES];
+        self.invalidate_all();
     }
 
     /// Draws the whole screen afresh on the next two frames (an area that
@@ -962,6 +1333,46 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         ok
     }
 
+    /// Copies the screen picture at `src`'s rows `y0 .. y0 + rows`, whole
+    /// width, into the RGB565 picture at `dst` whose rows lie `stride`
+    /// bytes apart, on the 2D engine, and waits: a carousel face taken as
+    /// its page is left (SPB-3d: read in place by the 3D core at a power
+    /// of two stride, which a 480-pixel screen row isn't). `false`: the
+    /// engine stalled (reset on the next frame, drawn whole).
+    pub fn copy_rows_out(
+        &mut self,
+        dst: usize,
+        stride: u32,
+        src: usize,
+        y0: u16,
+        rows: u16,
+    ) -> bool {
+        self.last.px_copy += u32::from(W) * u32::from(rows);
+        self.last.blits += 1;
+        let ok = match cmd::blit(
+            (Format::RGB565, dst, stride as i32),
+            narrow(src),
+            (0, y0),
+            (0, 0, W, rows),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            Some((w, n)) => self.e.submit(&w[..n]).is_ok(),
+            None => {
+                self.refused += 1;
+                return false;
+            }
+        };
+        let mem = &self.mem;
+        let ok = ok && self.e.finish_with(200_000, |at| mem.load(at)).is_ok();
+        if !ok {
+            self.stalls += 1;
+            self.fresh = 2;
+        }
+        ok
+    }
+
     /// The rectangles the last frame drew afresh (the whole screen for a
     /// whole frame), not those copied forward.
     #[must_use]
@@ -995,6 +1406,34 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.pics = Some(pics);
     }
 
+    /// The picture store, if set (R414: the 3D compose's rows are drawn
+    /// by the CPU renderer from the same store).
+    #[must_use]
+    pub fn pics(&self) -> Option<&'static rp_draw::pics::Pics<'static>> {
+        self.pics
+    }
+
+    /// The window backdrop picture ([`Self::set_floor_picture`]): where
+    /// it is (RGB565, the screen's layout) and its generation (another
+    /// each time it is set, new pixels or not).
+    #[must_use]
+    pub fn floor_picture(&self) -> Option<(usize, u32)> {
+        self.floor_pic.map(|at| (at, self.floor_gen))
+    }
+
+    /// The backdrop picture's copy lit by the glass streaks
+    /// ([`Self::set_floor_frost`]), where Aero glass inside the window
+    /// reads it now (the frost whole, as [`Self::frost_under`] asks):
+    /// its place. For a renderer composing part of the window another way
+    /// (the 3D core's moving list, R536) to put the same pixels under its
+    /// glass.
+    #[must_use]
+    pub fn floor_lit(&self) -> Option<usize> {
+        self.floor_pic
+            .filter(|_| self.floor_frost && self.frost_rows == H)
+            .map(|at| at + SCREEN_BYTES)
+    }
+
     /// The register window and memory (the image's own use).
     pub fn parts(&mut self) -> (&mut Engine<R>, &mut M) {
         (&mut self.e, &mut self.mem)
@@ -1011,16 +1450,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.pending = None;
         self.vsync_due = false;
         self.bg_hash = None;
-        let mut buf = [0u32; CHUNK];
-        for y in 0..4 {
-            for x0 in (0..usize::from(W)).step_by(CHUNK) {
-                for (i, p) in buf.iter_mut().enumerate() {
-                    *p = dither_at(x0 + i, y);
-                }
-                self.mem.store(self.l.dither + y * STRIDE + 4 * x0, &buf);
-            }
-        }
-        self.mem.sync();
+        self.layer_held = [None; 2];
+        self.store_dither();
         let regs = rp_drv_mbx_display::Plane {
             format: rp_drv_mbx_display::PixelFormat::Rgb565,
             width: W,
@@ -1043,6 +1474,113 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         rp_drv_mbx_display::layers::park_hidden_video(&mut self.e.regs);
     }
 
+    /// The dither pattern's rows into the 2700G's memory.
+    fn store_dither(&mut self) {
+        let mut buf = [0u32; CHUNK];
+        for y in 0..4 {
+            for x0 in (0..usize::from(W)).step_by(CHUNK) {
+                for (i, p) in buf.iter_mut().enumerate() {
+                    *p = dither_at(x0 + i, y);
+                }
+                self.mem.store(self.l.dither + y * STRIDE + 4 * x0, &buf);
+            }
+        }
+        self.mem.sync();
+    }
+
+    /// The 2700G was another's (a game held it: Game Mode, os-build.md
+    /// O4c-7): its 2D engine in any state and everything this renderer
+    /// kept in the chip's memory gone, but for the screen shown (the
+    /// caller's to put back, with the planes). The engine reset, the dither
+    /// rows stored again, and every copy and key of what that memory held
+    /// forgotten (the images, the glyph atlases, the row ring, the
+    /// background, the area cache, the kept screen, the floor, the
+    /// wallpaper's bands), so each is made again when a frame next needs
+    /// it, and the next two frames drawn whole. The wallpaper is the
+    /// caller's to store again ([`Self::wallpaper_row`], then
+    /// [`Self::wallpaper_changed`]); the counters are kept.
+    ///
+    /// **Rule 0:** Direct3D 9's lost device and EGL's lost context make
+    /// the program recreate every resource before it may draw again (an
+    /// app's whole texture set re-read). Ours keeps the pixels' sources in
+    /// RAM (the picture store, the fonts, the wallpaper's planes) and the
+    /// renderer already uploads lazily, so forgetting the keys is the whole
+    /// recovery: the next frame uploads only what it draws.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn memory_lost(&mut self) {
+        self.e.reset(self.delay_us);
+        self.store_dither();
+        self.prev_n = 0;
+        self.fresh = 2;
+        self.row = 0;
+        self.images = [None; IMAGES];
+        self.atlases = [None; ATLASES];
+        self.chunk_owner = [0; GCHUNKS];
+        self.landed = None;
+        self.drawn_n = 0;
+        self.dropping = false;
+        self.pending_dropped = false;
+        self.pending = None;
+        self.vsync_due = false;
+        self.bg_hash = None;
+        self.bg_n = 0;
+        self.glass_seen = [0; SEEN_GLASS];
+        self.glass_n = 0;
+        self.row_keys = [None; ROWS];
+        self.row_used = [0; ROWS];
+        self.epoch = self.epoch.wrapping_add(1);
+        self.wall_gen = self.wall_gen.wrapping_add(1);
+        self.frost_rows = 0;
+        self.wall_id = None;
+        self.front_whole = false;
+        self.pending_whole = false;
+        self.pending_hidden = false;
+        self.capture_damage = Rect::new(0, 0, 0, 0);
+        self.layer_held = [None; 2];
+        self.cached_n = 0;
+        self.cache_top = 0;
+        self.seen = [0; SEEN];
+        self.seen_at = 0;
+        self.bands = (0, 1, [None; BANDS]);
+        self.wall_box = ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0);
+        self.floor = None;
+        self.floor_pic = None;
+        self.floor_frost = false;
+        self.floor_is_pic = false;
+        self.floor_gen = self.floor_gen.wrapping_add(1);
+        self.floor_box = None;
+        self.kept = None;
+        self.keep_next = false;
+        self.keep_landing = false;
+        self.seed_next = false;
+    }
+
+    /// The screen shown (RGB565, [`SCREEN_BYTES`]) into `out`, a word at a
+    /// time, if it has room: kept while the chip is lent (Game Mode), so
+    /// the way back shows it at once. False, `out` untouched, if not.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn shown_words(&self, out: &mut [u32]) -> bool {
+        let Some(out) = out.get_mut(..SCREEN_BYTES / 4) else {
+            return false;
+        };
+        let at = self.l.screens[self.front];
+        for (k, w) in out.iter_mut().enumerate() {
+            *w = self.mem.load(at + 4 * k).unwrap_or(0);
+        }
+        true
+    }
+
+    /// `words` (from [`Self::shown_words`]) stored back as the screen shown.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn store_shown(&mut self, words: &[u32]) {
+        let n = words.len().min(SCREEN_BYTES / 4);
+        self.mem.store(self.l.screens[self.front], &words[..n]);
+        self.mem.sync();
+    }
+
     fn solo(scadr: u32) -> u32 {
         rp_drv_mbx_display::layers::Layer::SOLO.scadr(scadr)
     }
@@ -1060,10 +1598,155 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             }
         }
         let scadr = (1 << 31) | (self.l.screens[k] / 16) as u32;
-        self.e
-            .regs
-            .write32(rp_drv_mbx_display::reg::GSCADR, Self::solo(scadr));
+        let scadr = if core::mem::take(&mut self.depth_next) {
+            self.depth_planes(scadr)
+        } else {
+            self.depth_off();
+            Self::solo(scadr)
+        };
+        self.e.regs.write32(rp_drv_mbx_display::reg::GSCADR, scadr);
         self.front = k;
+    }
+
+    /// The planes for an opening in depth's frame, written in the blanking
+    /// its flip waits for (all of it inside one: the graphics plane's new
+    /// picture, its place over the video plane and both alphas show from
+    /// the same refresh): the leaving screen's picture on the video plane
+    /// in the bottom slot, its alpha its brightness over the black
+    /// background colour; the graphics plane in the middle slot, its alpha
+    /// the arriving screen's opacity (P9c's arrangement, proven on the X51v
+    /// 2026-10-24 with the graphics plane at alpha 0: `docs/hw/2700g.md`).
+    /// Returns the graphics plane's `GSCADR` for `scadr`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_planes(&mut self, scadr: u32) -> u32 {
+        use rp_drv_mbx_display::layers::{
+            Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg,
+        };
+        let Some(d) = self.depth else {
+            return Self::solo(scadr);
+        };
+        let q = d.at(self.us_since(d.since));
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(rp_draw::depth::alpha(q)),
+        };
+        let under = Layer {
+            slot: Slot::Bottom,
+            blend: Blend::Global(rp_draw::depth::dim(q)),
+        };
+        if d.shown {
+            self.depth_alphas(q);
+        } else {
+            // The video plane on, as the look's fade puts it on (the
+            // stream off, the overlay clock, its registers, the stream
+            // last), over black.
+            let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+            let regs = &mut self.e.regs;
+            let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+            let v = regs.read32(lreg::VSCADR);
+            regs.write32(lreg::VSCADR, v & !(1 << 31));
+            let c = regs.read32(lreg::VOVRCLK);
+            regs.write32(lreg::VOVRCLK, c | 1);
+            regs.write32(lreg::BGCOLOR, 0);
+            let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+            regs.write32(rp_drv_mbx_display::reg::GBBASE, over.bbase(g));
+            for (offset, value) in plane.registers(under, gamma) {
+                regs.write32(offset, value);
+            }
+            // The motion's clock starts as it first shows.
+            self.depth = Some(Depth {
+                shown: true,
+                since: (self.now)(),
+                ..d
+            });
+        }
+        over.scadr(scadr)
+    }
+
+    /// Both planes' alphas for `q` of the way (register writes only; the
+    /// caller is in the blanking).
+    fn depth_alphas(&mut self, q: u8) {
+        use rp_drv_mbx_display::layers::reg as lreg;
+        let regs = &mut self.e.regs;
+        let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+        regs.write32(
+            rp_drv_mbx_display::reg::GBBASE,
+            (g & 0x00FF_FFFF) | u32::from(rp_draw::depth::alpha(q)) << 24,
+        );
+        let v = regs.read32(lreg::VBBASE);
+        regs.write32(
+            lreg::VBBASE,
+            (v & 0x00FF_FFFF) | u32::from(rp_draw::depth::dim(q)) << 24,
+        );
+    }
+
+    /// The opening in depth's alphas for this refresh, between its frames
+    /// (the fade and the dimming run at every refresh; the sizes change
+    /// with its frames). The caller is in the blanking. `false`: no opening
+    /// is on the planes.
+    pub fn depth_tick(&mut self) -> bool {
+        match self.depth {
+            Some(d) if d.shown => {
+                self.depth_alphas(d.at(self.us_since(d.since)));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an opening in depth is on the planes.
+    #[must_use]
+    pub const fn depth_shown(&self) -> bool {
+        matches!(self.depth, Some(d) if d.shown)
+    }
+
+    /// Whether an opening in depth holds the planes or has a frame queued
+    /// (its frames and its landing are flipped, never copied into the
+    /// screen shown: the planes change with the flip).
+    #[must_use]
+    pub const fn depth_busy(&self) -> bool {
+        self.depth.is_some()
+    }
+
+    /// Ends an opening in depth now (something else needs the video
+    /// plane): the planes put back in the blanking; the screen is then the
+    /// near layer as last drawn until the caller's frame, drawn whole.
+    pub fn depth_end(&mut self) {
+        if self.depth.is_some() {
+            let t = (self.now)();
+            while !rp_drv_mbx_display::in_blanking(&mut self.e.regs)
+                && self.us_since(t) < FLIP_WAIT_US
+            {}
+            self.depth_off();
+            self.depth_next = false;
+        }
+    }
+
+    /// Whether the video plane is free for an opening in depth (the page
+    /// layer and the look's fade hold it otherwise): without it a
+    /// `LayerOp::Depth` frame lands at once.
+    pub fn allow_depth(&mut self, on: bool) {
+        self.depth_ok = on;
+    }
+
+    /// The planes back to the graphics plane alone (opaque, bottom slot;
+    /// the video plane off and parked), if an opening in depth had them.
+    /// The caller is in the blanking, or about to draw the screen whole.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_off(&mut self) {
+        if self.depth.take().is_some_and(|d| d.shown) {
+            let regs = &mut self.e.regs;
+            let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+            regs.write32(
+                rp_drv_mbx_display::reg::GBBASE,
+                rp_drv_mbx_display::layers::Layer::SOLO.bbase(g),
+            );
+            let s = regs.read32(rp_drv_mbx_display::reg::GSCADR);
+            regs.write32(rp_drv_mbx_display::reg::GSCADR, Self::solo(s));
+            rp_drv_mbx_display::video_hide(regs);
+        }
     }
 
     fn submit(&mut self, w: &[u32]) {
@@ -1099,6 +1782,75 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// Copies the wallpaper (RGB565) under `r` into the 32 bpp picture
     /// `dst` (the engine widens it).
     fn wallpaper(&mut self, dst: usize, r: Rect) {
+        self.under(dst, r, false);
+    }
+
+    /// The floor inside an app's window, and around it the wallpaper, or
+    /// (`frost`) the frost: [`Self::wallpaper`] and [`Self::frost_under`]
+    /// in one (the two copies cost rp-today its size budget, 2026-12-05).
+    fn under(&mut self, dst: usize, r: Rect, frost: bool) {
+        if let Some((fr, a, b)) = self.floor {
+            let inside = r.intersect(&fr);
+            if !inside.is_empty() {
+                // The window's row inside it, the wallpaper around it
+                // (above, below, left, right: disjoint).
+                match self.floor_pic.filter(|_| self.floor_is_pic) {
+                    // The backdrop picture: a copy, as the wallpaper's
+                    // (under Aero glass its lit copy, as the frost).
+                    Some(at) => {
+                        let at = if frost && self.floor_frost {
+                            at + SCREEN_BYTES
+                        } else {
+                            at
+                        };
+                        self.copy_as(wide(dst), narrow(at), inside);
+                    }
+                    None => {
+                        let key = RowKey {
+                            a,
+                            b,
+                            first: u32::from(inside.x - fr.x),
+                            span: u32::from(fr.w),
+                            w: inside.w,
+                        };
+                        self.row(dst, inside, key, false);
+                    }
+                }
+                let (top, bottom) = (inside.y, inside.y + inside.h);
+                for part in [
+                    Rect::new(r.x, r.y, r.w, top - r.y),
+                    Rect::new(r.x, bottom, r.w, r.y + r.h - bottom),
+                    Rect::new(r.x, top, inside.x - r.x, inside.h),
+                    Rect::new(
+                        inside.x + inside.w,
+                        top,
+                        r.x + r.w - (inside.x + inside.w),
+                        inside.h,
+                    ),
+                ] {
+                    if !part.is_empty() {
+                        self.around(dst, part, frost);
+                    }
+                }
+                return;
+            }
+        }
+        self.around(dst, r, frost);
+    }
+
+    /// The wallpaper, or (`frost`) the frost, copied into `r` of `dst`.
+    #[inline(never)]
+    fn around(&mut self, dst: usize, r: Rect, frost: bool) {
+        if frost {
+            let f = self.l.frost;
+            self.copy_as(wide(dst), narrow(f), r);
+        } else {
+            self.wallpaper_only(dst, r);
+        }
+    }
+
+    /// The wallpaper (its bands) copied into `r` of `dst`.
+    fn wallpaper_only(&mut self, dst: usize, r: Rect) {
         let end = r.y + r.h;
         let mut y = r.y;
         while y < end {
@@ -1192,7 +1944,33 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// longer read it (stamped before the last frame start or full wait),
     /// else everything queued finishes first.
     fn row_at(&mut self, key: RowKey) -> usize {
-        if let Some(k) = self.row_keys.iter().position(|r| *r == Some(key)) {
+        // A row of one colour serves every width up to its own: found
+        // by its colour and a width at least the one asked (keyed by its
+        // exact width, each panel width of each glass colour was a row of
+        // its own: an app's screen wrote 336 rows a frame, run
+        // today-0146). Written at the width asked, not the ring's whole
+        // 640: written whole it was fewer rows and more CPU (179 rows,
+        // 40 ms a frame against 33: run today-0147).
+        let one = key.a == key.b;
+        let key = if one {
+            RowKey {
+                first: 0,
+                span: 1,
+                ..key
+            }
+        } else {
+            key
+        };
+        let found = self.row_keys.iter().position(|r| {
+            r.is_some_and(|r| {
+                if one {
+                    r.a == key.a && r.b == key.b && r.span == 1 && r.w >= key.w
+                } else {
+                    r == key
+                }
+            })
+        });
+        if let Some(k) = found {
             self.row_used[k] = self.epoch;
             self.last.rows_reused += 1;
             return self.l.rows + k * ROW_BYTES;
@@ -1207,16 +1985,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.last.rows_written += 1;
         let at = self.l.rows + k * ROW_BYTES;
         let w = usize::from(key.w).min(ROW_BYTES / 4);
-        let mut buf = [0u32; CHUNK];
+        // One colour: no arithmetic. A gradient: stepped, no division a
+        // column (R209: a row took 140 us, a dark glass screen 120 of
+        // them a frame).
+        let mut buf = [key.a; CHUNK];
+        let mut g = rp_gfx::render::Gradient::new(key.a, key.b, key.first, key.span);
         for k0 in (0..w).step_by(CHUNK) {
             let n = CHUNK.min(w - k0);
-            for (i, p) in buf[..n].iter_mut().enumerate() {
-                *p = rp_gfx::render::gradient_at(
-                    key.a,
-                    key.b,
-                    key.first + (k0 + i) as u32,
-                    key.span,
-                );
+            if key.a != key.b {
+                g.fill(&mut buf[..n]);
             }
             self.mem.store(at + 4 * k0, &buf[..n]);
         }
@@ -1500,7 +2277,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 
     /// The slot of the pair drawn with longest ago that this frame doesn't
     /// draw with (the engine is done with the frames before: `draw` waits
-    /// for them), never `keep`.
+    /// for them), never `keep`. Built for size (ADR-0005 rule 8): it runs
+    /// only when an atlas pair must be taken back.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn oldest_atlas(&self, keep: Option<usize>) -> Option<usize> {
         let now = self.frame_no;
         self.atlases
@@ -1609,7 +2388,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 // The frame's pictures too: an upload early in the frame
                 // never evicts one it draws later.
                 Cmd::Image { img, .. } => self.mark_image(img.px.as_ptr() as usize),
-                Cmd::Pic { pic, .. } => self.mark_image((pic.key() as usize) << 2 | 1),
+                Cmd::Pic { pic, .. } | Cmd::Cover { pic, .. } | Cmd::Pic16 { pic, .. } => {
+                    self.mark_image((pic.key() as usize) << 2 | 1);
+                }
                 _ => {}
             }
         }
@@ -1646,7 +2427,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 h = fnv(h, w);
             }
             let words: [u32; 5] = match *c {
-                Cmd::Clip { .. } => continue,
+                Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => continue,
                 Cmd::Fill { r, color } => {
                     let [a, b] = rect(r);
                     [1, a, b, color, 0]
@@ -1658,6 +2439,10 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 Cmd::Outline { r, color } => {
                     let [a, b] = rect(r);
                     [3, a, b, color, 0]
+                }
+                Cmd::Tint { r, color } => {
+                    let [a, b] = rect(r);
+                    [11, a, b, color, 0]
                 }
                 Cmd::Image { x, y, img } => [
                     4,
@@ -1673,9 +2458,29 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     u32::from(pic.w) << 16 | u32::from(pic.h),
                     0,
                 ],
-                Cmd::Panel { r, art } => {
+                Cmd::Pic16 { x, y, pic } => [
+                    10,
+                    u32::from(x) << 16 | u32::from(y.cast_unsigned()),
+                    pic.key(),
+                    u32::from(pic.w) << 16 | u32::from(pic.h),
+                    0,
+                ],
+                Cmd::Cover { x, y, pic, color } => [
+                    9,
+                    u32::from(x) << 16 | u32::from(y.cast_unsigned()),
+                    pic.key(),
+                    u32::from(pic.w) << 16 | u32::from(pic.h),
+                    color,
+                ],
+                Cmd::Panel { r, art, cut } => {
                     let [a, b] = rect(r);
-                    [8, a, b, core::ptr::from_ref(art) as usize as u32, 0]
+                    [
+                        8,
+                        a,
+                        b,
+                        core::ptr::from_ref(art) as usize as u32,
+                        u32::from(cut),
+                    ]
                 }
                 Cmd::Text {
                     x,
@@ -1770,26 +2575,89 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
+    /// What an Aero panel's clear shows in `r`: the frost, but inside an
+    /// app's window its floor, as [`Self::wallpaper`] gives (R201, the
+    /// owner: apps run "full screen into their own full sized window, so no
+    /// wallpaper behind them"; the frost read straight past the floor, and
+    /// the kit of 2026-12-05 showed the wallpaper through every app).
+    fn frost_under(&mut self, dst: usize, r: Rect) {
+        self.under(dst, r, true);
+    }
+
+    /// Under an Aero panel's corner (the owner, 2026-12-05: "weird right
+    /// angles on all 4 corners ... these need to be blended in"): the body
+    /// sits on the frost, but a corner's square sat on the sharp wallpaper,
+    /// so each showed as a square of another tone. Now the frost goes under
+    /// the whole square and the sharp wallpaper back only where the corner
+    /// is wholly clear (outside its curve): the glass inside the curve
+    /// matches the body, the wallpaper outside it the screen: a copy a row
+    /// where the corner is clear (a 12 px corner: seven).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn frost_corner(&mut self, dst: usize, x: u16, y: u16, img: &rp_draw::Image, clip: Rect) {
+        let sq = Rect::new(x, y, img.w, img.h).intersect(&clip);
+        if sq.is_empty() {
+            return;
+        }
+        self.frost_under(dst, sq);
+        let w = usize::from(img.w);
+        for (ry, row) in img.px.chunks_exact(w.max(1)).enumerate() {
+            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(w);
+            let last = row.iter().rposition(|&p| p >> 24 != 0).map_or(w, |k| k + 1);
+            for (x0, n) in [(0, lead), (last, w - last)] {
+                let t = Rect::new(x + x0 as u16, y + ry as u16, n as u16, 1).intersect(&clip);
+                if n > 0 && !t.is_empty() {
+                    self.wallpaper(dst, t);
+                }
+            }
+        }
+    }
+
+    /// The backdrop under `t` of a see-through fill or gradient `c` (its
+    /// whole rectangle `r`): the wallpaper or the window's floor, as
+    /// always; but on an Aero panel's glass inside a window whose backdrop
+    /// has its lit copy, that copy, as the glass under it reads
+    /// (`rp_draw::on_glass`, R538).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn see_through(&mut self, frame: &Frame, c: &Cmd, r: Rect, t: Rect, dst: usize) {
+        let lit = self.floor_lit().is_some()
+            && self.floor.is_some_and(|(fr, _, _)| fr.intersect(&t) == t)
+            && rp_draw::on_glass(frame, c, r);
+        self.under(dst, t, lit);
+    }
+
     // Out of line: called from two places in `draw` (under a panel and
     // not), one copy (inlined twice it grew rp-scene ~5 KB).
     #[inline(never)]
     fn command(&mut self, frame: &Frame, c: &Cmd, clip: Rect, dst: usize) {
         match *c {
-            Cmd::Clip { .. } => {}
+            // (A frame's layers are the frame's, `draw`.)
+            Cmd::Clip { .. } | Cmd::Moving { .. } | Cmd::Layers { .. } => {}
             // Its fills and images (ADR-0023 rule 3): the wallpaper copied
             // once under its body (the clears), then its rows and rim only
             // blended over it, not each a copy and a blend (R176); the
             // corners as images.
-            Cmd::Panel { r, art } => {
-                rp_draw::panel_cmds(r, art, |p| match p {
+            Cmd::Panel { r, art, cut } => {
+                rp_draw::panel_cmds(r, art, cut, |p| match p {
                     Cmd::Fill { r: f, color } => {
                         let t = f.intersect(&clip);
                         if t.is_empty() {
                         } else if color == rp_draw::CLEAR {
-                            self.wallpaper(dst, t);
+                            if art.frost && self.frost_rows == H {
+                                // Aero glass: the wallpaper blurred under it
+                                // (SPB-7b), one copy as the wallpaper's.
+                                self.frost_under(dst, t);
+                            } else {
+                                self.wallpaper(dst, t);
+                            }
                         } else {
                             self.over(dst, t, color);
                         }
+                    }
+                    Cmd::Image { x, y, img } if art.frost && self.frost_rows == H => {
+                        self.frost_corner(dst, x, y, img, clip);
+                        self.command(frame, &p, clip, dst);
                     }
                     p => self.command(frame, &p, clip, dst),
                 });
@@ -1800,7 +2668,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     return;
                 }
                 if color >> 24 != 255 {
-                    self.wallpaper(dst, t);
+                    self.see_through(frame, c, r, t, dst);
                 }
                 self.over(dst, t, color);
             }
@@ -1813,7 +2681,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 // Alpha runs linearly from one end's to the other's.
                 let opaque = left >> 24 == 255 && right >> 24 == 255;
                 if !opaque {
-                    self.wallpaper(dst, t);
+                    self.see_through(frame, c, r, t, dst);
                 }
                 let key = if left == right {
                     RowKey {
@@ -1834,6 +2702,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 };
                 self.row(dst, t, key, !opaque);
             }
+            Cmd::Tint { r, color } => self.over(dst, r.intersect(&clip), color),
             Cmd::Outline { r, color } => {
                 if r.is_empty() {
                     return;
@@ -1864,6 +2733,64 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 };
                 match self.pic(pic) {
                     Ok(at) => self.blend_from(dst, to, (at, usize::from(pic.w) * 4), sx, sy),
+                    Err(why) => self.last.pics_missed.note(pic, why),
+                }
+            }
+            // An opaque 16-bit picture: its words uploaded as they are and
+            // copied in as RGB565 (the engine widens each channel on the
+            // way into the work picture, as it does the wallpaper's).
+            Cmd::Pic16 { x, y, pic } => {
+                let Some((to, sx, sy)) = place(pic.w * 2, pic.h, i32::from(x), i32::from(y), clip)
+                else {
+                    return;
+                };
+                match self.pic(pic) {
+                    Ok(at) => {
+                        self.last.px_copy += u32::from(to.w) * u32::from(to.h);
+                        self.last.blits += 1;
+                        if let Some((w, n)) = cmd::blit(
+                            wide(dst),
+                            (Format::RGB565, at, i32::from(pic.w) * 4),
+                            (sx, sy),
+                            Self::coords(to),
+                            ROP_SRCCOPY,
+                            0,
+                            0,
+                        ) {
+                            self.submit(&w[..n]);
+                        } else {
+                            self.refused += 1;
+                        }
+                    }
+                    Err(why) => self.last.pics_missed.note(pic, why),
+                }
+            }
+            // Ink: the picture's words are 4 bpp coverage, uploaded as
+            // they are and blended through the colour (the engine's own
+            // coverage source: an eighth of a 32-bit picture's bytes).
+            Cmd::Cover { x, y, pic, color } => {
+                let Some((to, sx, sy)) = place(pic.w * 8, pic.h, i32::from(x), i32::from(y), clip)
+                else {
+                    return;
+                };
+                match self.pic(pic) {
+                    Ok(at) => {
+                        self.last.px_blend += u32::from(to.w) * u32::from(to.h);
+                        self.last.blits += 1;
+                        if let Some((w, n)) = cmd::blit(
+                            (Format::BPP32, dst, STRIDE as i32),
+                            (Format::COVERAGE4, at, i32::from(pic.w) * 4),
+                            (sx, sy),
+                            Self::coords(to),
+                            ROP_SRCCOPY,
+                            OP_BLEND,
+                            color & 0x00FF_FFFF,
+                        ) {
+                            self.submit(&w[..n]);
+                        } else {
+                            self.refused += 1;
+                        }
+                    }
                     Err(why) => self.last.pics_missed.note(pic, why),
                 }
             }
@@ -1906,6 +2833,285 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 }
 
+/// An opening in depth on the planes ([`Mbx2dRenderer::depth_layers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Depth {
+    /// Closing: layer B rises under layer A leaving.
+    back: bool,
+    /// The planes show it (its first frame flipped); its clock runs.
+    shown: bool,
+    /// When it first showed (the renderer's ticks).
+    since: u32,
+    /// The size step the video plane's picture holds
+    /// ([`rp_draw::depth::steps`]), and each screen picture's.
+    far: Option<u8>,
+    near: [Option<u8>; 2],
+}
+
+impl Depth {
+    /// How far it is `us` after it first showed, as [`rp_draw::depth`]
+    /// counts an opening (255 the arriving screen whole): a closing runs
+    /// the same numbers backwards.
+    fn at(&self, us: u32) -> u8 {
+        let p = if self.shown {
+            rp_draw::depth::progress(us)
+        } else {
+            0
+        };
+        if self.back { 255 - p } else { p }
+    }
+}
+
+impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
+    /// An opening in depth's frame (`LayerOp::Depth`, [`rp_draw::depth`]):
+    /// the far screen (layer A; closing, B) at its size step into the
+    /// video plane's picture (the work picture's second half, free while
+    /// nothing is composed: layer A is its first), black round it; the
+    /// near screen's middle (B; closing, A) scaled over the whole of the
+    /// picture drawn into. Each only when its step changed: a frame
+    /// between steps queues nothing, and its flip is the planes' alphas
+    /// alone. Both copies 16-bit by the engine's scale word (nearest
+    /// pixel, B9). The motion's place is the renderer's clock's, started
+    /// when its first frame shows, a frame ahead for what is drawn now.
+    #[inline(never)]
+    fn depth_layers(&mut self, back_way: bool, t0: u32) -> Drawn {
+        let (a, b) = (self.l.work, self.l.cache.0);
+        let d = match self.depth {
+            Some(d) if d.back == back_way => d,
+            _ => {
+                // (A change of direction mid-way starts from the ends: the
+                // shell lands or redraws on any input; it never turns.)
+                self.depth_off();
+                Depth {
+                    back: back_way,
+                    shown: false,
+                    since: 0,
+                    far: None,
+                    near: [None; 2],
+                }
+            }
+        };
+        let q = d.at(self.us_since(d.since).saturating_add(16_000));
+        let (far, near) = if back_way { (b, a) } else { (a, b) };
+        let held = self.l.work + SCREEN_BYTES;
+        let mut d = d;
+        let ((sunk, fs), (crop, ns)) = (rp_draw::depth::sunk(q), rp_draw::depth::near(q));
+        // The near screen is drawn into the other picture and flipped to
+        // only when its own step changes: a frame that moves the far
+        // screen alone keeps the picture shown (one scaled copy a frame,
+        // and each near size copied once, not once a picture).
+        let back = if d.shown && d.near[self.front] == Some(ns as u8) {
+            self.front
+        } else {
+            1 - self.front
+        };
+        let dst = self.l.screens[back];
+        if d.far != Some(fs as u8) {
+            d.far = Some(fs as u8);
+            // Black round it (its old size, or nothing known, is under):
+            // the border alone, a twentieth of the picture at its
+            // smallest, by the fill proven on the X51v, a 32-bit one. The
+            // picture's bytes are 320 rows of the work picture's layout,
+            // each two of its own: a 32-bit column under 240 is two
+            // pixels of the even row, one from 240 on of the odd one.
+            // Edges go out to even rows and pixels: the copy after them
+            // draws over what they take of its room. Zero is black in
+            // either format.
+            if sunk != SCREEN {
+                let (top, foot) = (sunk.y.div_ceil(2), sunk.bottom() / 2);
+                let (left, right) = (sunk.x.div_ceil(2), sunk.right() / 2);
+                for (x0, y0, x1, y1) in [
+                    (0, 0, W, top),
+                    (0, foot, W, H / 2),
+                    (0, top, left, foot),
+                    (W / 2, top, W / 2 + left, foot),
+                    (right, top, W / 2, foot),
+                    (W / 2 + right, top, W, foot),
+                ] {
+                    self.last.px_copy += u32::from(x1 - x0) * u32::from(y1 - y0);
+                    self.last.blits += 1;
+                    match cmd::fill(Format::BPP32, held, STRIDE, (x0, y0, x1, y1), 0) {
+                        Some(w) => self.submit(&w),
+                        None => self.refused += 1,
+                    }
+                }
+            }
+            self.scaled(narrow(held), narrow(far), SCREEN, sunk, fs);
+        }
+        if d.near[back] != Some(ns as u8) {
+            d.near[back] = Some(ns as u8);
+            self.scaled(narrow(dst), narrow(near), crop, SCREEN, ns);
+        }
+        self.depth = Some(d);
+        self.depth_next = true;
+        self.layer_held = [None; 2];
+        let n = self.e.next_fence();
+        let fence = cmd::fence(self.l.fence, n);
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        self.pending = Some((back, n, (self.now)()));
+        self.pending_whole = false;
+        self.pending_dropped = self.dropping;
+        // Left before it lands: the screens drawn whole.
+        self.fresh = 3;
+        self.cached_n = 0;
+        self.prev_n = 0;
+        self.drawn[0] = SCREEN;
+        self.drawn_n = 1;
+        self.last.queue_us = self.us_since(t0);
+        Drawn {
+            cmds: 1,
+            pixels: u64::from(W) * u64::from(H),
+        }
+    }
+
+    /// `from` of `src` copied into `to` of `dst` by the scale word `s`
+    /// (32: as it is, no scale word).
+    fn scaled(
+        &mut self,
+        dst: (Format, usize, i32),
+        src: (Format, usize, i32),
+        from: Rect,
+        to: Rect,
+        s: u32,
+    ) {
+        let px = u32::from(to.w) * u32::from(to.h);
+        if s != 32 {
+            self.submit(&[cmd::scale(s, s)]);
+            // (At half a copy's speed a pixel: B9.)
+            self.last.px_copy += px;
+        }
+        self.last.px_copy += px;
+        self.last.blits += 1;
+        match cmd::blit(
+            dst,
+            src,
+            (from.x, from.y),
+            Self::coords(to),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            Some((w, n)) => self.submit(&w[..n]),
+            None => self.refused += 1,
+        }
+        if s != 32 {
+            self.submit(&[cmd::SCALE_1_TO_1]);
+        }
+    }
+
+    /// A zoom's frame (`LayerOp::Show`): one layer copied whole into the
+    /// picture drawn into, the other's `from` scaled into `card` by the
+    /// engine's scale word (nearest pixel, `s = 32 x source / destination`
+    /// each way: rp-mbx-blend B9 on the X51v), both 16-bit to 16-bit (no
+    /// work picture, dither or conversion: a full-screen copy 5.0 ms, the
+    /// scaled one at half that speed a pixel, B9). A card the size of its
+    /// `from` is a plain copy, no scale word (an app's window opening,
+    /// R395: the scaler's half speed bought nothing at 1:1), and the
+    /// `band` is copied in place beside it. The whole layer is copied only
+    /// when the picture drawn into doesn't hold it already round a card
+    /// and band this frame's cover (`layer_held`): a window that only
+    /// grows costs its window, one copy, from its second frame on. With no
+    /// card (`LayerOp::Land`): layer B whole, the captured frame now the
+    /// screen's, so drawing goes on from it (the other picture brought
+    /// forward whole next frame, one copy) with nothing drawn again; a zoom
+    /// left before it lands has the screens drawn whole.
+    #[inline(never)]
+    fn show_layers(&mut self, card: Option<(Rect, Rect, bool, Rect)>, t0: u32) -> Drawn {
+        let (a, b) = (self.l.work, self.l.cache.0);
+        let a_whole = matches!(card, Some((_, _, true, _)));
+        let (whole, inner) = if a_whole { (a, b) } else { (b, a) };
+        let back = 1 - self.front;
+        let dst = self.l.screens[back];
+        let held = self.layer_held[back].take();
+        // The card on screen, once (its `from` only for the scale).
+        let (card_on, from, band_on) = card.map_or(
+            (Rect::default(), Rect::default(), Rect::default()),
+            |(c, f, _, band)| {
+                (
+                    c.intersect(&SCREEN),
+                    f.intersect(&SCREEN),
+                    band.intersect(&SCREEN),
+                )
+            },
+        );
+        // Out of line: inlined, these rectangle checks doubled the
+        // function (R395).
+        #[inline(never)]
+        fn holds(outer: Rect, inner: Rect) -> bool {
+            inner.is_empty()
+                || inner.x >= outer.x
+                    && inner.y >= outer.y
+                    && inner.right() <= outer.right()
+                    && inner.bottom() <= outer.bottom()
+        }
+        let covered = card.is_some()
+            && held.is_some_and(|(held_a, c, band)| {
+                held_a == a_whole && holds(card_on, c) && holds(band_on, band)
+            });
+        if !covered {
+            self.copy_as(narrow(dst), narrow(whole), SCREEN);
+        }
+        if !card_on.is_empty() && !from.is_empty() {
+            let plain = (from.w, from.h) == (card_on.w, card_on.h);
+            if !plain {
+                let s = |src: u16, to: u16| (u32::from(src) * 32 / u32::from(to)).clamp(1, 0x3FF);
+                self.submit(&[cmd::scale(s(from.w, card_on.w), s(from.h, card_on.h))]);
+                // (At half a copy's speed a pixel: B9.)
+                self.last.px_copy += u32::from(card_on.w) * u32::from(card_on.h);
+            }
+            self.last.px_copy += u32::from(card_on.w) * u32::from(card_on.h);
+            self.last.blits += 1;
+            match cmd::blit(
+                narrow(dst),
+                narrow(inner),
+                (from.x, from.y),
+                Self::coords(card_on),
+                ROP_SRCCOPY,
+                0,
+                0,
+            ) {
+                Some((w, n)) => self.submit(&w[..n]),
+                None => self.refused += 1,
+            }
+            if !plain {
+                self.submit(&[cmd::SCALE_1_TO_1]);
+            }
+        }
+        if !band_on.is_empty() {
+            self.copy_as(narrow(dst), narrow(inner), band_on);
+        }
+        let n = self.e.next_fence();
+        let fence = cmd::fence(self.l.fence, n);
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        self.pending = Some((back, n, (self.now)()));
+        let landing = card.is_none();
+        // What the picture holds once this lands (nothing after a frame
+        // cut short; a landing's frame forgot both already, in `draw`).
+        self.layer_held[back] = card
+            .filter(|_| !self.dropping)
+            .map(|_| (a_whole, card_on, band_on));
+        self.pending_whole = landing;
+        self.pending_dropped = self.dropping;
+        // Landed: the front picture is the captured frame, whole; the other
+        // comes forward next frame (the landing takes one off). Still
+        // moving: drawn whole if the zoom is left now.
+        self.fresh = if landing { 2 } else { 3 };
+        self.cached_n = 0;
+        self.prev_n = 0;
+        self.drawn[0] = SCREEN;
+        self.drawn_n = 1;
+        self.last.queue_us = self.us_since(t0);
+        Drawn {
+            cmds: 1,
+            pixels: u64::from(W) * u64::from(H),
+        }
+    }
+}
+
 impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
     // Out of line: one copy, not one per call site (16 KB inlined into
     // rp-today's main loop, 2026-10-14).
@@ -1932,6 +3138,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                 }
                 self.fresh = 2;
                 self.bg_hash = None;
+                self.layer_held = [None; 2];
                 self.e.reset(self.delay_us);
                 break;
             }
@@ -1940,26 +3147,72 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         self.last.wait_us = self.us_since(t0);
         let t0 = (self.now)();
         let stalls0 = self.stalls;
+        // The frame's floor (an app's own window, R201), before anything
+        // reads the wallpaper.
+        self.set_floor(frame.floor(), frame.floor_picture());
+        // A zoom's layers (`Cmd::Layers`, the owner's pick D of 2026-11-23):
+        // a shown frame is two copies and nothing else; a captured one is
+        // drawn whole into layer B, the screen untouched.
+        let op = frame.cmds().find_map(|c| match *c {
+            Cmd::Layers { op } => Some(op),
+            _ => None,
+        });
+        if let Some(LayerOp::Show {
+            card,
+            from,
+            arriving_in_card,
+            band,
+        }) = op
+        {
+            let band = LayerOp::band_rect(band, W);
+            return self.show_layers(Some((card, from, arriving_in_card, band)), t0);
+        }
+        if let Some(LayerOp::Depth { back, .. }) = op
+            && self.depth_ok
+        {
+            return self.depth_layers(back, t0);
+        }
+        // Any other frame ends an opening in depth: a landing at its flip
+        // (the planes and the picture change in one blanking), anything
+        // else now, before it draws (the screen is then drawn whole).
+        if op != Some(LayerOp::Land) {
+            self.depth_end();
+        }
+        // Any other frame draws over the layers' rooms, or into a screen:
+        // what a show left in the screens is no longer known.
+        self.layer_held = [None; 2];
+        if matches!(op, Some(LayerOp::Land | LayerOp::Depth { .. })) {
+            // (A depth frame with the video plane taken lands at once.)
+            return self.show_layers(None, t0);
+        }
+        let part = match op {
+            Some(LayerOp::Capture { part, of }) => Some((part, of.max(1))),
+            _ => None,
+        };
+        let capture = part.is_some();
         // Which commands go in the background, and has it changed?
         // The previous frame has landed: no row of the ring is read now.
         self.epoch = self.epoch.wrapping_add(1);
         let mut cmds = 0;
+        let mut seen = [0u32; SEEN_GLASS];
+        let mut ns = 0;
         for (i, (c, clip)) in frame.cmds_clipped().take(MAX_CMDS).enumerate() {
             cmds = i + 1;
             let b = c.bounds(frame).intersect(&clip);
             self.bounds[i] = b;
             let glass = matches!(
                 c,
-                Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Outline { .. }
+                Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Outline { .. } | Cmd::Tint { .. }
             );
             let covers_earlier =
                 (0..i).any(|j| !self.hoist[j] && !self.bounds[j].intersect(&b).is_empty());
-            self.hoist[i] = glass && !covers_earlier && !b.is_empty();
-            if self.hoist[i] {
+            self.hoist[i] = false;
+            if glass && !b.is_empty() {
                 let (kind, a, b2, r) = match *c {
                     Cmd::Fill { color, r } => (1, color, 0, r),
                     Cmd::HGradient { left, right, r } => (2, left, right, r),
                     Cmd::Outline { color, r } => (3, color, 0, r),
+                    Cmd::Tint { color, r } => (4, color, 0, r),
                     _ => (0, 0, 0, b),
                 };
                 let mut key = fnv(0x811C_9DC5u32, self.wall_gen);
@@ -1974,15 +3227,31 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                 ] {
                     key = fnv(key, w);
                 }
-                // Order matters only where hoisted glass overlaps.
-                for j in 0..i {
-                    if self.hoist[j] && !self.bounds[j].intersect(&b).is_empty() {
-                        key = fnv(key, self.keys[j]);
+                // Seen in place last frame, by its own key (any glass,
+                // under other glass or not: a stack settles in one frame).
+                let stays = if ns < SEEN_GLASS {
+                    seen[ns] = key;
+                    ns += 1;
+                    self.glass_seen[..self.glass_n].contains(&key)
+                } else {
+                    true
+                };
+                if !covers_earlier {
+                    // Order matters only where hoisted glass overlaps.
+                    for j in 0..i {
+                        if self.hoist[j] && !self.bounds[j].intersect(&b).is_empty() {
+                            key = fnv(key, self.keys[j]);
+                        }
                     }
+                    self.keys[i] = key;
+                    // Hoisted once seen in place twice, or already held.
+                    self.hoist[i] =
+                        stays || self.bg_keys[..self.bg_n].iter().any(|&(k, _)| k == key);
                 }
-                self.keys[i] = key;
             }
         }
+        self.glass_seen = seen;
+        self.glass_n = ns;
         let mut state = [0u32; 6];
         state[0] = cmd::SCALE_1_TO_1;
         state[1..4].copy_from_slice(&cmd::key(0, 0));
@@ -1999,10 +3268,19 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         let (boxes, nb) =
             core::mem::replace(&mut self.wall_box, ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0));
         let wall_box = &boxes[..if whole { 0 } else { nb }];
+        let floor_box = self.floor_box.take().filter(|_| !whole);
+        // A frame that draws nothing leaves the background as it is
+        // (R414: the frame a dragging pen paused on rebuilt 193k pixels
+        // under glass that then moved on).
+        let idle = !capture
+            && self.fresh == 0
+            && frame.dirty().is_empty()
+            && wall_box.is_empty()
+            && floor_box.is_none();
         if whole {
             redo[0] = SCREEN;
             nr = 1;
-        } else {
+        } else if !idle {
             let mut add = |r: Rect| {
                 let mut r = r.intersect(&SCREEN);
                 let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
@@ -2029,7 +3307,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     redo[best] = redo[best].union(&r);
                 }
             };
-            for &b in wall_box {
+            for &b in wall_box.iter().chain(floor_box.iter()) {
                 add(b);
             }
             for &(k, r) in &self.bg_keys[..self.bg_n] {
@@ -2088,17 +3366,51 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // the list differs from the kept screen's) is drawn. Asked for but
         // unusable now, or the pictures' contents unknown (a reset, a new
         // wallpaper): drawn whole, as the caller's damage assumed the base.
+        // (A captured frame too: an app closing in depth captures Today,
+        // and Today's kept picture is its base in layer B, whatever the
+        // screens hold: one copy, not Today drawn again.)
         let asked = core::mem::take(&mut self.seed_next);
-        let seeded = asked && self.kept_ok() && self.fresh <= 1;
+        let seeded = asked && self.kept_ok() && (self.fresh <= 1 || capture);
         if asked && !seeded {
             self.fresh = 2;
         }
         self.last.seeded = seeded;
         let mut rects = [Rect::default(); MAX_DIRTY];
         let mut n = 0;
-        let mut forward = [Rect::default(); MAX_DIRTY];
+        let mut forward = [Rect::default(); FORWARD];
         let mut nf = 0;
-        if !seeded && (self.fresh > 1 || (self.fresh == 1 && !self.front_whole)) {
+        // A captured frame starts from the screen shown (copied into layer
+        // B below) and draws only where its list differs from it (the
+        // shell's difference), as a seeded frame starts from the kept
+        // picture; whole while the screens' contents are unknown.
+        let unknown = self.fresh > 1 || (self.fresh == 1 && !self.front_whole);
+        let capture_seeded = capture && (!unknown || seeded);
+        if let Some(part) = part {
+            // Part 0's damage (the whole screen while the screens' contents
+            // are unknown) kept for the parts after; each part its own band
+            // of rows of it.
+            let (part, of) = part;
+            if part == 0 {
+                self.capture_damage = if capture_seeded {
+                    frame
+                        .dirty()
+                        .iter()
+                        .map(|r| r.intersect(&SCREEN))
+                        .filter(|r| !r.is_empty())
+                        .reduce(|a, b| a.union(&b))
+                        .unwrap_or_default()
+                } else {
+                    SCREEN
+                };
+            }
+            let row = |k: u8| (u32::from(H) * u32::from(k.min(of)) / u32::from(of)) as u16;
+            let band = Rect::new(0, row(part), W, row(part + 1) - row(part));
+            let r = self.capture_damage.intersect(&band);
+            if !r.is_empty() {
+                rects[0] = r;
+                n = 1;
+            }
+        } else if !seeded && unknown {
             rects[0] = SCREEN;
             n = 1;
         } else {
@@ -2118,14 +3430,34 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // (Nothing more to bring forward when it's all coming, or the
             // kept picture is the base.)
             let prev = if nf == 0 && !seeded { self.prev_n } else { 0 };
-            for r in &self.prev[..prev] {
+            // (Not what this frame draws anyway: only the pieces its
+            // damage leaves, one rectangle or several together. R414: a
+            // list dragged redrew its window and first copied last frame's
+            // pieces of it forward, 220k pixels copied for nothing every
+            // frame; then, its damage a few rectangles that missed a
+            // 20 x 130 corner of last frame's 444 x 448, all 199k of it.)
+            for (k, r) in self.prev[..prev].iter().enumerate() {
                 let r = r.intersect(&SCREEN);
-                if !r.is_empty() && !rects[..n].iter().any(|d| d.intersect(&r) == r) {
-                    forward[nf] = r;
-                    nf += 1;
+                if r.is_empty() {
+                    continue;
+                }
+                // Room kept for the rest whole (each at most one).
+                let room = FORWARD - nf - (prev - 1 - k);
+                match Pieces::one(r).less(&rects[..n]) {
+                    Some(left) if left.n <= room => {
+                        forward[nf..nf + left.n].copy_from_slice(left.all());
+                        nf += left.n;
+                    }
+                    _ => {
+                        forward[nf] = r;
+                        nf += 1;
+                    }
                 }
             }
         }
+        // (A captured frame changes no screen: what the last one changed
+        // still comes forward.)
+        let prev_n = self.prev_n;
         self.prev_n = frame.dirty().len().min(MAX_DIRTY);
         self.prev[..self.prev_n].copy_from_slice(&frame.dirty()[..self.prev_n]);
         // The band switch's area, brought forward into the other picture
@@ -2146,18 +3478,28 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.drawn_n = n;
             self.drawn[..n].copy_from_slice(&rects[..n]);
         }
-        if n == 0 && nf == 0 && !seeded {
+        if n == 0 && nf == 0 && !seeded && !capture {
             // (A keep waits for a frame that draws: the screen is as shown.)
             return drawn;
         }
         let back = 1 - self.front;
-        let dst = self.l.screens[back];
+        // A captured frame goes into layer B (the area cache's room: its
+        // areas are dropped after), never a screen.
+        let dst = if capture {
+            self.l.cache.0
+        } else {
+            self.l.screens[back]
+        };
         let shown = self.l.screens[self.front];
         let work = self.l.work;
         // The screen shown into the kept picture, ahead of everything this
         // frame draws (it reads the picture on screen, which this frame
-        // doesn't write).
-        if core::mem::take(&mut self.keep_next) {
+        // doesn't write). A captured frame too: an app opening out of Today
+        // on the layers (R395) leaves Today on the screen until it lands, so
+        // the first frame after leaving is a capture, and Today is what is
+        // kept, by its middle part (the screen shown is the same in every
+        // part; the first draws the most and the last copies layer A).
+        if part.is_none_or(|(k, of)| k == of / 2) && core::mem::take(&mut self.keep_next) {
             if self.bands.2.iter().all(Option::is_none) {
                 self.copy_as(narrow(self.l.kept), narrow(shown), SCREEN);
                 self.kept = Some((self.wall_gen, self.wall_id, false));
@@ -2171,6 +3513,13 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.copy_as(narrow(dst), narrow(self.l.kept), SCREEN);
             drawn.pixels += u64::from(W) * u64::from(H);
         }
+        // The screen shown under the capture, where its damage won't draw
+        // (none of it when the whole screen is damaged: an app opening out
+        // of Today, R395, where the copy was 9.6 ms for nothing).
+        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN && !seeded {
+            self.copy_as(narrow(dst), narrow(shown), SCREEN);
+            drawn.pixels += u64::from(W) * u64::from(H);
+        }
         // First: drawing over these afterwards is still right.
         for &r in &forward[..nf] {
             self.copy_as(narrow(dst), narrow(shown), r);
@@ -2180,7 +3529,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             drawn.pixels += u64::from(clip.w) * u64::from(clip.h);
             // An area drawn before, unchanged (the same background and
             // commands): one copy from the cache.
-            let key = (u32::from(clip.w) * u32::from(clip.h) >= CACHE_MIN_PX)
+            let key = (!capture && u32::from(clip.w) * u32::from(clip.h) >= CACHE_MIN_PX)
                 .then(|| self.area_key(frame, cmds, clip));
             if let Some(key) = key
                 && let Some(&(_, _, at)) = self.cached[..self.cached_n]
@@ -2196,14 +3545,13 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // Under a panel's body nothing before it shows: the background
             // and the commands before it go only where it leaves them.
             let bg = self.l.background;
-            let under = under_panel(frame, cmds, clip);
-            match &under {
-                Some((_, pieces)) => {
-                    for &q in pieces.all() {
-                        self.copy(work, bg, q);
-                    }
-                }
-                None => self.copy(work, bg, clip),
+            let mut covers = Covers {
+                r: [(0, Rect::default()); COVERS],
+                n: 0,
+            };
+            let (under, every) = under_panel(frame, cmds, clip, &self.hoist[..cmds], &mut covers);
+            for &q in every.all() {
+                self.copy(work, bg, q);
             }
             for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
                 if self.hoist[i] || self.bounds[i].intersect(&clip).is_empty() {
@@ -2215,11 +3563,18 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     Some((p, pieces)) if i < *p => pieces.all(),
                     _ => &whole[..],
                 };
+                // What a later fill or clear writes over is never seen.
+                let later = covers.after(i);
                 let mut any = false;
                 for q in parts {
                     let t = own.intersect(q);
-                    if !self.bounds[i].intersect(&t).is_empty() {
-                        self.command(frame, c, t, work);
+                    let seen = self.bounds[i].intersect(&t);
+                    if seen.is_empty() {
+                        continue;
+                    }
+                    let left = left_of(c, t, seen, later);
+                    for &u in left.as_ref().map_or(&[t][..], Pieces::all) {
+                        self.command(frame, c, u, work);
                         any = true;
                     }
                 }
@@ -2236,6 +3591,16 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             if let Some(key) = key {
                 self.keep(dst, clip, key);
             }
+        }
+        if part.is_some_and(|(k, of)| k + 1 >= of) {
+            // The screen as shown into layer A (the work picture's room,
+            // free between frames: nothing composes until the zoom ends),
+            // behind the frame in the engine's queue. The screens are as
+            // they were: their bookkeeping holds.
+            self.copy_as(narrow(work), narrow(shown), SCREEN);
+            self.cached_n = 0;
+            // The screen shown is layer A, card and band none.
+            self.layer_held[self.front] = Some((true, Rect::default(), Rect::default()));
         }
         self.last.rects = n as u32;
         self.last.forward = nf as u32;
@@ -2259,7 +3624,12 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         }
         self.pending = Some((back, n, (self.now)()));
         self.pending_whole = self.stalls == stalls0 && !self.dropping;
-        if seeded {
+        if capture {
+            // Layer B took the area cache's room (its areas dropped above).
+            self.pending_hidden = true;
+            self.prev_n = prev_n;
+        }
+        if seeded && !capture {
             // The other picture differs from this one everywhere: the next
             // frame brings the whole screen forward (as after a whole one).
             self.fresh = self.fresh.max(2);
@@ -2288,6 +3658,10 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             let whole = self.pending_whole && !self.pending_dropped;
             self.kept = self.kept.filter(|_| whole).map(|(g, id, _)| (g, id, true));
         }
+        if core::mem::take(&mut self.pending_hidden) {
+            // Drawn into layer B: the screen stays as it is.
+            return true;
+        }
         if self.pending_dropped {
             // Missing commands: never shown. The picture on screen stays,
             // and the next two frames are drawn whole (`drop_frame`).
@@ -2305,5 +3679,43 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
     }
 }
 
+/// Rectangles a frame copies forward at most: its own last damage's
+/// leftovers, a few pieces each.
+const FORWARD: usize = 3 * MAX_DIRTY;
+
+/// Whether `r` lies wholly inside the union of `by`.
+#[cfg(test)]
+fn covered(r: Rect, by: &[Rect]) -> bool {
+    Pieces::one(r).less(by).is_some_and(|p| p.n == 0)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod covered_tests {
+    use super::{Rect, covered};
+
+    #[test]
+    fn a_rectangle_is_covered_by_pieces_that_tile_it_and_not_by_a_gap() {
+        let r = Rect::new(10, 10, 100, 100);
+        assert!(covered(
+            r,
+            &[Rect::new(0, 0, 200, 60), Rect::new(0, 60, 200, 60)]
+        ));
+        assert!(!covered(
+            r,
+            &[Rect::new(0, 0, 200, 60), Rect::new(0, 61, 200, 60)]
+        ));
+        assert!(covered(r, &[Rect::new(10, 10, 100, 100)]));
+        assert!(!covered(r, &[]));
+        assert!(covered(
+            r,
+            &[
+                Rect::new(10, 10, 50, 100),
+                Rect::new(60, 10, 50, 50),
+                Rect::new(60, 60, 50, 50)
+            ]
+        ));
+    }
+}

@@ -36,7 +36,7 @@ use rp_hal_pxa27x::diag::{cs4_vlio, vlio_clocks};
 pub const MARKER: &str = "RETROPANE-CPLDBUS-DONE";
 
 /// `MSC2` as Windows Mobile leaves it (probe 2026-10-11): CS4 `0x7FFC`.
-// inherited: R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
+// inherited: iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
 pub const WM_MSC2: u32 = 0x7FF4_7FFC;
 
 /// The CPLD offsets read at every step: the status inputs that read non-zero
@@ -244,6 +244,14 @@ mod image {
                 ": nothing to do"
             }
         ));
+        // R461: what the owner will be asked for, and when, from the
+        // first screen.
+        if WRITES {
+            screen.say(format_args!(
+                "YOUR PART: nothing during the reads (a few seconds). Then the screen goes dark 1 s once per step, 6 s apart (up to {} blinks): note which steps blink.",
+                MAX_STEPS + 1
+            ));
+        }
         let Some(mut cpld) = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0) else {
             rp_image::crash(format_args!("no CPLD"))
         };
@@ -342,6 +350,11 @@ mod image {
         );
 
         if WRITES {
+            screen.say(format_args!(
+                "READS DONE. YOUR PART NOW: {} blinks, about {} s in all",
+                n_clean,
+                n_clean * 6
+            ));
             blinks(&mut screen, &mut cpld, &clean[..n_clean], n + 1, steps);
         }
         restore();

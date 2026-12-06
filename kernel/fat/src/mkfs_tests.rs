@@ -253,6 +253,27 @@ fn the_layout_is_aligned_to_the_erase_unit() {
     }
 }
 
+/// C84: the card's own allocation unit is the alignment, raised to a
+/// cluster when smaller (a 16 KiB AU under 32 KiB clusters), and larger
+/// ones (an SDXC's 16 MiB) kept as the card gives them.
+#[test]
+fn the_cards_own_allocation_unit_is_the_alignment() {
+    let with = |total: u32, au_sectors: u32| {
+        let o = Options {
+            align_sectors: Some(au_sectors),
+            ..opts(Some(Fs::ExFat))
+        };
+        plan(total, &o).unwrap()
+    };
+    let small = with(4096 * MIB, 32);
+    assert_eq!(small.align, small.sectors_per_cluster);
+    assert!(small.sectors_per_cluster > 32);
+    let big = with(70_000 * MIB, 16 * MIB);
+    assert_eq!(big.align, 16 * MIB);
+    assert_eq!(big.part_start % big.align, 0);
+    assert_eq!((big.part_start + big.data_offset) % big.align, 0);
+}
+
 #[test]
 fn the_fat_type_at_the_cluster_count_edges_is_what_mount_decides() {
     // Card sizes whose cluster count lands on each side of FAT12/16's

@@ -46,6 +46,13 @@ const fn dtadr(ch: u32) -> usize {
     ddadr(ch) + 8
 }
 
+/// `DALGN`: a channel's bit set lets its addresses and lengths be any
+/// byte (clear: 8-byte aligned). PXA27x only; Linux's `pxa_dma` sets it for
+/// a misaligned transfer (`(src | dst | len) & 7`): a finding, proven on
+/// the X51v by ref_rp's chain (ref-rp.md step 4f).
+const DALGN: usize = BASE + 0xA0;
+pub use crate::dmachain::{CHAIN_MOST, CHAIN_STOP, chain_descriptor};
+
 const DCSR_RUN: u32 = 1 << 31;
 /// Descriptor-fetch mode is the reset default (NODESCFETCH clear).
 const DCSR_BUSERR: u32 = 1 << 0;
@@ -73,6 +80,13 @@ const fn dcmd_size(burst: u32) -> Option<u32> {
 }
 
 /// The DCMD width field for a port.
+/// A buffer's address as the controller takes it: physical (a device
+/// window moves under the kernel's map; RAM stays at its own address).
+/// The cache maintenance keeps the virtual one.
+fn phys(virt: u32) -> u32 {
+    crate::devmap::pa(virt as usize) as u32
+}
+
 fn width(w: Width) -> u32 {
     match w {
         Width::Byte => 1 << 14,
@@ -111,14 +125,15 @@ pub struct Dma {
 }
 
 fn write(addr: usize, v: u32) {
-    // SAFETY: a DMA controller register (PXA27x memory map, identity-mapped
-    // device memory); only the one `Dma` writes them.
-    unsafe { (addr as *mut u32).write_volatile(v) }
+    // SAFETY: a DMA controller register (PXA27x memory map), at its address
+    // in the map in use (`devmap::va`: identity under the bring-up map, the
+    // kernel's window under the kernel's); only the one `Dma` writes them.
+    unsafe { (crate::devmap::va(addr) as *mut u32).write_volatile(v) }
 }
 
 fn read(addr: usize) -> u32 {
     // SAFETY: as in `write`.
-    unsafe { (addr as *const u32).read_volatile() }
+    unsafe { (crate::devmap::va(addr) as *const u32).read_volatile() }
 }
 
 impl Dma {
@@ -267,7 +282,7 @@ impl Dma {
         let cmd = DCMD_SIZE32 | width(port.width);
         let shape = if to_device {
             Shape {
-                src: addr,
+                src: phys(addr),
                 dst: port.addr,
                 src_step: CHUNK,
                 dst_step: 0,
@@ -278,7 +293,7 @@ impl Dma {
         } else {
             Shape {
                 src: port.addr,
-                dst: addr,
+                dst: phys(addr),
                 src_step: 0,
                 dst_step: CHUNK,
                 chunk: CHUNK,
@@ -335,7 +350,7 @@ impl Dma {
         // The controller reads memory, not the cache.
         cpu::clean_range(addr, len);
         let shape = Shape {
-            src: addr,
+            src: phys(addr),
             dst,
             src_step: CHUNK,
             dst_step: CHUNK,
@@ -347,6 +362,82 @@ impl Dma {
             return false;
         }
         self.armed = Some((addr, len, true));
+        true
+    }
+
+    /// Runs a chain the caller built ([`chain_descriptor`], 4 words each,
+    /// linked in order, the last ending it), memory to memory with no
+    /// request line: ref_rp's frame into the TA window (ref-rp.md step 4f).
+    /// The chain is cleaned to memory here and the channel let take any
+    /// byte alignment (`DALGN`); the sources the descriptors name must be
+    /// in memory already (the caller cleans them: they are not one range).
+    /// Finish with [`DmaEngine::done`]. `false` if refused (busy, empty,
+    /// not 16-byte aligned, or not whole descriptors).
+    pub fn arm_chain(&mut self, chain: &[u32]) -> bool {
+        self.arm_chain_paced(chain, None)
+    }
+
+    /// A ring at physical `addr` (whole lines, cleaned to memory by the
+    /// caller): [`DmaRing::start`]'s work for a ring the caller translated
+    /// itself, Game Mode's game's (`SYS_DMA_CTL`, os-build.md O4c-5: the
+    /// kernel checks the game's ring is its own, contiguous memory).
+    pub fn start_ring_at(&mut self, port: Port, addr: u32, len: u32) -> bool {
+        if self.armed.is_some()
+            || self.ring.is_some()
+            || dmaring::cut(len, dma_map::descriptors(self.ch) as u32).is_none()
+            || addr & (cpu::LINE - 1) != 0
+        {
+            return false;
+        }
+        self.ring = self.program_ring(port, addr, len);
+        let Some(ring) = self.ring else {
+            return false;
+        };
+        // Quality audit C56: until the first piece is loaded, `DSADR` is
+        // the previous transfer's (inside this ring when it was stopped and
+        // started again) and `position` would report it. The load takes a
+        // descriptor fetch; bounded, and a ring that never loads is refused.
+        for _ in 0..FIRST_LOAD_POLLS {
+            if ring.first_loaded(self.seen()) {
+                return true;
+            }
+        }
+        DmaRing::stop(self);
+        false
+    }
+
+    /// [`Self::arm_chain`] paced by peripheral request line `request`
+    /// (its `DRCMR` mapped to this channel; the descriptors' flow bits
+    /// name which side waits), or memory to memory for `None`: Game Mode's
+    /// game's chains, built in its memory and checked by the kernel
+    /// (`SYS_DMA_CHAIN`, os-build.md O4c-5).
+    pub fn arm_chain_paced(&mut self, chain: &[u32], request: Option<u8>) -> bool {
+        let base = chain.as_ptr() as u32;
+        let Ok(len) = u32::try_from(chain.len() * 4) else {
+            return false;
+        };
+        if self.armed.is_some()
+            || self.ring.is_some()
+            || chain.is_empty()
+            || !chain.len().is_multiple_of(4)
+            || base & 15 != 0
+        {
+            return false;
+        }
+        self.halt();
+        cpu::clean_range(base, len);
+        write(DALGN, read(DALGN) | 1 << self.ch);
+        write(dcsr(self.ch), 0);
+        if let Some(r) = request {
+            write(drcmr(r), DRCMR_MAPVLD | self.ch);
+            self.request = r;
+        }
+        write(ddadr(self.ch), base);
+        write(dcsr(self.ch), DCSR_RUN);
+        self.paced = request.is_some();
+        self.whole = true;
+        self.stream = None;
+        self.armed = Some((base, len, true));
         true
     }
 
@@ -390,8 +481,8 @@ impl Dma {
         cpu::clean_range(s, len);
         cpu::clean_invalidate_range(d, len);
         let shape = Shape {
-            src: s,
-            dst: d,
+            src: phys(s),
+            dst: phys(d),
             src_step: CHUNK,
             dst_step: CHUNK,
             chunk: CHUNK,
@@ -434,7 +525,7 @@ impl Dma {
         cpu::clean_invalidate_range(addr, len);
         let shape = Shape {
             src,
-            dst: addr,
+            dst: phys(addr),
             src_step: 0,
             dst_step: window,
             chunk: window,
@@ -455,7 +546,7 @@ impl Dma {
         let (addr, len, to_device) = self.armed?;
         // DSADR (to a device) or DTADR (from one): the memory side.
         let at = read(ddadr(self.ch) + if to_device { 4 } else { 8 });
-        Some(at.wrapping_sub(addr).min(len))
+        Some(at.wrapping_sub(phys(addr)).min(len))
     }
 
     // One copy: `done` alone ends a transfer five ways (the loader is at
@@ -592,21 +683,7 @@ impl DmaRing for Dma {
             return false;
         }
         cpu::clean_range(addr, len);
-        self.ring = self.program_ring(port, addr, len);
-        let Some(ring) = self.ring else {
-            return false;
-        };
-        // Quality audit C56: until the first piece is loaded, `DSADR` is
-        // the previous transfer's (inside this ring when it was stopped and
-        // started again) and `position` would report it. The load takes a
-        // descriptor fetch; bounded, and a ring that never loads is refused.
-        for _ in 0..FIRST_LOAD_POLLS {
-            if ring.first_loaded(self.seen()) {
-                return true;
-            }
-        }
-        self.stop();
-        false
+        self.start_ring_at(port, phys(addr), len)
     }
 
     fn position(&mut self) -> Option<usize> {
@@ -618,8 +695,8 @@ impl DmaRing for Dma {
     fn filled(&mut self, part: &[u8]) {
         let (at, len) = (part.as_ptr() as u32, part.len() as u32);
         if let Some(r) = self.ring
-            && r.offset(at).is_some()
-            && r.offset(at + len).is_some()
+            && r.offset(phys(at)).is_some()
+            && r.offset(phys(at) + len).is_some()
             && len <= r.pieces() * r.piece()
         {
             cpu::clean_range(at, len);

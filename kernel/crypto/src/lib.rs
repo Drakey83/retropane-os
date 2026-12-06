@@ -3,10 +3,14 @@
 //! No `unsafe`, no allocation, constant memory however much is hashed.
 //!
 //! First: SHA-256 (FIPS 180-4), for fingerprints of what the loader
-//! receives, and the groundwork for TLS and signed images.
+//! receives, and the groundwork for TLS and signed images. Then ChaCha
+//! ([`chacha`], RFC 8439), for ADR-0029's generator and Game Mode's swap
+//! file.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+
+pub mod chacha;
 
 /// SHA-256 round constants (FIPS 180-4 §4.2.2).
 const K: [u32; 64] = [

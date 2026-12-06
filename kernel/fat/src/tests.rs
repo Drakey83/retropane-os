@@ -1744,3 +1744,131 @@ fn a_staged_file_is_written_a_piece_at_a_time_and_linked_at_the_commit() {
     assert!(health(&mut v).clean());
     assert_eq!(v.stage("maps/c.rpm", 0, &mut scratch), Err(Error::NoRoom));
 }
+
+/// Every function a generic `impl` holds (its instances are compiled in
+/// the crate that uses them, at that crate's opt-level: rp-today's 3)
+/// says `#[optimize(size)]` itself, so the card code stays built for size
+/// wherever it lands (ADR-0005 rule 8; R208 found 25 KB at opt-level 3).
+/// Returns the functions without it, `file:line`.
+pub(crate) fn unmarked_generic_fns(name: &str, src: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    let (mut generic, mut marked) = (false, false);
+    let lines: Vec<&str> = src.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("mod tests {") && i > 0 && lines[i - 1].starts_with("#[cfg(test)]") {
+            break;
+        }
+        if let Some(rest) = l.strip_prefix("impl<") {
+            let params = rest.split('>').next().unwrap_or("");
+            generic = params.split(',').any(|p| !p.trim().starts_with('\''));
+        } else if l.starts_with('}') {
+            generic = false;
+        }
+        let t = l.trim_start();
+        let is_fn = l.starts_with("    ")
+            && !l.starts_with("     ")
+            && [
+                "fn ",
+                "pub fn ",
+                "pub(crate) fn ",
+                "const fn ",
+                "pub const fn ",
+            ]
+            .iter()
+            .any(|p| t.starts_with(p));
+        if generic && is_fn && !marked {
+            missing.push(format!("{name}:{}", i + 1));
+        }
+        if t == "#[optimize(size)]" {
+            marked = true;
+        } else if !(t.starts_with("#[") || t.starts_with("///")) {
+            marked = false;
+        }
+    }
+    missing
+}
+
+#[test]
+fn generic_card_code_is_built_for_size_wherever_it_lands() {
+    let files = [
+        ("lib.rs", include_str!("lib.rs")),
+        ("exfat.rs", include_str!("exfat.rs")),
+        ("node.rs", include_str!("node.rs")),
+        ("node_ex.rs", include_str!("node_ex.rs")),
+        ("guard.rs", include_str!("guard.rs")),
+        ("mkfs.rs", include_str!("mkfs.rs")),
+        ("check.rs", include_str!("check.rs")),
+        ("survey.rs", include_str!("survey.rs")),
+        // The SD card driver below it, built for size the same way (its
+        // instances land beside these).
+        (
+            "sdcard/lib.rs",
+            include_str!("../../../drivers/sdcard/src/lib.rs"),
+        ),
+    ];
+    let missing: Vec<String> = files
+        .iter()
+        .flat_map(|(n, s)| unmarked_generic_fns(n, s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "generic functions without #[optimize(size)]: {missing:?}"
+    );
+}
+
+/// R554: a staged file shortened before its commit (the screen recorder
+/// stages the most it may need, writes as it goes, links what it wrote):
+/// the commit links only the shortened length, and the clusters past it
+/// stay free (the next stage finds them), on FAT32 and exFAT alike.
+#[test]
+fn a_shortened_staged_file_links_only_what_was_written() {
+    for (fs, cluster) in [
+        (crate::mkfs::Fs::Fat32, 512),
+        (crate::mkfs::Fs::ExFat, 4096),
+    ] {
+        let (d, base) = small_fat(fs, 64 * 1024 * 1024 / 512, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        let cb = match &v {
+            AnyVolume::Fat(f) => f.cluster_bytes(),
+            AnyVolume::ExFat(e) => e.cluster_bytes(),
+        };
+        let mut s = v
+            .stage("Recordings/a.rpcap", 1 << 20, &mut scratch)
+            .unwrap();
+        assert_eq!(s.len(), 1 << 20);
+        let data = pattern(5000, 7);
+        let mut padded = data.clone();
+        padded.resize(5120, 0);
+        v.stage_write(&s, 0, &padded).unwrap();
+        assert_eq!(s.shorten(0), Err(Error::NoRoom), "{fs:?}: empty");
+        assert_eq!(
+            s.shorten((1 << 20) + 1),
+            Err(Error::NoRoom),
+            "{fs:?}: longer"
+        );
+        s.shorten(data.len()).unwrap();
+        assert_eq!(s.sectors, 10);
+        assert_eq!(
+            v.stage_write(&s, 10, &padded[..512]),
+            Err(Error::NoRoom),
+            "{fs:?}: past the shortened run"
+        );
+        let first = s.lba;
+        v.commit("Recordings/a.rpcap", s, &mut scratch).unwrap();
+        let mut out = Vec::new();
+        v.read_range(
+            "Recordings/a.rpcap",
+            0,
+            u64::MAX,
+            &mut [0u8; 512],
+            &mut |c| out.extend_from_slice(c),
+        )
+        .unwrap();
+        assert_eq!(out, data, "{fs:?}");
+        // The clusters past the shortened length were never taken.
+        let next = v.stage("Recordings/b.rpcap", 4096, &mut scratch).unwrap();
+        let used = data.len().div_ceil(cb) * cb / 512;
+        assert_eq!(next.lba, first + used as u32, "{fs:?}: the rest free");
+    }
+}

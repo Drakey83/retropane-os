@@ -278,11 +278,17 @@ pub(crate) fn joined_card_log(
         return Err(format!("{file} is on neither card"));
     }
     for part in [&sd_part, &cf_part].into_iter().flatten() {
-        if part.len() != rp_hal_x51v::cardlog::FILE_BYTES {
+        if ![
+            rp_hal_x51v::cardlog::FILE_BYTES,
+            rp_hal_x51v::cardlog::RUN_BYTES,
+        ]
+        .contains(&part.len())
+        {
             return Err(format!(
-                "{file} is {} bytes, reserved {}",
+                "{file} is {} bytes, reserved {} or {}",
                 part.len(),
-                rp_hal_x51v::cardlog::FILE_BYTES
+                rp_hal_x51v::cardlog::FILE_BYTES,
+                rp_hal_x51v::cardlog::RUN_BYTES
             ));
         }
     }
@@ -601,6 +607,48 @@ pub(crate) fn cardlog_checks(root: &Path) -> Result<(), String> {
         "    cardlog sdtime guard OK: every block off the card refused before a command, the last block as it was, each end-of-card wait logged"
     );
 
+    // rp-sdtime's Game Mode run (R364): the file preallocated in one run,
+    // written whole three times in 1 MiB DMA commands, read back and
+    // checked, then removed with its folder.
+    // 8 MiB here: the emulator's SD card is 32 MiB (the device run: 30).
+    let gm = variant_image_with(
+        root,
+        "rp-sdtime",
+        ("RP_SDTIME_GAMEMODE", "1"),
+        Some(("RP_SDTIME_GM_MIB", "8")),
+    )?;
+    let gm = std::fs::read(&gm).map_err(|e| format!("{}: {e}", gm.display()))?;
+    let out = run("sdtime", &gm, None, "RPL END")?;
+    let card = check("sdtime", 3, &out, "returned")?;
+    for want in [
+        "M1 rp-storage-bench/GAMEMODE.BIN preallocated, 8 MiB in one run",
+        " 0 failed",
+        "M5 read back 8 MiB in 1 MiB runs, DMA, checked: ",
+        "; 0 blocks differ, 0 reads failed",
+        "M6 clean-up: rp-storage-bench/GAMEMODE.BIN removed, rp-storage-bench removed",
+    ] {
+        if !card.contains(want) {
+            return Err(format!(
+                "cardlog sdtime gamemode: no `{want}`:
+{card}"
+            ));
+        }
+    }
+    if card
+        .lines()
+        .filter(|l| l.contains(" by DMA, 0 failed"))
+        .count()
+        != 3
+    {
+        return Err(format!(
+            "cardlog sdtime gamemode: a write pass failed or wasn't by DMA:
+{card}"
+        ));
+    }
+    eprintln!(
+        "    cardlog sdtime gamemode OK: 8 MiB preallocated, written three times by DMA, read back intact, removed"
+    );
+
     let out = run("crash", &image("rp-crash")?, None, "RPL END")?;
     check("crash", 1, &out, "crashed")?;
     eprintln!("    cardlog crash OK: closed as crashed");
@@ -710,11 +758,17 @@ pub(crate) fn gpubench_card_log(
 ) -> Result<(), String> {
     let file = slot_file(sd, "gpubench", number).map_err(|e| format!("gpubench {name}: {e}"))?;
     let raw = card_file(sd, &file).map_err(|e| format!("gpubench {name}: card log: {e}"))?;
-    if raw.len() != rp_hal_x51v::cardlog::FILE_BYTES {
+    if ![
+        rp_hal_x51v::cardlog::FILE_BYTES,
+        rp_hal_x51v::cardlog::RUN_BYTES,
+    ]
+    .contains(&raw.len())
+    {
         return Err(format!(
-            "gpubench {name}: {file} is {} bytes, reserved {}",
+            "gpubench {name}: {file} is {} bytes, reserved {} or {}",
             raw.len(),
-            rp_hal_x51v::cardlog::FILE_BYTES
+            rp_hal_x51v::cardlog::FILE_BYTES,
+            rp_hal_x51v::cardlog::RUN_BYTES
         ));
     }
     let card: Vec<u8> = rp_hal_x51v::cardlog::join(Some(&raw), None).collect();
@@ -870,6 +924,7 @@ pub fn boot_loader_storfast(root: &Path) -> Result<(), String> {
         "C13 rp-cf-write/SIZES.BIN removed: true",
         "C7 rp-cf-write removed from the CF card",
         "C8 done: ",
+        "C8 ack after 0002 (Dell's: the CF bit alone): GPIO13 ",
         "KiB): all right, one transfer each",
         "S2 the speed writes read back: 0 blocks differ",
         "of the last writes read back, 0 blocks differ",
@@ -1207,6 +1262,31 @@ pub fn boot_loader_format(root: &Path) -> Result<(), String> {
         // The refused write counts as the PC writing: the loader takes no
         // card command for 2 s after it (ADR-0014 rule 3); the next one is
         // retried while it says so.
+        // `rm` on the CF card (R68: it was the one card command without
+        // `cf:`): the boot folder's files refused under any case or slash;
+        // a file put for the purpose removed, and then not found.
+        say(
+            &mut s,
+            "rm cf:retropane\\HARET.EXE",
+            "RPL ERR rm: that file boots the device",
+            20,
+        )?;
+        let put = busy_retry(
+            &mut s,
+            &rp_loadproto::file_frame("cf:remove me.txt", b"bye"),
+            "RPL ",
+            20,
+        )?;
+        if !put.contains("RPL OK 3 bytes") {
+            return Err(format!("cf: the file to remove wasn't put: {put:?}"));
+        }
+        say(
+            &mut s,
+            "rm cf:remove me.txt",
+            "RPL OK removed remove me.txt",
+            20,
+        )?;
+        say(&mut s, "rm cf:remove me.txt", "RPL ERR rm: ", 20)?;
         // exFAT on the CF card with its boot folder: refused; wiped: done.
         say(
             &mut s,
@@ -1354,6 +1434,17 @@ pub fn boot_loader_cf(root: &Path) -> Result<(), String> {
         if !board.contains("RPL OK board: recorded as Windows Mobile left it") {
             return Err(format!(
                 "the loader's board line didn't reach the PC: {board:?}"
+            ));
+        }
+        // The loader says its own room (audit C104): the image area less
+        // the put's work room, as the PC reads it.
+        s.write_all(&rp_loadproto::control_frame("room"))
+            .map_err(|e| e.to_string())?;
+        let room = usb_read_until(&mut s, "\n", 10)?;
+        let want = (crate::size::IMAGE_END - crate::size::IMAGE_BASE) as usize - 64 * 1024;
+        if !room.contains(&format!("RPL OK room {want}")) {
+            return Err(format!(
+                "the loader's room isn't the image area less its work room ({want}): {room:?}"
             ));
         }
         match (at("dma+fat "), at("cf ")) {

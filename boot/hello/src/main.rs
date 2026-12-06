@@ -121,7 +121,7 @@ mod image {
             if let (Some(cpld), Some(mmc)) = (cpld.as_mut(), rt::take_mmc()) {
                 cpld.set_sd_power(true);
                 rt::delay_us(10_000);
-                match SdCard::init(PxaMmc::new(mmc)) {
+                match SdCard::init(PxaMmc::new(mmc).with_clock(rt::ticks, rt::TICK_HZ)) {
                     Ok(mut card) => {
                         let kind = if card.is_high_capacity() {
                             "SDHC"
@@ -227,7 +227,7 @@ mod image {
                     let scan = keypad.scan();
                     let keys = scan.held;
                     let missed = key_events.missed();
-                    key_events.update(rt::ticks() / 3250, scan, &mut |e| {
+                    key_events.update(rt::uptime_ms(), scan, &mut |e| {
                         let what = match e.kind {
                             Kind::Down => "down",
                             Kind::Repeat => "repeat",
@@ -257,7 +257,7 @@ mod image {
                         None
                     };
                     let map = |x, y| Calibration::X51V_DEFAULT.to_screen(x, y, (480, 640));
-                    match filter.sample(raw, rt::ticks() / 3250) {
+                    match filter.sample(raw, rt::uptime_ms()) {
                         Pen::Down(rx, ry) | Pen::Move(rx, ry) => {
                             let (x, y) = map(rx, ry);
                             // As u32: one integer formatter for the whole image.

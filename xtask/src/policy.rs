@@ -37,7 +37,8 @@ pub fn placement(rel_dir: &str) -> Option<Placement> {
         "kernel" | "drivers" | "boot" => Placement::Os(Layer::Core),
         "services" | "gwes" => Placement::Os(Layer::System),
         "personality" => Placement::Os(Layer::Personality),
-        "shell" | "apps" => Placement::Os(Layer::Apps),
+        // `ports`: the port layer and the C programs over it (games).
+        "shell" | "apps" | "ports" => Placement::Os(Layer::Apps),
         // `pc`: the PC companions users run (LegacySync, ADR-0028).
         "xtask" | "tools" | "pc" => Placement::Host,
         _ => return None,
@@ -210,6 +211,37 @@ pub fn check_mbxclk_writes(path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files a program may name glass art in: the kit's panel and the
+/// `Ctx` look that carries the setting's art (R509).
+const GLASS_HOMES: [&str; 2] = ["apps/api/src/kit.rs", "apps/api/src/lib.rs"];
+
+/// A program (an app, a desktop, every one written later) drawing glass
+/// that isn't the setting's: a `Cmd::Panel` or a `PanelArt` of its own
+/// outside the kit. Every program's glass is `kit::panel` with
+/// `cx.look`'s art, which the shell fills from the glass setting in both
+/// looks and both desktops (`Shell::program_look`), so the setting reaches
+/// every app, now and later (the owner, run os-0007, 2026-12-05: "make sure
+/// that glass setting work on all app ... even the ones that ... havent
+/// even been made yet, universally").
+pub fn check_program_glass(path: &str, text: &str) -> Vec<String> {
+    // Tests build a `Ctx` with art of their own (no setting to follow).
+    let test = path.ends_with("tests.rs") || path.contains("/tests/");
+    if !path.starts_with("apps/") || !path.ends_with(".rs") || test || GLASS_HOMES.contains(&path) {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//"))
+        .filter(|(_, l)| l.contains("Cmd::Panel") || l.contains("PanelArt"))
+        .map(|(i, _)| {
+            format!(
+                "{path}:{}: a program's own glass: draw panels with rp_app::kit::panel (cx.look's art follows the glass setting in every look, R509)",
+                i + 1
+            )
+        })
+        .collect()
+}
+
 /// A `#[path]` inside an inline module (indented, as rustfmt lays it out)
 /// that climbs with `..`: the module's folder (`src/<module>/`) needn't
 /// exist, and Windows resolves `<module>/..` while Linux can't. GitHub's
@@ -335,6 +367,52 @@ pub fn inherited_tags(path: &str, text: &str) -> (Vec<Inherited>, Vec<String>) {
     (tags, bad)
 }
 
+/// The checklist of copied values (`docs/research/inherited-values.md`).
+pub const INHERITED_LIST: &str = "docs/research/inherited-values.md";
+
+/// The checklist's group A rows (copied, never measured: `| A<n> | ...`)
+/// held against the code's tags (R9): each row has a tag naming it
+/// (`iv-A<n>` in the tag's item), unless its status says `no value in
+/// code`; each `iv-` tag names a row that is there. The list and the code
+/// can't drift apart.
+#[must_use]
+pub fn check_inherited_rows(list: &str, tags: &[Inherited]) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut bad = Vec::new();
+    for l in list.lines() {
+        let mut cells = l.split('|').map(str::trim);
+        let (Some(""), Some(id)) = (cells.next(), cells.next()) else {
+            continue;
+        };
+        if !(id.len() > 1 && id.starts_with('A') && id[1..].bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let tag = format!("iv-{id}");
+        let needs_code = !l.contains("no value in code");
+        if needs_code
+            && !tags
+                .iter()
+                .any(|t| t.item.split_whitespace().any(|w| w == tag))
+        {
+            bad.push(format!(
+                "{INHERITED_LIST}: row {id} has no `// inherited: {tag}, <source>` tag in the code"
+            ));
+        }
+        rows.push(tag);
+    }
+    for t in tags {
+        for w in t.item.split_whitespace().filter(|w| w.starts_with("iv-")) {
+            if !rows.iter().any(|r| r == w) {
+                bad.push(format!(
+                    "{}:{}: `{w}` names no row of {INHERITED_LIST}",
+                    t.path, t.line
+                ));
+            }
+        }
+    }
+    bad
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +478,26 @@ const B: u32 = 2;
         assert_eq!(bad.len(), 2);
         assert!(bad[0].starts_with("a.rs:4:"));
         assert!(bad[1].starts_with("a.rs:5:"));
+    }
+
+    #[test]
+    fn every_checklist_row_has_a_tag_and_every_tag_a_row() {
+        let list = "| # | Value |\n|---|---|\n| A1 | MSC0 | no value in code |\n| A2 | CS3 | open |\n| A3 | MSC2 | open |\n";
+        let tag = |line, item: &str| Inherited {
+            path: "a.rs".into(),
+            line,
+            item: item.into(),
+        };
+        let tags = [tag(1, "iv-A2 R3"), tag(2, "iv-A9"), tag(3, "C70")];
+        let bad = check_inherited_rows(list, &tags);
+        assert_eq!(bad.len(), 2, "{bad:?}");
+        assert!(bad[0].contains("row A3 has no"), "{bad:?}");
+        assert!(bad[1].starts_with("a.rs:2: `iv-A9`"), "{bad:?}");
+        let tags = [tag(1, "iv-A2"), tag(2, "iv-A3 R8")];
+        assert!(check_inherited_rows(list, &tags).is_empty());
+        // A row's id is the whole word: iv-A2 doesn't stand in for iv-A20.
+        let list20 = "| A20 | x | open |\n";
+        assert_eq!(check_inherited_rows(list20, &[tag(1, "iv-A2")]).len(), 2);
     }
 
     const HAL: Placement = Placement::Os(Layer::Hal);
@@ -470,6 +568,7 @@ const B: u32 = 2;
             placement("personality/ce/coredll"),
             Some(Placement::Os(Layer::Personality))
         );
+        assert_eq!(placement("ports/sys"), Some(APPS));
         assert_eq!(placement("tools/romdump"), Some(Placement::Host));
         assert_eq!(placement("pc/legacysync"), Some(Placement::Host));
         assert_eq!(placement("random"), None);
@@ -534,6 +633,21 @@ mod image {
 mod frame;
 ";
         assert!(check_climbing_paths("xtask/src/g7.rs", top).is_empty());
+    }
+
+    #[test]
+    fn programs_draw_glass_only_through_the_kit() {
+        let own = "        f.push(Cmd::Panel { r, art: &MY_GLASS });";
+        assert_eq!(check_program_glass("apps/notes/src/lib.rs", own).len(), 1);
+        assert_eq!(
+            check_program_glass("apps/future/src/lib.rs", "static G: PanelArt = x;").len(),
+            1
+        );
+        assert!(check_program_glass("apps/api/src/kit.rs", own).is_empty());
+        assert!(check_program_glass("apps/notes/src/lib.rs", "kit::panel(f, cx, r);").is_empty());
+        assert!(check_program_glass("apps/notes/src/lib.rs", "// a Cmd::Panel").is_empty());
+        assert!(check_program_glass("shell/core/src/panel.rs", own).is_empty());
+        assert!(check_program_glass("apps/notes/src/tests.rs", own).is_empty());
     }
 
     #[test]

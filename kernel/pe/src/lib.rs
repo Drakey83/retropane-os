@@ -481,6 +481,43 @@ impl<'a> Relocations<'a> {
             .map(|(_, e)| e)
     }
 
+    /// Adds `delta` to every 32-bit value the table lists in `view`, the
+    /// image's whole view laid out from RVA 0 (a loader that has the view
+    /// in one piece, unlike [`apply`](Self::apply)'s a page at a time: no
+    /// edge bytes to carry, each value is read and written where it lies).
+    /// A value's bytes past the view's end read as zero and aren't written,
+    /// as the page way has them: the two give the same bytes.
+    pub fn apply_view(&self, view: &mut [u8], delta: u32) {
+        if delta == 0 {
+            return;
+        }
+        for (page_rva, entries) in self.blocks().flatten() {
+            for e in entries.as_chunks::<2>().0 {
+                let e = u16::from_le_bytes([e[0], e[1]]);
+                if e >> 12 != REL_HIGHLOW {
+                    continue;
+                }
+                let Some(at) = (page_rva as usize).checked_add(usize::from(e & 0xFFF)) else {
+                    continue;
+                };
+                let mut v = [0u8; 4];
+                for (i, b) in v.iter_mut().enumerate() {
+                    *b = at
+                        .checked_add(i)
+                        .and_then(|k| view.get(k))
+                        .copied()
+                        .unwrap_or(0);
+                }
+                let fixed = u32::from_le_bytes(v).wrapping_add(delta).to_le_bytes();
+                for (i, b) in fixed.iter().enumerate() {
+                    if let Some(o) = at.checked_add(i).and_then(|k| view.get_mut(k)) {
+                        *o = *b;
+                    }
+                }
+            }
+        }
+    }
+
     /// Adds `delta` (load address minus preferred base) to every 32-bit
     /// value in view page `page`, given the page's bytes in `out`. A value
     /// that straddles into the next page has its first bytes here: they're

@@ -13,7 +13,7 @@
 //! clear the descriptor, then invalidate its TLB entry ([`Mmu`]). New
 //! mappings need no maintenance: ARMv5 TLBs never hold faulting entries.
 
-use crate::arm::{self, Ap, Attrs, L1, L2};
+use crate::arm::{self, Ap, Attrs, Cache, L1, L2};
 use crate::frames::Frames;
 
 /// Physical memory as the kernel sees it.
@@ -197,6 +197,36 @@ impl PageTables {
         Ok(())
     }
 
+    /// Unmaps the 1 MiB section at `mva` (megabyte aligned), dropping its
+    /// TLB entry; the physical base it mapped, or `None` (nothing changed)
+    /// if the megabyte isn't a section. The caller has written back the
+    /// section's cache lines while it was still mapped.
+    pub fn unmap_section(
+        &mut self,
+        mem: &mut impl PhysMem,
+        mmu: &mut impl Mmu,
+        mva: u32,
+    ) -> Option<u32> {
+        let idx = (mva >> 20) as usize;
+        let L1::Section { phys, .. } = arm::l1_decode(mem.l1()[idx]) else {
+            return None;
+        };
+        mem.l1()[idx] = 0;
+        let at = mem.l1_phys() + idx as u32 * 4;
+        mem.sync(at, 4);
+        mmu.invalidate_tlb(mva & !(MIB - 1));
+        Some(phys)
+    }
+
+    /// Whether the megabyte holding `mva` is mapped as a section.
+    #[must_use]
+    pub fn is_section(&self, mem: &mut impl PhysMem, mva: u32) -> bool {
+        matches!(
+            arm::l1_decode(mem.l1()[(mva >> 20) as usize]),
+            L1::Section { .. }
+        )
+    }
+
     /// Maps the 4 KiB page at `mva` to `phys`.
     pub fn map_small(
         &mut self,
@@ -265,6 +295,25 @@ impl PageTables {
         }
     }
 
+    /// [`Self::translate`] with the bytes from `mva` to the end of what
+    /// maps it (its section, large page or page): physically contiguous
+    /// with the same attributes. A DMA chain's checks ask once a megabyte
+    /// of sections, not once a page (os-build.md O4c-5).
+    pub fn translate_run(&self, mem: &mut impl PhysMem, mva: u32) -> Option<(u32, Attrs, u32)> {
+        let unit = match arm::l1_decode(mem.l1()[(mva >> 20) as usize]) {
+            L1::Section { .. } => MIB,
+            L1::Coarse { table_phys, .. } => {
+                match arm::l2_decode(mem.l2(table_phys)[((mva >> 12) & 0xFF) as usize]) {
+                    L2::Large { .. } => LARGE,
+                    _ => PAGE,
+                }
+            }
+            L1::Fault | L1::Fine => return None,
+        };
+        let (pa, attrs) = self.translate(mem, mva)?;
+        Some((pa, attrs, unit - (mva & (unit - 1))))
+    }
+
     /// Changes the permissions of every page mapped in `mva..mva + len`.
     /// Physical pages and cache policy stay as they are (a device window
     /// must never become cacheable). Returns how many entries changed.
@@ -278,6 +327,29 @@ impl PageTables {
     ) -> u32 {
         let mut changed = 0;
         let big = len / PAGE > CLEAN_ALL_THRESHOLD;
+        // Sections wholly inside the range (a section is changed whole).
+        if len > 0 {
+            let last = mva.saturating_add(len - 1) >> 20;
+            for idx in (mva >> 20)..=last {
+                let sec = idx << 20;
+                let inside = sec >= mva
+                    && u64::from(sec) + u64::from(MIB) <= u64::from(mva) + u64::from(len);
+                if let L1::Section {
+                    phys,
+                    domain,
+                    attrs,
+                } = arm::l1_decode(mem.l1()[idx as usize])
+                    && inside
+                    && attrs.ap != ap
+                {
+                    mem.l1()[idx as usize] = arm::l1_section(phys, domain, Attrs { ap, ..attrs });
+                    let at = mem.l1_phys() + idx * 4;
+                    mem.sync(at, 4);
+                    mmu.invalidate_tlb(sec);
+                    changed += 1;
+                }
+            }
+        }
         self.for_each_entry(mem, mva, len, |t, i, page_mva| {
             let new = match arm::l2_decode(t[i]) {
                 L2::Small { phys, attrs } => arm::l2_small(phys, Attrs { ap, ..attrs }),
@@ -296,6 +368,66 @@ impl PageTables {
             mmu.invalidate_tlb_all();
         }
         changed
+    }
+
+    /// Switches every mapping in `mva..mva + len` between the two
+    /// write-back policies ([`Cache::write_back`]): to `cache`, which must
+    /// be one of them (`None`, nothing changed, otherwise). Sections
+    /// wholly inside and 4 KiB pages (written as extended small pages when
+    /// write-allocate, [`arm::l2_small`]) both change; a mapping of any
+    /// other policy (a device window) is left as it is, and so is a large
+    /// page (no X here). No cache maintenance is needed: the lines stay
+    /// valid under either, and dirty ones are written back under either.
+    /// The TLB is dropped for what changed. Returns how many descriptors
+    /// changed (G7a-2: Game Mode's large region, asked for by the game;
+    /// pages to come take the policy from the region, [`crate::space::Vm::set_cache`]).
+    pub fn set_cache(
+        &mut self,
+        mem: &mut impl PhysMem,
+        mmu: &mut impl Mmu,
+        mva: u32,
+        len: u32,
+        cache: Cache,
+    ) -> Option<u32> {
+        if !cache.write_back() {
+            return None;
+        }
+        let mut changed = 0;
+        let end = u64::from(mva) + u64::from(len);
+        let mut sec = mva.next_multiple_of(MIB);
+        while u64::from(sec) + u64::from(MIB) <= end {
+            let idx = (sec >> 20) as usize;
+            if let L1::Section {
+                phys,
+                domain,
+                attrs,
+            } = arm::l1_decode(mem.l1()[idx])
+                && attrs.cache.write_back()
+                && attrs.cache != cache
+            {
+                mem.l1()[idx] = arm::l1_section(phys, domain, Attrs { cache, ..attrs });
+                let at = mem.l1_phys() + idx as u32 * 4;
+                mem.sync(at, 4);
+                changed += 1;
+            }
+            let Some(next) = sec.checked_add(MIB) else {
+                break;
+            };
+            sec = next;
+        }
+        self.for_each_entry(mem, mva, len, |t, i, _| {
+            if let L2::Small { phys, attrs } = arm::l2_decode(t[i])
+                && attrs.cache.write_back()
+                && attrs.cache != cache
+            {
+                t[i] = arm::l2_small(phys, Attrs { cache, ..attrs });
+                changed += 1;
+            }
+        });
+        if changed > 0 {
+            mmu.invalidate_tlb_all();
+        }
+        Some(changed)
     }
 
     /// Unmaps every page in `mva..mva + len`, reporting each one to
@@ -490,7 +622,7 @@ impl PageTables {
         }
     }
 
-    /// Moves every coarse table in `mva..mva + len` to `domain` (a process
+    /// Moves every coarse table and section in `mva..mva + len` to `domain` (a process
     /// gaining or losing its ARM domain, see [`crate::domains`]): rewrites
     /// the first-level descriptors, syncs them and drops the TLB entries,
     /// which cache the old domain. Returns how many tables moved.
@@ -506,17 +638,24 @@ impl PageTables {
         let first = (mva >> 20) as usize;
         let count = (len as usize).div_ceil(MIB as usize);
         for idx in first..(first + count).min(4096) {
-            if let L1::Coarse {
-                table_phys,
-                domain: d,
-            } = arm::l1_decode(mem.l1()[idx])
-                && d != domain
-            {
-                mem.l1()[idx] = arm::l1_coarse(table_phys, domain);
-                let at = mem.l1_phys() + idx as u32 * 4;
-                mem.sync(at, 4);
-                moved += 1;
-            }
+            let new = match arm::l1_decode(mem.l1()[idx]) {
+                L1::Coarse {
+                    table_phys,
+                    domain: d,
+                } if d != domain => arm::l1_coarse(table_phys, domain),
+                // A section carries its domain itself (Game Mode's big
+                // blocks, R363).
+                L1::Section {
+                    phys,
+                    domain: d,
+                    attrs,
+                } if d != domain => arm::l1_section(phys, domain, attrs),
+                _ => continue,
+            };
+            mem.l1()[idx] = new;
+            let at = mem.l1_phys() + idx as u32 * 4;
+            mem.sync(at, 4);
+            moved += 1;
         }
         if moved > 0 {
             mmu.invalidate_tlb_all();
@@ -558,6 +697,10 @@ impl PageTables {
             return false;
         }
         mem.l2(table)[i] = if payload == 0 {
+            // Cleared: no longer a used entry (a stored one counts as used,
+            // and a fault entry mapped again counts again: without this the
+            // table's count stayed one too high and it was never freed).
+            self.used[(mva >> 20) as usize] -= 1;
             0
         } else {
             arm::l2_stored(payload)
@@ -573,6 +716,29 @@ impl PageTables {
             L2::Stored(p) => Some(p),
             _ => None,
         }
+    }
+
+    /// Rewrites the payload of every stored entry in `mva..mva + len` that
+    /// `f` maps to a new one (Game Mode's full tier: a compressed copy's
+    /// frame came back elsewhere), returning how many changed. No TLB
+    /// maintenance: a fault entry is never cached.
+    pub fn rewrite_stored(
+        &mut self,
+        mem: &mut impl PhysMem,
+        mva: u32,
+        len: u32,
+        mut f: impl FnMut(u32) -> Option<u32>,
+    ) -> u32 {
+        let mut n = 0;
+        self.for_each_entry(mem, mva, len, |t, i, _| {
+            if let L2::Stored(p) = arm::l2_decode(t[i])
+                && let Some(q) = f(p)
+            {
+                t[i] = arm::l2_stored(q);
+                n += 1;
+            }
+        });
+        n
     }
 
     /// Maps `phys` at `mva` in place of its stored entry (the page came
@@ -762,7 +928,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{Log, Ram};
     use super::*;
-    use crate::arm::{Ap, Cache};
+    use crate::arm::Ap;
 
     const RW: Attrs = Attrs {
         ap: Ap::UserWrite,
@@ -1148,6 +1314,99 @@ mod tests {
                 k
             ),
             Err(MapError::Conflict)
+        );
+    }
+
+    #[test]
+    fn sections_and_pages_switch_between_the_write_back_policies_only() {
+        let (mut pt, mut ram, mut fr) = setup();
+        let wb = Attrs {
+            ap: Ap::UserWrite,
+            cache: Cache::WriteBack,
+        };
+        let dev = Attrs {
+            cache: Cache::Device,
+            ..wb
+        };
+        let wa = Attrs {
+            cache: Cache::WriteAllocate,
+            ..wb
+        };
+        // Three sections, a device section, then a megabyte of pages.
+        for k in 0..3 {
+            pt.map_section(
+                &mut ram,
+                0x7800_0000 + k * MIB,
+                0xA810_0000 + k * MIB,
+                5,
+                wb,
+            )
+            .unwrap();
+        }
+        pt.map_section(&mut ram, 0x7830_0000, 0x4000_0000, 5, dev)
+            .unwrap();
+        pt.map_small(&mut ram, &mut fr, 0x7840_0000, phys(9), 5, wb)
+            .unwrap();
+        // A device page beside it, which no policy switch may touch.
+        pt.map_small(&mut ram, &mut fr, 0x7840_1000, phys(10), 5, dev)
+            .unwrap();
+        let mut mmu = Log::default();
+        // Not a write-back policy: refused, nothing changed.
+        for c in [Cache::Device, Cache::WriteCombine] {
+            assert_eq!(
+                pt.set_cache(&mut ram, &mut mmu, 0x7800_0000, 5 * MIB, c),
+                None
+            );
+        }
+        assert!(mmu.0.is_empty());
+        // The range's first megabyte is cut short (only wholly inside
+        // sections change): 0x7800_1000.. covers sections 1 and 2, and the
+        // page (an extended small page with X).
+        assert_eq!(
+            pt.set_cache(
+                &mut ram,
+                &mut mmu,
+                0x7800_1000,
+                5 * MIB - 0x1000,
+                Cache::WriteAllocate
+            ),
+            Some(3)
+        );
+        assert_eq!(mmu.0, ["tlb all"]);
+        assert_eq!(pt.translate(&mut ram, 0x7800_0000), Some((0xA810_0000, wb)));
+        assert_eq!(pt.translate(&mut ram, 0x7810_0004), Some((0xA820_0004, wa)));
+        assert_eq!(pt.translate(&mut ram, 0x7820_0000), Some((0xA830_0000, wa)));
+        assert_eq!(ram.l1[0x782] & arm::SECTION_X, arm::SECTION_X);
+        // The device section is left alone; the page allocates.
+        assert_eq!(
+            pt.translate(&mut ram, 0x7830_0000),
+            Some((0x4000_0000, dev))
+        );
+        assert_eq!(pt.translate(&mut ram, 0x7840_0000), Some((phys(9), wa)));
+        assert_eq!(pt.translate(&mut ram, 0x7840_1000), Some((phys(10), dev)));
+        // Again: nothing to do. Then back to write-back, all three (two
+        // sections and the page).
+        assert_eq!(
+            pt.set_cache(
+                &mut ram,
+                &mut mmu,
+                0x7810_0000,
+                2 * MIB,
+                Cache::WriteAllocate
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            pt.set_cache(&mut ram, &mut mmu, 0x7800_0000, 5 * MIB, Cache::WriteBack),
+            Some(3)
+        );
+        assert_eq!(ram.l1[0x782] & arm::SECTION_X, 0);
+        assert_eq!(pt.translate(&mut ram, 0x7840_0000), Some((phys(9), wb)));
+        assert_eq!(pt.translate(&mut ram, 0x7840_1000), Some((phys(10), dev)));
+        // A range to the top of the address space ends (no wrap).
+        assert_eq!(
+            pt.set_cache(&mut ram, &mut mmu, 0xFFF0_0000, MIB, Cache::WriteBack),
+            Some(0)
         );
     }
 

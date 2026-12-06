@@ -16,9 +16,6 @@ use rp_weather::mapcard::{self, CAP, DIR, HEAD, Head, Key};
 /// The bytes one piece reads (~30 ms on the X51v: the icon pack's rate).
 pub const PIECE: u64 = 32 * 1024;
 
-/// The bytes of a sector-sized scratch the reads use.
-const SCRATCH: usize = 1024;
-
 /// A kept map's file name in [`DIR`] from its 12-byte 8.3 name.
 fn path_of(name: &[u8; 12]) -> [u8; 19] {
     let mut p = *b"RPMAPS/00000000.RPM";
@@ -35,6 +32,7 @@ fn path_of(name: &[u8; 12]) -> [u8; 19] {
 /// No volume, no file, a short or damaged header, another place's map
 /// under its name, or a file whose length isn't its header's.
 #[inline(never)]
+#[optimize(size)]
 pub fn head<D: BlockDevice>(
     card: D,
     start: u32,
@@ -44,31 +42,32 @@ pub fn head<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
     let path = key.path();
     let path = core::str::from_utf8(&path).map_err(|_| "no name")?;
-    let mut scratch = [0u8; SCRATCH];
-    let mut at = 0usize;
-    let out = out.get_mut(..HEAD).ok_or("no room")?;
-    let (size, _) = vol
-        .read_range(path, 0, HEAD as u64, &mut scratch, &mut |c| {
-            if let Some(o) = out.get_mut(at..at + c.len()) {
-                o.copy_from_slice(c);
-            }
-            at += c.len();
-        })
-        .map_err(|e| match e {
-            Error::NotFound => "not on the card",
-            _ => "its header not readable",
+    crate::cardread::with(|scratch| {
+        let mut at = 0usize;
+        let out = out.get_mut(..HEAD).ok_or("no room")?;
+        let (size, _) = vol
+            .read_range(path, 0, HEAD as u64, scratch, &mut |c| {
+                if let Some(o) = out.get_mut(at..at + c.len()) {
+                    o.copy_from_slice(c);
+                }
+                at += c.len();
+            })
+            .map_err(|e| match e {
+                Error::NotFound => "not on the card",
+                _ => "its header not readable",
+            })?;
+        if at != HEAD {
+            return Err("too short");
+        }
+        let h = mapcard::check(out, key).map_err(|e| match e {
+            mapcard::Error::Key => "another place's under its name",
+            _ => "its header damaged",
         })?;
-    if at != HEAD {
-        return Err("too short");
-    }
-    let h = mapcard::check(out, key).map_err(|e| match e {
-        mapcard::Error::Key => "another place's under its name",
-        _ => "its header damaged",
-    })?;
-    if size != (HEAD + h.len) as u64 {
-        return Err("its length not its header's");
-    }
-    Ok((h, vol.extent(path).ok()))
+        if size != (HEAD + h.len) as u64 {
+            return Err("its length not its header's");
+        }
+        Ok((h, vol.extent(path).ok()))
+    })
 }
 
 /// Sectors `at..` of a kept map lying at `run` straight off the card into
@@ -76,6 +75,7 @@ pub fn head<D: BlockDevice>(
 /// file was found one run by [`head`] in this run of the program, and
 /// nothing writes it while it is read (a new map from the dock stops the
 /// read first).
+#[optimize(size)]
 pub fn sectors<D: BlockDevice>(
     mut card: D,
     run: Reserved,
@@ -98,6 +98,7 @@ pub fn sectors<D: BlockDevice>(
 /// # Errors
 /// The card's or the volume's ([`Error::Fragmented`]: no run that long).
 #[inline(never)]
+#[optimize(size)]
 pub fn stage<D: BlockDevice>(
     card: D,
     start: u32,
@@ -116,6 +117,7 @@ pub fn stage<D: BlockDevice>(
 /// # Errors
 /// The card's, or a piece past the run.
 #[inline(never)]
+#[optimize(size)]
 pub fn stage_piece<D: BlockDevice>(
     card: D,
     start: u32,
@@ -133,6 +135,7 @@ pub fn stage_piece<D: BlockDevice>(
 /// # Errors
 /// The card's or the volume's ([`Error::Fragmented`]: the run was taken).
 #[inline(never)]
+#[optimize(size)]
 pub fn commit<D: BlockDevice>(
     card: D,
     start: u32,
@@ -151,6 +154,7 @@ pub fn commit<D: BlockDevice>(
 /// The next piece (up to [`PIECE`]) of `key`'s kept map from byte `off`
 /// into `out`: the bytes read, or `None`.
 #[inline(never)]
+#[optimize(size)]
 pub fn piece<D: BlockDevice>(
     card: D,
     start: u32,
@@ -161,19 +165,20 @@ pub fn piece<D: BlockDevice>(
     let mut vol = AnyVolume::mount(card, start).ok()?;
     let path = key.path();
     let path = core::str::from_utf8(&path).ok()?;
-    let mut scratch = [0u8; SCRATCH];
-    let mut at = 0usize;
-    let mut over = false;
-    let len = PIECE.min(out.len() as u64);
-    vol.read_range(path, off, len, &mut scratch, &mut |c| {
-        match out.get_mut(at..at + c.len()) {
-            Some(o) => o.copy_from_slice(c),
-            None => over = true,
-        }
-        at += c.len();
+    crate::cardread::with(|scratch| {
+        let mut at = 0usize;
+        let mut over = false;
+        let len = PIECE.min(out.len() as u64);
+        vol.read_range(path, off, len, scratch, &mut |c| {
+            match out.get_mut(at..at + c.len()) {
+                Some(o) => o.copy_from_slice(c),
+                None => over = true,
+            }
+            at += c.len();
+        })
+        .ok()?;
+        (!over).then_some(at)
     })
-    .ok()?;
-    (!over).then_some(at)
 }
 
 /// Writes `file` (the header, then the relay's map) as `key`'s kept map
@@ -186,6 +191,7 @@ pub fn piece<D: BlockDevice>(
 /// # Errors
 /// The card's or the volume's.
 #[inline(never)]
+#[optimize(size)]
 pub fn write<D: BlockDevice>(
     card: D,
     start: u32,
@@ -208,6 +214,7 @@ pub fn write<D: BlockDevice>(
 // Its own frame (the stack rule, P6): its name and header arrays (~2 KB)
 // never sit under a commit's or a put's deepest calls.
 #[inline(never)]
+#[optimize(size)]
 fn cap<D: BlockDevice>(
     vol: &mut AnyVolume<D>,
     key: Key,
@@ -260,13 +267,13 @@ fn cap<D: BlockDevice>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rp_fat::Volume;
     use rp_hal_api::BlockError;
 
     /// A card in RAM.
-    struct Card(Vec<u8>);
+    pub(crate) struct Card(pub(crate) Vec<u8>);
 
     impl BlockDevice for Card {
         fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
@@ -288,7 +295,7 @@ mod tests {
 
     /// A FAT32 card with a file already on it (the shared card: others'
     /// files stay), and where its partition starts.
-    fn card() -> (Card, u32) {
+    pub(crate) fn card() -> (Card, u32) {
         let other = rp_fat::format::Entry {
             name: "RPIC0A.PAK",
             data: b"the icon pack",
@@ -307,7 +314,7 @@ mod tests {
     /// An exFAT card (SDXC, or formatted exFAT by `cargo xtask format`)
     /// with the same other file on it (audit C98), and where its
     /// partition starts.
-    fn exfat_card() -> (Card, u32) {
+    pub(crate) fn exfat_card() -> (Card, u32) {
         let sectors = 64 * 1024 * 1024 / 512;
         let o = rp_fat::mkfs::Options {
             fs: Some(rp_fat::mkfs::Fs::ExFat),
@@ -327,7 +334,7 @@ mod tests {
     }
 
     /// The card's other file, untouched (the shared card rule): its size.
-    fn other_size(c: &mut Card, start: u32) -> u64 {
+    pub(crate) fn other_size(c: &mut Card, start: u32) -> u64 {
         let mut v = AnyVolume::mount(c, start).unwrap();
         v.read_range("RPIC0A.PAK", 0, 0, &mut [0u8; 512], &mut |_| {})
             .unwrap()

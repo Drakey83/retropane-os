@@ -1,0 +1,606 @@
+//! `cargo xtask emu-apps`: the organiser's app programs (version 2,
+//! docs/design/app-scope.md) on the image in the emulator.
+//!
+//! The card holds what `cargo xtask load` puts on the X51v's: the icon
+//! pack, the clock file, and the seven programs as PE files (`APCAL` ...,
+//! rp_today::program::PROGRAMS). The image is driven through Start to each
+//! app in turn (Settings by its row, the ring's pages by Programs, which
+//! opens them on Applications: R538): it reads the program's file, lays it out relocated in its
+//! program slot, calls its entry and hosts it; each app's first screen is
+//! compared pixel-exact with the PC's model, which opens the same program
+//! from its library ([`model_program`]). Home between apps releases the
+//! one open. The run log must name each program read and loaded.
+//!
+//! The card's clock is the previews' (noon, Monday 1 January 2024).
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_shell::{Input, Key, Shell};
+use rp_today::organiser;
+
+/// The previews' clock in local minutes from 1970: 12:00 on Monday
+/// 1 January 2024 (19,723 days).
+const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
+/// How long a tap is held and the pause after it, in the image's time.
+const HOLD_MS: u32 = 150;
+const GAP_MS: u32 = 250;
+
+/// The programs' crates, in `rp_today::program::PROGRAMS`' order.
+const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
+    "rp-app-calendar",
+    "rp-app-contacts",
+    "rp-app-tasks",
+    "rp-app-notes",
+    "rp-app-calculator",
+    "rp-app-settings",
+    "rp-app-home",
+];
+/// Modern's Start menu row (`shell/core` MENU) that opens each of
+/// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
+/// Programs for the ring's pages (it opens them on Applications; they
+/// have no row of their own).
+const MENU_ROWS: [u8; rp_today::program::PROGRAMS.len()] = [1, 2, 3, 4, 5, 11, 10];
+
+/// The card's size: 16 MiB (a power of two, as QEMU wants). On the other
+/// checks' 8 MiB, with Settings and the pages on it too (R538), the run
+/// left no cluster free (1,784 of 1,784 in use after it): the settings'
+/// file was "not writable" and Notes' export "the folder not made".
+const CARD_BYTES: usize = 16 * 1024 * 1024;
+
+/// A card file's parts as the image reads them (`<stem>A.PAK`, ..., and
+/// an empty one after the last).
+pub(crate) fn card_parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = data
+        .chunks(rp_today::PACK_PART)
+        .enumerate()
+        .map(|(p, c)| {
+            (
+                format!("{stem}{}.PAK", (b'A' + p as u8) as char),
+                c.to_vec(),
+            )
+        })
+        .collect();
+    out.push((
+        format!("{stem}{}.PAK", (b'A' + out.len() as u8) as char),
+        Vec::new(),
+    ));
+    out
+}
+
+/// The card: the default icon pack, the clock, the seven programs and the
+/// organiser's files (an empty store), `bytes` long (`emu-rec`'s is
+/// bigger: it records onto it). Where its partition starts.
+pub(crate) fn card(release: &Path, bytes: usize) -> Result<(Disk, u32), String> {
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
+    if !pack.is_empty() {
+        files.extend(card_parts("RPIC0", &pack));
+    }
+    files.extend(card_parts("RPTIM", &rp_today::clock::card_time(NOON, 0)));
+    for (krate, (_, stem)) in CRATES.iter().zip(rp_today::program::PROGRAMS) {
+        let pe = release.join(format!("{krate}.pe"));
+        let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        files.extend(card_parts(&String::from_utf8_lossy(&stem), &bytes));
+    }
+    let entries: Vec<rp_fat::format::Entry> = files
+        .iter()
+        .map(|(name, data)| rp_fat::format::Entry { name, data })
+        .collect();
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (bytes / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &entries,
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
+    let mut disk = Disk(img);
+    organiser::find(&mut disk, start, &mut vec![0u8; 32 * 1024])
+        .map_err(|e| format!("apps: the card's organiser files: {e}"))?;
+    Ok((disk, start))
+}
+
+/// Pixels of an app's screen that differ, the title bar's clock left out
+/// (the image's minutes pass).
+fn app_differ(got: &[u8], want: &[u8]) -> usize {
+    glass_differ(got, want, &[])
+}
+
+/// [`app_differ`] for a screen whose list the image's 3D core composes
+/// with Aero glass in it (R536): under the lit backdrop's `pieces` the
+/// image's pixel may be a step of RGB565 from the model's (the model
+/// draws the list by the 2D engine; the same lit backdrop under the same
+/// glass, blended and dithered by the other engine: the host test of the
+/// two finds a pixel in ten a step apart, never more), and anything at a
+/// corner's cut (`Piece::slack`, quality audit C110). Every other pixel
+/// exactly, as before.
+fn glass_differ(got: &[u8], want: &[u8], pieces: &[rp_graphics::compose::Piece]) -> usize {
+    got.chunks(3)
+        .zip(want.chunks(3))
+        .enumerate()
+        .filter(|(i, (a, b))| {
+            let (x, y) = ((i % rp_today::W) as u16, (i / rp_today::W) as u16);
+            if a == b || rp_shell::TITLE_CLOCK.contains_point(x, y) {
+                return false;
+            }
+            let slack = pieces
+                .iter()
+                .map(|p| p.slack(i32::from(x), i32::from(y)))
+                .max()
+                .unwrap_or(0);
+            let step =
+                a[0].abs_diff(b[0]) <= 8 && a[1].abs_diff(b[1]) <= 4 && a[2].abs_diff(b[2]) <= 8;
+            !(slack == 2 || slack == 1 && step)
+        })
+        .count()
+}
+
+/// A new note's ink panel (Notes: the paper's x + 8, its first line's
+/// y - 18; `rp_app::kit::INK_PIC` in size).
+const INK_PANEL: rp_draw::Rect =
+    rp_draw::Rect::new(16, 106, rp_app::kit::INK_PIC.0, rp_app::kit::INK_PIC.1);
+
+/// Ink drawn through the emulator's touch screen lands a pixel or two from
+/// the model's exact points (the real filter and calibration), so the ink
+/// panel is compared by how much ink it holds (within a tenth), the rest
+/// of the screen pixel for pixel ([`app_differ`]).
+fn ink_differ(got: &[u8], want: &[u8]) -> usize {
+    let ink = |px: &[u8]| {
+        px.chunks(3)
+            .enumerate()
+            .filter(|(i, c)| {
+                let (x, y) = ((i % rp_today::W) as u16, (i / rp_today::W) as u16);
+                INK_PANEL.contains_point(x, y)
+                    && u32::from(c[0]) + u32::from(c[1]) + u32::from(c[2]) < 300
+            })
+            .count()
+    };
+    let (g, w) = (ink(got), ink(want));
+    let off = if g.abs_diff(w) * 10 > w.max(1) {
+        g.abs_diff(w).max(1)
+    } else {
+        0
+    };
+    let outside = got
+        .chunks(3)
+        .zip(want.chunks(3))
+        .enumerate()
+        .filter(|(i, (a, b))| {
+            let (x, y) = ((i % rp_today::W) as u16, (i / rp_today::W) as u16);
+            a != b && !rp_shell::TITLE_CLOCK.contains_point(x, y) && !INK_PANEL.contains_point(x, y)
+        })
+        .count();
+    // No ink at all on either side proves nothing.
+    outside + off + usize::from(w == 0)
+}
+
+/// What a run needs to tap the image and look at its screen.
+pub(crate) struct Hands<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) wsl: bool,
+}
+
+impl Hands<'_> {
+    pub(crate) fn dump(&self, name: &str) -> Result<Vec<u8>, String> {
+        let shot = scratch(self.root, &format!("apps-{name}.ppm"))?;
+        let guest = if self.wsl {
+            to_wsl_path(&shot)
+        } else {
+            shot.display().to_string()
+        };
+        let _ = std::fs::remove_file(&shot);
+        crate::screen::Monitor::connect(monitor_port())?.screendump(&guest, &shot)?;
+        let img = crate::screen::parse_ppm(&std::fs::read(&shot).map_err(|e| e.to_string())?)?;
+        Ok(img.rgb)
+    }
+
+    pub(crate) fn hold(&self, ms: u32) -> Result<(), String> {
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            ms,
+            "apps",
+        )
+    }
+
+    /// A button pressed and let go, until the screen answers it, held in
+    /// the PC's time (an idle image's clock moves only when it wakes).
+    pub(crate) fn press_key(&self, qmp: &mut crate::screen::Qmp, code: &str) -> Result<(), String> {
+        let before = self.dump("key")?;
+        for _ in 0..4 {
+            qmp.key(code, true)?;
+            poll_pause(Duration::from_millis(120));
+            qmp.key(code, false)?;
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                poll_pause(Duration::from_millis(150));
+                if self.dump("key")? != before {
+                    return self.hold(GAP_MS);
+                }
+            }
+        }
+        Err(format!("apps: no answer on screen to the {code} button"))
+    }
+
+    /// The inputs as the stylus and the buttons.
+    pub(crate) fn play(&self, qmp: &mut crate::screen::Qmp, steps: &[Input]) -> Result<(), String> {
+        for step in steps {
+            match *step {
+                Input::PenDown { x, y } | Input::PenMove { x, y } => {
+                    touch(qmp, &Action::TouchDown(x, y))?;
+                    self.hold(HOLD_MS)?;
+                }
+                Input::PenUp { .. } => {
+                    touch(qmp, &Action::TouchUp)?;
+                    self.hold(GAP_MS)?;
+                }
+                Input::Key(Key::Home) => self.press_key(qmp, "f4")?,
+                // The program buttons (docs/hw/keypad.md's emulator keys).
+                Input::Key(Key::Calendar) => self.press_key(qmp, "f1")?,
+                Input::Key(Key::Contacts) => self.press_key(qmp, "f2")?,
+                Input::Key(Key::Record) => self.press_key(qmp, "f5")?,
+                // The D-pad (the loader's checks press the same names).
+                Input::Key(Key::Left) => self.press_key(qmp, "left")?,
+                Input::Key(Key::Right) => self.press_key(qmp, "right")?,
+                Input::Key(Key::Up) => self.press_key(qmp, "up")?,
+                Input::Key(Key::Down) => self.press_key(qmp, "down")?,
+                Input::Key(Key::Enter) => self.press_key(qmp, "ret")?,
+                _ => return Err(format!("apps: an input the check can't play: {step:?}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// `steps[from..to]` played as [`Self::play`] does, the screen kept
+    /// after each tap (`target/emulator/apps-trail-NN.ppm`, NN the step
+    /// after it) so a checkpoint that fails shows which tap went astray.
+    /// Never waited on: the model can't foresee what the image does by
+    /// itself between taps (a save's "Saved" where the model still says
+    /// "Saving...", the 2026-12-01 try). Found needed 2026-12-01: step 12
+    /// ended on Notes' About screen once in the full suite and never
+    /// again (alone, and with every core busy), with nothing in the log.
+    fn walk(
+        &self,
+        qmp: &mut crate::screen::Qmp,
+        steps: &[Input],
+        from: usize,
+        to: usize,
+    ) -> Result<(), String> {
+        for i in from..to {
+            self.play(qmp, &steps[i..=i])?;
+            if matches!(steps[i], Input::PenUp { .. }) {
+                self.dump(&format!("trail-{:02}", i + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Polls the screen until it is `want` by `differ`.
+    fn until(
+        &self,
+        name: &str,
+        want: &[u8],
+        differ: &dyn Fn(&[u8], &[u8]) -> usize,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            poll_pause(Duration::from_millis(300));
+            let n = differ(&self.dump(name)?, want);
+            if n == 0 {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
+                ppm.extend_from_slice(want);
+                let _ = std::fs::write(scratch(self.root, &format!("apps-{name}-want.ppm"))?, ppm);
+                return Err(format!(
+                    "apps: the {name} screen differs from the model in {n} pixels (target/emulator/apps-{name}.ppm, expected apps-{name}-want.ppm)"
+                ));
+            }
+        }
+    }
+}
+
+fn tap(r: rp_draw::Rect) -> [Input; 2] {
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    [Input::PenDown { x, y }, Input::PenUp { x, y }]
+}
+
+/// The files Notes exported on the image (Markdown, then the ink as SVG)
+/// read off the card: the Markdown names the ink's file, the SVG holds the
+/// stroke written.
+fn notes_exported(sd: &Path) -> Result<(), String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut read = |name: &str| -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        vol.read_range(name, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
+            out.extend_from_slice(b)
+        })
+        .map_err(|e| format!("notes export: {name} on the card: {}", e.name()))?;
+        Ok(out)
+    };
+    let md = read("RetroPane/Note.md")?;
+    if md != b"![Ink 1](Note-1.svg)\n" {
+        return Err(format!(
+            "notes export: Note.md is {:?}",
+            String::from_utf8_lossy(&md)
+        ));
+    }
+    let svg = String::from_utf8(read("RetroPane/Note-1.svg")?).map_err(|e| e.to_string())?;
+    if !(svg.starts_with("<?xml") && svg.contains("<path") && svg.trim_end().ends_with("</svg>")) {
+        return Err(format!("notes export: Note-1.svg is {svg}"));
+    }
+    eprintln!(
+        "    notes export: Note.md ({} B) and Note-1.svg ({} B) on the card",
+        md.len(),
+        svg.len()
+    );
+    Ok(())
+}
+
+/// `cargo xtask emu-apps`.
+pub fn apps(root: &Path) -> Result<(), String> {
+    // The apps' lists are composed by the 3D core into the RGB565 screen
+    // (R414, target `0x650` 9: run P2's dither). An emulator whose 3D core
+    // writes only layouts 1, 3 and 6 (before rp-v0.35.0) put them out as
+    // 32-bit pixels: 108,000 wrong pixels on kit11 (2026-11-25). Said
+    // plainly here rather than as a picture mismatch.
+    if !device_has(root, "intel-2700g", "mbx-3d-writeout") {
+        return Err(format!(
+            "apps: the emulator's 3D core lacks mbx-3d-writeout (every 0x650 target layout and its dither, from rp-v0.35.0): the 3D-composed lists can't be checked on it (pinned {QEMU_RELEASE})"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let bin = dir.join("rp-today.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let wall = today_wallpaper(&release)?;
+    let map = today_map(&release);
+    PREVIEW_CLOCK.with(|c| c.set(None));
+    let (disk, _) = card(&release, CARD_BYTES)?;
+    let sd = scratch(root, "apps-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    // R194: this exact run (the images, the card, the wallpaper and map,
+    // and xtask itself, which draws the references) passed before? Then
+    // it is not booted again.
+    let (exe, map_bytes) = (super::memo::host_exe()?, map.clone().unwrap_or_default());
+    let Some(memo) = super::memo::run(
+        root,
+        "apps",
+        &[&loader, &bin, &sd],
+        &[&exe, &wall, &map_bytes],
+    )?
+    else {
+        return Ok(());
+    };
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    // Each program: Start, its row, then Home. Every one the check's end
+    // asks the log for is opened here (R538: Settings and the pages were
+    // asked for and never opened).
+    let mut steps: Vec<Input> = Vec::new();
+    let mut at: Vec<(String, usize)> = Vec::new();
+    for (row, (name, _)) in MENU_ROWS.iter().zip(rp_today::program::PROGRAMS) {
+        steps.extend(tap(rp_shell::START));
+        steps.extend(tap(Shell::menu_entry(*row)));
+        at.push((name.to_ascii_lowercase(), steps.len()));
+        steps.push(Input::Key(Key::Home));
+    }
+    // What the owner found on the X51v, 2026-11-14, each checked against
+    // the model: the Record button opens a new note, and a stroke stays
+    // after the pen lifts ("the lines dissapear as soon as you lift");
+    // the Calendar button from inside Notes; Calendar's Week tab answers
+    // the stylus; the Start menu over an app ("the full screen app is
+    // covering the start menu"); the Contacts button.
+    steps.push(Input::Key(Key::Record));
+    at.push(("notes-new".into(), steps.len()));
+    steps.push(Input::PenDown { x: 100, y: 200 });
+    for k in 1..=5u16 {
+        steps.push(Input::PenMove {
+            x: 100 + k * 40,
+            y: 200 + (k % 2) * 20,
+        });
+    }
+    steps.push(Input::PenUp { x: 300, y: 220 });
+    at.push(("notes-ink".into(), steps.len()));
+    // Group D (notes-rule0.md, Export): the note written as Markdown,
+    // then its ink as SVG, through the image's own file step on the card
+    // (rp_today::cardfiles, CARDPUT); the files are read off the card after the run.
+    // (The note's actions are the kit's three-dot menu since R412: Export
+    // there opens the strip's formats.)
+    for format in [1, 2] {
+        steps.extend(tap(rp_app::menu::MORE));
+        steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
+        steps.extend(tap(rp_app_notes::menu_key(format, 4)));
+    }
+    steps.push(Input::Key(Key::Calendar));
+    at.push(("calendar-button".into(), steps.len()));
+    // Calendar's views along the foot: Week is the fourth of five.
+    steps.extend(tap(rp_app::kit::foot_tab(5, 3)));
+    at.push(("calendar-week".into(), steps.len()));
+    steps.extend(tap(rp_shell::START));
+    at.push(("menu-over-app".into(), steps.len()));
+    steps.extend(tap(rp_shell::START));
+    steps.push(Input::Key(Key::Contacts));
+    at.push(("contacts-button".into(), steps.len()));
+    // The apps kit's steps 7, 8, 11 and 12 walked as their text says,
+    // each tap named as its screen labels it (R400: the owner could not
+    // follow them on the X51v in run today-0014): the screens they lead
+    // to, checked against the model like every screen here.
+    let right_softkey =
+        rp_draw::Rect::new(rp_today::W as u16 - 160, rp_today::H as u16 - 40, 160, 40);
+    // 7: the three dots beside the search (the kit's menu, R412), then
+    // "Export everyone": the import and export screen.
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(3, 1)));
+    at.push(("kit7-import-and-export".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 8: Calendar, Agenda along the bottom, the three dots, Calendars.
+    steps.push(Input::Key(Key::Calendar));
+    steps.extend(tap(rp_app::kit::foot_tab(5, 1)));
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(3, 0)));
+    at.push(("kit8-calendars".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 11: Tasks, New, the add line (its keyboard up).
+    steps.extend(tap(rp_shell::START));
+    steps.extend(tap(Shell::menu_entry(3)));
+    steps.extend(tap(right_softkey));
+    steps.extend(tap(rp_app_tasks::ADD_LINE));
+    at.push(("kit11-add-line".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // 12: Notes, New, Menu: the row with IMPORT and EXPORT.
+    steps.extend(tap(rp_shell::START));
+    steps.extend(tap(Shell::menu_entry(4)));
+    steps.extend(tap(right_softkey));
+    // 12: in the new note, the three dots and Export: the strip's formats.
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
+    at.push(("kit12-menu".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    let prepare = |s: &mut Shell| {
+        s.give_pics(preview_pics());
+        s.use_programs(true);
+        empty_organiser(s);
+    };
+    super::today::GLASS.lock().unwrap().clear();
+    let all = today_screens(&wall, map.as_deref(), &steps, true, None, &prepare);
+    let glass = std::mem::take(&mut *super::today::GLASS.lock().unwrap());
+    // `RP_APPS_SHOTS=1`: each checked screen as a PNG (the model's, which
+    // the emulator's must equal), to read a walk by eye (R400).
+    if std::env::var("RP_APPS_SHOTS").is_ok_and(|v| v == "1") {
+        let out = root.join("target").join("emu-apps-shots");
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        for (name, k) in &at {
+            let png = crate::ui_preview::png_rgb(rp_today::W as u32, rp_today::H as u32, &all[*k]);
+            let f = out.join(format!("{name}.png"));
+            std::fs::write(&f, png).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+        eprintln!("    apps: the checked screens in {}", out.display());
+    }
+    // The first screen that differs, kept while the run still goes back
+    // to the loader, so its log (what the image said about each program)
+    // comes back with the failure.
+    let failed: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let run = || -> Result<(), String> {
+        hands.until("today", &all[0], &today_differ)?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        let mut from = 0;
+        for (name, k) in &at {
+            hands.walk(&mut qmp, &steps, from, *k)?;
+            let pieces = glass.get(*k).map_or(&[][..], |p| &p[..]);
+            let with_glass = |g: &[u8], w: &[u8]| glass_differ(g, w, pieces);
+            let differ: &dyn Fn(&[u8], &[u8]) -> usize = if name == "notes-ink" {
+                &ink_differ
+            } else if pieces.is_empty() {
+                &app_differ
+            } else {
+                &with_glass
+            };
+            if let Err(e) = hands.until(name, &all[*k], differ) {
+                *failed.borrow_mut() = Some(format!(
+                    "{e}; the screen after each tap of its walk: target/emulator/apps-trail-{:02}..{:02}.ppm",
+                    from + 1,
+                    k
+                ));
+                break;
+            }
+            from = *k;
+        }
+        if failed.borrow().is_none() {
+            hands.play(&mut qmp, &steps[from..])?;
+        }
+        if failed.borrow().is_none()
+            && let Err(e) = hands.until("today-again", &all[steps.len()], &today_differ)
+        {
+            *failed.borrow_mut() = Some(e);
+        }
+        // Back to the loader through Start (Home first: an app may be up).
+        hands.press_key(&mut qmp, "f4").ok();
+        hands.hold(1000)?;
+        let entries = Shell::menu_entries(true);
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        hands.hold(3000)
+    };
+    let out = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=0"],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: Some(&run),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(1800),
+        },
+    )?;
+    let log = out
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("apps: the image never came back to the loader")?;
+    if crashed(log) || log.contains("did not return") {
+        return Err(format!("apps: the image didn't return cleanly:{log}"));
+    }
+    for l in log.lines().filter(|l| l.contains("program:")) {
+        eprintln!("    {}", l.trim());
+    }
+    // The 3D compose's counts, the last line (one comes each time a list
+    // frame goes by 2D instead).
+    if let Some(l) = log.lines().rfind(|l| l.contains("3d list:")) {
+        eprintln!("    {}", l.trim());
+    }
+    if let Some(e) = failed.borrow().clone() {
+        return Err(e);
+    }
+    // The lists' 3D compose (R414) must have composed frames here, or the
+    // pixel checks above said nothing about it (a list always gone by 2D
+    // passes them too). Not for a build with the 2D lists asked for.
+    if std::env::var_os("RP_TODAY_LIST_2D").is_none() {
+        let composed = log
+            .lines()
+            .filter_map(|l| l.split("3d list: ").nth(1))
+            .filter_map(|r| r.split(' ').next()?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        if composed == 0 {
+            return Err(format!(
+                "apps: no list frame was composed by the 3D core (no `3d list:` line with frames):{log}"
+            ));
+        }
+    }
+    // (With the image's log: why it refused a file is said there.)
+    notes_exported(&sd).map_err(|e| format!("{e}:{log}"))?;
+    // The stack's depth is required, not only checked when present: a run
+    // whose image never reported it proves nothing about the programs'
+    // stack (the overflow of 2026-11-14 was found here).
+    let (used, size) = check_stack(log)?
+        .ok_or_else(|| format!("apps: the image never reported its stack depth:{log}"))?;
+    eprintln!(
+        "    stack: deepest {used} of {size} bytes ({}%)",
+        used * 100 / size.max(1)
+    );
+    for (name, _) in rp_today::program::PROGRAMS {
+        let line = log
+            .lines()
+            .find(|l| l.contains("program:") && l.contains(name))
+            .ok_or_else(|| format!("apps: the log never names {name} loaded:{log}"))?;
+        if !line.contains("loaded in") {
+            return Err(format!("apps: {name} didn't load: {line}"));
+        }
+        eprintln!("    {}", line.trim());
+    }
+    eprintln!("    apps OK: the seven programs read from the card, loaded, hosted, pixel-exact");
+    memo.passed();
+    Ok(())
+}

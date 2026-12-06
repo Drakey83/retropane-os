@@ -1,0 +1,2572 @@
+//! Game Mode from the shell (os-build.md O4b): one call, [`run_game`], that
+//! suspends the shell in it, runs a game as the one user process (G7's
+//! grants and checked calls, ported from the test kernel, `boot/kernel`),
+//! and returns when the game has gone by any way out.
+//!
+//! The shell's thread is the scheduler's first thread for the call's length
+//! and waits in it; the game's threads, an idle thread, and the shell's
+//! wait (a watch every 100 ms: Power held, the game's run) are all there
+//! is. Before the game starts its image is loaded and relocated into kernel
+//! frames and the shell's RAM is frozen (`freeze`); after it ends every
+//! grant is taken back, every frame of the game freed, and the shell's RAM
+//! thawed into the same pages.
+
+use rp_crypto::chacha::ChaCha12;
+use rp_drv_pxa_mmc::PxaMmc;
+use rp_drv_sdcard::{Identity, SdCard};
+use rp_hal_api::{DmaEngine as _, DmaRing, Port, RingEnd, Width};
+use rp_hal_pxa27x::Mmio;
+use rp_hal_pxa27x::clocks::{self, POINTS, Point};
+use rp_hal_pxa27x::dma::Dma;
+use rp_hal_pxa27x::rt::{self, Global};
+use rp_hal_pxa27x::user::{self, Frame};
+use rp_hal_pxa27x::{cpu, diag, dma_map, iwmmxt, thread};
+use rp_hal_user::{
+    BOARD_LARGE_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT, DMA_RING_START,
+    DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, ICACHE_LOCK_MOST, LOG_MOST,
+    PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA,
+    SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
+    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+};
+use rp_hal_x51v::devices;
+use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
+use rp_kernel_gamemode::tier::{self as gtier, CardError, RUN_FRAMES, TierError, TierMap};
+use rp_kernel_gamemode::{clock as gclock, profile as gprofile};
+use rp_kernel_mm::arm::{self, Ap, Cache};
+use rp_kernel_mm::domains::{self, Domains};
+use rp_kernel_mm::frames::Frames;
+use rp_kernel_mm::layout;
+use rp_kernel_mm::pagetable::FrameAlloc;
+use rp_kernel_mm::space::{
+    AddressSpace, Backing, IoError, PageCache, Prot, Region, Vm, access_for,
+};
+use rp_kernel_mm::zpool::{Moves, Pages, ZPool};
+use rp_kernel_pe::{Image, Protection, Relocations, dir};
+use rp_kernel_sched::{Eid, LOWEST, Scheduler, Tid};
+use rp_mode::{Failed, Manager, Mode, StepFailed, Tier};
+
+use super::{BASE, FRAMES, KERNEL, Kernel, Mem, OS_RAM_PAGES, TABLES, XscaleMmu};
+use crate::freeze;
+
+/// Where a game's image is loaded in its slot.
+const LOAD_BASE: u32 = layout::PROCESS_IMAGE_BASE;
+/// The most pages an image may have (4 MiB).
+pub const IMAGE_PAGES: usize = 1024;
+/// The game's stacks: thread `k`'s top is `STACKS_TOP - k * STACK_SPAN`,
+/// each `STACK_SPAN` long, demand-zero (only what a thread touches costs a
+/// frame); the runner's first thread wants 2 MiB.
+const STACKS_TOP: u32 = rp_hal_user::STACKS_TOP;
+const STACK_SPAN: u32 = rp_hal_user::STACK_SPAN;
+const STACKS_LEN: u32 = STACK_SPAN * GAME_THREADS;
+/// The game's image as a page-cache object.
+const GAME_OBJECT: u32 = 1;
+const MIB: u32 = 1 << 20;
+
+/// [`Game::large`] for a region as large as the memory free at the game's
+/// start allows (O4c-6b): the image area's tail first, then every whole
+/// megabyte of free frames past [`GAME_RESERVE`]. The port runner asks for
+/// this; its heap is what its modules leave of it (the board page's
+/// `BOARD_LARGE_WORD` tells it the length).
+pub const LARGE_ALL: u32 = 0;
+/// The frames a [`LARGE_ALL`] region leaves free for the rest of the
+/// game's needs, which come as it runs: its stacks' touched pages (the
+/// runner's deepest measured 645 KiB, emu-xash 2026-11-29), its slot's
+/// second-level tables and the image pages it writes. Claude's call (the
+/// owner's delegation 2026-11-30): what a frame short costs is the game's
+/// end (a fault with no frame), so the reserve is the measured deepest
+/// stack with 2.4x room, not a guess at the average.
+const GAME_RESERVE: u32 = 1536 << 10;
+
+/// The kernel's chains for a game's `SYS_DMA_CHAIN`: one order-6 block
+/// (256 KiB, 16,384 descriptors), taken from the kernel's frames at the
+/// game's start and given back at its end.
+const BULK_ORDER: usize = 6;
+const BULK_DESCS: usize = (4096 << BULK_ORDER) / 16;
+/// The card's part of the block (descriptors; a card transfer's chain is
+/// at most 64): the rest is the 2700G feed's (the bare runner's frame
+/// chain at most 12,288, `gdma::BULK_MOST`, split where its pages break).
+const BULK_SD: usize = 128;
+
+/// Which part of the chain block channel `ch` builds in: its first
+/// descriptor and how many. The audio's ring runs in the channel's own
+/// slots (`DMA_RING_START`), never a chain.
+const fn bulk_part(ch: u32) -> Option<(usize, usize)> {
+    match ch {
+        dma_map::SD => Some((0, BULK_SD)),
+        dma_map::UDC => Some((BULK_SD, BULK_DESCS - BULK_SD)),
+        _ => None,
+    }
+}
+
+/// Whether a game's chain on channel `ch` may be paced by `request` (the
+/// line's `DRCMR` mapped to the channel): the card's two FIFOs on the
+/// card's channel, nothing on the 2700G's (memory to memory into its
+/// window). The audio channel takes only its ring.
+const fn chain_allowed(ch: u32, request: Option<u8>) -> bool {
+    matches!(
+        (ch, request),
+        (dma_map::SD, None | Some(MMC_RX_REQUEST | MMC_TX_REQUEST)) | (dma_map::UDC, None)
+    )
+}
+/// The card's DMA request lines (PXA27x `DRCMR21`, `DRCMR22`;
+/// `rp_drv_pxa_mmc::DREQ_RX`, `DREQ_TX`).
+const MMC_RX_REQUEST: u8 = 21;
+const MMC_TX_REQUEST: u8 = 22;
+/// The I2S controller's transmit request line (`DRCMR3`;
+/// `rp_drv_pxa_i2s`'s port): the only one the audio's ring takes.
+const I2S_TX_REQUEST: u8 = 3;
+
+/// Error codes a call returns (`0xFFFFFFxx`, as the test kernel's).
+const ERR: u32 = 0xFFFF_FF00;
+const ERR_FAULT: u32 = ERR | 0xFE;
+const ERR_NOT_YOURS: u32 = ERR | 0xFA;
+const ERR_BAD_CALL: u32 = ERR | 0xF9;
+const ERR_BUSY: u32 = ERR | 0xF8;
+
+/// The priorities: a game's first thread, its second one step more urgent
+/// (the screen pump pre-empts the frame, as the bare image's timer
+/// interrupt did), and the shell's thread more urgent than both: it waits
+/// in the call and wakes every 100 ms to watch (the run limit's check-in,
+/// the 5 s watchdog, Power held 3 s), microseconds of work. Below the game
+/// (150, until 2026-12-04) it never ran while the game was busy: on the
+/// X51v the game's menu ran 30 s with no check-in and the loader's run
+/// limit ended the OS (`FAULT RunLimit` in the game's code), with Power
+/// and the watchdog as deaf.
+const SHELL_PRIORITY: u8 = 90;
+const GAME_PRIORITY: u8 = 100;
+// The watcher outranks every game thread (the second is `GAME_PRIORITY - 1`).
+const _: () = assert!(SHELL_PRIORITY < GAME_PRIORITY - 1);
+/// The shell's watch over the game: every 100 ms (the OS timer's 3.25 MHz).
+const WATCH_TICKS: u32 = 325_000;
+/// Power held this many watches leaves the game (3 s, R366).
+const POWER_WATCHES: u32 = 30;
+
+/// What the game is and what it gets.
+pub struct Game<'a> {
+    /// Its PE image (read from the card by the shell; loaded before the
+    /// shell's RAM is frozen, so it may lie there).
+    pub image: GameImage<'a>,
+    /// Its large region's bytes (whole MiB), mapped in sections, or
+    /// [`LARGE_ALL`].
+    pub large: u32,
+    /// The device windows it is granted (`rp_hal_user::grants`): each
+    /// mapped at its fixed place, its clock on, and its DMA side open to
+    /// the game's chains, for the game's run only.
+    pub grants: &'a [Device],
+    /// The shell's devices quieted before its RAM is frozen (nothing may
+    /// write into it after: its DMA idle, its card log settled); false
+    /// refuses the game with nothing changed.
+    pub suspend: &'a mut dyn FnMut() -> bool,
+    /// The shell's devices set up again after the thaw.
+    pub resume: &'a mut dyn FnMut(),
+    /// The "Game not responding" question shown (true) or taken away: the
+    /// manager's watchdog (5 s with no system call). Runs while the shell's
+    /// RAM is frozen, as `power_held`.
+    pub ask: &'a mut dyn FnMut(bool),
+    /// Whether the Power button is held now (the shell's own reading; the
+    /// kernel asks every 100 ms while the game runs). It runs while the
+    /// shell's RAM is frozen: it may reach registers and the shell's stack,
+    /// never the RAM the shell was lent.
+    pub power_held: &'a mut dyn FnMut() -> bool,
+    /// The swap file for Game Mode's full tier (the shell finds or makes it
+    /// on the card): the shell's compressed RAM written there for the
+    /// game's run, its frames the game's. `None`: the fast tier only (the
+    /// store stays in RAM).
+    pub swap: Option<Swap>,
+}
+
+/// Where a game's PE file lies for [`run_game`].
+#[derive(Clone, Copy, Debug)]
+pub enum GameImage<'a> {
+    /// In the shell's own buffer.
+    Bytes(&'a [u8]),
+    /// Its first `n` bytes of the megabytes the kernel lent for it
+    /// ([`with_game_file`]).
+    Lent(usize),
+}
+
+/// The image area's tail lent to the shell as bytes for `read` to put a
+/// game's file in (os-build.md O4c-7): a game's PE larger than the shell's
+/// own file buffer (the runner's 534 KiB against its 192 KiB) is read
+/// there, then run with [`GameImage::Lent`]. `None` when the image area
+/// has no tail (an image not running from it).
+///
+/// **Rule 0:** CE and Linux read an executable through the page cache, a
+/// page at a time as it faults. The runner's image is copied whole into
+/// its pages before the shell freezes, so it needs one contiguous file in
+/// RAM for a moment. Ours borrows the megabytes Game Mode already keeps
+/// outside the frame allocator (free between games, the swap's staging
+/// after the load, the game's own memory while it runs): no buffer the
+/// shell carries, no frames taken from the game, no copy beyond the card's
+/// own read. The lend is a closure, so no slice of it outlives the read
+/// into the kernel's later use of the same megabytes.
+pub fn with_game_file<R>(read: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let _ = image_tail();
+    let mut read = Some(read);
+    TAIL.with(|t| {
+        let words = t.as_deref_mut()?;
+        let read = read.take()?;
+        Some(read(rp_hal_mem::words_as_bytes_mut(words)))
+    })
+}
+
+/// Game Mode's swap file (design B's full tier, G8; os-build.md O4c-6c):
+/// one run of blocks on the card, found or made by the shell, and the card
+/// as the shell drives it (the kernel takes it over while the shell is
+/// frozen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swap {
+    /// Its first block.
+    pub lba: u32,
+    /// Its blocks (whole megabytes count: a run is 2,048).
+    pub blocks: u32,
+    /// The card.
+    pub card: Identity,
+}
+
+/// What the full tier did, for the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TierCosts {
+    /// Store frames written out (0: the tier didn't go out).
+    pub frames: u32,
+    /// Runs (1 MiB DMA transfers) each way.
+    pub runs: u32,
+    /// OS timer ticks out (keying, encrypting, writing).
+    pub out_ticks: u32,
+    /// OS timer ticks back (starting the card, reading, decrypting,
+    /// checking), every try.
+    pub back_ticks: u32,
+    /// Frames that came back elsewhere (their handles rehomed).
+    pub moved: u32,
+    /// Runs read twice before their hash agreed.
+    pub retried: u32,
+    /// Why it didn't go out (the game then ran on the fast tier), or the
+    /// last reason it didn't come back at a try.
+    pub why: Option<&'static str>,
+}
+
+/// How a game ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It reported (`SYS_REPORT`: four words) or exited (`SYS_EXIT`: the
+    /// code first).
+    Ended([u32; 4]),
+    /// One of its threads faulted: the address and the PC.
+    Fault {
+        /// The faulting address.
+        addr: u32,
+        /// Where.
+        pc: u32,
+    },
+    /// Power held 3 s.
+    Power,
+    /// It never started: why. The shell's RAM was never touched.
+    Refused(&'static str),
+}
+
+/// What a run cost, for the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Costs {
+    /// The shell's RAM frozen.
+    pub frozen: freeze::Frozen,
+    /// OS timer ticks: the freeze, the game, the thaw.
+    pub freeze_ticks: u32,
+    /// The game's run.
+    pub game_ticks: u32,
+    /// The thaw.
+    pub thaw_ticks: u32,
+    /// Frames free when the game started (with the shell's).
+    pub free_at_start: usize,
+    /// The large region's sections (the rest demand pages).
+    pub sections: u32,
+    /// The fewest words never written on a game thread's kernel stack (of
+    /// 1024; the test kernel's G7a measured 275 and wants 128).
+    pub stack_free: usize,
+    /// Game Mode's full tier.
+    pub tier: TierCosts,
+    /// The card as the kernel left it, when it started it afresh to read
+    /// the tier back (the game may have started it again, at another
+    /// address): the shell drives it as this from then on.
+    pub card: Option<Identity>,
+}
+
+/// The game's image loaded: each page's frame and rights (all-zero when
+/// empty, so it costs the image `.bss`, not loaded bytes).
+struct Loaded {
+    pages: [u32; IMAGE_PAGES],
+    prot: [u8; IMAGE_PAGES],
+    n: usize,
+    /// It runs at `layout::LARGE_BASE` (linked there: the port runner,
+    /// whose modules reach it with a plain branch, ADR-0039 rule 2), not
+    /// at [`LOAD_BASE`] in the game's slot. A flag, not the address: an
+    /// all-zero record stays zeroed RAM, not 5 KB of the OS image's file.
+    in_large: bool,
+}
+
+/// A page's rights as a byte: 0 none (not mapped), else 1 | exec 2 | write
+/// 4 | shared 8.
+fn prot_byte(p: Option<Protection>) -> u8 {
+    p.map_or(0, |q| {
+        1 | u8::from(q.exec) << 1 | u8::from(q.write) << 2 | u8::from(q.shared) << 3
+    })
+}
+
+impl PageCache for Loaded {
+    fn get(&mut self, object: u32, page: u32) -> Result<u32, IoError> {
+        match self.pages.get(page as usize) {
+            Some(&phys) if object == GAME_OBJECT && phys != 0 => Ok(phys),
+            _ => Err(IoError),
+        }
+    }
+    fn release(&mut self, _: u32) {}
+    fn holds(&self, phys: u32) -> bool {
+        phys != 0 && self.pages[..self.n].contains(&phys)
+    }
+}
+
+/// The game's state while it runs.
+struct Run {
+    /// The game's slot (0: no game).
+    slot: u32,
+    space: AddressSpace,
+    large: AddressSpace,
+    large_len: u32,
+    domains: Domains,
+    /// The thread running now, and each thread's slot (0: the kernel's).
+    current: Tid,
+    slots: [u8; thread::MAX_THREADS + 1],
+    shell: Option<Tid>,
+    idle: Option<Tid>,
+    done: Option<Eid>,
+    threads: [Option<Tid>; GAME_THREADS as usize],
+    /// Every game thread this game had, ended or not (their kernel stacks
+    /// come back from them after the game).
+    ran: [Option<Tid>; GAME_THREADS as usize],
+    arg: u32,
+    outcome: Option<Outcome>,
+    /// A system call since the last watch (the manager's watchdog).
+    alive: bool,
+    /// Bytes of its code locked in the I-cache.
+    icache: u32,
+    /// The clocks and CS3's timing as the game found them.
+    clock: Option<(clocks::Raw, u32)>,
+    /// Its DMA channels with a chain armed (bit `ch`).
+    armed: u8,
+    /// The audio's ring running: its physical base (`DMA_RING_BASE`).
+    ring: Option<u32>,
+    /// Its grants (bit `Device as u32`).
+    granted: u16,
+    /// The clock enables (`CKEN`) as the game found them.
+    cken: Option<u32>,
+    /// The SDRAM's automatic power-down as the game found it (on: put back
+    /// at the end).
+    apd: Option<bool>,
+    /// The chain block: its first frame and the token's lend of it.
+    bulk: Option<(usize, devices::Block)>,
+    /// The image area's tail mapped first in the large region (bytes).
+    tail: u32,
+    /// The board page: one of the kernel's own pages, lent to a game
+    /// granted the CPLD at `BOARD_VA`.
+    board: Option<&'static mut [u32]>,
+    sink: Option<gprofile::Sink>,
+    /// The kernel's own pages: a kernel stack for the idle thread and each
+    /// game thread, and the profiler's sample page (taken once, kept).
+    stacks: [Option<&'static mut [u32]>; GAME_THREADS as usize],
+    sample_page: Option<&'static mut [u8]>,
+}
+
+static RUN: Global<Run> = Global::new(Run {
+    slot: 0,
+    space: AddressSpace::process(0, domains::PARKED),
+    large: AddressSpace::large(domains::PARKED),
+    large_len: 0,
+    domains: Domains::new(),
+    current: Tid(0),
+    slots: [0; thread::MAX_THREADS + 1],
+    shell: None,
+    idle: None,
+    done: None,
+    threads: [None; GAME_THREADS as usize],
+    ran: [None; GAME_THREADS as usize],
+    arg: 0,
+    outcome: None,
+    alive: false,
+    icache: 0,
+    clock: None,
+    armed: 0,
+    ring: None,
+    granted: 0,
+    cken: None,
+    apd: None,
+    bulk: None,
+    tail: 0,
+    board: None,
+    sink: None,
+    stacks: [None, None],
+    sample_page: None,
+});
+static SCHED: Global<Scheduler> = Global::new(Scheduler::new());
+static LOADED: Global<Loaded> = Global::new(Loaded {
+    pages: [0; IMAGE_PAGES],
+    prot: [0; IMAGE_PAGES],
+    n: 0,
+    in_large: false,
+});
+static ZPOOL: Global<ZPool> = Global::new(ZPool::new());
+/// The compressor's buffers and a page: the freeze's, and the VM's (one at
+/// a time).
+static WORK: Global<freeze::Work> = Global::new(freeze::Work::new());
+/// The frozen shell's table: an entry a shell page, in the kernel's own
+/// pages (`super::KERNEL_PAGES`).
+static TABLE: Global<Option<&'static mut [u32]>> = Global::new(None);
+/// The game's channels by number: the card's taken when a game first
+/// starts and kept (the shell drives the card without DMA); the audio's
+/// and the 2700G feed's lent from the frozen shell for each game
+/// (`rt::lend_dma`), halted and dropped at its end.
+static CHANNELS: Global<[Option<Dma>; 4]> = Global::new([None, None, None, None]);
+/// The VM is held (inside [`with_vm`]): a fault then can't be resolved
+/// (resolving takes the VM), so the kernel's touch of the game's memory
+/// fails instead (`rt::try_read` gives `None`, the call refuses).
+static VM_HELD: Global<bool> = Global::new(false);
+/// The image area's tail (`devices::take_image_tail`): taken at the first
+/// game, lent to each (RAM at its own address: the words' address is the
+/// physical one).
+static TAIL: Global<Option<&'static mut [u32]>> = Global::new(None);
+/// The descriptors the channel runs.
+static CHAIN: Global<gdma::Chain> = Global::new(gdma::Chain::new());
+/// Whether a game runs (the preempt hook does nothing otherwise).
+static IN_GAME: Global<bool> = Global::new(false);
+/// Game Mode's full tier: the frozen shell's store on the card (its page
+/// map and each run's hash: the hashes never leave RAM).
+static TIER: Global<TierMap> = Global::new(TierMap::new());
+/// The tier's cipher while it is out (keyed fresh for each game, wiped once
+/// the store is back).
+static SWAP_CIPHER: Global<Option<ChaCha12>> = Global::new(None);
+/// The swap file the tier went out to: its runs and first block.
+static SWAP_FILE: Global<(u32, u32)> = Global::new((0, 0));
+/// Swaps since boot: each one's nonce.
+static SWAPS: Global<u32> = Global::new(0);
+
+type KernelVm<'a> = Vm<'a, Mem<'a>, rp_kernel_mm::frames::Frames<OS_RAM_PAGES>, XscaleMmu, Loaded>;
+
+/// Runs `f` with the VM and the game's state (frames, tables, kernel,
+/// loaded image, store, run: always taken in that order).
+fn with_vm<R>(f: impl FnOnce(&mut KernelVm<'_>, &mut Run) -> R) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    let was = VM_HELD.with(|h| core::mem::replace(h, true));
+    vm_body(&mut |vm, r| {
+        if let Some(f) = f.take() {
+            out = Some(f(vm, r));
+        }
+    });
+    VM_HELD.with(|h| *h = was);
+    out.unwrap_or_else(|| unreachable!())
+}
+
+#[inline(never)]
+fn vm_body(f: &mut dyn FnMut(&mut KernelVm<'_>, &mut Run)) {
+    FRAMES.with(|frames| {
+        TABLES.with(|tables| {
+            KERNEL.with(|k: &mut Kernel| {
+                LOADED.with(|cache| {
+                    ZPOOL.with(|zpool| {
+                        WORK.with(|work| {
+                            RUN.with(|r| {
+                                let mut mem = Mem { k };
+                                let mut vm = Vm {
+                                    tables,
+                                    mem: &mut mem,
+                                    frames,
+                                    mmu: &mut XscaleMmu,
+                                    cache,
+                                    zpool,
+                                    zbuf: &mut work.z,
+                                };
+                                f(&mut vm, r);
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+}
+
+/// The frozen pages' memory for the store (its frames' bytes).
+struct StorePages<'a, 'k>(&'a mut Mem<'k>);
+
+impl rp_kernel_mm::zpool::Pages for StorePages<'_, '_> {
+    fn page(&mut self, f: usize) -> &mut [u8; 4096] {
+        use rp_kernel_mm::pagetable::PhysMem as _;
+        let phys = self.0.frame_phys(f);
+        self.0.kernel_page(phys)
+    }
+}
+
+/// Runs `game` through the mode manager's one way in and one way out (G6's
+/// protocol, `rp-mode`, os-build.md O6): the shell's devices suspended (its
+/// own step), its RAM frozen, the game started in user mode, then watched
+/// every 100 ms (its 5 s watchdog on system calls, Power held 3 s, its
+/// end); everything it held taken back, the shell's RAM thawed and the
+/// shell's devices resumed. Returns when the shell is whole again.
+pub fn run_game(game: &mut Game<'_>) -> (Outcome, Costs) {
+    if let Err(e) = prepare() {
+        return (Outcome::Refused(e), Costs::default());
+    }
+    // The image into kernel frames first: it may lie in the shell's RAM,
+    // frozen next (and its frames are never the shell's pages).
+    let loaded = match game.image {
+        GameImage::Bytes(file) => load_image(file),
+        GameImage::Lent(n) => TAIL.with(|t| {
+            t.as_deref()
+                .map(|w| rp_hal_mem::words_as_bytes(w))
+                .and_then(|b| b.get(..n))
+                .map_or(Err("the game's file isn't where it was lent"), load_image)
+        }),
+    };
+    let entry = match loaded {
+        Ok(e) => e,
+        Err(e) => {
+            unload_image();
+            return (Outcome::Refused(e), Costs::default());
+        }
+    };
+    let shell_pages = KERNEL.with(|k| k.ram.as_ref().map_or(0, |r| r.lent()));
+    let mut steps = Steps {
+        game,
+        costs: Costs::default(),
+        shell_pages,
+        entry,
+        frozen: false,
+        why: None,
+        outcome: None,
+        started: 0,
+    };
+    let mut manager = Manager::new();
+    let tier = if steps.game.swap.is_some() {
+        Tier::Full
+    } else {
+        Tier::Fast
+    };
+    let slot = match manager.enter(&mut steps, tier, 0) {
+        Ok(slot) => slot,
+        Err(f) => {
+            unload_image();
+            let why = steps.why.unwrap_or(match f {
+                Failed::Suspend => "the shell wouldn't suspend",
+                Failed::Freeze => "the shell's RAM wouldn't freeze",
+                Failed::Start => "the game wouldn't start",
+                Failed::Busy => "a game runs already",
+            });
+            return (Outcome::Refused(why), steps.costs);
+        }
+    };
+    watch(&mut manager, &mut steps, slot);
+    let outcome = steps.outcome.unwrap_or(Outcome::Power);
+    (outcome, steps.costs)
+}
+
+/// The mode manager's steps on this kernel: the shell's suspend and resume
+/// are its own (the [`Game`]'s), the freeze and the game's process the
+/// kernel's. The display, input and audio grants are G7's device grants,
+/// given with the process (`start`): the hosts that would hold them for a
+/// game (ADR-0016) come with O5, so `grant` and `revoke` have nothing more
+/// to tell.
+struct Steps<'g, 'a> {
+    game: &'g mut Game<'a>,
+    costs: Costs,
+    shell_pages: usize,
+    entry: u32,
+    /// The shell's RAM is frozen now (a thaw with nothing frozen does
+    /// nothing: the manager thaws after a freeze that failed, which undid
+    /// itself).
+    frozen: bool,
+    /// Why a step of the way in failed, for the outcome.
+    why: Option<&'static str>,
+    /// How the game ended.
+    outcome: Option<Outcome>,
+    /// When the game started (OS timer).
+    started: u32,
+}
+
+impl rp_mode::Steps for Steps<'_, '_> {
+    fn suspend(&mut self) -> Result<(), StepFailed> {
+        if (self.game.suspend)() {
+            Ok(())
+        } else {
+            Err(StepFailed)
+        }
+    }
+
+    fn freeze(&mut self, tier: Tier) -> Result<(), StepFailed> {
+        // The card log off the card until it is the shell's again (the
+        // suspend put everything logged so far on it): the game drives the
+        // card, the kernel writes the swap; lines meanwhile wait in RAM.
+        rp_hal_x51v::cardsink::hold(true);
+        let t0 = rt::ticks();
+        let shell_pages = self.shell_pages;
+        KERNEL.with(|k| k.ram.as_mut().map(|r| r.set_frozen(true)));
+        let frozen = FRAMES.with(|frames| {
+            KERNEL.with(|k| {
+                ZPOOL.with(|store| {
+                    WORK.with(|work| {
+                        TABLE.with(|table| {
+                            let table = table
+                                .as_deref_mut()
+                                .and_then(|t| t.get_mut(..shell_pages))
+                                .ok_or(freeze::Error::NoMemory.name())?;
+                            let mut mem = Mem { k };
+                            freeze::freeze(
+                                0,
+                                table,
+                                &mut freeze::Parts {
+                                    frames,
+                                    mem: &mut StorePages(&mut mem),
+                                    store,
+                                    work,
+                                },
+                            )
+                            .map_err(freeze::Error::name)
+                        })
+                    })
+                })
+            })
+        });
+        self.costs.freeze_ticks = rt::ticks().wrapping_sub(t0);
+        match frozen {
+            Ok(f) => {
+                self.costs.frozen = f;
+                self.frozen = true;
+                // The full tier: the store to the card, its frames the
+                // game's. A card that fails leaves the store in RAM, as it
+                // was: the game runs on the fast tier with less memory.
+                if tier == Tier::Full
+                    && let Some(swap) = self.game.swap
+                {
+                    let t1 = rt::ticks();
+                    match tier_out(&swap) {
+                        Ok(m) => {
+                            self.costs.tier.frames = m.frames;
+                            self.costs.tier.runs = m.runs;
+                        }
+                        Err(e) => self.costs.tier.why = Some(e),
+                    }
+                    self.costs.tier.out_ticks = rt::ticks().wrapping_sub(t1);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                // Undone by the freeze itself: the pages the shell's again.
+                KERNEL.with(|k| k.ram.as_mut().map(|r| r.set_frozen(false)));
+                self.why = Some(e);
+                Err(StepFailed)
+            }
+        }
+    }
+
+    fn grant(&mut self, _: rp_mode::Device, _: rp_mode::Grant) {}
+
+    fn start(&mut self) -> Result<u8, StepFailed> {
+        self.costs.free_at_start = FRAMES.with(|f| f.free_frames());
+        self.started = rt::ticks();
+        match start(self.entry, self.game.large, self.game.grants) {
+            Ok(sections) => {
+                self.costs.sections = sections;
+                Ok(RUN.with(|r| r.slot) as u8)
+            }
+            Err(e) => {
+                // Part of the process may be made: taken back before the
+                // thaw (its frames may be the shell's pages); with no slot
+                // yet, only the chain block may be out.
+                if RUN.with(|r| r.slot) != 0 {
+                    take_back();
+                } else {
+                    block_back();
+                }
+                self.costs.stack_free = stacks_back();
+                self.why = Some(e);
+                Err(StepFailed)
+            }
+        }
+    }
+
+    /// The game's first thread is ready since `start`; it runs as soon as
+    /// the shell's thread waits (`watch`), so nothing of it ran before the
+    /// grants.
+    fn run(&mut self, _: u8) {}
+
+    fn revoke(&mut self, _: rp_mode::Device) {}
+
+    fn end(&mut self, _: u8) {
+        // Threads still running (Power held, the question answered close)
+        // ended first; then every grant, mapping and frame taken back.
+        end_threads(None);
+        if RUN.with(|r| r.slot) != 0 {
+            take_back();
+        }
+        self.costs.stack_free = stacks_back();
+        unload_image();
+        self.costs.game_ticks = rt::ticks().wrapping_sub(self.started);
+    }
+
+    /// The 2700G still shows the game's last frame or the shell's; the
+    /// shell draws its own on resume (it keeps its pictures' records).
+    fn last_frame(&mut self) {}
+
+    fn thaw(&mut self, _: Tier) -> Result<(), StepFailed> {
+        if !self.frozen {
+            rp_hal_x51v::cardsink::hold(false);
+            return Ok(());
+        }
+        // The store back from the card first (the thaw reads it).
+        if TIER.with(|t| t.out) {
+            let t1 = rt::ticks();
+            let back = tier_in(self.shell_pages);
+            let took = rt::ticks().wrapping_sub(t1);
+            self.costs.tier.back_ticks = self.costs.tier.back_ticks.wrapping_add(took);
+            match back {
+                Ok((m, id)) => {
+                    self.costs.tier.moved = m.moved;
+                    self.costs.tier.retried = m.retried;
+                    self.costs.card = Some(id);
+                }
+                // Nothing changed: tried again at the next watch (the
+                // map still names the file).
+                Err(e) => {
+                    self.costs.tier.why = Some(e);
+                    return Err(StepFailed);
+                }
+            }
+        }
+        // A game that held the card may have started it again, at another
+        // address: started afresh here too (the tier's read did already),
+        // so the shell and the card log drive it as it is.
+        if self.costs.card.is_none() && self.game.grants.contains(&Device::Mmc) {
+            self.costs.card = card_restart();
+        }
+        if let Some(id) = self.costs.card {
+            rp_hal_x51v::cardsink::sd_restarted(id.rca, id.high_capacity, id.wide, id.blocks);
+        }
+        let t0 = rt::ticks();
+        let shell_pages = self.shell_pages;
+        let thawed = FRAMES.with(|frames| {
+            KERNEL.with(|k| {
+                ZPOOL.with(|store| {
+                    WORK.with(|work| {
+                        TABLE.with(|table| {
+                            let Some(table) = table.as_deref().and_then(|t| t.get(..shell_pages))
+                            else {
+                                unreachable!("the freeze had the table")
+                            };
+                            let mut mem = Mem { k };
+                            freeze::thaw(
+                                0,
+                                table,
+                                &mut freeze::Parts {
+                                    frames,
+                                    mem: &mut StorePages(&mut mem),
+                                    store,
+                                    work,
+                                },
+                            )
+                        })
+                    })
+                })
+            })
+        });
+        self.costs.thaw_ticks = rt::ticks().wrapping_sub(t0);
+        match thawed {
+            Ok(()) => {
+                KERNEL.with(|k| k.ram.as_mut().map(|r| r.set_frozen(false)));
+                self.frozen = false;
+                rp_hal_x51v::cardsink::hold(false);
+                Ok(())
+            }
+            // A page still held: nothing changed, tried again next watch.
+            Err(freeze::Error::Held(_)) => Err(StepFailed),
+            // The shell can't run on a page it didn't get back: the crash
+            // path names it.
+            Err(e) => panic!("Game Mode: the shell's RAM didn't come back: {}", e.name()),
+        }
+    }
+
+    fn resume(&mut self) {
+        (self.game.resume)();
+    }
+
+    fn ask(&mut self, show: bool) {
+        (self.game.ask)(show);
+    }
+}
+
+/// The shell's thread waits for the game's end, watching every 100 ms: the
+/// game's progress (any system call) for the manager's watchdog, Power
+/// (held 3 s, the reserved way back), the game's own end. Returns when the
+/// manager is back in Full Mode (the shell thawed and resumed).
+fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
+    let done = RUN.with(|r| r.done).unwrap_or_else(|| unreachable!());
+    let mut held = 0;
+    // The manager's milliseconds, from the OS timer's ticks (its counter
+    // wraps every 22 minutes; these wrap every 49 days).
+    let (mut ms, mut last, mut rest) = (0u32, rt::ticks(), 0u32);
+    let mut thaw_waits = 0;
+    while m.mode() != Mode::Full {
+        if matches!(m.mode(), Mode::Game { .. }) {
+            let at = rt::ticks().wrapping_add(WATCH_TICKS);
+            if SCHED.with(|sc| sc.wait(done, Some(at))) == Ok(None) {
+                reschedule();
+            }
+        } else {
+            // Returning: a page the thaw needs is still held (nothing of
+            // the game runs now, so it never frees): the crash path rather
+            // than a shell that never comes back.
+            thaw_waits += 1;
+            assert!(
+                thaw_waits < 50,
+                "Game Mode: the shell's RAM didn't come back: {}",
+                s.costs
+                    .tier
+                    .why
+                    .unwrap_or("a frozen page's frame stayed held")
+            );
+            nap(WATCH_TICKS);
+        }
+        let now = rt::ticks();
+        let d = now.wrapping_sub(last) + rest;
+        last = now;
+        ms = ms.wrapping_add(d / 3250);
+        rest = d % 3250;
+        // The run limit and the hardware watchdog fed: the game's time is
+        // the shell's (a game that hangs is the manager's to end).
+        rt::check_in();
+        if RUN.with(|r| core::mem::replace(&mut r.alive, false)) {
+            m.alive(s, slot, ms);
+        }
+        if let Some(o) = RUN.with(|r| r.outcome)
+            && s.outcome.is_none()
+        {
+            s.outcome = Some(o);
+            m.ended(s, slot, matches!(o, Outcome::Fault { .. }));
+            continue;
+        }
+        held = if (s.game.power_held)() { held + 1 } else { 0 };
+        if held >= POWER_WATCHES && matches!(m.mode(), Mode::Game { .. }) {
+            s.outcome = Some(Outcome::Power);
+            m.force_back(s);
+            continue;
+        }
+        m.tick(s, ms);
+    }
+}
+
+/// The card's host: the controller with an engine that may be absent
+/// (the shell's card is the same type, driven without DMA, so the image
+/// holds one copy of the card driver; the tier puts the card's channel in
+/// for its runs and takes it out after).
+pub type CardHost = PxaMmc<Mmio, Option<Dma>>;
+/// The card as the tier drives it.
+type SwapSd = SdCard<CardHost>;
+
+/// The swap file behind the tier (`gtier::Card`): each run's frames
+/// encrypted into one megabyte of the image area's tail as they are
+/// gathered, then written by one DMA command; read back the same way.
+///
+/// Rule 0: Linux's swap (and zswap's writeback) writes pages in the clear
+/// unless the whole disk is encrypted; Android's Adiantum encrypts storage
+/// on CPUs without AES instructions with ChaCha12. Ours encrypts with
+/// ChaCha12 under a key made for each game from the interrupt-timing pool
+/// and forgotten when the store is back, so a card taken out of the device
+/// holds nothing readable of the shell's RAM; and the encryption is the
+/// gather's copy (the keystream XORed in on the way into the staging
+/// megabyte), so the gather costs no pass of its own and the frames,
+/// scattered as the store took them, go out in one 1 MiB command (the
+/// card's fastest, G8's 5.0 MB/s) without a scatter-gather chain. The
+/// staging megabyte is the tail no game holds between games, outside the
+/// frame allocator, so it never stands in a store frame's way back.
+struct SwapCard<'a> {
+    sd: SwapSd,
+    lba: u32,
+    /// Runs the file holds.
+    runs: u32,
+    cipher: &'a ChaCha12,
+    stage: &'a mut [u32],
+}
+
+/// Blocks a run.
+const RUN_BLOCKS: u32 = (RUN_FRAMES * 8) as u32;
+
+/// The keystream's first block for frame `k` of run `run` (64 blocks a
+/// page: every page of the file its own stretch of the stream).
+fn page_counter(run: u32, k: usize) -> u32 {
+    (run * RUN_FRAMES as u32 + k as u32) * 64
+}
+
+impl SwapCard<'_> {
+    /// Run `run`'s first block and its words, if the file and the staging
+    /// megabyte hold it.
+    fn place(&self, run: u32, frames: &[u16]) -> Result<(u32, usize), CardError> {
+        let words = frames.len() * 1024;
+        if run >= self.runs || frames.is_empty() || words > self.stage.len() {
+            return Err(CardError);
+        }
+        Ok((self.lba + run * RUN_BLOCKS, words))
+    }
+}
+
+impl gtier::Card for SwapCard<'_> {
+    fn write_run<P: Pages>(
+        &mut self,
+        mem: &mut P,
+        run: u32,
+        frames: &[u16],
+    ) -> Result<(), CardError> {
+        let (lba, words) = self.place(run, frames)?;
+        for (k, (&f, out)) in frames
+            .iter()
+            .zip(self.stage.chunks_exact_mut(1024))
+            .enumerate()
+        {
+            let page = rp_hal_mem::bytes_as_words_mut(mem.page(usize::from(f))).ok_or(CardError)?;
+            self.cipher.xor_words(page_counter(run, k), page, out);
+        }
+        let bytes = rp_hal_mem::words_as_bytes(&self.stage[..words]);
+        self.sd.write_many(lba, bytes).map_err(|_| CardError)
+    }
+
+    fn read_run<P: Pages>(
+        &mut self,
+        mem: &mut P,
+        run: u32,
+        frames: &[u16],
+    ) -> Result<(), CardError> {
+        let (lba, words) = self.place(run, frames)?;
+        let bytes = rp_hal_mem::words_as_bytes_mut(&mut self.stage[..words]);
+        self.sd.read_many(lba, bytes).map_err(|_| CardError)?;
+        for (k, (&f, sealed)) in frames.iter().zip(self.stage.chunks_exact(1024)).enumerate() {
+            let page = rp_hal_mem::bytes_as_words_mut(mem.page(usize::from(f))).ok_or(CardError)?;
+            self.cipher.xor_words(page_counter(run, k), sealed, page);
+        }
+        Ok(())
+    }
+}
+
+/// A key for swap `n`: SHA-256 over the interrupt-timing pool (every IRQ's
+/// arrival since boot, ADR-0029's source A), its count, the OS timer, the
+/// cycle counter, the real-time clock and `n`; the nonce is `n` (no key
+/// serves two swaps either way).
+#[inline(never)]
+#[optimize(size)]
+fn swap_cipher(n: u32) -> ChaCha12 {
+    let (pool, samples) = rt::irq_pool();
+    let mut h = rp_crypto::Sha256::new();
+    h.update(b"RetroPane Game Mode swap v1");
+    for w in pool {
+        h.update(&w.to_le_bytes());
+    }
+    for w in [
+        samples,
+        rt::ticks(),
+        rt::cycles(),
+        rp_hal_pxa27x::rtc::seconds(),
+        n,
+    ] {
+        h.update(&w.to_le_bytes());
+    }
+    let mut key = h.finish();
+    let mut nonce = [0u8; 12];
+    nonce[..4].copy_from_slice(&n.to_le_bytes());
+    let c = ChaCha12::new(&key, &nonce);
+    key.fill(0);
+    core::hint::black_box(&key);
+    c
+}
+
+fn tier_error(e: TierError) -> &'static str {
+    match e {
+        TierError::Card(_) => "the card failed a swap run",
+        TierError::Damaged(_) => "a swap run read back damaged",
+        TierError::Occupied(_) => "too many of the store's frames were held",
+        TierError::Busy => "the store wasn't empty",
+        TierError::State => "the swap was in the wrong state",
+        TierError::BadMap => "the swap's page map didn't hold together",
+    }
+}
+
+/// What a tier step gets: the swap card and the kernel's frames, memory,
+/// store and page map.
+type TierStep<'s, R> = &'s mut dyn FnMut(
+    &mut SwapCard<'_>,
+    &mut Frames<OS_RAM_PAGES>,
+    &mut Mem<'_>,
+    &mut ZPool,
+    &mut TierMap,
+) -> Result<R, &'static str>;
+
+/// How a tier step gets its card from the host: taken over as the shell
+/// left it, or started afresh (the host back on failure, so the channel
+/// in it comes back).
+type StartCard = fn(CardHost) -> Result<SwapSd, (&'static str, CardHost)>;
+
+/// `step` with the swap card: the controller lent from the frozen shell
+/// and made a card by `start`, the card's DMA channel put in (and taken
+/// back out, whatever happens), the staging megabyte (the image area's
+/// tail), the cipher. Returns the card as it was driven.
+#[inline(never)]
+#[optimize(size)]
+fn with_swap_card<R>(
+    start: StartCard,
+    step: TierStep<'_, R>,
+) -> Result<(R, Identity), &'static str> {
+    let (runs, lba) = SWAP_FILE.with(|f| *f);
+    // The tail taken and the card's channel the kernel's (the first game
+    // takes both), out of its place while the card has it.
+    let _ = image_tail();
+    let dma = CHANNELS.with(|c| {
+        if c[dma_map::SD as usize].is_none() {
+            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+        }
+        c[dma_map::SD as usize].take()
+    });
+    let mut back = None;
+    let out = with_card_parts(dma, start, step, runs, lba, &mut back);
+    CHANNELS.with(|c| c[dma_map::SD as usize] = back);
+    out
+}
+
+/// [`with_swap_card`]'s body; the channel left in `back`.
+#[inline(never)]
+#[optimize(size)]
+fn with_card_parts<R>(
+    dma: Option<Dma>,
+    start: StartCard,
+    step: TierStep<'_, R>,
+    runs: u32,
+    lba: u32,
+    back: &mut Option<Dma>,
+) -> Result<(R, Identity), &'static str> {
+    let Some(dma) = dma else {
+        return Err("the card's DMA channel is out");
+    };
+    *back = Some(dma);
+    SWAP_CIPHER.with(|cipher| {
+        let cipher = cipher.as_ref().ok_or("the swap has no key")?;
+        FRAMES.with(|frames| {
+            KERNEL.with(|k| {
+                let mmc = k
+                    .ram
+                    .as_mut()
+                    .and_then(devices::OsRam::lend_mmc)
+                    .ok_or("the card's controller isn't the kernel's to lend")?;
+                ZPOOL.with(|store| {
+                    TIER.with(|map| {
+                        TAIL.with(|tail| {
+                            let stage = tail
+                                .as_deref_mut()
+                                .and_then(|w| w.get_mut(..RUN_FRAMES * 1024))
+                                .ok_or("no room to stage the swap")?;
+                            let host = PxaMmc::with_dma(mmc, back.take())
+                                .with_clock(rt::ticks, rt::TICK_HZ);
+                            let sd = match start(host) {
+                                Ok(sd) => sd,
+                                Err((e, mut host)) => {
+                                    *back = host.engine_mut().take();
+                                    return Err(e);
+                                }
+                            };
+                            let id = sd.identity();
+                            let mut card = SwapCard {
+                                sd,
+                                lba,
+                                runs,
+                                cipher,
+                                stage,
+                            };
+                            let mut mem = Mem { k };
+                            let r = step(&mut card, frames, &mut mem, store, map);
+                            *back = card.sd.host_mut().engine_mut().take();
+                            Ok((r?, id))
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+/// The card the shell drove, taken over as it left it.
+static SWAP_ID: Global<Option<Identity>> = Global::new(None);
+
+/// The full tier out: a fresh key, then every store frame encrypted and
+/// written in 1 MiB runs, and freed. On any failure nothing is freed (the
+/// store as it was; the key forgotten).
+#[inline(never)]
+#[optimize(size)]
+fn tier_out(swap: &Swap) -> Result<gtier::Moved, &'static str> {
+    let n = SWAPS.with(|s| {
+        *s = s.wrapping_add(1);
+        *s
+    });
+    SWAP_FILE.with(|f| *f = (swap.blocks / RUN_BLOCKS, swap.lba));
+    SWAP_ID.with(|i| *i = Some(swap.card));
+    SWAP_CIPHER.with(|c| *c = Some(swap_cipher(n)));
+    let out = with_swap_card(
+        |host| match SWAP_ID.with(|i| *i) {
+            Some(id) => Ok(SdCard::adopt(host, id)),
+            None => Err(("no card", host)),
+        },
+        &mut |card, frames, mem, store, map| {
+            map.swap_out(store, frames, &mut StorePages(mem), card)
+                .map_err(tier_error)
+        },
+    );
+    if out.is_err() {
+        forget_cipher();
+    }
+    out.map(|(m, _)| m)
+}
+
+/// The full tier back: the card started afresh (the game may have started
+/// it again, at another address), every run read, decrypted and checked,
+/// each frame back at the frame it left (those a kernel allocation kept
+/// meanwhile elsewhere, their handles in the frozen table rehomed), the
+/// key forgotten. On failure nothing changed (tried again at the next
+/// watch).
+#[inline(never)]
+#[optimize(size)]
+fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Identity), &'static str> {
+    let mut moves = Moves::new();
+    let back = with_swap_card(
+        |host| SdCard::try_init(host).map_err(|(_, h)| ("the card didn't start after the game", h)),
+        &mut |card, frames, mem, store, map| {
+            map.swap_in(store, frames, &mut StorePages(mem), card, &mut moves)
+                .map_err(tier_error)
+        },
+    )?;
+    TABLE.with(|t| {
+        if let Some(table) = t.as_deref_mut().and_then(|t| t.get_mut(..shell_pages)) {
+            for e in table
+                .iter_mut()
+                .filter(|e| **e != freeze::ZERO && **e & freeze::WHOLE == 0)
+            {
+                if let Some(q) = moves.rehome(*e) {
+                    *e = q;
+                }
+            }
+        }
+    });
+    forget_cipher();
+    Ok(back)
+}
+
+/// The card started afresh after a game that held it (no swap to read):
+/// the controller lent from the frozen shell, the card identified again.
+#[inline(never)]
+#[optimize(size)]
+fn card_restart() -> Option<Identity> {
+    let mmc = KERNEL.with(|k| k.ram.as_mut().and_then(devices::OsRam::lend_mmc))?;
+    let host: CardHost = PxaMmc::with_dma(mmc, None).with_clock(rt::ticks, rt::TICK_HZ);
+    let sd = SdCard::try_init(host).ok()?;
+    Some(sd.identity())
+}
+
+/// The swap's key wiped.
+fn forget_cipher() {
+    SWAP_CIPHER.with(|c| {
+        if let Some(c) = c.as_mut() {
+            c.wipe();
+        }
+        *c = None;
+    });
+}
+
+/// The scheduler's first use: the shell's thread, the idle thread, their
+/// stacks and the hooks. Kept for every later game.
+fn prepare() -> Result<(), &'static str> {
+    if RUN.with(|r| r.shell.is_some()) {
+        return Ok(());
+    }
+    let own = super::take_own().ok_or("no kernel pages")?;
+    let (own, table) = own.split_at_mut(super::KERNEL_PAGES * 1024);
+    TABLE.with(|t| *t = Some(table));
+    let mut pages = own.chunks_exact_mut(1024);
+    let threads = SCHED.with(|s| -> Option<(Tid, Tid, Eid)> {
+        let shell = s.create(0, SHELL_PRIORITY).ok()?;
+        let _ = s.schedule(rt::ticks());
+        let idle = s.create(0, LOWEST).ok()?;
+        let done = s.create_event(false, false).ok()?;
+        Some((shell, idle, done))
+    });
+    let (shell, idle, done) = threads.ok_or("no threads")?;
+    let idle_stack = pages.next().ok_or("no kernel pages")?;
+    thread::prepare(idle.index(), idle_stack, idle_thread, 0);
+    RUN.with(|r| {
+        r.shell = Some(shell);
+        r.idle = Some(idle);
+        r.done = Some(done);
+        r.current = shell;
+        for st in &mut r.stacks {
+            *st = pages.next();
+        }
+        r.sample_page = pages.next().map(rp_hal_mem::words_as_bytes_mut);
+        r.board = pages.next();
+    });
+    user::set_syscall_handler(on_syscall);
+    user::set_user_fault_handler(on_user_fault);
+    rt::set_preempt_hook(preempt);
+    rt::set_abort_handler(on_abort);
+    // The media unit lent lazily (ADR-0010 rule 3): only a thread that uses
+    // it pays for its state.
+    iwmmxt::enable_lazy();
+    Ok(())
+}
+
+/// Loads and relocates every page of `image` into kernel frames (the image
+/// may lie in the shell's RAM, frozen next). The entry's address.
+fn load_image(file: &[u8]) -> Result<u32, &'static str> {
+    let pe = Image::parse(file).map_err(|_| "not a PE image")?;
+    if pe.writable_code() || pe.pages() as usize > IMAGE_PAGES {
+        return Err("image refused (writable code, or too big)");
+    }
+    // The relocations, read in place from the file once.
+    let d = pe.dirs[dir::BASERELOC];
+    let rel = if d.size == 0 {
+        &[][..]
+    } else {
+        pe.sections()
+            .find(|s| d.rva >= s.rva && d.rva - s.rva < s.raw_size)
+            .and_then(|s| {
+                let at = s.raw_offset.checked_add(d.rva - s.rva)? as usize;
+                let len = (d.size as usize).min((s.raw_size - (d.rva - s.rva)) as usize);
+                file.get(at..at.checked_add(len)?)
+            })
+            .ok_or("the image's relocations are outside it")?
+    };
+    let relocs = Relocations::new(rel).map_err(|_| "the image's relocations are damaged")?;
+    // An image linked at the large region's start runs there, unmoved
+    // (its span holds it); every other in the slot.
+    let at = if pe.image_base == layout::LARGE_BASE {
+        if pe.pages() > layout::LARGE_IMAGE_SPAN / 4096 {
+            return Err("image refused (past its span in the large region)");
+        }
+        layout::LARGE_BASE
+    } else {
+        LOAD_BASE
+    };
+    LOADED.with(|l| l.in_large = at == layout::LARGE_BASE);
+    let delta = at.wrapping_sub(pe.image_base);
+    let read = |off: u32, buf: &mut [u8]| -> Result<(), ()> {
+        let end = (off as usize).checked_add(buf.len()).ok_or(())?;
+        buf.copy_from_slice(file.get(off as usize..end).ok_or(())?);
+        Ok(())
+    };
+    for page in 0..pe.pages() as usize {
+        let f = FRAMES
+            .with(|f| FrameAlloc::alloc(f, 0))
+            .ok_or("no memory for the image")?;
+        let phys = BASE + f as u32 * 4096;
+        LOADED.with(|l| {
+            l.pages[page] = phys;
+            l.prot[page] = prot_byte(pe.page_protection(page as u32));
+            l.n = page + 1;
+        });
+        // Laid out in the work page, then into its frame (cleaned to RAM:
+        // the game reads it at another address, VIVT).
+        WORK.with(|w| {
+            pe.load_page(page as u32, &mut w.page, &relocs, delta, read)
+                .map_err(|_| "an image page wouldn't load")?;
+            KERNEL.with(|k| {
+                use rp_kernel_mm::pagetable::PhysMem as _;
+                Mem { k }.with_page(phys, |p| p.copy_from_slice(&w.page));
+            });
+            Ok::<(), &'static str>(())
+        })?;
+    }
+    Ok(at + pe.entry)
+}
+
+/// The image's frames back.
+fn unload_image() {
+    let n = LOADED.with(|l| core::mem::replace(&mut l.n, 0));
+    for page in 0..n {
+        let phys = LOADED.with(|l| core::mem::replace(&mut l.pages[page], 0));
+        if phys != 0 {
+            FRAMES.with(|f| FrameAlloc::free(f, ((phys - BASE) / 4096) as usize));
+        }
+    }
+}
+
+/// The game's process: a native slot, its image mapped with its pages'
+/// rights, its stacks, its grants (windows, sections, the board page, their
+/// clocks and channels), its large region in sections, and its first
+/// thread. The sections mapped.
+fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str> {
+    let mask = granted.iter().fold(0u16, |m, d| m | 1 << *d as u32);
+    let has = |d: Device| mask & 1 << d as u32 != 0;
+    // The chain block first: what a LARGE_ALL region leaves is counted
+    // after it.
+    if has(Device::Mmc) || has(Device::MbxRegs) {
+        let first = FRAMES
+            .with(|f| FrameAlloc::alloc(f, BULK_ORDER))
+            .ok_or("no room for the DMA chains")?;
+        let lent = KERNEL.with(|k| {
+            k.ram
+                .as_mut()
+                .and_then(|ram| ram.lend_block(first, 1 << BULK_ORDER))
+        });
+        let Some(block) = lent else {
+            FRAMES.with(|f| FrameAlloc::free(f, first));
+            return Err("the DMA chains' block wasn't lent");
+        };
+        RUN.with(|r| r.bulk = Some((first, block)));
+    }
+    let top = if has(Device::Vram) {
+        grants::LARGE_TOP
+    } else {
+        layout::LARGE_END
+    };
+    let room = top - layout::LARGE_SECTIONS;
+    let (tail_at, tail_len) = image_tail();
+    let large = if large == LARGE_ALL {
+        let free = FRAMES.with(|f| f.free_frames()) as u32 * 4096;
+        (tail_len + (free.saturating_sub(GAME_RESERVE) & !(MIB - 1))).min(room)
+    } else if large > room || !large.is_multiple_of(MIB) {
+        return Err("the game asks for a large region past its room");
+    } else {
+        large
+    };
+    let tail = tail_len.min(large);
+    if tail > 0 {
+        // A run of whole megabytes of RAM no image or stack uses (its
+        // handout's slice): what the last game left there zeroed, and the
+        // lines written here dropped, so the game's mapping (another
+        // address: VIVT) reads zeros from RAM.
+        TAIL.with(|t| {
+            if let Some(w) = t.as_deref_mut() {
+                w[..(tail / 4) as usize].fill(0);
+            }
+        });
+        cpu::clean_invalidate_all();
+    }
+    let board = if has(Device::Cpld) {
+        // The shadow table as the frozen shell left it (the token lends it
+        // only while frozen).
+        let table = KERNEL
+            .with(|k| k.ram.as_mut().and_then(|ram| ram.cpld_table().map(|t| *t)))
+            .ok_or("the CPLD's table isn't the kernel's to lend")?;
+        RUN.with(|r| {
+            r.board.as_deref_mut().map(|page| {
+                page.fill(0);
+                page[..devices::CPLD_TABLE_WORDS].copy_from_slice(&table);
+                page[BOARD_LARGE_WORD] = large;
+                let at = page.as_ptr() as usize as u32;
+                cpu::clean_invalidate_range(at, 4096);
+                at
+            })
+        })
+    } else {
+        None
+    };
+    let sections = with_vm(|vm, r| -> Result<u32, &'static str> {
+        let slot = layout::FIRST_NATIVE_SLOT;
+        let a = r.domains.activate(slot);
+        r.large = AddressSpace::large(a.domain);
+        r.large.set_pin_limit(large);
+        r.granted = mask;
+        {
+            r.space
+                .reset_process(&mut vm.region_pages(), slot, a.domain);
+            let base = layout::slot_base(slot);
+            let in_large = vm.cache.in_large;
+            for page in 0..vm.cache.n {
+                let q = vm.cache.prot[page];
+                if q == 0 {
+                    continue;
+                }
+                let mut rp = vm.region_pages();
+                let prot = if q & 2 != 0 {
+                    Prot::RX
+                } else if q & 4 != 0 {
+                    Prot::RW
+                } else {
+                    Prot::R
+                };
+                let region = |start| Region {
+                    start,
+                    len: 4096,
+                    prot,
+                    backing: Backing::File {
+                        object: GAME_OBJECT,
+                        offset: page as u32 * 4096,
+                        shared: q & 8 != 0,
+                    },
+                };
+                let at = page as u32 * 4096;
+                if in_large {
+                    r.large.map(&mut rp, region(layout::LARGE_BASE + at))
+                } else {
+                    r.space.map(&mut rp, region(base + LOAD_BASE + at))
+                }
+                .map_err(|e| e.name())?;
+            }
+            let mut rp = vm.region_pages();
+            r.space
+                .map(
+                    &mut rp,
+                    Region {
+                        start: base + STACKS_TOP - STACKS_LEN,
+                        len: STACKS_LEN,
+                        prot: Prot::RW,
+                        backing: Backing::Zero,
+                    },
+                )
+                .map_err(|e| e.name())?;
+            drop(rp);
+            // The grants (G7's table, one for both sides): a page window in
+            // the slot, uncached; the 2700G's megabytes as sections at the
+            // large region's top, its memory write-combining (as the bare
+            // image's map and Dell's driver had it), its registers device.
+            for d in granted {
+                let g = d.grant();
+                let prot = if g.write { Prot::RW } else { Prot::R };
+                if g.sections() {
+                    let cache = if g.device == Device::Vram {
+                        Cache::WriteCombine
+                    } else {
+                        Cache::Device
+                    };
+                    vm.map_phys_sections(
+                        &mut r.large,
+                        Region {
+                            start: g.va(),
+                            len: g.len,
+                            prot,
+                            backing: Backing::Phys {
+                                base: g.phys,
+                                cache,
+                            },
+                        },
+                    )
+                    .map_err(|e| e.name())?;
+                } else {
+                    r.space
+                        .map(
+                            &mut vm.region_pages(),
+                            Region {
+                                start: base + g.va(),
+                                len: 4096,
+                                prot,
+                                backing: Backing::Phys {
+                                    base: g.phys,
+                                    cache: Cache::Device,
+                                },
+                            },
+                        )
+                        .map_err(|e| e.name())?;
+                }
+            }
+            if let Some(page) = board {
+                r.space
+                    .map(
+                        &mut vm.region_pages(),
+                        Region {
+                            start: base + BOARD_VA as u32,
+                            len: 4096,
+                            prot: Prot::RW,
+                            backing: Backing::Phys {
+                                base: page,
+                                cache: Cache::WriteBack,
+                            },
+                        },
+                    )
+                    .map_err(|e| e.name())?;
+            }
+        }
+        r.slot = slot;
+        r.large_len = large;
+        r.tail = tail;
+        if tail > 0 {
+            vm.map_phys_sections(
+                &mut r.large,
+                Region {
+                    start: layout::LARGE_SECTIONS,
+                    len: tail,
+                    prot: Prot::RW,
+                    backing: Backing::Phys {
+                        base: tail_at,
+                        cache: Cache::WriteBack,
+                    },
+                },
+            )
+            .map_err(|e| e.name())?;
+        }
+        let rest = large - tail;
+        let zeroed = if rest > 0 {
+            vm.map_sections(
+                &mut r.large,
+                Region {
+                    start: layout::LARGE_SECTIONS + tail,
+                    len: rest,
+                    prot: Prot::RW,
+                    backing: Backing::Zero,
+                },
+            )
+            .map_err(|e| e.name())?
+            .sections
+        } else {
+            0
+        };
+        Ok(zeroed + tail / MIB)
+    })?;
+    // The grants' clocks (the session's enables kept, put back whole at
+    // the end), then the channels.
+    let found = rt::clock_enables();
+    for d in granted {
+        let c = d.grant().cken;
+        if c != grants::NO_CLOCK {
+            rt::enable_clock(u32::from(c));
+        }
+    }
+    // The SDRAM's automatic power-down off while the game runs (ADR-0040
+    // step 7g6's measured lever, the bare runner's default): the memory
+    // controller is never granted, so Game Mode does it for the game.
+    let apd = clocks::sdram_auto_power_down(false);
+    RUN.with(|r| {
+        r.cken = Some(found);
+        r.apd = Some(apd);
+    });
+    CHANNELS.with(|c| {
+        if c[dma_map::SD as usize].is_none() {
+            c[dma_map::SD as usize] = rt::take_dma(dma_map::SD);
+        }
+        // The shell, these channels' owner, is frozen (the token lends
+        // them only then): its audio ring runs only inside a chime's call
+        // and its 2700G queue was run dry by its suspend, so neither runs
+        // now; `take_back` halts and drops both before the shell thaws.
+        let lend = |ch: u32| KERNEL.with(|k| k.ram.as_mut().and_then(|ram| ram.lend_dma(ch)));
+        if has(Device::I2s) {
+            c[dma_map::AUDIO as usize] = lend(dma_map::AUDIO);
+        }
+        if has(Device::MbxRegs) {
+            c[dma_map::UDC as usize] = lend(dma_map::UDC);
+        }
+    });
+    let stack = RUN.with(|r| r.stacks[0].take()).ok_or("no kernel stack")?;
+    let slot = RUN.with(|r| r.slot) as u8;
+    let t = SCHED
+        .with(|s| s.create(slot, GAME_PRIORITY).ok())
+        .ok_or("no thread")?;
+    RUN.with(|r| {
+        r.slots[t.index()] = slot;
+        r.threads[0] = Some(t);
+        r.ran[0] = Some(t);
+        r.outcome = None;
+    });
+    thread::prepare(t.index(), stack, game_thread_start, entry as usize);
+    IN_GAME.with(|g| *g = true);
+    Ok(sections)
+}
+
+/// The image area's tail for a game's large region: taken from the board
+/// at the first game, kept for every later one; `(0, 0)` when this image
+/// has none (a test image elsewhere in RAM).
+fn image_tail() -> (u32, u32) {
+    TAIL.with(|t| {
+        if t.is_none() {
+            *t = devices::take_image_tail();
+        }
+        t.as_deref()
+            .map_or((0, 0), |w| (w.as_ptr() as usize as u32, 4 * w.len() as u32))
+    })
+}
+
+extern "C" fn idle_thread(_: usize) -> ! {
+    loop {
+        match SCHED.with(|s| s.next_deadline()) {
+            Some(at) => rt::sleep_until(at, || SCHED.with(|s| s.has_ready())),
+            None => rt::idle_until_interrupt(|| SCHED.with(|s| s.has_ready())),
+        }
+        reschedule();
+    }
+}
+
+/// The preempt hook: a scheduling point while a game runs.
+fn preempt() {
+    if IN_GAME.with(|g| *g) {
+        reschedule();
+    }
+}
+
+/// Runs the most urgent ready thread, in its slot.
+fn reschedule() {
+    let (next, deadline) = SCHED.with(|s| (s.schedule(rt::ticks()), s.next_deadline()));
+    if let Some(at) = deadline
+        && !rt::set_alarm(at)
+    {
+        let _ = rt::set_alarm(rt::ticks().wrapping_add(64));
+    }
+    let Some(next) = next else {
+        return;
+    };
+    let (cur, slot) = RUN.with(|r| {
+        (
+            core::mem::replace(&mut r.current, next),
+            r.slots[next.index()],
+        )
+    });
+    if cur != next {
+        switch_to(u32::from(slot));
+        thread::switch(cur.index(), next.index());
+    }
+}
+
+/// Runs slot `slot` (0: the kernel's own: the shell's PID and domain).
+fn switch_to(slot: u32) {
+    let dacr = RUN.with(|r| {
+        if slot == 0 {
+            arm::dacr(1 << super::KERNEL_DOMAIN)
+        } else {
+            r.domains.activate(slot).dacr
+        }
+    });
+    cpu::set_dacr(dacr);
+    cpu::set_pid(slot);
+}
+
+/// The calling thread sleeps `ticks`, other threads running.
+fn nap(ticks: u32) {
+    let at = rt::ticks().wrapping_add(ticks);
+    if SCHED.with(|s| s.sleep_until(at)).is_ok() {
+        reschedule();
+    }
+}
+
+fn stack_top(k: usize) -> u32 {
+    STACKS_TOP - k as u32 * STACK_SPAN
+}
+
+/// A game thread's start: user mode at its entry.
+extern "C" fn game_thread_start(entry: usize) -> ! {
+    let (me, slot, k, arg) = RUN.with(|r| {
+        let me = r.current;
+        let k = r.threads.iter().position(|&t| t == Some(me)).unwrap_or(0);
+        (me, r.slots[me.index()], k, if k == 0 { 0 } else { r.arg })
+    });
+    let _ = me;
+    switch_to(u32::from(slot));
+    user::enter_user_at(entry as u32, stack_top(k), arg)
+}
+
+/// Whether the running thread is the game's.
+fn is_game() -> bool {
+    RUN.with(|r| r.slot != 0 && r.threads.contains(&Some(r.current)))
+}
+
+fn on_syscall(f: &mut Frame) {
+    RUN.with(|r| r.alive = true);
+    match f.number() {
+        SYS_EXIT if is_game() => end_game([f.arg(0), 0, 0, 0]),
+        SYS_REPORT if is_game() => end_game([f.r[0], f.r[1], f.r[2], f.r[3]]),
+        SYS_CACHE => f.set_result(game_cache(f.arg(0), f.arg(1), f.arg(2))),
+        SYS_DMA => f.set_result(game_dma(f.arg(0), f.arg(1), f.arg(2))),
+        SYS_SLEEP => f.set_result(sleep_call(f.arg(0))),
+        SYS_ICACHE => f.set_result(game_icache(f.arg(0), f.arg(1), f.arg(2))),
+        SYS_THREAD => {
+            f.set_result(game_thread(f.arg(0), f.arg(1)));
+            reschedule();
+        }
+        SYS_CLOCK => f.set_result(game_clock(f.arg(0))),
+        SYS_LARGE_CACHE => f.set_result(game_large_cache(f.arg(0))),
+        SYS_PROFILE => f.set_result(game_profile(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
+        SYS_LOG => f.set_result(game_log(f.arg(0), f.arg(1))),
+        SYS_DMA_CHAIN => f.set_result(game_dma_chain(f.arg(0), f.arg(1), f.arg(2))),
+        SYS_DMA_CTL => f.set_result(game_dma_ctl(f.arg(0), f.arg(1), f.arg(2), f.arg(3))),
+        _ => f.set_result(ERR | 0xFF),
+    }
+}
+
+/// Page faults in the game: demand paging first (its slot's pages, its
+/// large region's megabytes left to pages); anything else ends it.
+fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
+    let prefetch = matches!(kind, rt::Fault::PrefetchAbort);
+    let (fsr, _) = cpu::fault_registers();
+    let resolved = access_for(arm::classify(fsr), prefetch)
+        .is_some_and(|access| with_vm(|vm, r| resolve(vm, r, addr, access)));
+    if resolved {
+        return;
+    }
+    if is_game() {
+        end_outcome(Outcome::Fault { addr, pc: f.pc });
+    }
+    // A fault in the kernel's own code under a game thread: the crash path
+    // (its log names the address).
+    panic!("kernel fault at {addr:#010x} (pc {:#010x})", f.pc)
+}
+
+/// The kernel's touches of the game's memory in a call (a chain read).
+fn on_abort(a: rt::Abort) -> bool {
+    // Inside the VM (a chain read under `with_vm`): not resolvable here,
+    // so the touch fails and the call refuses.
+    if VM_HELD.with(|h| *h) {
+        return false;
+    }
+    let Some(access) = access_for(arm::classify(a.fsr), !a.data) else {
+        return false;
+    };
+    with_vm(|vm, r| resolve(vm, r, a.addr, access))
+}
+
+fn resolve(
+    vm: &mut KernelVm<'_>,
+    r: &mut Run,
+    addr: u32,
+    access: rp_kernel_mm::space::Access,
+) -> bool {
+    if r.slot == 0 {
+        return false;
+    }
+    let mva = layout::mva(addr, r.slot);
+    if (layout::LARGE_BASE..layout::LARGE_END).contains(&mva) {
+        return vm.handle_fault(&r.large, mva, access).is_ok();
+    }
+    if layout::slot_of(mva) != Some(r.slot) {
+        return false;
+    }
+    vm.handle_fault(&r.space, mva, access).is_ok()
+}
+
+/// The game's `va` as a modified address: in its slot or its large region.
+fn game_mva(va: u32, slot: u32) -> Option<u32> {
+    if va < layout::SLOT_SIZE {
+        Some(layout::mva(va, slot))
+    } else if (layout::LARGE_BASE..layout::LARGE_END).contains(&va) {
+        Some(va)
+    } else {
+        None
+    }
+}
+
+/// What the game reaches for its DMA and cache calls: its own memory, and
+/// for DMA the device sides of its grants.
+struct GameView<'v, 'a> {
+    vm: &'v mut KernelVm<'a>,
+    slot: u32,
+    /// Its grants (bit `Device as u32`).
+    granted: u16,
+}
+
+impl GameView<'_, '_> {
+    /// The granted DMA-side window holding physical `pa`, and the bytes
+    /// from it on.
+    fn window(&self, pa: u32, write: bool) -> Option<(grants::Grant, u32)> {
+        grants::ALL
+            .iter()
+            .filter(|d| self.granted & 1 << **d as u32 != 0)
+            .map(|d| d.grant())
+            .find(|g| g.dma_side && (g.write || !write) && pa >= g.phys && pa - g.phys < g.len)
+            .map(|g| (g, g.len - (pa - g.phys)))
+    }
+}
+
+fn user_may(a: rp_kernel_mm::arm::Attrs, write: bool) -> bool {
+    let allowed = match a.ap {
+        Ap::UserWrite => true,
+        Ap::UserRead => !write,
+        _ => false,
+    };
+    allowed && a.cache != Cache::Device
+}
+
+impl GameMemory for GameView<'_, '_> {
+    fn phys(&mut self, va: u32, write: bool) -> Option<u32> {
+        let (pa, a) = self
+            .vm
+            .tables
+            .translate(self.vm.mem, game_mva(va, self.slot)?)?;
+        user_may(a, write).then_some(pa)
+    }
+    /// A device side by its physical address, as the hardware names it
+    /// (`SYS_DMA_CHAIN`): inside a granted DMA-side window.
+    fn device(&mut self, pa: u32) -> Option<(u32, u32)> {
+        self.window(pa, false).map(|(_, room)| (pa, room))
+    }
+    /// The game's memory a megabyte at a time where it is sections (the
+    /// bulk check's few questions); a side that moves through the 2700G's
+    /// memory (a texture's copy in) by its physical address.
+    fn span(&mut self, va: u32, write: bool) -> Option<(u32, u32)> {
+        if let Some(mva) = game_mva(va, self.slot)
+            && let Some((pa, a, run)) = self.vm.tables.translate_run(self.vm.mem, mva)
+        {
+            return user_may(a, write).then_some((pa, run));
+        }
+        self.window(va, write)
+            .filter(|(g, _)| g.sections())
+            .map(|(_, room)| (va, room))
+    }
+}
+
+#[inline(never)]
+fn game_cache(op: u32, va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let Some(op) = CacheOp::from_u32(op) else {
+        return ERR_BAD_CALL;
+    };
+    let slot = RUN.with(|r| r.slot);
+    if !with_vm(|vm, _| {
+        gdma::check_range(
+            &mut GameView {
+                vm,
+                slot,
+                granted: 0,
+            },
+            op,
+            va,
+            len,
+        )
+    }) {
+        return ERR_NOT_YOURS;
+    }
+    let mva = game_mva(va, slot).unwrap_or(0);
+    match op {
+        CacheOp::Clean => cpu::clean_range(mva, len),
+        CacheOp::Invalidate => cpu::invalidate_range(mva, len),
+        CacheOp::CleanInvalidate => cpu::clean_invalidate_range(mva, len),
+        CacheOp::Drain => cpu::drain_write_buffer(),
+    }
+    0
+}
+
+#[inline(never)]
+fn game_dma(ch: u32, chain: u32, count: u32) -> u32 {
+    if !is_game() || ch != rp_hal_pxa27x::dma_map::SD {
+        return ERR_NOT_YOURS;
+    }
+    let slot = RUN.with(|r| r.slot);
+    let n = count as usize;
+    if n == 0 || n > gdma::MAX_IN || !chain.is_multiple_of(4) {
+        return ERR_BAD_CALL;
+    }
+    let mut descs = [Desc::default(); gdma::MAX_IN];
+    for (k, d) in descs[..n].iter_mut().enumerate() {
+        let mut w = [0u32; 3];
+        for (j, x) in (0u32..).zip(w.iter_mut()) {
+            let at = chain
+                .checked_add(12 * k as u32 + 4 * j)
+                .and_then(|va| game_mva(va, slot));
+            let Some(v) = at.and_then(|mva| rt::try_read(mva as usize)) else {
+                return ERR_NOT_YOURS;
+            };
+            *x = v;
+        }
+        *d = Desc {
+            src: w[0],
+            dst: w[1],
+            cmd: w[2],
+        };
+    }
+    let (armed, granted) = RUN.with(|r| (r.armed & 1 << dma_map::SD != 0, r.granted));
+    let started = CHANNELS.with(|c| -> Result<u32, u32> {
+        let dma = c[dma_map::SD as usize].as_mut().ok_or(ERR_BUSY)?;
+        if armed {
+            if dma.registers()[0] & 1 << 3 == 0 {
+                return Err(ERR_BUSY);
+            }
+            dma.abort();
+        }
+        CHAIN.with(|out| {
+            let out = &mut out.0;
+            let base = out.as_ptr() as usize as u32;
+            let k = with_vm(|vm, _| {
+                gdma::translate(&mut GameView { vm, slot, granted }, &descs[..n], out, base)
+            })
+            .map_err(|e| match e {
+                gdma::DmaError::NotYours(_) | gdma::DmaError::NoGrant(_) => ERR_NOT_YOURS,
+                _ => ERR_BAD_CALL,
+            })?;
+            if dma.arm_chain(out[..k].as_flattened()) {
+                Ok(k as u32)
+            } else {
+                Err(ERR_BUSY)
+            }
+        })
+    });
+    match started {
+        Ok(k) => {
+            RUN.with(|r| r.armed |= 1 << dma_map::SD);
+            k
+        }
+        Err(e) => {
+            if armed {
+                RUN.with(|r| r.armed &= !(1 << dma_map::SD));
+            }
+            e
+        }
+    }
+}
+
+/// The game's `va..va + len` made present for the kernel to read: a page
+/// not yet in resolved as its fault would be (never by a read: a granted
+/// device page read can have an effect, a FIFO's pop), and each page then
+/// the game's own readable memory, never a device window. The kernel's
+/// reads after it (`rt::try_read`) find every page in.
+fn present(va: u32, len: u32) -> bool {
+    let Some(end) = va.checked_add(len) else {
+        return false;
+    };
+    with_vm(|vm, r| {
+        let mut page = va & !0xFFF;
+        while page < end {
+            let at = page.max(va);
+            let Some(mva) = game_mva(at, r.slot) else {
+                return false;
+            };
+            if vm.tables.translate(vm.mem, mva).is_none()
+                && !resolve(vm, r, at, rp_kernel_mm::space::Access::Read)
+            {
+                return false;
+            }
+            let mine = vm
+                .tables
+                .translate(vm.mem, mva)
+                .is_some_and(|(_, a)| user_may(a, false));
+            if !mine {
+                return false;
+            }
+            page += 4096;
+        }
+        true
+    })
+}
+
+/// `SYS_LOG`: a line of the game's own memory onto the run log (RAM only:
+/// the card log is the shell's, written after the game from the run log,
+/// so the kernel never drives the card the game holds).
+#[inline(never)]
+fn game_log(va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    if len > LOG_MOST {
+        return ERR_BAD_CALL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    // Its own memory, present, never a device window.
+    if !present(va, len) {
+        return ERR_NOT_YOURS;
+    }
+    let slot = RUN.with(|r| r.slot);
+    let mut line = [0u8; LOG_MOST as usize];
+    let mut k = 0;
+    while k < len {
+        let Some(mva) = game_mva(va + k, slot) else {
+            return ERR_NOT_YOURS;
+        };
+        let Some(w) = rt::try_read((mva & !3) as usize) else {
+            return ERR_NOT_YOURS;
+        };
+        let off = mva & 3;
+        let n = (4 - off).min(len - k);
+        for j in 0..n {
+            line[(k + j) as usize] = (w >> (8 * (off + j))) as u8;
+        }
+        k += n;
+    }
+    devices::log_append(&line[..len as usize]);
+    0
+}
+
+/// `SYS_DMA_CHAIN`: a frame's chain in the controller's own form, read
+/// from the game's memory once, checked and split in one pass into the
+/// kernel's block (`gdma::translate_bulk`), then started, paced by the
+/// request line the channel may take ([`chain_allowed`]).
+#[inline(never)]
+fn game_dma_chain(r0: u32, chain: u32, count: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let ch = r0 & 0xFF;
+    let request = match (r0 >> 8) & 0xFF {
+        0 => None,
+        r => Some((r - 1) as u8),
+    };
+    if !chain_allowed(ch, request) {
+        return ERR_NOT_YOURS;
+    }
+    let n = count as usize;
+    let Some(bytes) = count.checked_mul(16) else {
+        return ERR_BAD_CALL;
+    };
+    if n == 0 || n > gdma::BULK_MOST || !chain.is_multiple_of(4) {
+        return ERR_BAD_CALL;
+    }
+    let (slot, granted, has_block, armed) =
+        RUN.with(|r| (r.slot, r.granted, r.bulk.is_some(), r.armed));
+    let (true, Some((at, room))) = (has_block, bulk_part(ch)) else {
+        return ERR_NOT_YOURS;
+    };
+    // The chain's pages present first, each one the game's memory.
+    if !present(chain, bytes) {
+        return ERR_NOT_YOURS;
+    }
+    CHANNELS.with(|c| {
+        let Some(dma) = c[ch as usize].as_mut() else {
+            return ERR_BUSY;
+        };
+        if armed & 1 << ch != 0 {
+            // `DCSR`'s stop: a chain still running is the game's to wait
+            // for (or abort).
+            if dma.registers()[0] & 1 << 3 == 0 {
+                return ERR_BUSY;
+            }
+            dma.abort();
+            RUN.with(|r| r.armed &= !(1 << ch));
+        }
+        with_vm(|vm, r| {
+            let Some((_, block)) = r.bulk.as_mut() else {
+                return ERR_NOT_YOURS;
+            };
+            // The channel's part of the block (its channel stopped above).
+            let out_phys = block.phys() + 16 * at as u32;
+            let (descs, _) = block.words().as_chunks_mut::<4>();
+            let out = &mut descs[at..at + room];
+            let mut m = GameView { vm, slot, granted };
+            // Each word read at the game's own address (the same cache
+            // lines it wrote: VIVT), the pages present; a page gone since
+            // fails the read (`VM_HELD`), never re-enters the VM.
+            let mut read = |k: usize| {
+                let at = chain + 16 * k as u32;
+                let word =
+                    |j: u32| game_mva(at + 4 * j, slot).and_then(|v| rt::try_read(v as usize));
+                Some(Desc {
+                    src: word(1)?,
+                    dst: word(2)?,
+                    cmd: word(3)?,
+                })
+            };
+            let k = match gdma::translate_bulk(&mut m, n, &mut read, out, out_phys) {
+                Ok(k) => k,
+                Err(gdma::DmaError::NotYours(_) | gdma::DmaError::NoGrant(_)) => {
+                    return ERR_NOT_YOURS;
+                }
+                Err(_) => return ERR_BAD_CALL,
+            };
+            if dma.arm_chain_paced(out[..k].as_flattened(), request) {
+                r.armed |= 1 << ch;
+                k as u32
+            } else {
+                ERR_BUSY
+            }
+        })
+    })
+}
+
+/// `SYS_DMA_CTL`: stop a channel, or run the audio's ring in the kernel's
+/// chain (the bare engine's `DmaRing`, on the game's ring at its physical
+/// address: one contiguous run of its own memory, checked here).
+#[inline(never)]
+fn game_dma_ctl(r0: u32, a: u32, b: u32, c3: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let (op, ch) = (r0 & 0xFF, (r0 >> 8) & 0xFF);
+    if ch as usize >= 4 {
+        return ERR_NOT_YOURS;
+    }
+    let ring_op = op != DMA_ABORT;
+    if ring_op && ch != dma_map::AUDIO {
+        return ERR_NOT_YOURS;
+    }
+    let (slot, granted, ring) = RUN.with(|r| (r.slot, r.granted, r.ring));
+    match op {
+        DMA_ABORT => CHANNELS.with(|c| {
+            let Some(d) = c[ch as usize].as_mut() else {
+                return ERR_NOT_YOURS;
+            };
+            d.abort();
+            RUN.with(|r| r.armed &= !(1 << ch));
+            0
+        }),
+        DMA_RING_START => {
+            let request = ((r0 >> 16) & 0xFF) as u8;
+            let width = match r0 >> 24 {
+                1 => Width::Byte,
+                2 => Width::Half,
+                4 => Width::Word,
+                _ => return ERR_BAD_CALL,
+            };
+            if request != I2S_TX_REQUEST || ring.is_some() || b == 0 {
+                return ERR_BAD_CALL;
+            }
+            // The ring: one physically contiguous run of the game's
+            // memory (its sections), read by the device; the FIFO inside
+            // a granted DMA-side window.
+            let found = with_vm(|vm, _| {
+                let mut m = GameView { vm, slot, granted };
+                let fifo = m.device(c3).filter(|&(_, room)| room >= 4)?;
+                let (pa, mut run) = m.span(a, false)?;
+                while run < b {
+                    let (next, more) = m.span(a.checked_add(run)?, false)?;
+                    if next != pa.wrapping_add(run) {
+                        return None;
+                    }
+                    run = run.saturating_add(more);
+                }
+                Some((pa, fifo.0))
+            });
+            let Some((pa, fifo)) = found else {
+                return ERR_NOT_YOURS;
+            };
+            let port = Port {
+                request,
+                addr: fifo,
+                width,
+            };
+            CHANNELS.with(|c| {
+                let Some(d) = c[ch as usize].as_mut() else {
+                    return ERR_NOT_YOURS;
+                };
+                if !d.start_ring_at(port, pa, b) {
+                    return ERR_BUSY;
+                }
+                RUN.with(|r| r.ring = Some(pa));
+                d.piece() as u32
+            })
+        }
+        DMA_RING_END_AT | DMA_RING_STOP | DMA_RING_STOPPED => CHANNELS.with(|c| {
+            let Some(d) = c[ch as usize].as_mut().filter(|_| ring.is_some()) else {
+                return ERR_BAD_CALL;
+            };
+            match op {
+                DMA_RING_END_AT => match d.end_at(a as usize) {
+                    RingEnd::Running => 0,
+                    RingEnd::Restarted => 1,
+                    RingEnd::Raced => 2,
+                    RingEnd::Stopped => 3,
+                    RingEnd::Failed => 4,
+                },
+                DMA_RING_STOP => {
+                    DmaRing::stop(d);
+                    RUN.with(|r| r.ring = None);
+                    0
+                }
+                _ => u32::from(d.stopped()),
+            }
+        }),
+        DMA_RING_BASE => ring.unwrap_or(ERR_BAD_CALL),
+        _ => ERR_BAD_CALL,
+    }
+}
+
+#[inline(never)]
+fn sleep_call(ticks: u32) -> u32 {
+    if ticks == 0 || ticks > 3_250_000 {
+        return ERR_BAD_CALL;
+    }
+    nap(ticks);
+    0
+}
+
+#[inline(never)]
+fn game_icache(op: u32, va: u32, len: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    match op {
+        1 => {
+            cpu::unlock_icache();
+            RUN.with(|r| r.icache = 0);
+            0
+        }
+        0 => {
+            let (slot, total) = RUN.with(|r| (r.slot, r.icache));
+            if len == 0 || total.saturating_add(len) > ICACHE_LOCK_MOST {
+                return ERR_BAD_CALL;
+            }
+            let mine = with_vm(|vm, _| {
+                gdma::check_range(
+                    &mut GameView {
+                        vm,
+                        slot,
+                        granted: 0,
+                    },
+                    CacheOp::Clean,
+                    va,
+                    len,
+                )
+            });
+            let Some(mva) = game_mva(va, slot).filter(|_| mine) else {
+                return ERR_NOT_YOURS;
+            };
+            let mut line = mva & !(cpu::LINE - 1);
+            while line < mva + len {
+                cpu::lock_icache_line(line);
+                line += cpu::LINE;
+            }
+            RUN.with(|r| r.icache = total + len);
+            0
+        }
+        _ => ERR_BAD_CALL,
+    }
+}
+
+#[inline(never)]
+fn game_thread(entry: u32, arg: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    if entry >= layout::SLOT_SIZE || !entry.is_multiple_of(4) {
+        return ERR_BAD_CALL;
+    }
+    let free = RUN.with(|r| r.threads.iter().position(Option::is_none));
+    let stack = free.and_then(|i| RUN.with(|r| r.stacks[i].take()));
+    let (Some(i), Some(stack)) = (free, stack) else {
+        return ERR_BAD_CALL;
+    };
+    let slot = RUN.with(|r| r.slot) as u8;
+    let Some(t) = SCHED.with(|s| s.create(slot, GAME_PRIORITY - 1).ok()) else {
+        RUN.with(|r| r.stacks[i] = Some(stack));
+        return ERR_BAD_CALL;
+    };
+    RUN.with(|r| {
+        r.slots[t.index()] = slot;
+        r.threads[i] = Some(t);
+        r.ran[i] = Some(t);
+        r.arg = arg;
+    });
+    thread::prepare(t.index(), stack, game_thread_start, entry as usize);
+    0
+}
+
+#[inline(never)]
+fn game_clock(n: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let (found, msc1) = RUN.with(|r| {
+        *r.clock
+            .get_or_insert_with(|| (clocks::read(), diag::msc1()))
+    });
+    let Some(w) = gclock::want(n, found.point().core_khz()) else {
+        return ERR_BAD_CALL;
+    };
+    let moved = match w.cpu {
+        Some(c) => clocks::change(Point {
+            l: c.l,
+            n2: c.n2,
+            turbo: c.turbo,
+            ..POINTS[6].1
+        }),
+        None => clocks::restore(found),
+    };
+    let (rdf, rdn, rrr) = w.cs3.unwrap_or(gclock::cs3_of(msc1));
+    if !moved || diag::set_cs3_vlio(rdf, rdn, rrr).is_none() {
+        return ERR_BAD_CALL;
+    }
+    clocks::read().point().core_khz()
+}
+
+#[inline(never)]
+#[optimize(size)]
+fn game_large_cache(on: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    let cache = match on {
+        0 => Cache::WriteBack,
+        1 => Cache::WriteAllocate,
+        _ => return ERR_BAD_CALL,
+    };
+    // The whole region, sections and pages, and the pages a fault maps
+    // later (a megabyte RAM had no free 1 MiB block for is paged).
+    with_vm(|vm, r| {
+        vm.set_cache(&mut r.large, layout::LARGE_SECTIONS, r.large_len, cache)
+            .map_or(ERR_BAD_CALL, |_| r.large_len >> 20)
+    })
+}
+
+#[inline(never)]
+fn game_profile(op: u32, va: u32, len: u32, arg: u32) -> u32 {
+    if !is_game() {
+        return ERR_NOT_YOURS;
+    }
+    match op & 0xFF {
+        PROFILE_TIMER | PROFILE_EVENT => profile_start(op, va, len, arg),
+        PROFILE_DRAIN | PROFILE_STOP if op >> 8 == 0 => {
+            let Some(mut sink) = RUN.with(|r| r.sink) else {
+                return ERR_BAD_CALL;
+            };
+            let slot = RUN.with(|r| r.slot);
+            let _ = rt::drain_samples(&mut |taken| copy_samples(&mut sink, slot, taken));
+            RUN.with(|r| r.sink = Some(sink));
+            if op == PROFILE_STOP {
+                stop_samples();
+            }
+            sink.samples()
+        }
+        _ => ERR_BAD_CALL,
+    }
+}
+
+fn profile_start(op: u32, va: u32, len: u32, arg: u32) -> u32 {
+    let large = RUN.with(|r| r.large_len);
+    let in_large = va >= layout::LARGE_SECTIONS
+        && u64::from(va) + u64::from(len) <= u64::from(layout::LARGE_SECTIONS + large);
+    let Some(sink) = gprofile::Sink::new(va, len).filter(|_| in_large) else {
+        return ERR_NOT_YOURS;
+    };
+    let event = (op >> 8) as u8;
+    let ok_arg = if op & 0xFF == PROFILE_TIMER {
+        op >> 8 == 0 && gprofile::HZ_RANGE.contains(&arg)
+    } else {
+        arg >= gprofile::EVERY_LEAST && event != 0 && op >> 16 == 0
+    };
+    if !ok_arg {
+        return ERR_BAD_CALL;
+    }
+    let Some(page) = RUN.with(|r| r.sample_page.take()) else {
+        return ERR_BUSY;
+    };
+    if op & 0xFF == PROFILE_TIMER {
+        if let Err(page) = rt::start_spare_sampling(page, arg) {
+            RUN.with(|r| r.sample_page = Some(page));
+            return ERR_BUSY;
+        }
+    } else {
+        let was = rt::irqs_enabled_now();
+        rt::start_event_sampling(page, event, arg);
+        if !was {
+            rt::irq_disable();
+        }
+    }
+    RUN.with(|r| r.sink = Some(sink));
+    0
+}
+
+/// The sampler stopped (its page back) and the sink forgotten.
+fn stop_samples() {
+    if let Some((page, _, _)) = rt::stop_kernel_sampling() {
+        RUN.with(|r| r.sample_page = Some(page));
+    }
+    RUN.with(|r| r.sink = None);
+}
+
+fn copy_samples(sink: &mut gprofile::Sink, slot: u32, taken: &[u8]) {
+    use rp_kernel_mm::pagetable::PhysMem as _;
+    let (mut to, n) = sink.place(taken.len() as u32);
+    let mut from = &taken[..n as usize];
+    while !from.is_empty() {
+        let room = (4096 - (to & 0xFFF)) as usize;
+        let (part, rest) = from.split_at(room.min(from.len()));
+        let ok = with_vm(|vm, _| {
+            let Some(pa) = (GameView {
+                vm: &mut *vm,
+                slot,
+                granted: 0,
+            })
+            .phys(to, true) else {
+                return false;
+            };
+            cpu::clean_invalidate_range(to, part.len() as u32);
+            let off = (pa & 0xFFF) as usize;
+            if (BASE..BASE + OS_RAM_PAGES as u32 * 4096).contains(&pa) {
+                vm.mem.with_page(pa & !0xFFF, |p| {
+                    p[off..off + part.len()].copy_from_slice(part);
+                });
+            } else {
+                // The image area's tail (the large region's first
+                // megabytes): outside the frames, written through its
+                // handout's slice (RAM at its own address, so the lines go
+                // to RAM and are dropped: VIVT).
+                let written = TAIL.with(|t| {
+                    let w = t.as_deref_mut()?;
+                    let base = w.as_ptr() as usize as u32;
+                    let bytes = rp_hal_mem::words_as_bytes_mut(w);
+                    let at = pa.checked_sub(base)? as usize;
+                    bytes.get_mut(at..at + part.len())?.copy_from_slice(part);
+                    Some(())
+                });
+                if written.is_none() {
+                    return false;
+                }
+                cpu::clean_invalidate_range(pa, part.len() as u32);
+            }
+            true
+        });
+        if !ok {
+            sink.dropped += (from.len() as u32) / gprofile::SAMPLE_BYTES;
+            return;
+        }
+        to += part.len() as u32;
+        from = rest;
+    }
+}
+
+/// The game's way out from one of its own threads: the outcome kept, every
+/// other thread ended, then this one.
+fn end_game(report: [u32; 4]) -> ! {
+    end_outcome(Outcome::Ended(report))
+}
+
+fn end_outcome(o: Outcome) -> ! {
+    let me = RUN.with(|r| {
+        r.outcome.get_or_insert(o);
+        r.current
+    });
+    end_threads(Some(me));
+    iwmmxt::release(me.index());
+    let _ = SCHED.with(|s| s.exit(me));
+    RUN.with(|r| r.slots[me.index()] = 0);
+    reschedule();
+    unreachable!("an ended game thread never runs again")
+}
+
+/// Ends every game thread but `keep`, gives their kernel stacks back, and
+/// wakes the shell. From the shell's own thread (Power held) `keep` is
+/// `None`.
+fn end_threads(keep: Option<Tid>) {
+    let threads = RUN.with(|r| core::mem::replace(&mut r.threads, [None; GAME_THREADS as usize]));
+    for t in threads.into_iter().flatten().filter(|&t| Some(t) != keep) {
+        iwmmxt::release(t.index());
+        let _ = SCHED.with(|s| s.exit(t));
+        RUN.with(|r| r.slots[t.index()] = 0);
+    }
+    IN_GAME.with(|g| *g = false);
+    if let Some(done) = RUN.with(|r| r.done) {
+        let _ = SCHED.with(|s| s.set_event(done));
+    }
+}
+
+/// Everything the game held taken back (G6's revoke): its profiler before
+/// its memory goes, its channel stopped, its locked code unlocked, the
+/// session's clocks back, its large region and slot unmapped, its domain
+/// freed; its kernel stacks back for the next game.
+fn take_back() {
+    stop_samples();
+    // Every channel the game had stopped (its ring, its chains); the lent
+    // ones halted and dropped before the shell, their owner, thaws.
+    let (armed, ring) = RUN.with(|r| (core::mem::take(&mut r.armed), r.ring.take()));
+    CHANNELS.with(|c| {
+        for ch in [dma_map::SD, dma_map::AUDIO, dma_map::UDC] {
+            let lent = ch != dma_map::SD;
+            let Some(d) = c[ch as usize].as_mut() else {
+                continue;
+            };
+            if ch == dma_map::AUDIO && ring.is_some() {
+                DmaRing::stop(d);
+            }
+            if armed & 1 << ch != 0 || lent {
+                d.abort();
+            }
+            if lent {
+                c[ch as usize] = None;
+            }
+        }
+    });
+    block_back();
+    // The board's state the game left (its CPLD writes) is the OS's
+    // again: the game's lines to RAM first (its address isn't the
+    // kernel's: VIVT).
+    if RUN.with(|r| r.granted & 1 << Device::Cpld as u32 != 0) {
+        cpu::clean_invalidate_all();
+        let left = RUN.with(|r| {
+            r.board.as_deref().map(|page| {
+                let mut t = [0u32; devices::CPLD_TABLE_WORDS];
+                t.copy_from_slice(&page[..devices::CPLD_TABLE_WORDS]);
+                t
+            })
+        });
+        if let Some(left) = left {
+            // Still frozen: the token lends the table.
+            KERNEL.with(|k| {
+                if let Some(t) = k.ram.as_mut().and_then(|ram| ram.cpld_table()) {
+                    *t = left;
+                }
+            });
+            cpu::clean_invalidate_range(devices::CPLD_TABLE as u32, 64);
+        }
+    }
+    if RUN.with(|r| core::mem::replace(&mut r.icache, 0)) != 0 {
+        cpu::unlock_icache();
+    }
+    if let Some((found, msc1)) = RUN.with(|r| r.clock.take()) {
+        let _ = clocks::restore(found);
+        let (rdf, rdn, rrr) = gclock::cs3_of(msc1);
+        let _ = diag::set_cs3_vlio(rdf, rdn, rrr);
+    }
+    if let Some(found) = RUN.with(|r| r.cken.take()) {
+        rt::set_clock_enables(found);
+    }
+    if let Some(apd) = RUN.with(|r| r.apd.take()) {
+        let _ = clocks::sdram_auto_power_down(apd);
+    }
+    with_vm(|vm, r| {
+        let (len, tail) = (r.large_len, core::mem::take(&mut r.tail));
+        // The image's pages there too, if it ran there (nothing else is).
+        let _ = vm.unmap(&mut r.large, layout::LARGE_BASE, layout::LARGE_IMAGE_SPAN);
+        if tail > 0 {
+            let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS, tail);
+        }
+        let _ = vm.unmap(&mut r.large, layout::LARGE_SECTIONS + tail, len - tail);
+        for d in grants::ALL {
+            let g = d.grant();
+            if g.sections() && r.granted & 1 << d as u32 != 0 {
+                let _ = vm.unmap(&mut r.large, g.va(), g.len);
+            }
+        }
+        r.granted = 0;
+        r.large = AddressSpace::large(domains::PARKED);
+        let slot = core::mem::replace(&mut r.slot, 0);
+        let base = layout::slot_base(slot);
+        let _ = vm.unmap(&mut r.space, base, layout::SLOT_SIZE);
+        r.space
+            .reset_process(&mut vm.region_pages(), slot, domains::PARKED);
+        r.domains.release(slot);
+    });
+    switch_to(0);
+}
+
+/// The chain block back to the token and its frames to the allocator.
+fn block_back() {
+    if let Some((first, block)) = RUN.with(|r| r.bulk.take()) {
+        KERNEL.with(|k| {
+            if let Some(ram) = k.ram.as_mut() {
+                ram.block_back(block);
+            }
+        });
+        FRAMES.with(|f| FrameAlloc::free(f, first));
+    }
+}
+
+/// The kernel stacks the game's threads ran on, back for the next game
+/// (every one of them has ended: none is switched to again); the fewest
+/// words any of them never wrote.
+fn stacks_back() -> usize {
+    let ran = RUN.with(|r| core::mem::replace(&mut r.ran, [None; GAME_THREADS as usize]));
+    let mut least = 1024;
+    for t in ran.into_iter().flatten() {
+        if let Some(free) = thread::stack_free_words(t.index(), 1024) {
+            least = least.min(free);
+        }
+        if let Some(stack) = thread::reclaim(t.index()) {
+            RUN.with(|r| {
+                if let Some(s) = r.stacks.iter_mut().find(|s| s.is_none()) {
+                    *s = Some(stack);
+                }
+            });
+        }
+    }
+    least
+}
+
+/// The kernel's own pages, for reporting.
+#[must_use]
+pub fn kernel_frames_free() -> usize {
+    FRAMES.with(|f| f.free_frames())
+}
+
+/// The error code a fault gives a call (for the shell's log).
+pub const FAULT_CODE: u32 = ERR_FAULT;

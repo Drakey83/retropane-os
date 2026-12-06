@@ -714,6 +714,49 @@ fn a_bus_reset_drops_the_configuration_and_queued_data() {
     );
 }
 
+/// Quality audit C75: a program that closes the port with a reply unread,
+/// or with half a command sent, leaves nothing for the next program: the
+/// host dropping DTR ends the serial session (counted in `closes`). The
+/// next program's bytes count even when they arrive before its DTR.
+#[test]
+fn a_closed_port_leaves_nothing_for_the_next_program() {
+    let mut h = Host::new();
+    h.enumerate();
+    h.control_ack([0x21, 0x22, 3, 0, 0, 0, 0, 0]); // the first program opens
+    assert_eq!(h.udc.stats().closes, 0);
+    // It sends half a command and closes, its reply (150 bytes, more than
+    // the two packet buffers hold) unread.
+    assert!(h.sim().host_out(b"RPL half a com"));
+    h.poll(1);
+    assert_eq!(h.udc.write(&[b'r'; 150]), 150);
+    h.poll(3);
+    h.control_ack([0x21, 0x22, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(h.udc.stats().closes, 1);
+    assert_eq!(h.udc.tx_pending(), 0, "the closed program's reply dropped");
+    let mut buf = [0u8; 64];
+    assert_eq!(h.udc.read(&mut buf), 0, "its half command dropped");
+    // The next program's first bytes, before its DTR (as the emulator's
+    // host sends them), then its open: nothing of them is lost.
+    assert!(h.sim().host_out(b"cmd\r\n"));
+    h.poll(1);
+    h.control_ack([0x21, 0x22, 1, 0, 0, 0, 0, 0]);
+    h.control_ack([0x21, 0x22, 3, 0, 0, 0, 0, 0]);
+    assert_eq!(h.udc.stats().closes, 1, "an open ends nothing");
+    assert_eq!(h.udc.read(&mut buf), 5);
+    assert_eq!(&buf[..5], b"cmd\r\n");
+    assert_eq!(h.udc.write(b"ok"), 2);
+    for _ in 0..6 {
+        h.poll(3);
+        h.sim().host_in_bulk();
+    }
+    let sent: Vec<Vec<u8>> = h.sim().bulk[SLOT_IN].sent.drain(..).collect();
+    let after: Vec<u8> = sent.concat();
+    assert!(
+        after.ends_with(b"ok") && !after.contains(&b'r'),
+        "the next program got the last one's bytes: {after:?}"
+    );
+}
+
 #[test]
 fn descriptors_are_consistent() {
     let c = &usb::CONFIG;

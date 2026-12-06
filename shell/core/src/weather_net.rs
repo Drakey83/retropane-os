@@ -47,6 +47,11 @@ pub enum Ask {
     /// with no card: option C, docs/design/weather-rule0.md); the device
     /// keeps the answer, the shell only asks.
     Pack,
+    /// The open app program's question ([`rp_app::NetAsk`]).
+    Program,
+    /// The open program's map (prog_map.rs): the radar's `LAYERS` for its
+    /// place, after the program's own questions' turn.
+    ProgMap,
 }
 
 /// The device's copy of the place's radar map (R184 step 3, sheet
@@ -65,7 +70,7 @@ pub(crate) enum CardMap {
     Absent,
 }
 
-const ORDER: [Ask; 12] = [
+const ORDER: [Ask; 13] = [
     Ask::Load,
     Ask::Save,
     Ask::Find,
@@ -78,10 +83,20 @@ const ORDER: [Ask; 12] = [
     Ask::Alerts,
     Ask::Frames,
     Ask::Tile,
+    Ask::ProgMap,
 ];
 
 const fn bit(a: Ask) -> u16 {
     1 << a as u8
+}
+
+/// The open program's question as sent: its line and its `PUT` body's
+/// length (kept to send again, [`Shell::net_retry`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    line: [u8; 96],
+    n: usize,
+    stream: usize,
 }
 
 /// A question ready to send: the line (ending in a newline) and, for
@@ -96,8 +111,18 @@ pub struct Question {
     /// A tile's place: the rain frame (`None`: the map), the tile's index
     /// in the view's 3 x 3 grid, and the view.
     pub tile: Option<(Option<u8>, u8, rp_weather::tiles::View)>,
+    /// The bytes of the open program's body that follow the line (a
+    /// `PUT`), sent a piece at a time from [`Shell::program_body`].
+    pub stream: usize,
 }
 
+/// Whether forecast and station answers are read (R427). rp-today's look
+/// check build (`RP_TODAY_LOOK_CHECK`, a test image only) leaves the
+/// forecast parsers out: it judges the looks' colours and chrome, which the
+/// built-in stand-in forecast shows just as well, and the parsers' ~10 KB
+/// was what kept the build over the loader's 928 KiB image area. Every
+/// other build, and the shipped OS, reads them.
+const NET_FORECAST: bool = option_env!("RP_TODAY_LOOK_CHECK").is_none();
 impl Question {
     /// The line to send.
     #[must_use]
@@ -130,10 +155,40 @@ impl Question {
             }
         }
     }
+
+    /// A program's argument (UTF-8) onto the line: ASCII letters, digits
+    /// and ` -',.#/` as they are; a letter of any other script (Zürich,
+    /// Málaga, Kraków, 東京) as its UTF-8 bytes in `%XX`, whole or not at all,
+    /// room for the line's end kept; anything else left out. The relay
+    /// decodes them and checks them as letters again (R382: only ASCII
+    /// went, so "Zürich" was asked as "Zrich": the international rule).
+    fn push_arg(&mut self, arg: &[u8]) {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        for chunk in arg.utf8_chunks() {
+            for ch in chunk.valid().chars() {
+                let room = self.line.len() - 2 - self.n;
+                if ch.is_ascii() {
+                    let c = ch as u8;
+                    if (c.is_ascii_alphanumeric() || b" -',.#/".contains(&c)) && room >= 1 {
+                        self.push(&[c]);
+                    }
+                } else if ch.is_alphabetic() || ch.is_numeric() {
+                    let mut b = [0u8; 4];
+                    let bytes = ch.encode_utf8(&mut b).as_bytes();
+                    if room < 3 * bytes.len() {
+                        return;
+                    }
+                    for &x in bytes {
+                        self.push(&[b'%', HEX[usize::from(x >> 4)], HEX[usize::from(x & 15)]]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// `v` thousandths of a degree as `-89.861`.
-fn degrees(v: i32) -> Line {
+pub(crate) fn degrees(v: i32) -> Line {
     let a = v.unsigned_abs();
     let frac = a % 1000;
     let l = Line::new()
@@ -148,7 +203,20 @@ fn degrees(v: i32) -> Line {
 impl Shell {
     /// Wants `a` asked (once, however often wanted).
     pub(crate) fn want(&mut self, a: Ask) {
+        // The band's live line says "updating" while a first forecast is
+        // wanted (`read_at`): it changes with the want (R469, fix the class:
+        // a refresh from the band's menu marked only the page changed).
+        if a == Ask::Forecast && !self.wants(a) {
+            self.dirty(super::weather_app::HEAD);
+        }
         self.wants |= bit(a);
+    }
+
+    /// Whether the question in flight is the open program's (its card
+    /// question then waits: one program, one answer at a time).
+    #[must_use]
+    pub fn program_asking(&self) -> bool {
+        self.asking == Some(Ask::Program)
     }
 
     /// Whether `a` is wanted or on its way.
@@ -162,6 +230,20 @@ impl Shell {
         if self.asking.is_some() {
             return None;
         }
+        // The open program's question first: it is what the owner is
+        // looking at, and Weather's are refreshes behind it (it went only
+        // when Weather wanted nothing, so it waited behind Weather's
+        // start-up questions: R398). Turn about while both want, so a
+        // program's run of questions (a file in pieces) never stops
+        // Weather's for long either.
+        if (self.wants == 0 || !self.prog_turn)
+            && let Some(q) = self.program_question()
+        {
+            self.prog_turn = true;
+            self.asking = Some(Ask::Program);
+            return Some(q);
+        }
+        self.prog_turn = false;
         // The radar's questions first while it is open (run today-0055:
         // its frames waited 4.4 s behind the station's history, which
         // nothing on screen waits for).
@@ -178,6 +260,7 @@ impl Shell {
             n: 0,
             body: None,
             tile: None,
+            stream: 0,
         };
         q.push(b"RPNET ");
         match a {
@@ -199,6 +282,15 @@ impl Shell {
             }
             Ask::Here => q.push(b"HERE"),
             Ask::Clip => q.push(b"CLIP"),
+            // The program's map: the radar's layers for its place (the
+            // device takes the answer as it takes the radar's map).
+            Ask::ProgMap => {
+                let line = self.prog_map_line()?;
+                q.push(line.as_bytes());
+                q.tile = Some((None, 0, self.radar_view()));
+            }
+            // Asked above, never wanted by a bit.
+            Ask::Program => {}
             Ask::Pack => {
                 q.push(b"PACK ");
                 q.push(Line::new().num(self.pack_at as i32).as_bytes());
@@ -218,6 +310,14 @@ impl Shell {
                     q.push(degrees(p.lat).as_bytes());
                     q.push(b" ");
                     q.push(degrees(p.lon).as_bytes());
+                    // P7 point 3: the kept answer's time, so the dock asks
+                    // its provider "changed since?" and may answer SAME.
+                    if let Some(m) = self.modified.and_then(|m| u32::try_from(m).ok())
+                        && self.kept_for == Some((provider, p.lat, p.lon))
+                    {
+                        q.push(b" ");
+                        q.push(Line::new().wide(m).as_bytes());
+                    }
                 }
             }
             Ask::Tempest => {
@@ -296,6 +396,98 @@ impl Shell {
         Some(q)
     }
 
+    /// The open program's question: the one held (sent before and not
+    /// answered, or asked while there was no link), else its next.
+    fn program_question(&mut self) -> Option<Question> {
+        let h = match self.prog_held {
+            Some(h) => h,
+            None => {
+                let h = self.take_program_ask()?;
+                self.prog_held = Some(h);
+                h
+            }
+        };
+        Some(Question {
+            ask: Ask::Program,
+            line: h.line,
+            n: h.n,
+            body: None,
+            tile: None,
+            stream: h.stream,
+        })
+    }
+
+    /// The open program's next question, as the relay reads it.
+    fn take_program_ask(&mut self) -> Option<Held> {
+        let ask = self
+            .program
+            .borrow_mut()
+            .as_mut()
+            .and_then(|p| p.net_ask())?;
+        let mut q = Question {
+            ask: Ask::Program,
+            line: [0; 96],
+            n: 0,
+            body: None,
+            tile: None,
+            // `PUT <length> <name>`: the program's body follows the line
+            // ([`Shell::program_body`]).
+            stream: if ask.what == b"PUT" {
+                ask.arg
+                    .get()
+                    .split(|&c| c == b' ')
+                    .next()
+                    .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            },
+        };
+        q.push(b"RPNET ");
+        // Its name and argument as the relay checks them: letters (of any
+        // script), digits, a few signs.
+        q.push(ask.what);
+        q.push(b" ");
+        q.push_arg(ask.arg.get());
+        // The line's end, as every question has: without it the relay read
+        // no line until Weather's next question ended it, and refused the
+        // two run together (the load of 2026-11-15: "ASKED ADDR", "REFUSED
+        // 400 not an address"; no address, money rate or calendar was ever
+        // answered on the X51v).
+        q.push(
+            b"
+",
+        );
+        Some(Held {
+            line: q.line,
+            n: q.n,
+            stream: q.stream,
+        })
+    }
+
+    /// The link to the PC is up (`true`) or has been down a while: the
+    /// device's loop says so each pass. Down, the open program's first
+    /// question of the outage is answered "no connection" at once (the
+    /// contact's map said "Finding the address..." for good with no link,
+    /// R398) and its later ones are held for the link; up again, the next
+    /// outage tells it again.
+    pub fn net_link(&mut self, up: bool) {
+        if up {
+            self.offline_told = false;
+            return;
+        }
+        if self.offline_told || self.asking.is_some() {
+            return;
+        }
+        if self.prog_held.is_none() {
+            self.prog_held = self.take_program_ask();
+        }
+        if self.prog_held.take().is_some() {
+            self.offline_told = true;
+            self.program_net(false, rp_app::NO_LINK);
+        }
+    }
+
     /// Wants the default icon pack's file from byte `off` (the device
     /// keeps the answer).
     pub fn want_pack(&mut self, off: u32) {
@@ -319,7 +511,12 @@ impl Shell {
     /// The question in flight wasn't heard (the port closed under it):
     /// wanted again, nothing else changes.
     pub fn net_retry(&mut self) {
-        if let Some(a) = self.asking.take() {
+        // A program's question stays held, sent again as it was; a bit
+        // for it was never cleared (it is in no order of Weather's), so
+        // no program asked again for the rest of the run (R398).
+        if let Some(a) = self.asking.take()
+            && a != Ask::Program
+        {
             self.want(a);
         }
     }
@@ -341,6 +538,15 @@ impl Shell {
     /// again only if it still matters, by the next refresh or tap).
     pub fn net_answer(&mut self, ok: bool, body: &[u8]) {
         let Some(a) = self.asking.take() else { return };
+        if a == Ask::Forecast {
+            // Its answer ends "updating" either way (see `want`).
+            self.dirty(super::weather_app::HEAD);
+        }
+        if a == Ask::Program {
+            self.prog_held = None;
+            self.program_net(ok, body);
+            return;
+        }
         self.dock = ok || self.dock;
         if !ok {
             match a {
@@ -357,7 +563,7 @@ impl Shell {
                 Ask::Clip => self.show_notice("Nothing to paste"),
                 Ask::Forecast | Ask::Tempest => self.station_live &= a != Ask::Tempest,
                 // No stored settings: the defaults' forecast.
-                Ask::Load => self.want(Ask::Forecast),
+                Ask::Load => self.want_forecast(),
                 Ask::Save => {}
                 Ask::Frames => {
                     self.radar_for = None;
@@ -372,7 +578,9 @@ impl Shell {
                     self.dirty(super::weather_app::HEAD);
                 }
                 Ask::Tile => self.tile_failed(),
-                Ask::Pack | Ask::History => {}
+                Ask::ProgMap => self.prog_map_failed(),
+                // A program's answer never reaches here (`program_net`).
+                Ask::Pack | Ask::History | Ask::Program => {}
             }
             return;
         }
@@ -381,10 +589,12 @@ impl Shell {
                 let key = self.wset.tempest_key;
                 self.wset = store::decode(body, key);
                 self.apply_settings();
-                self.want(Ask::Forecast);
+                self.want_forecast();
                 self.dirty(Rect::new(0, 0, W, super::H));
             }
-            Ask::Save | Ask::Pack => {}
+            // The device unpacked the program's map and gave it to
+            // `prog_map_layers` before it answered.
+            Ask::Save | Ask::Pack | Ask::Program | Ask::ProgMap => {}
             Ask::Find | Ask::Here => {
                 // Straight into the list kept (a copy on the stack was most
                 // of a 4.5 KB frame, the P6 stack rule).
@@ -423,7 +633,9 @@ impl Shell {
             }
             Ask::Forecast => self.forecast_answer(body),
             Ask::Alerts => {
-                self.n_alerts = rp_weather::alerts::from_nws(body, &mut self.alerts) as u8;
+                self.n_alerts =
+                    rp_weather::alerts::from_nws(body, &mut self.alerts, &mut self.alert_text)
+                        as u8;
                 self.dirty(super::weather_app::HEAD);
             }
             Ask::Frames => self.frames_answer(body),
@@ -453,23 +665,79 @@ impl Shell {
     /// rule's 4 KB).
     #[inline(never)]
     fn forecast_answer(&mut self, body: &[u8]) {
+        if !NET_FORECAST {
+            return;
+        }
+        // P7 point 3: the provider said "not changed since" the kept
+        // answer: no parse, nothing redrawn.
+        if let Some(rest) = body.strip_prefix(b"SAME") {
+            self.same_answer(rest);
+            self.want_station(self.provider_here());
+            return;
+        }
         let place = self.wset.place().name;
         let provider = self.provider_here();
         let f = match provider {
-            Provider::OpenMeteo => rp_weather::open_meteo::forecast(body, &self.wx, place),
+            // MET Norway's and NWS's answers come in Open-Meteo's shape:
+            // the dock translates them (R143), so one reader serves all.
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::forecast(body, &self.wx, place)
+            }
             Provider::Tempest => {
                 self.adopt_station(body);
                 rp_weather::tempest::from_tempest(body, &self.wx, self.wset.place().name)
             }
-            Provider::Nws | Provider::MetNo => None,
         };
         if let Some(f) = f {
             self.set_forecast(f);
             self.fetched_at = Some(self.now);
+            self.came_at = Some(self.now);
+            self.keep_answer(provider, body);
             // The alerts for the place, with each forecast.
             self.want(Ask::Alerts);
         }
-        // The station's reading over the forecast, at its own place.
+        self.want_station(provider);
+    }
+
+    /// `SAME <expires>` (P7 point 3): the forecast shown, if it is still
+    /// the place's and provider's, stands as just come, good until the
+    /// provider's new `Expires` (Unix seconds; `-` when it gave none). The
+    /// card's copy keeps its old time: the next start asks again, and the
+    /// answer is this same few bytes.
+    fn same_answer(&mut self, rest: &[u8]) {
+        let p = self.wset.place();
+        if self.kept_for != Some((self.provider_here(), p.lat, p.lon)) {
+            return;
+        }
+        self.fetched_at = Some(self.now);
+        self.came_at = Some(self.now);
+        self.good_until = None;
+        // " <digits>"; '-' (no Expires given) or anything else: none.
+        // Unix seconds fit 32 bits unsigned until 2106: no 64-bit math.
+        let mut u: u32 = 0;
+        for &c in rest.get(1..).unwrap_or_default() {
+            let d = c.wrapping_sub(b'0');
+            match u.checked_mul(10).and_then(|x| x.checked_add(u32::from(d))) {
+                Some(x) if d < 10 => u = x,
+                _ => {
+                    u = 0;
+                    break;
+                }
+            }
+        }
+        let u = i64::from(u);
+        if let Some(utc) = self.utc_now()
+            && u > utc
+        {
+            let left = (u - utc).min(HOLD_MAX_S) * 1000;
+            self.good_until = Some(self.now.wrapping_add(left as u32));
+        }
+        self.push_log(b"net: SAME (the kept forecast not changed since it came)\n");
+        self.want(Ask::Alerts);
+    }
+
+    /// The station's reading over the forecast, at its own place.
+    fn want_station(&mut self, provider: Provider) {
         if self.wset.station == Station::Tempest
             && provider != Provider::Tempest
             && (self.at_station() || !self.station_known())
@@ -478,9 +746,163 @@ impl Shell {
         }
     }
 
+    /// The PC's clock in UTC (R155): Unix seconds at 0 ms, given by the
+    /// image when its clock is the PC's (`RPTIM`). Never given from the
+    /// build's time: a kept forecast's age is not judged by a guess.
+    pub fn set_clock_utc(&mut self, at_zero: i64) {
+        self.utc_at_zero = Some(at_zero);
+    }
+
+    /// Now in Unix seconds, if the clock is the PC's.
+    fn utc_now(&self) -> Option<i64> {
+        Some(self.utc_at_zero? + i64::from(self.now / 1000))
+    }
+
+    /// A forecast answer that parsed: whose it is, until when its provider
+    /// says it holds, and (with the PC's clock, at most
+    /// [`rp_weather::fcard::MAX`] bytes) its header for the image to keep
+    /// with the body on the card.
+    fn keep_answer(&mut self, provider: Provider, body: &[u8]) {
+        let p = self.wset.place();
+        self.kept_for = Some((provider, p.lat, p.lon));
+        self.modified = rp_weather::open_meteo::modified(body);
+        self.good_until = None;
+        self.to_keep = None;
+        let Some(utc) = self.utc_now() else {
+            return;
+        };
+        // Only Open-Meteo says it, in the body; never believed past
+        // HOLD_MAX_S (a clock or slot gone wrong can't hold a forecast).
+        let until = match provider {
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::good_until(body)
+            }
+            _ => None,
+        }
+        .map_or(utc, |g| g.clamp(utc, utc + HOLD_MAX_S));
+        if until > utc {
+            self.good_until = Some(self.now.wrapping_add(((until - utc) * 1000) as u32));
+        }
+        if body.len() <= rp_weather::fcard::MAX {
+            let h = rp_weather::fcard::Head {
+                provider,
+                lat: p.lat,
+                lon: p.lon,
+                at: utc,
+                good_until: until,
+                len: 0,
+                crc: 0,
+            };
+            self.to_keep = Some(rp_weather::fcard::head(h, body));
+        }
+    }
+
+    /// The header to write before the answer just given to
+    /// [`Self::net_answer`] (the same bytes), once: the forecast kept on the
+    /// card (R155, [`rp_weather::fcard`]).
+    pub fn take_forecast_to_keep(&mut self) -> Option<[u8; rp_weather::fcard::HEAD]> {
+        self.to_keep.take()
+    }
+
+    /// The forecast kept on the card (`file`: [`rp_weather::fcard`]'s
+    /// header, then the provider's answer), read at start after the
+    /// settings: shown when it is the place's and provider's, through the
+    /// network's own checked parser, with its age when the clock is the
+    /// PC's. Its header, or why it isn't used.
+    ///
+    /// # Errors
+    /// Another place's or provider's, damaged, or not readable.
+    pub fn forecast_from_card(
+        &mut self,
+        file: &[u8],
+    ) -> Result<rp_weather::fcard::Head, &'static str> {
+        use rp_weather::fcard::{Error, check};
+        if !NET_FORECAST {
+            return Err("no forecast reader in this build");
+        }
+        let p = self.wset.place();
+        let provider = self.provider_here();
+        let (h, body) = check(file, provider, p.lat, p.lon).map_err(|e| match e {
+            Error::Key => "another place's or provider's",
+            Error::Header => "its header damaged",
+            Error::Body => "its forecast damaged",
+        })?;
+        let f = match provider {
+            Provider::OpenMeteo | Provider::MetNo | Provider::Nws => {
+                rp_weather::open_meteo::forecast(body, &self.wx, p.name)
+            }
+            Provider::Tempest => rp_weather::tempest::from_tempest(body, &self.wx, p.name),
+        }
+        .ok_or("not readable")?;
+        self.set_forecast(f);
+        self.kept_for = Some((provider, p.lat, p.lon));
+        self.modified = rp_weather::open_meteo::modified(body);
+        self.good_until = None;
+        // Its age by the PC's clock; with a clock behind the file, or none,
+        // it is shown but asked for again.
+        self.fetched_at = None;
+        self.came_at = None;
+        if let Some(utc) = self.utc_now()
+            && utc >= h.at
+        {
+            let age_ms = (utc - h.at)
+                .saturating_mul(1000)
+                .min(i64::from(u32::MAX / 2));
+            self.fetched_at = Some(self.now.wrapping_sub(age_ms as u32));
+            self.came_at = self.fetched_at;
+            if h.good_until > utc {
+                let left = (h.good_until - utc).min(HOLD_MAX_S) * 1000;
+                self.good_until = Some(self.now.wrapping_add(left as u32));
+            }
+        }
+        Ok(h)
+    }
+
+    /// The forecast shown is the place's and provider's and inside its
+    /// refresh window (the owner's setting; with "pull to refresh", its
+    /// provider's "good until"): nothing to ask.
+    fn forecast_fresh(&self) -> bool {
+        let p = self.wset.place();
+        if self.kept_for != Some((self.provider_here(), p.lat, p.lon)) {
+            return false;
+        }
+        let Some(at) = self.came_at else {
+            return false;
+        };
+        let every = u32::from(self.wset.refresh_minutes()) * 60_000;
+        if every > 0 {
+            self.now.wrapping_sub(at) < every
+        } else {
+            self.good_until
+                .is_some_and(|g| (self.now.wrapping_sub(g) as i32) < 0)
+        }
+    }
+
+    /// The forecast the settings' place needs (the relay's LOAD, or none
+    /// stored): asked, unless the one shown is fresh (R155: a start inside
+    /// the refresh window asks only the alerts and the station).
+    fn want_forecast(&mut self) {
+        if !self.forecast_fresh() {
+            self.want(Ask::Forecast);
+            return;
+        }
+        let age = self
+            .came_at
+            .map_or(0, |at| self.now.wrapping_sub(at) / 60_000);
+        self.push_log(b"forecast: the kept one is fresh, not asked (");
+        self.push_log(Line::new().num(age as i32).as_bytes());
+        self.push_log(b" min old)\n");
+        self.want(Ask::Alerts);
+        let provider = self.provider_here();
+        self.want_station(provider);
+    }
+
     /// The station's answer (as [`Self::forecast_answer`]).
     #[inline(never)]
     fn tempest_answer(&mut self, body: &[u8]) {
+        if !NET_FORECAST {
+            return;
+        }
         self.adopt_station(body);
         // The station's reading is "now" at its place (another place may
         // have been picked meanwhile); the forecast stays.
@@ -902,9 +1324,14 @@ impl Shell {
             self.want(Ask::Frames);
         }
         let every = u32::from(self.wset.refresh_minutes()) * 60_000;
+        // At the later of the owner's setting and the provider's "good
+        // until" (R155: never before the answer can have changed).
         if let Some(at) = self.fetched_at
             && every > 0
             && self.now.wrapping_sub(at) >= every
+            && self
+                .good_until
+                .is_none_or(|g| (self.now.wrapping_sub(g) as i32) >= 0)
         {
             self.fetched_at = Some(self.now);
             self.want(Ask::Forecast);
@@ -917,6 +1344,10 @@ impl Shell {
         self.show_notice("Refreshing");
     }
 }
+
+/// The longest a provider's "good until" is believed (s): a clock or a
+/// slot gone wrong never holds a forecast longer (R155).
+const HOLD_MAX_S: i64 = 3 * 3600;
 
 /// The longest run of letters, digits and dashes in `text`, 8 to 64 long:
 /// a key as services print it, out of whatever surrounds it.
@@ -960,6 +1391,7 @@ mod tests {
             n: 0,
             body: None,
             tile: None,
+            stream: 0,
         };
         let mut q = q0(Ask::Tempest);
         q.push(b"RPNET TEMPEST abcd-1234\n");

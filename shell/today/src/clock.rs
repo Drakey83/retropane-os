@@ -46,6 +46,90 @@ pub fn from_card(f: &[u8]) -> Option<i64> {
     (SANE.contains(&utc) && OFFSET.contains(&off)).then_some(utc + i64::from(off))
 }
 
+/// The offset from UTC (minutes) a time file holds, checked as
+/// [`from_card`] checks the file.
+#[must_use]
+pub fn offset_of(f: &[u8]) -> Option<i32> {
+    from_card(f)?;
+    let off = i32::from_le_bytes(f.get(12..16)?.try_into().ok()?);
+    Some(off)
+}
+
+/// The anchor's magic (docs/hw/rtc.md, os-build.md O2): the PC's last time
+/// file kept with the real-time clock's count when it came.
+pub const ANCHOR_MAGIC: &[u8; 4] = b"RPCK";
+/// The anchor's length: magic, the time file, the RTC count (u32), a
+/// CRC-32 of what comes before.
+pub const ANCHOR_LEN: usize = 4 + LEN + 4 + 4;
+/// The longest the real-time clock carries the PC's time (a count further
+/// on is a reset clock or another card's anchor, never trusted).
+pub const CARRY_MAX_S: u32 = 400 * 24 * 3600;
+
+/// The anchor for `time_file` arriving with the RTC at `rtc`.
+#[must_use]
+pub fn anchor(time_file: &[u8; LEN], rtc: u32) -> [u8; ANCHOR_LEN] {
+    let mut a = [0u8; ANCHOR_LEN];
+    a[..4].copy_from_slice(ANCHOR_MAGIC);
+    a[4..4 + LEN].copy_from_slice(time_file);
+    a[4 + LEN..8 + LEN].copy_from_slice(&rtc.to_le_bytes());
+    let crc = rp_weather::store::crc32(&a[..8 + LEN]);
+    a[8 + LEN..].copy_from_slice(&crc.to_le_bytes());
+    a
+}
+
+/// Where the start's time came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// A PC load's time, new since the anchor (a new anchor to keep).
+    Pc,
+    /// The anchor's time carried forward this many seconds by the RTC
+    /// (started from the card, no PC).
+    Carried(u32),
+    /// The time file alone: the RTC's count since its anchor can't be
+    /// trusted (went backwards, or past [`CARRY_MAX_S`]): the last PC time,
+    /// said to be stale.
+    Stale,
+    /// No time file at all.
+    None,
+}
+
+/// The start's time: the time file to use, seconds to add to it, how it
+/// was found, and the anchor to keep (a fresh PC time). Every input is
+/// hostile: a damaged time file or anchor is as good as none.
+#[must_use]
+pub fn resolve(
+    time_file: Option<&[u8]>,
+    anchor_file: Option<&[u8]>,
+    rtc_now: u32,
+) -> (Option<[u8; LEN]>, How, Option<[u8; ANCHOR_LEN]>) {
+    let Some(tf) = time_file
+        .and_then(|f| f.get(..LEN))
+        .filter(|f| from_card(f).is_some())
+        .and_then(|f| <[u8; LEN]>::try_from(f).ok())
+    else {
+        return (None, How::None, None);
+    };
+    let kept = anchor_file.and_then(|a| a.get(..ANCHOR_LEN)).filter(|a| {
+        &a[..4] == ANCHOR_MAGIC
+            && a[8 + LEN..]
+                .try_into()
+                .map(u32::from_le_bytes)
+                .is_ok_and(|c| c == rp_weather::store::crc32(&a[..8 + LEN]))
+    });
+    match kept {
+        Some(a) if a[4..4 + LEN] == tf => {
+            let then = u32::from_le_bytes(a[4 + LEN..8 + LEN].try_into().unwrap_or([0; 4]));
+            let gone = rtc_now.wrapping_sub(then);
+            if gone <= CARRY_MAX_S {
+                (Some(tf), How::Carried(gone), None)
+            } else {
+                (Some(tf), How::Stale, None)
+            }
+        }
+        _ => (Some(tf), How::Pc, Some(anchor(&tf, rtc_now))),
+    }
+}
+
 /// The local time `minutes` after 1970-01-01 00:00.
 #[must_use]
 pub fn time_at(minutes: i64) -> Time {
@@ -130,5 +214,45 @@ mod tests {
                 month: 10
             }
         );
+    }
+
+    /// O2 (docs/hw/rtc.md): a PC load's time is anchored to the RTC; started
+    /// again with the same time file, the RTC carries it forward; a count
+    /// that went back or too far, or a damaged anchor, is never trusted.
+    #[test]
+    fn the_rtc_carries_the_pc_s_last_time_and_distrusts_a_reset_clock() {
+        let utc = 29_000_000; // 2025
+        let tf = card_time(utc, -6 * 60);
+        // A fresh PC time: kept with the count.
+        let (f, how, a) = resolve(Some(&tf), None, 1_000);
+        assert_eq!((f, how), (Some(tf), How::Pc));
+        let a = a.unwrap();
+        // Started from the card 90 minutes later: carried.
+        let (f, how, w) = resolve(Some(&tf), Some(&a), 1_000 + 90 * 60);
+        assert_eq!((f, how, w), (Some(tf), How::Carried(5_400), None));
+        // Through the count's wrap.
+        let b = anchor(&tf, u32::MAX - 9);
+        assert_eq!(resolve(Some(&tf), Some(&b), 20).1, How::Carried(30));
+        // Backwards (a reset clock) or past the limit: stale, never moved.
+        assert_eq!(resolve(Some(&tf), Some(&a), 999).1, How::Stale);
+        assert_eq!(
+            resolve(Some(&tf), Some(&a), 1_000 + CARRY_MAX_S + 1).1,
+            How::Stale
+        );
+        // A new PC time: a new anchor, whatever the old one said.
+        let tf2 = card_time(utc + 5, -6 * 60);
+        let (_, how, w) = resolve(Some(&tf2), Some(&a), 7);
+        assert_eq!(how, How::Pc);
+        assert_eq!(w, Some(anchor(&tf2, 7)));
+        // A damaged anchor is no anchor.
+        let mut bad = a;
+        bad[10] ^= 1;
+        assert_eq!(resolve(Some(&tf), Some(&bad), 5_000).1, How::Pc);
+        assert_eq!(resolve(Some(&tf), Some(&a[..10]), 5_000).1, How::Pc);
+        // No (or a damaged) time file: no time.
+        assert_eq!(resolve(None, Some(&a), 5_000).1, How::None);
+        let mut btf = tf;
+        btf[5] ^= 1;
+        assert_eq!(resolve(Some(&btf), Some(&a), 5_000).1, How::None);
     }
 }

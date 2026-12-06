@@ -194,7 +194,9 @@ pub struct TextRef {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     /// A rectangle set to one colour, alpha included (glass is a
-    /// translucent fill).
+    /// translucent fill): a translucent one is the wallpaper under its
+    /// colour, whatever was drawn there before. To darken what is there
+    /// (a label's pill over a glass key), [`Frame::tint`].
     Fill {
         /// Where.
         r: Rect,
@@ -210,6 +212,17 @@ pub enum Cmd {
         left: Argb,
         /// Last column's colour.
         right: Argb,
+    },
+    /// A rectangle tinted by one colour over what's there (alpha
+    /// included): a label's pill over a glass key, the shade under a
+    /// sheet. Where [`Cmd::Fill`] sets its pixels (the wallpaper under a
+    /// translucent one), this blends with whatever was drawn before it
+    /// (R487: Classic's pressed icon showed the wallpaper through its key).
+    Tint {
+        /// Where.
+        r: Rect,
+        /// The colour.
+        color: Argb,
     },
     /// A one-pixel frame just inside a rectangle, drawn over what's there:
     /// panel edges, the focus ring.
@@ -241,6 +254,50 @@ pub enum Cmd {
         /// The picture.
         pic: pics::Pic,
     },
+    /// A coverage picture from the RAM store drawn in one colour (ink on
+    /// a sheet): each of its words holds eight pixels' coverage, four bits
+    /// a pixel, the first pixel in the high half of the first byte (the 2D
+    /// engine's 4 bpp coverage source, measured on the X51v, 2700g.md B1).
+    /// `pic.w` words a row: `8 * pic.w` pixels wide, `pic.h` tall. An
+    /// eighth of a 32-bit picture's bytes for the same pixels: a sheet of
+    /// ink is 79 KB a colour, where the 32-bit one was 351 KB for half a
+    /// sheet and filled the engine's image cache.
+    Cover {
+        /// Left edge.
+        x: u16,
+        /// Top edge (negative: its rows above the top are cut).
+        y: i16,
+        /// The picture: its words the coverage.
+        pic: pics::Pic,
+        /// The colour drawn through it (its alpha unused: the coverage
+        /// is the alpha).
+        color: Argb,
+    },
+    /// An opaque picture at 16 bits from the RAM store, over what's there:
+    /// RGB565, two pixels a word, the first in the word's low half (its
+    /// first two bytes in memory). `pic.w` words a row: `2 * pic.w` pixels
+    /// wide, `pic.h` tall. Half a 32-bit picture's bytes in the store, the
+    /// upload and the 2D engine's picture cache, at the screen's own depth
+    /// (ADR-0034 C2: opaque pictures at 16 bits). A program's map is one: at
+    /// 32 bits it was 602 KB, past the engine's 384 KiB cache, and never
+    /// drawn (2026-11-23).
+    Pic16 {
+        /// Left edge.
+        x: u16,
+        /// Top edge (negative: its rows above the top are cut).
+        y: i16,
+        /// The picture: its words the pixel pairs.
+        pic: pics::Pic,
+    },
+    /// What this frame does with the renderer's two layers (a zoom between
+    /// views: calendar-rule0.md, the owner's pick D of 2026-11-23). A
+    /// renderer without layers ignores it and draws the frame's other
+    /// commands, which hold the arriving view whole: the change is then
+    /// made at once, never wrong.
+    Layers {
+        /// What to do.
+        op: LayerOp,
+    },
     /// A run of text.
     Text {
         /// The pen's starting position.
@@ -262,16 +319,100 @@ pub enum Cmd {
         /// Where later commands may draw.
         r: Rect,
     },
+    /// A [`Cmd::Clip`] round a list that moves (R414,
+    /// `docs/design/list-3d-compose.md`): every later command until the
+    /// next `Clip` is drawn only inside `r`, as a clip's, and is the list's
+    /// content, drawn `offset` px up from its own place (content row `y`
+    /// is screen row `y - offset` of the window's top `r.y`: content row
+    /// `screen_y - r.y + offset`). A renderer that composes the window
+    /// another way (the 3D core over a ring of the content drawn once)
+    /// takes it from here; any other draws it as the clip it is, the same
+    /// pixels.
+    Moving {
+        /// The list's window.
+        r: Rect,
+        /// How far up the content is drawn (px; negative: pulled down).
+        offset: i32,
+    },
     /// A panel drawn from pre-rendered art ([`PanelArt`]): one command, the
     /// renderer draws it as the fills and images [`panel_cmds`] gives (a
     /// glass box of any size with rounded corners and a shaded body, no
     /// pixel computed per frame).
     Panel {
-        /// Where.
+        /// Where: the part on the screen.
         r: Rect,
         /// Its art.
         art: &'static PanelArt,
+        /// Rows of the panel above `r`, off the screen's top (a tall card
+        /// of a scrolled list, R540): the panel is `r.h + cut` rows tall,
+        /// its shading, rims and glass where they would be, only `r` drawn.
+        /// 0 for a whole panel.
+        cut: u16,
     },
+}
+
+/// A frame's use of the renderer's two layers ([`Cmd::Layers`]): layer A
+/// holds the screen as it was when the arriving view was drawn, layer B
+/// that view, both screen pictures (whole, at the screen's depth).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayerOp {
+    /// The frame is drawn into layer B, in `of` parts on as many frames
+    /// (part k the screen's k-th band of rows, top first: each inside the
+    /// frame budget where a whole view's draw is not; Calendar's zoom in
+    /// two, an app's window opening in four, R395), starting from the
+    /// picture on screen and drawing only where part 0's frame differs from
+    /// it; the picture on screen is kept in layer A; nothing is shown (the
+    /// screen stays as it was).
+    Capture {
+        /// 0, then 1, up to `of - 1`.
+        part: u8,
+        /// How many parts (2 or more).
+        of: u8,
+    },
+    /// The frame shows one layer whole and the other's content area
+    /// (`from`) scaled into `card` (copied as it is when the two are the
+    /// same size: an app's window opening, R395); nothing else of the
+    /// frame is drawn.
+    /// `arriving_in_card`: B in the card over A (zooming in), else A in the
+    /// card over B (zooming out).
+    Show {
+        /// Where the card is on screen.
+        card: Rect,
+        /// The part of the card's layer scaled into it.
+        from: Rect,
+        /// B in the card (else A).
+        arriving_in_card: bool,
+        /// The screen's top rows of the card's layer shown in place as
+        /// well, unscaled (an opening app's title bar: R395); 0 for none.
+        /// Rows, not a rectangle: the band is always the top's, and a
+        /// rectangle here grew every command slot of every frame by 8
+        /// bytes (2 KiB of zeroed RAM a frame).
+        band: u8,
+    },
+    /// Layer B shown whole: the frame captured becomes the screen's (the
+    /// zoom's end), and drawing goes on from it with nothing drawn again.
+    Land,
+    /// An app opening or closing in depth ([`depth`], the owner's pick of
+    /// 2026-12-05): the arriving layer B comes forward from 106% as it
+    /// fades in over layer A sinking back to 94% and dimming; `p` of 255
+    /// of the way ([`depth::progress`]). `back`: the same backwards (A
+    /// goes forward to 106% and fades out over B rising from 94%). Nothing
+    /// else of the frame is drawn; [`Self::Land`] ends it.
+    Depth {
+        /// How far, 0 ..= 255.
+        p: u8,
+        /// Closing: B rises under A leaving.
+        back: bool,
+    },
+}
+
+impl LayerOp {
+    /// A show's band (`Show::band`, rows from the top) as a rectangle
+    /// `w` wide (empty for 0).
+    #[must_use]
+    pub const fn band_rect(rows: u8, w: u16) -> Rect {
+        Rect::new(0, 0, if rows == 0 { 0 } else { w }, rows as u16)
+    }
 }
 
 /// A panel's pre-rendered art (made offline, e.g.
@@ -293,10 +434,52 @@ pub struct PanelArt {
     pub side: Argb,
     /// The corners: top left, top right, bottom left, bottom right.
     pub corners: [&'static Image; 4],
+    /// Aero glass (the owner's sign-off of 2026-12-04, SPB-7b): the body's
+    /// clears read the wallpaper blurred ([`frost`]) where a renderer
+    /// holds it, the sharp wallpaper where it doesn't.
+    pub frost: bool,
 }
 
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
+
+/// Whether `r`, drawn by command `c` of `frame`, lies wholly on the glass
+/// of an Aero panel (`PanelArt::frost`) drawn before it, off the panel's
+/// corner squares. A see-through fill or gradient writes the backdrop
+/// first (ADR-0023 rule 3); on such glass that is the backdrop the glass
+/// reads, lit by the streaks, so the streaks run on under a divider or a
+/// tile on a glass card as under the card (the owner, 2026-12-05: "the
+/// glass planes should be universal ... universal means universal"; R538:
+/// `emu-apps` found the plain backdrop under them, a gap in each streak,
+/// and the 3D core's moving list, whose lit piece spans the whole panel,
+/// 2 to 9 steps of RGB565 from the 2D path's there). One rule for the 2D
+/// path and the list's 3D compose (`rp_graphics::compose::lit_pieces`).
+/// `false` for a command that isn't the frame's own (a panel's parts).
+#[must_use]
+pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
+    let mut on = false;
+    for k in frame.cmds() {
+        if core::ptr::eq(k, c) {
+            return on;
+        }
+        if let Cmd::Panel { r: p, art, cut } = *k
+            && art.frost
+            && p.w >= 2 * art.radius + 2
+            && p.h + cut >= 2 * art.radius + 2
+        {
+            let a = art.radius;
+            // A panel cut by the window's top (R540) has its top corners
+            // above it: they count from its true top, `cut` rows up.
+            let top = i32::from(p.y) - i32::from(cut);
+            let inside =
+                r.x >= p.x && r.right() <= p.right() && r.y >= p.y && r.bottom() <= p.bottom();
+            let off_corners = (r.x >= p.x + a && r.right() <= p.right() - a)
+                || (i32::from(r.y) >= top + i32::from(a) && r.bottom() <= p.bottom() - a);
+            on |= inside && off_corners && !r.is_empty();
+        }
+    }
+    false
+}
 
 /// Panel `r` in `art` as fills and images, each passed to `emit`: first
 /// the body's area (all but the corners) cleared, as fills of
@@ -308,39 +491,61 @@ pub const CLEAR: Argb = 0;
 /// after them as blends over it: the 2D engine copies the wallpaper once
 /// for the panel, not under every row (R176: a row's fill was a copy and a
 /// blend, ~120 engine operations a panel). The pixels are the same.
-pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
+pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) {
     let k = art.radius;
-    if r.w < 2 * k + 2 || r.h < 2 * k + 2 {
+    // The whole panel's height; its rows `cut..` are `r`'s.
+    let vh = r.h.saturating_add(cut);
+    if r.w < 2 * k + 2 || vh < 2 * k + 2 {
         return;
     }
-    for c in [
-        Rect::new(r.x + k, r.y, r.w - 2 * k, k),
-        Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
-        Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
-    ] {
-        emit(Cmd::Fill { r: c, color: CLEAR });
-    }
+    // A piece at the panel's row `vy`, `h` rows, cut where it lies above
+    // `r` (nothing if all of it does).
+    let mut put = |x: u16, vy: u16, w: u16, h: u16, color: Argb| {
+        let (from, to) = (vy.max(cut), vy + h);
+        if to > from {
+            emit(Cmd::Fill {
+                r: Rect::new(x, r.y + (from - cut), w, to - from),
+                color,
+            });
+        }
+    };
+    put(r.x + k, 0, r.w - 2 * k, k, CLEAR);
+    put(r.x, k, r.w, vh - 2 * k, CLEAR);
+    put(r.x + k, vh - k, r.w - 2 * k, k, CLEAR);
+    // The corners' bands take the art's first and last `radius` rows as
+    // they are (the corner pictures are painted with those very rows, so
+    // a corner never differs from the body beside it: 2026-11-14, a
+    // corner in one flat colour stood out as a square on glass with a
+    // real gradient); the rows between stretch over the middle.
     let row = |y: u16| {
-        let i = u32::from(y) * 63 * 2 / u32::from(r.h - 1);
-        art.rows[(i.div_ceil(2) as usize).min(63)]
+        let i = if y < k {
+            u32::from(y)
+        } else if y >= vh - k {
+            63 - u32::from(vh - 1 - y)
+        } else {
+            let span = u32::from(vh - 2 * k).saturating_sub(1).max(1);
+            let rows = 63 - 2 * u32::from(k);
+            u32::from(k) + (u32::from(y - k) * rows * 2 / span).div_ceil(2)
+        };
+        art.rows[(i as usize).min(63)]
     };
     // The body: between the corners across the top and bottom bands, the
     // whole width (less the side rims) between them; a fill for each run
-    // of rows of one colour.
-    let mut y = 0;
-    while y < r.h {
-        let band = y < k || y >= r.h - k;
+    // of rows of one colour (from the first row on the screen).
+    let mut y = cut;
+    while y < vh {
+        let band = y < k || y >= vh - k;
         let rim = match y {
             0 | 1 => Some(art.top[usize::from(y)]),
-            _ if y >= r.h - 2 => Some(art.bottom[usize::from(y - (r.h - 2))]),
+            _ if y >= vh - 2 => Some(art.bottom[usize::from(y - (vh - 2))]),
             _ => None,
         };
         let color = rim.unwrap_or_else(|| row(y));
         let mut n = 1;
         while rim.is_none()
-            && y + n < r.h
-            && (y + n < k || y + n >= r.h - k) == band
-            && y + n < r.h - 2
+            && y + n < vh
+            && (y + n < k || y + n >= vh - k) == band
+            && y + n < vh - 2
             && row(y + n) == color
         {
             n += 1;
@@ -350,28 +555,28 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
         } else {
             (r.x + 1, r.w - 2)
         };
-        emit(Cmd::Fill {
-            r: Rect::new(x, r.y + y, w, n),
-            color,
-        });
+        put(x, y, w, n, color);
         y += n;
     }
     // The side rims, between the corners.
     for x in [r.x, r.x + r.w - 1] {
-        emit(Cmd::Fill {
-            r: Rect::new(x, r.y + k, 1, r.h - 2 * k),
-            color: art.side,
-        });
+        put(x, k, 1, vh - 2 * k, art.side);
     }
+    // The corners; a cut panel's top two are off the screen's top (in a
+    // list, under the window's top edge) and not drawn.
+    let bottom = r.y + r.h - k;
     for (i, &(x, y)) in [
         (r.x, r.y),
         (r.x + r.w - k, r.y),
-        (r.x, r.y + r.h - k),
-        (r.x + r.w - k, r.y + r.h - k),
+        (r.x, bottom),
+        (r.x + r.w - k, bottom),
     ]
     .iter()
     .enumerate()
     {
+        if i < 2 && cut > 0 {
+            continue;
+        }
         emit(Cmd::Image {
             x,
             y,
@@ -391,9 +596,26 @@ impl Cmd {
         match *self {
             Cmd::Fill { r, .. }
             | Cmd::HGradient { r, .. }
+            | Cmd::Tint { r, .. }
             | Cmd::Outline { r, .. }
             | Cmd::Panel { r, .. } => r,
-            Cmd::Clip { .. } => Rect::new(0, 0, 0, 0),
+            Cmd::Clip { .. } | Cmd::Moving { .. } => Rect::new(0, 0, 0, 0),
+            // What it changes on screen: nothing while captured (the
+            // damage is the frame's other commands'), the card when shown;
+            // landed, the screen is the frame's own list's picture, so
+            // nothing a later list differs from (the shell's difference drew
+            // the whole screen again when it left the list).
+            Cmd::Layers { op } => match op {
+                LayerOp::Capture { .. } | LayerOp::Land => Rect::new(0, 0, 0, 0),
+                LayerOp::Depth { .. } => depth::SCREEN,
+                LayerOp::Show { card, band, .. } => {
+                    if band == 0 {
+                        card
+                    } else {
+                        card.union(&LayerOp::band_rect(band, card.right()))
+                    }
+                }
+            },
             Cmd::Image { x, y, img } => Rect::new(x, y, img.w, img.h),
             Cmd::Pic { x, y, pic } => {
                 let cut = y.min(0).unsigned_abs();
@@ -401,6 +623,24 @@ impl Cmd {
                     x,
                     y.max(0).cast_unsigned(),
                     pic.w,
+                    pic.h.saturating_sub(cut),
+                )
+            }
+            Cmd::Cover { x, y, pic, .. } => {
+                let cut = y.min(0).unsigned_abs();
+                Rect::new(
+                    x,
+                    y.max(0).cast_unsigned(),
+                    pic.w.saturating_mul(8),
+                    pic.h.saturating_sub(cut),
+                )
+            }
+            Cmd::Pic16 { x, y, pic } => {
+                let cut = y.min(0).unsigned_abs();
+                Rect::new(
+                    x,
+                    y.max(0).cast_unsigned(),
+                    pic.w.saturating_mul(2),
                     pic.h.saturating_sub(cut),
                 )
             }
@@ -464,6 +704,12 @@ pub struct Frame {
     dirty: [Rect; MAX_DIRTY],
     dn: usize,
     overflowed: bool,
+    /// What is under everything instead of the wallpaper ([`Self::set_floor`]).
+    floor: Option<(Rect, Argb, Argb)>,
+    /// The floor is the renderer's backdrop picture ([`Self::set_floor_picture`]).
+    floor_picture: bool,
+    /// The glass streaks' strength, the look's ([`Self::set_streak_look`]).
+    streak_look: frost::Streaks,
 }
 
 impl Default for Frame {
@@ -484,6 +730,9 @@ impl Frame {
             dirty: [Rect::new(0, 0, 0, 0); MAX_DIRTY],
             dn: 0,
             overflowed: false,
+            floor: None,
+            floor_picture: false,
+            streak_look: frost::Streaks::DARK,
         }
     }
 
@@ -500,6 +749,9 @@ impl Frame {
             dirty: @each Rect::new(0, 0, 0, 0),
             dn: 0,
             overflowed: false,
+            floor: None,
+            floor_picture: false,
+            streak_look: frost::Streaks::DARK,
         })
     }
 
@@ -509,9 +761,27 @@ impl Frame {
     /// `f` is told whether the colour is text's (text may need more
     /// contrast than a fill).
     pub fn map_colors(&mut self, f: impl Fn(Argb, bool) -> Argb) {
-        for c in self.cmds.iter_mut().take(self.n).flatten() {
+        self.map_colors_from(0, f);
+    }
+
+    /// The commands pushed so far (a mark for [`Self::map_colors_from`]).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Whether nothing is pushed yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// [`Self::map_colors`] for the commands from `start` on (one part of
+    /// a frame: a hosted program's, drawn after the rest's pass).
+    pub fn map_colors_from(&mut self, start: usize, f: impl Fn(Argb, bool) -> Argb) {
+        for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
             match c {
-                Cmd::Fill { color, .. } | Cmd::Outline { color, .. } => {
+                Cmd::Fill { color, .. } | Cmd::Tint { color, .. } | Cmd::Outline { color, .. } => {
                     *color = f(*color, false);
                 }
                 Cmd::Text { color, .. } => *color = f(*color, true),
@@ -519,7 +789,15 @@ impl Frame {
                     *left = f(*left, false);
                     *right = f(*right, false);
                 }
-                Cmd::Image { .. } | Cmd::Pic { .. } | Cmd::Clip { .. } | Cmd::Panel { .. } => {}
+                // (Ink keeps its colour in every look, as paper does.)
+                Cmd::Image { .. }
+                | Cmd::Pic { .. }
+                | Cmd::Pic16 { .. }
+                | Cmd::Layers { .. }
+                | Cmd::Cover { .. }
+                | Cmd::Clip { .. }
+                | Cmd::Moving { .. }
+                | Cmd::Panel { .. } => {}
             }
         }
     }
@@ -530,6 +808,48 @@ impl Frame {
         self.tn = 0;
         self.dn = 0;
         self.overflowed = false;
+        self.floor = None;
+        self.floor_picture = false;
+        self.streak_look = frost::Streaks::DARK;
+    }
+
+    /// The glass streaks drawn at the light look's strength or the dark
+    /// look's (R542): the shell says which with the floor.
+    pub fn set_streak_look(&mut self, s: frost::Streaks) {
+        self.streak_look = s;
+    }
+
+    /// The glass streaks' strength ([`Self::set_streak_look`]).
+    #[must_use]
+    pub const fn streak_look(&self) -> frost::Streaks {
+        self.streak_look
+    }
+
+    /// The floor is the window's backdrop picture (the one the renderer
+    /// was last given: light behind the glass, `rp_app::aurora`), where the
+    /// renderer has one; the floor's row otherwise.
+    pub fn set_floor_picture(&mut self, yes: bool) {
+        self.floor_picture = yes;
+    }
+
+    /// Whether the floor is the backdrop picture.
+    #[must_use]
+    pub const fn floor_picture(&self) -> bool {
+        self.floor_picture
+    }
+
+    /// An app's own window (R201): inside `r` what is under everything is
+    /// the row `left` to `right` (opaque), not the wallpaper. Part of the
+    /// frame, so every picture drawn from it (on screen, composed ahead,
+    /// kept) has the floor its own screen wants; [`Self::clear`] drops it.
+    pub fn set_floor(&mut self, floor: Option<(Rect, Argb, Argb)>) {
+        self.floor = floor;
+    }
+
+    /// The frame's floor ([`Self::set_floor`]).
+    #[must_use]
+    pub const fn floor(&self) -> Option<(Rect, Argb, Argb)> {
+        self.floor
     }
 
     /// Adds a command (ignored once the frame is full: [`Self::overflowed`]).
@@ -581,6 +901,43 @@ impl Frame {
         add_damage(&mut self.dirty, &mut self.dn, r);
     }
 
+    /// `r` tinted by `color` over what is there ([`Cmd::Tint`]): a
+    /// translucent [`Cmd::Fill`] is the wallpaper and its colour instead,
+    /// so over a glass key it cuts a hole (Classic's label pill, R487).
+    pub fn tint(&mut self, r: Rect, color: Argb) {
+        self.push(Cmd::Tint { r, color });
+    }
+
+    /// The first translucent [`Cmd::Fill`] or [`Cmd::HGradient`] drawn
+    /// over a [`Cmd::Panel`] that came before it (its index), which shows
+    /// the wallpaper through the panel instead of the panel under the
+    /// colour: a guard for tests (R487; [`Frame::tint`] is the way to
+    /// darken a panel).
+    #[must_use]
+    pub fn fill_through_panel(&self) -> Option<usize> {
+        let mut panels = [Rect::default(); 32];
+        let mut n = 0;
+        for (i, (c, clip)) in self.cmds_clipped().enumerate() {
+            let (r, see_through) = match *c {
+                Cmd::Panel { r, .. } => {
+                    if let Some(p) = panels.get_mut(n) {
+                        *p = r.intersect(&clip);
+                        n += 1;
+                    }
+                    continue;
+                }
+                Cmd::Fill { r, color } => (r, color >> 24 != 255 && color != CLEAR),
+                Cmd::HGradient { r, left, right } => (r, left >> 24 != 255 || right >> 24 != 255),
+                _ => continue,
+            };
+            let r = r.intersect(&clip);
+            if see_through && panels[..n].iter().any(|p| !p.intersect(&r).is_empty()) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     /// The commands, in drawing order (`Clip`s included).
     pub fn cmds(&self) -> impl Iterator<Item = &Cmd> {
         self.cmds[..self.n].iter().flatten()
@@ -593,6 +950,21 @@ impl Frame {
         });
     }
 
+    /// The clip later commands are drawn in: the last `Clip` pushed
+    /// ([`NO_CLIP`] when none). A program clipping part of its area
+    /// intersects with it and puts it back after, so the clip the shell
+    /// set round the program's window holds (a nested clip).
+    #[must_use]
+    pub fn clip_now(&self) -> Rect {
+        self.cmds()
+            .filter_map(|c| match *c {
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => Some(r),
+                _ => None,
+            })
+            .last()
+            .unwrap_or(NO_CLIP)
+    }
+
     /// The drawing commands in order, each with the clip it is drawn in
     /// ([`NO_CLIP`] outside any): what a renderer draws. `Clip`s
     /// themselves are left out.
@@ -600,7 +972,7 @@ impl Frame {
         self.cmds()
             .scan(NO_CLIP, |clip, c| {
                 Some(match *c {
-                    Cmd::Clip { r } => {
+                    Cmd::Clip { r } | Cmd::Moving { r, .. } => {
                         *clip = r;
                         None
                     }
@@ -610,10 +982,108 @@ impl Frame {
             .flatten()
     }
 
+    /// The moving list's overlay in `area` (R420): every drawing command
+    /// after the list's own (its first [`Cmd::Moving`] up to the next
+    /// `Clip`) that draws inside `area`, given to `each` with its clip cut
+    /// to `area`, in drawing order: what lies over the list (Contacts'
+    /// letter strip), drawn after it and so over it. Commands before the
+    /// list aren't here (they lie under it). Nothing without a list. One
+    /// walk, not generic: its two users (the key, the CPU's drawing) share
+    /// it (rp-today's image area).
+    #[inline(never)]
+    pub fn over_cmds(&self, area: Rect, each: &mut dyn FnMut(&Cmd, Rect)) {
+        // 0 before the list, 1 in it, 2 after it.
+        let (mut at, mut clip) = (0u8, NO_CLIP);
+        for c in self.cmds() {
+            match *c {
+                Cmd::Moving { .. } if at == 0 => at = 1,
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => {
+                    if at > 0 {
+                        at = 2;
+                    }
+                    clip = r;
+                }
+                _ if at < 2 => {}
+                _ => {
+                    let cut = clip.intersect(&area);
+                    if !c.bounds(self).intersect(&cut).is_empty() {
+                        each(c, cut);
+                    }
+                }
+            }
+        }
+    }
+
     /// The changed rectangles.
     #[must_use]
     pub fn dirty(&self) -> &[Rect] {
         &self.dirty[..self.dn]
+    }
+
+    /// Takes the frame's moving list out (its first [`Cmd::Moving`], R414)
+    /// for a renderer that composes the list's window another way (the 3D
+    /// core over the rows ring, drawn from this frame first): the list's
+    /// own commands are dropped (up to the next `Clip`, the `Moving` kept
+    /// as the clip it is) and the window cut out of the damage, so the 2D
+    /// frame draws nothing inside it ("not drawn under", ADR-0030's later
+    /// B). Should the damage's pieces outgrow [`MAX_DIRTY`] and merge
+    /// back over the window, the 2D frame draws some of it and the
+    /// compose, landing after it (G2), writes over it: the same pixels.
+    /// Returns the window and offset; `None` (nothing changed) without one.
+    pub fn take_moving(&mut self) -> Option<(Rect, i32)> {
+        let mut found = None;
+        let mut inside = false;
+        for slot in self.cmds[..self.n].iter_mut() {
+            match *slot {
+                Some(Cmd::Moving { r, offset }) if found.is_none() => {
+                    found = Some((r, offset));
+                    inside = true;
+                }
+                Some(Cmd::Moving { .. } | Cmd::Clip { .. }) => inside = false,
+                Some(_) if inside => *slot = None,
+                _ => {}
+            }
+        }
+        let (win, _) = found?;
+        self.cut_damage(win);
+        found
+    }
+
+    /// The frame's moving list (its first [`Cmd::Moving`], R414): its
+    /// window and offset, or `None`.
+    #[must_use]
+    pub fn moving(&self) -> Option<(Rect, i32)> {
+        self.cmds().find_map(|c| match *c {
+            Cmd::Moving { r, offset } => Some((r, offset)),
+            _ => None,
+        })
+    }
+
+    /// Cuts `area` out of the frame's damage (the pieces around it kept):
+    /// a renderer that draws `area` another way (the 3D core composing
+    /// a moving list's window, R414) leaves the 2D frame nothing there.
+    /// Should the pieces outgrow [`MAX_DIRTY`] and merge back over it, the
+    /// 2D frame draws some of it, and the other renderer, landing after
+    /// it (G2), writes over it: the same pixels.
+    pub fn cut_damage(&mut self, area: Rect) {
+        let old = self.dirty;
+        let dn = self.dn;
+        self.dn = 0;
+        for d in &old[..dn] {
+            let i = d.intersect(&area);
+            if i.is_empty() {
+                add_damage(&mut self.dirty, &mut self.dn, *d);
+                continue;
+            }
+            for piece in [
+                Rect::new(d.x, d.y, d.w, i.y - d.y),
+                Rect::new(d.x, i.bottom(), d.w, d.bottom() - i.bottom()),
+                Rect::new(d.x, i.y, i.x - d.x, i.h),
+                Rect::new(i.right(), i.y, d.right() - i.right(), i.h),
+            ] {
+                add_damage(&mut self.dirty, &mut self.dn, piece);
+            }
+        }
     }
 
     /// Whether commands or text were dropped because the frame was full.
@@ -651,6 +1121,8 @@ pub trait Renderer {
 }
 
 pub mod changes;
+pub mod depth;
+pub mod frost;
 pub mod pics;
 pub mod shrink;
 
@@ -693,7 +1165,55 @@ pub fn add_damage(list: &mut [Rect], n: &mut usize, r: Rect) {
         .min_by_key(|&i| area(&list[i].union(&r)) - area(&list[i]))
         .unwrap_or(0);
     list[best] = list[best].union(&r);
+    // A full list merged this way overlaps itself: once the rectangles
+    // listed add up to more than the one rectangle round them all, that
+    // one is fewer pixels and drawn once (R532, 2026-12-05: Calendar's
+    // unfolding listed eight overlapping pieces of its window, and the
+    // engine copied 486,000 pixels for a 229,000-pixel change).
+    let round = list[1..*n].iter().fold(list[0], |a, d| a.union(d));
+    if area(&round) <= list[..*n].iter().map(area).sum() {
+        list[0] = round;
+        *n = 1;
+    }
 }
 
 #[cfg(test)]
 mod tests;
+
+/// Sorts a short list by `key`, in place: an insertion sort, a few dozen
+/// bytes of code each use. `sort_unstable` brings the library's pattern-
+/// defeating quicksort and its sorting networks, built for millions of
+/// elements: 5 KB in the image for lists of 4, 8 and 256 (the shell's
+/// lanes, the damage rectangles, the latency samples at a run's end).
+/// Stable; quadratic, so for lists of a few hundred at most.
+pub fn sort_small<T: Copy, K: PartialOrd>(list: &mut [T], key: impl Fn(&T) -> K) {
+    for i in 1..list.len() {
+        let x = list[i];
+        let mut j = i;
+        while j > 0 && key(&list[j - 1]) > key(&x) {
+            list[j] = list[j - 1];
+            j -= 1;
+        }
+        list[j] = x;
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::sort_small;
+
+    #[test]
+    fn a_short_list_sorts_by_its_key_and_keeps_equal_ones_in_order() {
+        let mut v = [(3u8, 'a'), (1, 'b'), (3, 'c'), (2, 'd'), (1, 'e')];
+        sort_small(&mut v, |x| x.0);
+        assert_eq!(v, [(1, 'b'), (1, 'e'), (2, 'd'), (3, 'a'), (3, 'c')]);
+        let mut none: [u32; 0] = [];
+        sort_small(&mut none, |&x| x);
+        let mut big = [0u32; 256];
+        for (k, x) in big.iter_mut().enumerate() {
+            *x = (k as u32).wrapping_mul(2_654_435_761) >> 20;
+        }
+        sort_small(&mut big, |&x| x);
+        assert!(big.windows(2).all(|w| w[0] <= w[1]));
+    }
+}

@@ -1,0 +1,1883 @@
+//! Settings (docs/design/os-build.md O3-5): one app holding every applet,
+//! grouped as Windows Mobile grouped them (Personal, System, Connections)
+//! so people find things, with a find line over them. Built: **Themes &
+//! desktop** (the S0 page of classic-desktop.md: Modern or Classic, one
+//! tap, at once; the motion chips) and **Wallpaper** (board P of the
+//! 2026-10-12 canvas, the owner's pick: the built-in picture, the ten
+//! approved from the card's pack, the user's own picture, glass darkness
+//! and dim at night) and **App background** (the ten styles of
+//! `rp_app::aurora`, "A color for each app", and the one color when they
+//! share it: the owner's design of 2026-12-05,
+//! docs/research/rule0-deep-dive-2026-12.md section B). Every other applet is listed and says "Not yet"
+//! until its work starts (the owner, 2026-12-04: placeholders are fine
+//! for what hasn't started).
+//!
+//! The program never touches the system's state: it asks for each change
+//! ([`Program::change`], checked by the shell) and shows the settings the
+//! shell answers with ([`Program::system`]).
+//!
+//! Iterate, don't imitate (rule 0). Windows Mobile 5's Settings was three
+//! tabs of applet icons, each applet its own dialog with OK, its Today
+//! wallpaper a file browser and a stretch; Android's is one long list
+//! with search; Vista's Personalize page shows the wallpapers as tiles.
+//! Ours keeps WM's groups (where people look), adds the find line
+//! (Android's best part), shows wallpapers as tiles of the real picture
+//! (Vista's) made once on the PC at their exact size, and every page works
+//! by the D-pad and the stylus alike on the shared scroll list.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+use rp_app::aurora::{self, Style};
+use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
+use rp_app::scroll::{Answer, List};
+use rp_app::system::{
+    AppBackground, Change, Color, Desktop, LIGHT_LEVEL_MIN, Motion, Name, Place, SWATCHES, System,
+    Wallpaper,
+};
+use rp_app::{
+    Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
+    WIDE,
+};
+
+/// The pages.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    /// Every applet, grouped, with the find line.
+    Home,
+    /// Themes & desktop (S0).
+    Themes,
+    /// Wallpaper (board P).
+    Wallpaper,
+    /// The card's pictures, to make one the wallpaper.
+    Own,
+    /// App background: its style and color.
+    Background,
+}
+
+/// One applet: its name, the line under it, its group, and its page if
+/// it is built.
+struct Applet {
+    name: &'static [u8],
+    note: &'static [u8],
+    group: u8,
+    page: Option<Page>,
+}
+
+/// The groups' headings (Windows Mobile's tabs).
+const GROUPS: [&[u8]; 3] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS"];
+
+/// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
+const APPLETS: [Applet; 12] = [
+    Applet {
+        name: b"Themes & desktop",
+        note: b"Modern or Classic, motion",
+        group: 0,
+        page: Some(Page::Themes),
+    },
+    Applet {
+        name: b"Wallpaper",
+        note: b"Pictures, glass darkness",
+        group: 0,
+        page: Some(Page::Wallpaper),
+    },
+    Applet {
+        name: b"App background",
+        note: b"Style and color behind every app",
+        group: 0,
+        page: Some(Page::Background),
+    },
+    Applet {
+        name: b"Buttons & input",
+        note: b"The buttons' jobs, the keyboard",
+        group: 0,
+        page: None,
+    },
+    Applet {
+        name: b"Owner & lock",
+        note: b"Who it belongs to, a PIN",
+        group: 0,
+        page: None,
+    },
+    Applet {
+        name: b"Sounds & notifications",
+        note: b"Event sounds and volumes",
+        group: 0,
+        page: None,
+    },
+    Applet {
+        name: b"Brightness & power",
+        note: b"The light, the battery",
+        group: 1,
+        page: None,
+    },
+    Applet {
+        name: b"Screen & region",
+        note: b"Alignment, units, dates",
+        group: 1,
+        page: None,
+    },
+    Applet {
+        name: b"Memory & programs",
+        note: b"Storage and RAM in use",
+        group: 1,
+        page: None,
+    },
+    Applet {
+        name: b"About",
+        note: b"RetroPane's version",
+        group: 1,
+        page: None,
+    },
+    Applet {
+        name: b"Wi-Fi & connections",
+        note: b"Networks, the dock",
+        group: 2,
+        page: None,
+    },
+    Applet {
+        name: b"Bluetooth",
+        note: b"Pairing, services",
+        group: 2,
+        page: None,
+    },
+];
+
+/// The wallpapers' names: the built-in one, then the card pack's ten in
+/// its order (ui.md "Wallpaper provenance": #4, 5, 7, 18, 23, 29, 37, 39,
+/// 42, 45; `cargo xtask os-build` packs them in this order).
+pub const WALLPAPERS: [&[u8]; 11] = [
+    b"Sunset",
+    b"Aurora",
+    b"Milky Way",
+    b"Electric Peak",
+    b"Chimney Rock",
+    b"San Rafael",
+    b"McDonald Lake",
+    b"Morning lake",
+    b"Two Medicine",
+    b"Twin Lake",
+    b"Delong Mountains",
+];
+
+/// A wallpaper tile's picture (3:4, the screen's shape), made on the PC
+/// at this size (`cargo xtask os-build`: `WPT<n>` on the card).
+pub const THUMB: (u16, u16) = kit::THUMB;
+/// A tile's picture as the card keeps it: red, green and blue planes,
+/// packed (`rp_inflate::plane`).
+const THUMB_BYTES: usize = THUMB.0 as usize * THUMB.1 as usize * 3;
+/// A tile's height: the picture and its name.
+const TILE_H: u16 = 176 + 30;
+/// The gap between tiles.
+const TILE_GAP: u16 = 18;
+/// The tiles: the built-in, the pack's ten, the user's own.
+const TILES: usize = 12;
+/// The card file of tile `n`'s picture (`n` 0 the built-in).
+#[must_use]
+pub fn thumb_stem(n: usize) -> [u8; 5] {
+    if n == 0 {
+        *b"WPTBI"
+    } else {
+        [b'W', b'P', b'T', b'0', b'0' + (n - 1) as u8]
+    }
+}
+
+/// The card's pictures listed at most.
+const OWN_MAX: usize = 16;
+
+/// What a tap can hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    /// An applet row.
+    Applet(u8),
+    /// The find line.
+    Find,
+    /// A desktop's key (0 Modern, 1 Classic).
+    Desktop(u8),
+    /// A motion chip.
+    Motion(u8),
+    /// A wallpaper tile.
+    Tile(u8),
+    /// The glass darkness slider.
+    Glass,
+    /// The dim-at-night switch.
+    Dim,
+    /// One of the card's pictures.
+    OwnFile(u8),
+    /// An App background style's tile.
+    Style(u8),
+    /// The "A color for each app" switch.
+    PerApp,
+    /// The one color: the wallpaper's.
+    Match,
+    /// The one color: a swatch.
+    Swatch(u8),
+    /// The one color: the hue strip.
+    Hue,
+    /// The App background's contrast slider.
+    Contrast,
+    /// The light look's level slider (Themes & desktop).
+    LightLevel,
+}
+
+/// The style tiles' size, and the room between them.
+const STYLE: (u16, u16) = kit::STYLE_TILE;
+const STYLE_GAP: u16 = 14;
+/// The hue strip: its pieces and each one's width.
+const HUE_PIECES: u16 = 30;
+const HUE_PIECE: u16 = 11;
+
+/// The settings app.
+pub struct Settings {
+    sys: System,
+    page: Page,
+    list: List,
+    view: Rect,
+    hits: Hits<Hit, 40>,
+    /// Every target in the list's own rows (drawn or not): what the D-pad
+    /// walks, so a row scrolled out of the window is still one arrow away
+    /// (the owner's rule, 2026-12-03).
+    nav: Hits<Hit, 40>,
+    /// The focus, in the list's rows.
+    focus: Focus,
+    /// The list's top on the screen at the last draw (rows to screen).
+    top: i32,
+    /// Changes asked for, oldest first ([`Program::change`] takes them).
+    changes: [Option<Change>; 4],
+    /// The picker's draft (Cancel drops it).
+    draft_wall: Wallpaper,
+    draft_own: Option<u16>,
+    /// The wallpaper when the picker opened: Cancel puts it back (a tile
+    /// changes the wallpaper at once, the owner 2026-12-05).
+    was_wall: Wallpaper,
+    /// The glass and the night dimming when the picker opened: both
+    /// change at once too, and Cancel puts them back.
+    was_glass: u8,
+    was_dim: bool,
+    /// The picker's own picture is already the wallpaper (made at its tap).
+    live_own: bool,
+    /// The tile already made the wallpaper (asked at its tap).
+    live_wall: Option<Wallpaper>,
+    draft_glass: u8,
+    draft_dim: bool,
+    /// The tiles' pictures, when in.
+    thumbs: [Option<Pic>; TILES],
+    /// The tile whose picture is being asked for; past the last: done.
+    thumb_next: u8,
+    /// A card question waiting to be taken.
+    ask: Option<NetAsk>,
+    /// A question is out (its answer not in).
+    asking: bool,
+    /// The card's pictures: number and name.
+    own: [(u16, Text<40>); OWN_MAX],
+    own_n: u8,
+    own_read: bool,
+    /// The glass slider under the pen.
+    sliding: bool,
+    /// The find line's words and whether it is being typed.
+    find: Text<24>,
+    typing: bool,
+    /// The apps' background when its page opened (Cancel puts it back:
+    /// every choice there shows at once).
+    was_backdrop: AppBackground,
+    /// The style tiles' pictures, and the color and look they were made
+    /// in.
+    styles: [Option<Pic>; 10],
+    styles_for: Option<(Argb, bool, u8)>,
+    /// A style tile is still to make (one a frame).
+    styles_wait: bool,
+    /// The hue strip under the pen.
+    hue_sliding: bool,
+    /// The contrast slider under the pen.
+    contrast_sliding: bool,
+    /// The light level's slider under the pen.
+    level_sliding: bool,
+    /// The scratch a tile's planes are unpacked into.
+    thumb_buf: [u8; THUMB_BYTES],
+}
+
+/// Every field's start (`rp_hal_mem::in_place!` in the program, the plain
+/// literal on the PC).
+macro_rules! settings_start {
+    ($today:expr, $sys:expr, $($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Settings {
+            sys: $sys,
+            page: Page::Home,
+            list: List::new(),
+            view: HOME_VIEW,
+            hits: Hits::new(),
+            nav: Hits::new(),
+            focus: Focus::default(),
+            top: 0,
+            changes: [None; 4],
+            draft_wall: $sys.wallpaper,
+            draft_own: None,
+            was_wall: $sys.wallpaper,
+            was_glass: $sys.glass,
+            was_dim: $sys.dim_at_night,
+            live_own: false,
+            live_wall: None,
+            draft_glass: $sys.glass,
+            draft_dim: $sys.dim_at_night,
+            thumbs: [None; TILES],
+            thumb_next: 0,
+            ask: None,
+            asking: false,
+            own: [(0, Text::EMPTY); OWN_MAX],
+            own_n: 0,
+            own_read: false,
+            sliding: false,
+            find: Text::EMPTY,
+            typing: false,
+            was_backdrop: $sys.backdrop,
+            styles: [None; 10],
+            styles_for: None,
+            styles_wait: false,
+            hue_sliding: false,
+            contrast_sliding: false,
+            level_sliding: false,
+            thumb_buf: @each 0,
+        })
+    };
+}
+
+/// The home page's list window: under the title band.
+const HOME_VIEW: Rect = Rect::new(0, 112, W, 600 - 112);
+/// A sub-page's window: under its title band.
+const PAGE_VIEW: Rect = Rect::new(0, 112, W, 600 - 112);
+
+impl Settings {
+    /// Settings opened on `today` with the system's settings `sys`.
+    #[must_use]
+    pub fn new(today: i32, sys: System) -> Self {
+        let _ = today;
+        settings_start!(today, sys, value)
+    }
+
+    /// [`Settings::new`] made straight into `slot` (its 70 KB scratch
+    /// never on the stack). An opening for Wallpaper's intent opens on
+    /// its page.
+    pub fn new_in(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        today: i32,
+        sys: System,
+        intent: u8,
+    ) -> &mut Self {
+        let _ = today;
+        let s = settings_start!(today, sys, slot,);
+        if intent == rp_app::INTENT_WALLPAPER {
+            s.go(Page::Wallpaper);
+        }
+        s
+    }
+
+    /// Settings opened on page `p` (the previews').
+    #[must_use]
+    pub fn at(today: i32, sys: System, p: Page) -> Self {
+        let mut s = Self::new(today, sys);
+        s.go(p);
+        s
+    }
+
+    /// The page up.
+    #[must_use]
+    pub const fn page(&self) -> Page {
+        self.page
+    }
+
+    /// Where `h` was drawn last (on the screen, as the shell hosts the
+    /// app), if it was: the emulator's happy path (`cargo xtask
+    /// emu-happy`, os-build.md O7) taps its PC model's spots, so its taps
+    /// follow the layout as it is, never numbers copied from it.
+    #[must_use]
+    pub fn spot(&self, h: Hit) -> Option<Rect> {
+        self.hits.find(h)
+    }
+
+    fn go(&mut self, p: Page) {
+        if p == Page::Wallpaper && self.page != Page::Own {
+            self.draft_wall = self.sys.wallpaper;
+            self.draft_own = None;
+            self.was_wall = self.sys.wallpaper;
+            self.live_own = false;
+            self.live_wall = None;
+            self.draft_glass = self.sys.glass;
+            self.draft_dim = self.sys.dim_at_night;
+            self.was_glass = self.sys.glass;
+            self.was_dim = self.sys.dim_at_night;
+        }
+        if p == Page::Own && !self.own_read {
+            self.ask = Some(NetAsk {
+                what: b"CARDFILES",
+                arg: Text::of(b"pic"),
+            });
+        }
+        if p == Page::Background {
+            self.was_backdrop = self.sys.backdrop;
+            self.styles_wait = true;
+        }
+        self.hue_sliding = false;
+        self.contrast_sliding = false;
+        self.level_sliding = false;
+        self.page = p;
+        self.list = List::new();
+        self.view = if p == Page::Home {
+            HOME_VIEW
+        } else {
+            PAGE_VIEW
+        };
+        self.focus.clear();
+        self.typing = false;
+        self.sliding = false;
+    }
+
+    /// Asks for `c`; one of the same kind still waiting is replaced (a
+    /// slider dragged asks once a step: only the last matters, and the
+    /// four slots never fill with it).
+    fn queue(&mut self, c: Change) {
+        let kind = core::mem::discriminant(&c);
+        let same = self.changes.iter().position(|s| {
+            s.as_ref()
+                .is_some_and(|s| core::mem::discriminant(s) == kind)
+        });
+        if let Some(k) = same.or_else(|| self.changes.iter().position(Option::is_none)) {
+            self.changes[k] = Some(c);
+        }
+    }
+
+    /// The glass at `v`, at once (the picker is over the wallpaper: the
+    /// glass is seen as it will be).
+    fn live_glass(&mut self, v: u8) {
+        if v != self.draft_glass {
+            self.draft_glass = v;
+            self.queue(Change::Glass(v));
+        }
+    }
+
+    /// The applets the find line leaves (all when it is empty).
+    fn shown(&self, k: usize) -> bool {
+        let f = self.find.get();
+        f.is_empty()
+            || APPLETS[k]
+                .name
+                .windows(f.len())
+                .any(|w| w.eq_ignore_ascii_case(f))
+    }
+
+    /// Target `h` at `r` (its `y` ignored) drawn at screen row `y`: in the
+    /// D-pad's rows always, in the stylus's where it shows.
+    fn target(&mut self, h: Hit, r: Rect, y: i32) {
+        if let Ok(cy) = u16::try_from(y - self.top) {
+            self.nav.add(Rect::new(r.x, cy, r.w, r.h), h);
+        }
+        if let Some(s) = at(r, y, self.view) {
+            self.hits.add(clip(s, self.view), h);
+        }
+    }
+
+    /// The focus ring, where the focused target shows.
+    fn ring(&self, f: &mut Frame) {
+        let Some(r) = self.focus.rect() else { return };
+        let y = i32::from(r.y) + self.top;
+        let Some(s) = at(r, y, self.view) else { return };
+        let outer = f.clip_now();
+        f.clip(Some(self.view.intersect(&outer)));
+        for g in [1u16, 2] {
+            f.push(Cmd::Outline {
+                r: Rect::new(
+                    s.x.saturating_sub(g),
+                    s.y.saturating_sub(g),
+                    s.w + 2 * g,
+                    s.h + 2 * g,
+                ),
+                color: kit::FOCUS,
+            });
+        }
+        f.clip(Some(outer));
+    }
+
+    // ---- Drawing ----
+
+    fn home(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Settings",
+            b"Your device, your way",
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 4;
+        // The find line.
+        let find = Rect::new(MARGIN, 0, WIDE, 40);
+        if let Some(r) = at(find, y, view) {
+            kit::key(
+                f,
+                cx,
+                r,
+                if self.typing {
+                    KeyState::On
+                } else {
+                    KeyState::Rest
+                },
+            );
+            let (words, c): (&[u8], Argb) = if self.find.is_empty() && !self.typing {
+                (b"Type to find a setting", DIM)
+            } else {
+                (self.find.get(), TEXT)
+            };
+            kit::text(f, r.x + 14, r.y + 27, cx.fonts.ui, c, words);
+        }
+        self.target(Hit::Find, find, y);
+        y += 52;
+        for (g, head) in GROUPS.iter().enumerate() {
+            let rows: usize = (0..APPLETS.len())
+                .filter(|&k| APPLETS[k].group as usize == g && self.shown(k))
+                .count();
+            if rows == 0 {
+                continue;
+            }
+            if let Ok(sy) = u16::try_from(y)
+                && self.list.shows(view, y, 22)
+            {
+                kit::section(f, cx, sy, head, DIM);
+            }
+            y += 24;
+            let h = rows as i32 * i32::from(kit::ROW) + 8;
+            let mut ks = [0usize; APPLETS.len()];
+            let mut n = 0;
+            for (k, a) in APPLETS.iter().enumerate() {
+                if a.group as usize == g && self.shown(k) {
+                    ks[n] = k;
+                    n += 1;
+                }
+            }
+            // Drawn cut where its top is above the screen's (R540: a tall
+            // group scrolled up was left out whole, its rows on the screen
+            // with it).
+            let card = if self.list.shows(view, y, h) {
+                kit::group_at(f, cx, MARGIN, y, WIDE, rows as u16, 0)
+            } else {
+                None
+            };
+            for (row, &k) in ks[..n].iter().enumerate() {
+                let a = &APPLETS[k];
+                let ry = y + 4 + row as i32 * i32::from(kit::ROW);
+                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                    let value: &[u8] = if a.page.is_some() { b">" } else { b"NOT YET" };
+                    kit::row_words(f, cx, r, 0, a.name, a.note, value, DIM);
+                }
+                self.target(
+                    Hit::Applet(k as u8),
+                    Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                    ry,
+                );
+            }
+            y += h + 10;
+        }
+        let content = (y - top) as u16;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit(content, view.h);
+    }
+
+    fn themes(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Themes & desktop",
+            b"How your desktop looks and moves",
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 6;
+        if let Ok(sy) = u16::try_from(y) {
+            kit::section(f, cx, sy, b"DESKTOP", DIM);
+        }
+        y += 24;
+        let half = (WIDE - 12) / 2;
+        for (k, (name, what)) in [
+            (&b"Modern"[..], &b"THE LIVING SKY"[..]),
+            (b"Classic", b"ICONS AND START"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let on = (k == 1) == (self.sys.desktop == Desktop::Classic);
+            let r = Rect::new(MARGIN + k as u16 * (half + 12), 0, half, 120);
+            if let Some(r) = at(r, y, view) {
+                kit::key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
+                desktop_mark(
+                    f,
+                    cx,
+                    k == 1,
+                    Rect::new(r.x + (r.w - 64) / 2, r.y + 10, 64, 48),
+                );
+                kit::centred(f, r, r.y + 90, cx.fonts.title, TEXT, name);
+                kit::centred(f, r, r.y + 112, cx.fonts.label, DIM, what);
+            }
+            self.target(Hit::Desktop(k as u8), r, y);
+        }
+        y += 132;
+        let classic = self.sys.desktop == Desktop::Classic;
+        if let Ok(sy) = u16::try_from(y) {
+            kit::section(
+                f,
+                cx,
+                sy,
+                if classic {
+                    b"CLASSIC CHANGES"
+                } else {
+                    b"MODERN SHOWS"
+                },
+                DIM,
+            );
+        }
+        y += 24;
+        let lines: [&[u8]; 5] = if classic {
+            [
+                b"Home: icons on your wallpaper",
+                b"Start menu and bars: Classic's",
+                b"Weather widget: still, no sky",
+                b"Motion: calm (below)",
+                b"Apps: the same in both",
+            ]
+        } else {
+            [
+                b"Home: the weather over the living sky",
+                b"Start menu and bars: smoked glass",
+                b"The next five days, Today's list",
+                b"Motion: full (below)",
+                b"Apps: the same in both",
+            ]
+        };
+        let p = Rect::new(MARGIN, 0, WIDE, 5 * 32 + 14);
+        if let Some(r) = at(p, y, view) {
+            kit::panel(f, cx, r);
+            for (k, l) in lines.iter().enumerate() {
+                kit::text(f, r.x + 14, r.y + 30 + k as u16 * 32, cx.fonts.ui, TEXT, l);
+            }
+        }
+        y += i32::from(p.h) + 12;
+        if let Ok(sy) = u16::try_from(y) {
+            kit::section(f, cx, sy, b"MOTION", DIM);
+        }
+        y += 24;
+        let chips = Rect::new(MARGIN, 0, WIDE, 44);
+        if let Some(r) = at(chips, y, view) {
+            let chosen = match self.sys.motion {
+                Motion::Full => 0,
+                Motion::Calm => 1,
+                Motion::None => 2,
+            };
+            kit::chips(
+                f,
+                cx,
+                r,
+                &[b"Full", b"Calm", b"None"],
+                chosen,
+                tint::WEATHER,
+            );
+        }
+        for i in 0..3 {
+            self.target(Hit::Motion(i as u8), kit::chip(chips, 3, i), y);
+        }
+        y += 56;
+        if let Ok(sy) = u16::try_from(y) {
+            let note: &[u8] = match self.sys.motion {
+                Motion::Full => b"FULL: THE SKY, MENUS AND WINDOWS",
+                Motion::Calm => b"CALM: MENUS AND WINDOWS, NEVER THE SKY",
+                Motion::None => b"NONE: EVERYTHING APPEARS AT ONCE",
+            };
+            kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
+        }
+        y += 30;
+        // The light look's level (R235, R542): how bright it shines, the
+        // backlight dimmed only while it is up.
+        if let Ok(sy) = u16::try_from(y) {
+            kit::section(f, cx, sy, b"LIGHT LOOK", DIM);
+        }
+        y += 24;
+        let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
+        if let Some(r) = at(g, y, view) {
+            let card = kit::group(f, cx, r.x, r.y, r.w, 1, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Light level");
+            slider(f, cx, slider_track(r0), self.sys.light_level);
+        }
+        self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        y += i32::from(g.h) + 10;
+        if let Ok(sy) = u16::try_from(y) {
+            kit::text(
+                f,
+                MARGIN + 4,
+                sy,
+                cx.fonts.label,
+                DIM,
+                b"DIMS THE SCREEN'S LIGHT IN THE LIGHT LOOK ONLY",
+            );
+        }
+        y += 24;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// The tile `n`'s rectangle in content rows from the grid's top.
+    fn tile(n: usize) -> Rect {
+        let inner = WIDE - 16;
+        let gap = (inner - 3 * THUMB.0) / 2;
+        let col = (n % 3) as u16;
+        let row = (n / 3) as u16;
+        Rect::new(
+            MARGIN + 8 + col * (THUMB.0 + gap),
+            row * (TILE_H + TILE_GAP),
+            THUMB.0,
+            TILE_H,
+        )
+    }
+
+    /// Whether tile `n` is the draft's.
+    fn tile_on(&self, n: usize) -> bool {
+        match self.draft_wall {
+            Wallpaper::BuiltIn => n == 0,
+            Wallpaper::Pack(p) => n == usize::from(p) + 1,
+            Wallpaper::Own => n == TILES - 1,
+        }
+    }
+
+    /// Whether tile `n` can be picked now (the pack's on the card).
+    fn tile_there(&self, n: usize) -> bool {
+        n == 0 || n == TILES - 1 || n <= usize::from(self.sys.wallpapers)
+    }
+
+    fn wallpaper(&mut self, f: &mut Frame, cx: &Ctx) {
+        let view = self.view;
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Wallpaper",
+            b"Glass panels sit on top",
+            tint::WEATHER,
+        );
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let rows = TILES.div_ceil(3) as u16;
+        let grid_h = rows * (TILE_H + TILE_GAP);
+        let panel = Rect::new(MARGIN, 0, WIDE, grid_h + 52);
+        let py = top + 4;
+        if let Some(r) = at(panel, py, view) {
+            kit::panel(f, cx, r);
+        }
+        if let Ok(hy) = u16::try_from(py + 30) {
+            kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Wallpaper");
+            kit::right(
+                f,
+                MARGIN + WIDE - 14,
+                hy,
+                cx.fonts.label,
+                DIM,
+                b"GLASS PANELS SIT ON TOP",
+            );
+        }
+        let gy = py + 46;
+        for n in 0..TILES {
+            let t = Self::tile(n);
+            let ty = gy + i32::from(t.y);
+            if self.tile_there(n) {
+                self.target(Hit::Tile(n as u8), t, ty);
+            }
+            if !self.list.shows(view, ty, i32::from(t.h)) {
+                continue;
+            }
+            let Ok(y) = u16::try_from(ty) else { continue };
+            let pic = Rect::new(t.x, y, THUMB.0, THUMB.1);
+            let there = self.tile_there(n);
+            if n == TILES - 1 {
+                // The user's own: a folder and the words.
+                kit::key(f, cx, pic, KeyState::Rest);
+                folder(f, Rect::new(pic.x + 38, pic.y + 46, 56, 44));
+                kit::centred(f, pic, pic.y + 122, cx.fonts.label, TEXT, b"YOUR OWN");
+                kit::centred(f, pic, pic.y + 142, cx.fonts.label, DIM, b"FROM SD OR CF");
+            } else if let Some(p) = self.thumbs[n].filter(|_| there) {
+                f.push(Cmd::Pic {
+                    x: pic.x,
+                    y: pic.y as i16,
+                    pic: p,
+                });
+            } else {
+                kit::key(f, cx, pic, KeyState::Rest);
+                let w: &[u8] = if there { b"LOADING" } else { b"NOT ON CARD" };
+                kit::centred(f, pic, pic.y + 94, cx.fonts.label, DIM, w);
+            }
+            if self.tile_on(n) {
+                // The one in use, ringed in white (board P).
+                for g in [1u16, 2, 3] {
+                    f.push(Cmd::Outline {
+                        r: Rect::new(pic.x - g, pic.y - g, pic.w + 2 * g, pic.h + 2 * g),
+                        color: kit::keep(0xFFFF_FFFF),
+                    });
+                }
+            }
+            let name: &[u8] = if n == TILES - 1 {
+                match self.draft_own.and_then(|k| self.own_name(k)) {
+                    Some(s) => s,
+                    None => b"Your own picture",
+                }
+            } else {
+                WALLPAPERS[n]
+            };
+            kit::fitted(
+                f,
+                t.x,
+                y + THUMB.1 + 22,
+                cx.fonts.label,
+                if there { TEXT } else { DIM },
+                name,
+                t.w,
+            );
+        }
+        // Glass darkness and dim at night.
+        let mut y = py + i32::from(panel.h) + 12;
+        let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
+        if let Some(r) = at(g, y, view) {
+            let card = kit::group(f, cx, r.x, r.y, r.w, 2, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::text(
+                f,
+                r0.x + 12,
+                r0.y + 32,
+                cx.fonts.ui,
+                TEXT,
+                b"Glass darkness",
+            );
+            slider(f, cx, slider_track(r0), self.draft_glass);
+            let r1 = kit::group_row(card, 1);
+            kit::row_words(f, cx, r1, 0, b"Dim wallpaper at night", b"", b"", DIM);
+            switch(f, cx, switch_rect(r1), self.draft_dim);
+        }
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        self.target(Hit::Glass, row, y + 4);
+        self.target(Hit::Dim, row, y + 4 + i32::from(kit::ROW));
+        y += i32::from(g.h) + 16;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    fn own_name(&self, n: u16) -> Option<&[u8]> {
+        self.own[..usize::from(self.own_n)]
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, t)| t.get())
+    }
+
+    fn own_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Your own picture",
+            b"A JPEG from the card's root or RetroPane folder",
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 6;
+        if !self.own_read || self.own_n == 0 {
+            if let Ok(sy) = u16::try_from(y + 30) {
+                let w: &[u8] = if self.own_read {
+                    b"No pictures on the card"
+                } else {
+                    b"Reading the card"
+                };
+                kit::text(f, MARGIN + 4, sy, cx.fonts.ui, DIM, w);
+            }
+            y += 48;
+        } else {
+            let rows = u16::from(self.own_n);
+            let h = rows * kit::ROW + 8;
+            if self.list.shows(view, y, i32::from(h))
+                && let Some(card) = kit::group_at(f, cx, MARGIN, y, WIDE, rows, 0)
+            {
+                for k in 0..usize::from(self.own_n) {
+                    let Some(r) = card.row(k as u16) else {
+                        continue;
+                    };
+                    let on = self.draft_own == Some(self.own[k].0);
+                    kit::row_words(
+                        f,
+                        cx,
+                        r,
+                        0,
+                        self.own[k].1.get(),
+                        b"",
+                        if on { b"CHOSEN" } else { b"" },
+                        kit::FOCUS,
+                    );
+                }
+            }
+            for k in 0..usize::from(self.own_n) {
+                let r = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+                self.target(
+                    Hit::OwnFile(k as u8),
+                    r,
+                    y + 4 + k as i32 * i32::from(kit::ROW),
+                );
+            }
+            y += i32::from(h) + 8;
+        }
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// Style tile `n`'s rectangle in content rows from the grid's top.
+    fn style_tile(n: usize) -> Rect {
+        let gap = (WIDE - 16 - 5 * STYLE.0) / 4;
+        Rect::new(
+            MARGIN + 8 + (n % 5) as u16 * (STYLE.0 + gap),
+            (n / 5) as u16 * (STYLE.1 + STYLE_GAP),
+            STYLE.0,
+            STYLE.1,
+        )
+    }
+
+    /// The hue strip inside its target's rectangle.
+    fn hue_strip(target: Rect) -> Rect {
+        Rect::new(target.x + 8, target.y + 12, HUE_PIECES * HUE_PIECE, 16)
+    }
+
+    /// One more style tile made, if one is still to make: in the color
+    /// and look the backdrops have now (made again when those change).
+    /// One a frame, so the page is up at once and never waits for ten.
+    fn next_style(&mut self, cx: &Ctx) {
+        self.styles_wait = false;
+        let Some(pics) = cx.pics else { return };
+        let b = self.sys.backdrop_for(tint::WEATHER, cx.look.light);
+        let key = Some((b.tint, b.light, b.contrast));
+        if self.styles_for != key && !self.hue_sliding && !self.contrast_sliding {
+            for p in &mut self.styles {
+                if let Some(p) = p.take() {
+                    pics.free(p);
+                }
+            }
+            self.styles_for = key;
+        }
+        let Some(n) = self.styles.iter().position(Option::is_none) else {
+            return;
+        };
+        let Some(p) = pics.alloc(STYLE.0 / 2, STYLE.1) else {
+            return;
+        };
+        let b = aurora::Backdrop {
+            style: Style::ALL[n],
+            ..b
+        };
+        pics.write(p, |px| {
+            aurora::thumb(b, usize::from(STYLE.0), usize::from(STYLE.1), px);
+        });
+        self.styles[n] = Some(p);
+        self.styles_wait = self.styles.iter().any(Option::is_none);
+    }
+
+    fn background(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.next_style(cx);
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"App background",
+            b"Behind every app's glass",
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let b = self.sys.backdrop;
+        let ring = |f: &mut Frame, r: Rect| {
+            // The one in use, ringed in white (as the wallpaper's tile).
+            for g in [1u16, 2, 3] {
+                f.push(Cmd::Outline {
+                    r: Rect::new(r.x - g, r.y - g, r.w + 2 * g, r.h + 2 * g),
+                    color: kit::keep(0xFFFF_FFFF),
+                });
+            }
+        };
+        // The styles.
+        let grid_h = 2 * (STYLE.1 + STYLE_GAP);
+        let panel = Rect::new(MARGIN, 0, WIDE, grid_h + 50);
+        let py = top + 4;
+        if let Some(r) = at(panel, py, view) {
+            kit::panel(f, cx, r);
+        }
+        if let Ok(hy) = u16::try_from(py + 30) {
+            kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Style");
+            kit::right(
+                f,
+                MARGIN + WIDE - 14,
+                hy,
+                cx.fonts.ui,
+                DIM,
+                Style::NAMES[b.style as usize].as_bytes(),
+            );
+        }
+        let gy = py + 46;
+        for n in 0..Style::ALL.len() {
+            let t = Self::style_tile(n);
+            let ty = gy + i32::from(t.y);
+            self.target(Hit::Style(n as u8), t, ty);
+            if !self.list.shows(view, ty, i32::from(t.h)) {
+                continue;
+            }
+            let Ok(y) = u16::try_from(ty) else { continue };
+            let pic = Rect::new(t.x, y, t.w, t.h);
+            match self.styles[n] {
+                Some(p) => f.push(Cmd::Pic16 {
+                    x: pic.x,
+                    y: pic.y as i16,
+                    pic: p,
+                }),
+                None => kit::key(f, cx, pic, KeyState::Rest),
+            }
+            if Style::ALL[n] == b.style {
+                ring(f, pic);
+            }
+        }
+        // The contrast; then each app its own color, or all in one.
+        let mut y = py + i32::from(panel.h) + 12;
+        let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
+        if let Some(r) = at(g, y, view) {
+            let card = kit::group(f, cx, r.x, r.y, r.w, 2, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Contrast");
+            slider(f, cx, slider_track(r0), b.contrast);
+            let r1 = kit::group_row(card, 1);
+            kit::row_words(f, cx, r1, 0, b"A color for each app", b"", b"", DIM);
+            switch(f, cx, switch_rect(r1), b.per_app);
+        }
+        let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        self.target(Hit::Contrast, row, y + 4);
+        self.target(Hit::PerApp, row, y + 4 + i32::from(kit::ROW));
+        y += i32::from(g.h) + 12;
+        if b.per_app {
+            if let Ok(sy) = u16::try_from(y + 16)
+                && self.list.shows(view, y, 24)
+            {
+                kit::text(
+                    f,
+                    MARGIN + 4,
+                    sy,
+                    cx.fonts.label,
+                    DIM,
+                    b"EACH APP KEEPS ITS OWN COLOR",
+                );
+            }
+            y += 32;
+        } else {
+            // The one color: the wallpaper's, a swatch, or any hue.
+            let panel = Rect::new(MARGIN, 0, WIDE, 46 + 88 + 14 + 40 + 8);
+            if let Some(r) = at(panel, y, view) {
+                kit::panel(f, cx, r);
+            }
+            if let Ok(hy) = u16::try_from(y + 30) {
+                kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Color");
+                let name: &[u8] = match b.color {
+                    Color::Wallpaper => b"Matches the wallpaper",
+                    c => SWATCHES
+                        .iter()
+                        .find(|s| s.1 == c)
+                        .map_or(&b"Your own"[..], |s| s.0.as_bytes()),
+                };
+                kit::right(f, MARGIN + WIDE - 14, hy, cx.fonts.ui, DIM, name);
+            }
+            let cy = y + 46;
+            let m = Rect::new(MARGIN + 12, 0, 180, 40);
+            if let Some(r) = at(m, cy, view) {
+                let on = b.color == Color::Wallpaper;
+                kit::key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
+                kit::centred(f, r, r.y + 26, cx.fonts.ui, TEXT, b"Match wallpaper");
+            }
+            self.target(Hit::Match, m, cy);
+            for (i, (_, c)) in SWATCHES.iter().enumerate() {
+                let s = Rect::new(MARGIN + 208 + (i % 4) as u16 * 58, 0, 44, 40);
+                let sy = cy + (i / 4) as i32 * 48;
+                if let Some(r) = at(s, sy, view) {
+                    kit::round_rect(f, cx, r, kit::keep(c.tint(0)));
+                    if *c == b.color {
+                        ring(f, r);
+                    }
+                }
+                self.target(Hit::Swatch(i as u8), s, sy);
+            }
+            let hy = cy + 88 + 14;
+            let target = Rect::new(MARGIN + 102, 0, HUE_PIECES * HUE_PIECE + 16, 40);
+            if let Some(r) = at(target, hy, view) {
+                kit::text(f, MARGIN + 14, r.y + 25, cx.fonts.ui, DIM, b"Any hue");
+                let strip = Self::hue_strip(r);
+                for k in 0..HUE_PIECES {
+                    f.push(Cmd::Fill {
+                        r: Rect::new(strip.x + k * HUE_PIECE, strip.y, HUE_PIECE, strip.h),
+                        color: kit::keep(Color::Hue((k * 6 + 3) as u8).tint(0)),
+                    });
+                }
+                if let Color::Hue(h) = b.color {
+                    let x = strip.x + u16::from(h) * strip.w / 180;
+                    kit::key(
+                        f,
+                        cx,
+                        Rect::new(x.saturating_sub(11), strip.y - 5, 22, 26),
+                        KeyState::On,
+                    );
+                }
+            }
+            self.target(Hit::Hue, target, hy);
+            y += i32::from(panel.h) + 12;
+        }
+        y += 4;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+    }
+
+    /// The hue under the pen at `x`, asked for.
+    fn hue_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::Hue) else {
+            return Reply::Nothing;
+        };
+        let strip = Self::hue_strip(r);
+        let at = u32::from(x.clamp(strip.x, strip.x + strip.w - 1) - strip.x);
+        let h = (at * 180 / u32::from(strip.w)) as u8;
+        if self.sys.backdrop.color == Color::Hue(h) {
+            return Reply::Nothing;
+        }
+        self.queue(Change::BackdropColor(Color::Hue(h)));
+        Reply::Redraw
+    }
+
+    /// The contrast under the pen at `x`, asked for (to the nearest tenth,
+    /// as the D-pad steps it).
+    fn contrast_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::Contrast) else {
+            return Reply::Nothing;
+        };
+        let t = slider_track(r);
+        let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
+        let v = ((v + 5) / 10 * 10) as u8;
+        if v == self.sys.backdrop.contrast {
+            return Reply::Nothing;
+        }
+        self.queue(Change::BackdropContrast(v));
+        Reply::Redraw
+    }
+
+    /// The light level under the pen at `x`, asked for (to the nearest
+    /// tenth, as the D-pad steps it; never under [`LIGHT_LEVEL_MIN`]).
+    fn level_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::LightLevel) else {
+            return Reply::Nothing;
+        };
+        let t = slider_track(r);
+        let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
+        let v = (((v + 5) / 10 * 10) as u8).max(LIGHT_LEVEL_MIN);
+        if v == self.sys.light_level {
+            return Reply::Nothing;
+        }
+        self.queue(Change::LightLevel(v));
+        Reply::Redraw
+    }
+
+    /// Leaving App background without Done: what it opened with, back.
+    fn cancel_backdrop(&mut self) {
+        let (now, was) = (self.sys.backdrop, self.was_backdrop);
+        if now.contrast != was.contrast {
+            self.queue(Change::BackdropContrast(was.contrast));
+        }
+        if now.style != was.style {
+            self.queue(Change::BackdropStyle(was.style));
+        }
+        if now.per_app != was.per_app {
+            self.queue(Change::BackdropPerApp(was.per_app));
+        }
+        if now.color != was.color {
+            self.queue(Change::BackdropColor(was.color));
+        }
+    }
+
+    // ---- Answering ----
+
+    fn tap(&mut self, h: Hit) -> Reply {
+        match h {
+            Hit::Find => {
+                self.typing = true;
+                Reply::Redraw
+            }
+            Hit::Applet(k) => {
+                let a = &APPLETS[usize::from(k)];
+                match a.page {
+                    Some(p) => {
+                        self.go(p);
+                        Reply::Redraw
+                    }
+                    None => Reply::Open(Place::NotYet(Name::of(a.name))),
+                }
+            }
+            Hit::Desktop(k) => {
+                let d = if k == 1 {
+                    Desktop::Classic
+                } else {
+                    Desktop::Modern
+                };
+                if d != self.sys.desktop {
+                    self.queue(Change::Desktop(d));
+                    // Classic's default motion is calm (C6), Modern's full.
+                    let m = if k == 1 { Motion::Calm } else { Motion::Full };
+                    if self.sys.motion != m {
+                        self.queue(Change::Motion(m));
+                    }
+                }
+                Reply::Redraw
+            }
+            Hit::Motion(i) => {
+                self.queue(Change::Motion(match i {
+                    0 => Motion::Full,
+                    1 => Motion::Calm,
+                    _ => Motion::None,
+                }));
+                Reply::Redraw
+            }
+            Hit::Tile(n) => {
+                let n = usize::from(n);
+                if n == TILES - 1 {
+                    self.go(Page::Own);
+                } else {
+                    self.draft_wall = if n == 0 {
+                        Wallpaper::BuiltIn
+                    } else {
+                        Wallpaper::Pack((n - 1) as u8)
+                    };
+                    self.draft_own = None;
+                    // At once (the owner on the kit, 2026-12-05: "clicking
+                    // on a wallpaper thumbnail doesnt switch the wallpaper
+                    // in real time"); Cancel puts the old one back.
+                    let now = self.live_wall.unwrap_or(self.sys.wallpaper);
+                    if self.draft_wall != now {
+                        self.queue(Change::Wallpaper(self.draft_wall));
+                        self.live_wall = Some(self.draft_wall);
+                    }
+                }
+                Reply::Redraw
+            }
+            Hit::Style(n) => {
+                if let Some(s) = Style::of(n) {
+                    self.queue(Change::BackdropStyle(s));
+                }
+                Reply::Redraw
+            }
+            Hit::PerApp => {
+                self.queue(Change::BackdropPerApp(!self.sys.backdrop.per_app));
+                Reply::Redraw
+            }
+            Hit::Match => {
+                self.queue(Change::BackdropColor(Color::Wallpaper));
+                Reply::Redraw
+            }
+            Hit::Swatch(i) => {
+                if let Some((_, c)) = SWATCHES.get(usize::from(i)) {
+                    self.queue(Change::BackdropColor(*c));
+                }
+                Reply::Redraw
+            }
+            Hit::Glass | Hit::Hue | Hit::Contrast | Hit::LightLevel => Reply::Nothing,
+            Hit::Dim => {
+                self.draft_dim = !self.draft_dim;
+                self.queue(Change::DimAtNight(self.draft_dim));
+                Reply::Redraw
+            }
+            Hit::OwnFile(k) => {
+                let n = self.own[usize::from(k)].0;
+                self.draft_own = Some(n);
+                self.draft_wall = Wallpaper::Own;
+                self.queue(Change::OwnWallpaper(n));
+                self.live_own = true;
+                self.live_wall = Some(Wallpaper::Own);
+                self.go(Page::Wallpaper);
+                Reply::Redraw
+            }
+        }
+    }
+
+    /// Done on the picker: the draft asked for, each part that changed.
+    fn done(&mut self) {
+        match (self.draft_wall, self.draft_own) {
+            (Wallpaper::Own, Some(n)) if !self.live_own => self.queue(Change::OwnWallpaper(n)),
+            (Wallpaper::Own, _) => {}
+            (w, _) if w != self.sys.wallpaper && Some(w) != self.live_wall => {
+                self.queue(Change::Wallpaper(w));
+            }
+            _ => {}
+        }
+        // The glass and the dimming were asked for as they changed.
+    }
+
+    fn back(&mut self) -> Reply {
+        match self.page {
+            Page::Home => Reply::Close,
+            Page::Own => {
+                self.go(Page::Wallpaper);
+                Reply::Redraw
+            }
+            _ => {
+                if self.page == Page::Wallpaper {
+                    self.cancel_wallpaper();
+                }
+                if self.page == Page::Background {
+                    self.cancel_backdrop();
+                }
+                self.go(Page::Home);
+                Reply::Redraw
+            }
+        }
+    }
+
+    /// Leaving the picker without Done: the wallpaper it opened with, back.
+    /// (An own picture picked over an own picture can't be: the shell keeps
+    /// one converted own picture, so the new one stays; quality audit C107.)
+    fn cancel_wallpaper(&mut self) {
+        if self.live_wall.is_some_and(|w| w != self.was_wall) || self.live_own {
+            self.queue(Change::Wallpaper(self.was_wall));
+        }
+        if self.draft_glass != self.was_glass {
+            self.queue(Change::Glass(self.was_glass));
+            self.draft_glass = self.was_glass;
+        }
+        if self.draft_dim != self.was_dim {
+            self.queue(Change::DimAtNight(self.was_dim));
+            self.draft_dim = self.was_dim;
+        }
+        self.live_own = false;
+        self.live_wall = None;
+    }
+
+    fn slide_to(&mut self, x: u16) -> Reply {
+        // The slider's row on the screen now.
+        let Some(r) = self.nav.find(Hit::Glass) else {
+            return Reply::Nothing;
+        };
+        let Ok(y) = u16::try_from(i32::from(r.y) + self.top) else {
+            return Reply::Nothing;
+        };
+        let t = slider_track(Rect::new(r.x, y, r.w, r.h));
+        let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
+        // To the nearest tenth: the shell made the glass at eleven
+        // darknesses once (rp_shell::glass), so the slider shows exactly
+        // the glass that will be drawn.
+        let v = ((v + 5) / 10 * 10) as u8;
+        if v == self.draft_glass {
+            return Reply::Nothing;
+        }
+        self.live_glass(v);
+        Reply::Redraw
+    }
+
+    /// The next tile's picture to ask for, if any.
+    fn next_thumb(&mut self) {
+        if self.page != Page::Wallpaper || self.asking || self.ask.is_some() {
+            return;
+        }
+        while usize::from(self.thumb_next) < TILES - 1 {
+            let n = usize::from(self.thumb_next);
+            if self.thumbs[n].is_none() && self.tile_there(n) {
+                self.ask = Some(NetAsk {
+                    what: b"CARDPACK",
+                    arg: Text::of(&thumb_stem(n)),
+                });
+                return;
+            }
+            self.thumb_next += 1;
+        }
+    }
+
+    /// A tile's planes unpacked into a picture.
+    fn take_thumb(&mut self, body: &[u8], cx: &Ctx) {
+        let n = usize::from(self.thumb_next);
+        self.thumb_next += 1;
+        let (w, h) = (usize::from(THUMB.0), usize::from(THUMB.1));
+        let Some(pics) = cx.pics else { return };
+        if rp_inflate::unpack_planes(body, &[(w, h), (w, h), (w, h)], &mut self.thumb_buf).is_err()
+        {
+            return;
+        }
+        let Some(p) = pics.alloc(THUMB.0, THUMB.1) else {
+            return;
+        };
+        let buf = &self.thumb_buf;
+        pics.write(p, |px| {
+            let (r, rest) = buf.split_at(w * h);
+            let (g, b) = rest.split_at(w * h);
+            for (i, o) in px.iter_mut().enumerate().take(w * h) {
+                *o = 0xFF00_0000 | u32::from(r[i]) << 16 | u32::from(g[i]) << 8 | u32::from(b[i]);
+            }
+        });
+        if let Some(slot) = self.thumbs.get_mut(n) {
+            *slot = Some(p);
+        }
+    }
+
+    /// The card's picture list ("n|name" lines).
+    fn take_own(&mut self, body: &[u8]) {
+        self.own_read = true;
+        self.own_n = 0;
+        for line in body.split(|&c| c == b'\n') {
+            let mut parts = line.splitn(2, |&c| c == b'|');
+            let (Some(n), Some(name)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let Some(n) = core::str::from_utf8(n)
+                .ok()
+                .and_then(|n| n.parse::<u16>().ok())
+            else {
+                continue;
+            };
+            if usize::from(self.own_n) < OWN_MAX {
+                self.own[usize::from(self.own_n)] = (n, Text::of(name));
+                self.own_n += 1;
+            }
+        }
+    }
+
+    fn key(&mut self, k: Key, cx: &Ctx) -> Reply {
+        match k {
+            Key::SoftLeft => {
+                if self.page == Page::Wallpaper {
+                    self.done();
+                    self.go(Page::Home);
+                    return Reply::Redraw;
+                }
+                if self.page == Page::Background {
+                    // Done: every choice was taken as it was made.
+                    self.go(Page::Home);
+                    return Reply::Redraw;
+                }
+                self.back()
+            }
+            Key::SoftRight => {
+                if self.page == Page::Wallpaper {
+                    // Cancel: the draft dropped, the wallpaper put back.
+                    self.cancel_wallpaper();
+                    self.go(Page::Home);
+                    return Reply::Redraw;
+                }
+                if self.page == Page::Background {
+                    self.cancel_backdrop();
+                    self.go(Page::Home);
+                    return Reply::Redraw;
+                }
+                Reply::Nothing
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::LightLevel) =>
+            {
+                let step: i16 = if k == Key::Left { -10 } else { 10 };
+                let v = (i16::from(self.sys.light_level) + step)
+                    .clamp(i16::from(LIGHT_LEVEL_MIN), 100) as u8;
+                if v != self.sys.light_level {
+                    self.queue(Change::LightLevel(v));
+                }
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::Contrast) =>
+            {
+                let step: i16 = if k == Key::Left { -10 } else { 10 };
+                let v = (i16::from(self.sys.backdrop.contrast) + step).clamp(0, 100) as u8;
+                if v != self.sys.backdrop.contrast {
+                    self.queue(Change::BackdropContrast(v));
+                }
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some() && self.focus.rect() == self.nav.find(Hit::Hue) =>
+            {
+                // Six degrees a press, round the wheel (from Sky's blue if
+                // the color wasn't a hue).
+                let h = match self.sys.backdrop.color {
+                    Color::Hue(h) => i16::from(h),
+                    _ => 105,
+                };
+                let step: i16 = if k == Key::Left { -3 } else { 3 };
+                let h = (h + step).rem_euclid(180) as u8;
+                self.queue(Change::BackdropColor(Color::Hue(h)));
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::Glass) =>
+            {
+                let step: i16 = if k == Key::Left { -10 } else { 10 };
+                self.live_glass((i16::from(self.draft_glass) + step).clamp(0, 100) as u8);
+                Reply::Redraw
+            }
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                if !self.focus.step(k, self.nav.rects()) {
+                    return Reply::Nothing;
+                }
+                // Scrolled just far enough to show it: the list's rows
+                // made the window's (both moved down by the same amount
+                // so a row above the screen is still a rectangle).
+                if let Some(r) = self.focus.rect() {
+                    let lift = 30_000;
+                    let y = i32::from(r.y) + self.top + lift;
+                    if let Ok(sy) = u16::try_from(y) {
+                        let screen = Rect::new(r.x, sy, r.w, r.h);
+                        let view = Rect::new(
+                            self.view.x,
+                            self.view.y + lift as u16,
+                            self.view.w,
+                            self.view.h,
+                        );
+                        let d = self.list.reveal(screen, view);
+                        self.top -= d;
+                    }
+                }
+                Reply::Redraw
+            }
+            Key::Enter => {
+                let Some((x, y)) = self.focus.point() else {
+                    // The first press: the first target.
+                    self.focus.step(Key::Down, self.nav.rects());
+                    return Reply::Redraw;
+                };
+                match self.nav.at(x, y) {
+                    Some(h) => self.tap(h),
+                    None => Reply::Nothing,
+                }
+            }
+            Key::App => {
+                let _ = cx;
+                Reply::Nothing
+            }
+        }
+    }
+
+    /// An event answered ([`Program::event`], before its style tiles'
+    /// frames).
+    fn answer(&mut self, e: Event, cx: &Ctx) -> Reply {
+        // A slider follows the pen once it is held.
+        match e {
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::Glass)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.sliding = true;
+                self.focus.clear();
+                return self.slide_to(x);
+            }
+            Event::PenMove { x, .. } if self.sliding => return self.slide_to(x),
+            Event::PenUp { x, .. } if self.sliding => {
+                self.sliding = false;
+                return self.slide_to(x);
+            }
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::LightLevel)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.level_sliding = true;
+                self.focus.clear();
+                return self.level_to(x);
+            }
+            Event::PenMove { x, .. } if self.level_sliding => return self.level_to(x),
+            Event::PenUp { x, .. } if self.level_sliding => {
+                self.level_sliding = false;
+                return self.level_to(x);
+            }
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::Contrast)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.contrast_sliding = true;
+                self.focus.clear();
+                return self.contrast_to(x);
+            }
+            Event::PenMove { x, .. } if self.contrast_sliding => return self.contrast_to(x),
+            Event::PenUp { x, .. } if self.contrast_sliding => {
+                self.contrast_sliding = false;
+                self.styles_wait = true;
+                self.contrast_to(x);
+                return Reply::Redraw;
+            }
+            Event::PenDown { x, y } if self.hits.at(x, y) == Some(Hit::Hue) => {
+                self.hue_sliding = true;
+                self.focus.clear();
+                return self.hue_to(x);
+            }
+            Event::PenMove { x, .. } if self.hue_sliding => return self.hue_to(x),
+            Event::PenUp { x, .. } if self.hue_sliding => {
+                self.hue_sliding = false;
+                self.styles_wait = true;
+                self.hue_to(x);
+                return Reply::Redraw;
+            }
+            _ => {}
+        }
+        match e {
+            Event::Char(c) if self.typing => {
+                let mut b = [0u8; 24];
+                let t = self.find.get();
+                if t.len() < 24 {
+                    b[..t.len()].copy_from_slice(t);
+                    b[t.len()] = c;
+                    self.find = Text::of(&b[..=t.len()]);
+                    self.list.top();
+                }
+                return Reply::Redraw;
+            }
+            Event::Delete if self.typing => {
+                let t = self.find.get();
+                self.find = Text::of(&t[..t.len().saturating_sub(1)]);
+                return Reply::Redraw;
+            }
+            Event::Done if self.typing => {
+                self.typing = false;
+                return Reply::Redraw;
+            }
+            Event::Key(k) => return self.key(k, cx),
+            _ => {}
+        }
+        match self.list.event(e, self.view, cx.ms) {
+            Answer::Tap(x, y) => {
+                self.focus.clear();
+                match self.hits.at(x, y) {
+                    Some(h) => self.tap(h),
+                    None => {
+                        if self.typing {
+                            self.typing = false;
+                            return Reply::Redraw;
+                        }
+                        Reply::Nothing
+                    }
+                }
+            }
+            Answer::Moved if self.list.moving() => Reply::Animate,
+            Answer::Moved => Reply::Redraw,
+            Answer::Nothing | Answer::Not => Reply::Nothing,
+        }
+    }
+}
+
+/// `r` (its rows' `y` ignored) placed at content row `y` on the screen,
+/// if any of it shows in `view`.
+fn at(r: Rect, y: i32, view: Rect) -> Option<Rect> {
+    let bottom = i32::from(view.y) + i32::from(view.h);
+    if y + i32::from(r.h) <= i32::from(view.y) || y >= bottom || y < 0 {
+        return None;
+    }
+    Some(Rect::new(r.x, y as u16, r.w, r.h))
+}
+
+/// `r` cut to `view` (what a tap there can reach).
+fn clip(r: Rect, view: Rect) -> Rect {
+    r.intersect(&view)
+}
+
+/// A small picture of a desktop on its key: Modern's sky and sun, or
+/// Classic's icons in a grid.
+fn desktop_mark(f: &mut Frame, cx: &Ctx, classic: bool, r: Rect) {
+    if classic {
+        for k in 0..8u16 {
+            let c = Rect::new(r.x + 2 + (k % 4) * 16, r.y + 6 + (k / 4) * 22, 12, 12);
+            f.push(Cmd::Fill {
+                r: c,
+                color: kit::keep(
+                    [0xFF3D_7BD9, 0xFFE0_A83C, 0xFF5B_B36B, 0xFFD9_5B4A][usize::from(k % 4)],
+                ),
+            });
+        }
+        f.push(Cmd::Fill {
+            r: Rect::new(r.x, r.y + r.h - 6, r.w, 6),
+            color: kit::keep(0xFF2D_6FD2),
+        });
+    } else {
+        f.push(Cmd::HGradient {
+            r,
+            left: kit::keep(0xFF2F_5E9A),
+            right: kit::keep(0xFF8C_B8E0),
+        });
+        let _ = cx;
+        f.push(Cmd::Fill {
+            r: Rect::new(r.x + r.w - 22, r.y + 8, 12, 12),
+            color: kit::keep(0xFFFF_E9A0),
+        });
+    }
+}
+
+/// A folder, drawn in fills (the own-picture tile).
+fn folder(f: &mut Frame, r: Rect) {
+    let c = kit::keep(0xFFE8_B94A);
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x, r.y, r.w / 2, 8),
+        color: c,
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x, r.y + 6, r.w, r.h - 6),
+        color: c,
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x, r.y + 14, r.w, 2),
+        color: kit::keep(0xFFF6_D57A),
+    });
+}
+
+/// The slider's track in a row.
+fn slider_track(row: Rect) -> Rect {
+    Rect::new(row.x + 190, row.y + row.h / 2 - 2, row.w - 190 - 24, 4)
+}
+
+/// A slider: its track, the part up to `v` (0-100) lit, a knob.
+fn slider(f: &mut Frame, cx: &Ctx, t: Rect, v: u8) {
+    f.push(Cmd::Fill {
+        r: t,
+        color: kit::alpha(TEXT, 0x50),
+    });
+    let at = t.x + (u32::from(t.w) * u32::from(v.min(100)) / 100) as u16;
+    f.push(Cmd::Fill {
+        r: Rect::new(t.x, t.y, at - t.x, t.h),
+        color: kit::FOCUS,
+    });
+    kit::key(
+        f,
+        cx,
+        Rect::new(at.saturating_sub(11), t.y - 11, 22, 26),
+        KeyState::On,
+    );
+}
+
+/// The switch's place in a row.
+fn switch_rect(row: Rect) -> Rect {
+    Rect::new(row.x + row.w - 12 - 60, row.y + (row.h - 30) / 2, 60, 30)
+}
+
+/// An on/off switch: a glass key, the knob at the right and lit when on.
+fn switch(f: &mut Frame, cx: &Ctx, r: Rect, on: bool) {
+    kit::key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
+    let k = if on {
+        Rect::new(r.x + r.w - 28, r.y + 3, 24, r.h - 6)
+    } else {
+        Rect::new(r.x + 4, r.y + 3, 24, r.h - 6)
+    };
+    kit::round_rect(f, cx, k, if on { 0xFFFF_FFFF } else { DIM });
+}
+
+impl Program for Settings {
+    fn title(&self) -> &'static str {
+        "Settings"
+    }
+
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        match self.page {
+            Page::Wallpaper | Page::Background => ("Done", "Cancel"),
+            Page::Home => ("Close", ""),
+            _ => ("Back", ""),
+        }
+    }
+
+    fn accent(&self) -> Option<Argb> {
+        Some(tint::WEATHER)
+    }
+
+    fn over_wallpaper(&self) -> bool {
+        self.page == Page::Wallpaper
+    }
+
+    fn keyboard(&self) -> Option<Field> {
+        self.typing.then_some(Field::Line)
+    }
+
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.hits.clear();
+        self.nav.clear();
+        match self.page {
+            Page::Home => self.home(f, cx),
+            Page::Themes => self.themes(f, cx),
+            Page::Wallpaper => self.wallpaper(f, cx),
+            Page::Own => self.own_page(f, cx),
+            Page::Background => self.background(f, cx),
+        }
+        self.ring(f);
+        self.next_thumb();
+    }
+
+    fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let r = self.answer(e, cx);
+        // A style tile still to make: another frame (one tile a frame).
+        if self.page == Page::Background
+            && self.styles_wait
+            && matches!(r, Reply::Nothing | Reply::Redraw)
+        {
+            return Reply::Animate;
+        }
+        r
+    }
+
+    fn change(&mut self) -> Option<Change> {
+        let c = self.changes[0].take()?;
+        self.changes.rotate_left(1);
+        Some(c)
+    }
+
+    fn system(&mut self, s: &System) -> Reply {
+        let pack_came = s.wallpapers != self.sys.wallpapers;
+        self.sys = *s;
+        if pack_came {
+            self.thumb_next = 0;
+        }
+        if self.page == Page::Background {
+            // The tiles in the new color, one a frame.
+            self.styles_wait = true;
+            return Reply::Animate;
+        }
+        Reply::Redraw
+    }
+
+    fn card_ask(&mut self) -> Option<NetAsk> {
+        let a = self.ask.take()?;
+        self.asking = true;
+        Some(a)
+    }
+
+    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        self.asking = false;
+        match self.page {
+            Page::Own if !self.own_read => {
+                if ok {
+                    self.take_own(body);
+                } else {
+                    self.own_read = true;
+                }
+            }
+            Page::Wallpaper => {
+                if ok {
+                    self.take_thumb(body, cx);
+                } else {
+                    self.thumb_next += 1;
+                }
+            }
+            _ => {}
+        }
+        self.next_thumb();
+        Reply::Redraw
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -279,7 +279,7 @@ pub fn read_word(buf: &[u8], at: usize) -> u32 {
     unsafe { word.as_ptr().cast::<u32>().read() }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     use super::{CKEN_SRAM, Cp, GROUPS, SRAM_BASE, SRAM_SIZE};
 
@@ -329,6 +329,122 @@ mod target {
         c
     }
 
+    /// One `MRC` (its encoding `enc`, the result in r0) that resumes
+    /// with `None` if the instruction is undefined (no such coprocessor,
+    /// or no access to it): the undefined entry's fixup (rt.rs).
+    macro_rules! try_mrc {
+        ($enc:expr) => {{
+            let (v, failed): (u32, u32);
+            // SAFETY: one coprocessor read with no side effects in any
+            // coprocessor RetroPane knows of; if it is undefined the
+            // undefined entry resumes at label 2 (registered in
+            // .rp_fixup), which only sets the flag.
+            unsafe {
+                core::arch::asm!(
+                    "mov {f}, #0",
+                    "1: .inst {e}",
+                    "b 3f",
+                    "2: mov {f}, #1",
+                    "mov r0, #0",
+                    "3:",
+                    ".pushsection .rp_fixup, \"a\"",
+                    ".word 1b, 2b",
+                    ".popsection",
+                    e = const $enc,
+                    f = out(reg) failed,
+                    out("r0") v,
+                    options(nostack, nomem),
+                );
+            }
+            (failed == 0).then_some(v)
+        }};
+    }
+
+    /// What [`coprocessor_survey`] found.
+    #[derive(Clone, Copy, Debug)]
+    pub struct CoSurvey {
+        /// `CPAR` as found.
+        pub cpar_was: u32,
+        /// The access bits that stuck when all of CP0-CP13 were asked for.
+        pub cpar_settable: u32,
+        /// Bit n: `MRC pn, 0, r0, c0, c0, 0` ran (CP0-CP13) without trapping.
+        pub answered: u16,
+        /// What each answering coprocessor's c0 read gave.
+        pub c0: [u32; 14],
+        /// The VFP's ID register (`MRC p10, 7, r0, c0, c0, 0`, FPSID), if
+        /// it answered: an FPU.
+        pub fpsid: Option<u32>,
+        /// CP7's registers at every CRn x CRm (`MRC p7, 0, r0, cN, cM, 0`,
+        /// index `16 * N + M`), each if it answered.
+        pub cp7: [Option<u32>; 256],
+    }
+
+    /// Asks the CPU itself which coprocessors exist (ADR-0040 step 7g7, the
+    /// owner: "Test for an FPU too"): every access bit of `CPAR` set, each
+    /// of CP0-CP13 read once (a trap means absent), the VFP's FPSID read;
+    /// `CPAR` put back as found. Interrupts masked by the caller.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn coprocessor_survey() -> CoSurvey {
+        let mut s = CoSurvey {
+            cpar_was: 0,
+            cpar_settable: 0,
+            answered: 0,
+            c0: [0; 14],
+            fpsid: None,
+            cp7: [None; 256],
+        };
+        let cpwait = || {
+            // SAFETY: CPWAIT (Intel's sequence: read CP15, use it, branch),
+            // no side effects.
+            unsafe {
+                core::arch::asm!("mrc p15, 0, {t}, c2, c0, 0", "mov {t}, {t}", "sub pc, pc, #4", t = out(reg) _, options(nostack, nomem));
+            }
+        };
+        let set = |v: u32| {
+            // SAFETY: CPAR only gates coprocessor access (put back below).
+            unsafe {
+                core::arch::asm!("mcr p15, 0, {v}, c15, c1, 0", v = in(reg) v, options(nostack, nomem))
+            };
+        };
+        let get = || {
+            let v: u32;
+            // SAFETY: a read of CPAR.
+            unsafe {
+                core::arch::asm!("mrc p15, 0, {v}, c15, c1, 0", v = out(reg) v, options(nostack, nomem))
+            };
+            v
+        };
+        s.cpar_was = get();
+        set(0x3FFF);
+        cpwait();
+        s.cpar_settable = get();
+        macro_rules! cp {
+            ($($n:literal)*) => {$(
+                if let Some(v) = try_mrc!(0xEE10_0010u32 | ($n << 8)) {
+                    s.answered |= 1 << $n;
+                    s.c0[$n] = v;
+                }
+            )*};
+        }
+        cp!(0 1 2 3 4 5 6 7 8 9 10 11 12 13);
+        s.fpsid = try_mrc!(0xEEF0_0A10u32);
+        // CP7 at every CRn x CRm (opc1 0, opc2 0): 256 reads, each one
+        // that answers kept (Windows Mobile's interrupt entry reads
+        // c4, c1 and tests bit 5: nk.exe 0x8C2466A0)
+        macro_rules! cp7 {
+            ($n:literal; $($m:literal)*) => {$(
+                s.cp7[$n * 16 + $m] = try_mrc!(0xEE10_0710u32 | ($n << 16) | $m);
+            )*};
+        }
+        macro_rules! cp7_all {
+            ($($n:literal)*) => {$( cp7!($n; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15); )*};
+        }
+        cp7_all!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+        set(s.cpar_was);
+        cpwait();
+        s
+    }
+
     /// The live `MSC1`.
     #[must_use]
     pub fn msc1() -> u32 {
@@ -365,6 +481,81 @@ mod target {
         // controller's, mapped as device memory.
         unsafe { (crate::devmap::va(super::MSC1 as usize) as *mut u32).write_volatile(new) };
         Some(msc1())
+    }
+
+    /// Maps every MiB of `virt..virt + mibs MiB` that the live table leaves
+    /// unmapped as a device section at the same physical address (a bus
+    /// survey's reads then reach the hardware, not the MMU), runs `f`, and
+    /// unmaps them again. Under the bring-up map only (returns false and
+    /// does nothing otherwise). Interrupts masked by the caller is not
+    /// needed: nothing else uses those addresses.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn with_device_window(virt: u32, mibs: u32, f: &mut dyn FnMut()) -> bool {
+        if crate::devmap::kernel_map() || !virt.is_multiple_of(1 << 20) {
+            return false;
+        }
+        let ttb: u32;
+        // SAFETY: reading TTB has no side effects.
+        unsafe {
+            core::arch::asm!("mrc p15, 0, {}, c2, c0, 0", out(reg) ttb, options(nostack, nomem))
+        };
+        let l1 = (ttb & !0x3FFF) as *mut u32;
+        let first = (virt >> 20) as usize;
+        let mut added = [false; 512];
+        let n = (mibs as usize).min(512);
+        for i in 0..n {
+            // SAFETY: the live first-level table, identity-mapped under the
+            // bring-up map (checked); only entries that map nothing (0) are
+            // filled, and emptied again below.
+            unsafe {
+                if l1.add(first + i).read_volatile() == 0 {
+                    l1.add(first + i).write_volatile(crate::mmu::section(
+                        virt + ((i as u32) << 20),
+                        crate::mmu::Memory::Device,
+                    ));
+                    added[i] = true;
+                }
+            }
+        }
+        crate::cpu::clean_range(l1 as u32 + 4 * first as u32, 4 * n as u32);
+        crate::cpu::invalidate_tlb_all();
+        f();
+        for i in 0..n {
+            if added[i] {
+                // SAFETY: the entries filled above, emptied.
+                unsafe { l1.add(first + i).write_volatile(0) };
+            }
+        }
+        crate::cpu::clean_range(l1 as u32 + 4 * first as u32, 4 * n as u32);
+        crate::cpu::invalidate_tlb_all();
+        true
+    }
+
+    /// CS3 as a 32-bit non-burst SRAM chip select at its longest timing
+    /// (RT3 `000`, RBW3 32 bits, RDF and RDN code 15 = 30 clocks, RRR 7)
+    /// instead of VLIO, for a survey of the 2700G's space (ADR-0040 step
+    /// 7g8): SRAM cycles do not wait for the chip's ready line, so a word
+    /// the chip does not decode reads back whatever the bus holds instead
+    /// of holding the bus forever. Reads only while it lasts (an SRAM
+    /// write strobes nWE, not VLIO's nPWE). Returns `MSC1` as it was, for
+    /// [`put_msc1`]; the caller keeps the 2700G idle meanwhile.
+    pub fn set_cs3_sram() -> u32 {
+        let was = msc1();
+        let new = was & 0x0000_FFFF | (15 << 4 | 15 << 8 | 7 << 12) << 16;
+        crate::cpu::drain_write_buffer();
+        // SAFETY: CS3's half of the memory controller's static-memory
+        // register; CS2's half kept. Only the type and timing change.
+        unsafe { (crate::devmap::va(super::MSC1 as usize) as *mut u32).write_volatile(new) };
+        let _ = msc1();
+        was
+    }
+
+    /// `MSC1` put back to `v` (as [`set_cs3_sram`] returned it).
+    pub fn put_msc1(v: u32) {
+        crate::cpu::drain_write_buffer();
+        // SAFETY: the value this register held before the survey.
+        unsafe { (crate::devmap::va(super::MSC1 as usize) as *mut u32).write_volatile(v) };
+        let _ = msc1();
     }
 
     /// CS2's half of `MSC1` replaced by `half` ([`super::cs2_half`]): the
@@ -404,13 +595,20 @@ mod target {
     }
 
     static mut SRAM_TAKEN: bool = false;
+    /// Bit per [`crate::sram_map::MAP`] range handed out by
+    /// [`take_sram_range`].
+    static mut SRAM_RANGES: u32 = 0;
 
-    /// The 256 KiB internal SRAM, once, with its clock enabled. Needs the
-    /// bring-up map (which maps it as normal memory).
+    /// The 256 KiB internal SRAM, once, with its clock enabled: for an
+    /// image that is its only user (benchmarks, the kept log, the kernel's
+    /// table). `None` once it or any range ([`take_sram_range`]) is out.
+    /// Needs the bring-up map (which maps it as normal memory).
     pub fn take_sram() -> Option<&'static mut [u8]> {
         // SAFETY: single core; callers run with IRQs masked or from the one
-        // main thread, so nothing races this read-modify-write of the flag.
-        if unsafe { core::ptr::addr_of_mut!(SRAM_TAKEN).replace(true) } {
+        // main thread, so nothing races these read-modify-writes.
+        if unsafe { core::ptr::addr_of!(SRAM_RANGES).read() } != 0
+            || unsafe { core::ptr::addr_of_mut!(SRAM_TAKEN).replace(true) }
+        {
             return None;
         }
         crate::rt::enable_clock(CKEN_SRAM);
@@ -421,6 +619,31 @@ mod target {
             core::slice::from_raw_parts_mut(
                 crate::devmap::va(SRAM_BASE as usize) as *mut u8,
                 SRAM_SIZE,
+            )
+        })
+    }
+
+    /// One range of the SRAM's layout ([`crate::sram_map`]), once, as words,
+    /// with the SRAM's clock enabled. `None` if the range isn't in the map,
+    /// is out already, or the whole SRAM is ([`take_sram`]).
+    pub fn take_sram_range(range: crate::sram_map::Range) -> Option<&'static mut [u32]> {
+        let bit = 1u32 << crate::sram_map::index(range)?;
+        // SAFETY: as in `take_sram`.
+        unsafe {
+            if core::ptr::addr_of!(SRAM_TAKEN).read() || SRAM_RANGES & bit != 0 {
+                return None;
+            }
+            *core::ptr::addr_of_mut!(SRAM_RANGES) |= bit;
+        }
+        crate::rt::enable_clock(CKEN_SRAM);
+        // SAFETY: the range is inside the 256 KiB SRAM (the map's build
+        // check), on whole cache lines so word aligned, mapped by the
+        // bring-up map; its bit hands it out once, and `take_sram` refuses
+        // the whole while any bit is set.
+        Some(unsafe {
+            core::slice::from_raw_parts_mut(
+                crate::devmap::va(SRAM_BASE as usize + range.at) as *mut u32,
+                range.size / 4,
             )
         })
     }
@@ -481,6 +704,209 @@ mod target {
                 options(nostack),
             );
         }
+    }
+
+    /// The MiBs whose first-level entries [`hot_code_on_sram`] may replace.
+    const HOT_MIBS: usize = 4;
+    /// Their second-level tables, 1 KiB each and 1 KiB aligned
+    /// (identity-mapped SDRAM, as the MMU walks them).
+    #[repr(C, align(1024))]
+    struct HotTables([u32; 256 * HOT_MIBS]);
+    static mut HOT_L2: HotTables = HotTables([0; 256 * HOT_MIBS]);
+    /// What is mapped now: the SRAM's address (0 none yet), the ranges,
+    /// and each replaced entry's index and the section it held.
+    struct Hot {
+        sram: u32,
+        ranges: [(u32, u32); HOT_MIBS],
+        n: usize,
+        saved: [(usize, u32); HOT_MIBS],
+        mibs: usize,
+        mapped: bool,
+    }
+    static mut HOT: Hot = Hot {
+        sram: 0,
+        ranges: [(0, 0); HOT_MIBS],
+        n: 0,
+        saved: [(0, 0); HOT_MIBS],
+        mibs: 0,
+        mapped: false,
+    };
+
+    /// Puts code onto the 256 KiB internal SRAM without moving it (ADR-0040
+    /// step 7b): each of `ranges` (identity-mapped SDRAM, address and
+    /// length whole 64 KiB pages, at most 256 KiB in all, at most four
+    /// MiBs touched) is copied to the SRAM, and every MiB holding one is
+    /// mapped as 64 KiB pages, those ranges' pages onto the SRAM and the
+    /// rest onto the same SDRAM as its section did. The same addresses then
+    /// run the same bytes from the SRAM. Takes the SRAM the first time
+    /// ([`take_sram`]). Call with interrupts masked, under the bring-up map,
+    /// with no code of the ranges running.
+    ///
+    /// # Errors
+    /// A range is not whole 64 KiB pages of SDRAM, the ranges come to more
+    /// than the SRAM or touch more than four MiBs, the kernel map is live,
+    /// the SRAM was taken by something else, or the code is mapped already.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn hot_code_on_sram(ranges: &[(u32, u32)]) -> Result<(u32, usize), &'static str> {
+        const MIB: u32 = 1 << 20;
+        const PAGE: u32 = 0x1_0000;
+        // SAFETY: single core, interrupts masked by the caller: nothing
+        // else touches HOT (only here and in `hot_code_off_sram`).
+        let hot = unsafe { &mut *core::ptr::addr_of_mut!(HOT) };
+        if hot.mapped {
+            return Err("mapped already");
+        }
+        if crate::devmap::kernel_map() {
+            return Err("the kernel map is live");
+        }
+        if ranges.is_empty() || ranges.len() > HOT_MIBS {
+            return Err("no ranges, or more than four");
+        }
+        let mut total = 0u32;
+        for &(at, len) in ranges {
+            if len == 0
+                || !at.is_multiple_of(PAGE)
+                || !len.is_multiple_of(PAGE)
+                || !crate::mmu::SDRAM.contains(&at)
+                || at
+                    .checked_add(len)
+                    .is_none_or(|e| e > crate::mmu::SDRAM.end)
+            {
+                return Err("a range is not whole 64 KiB pages of SDRAM");
+            }
+            total += len;
+        }
+        if total as usize > SRAM_SIZE {
+            return Err("more than the SRAM holds");
+        }
+        let mut mibs = [0u32; HOT_MIBS];
+        let mut m = 0;
+        for &(at, len) in ranges {
+            let mut mib = at & !(MIB - 1);
+            while mib < at + len {
+                if !mibs[..m].contains(&mib) {
+                    if m == HOT_MIBS {
+                        return Err("more than four MiBs touched");
+                    }
+                    mibs[m] = mib;
+                    m += 1;
+                }
+                mib += MIB;
+            }
+        }
+        if hot.sram == 0 {
+            let Some(sram) = take_sram() else {
+                return Err("the SRAM is taken");
+            };
+            hot.sram = sram.as_mut_ptr() as u32;
+        }
+        let base = hot.sram;
+        let mut off = 0;
+        for &(at, len) in ranges {
+            // SAFETY: `at..at + len` is identity-mapped SDRAM (checked);
+            // `base + off..` is inside the SRAM this module took, and the
+            // ranges fit it (checked).
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    at as *const u32,
+                    (base + off) as *mut u32,
+                    (len / 4) as usize,
+                );
+            }
+            off += len;
+        }
+        crate::cpu::clean_range(base, total);
+        let on_sram = |va: u32| -> Option<u32> {
+            let mut off = 0;
+            for &(at, len) in ranges {
+                if (at..at + len).contains(&va) {
+                    return Some(base + off + (va - at));
+                }
+                off += len;
+            }
+            None
+        };
+        let ttb: u32;
+        // SAFETY: reading TTB has no side effects.
+        unsafe {
+            core::arch::asm!("mrc p15, 0, {}, c2, c0, 0", out(reg) ttb, options(nostack, nomem))
+        };
+        let l1 = (ttb & !0x3FFF) as *mut u32;
+        // SAFETY: as HOT above.
+        let tables = unsafe { &mut *core::ptr::addr_of_mut!(HOT_L2) };
+        for (i, &mib) in mibs[..m].iter().enumerate() {
+            let t = &mut tables.0[256 * i..256 * (i + 1)];
+            for page in 0..16u32 {
+                let va = mib + page * PAGE;
+                // read/write for kernel and user, as the bring-up sections
+                let d = crate::mmu::large_page(on_sram(va).unwrap_or(va), 0b11);
+                t[16 * page as usize..16 * (page as usize + 1)].fill(d);
+            }
+            let t_at = t.as_ptr() as u32;
+            crate::cpu::clean_range(t_at, 1024);
+            let index = (mib >> 20) as usize;
+            // SAFETY: the live first-level table, identity-mapped (bring-up
+            // map, checked); this MiB's entry, a section of SDRAM, replaced
+            // by a table mapping the same addresses to the same bytes.
+            unsafe {
+                hot.saved[i] = (index, l1.add(index).read_volatile());
+                l1.add(index).write_volatile(crate::mmu::coarse(t_at));
+            }
+            crate::cpu::clean_range(l1 as u32 + 4 * index as u32, 4);
+        }
+        crate::cpu::invalidate_tlb_all();
+        for &(at, len) in ranges {
+            crate::cpu::clean_invalidate_range(at, len);
+        }
+        hot.ranges[..ranges.len()].copy_from_slice(ranges);
+        hot.n = ranges.len();
+        hot.mibs = m;
+        hot.mapped = true;
+        Ok((total, m))
+    }
+
+    /// Takes the code [`hot_code_on_sram`] put on the SRAM off it again: what
+    /// was written to its addresses meanwhile (a module loaded over it) goes
+    /// to the SRAM first, the sections come back, and the SRAM's bytes are
+    /// copied back to the SDRAM, so the SDRAM holds the code as it is now.
+    /// False if nothing was mapped. Same conditions as mapping.
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn hot_code_off_sram() -> bool {
+        // SAFETY: as in `hot_code_on_sram`.
+        let hot = unsafe { &mut *core::ptr::addr_of_mut!(HOT) };
+        if !hot.mapped {
+            return false;
+        }
+        for &(at, len) in &hot.ranges[..hot.n] {
+            crate::cpu::clean_invalidate_range(at, len);
+        }
+        let ttb: u32;
+        // SAFETY: reading TTB has no side effects.
+        unsafe {
+            core::arch::asm!("mrc p15, 0, {}, c2, c0, 0", out(reg) ttb, options(nostack, nomem))
+        };
+        let l1 = (ttb & !0x3FFF) as *mut u32;
+        for &(index, section) in &hot.saved[..hot.mibs] {
+            // SAFETY: the entries `hot_code_on_sram` replaced, given back.
+            unsafe { l1.add(index).write_volatile(section) };
+            crate::cpu::clean_range(l1 as u32 + 4 * index as u32, 4);
+        }
+        crate::cpu::invalidate_tlb_all();
+        let mut off = 0;
+        for &(at, len) in &hot.ranges[..hot.n] {
+            // SAFETY: as in `hot_code_on_sram`, the other way.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (hot.sram + off) as *const u32,
+                    at as *mut u32,
+                    (len / 4) as usize,
+                );
+            }
+            crate::cpu::clean_invalidate_range(at, len);
+            off += len;
+        }
+        hot.mapped = false;
+        true
     }
 
     /// Maps `backing` (identity-mapped SDRAM, 1 MiB aligned, a whole number
@@ -680,11 +1106,53 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+/// Game Mode's game (the `user` build): the memory controller's timings,
+/// the on-chip SRAM and the MMU are the kernel's. The bus timings a game
+/// needs come with its clock profile (`SYS_CLOCK`); hot code on the SRAM is
+/// refused (the kernel's first-level table lives there).
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+mod game {
+    /// CS3's timing is the clock profile's: nothing changed.
+    #[must_use]
+    pub fn set_cs3_vlio(_: u32, _: u32, _: u32) -> Option<u32> {
+        None
+    }
+    /// CS4's timing is the kernel's: nothing changed.
+    #[must_use]
+    pub fn set_cs4_vlio(_: u32, _: u32, _: u32) -> Option<u32> {
+        None
+    }
+    /// The memory controller isn't granted: `MSC2` as RetroPane sets it
+    /// (the CPLD at its timing, `rp_hal_x51v`'s `CPLD_TIMING`) is the
+    /// kernel's to keep.
+    #[must_use]
+    pub fn msc2() -> u32 {
+        0
+    }
+    /// The on-chip SRAM is the kernel's.
+    #[must_use]
+    pub fn take_sram() -> Option<&'static mut [u8]> {
+        None
+    }
+    /// Refused in a game (see the module).
+    pub fn hot_code_on_sram(_: &[(u32, u32)]) -> Result<(u32, usize), &'static str> {
+        Err("the on-chip SRAM is the kernel's in Game Mode")
+    }
+    /// Nothing was put there.
+    pub fn hot_code_off_sram() -> bool {
+        false
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+pub use game::{hot_code_off_sram, hot_code_on_sram, msc2, set_cs3_vlio, set_cs4_vlio, take_sram};
+
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::{
-    coprocessors, move_l1_table, move_l1_table_at, msc1, msc2, set_cs2_half, set_cs3_timing,
-    set_cs3_vlio, set_cs4_vlio, set_section_memory, snapshot, take_sram, take_sram_words,
-    with_window,
+    CoSurvey, coprocessor_survey, coprocessors, hot_code_off_sram, hot_code_on_sram, move_l1_table,
+    move_l1_table_at, msc1, msc2, put_msc1, set_cs2_half, set_cs3_sram, set_cs3_timing,
+    set_cs3_vlio, set_cs4_vlio, set_section_memory, snapshot, take_sram, take_sram_range,
+    take_sram_words, with_device_window, with_window,
 };
 
 #[cfg(test)]

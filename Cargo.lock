@@ -53,6 +53,99 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app"
+version = "0.0.0"
+dependencies = [
+ "rp-draw",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-calculator"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-calendar"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-classic"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-contacts"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-home"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-notes"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
+name = "rp-app-settings"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-inflate",
+]
+
+[[package]]
+name = "rp-app-tasks"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+ "rp-pim",
+]
+
+[[package]]
 name = "rp-audio"
 version = "0.0.0"
 dependencies = [
@@ -163,6 +256,13 @@ dependencies = [
 [[package]]
 name = "rp-cab"
 version = "0.0.0"
+
+[[package]]
+name = "rp-capture"
+version = "0.0.0"
+dependencies = [
+ "rp-draw",
+]
 
 [[package]]
 name = "rp-ce-setup"
@@ -437,6 +537,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-game-probe"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-mbx-display",
+ "rp-hal-api",
+ "rp-hal-user",
+ "rp-hal-x51v",
+]
+
+[[package]]
 name = "rp-gfx"
 version = "0.0.0"
 dependencies = [
@@ -458,6 +568,7 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-mbx3d-render",
 ]
 
 [[package]]
@@ -481,6 +592,7 @@ dependencies = [
  "rp-image",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-ring",
  "rp-vram-map",
 ]
 
@@ -491,6 +603,7 @@ dependencies = [
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-mbx-display",
+ "rp-gfx",
  "rp-hal-api",
  "rp-hal-mem",
  "rp-mbx-render",
@@ -501,6 +614,13 @@ dependencies = [
 [[package]]
 name = "rp-hal-api"
 version = "0.0.0"
+
+[[package]]
+name = "rp-hal-cabi"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-pxa27x",
+]
 
 [[package]]
 name = "rp-hal-mem"
@@ -521,6 +641,7 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-mock",
  "rp-hal-simd",
+ "rp-hal-user",
 ]
 
 [[package]]
@@ -543,6 +664,7 @@ dependencies = [
  "rp-drv-sdcard",
  "rp-hal-api",
  "rp-hal-pxa27x",
+ "rp-hal-user",
 ]
 
 [[package]]
@@ -605,16 +727,25 @@ name = "rp-kernel"
 version = "0.0.0"
 dependencies = [
  "rp-drv-pxa-uart",
+ "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
  "rp-hal-user",
  "rp-hal-x51v",
  "rp-image",
+ "rp-kernel-gamemode",
  "rp-kernel-ipc",
  "rp-kernel-mm",
  "rp-kernel-pe",
  "rp-kernel-sched",
  "rp-kernel-trace",
+]
+
+[[package]]
+name = "rp-kernel-gamemode"
+version = "0.0.0"
+dependencies = [
+ "rp-kernel-mm",
 ]
 
 [[package]]
@@ -626,6 +757,26 @@ name = "rp-kernel-mm"
 version = "0.0.0"
 dependencies = [
  "rp-lz4",
+]
+
+[[package]]
+name = "rp-kernel-os"
+version = "0.0.0"
+dependencies = [
+ "rp-crypto",
+ "rp-drv-pxa-mmc",
+ "rp-drv-sdcard",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-user",
+ "rp-hal-x51v",
+ "rp-kernel-gamemode",
+ "rp-kernel-mm",
+ "rp-kernel-pe",
+ "rp-kernel-sched",
+ "rp-lz4",
+ "rp-mode",
 ]
 
 [[package]]
@@ -648,8 +799,16 @@ version = "0.0.0"
 name = "rp-legacysync"
 version = "0.0.0"
 dependencies = [
+ "rp-app",
  "rp-cab",
+ "rp-capture",
  "rp-ce-setup",
+ "rp-draw",
+ "rp-drv-mbx-display",
+ "rp-gfx",
+ "rp-mbx-render",
+ "rp-shell",
+ "rp-today",
 ]
 
 [[package]]
@@ -807,6 +966,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-mode"
+version = "0.0.0"
+
+[[package]]
 name = "rp-mved"
 version = "0.0.0"
 dependencies = [
@@ -862,6 +1025,77 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+]
+
+[[package]]
+name = "rp-pim"
+version = "0.0.0"
+
+[[package]]
+name = "rp-port"
+version = "0.0.0"
+dependencies = [
+ "rp-audio",
+ "rp-drv-pxa-keypad",
+ "rp-fat",
+ "rp-hal-api",
+ "rp-hal-cabi",
+ "rp-touch-cal",
+]
+
+[[package]]
+name = "rp-port-hello"
+version = "0.0.0"
+dependencies = [
+ "rp-audio-x51v",
+ "rp-drv-cpld",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-keypad",
+ "rp-drv-pxa-mmc",
+ "rp-drv-pxa-ssp",
+ "rp-drv-pxa-uart",
+ "rp-drv-sdcard",
+ "rp-drv-tsc2046",
+ "rp-drv-wm8750",
+ "rp-fat",
+ "rp-hal-api",
+ "rp-hal-cabi",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+ "rp-port",
+ "rp-touch-cal",
+]
+
+[[package]]
+name = "rp-port-runner"
+version = "0.0.0"
+dependencies = [
+ "rp-audio-x51v",
+ "rp-drv-blit2d",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-mbx3d",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-keypad",
+ "rp-drv-pxa-mmc",
+ "rp-drv-pxa-pwm",
+ "rp-drv-pxa-ssp",
+ "rp-drv-pxa-uart",
+ "rp-drv-sdcard",
+ "rp-drv-tsc2046",
+ "rp-drv-wm8750",
+ "rp-fat",
+ "rp-hal-api",
+ "rp-hal-cabi",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-simd",
+ "rp-hal-x51v",
+ "rp-image",
+ "rp-mbx3d-render",
+ "rp-port",
+ "rp-touch-cal",
 ]
 
 [[package]]
@@ -926,6 +1160,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-ring"
+version = "0.0.0"
+dependencies = [
+ "rp-mbx3d-render",
+]
+
+[[package]]
 name = "rp-scene"
 version = "0.0.0"
 dependencies = [
@@ -977,9 +1218,14 @@ dependencies = [
 name = "rp-shell"
 version = "0.0.0"
 dependencies = [
+ "rp-app",
+ "rp-app-classic",
+ "rp-app-contacts",
  "rp-draw",
  "rp-gfx",
  "rp-hal-mem",
+ "rp-pim",
+ "rp-ring",
  "rp-touch-cal",
  "rp-weather",
 ]
@@ -1034,13 +1280,20 @@ dependencies = [
 name = "rp-today"
 version = "0.0.0"
 dependencies = [
+ "rp-app",
+ "rp-audio",
+ "rp-audio-x51v",
+ "rp-capture",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-cf",
+ "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
+ "rp-drv-pxa-i2s",
  "rp-drv-pxa-keypad",
  "rp-drv-pxa-mmc",
+ "rp-drv-pxa-pwm",
  "rp-drv-pxa-ssp",
  "rp-drv-pxa-uart",
  "rp-drv-pxa-udc",
@@ -1052,11 +1305,16 @@ dependencies = [
  "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
+ "rp-hal-user",
  "rp-hal-x51v",
  "rp-image",
  "rp-inflate",
+ "rp-kernel-os",
+ "rp-kernel-pe",
  "rp-mbx-render",
  "rp-mbx3d-render",
+ "rp-pim",
+ "rp-ring",
  "rp-shell",
  "rp-touch-cal",
  "rp-vram-map",
@@ -1137,6 +1395,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-wifiprobe"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-hal-api",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1199,6 +1470,16 @@ checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "rp-app",
+ "rp-app-calculator",
+ "rp-app-calendar",
+ "rp-app-classic",
+ "rp-app-contacts",
+ "rp-app-home",
+ "rp-app-notes",
+ "rp-app-settings",
+ "rp-app-tasks",
+ "rp-capture",
  "rp-crypto",
  "rp-display-cal",
  "rp-draw",
@@ -1206,14 +1487,21 @@ dependencies = [
  "rp-drv-mbx3d",
  "rp-fat",
  "rp-gfx",
+ "rp-graphics",
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
+ "rp-inflate",
+ "rp-kernel-mm",
  "rp-kernel-pe",
  "rp-kernel-trace",
+ "rp-legacysync",
  "rp-loadproto",
  "rp-looks",
+ "rp-lz4",
  "rp-mbx-render",
+ "rp-pim",
+ "rp-port",
  "rp-screen-measure",
  "rp-shell",
  "rp-today",

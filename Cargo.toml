@@ -5,6 +5,7 @@ members = [
     "hal/mock",
     "hal/pxa27x",
     "hal/x51v",
+    "hal/cabi",
     "hal/mem",
     "hal/simd",
     "hal/user",
@@ -39,6 +40,8 @@ members = [
     "kernel/lz4",
     "kernel/inflate",
     "kernel/sched",
+    "kernel/gamemode",
+    "kernel/os",
     "kernel/fat",
     "kernel/crypto",
     "kernel/ipc",
@@ -53,6 +56,7 @@ members = [
     "boot/screen-measure",
     "boot/refresh",
     "boot/cfdetect",
+    "boot/wifiprobe",
     "boot/tone",
     "boot/crash",
     "boot/hang",
@@ -86,7 +90,10 @@ members = [
     "boot/threads",
     "boot/quantum",
     "services/display-host",
+    "ports/game-probe",
+    "kernel/mode",
     "services/graphics",
+    "services/capture",
     "services/audio",
     "services/audio-s1",
     "services/audio-s2",
@@ -94,7 +101,21 @@ members = [
     "shell/core",
     "shell/today",
     "shell/weather",
+    "shell/pim",
+    "apps/api",
+    "ports/sys",
+    "ports/hello",
+    "ports/runner",
+    "apps/calendar",
+    "apps/contacts",
+    "apps/tasks",
+    "apps/notes",
+    "apps/calculator",
+    "apps/settings",
+    "apps/classic",
+    "apps/home",
     "shell/scene",
+    "drivers/ring",
     "personality/ce/cab",
     "personality/ce/setup",
     "tools/romdump",
@@ -141,6 +162,19 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.rp-weather]
 opt-level = "s"
+# The organiser's store, parser and calculator are cold code (a key, a
+# record changed): built for size, the lean rule.
+[profile.release.package.rp-pim]
+opt-level = "s"
+# Calendar and Contacts describe frames (layout, text, a few hundred
+# commands a frame), as rp-shell does, and their file readers and writers
+# (vCard, iCalendar, time zones, pictures) are cold code: built for size,
+# the lean rule. Calendar was 208 KB at opt-level 3 once it read and wrote
+# .ics files, past the 192 KB a program file may be (2026-11-23).
+[profile.release.package.rp-app-calendar]
+opt-level = "s"
+[profile.release.package.rp-app-contacts]
+opt-level = "s"
 [profile.release.package.rp-drv-sdcard]
 opt-level = "s"
 [profile.release.package.rp-drv-pxa-mmc]
@@ -155,8 +189,32 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.rp-probe]
 opt-level = "s"
+# The hand-over report runs once and prints a few lines (cold): built for
+# size, 26,712 -> 25,196 B loaded (2026-11-19, R332: 88 B over its budget
+# after the runtime's tick hook and sampler check).
+[profile.release.package.rp-handover]
+opt-level = "s"
+# The graphics service plans and books frames (which engine, which screen,
+# when, the 3D compose's rows and tiles): control code, the pixels are the
+# engines' and the renderers'. Built for size (ADR-0005 rule 8), so
+# rp-today holds the 3D core's moving lists (R414) inside its image area.
+[profile.release.package.rp-graphics]
+opt-level = "s"
+# The screen recorder (R554): a frame's list put as bytes and squeezed
+# (a few KB, ~3 KB/s while recording; nothing while not): control code,
+# built for size (ADR-0005 rule 8).
+[profile.release.package.rp-capture]
+opt-level = "s"
+# The touch calibration's fit runs when the screen is calibrated (cold); a
+# pen sample's mapping is a few multiplies at any level (ADR-0005 rule 8).
+[profile.release.package.rp-touch-cal]
+opt-level = "s"
 # Driver hosts are cold code: calls and button presses (ADR-0005 rule 8).
 [profile.release.package.rp-display-host]
+opt-level = "s"
+# Game Mode's test game (G7a): a check program, cold, embedded in the test
+# kernel, whose PE cache holds 8 pages.
+[profile.release.package.rp-game-probe]
 opt-level = "s"
 # The loader is cold code too (it waits on the PC); the generic drivers and
 # file systems it links are compiled here, in its crate, so this is what

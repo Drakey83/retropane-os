@@ -47,6 +47,7 @@
 //! IPC can move pages (ADR-0016).
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 use rp_draw::{Frame, MAX_DIRTY, Rect, Renderer as _};
@@ -59,8 +60,21 @@ use rp_mbx3d_render::{
 };
 use rp_vram_map::Pool;
 
+pub mod compose;
+mod fade;
 mod layer;
 pub mod route;
+pub use fade::{FADE_US, NoFade, alpha_at};
+
+/// The words [`Graphics::lend`] keeps the screen shown in.
+pub const SHOWN_WORDS: usize = rp_mbx_render::SCREEN_BYTES / 4;
+
+/// What [`Graphics::lend`] kept for [`Graphics::take_back`].
+#[derive(Clone, Copy, Debug)]
+pub struct Lent {
+    display: rp_drv_mbx_display::handback::Kept,
+    shown: bool,
+}
 pub use layer::{Commits, LayerState, PICTURES, Source, Window};
 
 /// Clients at once.
@@ -129,6 +143,28 @@ pub enum Fill {
         /// Bilinear filtering (smooth when scaled), or point sampling.
         linear: bool,
     },
+    /// One of the client's textures seen in perspective (R491, the
+    /// carousel's ring): `rp_mbx3d_render::Paint::Projected`.
+    Projected {
+        /// The client's handle for it.
+        tex: Handle,
+        /// Coordinates per corner (16.16).
+        uv: [(i32, i32); 4],
+        /// Colour per corner the texels are multiplied by.
+        tints: [u32; 4],
+        /// Each corner's `1/w` (`rp_mbx3d_render::projected_rhw`).
+        rhw: [u32; 4],
+    },
+}
+
+/// A picture the service can take a page's rows from
+/// ([`Service::copy_rows_into`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    /// The screen shown now.
+    Shown,
+    /// The kept screen (R191: Today's last picture), if it holds one.
+    Kept,
 }
 
 impl Fill {
@@ -193,13 +229,25 @@ struct Block {
     owner: u8,
     generation: u16,
     tex: Option<Texture>,
+    /// Bytes held when fewer than the texture declares (a picture read in
+    /// place: only its rows), else 0.
+    held: u32,
 }
 
 const NO_BLOCK: Block = Block {
     owner: 0,
     generation: 0,
     tex: None,
+    held: 0,
 };
+
+/// Words to or from a texture ([`Graphics::texture_words`]).
+pub enum Words<'a> {
+    /// Read the texture's words into these.
+    Read(&'a mut [u32]),
+    /// Write these into the texture.
+    Write(&'a [u32]),
+}
 
 /// The 3D scene: its owner, its renderer, its area of the screen.
 struct Scene {
@@ -211,6 +259,10 @@ struct Scene {
     h: u16,
     /// Its renderer's core resets already passed on to the 2D engine.
     resets: u32,
+    /// Open; closed, the renderer's room is kept for the next scene
+    /// (its renderer made again in place: R414, no 6 KiB renderer on the
+    /// stack of the frame that opens it).
+    live: bool,
 }
 
 /// Tests: run on the 2D renderer just before a copy between the screens.
@@ -390,6 +442,8 @@ const TIMED_COPY_PX: u32 = scan::SCREEN_PX / 8;
 pub struct ThreeD {
     scene: Option<Scene>,
     blocks: [Block; BLOCKS],
+    /// The 3D compose of moving lists (R414, [`compose`]).
+    compose: compose::State,
 }
 
 impl ThreeD {
@@ -399,6 +453,7 @@ impl ThreeD {
         Self {
             scene: None,
             blocks: [NO_BLOCK; BLOCKS],
+            compose: compose::State::NEW,
         }
     }
 
@@ -409,6 +464,7 @@ impl ThreeD {
         rp_hal_mem::in_place!(slot, ThreeD {
             scene: None,
             blocks: @each NO_BLOCK,
+            compose: compose::State::NEW,
         })
     }
 }
@@ -426,6 +482,8 @@ impl Default for ThreeD {
 pub struct Graphics<'a, R, M> {
     two_d: &'a mut Mbx2dRenderer<R, M>,
     three_d: Option<&'a mut ThreeD>,
+    /// The 3D compose's RAM ([`Self::lend_rows`]).
+    rows: Option<&'a mut [u32]>,
     pool: Pool,
     clients: [ClientRec; CLIENTS],
     job: Job,
@@ -452,10 +510,15 @@ pub struct Graphics<'a, R, M> {
     /// from the kept picture ([`Graphics::seed_next_frame`]); taken by that
     /// call whether it draws or not.
     seed: bool,
+    /// Counts the times the 2700G's memory was lent out and taken back
+    /// ([`Self::memory_epoch`]).
+    epoch: u32,
     starts: Starts,
     /// The page layer (ADR-0034 C4 as changed, L2).
     layer: layer::LayerRec,
     commits: Commits,
+    /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
+    fade: Option<fade::Fade>,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
     /// the model engine stall).
     #[cfg(test)]
@@ -476,6 +539,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Self {
             two_d,
             three_d,
+            rows: None,
             pool,
             clients: [ClientRec::default(); CLIENTS],
             job: Job::None,
@@ -509,6 +573,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             },
             layer: layer::LayerRec::default(),
             commits: Commits::default(),
+            fade: None,
+            epoch: 0,
             #[cfg(test)]
             before_copy: None,
         }
@@ -674,6 +740,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let window = if px > COPY_MAX_PX {
             self.starts.flips_large += 1;
             None
+        } else if self.fade_wants_flip() || self.two_d.depth_busy() {
+            // The fade's frame: the old picture stays whole under the video
+            // plane, so the new one is flipped, never copied into it. An
+            // opening in depth's frames and its landing: the planes change
+            // with the flip.
+            None
         } else if at == self.two_d.front() {
             // Drawn into the picture shown (never, as the 2D renderer draws
             // into the other): nothing to copy from, so flipped as before.
@@ -738,6 +810,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         }
         self.job = Job::None;
         self.two_d.flip();
+        self.fade_flipped(clock);
         self.starts.flips_waited += 1;
         if clock.now_us().wrapping_sub(since) > REFRESH_US {
             self.starts.flips_slipped += 1;
@@ -851,12 +924,82 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
 
     /// The open scene, if any.
     fn open(&self) -> Option<&Scene> {
-        self.three_d.as_deref()?.scene.as_ref()
+        self.three_d.as_deref()?.scene.as_ref().filter(|s| s.live)
+    }
+
+    /// The open scene's area (x, y, w, h), if one is open: the screen
+    /// recorder names it (R554), its drawing not recorded yet.
+    #[must_use]
+    pub fn scene_area(&self) -> Option<(u16, u16, u16, u16)> {
+        self.open().map(|s| (s.x, s.y, s.w, s.h))
     }
 
     /// The open scene, if any, to change.
     fn open_mut(&mut self) -> Option<&mut Scene> {
-        self.three_d.as_deref_mut()?.scene.as_mut()
+        self.three_d
+            .as_deref_mut()?
+            .scene
+            .as_mut()
+            .filter(|s| s.live)
+    }
+
+    /// The 2700G lent to a game (Game Mode, os-build.md O4c-7), with
+    /// nothing queued ([`Self::busy`] false: the caller polls first): the
+    /// display's registers kept to put back ([`Self::take_back`]), and the
+    /// screen shown copied into `shown` if it has room
+    /// ([`SHOWN_WORDS`]), so the way back shows it at once while the rest
+    /// is made again (game-mode-b.md's return, step 4: the screen never
+    /// goes dark).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn lend(&mut self, shown: Option<&mut [u32]>) -> Lent {
+        let display = rp_drv_mbx_display::handback::Kept::take(&mut self.two_d.parts().0.regs);
+        let shown = shown.is_some_and(|w| self.two_d.shown_words(w));
+        Lent { display, shown }
+    }
+
+    /// The 2700G back from a game: the screen kept stored again (before
+    /// the planes point at it), the display's registers put back where the
+    /// game changed them, and every copy this service and the renderer
+    /// kept in the chip's memory forgotten (each made again when next
+    /// needed; the clients' pictures stale until composed into again, the
+    /// wallpaper the caller's to store again). A scene left open is
+    /// closed. Returns the display registers written.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn take_back(&mut self, lent: &Lent, shown: Option<&[u32]>) -> u32 {
+        if lent.shown
+            && let Some(w) = shown
+        {
+            self.two_d.store_shown(w);
+        }
+        let n = lent.display.restore(&mut self.two_d.parts().0.regs);
+        self.two_d.memory_lost();
+        self.layer.memory_lost();
+        self.compose_lost();
+        if let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut())
+            && s.live
+        {
+            let _ = s.r.release_in_place(&mut self.pool);
+            s.live = false;
+        }
+        self.job = Job::None;
+        self.kept_owner = None;
+        self.seed = false;
+        self.fade = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        n
+    }
+
+    /// Moves on each time the 2700G's memory comes back from a game
+    /// ([`Self::take_back`]): what a client holds there (its textures,
+    /// pictures) is still its own but no longer holds what it put there.
+    /// A client keeps the value it last saw and makes its things again when
+    /// it moves (the carousel's faces read whatever the game left: the
+    /// owner's run, 2026-12-05).
+    #[must_use]
+    pub const fn memory_epoch(&self) -> u32 {
+        self.epoch
     }
 
     /// The 2D renderer (wallpaper, showing the picture: the service's own
@@ -922,12 +1065,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         };
         let b = &mut three_d.blocks[k];
         if let Some(t) = b.tex.take() {
+            let n = if b.held != 0 { b.held } else { t.bytes() };
+            b.held = 0;
             // A false here is the service's own bookkeeping gone wrong (a
             // block freed twice), never a run-time condition.
-            let freed = r3d::release(&mut self.pool, t);
+            let freed = self.pool.free(t.at, n);
             debug_assert!(freed, "texture block not in the pool");
             let owner = usize::from(b.owner);
-            self.clients[owner].used = self.clients[owner].used.saturating_sub(t.bytes());
+            self.clients[owner].used = self.clients[owner].used.saturating_sub(n);
             b.generation = b.generation.wrapping_add(1);
         }
     }
@@ -943,6 +1088,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     ) -> Result<Handle, Error> {
         self.upload_with(c, code, format, 1, |pool, mem| {
             r3d::upload(pool, mem, code, format, texels)
+        })
+    }
+
+    /// [`Self::upload_texture`] with each texel asked for by its place
+    /// (`rp_mbx3d_render::upload_from`): no array of the texels first.
+    pub fn upload_texture_from(
+        &mut self,
+        c: ClientId,
+        code: u8,
+        format: u32,
+        texel: &dyn Fn(u32, u32) -> u16,
+    ) -> Result<Handle, Error> {
+        self.upload_with(c, code, format, 1, |pool, mem| {
+            r3d::upload_from(pool, mem, code, format, texel)
         })
     }
 
@@ -1007,6 +1166,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             v_mode: 0,
             linear: false,
             levels,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         }
         .bytes();
         let three_d = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
@@ -1023,6 +1185,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let b = &mut three_d.blocks[k];
         b.owner = c.0;
         b.tex = Some(t);
+        b.held = 0;
         self.clients[usize::from(c.0)].used += t.bytes();
         Ok(Handle {
             slot: k as u16,
@@ -1057,6 +1220,227 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         Ok(())
     }
 
+    /// A picture block for client `c` read in place as a row texture (R491,
+    /// SPB-3d: a carousel face): RGB565, `rows` rows held at a stride of
+    /// `8 << code` texels, declared `2^taller` times taller than wide (the
+    /// rows past `rows` never read: clamped), bilinear. Nothing is
+    /// uploaded: [`Self::copy_rows_into`] or [`Self::halve_into`] fill it.
+    pub fn picture_texture(
+        &mut self,
+        c: ClientId,
+        code: u8,
+        taller: u8,
+        rows: u16,
+    ) -> Result<Handle, Error> {
+        let rec = self.rec(c)?;
+        let t = r3d::Texture::rows_at(0, code.min(7), taller.min(1), r3d::format::RGB565);
+        let held = (t.side() * 2 * u32::from(rows)).min(t.bytes());
+        let three_d = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
+        if rec.used.saturating_add(held) > rec.quota {
+            return Err(Error::Quota);
+        }
+        let k = three_d
+            .blocks
+            .iter()
+            .position(|b| b.tex.is_none())
+            .ok_or(Error::NoMemory)?;
+        let at = self.pool.alloc(held, 128).ok_or(Error::NoMemory)?;
+        let b = &mut three_d.blocks[k];
+        b.owner = c.0;
+        b.tex = Some(r3d::Texture { at, ..t }.with_linear(true));
+        b.held = held;
+        self.clients[usize::from(c.0)].used += held;
+        Ok(Handle {
+            slot: k as u16,
+            generation: b.generation,
+        })
+    }
+
+    /// Copies `rows` rows of `from` (whole width) from row `y0` into client
+    /// `c`'s picture `h` ([`Self::picture_texture`]) from its first row, on
+    /// the 2D engine (one copy, waited for). Refused while the 3D core is
+    /// busy, or from the kept screen when it holds nothing usable.
+    pub fn copy_rows_into(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        from: Shot,
+        y0: u16,
+        rows: u16,
+    ) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let src = match from {
+            Shot::Shown => self.two_d.front(),
+            Shot::Kept if self.two_d.kept_ok() => self.two_d.kept_at(),
+            Shot::Kept => return Err(Error::BadHandle),
+        };
+        let stride = t.side() * 2;
+        let rows = rows.min((self.held(h) / stride) as u16);
+        if self
+            .two_d
+            .copy_rows_out(t.at as usize, stride, src, y0, rows)
+        {
+            Ok(())
+        } else {
+            Err(Error::Busy)
+        }
+    }
+
+    /// Client `c`'s texture `h` ([`Self::picture_texture`], a carousel
+    /// face) read into `out` from byte `offset` on (`Words::Read`), or
+    /// written from it (`Words::Write`): the face kept on the card and
+    /// brought back (R504). Owner and bounds checked as
+    /// [`Self::write_picture`]: refused past the bytes the block holds, or
+    /// while the 3D core is busy (it may be writing the block).
+    pub fn texture_words(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: Words<'_>,
+    ) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let n = match &words {
+            Words::Read(o) => o.len(),
+            Words::Write(i) => i.len(),
+        };
+        let end = u64::from(offset) + 4 * n as u64;
+        if !offset.is_multiple_of(4) || end > u64::from(self.held(h)) {
+            return Err(Error::BadWindow);
+        }
+        let at = (t.at + offset) as usize;
+        let (_, mem) = self.two_d.parts();
+        match words {
+            Words::Read(out) => {
+                for (k, w) in out.iter_mut().enumerate() {
+                    *w = mem.load(at + 4 * k).ok_or(Error::BadWindow)?;
+                }
+            }
+            Words::Write(words) => {
+                mem.store(at, words);
+                mem.sync();
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes block `h` holds.
+    fn held(&self, h: Handle) -> u32 {
+        self.three_d
+            .as_deref()
+            .and_then(|t| t.blocks.get(usize::from(h.slot)))
+            .and_then(|b| b.tex.map(|t| if b.held != 0 { b.held } else { t.bytes() }))
+            .unwrap_or(0)
+    }
+
+    /// Client `c`'s picture `from`'s top-left `w` x `h` pixels drawn 1:1
+    /// into its picture `to` at half the size, each 2 x 2 block averaged by
+    /// the 3D core's write-out (`0x644`, runs T2 and T3: measured free on
+    /// the X51v): a carousel face's half picture (SPB-3d), no CPU work.
+    /// `w` x `h` whole 8 x 16 tiles; `to` must hold `to_row + h / 2` rows, written from its row `to_row` (a face made in bands). Runs to
+    /// the end (one render, ~15 ms for a page); refused while a scene is
+    /// open or the core is busy.
+    pub fn halve_into<C: Clock>(
+        &mut self,
+        c: ClientId,
+        from: Handle,
+        to: Handle,
+        (w, h): (u16, u16),
+        to_row: u16,
+        clock: &mut C,
+    ) -> Result<(), Error> {
+        let (src, dst) = (self.texture(c, from)?, self.texture(c, to)?);
+        let stride = dst.side() * 2;
+        if self.held(to) < stride * (u32::from(to_row) + u32::from(h / 2))
+            || u32::from(w / 2) > dst.side()
+        {
+            return Err(Error::BadHandle);
+        }
+        if self.job == Job::None {
+            self.compose_yield();
+        }
+        if self.open().is_some() || self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        if self.layer().is_some() || self.layer_due() {
+            return Err(Error::LayerAnd3d);
+        }
+        let params = if self.lists_on_die {
+            rp_vram_map::LISTS_ON_DIE
+        } else {
+            rp_vram_map::PARAMS
+        };
+        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
+            self.scene_room()?;
+        }
+        self.reopen(c, Rect::new(0, 0, w, h), params)?;
+        let u1 = (i64::from(r3d::UV_ONE) * i64::from(w) / i64::from(src.side())) as i32;
+        let v1 = (i64::from(r3d::UV_ONE) * i64::from(h) / i64::from(src.height())) as i32;
+        let draw = Draw::rect(
+            0,
+            0,
+            i32::from(w),
+            i32::from(h),
+            Paint::Texture {
+                tex: src.with_linear(false),
+                uv: [(0, 0), (u1, 0), (u1, v1), (0, v1)],
+                tint: 0xFFFF_FFFF,
+            },
+        );
+        let target = Target {
+            picture: Picture {
+                at: dst.at + stride * u32::from(to_row),
+                stride,
+                w,
+                h,
+                format: r3d::PixelFormat::Rgb565,
+            },
+            x: 0,
+            y: 0,
+        };
+        let res = {
+            let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+                return Err(Error::No3d);
+            };
+            let (e, mem) = self.two_d.parts();
+            let mut res = s.r.set(mem, 0, Some(&draw)).map_err(Error::Scene);
+            if res.is_ok() {
+                s.r.set_halve(true);
+                res = match s.r.render(&mut e.regs, mem, clock, target) {
+                    Ok(_) => {
+                        let t0 = clock.now_us();
+                        loop {
+                            match s.r.poll(&mut e.regs, mem, clock) {
+                                r3d::Poll::Done(_) | r3d::Poll::Idle => break Ok(()),
+                                r3d::Poll::Wait(at)
+                                    if clock.now_us().wrapping_sub(t0) < 200_000 =>
+                                {
+                                    let now = clock.now_us();
+                                    clock.delay_us(at.wrapping_sub(now).clamp(1, 2_000));
+                                }
+                                _ => break Err(Error::Busy),
+                            }
+                        }
+                    }
+                    Err(e) => Err(Error::Scene(e)),
+                };
+                s.r.set_halve(false);
+            }
+            let freed = s.r.release_in_place(&mut self.pool);
+            debug_assert!(freed, "the scene's regions not in the pool");
+            s.live = false;
+            res
+        };
+        self.after_3d();
+        res
+    }
+
     /// Opens the 3D scene for client `c`: the area `w` x `h` at `(x, y)`
     /// (whole 8 x 16 tiles) belongs to 3D from now on (G1, option A):
     /// whatever 2D draws there is drawn over by the scene before each
@@ -1066,10 +1450,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.three_d.is_none() {
             return Err(Error::No3d);
         }
+        // A scene's frames copy into the shown screen: no fade under it.
+        self.fade_frame(false);
+        if self.job == Job::None {
+            self.compose_yield();
+        }
         if self.open().is_some() || self.job != Job::None {
             return Err(Error::Busy);
         }
-        if self.layer().is_some() || self.commit_pending() {
+        if self.layer().is_some() || self.layer_due() {
             return Err(Error::LayerAnd3d);
         }
         let pic = Picture::screen(0);
@@ -1078,31 +1467,78 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             return Err(Error::Scene(r3d::Error::BadTarget));
         }
-        // One renderer built (it is large: two in one frame doubled the
-        // stack's depth), its lists on die or in SDRAM.
         let params = if self.lists_on_die {
             rp_vram_map::LISTS_ON_DIE
         } else {
             rp_vram_map::PARAMS
         };
-        let mut r = r3d::Renderer::new_in(&mut self.pool, w, h, params, rp_vram_map::PM_TABLE)
-            .ok_or(Error::NoMemory)?;
-        if self.lists_on_die {
+        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
+            self.scene_room()?;
+        }
+        self.reopen(c, Rect::new(x, y, w, h), params)
+    }
+
+    /// The scene's room made (once: one renderer, ~6 KiB, built on this
+    /// frame's stack and moved in), closed; every scene after reuses it
+    /// ([`Self::reopen`]). Called where the stack is shallow: at
+    /// [`Self::lend_rows`], or the first [`Self::open_scene`].
+    #[inline(never)]
+    fn scene_room(&mut self) -> Result<(), Error> {
+        let t = self.three_d.as_deref_mut().ok_or(Error::No3d)?;
+        let r = r3d::Renderer::new_in(
+            &mut self.pool,
+            8,
+            16,
+            rp_vram_map::PARAMS,
+            rp_vram_map::PM_TABLE,
+        )
+        .ok_or(Error::NoMemory)?;
+        let s = t.scene.insert(Scene {
+            owner: 0,
+            r,
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 16,
+            resets: 0,
+            live: false,
+        });
+        let freed = s.r.release_in_place(&mut self.pool);
+        debug_assert!(freed, "the scene's regions not in the pool");
+        Ok(())
+    }
+
+    /// Opens client `c`'s scene over `area` in the kept room (its renderer
+    /// made again in place), its lists in `params`. The caller has checked
+    /// that none is open and nothing is in flight.
+    fn reopen(
+        &mut self,
+        c: ClientId,
+        area: Rect,
+        params: rp_vram_map::Region,
+    ) -> Result<(), Error> {
+        let spill = self.lists_on_die;
+        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+            return Err(Error::No3d);
+        };
+        if !s.r.reset(
+            &mut self.pool,
+            (area.w, area.h),
+            params,
+            rp_vram_map::PM_TABLE,
+        ) {
+            return Err(Error::NoMemory);
+        }
+        (s.owner, s.x, s.y, s.w, s.h) = (c.0, area.x, area.y, area.w, area.h);
+        (s.resets, s.live) = (0, true);
+        if spill {
             // A frame whose lists outgrow the on die moves them to SDRAM
             // once, counted (`list_spills`).
-            r.set_spill(Some(rp_vram_map::PARAMS))
-                .map_err(Error::Scene)?;
-        }
-        if let Some(t) = self.three_d.as_deref_mut() {
-            t.scene = Some(Scene {
-                owner: c.0,
-                r,
-                x,
-                y,
-                w,
-                h,
-                resets: 0,
-            });
+            if let Err(e) = s.r.set_spill(Some(rp_vram_map::PARAMS)) {
+                let _ = s.r.release_in_place(&mut self.pool);
+                s.live = false;
+                return Err(Error::Scene(e));
+            }
         }
         Ok(())
     }
@@ -1116,9 +1552,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return Err(Error::Busy);
         }
-        if let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.take()) {
-            let freed = s.r.release(&mut self.pool);
+        if let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        {
+            let freed = s.r.release_in_place(&mut self.pool);
             debug_assert!(freed, "the scene's regions not in the pool");
+            s.live = false;
         }
         self.two_d.invalidate_all();
         Ok(())
@@ -1174,6 +1615,18 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                         uv,
                         tint,
                     },
+                    Fill::Projected {
+                        tex,
+                        uv,
+                        tints,
+                        rhw,
+                    } => Paint::Projected {
+                        // Seen in perspective: always filtered.
+                        tex: self.texture(c, tex)?.with_linear(true),
+                        uv,
+                        tints,
+                        rhw,
+                    },
                 };
                 Some(Draw {
                     corners: q.corners,
@@ -1187,7 +1640,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return Err(Error::Busy);
         }
-        let s = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+        let s = match self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        {
             Some(s) if s.owner == c.0 => s,
             _ => return Err(Error::NotYourScene),
         };
@@ -1235,6 +1692,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None || self.aside_held() {
             return Err(Error::Busy);
         }
+        // The look's fade draws its one frame under the old picture; any
+        // later frame ends it first (it would draw into that picture).
+        self.fade_frame(true);
         // No copy's time known (the service just started, or the clock
         // changed): one copy timed first, so no frame waits for one (audit
         // C94); 2D frames with no scene go by the copy too (R115 part 2).
@@ -1246,13 +1706,31 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if seed && !self.two_d.seed() {
             self.two_d.invalidate_all();
         }
+        // An app opening in depth needs the video plane: free unless the
+        // page layer, a scene or the look's fade has it (then its frames
+        // land at once).
+        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        self.two_d.allow_depth(free);
         self.two_d.draw(frame);
+        // A commit held by a drop (E6): this frame is its 2D part, its
+        // layer flipped with it (no scene: one waits for the layer).
+        let held = self.open().is_none() && self.take_held();
         if self.two_d.landed().is_some() || !self.two_d.poll() {
+            if held {
+                self.job = Job::Commit { aside: false };
+                return Ok(self.poll(clock));
+            }
             self.job = Job::TwoD;
             return Ok(self.poll_job(clock));
         }
-        // No 2D change. Nothing changed in the scene either: nothing to do.
+        if held {
+            // Nothing drawn: the layer alone, at the plane window.
+            return Ok(self.poll(clock));
+        }
+        // No 2D change. Nothing changed in the scene either: nothing to do
+        // (and nothing for a fade to show: it ends).
         if self.open().is_none_or(|s| s.r.dirty() == 0) {
+            self.fade_end();
             return Ok(Step::Idle);
         }
         // The 3D core draws only with screen 0 on screen (C71 ruling R-B).
@@ -1294,7 +1772,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Step::Idle;
         };
         let safe = self.two_d.screens()[0];
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return Step::Idle;
         };
         Self::cures(s, false);
@@ -1322,7 +1804,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         clock: &mut C,
     ) -> Step {
         let on = self.screen1_cures();
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return Step::Idle;
         };
         Self::cures(s, on);
@@ -1420,7 +1906,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     fn learn(&mut self, p: Poll) {
         match p {
             Poll::Done(st) => {
-                self.sched.record(st.done_us);
+                // Bounded both ways: the band's fast side from the last look
+                // that saw the core running (C92).
+                self.sched.record_bounds(st.running_us, st.done_us);
                 self.starts.last_render_us = Some(st.done_us);
             }
             Poll::Recovered => self.sched.reset(),
@@ -1429,23 +1917,35 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     }
 
     /// Drives the frame in flight (the staged commit: [`Self::poll`]).
+    // Control code (the crate's profile builds it for size), but generic,
+    // so compiled in the image's crate at its level: 7.6 KB at 3 in
+    // rp-today; held to size here (ADR-0005 rule 8, R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_job<C: Clock>(&mut self, clock: &mut C) -> Step {
         match self.job {
             Job::None => Step::Idle,
             Job::Compose { at } => self.compose_landed(at, clock),
-            Job::Commit { aside } => {
-                if self.commit_landed(aside) {
-                    Step::Idle
-                } else {
-                    Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
-                }
-            }
+            Job::Commit { aside } => match self.commit_landed(aside) {
+                Some(true) => Step::Idle,
+                Some(false) => Step::Recovered,
+                None => Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US)),
+            },
             Job::Flip { since } => self.flip_2d(since, clock),
             Job::TwoD => {
                 let Some(at) = self.two_d.landed() else {
-                    let _ = self.two_d.poll();
+                    let done = self.two_d.poll();
                     return if self.two_d.landed().is_some() {
                         self.poll_job(clock)
+                    } else if done {
+                        // The engine is done and nothing landed to show: a
+                        // frame captured into the renderer's layer B (an
+                        // app's opening, a zoom), or one dropped. Its job
+                        // ends here; waiting for a landing froze the
+                        // screen with the loop running (R395, the apps kit
+                        // run today-0013 on the X51v: every frame after
+                        // the opening's first refused as busy).
+                        self.job = Job::None;
+                        Step::Idle
                     } else {
                         Step::Wait(clock.now_us().wrapping_add(TWO_D_POLL_US))
                     };
@@ -1468,7 +1968,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let under = drawn[..n].iter().any(|r| !r.intersect(&area).is_empty());
                 if under
                     && !opaque
-                    && let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut())
+                    && let Some(s) = self
+                        .three_d
+                        .as_deref_mut()
+                        .and_then(|t| t.scene.as_mut().filter(|s| s.live))
                 {
                     for r in &drawn[..n] {
                         s.r.invalidate(
@@ -1607,7 +2110,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     return Step::Wait(self.when_line(from, clock));
                 }
                 let safe = self.two_d.screens()[0];
-                let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+                let Some(s) = self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                else {
                     self.job = Job::None;
                     return Step::Shown;
                 };
@@ -1639,7 +2146,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
             }
             Job::Aside { held, from, to } => {
-                let p = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+                let p = match self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                {
                     Some(s) => {
                         let (e, mem) = self.two_d.parts();
                         s.r.poll(&mut e.regs, mem, clock)
@@ -1704,7 +2215,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 }
             }
             Job::ThreeD => {
-                let (p, area) = match self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
+                let (p, area) = match self
+                    .three_d
+                    .as_deref_mut()
+                    .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+                {
                     Some(s) => {
                         let (e, mem) = self.two_d.parts();
                         (
@@ -1741,7 +2256,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// The 2D engine's stream restarts after a reset the 3D renderer made
     /// (the reset is the whole MBX's).
     fn after_3d(&mut self) {
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return;
         };
         if s.r.core_resets() != s.resets {
@@ -1755,7 +2274,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.job != Job::None {
             return false;
         }
-        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+        let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        else {
             return false;
         };
         let (e, _) = self.two_d.parts();
@@ -1780,7 +2303,7 @@ fn two_d_rects(out: &mut [Rect; MAX_DIRTY], drawn: &[Rect]) -> usize {
             n += 1;
         }
     }
-    out[..n].sort_unstable_by_key(|r| (r.y, r.x));
+    rp_draw::sort_small(&mut out[..n], |r| (r.y, r.x));
     n
 }
 
@@ -1810,7 +2333,7 @@ fn copy_rects(out: &mut [Rect; MAX_DIRTY + 1], area: Rect, held: &[Rect]) -> usi
             n += 1;
         }
     }
-    out[..n].sort_unstable_by_key(|r| (r.y, r.x));
+    rp_draw::sort_small(&mut out[..n], |r| (r.y, r.x));
     n
 }
 

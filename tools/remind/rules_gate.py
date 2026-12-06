@@ -31,6 +31,16 @@ never checked.
    nothing forced, deleted or pushed to another branch (`fork_push_verdict`).
 5. **One session**: starting another session or agent only when the
    owner's latest message asks for one.
+6. **Rule 0 reaches the build** (the owner, 2026-11-14: core apps batch 1
+   surveyed modern apps, then built a 2005 baseline and filed every modern
+   feature under "Later"): a commit touching an app's code (the registry,
+   docs/design/app-scope.md) needs that app's sheet to carry a `## Build
+   list` holding every item of the app's row in apps-and-packs.md's
+   "Modernize" column, and every row `built` (with code paths that exist),
+   `pending`, or `blocked:` naming a hardware limit, an `arch` line or an
+   owner ruling. A heading with "Later" in it is refused: what waits is a
+   blocked row with its blocker. `rules_gate.py scope --strict` (in `cargo
+   xtask ci`, so before any push) refuses `pending` as well.
 
 The files a commit holds: those staged now, those named by a `git add` in
 the same command, and with `-a` every tracked change; when they can't be
@@ -61,7 +71,10 @@ LINE = re.compile(r"Iterate:\s*(.*)", re.S)
 ATTRIBUTION = re.compile(r"co-authored-by|generated with", re.I)
 ADR_CITED = re.compile(r"ADR-0*(\d{1,4})\b")
 GIT_C = re.compile(r"(?:^|[;&|(]\s*|\s)git\s+-C\s+(\"[^\"]*\"|'[^']*'|\S+)")
-CD = re.compile(r"(?:^|[;&|(]\s*)cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+# a cd at the start, or after ; & | ( or a new line (a heredoc ends with
+# one: 2026-11-27 a cd on the line after a heredoc was missed, the folder
+# came out C:\ and the gate failed instead of judging the commit)
+CD = re.compile(r"(?:^|[;&|(\n]\s*)cd\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
 # The repository the command being judged acts in (set by `hook`).
 REPO = ROOT
 ASKS_FOR_SPAWN = re.compile(
@@ -123,9 +136,26 @@ def files_in(command):
         paths.update(git("ls-files", "--modified", "--others", "--exclude-standard", "--", *args))
         paths.update(git("diff", "--name-only", "--", *args))
         paths.update(git("diff", "--cached", "--name-only", "--", *args))
-    if re.search(r"\scommit\b[^;&|]*\s-[a-zA-Z]*a", command):
+    if commits_all(command):
         paths.update(git("diff", "--name-only"))
     return paths
+
+
+def commits_all(command):
+    """True when the command's `git commit` has `-a`/`--all` among its
+    flags. Only the words before its message count (`-m`, `-F`,
+    `--message`, `--file`): a message word such as `-rphalfmodels` read as
+    an `-a` once held every tracked change in the commit, another
+    session's code with it (2026-11-26, a docs-only commit refused)."""
+    for m in re.finditer(r"\scommit\b([^;&|]*)", command):
+        for word in m.group(1).split():
+            if word == "--all" or re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", word):
+                return True
+            if word.startswith(("--message", "--file")) or re.fullmatch(r"-[a-zA-Z]*[mF]", word):
+                break  # the message follows: its words are not flags
+            if not word.startswith("-"):
+                break  # a path or the message's start: no flags after it
+    return False
 
 
 def areas():
@@ -179,18 +209,161 @@ def commit_verdict(command, paths, rows):
                 f"ADR before code: {p} is decided by {names} (docs/adr-areas.md); read its numbered "
                 f"rules, check the change against them, and name the ADR in the message"
             )
+    if paths is not None and has_code:
+        reason = scope_verdict(paths)
+        if reason:
+            return reason
     return None
 
 
-def push_verdict(head, clean, stamp):
+# Rule 6: Rule 0 reaches the build (scope).
+STATUS_BLOCKED = re.compile(r"^blocked:\s*(hardware|arch\s*\d+|owner\s+\d{4}-\d{2}-\d{2}).{20,}", re.I)
+
+
+def norm(text):
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def table_rows(lines):
+    """A markdown table's body rows as cell lists (the header and rule skipped)."""
+    out = []
+    for line in lines:
+        t = line.strip()
+        if not t.startswith("|"):
+            if out or t:
+                if out:
+                    break
+            continue
+        cells = [c.strip() for c in t.strip("|").split("|")]
+        if all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+            continue
+        out.append(cells)
+    return out[1:] if out else []
+
+
+def read(path):
+    with open(os.path.join(REPO, path), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def scope_registry():
+    """docs/design/app-scope.md: [(app, sheet, [code prefixes])]."""
+    try:
+        text = read("docs/design/app-scope.md")
+    except OSError:
+        return []
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if l.startswith("## Registry")), None)
+    if start is None:
+        return []
+    rows = []
+    for cells in table_rows(lines[start + 1 :]):
+        if len(cells) >= 3:
+            prefixes = [p.strip(" `") for p in cells[2].split(",") if p.strip(" `")]
+            rows.append((cells[0], cells[1].strip(" `"), prefixes))
+    return rows
+
+
+def modern_items(app):
+    """The app's items in apps-and-packs.md's "Modernize" column."""
+    for line in read("docs/design/apps-and-packs.md").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) == 3 and norm(cells[0]) == norm(app):
+            return [norm(i) for i in cells[2].split(";") if i.strip()]
+    return []
+
+
+def scope_problems(app, sheet, strict):
+    """The reasons app's sheet fails rule 6 (empty when it passes)."""
+    try:
+        text = read(sheet)
+    except OSError:
+        return [f"{app}: its sheet {sheet} is missing"]
+    lines = text.splitlines()
+    bad = []
+    for l in lines:
+        if l.startswith("#") and "later" in l.lower():
+            bad.append(f"{app}: {sheet} has a \"Later\" heading ({l.strip()}); what waits is a `blocked:` row naming its blocker")
+    start = next((i for i, l in enumerate(lines) if l.strip().lower() == "## build list"), None)
+    if start is None:
+        return bad + [f"{app}: {sheet} has no `## Build list` table"]
+    rows = table_rows(lines[start + 1 :])
+    froms = set()
+    for cells in rows:
+        if len(cells) < 4:
+            bad.append(f"{app}: build list row too short: {cells}")
+            continue
+        item, source, status, code = cells[0], cells[1], cells[2], cells[3]
+        for part in source.split(";"):
+            m = re.match(r"\s*apps-and-packs:\s*(.+)", part, re.I)
+            if m:
+                froms.add(norm(m.group(1)))
+        st = status.strip().lower()
+        if st == "built":
+            paths = [c.strip(" `") for c in code.split(",") if c.strip(" `")]
+            if not paths:
+                bad.append(f"{app}: \"{item}\" is built but names no code")
+            for c in paths:
+                if not os.path.exists(os.path.join(REPO, c.split("#")[0].split(":")[0])):
+                    bad.append(f"{app}: \"{item}\" names code {c} that does not exist")
+        elif st == "pending":
+            if strict:
+                bad.append(f"{app}: \"{item}\" is still pending (build it, or block it with its named blocker)")
+        elif not STATUS_BLOCKED.match(status.strip()):
+            bad.append(
+                f"{app}: \"{item}\" has status \"{status}\"; only built, pending, or "
+                "\"blocked: hardware|arch N|owner YYYY-MM-DD <why, 20+ characters>\""
+            )
+    for want in modern_items(app):
+        if want not in froms:
+            bad.append(f"{app}: apps-and-packs.md plans \"{want}\" and the build list has no row from it")
+    return bad
+
+
+def scope_verdict(paths, strict=False):
+    """None, or the reason a commit touching paths breaks rule 6."""
+    reg = scope_registry()
+    hit = [
+        (app, sheet)
+        for app, sheet, prefixes in reg
+        if paths is None or strict or any(p.startswith(x) for p in paths for x in prefixes)
+    ]
+    bad = []
+    for app, sheet in hit:
+        bad += scope_problems(app, sheet, strict)
+    if not bad:
+        return None
+    more = f" (and {len(bad) - 3} more)" if len(bad) > 3 else ""
+    return "rule 0 reaches the build: " + "; ".join(bad[:3]) + more
+
+
+def is_backup_ref(ref):
+    """A backup branch: `backup/...` (the owner, 2026-11-17)."""
+    ref = ref.lstrip("+")
+    return ref.startswith("backup/") or ref.startswith("refs/heads/backup/")
+
+
+def push_verdict(head, clean, stamp, dests=None):
+    """`dests`: the remote refs the push writes (None: not known). A
+    backup stamp (`cargo xtask ci --backup`: every step enforced but the
+    app scope, reported only; the owner's ruling 2026-11-17, "Allow a
+    backup push") lets a push through only to `backup/...` branches."""
     if stamp is None:
         return "CI before push: `cargo xtask ci` has not passed here (no target/ci-pass.txt)"
-    s_head, s_state = stamp
+    s_head, s_state = stamp[0], stamp[1]
     if s_head != head:
         return f"CI before push: CI last passed on {s_head[:8]}, HEAD is {head[:8]}: run `cargo xtask ci` again"
     if s_state != "clean" or not clean:
         return "CI before push: CI passed with tracked changes uncommitted, or there are some now: commit, then run `cargo xtask ci`"
+    if len(stamp) > 2 and stamp[2] == "backup" and (not dests or not all(is_backup_ref(d) for d in dests)):
+        return "CI before push: this commit passed `cargo xtask ci --backup` (the app scope reported, not enforced): it goes only to `backup/...` branches, named in the push (`origin HEAD:backup/<name>`); anything else needs a full `cargo xtask ci`"
     return None
+
+
+def push_dests(words):
+    """The remote refs a push command's words name (after the remote)."""
+    specs = [w for w in words if not w.startswith("-")][1:]
+    return [s.partition(":")[2] or s for s in specs]
 
 
 FORK_URL = re.compile(r"github\.com[/:]Drakey83/retropane-qemu(\.git)?/?$", re.I)
@@ -198,11 +371,18 @@ RELEASE_BRANCH = "refs/heads/retropane"
 RELEASE_TAG = re.compile(r"^(refs/tags/)?rp-v\d+\.\d+\.\d+$")
 
 
+REDIRECT = re.compile(r"(?<!\S)\d*(?:>&\d+|>>?\s*[^\s;&|]+|<\s*[^\s;&|]+)")
+
+
 def push_words(command):
     """The words after the command's push (to its end or the next `;`,
     `&` or `|`)."""
     m = PUSH.search(command)
-    rest = re.split(r"[;&|]", command[m.end():], maxsplit=1)[0]
+    # Redirections (`2>&1`, `> log`, `<in`) are the shell's, never a push's
+    # refspec: dropped before the cut at `&`, or `2>&1` left `2>` as a
+    # destination and refused a backup push (2026-11-19).
+    rest = REDIRECT.sub(" ", command[m.end():])
+    rest = re.split(r"[;&|]", rest, maxsplit=1)[0]
     return [w.strip("'\"") for w in rest.split()]
 
 
@@ -247,7 +427,7 @@ def read_stamp():
     try:
         with open(os.path.join(REPO, "target", "ci-pass.txt"), encoding="utf-8") as fh:
             parts = fh.read().split()
-        return (parts[0], parts[1]) if len(parts) >= 2 else None
+        return tuple(parts[:3]) if len(parts) >= 2 else None
     except OSError:
         return None
 
@@ -289,7 +469,12 @@ def owner_and_spawns(transcript):
             c = (o.get("message") or {}).get("content")
             if o.get("type") == "assistant" and isinstance(c, list):
                 for x in c:
-                    if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in SPAWN_TOOLS:
+                    if (
+                        isinstance(x, dict)
+                        and x.get("type") == "tool_use"
+                        and x.get("name") in SPAWN_TOOLS
+                        and not is_card(x.get("name"), x.get("input"))
+                    ):
                         started[x.get("id")] = True
                 continue
             if o.get("type") != "user" or o.get("isMeta"):
@@ -307,15 +492,72 @@ def owner_and_spawns(transcript):
     return last, len(started)
 
 
+# A reply that turns a question down (the owner's buttons and words).
+DECLINES = re.compile(r"^\s*(no\b|not now|not yet|later|do it here|here\b|keep\b|stop\b|cancel|skip)", re.I)
+QUESTION_TOOLS = ("mcp__ccd_turn__wrap_up", "AskUserQuestion")
+
+
+def answered_question(transcript):
+    """The question the owner's latest message answers: the text of the last
+    wrap_up ask (with its buttons) or AskUserQuestion before it, or ""."""
+    asked, answered = "", ""
+    with open(transcript, encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            a = o.get("attachment") if o.get("type") == "attachment" else None
+            if isinstance(a, dict) and a.get("type") == "queued_command":
+                if (a.get("origin") or {}).get("kind") == "human":
+                    answered = asked
+                continue
+            c = (o.get("message") or {}).get("content")
+            if o.get("type") == "assistant" and isinstance(c, list):
+                for x in c:
+                    if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in QUESTION_TOOLS:
+                        asked = json.dumps(x.get("input") or {})
+                continue
+            if o.get("type") != "user" or o.get("isMeta"):
+                continue
+            texts = [c] if isinstance(c, str) else [
+                x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text"
+            ]
+            if [t for t in texts if t.strip() and not t.lstrip().startswith("<")]:
+                answered = asked
+    return answered
+
+
 def last_owner_message(transcript):
     """The owner's latest message in the session's transcript."""
     return owner_and_spawns(transcript)[0]
 
 
-def spawn_verdict(message, started=0):
+def is_card(tool, tool_input):
+    """A session proposal card: `start_session` with initiation
+    `own_initiative` starts nothing; the owner clicks it to start (his click
+    is his go). The owner, 2026-11-20: "give me that card with the option to
+    click on start when its time for a new session", and 2026-11-24, the card
+    refused by this gate: "I told you to change the rule about new
+    sessions". A card is always allowed and never counted."""
+    return (
+        tool == "mcp__ccd_session__start_session"
+        and isinstance(tool_input, dict)
+        and tool_input.get("initiation") == "own_initiative"
+        and not tool_input.get("proposal_id")
+    )
+
+
+def spawn_verdict(message, started=0, question=""):
+    """`question`: what his message answers (answered_question). The owner,
+    2026-11-17 and again 2026-11-18: "if I tell you to start a new session do
+    it" (his button "Start 7c fresh" answering "Start 7c, in a fresh
+    session?" was refused): a yes to a question that offers a session is his
+    go, whatever the button's words."""
     if message is None:
         return "one session: the owner's latest message couldn't be read"
-    if not ASKS_FOR_SPAWN.search(message):
+    said_yes_to_session = bool(question) and ASKS_FOR_SPAWN.search(question) is not None and not DECLINES.search(message)
+    if not ASKS_FOR_SPAWN.search(message) and not said_yes_to_session:
         return (
             "one session (the owner's hard rule, credits): another session or agent only when his "
             "latest message asks for one; do the work here"
@@ -359,11 +601,14 @@ def resolve(rev):
 def hook(mode):
     data = json.load(sys.stdin)
     if mode == "spawn":
+        if is_card(data.get("tool_name"), data.get("tool_input")):
+            return
         try:
             msg, started = owner_and_spawns(data.get("transcript_path") or "")
+            question = answered_question(data.get("transcript_path") or "")
         except OSError:
-            msg, started = None, 0
-        reason = spawn_verdict(msg, started)
+            msg, started, question = None, 0, ""
+        reason = spawn_verdict(msg, started, question)
         if reason:
             deny(reason)
         return
@@ -404,7 +649,7 @@ def hook(mode):
             return
         head = git("rev-parse", "HEAD")[0]
         clean = not git("status", "--porcelain", "--untracked-files=no")
-        reason = push_verdict(head, clean, read_stamp())
+        reason = push_verdict(head, clean, read_stamp(), push_dests(words))
         if reason:
             deny(reason)
 
@@ -435,6 +680,23 @@ def self_test():
         if got != allow:
             bad += 1
             print("WRONG commit:", repr(cmd[:60]), paths, "allowed" if got else "refused")
+    # `-a` only among the flags before the message (2026-11-26: the word
+    # `-rphalfmodels` in a docs commit's message was read as `-a`)
+    for cmd, want in [
+        ('git commit -q -m "x -rphalfmodels y"', False),
+        ('git commit -m "runs -a lot"', False),
+        ('git commit -q --message="-a"', False),
+        ("git commit -q -F - <<EOF", False),
+        ("git commit --amend -m x", False),
+        ('git commit -am "msg"', True),
+        ('git commit -a -m "msg"', True),
+        ("git commit --all -m msg", True),
+        ("git commit -qa -F f.txt", True),
+        ("echo; git commit -v -a", True),
+    ]:
+        if commits_all(" " + cmd) != want:
+            bad += 1
+            print("WRONG -a:", cmd)
     for cmd in ['grep -n "git commit" notes.txt', "ls", "git status"]:
         if COMMIT.search(cmd) or PUSH.search(cmd):
             bad += 1
@@ -454,7 +716,21 @@ def self_test():
         (("a" * 40, False, ("a" * 40, "clean")), False),
         (("a" * 40, True, ("a" * 40, "dirty")), False),
         (("a" * 40, True, None), False),
+        # A backup pass (the owner, 2026-11-17): backup/... branches only.
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), ["backup/x"]), True),
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), ["refs/heads/backup/x"]), True),
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), ["backup/x", "main"]), False),
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), ["fix/x"]), False),
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), []), False),
+        (("a" * 40, True, ("a" * 40, "clean", "backup"), None), False),
+        (("a" * 40, True, ("a" * 40, "clean"), ["main"]), True),
     ]
+    if push_dests(push_words("git push origin HEAD:backup/x 2>&1 | tail -4")) != ["backup/x"] or push_dests(push_words("git push origin fix/y > log.txt 2> err")) != ["fix/y"]:
+        bad += 1
+        print("WRONG push_words: a redirection read as a push destination")
+    if push_dests(["origin", "HEAD:backup/x", "-u"]) != ["backup/x"] or push_dests(["origin", "fix/y"]) != ["fix/y"]:
+        bad += 1
+        print("WRONG push_dests")
     # Which repository: the git -C folder, the cds before the git command
     # (chained, relative to the last), the hook's folder, Git Bash paths.
     dirs = [
@@ -465,6 +741,8 @@ def self_test():
         ("cd a && cd b && git commit -m x", "C:/r", "C:/r/a/b"),
         ("git push origin x && cd /c/elsewhere", "C:/r", "C:/r"),
         ("cd /c/w && git -C ../v commit -m x", "C:/r", "C:/v"),
+        ("x <<E\ny\nE\ncd a && echo; cd .. ; git commit -m x", "C:/r", "C:/r"),
+        ("python - <<E\nE\ncd /c/w\ngit push", "C:/r", "C:/w"),
         ("git push", None, ROOT),
     ]
     for cmd, cwd, want in dirs:
@@ -472,8 +750,9 @@ def self_test():
         if os.path.normcase(got) != os.path.normcase(os.path.normpath(want)):
             bad += 1
             print("WRONG folder:", cmd, "->", got)
-    for (head, clean, stamp), allow in pushes:
-        if (push_verdict(head, clean, stamp) is None) != allow:
+    for args_, allow in pushes:
+        head, clean, stamp = args_[:3]
+        if (push_verdict(*args_) is None) != allow:
             bad += 1
             print("WRONG push:", head[:4], clean, stamp)
     # The emulator fork: releases only (a fast-forward of `retropane`, a new
@@ -522,9 +801,31 @@ def self_test():
         if (spawn_verdict(msg) is None) != allow:
             bad += 1
             print("WRONG spawn:", msg)
+    offer = '{"ask": "Start 7c, in a fresh session?", "actions": [{"label": "Start 7c fresh"}]}'
+    if spawn_verdict("Start 7c fresh", 0, offer) is not None:
+        bad += 1
+        print("WRONG spawn: a yes to a session question refused")
+    if spawn_verdict("Not now", 0, offer) is None or spawn_verdict("Do it here", 0, offer) is None:
+        bad += 1
+        print("WRONG spawn: a no to a session question allowed")
+    if spawn_verdict("Build kit 92", 0, '{"ask": "Build kit 92 next?"}') is None:
+        bad += 1
+        print("WRONG spawn: a yes to a question with no session allowed")
     if spawn_verdict("start a new session", SPAWN_MAX - 1) is not None:
         bad += 1
         print("WRONG spawn: the fifth start refused")
+    card = {"initiation": "own_initiative", "title": "x", "prompt": "y"}
+    if not is_card("mcp__ccd_session__start_session", card):
+        bad += 1
+        print("WRONG spawn: a proposal card held back")
+    for tool, inp in [
+        ("mcp__ccd_session__start_session", {"initiation": "user_asked"}),
+        ("mcp__ccd_session__start_session", {"initiation": "own_initiative", "proposal_id": "t1"}),
+        ("Agent", card),
+    ]:
+        if is_card(tool, inp):
+            bad += 1
+            print("WRONG spawn: a real start taken for a card:", tool, inp)
     if spawn_verdict("start a new session", SPAWN_MAX) is None:
         bad += 1
         print("WRONG spawn: a sixth start allowed without a fresh yes")
@@ -560,9 +861,54 @@ def self_test():
         if not nums <= have or not os.path.exists(os.path.join(ROOT, prefix)):
             bad += 1
             print("WRONG areas.md row:", prefix, sorted(nums - have))
+    bad += scope_self_test()
     print("rules_gate self-test:", "ok" if not bad else f"{bad} wrong")
     return 1 if bad else 0
 
+
+def scope_self_test():
+    """Rule 6 on a made-up tree: each case a sheet's build list and the verdict."""
+    import tempfile
+
+    global REPO
+    nl = chr(10)
+    saved, bad = REPO, 0
+    plan = nl.join(["| WM5 app | Keep | Modernize |", "|---|---|---|", "| Calculator | Basic | History; unit conversion |", ""])
+    reg = nl.join(["## Registry", "", "| App | Sheet | Code |", "|---|---|---|", "| Calculator | docs/design/calc.md | apps/calc/ |", ""])
+    head = nl.join(["| Item | From | Status | Code |", "|---|---|---|---|", ""])
+    tape = "| Tape | apps-and-packs: History | built | apps/calc/src/lib.rs |"
+    full = nl.join([tape, "| Units | apps-and-packs: Unit conversion | pending | |", ""])
+    cases = [
+        ("both rows, one pending, commit", full, False, True),
+        ("both rows, one pending, strict", full, True, False),
+        ("a planned item missing", tape + nl, False, False),
+        ("built naming no file", full.replace("lib.rs", "nope.rs"), False, False),
+        ("a bare later status", full.replace("| pending |", "| later |"), False, False),
+        ("blocked without a blocker", full.replace("| pending |", "| blocked: soon |"), False, False),
+        ("blocked by a hardware limit", full.replace("| pending |", "| blocked: hardware the X51v has no radio for rates |"), True, True),
+        ("blocked by an arch line", full.replace("| pending |", "| blocked: arch 12 the network service is not decided yet |"), True, True),
+        ("a Later heading", full + nl + "## Later" + nl + nl + "x" + nl, False, False),
+    ]
+    for name, body, strict, want_ok in cases:
+        with tempfile.TemporaryDirectory() as d:
+            files = [
+                ("docs/design/apps-and-packs.md", plan),
+                ("docs/design/app-scope.md", reg),
+                ("apps/calc/src/lib.rs", "//"),
+                ("docs/design/calc.md", nl.join(["# Calc", "", "## Build list", "", head + body])),
+            ]
+            for rel, text in files:
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                with open(os.path.join(d, rel), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            REPO = d
+            verdict = scope_verdict({"apps/calc/src/lib.rs"}, strict)
+            untouched = scope_verdict({"docs/other.md"}) is None
+            if (verdict is None) != want_ok or not untouched:
+                bad += 1
+                print("WRONG scope case:", name, verdict)
+    REPO = saved
+    return bad
 
 def git_hook(mode):
     """Git's own commit-msg and pre-push hooks (tools/githooks): the same
@@ -579,7 +925,9 @@ def git_hook(mode):
     else:
         head = git("rev-parse", "HEAD")[0]
         clean = not git("status", "--porcelain", "--untracked-files=no")
-        reason = push_verdict(head, clean, read_stamp())
+        # git hands the hook "<local ref> <local sha> <remote ref> <remote sha>" lines
+        dests = [l.split()[2] for l in sys.stdin.read().splitlines() if len(l.split()) >= 4]
+        reason = push_verdict(head, clean, read_stamp(), dests)
     if reason:
         print("Refused by the owner's hard rules (tools/remind/rules_gate.py): " + reason, file=sys.stderr)
         return 1
@@ -590,6 +938,17 @@ def main():
     if "--self-test" in sys.argv:
         return self_test()
     mode = sys.argv[1] if len(sys.argv) > 1 else "bash"
+    if mode == "scope":
+        global REPO
+        REPO = repo_of(os.getcwd())
+        reg = scope_registry()
+        bad = []
+        for app, sheet, _ in reg:
+            bad += scope_problems(app, sheet, "--strict" in sys.argv)
+        for b in bad:
+            print("  " + b)
+        print(f"scope: {len(reg)} apps, {len(bad)} problems" + (" (strict)" if "--strict" in sys.argv else ""))
+        return 1 if bad else 0
     if mode in ("commit-msg", "pre-push"):
         try:
             return git_hook(mode)

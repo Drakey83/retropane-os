@@ -260,6 +260,9 @@ pub struct Msc<'b> {
     serial: &'static [u8],
     luns: usize,
     units: [Unit; MAX_LUNS],
+    /// What the host has seen of each unit since its last fresh look
+    /// (quality audit C82).
+    seen: [Seen; MAX_LUNS],
     phase: Phase,
     // The command being run.
     tag: u32,
@@ -341,6 +344,7 @@ impl<'b> Msc<'b> {
             serial,
             luns,
             units: [Unit::default(); MAX_LUNS],
+            seen: [Seen::new(); MAX_LUNS],
             phase: Phase::Command,
             tag: 0,
             lun: 0,
@@ -391,10 +395,21 @@ impl<'b> Msc<'b> {
     /// file, reminder R22). Its first poll, read or write is then served,
     /// not sent away, so the host keeps what it cached. A medium change
     /// afterwards works as ever.
-    pub fn vouch(&mut self, lun: usize) {
+    ///
+    /// `seen` is what the host had seen of it before (kept across the run,
+    /// C82): it goes on counting from there.
+    pub fn vouch(&mut self, lun: usize, seen: Seen) {
         if let Some(u) = self.units.get_mut(lun) {
             u.vouched = true;
+            self.seen[lun] = seen;
         }
+    }
+
+    /// What the host has seen of unit `lun` since its last fresh look: the
+    /// sectors it read or wrote, which it may have cached (C82).
+    #[must_use]
+    pub fn seen(&self, lun: usize) -> Seen {
+        self.seen.get(lun).copied().unwrap_or(Seen::all())
     }
 
     /// The device changed unit `lun`'s medium (a file written on the card,
@@ -426,6 +441,10 @@ impl<'b> Msc<'b> {
 
     fn change_now(&mut self, lun: usize) {
         self.ahead = None;
+        if let Some(s) = self.seen.get_mut(lun) {
+            // The host drops its view: what it saw goes with it.
+            *s = Seen::new();
+        }
         if let Some(u) = self.units.get_mut(lun) {
             u.change_due = false;
             u.ejected = false;
@@ -467,6 +486,16 @@ impl<'b> Msc<'b> {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.phase != Phase::Command
+    }
+
+    /// Whether the command has data or a status for the host: the device
+    /// sends next (what the host does with it is the host's pace).
+    #[must_use]
+    pub fn sending(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::SendResp | Phase::ReadBlocks | Phase::Status
+        )
     }
 
     /// Whether the host wrote to any unit within [`HOST_WRITE_GRACE_MS`] of
@@ -614,6 +643,7 @@ impl<'b> Msc<'b> {
             u.vouched = true;
             if present && op != 0x25 {
                 // A view from before this function started: away first.
+                self.seen[self.lun] = Seen::new();
                 u.away = Some(None);
                 u.away_seen = 0;
                 u.shown = false;
@@ -787,6 +817,8 @@ impl<'b> Msc<'b> {
             return;
         }
         self.stats.max_blocks = self.stats.max_blocks.max(count);
+        // Read or written, the host may cache it (C82).
+        self.seen[self.lun].add(lba, count);
         self.lba = lba;
         self.blocks_left = count;
         self.recv_left = count as usize * BLOCK;
@@ -1311,6 +1343,9 @@ impl<'b> Msc<'b> {
         }
     }
 }
+
+pub mod seen;
+pub use seen::Seen;
 
 #[cfg(test)]
 mod tests;

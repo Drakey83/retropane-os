@@ -51,6 +51,11 @@ pub const WMHOP_ONLY: bool = option_env!("RP_PROBE_WMHOP").is_some();
 /// size and whether streaming through it keeps a hot set in the main one
 /// (`suite::mini_cache`).
 pub const MINI_ONLY: bool = option_env!("RP_PROBE_MINI").is_some();
+/// `RP_PROBE_HW` (ADR-0040 step 7g7, the owner 2026-11-18: "we need to
+/// probe the hardware"; "Test for an FPU too"): the coprocessor survey (an
+/// FPU, any coprocessor past iWMMXt's) and a read-only scan of the 2700G's
+/// register space, every word read twice, in place of the benchmarks.
+pub const HW_ONLY: bool = option_env!("RP_PROBE_HW").is_some();
 
 /// Which build produced a photo: set by `cargo xtask sdkit` (`RP_BUILD_ID`).
 pub const BUILD: &str = match option_env!("RP_BUILD_ID") {
@@ -253,6 +258,13 @@ mod image {
             }
             let _ = writeln!(log, "panel: {panel_name}");
 
+            // The survey before the SD card is taken: the card log stays
+            // on it, every line written through (run 1, 2026-11-18: the
+            // log moved to the CF card when the SD was taken and lost the
+            // lines before the hang).
+            if super::HW_ONLY {
+                hw(&mut log);
+            }
             let _ = writeln!(log, "SD...");
             let mut card = None;
             if let (Some(c), Some(mmc), Some(dma)) = (
@@ -264,7 +276,7 @@ mod image {
                 rt::delay_us(10_000);
                 // DMA-capable, but off: every row is first measured through
                 // the FIFO (the baseline), then the bulk rows again by DMA.
-                let mut host = PxaMmc::with_dma(mmc, dma);
+                let mut host = PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ);
                 host.set_dma(false, false);
                 match SdCard::init(host) {
                     Ok(mut k) => {
@@ -891,6 +903,147 @@ mod image {
                 "tlblock_16_sram_dtlb",
             ],
         );
+    }
+
+    /// [`super::HW_ONLY`]: the coprocessors, then the 2700G's registers.
+    /// The scan reads `0x0FFE0000`-`0x0FFEFFFF` (the chip's register
+    /// space: display `+0x2000`, video decoder `+0x3000`, MBX core
+    /// `+0x4000`, the rest unknown) a word at a time, twice, and logs each
+    /// 256-byte row holding anything but the space's most common word: its
+    /// count, the first eight words that differ, and the words that changed
+    /// between the two reads (live registers). A block is named in the log
+    /// before it is read, so a read that never answers (a VLIO cycle with
+    /// no ready) leaves its block as the last line.
+    fn hw(log: &mut impl Write) {
+        macro_rules! say {
+            ($($a:tt)*) => {{
+                let _ = writeln!(log, $($a)*);
+                rp_hal_x51v::cardsink::flush();
+            }};
+        }
+        say!("hw: the coprocessor survey (CP0-CP13, then the FPU's FPSID)...");
+        let was = rt::irqs_enabled_now();
+        rt::irq_disable();
+        let s = diag::coprocessor_survey();
+        if was {
+            rt::irq_enable();
+        }
+        say!(
+            "hw: CPAR {:08x}, all asked {:08x}; MRC answered by {:014b} (CP13..CP0)",
+            s.cpar_was,
+            s.cpar_settable,
+            s.answered
+        );
+        for n in 0..14 {
+            if s.answered & 1 << n != 0 {
+                say!("hw: CP{n} c0 {:08x}", s.c0[n]);
+            }
+        }
+        match s.fpsid {
+            Some(v) => {
+                say!("hw: FPU: FPSID {v:08x}");
+            }
+            None => {
+                say!("hw: FPU: none (FPSID read trapped)");
+            }
+        }
+        // CP7: every CRn x CRm that answers, a line a CRn (traps as '-')
+        for n in 0..16 {
+            let _ = write!(log, "hw: CP7 c{n}:");
+            for m in 0..16 {
+                match s.cp7[16 * n + m] {
+                    Some(v) => {
+                        let _ = write!(log, " {v:x}");
+                    }
+                    None => {
+                        let _ = write!(log, " -");
+                    }
+                }
+            }
+            say!("");
+        }
+        const BASE: usize = 0x0FFE_0000;
+        const WORDS: usize = 0x1_0000 / 4;
+        let rd =
+            |a: usize| -> u32 { rt::try_read(rp_hal_pxa27x::devmap::va(a)).unwrap_or(0xDEAD_DEAD) };
+        // This run (the owner, 2026-11-18: crashes): CP7 and the PXA270's
+        // buses only; the 2700G passes (A hung the bus in SRAM mode, run
+        // probe-0077) wait.
+        // Pass C: the PXA270's own buses (the owner, 2026-11-18: "are we
+        // probing the CPU for additional processors"): the first word of
+        // every 4 KiB page from 0x40000000 to 0x5FFFFFFF read through
+        // try_read (an abort, an unmapped or undecoded page, reads as
+        // none); runs of pages that answer non-zero are logged, to set
+        // against Intel's documented map (memory-map.md). Peripheral
+        // pages' first words have no read side effects that matter here
+        // (a FIFO's first word at worst gives up one entry).
+        // The whole bus space 0x40000000-0x5FFFFFFF a MiB at a time (from
+        // RP_PROBE_FROM, hex, to resume past a stop): its 256 pages counted
+        // by what their first word does (non-zero / zero / a precise
+        // abort) and its first non-zero word; the MiB named first. MiBs our
+        // page table leaves unmapped are mapped as device memory for the
+        // scan (diag::with_device_window), so an abort is the hardware's,
+        // not the MMU's. The USB host's MiB past its first page raised an
+        // imprecise abort (probe-0078): only its first page is read.
+        let from = match option_env!("RP_PROBE_FROM") {
+            Some(h) => usize::from_str_radix(h.trim_start_matches("0x"), 16).unwrap_or(0x4000_0000),
+            None => 0x4000_0000,
+        };
+        // The counting range (probe-0079: 0x41A00000-0x43FFFFFF, every
+        // page non-zero, the first word climbing MiB by MiB): its words
+        // against the OS timer's counter (OSCR0, 0x40A00010), back to back.
+        for k in 0..6 {
+            let a = rt::try_read(rp_hal_pxa27x::devmap::va(0x41A0_0000)).unwrap_or(0);
+            let o = rt::try_read(rp_hal_pxa27x::devmap::va(0x40A0_0010)).unwrap_or(0);
+            let b = rt::try_read(rp_hal_pxa27x::devmap::va(0x41A0_0004)).unwrap_or(0);
+            let c = rt::try_read(rp_hal_pxa27x::devmap::va(0x4300_0000)).unwrap_or(0);
+            say!(
+                "hw: count {k}: 41a00000 {a:08x}, OSCR0 {o:08x}, 41a00004 {b:08x}, 43000000 {c:08x}"
+            );
+        }
+        say!(
+            "hw: pass C from {from:08x} to 5fffffff, a line a MiB (non-zero / zero / abort pages)"
+        );
+        // The internal memory's clock on first (CKEN 20, as take_sram
+        // does): 0x58000000 (its controller) aborted with it off.
+        let sram_clock = diag::take_sram().is_some();
+        say!("hw: the internal memory's clock on: {sram_clock}");
+        let mut scan = || {
+            let mut mib = from & !0xF_FFFF;
+            while mib < 0x6000_0000 {
+                say!("hw: C {mib:08x}...");
+                let (mut nz, mut z, mut ab, mut first) = (0, 0, 0, 0u32);
+                let end = if mib == 0x4C00_0000 {
+                    mib + 0x1000
+                } else {
+                    mib + 0x10_0000
+                };
+                for page in (mib..end).step_by(0x1000) {
+                    match rt::try_read(rp_hal_pxa27x::devmap::va(page)) {
+                        Some(0) => z += 1,
+                        Some(v) => {
+                            if nz == 0 {
+                                first = v;
+                            }
+                            nz += 1;
+                        }
+                        None => ab += 1,
+                    }
+                }
+                say!("hw: C {mib:08x} {nz} / {z} / {ab}, first non-zero {first:08x}");
+                rt::check_in();
+                mib += 0x10_0000;
+            }
+        };
+        let mapped = diag::with_device_window(
+            0x4C10_0000,
+            ((0x6000_0000u32 - 0x4C10_0000) >> 20),
+            &mut scan,
+        );
+        if !mapped {
+            say!("hw: the device window was refused (not the bring-up map)");
+        }
+        say!("hw: pass C done");
     }
 
     /// [`super::MINI_ONLY`]: the first MiB of the RAM pool as the window,

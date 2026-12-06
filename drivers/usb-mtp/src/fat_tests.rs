@@ -433,3 +433,133 @@ fn a_send_spans_devices_rebuilt_over_the_same_state() {
         assert_eq!(back, data, "{what}");
     });
 }
+
+/// C87: a name Explorer sets is kept on the SD card (`RPNAME.TXT`, UTF-8,
+/// its line end Notepad's), read back at the next start, replaced whole by
+/// the next rename, and the card stays clean.
+#[test]
+fn the_pcs_name_for_the_device_is_kept_on_the_card() {
+    on_each(|fsys, sectors, cluster, fs| {
+        fat_pc!(pc, fsys, sectors, cluster);
+        pc.open();
+        let rename = |pc: &mut Pc<'_, FatDevice<'_, TwoCards>>, name: &str| {
+            let mut b = vec![0u8; 128];
+            let mut w = Writer::new(&mut b);
+            w.text(&Text::from_text(name).unwrap());
+            let n = w.len();
+            let a = pc.op(
+                op::SET_DEVICE_PROP_VALUE,
+                &[u32::from(dprop::FRIENDLY_NAME)],
+                Some(&b[..n]),
+            );
+            assert_eq!(a.rc, rc::OK, "{fs}");
+        };
+        let on_card = |pc: &mut Pc<'_, FatDevice<'_, TwoCards>>| {
+            let img = &mut pc.dev.cards_mut().imgs[0];
+            let base = img.base;
+            let mut v = AnyVolume::mount(Disk(img), base).unwrap();
+            let mut got = Vec::new();
+            v.read_range(
+                crate::data::NAME_FILE,
+                0,
+                4096,
+                &mut vec![0u8; 8192],
+                &mut |p| got.extend_from_slice(p),
+            )
+            .unwrap();
+            got
+        };
+        rename(&mut pc, "Reid's Zoë Axim");
+        assert_eq!(on_card(&mut pc), "Reid's Zoë Axim\r\n".as_bytes(), "{fs}");
+        // The next start: the default name, then the card's.
+        pc.dev.cards_mut().name = Text::from_text("Axim X51v").unwrap();
+        assert!(pc.dev.load_name(), "{fs}");
+        assert_eq!(format!("{:?}", pc.dev.cards_mut().name), "Reid's Zoë Axim");
+        rename(&mut pc, "Ax");
+        assert_eq!(on_card(&mut pc), b"Ax\r\n", "{fs}");
+        clean(&mut pc.dev.cards_mut().imgs[0]);
+    });
+}
+
+#[test]
+fn a_name_file_is_read_as_its_first_line() {
+    use crate::data::{NAME_FILE_MAX, name_file, name_from_file};
+    let name = |b: &[u8]| name_from_file(b).map(|t| format!("{t:?}"));
+    assert_eq!(
+        name(b"\xEF\xBB\xBF  Kitchen Axim \r\nnotes"),
+        Some("Kitchen Axim".into())
+    );
+    assert_eq!(name(b"Axim"), Some("Axim".into()));
+    assert_eq!(name(b"   \r\nAxim"), None, "a blank first line is no name");
+    assert_eq!(name(b"\xFF\xFEA"), None, "not UTF-8 (UTF-16 from Notepad)");
+    assert_eq!(name(b""), None);
+    // The longest name MTP carries, every unit 3 bytes in UTF-8, fits.
+    let long: String = "\u{20AC}".repeat(crate::data::STR_MAX - 1);
+    let t = Text::from_text(&long).unwrap();
+    let mut out = [0u8; NAME_FILE_MAX];
+    let n = name_file(&t, &mut out);
+    assert_eq!(n, long.len() + 2);
+    assert_eq!(name(&out[..n]), Some(long));
+}
+
+/// C86: a copy in and out moves its whole packets by the UDC's DMA, the
+/// short tail by the CPU, and the card and the PC see the same bytes as by
+/// packets alone, at every size around a packet and a transfer's edge.
+#[test]
+fn copies_move_by_dma_and_match_the_packets_alone() {
+    for size in [100usize, 511, 512, 575, 576, 4_000, 16_372, 16_373, 40_017] {
+        for dma in [true, false] {
+            fat_pc!(pc, Fs::Fat32, 131_072, 512);
+            pc.pipe.no_dma = !dma;
+            pc.open();
+            let body: Vec<u8> = (0..size as u32).map(|i| (i * 31 / 7) as u8).collect();
+            let b = pc.op(
+                op::SEND_OBJECT_INFO,
+                &[store_id(0, true), u32::MAX],
+                Some(&object_info("dma.bin", size as u32, fmt::UNDEFINED)),
+            );
+            assert_eq!(b.rc, rc::OK, "{size}");
+            let h = b.params[2];
+            assert_eq!(
+                pc.op(op::SEND_OBJECT, &[], Some(&body)).rc,
+                rc::OK,
+                "{size} {dma}"
+            );
+            assert_eq!(pc.op(op::GET_OBJECT, &[h], None).data, body, "{size} {dma}");
+            // By packets alone nothing went by DMA; with it, an object of
+            // at least the least a transfer takes did.
+            let by_dma = pc.pipe.dma_transfers > 0;
+            if !dma {
+                assert!(!by_dma, "{size}");
+            } else if size + HEADER >= DMA_MIN {
+                assert!(by_dma, "{size}");
+            }
+            // R463: an object over half the staging buffer reaches the
+            // card in pieces written while the next piece arrives.
+            let overlapped = pc.mtp.stats().overlapped;
+            if dma && size > 16 * 1024 {
+                assert!(overlapped > 0, "{size}");
+            } else if !dma {
+                assert_eq!(overlapped, 0, "{size}");
+            }
+            // A pipe that refuses is counted (R463: how the X51v showed a
+            // channel left armed), one that takes every start never is.
+            // R463: an object past the staging buffer is read ahead while
+            // its last piece goes by DMA (the read-back above checks the
+            // bytes); none without DMA.
+            let ahead = pc.mtp.stats().ahead;
+            if dma && size > 32 * 1024 {
+                assert!(ahead > 0, "{size}");
+            } else if !dma {
+                assert_eq!(ahead, 0, "{size}");
+            }
+            let refused = pc.mtp.stats().refused;
+            if dma {
+                assert_eq!(refused, 0, "{size}");
+            } else if size + HEADER >= DMA_MIN {
+                assert!(refused > 0, "{size}");
+            }
+            clean(&mut pc.dev.cards_mut().imgs[0]);
+        }
+    }
+}

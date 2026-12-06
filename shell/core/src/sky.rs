@@ -383,17 +383,18 @@ impl Shell {
     pub fn sky_live(&self) -> bool {
         LIVING_SKY
             && self.wset.living_sky
+            && self.sky_allowed()
             && self.screen == Screen::Today
             && !self.bare
             && self.align.is_none()
-            && (self.fetched_at.is_some() || self.sky_forced || self.sky_test > 0)
+            && (self.kept_for.is_some() || self.sky_forced || self.sky_test > 0)
     }
 
     /// The test image's "Sky test" (the owner, 2026-11-01: "I would
     /// appreciate a way to test it"): each tap the next weather drawn over
     /// the real forecast's sky, then the forecast's again; its name in a
     /// notice.
-    pub(crate) fn next_sky_test(&mut self) {
+    pub fn next_sky_test(&mut self) {
         self.sky_test = (self.sky_test + 1) % SKY_TESTS.len() as u8;
         self.show_notice(SKY_TESTS[usize::from(self.sky_test)].0);
         self.dirty(AREA);
@@ -496,7 +497,7 @@ impl Shell {
             "the bare screen"
         } else if self.align.is_some() {
             "aligning the screen"
-        } else if !(self.fetched_at.is_some() || self.sky_forced || self.sky_test > 0) {
+        } else if !(self.kept_for.is_some() || self.sky_forced || self.sky_test > 0) {
             "no forecast yet"
         } else {
             ""
@@ -632,7 +633,7 @@ impl Shell {
                     .rem_euclid(aw);
             }
             let xs = &mut xs[..per as usize];
-            xs.sort_unstable();
+            rp_draw::sort_small(xs, |&v| v);
             let n = run(&mut buf, xs, what);
             f.text(
                 FALL.x,

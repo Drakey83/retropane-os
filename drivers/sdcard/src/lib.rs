@@ -12,6 +12,11 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+// ADR-0005 rule 8 (cold code built for size) where this crate's generics
+// land: an instance is compiled at the opt-level of the crate that uses
+// it (rp-today's 3), not this crate's `s`, so each generic function says
+// so itself (R208: 25 KB of card code at opt-level 3 in rp-today).
+#![feature(optimize_attribute)]
 
 use rp_hal_api::{BlockDevice, BlockError};
 
@@ -113,6 +118,42 @@ pub trait SdHost {
         let _ = (cmd, buf);
         Err(HostError::Data)
     }
+    /// Sends a single-block write command (CMD24) and the block, and
+    /// returns once the block is with the card: its programming is not
+    /// waited for. No other command may reach the card until
+    /// [`programmed`](Self::programmed) says so or
+    /// [`wait_programmed`](Self::wait_programmed) returns (the card log's
+    /// way, quality audit C59; R431: a game's save must not hold a frame
+    /// for the card's programming). A host that cannot tell waits here.
+    fn send_block(&mut self, cmd: Command, buf: &[u8; BLOCK]) -> Result<u32, HostError> {
+        self.write_block(cmd, buf)
+    }
+
+    /// Whether the card has finished programming the block
+    /// [`send_block`](Self::send_block) sent, by the host's own account
+    /// (no command is sent).
+    fn programmed(&mut self) -> bool {
+        true
+    }
+
+    /// Waits for the block [`send_block`](Self::send_block) sent to be
+    /// programmed, by the host's own account.
+    fn wait_programmed(&mut self) -> Result<(), HostError> {
+        Ok(())
+    }
+    /// Sends a command that reads a short data block (1-512 bytes: the SD
+    /// status's 64 with ACMD13) into `buf`; a host that can't, `Data`.
+    fn read_short(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, HostError> {
+        let _ = (cmd, buf);
+        Err(HostError::Data)
+    }
+    /// A free-running counter and its rate: `(ticks, ticks per second)`,
+    /// wrapping at `u32`. The power-up wait (ACMD41) is timed by it; a host
+    /// without one (`None`) is given counted rounds instead (quality audit
+    /// C76).
+    fn clock(&mut self) -> Option<(u32, u32)> {
+        None
+    }
     /// Whether [`write_blocks`](Self::write_blocks) works.
     fn can_write_multiple(&self) -> bool {
         false
@@ -208,14 +249,41 @@ const READ_RETRIES: u32 = 2;
 /// CMD13 polls while a write is being programmed (each is a card command,
 /// about a millisecond; the specification allows 250 ms per block).
 const READY_TRIES: u32 = 200_000;
-/// ACMD41 rounds before a card that stays busy is given up: the SD
-/// specification allows a card 1 s to finish powering up, and a round (CMD55
-/// and ACMD41 at 400 kHz) takes ~0.6 ms, so 1,000 rounds (~0.6 s) gave up
-/// early: a 512 MB card on the X51v answered busy to all of them
-/// (2026-10-24, "init timeout"). 4,000 (~2.4 s) covers the 1 s with margin
-/// for old, slow cards. (Counted, not timed: the host has no clock; quality
-/// audit C76.)
+/// How long a card may stay busy powering up (ACMD41) before it is given
+/// up, by the host's [`SdHost::clock`]. The SD specification allows 1 s,
+/// Linux waits about that (100 polls 10 ms apart); a 512 MB card on the
+/// X51v was still busy at ~0.6 s (2026-10-24) and ready within ~2.4 s, so
+/// the wait is that with margin. It costs only a card that answers and never
+/// finishes (a missing card fails at CMD55 first), and each card's real time
+/// is kept ([`SdCard::power_up_us`]) to fit it by measurement (quality audit
+/// C76).
+const ACMD41_WAIT_MS: u32 = 2500;
+/// The wait without a clock, in rounds: a round (CMD55 and ACMD41 at
+/// 400 kHz) takes ~0.6 ms on the X51v, so 4,000 is ~2.4 s there, but a
+/// faster bus or host shortens it unseen.
 const ACMD41_TRIES: u32 = 4000;
+
+/// The allocation unit a card reports in its SD status (ACMD13, 64 bytes:
+/// `AU_SIZE`, bits 431:428, the high half of byte 10), in bytes; `None`
+/// when the card leaves it undefined (0). SD Physical Layer Simplified
+/// Specification, the SD status table: 16 KiB doubling to 4 MiB (1-9), then
+/// 8, 12, 16, 24, 32, 64 MiB (A-F; the larger ones SDXC's). The formatter
+/// aligns to it (quality audit C84): the card's own erase unit, where a
+/// rule by capacity can only guess.
+#[must_use]
+pub const fn au_bytes(status: &[u8; 64]) -> Option<u32> {
+    const MIB: u32 = 1 << 20;
+    match status[10] >> 4 {
+        0 => None,
+        n @ 1..=9 => Some((16 << 10) << (n - 1)),
+        0xA => Some(8 * MIB),
+        0xB => Some(12 * MIB),
+        0xC => Some(16 * MIB),
+        0xD => Some(24 * MIB),
+        0xE => Some(32 * MIB),
+        _ => Some(64 * MIB),
+    }
+}
 
 /// Clock during identification.
 pub const INIT_HZ: u32 = 400_000;
@@ -247,6 +315,10 @@ pub struct SdCard<H> {
     wide: bool,
     /// Capacity in 512-byte blocks, from the CSD register.
     blocks: u32,
+    /// Clock ticks the card took to power up (first ACMD41 to not busy),
+    /// and the clock's rate; `(0, 0)` without a clock or for an adopted
+    /// card.
+    power_up: (u32, u32),
     /// The last failure behind a [`BlockDevice`] error (which carries none).
     last_error: Option<Error>,
     /// Read commands issued (a multiple-block read counts once): each costs
@@ -273,21 +345,24 @@ pub struct SdCard<H> {
 
 impl<H: SdHost> SdCard<H> {
     /// Identifies and selects the card.
+    #[optimize(size)]
     pub fn init(host: H) -> Result<Self, Error> {
         Self::try_init(host).map_err(|(e, _)| e)
     }
 
     /// Like [`SdCard::init`], but a failure gives the host back, so a card
     /// inserted later can be initialised on it (hot swap).
+    #[optimize(size)]
     pub fn try_init(mut host: H) -> Result<Self, (Error, H)> {
         match Self::identify(&mut host) {
-            Ok((rca, high_capacity, wide, blocks)) => Ok(Self {
+            Ok((rca, high_capacity, wide, blocks, power_up)) => Ok(Self {
                 host,
                 rca,
                 pre_erase: true,
                 high_capacity,
                 wide,
                 blocks,
+                power_up,
                 last_error: None,
                 reads: 0,
                 read_retries: 0,
@@ -309,6 +384,7 @@ impl<H: SdHost> SdCard<H> {
     /// cardlog`), as [`SdCard::identity`] described it: no command is sent,
     /// so the card stays as it was (transfer state, its bus width and
     /// clock), and the host is told of the 4-bit bus.
+    #[optimize(size)]
     pub fn adopt(mut host: H, id: Identity) -> Self {
         if id.wide {
             host.set_wide_bus();
@@ -320,6 +396,7 @@ impl<H: SdHost> SdCard<H> {
             high_capacity: id.high_capacity,
             wide: id.wide,
             blocks: id.blocks,
+            power_up: (0, 0),
             last_error: None,
             reads: 0,
             read_retries: 0,
@@ -336,6 +413,7 @@ impl<H: SdHost> SdCard<H> {
 
     /// What [`SdCard::adopt`] needs to take this card over.
     #[must_use]
+    #[optimize(size)]
     pub fn identity(&self) -> Identity {
         Identity {
             rca: self.rca,
@@ -345,7 +423,9 @@ impl<H: SdHost> SdCard<H> {
         }
     }
 
-    fn identify(host: &mut H) -> Result<(u16, bool, bool, u32), Error> {
+    #[optimize(size)]
+    #[allow(clippy::type_complexity)]
+    fn identify(host: &mut H) -> Result<(u16, bool, bool, u32, (u32, u32)), Error> {
         host.set_clock(INIT_HZ);
         host.command(Command {
             init_clocks: true,
@@ -361,17 +441,33 @@ impl<H: SdHost> SdCard<H> {
         };
 
         let hcs = if v2 { OCR_CCS } else { 0 };
-        let mut ocr = 0;
-        for _ in 0..ACMD41_TRIES {
+        // Timed from the first ACMD41 when the host has a clock; asked
+        // once more at or past the deadline, so a card ready exactly then
+        // is kept.
+        let start = host.clock();
+        // In ticks, u32 only (a 64-bit division would cost an image that
+        // never prints the time its runtime routine).
+        let limit = start.map_or(0, |(_, hz)| (hz / 1000).saturating_mul(ACMD41_WAIT_MS));
+        let mut rounds = 0u32;
+        let ocr = loop {
             host.command(Command::new(55, 0, Response::R1))?;
-            ocr = host.command(Command::new(41, hcs | OCR_VOLTAGES, Response::R3))?[0];
+            let ocr = host.command(Command::new(41, hcs | OCR_VOLTAGES, Response::R3))?[0];
             if ocr & OCR_BUSY != 0 {
-                break;
+                break ocr;
             }
-        }
-        if ocr & OCR_BUSY == 0 {
-            return Err(Error::InitTimeout);
-        }
+            rounds += 1;
+            let over = match (start, host.clock()) {
+                (Some((t0, _)), Some((t, _))) => t.wrapping_sub(t0) >= limit,
+                _ => rounds >= ACMD41_TRIES,
+            };
+            if over {
+                return Err(Error::InitTimeout);
+            }
+        };
+        let power_up = match (start, host.clock()) {
+            (Some((t0, hz)), Some((t, _))) => (t.wrapping_sub(t0), hz),
+            _ => (0, 0),
+        };
         let high_capacity = v2 && ocr & OCR_CCS != 0;
 
         host.command(Command::new(2, 0, Response::R2))?; // CID
@@ -391,53 +487,93 @@ impl<H: SdHost> SdCard<H> {
             host.set_wide_bus();
         }
         host.set_clock(TRANSFER_HZ);
-        Ok((rca, high_capacity, wide, blocks))
+        Ok((rca, high_capacity, wide, blocks, power_up))
     }
 
     /// Capacity in 512-byte blocks (0 if the CSD was unreadable).
     #[must_use]
+    #[optimize(size)]
     pub fn blocks(&self) -> u32 {
         self.blocks
     }
 
+    /// The card's allocation unit in bytes, read from its SD status
+    /// (ACMD13; see [`au_bytes`]); `Ok(None)` when the card leaves it
+    /// undefined.
+    ///
+    /// # Errors
+    /// The host's or the card's, as for any command.
+    #[optimize(size)]
+    pub fn allocation_unit(&mut self) -> Result<Option<u32>, Error> {
+        let mut status = [0u8; 64];
+        let rca = u32::from(self.rca) << 16;
+        check(self.host.command(Command::new(55, rca, Response::R1))?[0])?;
+        check(
+            self.host
+                .read_short(Command::new(13, 0, Response::R1), &mut status)?,
+        )?;
+        Ok(au_bytes(&status))
+    }
+
+    /// Microseconds the card took to power up (its first ACMD41 to its
+    /// last busy answer), by the host's clock; 0 without one, or for an
+    /// adopted card. Run logs print it, so the wait ([`ACMD41_WAIT_MS`]) can
+    /// be fitted to real cards.
+    #[must_use]
+    #[optimize(size)]
+    pub fn power_up_us(&self) -> u32 {
+        let (ticks, hz) = self.power_up;
+        if hz == 0 {
+            return 0;
+        }
+        (u64::from(ticks) * 1_000_000 / u64::from(hz)) as u32
+    }
+
     /// The card error behind the last [`BlockDevice`] failure, if any.
     #[must_use]
+    #[optimize(size)]
     pub fn last_error(&self) -> Option<Error> {
         self.last_error
     }
 
     /// Read commands issued so far (a multiple-block read counts once).
     #[must_use]
+    #[optimize(size)]
     pub fn reads(&self) -> u32 {
         self.reads
     }
 
     /// Reads that needed a retry and then succeeded.
     #[must_use]
+    #[optimize(size)]
     pub fn read_retries(&self) -> u32 {
         self.read_retries
     }
 
     /// Whether the 4-bit data bus is in use.
     #[must_use]
+    #[optimize(size)]
     pub fn is_wide(&self) -> bool {
         self.wide
     }
 
     /// Whether the card is SDHC/SDXC (block-addressed).
     #[must_use]
+    #[optimize(size)]
     pub fn is_high_capacity(&self) -> bool {
         self.high_capacity
     }
 
     /// The card's relative address.
     #[must_use]
+    #[optimize(size)]
     pub fn rca(&self) -> u16 {
         self.rca
     }
 
     /// Checks `count` blocks from `lba` lie on the card. Every public read
     /// and write starts here: below it, `address` may wrap.
+    #[optimize(size)]
     fn on_card(&self, lba: u32, count: usize) -> Result<(), Error> {
         let fits = u32::try_from(count)
             .ok()
@@ -446,6 +582,7 @@ impl<H: SdHost> SdCard<H> {
         if fits { Ok(()) } else { Err(Error::OutOfRange) }
     }
 
+    #[optimize(size)]
     fn address(&self, lba: u32) -> u32 {
         if self.high_capacity {
             lba
@@ -457,6 +594,7 @@ impl<H: SdHost> SdCard<H> {
     /// Reads block `lba` (512 bytes).
     // One copy, however many callers (ADR-0005 rule 8: size).
     #[inline(never)]
+    #[optimize(size)]
     pub fn read(&mut self, lba: u32, buf: &mut [u8; BLOCK]) -> Result<(), Error> {
         self.on_card(lba, 1)?;
         let first = self.read_once(lba, buf);
@@ -484,6 +622,7 @@ impl<H: SdHost> SdCard<H> {
         result
     }
 
+    #[optimize(size)]
     fn read_once(&mut self, lba: u32, buf: &mut [u8; BLOCK]) -> Result<(), Error> {
         self.reads = self.reads.wrapping_add(1);
         let addr = self.address(lba);
@@ -506,6 +645,7 @@ impl<H: SdHost> SdCard<H> {
     /// anything else CMD13 reports is an error. Other reads send nothing
     /// more.
     #[inline(always)]
+    #[optimize(size)]
     fn after_reading_to(&mut self, lba: u32, count: u32) -> Result<(), Error> {
         if lba.saturating_add(count) != self.blocks {
             return Ok(());
@@ -518,6 +658,7 @@ impl<H: SdHost> SdCard<H> {
     /// `sd_read_4_blocks` 1.5% in the emulator).
     #[cold]
     #[inline(never)]
+    #[optimize(size)]
     fn settle_end(&mut self) -> Result<(), Error> {
         let arg = u32::from(self.rca) << 16;
         let slot = self.end_settles as usize % END_RING;
@@ -541,6 +682,7 @@ impl<H: SdHost> SdCard<H> {
     /// within [`END_POLLS`] CMD13s (a card that doesn't raise it; if one
     /// raises it later, the next command fails as before C46).
     #[must_use]
+    #[optimize(size)]
     pub fn end_unseen(&self) -> u32 {
         self.end_unseen
     }
@@ -551,6 +693,7 @@ impl<H: SdHost> SdCard<H> {
     /// happened or is older than the last 32 (C46's follow-up: which waits
     /// end unseen, logged by the guard run).
     #[must_use]
+    #[optimize(size)]
     pub fn end_wait(&self, k: u32) -> Option<Option<u32>> {
         if k >= self.end_settles || self.end_settles - k > END_RING as u32 {
             return None;
@@ -562,12 +705,14 @@ impl<H: SdHost> SdCard<H> {
     /// Reads that ended on the last block and had the card's status
     /// collected after (see [`Self::after_reading_to`]).
     #[must_use]
+    #[optimize(size)]
     pub fn end_settles(&self) -> u32 {
         self.end_settles
     }
 
     /// Single blocks that needed the slower clock to read.
     #[must_use]
+    #[optimize(size)]
     pub fn slow_reads(&self) -> u32 {
         self.slow_reads
     }
@@ -579,6 +724,7 @@ impl<H: SdHost> SdCard<H> {
     /// If `buf` isn't a whole number of blocks.
     // One copy, however many callers (ADR-0005 rule 8: size).
     #[inline(never)]
+    #[optimize(size)]
     pub fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.read_many_while(lba, buf, &mut || {})
     }
@@ -587,6 +733,7 @@ impl<H: SdHost> SdCard<H> {
     /// for the data of the first attempt (by DMA: useful work instead of
     /// spinning). Retries and the block-by-block fallback run without it,
     /// exactly as `read_many`'s do.
+    #[optimize(size)]
     pub fn read_many_while(
         &mut self,
         lba: u32,
@@ -632,6 +779,7 @@ impl<H: SdHost> SdCard<H> {
         result
     }
 
+    #[optimize(size)]
     fn read_singly(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
         buf.as_chunks_mut::<BLOCK>()
             .0
@@ -640,6 +788,7 @@ impl<H: SdHost> SdCard<H> {
             .try_for_each(|(block, b)| self.read(b, block))
     }
 
+    #[optimize(size)]
     fn touches_weak(&self, lba: u32, blocks: u32) -> bool {
         let end = lba.saturating_add(blocks);
         self.weak[..usize::from(self.weak_len)]
@@ -647,6 +796,7 @@ impl<H: SdHost> SdCard<H> {
             .any(|&(start, n)| lba < start.saturating_add(n) && start < end)
     }
 
+    #[optimize(size)]
     fn remember_weak(&mut self, lba: u32, blocks: u32) {
         if self.touches_weak(lba, blocks) {
             return;
@@ -661,6 +811,7 @@ impl<H: SdHost> SdCard<H> {
     /// How many ranges are read block by block (multi-block reads failed
     /// there).
     #[must_use]
+    #[optimize(size)]
     pub fn weak_ranges(&self) -> usize {
         usize::from(self.weak_len)
     }
@@ -678,6 +829,7 @@ impl<H: SdHost> SdCard<H> {
     /// and unanswered. So: CMD12 first (it stops a card that is still
     /// sending, and is harmlessly illegal for one that isn't), then CMD13
     /// until the card is back in the transfer state, ready for data.
+    #[optimize(size)]
     fn recover(&mut self) {
         let _ = self.host.command(Command::new(12, 0, Response::R1b));
         let arg = u32::from(self.rca) << 16;
@@ -693,16 +845,19 @@ impl<H: SdHost> SdCard<H> {
 
     /// Multi-block reads that failed and then succeeded block by block.
     #[must_use]
+    #[optimize(size)]
     pub fn read_fallbacks(&self) -> u32 {
         self.read_fallbacks
     }
 
+    #[optimize(size)]
     fn read_many_once(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
         self.read_many_once_while(lba, buf, &mut || {})
     }
 
     // Out of line: `write_many`'s read-back would otherwise carry a copy.
     #[inline(never)]
+    #[optimize(size)]
     fn read_many_once_while(
         &mut self,
         lba: u32,
@@ -729,6 +884,7 @@ impl<H: SdHost> SdCard<H> {
     }
 
     /// Writes block `lba` (512 bytes).
+    #[optimize(size)]
     pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
         self.on_card(lba, 1)?;
         let addr = self.address(lba);
@@ -739,10 +895,50 @@ impl<H: SdHost> SdCard<H> {
         self.wait_ready()
     }
 
+    /// Sends block `lba` (512 bytes) and returns once the card has it:
+    /// its programming is not waited for (about 10 ms on the X51v's card,
+    /// up to 61.5 ms seen: `docs/hw/sd.md`). Nothing but
+    /// [`programmed`](Self::programmed) and [`settle`](Self::settle) may
+    /// be called until one of them says the card is ready again: the
+    /// caller keeps that rule (R431: the port layer's card does; every
+    /// other caller uses [`write`](Self::write), which waits).
+    #[optimize(size)]
+    pub fn send(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
+        self.on_card(lba, 1)?;
+        let addr = self.address(lba);
+        check(
+            self.host
+                .send_block(Command::new(24, addr, Response::R1), buf)?,
+        )?;
+        Ok(())
+    }
+
+    /// Whether the block [`send`](Self::send) sent is programmed and the
+    /// card ready again, without waiting for the programming: `false`
+    /// while the host has not seen it end (no command is sent then: one
+    /// could clear the host's status); then the card's own word (CMD13),
+    /// as after every write.
+    #[optimize(size)]
+    pub fn programmed(&mut self) -> Result<bool, Error> {
+        if !self.host.programmed() {
+            return Ok(false);
+        }
+        self.wait_ready().map(|()| true)
+    }
+
+    /// Waits for the block [`send`](Self::send) sent to be programmed:
+    /// the host's account, then the card's own word.
+    #[optimize(size)]
+    pub fn settle(&mut self) -> Result<(), Error> {
+        self.host.wait_programmed()?;
+        self.wait_ready()
+    }
+
     /// Waits until the card has finished programming (CMD13: ready for
     /// data, not in the `prg` state). Host controllers' own busy handling
     /// doesn't always cover the programming after a stop (seen on the
     /// X51v: the command after a multi-block write got no response).
+    #[optimize(size)]
     fn wait_ready(&mut self) -> Result<(), Error> {
         let arg = u32::from(self.rca) << 16;
         for _ in 0..READY_TRIES {
@@ -762,6 +958,7 @@ impl<H: SdHost> SdCard<H> {
     /// If `buf` isn't a whole number of blocks.
     // One copy, however many callers (ADR-0005 rule 8: size).
     #[inline(never)]
+    #[optimize(size)]
     pub fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
         assert_eq!(buf.len() % BLOCK, 0, "not a whole number of blocks");
         self.on_card(lba, buf.len() / BLOCK)?;
@@ -789,6 +986,7 @@ impl<H: SdHost> SdCard<H> {
     /// status) has its status read, which clears that, and isn't asked
     /// again. If the write is then cut off, only blocks inside the range
     /// being written can be left erased.
+    #[optimize(size)]
     fn announce_write(&mut self, blocks: u32) {
         if !self.pre_erase {
             return;
@@ -810,12 +1008,14 @@ impl<H: SdHost> SdCard<H> {
 
     /// Whether the card takes ACMD23 (pre-erase), as far as known.
     #[must_use]
+    #[optimize(size)]
     pub fn pre_erases(&self) -> bool {
         self.pre_erase
     }
 
     /// The host controller, for its diagnostics.
     #[must_use]
+    #[optimize(size)]
     pub fn host(&self) -> &H {
         &self.host
     }
@@ -823,17 +1023,20 @@ impl<H: SdHost> SdCard<H> {
     /// The host controller, for its settings (DMA use, say). Not for
     /// commands: those would leave the card in a state this driver doesn't
     /// know about.
+    #[optimize(size)]
     pub fn host_mut(&mut self) -> &mut H {
         &mut self.host
     }
 
     /// Gives the host back.
+    #[optimize(size)]
     pub fn into_inner(self) -> H {
         self.host
     }
 
     /// A card error as the block-device interface names it (the card's
     /// own reason kept for [`last_error`](Self::last_error)).
+    #[optimize(size)]
     fn block_error(&mut self, e: Error) -> BlockError {
         if e == Error::OutOfRange {
             return BlockError::OutOfRange;
@@ -844,10 +1047,12 @@ impl<H: SdHost> SdCard<H> {
 }
 
 impl<H: SdHost> BlockDevice for SdCard<H> {
+    #[optimize(size)]
     fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
         self.read_many(lba, buf).map_err(|e| self.block_error(e))
     }
 
+    #[optimize(size)]
     fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
         self.write_many(lba, buf).map_err(|e| self.block_error(e))
     }
@@ -936,6 +1141,10 @@ mod tests {
         v2: bool,
         sdhc: bool,
         busy_rounds: u32,
+        /// A clock in microseconds that each command moves on by
+        /// `us_per_command` (`None`: the host has none).
+        now_us: Option<u32>,
+        us_per_command: u32,
         log: Vec<(u8, u32)>,
         clocks: Vec<u32>,
         expect_app: bool,
@@ -989,6 +1198,8 @@ mod tests {
                 v2,
                 sdhc,
                 busy_rounds: 2,
+                now_us: None,
+                us_per_command: 0,
                 log: vec![],
                 clocks: vec![],
                 expect_app: false,
@@ -1064,9 +1275,13 @@ mod tests {
         fn set_clock(&mut self, hz: u32) {
             self.clocks.push(hz);
         }
+        fn clock(&mut self) -> Option<(u32, u32)> {
+            self.now_us.map(|t| (t, 1_000_000))
+        }
         fn command(&mut self, c: Command) -> Result<[u32; 4], HostError> {
             self.log.push((c.index, c.arg));
             self.tick();
+            self.now_us = self.now_us.map(|t| t.wrapping_add(self.us_per_command));
             if c.index == 9 {
                 // CSD v2 with C_SIZE 0 (1024 blocks) for SDHC; v1 with
                 // READ_BL_LEN 9, C_SIZE 1, C_SIZE_MULT 0 (8 blocks) for SDSC.
@@ -1263,6 +1478,28 @@ mod tests {
             [24, 13, 13, 13, 55, 23, 25, 12, 13, 13, 13, 13, 18, 12]
         );
         assert_eq!(cmds[5].1, 3, "ACMD23 carries the block count");
+    }
+
+    /// R431: a block sent without waiting for its programming is on the
+    /// card once `programmed` or `settle` says so, and reads back.
+    #[test]
+    fn a_block_sent_is_programmed_later_and_reads_back() {
+        let mut card = SdCard::init(FakeCard::new(true, true)).unwrap();
+        card.send(2, &[0x5A; BLOCK]).unwrap();
+        // (The fake's host waits in `send_block`, as any host that cannot
+        // tell does; the card's own word is still asked.)
+        assert!(card.programmed().unwrap());
+        card.send(3, &[0x6B; BLOCK]).unwrap();
+        card.settle().unwrap();
+        let mut back = [0u8; BLOCK];
+        card.read(2, &mut back).unwrap();
+        assert_eq!(back, [0x5A; BLOCK]);
+        card.read(3, &mut back).unwrap();
+        assert_eq!(back, [0x6B; BLOCK]);
+        assert!(
+            card.send(card.blocks(), &[0; BLOCK]).is_err(),
+            "off the card"
+        );
     }
 
     /// A card taken over (the loader's, for a program's card log): no
@@ -1741,6 +1978,74 @@ mod tests {
         host.busy_rounds = 1;
         let card = SdCard::try_init(host).ok().unwrap();
         assert!(card.is_high_capacity());
+    }
+
+    /// A card busy for `busy` rounds, on a host whose commands take
+    /// `us` microseconds by a clock starting at `t0`.
+    fn timed(busy: u32, us: u32, t0: u32) -> Result<SdCard<FakeCard>, Error> {
+        let mut fake = FakeCard::new(true, true);
+        fake.busy_rounds = busy;
+        fake.now_us = Some(t0);
+        fake.us_per_command = us;
+        SdCard::init(fake)
+    }
+
+    /// C76: by the clock, the last busy answer before the deadline is
+    /// waited past and the first at it gives up, wherever the clock wraps.
+    #[test]
+    fn the_power_up_wait_is_timed_to_its_edge() {
+        let wait_us = ACMD41_WAIT_MS * 1000;
+        let round = 600; // CMD55 and ACMD41, 300 us each
+        let last_ok = (wait_us - 1) / round;
+        for t0 in [0, u32::MAX - 1_000_000] {
+            let card = timed(last_ok, round / 2, t0).unwrap();
+            assert_eq!(card.power_up_us(), (last_ok + 1) * round);
+            assert_eq!(
+                timed(last_ok + 1, round / 2, t0).err(),
+                Some(Error::InitTimeout)
+            );
+        }
+    }
+
+    /// C76's failure: a faster bus no longer shortens the wait, as the
+    /// count of rounds did.
+    #[test]
+    fn a_faster_host_waits_as_long() {
+        let busy = 2 * ACMD41_TRIES;
+        let card = timed(busy, 50, 7).unwrap();
+        assert_eq!(card.power_up_us(), (busy + 1) * 100);
+    }
+
+    /// Without a clock the wait is counted, and the time reads 0.
+    #[test]
+    fn a_host_without_a_clock_counts_rounds() {
+        let mut fake = FakeCard::new(true, true);
+        fake.busy_rounds = ACMD41_TRIES - 1;
+        assert_eq!(SdCard::init(fake).unwrap().power_up_us(), 0);
+        let mut fake = FakeCard::new(true, true);
+        fake.busy_rounds = ACMD41_TRIES;
+        assert_eq!(SdCard::init(fake).err(), Some(Error::InitTimeout));
+    }
+
+    /// C84: the owner's 31 GB SDHC card's SD status, as rp-sdtime read it
+    /// (local/cardlog/run-0001): class 10, AU_SIZE 9, a 4 MiB unit.
+    #[test]
+    fn the_allocation_unit_is_read_from_the_sd_status() {
+        let mut real = [0u8; 64];
+        real[..16].copy_from_slice(&[
+            0x80, 0, 0, 0, 0, 0, 0, 0, 0x04, 0, 0x90, 0, 0x08, 0x0a, 0x37, 0,
+        ]);
+        assert_eq!(au_bytes(&real), Some(4 << 20));
+        let au = |n: u8| {
+            let mut s = [0u8; 64];
+            s[10] = n << 4;
+            au_bytes(&s)
+        };
+        assert_eq!(au(0), None);
+        assert_eq!(au(1), Some(16 << 10));
+        assert_eq!(au(7), Some(1 << 20));
+        assert_eq!(au(0xB), Some(12 << 20));
+        assert_eq!(au(0xF), Some(64 << 20));
     }
 
     #[test]

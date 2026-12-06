@@ -90,7 +90,11 @@ XP/Vista." Mock-up: `mockups/classic-desktop-sheet.jpg`.
 should not have living sky, it would go against the spirit of retro
 esthetic": the moving sky is Modern's alone; Classic's weather widget is
 still. Still to design (R180): the Classic desktop whole and the framework
-that switches the OS between Modern and Classic.
+that switches the OS between Modern and Classic. **Designed 2026-11-30, for
+his votes C1-C10:** [classic-desktop.md](classic-desktop.md) (what the one
+setting changes and never changes, the `Desktop` the shell holds, D1-D4
+with options, the still widget, Start, bars and motion; mock-ups drawn by
+the X51v's renderer, `mockups/classic/r180-sheet.jpg`).
 
 Proposed, for his vote (D1-D5):
 - **Desktop icons, not tiles:** full-colour, glossy icons straight on
@@ -205,9 +209,67 @@ with the time of day. **Proposed, for his vote (L1-L5):**
 every frame: neutral colours mirrored in lightness (frosted white glass,
 dark text), accents and pictures kept, light accent text darkened to read;
 the radar map's Night and Ink applied to the real tiles. Renders:
-`mockups/light-mode-first.png`. Not yet: the role table and its build
-check (L1), the cross-fade, the veil over the wallpaper, the toggle in a
-shade.
+`mockups/light-mode-first.png`. Not yet: the cross-fade (built
+2026-12-01, below), the veil over the wallpaper, the toggle in a shade.
+
+**L1 built (2026-12-01, Claude's call under the owner's delegation of
+2026-11-30), as rule 0 rather than as proposed:** the role table would be
+a second, hand-kept place for every colour; the shell already maps every
+colour of every frame through one function (`look_color`: neutrals
+mirrored, accents given computed twins, kept colours marked by
+`rp_app::kit::keep`), so no screen can be forgotten in one look by
+construction. What the table's check was for is now a test on the pixels
+(`every_word_reads_in_both_looks`, rp-shell): Today, the Start menu, the
+Weather pages and every Weather screen drawn by the CPU renderer in both
+looks without their words, over black and over white (any wallpaper),
+and each word held to WCAG AA (4.5:1, large type 3:1) on what is behind
+it. Its first run found the lit switch segments' words (Appearance,
+Living sky, Clock) mirrored to near-black on the blue gel in the light
+look, 3.85:1: they stay light in both looks now, as the gel does.
+
+**L2 built (2026-12-01, the owner's pick of look sheet item 8, B):**
+Auto's schedule in a small sheet under the Appearance switch, By the sun
+(today's sunrise and sunset at the place shown) or At set times (7:00 AM
+to 7:00 PM until their control is drawn, R447); the switch's segments are
+each a tap target (Light and Dark set at once, Auto on already opens the
+sheet); the one day/night clock (L3) follows the choice.
+
+**The set times changed in a picker (2026-12-01, R447, the owner's pick
+of look sheet item 11, A):** At set times shows both times as keys; a tap
+opens a panel in the sheet's place, the time named with its draft, Done,
+twelve hour keys, the quarter hours and the day's halves. Keys move a
+draft; Done keeps it (Auto at set times from then on, saved); a tap
+outside or Back drops it. On a 24-hour clock the same twelve keys read
+0-11 or 12-23 and the halves 00-11 and 12-23, so one panel serves both
+clocks. The times are kept in the settings record's version 3 (a byte
+each, in quarter hours; versions 2 and 1 still read, with 7:00 AM and
+7:00 PM). Either order works (a schedule may wrap midnight); equal times
+never change the look (`settings::night_at`). Rule 0: Windows Mobile and
+phones pick a time on scrolling wheels or typed fields, which a resistive
+stylus drags badly; every key here is a stylus target and any time is two
+or three taps with nothing scrolling.
+
+**L4's cross-fade built (2026-12-01, the owner's "Yes to both" to look
+sheet item 8's first question), as rule 0 rather than as proposed:** the
+proposal had the 3D core draw both screens mixed every frame (a
+full-screen 3D effect: ~20-35 frames a second at today's clock,
+compositor.md C3). The display controller mixes its planes during
+scan-out with one global alpha (proven on the X51v, `rp-blend`), so the
+old picture, already the shown screen, goes onto the video plane over the
+graphics plane, opaque; the new look's frame is drawn and flipped under
+it as any whole-screen frame; the video plane's alpha then steps down
+once a refresh, in the blanking, along a smoothstep over 250 ms, and the
+plane goes off (`services/graphics/src/fade.rs`). Nothing is drawn for
+the fade: a register write a refresh, at 60 frames a second. Never in the
+middle of a touch, and only from a plain 2D screen (no page layer, which
+holds the video plane, no 3D scene, nothing in flight): elsewhere the look
+changes at once (quality-audit C105). A frame during the fade ends it
+first, so a tap answers at once. **The shade's toggle built the same day**
+(the owner's pick of look sheet item 10, A, "the switch"): a tap on the
+status bar opens the shade over any screen, with the time, the date, a
+LIGHT | DARK switch (Auto off when used; a line says what Auto does) and
+the first reminder waiting; the grip, the bar or a tap outside close it
+(`shell/core/src/shade.rs`, R448).
 
 Votes: **L1** the role table plus the build check (recommended yes);
 **L2** Auto by sunrise and sunset at the home place as the default

@@ -45,7 +45,7 @@ mod image {
     use rp_hal_api::{BlockDevice, BlockError};
     use rp_hal_pxa27x::diag;
     use rp_hal_pxa27x::dma::Dma;
-    use rp_hal_pxa27x::{Mmio, dma_map, handoff, rt};
+    use rp_hal_pxa27x::{Mmio, dma_map, handback, handoff, rt};
     use rp_hal_x51v::MBX_VRAM_SIZE;
     use rp_hal_x51v::atags::{self, Bit3};
     use rp_hal_x51v::bootlog::{self, BootLog};
@@ -546,7 +546,7 @@ mod image {
         let (mut cpld, source) = Cpld::adopt(cpld, table);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        match SdCard::try_init(PxaMmc::with_dma(mmc, dma)) {
+        match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
             Ok(card) => (Some(card), None, found, Some((cpld, source)), None, raw),
             Err((e, host)) => (
                 None,
@@ -1102,27 +1102,48 @@ mod image {
     }
 
     /// `rm <path>`: deletes a file or an empty folder (crash-safe), never a
-    /// boot file, never on a locked card.
+    /// boot file, never on a locked card. `cf:` first removes the CF card's
+    /// (its boot folder kept as the SD card's boot files are).
     #[inline(never)]
-    fn rm_command(lun: &mut Lun, args: &[u8], reply: &mut Line) {
+    fn rm_command(lun: &mut Lun, cf: &mut CfLun, args: &[u8], reply: &mut Line) {
         let Some(path) = arg_path(args).filter(|p| !p.is_empty()) else {
             let _ = reply.write_str("RPL ERR usage: rm <file or empty folder>\r\n");
             return;
         };
-        let leaf = path.trim_start_matches(['/', '\\']);
-        if BOOT_FILES.iter().any(|b| leaf.eq_ignore_ascii_case(b)) {
+        // `cf:` names the CF card's file, as `ls`, `get`, `hash` and `put`
+        // take it (R68: `rm` was the one card command left on the SD card).
+        let (on_cf, leaf) = match path.strip_prefix("cf:") {
+            Some(rest) => (true, rest),
+            None => (false, path),
+        };
+        let leaf = leaf.trim_start_matches(['/', '\\']);
+        // Either slash, any case: the name Windows Mobile's FAT would match.
+        let same = |b: &str| {
+            leaf.len() == b.len()
+                && leaf.bytes().zip(b.bytes()).all(|(x, y)| {
+                    let x = if x == b'\\' { b'/' } else { x };
+                    x.eq_ignore_ascii_case(&y)
+                })
+        };
+        let boots = if on_cf {
+            CF_BOOT_FILES.iter().any(|b| same(b))
+        } else {
+            BOOT_FILES.iter().any(|b| leaf.eq_ignore_ascii_case(b))
+        };
+        if boots {
             let _ = reply.write_str("RPL ERR rm: that file boots the device\r\n");
             return;
         }
-        if lun.locked {
+        // The lock switch is the SD card's (a CF card has none).
+        if !on_cf && lun.locked {
             let _ = reply.write_str("RPL ERR card is write-protected (lock switch)\r\n");
             return;
         }
-        let Some(sd) = lun.card.as_mut() else {
+        if !on_cf && lun.card.is_none() {
             no_card(lun.init_error, reply);
             return;
-        };
-        let mut vol = match mount_any(sd) {
+        }
+        let (mut vol, path) = match mount_path(lun, cf, path) {
             Ok(v) => v,
             Err(why) => {
                 let _ = write!(reply, "RPL ERR card: {why}\r\n");
@@ -1365,6 +1386,24 @@ mod image {
                 }
             }
         };
+        // The SD card's own erase unit (its AU, ACMD13: quality audit C84)
+        // where it is a power of two the layout can pad to; otherwise, and
+        // for CF, the rule by size (ADR-0036 Q3 A).
+        let mut unit = "by size";
+        if !cf_unit
+            && let Some(sd) = lun.card.as_mut()
+            && let Ok(Some(au)) = sd.allocation_unit()
+            && au.is_power_of_two()
+        {
+            let by_card = mkfs::Options {
+                align_sectors: Some(au / 512),
+                ..opts
+            };
+            if mkfs::plan(total, &by_card).is_ok() {
+                opts = by_card;
+                unit = "the card's";
+            }
+        }
         let layout = match mkfs::plan(total, &opts) {
             Ok(l) => l,
             Err(e) => {
@@ -1448,7 +1487,7 @@ mod image {
         let what = |reply: &mut Line, verb: &str| {
             let _ = write!(
                 reply,
-                "{verb} {} with {} KiB clusters, {} clusters, partition at sector {}, data aligned to {} KiB",
+                "{verb} {} with {} KiB clusters, {} clusters, partition at sector {}, data aligned to {} KiB ({unit})",
                 layout.fs.name(),
                 layout.cluster_bytes() / 1024,
                 layout.clusters,
@@ -1643,6 +1682,99 @@ mod image {
         }
     }
 
+    /// The OS build on the SD card (docs/design/os-build.md O2): its image
+    /// read into `dest` and checked against its manifest's SHA-256 and size
+    /// before anything may run it. `Some((length, CRC-32))` when it
+    /// matches; every other case says why on the screen and gives `None`
+    /// (no card, no build, a manifest that isn't one, a copy that differs:
+    /// a bad copy never runs, the class of the 2026-11-25 stale-engine
+    /// runs).
+    #[inline(never)]
+    fn card_os_read(
+        lun: &mut Lun,
+        cf: &mut CfLun,
+        dest: &mut [u8],
+        scratch: &mut [u8],
+        log: &mut Line,
+    ) -> Option<(usize, u32)> {
+        use rp_loadproto::{OS_IMAGE, OS_MANIFEST, os_entry};
+        /// The manifest's room (43 lines of ~90 bytes today), read into
+        /// the image area's end before the image fills its start.
+        const MANIFEST_MAX: usize = 16 * 1024;
+        let room = dest.len().checked_sub(MANIFEST_MAX)?;
+        let (image, tail) = dest.split_at_mut(room);
+        let (mut vol, _) = mount_path(lun, cf, OS_MANIFEST).ok()?;
+        let mut got = 0usize;
+        let mut over = false;
+        let read = vol.read_range(OS_MANIFEST, 0, u64::MAX, scratch, &mut |piece| match tail
+            .get_mut(got..got + piece.len())
+        {
+            Some(t) => {
+                t.copy_from_slice(piece);
+                got += piece.len();
+            }
+            None => over = true,
+        });
+        if read.is_err() {
+            // No OS build on this card: the loader as always, nothing said.
+            return None;
+        }
+        let Some((want, size)) = os_entry(&tail[..got], OS_IMAGE.as_bytes()).filter(|_| !over)
+        else {
+            let _ = writeln!(
+                log,
+                "OS build on the card: its manifest is unreadable, not started"
+            );
+            return None;
+        };
+        let Ok(len) = usize::try_from(size) else {
+            return None;
+        };
+        if len == 0 || len > image.len() {
+            let _ = writeln!(
+                log,
+                "OS build on the card: its image is {size} bytes, room for {}: not started",
+                image.len()
+            );
+            return None;
+        }
+        let mut crc = !0u32;
+        let mut sha = rp_crypto::Sha256::new();
+        let mut at = 0usize;
+        let t0 = rt::ticks();
+        let r = vol.read_range(OS_IMAGE, 0, size, scratch, &mut |piece| {
+            if let Some(d) = image.get_mut(at..at + piece.len()) {
+                d.copy_from_slice(piece);
+                crc = crc32_update(crc, piece);
+                sha.update(piece);
+            }
+            at += piece.len();
+        });
+        let ms = rt::ticks().wrapping_sub(t0) / (TICK_1S / 1000);
+        let digest = rp_crypto::hex(&sha.finish());
+        match r {
+            Ok((file, _)) if file == size && at == len && digest == want => {
+                let _ = writeln!(log, "OS build on the card: {len} bytes, checked in {ms} ms");
+                Some((len, !crc))
+            }
+            Ok(_) => {
+                let _ = writeln!(
+                    log,
+                    "OS build on the card: os.bin differs from its manifest (a stale or broken copy): not started"
+                );
+                None
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    log,
+                    "OS build on the card: os.bin unreadable ({})",
+                    e.name()
+                );
+                None
+            }
+        }
+    }
+
     /// `hash <file>`: the file's size, CRC-32 and SHA-256, read through the
     /// card's own file system; no data moves over USB (a 37 MB file checked
     /// in seconds, R49).
@@ -1774,6 +1906,7 @@ mod image {
     /// Powers the CF slot from off, as Windows Mobile's socket driver does
     /// when a card goes in: off, 308 ms, on (two stages), 100 ms. The card
     /// is then reset by `CfCard::init` through the RESET line.
+    // inherited: iv-A11, Windows Mobile's CF socket driver (308 ms off, 100 ms on)
     #[inline(never)]
     fn cf_power_cycle(cpld: &mut BoardCpld) {
         cpld.set_cf_power(false, &mut BusyWait);
@@ -3213,6 +3346,10 @@ mod image {
         // the X50v the loader switches its USB on by itself, before USB,
         // as the opt-in's `=0` does; the X51v and unknown boards as before.
         let unit = rp_hal_x51v::board::unit(cpld_found[3]);
+        // The cable pin reads the other way round on the X50v: GPIO14 is 0
+        // with the cable or cradle in (storfast C9, 2026-11-13: 0 -> 1 when
+        // the X50v left its cradle, 1 -> 0 when it went back), 1 on the X51v.
+        let cable_low = unit == rp_hal_x51v::board::Unit::X50v;
         if board.first {
             blog!(
                 "unit: {} (CPLD 0x06 {:04X}; 0x14 {:04X}){}",
@@ -3337,10 +3474,19 @@ mod image {
         // 2026-10-20: the image's first bytes were dropped with the rest of
         // the read, and the image never arrived).
         let mut carry = 0..0usize;
+        // The USB serial session the receiver belongs to (C75): a program
+        // closing the port ends it (a bus reset empties the driver's rings,
+        // and a half frame then ends by FRAME_PATIENCE: the emulator's host
+        // carries a stream on across its resets); and whether a program had
+        // the port open at the last pass (READY at once on an open).
+        let mut session = udc.stats().closes;
+        let mut was_open = udc.host_open();
         // Naps taken with a drive command under way: must stay 0 (a loader
         // napping mid-transfer once made a 1 MiB read take 17 s). Counted,
         // so the check needn't time the transfer on a busy PC's clock.
         let mut naps_mid_command = 0u32;
+        // Naps with a drive command under way that waited on the PC (R52).
+        let mut naps_on_host = 0u32;
         let mut watchdog = rt::watchdog();
         let mut msc = Msc::new(msc_buf, MSC_SERIAL, 2);
         // Every command for the CF drive (unit 1), from start-up and anew
@@ -3359,8 +3505,25 @@ mod image {
             && let Some(state) = logged
         {
             for unit in [cardlog::SD, cardlog::CF] {
+                let seen = rp_usb_msc::Seen {
+                    ranges: state.seen[unit],
+                    len: state.seen_len[unit],
+                };
                 if (state.taken | state.changed) & (1 << unit) == 0
                     && state.files[unit].sectors > 0
+                    && {
+                        // C82: the PC may hold the run's file or the index
+                        // as they were: then it re-reads the card.
+                        let fresh = state.seen_before & (1 << unit) == 0;
+                        if !fresh {
+                            let _ = writeln!(
+                                log,
+                                "{} card: the PC had read the files the run rewrote: it re-reads the card",
+                                if unit == cardlog::SD { "SD" } else { "CF" }
+                            );
+                        }
+                        fresh
+                    }
                     && still_the_runs_card(
                         &mut *lun,
                         &mut *cf,
@@ -3369,7 +3532,7 @@ mod image {
                         &mut fat_scratch[..SCRATCH],
                     )
                 {
-                    msc.vouch(unit);
+                    msc.vouch(unit, seen);
                     let what = if unit == cardlog::SD { "SD" } else { "CF" };
                     let _ = writeln!(
                         log,
@@ -3447,6 +3610,49 @@ mod image {
         let watched = watchdog.armed() && last_run.as_ref().is_some_and(|r| r.handover);
         let started = rt::ticks();
         let mut link_proven = false;
+        // The OS build on the card (docs/design/os-build.md O2): at the
+        // loader's first start after HaRET only (a program that returned
+        // here, the OS's own "back to the loader" included, never starts
+        // it again), read and checked now, started after a countdown
+        // unless Record is held or the PC sends anything (a load or a
+        // command: the development path wins).
+        let mut card_os: Option<(usize, u32, u32)> = None;
+        let mut card_crc: Option<u32> = None;
+        let mut card_keys: Option<rp_drv_pxa_keypad::Keypad<Mmio>> = None;
+        let mut card_shown = u32::MAX;
+        let mut card_stray: Option<u8> = None;
+        let mut note = Line::new();
+        // From HaRET only: `r0` is 0 from HaRET, a start's token when a
+        // loader started this one as an image (`cargo xtask install` runs
+        // the new loader from RAM: it started the card's OS, 2026-12-05,
+        // once stray bytes no longer stopped the countdown).
+        let from_haret = rt::handoff().r0 == 0;
+        let found = if board.first && from_haret {
+            card_os_read(
+                &mut *lun,
+                &mut *cf,
+                dest,
+                &mut fat_scratch[..SCRATCH],
+                &mut note,
+            )
+        } else {
+            None
+        };
+        // On the screen and the serial line (the emulator's check reads it),
+        // and in the start-up log on the cards (R500: the kit's run of
+        // 2026-12-05 kept no line of the card start, so its failure could
+        // not be read back).
+        let _ = log.write_str(note.as_str());
+        let _ = uart.write_str(note.as_str());
+        blog!("card start: {}", note.as_str().trim_end());
+        if let Some((len, crc)) = found {
+            card_keys = rt::take_keypad().map(|kp| {
+                let mut k = rp_drv_pxa_keypad::Keypad::new(kp);
+                k.enable();
+                k
+            });
+            card_os = Some((len, crc, rt::ticks()));
+        }
         loop {
             // Keeps `now_ms` counting through the timer's wrap (it must be
             // read at least once per 22 minutes).
@@ -3460,8 +3666,18 @@ mod image {
                 watchdog.feed(RUN_LIMIT);
             }
             if rt::ticks().wrapping_sub(active) > QUIET {
-                if msc.busy() || mtp_t.as_ref().is_some_and(|t| t.mtp.busy()) {
+                // R52: a nap counts against the loader only when the
+                // controller holds work for it (a packet waiting, or room
+                // for the data it has to send); waiting on a slow PC (an
+                // emulated host on a busy machine) is counted apart.
+                let mtp_mid = mtp_t.as_ref().is_some_and(|t| t.mtp.busy());
+                if mtp_mid
+                    || (msc.busy()
+                        && (udc.msc_packet_waiting() || (msc.sending() && udc.msc_can_write())))
+                {
                     naps_mid_command = naps_mid_command.wrapping_add(1);
+                } else if msc.busy() {
+                    naps_on_host = naps_on_host.wrapping_add(1);
                 }
                 let t = rt::ticks();
                 // Until the next tick, or at once when the PC sends or takes
@@ -3501,7 +3717,7 @@ mod image {
                 && b.open()
             {
                 let levels = gpio.levels();
-                let cable = gpio.read(USB_DETECT);
+                let cable = gpio.read(USB_DETECT) != cable_low;
                 boot_log_tick(
                     b,
                     &mut blog_track,
@@ -3515,7 +3731,16 @@ mod image {
             if udc.take_msc_reset() {
                 msc.reset();
                 if let Some(t) = mtp_t.as_mut() {
-                    t.bus_reset(&mut udc, &mut *lun, &mut *cf, &mut log);
+                    t.bus_reset(&mut udc, udc_dma.as_mut(), &mut *lun, &mut *cf, &mut log);
+                }
+                // R463: the channel is the drive's and MTP's; each stops
+                // its own transfer only from its own poll, and the layout
+                // a switch leaves never polls the other. A drive transfer
+                // in flight at a switch to MTP stayed armed and MTP was
+                // refused every DMA after it (the X51v, 2026-12-02): every
+                // bus reset (each switch makes one) stops the channel.
+                if let Some(d) = udc_dma.as_mut() {
+                    rp_hal_api::DmaEngine::abort(d);
                 }
             }
             if patience.due(now_ms(), udc.configured(), udc.stats().resets) {
@@ -3576,7 +3801,7 @@ mod image {
             }
             match mtp_t.as_mut() {
                 Some(t) if udc.layout() == Layout::Mtp => {
-                    t.poll(&mut udc, &mut *lun, &mut *cf, &mut log);
+                    t.poll(&mut udc, udc_dma.as_mut(), &mut *lun, &mut *cf, &mut log);
                 }
                 _ => msc.poll(
                     &mut Pipe(&mut udc, udc_dma.as_mut()),
@@ -3621,6 +3846,29 @@ mod image {
             if cf.power_down_if_unused(cpld.as_mut()) {
                 let _ = writeln!(log, "CF slot powered off (no card attached)");
             }
+            // A session ended (C75): the driver dropped its bytes; its half
+            // frame goes too, so the next program's first command is read
+            // as a command, never as the rest of the last one's.
+            let now_session = udc.stats().closes;
+            if now_session != session {
+                session = now_session;
+                if rx.progress().is_some() || !carry.is_empty() {
+                    let _ = writeln!(log, "usb: the port closed on a half command; dropped");
+                }
+                rx = Receiver::new();
+                carry = 0..0;
+            }
+            // An opened port hears READY at once, not at the next second.
+            let open = udc.host_open();
+            if open
+                && !was_open
+                && rx.progress().is_none()
+                && pending.is_none()
+                && udc.tx_pending() == 0
+            {
+                udc.write(READY.as_bytes());
+            }
+            was_open = open;
             if udc.host_open() {
                 if let Some(run) = pending.take() {
                     send_log(&mut stream(&mut udc), &run);
@@ -3628,21 +3876,79 @@ mod image {
             }
             let mut outcome = None;
             let mut heard = false;
+            // The first stray byte while the card start counts down, and
+            // where it came from: named on the screen, never acted on.
+            let mut stray: Option<(&str, u8)> = None;
             while outcome.is_none() {
                 let Some(b) = uart.read_byte() else { break };
                 heard = true;
+                stray.get_or_insert(("the serial line", b));
                 outcome = feed_slice(&mut rx, &[b], dest).1;
             }
             if outcome.is_none() {
                 if carry.is_empty() {
                     let n = udc.read(&mut buf);
                     heard |= n > 0;
+                    if n > 0 {
+                        stray.get_or_insert(("USB", buf[0]));
+                    }
                     carry = 0..n;
                 }
                 while outcome.is_none() && !carry.is_empty() {
                     let (u, r) = feed_slice(&mut rx, &buf[carry.clone()], dest);
                     carry.start += u;
                     outcome = r;
+                }
+            }
+            // Only a whole frame's magic (a load or a command) keeps the
+            // loader: a stray byte (line noise, a port probe) cannot spell
+            // it, so it no longer stops the card start (2026-12-05: the
+            // X51v said "The PC spoke" with no command sent).
+            if card_os.is_some() && (rx.started() || outcome.is_some()) {
+                card_os = None;
+                let _ = writeln!(log, "The PC sent a command: staying in the loader");
+                blog!("card start: the PC sent a command, staying in the loader");
+                let _ = writeln!(uart, "OS: the PC sent a command, staying in the loader");
+            } else if card_os.is_some()
+                && card_stray.is_none()
+                && let Some((from, b)) = stray
+            {
+                card_stray = Some(b);
+                let _ = writeln!(
+                    log,
+                    "A stray byte {b:#04x} on {from} during the countdown: ignored"
+                );
+                blog!("card start: a stray byte {b:#04x} on {from} during the countdown, ignored");
+            }
+            if let Some((len, crc, t0)) = card_os {
+                const COUNT: u32 = 3;
+                let gone = rt::ticks().wrapping_sub(t0) / TICK_1S;
+                let held = card_keys
+                    .as_mut()
+                    .is_some_and(|k| k.pressed().contains(rp_drv_pxa_keypad::Button::Record));
+                if held {
+                    card_os = None;
+                    let _ = writeln!(log, "Record held: staying in the loader");
+                    blog!("card start: Record held, staying in the loader");
+                    let _ = writeln!(uart, "OS: Record held, staying in the loader");
+                } else if gone >= COUNT {
+                    card_os = None;
+                    card_crc = Some(crc);
+                    let _ = writeln!(uart, "OS: starting from the card");
+                    blog!("card start: starting RetroPane from the card");
+                    run_name[..2].copy_from_slice(b"os");
+                    run_name_len = 2;
+                    outcome = Some(Ok(Frame {
+                        kind: Kind::Image,
+                        len,
+                    }));
+                } else if gone != card_shown {
+                    card_shown = gone;
+                    let _ = writeln!(
+                        log,
+                        "Starting RetroPane in {} s (hold Record to stay in the loader)",
+                        COUNT - gone
+                    );
                 }
             }
             link_proven |= outcome.is_some();
@@ -3657,8 +3963,7 @@ mod image {
                 let mut line = Line::new();
                 let _ = write!(
                     line,
-                    "RPL ERR timeout: {got} of {len} bytes, then nothing for 2 s (usb rx {} B, count mismatches {}, out csr {csr:x} bcr {bcr:x} ring {ring})
-",
+                    "RPL ERR timeout: {got} of {len} bytes, then nothing for 2 s (usb rx {} B, count mismatches {}, out csr {csr:x} bcr {bcr:x} ring {ring})\r\n",
                     s.rx_bytes, s.count_mismatch
                 );
                 send(&mut uart, &mut udc, line.as_str());
@@ -3725,7 +4030,7 @@ mod image {
                             let dirty = (flag(lun.dirty_found), flag(lun.dirty_flag()));
                             let _ = write!(
                                 status,
-                                "RPL OK drive {} cmds {} failed, {} blocks read, {} errors (last at {}+{}), {} card retries, {} block-by-block, {} slow-clock, {} weak ranges{}, read ahead {}, kept alive {}, dirty flag found {} now {}, naps mid-command {}, idle {}%\r\n",
+                                "RPL OK drive {} cmds {} failed, {} blocks read, {} errors (last at {}+{}), {} card retries, {} block-by-block, {} slow-clock, {} weak ranges{}, read ahead {}, kept alive {}, dirty flag found {} now {}, naps mid-command {}, waiting on the PC {}, idle {}%\r\n",
                                 s.commands,
                                 s.failed,
                                 s.blocks_read,
@@ -3749,6 +4054,7 @@ mod image {
                                 dirty.0,
                                 dirty.1,
                                 naps_mid_command,
+                                naps_on_host,
                                 idle_pct.min(100),
                             );
                             status.as_str()
@@ -3758,9 +4064,16 @@ mod image {
                             let s = udc.stats();
                             let _ = write!(
                                 status,
-                                "RPL OK udc rx {} tx {} resets {} count mismatches {} (last {:x}) unsettled {} bad CBWs {} drive DMA chunks {} largest transfer {} blocks out csr {csr:x} bcr {bcr:x} ring {ring}
-",
-                                s.rx_bytes, s.tx_bytes, s.resets, s.count_mismatch, s.last_mismatch, s.unsettled, msc.stats().bad_cbw, msc.stats().dma_chunks, msc.stats().max_blocks
+                                "RPL OK udc rx {} tx {} resets {} count mismatches {} (last {:x}) unsettled {} bad CBWs {} drive DMA chunks {} largest transfer {} blocks out csr {csr:x} bcr {bcr:x} ring {ring}\r\n",
+                                s.rx_bytes,
+                                s.tx_bytes,
+                                s.resets,
+                                s.count_mismatch,
+                                s.last_mismatch,
+                                s.unsettled,
+                                msc.stats().bad_cbw,
+                                msc.stats().dma_chunks,
+                                msc.stats().max_blocks
                             );
                             status.as_str()
                         }
@@ -3835,15 +4148,21 @@ mod image {
                             let _ = status.write_str("\r\n");
                             status.as_str()
                         }
+                        Ok(b"room") => {
+                            // The most bytes one frame may carry (a put's
+                            // name and file, an image): the image area less
+                            // the put's work room (audit C104: the PC sizes a
+                            // put by what this loader says, not a constant;
+                            // a loader without it answers "unknown").
+                            let _ =
+                                write!(status, "RPL OK room {}\r\n", devices::IMAGE_MAX - SCRATCH);
+                            status.as_str()
+                        }
                         Ok(b"board") => {
                             // What the board step did at this start (C39's
                             // record or put-back), for the PC: the serial
                             // line isn't wired on the X51v (audit C57).
-                            let _ = write!(
-                                status,
-                                "RPL OK {board}
-"
-                            );
+                            let _ = write!(status, "RPL OK {board}\r\n");
                             status.as_str()
                         }
                         Ok(b"handoff") => {
@@ -3884,7 +4203,7 @@ mod image {
                                 let (used, size) = t.mtp.handles_used();
                                 let _ = write!(
                                     status,
-                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms\r\n",
+                                    "RPL OK mtp mode {} layout {} session {} ops {} failed {} handles {used}/{size} table full {} cancels {} ms descriptors {:#x} no session for {} ms dma {} ({} B) overlapped {} ahead {} refused {} channel {} unconfigured {}\r\n",
                                     drive_mode.name(),
                                     layout_tag(udc.layout()),
                                     t.mtp.session(),
@@ -3894,6 +4213,13 @@ mod image {
                                     st.cancels,
                                     udc.ms_seen(),
                                     now_ms().wrapping_sub(mtp_since),
+                                    st.dma,
+                                    st.dma_bytes,
+                                    st.overlapped,
+                                    st.ahead,
+                                    st.refused,
+                                    udc_dma.is_some(),
+                                    t.unconfigured,
                                 );
                                 status.as_str()
                             }
@@ -3988,16 +4314,23 @@ mod image {
                             if msc.host_writing(now_ms()) || mtp_busy {
                                 "RPL ERR card busy: the PC is writing\r\n"
                             } else {
-                                let gone =
-                                    arg_path(&c[3..]).and_then(|p| mtp::locate(&mut *lun, p));
-                                rm_command(&mut *lun, &c[3..], &mut status);
+                                let unit = u8::from(c[3..].trim_ascii().starts_with(b"cf:"));
+                                let gone = arg_path(&c[3..])
+                                    .and_then(|p| mtp::locate(&mut *lun, &mut *cf, p));
+                                rm_command(&mut *lun, &mut *cf, &c[3..], &mut status);
                                 // The PC must re-read the volume (MTP: the
-                                // object is gone, rule 10).
-                                msc.medium_changed(0);
-                                if let (Some(t), Some(loc)) = (mtp_t.as_mut(), gone)
-                                    && status.as_str().starts_with("RPL OK")
-                                {
-                                    t.removed(0, loc);
+                                // object is gone, rule 10), and the guard is
+                                // rebuilt from what the card now holds.
+                                msc.medium_changed(usize::from(unit));
+                                if status.as_str().starts_with("RPL OK") {
+                                    if unit == 1 {
+                                        cf.refresh_guard();
+                                    } else {
+                                        lun.refresh_guard();
+                                    }
+                                    if let (Some(t), Some(loc)) = (mtp_t.as_mut(), gone) {
+                                        t.removed(unit, loc);
+                                    }
                                 }
                                 status.as_str()
                             }
@@ -4164,7 +4497,9 @@ mod image {
                     // the launch does? Flush, drop the cache, re-read from
                     // memory and compare with the CRC the sender gave.
                     rp_hal_pxa27x::cpu::clean_invalidate_all();
-                    let intact = rp_loadproto::crc32(&dest[..len]) == rx.expected_crc();
+                    // The card's OS: the CRC taken as it was read.
+                    let intact = rp_loadproto::crc32(&dest[..len])
+                        == card_crc.take().unwrap_or_else(|| rx.expected_crc());
                     // A fingerprint of what will run, for the PC to compare.
                     let mut ok = Line::new();
                     let digest = rp_crypto::hex(&rp_crypto::Sha256::digest(&dest[..len]));
@@ -4204,9 +4539,13 @@ mod image {
                             &run_name[..run_name_len],
                             &mut fat_scratch[..SCRATCH],
                             &mut card_note,
+                            [msc.seen(cardlog::SD), msc.seen(cardlog::CF)],
                         );
                     }
-                    devices::log_start();
+                    // This start's token: in the run log and in the
+                    // image's r0, so only this start hands back (C77).
+                    let token = handback::token(rt::ticks());
+                    devices::log_start(token);
                     if handover {
                         devices::log_mark_handover();
                     }
@@ -4237,7 +4576,7 @@ mod image {
                     rt::stop_tick();
                     rt::irq_disable();
                     rt::arm_run_limit(limit_ms);
-                    handoff::launch(IMAGE_BASE as u32);
+                    handoff::launch_with(IMAGE_BASE as u32, token);
                 }
                 Some(Err(e)) => {
                     send(&mut uart, &mut udc, e.reply());
@@ -4365,7 +4704,7 @@ mod image {
                 let _ = writeln!(
                     st,
                     "cable {} configured {} open {}",
-                    u8::from(gpio.read(USB_DETECT)),
+                    u8::from(gpio.read(USB_DETECT) != cable_low),
                     yes(udc.configured()),
                     yes(udc.host_open())
                 );
@@ -4423,6 +4762,9 @@ mod image {
         usb_bytes(udc, s.as_bytes());
     }
 
+    // The card log keeps the drive's record of what the PC saw (C82).
+    const _: () = assert!(cardlog::SEEN_RANGES == rp_usb_msc::seen::RANGES);
+
     /// The run log, framed for `cargo xtask load`; a run that didn't
     /// return (a hang the watchdog reset) says so before the end marker.
     /// The run's card log (`rp_hal_x51v::cardlog`): on each card that's in,
@@ -4443,11 +4785,24 @@ mod image {
         name: &[u8],
         scratch: &mut [u8],
         note: &mut Line,
+        seen: [rp_usb_msc::Seen; 2],
     ) {
         cardsink::end();
-        let (number, files, sd_id, cf_sectors, changed) = card_log_reserve(lun, cf, name, scratch);
+        let (number, files, sd_id, cf_sectors, changed, indexes) =
+            card_log_reserve(lun, cf, name, scratch);
         let mut state = cardlog::State::new(number, files, sd_id, cf_sectors);
         state.changed = changed;
+        // C82: what the PC had seen, kept for the next look; and whether it
+        // had seen what this run rewrites (its slot, the index).
+        for unit in [cardlog::SD, cardlog::CF] {
+            let s = &seen[unit];
+            state.seen[unit] = s.ranges;
+            state.seen_len[unit] = s.len;
+            let (f, ix) = (files[unit], indexes[unit]);
+            if s.overlaps(f.lba, f.sectors) || s.overlaps(ix.lba, ix.sectors) {
+                state.seen_before |= 1 << unit;
+            }
+        }
         if !state.valid() {
             let _ = note.write_str("[loader: no card log: no card took the file]\n");
             return;
@@ -4477,7 +4832,14 @@ mod image {
         cf: &mut CfLun,
         name: &[u8],
         scratch: &mut [u8],
-    ) -> (u32, [cardlog::File; 2], cardlog::SdCard, u32, u32) {
+    ) -> (
+        u32,
+        [cardlog::File; 2],
+        cardlog::SdCard,
+        u32,
+        u32,
+        [cardlog::File; 2],
+    ) {
         let (zeros, rest) = scratch.split_at_mut(16 * 1024);
         zeros.fill(0);
         let (indexes, work) = rest.split_at_mut(2 * cardlog::INDEX_BYTES);
@@ -4528,11 +4890,24 @@ mod image {
             let n = cardlog::slot_path(slot, &mut path);
             let p = core::str::from_utf8(&path[..n]).ok()?;
             let file = match vol.extent(p) {
-                Ok(r) if r.sectors as usize * 512 >= cardlog::FILE_BYTES => r,
-                // A slot gone (removed on the PC): made again.
-                _ => {
+                Ok(r) if r.sectors as usize * 512 >= cardlog::RUN_BYTES => r,
+                // A slot from before whole sessions (256 KiB), or gone:
+                // made a whole session's size where the card has a free
+                // run that long, else the size it had (the owner,
+                // 2026-12-05: "we should be able to capture an entire
+                // session").
+                old => {
                     made = true;
-                    vol.reserve(p, cardlog::FILE_BYTES, work).ok()?
+                    let roomy = vol.bytes() >= cardlog::GROW_CARD_BYTES;
+                    match roomy.then(|| vol.reserve(p, cardlog::RUN_BYTES, work)) {
+                        Some(Ok(r)) => r,
+                        _ => match old {
+                            Ok(r) if r.sectors as usize * 512 >= cardlog::FILE_BYTES => {
+                                vol.reserve(p, r.sectors as usize * 512, work).ok()?
+                            }
+                            _ => vol.reserve(p, cardlog::FILE_BYTES, work).ok()?,
+                        },
+                    }
                 }
             };
             Some((
@@ -4587,11 +4962,13 @@ mod image {
         // Each card: the slot zeroed (`join` reads a zero as "not this
         // card's"), then its index line, in place.
         let mut files = [cardlog::File::default(); 2];
+        let mut indexes = [cardlog::File::default(); 2];
         let mut cards = LogCards(lun, cf);
         for (unit, index) in [(cardlog::SD, &mut *index_sd), (cardlog::CF, &mut *index_cf)] {
             let Some((slot, file, ix)) = plan[unit] else {
                 continue;
             };
+            indexes[unit] = ix;
             let mut ok = true;
             let mut at = 0;
             while ok && at < file.sectors {
@@ -4610,7 +4987,7 @@ mod image {
             CfSlot::Card(c) => c.sectors(),
             _ => 0,
         };
-        (number, files, sd_id, cf_sectors, changed)
+        (number, files, sd_id, cf_sectors, changed, indexes)
     }
 
     /// The board as the loader found it, for the start-up log (R193).
@@ -4672,7 +5049,7 @@ mod image {
         f: &Found,
         screen: &mut Console<'_>,
     ) -> Option<BootLog<'static>> {
-        let (number, files, _, _, _) = card_log_reserve(lun, cf, bootlog::NAME, scratch);
+        let (number, files, _, _, _, _) = card_log_reserve(lun, cf, bootlog::NAME, scratch);
         if files.iter().all(|f| f.sectors == 0) {
             let _ = writeln!(screen, "start-up log: no card took it");
             return None;
@@ -4936,7 +5313,9 @@ mod image {
             t.beat_at = now;
         }
         let write = &mut |u, lba, s: &[u8; 512]| cardsink::LoaderCards::write(cards, u, lba, s);
-        if configured {
+        // Not before the card start has decided (its read and 3 s
+        // countdown: R500, the log closed at 2.3 s, before any of it).
+        if configured && now.wrapping_sub(t.start) >= bootlog::DECIDED_MS {
             b.close("the PC configured the device", write);
         } else if now.wrapping_sub(t.start) >= bootlog::LIFE_MS {
             b.close("5 minutes without the PC configuring the device", write);

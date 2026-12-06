@@ -52,17 +52,19 @@ fn main() {
         }
     };
     println!("cargo:rustc-env=RP_TODAY_WALLPAPER_NAME={name}");
-    // Packed for the image (sheet today-image-room.md): each plane through
-    // PNG's Paeth filter, then zlib; unpacked once at start into the RAM
-    // pool (`rp_today::unpack_wallpaper`). The raw planes stay beside it
-    // for the PC's checks.
+    // Packed for the image (R208): the Y, U and V planes by context
+    // modelling (`rp_inflate::plane`: LOCO-I's predictor, contexts by
+    // activity, a range coder; ~28% under PNG's Paeth and deflate, the
+    // sheet today-image-room.md's first way); unpacked once at start into
+    // the RAM pool (`rp_today::unpack_wallpaper`). The raw planes stay
+    // beside it for the PC's checks.
     let packed = pack_wallpaper(&wall);
     println!(
         "cargo:warning=wallpaper ({name}) packed {} -> {} bytes",
         wall.len(),
         packed.len()
     );
-    std::fs::write(Path::new(&out).join("wallpaper.zz"), packed).expect("OUT_DIR writable");
+    std::fs::write(Path::new(&out).join("wallpaper.rppl"), packed).expect("OUT_DIR writable");
     std::fs::write(Path::new(&out).join("wallpaper.yuv"), wall).expect("OUT_DIR writable");
 
     // The radar's built-in base map, as layers every look is coloured from
@@ -160,6 +162,8 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
         println!("cargo:rustc-link-arg-bins=-T{dir}/../../boot/link.x");
+        // A changed layout relinks (cargo doesn't track a `-T` file).
+        println!("cargo:rerun-if-changed={dir}/../../boot/link.x");
         // The stack. It was 24, then 40, then 12: the image used 23.5 KiB (96% of
         // 24) and an older build froze the Axim (the watchdog error screen,
         // 2026-10-17). Of that, 22 KiB was `main`'s frame holding the
@@ -176,7 +180,11 @@ fn main() {
         // (today-0036) used all 16 KiB (the PNG reader's palette and the
         // inflater's tables, ~3.5 KiB, on top of the main loop's depth);
         // the radar's base map moved to the card, so the area has the room.
-        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=24576");
+        // 40 KiB since 2026-11-14: the app programs run on this stack
+        // (rp_today::program; their frames sit on the shell's), and the
+        // first emu-apps run with them overflowed 24 KiB. The stack is in
+        // the image area after the loaded bytes (4,064 KiB since R208).
+        println!("cargo:rustc-link-arg-bins=--defsym=__stack_size=40960");
     }
 }
 
@@ -214,15 +222,12 @@ fn utc_offset_minutes() -> i64 {
         .unwrap_or(0)
 }
 
-/// The planes (Y, then U and V at half size) each Paeth-filtered, then
-/// zlib: what `rp_today::unpack_wallpaper` undoes.
+/// The planes (Y, then U and V at half size) as one `RPPL` stream: what
+/// `rp_today::unpack_wallpaper` undoes.
 fn pack_wallpaper(wall: &[u8]) -> Vec<u8> {
     let (y, uv) = wall.split_at(W * H);
     let (u, v) = uv.split_at(W * H / 4);
-    let mut f = rp_inflate::pack::paeth_filter(y, W, H);
-    f.extend(rp_inflate::pack::paeth_filter(u, W / 2, H / 2));
-    f.extend(rp_inflate::pack::paeth_filter(v, W / 2, H / 2));
-    rp_inflate::pack::zlib(&f)
+    rp_inflate::plane::pack::pack_planes(&[(y, W, H), (u, W / 2, H / 2), (v, W / 2, H / 2)])
 }
 
 /// The radar map's rows (the Weather app's page).
@@ -472,12 +477,23 @@ const REPLAY_END_MS: u32 = 73_534;
 /// pace), then x, y and z1 (z1 0: no pressure). Where the pen lifted with
 /// no line saying so, a no-pressure sample is added, as the image's loop
 /// would have read one; and at the end.
+///
+/// Each step is 7 bytes, little-endian: the wait in 16 bits (the look
+/// check's first tap waits 12 s), then x, y and z1 in 12 bits each (the
+/// panel's converter reads 12 bits). Fixed 8-byte records put the replay+profile image 172 B over
+/// its area (2026-11-25); delta records were smaller still but their reader
+/// cost the main loop more code than they saved, where a fixed record keeps
+/// the reader the same shape.
 fn pack_replay(text: &str, end_ms: u32, gap_max_ms: u32) -> Vec<u8> {
     let mut out = Vec::new();
     let mut push = |wait: u32, x: u16, y: u16, z1: u16| {
-        for v in [wait as u16, x, y, z1] {
-            out.extend_from_slice(&v.to_le_bytes());
+        let wait = u16::try_from(wait).expect("a replay step's wait over 65,535 ms");
+        let mut word = u64::from(wait);
+        for (i, v) in [x, y, z1].into_iter().enumerate() {
+            assert!(v < 1 << 12, "a replay sample's field over 12 bits: {v}");
+            word |= u64::from(v) << (16 + 12 * i);
         }
+        out.extend_from_slice(&word.to_le_bytes()[..7]);
     };
     let mut prev: Option<(u32, bool)> = None; // (ms, pressure)
     for line in text.lines().filter(|l| l.starts_with("R ")) {

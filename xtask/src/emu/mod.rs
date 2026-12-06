@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const WAV_VOICE: &str = ",out.buffer-length=250000";
 
 /// Emulator release this checkout is tested against. Bump deliberately.
-pub const QEMU_RELEASE: &str = "rp-v0.31.1";
+pub const QEMU_RELEASE: &str = "rp-v0.35.3";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -63,9 +63,35 @@ fn labels_hold_no_crash_mark() {
 
 /// The WSL emulator binary: `RETROPANE_WSL_QEMU` (a fork branch built in
 /// its own directory, without replacing the shared build other sessions
-/// use), else `cargo xtask qemu`'s.
+/// use), else the pinned release's own build (`cargo xtask qemu-pinned`,
+/// R445) when there is one, else `cargo xtask qemu`'s.
 fn wsl_qemu() -> String {
-    std::env::var("RETROPANE_WSL_QEMU").unwrap_or_else(|_| WSL_QEMU_DEFAULT.into())
+    static PICKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PICKED
+        .get_or_init(|| {
+            if let Ok(v) = std::env::var("RETROPANE_WSL_QEMU") {
+                return v;
+            }
+            let pinned = wsl_qemu_pinned();
+            let built = cfg!(windows)
+                && wsl_bash(&format!("test -x {pinned}"))
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if built {
+                pinned
+            } else {
+                WSL_QEMU_DEFAULT.into()
+            }
+        })
+        .clone()
+}
+
+/// Where `cargo xtask qemu-pinned` builds [`QEMU_RELEASE`] in WSL: a folder
+/// of its own, holding exactly the tag (R445).
+fn wsl_qemu_pinned() -> String {
+    format!("$HOME/retropane-qemu-{QEMU_RELEASE}/build/qemu-system-arm")
 }
 
 /// Set to show the emulated screen in a window while a check runs (SDL; in
@@ -89,8 +115,12 @@ fn serial_port() -> u16 {
     monitor_port() - 1
 }
 
+// R194: emulator runs remembered by what they ran.
 mod drive;
+mod memo;
 mod mtp;
+// R443: the emulator's Windows package checked for every DLL it needs.
+mod package;
 #[allow(unused_imports)]
 pub(crate) use drive::*;
 mod card;
@@ -117,6 +147,14 @@ pub(crate) use gpubench::*;
 mod today;
 #[allow(unused_imports)]
 pub(crate) use today::*;
+mod apps;
+pub use apps::apps;
+mod game;
+pub use game::{game, game_xash};
+mod happy;
+pub use happy::happy;
+mod rec;
+pub use rec::rec;
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;
@@ -129,6 +167,8 @@ pub(crate) use radar::*;
 mod look;
 #[allow(unused_imports)]
 pub(crate) use look::*;
+mod gamemode;
+pub use gamemode::heap_ratio;
 pub use mtp::boot_loader_mtp;
 
 /// Local TCP port for QEMU's monitor (screenshots). `RETROPANE_MONITOR_PORT` overrides.
@@ -289,6 +329,16 @@ fn check_wsl_release() -> Result<(), String> {
 }
 
 fn emulator(root: &Path) -> Result<Emulator, String> {
+    let e = pick_emulator(root)?;
+    // R443: a package missing a DLL is refused here, with its name, instead
+    // of stopping on a Windows error box once started.
+    if let Emulator::Native(exe) = &e {
+        package::check(exe)?;
+    }
+    Ok(e)
+}
+
+fn pick_emulator(root: &Path) -> Result<Emulator, String> {
     match std::env::var("RETROPANE_QEMU") {
         Ok(v) if v.eq_ignore_ascii_case("wsl") => {
             check_wsl_release()?;
@@ -303,8 +353,20 @@ fn emulator(root: &Path) -> Result<Emulator, String> {
         Err(_) => {}
     }
     if wsl_build_exists() {
-        check_wsl_release()?;
-        return Ok(Emulator::Wsl);
+        // A WSL build of another release is passed over for the downloaded
+        // one (R445: every check stopped on it, 2026-12-01), unless the load
+        // knob needs WSL's; then the guard's words say what to build.
+        match check_wsl_release() {
+            Ok(()) => return Ok(Emulator::Wsl),
+            Err(e) if std::env::var_os(LOAD_ENV).is_some() => {
+                return Err(format!(
+                    "{e}; the load knob needs it in WSL: `cargo xtask qemu-pinned` builds it"
+                ));
+            }
+            Err(_) => eprintln!(
+                "    emulator: the WSL build isn't {QEMU_RELEASE}, so the downloaded release (`cargo xtask qemu-pinned` builds it in WSL)"
+            ),
+        }
     }
     download_release(root).map(Emulator::Native)
 }
@@ -321,6 +383,27 @@ pub fn build_wsl(root: &Path) -> Result<(), String> {
         .args(["-d", &wsl_distro(), "--", "bash"])
         .arg(to_wsl_path(&script))
         .arg(to_wsl_path(&src)))
+}
+
+/// `cargo xtask qemu-pinned` (R445): builds [`QEMU_RELEASE`] in WSL in a
+/// folder of its own (`~/retropane-qemu-<tag>`), from the fork's checkout's
+/// tags, leaving the checkout and the shared build alone; the checks then
+/// use it in WSL, the load knob with them.
+pub fn build_wsl_pinned(root: &Path) -> Result<(), String> {
+    let src = std::env::var_os("RETROPANE_QEMU_SRC")
+        .map_or_else(|| root.join("..").join("retropane-qemu"), PathBuf::from);
+    let src = src
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", src.display()))?;
+    let script = root
+        .join("xtask")
+        .join("scripts")
+        .join("qemu-wsl-pinned.sh");
+    run(Command::new("wsl")
+        .args(["-d", &wsl_distro(), "--", "bash"])
+        .arg(to_wsl_path(&script))
+        .arg(to_wsl_path(&src))
+        .arg(QEMU_RELEASE))
 }
 
 /// Downloads the pinned emulator release if necessary.
@@ -526,7 +609,7 @@ pub fn boot_hello(root: &Path) -> Result<(), String> {
         &Boot {
             image: &image,
             marker: HELLO_MARKER,
-            screenshot: Some(&shot),
+            screenshot: Some((&shot, crate::screen::check_boot_screen)),
             sd_image: Some(&sd),
             steps: HELLO_STEPS,
             extra: &[],
@@ -575,11 +658,19 @@ const KERNEL_EXPECT: &[&str] = &[
     "VM compressed RAM OK",
     "VM reclaim OK",
     "VM pinned OK",
+    "VM freeze OK",
+    "GAMEMODE return record OK",
+    "GAMEMODE large region OK",
+    "GAMEMODE full tier OK",
+    "VM kernel touch of an unloaded image page OK",
     "VM many regions OK",
     "VM unmap OK",
     // IPC (ADR-0016): two user processes, a migrating call and back 1000
     // times, a faulting server unwound to its caller, a forged handle
     // refused, and each process's memory its own.
+    // Game Mode G2: the clients' process frozen at the scheduler, no call
+    // made while frozen, all going on after the thaw.
+    "THREADS freeze OK",
     "IPC call OK",
     "IPC server fault OK",
     "IPC foreign handle OK",
@@ -600,6 +691,14 @@ const KERNEL_EXPECT: &[&str] = &[
     "IPC driver host served OK",
     "IPC driver host restarted OK",
     "TRACE ring OK",
+    // Game Mode G7a: the test game in user mode with its large region in
+    // sections, its cache and DMA calls (a copy across a megabyte edge by
+    // its channel, the chain in its own addresses), four refusals, and
+    // everything it held taken back.
+    "GAMEMODE game program OK",
+    // Every kernel thread stack kept a margin never written (an overflow
+    // corrupts a neighbour silently: G7a, 2026-11-23).
+    "VM kernel stacks OK",
 ];
 
 /// After the kernel's marker: the emulator presses the power button and the
@@ -656,6 +755,85 @@ pub fn boot_kernel(root: &Path) -> Result<(), String> {
     eprintln!("    kernel IPC OK: migrating calls between processes, fault unwind, handles");
     eprintln!(
         "    kernel driver host OK: backlight driver in a compiled user process, granted PWM window and power-button interrupt, restarted twice"
+    );
+    Ok(())
+}
+
+/// The kernel's device build for G5 (K1, Game Mode): `rp-kernel` built
+/// with `RP_KERNEL_RETURN` under the resident loader, as the X51v will run
+/// it. Every check's line reaches the run log, the kernel passes, and it
+/// hands the Axim back to the loader (the run log after `RPL LOG`) instead
+/// of halting into the watchdog.
+pub fn boot_loader_kernel(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let image = variant_image(root, "rp-kernel", ("RP_KERNEL_RETURN", "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    // An SD and a CF card, as the X51v had: the kernel's lines go to both
+    // cards' logs through its own device map (its first X51v run panicked
+    // there: the CF window wasn't mapped, and no card was in this check).
+    let sd = scratch(root, "sd-kernel.img")?;
+    let cf = scratch(root, "cf-kernel.img")?;
+    cardlog_card(&sd, b"kept", 0)?;
+    cardlog_card(&cf, b"kept", 0)?;
+    let cf_drive = drive_arg(root, "ide", &cf)?;
+    let mut frame = rp_loadproto::control_frame("name kernel");
+    frame.extend(rp_loadproto::frame(&payload));
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-drive", &cf_drive],
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(40),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("kernel under the loader: no run log after the image returned")?;
+    for want in KERNEL_EXPECT
+        .iter()
+        .chain(&[KERNEL_MARKER, "stack: deepest "])
+    {
+        if !log.contains(want) {
+            return Err(format!(
+                "kernel under the loader: no `{want}` in the run log:{log}"
+            ));
+        }
+    }
+    if log.contains("DISPLAY waiting for the power button") {
+        return Err("kernel under the loader: the device build waited for the button".into());
+    }
+    for (which, img) in [("SD", &sd), ("CF", &cf)] {
+        slot_file(img, "kernel", 1).map_err(|e| {
+            format!("kernel under the loader: no card log on the {which} card: {e}")
+        })?;
+    }
+    let card = joined_card_log(&sd, &cf, "kernel", 1)
+        .map_err(|e| format!("kernel under the loader: the card log: {e}"))?;
+    for want in [
+        "GAMEMODE full tier OK",
+        "GAMEMODE game program OK",
+        KERNEL_MARKER,
+    ] {
+        if !card.contains(want) {
+            return Err(format!(
+                "kernel under the loader: no `{want}` in the card log:{card}"
+            ));
+        }
+    }
+    eprintln!(
+        "    kernel under the loader OK: every check in the run log and both cards' logs, back at the loader (the G5 device build)"
     );
     Ok(())
 }
@@ -788,6 +966,1149 @@ pub fn boot_light(root: &Path) -> Result<(), String> {
     }
     eprintln!("    first light OK");
     Ok(())
+}
+
+/// What `emu-chello` does once the C program asks for input (it holds the
+/// screen in landscape, the device's top at the player's left): the D-pad's
+/// Up is the player's Left (`RP_KEY_LEFT`, 3) and Right is Up (1), a program
+/// button keeps its code (Home, 9), a tap at upright (120, 160) arrives at
+/// (160, 359) and one at (400, 600) at (600, 79), each lifted where it
+/// was, and the D-pad's centre (5) ends it: the program finishes and the
+/// image reports its stack.
+const CHELLO_STEPS: &[Step] = &[
+    Step {
+        action: Action::Hmp("sendkey up"),
+        expect: &[Expect::Text("KEY 3 1"), Expect::Text("KEY 3 0")],
+    },
+    Step {
+        action: Action::Hmp("sendkey right"),
+        expect: &[Expect::Text("KEY 1 1"), Expect::Text("KEY 1 0")],
+    },
+    Step {
+        action: Action::Hmp("sendkey f4"),
+        expect: &[Expect::Text("KEY 9 1"), Expect::Text("KEY 9 0")],
+    },
+    Step {
+        action: Action::TouchDown(120, 160),
+        expect: &[Expect::TouchNear(160, 359)],
+    },
+    Step {
+        action: Action::TouchUp,
+        expect: &[Expect::Text("PEN up")],
+    },
+    Step {
+        action: Action::TouchDown(400, 600),
+        expect: &[Expect::TouchNear(600, 79)],
+    },
+    Step {
+        action: Action::TouchUp,
+        expect: &[Expect::Text("PEN up")],
+    },
+    Step {
+        action: Action::Hmp("sendkey ret"),
+        expect: &[
+            Expect::Text("KEY 5 1"),
+            Expect::Text("KEY 5 0"),
+            Expect::Text("input: ok"),
+            // The end of the image's last line (`rp_image::finish`'s stack
+            // report, whole), after the C program came back: its stack is
+            // ports/hello/build.rs's 128 KiB.
+            Expect::Text("of 131072 bytes"),
+        ],
+    },
+];
+
+/// Must match `rp_port_hello::MARKER` (ports/hello): printed by the C
+/// program itself, after its last check.
+const C_HELLO_MARKER: &str = "RETROPANE-C-HELLO-OK";
+
+/// Boots the first C program (`cargo xtask emu-chello`): every check it
+/// makes of the C library must pass, and it must come back to Rust.
+pub fn boot_chello(root: &Path) -> Result<(), String> {
+    let image = crate::arm_release(root).join("rp-port-hello");
+    // A card with a file made here: the C program reads it through
+    // `fopen`, and writes, reads back and removes one of its own.
+    let sd = scratch(root, "sd-chello.img")?;
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[rp_fat::format::Entry {
+            name: "chello.txt",
+            data: b"written by the PC\n",
+        }],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    std::fs::write(&sd, img).map_err(|e| format!("{}: {e}", sd.display()))?;
+    // What the codec plays is recorded: the C program's tone is checked in
+    // it (the headphones are out, so it goes to the speaker).
+    let wav = scratch(root, "chello.wav")?;
+    let _ = std::fs::remove_file(&wav);
+    let wav_path = match emulator(root)? {
+        Emulator::Wsl => to_wsl_path(&wav),
+        Emulator::Native(_) => wav.display().to_string(),
+    };
+    let audiodev = format!("wav,id=snd,path={wav_path}{WAV_VOICE}");
+    let output = boot(
+        root,
+        &Boot {
+            image: &image,
+            // The C program's own line once everything else is checked and
+            // it waits for buttons and taps: the steps then press them.
+            marker: "input: press and tap",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: CHELLO_STEPS,
+            extra: &["-audiodev", &audiodev, "-machine", "audiodev=snd"],
+            input: None,
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT,
+        },
+    )?;
+    eprint!("{output}");
+    if output.contains("FAILED") || !output.contains(C_HELLO_MARKER) {
+        return Err(format!(
+            "C hello: `{C_HELLO_MARKER}` missing on serial, or a check failed"
+        ));
+    }
+    for want in [
+        "card: mounted",
+        "a file from the PC: ok",
+        "files: ok",
+        "clock: ok",
+        "sound: the codec is up, to the speaker",
+        "sound: ok",
+        "input: ok",
+        "sound: the codec is down (true), the board as found",
+    ] {
+        if !output.contains(want) {
+            return Err(format!(
+                "C hello: `{want}` missing on serial (the port layer: the card's files through fopen, the clock, sound, input)"
+            ));
+        }
+    }
+    if !output.contains("the C program returned 0") {
+        return Err("C hello: the C program did not return 0 to Rust".into());
+    }
+    let (hz, seconds) = audio::c_tone(&wav)?;
+    eprintln!(
+        "    C hello OK: Clang, picolibc, the C boundary, the clock, the card's files through fopen, button presses and stylus taps turned for landscape, and the C program's tone recorded at {hz:.1} Hz over {seconds:.3} s with no gap"
+    );
+    Ok(())
+}
+
+/// Must match `rp_port_runner::FOLDER` (ports/runner): the runner's folder
+/// on the card, where its module files are.
+const XASH_FOLDER: &str = "rp-xash";
+/// Must match `rp_port_runner::BANNER`.
+const XASH_BANNER: &str = "RetroPane: the module runner (a test image: ADR-0039)";
+/// The test card for the Half-Life check: room for the three modules
+/// (3.5 MiB) and what the engine may write.
+const XASH_CARD_BYTES: usize = 32 * 1024 * 1024;
+
+/// The engine's own lines the check looks for, in the order it says them:
+/// its console up, its file system loaded (a part inside its module,
+/// answered by `lib_rp.c` from the build's table), and its own plain stop
+/// for a card without the game's folder (`Ports`, where its files are).
+const XASH_LINES: [&str; 3] = [
+    "Console initialized.",
+    "FS_LoadProgs: filesystem_stdio successfully loaded",
+    "Xash Error: Changing directory to /Ports failed",
+];
+
+/// How long a module took to be read and checked, from the runner's own
+/// line for it (`rp_port::sys`): milliseconds on the emulated clock.
+fn xash_load_ms(output: &str, module: &str) -> Option<u32> {
+    output
+        .lines()
+        .find(|l| l.starts_with(&format!("module {module}: ")))?
+        .rsplit_once("read and checked in ")?
+        .1
+        .trim()
+        .strip_suffix(" ms")?
+        .parse()
+        .ok()
+}
+
+/// What the runner and the engine said (`output`), checked: the runner's
+/// own lines, each library module's whole-table check, the engine's own
+/// start-up lines in order, and its end. The lines to report.
+fn check_xash(output: &str, modules: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    if !output.contains(XASH_BANNER) {
+        return Err("emu-xash: the runner's first line is missing on serial".into());
+    }
+    if output.contains("FAILED") || output.contains("not loaded") {
+        return Err(
+            "emu-xash: a module was refused or a check failed (see the lines above)".into(),
+        );
+    }
+    let mut lines = Vec::new();
+    for (name, _) in modules {
+        let ms = xash_load_ms(output, name).ok_or_else(|| {
+            format!("emu-xash: `module {name}: ...` missing on serial: it was not loaded")
+        })?;
+        lines.push(format!(
+            "{name}: read, checked and zeroed in {ms} ms of the emulated clock"
+        ));
+    }
+    let program = modules.last().map_or("", |m| m.0.as_str());
+    for (name, _) in modules.iter().filter(|m| m.0 != program) {
+        if !output
+            .lines()
+            .any(|l| l.starts_with(&format!("check: {name}: ")) && l.ends_with(": ok"))
+        {
+            return Err(format!(
+                "emu-xash: `check: {name}: ... ok` missing on serial (every exported name looked up and every function named)"
+            ));
+        }
+    }
+    let mut from = 0;
+    for want in XASH_LINES {
+        match output[from..].find(want) {
+            Some(at) => from += at + want.len(),
+            None => {
+                return Err(format!(
+                    "emu-xash: the engine's own line `{want}` is missing on serial, or out of order"
+                ));
+            }
+        }
+    }
+    if !output[from..].contains("runner: the program returned 1") {
+        return Err("emu-xash: the engine did not come back to the runner with its error".into());
+    }
+    lines.push(
+        "the engine said its own start-up lines, loaded its file system from the table in its module, and stopped with its own message: no game folder on this card".into(),
+    );
+    Ok(lines)
+}
+
+/// Every file under `dir`, with its path from `dir` (forward slashes).
+fn files_under(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let rel = format!("{prefix}{name}");
+        if p.is_dir() {
+            files_under(&p, &format!("{rel}/"), out);
+        } else {
+            out.push((rel, p));
+        }
+    }
+}
+
+/// The frame the engine wrote to the card (`-rpshot`, vid_rp.c): where,
+/// and its size in pixels.
+const XASH_FRAME: (&str, u32, u32) = ("rp-xash/frame.565", 640, 480);
+
+/// RGB 5-6-5 words (low byte first) as red, green, blue bytes, each
+/// colour's bits repeated into its low bits (so white is 255, 255, 255).
+fn rgb565_to_rgb(words: &[u8]) -> Vec<u8> {
+    words
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|w| {
+            let v = u16::from_le_bytes([w[0], w[1]]);
+            let (r, g, b) = ((v >> 11) as u8, ((v >> 5) & 63) as u8, (v & 31) as u8);
+            [
+                (r << 3) | (r >> 2),
+                (g << 2) | (g >> 4),
+                (b << 3) | (b >> 2),
+            ]
+        })
+        .collect()
+}
+
+/// A whole frame's RGB 5-6-5 bytes from the file `path` on the emulated
+/// card `sd` ([`XASH_FRAME`]'s size), or `None` if there is no such file.
+fn xash_frame_words(sd: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let (mut work, mut room) = (vec![0u8; 64 * 1024], vec![0u8; 16]);
+    let mut files: rp_port::files::Files<'_, card::Disk, 2> =
+        rp_port::files::Files::new(vol, &mut work, &mut room);
+    let Ok(fd) = files.open(path.as_bytes()) else {
+        return Ok(None);
+    };
+    let mut words = vec![0u8; (XASH_FRAME.1 * XASH_FRAME.2 * 2) as usize];
+    let mut got = 0;
+    while got < words.len() {
+        match files.read(fd, &mut words[got..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
+    if got != words.len() {
+        return Err(format!(
+            "{path}: {got} bytes on the card, not a whole frame's {}",
+            words.len()
+        ));
+    }
+    Ok(Some(words))
+}
+
+/// The frame the engine wrote to the emulated card `sd`, as a PNG at
+/// `png`; whether there was one.
+fn xash_frame(sd: &Path, png: &Path) -> Result<bool, String> {
+    let Some(words) = xash_frame_words(sd, XASH_FRAME.0)? else {
+        return Ok(false);
+    };
+    let picture = crate::ui_preview::png_rgb(XASH_FRAME.1, XASH_FRAME.2, &rgb565_to_rgb(&words));
+    std::fs::write(png, picture).map_err(|e| format!("{}: {e}", png.display()))?;
+    Ok(true)
+}
+
+/// The 2700G's picture of the frame ref_rp drew both ways (`+rp_emit 2`,
+/// docs/design/ref-rp.md step 3), beside the software renderer's.
+const XASH_GPU_FRAME: &str = "rp-xash/frame-gpu.565";
+
+/// How alike two RGB 5-6-5 frames are, counted where `gpu` drew something
+/// (not the background's black): `(drawn, close)`, close meaning each
+/// colour within 2 of 31 (green 4 of 63) of `soft`'s, about 6%: the two
+/// renderers' texel choices differ at a face's edges (the software
+/// renderer's spans are affine over 16 pixels, the 2700G's exact) and the
+/// 2700G does not draw the models, sky, water and HUD yet (step 4).
+fn frames_alike(soft: &[u8], gpu: &[u8]) -> (usize, usize) {
+    let px = |w: &[u8]| {
+        let v = u16::from_le_bytes([w[0], w[1]]);
+        ((v >> 11) as i32, ((v >> 5) & 63) as i32, (v & 31) as i32)
+    };
+    let mut drawn = 0;
+    let mut close = 0;
+    for (a, b) in soft.as_chunks::<2>().0.iter().zip(gpu.as_chunks::<2>().0) {
+        if b == &[0, 0] {
+            continue;
+        }
+        drawn += 1;
+        let ((r1, g1, b1), (r2, g2, b2)) = (px(a), px(b));
+        if (r1 - r2).abs() <= 2 && (g1 - g2).abs() <= 4 && (b1 - b2).abs() <= 2 {
+            close += 1;
+        }
+    }
+    (drawn, close)
+}
+
+/// Checks that the run left the game's own folder on the card `sd` as the
+/// PC put it: the files at its top (where the engine writes its settings
+/// when nothing tells it otherwise) are the owner's byte for byte, and
+/// there is no name there that was not put there. What was checked, said.
+fn xash_game_untouched(sd: &Path, game: &Path) -> Result<String, String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut on_card = Vec::new();
+    vol.list("Ports/valve", &mut |n, _, _| {
+        on_card.push(String::from_utf8_lossy(n).to_lowercase());
+    })
+    .map_err(|e| format!("Ports/valve on the card: {}", e.name()))?;
+    let mut ours = vec!["retropane".to_string()];
+    let mut files = Vec::new();
+    let top = game.join("valve");
+    for entry in std::fs::read_dir(&top).map_err(|e| format!("{}: {e}", top.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        ours.push(name.to_lowercase());
+        if path.is_file() {
+            files.push((name, path));
+        }
+    }
+    if let Some(new) = on_card.iter().find(|n| !ours.contains(n)) {
+        return Err(format!(
+            "the run made `{new}` in the game's own folder on the card"
+        ));
+    }
+    let (mut work, mut room) = (vec![0u8; 64 * 1024], vec![0u8; 16]);
+    let mut card: rp_port::files::Files<'_, card::Disk, 2> =
+        rp_port::files::Files::new(vol, &mut work, &mut room);
+    for (name, path) in &files {
+        let want = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let fd = card
+            .open(format!("Ports/valve/{name}").as_bytes())
+            .map_err(|_| format!("{name} is gone from the game's folder on the card"))?;
+        let mut got = vec![0u8; want.len() + 1];
+        let mut n = 0;
+        while n < got.len() {
+            match card.read(fd, &mut got[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => n += k,
+            }
+        }
+        let _ = card.close(fd);
+        if got[..n] != want[..] {
+            return Err(format!(
+                "the run changed {name} in the game's own folder on the card"
+            ));
+        }
+    }
+    Ok(format!(
+        "the game's own folder is as the PC put it: {} files at its top the same byte for byte, no new name",
+        files.len()
+    ))
+}
+
+/// Whether the file at `path` is left off the card: `skip` names parts of
+/// paths, lower case, with commas between.
+fn left_off(path: &str, skip: &str) -> bool {
+    let path = path.to_lowercase();
+    skip.split(',')
+        .map(str::trim)
+        .any(|part| !part.is_empty() && path.contains(part))
+}
+
+/// The owner's own copy of the game for the emulator (never in the
+/// repository, never changed): the folder that holds `valve`.
+pub const XASH_GAME_ENV: &str = "RETROPANE_HL_FILES";
+/// The PC's own copy of the owner's game, under the checkout's `local/`
+/// (git-ignored: never in the repository), taken when
+/// [`XASH_GAME_ENV`] is not set: a check never waits on the card being
+/// in the PC's reader (2026-12-04: the card left the reader in the middle
+/// of `emu-game --xash`'s copy). Made once from the card, read only there:
+/// `robocopy I:\Ports\valve local\hl\valve /E`.
+pub const XASH_GAME_COPY: &str = "local/hl";
+
+/// The folder holding the owner's `valve`: [`XASH_GAME_ENV`]'s when set,
+/// else [`XASH_GAME_COPY`] when it holds one.
+#[must_use]
+pub fn hl_folder() -> Option<PathBuf> {
+    if let Some(g) = std::env::var_os(XASH_GAME_ENV).filter(|g| !g.is_empty()) {
+        return Some(PathBuf::from(g));
+    }
+    let copy = crate::workspace_root().join(XASH_GAME_COPY);
+    copy.join("valve").is_dir().then_some(copy)
+}
+/// With [`XASH_GAME_ENV`]: the serial text to run until (the engine does
+/// not stop by itself once it has a game), and for how many seconds.
+const XASH_UNTIL_ENV: &str = "RETROPANE_XASH_UNTIL";
+const XASH_SECS_ENV: &str = "RETROPANE_XASH_SECS";
+/// With [`XASH_GAME_ENV`]: files left off the card, by a part of their
+/// path (several with commas, any case): to see what the engine does
+/// without one, the owner's copy untouched.
+const XASH_SKIP_ENV: &str = "RETROPANE_XASH_SKIP";
+/// With [`XASH_GAME_ENV`]: more of the engine's command line (`+map
+/// c1a0`), which the runner reads from `args.txt` in its folder.
+const XASH_ARGS_ENV: &str = "RETROPANE_XASH_ARGS";
+
+/// What the emulator's runs ask of the engine beyond its name, ahead of
+/// a run's own words: the engine's "say what you are doing" (`-dev 2`),
+/// its memory pools listed every five seconds (`-rpmemlist`,
+/// ports/xash/platform/in_rp.c) and a frame written to the card for the
+/// PC to look at (`-rpshot`, vid_rp.c). The runner's built-in command
+/// line is the program's name alone: a run on the X51v says less (its
+/// run log holds 64 KiB) with an `args.txt` of its own.
+const XASH_SAY_ALL: &str = "-dev 2 -rpmemlist -rpshot";
+
+/// The text of `rp-xash/args.txt` for an emulator run: [`XASH_SAY_ALL`],
+/// then the run's own words (`more`).
+fn xash_args(more: &str) -> String {
+    format!("{XASH_SAY_ALL} {}", more.trim()).trim().to_string()
+}
+
+/// `cargo xtask emu-xash` with the game's files (`RETROPANE_HL_FILES`):
+/// the modules and the owner's `valve` folder (under `Ports`, as on his
+/// card) on an emulated card, the runner booted, and what it said over
+/// serial shown. An exploration, not a check: it passes when the text
+/// asked for (`RETROPANE_XASH_UNTIL`) appears, and shows the serial text
+/// either way.
+///
+/// # Errors
+/// The folder holds no `valve`, a file did not fit the card, or the text
+/// never appeared.
+pub fn boot_xash_game(
+    root: &Path,
+    modules: &[(String, Vec<u8>)],
+    game: &Path,
+) -> Result<String, String> {
+    let mut files = Vec::new();
+    files_under(&game.join("valve"), "Ports/valve/", &mut files);
+    let skip = std::env::var(XASH_SKIP_ENV)
+        .unwrap_or_default()
+        .to_lowercase();
+    let before = files.len();
+    files.retain(|f| !left_off(&f.0, &skip));
+    if files.len() != before {
+        eprintln!(
+            "    {} files left off the card ({XASH_SKIP_ENV})",
+            before - files.len()
+        );
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "{}: no `valve` folder with files in it",
+            game.display()
+        ));
+    }
+    let bytes: u64 = files
+        .iter()
+        .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
+        .sum();
+    // Room for the files, a cluster's slack each, the modules and what
+    // the engine writes.
+    // The emulator's card is a power of two in size.
+    let card_bytes = (bytes + files.len() as u64 * 4096 + (64 << 20)).next_power_of_two();
+    eprintln!(
+        "    a {} MiB card with {} game files ({} MiB) ...",
+        card_bytes >> 20,
+        files.len(),
+        bytes >> 20
+    );
+    let card = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (card_bytes / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(card), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    for (name, bytes) in modules {
+        vol.put(&format!("{XASH_FOLDER}/{name}"), bytes, &mut work)
+            .map_err(|e| format!("{name} onto the card: {}", e.name()))?;
+    }
+    let args = xash_args(&std::env::var(XASH_ARGS_ENV).unwrap_or_default());
+    vol.put(
+        &format!("{XASH_FOLDER}/args.txt"),
+        args.as_bytes(),
+        &mut work,
+    )
+    .map_err(|e| format!("args.txt onto the card: {}", e.name()))?;
+    // The PC's preparation of the game's files (xtask/src/hlprep.rs): the
+    // menu's background made for the screen, beside the owner's files.
+    match crate::hlprep::background(&game.join("valve"))? {
+        Some((file, layout)) => {
+            eprintln!(
+                "    the menu's background made for the screen from {layout}: {} KiB",
+                file.len() / 1024
+            );
+            let shown = root
+                .join("target")
+                .join("xash-modules")
+                .join("background.png");
+            if let Some(p) = crate::hlprep::decode_piece(&file) {
+                let _ = std::fs::write(&shown, crate::ui_preview::png_rgb(p.w, p.h, &p.rgb));
+            }
+            vol.put(
+                &format!("Ports/valve/{}", crate::hlprep::BACKGROUND),
+                &file,
+                &mut work,
+            )
+            .map_err(|e| format!("the background onto the card: {}", e.name()))?;
+        }
+        None => eprintln!("    the game has no menu background in pieces"),
+    }
+    for (rel, path) in &files {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        vol.put(rel, &data, &mut work)
+            .map_err(|e| format!("{rel} onto the card: {}", e.name()))?;
+    }
+    let sd = scratch(root, "sd-xash-game.img")?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let until = std::env::var(XASH_UNTIL_ENV).unwrap_or_else(|_| "of 2097152 bytes".into());
+    let secs = std::env::var(XASH_SECS_ENV)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    let image = crate::arm_release(root).join("rp-port-runner");
+    let shot = scratch(root, "xash-game-screen.ppm")?;
+    let _ = std::fs::remove_file(&shot);
+    let ran = boot(
+        root,
+        &Boot {
+            image: &image,
+            marker: &until,
+            screenshot: Some((&shot, crate::screen::check_panel_screen)),
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &[],
+            input: None,
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(secs),
+        },
+    );
+    // The runner's screen as the text asked for appeared.
+    match xash_screen(root, &shot) {
+        Ok(png) => eprintln!(
+            "    the runner's screen, its panel checked: {}",
+            png.display()
+        ),
+        Err(e) => eprintln!("    THE RUNNER'S SCREEN: {e}"),
+    }
+    // The frame the engine wrote, whether or not the text asked for came.
+    let png = root.join("target").join("xash-modules").join("frame.png");
+    let _ = std::fs::remove_file(&png);
+    match xash_frame(&sd, &png) {
+        Ok(true) => eprintln!("    the engine's 30th frame: {}", png.display()),
+        Ok(false) => eprintln!("    the engine wrote no frame to the card"),
+        Err(e) => eprintln!("    the engine's frame was not read: {e}"),
+    }
+    match xash_game_untouched(&sd, game) {
+        Ok(said) => eprintln!("    {said}"),
+        Err(e) => eprintln!("    NOT LEFT ALONE: {e}"),
+    }
+    // A run with `-rpsample`: where its time went, named.
+    if let Ok(Some(samples)) = xash_card_file(&sd, "/rp-xash/samples.bin") {
+        let modules = root.join("target").join("xash-modules");
+        let file = modules.join("samples.bin");
+        let _ = std::fs::write(&file, &samples);
+        let runner = crate::arm_release(root).join("rp-port-runner");
+        match crate::sampled::run(&file, &modules, &runner) {
+            Ok(report) => {
+                let text = modules.join("profile.txt");
+                let _ = std::fs::write(&text, &report);
+                eprintln!("    the samples, named: {}", text.display());
+            }
+            Err(e) => eprintln!("    the samples were not named: {e}"),
+        }
+    }
+    ran
+}
+
+/// Every file under `dir` on the card `vol`, folders gone into: each
+/// one's path from the card's root (lower case) and size.
+fn card_tree(
+    vol: &mut rp_fat::AnyVolume<card::Disk>,
+    dir: &str,
+    out: &mut Vec<(String, u64)>,
+) -> Result<(), String> {
+    let mut here = Vec::new();
+    vol.list(dir, &mut |n, folder, size| {
+        here.push((String::from_utf8_lossy(n).into_owned(), folder, size));
+    })
+    .map_err(|e| format!("{dir} on the card: {}", e.name()))?;
+    for (name, folder, size) in here {
+        if name == "." || name == ".." {
+            continue;
+        }
+        let path = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
+        if folder {
+            card_tree(vol, &path, out)?;
+        } else {
+            out.push((path.to_lowercase(), size));
+        }
+    }
+    Ok(())
+}
+
+/// After a run of the kit: the card `sd` holds the owner's game
+/// (`game`'s `valve`, under `Ports/valve`) exactly as the PC put it,
+/// every file byte for byte and no file more or fewer, and nothing at
+/// the card's root but `Ports`, the run's own folder, the loader's
+/// `rplog` and its kit file. What was compared, in a line.
+fn xash_card_untouched(sd: &Path, game: &Path) -> Result<String, String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut root_names = Vec::new();
+    vol.list("", &mut |n, _, _| {
+        root_names.push(String::from_utf8_lossy(n).to_lowercase());
+    })
+    .map_err(|e| format!("the card's root: {}", e.name()))?;
+    let ours = ["ports", XASH_FOLDER, "rplog", "retropane.bin"];
+    if let Some(new) = root_names.iter().find(|n| !ours.contains(&n.as_str())) {
+        return Err(format!("the run made `{new}` at the card's root"));
+    }
+    let mut on_card = Vec::new();
+    card_tree(&mut vol, "Ports", &mut on_card)?;
+    on_card.sort();
+    let mut files = Vec::new();
+    files_under(&game.join("valve"), "Ports/valve/", &mut files);
+    let mut want: Vec<String> = files.iter().map(|f| f.0.to_lowercase()).collect();
+    want.sort();
+    let names: Vec<&String> = on_card.iter().map(|f| &f.0).collect();
+    if names != want.iter().collect::<Vec<_>>() {
+        let new = names.iter().find(|n| !want.contains(n));
+        let gone = want.iter().find(|n| !names.contains(n));
+        return Err(format!(
+            "the game's folder on the card has other files than the PC put there (new: {new:?}, gone: {gone:?})"
+        ));
+    }
+    let (mut work, mut room) = (vec![0u8; 64 * 1024], vec![0u8; 16]);
+    let mut card: rp_port::files::Files<'_, card::Disk, 2> =
+        rp_port::files::Files::new(vol, &mut work, &mut room);
+    let mut bytes = 0u64;
+    for (rel, path) in &files {
+        let want = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let fd = card
+            .open(rel.as_bytes())
+            .map_err(|_| format!("{rel} could not be opened on the card"))?;
+        let mut got = vec![0u8; want.len() + 1];
+        let mut n = 0;
+        while n < got.len() {
+            match card.read(fd, &mut got[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => n += k,
+            }
+        }
+        let _ = card.close(fd);
+        if got[..n] != want[..] {
+            return Err(format!("the run changed {rel} on the card"));
+        }
+        bytes += want.len() as u64;
+    }
+    Ok(format!(
+        "the owner's game on the card is as the PC put it: all {} files ({} MiB) the same byte for byte, none new, none gone; nothing new at the card's root",
+        files.len(),
+        bytes >> 20
+    ))
+}
+
+/// What the kit's run must say, in this order (the loader's copy of the
+/// run log): the runner's banner, its five steps, the program's clean
+/// return.
+const XASH_KIT_LINES: [&str; 8] = [
+    XASH_BANNER,
+    "runner: step 1 of 5",
+    "runner: step 2 of 5",
+    "runner: step 3 of 5",
+    "runner: step 4 of 5",
+    "runner: step 5 of 5",
+    "sound: the codec is down (true), the board as found",
+    "runner: the program returned 0",
+];
+
+/// The loader's run limit (`boot/loader`'s `RUN_LIMIT`): a run that gives
+/// no sign of life for this long is ended as hung.
+const XASH_RUN_LIMIT_MS: u32 = 30_000;
+
+/// The frame rates a run's log holds after its step 4 began (`rp-note:
+/// frame rate:|12.3 a second|...`), in tenths of a frame a second.
+fn xash_frame_rates(log: &str) -> Vec<u32> {
+    let played = log
+        .split_once("runner: step 4 of 5")
+        .map_or("", |(_, after)| after);
+    played
+        .lines()
+        .filter_map(|l| l.split_once("rp-note: frame rate:|"))
+        .filter_map(|(_, rest)| {
+            let (whole, tenth) = rest.split_once(" a second")?.0.split_once('.')?;
+            Some(whole.parse::<u32>().ok()? * 10 + tenth.parse::<u32>().ok()?)
+        })
+        .collect()
+}
+
+/// Checks the run log of the kit's run (as the loader sent it): what was
+/// found, in lines.
+fn check_xash_kit(log: &str) -> Result<Vec<String>, String> {
+    if crashed(log) {
+        return Err("emu-xash-kit: the run crashed".into());
+    }
+    for bad in [
+        "[run log full",
+        "[the image did not return",
+        "out of memory",
+        "Xash Error",
+    ] {
+        if log.contains(bad) {
+            return Err(format!("emu-xash-kit: `{bad}` in the run log"));
+        }
+    }
+    let mut from = 0;
+    for want in XASH_KIT_LINES {
+        match log[from..].find(want) {
+            Some(at) => from += at + want.len(),
+            None => {
+                return Err(format!(
+                    "emu-xash-kit: `{want}` is missing from the run log, or out of order"
+                ));
+            }
+        }
+    }
+    let rates = xash_frame_rates(log);
+    // Five seconds a line: the play's time (the run's own, `PLAY`'s when
+    // set) gives its count, less the one a line's own start can cost.
+    let play = crate::xashkit::play_secs();
+    let least = (play / 5).saturating_sub(2) as usize;
+    if rates.len() < least {
+        return Err(format!(
+            "emu-xash-kit: {} frame-rate lines after the map began to play, at least {least} expected in {} s",
+            rates.len(),
+            play
+        ));
+    }
+    if !log.contains("the last, written to /rp-xash/frame.565") {
+        return Err("emu-xash-kit: the last frame was not written".into());
+    }
+    // The longest stretch without a sign of life, against the loader's
+    // run limit: the run must not have come near being ended as hung.
+    let quiet = log
+        .split_once("printed line) was ")
+        .and_then(|(_, r)| r.split(' ').next()?.parse::<u32>().ok())
+        .ok_or("emu-xash-kit: the runner did not say its longest stretch without a sign of life")?;
+    if quiet >= XASH_RUN_LIMIT_MS / 2 {
+        return Err(format!(
+            "emu-xash-kit: {quiet} ms without a sign of life: more than half the loader's run limit ({XASH_RUN_LIMIT_MS} ms)"
+        ));
+    }
+    // The float routines (`-rpfloat`): each of ours said, and every result
+    // the same as the compiler's (R282; the fused dot product against C's
+    // expression of them, R316). The emulator's cycles are not
+    // the X51v's; the comparison is the same on both.
+    let floats: Vec<&str> = log.lines().filter(|l| l.starts_with("float: ")).collect();
+    for op in ["add", "sub", "mul", "div", "dot", "cmp"] {
+        let Some(line) = floats
+            .iter()
+            .find(|l| l.starts_with(&format!("float: {op}: the generic")))
+        else {
+            return Err(format!("emu-xash-kit: no float line for {op} (-rpfloat)"));
+        };
+        if !line.ends_with(" 0 differ") {
+            return Err(format!(
+                "emu-xash-kit: ours differ from the compiler's: {}",
+                floats.join(" / ")
+            ));
+        }
+    }
+    let at = |step: u32| {
+        log.split_once(&format!("runner: step {step} of 5 at "))
+            .and_then(|(_, r)| r.split(' ').next()?.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    Ok(vec![
+        format!(
+            "the run's five steps in order, its own end and a clean return; the run log is {} bytes of its 65536",
+            log.len()
+        ),
+        format!(
+            "on the emulated clock: the engine up at {} s, the map playing at {} s, the end at {} s",
+            at(3),
+            at(4),
+            at(5)
+        ),
+        format!(
+            "{} frame-rate lines while the map played (the emulator's frame rate is the PC's and says nothing of the X51v)",
+            rates.len()
+        ),
+        format!(
+            "the longest stretch without a sign of life: {quiet} ms on the emulated clock, of the loader's {XASH_RUN_LIMIT_MS} ms run limit"
+        ),
+        format!(
+            "the float routines, every result the same as the compiler's (cycles are the emulator's): {}",
+            floats.join(" / ")
+        ),
+    ])
+}
+
+/// `cargo xtask emu-xash-kit`: the kit's own bytes run as the X51v runs
+/// them. The owner's game and the kit's `rp-xash` folder on an emulated
+/// SD card, the loader booted, the kit's image sent to it as `cargo
+/// xtask load` sends it, and the run left to its own end; then the run
+/// log the loader sent back is checked (the steps, the frame-rate lines,
+/// the clean return, no overflow), the last frame the engine wrote is
+/// turned into a picture, and the card is compared with what the PC put
+/// on it. With `cf`, a CompactFlash card is in as well (where the card
+/// log goes while the runner holds the SD controller). What was found.
+///
+/// # Errors
+/// The card could not be made, the run did not come back, or a check
+/// failed (the run log is in the error).
+pub fn boot_xash_kit(
+    root: &Path,
+    kit: &crate::xashkit::Kit,
+    game: &Path,
+    cf: bool,
+) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    files_under(&game.join("valve"), "Ports/valve/", &mut files);
+    if files.is_empty() {
+        return Err(format!(
+            "{}: no `valve` folder with files in it",
+            game.display()
+        ));
+    }
+    let bytes: u64 = files
+        .iter()
+        .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
+        .sum();
+    // the kit's own files too: R429's tex-pvrtc.bin alone is ~20 MiB
+    let kit_bytes: u64 = kit.card.iter().map(|(_, b)| b.len() as u64 + 4096).sum();
+    let card_bytes =
+        (bytes + kit_bytes + files.len() as u64 * 4096 + (64 << 20)).next_power_of_two();
+    eprintln!(
+        "    a {} MiB card with {} game files ({} MiB) and the kit's {} ...",
+        card_bytes >> 20,
+        files.len(),
+        bytes >> 20,
+        kit.card.len()
+    );
+    let card = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (card_bytes / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(card), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    // The loader's kit file, as every card it runs from has one.
+    vol.put("retropane.bin", b"kit stand-in", &mut work)
+        .map_err(|e| format!("retropane.bin onto the card: {}", e.name()))?;
+    for (rel, path) in &files {
+        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        vol.put(rel, &data, &mut work)
+            .map_err(|e| format!("{rel} onto the card: {}", e.name()))?;
+    }
+    for (name, bytes) in &kit.card {
+        vol.put(name, bytes, &mut work)
+            .map_err(|e| format!("{name} onto the card: {}", e.name()))?;
+    }
+    let sd = scratch(root, "sd-xash-kit.img")?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    drop(vol);
+
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let payload = std::fs::read(&kit.image).map_err(|e| format!("{}: {e}", kit.image.display()))?;
+    // As `cargo xtask load` sends it: the run's name for its card log,
+    // then the image.
+    let mut input = rp_loadproto::control_frame("name port-runner");
+    input.extend(rp_loadproto::frame(&payload));
+    let cf_image = scratch(root, "cf-xash-kit.img")?;
+    let cf_drive = drive_arg(root, "ide", &cf_image)?;
+    let mut extra: Vec<&str> = Vec::new();
+    if cf {
+        let data = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: 64 * 1024,
+            sectors_per_cluster: 8,
+            files: &[],
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        std::fs::write(&cf_image, data).map_err(|e| format!("{}: {e}", cf_image.display()))?;
+        extra.extend(["-drive", &cf_drive]);
+    }
+    let shots = kit_shots(root)?;
+    let taps = kit_taps();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&input, "RPL END")),
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(u64::from(crate::xashkit::LIMIT_SECS) + 300),
+        },
+    )?;
+    let mut shots = shots
+        .map(|h| h.join().unwrap_or_default())
+        .unwrap_or_default();
+    shots.extend(
+        taps.map(|h| h.join().unwrap_or_default())
+            .unwrap_or_default(),
+    );
+    let (_, log) = output
+        .rsplit_once("RPL LOG")
+        .ok_or("emu-xash-kit: the loader sent no run log")?;
+    let log = log.split("RPL END").next().unwrap_or(log);
+    let kept = root.join("target").join("xash-kit").join(if cf {
+        "emu-run-log-cf.txt"
+    } else {
+        "emu-run-log.txt"
+    });
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    eprint!("{log}");
+    for line in &shots {
+        eprintln!("    {line}");
+    }
+    // The 2700G's last frame kept even when a check below fails (a short
+    // play's few frame-rate lines: R309's look at a map is still wanted).
+    if let Ok(Some(gpu)) = xash_frame_words(&sd, XASH_GPU_FRAME) {
+        let gpu_png = root
+            .join("target")
+            .join("xash-kit")
+            .join("emu-gpu-frame.png");
+        let picture = crate::ui_preview::png_rgb(XASH_FRAME.1, XASH_FRAME.2, &rgb565_to_rgb(&gpu));
+        let _ = std::fs::write(&gpu_png, picture);
+        eprintln!("    the 2700G's last frame: {}", gpu_png.display());
+    }
+    let mut found = check_xash_kit(log).map_err(|e| format!("{e}:{log}"))?;
+    found.extend(shots);
+    found.push(format!("the run log: {}", kept.display()));
+    // Where the card log went while the runner held the SD controller.
+    found.push(
+        if log.contains("continuing on the CF card") {
+            "the card log moved to the CF card when the runner took the SD controller: every line of the run is on a card as it ends"
+        } else if log.contains("[card log paused") {
+            "the card log paused when the runner took the SD controller (no CF card): the loader added the rest when the run came back; a reset mid-run would have lost it"
+        } else {
+            "the card log said nothing of moving or pausing"
+        }
+        .to_string(),
+    );
+    let png = root
+        .join("target")
+        .join("xash-kit")
+        .join("emu-last-frame.png");
+    match xash_frame(&sd, &png)? {
+        true => found.push(format!(
+            "the engine's last frame, from the card: {}",
+            png.display()
+        )),
+        false => return Err("emu-xash-kit: no frame on the card".into()),
+    }
+    // ref_rp step 3: the 2700G's picture of the same frame, and how alike.
+    if let Some(gpu) = xash_frame_words(&sd, XASH_GPU_FRAME)? {
+        let soft = xash_frame_words(&sd, XASH_FRAME.0)?.unwrap_or_default();
+        let gpu_png = png.with_file_name("emu-gpu-frame.png");
+        let picture = crate::ui_preview::png_rgb(XASH_FRAME.1, XASH_FRAME.2, &rgb565_to_rgb(&gpu));
+        std::fs::write(&gpu_png, picture).map_err(|e| format!("{}: {e}", gpu_png.display()))?;
+        let (drawn, close) = frames_alike(&soft, &gpu);
+        let total = (XASH_FRAME.1 * XASH_FRAME.2) as usize;
+        found.push(format!(
+            "the 2700G's picture of the same frame: {}; it drew {drawn} of {total} pixels ({}%), {close} of them ({}%) within a few levels of the software renderer's",
+            gpu_png.display(),
+            drawn * 100 / total.max(1),
+            close * 100 / drawn.max(1)
+        ));
+    }
+    // Where the program spent its time (`-rpsample`), named against the
+    // kit's own ELFs: the tool a device run's samples go through.
+    let kit_dir = root.join("target").join("xash-kit");
+    let samples = xash_card_file(&sd, "/rp-xash/samples.bin")?
+        .ok_or("emu-xash-kit: the run wrote no samples (-rpsample)")?;
+    let file = kit_dir.join("emu-samples.bin");
+    std::fs::write(&file, &samples).map_err(|e| format!("{}: {e}", file.display()))?;
+    let elf = kit_dir.join("elf");
+    let report = crate::sampled::run(&file, &elf, &elf.join("rp-port-runner"))?;
+    let named = report.lines().filter(|l| l.contains("engine: ")).count();
+    if named == 0 {
+        return Err(format!(
+            "emu-xash-kit: no sample named in the engine:\n{report}"
+        ));
+    }
+    let text = kit_dir.join("emu-profile.txt");
+    std::fs::write(&text, &report).map_err(|e| format!("{}: {e}", text.display()))?;
+    found.push(format!(
+        "{}; named: {}",
+        report.lines().next().unwrap_or(""),
+        text.display()
+    ));
+    found.push(xash_card_untouched(&sd, game)?);
+    Ok(found)
+}
+
+/// The file at `path` on the card image `sd`, if it is there.
+fn xash_card_file(sd: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let (mut work, mut room) = (vec![0u8; 64 * 1024], vec![0u8; 16]);
+    let mut files: rp_port::files::Files<'_, card::Disk, 2> =
+        rp_port::files::Files::new(vol, &mut work, &mut room);
+    let Ok(fd) = files.open(path.as_bytes()) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    loop {
+        match files.read(fd, &mut piece) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&piece[..n]),
+            Err(e) => return Err(format!("{path} on the card image: {e:?}")),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Boots the module runner with the Half-Life port's modules on its card
+/// (`cargo xtask emu-xash`) and checks what it said over serial. There
+/// are no game files on the card: the engine is expected to start, say
+/// its own start-up lines and stop with its own message. `modules` in the
+/// order they were placed (the program last). What was found, in lines.
+///
+/// # Errors
+/// The card could not be made, the image never reached its end, or a
+/// line the check looks for is missing.
+pub fn boot_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    let image = crate::arm_release(root).join("rp-port-runner");
+    let card = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (XASH_CARD_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(card), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    for (name, bytes) in modules {
+        vol.put(&format!("{XASH_FOLDER}/{name}"), bytes, &mut work)
+            .map_err(|e| format!("{name} onto the card: {}", e.name()))?;
+    }
+    vol.put(
+        &format!("{XASH_FOLDER}/args.txt"),
+        xash_args("").as_bytes(),
+        &mut work,
+    )
+    .map_err(|e| format!("args.txt onto the card: {}", e.name()))?;
+    let sd = scratch(root, "sd-xash.img")?;
+    std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let shot = scratch(root, "xash-screen.ppm")?;
+    let _ = std::fs::remove_file(&shot);
+    let output = boot(
+        root,
+        &Boot {
+            image: &image,
+            // The end of the image's last line (`rp_image::finish`'s stack
+            // report), after the engine stopped: the runner's stack is
+            // ports/runner/build.rs's 2 MiB.
+            marker: "of 2097152 bytes",
+            screenshot: Some((&shot, crate::screen::check_panel_screen)),
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &[],
+            input: None,
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(180),
+        },
+    )?;
+    eprint!("{output}");
+    let mut found = check_xash(&output, modules)?;
+    // The screen at the end: the runner's panel, saying the run is over.
+    let png = xash_screen(root, &shot).map_err(|e| format!("emu-xash: {e}"))?;
+    found.push(format!(
+        "the screen is the runner's panel (its title, its step line, its clock; nothing else drawn): {}",
+        png.display()
+    ));
+    Ok(found)
+}
+
+/// The emulator's screenshot of the runner (`shot`, a PPM) checked as the
+/// runner's panel ([`crate::screen::check_panel_screen`]) and written as
+/// a picture to look at: where.
+fn xash_screen(root: &Path, shot: &Path) -> Result<std::path::PathBuf, String> {
+    let ppm = std::fs::read(shot).map_err(|_| "no screenshot was taken".to_string())?;
+    let img = crate::screen::parse_ppm(&ppm)?;
+    let png = root.join("target").join("xash-modules").join("screen.png");
+    std::fs::write(
+        &png,
+        crate::ui_preview::png_rgb(img.width, img.height, &img.rgb),
+    )
+    .map_err(|e| format!("{}: {e}", png.display()))?;
+    crate::screen::check_panel_screen(&ppm).map_err(|e| format!("{e} ({})", png.display()))?;
+    Ok(png)
 }
 
 /// Must match `rp_loader::MARKER`.
@@ -1717,6 +3038,19 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
     for &(k, v) in envs {
         cmd.env(k, v);
     }
+    // The user programs `cargo xtask` packaged beside the main build
+    // (`<name>.pe`, embedded by images such as the kernel at build time):
+    // the variant's own folder gets them too, or it embeds them empty.
+    let variant_release = root.join(&dir).join("armv5te-x51v-none-eabi/release");
+    std::fs::create_dir_all(&variant_release)
+        .map_err(|e| format!("{}: {e}", variant_release.display()))?;
+    for name in crate::userimg::IMAGES {
+        let pe = crate::arm_release(root).join(format!("{name}.pe"));
+        if pe.exists() {
+            let to = variant_release.join(format!("{name}.pe"));
+            std::fs::copy(&pe, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
     run(cmd.args([
         "build",
         "--release",
@@ -2008,18 +3342,7 @@ pub fn boot_probe(root: &Path) -> Result<(), String> {
     };
     let screen = || -> Result<(), String> {
         let mut mon = crate::screen::Monitor::connect(monitor_port())?;
-        let mut last = String::new();
-        for _ in 0..20 {
-            let _ = std::fs::remove_file(&shot);
-            mon.screendump(&guest, &shot)?;
-            let ppm = std::fs::read(&shot).map_err(|e| format!("{}: {e}", shot.display()))?;
-            match crate::screen::check_text_screen(&ppm) {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
-            }
-            poll_pause(Duration::from_millis(500));
-        }
-        Err(last)
+        screen_until(&mut mon, &guest, &shot, crate::screen::check_text_screen)?
     };
     let output = boot(
         root,
@@ -2427,11 +3750,202 @@ impl Serial {
 /// Boots `image`, waits until its serial output contains `marker`, optionally
 /// takes a screenshot, then runs `steps`. Returns the serial output.
 /// How to boot an image in the emulator.
+/// `RETROPANE_EMU_SHOTS` (seconds after the emulator starts, by commas):
+/// the 2700G's screen at each, as `target/xash-kit/emu-shot-<s>.png`, while
+/// the kit runs (R309: the sky and water seen without a device run; the
+/// end shot is the software renderer's picture, not the chip's). A thread
+/// waits beside the boot; a shot the emulator could not give is said, not
+/// a failure.
+/// `RETROPANE_EMU_TAPS` (R351: the game's menu worked by the stylus with no
+/// device run): stylus taps and drags while the kit runs, by semicolons,
+/// each `S:x,y` (a tap at guest second S, held six seconds of the PC's) or
+/// `S:x,y>x2,y2` (a drag, eight moves on the way), in the game's own
+/// landscape pixels (640 x 480, the device's top edge at the player's
+/// right, as `in_rp.c` opens the pad). Timed in the guest's seconds, as
+/// the shots are; a thread beside the boot.
+fn kit_taps() -> Option<std::thread::JoinHandle<Vec<String>>> {
+    let list = std::env::var("RETROPANE_EMU_TAPS").ok()?;
+    let point = |v: &str| -> Option<(u32, u32)> {
+        let (x, y) = v.split_once(',')?;
+        Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+    };
+    // A tap: its guest second, where it lands, and a drag's end.
+    type Tap = (u64, (u32, u32), Option<(u32, u32)>);
+    let mut at: Vec<Tap> = list
+        .split(';')
+        .filter_map(|item| {
+            let (s, rest) = item.trim().split_once(':')?;
+            let (from, to) = match rest.split_once('>') {
+                Some((a, b)) => (point(a)?, Some(point(b)?)),
+                None => (point(rest)?, None),
+            };
+            Some((s.trim().parse().ok()?, from, to))
+        })
+        .collect();
+    at.sort_by_key(|t| t.0);
+    let port = monitor_port();
+    Some(std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let mut last: Option<u32> = None;
+        let mut ticks: u64 = 0;
+        let mut misses = 0u32;
+        let mut guest_ms = || -> Option<u64> {
+            let mut m = crate::screen::Monitor::connect(port).ok()?;
+            let now = audio::GuestClock::start(&mut m, "kit taps").ok()?.last;
+            if let Some(l) = last {
+                ticks += u64::from(now.wrapping_sub(l));
+            }
+            last = Some(now);
+            Some(ticks / 3_250)
+        };
+        // the game's landscape pixel as the panel's absolute pointer units
+        // (portrait 480 x 640, the game's turn `RP_TURN_RIGHT`: x = game
+        // y, y = 639 - game x; measured 2026-11-21 against `in_rp.c`'s own
+        // log of where each tap arrived)
+        let abs = |(gx, gy): (u32, u32)| {
+            (
+                gy.min(479) * 0x7FFF / (SCREEN.0 - 1),
+                (639 - gx.min(639)) * 0x7FFF / (SCREEN.1 - 1),
+            )
+        };
+        for (s, from, to) in at {
+            let mut ok = true;
+            loop {
+                match guest_ms() {
+                    Some(ms) if ms >= s * 1000 => break,
+                    Some(_) => misses = 0,
+                    None if misses >= 240 => {
+                        ok = false;
+                        break;
+                    }
+                    None => misses += 1,
+                }
+                audio::poll_pause(Duration::from_millis(250));
+            }
+            if !ok {
+                said.push(format!("no tap at {s} s: the monitor did not answer"));
+                continue;
+            }
+            let r = crate::screen::Qmp::connect(port + 1).and_then(|mut q| {
+                q.touch(Some(abs(from)))?;
+                if let Some(to) = to {
+                    for k in 1..=8u32 {
+                        audio::poll_pause(Duration::from_millis(1500));
+                        let mid = (
+                            (from.0 * (8 - k) + to.0 * k) / 8,
+                            (from.1 * (8 - k) + to.1 * k) / 8,
+                        );
+                        q.touch(Some(abs(mid)))?;
+                    }
+                }
+                // (held long: the pad is read at the game's clock reads, and
+                // an emulated frame can take half a second)
+                audio::poll_pause(Duration::from_millis(6000));
+                q.touch(None)
+            });
+            said.push(match (r, to) {
+                (Ok(()), None) => format!("a tap at {s} s at {},{}", from.0, from.1),
+                (Ok(()), Some(t)) => {
+                    format!(
+                        "a drag at {s} s from {},{} to {},{}",
+                        from.0, from.1, t.0, t.1
+                    )
+                }
+                (Err(e), _) => format!("no tap at {s} s: {e}"),
+            });
+        }
+        said
+    }))
+}
+
+fn kit_shots(root: &Path) -> Result<Option<std::thread::JoinHandle<Vec<String>>>, String> {
+    let Ok(list) = std::env::var("RETROPANE_EMU_SHOTS") else {
+        return Ok(None);
+    };
+    let mut at: Vec<u64> = list
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .filter(|&v| v > 0 && v < 7200)
+        .collect();
+    at.sort_unstable();
+    let wsl = matches!(emulator(root)?, Emulator::Wsl);
+    let dir = root.join("target").join("xash-kit");
+    let ppm = scratch(root, "emu-kit-shot.ppm")?;
+    let port = monitor_port();
+    Ok(Some(std::thread::spawn(move || {
+        // The shots are timed in the guest's own seconds (its OS timer,
+        // OSCR0 at 3.25 MHz, read through the monitor), not the PC's: a
+        // busy PC slows the guest, and a PC-clock shot lands on another
+        // scene (quality audit C2). The monitor is opened for each reading
+        // only, so the run's other monitor users are never kept out.
+        let mut said = Vec::new();
+        let mut last: Option<u32> = None;
+        let mut ticks: u64 = 0;
+        // Readings in a row the monitor did not answer: 240 (a minute of
+        // polls) means the emulator is gone, not slow.
+        let mut misses = 0u32;
+        let mut guest_ms = || -> Option<u64> {
+            let mut m = crate::screen::Monitor::connect(port).ok()?;
+            let now = audio::GuestClock::start(&mut m, "kit shots").ok()?.last;
+            if let Some(l) = last {
+                ticks += u64::from(now.wrapping_sub(l));
+            }
+            last = Some(now);
+            Some(ticks / 3_250)
+        };
+        for s in at {
+            let mut ok = true;
+            loop {
+                match guest_ms() {
+                    Some(ms) if ms >= s * 1000 => break,
+                    Some(_) => misses = 0,
+                    None if misses >= 240 => {
+                        ok = false;
+                        break;
+                    }
+                    None => misses += 1,
+                }
+                audio::poll_pause(Duration::from_millis(250));
+            }
+            if !ok {
+                said.push(format!(
+                    "no screen at {s} s: the monitor did not answer 240 readings in a row"
+                ));
+                continue;
+            }
+            let guest = if wsl {
+                to_wsl_path(&ppm)
+            } else {
+                ppm.display().to_string()
+            };
+            let _ = std::fs::remove_file(&ppm);
+            let png = dir.join(format!("emu-shot-{s}.png"));
+            let r = crate::screen::Monitor::connect(port)
+                .and_then(|mut m| m.screendump(&guest, &ppm))
+                .and_then(|()| std::fs::read(&ppm).map_err(|e| e.to_string()))
+                .and_then(|b| crate::screen::parse_ppm(&b))
+                .and_then(|img| {
+                    let bytes = crate::ui_preview::png_rgb(img.width, img.height, &img.rgb);
+                    std::fs::write(&png, bytes).map_err(|e| format!("{}: {e}", png.display()))
+                });
+            said.push(match r {
+                Ok(()) => format!("the 2700G's screen at {s} s: {}", png.display()),
+                Err(e) => format!("no screen at {s} s: {e}"),
+            });
+        }
+        said
+    })))
+}
+
 struct Boot<'a> {
     image: &'a Path,
     /// Serial text that means the image is up (or done).
     marker: &'a str,
-    screenshot: Option<&'a Path>,
+    /// Where the screen goes once `marker` is seen, and what it must show.
+    /// The emulated display reaches the screendump at its next refresh, not
+    /// when the guest writes it, so a screen is taken until the check
+    /// passes (up to 10 s), never once ([`screen_until`]).
+    screenshot: Option<(&'a Path, ScreenCheck)>,
     sd_image: Option<&'a Path>,
     steps: &'a [Step],
     /// Extra QEMU arguments.
@@ -2751,12 +4265,42 @@ fn send_input(
     }
 }
 
+/// What a screenshot must show (`crate::screen`'s checks).
+type ScreenCheck = fn(&[u8]) -> Result<(), String>;
+
+/// Screendumps to `path` every half second until `check` passes, for up to
+/// 10 s: the emulated display reaches a screendump at its next refresh,
+/// not when the guest draws, so one taken the moment a serial line says
+/// "done" can show the screen before it (boot_hello on GitHub, 2026-12-05:
+/// its top 160 rows black once the monitor stopped waiting 300 ms before
+/// each command). `Err` is a screendump QEMU refused; `Ok(Err)` is the
+/// check's last complaint, the last screen kept at `path`.
+fn screen_until(
+    mon: &mut crate::screen::Monitor,
+    guest: &str,
+    path: &Path,
+    check: ScreenCheck,
+) -> Result<Result<(), String>, String> {
+    let mut last = String::from("no screendump");
+    for _ in 0..20 {
+        let _ = std::fs::remove_file(path);
+        mon.screendump(guest, path)?;
+        let ppm = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        match check(&ppm) {
+            Ok(()) => return Ok(Ok(())),
+            Err(e) => last = e,
+        }
+        poll_pause(Duration::from_millis(500));
+    }
+    Ok(Err(last))
+}
+
 fn run_session(
     serial: &mut Serial,
     marker: &str,
     port: u16,
     wsl: bool,
-    screenshot: Option<&Path>,
+    screenshot: Option<(&Path, ScreenCheck)>,
     steps: &[Step],
 ) -> Result<(), String> {
     if !serial.wait_for(marker, 0) {
@@ -2766,14 +4310,15 @@ fn run_session(
         return Ok(());
     }
     let mut mon = crate::screen::Monitor::connect(port)?;
-    if let Some(path) = screenshot {
-        let _ = std::fs::remove_file(path);
+    if let Some((path, check)) = screenshot {
         let guest = if wsl {
             to_wsl_path(path)
         } else {
             path.display().to_string()
         };
-        mon.screendump(&guest, path)?;
+        // A check that never passes leaves the last screen for the
+        // caller's check to report; a screendump QEMU refused is the error.
+        let _ = screen_until(&mut mon, &guest, path, check)?;
     }
     let mut qmp: Option<crate::screen::Qmp> = None;
     for step in steps {
@@ -2840,6 +4385,18 @@ fn touch_near(output: &str, x: u16, y: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_frames_are_compared_only_where_the_2700g_drew() {
+        use super::frames_alike;
+        let bytes = |v: &[u16]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        // Black (not drawn), green and blue one level off (close), red 16
+        // off (not), the same (close).
+        let soft = bytes(&[0xFFFF, 0x0841, 0x1234, 0xF800]);
+        let gpu = bytes(&[0x0000, 0x0841 + 0x0021, 0x1234 ^ 0x8000, 0xF800]);
+        assert_eq!(frames_alike(&soft, &gpu), (3, 2));
+        assert_eq!(frames_alike(&soft, &bytes(&[0; 4])), (0, 0));
+    }
+
     /// Every file of the emulator harness (emu/), for the tests that read
     /// its source.
     fn sources() -> &'static str {
@@ -3180,6 +4737,177 @@ mod tests",
         let press = &press[..press.find("};").expect("press end")];
         assert!(!press.contains("sleep"), "press must wait on the screen");
         assert!(body.contains("\"-icount\""), "guest time from instructions");
+    }
+
+    #[test]
+    fn a_frame_s_words_become_red_green_blue() {
+        // Black, white, pure red, green and blue, and a mid grey: low
+        // byte first.
+        let words = [
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0xF8, 0xE0, 0x07, 0x1F, 0x00, 0x10, 0x84,
+        ];
+        assert_eq!(
+            rgb565_to_rgb(&words),
+            [
+                0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 132, 130, 132
+            ]
+        );
+        // Half a word at the end is not a pixel.
+        assert_eq!(rgb565_to_rgb(&[0xFF, 0xFF, 0xFF]).len(), 3);
+    }
+
+    #[test]
+    fn a_game_file_is_left_off_the_card_only_when_named() {
+        let hd = "Ports/valve/resource/HD_BackgroundLayout.txt";
+        // Nothing named: nothing left off, whatever the commas.
+        for none in ["", ",", " , "] {
+            assert!(!left_off(hd, none), "{none:?}");
+        }
+        assert!(left_off(hd, "hd_backgroundlayout"));
+        assert!(left_off(hd, "maps/,hd_background"));
+        assert!(left_off(hd, " resource/hd_ "));
+        // The plain layout is another file.
+        assert!(!left_off(
+            "Ports/valve/resource/BackgroundLayout.txt",
+            "hd_backgroundlayout"
+        ));
+        assert!(!left_off(hd, "maps/,sound/"));
+    }
+
+    #[test]
+    fn the_half_life_check_reads_the_runner_s_and_the_engine_s_lines() {
+        let modules = [
+            ("server.rpm".to_string(), Vec::new()),
+            ("engine.rpm".to_string(), Vec::new()),
+        ];
+        let good = format!(
+            "{XASH_BANNER}\ncard: mounted\nmodule server.rpm: 983 KiB at 0xA9000000 and 99 KiB zeroed, read and checked in 285 ms\ncheck: server.rpm: 499 names, each found by name and named by address: ok\nmodule engine.rpm: 1943 KiB at 0xA91D1000 and 20868 KiB zeroed, read and checked in 572 ms\n[00:00:00] Console initialized.\n[00:00:00] FS_LoadProgs: filesystem_stdio successfully loaded\nXash Error: Changing directory to /Ports failed: No such file or directory\nrunner: the program returned 1\nstack: deepest 68632 of 2097152 bytes\n"
+        );
+        assert_eq!(xash_args(""), "-dev 2 -rpmemlist -rpshot");
+        // The kit's run log: the steps in order, the frame rates after
+        // step 4 only, the clean end.
+        let notes: String = (0..24)
+            .map(|i| {
+                format!(
+                    "rp-note: frame rate:|{}.{} a second|8.1 ms a frame|(61 frames in 5000 ms)\n",
+                    12 + i,
+                    i % 10
+                )
+            })
+            .collect();
+        let kit = format!(
+            "{XASH_BANNER}\nrunner: step 1 of 5 at 0 s on the screen's clock\nrunner: step 2 of 5 at 1 s on the screen's clock\nfloat: add: the generic 23.2 cycles, ours in Rust 16.2, in assembly 13.8; 136320 results compared, 0 differ\nfloat: sub: the generic 23.0 cycles, ours in Rust 16.6, in assembly 13.7; 136320 results compared, 0 differ\nfloat: mul: the generic 21.2 cycles, ours in Rust 9.0, in assembly 6.2; 136320 results compared, 0 differ\nfloat: div: the generic 60.0 cycles, ours in Rust 30.0, in assembly 20.0; 136320 results compared, 0 differ\nfloat: dot: the generic five calls 553.6 cycles, ours five calls 267.9, ours fused 208.5; 12582912 results compared, 0 differ\nfloat: cmp: the generic and ours in assembly; 2098752 results compared, 0 differ\nrp-note: frame rate:|99.9 a second|x\nrunner: step 3 of 5 at 70 s on the screen's clock\nrunner: step 4 of 5 at 150 s on the screen's clock\n{notes}runner: step 5 of 5 at 270 s on the screen's clock\nframe 3000, the last, written to /rp-xash/frame.565\nsound: the codec is down (true), the board as found\nrunner: the longest stretch without a sign of life (a card transfer, a clock read, a printed line) was 4100 ms; the loader's run limit is 30000 ms (0: none armed)\nrunner: the program returned 0\n"
+        );
+        let rates = xash_frame_rates(&kit);
+        assert_eq!(rates.len(), 24, "the one before step 4 is not the map's");
+        assert_eq!((rates[0], rates[23]), (120, 353));
+        let lines = check_xash_kit(&kit).expect("a good run of the kit");
+        assert!(lines[1].contains("up at 70 s") && lines[1].contains("playing at 150 s"));
+        assert!(lines[3].contains("4100 ms"));
+        for (bad, why) in [
+            (
+                kit.replace("runner: step 4 of 5", "runner: step 4 of 6"),
+                "a step missing",
+            ),
+            (kit.replace("returned 0", "returned 1"), "an error's return"),
+            (
+                kit.replace("the last, written", "not written"),
+                "no last frame",
+            ),
+            (kit.replace(&notes, ""), "no frame rate"),
+            (
+                format!("{kit}[run log full: later output dropped]"),
+                "an overflow",
+            ),
+            (format!("{kit}_Mem_Alloc: out of memory"), "out of memory"),
+            (format!("{kit}SETUP-FAIL x"), "a crash"),
+            (
+                kit.replace("codec is down (true)", "codec is down (false)"),
+                "the sound left up",
+            ),
+            (
+                kit.replace("was 4100 ms", "was 15000 ms"),
+                "half the run limit without a sign of life",
+            ),
+            (
+                kit.replace(
+                    "compared, 0 differ\nfloat: sub",
+                    "compared, 3 differ\nfloat: sub",
+                ),
+                "ours differ from the compiler's",
+            ),
+            (
+                kit.replace("float: mul:", "float: div:"),
+                "a float routine not said",
+            ),
+            (
+                kit.replace("printed line) was", "printed line) is"),
+                "no longest stretch said",
+            ),
+        ] {
+            assert!(check_xash_kit(&bad).is_err(), "{why}");
+        }
+        assert_eq!(
+            xash_args(" +map c1a0 -rpfps\n"),
+            "-dev 2 -rpmemlist -rpshot +map c1a0 -rpfps"
+        );
+        assert_eq!(xash_load_ms(&good, "engine.rpm"), Some(572));
+        assert_eq!(xash_load_ms(&good, "server.rpm"), Some(285));
+        assert_eq!(xash_load_ms(&good, "client.rpm"), None);
+        let lines = check_xash(&good, &modules).expect("a good run");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].starts_with("engine.rpm: read, checked and zeroed in 572 ms"));
+        // Each thing the check looks for, taken away or spoiled.
+        let without = |what: &str| good.replace(what, "");
+        for (bad, why) in [
+            (without(XASH_BANNER), "first line"),
+            (without("module engine.rpm: 1943 KiB"), "`module engine.rpm"),
+            (
+                without("check: server.rpm: 499 names"),
+                "`check: server.rpm",
+            ),
+            (without("Console initialized."), "Console initialized"),
+            (
+                without("FS_LoadProgs: filesystem_stdio successfully loaded"),
+                "FS_LoadProgs",
+            ),
+            (
+                without("Xash Error: Changing directory to /Ports failed"),
+                "Xash Error",
+            ),
+            (
+                without("runner: the program returned 1"),
+                "did not come back",
+            ),
+            (
+                good.replace("address: ok", "address: FAILED"),
+                "refused or a check failed",
+            ),
+            (
+                format!("{good}module client.rpm not loaded: it is damaged\n"),
+                "refused or a check failed",
+            ),
+        ] {
+            let err = check_xash(&bad, &modules).expect_err(why);
+            assert!(err.contains(why), "{why}: {err}");
+        }
+        // The engine's lines in another order are not its start-up.
+        let swapped = good
+            .replace("FS_LoadProgs: filesystem_stdio successfully loaded", "@")
+            .replace(
+                "Console initialized.",
+                "FS_LoadProgs: filesystem_stdio successfully loaded",
+            )
+            .replace('@', "Console initialized.");
+        assert!(check_xash(&swapped, &modules).is_err());
+        // A time that is not a number is not a time.
+        assert_eq!(
+            xash_load_ms(
+                "module engine.rpm: read and checked in soon ms\n",
+                "engine.rpm"
+            ),
+            None
+        );
     }
 
     #[test]

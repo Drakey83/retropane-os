@@ -25,6 +25,12 @@ fn shots() -> Vec<Shot> {
     // The weather hero's middle (it opens the Weather app).
     let (hx, hy) = (240, 150);
     let tap = |x, y| vec![Input::PenDown { x, y }, Input::PenUp { x, y }];
+    // A tap on row `k` of Weather's band menu (three actions with the
+    // previews' station: Refresh, Places, Station; then Settings, About).
+    let more_row = |k: u8| {
+        let r = rp_app::menu::Menu::row(3, k);
+        tap(r.x + r.w / 2, r.y + r.h / 2)
+    };
     vec![
         Shot {
             name: "01-today",
@@ -86,9 +92,14 @@ fn shots() -> Vec<Shot> {
             steps: tap(sx, sy),
         },
         Shot {
-            name: "11-weather-settings",
-            what: "Start closed, Menu (right softkey): Weather settings (T1)",
+            name: "10b-weather-band-menu",
+            what: "Start closed, Menu (right softkey): the band's menu, as every app's (R469)",
             steps: [tap(sx, sy), tap(400, 620)].concat(),
+        },
+        Shot {
+            name: "11-weather-settings",
+            what: "The band menu's Settings: Weather settings (T1)",
+            steps: more_row(3),
         },
         Shot {
             name: "12-weather-units",
@@ -156,13 +167,22 @@ fn shots() -> Vec<Shot> {
         },
         Shot {
             name: "22-weather-alert",
-            what: "The header's alert tapped: the alert in full (the relay's canned NWS answer)",
-            steps: tap(220, 53),
+            what: "The band's alert tapped: the alert in full (the relay's canned NWS answer)",
+            // On the band's title row, after "Weather" (R469).
+            steps: tap(220, rp_app::kit::BAND_TOP + 24),
         },
         Shot {
             name: "23-weather-station",
-            what: "Back, then the header's STATION: your station's screen (a canned Tempest reading)",
-            steps: [tap(80, 620), tap(326, 53)].concat(),
+            what: "Back, then the band menu's Station: your station's screen (a canned Tempest reading)",
+            steps: [
+                tap(80, 620),
+                tap(
+                    rp_app::menu::MORE.x + rp_app::menu::MORE.w / 2,
+                    rp_app::menu::MORE.y + rp_app::menu::MORE.h / 2,
+                ),
+                more_row(2),
+            ]
+            .concat(),
         },
         Shot {
             name: "24-station-chart-wind",
@@ -203,6 +223,33 @@ pub fn run(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
     let wall = crate::emu::today_wallpaper(&release)?;
     let map = crate::emu::today_map(&release);
+    // `RP_PREVIEW_ONLY=<text>`: only the app mock-ups whose name holds it
+    // (seconds, not minutes: a design pass looks at a few screens at a time).
+    if let Ok(only) = std::env::var("RP_PREVIEW_ONLY") {
+        let out = root.join("target").join("ui-preview");
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let mut n = 0;
+        for m in crate::app_mockups::mocks()
+            .into_iter()
+            .filter(|m| m.name.contains(&only))
+        {
+            let all =
+                crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &*m.prepare);
+            let rgb = all.first().ok_or("ui-preview: a mock-up missing")?;
+            let file = format!("{}.png", m.name);
+            std::fs::write(out.join(&file), png_rgb(480, 640, rgb))
+                .map_err(|e| format!("{file}: {e}"))?;
+            n += 1;
+            for c in crate::emu::CLIPPED.lock().unwrap().drain(..) {
+                eprintln!("    clipped in {}: {c}", m.name);
+            }
+        }
+        eprintln!(
+            "    ui-preview: {n} mock-ups holding `{only}` in {}",
+            out.display()
+        );
+        return Ok(());
+    }
     let shots = shots();
     let steps: Vec<Input> = shots.iter().flat_map(|s| s.steps.iter().copied()).collect();
     let all = crate::emu::today_screens(
@@ -211,6 +258,7 @@ pub fn run(root: &Path) -> Result<(), String> {
         &steps,
         true,
         Some(crate::emu::NWS_ALERTS),
+        &crate::emu::empty_organiser,
     );
     let out = root.join("target").join("ui-preview");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -234,6 +282,24 @@ pub fn run(root: &Path) -> Result<(), String> {
         page.push_str(&format!(
             "<figure><img src=\"{file}\" alt=\"{w}\"><figcaption>{w}</figcaption></figure>\n",
             w = s.what
+        ));
+    }
+    // The organiser apps' version 2 (design-language.md version 2): the
+    // app programs hosted by the shell, sample records.
+    page.push_str(
+        "<h2>Organiser apps, version 2</h2>
+",
+    );
+    for m in crate::app_mockups::mocks() {
+        let all = crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &*m.prepare);
+        let rgb = all.first().ok_or("ui-preview: a mock-up missing")?;
+        let file = format!("{}.png", m.name);
+        std::fs::write(out.join(&file), png_rgb(480, 640, rgb))
+            .map_err(|e| format!("{file}: {e}"))?;
+        page.push_str(&format!(
+            "<figure><img src=\"{file}\" alt=\"{w}\"><figcaption>{w}</figcaption></figure>
+",
+            w = m.what
         ));
     }
     // Hourly as the X51v shows it on the plane path: the app's chrome on
@@ -329,6 +395,7 @@ pub fn run(root: &Path) -> Result<(), String> {
                         &steps,
                         true,
                         Some(crate::emu::NWS_ALERTS),
+                        &crate::emu::empty_organiser,
                     );
                     let rgb = all.last().ok_or("ui-preview: no radar screen")?;
                     let name = format!(
@@ -385,7 +452,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         ("cascade", rp_shell::Motion::Cascade),
         ("reveal", rp_shell::Motion::Reveal),
     ] {
-        let mut frames = crate::emu::today_live(&wall, map.as_deref(), m, &hero, &[], 30, 14);
+        // Reveal's two steps (R469): the window, then the settle.
+        let n = if m == rp_shell::Motion::Reveal {
+            28
+        } else {
+            14
+        };
+        let mut frames = crate::emu::today_live(&wall, map.as_deref(), m, &hero, &[], 30, n);
         frames.extend(crate::emu::today_live(
             &wall,
             map.as_deref(),
@@ -502,7 +575,7 @@ pub fn run(root: &Path) -> Result<(), String> {
 
 /// A PNG of `w` x `h` 8-bit RGB pixels, zlib-stored (no compression: a
 /// preview, never shipped, needs no encoder dependency).
-fn png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+pub(crate) fn png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
     for row in rgb.chunks(w as usize * 3).take(h as usize) {
         raw.push(0);

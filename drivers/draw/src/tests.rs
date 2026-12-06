@@ -97,6 +97,41 @@ fn dirty_rectangles_merge_when_full() {
     assert_eq!(all, Rect::new(0, 0, 362, 10));
 }
 
+/// R532: a full list whose merged pieces add up to more than the one
+/// rectangle round them all becomes that rectangle (Calendar's unfolding:
+/// eight overlapping pieces of one window, 486,000 pixels copied for a
+/// 229,000-pixel change); one whose pieces lie apart is left alone.
+#[test]
+fn a_full_dirty_list_that_overlaps_itself_folds_to_one() {
+    let mut f = Frame::new();
+    // Eight tall strips side by side with gaps, then wide bands across
+    // them: each band merges into a strip and overlaps the rest.
+    for i in 0..MAX_DIRTY as u16 {
+        f.damage(Rect::new(i * 60, 100, 40, 400));
+    }
+    assert_eq!(f.dirty().len(), MAX_DIRTY);
+    f.damage(Rect::new(0, 60, 460, 30));
+    f.damage(Rect::new(0, 510, 460, 30));
+    let listed: u32 = f
+        .dirty()
+        .iter()
+        .map(|r| u32::from(r.w) * u32::from(r.h))
+        .sum();
+    let round = f.dirty().iter().fold(Rect::default(), |a, r| a.union(r));
+    assert_eq!(round, Rect::new(0, 60, 460, 480), "all of it still covered");
+    assert!(
+        listed <= u32::from(round.w) * u32::from(round.h),
+        "never more listed than the rectangle round it: {listed}"
+    );
+    // Pieces apart stay apart: nothing is gained by joining them.
+    let mut f = Frame::new();
+    for i in 0..MAX_DIRTY as u16 {
+        f.damage(Rect::new(i * 50, 0, 10, 10));
+    }
+    f.damage(Rect::new(352, 0, 10, 10));
+    assert_eq!(f.dirty().len(), MAX_DIRTY);
+}
+
 /// R172: a rectangle that covers ones already listed replaces them, and
 /// overlapping ones merge when the union is no bigger than the two: the
 /// look switch's row, panel and whole screen are one whole screen, not
@@ -189,4 +224,159 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
     assert!(b.y <= 100 && b.y + b.h >= 110, "{b:?}");
     // A dirty area left of the pen still meets it.
     assert!(!Rect::new(250, 90, 30, 30).intersect(&b).is_empty());
+}
+
+/// R414: taking the moving list out drops its own commands (only those),
+/// keeps the `Moving` as a clip, cuts its window out of the damage, and
+/// leaves a frame without one untouched.
+#[test]
+fn taking_the_moving_list_out_leaves_the_rest() {
+    let mut f = Frame::new();
+    let win = Rect::new(0, 100, 480, 300);
+    f.damage(Rect::new(0, 50, 480, 500));
+    f.damage(Rect::new(0, 600, 100, 10));
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 0, 480, 100),
+        color: 1,
+    });
+    f.push(Cmd::Moving { r: win, offset: 33 });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 120, 480, 50),
+        color: 2,
+    });
+    f.text(10, 140, &FONT, 3, b"A");
+    f.push(Cmd::Clip { r: NO_CLIP });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 420, 480, 50),
+        color: 4,
+    });
+    let before = f.cmds().count();
+    assert_eq!(f.take_moving(), Some((win, 33)));
+    assert_eq!(f.cmds().count(), before - 2);
+    let colours: Vec<Argb> = f
+        .cmds()
+        .filter_map(|c| match *c {
+            Cmd::Fill { color, .. } => Some(color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colours, [1, 4]);
+    let mut d: Vec<Rect> = f.dirty().to_vec();
+    d.sort_by_key(|r| (r.y, r.x));
+    assert_eq!(
+        d,
+        [
+            Rect::new(0, 50, 480, 50),
+            Rect::new(0, 400, 480, 150),
+            Rect::new(0, 600, 100, 10)
+        ]
+    );
+    assert!(f.dirty().iter().all(|r| r.intersect(&win).is_empty()));
+    // Nothing to take: nothing changes.
+    let mut g = Frame::new();
+    g.damage(win);
+    g.push(Cmd::Fill { r: win, color: 9 });
+    assert_eq!(g.take_moving(), None);
+    assert_eq!((g.cmds().count(), g.dirty()), (1, &[win][..]));
+}
+
+/// R487: `tint` is one command over what is there, its colours mapped
+/// as a fill's, and a translucent fill over a panel is caught.
+#[test]
+fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
+    let r = Rect::new(10, 20, 31, 22);
+    let mut f = Frame::new();
+    f.tint(r, 0x5800_0000);
+    assert_eq!(f.cmds().count(), 1);
+    assert!(matches!(f.cmds().next(), Some(Cmd::Tint { r: t, color: 0x5800_0000 }) if *t == r));
+    assert_eq!(f.cmds().next().map(|c| c.bounds(&f)), Some(r));
+    f.map_colors_from(0, |c, _| c | 0xFF);
+    assert!(matches!(
+        f.cmds().next(),
+        Some(Cmd::Tint {
+            color: 0x5800_00FF,
+            ..
+        })
+    ));
+}
+
+static CUT_CORNER: Image = Image {
+    w: 6,
+    h: 6,
+    px: &[0x8011_2233; 36],
+};
+static CUT_ROWS: [Argb; 64] = {
+    let mut r = [0; 64];
+    let mut i = 0;
+    while i < 64 {
+        r[i] = 0x6000_0000 | ((i as u32) * 0x0004_0302);
+        i += 1;
+    }
+    r
+};
+static CUT_ART: PanelArt = PanelArt {
+    radius: 6,
+    rows: &CUT_ROWS,
+    top: [0xFFAA_0000, 0xFF00_AA00],
+    bottom: [0xFF00_00AA, 0xFF55_5555],
+    side: 0xFF12_3456,
+    corners: [&CUT_CORNER, &CUT_CORNER, &CUT_CORNER, &CUT_CORNER],
+    frost: true,
+};
+
+/// Each screen row's pixels across a panel's width, as its fills paint
+/// them (the last fill over a pixel wins), from `y0` for `h` rows.
+fn painted(r: Rect, cut: u16, y0: u16, h: u16) -> std::vec::Vec<std::vec::Vec<Argb>> {
+    let mut px = std::vec![std::vec![1u32; usize::from(r.w)]; usize::from(h)];
+    panel_cmds(r, &CUT_ART, cut, |c| {
+        if let Cmd::Fill { r: f, color } = c {
+            for y in f.y..f.y + f.h {
+                for x in f.x..f.x + f.w {
+                    if y >= y0 && y < y0 + h && x >= r.x && x < r.x + r.w {
+                        px[usize::from(y - y0)][usize::from(x - r.x)] = color;
+                    }
+                }
+            }
+        }
+    });
+    px
+}
+
+/// R540 (the owner's photo: half of Settings gone while scrolled): a tall
+/// card scrolled up past the screen's top is drawn cut, each row it shows
+/// exactly the whole card's row there (its shading stretched over the
+/// whole card, its side rims and bottom), never left out; its top corners,
+/// off the screen, not drawn.
+#[test]
+fn a_panel_cut_by_the_screen_s_top_shows_the_whole_panel_s_rows() {
+    // The whole card 300 rows tall at row 200; the same card scrolled 320
+    // up: its top 120 rows above the screen, 180 on it.
+    let whole = Rect::new(20, 200, 400, 300);
+    let cut = Rect::new(20, 0, 400, 180);
+    assert_eq!(painted(cut, 120, 0, 180), painted(whole, 0, 320, 180));
+    // Every cut from none to all but the bottom band.
+    for c in [1u16, 5, 6, 7, 150, 287] {
+        let shown = Rect::new(20, 0, 400, 300 - c);
+        assert_eq!(
+            painted(shown, c, 0, 300 - c),
+            painted(whole, 0, 200 + c, 300 - c),
+            "cut {c}"
+        );
+    }
+    // The corners: all four whole, the bottom two cut.
+    let corners = |r: Rect, cut: u16| {
+        let mut n = 0;
+        panel_cmds(r, &CUT_ART, cut, |c| {
+            n += usize::from(matches!(c, Cmd::Image { .. }))
+        });
+        n
+    };
+    assert_eq!(corners(whole, 0), 4);
+    assert_eq!(corners(cut, 120), 2);
+    // Nothing above the screen's row 0 asked for, none past its bottom.
+    panel_cmds(cut, &CUT_ART, 120, |c| {
+        if let Cmd::Fill { r, .. } = c {
+            assert!(r.y + r.h <= 180, "{r:?}");
+        }
+    });
 }

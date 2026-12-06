@@ -1,0 +1,1227 @@
+//! The window backdrop: light behind the glass (design-language.md
+//! version 3, "Materials").
+//!
+//! The owner, 2026-11-14: an app's window "needs to be more fancy then
+//! just a plain white or grey background, look into gradience and aero and
+//! glass, windows vista, XP, retro modern design".
+//!
+//! - **Windows Vista** shipped Aurora as a 1920 x 1440 painted picture and
+//!   put glass over it; **XP's Luna** used flat blue chrome over a photo;
+//!   **Windows Mobile** a flat system colour. A designer's file per app and
+//!   look would be ten 600 KB pictures in the image.
+//! - **Ours** computes it: a field of light from the app's tint alone,
+//!   worked out on a coarse grid (one node per 8 x 8 pixels, the picture has
+//!   nothing finer in it) in integers, then spread across the pixels with a
+//!   bilinear blend and an ordered dither down to the panel's 16 bits, so
+//!   the gradients don't band. A tall falling light (bright under the title
+//!   bar, deep at the softkeys), three sweeping ribbons (Aurora's) placed by
+//!   the tint's own bits so each app's sky is its own, a glow from the top
+//!   left where the Aero light comes from. No file, 4,941 nodes of work
+//!   when an app opens, and any theme colour gets its own backdrop.
+
+use crate::Argb;
+
+/// The picture's size (the screen's).
+pub const W: usize = 480;
+/// The picture's height.
+pub const H: usize = 640;
+/// A node every this many pixels.
+const CELL: usize = 8;
+const GW: usize = W / CELL + 1;
+const GH: usize = H / CELL + 1;
+
+/// The 4 x 4 ordered dither the screen's own conversion uses (the 3D
+/// core's matrix, `rp_mbx_render::DITHER_3D`'s order), 0-15.
+const DITHER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// One channel of `a` toward `b`, `k` of 256.
+const fn lerp(a: i32, b: i32, k: i32) -> i32 {
+    a + (b - a) * k / 256
+}
+
+/// A colour's channels.
+const fn rgb(c: Argb) -> [i32; 3] {
+    [
+        ((c >> 16) & 0xFF) as i32,
+        ((c >> 8) & 0xFF) as i32,
+        (c & 0xFF) as i32,
+    ]
+}
+
+/// A soft bell around 0, 256 at the centre: `w^4 / (w^2 + d^2)^2`, no
+/// table and no square root (a Lorentzian squared: Gaussian enough for
+/// light, and exact in integers).
+#[cfg_attr(target_os = "none", optimize(size))]
+fn bell(d: i32, w: i32) -> i32 {
+    // 32 bits hold it (no 64-bit divide on the X51v's CPU: slow, and its
+    // routine was most of the painter's size): distances are clamped to
+    // 2,047, widths are under 512, so w^2 * 256 is under 2^26 and the sum
+    // under 2^23.
+    let d = d.clamp(-2047, 2047);
+    let (d2, w2) = (d * d, w * w);
+    let q = w2 * 256 / (w2 + d2);
+    q * q / 256
+}
+
+/// The styles a backdrop comes in (Settings > App background), in the
+/// page's order. The owner's rules for them, 2026-12-05: one colour only
+/// (its darks and lights), nothing sharp behind the glass, kept simple.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum Style {
+    /// One dark, quiet colour.
+    Solid,
+    /// Three wide, soft ribbons of light (the first backdrop's, without
+    /// its thin bright cores: they were finer than the grid and showed as
+    /// beads, docs/research/rule0-deep-dive-2026-12.md section B). The
+    /// default (the owner, 2026-12-05: "make 2 the default and build it").
+    #[default]
+    SoftRibbons,
+    /// A dark room with one low glow at the foot.
+    Stage,
+    /// Brushed metal: fine strokes across.
+    Metal,
+    /// A fine diagonal weave.
+    Weave,
+    /// The top lit, the foot deep, nothing else.
+    FallingLight,
+    /// Slow folds of cloth.
+    Silk,
+    /// Etched glass: a fine even grain.
+    Frost,
+    /// Woven cloth: fine threads across and down.
+    Linen,
+    /// Slow rings from beyond the lower right corner.
+    Ripples,
+}
+
+impl Style {
+    /// Every style, in the page's order.
+    pub const ALL: [Self; 10] = [
+        Self::Solid,
+        Self::SoftRibbons,
+        Self::Stage,
+        Self::Metal,
+        Self::Weave,
+        Self::FallingLight,
+        Self::Silk,
+        Self::Frost,
+        Self::Linen,
+        Self::Ripples,
+    ];
+
+    /// The styles' names, as the page shows them.
+    pub const NAMES: [&'static str; 10] = [
+        "Solid",
+        "Soft ribbons",
+        "The stage",
+        "Brushed metal",
+        "Fine weave",
+        "Falling light",
+        "Silk",
+        "Frosted grain",
+        "Linen",
+        "Ripples",
+    ];
+
+    /// Style number `n`, if there is one.
+    #[must_use]
+    pub const fn of(n: u8) -> Option<Self> {
+        if (n as usize) < Self::ALL.len() {
+            Some(Self::ALL[n as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Whether the style has a texture finer than the grid (a material):
+    /// made a pixel at a time over the grid's light.
+    #[must_use]
+    pub const fn textured(self) -> bool {
+        matches!(self, Self::Metal | Self::Weave | Self::Frost | Self::Linen)
+    }
+}
+
+/// One backdrop: what [`rows`] paints, and the key a host keeps to know
+/// whether the one painted is still the one wanted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Backdrop {
+    /// Its one colour.
+    pub tint: Argb,
+    /// The light look (the dark one otherwise).
+    pub light: bool,
+    /// Its style.
+    pub style: Style,
+    /// How far its darks and lights stand apart, 0 to 100 ([`CONTRAST`]:
+    /// the style as drawn; under it, nearer one flat colour; over it,
+    /// deeper darks and brighter lights). The owner, 2026-12-05: "add a
+    /// dark to light contrast slider".
+    pub contrast: u8,
+}
+
+/// A style as it was drawn ([`Backdrop::contrast`]).
+pub const CONTRAST: u8 = 50;
+
+impl Backdrop {
+    /// `tint`'s backdrop in the default style.
+    #[must_use]
+    pub const fn of(tint: Argb, light: bool) -> Self {
+        Self {
+            tint,
+            light,
+            style: Style::SoftRibbons,
+            contrast: CONTRAST,
+        }
+    }
+
+    /// How much of a style's own light and dark is kept, of 256: a
+    /// quarter at 0, all at [`CONTRAST`], one and three quarters at 100.
+    const fn gain(self) -> i32 {
+        let c = if self.contrast > 100 {
+            100
+        } else {
+            self.contrast as i32
+        };
+        64 + c * 192 / 50
+    }
+}
+
+/// The one flat colour of `t` (Solid's), x 16: what a backdrop's contrast
+/// is measured from.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn flat(t: [i32; 3], light: bool) -> [i32; 3] {
+    if light {
+        return sky(t, H as i32 * 110 / 256, true);
+    }
+    let tg = (t[0] + t[1] + t[2]) / 3;
+    let c = |k: usize| ((tg * 16 + (t[k] - tg) * 16 * 62 / 100) * 30 / 100) + 5 * 16;
+    [c(0), c(1), c(2)]
+}
+
+/// A sine: `p` in 65,536ths of a turn, the answer x 4,096. A parabola a
+/// half turn, squared once toward the true curve (within 0.1%): no table.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn sin(p: i32) -> i32 {
+    let x = ((p + 32768) & 0xFFFF) - 32768;
+    let y = (x * (32768 - x.abs())) >> 16;
+    y + 225 * (((y * y.abs()) >> 12) - y) / 1000
+}
+
+/// The square root of `n` (1 to 2^20), rounded down: Newton's, from above.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn sqrt(n: i32) -> i32 {
+    let mut x = 1024;
+    loop {
+        let y = (x + n / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
+/// The first backdrop's falling light at row `y`, x 16: the top lit and
+/// the foot deep (dark look), or the top clear and the foot tinted (light).
+#[cfg_attr(target_os = "none", optimize(size))]
+fn sky(t: [i32; 3], y: i32, light: bool) -> [i32; 3] {
+    let (top, mid, bottom): ([i32; 3], [i32; 3], [i32; 3]) = if light {
+        // A soft light, not a white one (the owner on the X51v,
+        // 2026-11-15: "light mode is WAY too bright with these full
+        // screen backgrounds ... light mode doesnt have to mean blinding
+        // mode"; the first values were 252 at the top, 206 at the foot;
+        // then 208 and 158, "still seems too blinding ... see what is
+        // considered normal for people with eye problems"). Measured, not
+        // guessed: a light screen was 60-74% of white's light on average
+        // (relative luminance, the previews). The W3C's low-vision needs
+        // name low overall luminance with contrast kept; ours is set from
+        // that: the backdrop at 30% falling to 17%, the glass over it near
+        // 40%, so black words still stand at 7:1 and a screen averages
+        // about a third of white.
+        (
+            [150, 153, 158],
+            [
+                lerp(136, t[0], 30),
+                lerp(141, t[1], 30),
+                lerp(149, t[2], 30),
+            ],
+            [
+                lerp(114, t[0], 64),
+                lerp(121, t[1], 64),
+                lerp(133, t[2], 64),
+            ],
+        )
+    } else {
+        (
+            [
+                lerp(20, t[0], 104),
+                lerp(26, t[1], 104),
+                lerp(38, t[2], 104),
+            ],
+            [lerp(10, t[0], 44), lerp(13, t[1], 44), lerp(20, t[2], 44)],
+            [3, 4, 7],
+        )
+    };
+    let ky = y * 256 / H as i32;
+    let mut c = [0i32; 3];
+    for (k, ch) in c.iter_mut().enumerate() {
+        *ch = if ky < 110 {
+            lerp(top[k], mid[k], ky * 256 / 110)
+        } else {
+            lerp(mid[k], bottom[k], (ky - 110) * 256 / 146)
+        } * 16;
+    }
+    c
+}
+
+/// The light at pixel (`x`, `y`) for `b`, each channel 0-255 in 8.4 fixed
+/// point (x16), before any texture. Nothing in it is finer than the grid
+/// (a test holds every style to that: the beads' class).
+// Once a node (4,941 an app's opening): built for size.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn field(x: i32, y: i32, b: Backdrop) -> [i32; 3] {
+    let Backdrop {
+        tint, light, style, ..
+    } = b;
+    // The accents are muted for marks on glass (55% chroma); light behind
+    // glass wants the colour back: each channel pushed from the tint's
+    // grey by half again.
+    let m = rgb(tint);
+    let grey = (m[0] + m[1] + m[2]) / 3;
+    let t = [
+        (m[0] + (m[0] - grey) * 3 / 4).clamp(0, 255),
+        (m[1] + (m[1] - grey) * 3 / 4).clamp(0, 255),
+        (m[2] + (m[2] - grey) * 3 / 4).clamp(0, 255),
+    ];
+    let (w, h) = (W as i32, H as i32);
+    // The Aero light, from the top left (0-256).
+    let glow = bell((x + 40) * 3 / 4, 260) * bell(y + 60, 250) / 256;
+    // The dark look's plain fall: `top` and `foot` of the colour (of 256)
+    // at the two ends, `lift` levels over it.
+    let fall = |top: i32, foot: i32, lift: i32| {
+        let mut c = [0i32; 3];
+        for (k, ch) in c.iter_mut().enumerate() {
+            let (a, z) = (t[k] * top / 16 + 8 * 16, t[k] * foot / 16 + 3 * 16);
+            *ch = a + (z - a) * y / h + lift * 16;
+        }
+        c
+    };
+    // The style's own light (dark look), or the light look's sky, then
+    // how much of the Aero light goes over it (of 256).
+    let (mut c, aero) = match (style, light) {
+        (Style::SoftRibbons, _) => (sky(t, y, light), if light { 36 } else { 34 }),
+        (Style::Solid, _) | (Style::Stage, true) => (flat(t, light), 0),
+        (Style::Stage, false) => ([4 * 16, 5 * 16, 8 * 16], 0),
+        (Style::Metal, _) => {
+            // Grey steel, lit from the top left, one slow sheen across.
+            let (base, drop, lit, sheen) = if light {
+                (126, 30, 24, 80)
+            } else {
+                (38, 34, 40, 96)
+            };
+            let g = base * 16
+                + (h - y) * drop * 16 / h
+                + glow * lit * 16 / 256
+                + ((sin(x * 134 + y * 82) * sheen) >> 12);
+            let c = [g * 96 / 100, g * 98 / 100, g * 104 / 100];
+            let k = if light { 26 } else { 33 };
+            (
+                [
+                    lerp(c[0], t[0] * 16, k),
+                    lerp(c[1], t[1] * 16, k),
+                    lerp(c[2], t[2] * 16, k),
+                ],
+                0,
+            )
+        }
+        (_, true) => (sky(t, y, true), 36),
+        (Style::Weave, false) => (fall(41, 13, 8), 36),
+        (Style::FallingLight, false) => (fall(118, 13, 0), 26),
+        (Style::Silk, false) => (fall(77, 31, 5), 20),
+        (Style::Frost, false) => (fall(67, 26, 14), 41),
+        (Style::Linen, false) => (fall(77, 33, 10), 31),
+        (Style::Ripples, false) => (fall(67, 23, 4), 26),
+    };
+    // The style's shapes over it.
+    match style {
+        Style::SoftRibbons => {
+            // The tint's bits place the ribbons: each colour its own sky.
+            let seed = (tint ^ (tint >> 7) ^ (tint >> 13)) as i32;
+            let s = |k: i32, m: i32| (seed >> k).rem_euclid(m);
+            // Fanning up from the lower left to the upper right, as
+            // Aurora's do: (where it starts on the left, its rise across,
+            // its bow, its glow's width, its strength).
+            let ribbons: [(i32, i32, i32, i32, i32); 3] = [
+                (230 + s(0, 50), -150 - s(3, 40), 70, 58, 120),
+                (410 + s(5, 40), -170 - s(9, 30), 110, 44, 150),
+                (590 + s(2, 30), -150 - s(11, 40), 150, 34, 110),
+            ];
+            for (y0, slope, bow, wide, strength) in ribbons {
+                let u = x * 256 / w;
+                let line = y0 + slope * u / 256 + bow * u / 256 * (256 - u) / 256;
+                // One wide glow (half again the first backdrop's width, a
+                // quarter stronger, no thin core inside it), brighter
+                // toward the right where the ribbon rises into the light.
+                let rise = 96 + u * 160 / 256;
+                let b = bell(y - line, wide * 3 / 2) * strength / 256 * rise / 256 * 5 / 4;
+                for (k, ch) in c.iter_mut().enumerate() {
+                    let to = if light {
+                        lerp(t[k], 255, 30)
+                    } else {
+                        lerp(t[k], 255, 70)
+                    } * 16;
+                    let amount = (if light { b * 96 / 256 } else { b * 124 / 256 }).min(256);
+                    *ch = lerp(*ch, to, amount);
+                }
+            }
+        }
+        Style::Stage => {
+            // One low glow at the foot, a faint one above the top.
+            let low = bell((x - w / 2) * 55 / 100, 260) * bell(y - h * 96 / 100, 95) / 256;
+            let high = bell((x - w / 2) / 2, 300) * bell(y + 40, 150) / 256;
+            for (k, ch) in c.iter_mut().enumerate() {
+                let (to_low, to_high, kl, kh) = if light {
+                    (lerp(t[k], 255, 30) * 16, 255 * 16, 40, 20)
+                } else {
+                    (t[k] * 16 * 9 / 10, (t[k] / 2 + 40) * 16, 62, 35)
+                };
+                *ch = lerp(*ch, to_low, (low * kl / 100).min(256));
+                *ch = lerp(*ch, to_high, (high * kh / 100).min(256));
+            }
+        }
+        Style::Silk => {
+            // Folds running down the screen: two slow sines of one bent
+            // coordinate.
+            let u = x * 193 + y * 95 + ((sin(y * 61 + x * 26) * 16689) >> 12);
+            let fold = sin(u) * 6 / 10 + sin(u * 47 / 100 + 13560) * 4 / 10;
+            let k = if light { 10 } else { 55 };
+            for ch in &mut c {
+                *ch += ((*ch * fold) >> 12) * k / 100;
+            }
+        }
+        Style::Ripples => {
+            // One plain sine of the distance, fading with it:
+            // exp(-r / 600) as 2^(-r / 416), its fraction a parabola.
+            let (dx, dy) = (x - w * 115 / 100, y - h * 105 / 100);
+            let r = sqrt(dx * dx + dy * dy);
+            let n = r * 256 / 416;
+            let f = n & 255;
+            let fade = (4096 - f * 2704 / 256 + f * f * 656 / 65536) >> (n >> 8);
+            let wave = (sin(r * 549) * fade) >> 12;
+            let k = if light { 7 } else { 36 };
+            for ch in &mut c {
+                *ch += ((*ch * wave) >> 12) * k / 100;
+            }
+        }
+        _ => {}
+    }
+    for ch in &mut c {
+        *ch = lerp(*ch, 255 * 16, glow * aero / 256);
+    }
+    if style == Style::SoftRibbons && !light {
+        // The foot's corners fall away into the dark (a vignette).
+        let centre = bell(x - w / 2, 300);
+        let fall = (256 - centre) * y / h;
+        for ch in &mut c {
+            *ch = lerp(*ch, *ch * 5 / 10, fall);
+        }
+    }
+    if b.contrast != CONTRAST && style != Style::Solid {
+        // The style's light and dark, more or less of them, about the one
+        // flat colour. Past the brightest any style draws on its own (128
+        // of 255 in the dark look) the lights rise half as fast (a knee,
+        // not a wall: no plateau's edge behind the glass), so a large
+        // title keeps 3:1 on the bare backdrop at any setting.
+        let (from, gain) = (flat(t, light), b.gain());
+        let knee = if light { 215 * 16 } else { 128 * 16 };
+        for (k, ch) in c.iter_mut().enumerate() {
+            let v = from[k] + (*ch - from[k]) * gain / 256;
+            *ch = if v > knee { knee + (v - knee) / 2 } else { v }.max(0);
+        }
+    }
+    c
+}
+
+/// The light at node (`gx`, `gy`).
+fn node(gx: usize, gy: usize, b: Backdrop) -> [i32; 3] {
+    field((gx * CELL) as i32, (gy * CELL) as i32, b)
+}
+
+/// The materials' textures repeat across every this many pixels (a grain
+/// with no shapes in it: the repeat can't be seen, and the state stays
+/// small enough for the stack).
+const TILE: usize = 128;
+
+/// A random number for texture cell (`x`, `y`), -128 to 127: a hash, so a
+/// row can be made again later (a column's thread leaving the sum).
+fn noise(x: i32, y: i32, salt: u32) -> i32 {
+    let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ salt;
+    v ^= v >> 15;
+    v = v.wrapping_mul(0x2C1B_3C6D);
+    v ^= v >> 12;
+    i32::from((v >> 8) as u8 as i8)
+}
+
+/// A material's texture, made a row at a time, top to bottom.
+///
+/// - **A designer's file** (Vista's brushed metal, any phone's linen
+///   wallpaper) is a 600 KB picture a look and a colour; **the textbook**
+///   keeps a noise tile in the image (4 KB a material) and blurs it.
+/// - **Ours** makes the grain as it paints: a hashed noise, blurred by
+///   running sums (one add and one subtract a pixel however long the
+///   stroke), a few rows kept. No file, no table, under 1 KB of stack, and
+///   it scales each pixel's light (`mul`) and lifts it (`add`), so the
+///   one colour stays the one colour.
+struct Grain {
+    style: Style,
+    light: bool,
+    /// How much of the grain is kept ([`Backdrop::gain`]).
+    gain: i32,
+    /// The last rows blurred across (Frost: five; Linen's weft: three).
+    ring: [[i8; TILE]; 5],
+    /// Linen's warp: each column's sum down its thread.
+    cols: [i16; TILE],
+}
+
+/// Frost's blur across and down (of 13).
+const SOFT: [i32; 5] = [1, 3, 5, 3, 1];
+/// A stroke's length, Metal's.
+const STROKE: i32 = 41;
+/// A thread's length, Linen's.
+const THREAD: i32 = 61;
+
+impl Grain {
+    const fn new(b: Backdrop) -> Self {
+        Self {
+            style: b.style,
+            light: b.light,
+            gain: b.gain(),
+            ring: [[0; TILE]; 5],
+            cols: [0; TILE],
+        }
+    }
+
+    /// Frost's row `r` blurred across, into its place in the ring.
+    fn frost_row(&mut self, r: i32) {
+        let to = &mut self.ring[r.rem_euclid(5) as usize];
+        for (x, o) in to.iter_mut().enumerate() {
+            let mut sum = 0;
+            for (i, k) in SOFT.iter().enumerate() {
+                sum += k * noise((x as i32 + i as i32 - 2) & (TILE as i32 - 1), r, 3);
+            }
+            *o = (sum / 16) as i8;
+        }
+    }
+
+    /// Linen's weft row `r` (threads across), into its place in the ring.
+    fn weft_row(&mut self, r: i32) {
+        let to = &mut self.ring[r.rem_euclid(3) as usize];
+        let at = |x: i32| noise(x & (TILE as i32 - 1), r, 12);
+        let mut sum: i32 = (-THREAD / 2..=THREAD / 2).map(at).sum();
+        for (x, o) in to.iter_mut().enumerate() {
+            *o = (sum / 16).clamp(-127, 127) as i8;
+            let x = x as i32;
+            sum += at(x + THREAD / 2 + 1) - at(x - THREAD / 2);
+        }
+    }
+
+    /// Row `y`'s texture: how each pixel's light is scaled (`mul`, of 256)
+    /// and lifted (`add`, eighths of a level).
+    // Kept out of line: its rows are its own frame, not the painter's.
+    #[inline(never)]
+    fn row(&mut self, y: usize, mul: &mut [i8; W], add: &mut [i8; W]) {
+        let yi = y as i32;
+        let light = self.light;
+        let i8of = |v: i32| v.clamp(-127, 127) as i8;
+        match self.style {
+            Style::Weave => {
+                // One light thread up, one dark thread down, every six
+                // pixels: (255 - c) x 5.5% lighter, then c x 20% darker
+                // (8% in the light look).
+                let (down, both) = if light {
+                    (-20, (-33, 103))
+                } else {
+                    (-51, (-62, 90))
+                };
+                for x in 0..W {
+                    let up = (x + y).is_multiple_of(6);
+                    let dn = (x as i32 - yi).rem_euclid(6) == 0;
+                    (mul[x], add[x]) = match (up, dn) {
+                        (true, true) => both,
+                        (true, false) => (-14, 112),
+                        (false, true) => (down, 0),
+                        (false, false) => (0, 0),
+                    };
+                }
+            }
+            Style::Metal => {
+                // Strokes across: each pixel the sum of the 41 round it.
+                let k = if light { 30 } else { 61 };
+                let at = |x: i32| noise(x, yi, 7);
+                let mut sum: i32 = (-STROKE / 2..=STROKE / 2).map(at).sum();
+                for x in 0..W {
+                    mul[x] = 0;
+                    add[x] = i8of((sum * k) >> 10);
+                    let x = x as i32;
+                    sum += at(x + STROKE / 2 + 1) - at(x - STROKE / 2);
+                }
+            }
+            Style::Frost => {
+                if y == 0 {
+                    for r in -2..2 {
+                        self.frost_row(r);
+                    }
+                }
+                self.frost_row(yi + 2);
+                let (km, ka) = if light { (33, 30) } else { (143, 71) };
+                for x in 0..TILE {
+                    let mut g = 0;
+                    for (j, k) in SOFT.iter().enumerate() {
+                        let r = (yi + j as i32 - 2).rem_euclid(5) as usize;
+                        g += k * i32::from(self.ring[r][x]);
+                    }
+                    mul[x] = i8of((g * km) >> 10);
+                    add[x] = i8of((g * ka) >> 10);
+                }
+            }
+            Style::Linen => {
+                let t = TILE as i32 - 1;
+                if y == 0 {
+                    self.weft_row(-1);
+                    self.weft_row(0);
+                    for (x, c) in self.cols.iter_mut().enumerate() {
+                        *c = (-THREAD / 2..=THREAD / 2)
+                            .map(|r| noise(x as i32, r, 21))
+                            .sum::<i32>() as i16;
+                    }
+                } else {
+                    for (x, c) in self.cols.iter_mut().enumerate() {
+                        let x = x as i32;
+                        *c += (noise(x, yi + THREAD / 2, 21) - noise(x, yi - THREAD / 2 - 1, 21))
+                            as i16;
+                    }
+                }
+                self.weft_row(yi + 1);
+                let (km, ka) = if light { (48, 45) } else { (133, 61) };
+                for x in 0..TILE {
+                    let weft = |d: i32| i32::from(self.ring[(yi + d).rem_euclid(3) as usize][x]);
+                    let warp = |d: i32| i32::from(self.cols[((x as i32 + d) & t) as usize]);
+                    let n =
+                        weft(-1) + 2 * weft(0) + weft(1) + (warp(-1) + 2 * warp(0) + warp(1)) / 16;
+                    mul[x] = i8of((n * km) >> 10);
+                    add[x] = i8of((n * ka) >> 10);
+                }
+            }
+            _ => return,
+        }
+        if matches!(self.style, Style::Frost | Style::Linen) {
+            // The tile, across.
+            for x in TILE..W {
+                mul[x] = mul[x - TILE];
+                add[x] = add[x - TILE];
+            }
+        }
+        if self.gain != 256 {
+            // The backdrop's contrast: the grain with it.
+            for (m, a) in mul.iter_mut().zip(add.iter_mut()) {
+                *m = i8of((i32::from(*m) * self.gain) >> 8);
+                *a = i8of((i32::from(*a) * self.gain) >> 8);
+            }
+        }
+    }
+}
+
+/// A small picture of `b`, `w` x `h` (`w` even), as a 16-bit picture's
+/// words (two RGB565 pixels a word, the left one low: `Cmd::Pic16`, half a
+/// 32-bit picture's RAM), rows `w / 2` words apart into `out`: the light at
+/// each pixel's place on the screen, dithered as the screen's is, and a
+/// material's grain over it at its real size (a corner of it: a grain
+/// shrunk is no grain). Settings' style tiles.
+pub fn thumb(b: Backdrop, w: usize, h: usize, out: &mut [u32]) {
+    let mut grain = Grain::new(b);
+    let mut mul = [0i8; W];
+    let mut add = [0i8; W];
+    let w = w.clamp(2, W) & !1;
+    for (y, row) in out.chunks_exact_mut(w / 2).take(h).enumerate() {
+        if b.style.textured() {
+            grain.row(y, &mut mul, &mut add);
+        }
+        for (x2, word) in row.iter_mut().enumerate() {
+            let mut px = [0u32; 2];
+            for (i, p) in px.iter_mut().enumerate() {
+                let x = 2 * x2 + i;
+                let c = field(
+                    ((2 * x + 1) * W / (2 * w)) as i32,
+                    ((2 * y + 1) * H / (2 * h)) as i32,
+                    b,
+                );
+                let (m, l) = (i32::from(mul[x]), i32::from(add[x]) * 2);
+                let d = i32::from(DITHER[y & 3][x & 3]);
+                // x16, the dither's threshold under the bits kept.
+                let q = |v: i32, lost: i32| {
+                    ((v + (v >> 8) * m + l + (d << lost)) / 16).clamp(0, 255) >> lost
+                };
+                *p = ((q(c[0], 3) << 11) | (q(c[1], 2) << 5) | q(c[2], 3)) as u32;
+            }
+            *word = px[0] | px[1] << 16;
+        }
+    }
+}
+
+/// Paints `b` into `out` (`W` x `H` RGB565, row by row).
+pub fn paint(out: &mut [u16], b: Backdrop) {
+    rows(b, |y, row| {
+        if let Some(to) = out.get_mut(y * W..(y + 1) * W) {
+            to.copy_from_slice(row);
+        }
+    });
+}
+
+/// [`paint`] a row at a time, top to bottom, each given to `emit` with its
+/// number: the X51v writes them straight into the renderer's picture and
+/// never holds the picture in RAM (600 KB).
+pub fn rows(b: Backdrop, mut emit: impl FnMut(usize, &[u16; W])) {
+    rows_to(b, &mut emit);
+}
+
+/// [`rows`], one copy in an image however many places paint; out of line,
+/// its rows in its own frame, not its caller's (the stack rule).
+#[inline(never)]
+fn rows_to(b: Backdrop, emit: &mut dyn FnMut(usize, &[u16; W])) {
+    let mut p = Painter::new(b);
+    p.bands(BANDS, emit);
+}
+
+/// The bands of [`CELL`] rows a backdrop is painted in.
+pub const BANDS: usize = GH - 1;
+
+/// A backdrop being painted a few bands at a time, top to bottom: what
+/// [`rows`] does in one go, in slices a caller fits between its frames
+/// (R547: painted whole inside the frame that opens a window it was 37 ms
+/// of that frame; the shell's image paints it ahead while the stylus is
+/// still down). Two rows of nodes and the grain's few rows are all it
+/// keeps (under 2 KB), and its rows are [`rows`]' rows, bit for bit.
+pub struct Painter {
+    b: Backdrop,
+    gy: usize,
+    above: [[i32; 3]; GW],
+    grain: Grain,
+}
+
+impl Painter {
+    /// `b`, nothing painted yet.
+    #[must_use]
+    pub fn new(b: Backdrop) -> Self {
+        let mut above = [[0i32; 3]; GW];
+        for (gx, n) in above.iter_mut().enumerate() {
+            *n = node(gx, 0, b);
+        }
+        Self {
+            b,
+            gy: 0,
+            above,
+            grain: Grain::new(b),
+        }
+    }
+
+    /// What it paints.
+    #[must_use]
+    pub const fn backdrop(&self) -> Backdrop {
+        self.b
+    }
+
+    /// Whether every row has been given.
+    #[must_use]
+    pub const fn done(&self) -> bool {
+        self.gy >= BANDS
+    }
+
+    /// The next `n` bands (fewer at the end), each row given to `emit`
+    /// with its number.
+    pub fn bands(&mut self, n: usize, emit: &mut dyn FnMut(usize, &[u16; W])) {
+        let mut below = [[0i32; 3]; GW];
+        for _ in 0..n {
+            if self.done() {
+                return;
+            }
+            for (gx, node_below) in below.iter_mut().enumerate() {
+                *node_below = node(gx, self.gy + 1, self.b);
+            }
+            band(&self.above, &below, self.gy, &mut self.grain, emit);
+            self.above = below;
+            self.gy += 1;
+        }
+    }
+}
+
+/// The eight rows between two rows of nodes.
+// Out of line: its rows are its own frame (no frame of 4 KB, `cargo xtask
+// stacks`).
+#[inline(never)]
+fn band(
+    above: &[[i32; 3]; GW],
+    below: &[[i32; 3]; GW],
+    gy: usize,
+    grain: &mut Grain,
+    emit: &mut dyn FnMut(usize, &[u16; W]),
+) {
+    let mut row = [0u16; W];
+    let textured = grain.style.textured();
+    let mut mul = [0i8; W];
+    let mut add = [0i8; W];
+    for cy in 0..CELL {
+        let y = gy * CELL + cy;
+        if textured {
+            grain.row(y, &mut mul, &mut add);
+        }
+        // Down the cell first: this row's own nodes (x CELL, exact),
+        // GW blends a row instead of one a pixel.
+        let mut here = [[0i32; 3]; GW];
+        for (h, (a, b)) in here.iter_mut().zip(above.iter().zip(below)) {
+            for k in 0..3 {
+                h[k] = a[k] * (CELL - cy) as i32 + b[k] * cy as i32;
+            }
+        }
+        // Across each cell the colour moves by a constant step: one
+        // add a channel a pixel, no multiply and no divide (the X51v
+        // paints this when a window opens: 307,200 pixels, and the
+        // first version's nine blends a pixel took a frame's budget).
+        // Values are x16 (the nodes) x CELL (down) x CELL (across):
+        // shifted by 10, the dither's threshold added below the bits
+        // kept (8 levels lost for red and blue, 4 for green). A
+        // material's texture goes on each pixel before the dither: its
+        // light scaled and lifted.
+        let dither = &DITHER[y & 3];
+        for gx in 0..GW - 1 {
+            let (a, b) = (here[gx], here[gx + 1]);
+            let step = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let mut v = [a[0] * CELL as i32, a[1] * CELL as i32, a[2] * CELL as i32];
+            for (cx, px) in row[gx * CELL..(gx + 1) * CELL].iter_mut().enumerate() {
+                let d = i32::from(dither[cx & 3]);
+                let q = |v: i32, lost: i32| ((v + (d << (lost + 6))) >> 10).clamp(0, 255) >> lost;
+                let c = if textured {
+                    let (m, l) = (
+                        i32::from(mul[gx * CELL + cx]),
+                        i32::from(add[gx * CELL + cx]) << 7,
+                    );
+                    [
+                        v[0] + (v[0] >> 8) * m + l,
+                        v[1] + (v[1] >> 8) * m + l,
+                        v[2] + (v[2] >> 8) * m + l,
+                    ]
+                } else {
+                    v
+                };
+                *px = ((q(c[0], 3) << 11) | (q(c[1], 2) << 5) | q(c[2], 3)) as u16;
+                v[0] += step[0];
+                v[1] += step[1];
+                v[2] += step[2];
+            }
+        }
+        emit(y, &row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+    use std::vec::Vec;
+
+    #[test]
+    fn painted_in_slices_it_is_the_same_picture_row_for_row() {
+        // R547: the image paints a backdrop a few bands at a time before
+        // the window opens. Every style (the grained ones keep rows from
+        // band to band), both looks, slices of 1, 7 and 10 bands.
+        for style in Style::ALL {
+            for light in [false, true] {
+                let b = Backdrop {
+                    tint: crate::kit::tint::NOTES,
+                    light,
+                    style,
+                    contrast: 70,
+                };
+                let mut whole = vec![0u16; W * H];
+                paint(&mut whole, b);
+                for step in [1, 7, 10] {
+                    let mut got = vec![0u16; W * H];
+                    let mut rows = 0;
+                    let mut p = Painter::new(b);
+                    assert_eq!(p.backdrop(), b);
+                    while !p.done() {
+                        p.bands(step, &mut |y, row| {
+                            assert_eq!(y, rows, "rows in order");
+                            got[y * W..(y + 1) * W].copy_from_slice(row);
+                            rows += 1;
+                        });
+                    }
+                    assert_eq!(rows, H);
+                    assert!(
+                        got == whole,
+                        "{style:?}, light {light}, {step} bands a slice"
+                    );
+                    // Done: nothing more is given.
+                    p.bands(step, &mut |_, _| panic!("a row after the last"));
+                }
+            }
+        }
+    }
+
+    const TINTS: [Argb; 6] = [
+        crate::kit::tint::CALENDAR,
+        crate::kit::tint::CONTACTS,
+        crate::kit::tint::TASKS,
+        crate::kit::tint::NOTES,
+        crate::kit::tint::CALCULATOR,
+        crate::kit::tint::WEATHER,
+    ];
+
+    fn lum(p: u16) -> i32 {
+        let (r, g, b) = (
+            i32::from(p >> 11) << 3,
+            i32::from((p >> 5) & 0x3F) << 2,
+            i32::from(p & 0x1F) << 3,
+        );
+        (r * 2 + g * 5 + b) / 8
+    }
+
+    fn painted(tint: Argb, light: bool, style: Style) -> Vec<u16> {
+        let mut px = vec![0u16; W * H];
+        paint(
+            &mut px,
+            Backdrop {
+                tint,
+                light,
+                style,
+                contrast: CONTRAST,
+            },
+        );
+        px
+    }
+
+    #[test]
+    fn the_default_is_soft_ribbons_and_every_style_has_its_name() {
+        assert_eq!(Style::default(), Style::SoftRibbons);
+        assert_eq!(Style::ALL[1], Style::SoftRibbons);
+        assert_eq!(Backdrop::of(1, true).style, Style::SoftRibbons);
+        for (n, s) in Style::ALL.iter().enumerate() {
+            assert_eq!(*s as usize, n);
+            assert_eq!(Style::of(n as u8), Some(*s));
+            assert!(!Style::NAMES[n].is_empty());
+        }
+        assert_eq!(Style::of(10), None);
+        assert_eq!(Style::of(255), None);
+    }
+
+    #[test]
+    fn the_dark_backdrop_is_lit_at_the_top_and_deep_at_the_foot() {
+        let px = painted(0xFFD9_907E, false, Style::SoftRibbons);
+        let mean = |y0: usize| {
+            px[y0 * W..(y0 + 40) * W]
+                .iter()
+                .map(|&p| lum(p))
+                .sum::<i32>()
+                / (40 * W) as i32
+        };
+        assert!(mean(40) > mean(560) + 12, "{} {}", mean(40), mean(560));
+    }
+
+    #[test]
+    fn every_dark_style_stays_dark_enough_for_white_words_on_glass() {
+        // The look's 4.5:1 anywhere, in every app's colour: no patch of
+        // the screen (16 x 16, a letter's size: a material's single grains
+        // are finer than a letter's strokes) past 120 of 255 (the
+        // brightest: Silk's first fold in Notes' yellow, 120).
+        for style in Style::ALL {
+            for tint in TINTS {
+                let px = painted(tint, false, style);
+                for by in 0..H / 16 {
+                    for bx in 0..W / 16 {
+                        let mut sum = 0;
+                        for y in by * 16..by * 16 + 16 {
+                            for x in bx * 16..bx * 16 + 16 {
+                                sum += lum(px[y * W + x]);
+                            }
+                        }
+                        assert!(sum / 256 <= 120, "{style:?} {tint:08X} ({bx}, {by})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_light_style_stays_light_and_never_glares() {
+        for style in Style::ALL {
+            for tint in TINTS {
+                let px = painted(tint, true, style);
+                let (lo, hi) = px
+                    .iter()
+                    .map(|&p| lum(p))
+                    .fold((255, 0), |(lo, hi), l| (lo.min(l), hi.max(l)));
+                assert!(lo > 96 && hi < 232, "{style:?} {tint:08X}: {lo} to {hi}");
+            }
+        }
+    }
+
+    #[test]
+    fn neighbours_never_jump_so_gradients_do_not_band() {
+        // Dithered 16-bit: a pixel and its neighbour (across and down)
+        // differ by at most the dither's step plus one level of slope, in
+        // every channel, in every style that is light alone.
+        for style in Style::ALL.into_iter().filter(|s| !s.textured()) {
+            for (tint, light) in [(0xFF74_9DD3u32, false), (0xFFD2_B37B, true)] {
+                let px = painted(tint, light, style);
+                for y in 1..H {
+                    for x in 1..W {
+                        let b = px[y * W + x];
+                        for a in [px[y * W + x - 1], px[(y - 1) * W + x]] {
+                            let step = |sh: u32, m: u16| {
+                                (i32::from((a >> sh) & m) - i32::from((b >> sh) & m)).abs()
+                            };
+                            assert!(
+                                step(11, 31) <= 2 && step(5, 63) <= 2 && step(0, 31) <= 2,
+                                "{style:?} ({x}, {y})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_in_a_style_is_finer_than_the_grid() {
+        // The beads' class (the first backdrop's thin ribbon cores, 7 to
+        // 11 pixels wide on a grid of 8, were 13.5 levels out and wobbled
+        // along the ridge): the light worked out at every pixel is within
+        // three levels of the light spread from the nodes (whole-number
+        // rounding is most of that), everywhere, in
+        // every style and colour.
+        for style in Style::ALL {
+            for light in [false, true] {
+                for tint in TINTS {
+                    for contrast in [0, CONTRAST, 100] {
+                        let b = Backdrop {
+                            tint,
+                            light,
+                            style,
+                            contrast,
+                        };
+                        let mut worst = 0;
+                        for gy in 0..GH - 1 {
+                            for gx in 0..GW - 1 {
+                                let n = |dx: usize, dy: usize| node(gx + dx, gy + dy, b);
+                                let (x, y) = (gx * CELL + CELL / 2, gy * CELL + CELL / 2);
+                                let exact = field(x as i32, y as i32, b);
+                                for (k, e) in exact.iter().enumerate() {
+                                    let spread =
+                                        (n(0, 0)[k] + n(1, 0)[k] + n(0, 1)[k] + n(1, 1)[k]) / 4;
+                                    worst = worst.max((spread - e).abs());
+                                }
+                            }
+                        }
+                        assert!(
+                            worst <= 3 * 16 * b.gain().max(256) / 256,
+                            "{style:?} {tint:08X} {light} at {contrast}: {worst}/16"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_materials_grain_is_fine_and_even() {
+        // A texture, never a shape: the mean of any 32 x 32 block is
+        // within a few levels of the same block without the grain's sign
+        // (its neighbours), and no pixel is a step of more than a quarter
+        // of the range from the one beside it.
+        for style in Style::ALL.into_iter().filter(|s| s.textured()) {
+            for light in [false, true] {
+                let px = painted(0xFF74_9DD3, light, style);
+                for y in 0..H {
+                    for x in 1..W {
+                        let d = (lum(px[y * W + x]) - lum(px[y * W + x - 1])).abs();
+                        assert!(d < 64, "{style:?} {light} ({x}, {y}): {d}");
+                    }
+                }
+                let block = |bx: usize, by: usize| {
+                    let mut s = 0;
+                    for y in by * 32..by * 32 + 32 {
+                        for x in bx * 32..bx * 32 + 32 {
+                            s += lum(px[y * W + x]);
+                        }
+                    }
+                    s / 1024
+                };
+                for by in 0..H / 32 {
+                    for bx in 1..W / 32 {
+                        let d = (block(bx, by) - block(bx - 1, by)).abs();
+                        assert!(d <= 8, "{style:?} {light} block ({bx}, {by}): {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sine_and_the_root_are_right() {
+        for p in (-70_000..140_000).step_by(37) {
+            let want = (f64::from(p) / 65536.0 * core::f64::consts::TAU).sin() * 4096.0;
+            assert!((f64::from(sin(p)) - want).abs() < 8.0, "{p}");
+        }
+        for n in (1..1 << 20).step_by(997).chain([1, 2, 3, 4, 1 << 20]) {
+            let r = sqrt(n);
+            assert!(r * r <= n && (r + 1) * (r + 1) > n, "{n}: {r}");
+        }
+    }
+
+    #[test]
+    fn contrast_spreads_a_styles_darks_and_lights_and_words_stay_readable() {
+        let patches = |b: Backdrop| {
+            let mut px = vec![0u16; W * H];
+            paint(&mut px, b);
+            let (mut lo, mut hi) = (255, 0);
+            for by in 0..H / 16 {
+                for bx in 0..W / 16 {
+                    let mut sum = 0;
+                    for y in by * 16..by * 16 + 16 {
+                        for x in bx * 16..bx * 16 + 16 {
+                            sum += lum(px[y * W + x]);
+                        }
+                    }
+                    lo = lo.min(sum / 256);
+                    hi = hi.max(sum / 256);
+                }
+            }
+            (lo, hi)
+        };
+        for style in Style::ALL {
+            for light in [false, true] {
+                for tint in TINTS {
+                    let at = |contrast: u8| {
+                        patches(Backdrop {
+                            tint,
+                            light,
+                            style,
+                            contrast,
+                        })
+                    };
+                    let (low, mid, high) = (at(0), at(CONTRAST), at(100));
+                    let spread = |p: (i32, i32)| p.1 - p.0;
+                    if style == Style::Solid {
+                        // One flat colour has none to spread.
+                        assert_eq!((low, high), (mid, mid));
+                    } else if spread(mid) >= 8 {
+                        assert!(
+                            spread(low) < spread(mid) && spread(mid) < spread(high),
+                            "{style:?} {tint:08X} {light}: {low:?} {mid:?} {high:?}"
+                        );
+                    }
+                    // At the far end too: no patch too bright for a white title (3:1 on
+                    // the bare backdrop is 147 of 255; small words are on glass)
+                    // words in the dark look, none glaring or murky in the
+                    // light one.
+                    if light {
+                        assert!(
+                            high.0 > 80 && high.1 < 236,
+                            "{style:?} {tint:08X}: {high:?}"
+                        );
+                    } else {
+                        assert!(high.1 <= 147, "{style:?} {tint:08X}: {high:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_picture_is_the_big_one_shrunk() {
+        // Each of a tile's pixels is the screen's light at its place,
+        // within the dither's step (and a material's grain).
+        for style in Style::ALL {
+            let b = Backdrop {
+                tint: TINTS[2],
+                light: false,
+                style,
+                contrast: CONTRAST,
+            };
+            let big = painted(b.tint, b.light, style);
+            let (w, h) = (76, 100);
+            let mut small = vec![0u32; w / 2 * h];
+            thumb(b, w, h, &mut small);
+            let slack = if style.textured() { 6 } else { 2 };
+            for y in 0..h {
+                for x in 0..w {
+                    let p = big[((2 * y + 1) * H / (2 * h)) * W + (2 * x + 1) * W / (2 * w)];
+                    let s = (small[y * (w / 2) + x / 2] >> (16 * (x & 1))) as u16;
+                    let d = i32::from(p >> 11) - i32::from(s >> 11);
+                    assert!(d.abs() <= slack, "{style:?} ({x}, {y}): {d}");
+                }
+            }
+        }
+    }
+
+    /// `RP_AURORA_DUMP=<dir>`: writes each style in both looks (Calendar's
+    /// colour), and Soft ribbons in each app's, as PPM files there (for
+    /// the eye).
+    #[test]
+    fn dump_for_the_eye() {
+        let Some(dir) = std::env::var("RP_AURORA_DUMP")
+            .ok()
+            .filter(|d| !d.is_empty())
+        else {
+            return;
+        };
+        let write = |name: &str, tint: Argb, light: bool, style: Style| {
+            let px = painted(tint, light, style);
+            let mut out = std::format!("P6\n{W} {H}\n255\n").into_bytes();
+            for p in px {
+                out.extend_from_slice(&[
+                    ((p >> 11) << 3) as u8,
+                    (((p >> 5) & 0x3F) << 2) as u8,
+                    ((p & 0x1F) << 3) as u8,
+                ]);
+            }
+            let look = if light { "light" } else { "dark" };
+            std::fs::write(std::format!("{dir}/aurora-{name}-{look}.ppm"), out).unwrap();
+        };
+        for (name, tint) in [
+            "calendar",
+            "contacts",
+            "tasks",
+            "notes",
+            "calculator",
+            "weather",
+        ]
+        .into_iter()
+        .zip(TINTS)
+        {
+            for light in [false, true] {
+                write(name, tint, light, Style::SoftRibbons);
+            }
+        }
+        for (n, style) in Style::ALL.into_iter().enumerate() {
+            for light in [false, true] {
+                write(&std::format!("style{:02}", n + 1), TINTS[0], light, style);
+            }
+        }
+    }
+
+    #[test]
+    fn each_tint_and_style_has_its_own_and_the_same_the_same() {
+        let a = painted(0xFFD9_907E, false, Style::SoftRibbons);
+        assert_ne!(a, painted(0xFF74_B1A7, false, Style::SoftRibbons));
+        assert_eq!(a, painted(0xFFD9_907E, false, Style::SoftRibbons));
+        let all: Vec<_> = Style::ALL
+            .into_iter()
+            .map(|s| painted(0xFFD9_907E, false, s))
+            .collect();
+        for i in 0..all.len() {
+            for j in 0..i {
+                assert_ne!(all[i], all[j], "styles {i} and {j}");
+            }
+        }
+    }
+}

@@ -8,13 +8,26 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rp-app = { path = "../apps/api" }
+rp-capture = { path = "../services/capture", features = ["alloc"] }
+rp-legacysync = { path = "../pc/legacysync" }
+rp-app-calendar = { path = "../apps/calendar" }
+rp-app-contacts = { path = "../apps/contacts" }
+rp-app-tasks = { path = "../apps/tasks" }
+rp-app-notes = { path = "../apps/notes" }
+rp-app-calculator = { path = "../apps/calculator" }
+rp-app-classic = { path = "../apps/classic" }
+rp-app-settings = { path = "../apps/settings" }
+rp-app-home = { path = "../apps/home" }
 rp-weather = { path = "../shell/weather" }
 serde_json = "1"
 rp-drv-mbx-display = { path = "../drivers/mbx-display" }
 rp-drv-mbx3d = { path = "../drivers/mbx3d" }
 rp-draw = { path = "../drivers/draw" }
 rp-gfx = { path = "../drivers/gfx" }
+rp-graphics = { path = "../services/graphics" }
 rp-shell = { path = "../shell/core" }
+rp-pim = { path = "../shell/pim" }
 rp-today = { path = "../shell/today" }
 rp-display-cal = { path = "../boot/display-cal" }
 rp-looks = { path = "../boot/looks" }
@@ -30,6 +43,10 @@ rp-crypto = { path = "../kernel/crypto" }
 rp-kernel-pe = { path = "../kernel/pe" }
 rp-kernel-trace = { path = "../kernel/trace" }
 rp-hal-pxa27x = { path = "../hal/pxa27x" }
+rp-port = { path = "../ports/sys" }
+rp-lz4 = { path = "../kernel/lz4" }
+rp-inflate = { path = "../kernel/inflate", features = ["pack"] }
+rp-kernel-mm = { path = "../kernel/mm" }
 
 [lints]
 workspace = true

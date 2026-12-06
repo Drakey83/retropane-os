@@ -35,7 +35,7 @@ pub const ONE: i32 = 64;
 
 /// `SVCTRL` as mbxfb writes it: both initial phases `1 << 10` (half a
 /// pixel in 5.11). Copied, not understood.
-// inherited: C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)
+// inherited: iv-A10 C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)
 pub const SVCTRL_MBXFB: u32 = (1 << 10) << 16 | 1 << 10;
 
 /// The scaler's two half kernels (see the module's notes on the format).
@@ -56,7 +56,7 @@ pub const FIT_2X_V: [i8; 4] = [52, 11, 0, 1];
 
 impl Filter {
     /// mbxfb's start-up set, unpacked.
-    // inherited: C73, Linux mbxfb (mbxfb_setup's VSCOEFF0-4, HSCOEFF0-8)
+    // inherited: iv-A10 C73, Linux mbxfb (mbxfb_setup's VSCOEFF0-4, HSCOEFF0-8)
     pub const MBXFB: Self = Self {
         vertical: [
             0, 1, 0, -1, -2, -3, -4, -3, 0, 5, 13, 23, 34, 45, 55, 61, 64,

@@ -88,6 +88,8 @@ pub const UV_ONE: i32 = 1 << 16;
 pub const MAX_SLOTS: usize = 64;
 /// The 3D clock goes off this long after the last render (D8).
 pub const CLOCK_IDLE_US: u32 = 100_000;
+/// Tile kinds a selection tells apart ([`Renderer::set_select`]).
+pub const KINDS: usize = 4;
 
 /// Texel formats (TEX0 bits 15-13, version 18).
 pub mod format {
@@ -99,11 +101,25 @@ pub mod address {
     pub use rp_drv_mbx3d::tex::{CLAMP, MIRROR, WRAP};
 }
 
+/// TEX0 bit 0: the texels in row order (`rp-gpubench` GC2CH, 2026-10-28:
+/// 1,751 of 1,786 tries plain rows), the stride set by TEX1 bit 29 to the
+/// declared width (GC2CI). [`Texture::rows`].
+pub const TEX0_ROWS: u32 = 1;
+
 /// TEX2 (the combine word) for textures without alpha: Dell's (version 21:
 /// the 8 x 8 checker drew exactly).
+// inherited: iv-A8, Dell's libGLES_CL combine word
 pub const TEX2_OPAQUE: u32 = 0xD688_6610;
+/// TEX2 for an opaque texture whose texels a corner colour multiplies:
+/// Dell's GLES driver's MODULATE for kind 1 (its table, 2700g.md "The
+/// combine word"; DoomGLES's captured word, its lit walls drawn on the
+/// X51v). [`TEX2_OPAQUE`] is the table's DECAL / REPLACE neighbour: the
+/// texel's colour, the corner's alpha (CR1, 2026-12-04).
+// inherited: Dell's libGLES_CL MODULATE (kind 1), device-proven by DoomGLES
+pub const TEX2_MODULATE_OPAQUE: u32 = 0x8608_6610;
 /// TEX2 for textures with alpha: the GLES driver's RGBA modulate (version
 /// 23: an ARGB4444 texture at alpha 8/15 blended exactly).
+// inherited: iv-A8, Dell's libGLES_CL RGBA modulate
 pub const TEX2_ALPHA: u32 = 0x8608_4610;
 
 /// What the renderer redoes when the 3D clock comes back on (ADR-0026 D8).
@@ -130,6 +146,7 @@ pub const MINTENABLE: usize = 0x018;
 /// `MINTENABLE` as Dell writes it: bit 15 the master, bit 2 routes the MBX
 /// core (version 24: 0x8004 and 0x800F edged GPIO85, 0x8001/2/8 and 0x000F
 /// didn't), bits 0, 1, 3 the display's.
+// inherited: iv-A7, Dell's ddi_2700g (bits 0, 1, 3 never needed by us)
 pub const MINTENABLE_DELL: u32 = 0x800F;
 
 /// Time and waiting, in microseconds (any wrapping clock).
@@ -179,6 +196,23 @@ pub struct Texture {
     /// Mip levels, the base included (1: none). Each level follows the
     /// larger one, the base first (version 25).
     pub levels: u8,
+    /// A 32-bit texture's alpha blended (TEX2's alpha word, as ARGB4444's),
+    /// or drawn opaque (`upload32`'s default). **Untested on the X51v**
+    /// (R419: version 24 drew alpha 0x80 as 0xFF under Dell's opaque
+    /// word); only the rows ring sets it ([`ring`]).
+    pub alpha32: bool,
+    /// Texels in row order at a stride of the texture's width, not
+    /// twiddled (TEX0 bit 0 with TEX1 bit 29: `rp-gpubench` GC2CH and
+    /// GC2CI on the X51v, 2026-10-28, point sampled, 32 to 1,024 across):
+    /// a picture the 2D engine or the 3D core drew at that stride is a
+    /// texture as it stands, with no copy (R31; R491's carousel pages). No
+    /// mip levels (bit 29 is the levels' field too); bilinear on rows is
+    /// unproven on the device (R491's probe CR1).
+    pub rows: bool,
+    /// The texture's height over its width as a power of two: `side() <<
+    /// taller` rows (0: square). Rectangles drew right twiddled (G4a) and
+    /// in rows (GC2CI's 256 x 512).
+    pub taller: u8,
 }
 
 impl Texture {
@@ -186,6 +220,27 @@ impl Texture {
     #[must_use]
     pub const fn side(&self) -> u32 {
         8 << self.code
+    }
+
+    /// A picture already in 2700G memory at `at` (128-byte aligned), its
+    /// rows `8 << code` texels apart, `8 << (code + taller)` rows, in
+    /// `format`, read as a texture in place ([`Texture::rows`]): no
+    /// upload, no copy (R491: a carousel page's own picture). Clamped,
+    /// point sampled, opaque.
+    #[must_use]
+    pub const fn rows_at(at: u32, code: u8, taller: u8, format: u32) -> Self {
+        Self {
+            at,
+            rows: true,
+            taller,
+            ..texture(code, format)
+        }
+    }
+
+    /// Rows (texels down): [`Texture::side`] times `2^taller`.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.side() << self.taller
     }
 
     /// Bytes it takes, its mip levels included.
@@ -200,7 +255,7 @@ impl Texture {
         };
         while k < levels {
             let side = self.side() >> k;
-            let texels = side * side;
+            let texels = side * (self.height() >> k);
             total += match self.format as u32 {
                 tex::ARGB8888 => texels * 4,
                 tex::PVRTC4 => texels / 2,
@@ -232,7 +287,11 @@ impl Texture {
     /// Whether its texels carry alpha.
     #[must_use]
     pub const fn has_alpha(&self) -> bool {
-        matches!(self.format as u32, tex::ARGB1555 | tex::ARGB4444)
+        match self.format as u32 {
+            tex::ARGB1555 | tex::ARGB4444 => true,
+            tex::ARGB8888 => self.alpha32,
+            _ => false,
+        }
     }
 
     /// TEX0, TEX1 and TEX2. A mipmapped texture: TEX0 bits 12-9 its
@@ -242,11 +301,20 @@ impl Texture {
     #[must_use]
     pub fn words(&self) -> [u32; 3] {
         let mut tex0 = tex::with_address(
-            tex::tex0(self.code as u32, self.format as u32),
+            tex::tex0_rect(
+                self.code as u32,
+                (self.code + self.taller) as u32,
+                self.format as u32,
+            ),
             self.u_mode as u32,
             self.v_mode as u32,
         );
-        let filter = if self.levels > 1 {
+        let filter = if self.rows {
+            // Row order, the stride its width (GC2CI); bilinear with it
+            // is CR1's question.
+            tex0 |= TEX0_ROWS;
+            tex::TEX1_MIP_NEAREST | if self.linear { tex::TEX1_LINEAR } else { 0 }
+        } else if self.levels > 1 {
             tex0 |= (u32::from(self.levels) - 1) << 9;
             tex::TEX1_MIP_NEAREST
         } else if self.linear {
@@ -279,9 +347,64 @@ pub enum Paint {
         tex: Texture,
         /// Coordinates per corner.
         uv: [(i32, i32); 4],
-        /// Colour the texels are multiplied by.
+        /// Colour the texels are multiplied by: alpha always, the colour
+        /// only for textures with alpha. An opaque texture's combine word
+        /// ([`TEX2_OPAQUE`]) replaces the colour with the texel's (`rp-gpubench`
+        /// CR1 on the X51v, 2026-12-04: dark tints left opaque pages at full
+        /// brightness); [`Paint::Projected`] modulates it.
         tint: u32,
     },
+    /// A texture on a quad seen in perspective (R491, the carousel's
+    /// pages): as [`Paint::Texture`], with each corner's `1/w` so the core
+    /// interpolates the coordinates perspective-correct (the game path's
+    /// corners carry the same word, and Half-Life's walls draw right on
+    /// the X51v: `ports/xash/ref_rp/r_emit.c`), and a colour per corner
+    /// blended between them (TSP bit 22) for depth dimming and the floor
+    /// reflection's fade: the colour modulates the texels for opaque
+    /// textures too ([`TEX2_MODULATE_OPAQUE`]). `rhw` all equal draws the
+    /// coordinates as [`Paint::Texture`] does.
+    Projected {
+        /// The texture.
+        tex: Texture,
+        /// Coordinates per corner (top left, top right, bottom right,
+        /// bottom left).
+        uv: [(i32, i32); 4],
+        /// Colour per corner the texels are multiplied by.
+        tints: [u32; 4],
+        /// Each corner's `1/w` (`f32` bits; [`projected_rhw`] makes them).
+        rhw: [u32; 4],
+    },
+}
+
+/// The `rhw` words of [`Paint::Projected`] for corners at view depths `w`
+/// (any unit, larger farther), scaled so the nearest is 1.0: the core
+/// needs only their ratios, and a nearest of 1.0 keeps them in the range
+/// the device has drawn (`rhw` 1.0 on every UI quad).
+#[must_use]
+pub fn projected_rhw(w: [f32; 4]) -> [u32; 4] {
+    let near = w.iter().copied().fold(f32::INFINITY, f32::min);
+    w.map(|d| if d > 0.0 { (near / d).to_bits() } else { 0 })
+}
+
+/// A textured paint's parts: texture, coordinates, a colour and a `1/w`
+/// per corner, and whether the colours differ (Gouraud).
+type Textured = (Texture, [(i32, i32); 4], [u32; 4], [f32; 4], bool);
+
+/// [`Textured`] from a paint, if it is textured.
+fn textured(p: &Paint) -> Option<Textured> {
+    match *p {
+        Paint::Texture { tex, uv, tint } => Some((tex, uv, [tint; 4], [1.0; 4], false)),
+        Paint::Projected {
+            tex,
+            uv,
+            tints,
+            rhw,
+        } => {
+            let gouraud = tints.iter().any(|&c| c != tints[0]);
+            Some((tex, uv, tints, rhw.map(f32::from_bits), gouraud))
+        }
+        Paint::Flat(_) | Paint::Gouraud(_) => None,
+    }
 }
 
 impl Paint {
@@ -551,6 +674,9 @@ pub struct FrameStats {
     pub predicted_us: u32,
     /// When the poll saw it done (an upper bound).
     pub done_us: u32,
+    /// When the poll last saw it still running (a lower bound, quality
+    /// audit C92); 0 when its first look saw it done (no lower bound).
+    pub running_us: u32,
 }
 
 /// The predicted render time of `tiles` tiles whose quads (beyond the
@@ -599,9 +725,7 @@ pub const fn quad_cost(texels16: Option<u32>, blended: bool) -> u32 {
 /// [`quad_cost`]: `None` unless it is textured with a size.
 #[must_use]
 pub fn texels16(d: &Draw) -> Option<u32> {
-    let Paint::Texture { tex, uv, .. } = d.paint else {
-        return None;
-    };
+    let (tex, uv, ..) = textured(&d.paint)?;
     let span = |f: &dyn Fn(usize) -> i64| {
         let (lo, hi) = (0..4).fold((i64::MAX, i64::MIN), |(lo, hi), k| {
             (lo.min(f(k)), hi.max(f(k)))
@@ -799,6 +923,30 @@ fn draw_tiles(d: &Draw, cols: u32, rows: u32) -> TileRect {
     )
 }
 
+/// A textured paint's TEX0-2: a [`Paint::Projected`] colour that isn't
+/// white modulates an opaque texture ([`TEX2_MODULATE_OPAQUE`]).
+fn paint_words(p: &Paint, t: &Texture, tints: &[u32; 4]) -> [u32; 3] {
+    let mut w = t.words();
+    if matches!(p, Paint::Projected { .. })
+        && !t.has_alpha()
+        && tints.iter().any(|&c| c | 0xFF00_0000 != 0xFFFF_FFFF)
+    {
+        w[2] = TEX2_MODULATE_OPAQUE;
+    }
+    w
+}
+
+/// A textured quad's TSP word: Dell's textured word, with bit 22 when its
+/// corners' colours differ ([`Paint::Projected`]: the game path's lit
+/// corners use the same bit).
+const fn textured_tsp(gouraud: bool) -> u32 {
+    if gouraud {
+        m3::ta::TSP_DELL_TEXTURED | m3::TSP_GOURAUD
+    } else {
+        m3::ta::TSP_DELL_TEXTURED
+    }
+}
+
 /// A quad's objects (two triangles, or one four-corner object): the words
 /// and their kind.
 fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WORDS], usize, Kind) {
@@ -848,6 +996,7 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                 let (colours, tsp) = match d.paint {
                     Paint::Gouraud(c) => (c, m3::TSP_DELL | m3::TSP_GOURAUD),
                     Paint::Flat(c) | Paint::Texture { tint: c, .. } => ([c; 4], m3::TSP_DELL),
+                    Paint::Projected { tints, .. } => (tints, m3::TSP_DELL | m3::TSP_GOURAUD),
                 };
                 let v = strip.map(|k| {
                     let (x, y) = pos(k);
@@ -862,21 +1011,29 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                 w[..m3::QUAD_WORDS].copy_from_slice(&m3::quad(isp, state(tsp), &v));
                 (w, m3::QUAD_WORDS, Kind::FlatQuad)
             }
-            Paint::Texture { tex: t, uv, tint } => {
-                let tsp = state(m3::ta::TSP_DELL_TEXTURED);
+            Paint::Texture { .. } | Paint::Projected { .. } => {
+                let Some((t, uv, tints, rhws, gouraud)) = textured(&d.paint) else {
+                    unreachable!()
+                };
+                let tsp = state(textured_tsp(gouraud));
                 let v = strip.map(|k| {
                     let (x, y) = pos(k);
                     tex::Vertex {
                         x,
                         y,
                         z,
-                        rhw,
-                        argb: tint,
+                        rhw: rhw * rhws[k],
+                        argb: tints[k],
                         u: f32::from_bits(fixed::f32_bits(uv[k].0, 16)),
                         v: f32::from_bits(fixed::f32_bits(uv[k].1, 16)),
                     }
                 });
-                w[..tex::QUAD_WORDS].copy_from_slice(&tex::quad(isp, t.words(), tsp, &v));
+                w[..tex::QUAD_WORDS].copy_from_slice(&tex::quad(
+                    isp,
+                    paint_words(&d.paint, &t, &tints),
+                    tsp,
+                    &v,
+                ));
                 (w, tex::QUAD_WORDS, Kind::TexturedQuad)
             }
         };
@@ -886,6 +1043,7 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
             let (colours, tsp) = match d.paint {
                 Paint::Gouraud(c) => (c, m3::TSP_DELL | m3::TSP_GOURAUD),
                 Paint::Flat(c) | Paint::Texture { tint: c, .. } => ([c; 4], m3::TSP_DELL),
+                Paint::Projected { tints, .. } => (tints, m3::TSP_DELL | m3::TSP_GOURAUD),
             };
             let tsp = state(tsp);
             for (t, tri) in tris.iter().enumerate() {
@@ -906,8 +1064,11 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
             }
             (w, 2 * m3::TRIANGLE_WORDS, Kind::Flat)
         }
-        Paint::Texture { tex: t, uv, tint } => {
-            let tsp = state(m3::ta::TSP_DELL_TEXTURED);
+        Paint::Texture { .. } | Paint::Projected { .. } => {
+            let Some((t, uv, tints, rhws, gouraud)) = textured(&d.paint) else {
+                unreachable!()
+            };
+            let tsp = state(textured_tsp(gouraud));
             for (n, tri) in tris.iter().enumerate() {
                 let v = tri.map(|k| {
                     let (x, y) = pos(k);
@@ -915,14 +1076,19 @@ fn encode(d: &Draw, objects: Objects, flip: bool, rot: usize) -> ([u32; SLOT_WOR
                         x,
                         y,
                         z,
-                        rhw,
-                        argb: tint,
+                        rhw: rhw * rhws[k],
+                        argb: tints[k],
                         u: f32::from_bits(fixed::f32_bits(uv[k].0, 16)),
                         v: f32::from_bits(fixed::f32_bits(uv[k].1, 16)),
                     }
                 });
                 let at = n * tex::WORDS;
-                w[at..at + tex::WORDS].copy_from_slice(&tex::triangle(isp, t.words(), tsp, &v));
+                w[at..at + tex::WORDS].copy_from_slice(&tex::triangle(
+                    isp,
+                    paint_words(&d.paint, &t, &tints),
+                    tsp,
+                    &v,
+                ));
             }
             (w, 2 * tex::WORDS, Kind::Textured)
         }
@@ -951,6 +1117,9 @@ const fn texture(code: u8, format: u32) -> Texture {
         v_mode: tex::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
+        rows: false,
+        taller: 0,
     }
 }
 
@@ -973,15 +1142,40 @@ pub fn upload<M: LocalMem>(
     {
         return None;
     }
-    let t = texture(code, format);
-    let side = t.side();
+    let side = texture(code, format).side();
     if texels.len() != (side * side) as usize {
         return None;
     }
+    upload_from(pool, mem, code, format, &|x, y| {
+        texels[(y * side + x) as usize]
+    })
+}
+
+/// [`upload`] with each texel asked for by its place (`texel(x, y)`), so a
+/// texture that is a formula needs no array of its texels first (R535:
+/// rp-today's carousel made two 8 KB arrays on its stack for its glow and
+/// halo, 84% of the stack at start-up).
+pub fn upload_from<M: LocalMem>(
+    pool: &mut Pool,
+    mem: &mut M,
+    code: u8,
+    format: u32,
+    texel: &dyn Fn(u32, u32) -> u16,
+) -> Option<Texture> {
+    if code > 7
+        || !matches!(
+            format,
+            tex::ARGB1555 | tex::RGB565 | tex::ARGB4444 | tex::RGB332
+        )
+    {
+        return None;
+    }
+    let t = texture(code, format);
+    let side = t.side();
     let at = pool.alloc(t.bytes(), 128)?;
     let texel = |i: u32| {
         let (x, y) = untwiddle(i);
-        u32::from(texels[(y * side + x) as usize])
+        u32::from(texel(x, y))
     };
     let mut buf = [0u32; 32];
     let words = side * side / 2;
@@ -1135,6 +1329,130 @@ pub fn upload32<M: LocalMem>(
     Some(Texture { at, ..t })
 }
 
+/// Texel `(x, y)`'s place in a twiddled texture ([`untwiddle`]'s inverse:
+/// y in the even bits, x in the odd). Each co-ordinate's bits spread apart
+/// by four mask-and-shift steps (the Morton code's), not a step a bit:
+/// ~10 instructions where the loop took ~100 (the CPU twiddles the rows
+/// ring's strips, R414).
+#[must_use]
+pub const fn twiddle(x: u32, y: u32) -> u32 {
+    spread(y) | spread(x) << 1
+}
+
+/// `v`'s low 16 bits moved to the even bits.
+const fn spread(v: u32) -> u32 {
+    let v = v & 0xFFFF;
+    let v = (v | v << 8) & 0x00FF_00FF;
+    let v = (v | v << 4) & 0x0F0F_0F0F;
+    let v = (v | v << 2) & 0x3333_3333;
+    (v | v << 1) & 0x5555_5555
+}
+
+/// The rows ring's side code (`8 << 6` = 512 texels).
+pub const RING_CODE: u8 = 6;
+/// The rows ring's side (texels): a moving list's content row `y` is
+/// held in texel row `y mod RING`.
+pub const RING: u32 = 8 << RING_CODE;
+
+/// A moving list's rows ring (R414, `docs/design/list-3d-compose.md`): a
+/// 512 x 512 ARGB8888 texture (1 MiB) from `pool`, clamped across and
+/// wrapped down (`address::WRAP`), so a quad's V running past the bottom
+/// reads the top: content row `y` sits in texel row `y mod 512`, and a
+/// list that moved by `dy` needs only its `dy` new rows written
+/// ([`ring_store`]). Point sampled: texel for pixel, exact. Its contents
+/// are whatever the block held until written. Its alpha in blending is
+/// untested on the X51v (R419, `upload32`'s note): never trusted before
+/// that device check.
+pub fn ring(pool: &mut Pool) -> Option<Texture> {
+    let t = blank(pool, RING_CODE, tex::ARGB8888)?.with_modes(tex::CLAMP, tex::WRAP);
+    Some(Texture { alpha32: true, ..t })
+}
+
+/// A square texture of side `8 << code` in `format` ([`format`]) from
+/// `pool`, its texels whatever the block held (the caller writes them
+/// twiddled: [`ring_store`], or its own rows). Clamped, point sampled.
+pub fn blank(pool: &mut Pool, code: u8, format: u32) -> Option<Texture> {
+    if code > 7 {
+        return None;
+    }
+    let t = texture(code, format);
+    let at = pool.alloc(t.bytes(), 128)?;
+    Some(Texture { at, ..t })
+}
+
+/// Writes `h` rows of `rows` (each `w` texels of `0xAARRGGBB`, `stride`
+/// apart: the CPU renderer's `draw_moving`) into ring `t` as content rows
+/// `first..`, each at texel row `first mod 512` on, twiddled by the CPU
+/// (ADR-0034 C1). A pair of rows sharing a twiddled 2 x 2 block goes in
+/// one 4-word store a block; a lone row a word a texel. `false` (nothing
+/// written) for a strip wider than the ring or its stride, taller than
+/// the ring, or short.
+pub fn ring_store<M: LocalMem>(
+    mem: &mut M,
+    t: &Texture,
+    first: i32,
+    rows: &[u32],
+    (w, stride, h): (u32, usize, u32),
+) -> bool {
+    store_rows(mem, t, (0, first), rows, (w, stride, h))
+}
+
+/// [`ring_store`] from texel column `x0` (R420: the overlay's box, its
+/// columns only): `x0 + w` at most the ring's side.
+pub fn store_rows<M: LocalMem>(
+    mem: &mut M,
+    t: &Texture,
+    (x0, first): (u32, i32),
+    rows: &[u32],
+    (w, stride, h): (u32, usize, u32),
+) -> bool {
+    if t.format as u32 != tex::ARGB8888
+        || t.side() != RING
+        || w == 0
+        || x0.saturating_add(w) > RING
+        || (w as usize) > stride
+        || h > RING
+        || (h > 0 && rows.len() < (h as usize - 1) * stride + w as usize)
+    {
+        return false;
+    }
+    let ty = |k: u32| (first + k as i32).rem_euclid(RING as i32) as u32;
+    let mut k = 0;
+    while k < h {
+        let y = ty(k);
+        // Rows y and y + 1 of one block (y even) both in the strip.
+        let pair = y % 2 == 0 && k + 1 < h;
+        if pair {
+            let (a, b) = (
+                &rows[k as usize * stride..],
+                &rows[(k + 1) as usize * stride..],
+            );
+            let mut x = 0;
+            while x < w {
+                let tx = x0 + x;
+                let at = t.at + 4 * twiddle(tx, y);
+                let i = x as usize;
+                if x + 1 < w && tx % 2 == 0 {
+                    mem.store(at as usize, &[a[i], b[i], a[i + 1], b[i + 1]]);
+                    x += 2;
+                } else {
+                    mem.store(at as usize, &[a[i], b[i]]);
+                    x += 1;
+                }
+            }
+            k += 2;
+        } else {
+            for x in 0..w {
+                let at = t.at + 4 * twiddle(x0 + x, y);
+                mem.store(at as usize, &[rows[k as usize * stride + x as usize]]);
+            }
+            k += 1;
+        }
+    }
+    mem.sync();
+    true
+}
+
 /// Uploads a PVRTC texture (`format` [`format::PVRTC4`] or
 /// [`format::PVRTC2`]) of side `8 << code` as compressed on the PC: its
 /// 64-bit blocks as pairs of words, the modulation word first (version 24:
@@ -1177,6 +1495,10 @@ pub fn release(pool: &mut Pool, t: Texture) -> bool {
 /// Its resets reset the whole MBX: the 2D engine must be idle then, and its
 /// stream restarts ([`Self::core_resets`]).
 pub struct Renderer {
+    /// `0x644` bits 0 and 1 at the next start: the write-out stores each
+    /// 2 x 2 block's average (docs/hw/2700g.md runs T2, T3: free on the
+    /// X51v), the target a quarter of the pixels ([`Self::set_halve`]).
+    halve: bool,
     params: Region,
     pm_table: Region,
     regions: u32,
@@ -1265,6 +1587,12 @@ pub struct Renderer {
     flat_xor: (usize, u32),
     /// How each quad goes to the core ([`Objects`]).
     objects: Objects,
+    /// The objects each tile kind may list ([`Self::set_select`]), or
+    /// every one that touches it.
+    select: Option<[u64; KINDS]>,
+    /// Each tile's kind, two bits a tile in row order
+    /// ([`Self::set_kind`]).
+    kinds: [u8; MAX_TILES / 4],
 }
 
 /// The order the tiles are listed for the core in (the picture is the same
@@ -1361,19 +1689,7 @@ impl Renderer {
         params: Region,
         pm_table: Region,
     ) -> Option<Self> {
-        let (cols, rows) = (u32::from(w) / m3::TILE_W, u32::from(h) / m3::TILE_H);
-        if w == 0
-            || h == 0
-            || !u32::from(w).is_multiple_of(m3::TILE_W)
-            || !u32::from(h).is_multiple_of(m3::TILE_H)
-            || cols > 128
-            || rows > 128
-            || (cols * rows) as usize > MAX_TILES
-            || params.size < ARENA_AT + 4 * LIST_MAX as u32
-            || params.at as usize + params.size as usize > m3::PM_REACH
-        {
-            return None;
-        }
+        let (cols, rows) = Self::grid_of(w, h, params)?;
         let regions = pool.alloc(cols * rows * 8, 64)?;
         let mut dirty = Tiles::new();
         dirty.add_first((cols * rows) as usize);
@@ -1387,6 +1703,7 @@ impl Renderer {
             rows,
             shadow: Shadow::new(),
             gate: Gate::new(CLOCK_IDLE_US),
+            halve: false,
             ready: false,
             background: Some(0xFF00_0000),
             bg_stale: true,
@@ -1423,7 +1740,76 @@ impl Renderer {
             vertex_rotate: 0,
             flat_xor: (0, 0),
             objects: Objects::Quads,
+            select: None,
+            kinds: [0; MAX_TILES / 4],
         })
+    }
+
+    /// The tile grid of `w` x `h` targets, if the renderer can draw them
+    /// with `params`.
+    fn grid_of(w: u16, h: u16, params: Region) -> Option<(u32, u32)> {
+        let (cols, rows) = (u32::from(w) / m3::TILE_W, u32::from(h) / m3::TILE_H);
+        let ok = w != 0
+            && h != 0
+            && u32::from(w).is_multiple_of(m3::TILE_W)
+            && u32::from(h).is_multiple_of(m3::TILE_H)
+            && cols <= 128
+            && rows <= 128
+            && (cols * rows) as usize <= MAX_TILES
+            && params.size >= ARENA_AT + 4 * LIST_MAX as u32
+            && params.at as usize + params.size as usize <= m3::PM_REACH;
+        ok.then_some((cols, rows))
+    }
+
+    /// Made again where it lies, as [`Self::new_in`] makes a new one, for
+    /// targets of `w` x `h` (its old region array given back first with
+    /// [`Self::release_in_place`]): an owner keeping one renderer's room
+    /// (~6 KiB) opens scene after scene without a renderer on the stack
+    /// (R414: a renderer made and moved in took a 12 KiB frame). `false`
+    /// (nothing changed) if the size or the pool refuses.
+    pub fn reset(
+        &mut self,
+        pool: &mut Pool,
+        (w, h): (u16, u16),
+        params: Region,
+        pm_table: Region,
+    ) -> bool {
+        let Some((cols, rows)) = Self::grid_of(w, h, params) else {
+            return false;
+        };
+        let Some(regions) = pool.alloc(cols * rows * 8, 64) else {
+            return false;
+        };
+        (self.params, self.pm_table, self.regions) = (params, pm_table, regions);
+        (self.w, self.h, self.cols, self.rows) = (w, h, cols, rows);
+        self.shadow = Shadow::new();
+        self.gate = Gate::new(CLOCK_IDLE_US);
+        self.halve = false;
+        (self.ready, self.background, self.bg_stale) = (false, Some(0xFF00_0000), true);
+        (self.underlay, self.under_kind) = (false, Kind::Empty);
+        (self.overlay, self.over_kind) = (false, Kind::Empty);
+        self.slots.fill(Slot::default());
+        self.dirty.clear();
+        self.dirty.add_first((cols * rows) as usize);
+        self.other.clear();
+        self.targets = [None; 2];
+        self.lists.fill(List::default());
+        (self.nlists, self.last, self.hand) = (0, 0, 0);
+        self.buckets.fill(NO_LIST);
+        self.lists_changed.clear();
+        (self.regions_full, self.spill, self.spills) = (None, None, 0);
+        self.arena = ARENA_AT;
+        (self.pending, self.staged) = (None, None);
+        (self.mem_words, self.resets, self.pace) = (0, 0, 256);
+        self.clock_policy = ClockPolicy::KeepAll;
+        (self.irq, self.irq_stale) = (false, false);
+        self.tile_order = TileOrder::Rows;
+        (self.header_xor, self.tsp_or, self.flat_xor) = ([0; 5], 0, (0, 0));
+        (self.diagonal_flip, self.vertex_rotate) = (false, 0);
+        self.objects = Objects::Quads;
+        self.select = None;
+        self.kinds.fill(0);
+        true
     }
 
     /// Another renderer has used the 3D core since this one's last frame:
@@ -1537,6 +1923,13 @@ impl Renderer {
         pool.free(self.regions, self.cols * self.rows * 8)
     }
 
+    /// [`Self::release`] where the renderer lies (not moved out: it is
+    /// ~6 KiB), for an owner that drops it in place next. Not to be
+    /// rendered with after.
+    pub fn release_in_place(&mut self, pool: &mut Pool) -> bool {
+        pool.free(self.regions, self.cols * self.rows * 8)
+    }
+
     /// The size of the targets it renders.
     #[must_use]
     pub const fn size(&self) -> (u16, u16) {
@@ -1641,6 +2034,31 @@ impl Renderer {
         slot: usize,
         draw: Option<&Draw>,
     ) -> Result<(), Error> {
+        self.put(mem, slot, draw, true)
+    }
+
+    /// [`Self::set`] marking no tile to render: for a caller that marks
+    /// the tiles whose pixels change itself (a moving list's layers
+    /// follow its offset every frame, but a tile showing only the
+    /// backdrop before and after is the same, R414). Tiles already marked
+    /// keep their marks.
+    pub fn set_quiet<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        slot: usize,
+        draw: Option<&Draw>,
+    ) -> Result<(), Error> {
+        self.put(mem, slot, draw, false)
+    }
+
+    #[inline(never)]
+    fn put<M: LocalMem>(
+        &mut self,
+        mem: &mut M,
+        slot: usize,
+        draw: Option<&Draw>,
+        mark: bool,
+    ) -> Result<(), Error> {
         if self.pending.is_some() {
             return Err(Error::Busy);
         }
@@ -1690,8 +2108,10 @@ impl Renderer {
                 }
             }
         }
-        self.dirty.add_rect(old.tiles, self.cols);
-        self.dirty.add_rect(new.tiles, self.cols);
+        if mark {
+            self.dirty.add_rect(old.tiles, self.cols);
+            self.dirty.add_rect(new.tiles, self.cols);
+        }
         self.lists_changed.add_rect(old.tiles, self.cols);
         self.lists_changed.add_rect(new.tiles, self.cols);
         self.slots[slot] = new;
@@ -1712,6 +2132,33 @@ impl Renderer {
     pub fn invalidate(&mut self, x: i32, y: i32, w: i32, h: i32) {
         let r = TileRect::of_pixels(x, y, x + w, y + h, self.cols, self.rows);
         self.dirty.add_rect(r, self.cols);
+    }
+
+    /// Tile selection (R414, `docs/design/list-3d-compose.md`): with
+    /// `Some(allow)`, a tile of kind `k` ([`Self::set_kind`]) lists only
+    /// the quads that touch it **and** are in `allow[k]` (bit `s` slot
+    /// `s`), so whole-target objects can be layered differently tile by
+    /// tile (the region array and lists are ours: ADR-0026 D1 A); `None`
+    /// lists every quad that touches a tile (the default). Marks nothing:
+    /// the caller invalidates the tiles whose lists change.
+    pub fn set_select(&mut self, allow: Option<[u64; KINDS]>) {
+        self.select = allow;
+    }
+
+    /// Tile `(x, y)`'s kind (0 to 3; see [`Self::set_select`]). Marks
+    /// nothing. Tiles outside the grid are ignored.
+    pub fn set_kind(&mut self, x: u32, y: u32, kind: u8) {
+        if x < self.cols && y < self.rows {
+            let k = (y * self.cols + x) as usize;
+            let sh = 2 * (k % 4);
+            let b = &mut self.kinds[k / 4];
+            *b = (*b & !(3 << sh)) | (kind & 3) << sh;
+        }
+    }
+
+    /// Tile `k`'s kind (row order).
+    fn kind_of(&self, k: usize) -> usize {
+        usize::from(self.kinds[k / 4] >> (2 * (k % 4)) & 3)
     }
 
     /// Marks every tile to be rendered again.
@@ -1869,6 +2316,15 @@ impl Renderer {
         }
     }
 
+    /// Halves the write-out from the next render on (`0x644` bits 0 and
+    /// 1, runs T2 and T3): each 2 x 2 block of rendered pixels stored as
+    /// its average, the target's rows and columns half the renderer's
+    /// (its stride the halved picture's). A carousel face's half picture
+    /// (SPB-3d): the page drawn 1:1, a quarter written, no CPU work.
+    pub fn set_halve(&mut self, on: bool) {
+        self.halve = on;
+    }
+
     /// Starts rendering the changed tiles into `target` (with the changes
     /// that picture missed while another was rendered: double buffering).
     /// Returns the time to [`Self::poll`] at, or `None` if nothing changed.
@@ -1949,9 +2405,12 @@ impl Renderer {
         target: Target,
     ) -> Result<Option<Staged>, Error> {
         let pic = target.picture;
+        // Halved, the picture's rows hold half its width (its size the
+        // rendered one's).
+        let row_px = u32::from(pic.w) >> u32::from(self.halve);
         if u32::from(target.x) + u32::from(self.w) > u32::from(pic.w)
             || u32::from(target.y) + u32::from(self.h) > u32::from(pic.h)
-            || pic.stride < u32::from(pic.w) * pic.format.bytes()
+            || pic.stride < row_px * pic.format.bytes()
             || !pic.stride.is_multiple_of(4)
             || !pic.at.is_multiple_of(4)
             || !target.addr().is_multiple_of(2)
@@ -2040,7 +2499,11 @@ impl Renderer {
             s.pic.stride,
         );
         for &(off, v) in &t[..14] {
-            let v = if off == 0x650 { s.pic.format.code() } else { v };
+            let v = match off {
+                0x650 => s.pic.format.code(),
+                0x644 if self.halve => 3,
+                _ => v,
+            };
             self.shadow.write(bus, off, v);
         }
         self.shadow.write(bus, 0x65C, s.addr);
@@ -2066,6 +2529,7 @@ impl Renderer {
                 reg_writes: self.shadow.writes - writes0,
                 predicted_us: predicted,
                 done_us: 0,
+                running_us: 0,
             },
         });
         if s.same {
@@ -2115,7 +2579,11 @@ impl Renderer {
             return Poll::Recovered;
         }
         // Not yet: look again a step later (a status read is one bus read;
-        // a coarse step wastes the GPU's time).
+        // a coarse step wastes the GPU's time). Still running now: the
+        // render's lower bound (C92).
+        if let Some(q) = self.pending.as_mut() {
+            q.stats.running_us = gone;
+        }
         Poll::Wait(now.wrapping_add(p.step))
     }
 
@@ -2276,7 +2744,8 @@ impl Renderer {
         let (cols, rows) = (self.cols, self.rows);
         let order = self.tile_order;
         let full = todo.count() == cols * rows;
-        let reuse = full && self.regions_full == Some(order);
+        // A selection changes lists without changing quads: no reuse.
+        let reuse = full && self.regions_full == Some(order) && self.select.is_none();
         // The last tile's entry is in `buf` (it carries the end bit).
         let mut last_in_buf = false;
         let changed = core::mem::take(&mut self.lists_changed);
@@ -2305,6 +2774,9 @@ impl Renderer {
                 if x >= u32::from(t.x0) && x < u32::from(t.x1) {
                     mask |= 1 << s;
                 }
+            }
+            if let Some(allow) = self.select {
+                mask &= allow[self.kind_of(k)];
             }
             let (at, new, q, c) = self.list_for(mem, mask)?;
             quads += q;

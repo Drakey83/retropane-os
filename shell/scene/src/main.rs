@@ -983,7 +983,13 @@ mod image {
     /// fix every flip tore its refresh).
     #[inline(never)]
     fn flips(r: &mut Run) {
-        let _ = r.gfx.close_scene(r.c);
+        // A close refused (the core busy) would leave the scene live under
+        // flips labelled NO SCENE: counted, never dropped.
+        if let Err(e) = r.gfx.close_scene(r.c)
+            && e != rp_graphics::Error::NotYourScene
+        {
+            r.failed += 1;
+        }
         r.watch = None;
         label(r.gfx.two_d(), ["RP-SCENE 2D FLIPS", "NO SCENE"]);
         r.gfx.two_d().wallpaper_changed();

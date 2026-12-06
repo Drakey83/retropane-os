@@ -182,6 +182,9 @@ pub struct PxaMmc<B, D = NoDma> {
     /// Bytes per data block of the next data command (512 but for
     /// [`PxaMmc::read_short`]).
     blklen: u32,
+    /// A free-running counter and its rate (the OS timer), for the card's
+    /// timed waits ([`SdHost::clock`]).
+    clock: Option<(fn() -> u32, u32)>,
 }
 
 impl<B: RegisterBus + RegisterBus8> PxaMmc<B> {
@@ -209,7 +212,17 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
             last_failure: None,
             data_cmd: 0,
             blklen: BLOCK as u32,
+            clock: None,
         }
+    }
+
+    /// Gives the host a free-running counter (`ticks`, at `hz`), so the
+    /// card's power-up wait is timed rather than counted (quality audit
+    /// C76): the OS timer, `rt::ticks` at `rt::TICK_HZ`.
+    #[must_use]
+    pub fn with_clock(mut self, ticks: fn() -> u32, hz: u32) -> Self {
+        self.clock = Some((ticks, hz));
+        self
     }
 
     /// Allows DMA for reads and for writes (both, by default, with an
@@ -224,6 +237,12 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
     #[must_use]
     pub fn dma_allowed(&self) -> (bool, bool) {
         (self.dma_reads, self.dma_writes)
+    }
+
+    /// The DMA engine (an `Option` engine's channel put in or taken out
+    /// between commands).
+    pub fn engine_mut(&mut self) -> &mut D {
+        &mut self.dma
     }
 
     /// How many transfers went by DMA.
@@ -348,6 +367,12 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
 }
 
 impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
+    fn clock(&mut self) -> Option<(u32, u32)> {
+        self.clock.map(|(ticks, hz)| (ticks(), hz))
+    }
+    fn read_short(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, HostError> {
+        PxaMmc::read_short(self, cmd, buf)
+    }
     fn set_clock(&mut self, hz: u32) {
         // The rate changes only while the clock is stopped (PXA27x manual);
         // the next command's start restarts it at the new rate.
@@ -416,6 +441,28 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         self.wait_stat_for(STAT_PRG_DONE, WRITE_SPIN_LIMIT)
             .map_err(|_| HostError::Data)?;
         Ok(status)
+    }
+
+    /// The block to the card, its programming left to the card: the same
+    /// registers in the same order as [`write_block`](SdHost::write_block)
+    /// up to the data's end (`STAT_DATA_DONE`), without the wait for
+    /// `STAT_PRG_DONE` after it. The card log has written the X51v's card
+    /// this way since 2026-10-22 (`rp_hal_x51v::cardwrite::sd_send`,
+    /// quality audit C59).
+    fn send_block(&mut self, cmd: Command, buf: &[u8; BLOCK]) -> Result<u32, HostError> {
+        let status = self.issue_data(cmd, 1, true)?[0];
+        self.transmit(buf)?;
+        Ok(status)
+    }
+
+    fn programmed(&mut self) -> bool {
+        self.regs.read32(reg::STAT) & STAT_PRG_DONE != 0
+    }
+
+    fn wait_programmed(&mut self) -> Result<(), HostError> {
+        self.wait_stat_for(STAT_PRG_DONE, WRITE_SPIN_LIMIT)
+            .map(|_| ())
+            .map_err(|_| HostError::Data)
     }
 
     fn can_write_multiple(&self) -> bool {

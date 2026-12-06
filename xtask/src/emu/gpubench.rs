@@ -1390,6 +1390,10 @@ pub(crate) fn variant_images_gpubench(
                 "E1c the texture in 2700G memory is right: true",
                 "E1d fast reorder written by the CPU straight in",
                 "E1e the texture in 2700G memory is right: true",
+                "sends failed; the texture is right: true",
+                "E1g (CPU) right: true",
+                "E1g (DMA from SDRAM) right: true; DMA ok true",
+                "E1g (staged) right: true",
                 "E3 PVRTC 2 bpp layer",
                 "E4 a screen of text",
             ],
@@ -4264,9 +4268,12 @@ pub(crate) fn variant_images_gpubench(
             (0, 0, 0),
         ),
         // Run P (the 3D core's target formats): every code tried and
-        // decoded. The fork writes 32-bit pixels for every code but 1 and
-        // 3 (the others aren't measured yet: emulator.md), so all 52 read
-        // back in place and none hangs; the device's answer is the run's.
+        // decoded, as the X51v wrote them (rp-v0.35.0's `mbx-3d-writeout`:
+        // all 52 tries' words are the device's, local/rp-gpubench-runP.txt).
+        // The dithered ARGB4444 codes (10 and 15: tries 11 and 16) read
+        // 544 of 1024 in place, as on the device, so 50 decode; the
+        // device's 48 also missed code 4 (tries 5 and 13), its words the
+        // same: that run's older 24-bit decoder.
         (
             "run P",
             &run_p,
@@ -4275,19 +4282,26 @@ pub(crate) fn variant_images_gpubench(
                 "  P3 try 2 0x650 0x00000001",
                 "    565 rows (the picture's stride): 1024/1024 pixels in place",
                 "    1555 rows (the picture's stride): 1024/1024 pixels in place",
+                "    888 rows (the picture's stride): 1024/1024 pixels in place",
                 "    8888 rows (the picture's stride): 1024/1024 pixels in place",
+                "    4444 rows (the picture's stride): 544/1024 pixels in place",
+                "    words: f10af00a f20af10a f30af20a f40af30a f50af40a f60af50a f70af60a f80af70a",
                 "  P3 try 52 0x650 0x80000006",
-                "P3: 52 tries, 52 decoded (9 in 10 pixels in place at least), 0 hung, 0 wrote nothing",
+                "P3: 52 tries, 50 decoded (9 in 10 pixels in place at least), 0 hung, 0 wrote nothing",
                 "everything given back: true",
                 "RETROPANE-GPUBENCH: done",
             ],
             true,
             (0, 0, 0),
         ),
-        // Run P2 (run P's follow-up): every part runs. The fork writes
-        // codes 1 and 3 as RGB565 and ARGB1555 and the rest as ARGB8888,
-        // undithered (emulator.md), so both shapes decode in every code
-        // and RGB565's ramp truncates; the device's answers are the run's.
+        // Run P2 (run P's follow-up): every part runs, as the X51v ran it
+        // (local/rp-gpubench-runP2.txt; rp-v0.35.0's `mbx-3d-writeout`):
+        // both shapes decode in every code, code 1 truncates and the
+        // dithered codes round up at the matrix's thresholds (1792 of the
+        // ramp's red), and `0x644` bits 0 and 1 are the two flips that
+        // change the target. Its P2c lines are the device's, word for word,
+        // every code (rp-v0.35.1's `mbx-3d-blend255`: alpha 255 weighs 256,
+        // R421).
         (
             "run P2",
             &run_p2,
@@ -4297,9 +4311,17 @@ pub(crate) fn variant_images_gpubench(
                 "  P2a 32 x 16: 8 of 8 decoded",
                 "  P2b code 1",
                 "    red (5 bits): 0 rounded up, 0 other, 0 of 64 places not a threshold",
+                "    red (5 bits): 1792 rounded up, 0 other, 0 of 64 places not a threshold",
                 "  P2b code 15",
-                "  P2c code 6: as drawn",
-                "  P2d: 192 tries, 0 hung, 0 not plain ARGB8888 rows",
+                "  P2c code 0: as drawn 6208 6208 6208 6208; blended 0 1ca2 3d45 6208; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 1: as drawn c408 c408 c408 c408; blended 0 3942 7aa5 c408; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 2: as drawn c84 5c84 ac84 fc84; blended 0 1321 7752 fc84; alpha field as drawn 0 5 10 15, blended 0 1 7 15",
+                "  P2c code 3: as drawn e208 e208 e208 e208; blended 8000 9ca2 bd45 e208; alpha field as drawn 1 1 1 1, blended 1 1 1 1",
+                "  P2c code 4: as drawn c08040 c08040 c08040 c08040; blended 0 3f2a15 7f552a c08040; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 5: as drawn c08040 c08040 c08040 c08040; blended 0 3f2a15 7f552a c08040; alpha field as drawn 0 0 0 0, blended 0 0 0 0",
+                "  P2c code 6: as drawn c08040 55c08040 aac08040 ffc08040; blended 0 1c3f2a15 707f552a ffc08040; alpha field as drawn 0 85 170 255, blended 0 28 112 255",
+                "  P2c code 7: as drawn c84 5c84 ac84 fc84; blended 0 1321 7752 fc84; alpha field as drawn 0 5 10 15, blended 0 1 7 15",
+                "  P2d: 192 tries, 0 hung, 2 not plain ARGB8888 rows",
                 "P2: 232 tries, 0 hung",
                 "everything given back: true",
                 "RETROPANE-GPUBENCH: done",
@@ -4722,13 +4744,31 @@ pub(crate) fn variant_images_gpubench(
     let sd = scratch(root, "sd-gpubench.img")?;
     std::fs::write(&sd, &card).map_err(|e| format!("{}: {e}", sd.display()))?;
     let mut number = 0u32;
+    // R194: a run whose image, loader, emulator and check all match a pass
+    // is not booted again (memo.rs says why).
+    let mut memo = super::memo::Memo::open(root, "gpubench");
+    let loader_bytes = std::fs::read(&loader).map_err(|e| format!("{}: {e}", loader.display()))?;
+    let (mut ran, mut remembered) = (0u32, 0u32);
     for (name, bin, want, needs_model, (first, every, presses)) in runs {
         if only.is_some_and(|o| !o.iter().any(|n| n == name)) {
             continue;
         }
-        number += 1;
         variant_built(root, bin)?;
         let payload = std::fs::read(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        let memo_key = super::memo::Memo::key(&[
+            name.as_bytes(),
+            &payload,
+            &loader_bytes,
+            include_str!("gpubench.rs").as_bytes(),
+            // The shared boot and judging helpers it calls.
+            include_str!("mod.rs").as_bytes(),
+        ]);
+        if only.is_none() && memo.passed(&memo_key) {
+            remembered += 1;
+            continue;
+        }
+        ran += 1;
+        number += 1;
         // Named, so each run's card log is rplog/gpubench-NNNN.txt.
         let mut input = rp_loadproto::control_frame("name gpubench");
         input.extend(rp_loadproto::frame(&payload));
@@ -5319,6 +5359,12 @@ pub(crate) fn variant_images_gpubench(
             }
         }
         eprintln!("    gpubench {name} OK: every stage ran and it returned to the loader");
+        memo.record(&memo_key);
+    }
+    if remembered > 0 {
+        eprintln!(
+            "    gpubench: {ran} runs booted, {remembered} unchanged since their pass (image, loader, emulator and check the same; RETROPANE_EMU_NO_MEMO=1 runs them all)"
+        );
     }
     if card_file(&sd, "other.txt")? != other {
         return Err("gpubench: the card logs changed a file outside rplog/".into());

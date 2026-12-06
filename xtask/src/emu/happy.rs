@@ -1,0 +1,633 @@
+//! `cargo xtask emu-happy`: the OS's happy path in the emulator
+//! (docs/design/os-build.md O7), the run the owner's kit repeats on the
+//! X51v.
+//!
+//! The card is the OS build (`cargo xtask os-build`, the owner's card
+//! file for file), and the emulator starts the loader with no PC: the
+//! loader checks the card's OS against its manifest, counts down and
+//! starts it. Then, by the stylus as a user would, each step waited for
+//! by the run log's own line and its screen kept
+//! (`target/emulator/apps-happy-*.ppm`):
+//!
+//! 0. The ring's pages beside Today (spb-pages.md SPB-7f, SPB-3e): a swipe
+//!    left opens the carousel on Games (`carousel: opened`), Enter opens
+//!    it, the right softkey through all seven to Today (each page's face
+//!    taken as it is left), a swipe right opens the carousel on System
+//!    with all eight faces, Enter, the D-pad past its left side to Agenda, Start >
+//!    Programs to Applications and its Notes tile (`program: Pages read
+//!    in`, `program: <page>: on <page>`).
+//! 1. Modern's home at rest; the six apps opened from Start one by one
+//!    (`program: <name> read in`), Home after each but Settings.
+//! 2. Settings' Wallpaper, the fourth tile, Done (`wallpaper:`).
+//! 3. Settings' Themes & desktop, Classic (`system: changed: desktop 1`,
+//!    `desktop: Classic loaded`).
+//! 4. Classic's Half-Life icon: Game Mode in and out (`game: Game Mode
+//!    out`), the desktop after it the desktop before it, pixel for pixel
+//!    (but the bar's clock). The game is the runner with the owner's
+//!    `valve` when the build has it and his files are here (his play
+//!    line, no end, but from the first map in software: the emulator's TA
+//!    can't finish Half-Life's 2700G frames, R490; 45 s in, past the
+//!    loader's 30 s run limit, then Power held 3 s), else the G7a probe
+//!    stands in, said so.
+//! 5. Classic's Settings icon, Themes & desktop, Modern (`system: changed:
+//!    desktop 0`), Home: Modern's home again.
+//!
+//! Settings' controls are tapped where its PC model (the same program,
+//! [`rp_app_settings::Settings::spot`]) drew them, so the taps follow the
+//! layout as it is.
+
+use super::apps::{Hands, card_parts};
+use super::game::{HALF_LIFE, below_bar_differ, ram_log};
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_app::Program as _;
+use rp_app_settings::{Hit, Settings};
+use rp_shell::{Input, Key, Shell};
+
+/// The day the model's Settings is opened on (its pages don't depend on it).
+const TODAY: i32 = 19_723;
+/// The wallpaper tile picked: the pack's third picture.
+const TILE: u8 = 3;
+/// Classic's desktop place of Settings (the eleventh of its default
+/// icons, `apps/classic` ITEMS: four columns of 120 x 94 under the bar
+/// and the widget).
+const CLASSIC_SETTINGS: (u16, u16) = (2 * 120 + 60, 36 + 222 + 2 * 94 + 47);
+/// Modern's Start menu rows of the six programs (`shell/core` MENU).
+const MENU_ROWS: [u8; 6] = [1, 2, 3, 4, 5, 11];
+/// What the run says the game is when it is the real one.
+const RUNNER: &str = "the runner";
+/// The probe's end (seconds on its clock): the stand-in when the game's
+/// files aren't on the PC.
+const LIMIT: u32 = 900;
+/// The real game plays the owner's own line (its menu, no end) this long
+/// before Power is held: past the loader's 30 s run limit, which ended the
+/// OS on the X51v on 2026-12-04 while the watcher couldn't run.
+const IN_GAME: u32 = 45;
+/// The tap at `r`'s middle.
+fn tap(r: rp_draw::Rect) -> [Input; 2] {
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    [Input::PenDown { x, y }, Input::PenUp { x, y }]
+}
+
+/// The tap at a point.
+fn tap_at((x, y): (u16, u16)) -> [Input; 2] {
+    [Input::PenDown { x, y }, Input::PenUp { x, y }]
+}
+
+/// Settings as the image hosts it, on the PC: tapped where it drew.
+struct Model {
+    app: Box<Settings>,
+    cx: rp_app::Ctx<'static>,
+}
+
+impl Model {
+    fn new(sys: rp_app::system::System) -> Self {
+        let mut m = Self {
+            app: Box::new(Settings::new(TODAY, sys)),
+            cx: crate::app_mockups::mock_ctx(),
+        };
+        m.draw();
+        m
+    }
+
+    fn draw(&mut self) {
+        let mut f = Box::new(rp_draw::Frame::new());
+        self.app.draw(&mut f, &self.cx);
+    }
+
+    /// `h`'s tap, played on the model too.
+    fn tap(&mut self, h: Hit) -> Result<[Input; 2], String> {
+        let r = self
+            .app
+            .spot(h)
+            .ok_or_else(|| format!("happy: Settings drew no {h:?}"))?;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        self.app.event(rp_app::Event::PenDown { x, y }, &self.cx);
+        self.app.event(rp_app::Event::PenUp { x, y }, &self.cx);
+        self.draw();
+        Ok(tap(r))
+    }
+
+    /// The left soft key ("Done" on a picker), on the model.
+    fn done(&mut self) -> [Input; 2] {
+        self.app
+            .event(rp_app::Event::Key(rp_app::Key::SoftLeft), &self.cx);
+        self.draw();
+        tap(rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40))
+    }
+}
+
+/// The card: the OS build's files, and the game: the runner's (the build's
+/// own, with the owner's `valve` and the emulator's end on its line) when
+/// both are here, else the probe as Half-Life's file, written to `sd`.
+/// What the game is.
+fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
+    let built = crate::osbuild::dir(root);
+    let mut files = Vec::new();
+    files_under(&built, "", &mut files);
+    let stem = String::from_utf8_lossy(&rp_today::program::GAMES[0].stem).into_owned();
+    let valve = super::hl_folder().map(|g| {
+        let mut v = Vec::new();
+        files_under(&g.join("valve"), "Ports/valve/", &mut v);
+        v
+    });
+    let runner = files.iter().any(|f| f.0.starts_with(&stem))
+        && files.iter().any(|f| f.0 == "rp-xash/args.txt");
+    let (game, valve) = match valve {
+        Some(v) if runner && !v.is_empty() => (RUNNER, v),
+        _ => {
+            files.retain(|f| !f.0.starts_with(&stem) && !f.0.starts_with("rp-xash/"));
+            (
+                "the probe (no runner build or no game files here)",
+                Vec::new(),
+            )
+        }
+    };
+    let bytes: u64 = files
+        .iter()
+        .chain(&valve)
+        .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
+        .sum();
+    let n = (files.len() + valve.len()) as u64;
+    let size = (bytes + n * 4096 + (64 << 20)).next_power_of_two();
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: u32::try_from(size / 512).map_err(|e| e.to_string())?,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut vol = rp_fat::AnyVolume::mount(Disk(img), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("happy: the card: {}", e.name()))?;
+    let mut work = vec![0u8; 64 * 1024];
+    let mut put = |name: &str, data: &[u8]| {
+        vol.put(name, data, &mut work)
+            .map_err(|e| format!("happy: {name} onto the card: {}", e.name()))
+    };
+    // The owner's play line (no end: he leaves by Power) but for the two
+    // words the emulator can't play: its TA model never finishes the
+    // 2700G's frames of Half-Life (R490), so the software renderer draws
+    // (`+rp_emit 0`), from the first map (the menu's banner in software
+    // fills the 64 KiB run log a frame at a time). The picture on the
+    // owner's line is the X51v's to show and `os_args`' test's to hold.
+    for (name, path) in files.iter().chain(&valve) {
+        let mut data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if name == "rp-xash/args.txt" {
+            let play = String::from_utf8_lossy(&data).trim().to_string();
+            let emu = crate::xashkit::os_args(&format!("+map {}", crate::xashkit::MAP))
+                .replace("+rp_emit 2", "+rp_emit 0");
+            if crate::xashkit::os_args("") != play {
+                return Err(format!(
+                    "happy: the card's play line isn't os_args': {play}"
+                ));
+            }
+            data = emu.into_bytes();
+        }
+        put(name, &data)?;
+    }
+    if valve.is_empty() {
+        let probe = crate::arm_release(root).join("rp-game-probe.pe");
+        let pe = std::fs::read(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+        for (name, part) in card_parts(&stem, &pe) {
+            put(&name, &part)?;
+        }
+    }
+    std::fs::write(sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    Ok(game)
+}
+
+/// Polls the run log (from the guest's RAM) until `done` says so, for up
+/// to `secs`; the log.
+fn until(
+    hands: &Hands,
+    secs: u32,
+    what: &str,
+    done: &dyn Fn(&str) -> bool,
+) -> Result<String, String> {
+    for _ in 0..secs {
+        let log = ram_log(hands.root, hands.wsl)?;
+        if done(&log) {
+            return Ok(log);
+        }
+        // A full log never brings the line: said at once, not after the
+        // wait (`ram_log`'s marker).
+        if log.contains("[run log full") {
+            return Err(format!(
+                "happy: {what}: the run log filled first (its 64 KiB):\n{log}"
+            ));
+        }
+        hands.hold(1000)?;
+    }
+    let log = ram_log(hands.root, hands.wsl)?;
+    Err(format!("happy: {what} never came ({secs} s):\n{log}"))
+}
+
+/// The screen still below the bar for three looks a second apart.
+fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
+    let mut before = hands.dump(name)?;
+    let mut still = 0;
+    for _ in 0..120 {
+        hands.hold(1000)?;
+        let now = hands.dump(name)?;
+        still = if below_bar_differ(&now, &before) == 0 && now.iter().any(|&b| b != 0) {
+            still + 1
+        } else {
+            0
+        };
+        before = now;
+        if still >= 3 {
+            return Ok(before);
+        }
+    }
+    Err(format!("happy: the {name} screen never came to rest"))
+}
+
+/// The carousel floor's glow in a screen dump (RGB, a row `rp_today::W`
+/// pixels): the floor at the sides below the cards (rows 480-595, x under
+/// 110 or past 370, where no card or reflection reaches), the pixels where
+/// blue leads. (The whole lower half counted the front card's reflection:
+/// Games' plain cyan card read as twice the glow of Today's face.)
+fn blue_glow(px: &[u8]) -> usize {
+    px.chunks(3)
+        .enumerate()
+        .filter(|(i, p)| {
+            let (x, y) = (i % rp_today::W, i / rp_today::W);
+            (480..596).contains(&y)
+                && !(110..370).contains(&x)
+                && p.len() == 3
+                && p[2] >= 40
+                && u16::from(p[2]) >= u16::from(p[0]) + 25
+        })
+        .count()
+}
+
+/// A stroke across the screen at row `y`, from `x0` to `x1`.
+fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
+    let mid = (x0 + x1) / 2;
+    [
+        Input::PenDown { x: x0, y },
+        Input::PenMove { x: mid, y },
+        Input::PenMove { x: x1, y },
+        Input::PenUp { x: x1, y },
+    ]
+}
+
+/// The right softkey's tap.
+const SOFT_RIGHT: rp_draw::Rect = rp_draw::Rect::new(320, rp_today::H as u16 - 40, 160, 40);
+/// The carousel's orb in the bar's middle (`rp_shell`'s `ORB`).
+const ORB: rp_draw::Rect = rp_draw::Rect::new(220, rp_today::H as u16 - 40, 40, 40);
+
+/// The ring's seven pages beside Today, as the owner walks them: a swipe
+/// left on Today opens the carousel on Games, Enter opens it, the right
+/// softkey through every page to System and on to Today (each page's face
+/// taken as it is left), a swipe right opens the carousel on System with
+/// all eight faces, Enter opens it, the D-pad
+/// past System's left side to Agenda, then Start > Programs to
+/// Applications and its Notes tile; each turn waited for by the
+/// program's own line (`program: <page>: on <page>`).
+fn ring(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    seen: &std::cell::RefCell<String>,
+) -> Result<usize, String> {
+    use rp_app_home::{APPLICATIONS, PAGES, Pages};
+    let count = |log: &str, s: &str| log.matches(s).count();
+    let opened = |log: &str| count(log, "program: Pages read in");
+    let carousels = |log: &str| count(log, "carousel: opened");
+    let n0 = opened(&seen.borrow());
+    // Every page's face drawn behind Today while it was still, before the
+    // ring first lifts (R504, the owner's run os-0007: "just loading as
+    // colored cards until they are selected the first time, this is not
+    // acceptable"): each of the seven, none left plain.
+    let behind = |l: &str| {
+        (1..=PAGES.len())
+            .filter(|k| l.contains(&format!("carousel: card {k}'s face drawn behind Today")))
+            .count()
+    };
+    *seen.borrow_mut() = until(hands, 120, "every page's face drawn behind Today", &|l| {
+        behind(l) == PAGES.len()
+    })?;
+    if seen.borrow().contains("not all answered") {
+        return Err(
+            "happy: a page behind Today was drawn before its card questions were answered".into(),
+        );
+    }
+    // The swipe opens the carousel with Games in the glow (the owner,
+    // 2026-12-05), Today's face taken, and every page's already there;
+    // Enter swoops into Games.
+    let c0 = carousels(&seen.borrow());
+    hands.play(qmp, &swipe(470, 400, 140))?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe", &|l| {
+        carousels(l) > c0
+    })?;
+    if !seen.borrow().contains("carousel: card 0's face taken") {
+        return Err("happy: the carousel opened without Today's face".into());
+    }
+    if !seen
+        .borrow()
+        .contains("carousel: opened, 8 of 8 cards with their faces")
+    {
+        return Err("happy: the carousel's first opening lacks a page's face".into());
+    }
+    let glow = blue_glow(&at_rest(hands, "happy-carousel-games")?);
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
+    *seen.borrow_mut() = until(hands, 60, "Games from the carousel", &|l| opened(l) > n0)?;
+    at_rest(hands, "happy-ring-games")?;
+    for page in &PAGES[1..] {
+        let line = format!(": on {page}");
+        let before = count(&seen.borrow(), &line);
+        hands.play(qmp, &tap(SOFT_RIGHT))?;
+        *seen.borrow_mut() = until(hands, 60, &line, &|l| count(l, &line) > before)?;
+        at_rest(hands, &format!("happy-ring-{}", page.to_ascii_lowercase()))?;
+    }
+    // Past System: Today.
+    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    at_rest(hands, "happy-ring-today")?;
+    // Every page left has left its face: the carousel again, right to
+    // left this time, all eight cards with theirs and System in the glow.
+    let n1 = opened(&seen.borrow());
+    let c1 = carousels(&seen.borrow());
+    hands.play(qmp, &swipe(470, 140, 400))?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from a swipe right", &|l| {
+        carousels(l) > c1
+    })?;
+    if !seen
+        .borrow()
+        .contains("carousel: opened, 8 of 8 cards with their faces")
+    {
+        return Err("happy: the carousel's second opening lacks a page's face".into());
+    }
+    at_rest(hands, "happy-carousel-system")?;
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
+    *seen.borrow_mut() = until(hands, 60, "System from the carousel", &|l| opened(l) > n1)?;
+    at_rest(hands, "happy-ring-system-again")?;
+    // The D-pad: the first press puts the glow on System's first key, the
+    // next finds nothing left of it and turns to Agenda.
+    let line = ": on Agenda";
+    let before = count(&seen.borrow(), line);
+    hands.play(qmp, &[Input::Key(Key::Left), Input::Key(Key::Left)])?;
+    *seen.borrow_mut() = until(hands, 60, "Agenda by the D-pad", &|l| {
+        count(l, line) > before
+    })?;
+    at_rest(hands, "happy-ring-agenda-dpad")?;
+    // The orb in the bar's middle (the owner, 2026-12-05): tapped on
+    // Agenda, the ring lifts with Agenda in front; Open swoops back in.
+    let c2 = carousels(&seen.borrow());
+    hands.play(qmp, &tap(ORB))?;
+    *seen.borrow_mut() = until(hands, 60, "the carousel from the orb", &|l| {
+        carousels(l) > c2
+    })?;
+    at_rest(hands, "happy-carousel-orb")?;
+    // (A page opened logs its read-in; ": on" lines are page turns.)
+    let n4 = opened(&seen.borrow());
+    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    *seen.borrow_mut() = until(hands, 60, "Agenda by Open", &|l| opened(l) > n4)?;
+    at_rest(hands, "happy-ring-agenda-open")?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    // Start > Programs: Applications; its Notes tile where the PC's
+    // model of the same program drew it.
+    let n2 = opened(&seen.borrow());
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    *seen.borrow_mut() = until(hands, 60, "Applications from Start", &|l| opened(l) > n2)?;
+    at_rest(hands, "happy-ring-applications-start")?;
+    let cx = crate::app_mockups::mock_ctx();
+    let mut m = Pages::opened(
+        rp_app::system::System::DEFAULT,
+        rp_app::INTENT_PAGE + APPLICATIONS,
+    );
+    m.draw(&mut rp_draw::Frame::new(), &cx);
+    let notes = m
+        .spot(rp_app_home::Hit::Program(4))
+        .ok_or("happy: Applications drew no Notes tile")?;
+    let n3 = count(&seen.borrow(), "program: Notes read in");
+    hands.play(qmp, &tap(notes))?;
+    *seen.borrow_mut() = until(hands, 60, "Notes from Applications", &|l| {
+        count(l, "program: Notes read in") > n3
+    })?;
+    at_rest(hands, "happy-ring-notes")?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    at_rest(hands, "happy-ring-home")?;
+    Ok(glow)
+}
+
+/// Modern's Start menu row of Programs (`shell/core` MENU).
+const PROGRAMS_ROW: u8 = 10;
+
+pub fn happy(root: &Path) -> Result<(), String> {
+    crate::osbuild::build(root)?;
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    let sd = scratch(root, "happy-card.img")?;
+    let game = card(root, &sd)?;
+    eprintln!("    happy: Half-Life's file is {game}");
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let count = |log: &str, s: &str| log.matches(s).count();
+    let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "happy-modern")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // 0. The ring's pages (spb-pages.md SPB-7f).
+        // (The glow's blue pixels at its first opening.)
+        let glow0 = ring(&hands, &mut qmp, &seen)?;
+        // 1. The six apps from Start.
+        for (n, (name, _)) in rp_today::program::PROGRAMS[..MENU_ROWS.len()]
+            .iter()
+            .enumerate()
+        {
+            hands.play(&mut qmp, &tap(rp_shell::START))?;
+            hands.play(&mut qmp, &tap(Shell::menu_entry(MENU_ROWS[n])))?;
+            let line = format!("program: {name} read in");
+            *seen.borrow_mut() = until(&hands, 60, &line, &|l| l.contains(&line))?;
+            at_rest(&hands, &format!("happy-app-{}", name.to_ascii_lowercase()))?;
+            if *name != "Settings" {
+                hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+            }
+        }
+        // 2. The wallpaper: Settings' Wallpaper, a tile, Done.
+        let mut sys = rp_app::system::System {
+            wallpapers: 10,
+            ..rp_app::system::System::DEFAULT
+        };
+        let mut m = Model::new(sys);
+        let walls = count(&seen.borrow(), "wallpaper: ");
+        hands.play(&mut qmp, &m.tap(Hit::Applet(1))?)?;
+        at_rest(&hands, "happy-wallpapers")?;
+        hands.play(&mut qmp, &m.tap(Hit::Tile(TILE))?)?;
+        hands.dump("happy-tile")?;
+        hands.play(&mut qmp, &m.done())?;
+        hands.dump("happy-done")?;
+        let asked: Vec<_> = core::iter::from_fn(|| m.app.change()).collect();
+        if asked
+            != [rp_app::system::Change::Wallpaper(
+                rp_app::system::Wallpaper::Pack(TILE - 1),
+            )]
+        {
+            return Err(format!(
+                "happy: the model's Settings asked {asked:?} for tile {TILE}"
+            ));
+        }
+        *seen.borrow_mut() = until(&hands, 60, "the wallpaper's change", &|l| {
+            count(l, "wallpaper: ") > walls
+        })?;
+        sys.wallpaper = rp_app::system::Wallpaper::Pack(TILE - 1);
+        // 3. Classic, from Themes & desktop.
+        hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
+        hands.play(&mut qmp, &m.tap(Hit::Desktop(1))?)?;
+        *seen.borrow_mut() = until(&hands, 60, "Classic", &|l| {
+            l.contains("system: changed: desktop 1") && l.contains("desktop: Classic loaded")
+        })?;
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        let before = at_rest(&hands, "happy-classic")?;
+        // 4. Half-Life and back.
+        hands.play(&mut qmp, &tap_at(HALF_LIFE))?;
+        if game == RUNNER {
+            // In the game past the run limit, still in; then Power held 3 s,
+            // the owner's way out.
+            until(&hands, 600, "the map playing", &|l| {
+                l.contains("rp-step: 4/5")
+            })?;
+            for _ in 0..IN_GAME {
+                hands.hold(1000)?;
+                let log = ram_log(root, hands.wsl)?;
+                if log.contains("game: Game Mode out") || crashed(&log) {
+                    return Err(format!(
+                        "happy: the game ended before Power was held:
+{log}"
+                    ));
+                }
+                *seen.borrow_mut() = log;
+            }
+            hands.dump("happy-game")?;
+            // Power held 3 s. The monitor serves one client: each press is
+            // its own connection, closed before the hold reads the clock
+            // through it.
+            let power = |on: bool| {
+                crate::screen::Monitor::connect(monitor_port())?
+                    .query(&format!("qom-set /machine/peripheral/power pressed {on}"))
+                    .map(drop)
+            };
+            power(true)?;
+            hands.hold(3500)?;
+            power(false)?;
+        }
+        *seen.borrow_mut() = until(&hands, LIMIT + 300, "Game Mode's way out", &|l| {
+            l.contains("game: Game Mode out")
+        })?;
+        let after = at_rest(&hands, "happy-classic-after")?;
+        let n = below_bar_differ(&after, &before);
+        if n != 0 {
+            return Err(format!(
+                "happy: Classic after the game differs from before it in {n} pixels below the bar (target/emulator/apps-happy-classic.ppm, apps-happy-classic-after.ppm)"
+            ));
+        }
+        // 5. Back to Modern from Classic's Settings icon.
+        let opened = count(&seen.borrow(), "program: Settings read in");
+        hands.play(&mut qmp, &tap_at(CLASSIC_SETTINGS))?;
+        *seen.borrow_mut() = until(&hands, 60, "Settings from Classic", &|l| {
+            count(l, "program: Settings read in") > opened
+        })?;
+        sys.desktop = rp_app::system::Desktop::Classic;
+        let mut m = Model::new(sys);
+        hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
+        hands.play(&mut qmp, &m.tap(Hit::Desktop(0))?)?;
+        *seen.borrow_mut() = until(&hands, 60, "Modern", &|l| {
+            l.contains("system: changed: desktop 0")
+        })?;
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        at_rest(&hands, "happy-modern-again")?;
+        // Home on Today lifts the ring (the owner's run, 2026-12-05), and
+        // after Half-Life and Classic its floor's glow is still there (his
+        // run: "the carousel no longer has a background texture").
+        let c = count(&seen.borrow(), "carousel: opened");
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        *seen.borrow_mut() = until(&hands, 60, "the carousel by Home", &|l| {
+            count(l, "carousel: opened") > c
+        })?;
+        let glow = blue_glow(&at_rest(&hands, "happy-carousel-after-classic")?);
+        if glow * 2 < glow0 {
+            return Err(format!(
+                "happy: the carousel's glow after Half-Life and Classic: {glow} blue pixels, {glow0} at the first opening"
+            ));
+        }
+        eprintln!(
+            "    happy: the carousel's glow {glow} blue pixels after Classic ({glow0} at first)"
+        );
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        *seen.borrow_mut() = ram_log(root, hands.wsl)?;
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=0"],
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(u64::from(LIMIT) + 2400),
+        },
+    )
+    .map_err(|e| format!("{e}\nhappy: the run log so far:\n{}", seen.borrow()))?;
+    let log = seen.borrow().clone();
+    if crashed(&log) {
+        return Err(format!("happy: the image crashed:{log}"));
+    }
+    let ended = if game == RUNNER {
+        "game: Half-Life ended by Power held 3 s"
+    } else {
+        "game: Half-Life ended: report 0x0 "
+    };
+    if !log.contains(ended) {
+        return Err(format!("happy: no `{ended}` in the run log:{log}"));
+    }
+    // The 3D-composed lists read back right (R471's check, R489).
+    if let Some(l) = log
+        .lines()
+        .find(|l| l.contains("tiles unlike the reference;"))
+    {
+        return Err(format!("happy: a composed list unlike its reference: {l}"));
+    }
+    if game == RUNNER {
+        for bad in ["[run log full", "out of memory", "Xash Error"] {
+            if log.contains(bad) {
+                return Err(format!("happy: `{bad}` in the run log:{log}"));
+            }
+        }
+        for want in [XASH_BANNER, "rp-note: frame rate:|"] {
+            if !log.contains(want) {
+                return Err(format!("happy: no `{want}` in the run log:{log}"));
+            }
+        }
+        if let Some(l) = log.lines().rfind(|l| l.contains("rp-note: frame rate:|")) {
+            eprintln!("    {}", l.trim());
+        }
+    }
+    for l in log.lines().filter(|l| {
+        [
+            "program:",
+            "wallpaper:",
+            "system: changed",
+            "desktop:",
+            "game: Half-Life",
+            "game: Game Mode out",
+        ]
+        .iter()
+        .any(|w| l.contains(w))
+    }) {
+        eprintln!("    {}", l.trim());
+    }
+    eprintln!(
+        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in) and by the orb on Agenda (Open back in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+    );
+    Ok(())
+}

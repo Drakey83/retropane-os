@@ -702,6 +702,9 @@ fn no_quad_sets_a_tsp_bit_that_hangs_the_core() {
         v_mode: 0,
         linear: false,
         levels: 1,
+        alpha32: false,
+        rows: false,
+        taller: 0,
     };
     let paints = [
         Paint::Flat(RED),
@@ -1158,6 +1161,9 @@ fn texels_a_pixel_follow_the_quads_size_and_its_textures_span() {
         v_mode: address::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
+        rows: false,
+        taller: 0,
     };
     let full = [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)];
     let at = |w, h, uv| {
@@ -1502,6 +1508,7 @@ fn mipmaps_as_measured() {
     let mut g = rig(480, 640);
     let mut t = Texture {
         levels: 7,
+        alpha32: false,
         ..upload(&mut g.pool, &mut g.mem, 3, format::RGB565, &[0; 4096]).unwrap()
     };
     let at = g.pool.alloc(t.bytes(), 128).unwrap();
@@ -1789,6 +1796,54 @@ fn write_out_downsample_as_run_t_measured() {
     }
 }
 
+/// [`Renderer::set_halve`] (SPB-3d's half pictures): a 32 x 32 picture
+/// drawn 1:1 with the write-out halved lands as its 2 x 2 averages in a
+/// 16 x 16 picture at that picture's own stride; off again, full size.
+#[test]
+fn set_halve_writes_each_2x2_block_averaged_at_the_half_stride() {
+    let mut g = rig(32, 32);
+    let texels: Vec<u32> = (0..1024u32)
+        .map(|i| 0xFF00_00A0 | ((i % 32) << 3) << 16 | ((i / 32) << 3) << 8)
+        .collect();
+    let tex = upload32(&mut g.pool, &mut g.mem, 2, &texels).unwrap();
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::texture(tex))));
+    let half = Picture {
+        stride: 16 * 4,
+        ..Picture::packed(0x00A0_0000, 32, 32, PixelFormat::Argb8888)
+    };
+    g.r.set_halve(true);
+    g.frame_into(Target {
+        picture: half,
+        x: 0,
+        y: 0,
+    });
+    let px = |g: &Rig, x: u32, y: u32| {
+        g.mem
+            .load((half.at + y * half.stride + 4 * x) as usize)
+            .unwrap()
+    };
+    // Pixel (x, y) averages rendered (2x..2x+1, 2y..2y+1): red 8 * (2x +
+    // 0.5), green 8 * (2y + 0.5), truncated.
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (15, 15)] {
+        let want = 0xFF00_00A0 | (16 * x + 4) << 16 | (16 * y + 4) << 8;
+        assert_eq!(px(&g, x, y), want, "({x}, {y})");
+    }
+    // Nothing written past the half picture's 16 rows.
+    assert_eq!(g.mem.load((half.at + 16 * half.stride) as usize), Some(0));
+    g.r.set_halve(false);
+    g.r.invalidate_all();
+    let full = Picture::packed(0x00B0_0000, 32, 32, PixelFormat::Argb8888);
+    g.frame_into(Target {
+        picture: full,
+        x: 0,
+        y: 0,
+    });
+    assert_eq!(
+        g.mem.load((full.at + 31 * full.stride + 4 * 31) as usize),
+        Some(0xFF00_00A0 | (31 * 8) << 16 | (31 * 8) << 8)
+    );
+}
+
 #[test]
 fn slot_words_at_finds_the_texture_words_set_stored() {
     let mut g = rig(480, 640);
@@ -1833,6 +1888,9 @@ fn rectangular_textures_draw_as_the_device_did() {
         v_mode: address::CLAMP as u8,
         linear: false,
         levels: 1,
+        alpha32: false,
+        rows: false,
+        taller: 0,
     };
     g.set(0, Some(Draw::rect(64, 64, 64, 32, Paint::texture(t))));
     // TEX0 as the renderer built it (64 x 64), its height code made 2.
@@ -2565,6 +2623,12 @@ fn the_poll_learns_the_cores_real_pace() {
         "seen done at {} us, the render {real} us",
         s.done_us
     );
+    // C92: the last look that saw it running bounds it from below.
+    assert!(
+        s.running_us > 0 && s.running_us < real,
+        "last seen running at {} us, the render {real} us",
+        s.running_us
+    );
     g.gpu.time_q8 = 256;
     for _ in 0..8 {
         g.r.invalidate_all();
@@ -2854,8 +2918,10 @@ mod quad_objects {
             // flipped diagonal (a measurement's, run GC2BU) can't: a strip's
             // diagonal is `v1`-`v2`, so its first triangle leads with
             // another corner and the model's sums round otherwise at exact
-            // ties (10 pixels of 307,200 here).
-            let most = if flip { 16 } else { 0 };
+            // ties (26 pixels of 307,200 here since CR1, 2026-12-04: the
+            // tinted opaque quads show their texels' colour unmodulated, as
+            // the X51v draws them, so a tie's texel shows whole; 10 before).
+            let most = if flip { 32 } else { 0 };
             assert!(wrong <= most, "flip {flip}: {wrong} pixels differ");
             assert_eq!((quads.tiles, quads.quads), (tris.tiles, tris.quads));
             // Fewer words: a third of each quad's objects, and one list word
@@ -3224,4 +3290,324 @@ fn a_quad_off_the_screen_stores_nothing_until_it_shows() {
     g.set(0, Some(square(100, 100, 64, Paint::Flat(BLUE))));
     g.frame();
     assert_eq!(g.px(100, 100), BLUE);
+}
+
+/// R414: the rows ring holds content row y in texel row y mod 512,
+/// twiddled; a strip crossing the ring's bottom wraps to its top, pairs
+/// and lone rows alike, and nothing else in the ring changes.
+#[test]
+fn the_rows_ring_wraps_its_strips_twiddled() {
+    let mut g = rig(480, 640);
+    let t = ring(&mut g.pool).unwrap();
+    assert_eq!((t.side(), t.bytes()), (512, 1 << 20));
+    assert_eq!(
+        (u32::from(t.u_mode), u32::from(t.v_mode)),
+        (address::CLAMP, address::WRAP)
+    );
+    for i in 0..4096 {
+        let (x, y) = untwiddle(i);
+        assert_eq!(twiddle(x, y), i);
+    }
+    let texel = |g: &Rig, x: u32, y: u32| g.mem.load((t.at + 4 * twiddle(x, y)) as usize).unwrap();
+    // Content rows 1021..1028: texel rows 509, 510, 511, 0, 1, 2, 3 (odd
+    // start: a lone row, then pairs, a lone row at the end).
+    let w = 480;
+    let strip: Vec<u32> = (0..7 * w).map(|i| 0x8000_0000 | i).collect();
+    for y in [508, 4] {
+        g.mem
+            .store((t.at + 4 * twiddle(0, y)) as usize, &[0x1234_5678]);
+    }
+    assert!(ring_store(&mut g.mem, &t, 1021, &strip, (w, w as usize, 7)));
+    for k in 0..7u32 {
+        let y = (1021 + k) % 512;
+        for x in [0, 1, 2, 239, 478, 479] {
+            assert_eq!(texel(&g, x, y), 0x8000_0000 | (k * w + x), "row {k} x {x}");
+        }
+    }
+    assert_eq!(texel(&g, 0, 508), 0x1234_5678, "above the strip");
+    assert_eq!(texel(&g, 0, 4), 0x1234_5678, "below it");
+    // Negative content rows (a list pulled down) wrap the other way.
+    assert!(ring_store(
+        &mut g.mem,
+        &t,
+        -1,
+        &strip[..w as usize],
+        (w, w as usize, 1)
+    ));
+    assert_eq!(texel(&g, 5, 511), 0x8000_0005);
+    // A narrower strip of a wider buffer: its stride kept.
+    assert!(ring_store(
+        &mut g.mem,
+        &t,
+        600,
+        &strip[3..],
+        (8, w as usize, 2)
+    ));
+    assert_eq!(texel(&g, 0, 88), 0x8000_0003);
+    assert_eq!(texel(&g, 7, 89), 0x8000_0000 | (w + 10));
+    // Refused: too wide, short, a stride under the width.
+    assert!(!ring_store(&mut g.mem, &t, 0, &[0; 513], (513, 513, 1)));
+    assert!(!ring_store(
+        &mut g.mem,
+        &t,
+        0,
+        &strip[..w as usize + 1],
+        (w, w as usize, 2)
+    ));
+    assert!(!ring_store(&mut g.mem, &t, 0, &strip, (w, 8, 2)));
+}
+
+#[test]
+fn a_selection_lists_each_tile_only_the_objects_its_kind_allows() {
+    // Two whole-target quads; kinds 0 red only, 1 blue only, 2 both
+    // (blue over red), 3 neither (the background).
+    let mut g = rig(32, 32);
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(RED))));
+    g.set(1, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(BLUE))));
+    g.r.set_select(Some([0b01, 0b10, 0b11, 0]));
+    for (x, k) in [(0, 0), (1, 1), (2, 2), (3, 3)] {
+        g.r.set_kind(x, 0, k);
+        g.r.set_kind(x, 1, 3 - k);
+    }
+    let s = g.frame_into(Target {
+        picture: SCREEN,
+        x: 0,
+        y: 0,
+    });
+    assert_eq!(s.tiles, 8);
+    for (x, want) in [(0, RED), (1, BLUE), (2, BLUE), (3, 0xFF00_0000)] {
+        assert_eq!(g.px(x * 8 + 3, 5), want, "row 0 tile {x}");
+    }
+    for (x, want) in [(0, 0xFF00_0000), (1, BLUE), (2, BLUE), (3, RED)] {
+        assert_eq!(g.px(x * 8 + 3, 20), want, "row 1 tile {x}");
+    }
+    // Kinds alone mark nothing; a tile invalidated takes its new list.
+    g.r.set_kind(0, 0, 3);
+    assert_eq!(g.r.dirty(), 0);
+    g.r.invalidate(0, 0, 8, 16);
+    g.frame_into(FULL);
+    assert_eq!(g.px(3, 5), 0xFF00_0000);
+    assert_eq!(g.px(11, 5), BLUE, "untouched");
+    // A quiet set marks nothing; off again, every touching quad.
+    g.r.set_quiet(&mut g.mem, 1, None).unwrap();
+    assert_eq!(g.r.dirty(), 0);
+    g.r.set_select(None);
+    g.r.invalidate_all();
+    g.frame_into(FULL);
+    assert_eq!(g.px(3, 5), RED);
+}
+
+#[test]
+fn rows_stored_from_a_column_land_there_and_nowhere_else() {
+    // R420's overlay: a box's columns only, from an odd column (a 2 x 2
+    // block shared with the column left of the box), odd row count.
+    let mut g = rig(480, 640);
+    let t = ring(&mut g.pool).unwrap();
+    let texel = |g: &Rig, x: u32, y: u32| g.mem.load((t.at + 4 * twiddle(x, y)) as usize).unwrap();
+    for (x, y) in [(440, 6), (447, 6), (469, 8), (443, 3)] {
+        g.mem
+            .store((t.at + 4 * twiddle(x, y)) as usize, &[0x1234_5678]);
+    }
+    let (w, stride) = (26u32, 480usize);
+    let strip: Vec<u32> = (0..5 * stride as u32).map(|i| 0x8000_0000 | i).collect();
+    assert!(store_rows(&mut g.mem, &t, (443, 4), &strip, (w, stride, 5)));
+    for k in 0..5u32 {
+        for x in 0..w {
+            assert_eq!(
+                texel(&g, 443 + x, 4 + k),
+                0x8000_0000 | (k * stride as u32 + x),
+                "row {k} x {x}"
+            );
+        }
+    }
+    assert_eq!(texel(&g, 440, 6), 0x1234_5678, "left of the box");
+    assert_eq!(texel(&g, 469, 8), 0x1234_5678, "right of it");
+    assert_eq!(texel(&g, 443, 3), 0x1234_5678, "above it");
+    // Past the side: refused, nothing written.
+    assert!(!store_rows(
+        &mut g.mem,
+        &t,
+        (500, 0),
+        &strip,
+        (13, stride, 1)
+    ));
+}
+
+#[test]
+fn the_rings_texels_blend_by_their_own_alpha() {
+    // The ring sets alpha32 (TEX2's alpha word): its texel alpha blends,
+    // where `upload32`'s textures stay opaque (R419: the device's answer
+    // is owed; this is the model's).
+    let mut g = rig(32, 32);
+    let t = ring(&mut g.pool).unwrap();
+    assert!(t.has_alpha() && t.alpha32);
+    let strip = [0x8000_00FFu32; 32 * 2];
+    assert!(ring_store(&mut g.mem, &t, 0, &strip, (32, 32, 2)));
+    g.set(0, Some(Draw::rect(0, 0, 32, 32, Paint::Flat(RED))));
+    let uv = [
+        (0, 0),
+        (UV_ONE / 16, 0),
+        (UV_ONE / 16, UV_ONE / 256),
+        (0, UV_ONE / 256),
+    ];
+    g.set(
+        1,
+        Some(
+            Draw::rect(
+                0,
+                0,
+                32,
+                2,
+                Paint::Texture {
+                    tex: t,
+                    uv,
+                    tint: 0xFFFF_FFFF,
+                },
+            )
+            .over(),
+        ),
+    );
+    g.frame();
+    // 0x80 of blue over red: (255 x 128 >> 8) each way, alpha blended
+    // too (the device's 0xBF7F007F for this pair, the model's note).
+    assert_eq!(g.px(5, 1), 0xBF7F_007F);
+    let opaque = upload32(&mut g.pool, &mut g.mem, 0, &[0x8000_00FF; 64]).unwrap();
+    assert!(!opaque.has_alpha());
+}
+
+/// A 32 x 64 ARGB8888 picture in row order (texel `(x, y)` =
+/// `0xFF00_0000 | x << 16 | y << 8`), read in place as a texture.
+fn rows_picture(g: &mut Rig) -> Texture {
+    let t = Texture::rows_at(0, 2, 1, format::ARGB8888);
+    assert_eq!((t.side(), t.height(), t.bytes()), (32, 64, 32 * 64 * 4));
+    let at = g.pool.alloc(t.bytes(), 128).unwrap();
+    for y in 0..64u32 {
+        let row: Vec<u32> = (0..32u32).map(|x| 0xFF00_0000 | x << 16 | y << 8).collect();
+        g.mem.store((at + 4 * 32 * y) as usize, &row);
+    }
+    Texture { at, ..t }
+}
+
+#[test]
+fn a_row_order_picture_is_a_texture_as_it_stands() {
+    // R491 / R31: GC2CI on the X51v read TEX0 bit 0 with TEX1 bit 29 as
+    // rows at the declared width; 256 x 512 drew in order.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let [tex0, tex1, _] = t.words();
+    assert_eq!(tex0 & TEX0_ROWS, TEX0_ROWS);
+    assert_eq!(tex1 & 0x6000_0000, tex::TEX1_MIP_NEAREST);
+    g.set(0, Some(Draw::rect(64, 64, 32, 64, Paint::texture(t))));
+    g.frame();
+    for (x, y) in [(0, 0), (31, 0), (0, 63), (17, 40), (31, 63)] {
+        assert_eq!(
+            g.px(64 + x, 64 + y),
+            0xFF00_0000 | x << 16 | y << 8,
+            "({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn a_projected_quad_maps_its_texture_in_perspective() {
+    // A page turned away (R491): its left edge near (w 1), its right edge
+    // twice as far (w 2), drawn 100 -> 300 across. Perspective
+    // interpolates u / w and 1 / w across the screen, so u = 0.5 sits where
+    // s / 2 / (1 - s / 2) = 0.5, s = 2 / 3: x = 233.3 (the far half
+    // squeezed), where an affine quad puts it at 200.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let corners = [
+        Point::px(100, 100),
+        Point::px(300, 150),
+        Point::px(300, 250),
+        Point::px(100, 300),
+    ];
+    let quad = |rhw| Draw {
+        corners,
+        paint: Paint::Projected {
+            tex: t,
+            uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+            tints: [0xFFFF_FFFF; 4],
+            rhw,
+        },
+        blend: None,
+        depth: None,
+        alpha: None,
+    };
+    let column = |g: &Rig, x: u32| (g.px(x, 200) >> 16) & 0xFF;
+    g.set(0, Some(quad(projected_rhw([1.0, 2.0, 2.0, 1.0]))));
+    g.frame();
+    assert!(column(&g, 228) < 16 && column(&g, 238) >= 16, "perspective");
+    // All corners alike: the affine quad Paint::Texture draws.
+    g.set(0, Some(quad(projected_rhw([1.0; 4]))));
+    g.frame();
+    assert!(column(&g, 195) < 16 && column(&g, 205) >= 16, "affine");
+}
+
+#[test]
+fn a_projected_quads_corner_colours_fade_its_reflection() {
+    // The floor reflection (R491): the page's texture, alpha 0x60 at the
+    // top corners and 0 at the bottom, blended over black: brightest at
+    // the top, fading to nothing.
+    let mut g = rig(480, 640);
+    let t = rows_picture(&mut g);
+    let d = Draw {
+        corners: [
+            Point::px(64, 64),
+            Point::px(96, 64),
+            Point::px(96, 128),
+            Point::px(64, 128),
+        ],
+        paint: Paint::Projected {
+            tex: t,
+            uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
+            tints: [0x60FF_FFFF, 0x60FF_FFFF, 0x00FF_FFFF, 0x00FF_FFFF],
+            rhw: projected_rhw([1.0; 4]),
+        },
+        blend: None,
+        depth: None,
+        alpha: None,
+    }
+    .over();
+    g.set(
+        0,
+        Some(Draw::rect(0, 0, 480, 640, Paint::Flat(0xFF00_0000))),
+    );
+    g.set(1, Some(d));
+    g.frame();
+    let red = |y: u32| (g.px(95, y) >> 16) & 0xFF;
+    assert!(
+        red(65) > red(96) && red(96) > red(126),
+        "{} {} {}",
+        red(65),
+        red(96),
+        red(126)
+    );
+    assert!(red(65) <= 31 * 0x60 / 0xFF + 1);
+}
+
+/// A texture made texel by texel as it is written (`upload_from`, the
+/// carousel's glow) draws exactly as the same picture held whole.
+#[test]
+fn a_texture_made_by_a_formula_draws_as_the_same_picture_held_whole() {
+    let f = |x: u32, y: u32| (((x * 7) ^ (y * 13)) as u16) << 5 | (x + y) as u16 & 31;
+    let mut g = rig(480, 640);
+    let mut texels = [0u16; 64 * 64];
+    for (i, t) in texels.iter_mut().enumerate() {
+        *t = f((i % 64) as u32, (i / 64) as u32);
+    }
+    let held = upload(&mut g.pool, &mut g.mem, 3, format::RGB565, &texels).unwrap();
+    let made = upload_from(&mut g.pool, &mut g.mem, 3, format::RGB565, &f).unwrap();
+    assert_ne!(held.at, made.at);
+    g.set(0, Some(square(0, 0, 64, Paint::texture(held))));
+    g.set(1, Some(square(100, 0, 64, Paint::texture(made))));
+    g.frame();
+    for y in 0..64 {
+        for x in 0..64 {
+            assert_eq!(g.px(x, y), g.px(100 + x, y), "({x}, {y})");
+        }
+    }
+    // A code past the largest, or a 32-bit format: refused as `upload`.
+    assert!(upload_from(&mut g.pool, &mut g.mem, 8, format::RGB565, &f).is_none());
 }

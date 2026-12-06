@@ -12,11 +12,20 @@ rp-hal-mem = { path = "../../hal/mem" }
 rp-draw = { path = "../../drivers/draw" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }
 rp-weather = { path = "../weather" }
+rp-pim = { path = "../pim" }
+rp-app = { path = "../../apps/api" }
+rp-ring = { path = "../../drivers/ring" }
 
 [dev-dependencies]
 # Test-only: incremental redraws checked against full ones with the real
 # CPU renderer. The shell itself never draws.
 rp-gfx = { path = "../../drivers/gfx" }
+# Test-only: the real Contacts behind the shell's keyboard (R416: the
+# app's own tests sent DONE straight to it, past the keyboard's touch).
+rp-app-contacts = { path = "../../apps/contacts" }
+# Test-only: the real Classic desktop behind the shell (O3: the
+# desktop host walked by the D-pad and the stylus with its program).
+rp-app-classic = { path = "../../apps/classic" }
 
 [lints]
 workspace = true

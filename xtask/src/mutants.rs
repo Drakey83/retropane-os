@@ -1697,8 +1697,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "shared OS timer line never dispatched (a claimed channel 5-11 interrupt fires forever)",
         file: "hal/pxa27x/src/rt.rs",
-        from: "    let other = pending & !(1 << crate::soc::irq::OST1);",
-        to: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::OST_4_11);",
+        from: "    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);",
+        to: "    let other = pending
+        & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine | 1 << crate::soc::irq::OST_4_11);",
         check: Check::Emu(crate::emu::boot_loader_noise),
     },
     Mutant {
@@ -2070,12 +2071,25 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "chain: dither on every sample (a lone 44.1 kHz stream not bit-exact, silence hisses)",
         file: "services/audio/src/chain.rs",
-        from: "if s & 0xFF == 0 {",
-        to: "if false {",
+        // R360's fused pass (`dither_fast`, what `State::run` uses).
+        from: "let t = if s & 0xFF == 0 {",
+        to: "let t = if false {",
         check: Check::Host(&[
             "-p",
             "rp-audio",
             "a_16_bit_signal_at_unity_comes_out_bit_exact",
+        ]),
+    },
+    Mutant {
+        name: "chain: the old way dithers every sample (the fused pass no longer matches it)",
+        file: "services/audio/src/chain.rs",
+        // `State::dither`, what `run_reference` (`-rpsndchain0`) uses.
+        from: "if s & 0xFF == 0 {\n                return (s >> 8) as i16;",
+        to: "if false {\n                return (s >> 8) as i16;",
+        check: Check::Host(&[
+            "-p",
+            "rp-audio",
+            "the_fused_pass_is_the_old_way_exactly",
         ]),
     },
     Mutant {
@@ -2277,9 +2291,230 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mm: reclaim judges a private page's owner by its permissions",
         file: "kernel/mm/src/space.rs",
-        from: "Backing::File { shared, .. } => !shared && !self.cache.holds(phys),",
-        to: "Backing::File { shared, .. } => !shared && false,",
+        from: "Backing::File { shared, .. } => !shared && !self.cache.holds(phys),
+                Backing::Phys { .. } => continue,",
+        to: "Backing::File { shared, .. } => !shared && false,
+                Backing::Phys { .. } => continue,",
         check: Check::Host(&["-p", "rp-kernel-mm", "a_private_copy_survives_a_downgrade"]),
+    },
+    Mutant {
+        name: "mm: a chosen frame taken from the wrong half of its free block",
+        file: "kernel/mm/src/frames.rs",
+        from: "            if f >= head + half {",
+        to: "            if f > head + half {",
+        check: Check::Host(&["-p", "rp-kernel-mm", "a_chosen_free_frame_is_taken_alone"]),
+    },
+    Mutant {
+        name: "mm: a parked store's list followed off the parked frames",
+        file: "kernel/mm/src/zpool.rs",
+        from: "if !from.set.contains(f) || steps > from.counts[0] {",
+        to: "if steps > from.counts[0] {",
+        check: Check::Host(&["-p", "rp-kernel-mm", "a_parked_list_that_does_not_hold_together"]),
+    },
+    Mutant {
+        name: "mm: a parked store comes back with its links not moved",
+        file: "kernel/mm/src/zpool.rs",
+        from: "moves.map(usize::from(v) - 1) as u16 + 1",
+        to: "v",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "frames_taken_meanwhile"]),
+    },
+    Mutant {
+        name: "gamemode: a run read back with the wrong hash accepted",
+        file: "kernel/gamemode/src/tier.rs",
+        from: "            if !ok {",
+        to: "            if false {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_damaged_run_is_read_again"]),
+    },
+    Mutant {
+        name: "gamemode: a run's hash not seeded with its place",
+        file: "kernel/gamemode/src/tier.rs",
+        from: ".fold(run, |h, &f|",
+        to: ".fold(0, |h, &f|",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_run_hash_sees_order_place"]),
+    },
+    Mutant {
+        name: "gamemode: a frame that moved read back into its old place",
+        file: "kernel/gamemode/src/tier.rs",
+        from: "*f = moves.map(usize::from(*f)) as u16;",
+        to: "let _ = f;",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "frames_taken_meanwhile"]),
+    },
+    Mutant {
+        name: "gamemode: a game's DMA flag the kernel refuses passed",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "if d.cmd & dcmd::REFUSED != 0 || len == 0 || !(src.moves || dst.moves) {",
+        to: "if len == 0 || !(src.moves || dst.moves) {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "refused_flags_lengths_and_counts"]),
+    },
+    Mutant {
+        name: "gamemode: a game's DMA descriptor of no length passed",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "if d.cmd & dcmd::REFUSED != 0 || len == 0 || !(src.moves || dst.moves) {",
+        to: "if d.cmd & dcmd::REFUSED != 0 || !(src.moves || dst.moves) {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "refused_flags_lengths_and_counts"]),
+    },
+    Mutant {
+        name: "gamemode: a game's pages taken as physically contiguous",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "        if next != start.wrapping_add(n) {",
+        to: "        if false {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_descriptor_splits_where_its_pages_are_not_contiguous"]),
+    },
+    Mutant {
+        name: "gamemode: a game's DMA target checked as a source",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "        moves: d.cmd & dcmd::INC_TRG != 0,
+        write: true,",
+        to: "        moves: d.cmd & dcmd::INC_TRG != 0,
+        write: false,",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "memory_not_the_games_or_read_only_is_refused"]),
+    },
+    Mutant {
+        name: "gamemode: a game's chain written before every descriptor is checked",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "        total += pieces(m, i as u8, d, &mut |_| {})?;",
+        to: "        total += 1;",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_refusal_anywhere_writes_nothing"]),
+    },
+    Mutant {
+        name: "gamemode: a game's FIFO address at its window's last bytes",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "Some((pa, room)) if room >= 4 => Ok(pa),",
+        to: "Some((pa, _)) => Ok(pa),",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_device_side_must_be_a_granted_window"]),
+    },
+    Mutant {
+        name: "gamemode: the kernel's chain linked one descriptor short",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "out_phys + 16 * (k as u32 + 1)",
+        to: "out_phys + 16 * k as u32",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_chain_is_linked_in_order_and_ends_with_stop"]),
+    },
+    Mutant {
+        name: "gamemode: a game's cache discard checked as a read",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "    let write = op != CacheOp::Clean;",
+        to: "    let write = false;",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "cache_calls_cover_only_the_games_memory"]),
+    },
+    Mutant {
+        name: "gamemode: a game's cache call of any length",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "    if len == 0 || len > CACHE_MOST {",
+        to: "    if len == 0 {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "cache_calls_cover_only_the_games_memory"]),
+    },
+    Mutant {
+        name: "gamemode: the kernel's chain overrun unchecked",
+        file: "kernel/gamemode/src/dma.rs",
+        from: "        if total > MAX_OUT {",
+        to: "        if false {",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_chain_that_splits_past_the_kernels_room_is_refused"]),
+    },
+    Mutant {
+        name: "mm: write-allocate's X bit not written on a section",
+        file: "kernel/mm/src/arm.rs",
+        from: "            Cache::WriteAllocate => SECTION_X | self.cb(),",
+        to: "            Cache::WriteAllocate => self.cb(),",
+        check: Check::Host(&["-p", "rp-kernel-mm", "write_allocate_sets_the_x_bit_on_sections_only"]),
+    },
+    Mutant {
+        name: "mm: a section's X bit read as write-allocate whatever its C and B",
+        file: "kernel/mm/src/arm.rs",
+        from: "            Cache::WriteBack if d & SECTION_X != 0 => Cache::WriteAllocate,",
+        to: "            _ if d & SECTION_X != 0 => Cache::WriteAllocate,",
+        check: Check::Host(&["-p", "rp-kernel-mm", "x_without_c_and_b_is_not_write_allocate"]),
+    },
+    Mutant {
+        name: "mm: sections switched to a policy that isn't write-back",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "        if !cache.write_back() {
+            return None;
+        }
+        let mut changed = 0;
+        let end",
+        to: "        let mut changed = 0;
+        let end",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "mm: a device section switched to write-allocate",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "            } = arm::l1_decode(mem.l1()[idx])
+                && attrs.cache.write_back()",
+        to: "            } = arm::l1_decode(mem.l1()[idx])",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "mm: a device page switched to write-allocate",
+        file: "kernel/mm/src/pagetable.rs",
+        from: "            if let L2::Small { phys, attrs } = arm::l2_decode(t[i])
+                && attrs.cache.write_back()",
+        to: "            if let L2::Small { phys, attrs } = arm::l2_decode(t[i])",
+        check: Check::Host(&["-p", "rp-kernel-mm", "sections_and_pages_switch_between_the_write_back_policies_only"]),
+    },
+    Mutant {
+        name: "gamemode: a clock profile faster than the session's allowed",
+        file: "kernel/gamemode/src/clock.rs",
+        from: "        Some(c) if c.core_khz() > found_khz => None,",
+        to: "        Some(c) if c.core_khz() > found_khz + 1_000 => None,",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "never_faster_than_the_session_ran"]),
+    },
+    Mutant {
+        name: "gamemode: CS3's RRR read with RBUFF's bit",
+        file: "kernel/gamemode/src/clock.rs",
+        from: "(msc1 >> 28) & 0x7)",
+        to: "(msc1 >> 28) & 0xF)",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "cs3_fields_read_back_from_msc1"]),
+    },
+    Mutant {
+        name: "gamemode: a profile drain written past the game's buffer",
+        file: "kernel/gamemode/src/profile.rs",
+        from: "        let n = if bytes < room { bytes } else { room };",
+        to: "        let n = bytes;",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "drains_follow_each_other_and_the_rest_is_counted"]),
+    },
+    Mutant {
+        name: "gamemode: an unaligned profile buffer taken",
+        file: "kernel/gamemode/src/profile.rs",
+        from: "        if !va.is_multiple_of(4) || len == 0",
+        to: "        if len == 0",
+        check: Check::Host(&["-p", "rp-kernel-gamemode", "a_buffer_is_whole_samples_in_the_address_space"]),
+    },
+    Mutant {
+        name: "mode: the watchdog asks a millisecond late",
+        file: "kernel/mode/src/lib.rs",
+        from: "if !*asking && now.wrapping_sub(*last) >= *deadline {",
+        to: "if !*asking && now.wrapping_sub(*last) > *deadline {",
+        check: Check::Host(&["-p", "rp-mode", "the_watchdog_asks_once"]),
+    },
+    Mutant {
+        name: "mode: a host acts on a superseded grant",
+        file: "kernel/mode/src/lib.rs",
+        from: "(Some(h), Some(t)) => h == t && h.slot == slot,",
+        to: "(Some(h), Some(_)) => h.slot == slot,",
+        check: Check::Host(&["-p", "rp-mode", "grants_alone"]),
+    },
+    Mutant {
+        name: "mode: the way out leaves the game's slot running",
+        file: "kernel/mode/src/lib.rs",
+        from: "        steps.end(slot);
+",
+        to: "",
+        check: Check::Host(&["-p", "rp-mode", "every_ending_takes_the_one_way_out"]),
+    },
+    Mutant {
+        name: "mm: the freeze judges a private page's owner by its permissions",
+        file: "kernel/mm/src/space.rs",
+        from: "Backing::File { shared, .. } => !shared && !self.cache.holds(phys),
+            Backing::Phys { .. } => return Ok(()),",
+        to: "Backing::File { shared, .. } => !shared && false,
+            Backing::Phys { .. } => return Ok(()),",
+        check: Check::Host(&[
+            "-p",
+            "rp-kernel-mm",
+            "freeze_keeps_or_lets_go_page_cache_pages_and_compresses_a_zero_private_copy",
+        ]),
     },
     Mutant {
         name: "mm: unmap releases a process's private copy to the cache",
@@ -2315,9 +2550,9 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "sdcard: a single-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
-        from: "        self.on_card(lba, 1)?;
-        let addr = self.address(lba);",
-        to: "        let addr = self.address(lba);",
+        from: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {
+        self.on_card(lba, 1)?;",
+        to: "    pub fn write(&mut self, lba: u32, buf: &[u8; BLOCK]) -> Result<(), Error> {",
         check: Check::Host(&[
             "-p",
             "rp-drv-sdcard",
@@ -2567,13 +2802,48 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "2D renderer: the commands under a panel's body drawn again (R191 Start menu, ruling (b) 2026-11-12)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "    let (p, _, clears) = best?;",
-        to: "    let (p, _, clears) = best.filter(|_| false)?;",
+        from: "    let Some((p, _, clears)) = best else {",
+        to: "    let Some((p, _, clears)) = best.filter(|_| false) else {",
         check: Check::Host(&[
             "-p",
             "rp-mbx-render",
             "a_panel_opened_over_the_screen_draws_nothing_under_its_body",
         ]),
+    },
+    Mutant {
+        name: "2D renderer: last frame's damage brought forward whole where this frame's covers most of it (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                match Pieces::one(r).less(&rects[..n]) {",
+        to: "                match Pieces::one(r).less(&rects[..n]).filter(|_| false) {",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
+    },
+    Mutant {
+        name: "2D renderer: the background copied under fills that write over it (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                [r.intersect(&within), Rect::default(), Rect::default()]",
+        to: "                [Rect::default(), Rect::default(), Rect::default()]",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
+    },
+    Mutant {
+        name: "2D renderer: fills drawn whole under the fills that write over them (R414, Notes' paper)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)",
+        to: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p).filter(|_| false)",
+        check: Check::Host(&["-p", "rp-mbx-render", "opaque_paper_is_drawn_once_not_once_a_fill"]),
+    },
+    Mutant {
+        name: "2D renderer: pieces sharing an edge never joined, a column of cards splits the background past its pieces (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                    out.merge();",
+        to: "                    let _ = &out;",
+        check: Check::Host(&["-p", "rp-mbx-render", "opaque_paper_is_drawn_once_not_once_a_fill"]),
+    },
+    Mutant {
+        name: "2D renderer: moving glass hoisted at first sight, the background rebuilt every frame (R414)",
+        file: "drivers/mbx-render/src/lib.rs",
+        from: "                    self.glass_seen[..self.glass_n].contains(&key)",
+        to: "                    true",
+        check: Check::Host(&["-p", "rp-mbx-render", "a_dragged_list_copies_only_what_it_must"]),
     },
     Mutant {
         name: "2D renderer: nothing drawn through a panel's corners (R191 Start menu, ruling (b) 2026-11-12)",
@@ -2600,22 +2870,74 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
-        name: "today: the app composed ahead at once, not after a second still (R188, ruling 2026-11-10)",
-        file: "shell/today/src/lib.rs",
-        from: "    now.saturating_sub(still_since) >= STILL_BEFORE_AHEAD_MS",
-        to: "    now.saturating_sub(still_since) >= 0",
-        check: Check::Host(&[
-            "-p",
-            "rp-today",
-            "the_app_is_composed_ahead_only_after_a_second_still",
-        ]),
-    },
-    Mutant {
         name: "vram-map: screen 0 back outside the safe region, where the scan-out spoils 3D (C71)",
         file: "drivers/vram-map/src/lib.rs",
         from: "    r(\"screen 0\", 0, SCREEN_BYTES, 0x1000),",
         to: "    r(\"screen 0\", 0x9D_6000, SCREEN_BYTES, 0x1000),",
         check: Check::Host(&["-p", "rp-vram-map", "screen_0_alone_in_the_safe_region"]),
+    },
+    Mutant {
+        name: "FAT write: clusters merged into one command across a gap (R463)",
+        file: "kernel/fat/src/node.rs",
+        from: "                        Some(c) if c == last + 1 => c,",
+        to: "                        Some(c) => c,",
+        check: Check::Host(&["-p", "rp-fat", "a_fragmented_card_still_reserves_and_reads_back"]),
+    },
+    Mutant {
+        name: "exFAT write: clusters merged into one command across a gap (R463)",
+        file: "kernel/fat/src/node_ex.rs",
+        from: "                        Some(c) if c == last + 1 => c,",
+        to: "                        Some(c) => c,",
+        check: Check::Host(&["-p", "rp-fat", "a_fragmented_card_still_reserves_and_reads_back"]),
+    },
+    Mutant {
+        name: "exFAT read: clusters merged into one command across a gap (R463)",
+        file: "kernel/fat/src/exfat.rs",
+        from: "                        Some(c) if c == cluster + 1 => c,",
+        to: "                        Some(c) => c,",
+        check: Check::Host(&["-p", "rp-fat", "a_fragmented_card_still_reserves_and_reads_back"]),
+    },
+    Mutant {
+        name: "exFAT read: a cluster a command again (R463)",
+        file: "kernel/fat/src/exfat.rs",
+        from: "            while (run + 1) * cb <= max && pos + run * cb < end {",
+        to: "            while false && (run + 1) * cb <= max && pos + run * cb < end {",
+        check: Check::Host(&["-p", "rp-fat", "a_contiguous_write_is_one_card_command"]),
+    },
+    Mutant {
+        name: "staged upload: a failed DMA send is not redone by the CPU (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            self.mem.store(at, &self.staging[k * h..k * h + n]);",
+        to: "",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
+        name: "staged upload: the CPU refills the half still in flight (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            self.fill = 1 - k;\n",
+        to: "",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
+        name: "staged upload: a word in flight read from memory it hasn't reached (T2)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "            return Some(self.half(1 - self.fill)[i]);",
+        to: "            return self.mem.load(at);",
+        check: Check::Host(&["-p", "rp-vram-map", "staged::"]),
+    },
+    Mutant {
+        name: "staging memory: long stores never staged, the CPU alone (R465)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {",
+        to: "        if false {",
+        check: Check::Host(&["-p", "rp-vram-map", "staging_mem"]),
+    },
+    Mutant {
+        name: "staging memory: the shortest staged store left to the CPU (R465)",
+        file: "drivers/vram-map/src/staged.rs",
+        from: "        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {",
+        to: "        if words.len() > SEND_MIN_WORDS && self.stage.is_some() {",
+        check: Check::Host(&["-p", "rp-vram-map", "staging_mem"]),
     },
     Mutant {
         name: "draw: damage under a later rectangle kept, drawn twice (R172)",
@@ -3573,12 +3895,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mixer: the end moved only after the whole mix (the race waits for a long mix) (ADR-0032 A6)",
         file: "services/audio/src/mixer.rs",
-        from: "            if self.ended
-                && b.is_multiple_of(self.piece)
-",
-        to: "            if false
-                && b.is_multiple_of(self.piece)
-",
+        from: "if self.ended && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {",
+        to: "if false && rem(b, self.piece) == 0 && b > self.piece_end(self.end_frame) {",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -3589,12 +3907,24 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mixer: the end moved under a playing engine with every piece mixed (the mixer tied to the engine) (ADR-0032 A6)",
         file: "services/audio/src/mixer.rs",
-        from: "                && b > self.piece_end(self.end_frame)\n                && dma.stopped()\n",
-        to: "                && b > self.piece_end(self.end_frame)\n",
+        from: "let early = !dma.stopped() && self.before_end(dma);",
+        to: "let early = !dma.stopped();",
         check: Check::Host(&[
             "-p",
             "rp-audio",
             "a_restart_does_not_tie_the_mixer_to_the_engine",
+        ]),
+    },
+    // C19: the end moved early under a playing engine still before it.
+    Mutant {
+        name: "mixer: the end never moved under a playing engine (a long mix on a slow CPU outruns the ring) (quality audit C19)",
+        file: "services/audio/src/mixer.rs",
+        from: "let early = !dma.stopped() && self.before_end(dma);",
+        to: "let early = false;",
+        check: Check::Host(&[
+            "-p",
+            "rp-audio",
+            "a_wake_that_takes_time_to_mix_still_wakes_again_in_time",
         ]),
     },
     // After a stall: the write pattern and the dry count (ADR-0032 A6 run 2).
@@ -4093,9 +4423,19 @@ fn host_tests(root: &Path, args: &[&str]) -> Result<(bool, u32), String> {
 
 /// Whether the tests passed, and how many ran; an error if the code didn't
 /// build (a mutant that doesn't compile kills nothing: its text needs
-/// fixing, found 2026-10-19 when one had gone stale that way).
+/// fixing, found 2026-10-19 when one had gone stale that way). One
+/// exception (R192): a build stopped only by compile-time guards (`const {
+/// assert!(..) }`, rustc's E0080) is the guard killing the mutant, as a
+/// failed test would: counted as one test that failed.
 fn outcome(success: bool, stdout: &str, stderr: &str) -> Result<(bool, u32), String> {
-    if stderr.contains("could not compile") || stderr.contains("error[E") {
+    let codes: Vec<&str> = stderr
+        .match_indices("error[E")
+        .map(|(at, _)| stderr[at + 6..].split(']').next().unwrap_or(""))
+        .collect();
+    if !codes.is_empty() && codes.iter().all(|c| *c == "E0080") {
+        return Ok((false, 1));
+    }
+    if stderr.contains("could not compile") || !codes.is_empty() {
         return Err("the code doesn't build".into());
     }
     let ran = stdout
@@ -4123,6 +4463,16 @@ error: could not compile `x`"
         outcome(true, "test result: ok. 2 passed; 0 failed", ""),
         Ok((true, 2))
     );
+    // R192: a compile-time guard (`const { assert!(..) }`) that fires is a
+    // kill; mixed with any other error, the mutant still doesn't build.
+    let guard = "error[E0080]: evaluation panicked: assertion failed: QUIET_US >= 2 * 19_940
+error: could not compile `x`";
+    assert_eq!(outcome(false, "", guard), Ok((false, 1)));
+    let mixed = "error[E0080]: evaluation panicked
+error[E0308]: mismatched types
+error: could not compile `x`";
+    assert!(outcome(false, "", mixed).is_err());
+    assert!(outcome(false, "", "error: could not compile `x`").is_err());
 }
 
 /// Runs every host mutant, and the emulator ones with `emu`.

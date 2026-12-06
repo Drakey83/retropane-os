@@ -67,6 +67,7 @@ impl Speed {
     /// tRP 3, tRCD 3, tRC 9, tDPL 2, refresh every 1557 cycles (15.6 us).
     /// Dell's SDRAM table for the X51v rates the memory to 100 MHz, so this
     /// is its rated maximum (`docs/hw/2700g.md`).
+    // inherited: iv-A9, Dell's LMTIM and LMREFRESH for 99.67 MHz (refresh period never stepped)
     pub const WM: Self = Self {
         pll: 0xBB1,
         lmtype: 0xAC8,
@@ -290,6 +291,7 @@ impl Speed {
 /// memory controller is not this driver's).
 pub type Cs3 = (u32, u32, u32);
 /// CS3 as Windows Mobile leaves it (Dell's tier for 99 MHz and up).
+// inherited: iv-A2 R3, Dell's CS3 tier as Windows Mobile leaves MSC1 (only RDF stepped, rp-cs3bus)
 pub const CS3_WM: Cs3 = (8, 4, 2);
 /// Dell's tier for 25-99 MHz, the long one: safe at any clock, so it is
 /// set while the clock moves.
@@ -679,6 +681,43 @@ mod tests {
         assert_eq!(Speed::ladder(0xBB1), Speed::WM);
         assert_eq!(Speed::ladder(0xBC1), Speed::A75);
         assert_eq!(Speed::rated(41 << 7 | 4 << 4 | 1).lmtype, 0xEC8);
+    }
+
+    #[test]
+    fn every_rated_timing_keeps_intels_rule_and_fits_its_fields() {
+        // Intel's datasheet 4.11.7 (docs/hw/2700g-registers.md): each LMTIM
+        // field 4 bits, and MC_TRP + MC_TRAS >= MC_TRC. Every PLL setting
+        // up to 176 MHz (85 ns of tRC in 15 cycles; nothing we run is near).
+        let mut checked = 0;
+        for pll in 0..1 << 13 {
+            let khz = Speed {
+                pll,
+                lmtype: 0,
+                lmtim: 0,
+                lmrefresh: 0,
+            }
+            .khz();
+            if khz == 0 || khz > 176_000 {
+                continue;
+            }
+            let t = Speed::rated(pll).lmtim;
+            let f = |shift: u32| (t >> shift) & 15;
+            let (tras, trp, trcd, trc, tdpl) = (f(16), f(12), f(8), f(4), f(0));
+            assert_eq!(t >> 20, 0, "pll 0x{pll:x}: tRAS past its 4 bits");
+            // Each field holds the whole value (none spilled into the next).
+            assert_eq!(
+                (trc, trp, trcd, tdpl),
+                (cycles(85, khz), cycles(25, khz), cycles(25, khz), 2),
+                "pll 0x{pll:x}"
+            );
+            assert!(
+                trp + tras >= trc,
+                "pll 0x{pll:x}: tRP {trp} + tRAS {tras} < tRC {trc}"
+            );
+            assert!(trc >= 1 && tras >= 1, "pll 0x{pll:x}");
+            checked += 1;
+        }
+        assert!(checked > 1000, "{checked}");
     }
 
     #[test]

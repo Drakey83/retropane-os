@@ -52,3 +52,16 @@
    due ones into that run, or say why not. Every summary names the
    reminders that came due; a row closes only with its commit or run
    (`done <ref>`), or the owner's reason (`dropped <reason>`).
+5. **One session; Claude decides the small things** (the owner,
+   2026-11-30: "I will let you make the small decisions, the only thing I
+   want input on are the look and design of thing and the ports ... you
+   need to or I'll never be able to finish this os"; and "stop asking me to
+   keep going, just keep working until you are done doing everything you
+   can do without needing my input"). Work in the one session he is in;
+   put up no fresh-session or side-session cards. Decide every technical,
+   test, tooling, order and stale-row question yourself and record it as
+   "Claude's call (the owner's delegation 2026-11-30)" with its reason
+   (that counts as the owner's reason in rule 4). Ask him only about how
+   things look (visual design, mock-ups) and the game ports, in one sheet;
+   never end a turn asking whether to keep going. A device run still waits
+   for his "ready".

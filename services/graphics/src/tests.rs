@@ -6,7 +6,6 @@ extern crate std;
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use rp_draw::{Cmd, Frame, Rect};
 use rp_drv_blit2d::{MBX, reg};
@@ -94,9 +93,18 @@ impl RegisterBus for Both {
     }
 }
 
-static NOW: AtomicU32 = AtomicU32::new(0);
+// Each test's own clock (R389): a static shared by the tests let one
+// test's reads move another's time (libtest runs them on parallel threads,
+// one thread a test).
+std::thread_local! {
+    static NOW: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
 fn now() -> u32 {
-    NOW.fetch_add(1, Ordering::Relaxed)
+    NOW.with(|n| {
+        let t = n.get();
+        n.set(t.wrapping_add(1));
+        t
+    })
 }
 
 /// Exact in RGB565 (the screens' format since ADR-0023's 16-bit vote), as
@@ -921,8 +929,14 @@ fn the_service_stays_small() {
     // 24 KiB stack when the service held the renderer: 11 KiB here then;
     // 5.4 KiB with the 3D state inside, 2026-10-17). The 3D state is lent
     // only by programs that use 3D. Host sizes (64-bit) bound the device's.
+    // 1,032 since 2026-11-14: the renderer's floor (an app's own window,
+    // its backdrop picture) and the floor picture's slot, 40 bytes.
+    // 1,056 since 2026-11-25: the 3D compose's lent RAM (R414), a slice.
+    // 1,088 since 2026-12-02: each schedule's lower bounds (quality audit
+    // C92), eight half-words in each of the two. 1,096 since 2026-12-05:
+    // the memory epoch (a game's return heard by every client).
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
-    assert!(size <= 1024, "{size} bytes");
+    assert!(size <= 1096, "{size} bytes");
 }
 
 #[test]
@@ -2576,4 +2590,1710 @@ fn a_scene_after_an_idle_frame_on_screen_1_flips_back_to_screen_0() {
         0xFF_0000,
         "the quad"
     );
+}
+
+#[test]
+fn a_frame_that_lands_nothing_on_screen_ends_its_job() {
+    // The apps kit run today-0013 on the X51v (2026-11-24, R395): an app's
+    // opening captured its first frame into the 2D renderer's layer B (no
+    // flip), the job waited for a frame landed on screen that never came,
+    // and every frame after was refused as busy: the screen froze with
+    // the loop still running. A captured frame (and a dropped one) shows
+    // nothing: its job ends when the engine is done, and the next frames
+    // go on.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)),
+        Step::Shown
+    );
+    for part in 0..4 {
+        let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+        f.push(Cmd::Layers {
+            op: LayerOp::Capture { part, of: 4 },
+        });
+        // The engine still at it when the frame is queued, as on the X51v.
+        r.g.two_d().parts().0.regs.two.hold = true;
+        let step = r.g.frame(&f, &mut r.clock).unwrap();
+        assert!(matches!(step, Step::Wait(_)), "part {part}: {step:?}");
+        assert!(r.g.busy());
+        r.g.two_d().parts().0.regs.two.run_held();
+        let mut step = r.g.poll(&mut r.clock);
+        for _ in 0..100 {
+            let Step::Wait(t) = step else { break };
+            r.clock.set(t);
+            step = r.g.poll(&mut r.clock);
+        }
+        assert!(!r.g.busy(), "part {part}: the job ended ({step:?})");
+        assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "nothing shown");
+    }
+    // The steps and the landing show, and ordinary frames go on.
+    let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+    f.push(Cmd::Layers {
+        op: LayerOp::Show {
+            card: Rect::new(0, 36, 480, 604),
+            from: Rect::new(0, 36, 480, 604),
+            arriving_in_card: true,
+            band: 36,
+        },
+    });
+    assert_eq!(r.frame(&f), Step::Shown);
+    assert_eq!(r.on_screen(5, 300), BLUE & 0xFF_FFFF);
+    let mut f = fill(Rect::new(0, 0, 480, 640), BLUE);
+    f.push(Cmd::Layers { op: LayerOp::Land });
+    assert_eq!(r.frame(&f), Step::Shown);
+    assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)), Step::Shown);
+    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF);
+    assert!(!r.g.busy());
+}
+
+/// Polls until the frame in flight and any staged commit are done:
+/// `Recovered` if any step said so, else the last step.
+fn drive(r: &mut Rig, mut step: Step) -> Step {
+    let mut recovered = step == Step::Recovered;
+    for _ in 0..200 {
+        if let Step::Wait(t) = step {
+            r.clock.set(t);
+        } else if !r.g.busy() && !r.g.commit_pending() {
+            return if recovered { Step::Recovered } else { step };
+        }
+        step = r.g.poll(&mut r.clock);
+        recovered |= step == Step::Recovered;
+    }
+    panic!("the frame never ended ({step:?})");
+}
+
+#[test]
+fn a_dropped_frame_ends_the_plane_paths_compose_and_commit() {
+    // R396, the siblings of R395's freeze: a frame the 2D renderer drops on
+    // a full FIFO lands nothing, so the plane path's compose (into a
+    // picture) and commit (2D's frame with the layer) waited for good and
+    // every frame after was refused as busy. Each ends at once now, told
+    // as `Recovered`: the compose's picture marked not ready, the commit's
+    // layer part going ahead without its 2D frame (an aside one off), and
+    // the next frames go on whole. The engine is held while each is queued
+    // (the model's `hold`), as on the X51v, so the job is seen waiting
+    // first.
+    let mut r = rig();
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 640), WHITE)),
+        Step::Shown
+    );
+    let c = r.g.client(4 << 20).unwrap();
+    let h = r.g.picture_rgb565(c).unwrap();
+    let at = r.g.picture_at(c, h).unwrap();
+    let pic = Picture {
+        at,
+        ..Picture::screen(0)
+    };
+    let shown = r.shown().at;
+    let drop_next = |r: &mut Rig| {
+        let regs = &mut r.g.two_d().parts().0.regs.two;
+        regs.hold = true;
+        // ~100 readings time a command out (1 ms each); 150 leave the FIFO
+        // room again by the frame's fence (the renderer's own test).
+        regs.full_reads = 150;
+    };
+    let release = |r: &mut Rig| r.g.two_d().parts().0.regs.two.run_held();
+
+    // The compose: dropped, it ends, the picture not ready.
+    drop_next(&mut r);
+    let step =
+        r.g.compose_into(c, &fill(Rect::new(0, 0, 480, 640), BLUE), h, &mut r.clock)
+            .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "compose: {step:?}");
+    assert!(r.g.busy());
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "compose");
+    assert!(!r.g.busy(), "the compose's job ended");
+    assert!(!r.g.picture_ready(c, h), "the picture isn't that frame");
+    assert_eq!(r.shown().at, shown, "nothing shown changed");
+    assert_eq!(r.on_screen(5, 300), WHITE & 0xFF_FFFF);
+    // Composed again, whole: ready, and holding it.
+    let step =
+        r.g.compose_into(c, &fill(Rect::new(0, 0, 480, 640), BLUE), h, &mut r.clock)
+            .unwrap();
+    assert_eq!(drive(&mut r, step), Step::Shown, "the compose again");
+    assert!(r.g.picture_ready(c, h));
+    assert_eq!(r.px(pic, 5, 300) & 0xFF_FFFF, BLUE & 0xFF_FFFF);
+
+    // The commit (a page on the layer, the chrome drawn by 2D): dropped,
+    // it ends; the layer goes on, the screen keeps its picture.
+    let st = LayerState {
+        src: Source::Picture(h),
+        win: Window {
+            x: 16,
+            y: 52,
+            w: 448,
+            h: 196,
+            row: 104,
+            col: 16,
+        },
+    };
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), GREY),
+            Some(st),
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "commit: {step:?}");
+    assert!(r.g.commit_pending());
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "commit");
+    assert!(!r.g.busy() && !r.g.commit_pending(), "the commit ended");
+    // E6: its layer is held for the next frame, never shown over the
+    // screen's previous one, at any refresh until that frame lands.
+    for _ in 0..3 {
+        let t = r.clock.now_us().wrapping_add(16_700);
+        r.clock.set(t);
+        assert_eq!(r.g.poll(&mut r.clock), Step::Idle, "nothing due");
+        assert_eq!(r.g.layer(), None, "the layer held");
+        assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF, "the screen as it was");
+    }
+    // The next frame (rp-today's whole redraw after `Recovered`, a plain
+    // frame) lands with the held layer, in one refresh.
+    let step =
+        r.g.frame(&fill(Rect::new(0, 0, 480, 32), GREY), &mut r.clock)
+            .unwrap();
+    assert_ne!(drive(&mut r, step), Step::Recovered, "the redraw");
+    assert_eq!(r.g.layer(), Some(st), "the layer with its frame");
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF);
+    assert!(!r.g.commit_pending());
+    // A commit made while one is held replaces it: the latest wins.
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), WHITE),
+            None,
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "dropped again");
+    assert_eq!(r.g.layer(), Some(st), "still the shown layer");
+    // The next commit goes on, and its frame shows.
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 32), GREY),
+            None,
+            false,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert_ne!(drive(&mut r, step), Step::Recovered, "the next commit");
+    assert_eq!(r.g.layer(), None);
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF);
+
+    // An aside commit (Reveal's start): dropped, nothing is held aside and
+    // the layer stays off; the next commit isn't refused.
+    let aside = LayerState {
+        src: Source::Aside,
+        ..st
+    };
+    drop_next(&mut r);
+    let step =
+        r.g.frame_commit(
+            c,
+            &fill(Rect::new(0, 0, 480, 640), BLUE),
+            Some(aside),
+            true,
+            &mut r.clock,
+        )
+        .unwrap();
+    assert!(matches!(step, Step::Wait(_)), "aside: {step:?}");
+    release(&mut r);
+    assert_eq!(drive(&mut r, step), Step::Recovered, "aside");
+    assert!(!r.g.aside_held(), "nothing held aside");
+    assert_eq!(r.g.layer(), None, "the layer off: nothing to show");
+    assert!(!r.g.busy() && !r.g.commit_pending());
+    assert_eq!(r.on_screen(5, 5), GREY & 0xFF_FFFF, "the screen as it was");
+    assert_eq!(
+        r.frame(&fill(Rect::new(0, 0, 480, 32), WHITE)),
+        Step::Shown,
+        "ordinary frames go on"
+    );
+    assert_eq!(r.on_screen(5, 5), WHITE & 0xFF_FFFF);
+}
+
+mod moving {
+    //! R414 build step 3: a moving list composed by the 3D core, on both
+    //! engines' models, held to the CPU renderer (the look's reference)
+    //! and to the 2D path's own screen.
+
+    use super::*;
+    use rp_draw::{Font, Glyph, NO_CLIP};
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    use std::vec::Vec;
+
+    static DOT: Glyph = Glyph {
+        w: 3,
+        h: 5,
+        left: 0,
+        top: 5,
+        advance: 4,
+        cover: &[
+            255, 128, 40, 200, 255, 90, 10, 60, 255, 180, 70, 30, 255, 255, 255,
+        ],
+    };
+    static FONT: Font = Font {
+        line: 10,
+        ascent: 8,
+        first: b'A',
+        glyphs: &[DOT, DOT, DOT],
+    };
+
+    /// The list's window: off the 4-pixel grid at the top, an odd height.
+    const WIN: Rect = Rect::new(0, 102, 480, 403);
+    /// What the 3D core composes of it.
+    const AREA: Rect = Rect::new(0, 104, 480, 400);
+
+    /// The backdrop picture: every channel moving (RGB565).
+    fn backdrop() -> Vec<u16> {
+        (0..480 * 640u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
+            .collect()
+    }
+
+    /// A list at `offset` (rows skipped outside the window, as apps do),
+    /// row `odd` recoloured: every tile kind (banded glass a fill a row,
+    /// opaque rows, a translucent gradient and text over glass: content,
+    /// gaps: bare), chrome above and below it.
+    fn list(offset: i32, odd: Option<i32>) -> Frame {
+        list_with(offset, odd, false, None)
+    }
+
+    /// [`list`], with chrome under the list in its area (`under`: drawn
+    /// before it), and with a letter strip over it (`strip`: the letter
+    /// in the focus colour), as Contacts' (R420): its app clip set back
+    /// after the list, 26 letters down the right.
+    fn list_with(offset: i32, odd: Option<i32>, under: bool, strip: Option<u16>) -> Frame {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 100),
+            color: WHITE,
+        });
+        if under {
+            f.push(Cmd::Fill {
+                r: Rect::new(400, 480, 40, 40),
+                color: BLUE,
+            });
+        }
+        f.push(Cmd::Moving { r: WIN, offset });
+        for k in 0..60 {
+            let y = 102 + 34 * k - offset;
+            if y + 30 <= 102 || y >= 505 {
+                continue;
+            }
+            let tint = if Some(k) == odd { 0x30 } else { 0 };
+            match k % 4 {
+                0 => {
+                    for j in 0..30 {
+                        let yy = y + j;
+                        if (102..505).contains(&yy) {
+                            f.push(Cmd::Fill {
+                                r: Rect::new(16, yy as u16, 448, 1),
+                                color: 0x7000_4080 | (j as u32 * 6 + tint) << 16,
+                            });
+                        }
+                    }
+                }
+                1 => f.push(Cmd::Fill {
+                    r: Rect::new(0, y.max(0) as u16, 480, 30),
+                    color: 0xFF20_6040 | tint,
+                }),
+                2 => f.push(Cmd::HGradient {
+                    r: Rect::new(8, y.max(0) as u16, 464, 30),
+                    left: 0x9030_10F0,
+                    right: 0x40F0_8010 | tint,
+                }),
+                _ => {
+                    f.push(Cmd::Fill {
+                        r: Rect::new(24, y.max(0) as u16, 432, 30),
+                        color: 0x50FF_FFFF,
+                    });
+                    if y > 0 {
+                        f.text(
+                            40 + tint as u16,
+                            (y + 20) as u16,
+                            &FONT,
+                            0xFF10_1010,
+                            b"ABCAB",
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(hl) = strip {
+            f.push(Cmd::Clip {
+                r: Rect::new(0, 36, 480, 564),
+            });
+            for k in 0..26u16 {
+                let c = [b"A", b"B", b"C"][usize::from(k % 3)];
+                let col = if k == hl { 0xFF20_90F0 } else { 0xB0E0_E0F0 };
+                f.text(447, 124 + 18 * k, &FONT, col, c);
+            }
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 560, 480, 80),
+            color: 0xFF80_4020,
+        });
+        f
+    }
+
+    /// The CPU reference's pixels of `f` over the backdrop (32 bits).
+    fn reference(f: &Frame, back: &[u16]) -> Vec<u32> {
+        let (mut px, mut plane) = (std::vec![0; 480 * 640], std::vec![0u8; 0]);
+        let layer = Layer::new(&mut px, 480, 640, 480).unwrap();
+        let mut cpu = CpuRenderer::new(layer, &mut plane, 0, PlaneFormat::Argb8888);
+        cpu.set_floor_picture(Some(back));
+        rp_draw::Renderer::draw(&mut cpu, f);
+        let _ = cpu;
+        px
+    }
+
+    /// A rig whose screens are dithered as on the device, the backdrop
+    /// picture in its pool, the 3D compose lent its RAM.
+    fn rig_moving(back: &[u16]) -> Rig {
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let at = r.g.pool.alloc(480 * 640 * 2, 128).unwrap() as usize;
+        {
+            let mut m = r.mem.borrow_mut();
+            for (i, p) in back.iter().enumerate() {
+                m[at + 2 * i..at + 2 * i + 2].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+        r.g.two_d().set_floor_picture(Some(at));
+        let words =
+            std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+        assert!(r.g.lend_rows(words));
+        r
+    }
+
+    impl Rig {
+        fn frame_moving(&mut self, f: &mut Frame) -> Step {
+            let mut step = self.g.frame_moving(f, &mut self.clock).unwrap();
+            for _ in 0..10_000 {
+                match step {
+                    Step::Wait(t) => {
+                        self.clock.set(t);
+                        step = self.g.poll(&mut self.clock);
+                    }
+                    s => return s,
+                }
+            }
+            panic!("never finished");
+        }
+
+        /// The scene rendered whole again into a 32-bit picture: the 3D
+        /// path's own pixels before the dither.
+        fn scene_32(&mut self) -> Vec<u32> {
+            let at = self.g.pool.alloc(480 * 400 * 4, 128).unwrap();
+            let pic = Picture::packed(at, 480, 400, rp_mbx3d_render::PixelFormat::Argb8888);
+            let s = self
+                .g
+                .three_d
+                .as_deref_mut()
+                .unwrap()
+                .scene
+                .as_mut()
+                .unwrap();
+            s.r.invalidate_all();
+            let (e, mem) = self.g.two_d.parts();
+            let t = r3d::Target {
+                picture: pic,
+                x: 0,
+                y: 0,
+            };
+            let due =
+                s.r.render(&mut e.regs, mem, &mut self.clock, t)
+                    .unwrap()
+                    .unwrap();
+            self.clock.set(due);
+            loop {
+                match s.r.poll(&mut e.regs, mem, &mut self.clock) {
+                    Poll::Done(_) => break,
+                    Poll::Wait(t) => self.clock.set(t),
+                    p => panic!("{p:?}"),
+                }
+            }
+            let px = (0..480 * 400)
+                .map(|i| self.px(pic, i % 480, i / 480))
+                .collect();
+            assert!(self.g.pool.free(at, 480 * 400 * 4));
+            px
+        }
+    }
+
+    fn near(a: u32, b: u32, tol: u32) -> bool {
+        [0, 8, 16]
+            .iter()
+            .all(|&s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= tol)
+    }
+
+    /// Within a step of RGB565 in each channel (widened pixels).
+    fn near565(a: u32, b: u32) -> bool {
+        [(16, 3), (8, 2), (0, 3)]
+            .iter()
+            .all(|&(s, k)| ((a >> s & 0xFF) >> k).abs_diff((b >> s & 0xFF) >> k) <= 1)
+    }
+
+    #[test]
+    fn the_cores_dither_is_the_2d_frames() {
+        for (y, row) in rp_mbx_render::DITHER_3D.iter().enumerate() {
+            assert_eq!(row[..], rp_mbx3d_render::model::DITHER[4 * y..4 * y + 4]);
+        }
+    }
+
+    #[test]
+    fn the_area_is_the_windows_whole_tiles_on_the_dither_grid() {
+        assert_eq!(compose::area_of(WIN), Some(AREA));
+        assert_eq!(
+            compose::area_of(Rect::new(3, 0, 480, 640)),
+            Some(Rect::new(4, 0, 472, 512))
+        );
+        assert_eq!(compose::area_of(Rect::new(0, 0, 480, 15)), None);
+        assert_eq!(compose::area_of(Rect::new(0, 2, 7, 100)), None);
+        assert_eq!(compose::eligible(&list(0, None)).map(|e| e.2), Ok(AREA));
+        // Chrome under the list in its area: the 2D path.
+        assert_eq!(
+            compose::eligible(&list_with(0, None, true, None)),
+            Err(compose::Why::Covered)
+        );
+        // Text over it (after it: Contacts' letter strip, R420): its
+        // overlay, composed; a fill over it (a fill sets its pixels over
+        // the floor, which no layer over the rows can): the 2D path.
+        assert_eq!(
+            compose::eligible(&list_with(0, None, false, Some(3))).map(|e| e.2),
+            Ok(AREA)
+        );
+        let mut f = list_with(0, None, false, Some(3));
+        f.push(Cmd::Fill {
+            r: Rect::new(400, 480, 40, 40),
+            color: BLUE,
+        });
+        assert_eq!(compose::eligible(&f), Err(compose::Why::Covered));
+        let mut f = list(0, None);
+        f.set_floor_picture(false);
+        assert_eq!(compose::eligible(&f), Err(compose::Why::Floor));
+        assert_eq!(
+            compose::eligible(&fill(AREA, BLUE)),
+            Err(compose::Why::NoList)
+        );
+    }
+
+    /// The compose is a speed-up: with its scene open (an app's list just
+    /// composed), a client's own scene (the carousel's, SPB-3e) and a
+    /// face's halving take the 3D core from it, its area drawn by 2D next.
+    #[test]
+    fn a_clients_scene_and_a_halving_take_the_3d_core_from_the_compose() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list(0, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        assert!(r.g.open().is_some(), "the compose holds its scene");
+        let c = r.g.client(2 << 20).unwrap();
+        let full = r.g.picture_texture(c, 6, 1, 576).unwrap();
+        let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+        assert_eq!(
+            r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock),
+            Ok(())
+        );
+        let mut f = list(13, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert!(r.g.open().is_some(), "composed again");
+        r.g.open_scene(c, 0, 36, 480, 560).unwrap();
+        assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
+        // The compose stays off while the client's scene is open.
+        let mut f = list(26, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.open().map(|s| s.owner), Some(c.0));
+        r.g.close_scene(c).unwrap();
+    }
+
+    #[test]
+    fn a_moving_list_composed_by_the_3d_core_is_the_references_and_the_2d_paths() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let frames = [
+            (0, None),
+            (13, None),
+            (13, Some(5)),
+            (61, Some(5)),
+            (-9, None),
+        ];
+        for (n, (offset, odd)) in frames.into_iter().enumerate() {
+            let rows0 = r.g.compose_stats().unwrap().rows;
+            let mut f = list(offset, odd);
+            let want = reference(&f, &back);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            let drawn = st.rows - rows0;
+            std::println!("frame {n}: {drawn} rows drawn, {st:?}");
+            match n {
+                // Everything first; in place, one row recoloured: its rows.
+                0 => assert_eq!(drawn, 400),
+                2 => assert_eq!(drawn, 30),
+                _ => assert!(drawn < 400),
+            }
+            // At 32 bits the 3D path is the reference within 2.
+            let got = r.scene_32();
+            for y in 0..400u32 {
+                for x in 0..480u32 {
+                    let g = got[(y * 480 + x) as usize];
+                    let w = want[((y + 104) * 480 + x) as usize];
+                    assert!(
+                        near(g, w, 2),
+                        "frame {n} ({x}, {}): {g:08x} vs {w:08x}",
+                        y + 104
+                    );
+                }
+            }
+            // On screen (RGB565, both dithered by the one matrix): the 2D
+            // path's frame within a step, and the same pixels outside.
+            two.frame(&list(offset, odd));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
+        let st = r.g.compose_stats().unwrap();
+        assert!(st.tiles.iter().all(|&t| t > 0), "every kind drawn: {st:?}");
+    }
+
+    /// Notes' home as the owner's run of 2026-12-03 drew it: two columns of
+    /// opaque sheets (each a paper fill and a line of text), whole sheets
+    /// only while the list is still and any part while the pen holds it
+    /// (R469's `List::shows`).
+    fn sheets(offset: i32, held: bool) -> Frame {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 100),
+            color: WHITE,
+        });
+        f.push(Cmd::Moving { r: WIN, offset });
+        let (top, bottom) = (i32::from(WIN.y), i32::from(WIN.bottom()));
+        let mut col = [0i32, 0];
+        for k in 0..24 {
+            let c = usize::from(col[1] < col[0]);
+            let h = 64 + 22 * (k % 3);
+            let y = top + col[c] - offset;
+            col[c] += h + 8;
+            let shown = if held {
+                y + h > top && y < bottom
+            } else {
+                y >= top && y + h <= bottom
+            };
+            if !shown || y < 0 {
+                continue;
+            }
+            let x = 16 + 228 * c as u16;
+            f.push(Cmd::Fill {
+                r: Rect::new(x, y as u16, 220, h as u16),
+                color: 0xFFF0_E8C0 - (k as u32) * 0x0004_0300,
+            });
+            f.text(x + 12, (y + 26) as u16, &FONT, 0xFF10_1010, b"ABCAB");
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 560, 480, 80),
+            color: 0xFF80_4020,
+        });
+        f
+    }
+
+    #[test]
+    fn notes_sheets_dragged_from_still_are_the_2d_paths_every_frame() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        // Still at the top, the pen down and dragged up 7 px a refresh,
+        // then down again, lifted and still.
+        let mut frames = std::vec![(0, false)];
+        frames.extend((1..=20).map(|k| (7 * k, true)));
+        frames.extend((0..=20).rev().map(|k| (5 * k + 3, true)));
+        frames.push((3, false));
+        let mut bad = std::vec::Vec::new();
+        for (n, &(offset, held)) in frames.iter().enumerate() {
+            let mut f = sheets(offset, held);
+            r.frame_moving(&mut f);
+            two.frame(&sheets(offset, held));
+            let mut wrong = 0;
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    if !(if inside { near565(a, b) } else { a == b }) {
+                        wrong += 1;
+                    }
+                }
+            }
+            if wrong > 0 {
+                bad.push((n, offset, held, wrong));
+            }
+        }
+        let st = r.g.compose_stats().unwrap();
+        assert!(st.frames > 0, "{st:?}");
+        assert!(
+            bad.is_empty(),
+            "frames unlike the 2D path's (n, offset, held, pixels): {bad:?}; {st:?}"
+        );
+    }
+
+    #[test]
+    fn the_device_check_finds_a_composed_frame_right_and_names_a_tile_gone() {
+        // R471: what the X51v reads back after a composed frame. Right,
+        // every band of tiles matches the CPU's reference; a sheet wiped
+        // back to the backdrop on screen (the owner's "notes disappear")
+        // is named, with its tile's kind.
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = sheets(30, true);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+        let mut tiles = 0;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            assert_eq!(c.area, AREA);
+            assert_eq!(c.wrong, 0, "{c:?}");
+            tiles += c.tiles;
+        }
+        assert!(
+            tiles >= AREA.w / 8 * (AREA.h / 16),
+            "every tile read: {tiles}"
+        );
+        // A sheet's tile (left column, the first sheet's rows) wiped to the
+        // backdrop on screen.
+        let front = r.g.two_d().front();
+        let (x0, y0) = (24usize, 104usize + 16 * 3);
+        {
+            let mut m = r.mem.borrow_mut();
+            for y in y0..y0 + 16 {
+                for x in x0..x0 + 8 {
+                    let i = y * 480 + x;
+                    m[front + 2 * i..front + 2 * i + 2].copy_from_slice(&back[i].to_le_bytes());
+                }
+            }
+        }
+        let mut found = None;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            if c.wrong > 0 {
+                found = Some(c);
+            }
+        }
+        let c = found.expect("the wiped tile found");
+        assert_eq!(c.wrong, 1, "{c:?}");
+        let t = c.named[0];
+        assert_eq!(
+            (
+                usize::from(t.tx) * 8 + usize::from(AREA.x),
+                usize::from(t.ty) * 16 + usize::from(AREA.y)
+            ),
+            (x0, y0)
+        );
+        assert_eq!(t.kind, 2, "an opaque sheet's tile");
+        // Nothing composed (a 2D frame): no check.
+        let mut g = list_with(0, None, true, None);
+        r.frame_moving(&mut g);
+        assert!(r.g.check_compose(&g).is_none());
+    }
+
+    /// An Aero panel's art (radius 12, its corners cut as the shell's
+    /// are), made once.
+    fn aero() -> &'static rp_draw::PanelArt {
+        use std::boxed::Box;
+        let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
+            let mut px = std::vec![0u32; 144];
+            for j in 0..12i32 {
+                for i in 0..12i32 {
+                    let (x, y) = (if fx { 11 - i } else { i }, if fy { 11 - j } else { j });
+                    // The shell's Aero corners' shape (`panel_art.rs`): each
+                    // row's first pixels clear, a soft pixel, then glass.
+                    let lead = [6, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0][y as usize];
+                    let cov = if x < lead {
+                        0.0
+                    } else if x == lead {
+                        0.4
+                    } else {
+                        1.0
+                    };
+                    px[(j * 12 + i) as usize] = ((96.0 * cov) as u32) << 24 | 0x0040_5060;
+                }
+            }
+            Box::leak(Box::new(rp_draw::Image {
+                w: 12,
+                h: 12,
+                px: Box::leak(px.into_boxed_slice()),
+            }))
+        };
+        Box::leak(Box::new(rp_draw::PanelArt {
+            radius: 12,
+            rows: Box::leak(Box::new([0x6040_5060; 64])),
+            top: [0x90FF_FFFF, 0x6040_5060],
+            bottom: [0x6040_5060, 0x9000_0000],
+            side: 0x6040_5060,
+            corners: [
+                corner(false, false),
+                corner(true, false),
+                corner(false, true),
+                corner(true, true),
+            ],
+            frost: true,
+        }))
+    }
+
+    /// A list of Aero glass panels `h` tall every `pitch` rows, words on
+    /// every other one; the panels' rectangles with it.
+    fn glass_list(offset: i32, h: i32, pitch: i32) -> (Frame, Vec<Rect>) {
+        let art = aero();
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Moving { r: WIN, offset });
+        let mut panels = Vec::new();
+        for k in 0..40 {
+            let y = 102 + pitch * k - offset;
+            if y + h <= 102 || !(0..505).contains(&y) {
+                continue;
+            }
+            let r = Rect::new(16, y as u16, 448, h as u16);
+            f.push(Cmd::Panel { r, art, cut: 0 });
+            panels.push(r);
+            if k % 2 == 0 {
+                f.text(40, (y + 20) as u16, &FONT, 0xFF10_1010, b"ABCAB");
+            }
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        (f, panels)
+    }
+
+    /// [`rig_moving`], the backdrop's copy lit by the glass streaks under
+    /// it (`lit`), read by Aero glass: the frost whole.
+    fn rig_glass(back: &[u16], lit: bool) -> Rig {
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let at = r.g.pool.alloc(480 * 640 * 4, 128).unwrap() as usize;
+        {
+            let mut m = r.mem.borrow_mut();
+            for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
+                let mut l = *row;
+                rp_draw::frost::light(y, &mut l, rp_draw::frost::Streaks::DARK);
+                for (k, row) in [row, &l].into_iter().enumerate() {
+                    for (x, p) in row.iter().enumerate() {
+                        let i = at + k * 480 * 640 * 2 + 2 * (y * 480 + x);
+                        m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+                    }
+                }
+            }
+        }
+        for y in 0..640 {
+            r.g.two_d().frost_row(y, &[0x07E0; 480]);
+        }
+        r.g.two_d().set_floor_picture(Some(at));
+        r.g.two_d().set_floor_frost(lit);
+        let words =
+            std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+        assert!(r.g.lend_rows(words));
+        r
+    }
+
+    #[test]
+    fn a_moving_lists_aero_glass_has_the_streaks_as_the_2d_paths() {
+        // R536 (the owner, 2026-12-05: "the glass planes should be
+        // universal ... universal means universal"; `emu-apps` 2026-12-05:
+        // Calendar's list of calendars composed with no streaks in its two
+        // panels, 40,785 pixels off the 2D path's). A dim backdrop, so
+        // the streaks' light is far from it.
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        let mut two = rig_glass(&back, true);
+        let mut plain = rig_glass(&back, false);
+        for (n, offset) in [0, 13, 61, -9, 300].into_iter().enumerate() {
+            let (mut f, panels) = glass_list(offset, 58, 66);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            two.frame(&glass_list(offset, 58, 66).0);
+            plain.frame(&glass_list(offset, 58, 66).0);
+            let (mut off, mut streaks) = (0, 0);
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    if !inside {
+                        assert_eq!(a, b, "frame {n} ({x}, {y})");
+                        continue;
+                    }
+                    streaks += u32::from(!near(b, plain.on_screen(x, y), 24));
+                    if near565(a, b) {
+                        continue;
+                    }
+                    // Off only where a corner's curve is cut by a line: in
+                    // a panel's corner square, at its soft edge.
+                    let (px, py) = (x as u16, y as u16);
+                    let corner = panels.iter().any(|p| {
+                        p.contains_point(px, py)
+                            && (px < p.x + 12 || px >= p.right() - 12)
+                            && (py < p.y + 12 || py >= p.bottom() - 12)
+                    });
+                    assert!(corner, "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}");
+                    off += 1;
+                }
+            }
+            // The 2D path's glass has the streaks (the test sees them),
+            // and the composed one is its pixels but a few a corner.
+            assert!(streaks > 20_000, "frame {n}: no streaks to see ({streaks})");
+            assert!(
+                off <= 2 * 4 * panels.len(),
+                "frame {n}: {off} pixels off at {} panels' corners",
+                panels.len()
+            );
+            std::println!("frame {n}: {off} corner pixels off, {streaks} lit");
+            // The device's check reads the lit backdrop under the glass.
+            for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                let c = r.g.check_compose(&f).expect("checked");
+                assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
+            }
+        }
+        // More panels than the lit pieces' slots hold: the 2D path, the
+        // streaks in it.
+        let (mut f, panels) = glass_list(0, 28, 30);
+        assert!(3 * panels.len() > compose::LITS);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        let st = r.g.compose_stats().unwrap();
+        assert_eq!((st.skipped, st.why), (1, Some(compose::Why::Glass)));
+        two.frame(&glass_list(0, 28, 30).0);
+        for y in 0..640 {
+            for x in 0..480 {
+                assert_eq!(r.on_screen(x, y), two.on_screen(x, y), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_see_through_fill_on_a_lists_aero_glass_has_the_streaks_under_it() {
+        // R538 (`emu-apps`, 2026-12-05: the pages' Applications, letter
+        // tiles on its glass see-through in the light look). A see-through
+        // fill starts from the backdrop (ADR-0023 rule 3): the 2D path
+        // took the plain one, the compose had the lit piece under it:
+        // 4,600-5,753 pixels of 307,200 past a step where the streaks
+        // fall. Wholly on the glass both read the lit copy now
+        // (`rp_draw::on_glass`); across the glass's side, or a panel that
+        // isn't Aero on it, the list is the 2D path's, its very pixels.
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let art = aero();
+        let plain: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                frost: false,
+                ..*art
+            }));
+        let list = |over: &dyn Fn(&mut Frame, Rect)| {
+            let mut g = Frame::new();
+            g.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+            g.set_floor_picture(true);
+            g.damage(Rect::new(0, 0, 480, 640));
+            g.push(Cmd::Moving { r: WIN, offset: 0 });
+            for p in glass_list(0, 108, 144).1 {
+                g.push(Cmd::Panel { r: p, art, cut: 0 });
+                for k in 0..4u16 {
+                    over(&mut g, Rect::new(p.x + 36 + k * 112, p.y + 18, 40, 40));
+                }
+            }
+            g.push(Cmd::Clip { r: NO_CLIP });
+            g
+        };
+        type Over<'a> = &'a dyn Fn(&mut Frame, Rect);
+        let fill = |color: u32| move |g: &mut Frame, r: Rect| g.push(Cmd::Fill { r, color });
+        // 40 to the left: the first of a panel's four is across its side.
+        let across = |g: &mut Frame, r: Rect| {
+            g.push(Cmd::Fill {
+                r: Rect::new(r.x - 40, r.y, r.w, r.h),
+                color: 0x3050_5866,
+            });
+        };
+        let cases: [(Over, bool); 8] = [
+            (&fill(0xFF50_5866), true),
+            (&fill(0x3050_5866), true),
+            (&fill(0xC050_5866), true),
+            (&fill(0x18FF_FFFF), true),
+            (&across, false),
+            (
+                &|g, r| {
+                    g.push(Cmd::HGradient {
+                        r,
+                        left: 0x2050_5866,
+                        right: 0x8050_5866,
+                    });
+                },
+                true,
+            ),
+            (
+                &|g, r| {
+                    g.push(Cmd::HGradient {
+                        r,
+                        left: 0xFF50_5866,
+                        right: 0x8050_5866,
+                    });
+                },
+                true,
+            ),
+            (
+                &|g, r| {
+                    g.push(Cmd::Panel {
+                        r,
+                        art: plain,
+                        cut: 0,
+                    })
+                },
+                false,
+            ),
+        ];
+        for (n, (over, composed)) in cases.into_iter().enumerate() {
+            let mut r = rig_glass(&back, true);
+            let mut two = rig_glass(&back, true);
+            let mut f = list(over);
+            let mut out = [compose::Piece::default(); compose::LITS];
+            assert_eq!(
+                compose::lit_pieces(&f, AREA, &mut out).is_ok(),
+                composed,
+                "case {n}"
+            );
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "case {n}");
+            let st = r.g.compose_stats().unwrap();
+            let why = (!composed).then_some(compose::Why::Glass);
+            assert_eq!((st.frames, st.why), (u32::from(composed), why), "case {n}");
+            two.frame(&list(over));
+            // The device's check reads the lit copy under them too.
+            for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                if composed {
+                    let c = r.g.check_compose(&f).expect("checked");
+                    assert_eq!(c.wrong, 0, "case {n}: {c:?}");
+                }
+            }
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    // (Composed: a step under the glass, the corners' cuts.)
+                    let corner = !(28..452).contains(&x) && composed;
+                    assert!(
+                        a == b || composed && (near565(a, b) || corner),
+                        "case {n} ({x}, {y}): {a:06x} vs {b:06x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lit_piece_is_its_panels_shape_cut_to_the_area() {
+        let art = aero();
+        let mut f = Frame::new();
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 300, 448, 58),
+            art,
+            cut: 0,
+        });
+        f.push(Cmd::Moving { r: WIN, offset: 0 });
+        // Above the area's first row by 20, and one whole.
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 84, 448, 58),
+            art,
+            cut: 0,
+        });
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 200, 448, 58),
+            art,
+            cut: 0,
+        });
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 400, 448, 58),
+            art,
+            cut: 0,
+        });
+        let mut out = [compose::Piece::default(); compose::LITS];
+        // Only the list's panels: the cut one's body and bottom, the whole
+        // one's three.
+        assert_eq!(compose::lit_pieces(&f, AREA, &mut out), Ok(5));
+        let lit = |x, y| out[..5].iter().filter(|p| p.covers(x, y)).count();
+        assert_eq!(compose::cut(12), 6);
+        // The body: the panel's whole width, no pixel twice.
+        assert_eq!(
+            (lit(16, 104), lit(463, 104), lit(15, 104), lit(464, 104)),
+            (1, 1, 0, 0)
+        );
+        assert_eq!((lit(16, 103), lit(240, 142)), (0, 0));
+        // A corner: row 0 from the 6th pixel, a pixel more a row.
+        assert_eq!(
+            (lit(20, 200), lit(21, 200), lit(458, 200), lit(459, 200)),
+            (0, 1, 1, 0)
+        );
+        assert_eq!((lit(16, 204), lit(16, 205), lit(16, 206)), (0, 1, 1));
+        assert_eq!(
+            (lit(21, 257), lit(20, 257), lit(16, 252), lit(240, 258)),
+            (1, 0, 1, 0)
+        );
+        // Against the 2D path's rule (each corner row lit from its first
+        // pixel that isn't clear): within two pixels a row.
+        for (j, row) in art.corners[0].px.as_chunks::<12>().0.iter().enumerate() {
+            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(12) as i32;
+            let ours = (0..12)
+                .position(|i| lit(16 + i, 200 + j as i32) == 1)
+                .unwrap_or(12) as i32;
+            assert!((lead - ours).abs() <= 2, "row {j}: {lead} vs {ours}");
+        }
+        // A panel across the area's side: not composed.
+        let mut g = Frame::new();
+        g.push(Cmd::Moving { r: WIN, offset: 0 });
+        g.push(Cmd::Panel {
+            r: Rect::new(16, 200, 448, 58),
+            art,
+            cut: 0,
+        });
+        let narrow = Rect::new(24, 104, 440, 400);
+        assert_eq!(
+            compose::lit_pieces(&g, narrow, &mut out),
+            Err(compose::Why::Glass)
+        );
+    }
+
+    /// The device's check reads an overlay's tiles right (run today-0016:
+    /// its reference had left the overlay out, and named Contacts' strip
+    /// letters as wrong tiles, the screen right). The strip here bold (each
+    /// letter six times a pixel apart) so its tiles are well past the
+    /// check's quarter-tile mark.
+    #[test]
+    fn the_device_check_lays_the_overlay_on_its_reference() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut f = list_with(13, None, false, Some(3));
+        for k in 0..20u16 {
+            for dx in 0..6 {
+                f.text(446 + dx, 130 + 18 * k, &FONT, 0xFFF0_F0F0, b"B");
+            }
+        }
+        assert!(!f.overflowed());
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 1);
+        let bands = AREA.h / 16 / compose::CHECK_TILE_ROWS + 1;
+        for _ in 0..bands {
+            let c = r.g.check_compose(&f).expect("checked");
+            assert_eq!(c.wrong, 0, "{c:?}");
+        }
+    }
+
+    /// R420: a list with Contacts' letter strip over it composed by the 3D
+    /// core, the strip its overlay: held to the reference and the 2D path
+    /// as the list moves, its highlight moves, and the strip goes.
+    #[test]
+    fn a_list_with_a_strip_over_it_is_composed_with_the_strip_as_its_overlay() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let frames = [
+            (0, Some(0)),
+            (13, Some(0)),
+            (13, Some(7)),
+            (61, Some(7)),
+            (-9, None),
+            (20, Some(25)),
+        ];
+        for (n, (offset, hl)) in frames.into_iter().enumerate() {
+            let mut f = list_with(offset, None, false, hl);
+            let want = reference(&f, &back);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            let got = r.scene_32();
+            // At 32 bits: the reference within 2, as the rows' own guard,
+            // but where the overlay's text blends over the rows: two of the
+            // core's blends stacked (each rounding once), within 4.
+            let mut over2 = 0;
+            for y in 0..400u32 {
+                for x in 0..480u32 {
+                    let g = got[(y * 480 + x) as usize];
+                    let w = want[((y + 104) * 480 + x) as usize];
+                    assert!(
+                        near(g, w, 4),
+                        "frame {n} ({x}, {}): {g:08x} vs {w:08x}",
+                        y + 104
+                    );
+                    if !near(g, w, 2) {
+                        assert!(x >= 440, "frame {n} ({x}, {}): off the strip", y + 104);
+                        over2 += 1;
+                    }
+                }
+            }
+            assert!(over2 < 40, "frame {n}: {over2} pixels past 2");
+            two.frame(&list_with(offset, None, false, hl));
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    assert!(
+                        if inside { near565(a, b) } else { a == b },
+                        "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}"
+                    );
+                }
+            }
+        }
+        // The overlay's texture given back with the list's others.
+        let c = r.g.three_d.as_deref().unwrap().compose.client.unwrap();
+        assert!(r.g.used(c) >= 5 << 19);
+        let mut f = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.used(c), 0);
+    }
+
+    #[test]
+    fn without_its_state_or_with_chrome_over_it_the_list_goes_by_the_2d_path() {
+        let back = backdrop();
+        // No RAM lent: 2D.
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let mut f = list(7, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        assert_eq!(r.g.compose_stats().unwrap().frames, 0);
+        // Composed, then chrome under it: the scene closes, 2D draws it.
+        let mut r = rig_moving(&back);
+        let mut f = list(7, None);
+        r.frame_moving(&mut f);
+        assert!(r.g.open().is_some());
+        let mut f = list_with(7, None, true, None);
+        r.frame_moving(&mut f);
+        assert!(r.g.open().is_none());
+        assert_eq!(
+            r.g.compose_stats().unwrap().why,
+            Some(compose::Why::Covered)
+        );
+        // No list: the ring and backdrop given back.
+        let c = r.g.three_d.as_deref().unwrap().compose.client.unwrap();
+        assert!(r.g.used(c) >= 3 << 19);
+        let mut f = fill(Rect::new(0, 0, 480, 640), GREY);
+        r.frame_moving(&mut f);
+        assert_eq!(r.g.used(c), 0);
+    }
+}
+
+impl Rig {
+    /// What the glass shows at (`x`, `y`): the planes mixed as scan-out
+    /// mixes them (`rp_drv_mbx_display::layers::shown_at`), 0xRRGGBB.
+    fn glass(&mut self, x: u16, y: u16) -> u32 {
+        let mem = self.mem.clone();
+        let vram = mem.borrow().len();
+        let load = move |at: usize| {
+            let m = mem.borrow();
+            m.get(at..at + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
+        let regs = &mut self.g.two_d().parts().0.regs;
+        rp_drv_mbx_display::layers::shown_at(regs, load, vram, x, y).expect("the glass read")
+    }
+
+    /// The glass at (`x`, `y`) by the display's whole mixing model
+    /// (`rp_drv_mbx_display::scanout`: any plane order, the background
+    /// colour under them), 0xRRGGBB. [`Self::glass`] reads a video plane
+    /// only over the graphics plane.
+    fn mixed(&mut self, x: usize, y: usize) -> u32 {
+        let mut out = std::vec![0u8; 480 * 640 * 3];
+        let mem = self.mem.clone();
+        let regs = std::cell::RefCell::new(&mut self.g.two_d().parts().0.regs);
+        rp_drv_mbx_display::scanout::compose(
+            // (The rig never starts the panel's sync, which the model
+            // takes for a dark screen.)
+            |o| {
+                let v = regs.borrow_mut().read32(o);
+                if o == rp_drv_mbx_display::reg::DSCTRL {
+                    v | 1 << 31
+                } else {
+                    v
+                }
+            },
+            &mem.borrow(),
+            &mut out,
+        );
+        let p = &out[(y * 480 + x) * 3..][..3];
+        u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])
+    }
+
+    /// The video plane's stream bit and global alpha.
+    fn video(&mut self) -> (bool, u32) {
+        let regs = &mut self.g.two_d().parts().0.regs;
+        let v = regs.read32(rp_drv_mbx_display::layers::reg::VSCADR);
+        let a = regs.read32(rp_drv_mbx_display::layers::reg::VBBASE) >> 24;
+        (v >> 31 != 0, a)
+    }
+}
+
+#[test]
+fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
+    // R442 L4 (the owner's yes, 2026-12-01): the old look's picture on the
+    // video plane over the new one's, its alpha stepped down once a
+    // refresh in the blanking over 250 ms, then the plane off. Nothing on
+    // the glass changes at the start, and nothing is drawn for the fade.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
+    let old = r.shown().at;
+    r.g.fade_begin().unwrap();
+    assert!(r.g.fading());
+    assert_eq!(r.video(), (true, 255));
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "nothing changed yet");
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Fading));
+    // The new look's frame, whole: flipped under the old picture (never
+    // copied into it), the glass still the old look.
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    assert_ne!(r.shown().at, old, "flipped");
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF);
+    // The fade: every write in the blanking, the alpha only falling, the
+    // glass between the two looks, about 15 refreshes.
+    let t0 = r.clock.0.get();
+    let (mut writes, mut last) = (0, 255);
+    while let Some(t) = r.g.fade_poll(&mut r.clock) {
+        let (on, a) = r.video();
+        if on && a != last {
+            let line = r.g.scan_line();
+            assert!(
+                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                "alpha {a} written at line {line}"
+            );
+            assert!(a < last, "{a} after {last}");
+            // Blue's red 0 over white's 255: the glass's red is 255 - a.
+            let red = r.glass(10, 10) >> 16;
+            assert!(red.abs_diff(255 - a) <= 1, "red {red} at alpha {a}");
+            last = a;
+            writes += 1;
+        }
+        assert!(
+            t.wrapping_sub(r.clock.0.get()) as i32 >= 0,
+            "a wait into the past"
+        );
+        r.clock.set(t);
+        assert!(writes < 40, "the fade never ended");
+    }
+    let took = r.clock.0.get() - t0;
+    assert!(
+        (FADE_US..=FADE_US + 17_000).contains(&took),
+        "{took} us: the fade's 250 ms, ended at the blanking after it"
+    );
+    assert!(
+        (13..=16).contains(&writes),
+        "{writes} alphas: one a refresh"
+    );
+    assert!(!r.g.fading());
+    assert!(!r.video().0, "the plane off at the end");
+    assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
+}
+
+#[test]
+fn a_frame_during_the_fade_ends_it_before_drawing_into_the_old_picture() {
+    // A tap mid-fade answers at once: the next frame would draw into the
+    // old picture (the renderer's back one now), so the plane goes off
+    // first and the glass shows only the new frames.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    r.g.fade_begin().unwrap();
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    for _ in 0..3 {
+        let t = r.g.fade_poll(&mut r.clock).unwrap();
+        r.clock.set(t);
+    }
+    assert!(r.g.fading());
+    let tap = Rect::new(0, 0, 480, 32);
+    let _ = r.frame(&fill(tap, GREY));
+    assert!(!r.g.fading());
+    assert!(!r.video().0);
+    assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
+    assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
+    assert_eq!(r.g.fade_poll(&mut r.clock), None);
+}
+
+/// A whole-screen frame of one colour with a layers step.
+fn layered(c: u32, op: rp_draw::LayerOp) -> Frame {
+    let mut f = fill(Rect::new(0, 0, 480, 640), c);
+    f.push(Cmd::Layers { op });
+    f
+}
+
+#[test]
+fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
+    // R521 (the owner's pick "4", 2026-12-05): the leaving screen on the
+    // video plane, the arriving one on the graphics plane over it; their
+    // alphas written once a refresh in the blanking, between the frames;
+    // the landing back to one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "captured, not shown");
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+    assert_eq!(r.frame(&depth), Step::Shown);
+    assert!(r.video().0, "the leaving screen is on the video plane");
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Busy));
+    let galpha = |r: &mut Rig| {
+        r.g.two_d()
+            .parts()
+            .0
+            .regs
+            .read32(rp_drv_mbx_display::reg::GBBASE)
+            >> 24
+    };
+    let (mut last, mut writes) = (galpha(&mut r), 0);
+    for _ in 0..40 {
+        NOW.with(|n| n.set(n.get().wrapping_add(16)));
+        let t = r.g.depth_poll(&mut r.clock).expect("an opening is shown");
+        let a = galpha(&mut r);
+        if a != last {
+            let line = r.g.scan_line();
+            assert!(
+                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                "alpha {a} written at line {line}"
+            );
+            assert!(a > last, "{a} after {last}");
+            // Blue's red 0 under white's 255: the glass's red follows the
+            // arriving screen's alpha (through the panel's gamma table).
+            let red = r.mixed(240, 320) >> 16;
+            assert!(red.abs_diff(a) <= 2 + a / 24, "red {red} at alpha {a}");
+            (last, writes) = (a, writes + 1);
+        }
+        assert!(t.wrapping_sub(r.clock.0.get()) as i32 >= 0);
+        r.clock.set(t);
+    }
+    assert!(writes >= 8, "{writes} alphas in the motion");
+    assert_eq!(last, 255, "the arriving screen ends opaque");
+    // The landing: one plane again, the app whole.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    assert!(!r.video().0);
+    assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    assert!(r.g.fade_begin().is_ok(), "the video plane is free again");
+}
+
+#[test]
+fn an_opening_in_depth_gives_way_where_the_video_plane_is_taken() {
+    // A scene's frames copy into the shown screen (and the page layer
+    // owns the video plane): there the opening shows the arriving screen
+    // at once, on the one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    let (_c, _tex) = scene(&mut r);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let _ = r.frame(&layered(WHITE, LayerOp::Depth { p: 0, back: false }));
+    assert_eq!(
+        r.g.depth_poll(&mut r.clock),
+        None,
+        "no opening on the planes"
+    );
+    assert!(!r.video().0);
+    let _ = r.frame(&layered(WHITE, LayerOp::Land));
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
+}
+
+#[test]
+fn a_fade_starts_only_from_a_plain_2d_screen() {
+    // The video plane is the page layer's, and a scene's frames copy into
+    // the shown screen: there (and with a frame in flight) the look
+    // changes at once, as before.
+    let mut r = rig();
+    r.clock.set(at_line(&r, 100));
+    let _ =
+        r.g.frame(&fill(Rect::new(0, 0, 480, 640), WHITE), &mut r.clock)
+            .unwrap();
+    assert!(r.g.busy());
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Busy));
+    while let Step::Wait(t) = r.g.poll(&mut r.clock) {
+        r.clock.set(t);
+    }
+    let (_c, _tex) = scene(&mut r);
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Scene));
+    assert!(!r.video().0);
+}
+
+#[test]
+fn the_fades_alpha_eases_from_opaque_to_clear() {
+    assert_eq!(alpha_at(0), 255);
+    assert_eq!(alpha_at(FADE_US), 0);
+    assert_eq!(alpha_at(u32::MAX), 0);
+    let mid = alpha_at(FADE_US / 2);
+    assert!((127..=128).contains(&mid), "{mid}");
+    // Eased: slow at both ends, faster in the middle.
+    let step = |t: u32| alpha_at(t) - alpha_at(t + FADE_US / 16);
+    assert!(step(0) < step(FADE_US / 2 - FADE_US / 32));
+    assert!(step(FADE_US - FADE_US / 16) < step(FADE_US / 2 - FADE_US / 32));
+    let mut last = 255;
+    for t in (0..=FADE_US).step_by(1_000) {
+        let a = alpha_at(t);
+        assert!(a <= last, "{a} after {last} at {t}");
+        last = a;
+    }
+}
+
+/// Game Mode's hand-back (os-build.md O4c-7): lent, the game writing over
+/// every byte of the chip's memory and the display's registers, taken
+/// back: the desktop's last screen shows at once, the registers are the
+/// OS's, nothing kept before the game is used (the kept screen refused),
+/// and the frames after it draw right on both screens.
+#[test]
+fn a_game_s_hand_back_shows_the_last_screen_at_once_and_draws_right_after() {
+    let mut r = rig();
+    let a = r.g.client(4096).unwrap();
+    let today = |damage: Option<Rect>| {
+        let mut f = scene_2d(false, damage);
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 100, 480, 40),
+            color: BLUE,
+        });
+        f
+    };
+    r.frame(&today(Some(Rect::new(0, 0, 480, 640))));
+    r.g.keep_screen(a).unwrap();
+    r.frame(&today(Some(Rect::new(0, 0, 480, 640))));
+    let regs = |r: &mut Rig, off: usize| r.g.two_d().parts().0.regs.read32(off);
+    let before = [
+        rp_drv_mbx_display::reg::GSCADR,
+        rp_drv_mbx_display::reg::GSCTRL,
+        MBXCLK,
+    ]
+    .map(|o| regs(&mut r, o));
+    let mut kept = std::vec![0u32; SHOWN_WORDS];
+    assert!(!r.g.busy());
+    let lent = r.g.lend(Some(&mut kept));
+    // The game.
+    for (i, b) in r.mem.borrow_mut().iter_mut().enumerate() {
+        *b = (i * 13 + 7) as u8;
+    }
+    {
+        let bus = &mut r.g.two_d().parts().0.regs;
+        bus.write32(
+            rp_drv_mbx_display::reg::GSCADR,
+            0x8000_0000 | (0x80_0000 >> 4),
+        );
+        bus.write32(rp_drv_mbx_display::reg::GSCTRL, 0x1234);
+        rp_drv_mbx_display::clock::restore(bus, 0x6);
+    }
+    let epoch = r.g.memory_epoch();
+    assert!(r.g.take_back(&lent, Some(&kept)) >= 3);
+    // Every client hears its memory came back holding the game's bytes.
+    assert_eq!(r.g.memory_epoch(), epoch.wrapping_add(1));
+    let after = [
+        rp_drv_mbx_display::reg::GSCADR,
+        rp_drv_mbx_display::reg::GSCTRL,
+        MBXCLK,
+    ]
+    .map(|o| regs(&mut r, o));
+    assert_eq!(after, before, "the display's registers as the OS left them");
+    // The last screen at once, before any frame.
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF);
+    // Nothing kept before the game is used.
+    assert_eq!(r.g.seed_next_frame(a), Err(Error::BadHandle));
+    // The wallpaper stored again (the caller's), then frames: right.
+    let row = [GREY; 480];
+    for y in 0..640 {
+        r.g.two_d().wallpaper_row(y, &row);
+    }
+    r.g.two_d().wallpaper_changed();
+    let mut moved = today(Some(Rect::new(0, 0, 480, 640)));
+    moved.push(Cmd::Fill {
+        r: Rect::new(0, 400, 480, 20),
+        color: WHITE,
+    });
+    for k in 0..3 {
+        r.frame(&moved);
+        assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(10, 410), WHITE & 0xFF_FFFF, "frame {k}");
+        assert_eq!(r.on_screen(479, 639), GREY & 0xFF_FFFF, "frame {k}");
+        moved = today(None);
+        moved.push(Cmd::Fill {
+            r: Rect::new(0, 400, 480, 20),
+            color: WHITE,
+        });
+    }
+}
+
+/// SPB-3d's faces: a page's rows of the shown screen copied into a picture
+/// read in place (a 512-texel stride), then drawn 1:1 into a half picture
+/// by the 3D core with its averaging write-out: each half pixel the
+/// average of its 2 x 2 block, nothing past the half's rows; freed whole.
+#[test]
+fn a_page_picture_is_copied_from_the_screen_and_halved_by_the_3d_core() {
+    let mut r = rig();
+    let c = r.g.client(2 << 20).unwrap();
+    let free = |r: &Rig| r.g.pool.free_bytes();
+    let before = free(&r);
+    // The screen's rows 36..600: red the column pair, blue by the pixel's
+    // place in its 2 x 2 block (0, 8, 16, 24: their average 12).
+    let shown = r.shown();
+    let px565 = |x: u32, y: u32| -> u16 {
+        let red = (x / 2) % 32;
+        let blue = (x & 1) * 16 + ((y - 36) & 1) * 8;
+        (red << 11 | blue) as u16
+    };
+    {
+        let mut m = r.mem.borrow_mut();
+        for y in 36..600u32 {
+            for x in 0..480u32 {
+                let a = (shown.at + y * shown.stride + 2 * x) as usize;
+                m[a..a + 2].copy_from_slice(&px565(x, y).to_le_bytes());
+            }
+        }
+    }
+    let full = r.g.picture_texture(c, 6, 1, 564).unwrap();
+    let half = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    assert_eq!(r.g.used(c), 512 * 2 * 564 + 256 * 2 * 288);
+    r.g.copy_rows_into(c, full, Shot::Shown, 36, 564).unwrap();
+    let (ft, ht) = (r.g.texture(c, full).unwrap(), r.g.texture(c, half).unwrap());
+    let at = |pic: u32, stride: u32, x: u32, y: u32| {
+        let a = (pic + y * stride + 2 * x) as usize;
+        let m = r.mem.borrow();
+        u16::from_le_bytes([m[a], m[a + 1]])
+    };
+    for (x, y) in [(0, 0), (479, 0), (17, 300), (479, 563)] {
+        assert_eq!(at(ft.at, 1024, x, y), px565(x, y + 36), "full ({x}, {y})");
+    }
+    r.g.halve_into(c, full, half, (480, 576), 0, &mut r.clock)
+        .unwrap();
+    for (x, y) in [(0, 0), (1, 0), (239, 140), (100, 281)] {
+        let want = (((2 * x / 2) % 32) << 11 | 12) as u16;
+        assert_eq!(at(ht.at, 512, x, y), want, "half ({x}, {y})");
+    }
+    // In bands (the image's 288-row band, made twice): the second band's
+    // half lands from row 144, the first band's rows left as they were.
+    let mark = at(ht.at, 512, 10, 10);
+    r.g.halve_into(c, full, half, (480, 288), 144, &mut r.clock)
+        .unwrap();
+    assert_eq!(at(ht.at, 512, 10, 10), mark, "the first band untouched");
+    for (x, y) in [(0, 0), (239, 100), (100, 143)] {
+        let want = (((2 * x / 2) % 32) << 11 | 12) as u16;
+        assert_eq!(at(ht.at, 512, x, 144 + y), want, "band 2 ({x}, {y})");
+    }
+    // Past the face's rows: refused, nothing written.
+    assert_eq!(
+        r.g.halve_into(c, full, half, (480, 288), 145, &mut r.clock),
+        Err(Error::BadHandle)
+    );
+    // A scene opens after it as before (the room given back).
+    let (x, y, w, h) = AREA;
+    r.g.open_scene(c, x, y, w, h).unwrap();
+    r.g.set(
+        c,
+        0,
+        Some(&Quad {
+            fill: Fill::Projected {
+                tex: half,
+                uv: [
+                    (0, 0),
+                    (r3d::UV_ONE, 0),
+                    (r3d::UV_ONE, r3d::UV_ONE),
+                    (0, r3d::UV_ONE),
+                ],
+                tints: [WHITE; 4],
+                rhw: r3d::projected_rhw([1.0; 4]),
+            },
+            ..Quad::rect(0, 0, 32, 32, Fill::Flat(0))
+        }),
+    )
+    .unwrap();
+    r.g.close_scene(c).unwrap();
+    r.g.free(c, full).unwrap();
+    r.g.free(c, half).unwrap();
+    assert_eq!(r.g.used(c), 0);
+    assert_eq!(free(&r), before);
+}
+
+/// R504: a carousel face kept on the card comes back word for word: its
+/// words read out, written into a new face, read again the same; another
+/// client's face, a word past the rows held, or an offset off a word are
+/// refused.
+#[test]
+fn a_face_s_words_read_out_and_written_back_are_the_same_face() {
+    let mut r = rig();
+    let c = r.g.client(2 << 20).unwrap();
+    let other = r.g.client(1 << 20).unwrap();
+    let a = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    let b = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    let held = 256 * 2 * 288u32;
+    let made: Vec<u32> = (0..held / 4).map(|k| k.wrapping_mul(0x9E37_79B9)).collect();
+    r.g.texture_words(c, a, 0, Words::Write(&made)).unwrap();
+    // Out in chunks, as the card's scratch takes them, then into `b`.
+    let mut out = vec![0u32; made.len()];
+    for (k, chunk) in out.chunks_mut(8192).enumerate() {
+        r.g.texture_words(c, a, (k * 8192 * 4) as u32, Words::Read(chunk))
+            .unwrap();
+    }
+    assert_eq!(out, made);
+    r.g.texture_words(c, b, 0, Words::Write(&out)).unwrap();
+    let mut again = vec![0u32; made.len()];
+    r.g.texture_words(c, b, 0, Words::Read(&mut again)).unwrap();
+    assert_eq!(again, made);
+    // Refused: the last word past the rows held, an odd offset, another
+    // client's handle.
+    let mut one = [0u32; 1];
+    assert!(
+        r.g.texture_words(c, a, held, Words::Read(&mut one))
+            .is_err()
+    );
+    assert!(
+        r.g.texture_words(c, a, held - 4, Words::Read(&mut one))
+            .is_ok()
+    );
+    assert!(r.g.texture_words(c, a, 2, Words::Read(&mut one)).is_err());
+    assert!(
+        r.g.texture_words(other, a, 0, Words::Read(&mut one))
+            .is_err()
+    );
+    assert!(r.g.texture_words(other, a, 0, Words::Write(&one)).is_err());
 }

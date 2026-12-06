@@ -120,6 +120,10 @@ pub(crate) struct Pic {
     /// anti-aliased drawing ARGB4444 would band and dither: Hourly's line,
     /// the owner, 2026-10-31).
     argb8888: bool,
+    /// The last compose into it landed nothing whole (a frame the renderer
+    /// dropped on a full FIFO, or a copy out that stalled): its pixels are
+    /// not that frame's ([`Graphics::picture_ready`], R396).
+    stale: bool,
 }
 
 impl Pic {
@@ -142,6 +146,10 @@ pub(crate) struct Staged {
     /// The screen plane pointed at this RGB565 picture (an app's screen
     /// composed ahead), with the commit.
     screen_at: Option<u32>,
+    /// Its 2D frame was dropped (audit E6): the commit waits for the next
+    /// 2D frame (drawn whole after the drop) and is flipped with it, never
+    /// its layer shown over the screen's previous frame.
+    held: bool,
 }
 
 /// The layer's own state in the service.
@@ -157,6 +165,9 @@ pub(crate) struct LayerRec {
     /// The pictures the 2D renderer's wallpaper bands read (by slot):
     /// never given back while it does.
     bands: u32,
+    /// The picture that is the 2D renderer's floor (by slot): never given
+    /// back while it is ([`Graphics::floor_picture`]).
+    floor: Option<u16>,
     /// A 2D frame held aside (shown only through the layer).
     aside: bool,
 }
@@ -178,6 +189,25 @@ pub struct Commits {
 /// grid.
 const fn stride(w: u16) -> u32 {
     (w as u32 * 2).div_ceil(16) * 16
+}
+
+impl LayerRec {
+    /// Every picture's pixels lost (Game Mode's hand-back): each live one
+    /// stale until composed into again, none read by the renderer's bands
+    /// or floor (the renderer forgets them too), no frame held aside and no
+    /// commit staged. The pictures stay their owners', and the layer shown
+    /// stays as the registers put back say.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn memory_lost(&mut self) {
+        for p in self.pics.iter_mut().filter(|p| p.live) {
+            p.stale = true;
+        }
+        self.bands = 0;
+        self.floor = None;
+        self.aside = false;
+        self.staged = None;
+    }
 }
 
 impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
@@ -209,6 +239,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             h,
             rgb565: false,
             argb8888: false,
+            stale: false,
         };
         self.clients[usize::from(c.0)].used += bytes;
         Ok(Handle {
@@ -290,6 +321,36 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         Ok(())
     }
 
+    /// The 2D renderer's floor picture (design-language.md version 3: the
+    /// window's backdrop, light behind the glass): client `c`'s own
+    /// 480 x 640 RGB565 picture `h`, read where a frame whose floor is the
+    /// picture would read the wallpaper (`Mbx2dRenderer::set_floor_picture`).
+    /// Checked here, so the renderer is only ever given the allocator's
+    /// address (ADR-0023 rule 7). Call again after its pixels change;
+    /// `None` gives it back. The picture can't be freed while it is the
+    /// floor.
+    pub fn floor_picture(&mut self, c: ClientId, h: Option<Handle>) -> Result<(), Error> {
+        self.rec(c)?;
+        let at = match h {
+            Some(h) => {
+                let p = self.pic(c.0, h)?;
+                // One screen, or two: the second the first lit by the
+                // glass streaks, read under Aero glass in the window
+                // (`Mbx2dRenderer::set_floor_frost`).
+                if !p.rgb565 || p.w != 480 || (p.h != 640 && p.h != 1280) {
+                    return Err(Error::BadWindow);
+                }
+                Some((p.at as usize, h.slot, p.h == 1280))
+            }
+            None => None,
+        };
+        self.layer.floor = at.map(|(_, slot, _)| slot);
+        self.two_d.set_floor_picture(at.map(|(a, _, _)| a));
+        self.two_d
+            .set_floor_frost(at.is_some_and(|(_, _, lit)| lit));
+        Ok(())
+    }
+
     /// Composes the 2D `frame` (drawn whole: its damage the screen) into
     /// client `c`'s RGB565 picture `h`, not shown: the 2D renderer draws it
     /// into the picture not on screen, the 2D engine copies it out, and the
@@ -343,13 +404,21 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// The composed frame landed: copied into its picture, the renderer
-    /// told its back picture is stale.
+    /// told its back picture is stale. A frame that lands nothing (the
+    /// renderer dropped it on a full FIFO: never drawn whole) ends the job
+    /// at once with the picture marked not composed, as a failed copy out
+    /// does: [`Step::Recovered`] (R396; waiting for a landing that never
+    /// comes left every compose and commit after it refused as busy, R395's
+    /// freeze on the 2D path).
     pub(crate) fn compose_landed<C: Clock>(&mut self, at: u32, clock: &mut C) -> Step {
-        if self.two_d.landed().is_none() {
-            let _ = self.two_d.poll();
-        }
+        let done = self.two_d.landed().is_some() || self.two_d.poll();
         let Some(src) = self.two_d.landed() else {
-            return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+            if !done {
+                return Step::Wait(clock.now_us().wrapping_add(super::TWO_D_POLL_US));
+            }
+            self.composed(at, false);
+            self.job = Job::None;
+            return Step::Recovered;
         };
         let all = [rp_draw::Rect::new(0, 0, 480, 640)];
         // Out to its picture, then the screen on show copied back over the
@@ -363,11 +432,27 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if !ok {
             self.two_d.invalidate_all();
         }
+        self.composed(at, ok);
+        self.job = Job::None;
+        if ok { Step::Shown } else { Step::Recovered }
+    }
+
+    /// The compose into the picture at `at` ended: whole (`ok`) or not
+    /// (the kept screen then unusable, a page picture marked stale).
+    fn composed(&mut self, at: u32, ok: bool) {
         if at as usize == self.two_d.kept_at() {
             self.two_d.kept_composed(Some(ok));
         }
-        self.job = Job::None;
-        if ok { Step::Shown } else { Step::Recovered }
+        if let Some(p) = self.layer.pics.iter_mut().find(|p| p.live && p.at == at) {
+            p.stale = !ok;
+        }
+    }
+
+    /// Whether client `c`'s picture `h` holds the last frame composed into
+    /// it (false after a compose that landed nothing whole: compose it
+    /// again before showing it, R396).
+    pub fn picture_ready(&self, c: ClientId, h: Handle) -> bool {
+        self.pic(c.0, h).is_ok_and(|p| !p.stale)
     }
 
     /// Client `c`'s picture behind `h`.
@@ -416,6 +501,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if uses(self.layer.shown)
             || self.layer.staged.is_some_and(|s| uses(s.layer))
             || self.layer.bands & 1 << h.slot != 0
+            || self.layer.floor == Some(h.slot)
         {
             return Err(Error::Busy);
         }
@@ -564,6 +650,8 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if self.job != Job::None || self.layer.aside || self.layer.staged.is_some_and(|s| s.flip) {
             return Err(Error::Busy);
         }
+        // A commit draws into the picture not on screen: a fade's old one.
+        self.fade_frame(false);
         if layer.is_some() && self.scene_open() {
             return Err(Error::LayerAnd3d);
         }
@@ -585,6 +673,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: false,
             regs,
             screen_at: None,
+            held: false,
         });
         // Nothing to draw: the layer alone (Reveal's start), no 2D work (a
         // renderer told to redraw whole would redraw and flip the screen).
@@ -606,12 +695,29 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// The 2D part of a commit landed: kept aside, or flipped with the
-    /// layer.
-    pub(crate) fn commit_landed(&mut self, aside: bool) -> bool {
+    /// layer. `None` while the engine works.
+    ///
+    /// A 2D part that lands nothing (dropped on a full FIFO) ends the job
+    /// too, `Some(false)` (R396), and the client is told
+    /// [`Step::Recovered`] so the next frame, drawn whole (the renderer's
+    /// own rule after a drop), comes. The commit is held for that frame and
+    /// flipped with it (audit E6: never the new layer over the screen's
+    /// previous frame, ADR-0030 rule 3); a commit made meanwhile replaces
+    /// it. An aside commit's layer goes ahead instead: its source has
+    /// nothing to show, so the layer goes off (`apply_commit`'s rule) over
+    /// a screen that never changed.
+    pub(crate) fn commit_landed(&mut self, aside: bool) -> Option<bool> {
         if self.two_d.landed().is_none() {
-            let _ = self.two_d.poll();
+            let done = self.two_d.poll();
             if self.two_d.landed().is_none() {
-                return false;
+                if !done {
+                    return None;
+                }
+                self.job = Job::None;
+                if !aside && let Some(s) = self.layer.staged.as_mut() {
+                    s.held = true;
+                }
+                return Some(false);
             }
         }
         self.job = Job::None;
@@ -627,7 +733,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         } else if let Some(s) = self.layer.staged.as_mut() {
             s.flip = true;
         }
-        true
+        Some(true)
     }
 
     /// The frame held aside shown on the graphics plane, and the layer set
@@ -650,6 +756,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: true,
             regs,
             screen_at: None,
+            held: false,
         });
         Ok(())
     }
@@ -678,6 +785,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: staged.is_some_and(|s| s.flip),
             regs,
             screen_at: staged.and_then(|s| s.screen_at),
+            held: staged.is_some_and(|s| s.held),
         });
         Ok(())
     }
@@ -707,6 +815,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
             flip: false,
             regs,
             screen_at: Some(p.at),
+            held: false,
         });
         Ok(())
     }
@@ -776,7 +885,25 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// [`Self::poll`] says when).
     #[must_use]
     pub fn commit_pending(&self) -> bool {
+        self.layer.staged.is_some_and(|s| !s.held) || matches!(self.job, Job::Commit { .. })
+    }
+
+    /// Whether a layer is due: a commit pending, or one held for the next
+    /// 2D frame after a drop (E6). A 3D scene waits for either.
+    pub(crate) fn layer_due(&self) -> bool {
         self.layer.staged.is_some() || matches!(self.job, Job::Commit { .. })
+    }
+
+    /// The commit held by a drop (E6) released to the next 2D frame, which
+    /// becomes its 2D part, flipped with its layer. Whether there was one.
+    pub(crate) fn take_held(&mut self) -> bool {
+        match self.layer.staged.as_mut() {
+            Some(s) if s.held => {
+                s.held = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether a 2D frame is held aside.
@@ -792,9 +919,12 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     }
 
     /// Drives the frame in flight and the staged commit.
+    // Control code, generic (compiled at the image crate's level):
+    // held to size as the crate's profile means (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn poll<C: Clock>(&mut self, clock: &mut C) -> Step {
         let job = self.poll_job(clock);
-        if self.layer.staged.is_none() || matches!(self.job, Job::Commit { .. }) {
+        if self.layer.staged.is_none_or(|s| s.held) || matches!(self.job, Job::Commit { .. }) {
             return job;
         }
         let commit = self.poll_commit(clock);
@@ -817,6 +947,9 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// The staged commit written once the scan is in the plane window (the
     /// CPU waiting at most [`FLIP_LEAD_US`] for it), else a wait until it
     /// nears. A clock with no measured scan commits at once.
+    // Control code, generic (compiled at the image crate's level):
+    // held to size as the crate's profile means (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_commit<C: Clock>(&mut self, clock: &mut C) -> Step {
         if let Some(sc) = self.scan() {
             let lead = FLIP_LEAD_US.saturating_mul(1000).div_ceil(sc.line_ns);

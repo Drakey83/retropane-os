@@ -548,7 +548,7 @@ pub fn draw_filter_pattern(vram: &mut [u8]) {
 /// `GDRCTRL`'s pixel and line doubling (mbxfb's `PIXDBL`, `LNDBL`; Dell's
 /// driver sets them for Windows Mobile's 2x mode, `ddi_2700g`
 /// `0x021270B8`-`0x021270E8`, read 2026-10-24): reminder R16.
-// inherited: Dell ddi_2700g and Linux mbxfb (GDRCTRL bits 31 and 29), proven on the X51v by P9d step 11
+// inherited: GDRCTRL bits 31 and 29, Dell ddi_2700g and Linux mbxfb (proven on the X51v by P9d step 11)
 pub const GDRCTRL_DOUBLE: u32 = 1 << 31 | 1 << 29;
 
 /// One of P9d's steps: what it is and what to see, the source rectangle

@@ -11,6 +11,7 @@ publish.workspace = true
 rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-api = { path = "../../hal/api" }
 rp-draw = { path = "../../drivers/draw" }
+rp-gfx = { path = "../../drivers/gfx" }
 rp-mbx-render = { path = "../../drivers/mbx-render" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
 rp-vram-map = { path = "../../drivers/vram-map" }

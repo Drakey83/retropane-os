@@ -1,0 +1,161 @@
+//! The ring's seven pages beside Today for `cargo xtask ui-preview`
+//! (docs/design/spb-pages.md SPB-7f): the pages program itself
+//! (`rp_app_home::Pages`), hosted by the shell and drawn by the image's
+//! own 2D renderer code, as every app's previews are, so only what the
+//! X51v draws can appear. Its card questions are answered here as the
+//! image answers them: the Classic icon files cut from the atlas in the
+//! repository (`crate::deskicons`), sample file lists, and the pictures
+//! read a piece at a time from this checkout's local copies when it has
+//! them (`local/imgfs-*`: never committed; without them the thumbnails
+//! show the files' names, as the device does before they are cut).
+//!
+//! The first drafts of these pages (2026-12-04, the kit's pieces drawn by
+//! hand here for the owner's look) became the program; the owner signed
+//! off the look on the Aero sheet ("Yes, build it").
+
+use rp_app::system::System;
+use rp_app_home::{PAGES, Pages};
+
+use crate::app_mockups::Mock;
+
+/// The previews' today (app_mockups' TODAY: Monday 1 January 2024).
+const TODAY: i32 = 19_723;
+
+/// Sample lists the card would name (`n|name` lines).
+const MUSIC: &[u8] = b"0|Blue Monday.mp3\n1|Bizarre Love Triangle.mp3\n2|Enjoy the Silence.mp3\n3|Just Like Heaven.mp3\n4|Personal Jesus.mp3\n5|Temptation.mp3\n";
+const VIDEOS: &[u8] = b"0|Trip to the coast.mp4\n1|Birthday.mp4\n2|Snow day.mp4\n3|Concert.avi\n";
+
+/// The local pictures standing in for the card's (none in the repository).
+fn local_pictures() -> Vec<std::path::PathBuf> {
+    let root = crate::workspace_root();
+    let mut v = Vec::new();
+    for dir in ["local/imgfs-a08", "local/imgfs-l16"] {
+        if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+            let mut files: Vec<_> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg")))
+                .collect();
+            files.sort();
+            v.extend(files);
+        }
+    }
+    v.truncate(12);
+    v
+}
+
+/// The card's questions answered as the image answers them, until the
+/// program asks no more.
+fn answer_card(s: &mut rp_shell::Shell) {
+    let pics = local_pictures();
+    let icons = crate::deskicons::card_files(&crate::workspace_root()).ok();
+    for _ in 0..400 {
+        let mut f = rp_draw::Frame::new();
+        s.frame(&mut f);
+        let Some((what, arg, _)) = s.card_ask() else {
+            return;
+        };
+        let words = arg.get().to_vec();
+        match what {
+            b"CARDPACK" => {
+                let stem = String::from_utf8_lossy(&words).into_owned();
+                match icons.as_ref().and_then(|v| v.iter().find(|f| f.1 == stem)) {
+                    Some(f) => s.card_answer(true, &f.0),
+                    None => s.card_answer(false, b"not on the card"),
+                }
+            }
+            b"CARDFILES" => match &words[..] {
+                b"mus" => s.card_answer(true, MUSIC),
+                b"vid" => s.card_answer(true, VIDEOS),
+                b"pic" => {
+                    let mut list = Vec::new();
+                    for (k, p) in pics.iter().enumerate() {
+                        let name = p
+                            .file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        list.extend_from_slice(format!("{k}|{name}\n").as_bytes());
+                    }
+                    s.card_answer(true, &list);
+                }
+                _ => s.card_answer(true, b""),
+            },
+            b"CARDFILE" => {
+                // "n pic offset": four bytes of the size, then a piece.
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let mut w = text.split(' ');
+                let n: usize = w.next().and_then(|v| v.parse().ok()).unwrap_or(99);
+                let _kind = w.next();
+                let off: usize = w.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                match pics.get(n).and_then(|p| std::fs::read(p).ok()) {
+                    Some(bytes) => {
+                        let mut body = (bytes.len() as u32).to_le_bytes().to_vec();
+                        let end = (off + 32 * 1024).min(bytes.len());
+                        body.extend_from_slice(&bytes[off.min(end)..end]);
+                        s.card_answer(true, &body);
+                    }
+                    None => s.card_answer(false, b"no such file"),
+                }
+            }
+            _ => s.card_answer(false, b"not a card question"),
+        }
+    }
+}
+
+/// The sample week, and two tasks due today and one late, for Agenda.
+fn agenda_data(s: &mut rp_shell::Shell) {
+    use rp_pim::store::{Kind, tag};
+    crate::app_mockups::sample_week(s);
+    let Some(store) = s.pim() else { return };
+    for (title, day) in [
+        (&b"Renew library books"[..], TODAY),
+        (b"Call the garage", TODAY),
+        (b"Send the invoice", TODAY - 2),
+    ] {
+        let d = (day as u32).to_le_bytes();
+        store
+            .put(Kind::Task, None, &[(tag::TITLE, title), (tag::DUE, &d)])
+            .expect("tasks fit");
+    }
+    s.pim_loaded();
+}
+
+/// Every page, light and dark.
+pub fn mocks() -> Vec<Mock> {
+    let whats = [
+        "Ring page 2, Games: the game to continue with Play, every game",
+        "Ring page 3, Applications: favourites, then every program with the card's icons",
+        "Ring page 4, Music: the player (none yet, said so), the card's songs",
+        "Ring page 5, Videos: the player (none yet, said so), the card's videos",
+        "Ring page 6, Pictures: the card's pictures as thumbnails, one chosen made the wallpaper",
+        "Ring page 7, Agenda: the clock, today's events and the tasks due from the store",
+        "Ring page 8, System: status, the look, the motion, the glass, the desktop",
+    ];
+    let mut all = Vec::new();
+    for (suffix, look) in [
+        ("", rp_weather::settings::Appearance::Light),
+        ("-dark", rp_weather::settings::Appearance::Dark),
+    ] {
+        for (page, what) in whats.into_iter().enumerate() {
+            let name = PAGES[page].to_ascii_lowercase();
+            all.push(Mock {
+                name: Box::leak(format!("ring-{}-{name}{suffix}", page + 2).into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    s.set_appearance(look);
+                    if page == usize::from(rp_app_home::AGENDA) {
+                        agenda_data(s);
+                    } else {
+                        crate::emu::empty_organiser(s);
+                    }
+                    s.give_pics(crate::emu::preview_pics());
+                    s.open_program(Box::leak(Box::new(Pages::opened(
+                        System::DEFAULT,
+                        rp_app::INTENT_PAGE + page as u8,
+                    ))));
+                    answer_card(s);
+                }),
+            });
+        }
+    }
+    all
+}

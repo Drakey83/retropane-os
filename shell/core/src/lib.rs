@@ -22,16 +22,28 @@
 //! the same forecast.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod align;
+pub mod apps;
+mod behind;
+mod caps;
+pub mod carousel;
 pub mod chart;
+pub mod desktop;
+pub mod glass;
 mod keyboard;
 pub mod motion;
+mod orb_art;
 pub mod panel;
 mod panel_art;
+pub mod prog_map;
+pub mod recorder;
+pub mod shade;
 pub mod sky;
 pub mod station;
+mod today_feed;
 pub mod weather_app;
 mod weather_net;
 mod weather_settings;
@@ -57,6 +69,11 @@ pub struct Fonts {
     pub label: &'static Font,
     /// The big light numerals (the clock, the temperature).
     pub big: &'static Font,
+    /// Numerals at 36 px with their signs (`0-9 . , - + x / = %`): the
+    /// calculator's display and keys (docs/design/design-language.md).
+    pub num: &'static Font,
+    /// 30 px: an app's large title (design-language.md version 2).
+    pub title: &'static Font,
 }
 
 /// A size the shell shows a weather picture at: a class of slots in the
@@ -232,7 +249,73 @@ pub enum LightStyle {
     /// C: frosted glass, and the wallpaper itself veiled light between the
     /// panels.
     Washed,
+    /// Inside an app's own window, over its light backdrop
+    /// (design-language.md version 3): the white window glass, the accents'
+    /// window twins. Chosen by the shell where a window is up, not a
+    /// setting.
+    Window,
 }
+
+/// An app's own window: what fills it behind the program, so no
+/// wallpaper shows through (the owner, 2026-11-14: "full screen into
+/// their own full sized window, so no wallpaper behind them", run the way
+/// a full-screen Windows Mobile program does). Three drawn for his pick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowBody {
+    /// Windows Mobile's way: one flat window colour.
+    Solid,
+    /// Aero's frame: the title bar's slate gradient carried down the
+    /// window, left to right.
+    Aero,
+    /// Aero's frame tinted by the app: its accent mixed a little into the
+    /// slate (Calendar's coral, Contacts' teal), so each window is its own.
+    Tinted,
+}
+
+/// The previews' home hook ([`Shell::preview_home`]): host builds only;
+/// in a device image it is nothing (no byte, no branch).
+#[cfg(not(target_os = "none"))]
+type PreviewHome = Option<fn(&mut Frame, &rp_app::Ctx)>;
+#[cfg(target_os = "none")]
+type PreviewHome = ();
+#[cfg(not(target_os = "none"))]
+const NO_PREVIEW_HOME: PreviewHome = None;
+#[cfg(target_os = "none")]
+const NO_PREVIEW_HOME: PreviewHome = ();
+
+/// [`Shell::preview_look`]'s options: host builds only; nothing in a
+/// device image.
+#[cfg(not(target_os = "none"))]
+type LookPreview = u8;
+#[cfg(target_os = "none")]
+type LookPreview = ();
+#[cfg(not(target_os = "none"))]
+const NO_LOOK_PREVIEW: LookPreview = 0;
+#[cfg(target_os = "none")]
+const NO_LOOK_PREVIEW: LookPreview = ();
+
+/// Look sheet item 8, B: Auto's small sheet, "By the sun" or "At set times"
+/// (the owner's pick; A, a fourth segment, was not: its pictures stay in
+/// docs/reports/look-sheet-2026-12-01).
+pub const LOOK_TIMES_SHEET: u8 = 2;
+/// Look sheet item 9: an old forecast's time after the hero's place.
+pub const LOOK_AGE_LINE: u8 = 4;
+/// Look sheet item 10, A (the owner's pick, built): the shade open.
+pub const LOOK_SHADE: u8 = 8;
+/// Look sheet item 11, A (the owner's pick, built: R447): the set-time
+/// picker open on Dark from.
+pub const LOOK_TIMES_PICKER: u8 = 16;
+/// Every option that puts Weather settings up with Auto lit.
+pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER;
+/// The screen recorder's controls as the owner picked them (R554,
+/// `recorder.rs`): with [`LOOK_SHADE`], the shade's RECORD SCREEN key.
+pub const LOOK_REC: u8 = 32;
+/// A recording running: the bar's dot and time (A, the owner's pick
+/// 2026-12-06), or with [`LOOK_SHADE`]
+/// the shade's STOP RECORDING.
+pub const LOOK_REC_ON: u8 = 64;
+/// The banner after a stop: saved, DELETE and OK.
+pub const LOOK_REC_SAVED: u8 = 128;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -245,7 +328,10 @@ pub(crate) const LIGHT_GLASS_ALPHA: u32 = 0xB8;
 pub const fn light_glass(c: Argb, style: LightStyle) -> Argb {
     // (Dark glass's channels are under 0x80: lifted to 0xE0-0xFF, tinted.)
     let t = light_twin(c);
-    if t == c || matches!(style, LightStyle::Grey) {
+    if t == c {
+        return light_accent_fill(c);
+    }
+    if matches!(style, LightStyle::Grey) {
         return t;
     }
     let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
@@ -254,8 +340,11 @@ pub const fn light_glass(c: Argb, style: LightStyle) -> Argb {
     // (edges, dividers) to soft dark ones.
     if (r + g + b) / 3 < 0x80 {
         let (tr, tg, tb) = match style {
-            LightStyle::Tonal => (250, 236, 244),
-            _ => (244, 246, 250),
+            // (Soft, not white: 250 and 244-250 before the owner's
+            // "still seems too blinding" of 2026-11-15; the keyboard was
+            // the brightest thing left, 68% of white's light.)
+            LightStyle::Tonal => (204, 192, 198),
+            _ => (198, 202, 209),
         };
         // As see-through as every word's 4.5:1 allows over the darkest
         // wallpaper (the owner, 2026-11-01: readable, "but there is no
@@ -276,6 +365,72 @@ pub const fn light_glass(c: Argb, style: LightStyle) -> Argb {
     } else {
         (a / 2) << 24 | 0x0030_3640
     }
+}
+
+/// A colour in the light look's `style` (`text` for lettering): the one
+/// rule for the shell's screens and the hosted programs' (the owner,
+/// 2026-11-14: design for both looks, everything cohesive).
+#[must_use]
+pub fn look_color(c: Argb, text: bool, style: LightStyle) -> Argb {
+    // A clear (a fill of nothing: "the window here", rp_draw::CLEAR) stays
+    // one in either look (Calendar's zoom clears its card to the window;
+    // made glass it showed the month through the day, 2026-11-23).
+    if c == rp_draw::CLEAR {
+        return c;
+    }
+    if sky::is_ink(c)
+        || panel::is_panel(c)
+        || c == WASH
+        || c == keyboard::DONE_TEXT
+        || c == weather_app::SHADOW_LIGHT
+        || rp_app::kit::kept(c)
+    {
+        // The living sky's own colours, chosen for each look, the washed
+        // wallpaper's veil, the dark text on an accent fill (a lit switch,
+        // Done), which stays light in both looks (mirrored it was light
+        // grey on light blue, 1.4:1, the light look's contrast test), and
+        // a program's kept colours (paper and its ink).
+        c
+    } else if let Some(t) = if matches!(style, LightStyle::Window) {
+        rp_app::kit::window_twin(c, text)
+    } else {
+        rp_app::kit::light_twin(c, text)
+    } {
+        // An accent: its computed twin (hue and chroma kept) for the
+        // glass it sits on.
+        t
+    } else if text {
+        light_text(c)
+    } else {
+        light_glass(c, style)
+    }
+}
+
+/// The fill colour a program's corner pictures are painted in, per light
+/// style (a function, not a closure: `rp_app::Shapes` keeps a plain `fn`).
+const LIGHT_FILLS: [fn(Argb) -> Argb; 5] = [
+    |c| look_color(c, false, LightStyle::Grey),
+    |c| look_color(c, false, LightStyle::Frosted),
+    |c| look_color(c, false, LightStyle::Tonal),
+    |c| look_color(c, false, LightStyle::Washed),
+    |c| look_color(c, false, LightStyle::Window),
+];
+
+/// An accent fill (a card's bar, a meter, the rain bars, the temperature
+/// scale) in the light look: its hue kept, darkened until it stands at 3:1
+/// (WCAG's floor for marks that aren't text) against the light glass at
+/// its brightest. The muted accents (2026-11-14) are tuned for the dark
+/// glass; on the frosted white they washed out. Luminance with gamma
+/// taken as 2, as [`light_text`]: 0.25 or under.
+#[must_use]
+pub const fn light_accent_fill(c: Argb) -> Argb {
+    let (mut r, mut g, mut b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+    while (2126 * r * r + 7152 * g * g + 722 * b * b) / (255 * 255) > 2500 {
+        r = r * 15 / 16;
+        g = g * 15 / 16;
+        b = b * 15 / 16;
+    }
+    (c & 0xFF00_0000) | r << 16 | g << 8 | b
 }
 
 /// Text's colour in the light look: a neutral one as [`light_twin`]; a
@@ -325,6 +480,33 @@ pub enum Screen {
     Station,
     /// A weather alert in full.
     Alert,
+    /// About Weather: its version and credits (the band menu's last row,
+    /// as every app's).
+    WeatherAbout,
+    /// An app program ([`rp_app::Program`]): the shell keeps the bars, the
+    /// program draws its area (the owner, 2026-11-14: every app its own
+    /// program).
+    Program,
+}
+
+impl Screen {
+    /// Its name, for the run log (the input trail).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Today => "Today",
+            Self::Weather => "Weather",
+            Self::WeatherSettings => "WeatherSettings",
+            Self::WeatherPlaces => "WeatherPlaces",
+            Self::AddPlace => "AddPlace",
+            Self::WeatherFrom => "WeatherFrom",
+            Self::KeyEntry => "KeyEntry",
+            Self::Station => "Station",
+            Self::Alert => "Alert",
+            Self::WeatherAbout => "WeatherAbout",
+            Self::Program => "Program",
+        }
+    }
 }
 
 /// The keys the shell reacts to.
@@ -342,6 +524,31 @@ pub enum Key {
     Enter,
     /// The Home button: back to the Today screen.
     Home,
+    /// The Calendar button: opens Calendar (Windows Mobile's job for it).
+    Calendar,
+    /// The Contacts button: opens Contacts.
+    Contacts,
+    /// The Record button: opens Notes on a new note (Windows Mobile's
+    /// opens Notes recording one; ours has no voice notes yet).
+    Record,
+}
+
+impl Key {
+    /// Its name, for the run log (the input trail).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Up => "Up",
+            Self::Down => "Down",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Enter => "Enter",
+            Self::Home => "Home",
+            Self::Calendar => "Calendar",
+            Self::Contacts => "Contacts",
+            Self::Record => "Record",
+        }
+    }
 }
 
 /// One input event.
@@ -392,6 +599,19 @@ pub enum Action {
     Redraw,
     /// The test image's "Back to loader" entry was chosen.
     BackToLoader,
+    /// App program `n` (of [`rp_app::system::APPS`]: Calendar, Contacts,
+    /// Tasks, Notes, the Calculator, Settings) is to be loaded and opened
+    /// ([`Shell::open_program`]); only when the caller said it has
+    /// programs ([`Shell::use_programs`]).
+    OpenProgram(u8),
+    /// A system setting changed ([`Shell::system`] holds it already): the
+    /// caller keeps the settings and does what needs the card or the
+    /// screen (the desktop's program loaded, a wallpaper unpacked).
+    Changed(rp_app::system::Change),
+    /// Game port `n` ([`rp_app::system::GAMES`]) is to start in Game Mode
+    /// (docs/design/game-mode.md): the caller hands the device over and
+    /// restores the shell after.
+    Game(u8),
     /// The align screen finished: map touches with this from now on.
     Calibrated(Calibration),
     /// The test image's wallpaper comparison: show the wallpaper dithered
@@ -402,6 +622,10 @@ pub enum Action {
         /// Dithered (the wallpaper as the OS keeps it) rather than plain.
         dithered: bool,
     },
+    /// The screen recorder's controls (R554): start, stop, or delete the
+    /// recording just saved; only when the caller records
+    /// ([`Shell::use_recorder`]).
+    Recorder(recorder::RecAct),
 }
 
 /// Wall-clock time as the shell shows it.
@@ -419,21 +643,46 @@ pub struct Time {
     pub month: u8,
 }
 
+/// One of the Weather band menu's own actions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WeatherAct {
+    /// Read the forecast again.
+    Refresh,
+    /// The places list.
+    Places,
+    /// The station's instruments.
+    Station,
+}
+
+/// A Weather band menu row: its action, its word, the line under it.
+pub type WeatherRow = (WeatherAct, &'static [u8], &'static [u8]);
+
 /// Something that can be tapped or focused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     /// Start, top left.
     Start,
+    /// The status bar right of Start: the shade (R448), the D-pad's way in
+    /// (R555: Enter opens it, as a tap on the bar does).
+    Bar,
     /// A quick button on the Today screen.
     Quick(u8),
     /// The left softkey (Calendar).
     SoftLeft,
     /// The right softkey (Edit Today).
     SoftRight,
+    /// The carousel's glass orb in the middle of the bottom bar (the
+    /// owner, 2026-12-05, as SPB Mobile Shell's): on Today and the ring's
+    /// pages, a tap or Enter lifts the ring, a drag up lifts it with the
+    /// stylus.
+    Orb,
     /// A Start menu entry.
     Menu(u8),
     /// The Today screen's weather hero (opens the Weather app).
     Hero,
+    /// One of Today's next five days (0 tomorrow): opens Weather on its
+    /// days (weather-flows.md's D-pad table: "a day: open that day").
+    Day(u8),
     /// A tab of the Weather app.
     Tab(u8),
     /// The header's back control (the Weather app and the screens below it).
@@ -446,20 +695,36 @@ pub enum Target {
     Play,
     /// The radar's timeline (a tap picks the frame).
     Timeline,
-    /// The Weather header's Station button (a station connected).
-    Station,
+    /// The Weather band's three dots: its menu (R469, as every app's).
+    More,
+    /// A row of that menu ([`Shell::weather_actions`], then Settings and
+    /// About).
+    MoreItem(u8),
     /// The title bar's ok: back, as Windows Mobile's.
     Ok,
     /// The Weather header's place: its menu of places.
     PlaceMenu,
     /// A place in that menu.
     PlaceItem(u8),
+    /// A segment of Weather settings' Appearance switch (Auto, Light,
+    /// Dark); Auto when it is on opens its schedule sheet.
+    Look(u8),
+    /// A choice in Auto's schedule sheet (0 by the sun, 1 at set times;
+    /// 2 and 3 the set times' keys, opening the picker).
+    LookSheet(u8),
+    /// A key of the set-time picker (R447): the hours 0-11, the quarter
+    /// hours 12-15, the halves 16 and 17, Done 18.
+    TimePick(u8),
     /// The Weather header's alert: the alert in full.
     Alert,
     /// A reading that opens its chart ([`chart::Reading::ALL`]'s order).
     Reading(u8),
     /// The chart's span chip (0: 12 hours, 1: 2 days).
     Span(u8),
+    /// Today's calendar panel (opens Calendar).
+    Agenda,
+    /// The tasks line on the panel's top right (opens Tasks).
+    TasksLine,
 }
 
 // ---- Layout (480 x 640, portrait) --------------------------------------
@@ -501,12 +766,59 @@ const FORECAST_TOP: u16 = 306;
 const FORECAST_H: u16 = 74;
 const FORECAST_W: u16 = 83;
 const FORECAST_STEP: u16 = 91;
+/// The alert's words' window on its card (under its name and times, over
+/// the line of how many more).
+const ALERT_BOX: Rect = Rect::new(12, 112, 456, 448);
+/// Today's day tiles (tomorrow and the four after it).
+const DAY_TILES: u8 = 5;
+
+/// Today's day tile `i` (0 tomorrow).
+const fn day_rect(i: u8) -> Rect {
+    Rect::new(
+        FORECAST_ROW.x + i as u16 * FORECAST_STEP,
+        FORECAST_TOP,
+        FORECAST_W,
+        FORECAST_H,
+    )
+}
 const CALENDAR_PANEL: Rect = Rect::new(16, 392, 448, 104);
+/// The tasks line: the calendar panel's top right, beside "TODAY".
+const TASKS_LINE: Rect = Rect::new(
+    CALENDAR_PANEL.x + 152,
+    CALENDAR_PANEL.y + 6,
+    CALENDAR_PANEL.w - 158,
+    32,
+);
 const SOFTKEYS: Rect = Rect::new(0, H - 40, W, 40);
 const SOFT_LEFT: Rect = Rect::new(0, H - 40, 160, 40);
 const SOFT_RIGHT: Rect = Rect::new(W - 160, H - 40, 160, 40);
 /// Where the "Not yet" notice and the title clock sit.
 const NOTICE: Rect = Rect::new(160, H - 40, 160, 40);
+/// An app's entrance out of Today (rule 0, spb-pages.md's motion: the
+/// owner, 2026-12-05, "I don't really dig the entry app animation"):
+/// Fluent's entrances are 167-333 ms, iOS's zoom about 0.4 s; ours 300 ms
+/// on the spring, the scaling by the 2D engine.
+const ENTRANCE_MS: u32 = 300;
+/// One app over another: a switch, quicker than an entrance.
+const SWITCH_MS: u32 = 200;
+
+/// `r` as the window's shape (480 x 600) round its centre, as wide as it
+/// is: the picture grows out of it without being squashed.
+fn window_shaped(r: Rect) -> Rect {
+    let wh = H - TITLE.h;
+    let h = (u32::from(r.w) * u32::from(wh) / u32::from(W)).min(u32::from(wh)) as u16;
+    let cy = r.y + r.h / 2;
+    let y = cy.saturating_sub(h / 2).clamp(TITLE.h, H - h);
+    Rect::new(r.x, y, r.w, h)
+}
+
+/// The carousel orb's target: 40 x 40 in the bar's middle, its picture
+/// (34 px) centred in it.
+const ORB: Rect = Rect::new(W / 2 - 20, H - 40, 40, 40);
+
+/// The run-log lines kept between two looks by the loop (a few DONEs).
+const LOG_BYTES: usize = 384;
+
 /// The title bar's clock and status (depends on the time).
 pub const TITLE_CLOCK: Rect = Rect::new(W - 170, 0, 170, 36);
 /// The quick buttons (docs/design/ui.md "A PDA, proudly").
@@ -524,11 +836,13 @@ fn quick_rect(i: u8) -> Rect {
 const DEG_BIG: u8 = 0xB0;
 
 /// The Start menu (docs/design/ui.md), "Back to loader" only in test images.
-const MENU: [&str; 10] = [
+const MENU: [&str; 12] = [
     "Today",
     "Calendar",
+    "Contacts",
     "Tasks",
     "Notes",
+    "Calculator",
     "Documents",
     "File Explorer",
     "Inbox",
@@ -559,8 +873,13 @@ const DEV_MENU: [&str; 4] = [WALLPAPER_COMPARE, SKY_TEST, ALIGN_SCREEN, BACK_TO_
 const MENU_X: u16 = 0;
 const MENU_Y: u16 = 36;
 const MENU_W: u16 = 280;
-/// 38 px: fourteen rows fit between the title bar and the softkeys.
-const MENU_ROW: u16 = 38;
+/// 33 px: the test image's sixteen rows fit between the title bar and the
+/// softkeys, and the menu's area open and closed (280 x 536, RGB565) both
+/// fit the renderer's area cache (a screen's bytes): at 34 px they were
+/// 618 KB of its 614 KB, each pushed the other out and every opening was
+/// drawn again (rp-today's test `gpu_today_matches_the_cpu_renderer`
+/// counts the cache's hits).
+const MENU_ROW: u16 = 33;
 
 // ---- Colours (the smoked glass, docs/design/ui.md) -------------
 
@@ -581,15 +900,57 @@ const APP_TITLE_RIGHT: Argb = rp_draw::look::theme(0xFF1D_262F);
 const APP_SOFT_LEFT: Argb = rp_draw::look::theme(0xFF02_0305);
 const APP_SOFT_RIGHT: Argb = rp_draw::look::theme(0xFF1A_1D22);
 const APP_SOFT_DIVIDER: Argb = rp_draw::look::theme(0xFF59_5D60);
+/// The picture store's owner tag for the app program open
+/// (`rp_draw::pics::Pics::set_owner`).
+const PROGRAM_PICS: u8 = 1;
+
+/// An app's bars in the light look: solid, not glass (the owner,
+/// 2026-11-14: the title bar "being transparent on light mode" in a full
+/// screen app). Aero's frosted blue-white, cooling to the right, the
+/// softkeys a shade under the title; kept by the look's pass.
+const APP_TITLE_LIGHT: (Argb, Argb) = (
+    rp_app::kit::keep(rp_draw::look::theme(0xFFA8_B0BA)),
+    rp_app::kit::keep(rp_draw::look::theme(0xFF98_A2AE)),
+);
+const APP_SOFT_LIGHT: (Argb, Argb) = (
+    rp_app::kit::keep(rp_draw::look::theme(0xFF9E_A7B2)),
+    rp_app::kit::keep(rp_draw::look::theme(0xFF8E_98A4)),
+);
+const APP_SOFT_DIVIDER_LIGHT: Argb = rp_app::kit::keep(rp_draw::look::theme(0xFF70_7C88));
 const MENU_LEFT: Argb = rp_draw::look::theme(0xEE08_0A0C);
 const MENU_RIGHT: Argb = rp_draw::look::theme(0xE02C_3238);
 const TEXT: Argb = rp_draw::look::theme(0xFFF0_F2F4);
+/// Words on a lit switch segment (the blue `ON` gel, the same in both
+/// looks): light in both, as the gel is (mirrored to near-black they read
+/// 3.85:1 on it in the light look, `every_word_reads_in_both_looks`).
+const ON_TEXT: Argb = rp_app::kit::keep(TEXT);
 const DIM: Argb = rp_draw::look::theme(0xFFCC_D3DA);
 const FOCUS: Argb = rp_draw::look::theme(0xFF7F_D0FF);
 /// A pressed button: solid slate under its label (the owner's pick of
 /// three drawn, 2026-10-31: a see-through press, "I do NOT like that";
 /// docs/design/mockups/pressed-look-choices.png).
 const PRESSED_UNDER: Argb = rp_draw::look::theme(0xFF3C_4656);
+/// An app's window body (left, right), each look's own: the dark one
+/// a shade under the title bar's slate, the light one Aero's frosted white
+/// cooling to the right.
+const BODY_DARK: (Argb, Argb) = (
+    rp_draw::look::theme(0xFF0E_1216),
+    rp_draw::look::theme(0xFF1A_2027),
+);
+const BODY_LIGHT: (Argb, Argb) = (
+    rp_draw::look::theme(0xFF9C_A2AA),
+    rp_draw::look::theme(0xFF8E_96A0),
+);
+
+/// `a` toward `b`, `k` of `n`, opaque.
+fn mix(a: Argb, b: Argb, k: u32, n: u32) -> Argb {
+    let ch = |s: u32| {
+        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
+        ((x * (n - k) + y * k) / n) << s
+    };
+    0xFF00_0000 | ch(16) | ch(8) | ch(0)
+}
+
 /// The align screen's background (opaque: the wallpaper would distract).
 const ALIGN_BACK: Argb = rp_draw::look::theme(0xFF0C_1014);
 /// A target held long enough.
@@ -648,8 +1009,145 @@ const SWIPE_TURN: i32 = 60;
 /// the band halves the pen's travel past an end).
 const PULL_REFRESH: i32 = 56;
 
+/// The frames an opening app is captured in (`LayerOp::Capture`'s `of`):
+/// four bands of rows, each a quarter of the app's whole draw (Calendar's
+/// Day out of Today priced 52.4 and 39.2 ms in two halves, over the 33 ms
+/// rule; its zoom keeps two, its views drawing less).
+pub const CAPTURE_PARTS: u8 = 4;
+
+/// An app's window opening on the renderer's layers (R395; ADR-0023 rule
+/// 3's `Layers`): the frame the next one is.
+///
+/// Iterate, don't imitate (rule 0):
+/// - **Theirs.** Windows Mobile 5 opened a program with no motion at all;
+///   iOS and Android zoom a window out of its icon on a GPU compositor,
+///   the app's first frame drawn once into a surface and only the
+///   surface moved. Our first take drew the app again inside its growing
+///   window every step (a clip): Calendar out of Today 35 steps rising
+///   from 3 to 72.9 ms, 1,120 ms of drawing for a 540 ms motion (priced,
+///   `cargo xtask motion-cost`), the owner's "very slow and choppy".
+/// - **Ours.** The compositor's way on the 2D engine we have, with no
+///   memory added: the arriving app captured once into layer B, a quarter a
+///   frame (the screen as it was kept in layer A), then each step the
+///   window's part of B copied as it is (no scale word: half the scaler's
+///   price), over a back picture that already holds A round the last
+///   window, so a step costs its window, one copy; a last frame lands B as
+///   the screen, nothing drawn again (where the clip's way drew the whole
+///   app once more at the end). The look is the agreed one: the window
+///   grows from what was touched, or comes over from the right edge.
+/// - **Why it wins.** Every step priced under 33 ms (`cargo xtask
+///   motion-cost`), the same frames the eye saw, and nothing in the app
+///   drawn while it moves. Anything that changes under it (a tap, the
+///   clock's minute) ends it at once, the screen drawn whole: never a
+///   stale picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenStep {
+    /// The app drawn into layer B, a band of rows a frame, top first
+    /// ([`CAPTURE_PARTS`]).
+    Capture(u8),
+    /// The growing window shows B's part of it over A.
+    Show,
+    /// B landed as the screen.
+    Land,
+}
+
 /// The shell's state.
 pub struct Shell {
+    /// The organiser apps' state ([`apps`]).
+    apps: apps::Apps,
+    /// What Today's calendar panel shows, worked from the store when it
+    /// changes ([`today_feed`]).
+    feed: core::cell::RefCell<today_feed::Feed>,
+    /// The device's offset from UTC, minutes (the clock file's).
+    utc_offset: i32,
+    /// The clipboard programs share.
+    clip: core::cell::RefCell<rp_app::Text<64>>,
+    /// Programs' rounded shapes' corners, painted once per colour.
+    shapes: rp_app::Shapes,
+    /// The app program open, if any ([`Screen::Program`]).
+    program: core::cell::RefCell<Option<&'static mut dyn rp_app::Program>>,
+    /// A ring page held behind Today for its carousel face ([`behind`]).
+    behind: Option<&'static mut dyn rp_app::Program>,
+    /// Whether the card question being answered is the page behind's.
+    behind_asking: bool,
+    /// The desktop when it is a program (Classic, [`desktop`]); `None`:
+    /// Modern, the shell's own.
+    desk: core::cell::RefCell<Option<&'static mut dyn rp_app::desktop::Home>>,
+    /// The desktop's Start menu is open (over whatever is up).
+    desk_start: bool,
+    /// The weather last told the desktop (its widget is redrawn only when
+    /// it changes).
+    desk_wx: core::cell::Cell<Option<rp_app::desktop::WeatherNow>>,
+    /// The desktop drew the bars' glass this frame (the softkey bar's
+    /// gradient left out under it).
+    desk_bars_drawn: core::cell::Cell<bool>,
+    /// The notice up is a named "Not yet" ([`Self::not_yet_name`]).
+    notice_not_yet: bool,
+    /// The card's answer in flight is the desktop's, not the app's.
+    desk_asking: bool,
+    /// The desktop's arrangement changed: to keep on the card.
+    desk_dirty: bool,
+    /// The glass at the darkness set (O3b, [`glass::Glass`]).
+    pub(crate) glass: glass::Glass,
+    /// Every darkness's glass, made once by the image ([`Self::give_glass`]).
+    glass_sets: Option<&'static [[rp_draw::PanelArt; glass::PANELS]; glass::LEVELS]>,
+    /// The system's settings ([`rp_app::system::System`]).
+    system: rp_app::system::System,
+    /// A "Not yet" notice's words for a place a program named
+    /// ([`rp_app::system::Place::NotYet`]).
+    not_yet_name: rp_app::system::Name,
+    /// The organiser's entries open app programs (the caller loads them)
+    /// rather than the apps built into the shell.
+    programs: bool,
+    /// The next program's intent (the Note button: a new note).
+    intent: u8,
+    /// When the open program's motion wants its next step (ms).
+    prog_anim: Option<u32>,
+    /// An app opening out of Today: when it began (ms) and the rectangle
+    /// its window grows from ([`Self::prog_window`]).
+    prog_open: Option<(u32, Rect, u32)>,
+    /// Where the stylus last left the screen (`None` after a key): what
+    /// an app's window opens out of.
+    tap: Option<(u16, u16)>,
+    /// The opening has not had its first step yet.
+    prog_fresh: bool,
+    /// The opening's use of the renderer's two layers (R395): which frame
+    /// comes next ([`OpenStep`]); `None` when nothing opens.
+    prog_step: Option<OpenStep>,
+    /// The motion under way is an app closing back to Today (the opening
+    /// in depth backwards: Today captured, then rising under the app
+    /// leaving), not one opening.
+    prog_back: bool,
+    /// The renderer keeps two layers (`rp_draw::LayerOp`): an app opens on
+    /// them, else at once.
+    layers: bool,
+    /// An app opens in depth ([`rp_draw::depth`], the owner's pick of
+    /// 2026-12-05: one motion, the same from the Start menu, a button, an
+    /// icon or a card); off, its window grows from what was touched as
+    /// before (R395).
+    depth: bool,
+    /// The Start menu's sheet an app was picked from (what its window
+    /// opens out of), and whether an app was left with no frame drawn
+    /// since (it is still on the screen): another opened now comes over
+    /// it.
+    open_from: Option<Rect>,
+    left_app: bool,
+    /// The field the program's keyboard was set for, and the last
+    /// character typed (the automatic capitals).
+    prog_field: Option<rp_app::Field>,
+    prog_last: u8,
+    /// A touch that went down on the program's keyboard, and where (its
+    /// key is typed on the lift: R416).
+    kb_touch: Option<(u16, u16)>,
+    /// Lines for the run log ([`Shell::take_log`]): each keyboard key a
+    /// program was sent that ends a field, and what the program did.
+    log: [u8; LOG_BYTES],
+    log_n: usize,
+    /// The picture store programs paint their avatars and marks into.
+    app_pics: Option<&'static rp_draw::pics::Pics<'static>>,
+    /// The forecast by day, lent to programs (the calendar's days).
+    forecast: [rp_app::DayWeather; 10],
+    forecast_n: u8,
     fonts: Fonts,
     icons: Icons,
     /// Whether the Start menu offers "Back to loader" (test images only).
@@ -708,6 +1206,23 @@ pub struct Shell {
     scroll: motion::Scroll,
     /// What the pen is doing on the Weather app's page.
     gesture: Gesture,
+    /// Where a stroke on Modern's Today went down (spb-pages.md SPB-7f:
+    /// a swipe across Today turns the ring to the page beside it).
+    today_stroke: Option<(u16, u16)>,
+    /// The carousel (SPB-3e), while the swipe lifts it, it is open, or it
+    /// swoops into a card.
+    carousel: Option<carousel::Carousel>,
+    /// The carousel's stage drawn under it since it opened.
+    carousel_staged: bool,
+    /// The carousel's softkey a stroke went down on (Home for Today, Enter
+    /// for Open): pressed when the stroke lifts on it.
+    carousel_soft: Option<Key>,
+    /// Where a stroke on the orb went down (its row): a drag up from it
+    /// lifts the ring.
+    orb_down: Option<u16>,
+    /// The next program opens in place, without its window's entrance:
+    /// the carousel's swoop has already brought its page to full size.
+    open_in_place: bool,
     /// When the page's entrance started (none: everything in place).
     anim: Option<u32>,
     /// How pages arrive, and whether this entrance came from the hero.
@@ -732,12 +1247,29 @@ pub struct Shell {
     /// The dock's questions wanted (bits of [`Ask`]) and the one in flight.
     wants: u16,
     asking: Option<Ask>,
+    /// The open program's question taken from it and not yet answered:
+    /// kept to send again when the port closed under it, or to send when
+    /// the link comes back (R398: it became a wanted bit no question
+    /// clears, and no program asked again for the rest of the run).
+    prog_held: Option<weather_net::Held>,
+    /// The last question sent was the open program's (Weather's next).
+    prog_turn: bool,
+    /// The program was told this link outage that there is no link (once
+    /// an outage: its later questions are held for the link).
+    offline_told: bool,
     /// The hour Hourly's card shows.
     hour_pick: u8,
+    /// The alert's words (R475: a long warning scrolls by stylus and
+    /// D-pad; its end was cut off).
+    alert_scroll: motion::Scroll,
     /// The header's place menu is open.
     place_menu: bool,
+    /// The Weather band's menu (its three dots) is open.
+    weather_menu: bool,
     /// The weather alerts in force for the place shown.
     alerts: [rp_weather::alerts::Alert; rp_weather::alerts::ALERTS_MAX],
+    /// The first alert's words (the one its screen shows).
+    alert_text: rp_weather::alerts::Long<{ rp_weather::alerts::TEXT_MAX }>,
     n_alerts: u8,
     /// Hourly's graph, one store picture ([`Shell::paint_graph`]).
     graph: Option<Pic>,
@@ -784,6 +1316,8 @@ pub struct Shell {
     radar_map_for: Option<(i32, i32)>,
     radar_card: weather_net::CardMap,
     asked_map: bool,
+    /// The open program's map (prog_map.rs).
+    pmap: prog_map::ProgMap,
     /// The default icon pack's offset asked next ([`Ask::Pack`]).
     pack_at: u32,
     /// The station's instruments and when they came (ms).
@@ -808,16 +1342,62 @@ pub struct Shell {
     sky_was: Option<(u8, bool, bool, u8)>,
     /// The light look's style, and its panels' ([`soft`]).
     light_style: LightStyle,
+    /// What fills an app's window behind it ([`WindowBody`]).
+    window_body: WindowBody,
+    /// The floor of the last frame made ([`Self::floor`]).
+    floor_was: Option<(Rect, Argb, Argb)>,
+    /// The host paints window backdrops ([`Self::use_backdrops`]).
+    backdrops: bool,
     /// The previews' panels left out (mock-ups composite their own).
     panels_off: bool,
+    /// The previews' home drawn by a mock-up in place of Today's scene
+    /// (the Classic desktop's concepts, R180), on the wallpaper by the same
+    /// renderer. Host builds only: never in a device image.
+    preview_home: PreviewHome,
+    /// The owner's look sheet's options drawn for their mock-ups (items 8
+    /// and 9, 2026-12-01): host builds only, [`Shell::preview_look`].
+    look_preview: LookPreview,
     /// The test image's sky test: 0 the forecast's sky, else the weather
     /// it shows ([`sky`]).
     sky_test: u8,
     /// When the forecast last came (ms), whether the dock ever answered,
     /// and whether the station's readings are in.
     fetched_at: Option<u32>,
+    /// When the forecast shown came (ms; from the card, its age by the
+    /// PC's clock): `fetched_at` is when one was last asked (the refresh
+    /// timer resets it whether or not an answer comes), so the header's
+    /// time, the hero's UPDATED line and P7's freshness read this.
+    came_at: Option<u32>,
     dock: bool,
     station_live: bool,
+    /// The forecast kept on the card (R155): whose the forecast shown is
+    /// (provider and place, by the network's answer or the card's), until
+    /// when its provider says it holds (ms), the PC's clock in UTC (Unix
+    /// seconds at 0 ms: none from the build's time, so an age is never
+    /// judged by a guessed clock), and the header of an answer for the
+    /// image to keep.
+    kept_for: Option<(rp_weather::settings::Provider, i32, i32)>,
+    /// Whether the hero last drew the forecast as old (look sheet item 9:
+    /// its "UPDATED" line), so the minute it turns old the hero redraws.
+    hero_old: bool,
+    /// Auto's schedule sheet open over Weather settings (look sheet item
+    /// 8, B, the owner's pick 2026-12-01).
+    look_sheet: bool,
+    /// Auto's set-time picker, open with its draft (R447).
+    time_pick: Option<weather_settings::TimePick>,
+    /// The notification shade open (R448, `shade.rs`).
+    shade: bool,
+    /// What the touch on the shade, or on the bar under it, went down on.
+    shade_down: Option<shade::Part>,
+    /// The screen recorder's controls (R554).
+    rec: recorder::Rec,
+    good_until: Option<u32>,
+    /// The kept forecast's `Last-Modified` as the dock wrote it on a
+    /// translated answer (Unix seconds): sent back with the next ask (P7
+    /// point 3), so an unchanged forecast comes back as `SAME`.
+    modified: Option<i64>,
+    utc_at_zero: Option<i64>,
+    to_keep: Option<[u8; rp_weather::fcard::HEAD]>,
     /// The radar loop: the frame shown, whether it plays, when it last
     /// moved on (ms).
     radar_frame: u8,
@@ -833,8 +1413,9 @@ pub struct Shell {
     /// While a page is drawn into its picture: the picture's rows drawn
     /// (top, bottom), in picture rows.
     band: Option<(i32, i32)>,
-    /// Reveal's content glides up into place (the mock-up's way).
-    reveal_glide: bool,
+    /// Reveal's window at the last step drawn on the planes (R470: each
+    /// step redraws only the edge it grew by and the gliding band).
+    reveal_last: Option<Rect>,
 }
 
 impl Shell {
@@ -870,6 +1451,50 @@ impl Shell {
 macro_rules! shell_start {
     ($fonts:expr, $icons:expr, $dev_exit:expr; $($how:tt)*) => {
         rp_hal_mem::in_place!($($how)* Shell {
+            apps: apps::Apps::new(),
+            feed: core::cell::RefCell::new(today_feed::Feed::new()),
+            utc_offset: 0,
+            clip: core::cell::RefCell::new(rp_app::Text::EMPTY),
+            shapes: rp_app::Shapes::new(),
+            program: core::cell::RefCell::new(None),
+            behind: None,
+            behind_asking: false,
+            desk: core::cell::RefCell::new(None),
+            desk_start: false,
+            desk_wx: core::cell::Cell::new(None),
+            desk_bars_drawn: core::cell::Cell::new(false),
+            notice_not_yet: false,
+            desk_asking: false,
+            desk_dirty: false,
+            glass: glass::Glass::APPROVED,
+            glass_sets: None,
+            system: rp_app::system::System::DEFAULT,
+            not_yet_name: rp_app::system::Name::of(b""),
+            programs: false,
+            intent: 0,
+            prog_anim: None,
+            prog_open: None,
+            prog_step: None,
+            layers: false,
+            depth: true,
+            tap: None,
+            prog_fresh: false,
+            prog_back: false,
+            open_from: None,
+            left_app: false,
+            prog_field: None,
+            prog_last: b' ',
+            kb_touch: None,
+            log: [0; LOG_BYTES],
+            log_n: 0,
+            app_pics: None,
+            forecast: [rp_app::DayWeather {
+                day: 0,
+                high: 0,
+                low: 0,
+                icon: None,
+            }; 10],
+            forecast_n: 0,
             fonts: $fonts,
             icons: $icons,
             dev_exit: $dev_exit,
@@ -899,6 +1524,12 @@ macro_rules! shell_start {
             tab: 0,
             scroll: motion::Scroll::new(0),
             gesture: Gesture::None,
+            today_stroke: None,
+            carousel: None,
+            carousel_staged: false,
+            carousel_soft: None,
+            orb_down: None,
+            open_in_place: false,
             anim: None,
             motion: weather_app::Motion::Stagger,
             expanding: false,
@@ -919,9 +1550,15 @@ macro_rules! shell_start {
             // The stored settings first, then the forecast they name.
             wants: 1 << Ask::Load as u16,
             asking: None,
+            prog_held: None,
+            prog_turn: false,
+            offline_told: false,
             hour_pick: 0,
+            alert_scroll: motion::Scroll::new(0),
             place_menu: false,
+            weather_menu: false,
             alerts: @each rp_weather::alerts::Alert::NONE,
+            alert_text: rp_weather::alerts::Long::EMPTY,
             n_alerts: 0,
             graph: None,
             chart_pic: None,
@@ -943,6 +1580,7 @@ macro_rules! shell_start {
             radar_map_for: None,
             radar_card: weather_net::CardMap::Unknown,
             asked_map: false,
+            pmap: prog_map::ProgMap::default(),
             pack_at: 0,
             station: None,
             station_at: 0,
@@ -955,18 +1593,35 @@ macro_rules! shell_start {
             sky_moved: 0,
             sky_forced: false,
             light_style: LightStyle::Frosted,
+            window_body: WindowBody::Tinted,
+            floor_was: None,
+            backdrops: false,
             panels_off: false,
+            preview_home: NO_PREVIEW_HOME,
+            look_preview: NO_LOOK_PREVIEW,
             sky_test: 0,
             fetched_at: None,
+            came_at: None,
             dock: false,
             station_live: false,
+            kept_for: None,
+            hero_old: false,
+            look_sheet: false,
+            time_pick: None,
+            shade: false,
+            shade_down: None,
+            rec: recorder::Rec::off(),
+            good_until: None,
+            modified: None,
+            utc_at_zero: None,
+            to_keep: None,
             radar_frame: 0,
             radar_play: true,
             radar_at: 0,
             planes: false,
             layer_was: false,
             band: None,
-            reveal_glide: true,
+            reveal_last: None,
         })
     };
 }
@@ -1002,15 +1657,153 @@ impl Shell {
     /// and how many rows lower the app is read inside it (the plane path's
     /// video window and start offset; the preview composes that look).
     #[must_use]
-    pub fn reveal_window(&self) -> Option<(Rect, u16)> {
+    pub fn reveal_window(&self) -> Option<Rect> {
         self.reveal().filter(|_| self.screen == Screen::Weather)
+    }
+
+    /// The renderer keeps two layers (`rp_draw::LayerOp`, the X51v's 2D
+    /// engine): an app's window opens on them (R395). Without, an app
+    /// opens at once.
+    pub fn use_layers(&mut self, on: bool) {
+        self.layers = on;
+    }
+
+    /// Whether an app opens in depth (the default) or as a window growing
+    /// from what was touched (R395's look, kept for a renderer or a fault
+    /// that needs it).
+    pub fn open_in_depth(&mut self, on: bool) {
+        self.depth = on;
+    }
+
+    /// An app's window is opening (its capture, its steps or its landing
+    /// still to come).
+    #[must_use]
+    pub fn opening_app(&self) -> bool {
+        self.prog_open.is_some() || self.prog_step.is_some()
+    }
+
+    /// Whether that motion is an app closing back to Today (in depth,
+    /// backwards), not one opening.
+    #[must_use]
+    pub fn closing_app(&self) -> bool {
+        self.prog_back && self.opening_app()
+    }
+
+    /// The opening's next frame ([`OpenStep`]).
+    #[must_use]
+    pub fn open_step(&self) -> Option<OpenStep> {
+        self.prog_step
+    }
+
+    /// Ends an opening at once, the screen drawn whole (what the layers
+    /// hold is no longer the app).
+    fn end_opening(&mut self) {
+        if self.prog_open.take().is_some() | self.prog_step.take().is_some() {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+        self.prog_back = false;
+    }
+
+    /// The ring page shown now (0 ..= 6, `rp_app::system::RING_PAGES`), if
+    /// the pages program is open: its picture is kept as its carousel face
+    /// when it is left (SPB-3e step 1).
+    #[must_use]
+    pub fn ring_page_shown(&self) -> Option<u8> {
+        if self.screen != Screen::Program || self.opening_app() {
+            return None;
+        }
+        let t = self.title();
+        rp_app::system::RING_PAGES
+            .iter()
+            .position(|&n| n == t)
+            .map(|i| i as u8)
+    }
+
+    /// Whether the carousel's orb is in the bar: Modern's Today and the
+    /// ring's pages, the carousel not up.
+    fn orb_shown(&self) -> bool {
+        self.programs
+            && !self.has_desk()
+            && self.carousel.is_none()
+            && (self.screen == Screen::Today || self.ring_page_shown().is_some())
+    }
+
+    /// The orb pressed: the ring lifted from the page shown (its card in
+    /// front), by itself (`y0` none: a tap or Enter) or with a drag up
+    /// from `y0`.
+    fn orb_open(&mut self, y0: Option<u16>) -> Action {
+        let card = self.ring_page_shown().map_or(0, |p| usize::from(p) + 1);
+        self.set_pressed(None);
+        self.orb_down = None;
+        self.today_stroke = None;
+        self.gesture = Gesture::None;
+        if self.screen != Screen::Today {
+            self.go_today();
+        }
+        self.carousel = Some(match y0 {
+            Some(y) => carousel::Carousel::rise(y, card, self.now),
+            None => carousel::Carousel::open_at(card, self.now),
+        });
+        self.carousel_out(carousel::Out::Moved)
+    }
+
+    /// The carousel to draw over Today's page area, if it is up (SPB-3e).
+    #[must_use]
+    pub fn carousel_view(&self) -> Option<carousel::View> {
+        self.carousel.map(|c| c.view(self.now))
+    }
+
+    /// Closes the carousel where it is: Today again, drawn whole.
+    fn close_carousel(&mut self) {
+        if self.carousel.take().is_some() {
+            self.carousel_staged = false;
+            self.carousel_soft = None;
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// The carousel moved (`o`): a frame, Today again, or a card's page.
+    fn carousel_out(&mut self, o: carousel::Out) -> Action {
+        match o {
+            carousel::Out::Still => Action::Nothing,
+            carousel::Out::Moved => {
+                // The first frame of it draws the stage under the ring and
+                // the softkeys it answers to (Today, Open).
+                if !self.carousel_staged {
+                    self.carousel_staged = true;
+                    self.dirty(Rect::new(
+                        0,
+                        rp_ring::TOP as u16,
+                        W,
+                        H - rp_ring::TOP as u16,
+                    ));
+                }
+                Action::Redraw
+            }
+            carousel::Out::Today => {
+                self.close_carousel();
+                Action::Redraw
+            }
+            carousel::Out::Page(n) => {
+                self.close_carousel();
+                // The swoop was the entrance (the owner's run, 2026-12-05:
+                // a second one after it, the window landing, read as the
+                // page glitching, vanishing and loading again).
+                self.open_in_place = true;
+                self.open_place(rp_app::system::Place::Page(n as u8 - 1))
+            }
+        }
     }
 
     /// Whether something moves by itself (a page's entrance, a fling or a
     /// rebound): the caller keeps drawing frames.
     #[must_use]
     pub fn animating(&self) -> bool {
-        self.anim.is_some() || self.scroll.moving()
+        self.anim.is_some()
+            || self.carousel.is_some_and(|c| c.moving())
+            || self.scroll.moving()
+            || (self.screen == Screen::Alert && self.alert_scroll.moving())
+            || self.opening_app()
     }
 
     /// Ends any movement at once, everything in place (pictures for the
@@ -1019,6 +1812,8 @@ impl Shell {
         if self.anim.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
+        self.reveal_last = None;
+        self.end_opening();
         if self.scroll.moving() {
             let at = self.scroll.offset().clamp(0, self.scroll.max());
             self.scroll.set(at);
@@ -1119,6 +1914,23 @@ impl Shell {
         let mut w = Wanted::default();
         let id = |sky| usize::from(Icon::of(sky).id() - 1);
         w.add(Size::Hero, id(self.wx.now.sky));
+        // The sky the hero draws ([`Self::sky_now`]: the sky test's while
+        // it is on). Its big picture was never asked for, so the hero
+        // showed the forecast card's 66 px one in its place (the owner on
+        // the X51v, 2026-11-14: "turned on the sky test and the today
+        // screen icon turned tiny", R207). The forecast's stays wanted
+        // beside it (the store has two big slots): back from the test
+        // without a decode.
+        w.add(Size::Hero, id(self.sky_now()));
+        // The same sky at the cards' 66 px: Classic's weather widget draws
+        // it ([`Self::weather_now`]). It was made only when a forecast card
+        // had that sky, so on a day whose sky no card showed the widget
+        // drew the Weather app's own icon (the owner on the X51v,
+        // 2026-12-05, after the first fix: "still not using the proper
+        // weather icon"). Wanted always, not only under Classic: the
+        // desktop changes with no new forecast, and one more 66 px picture
+        // in the store costs less than a widget drawn wrong until the next.
+        w.add(Size::Card, id(self.sky_now()));
         for d in &self.wx.days[1..6] {
             w.add(Size::Card, id(d.sky));
         }
@@ -1152,24 +1964,124 @@ impl Shell {
     }
 
     /// Where the header's alert chip is (after the place and its dots).
+    /// The live line's room: the band's width left of its dots.
+    pub(crate) fn live_room(&self) -> u16 {
+        rp_app::menu::MORE.x - 8 - (weather_app::PLACE_BTN.x + rp_app::MARGIN + 14)
+    }
+
+    /// Where the place menu's mark goes: after the place's name (cut to
+    /// half the live line).
+    pub(crate) fn place_mark_x(&self) -> u16 {
+        let name = self.fonts.ui.width(self.wx.place.as_bytes());
+        weather_app::PLACE_BTN.x + rp_app::MARGIN + 14 + name.min(self.live_room() / 2) + 6
+    }
+
+    /// The place menu's tap area: the live line from its left edge through
+    /// the menu's mark and a finger's width past it, wherever the name ends
+    /// (the owner's run, 2026-12-03: a long name, "Perryville Loop
+    /// Station", put the mark past the fixed 200 px button, so the arrow
+    /// did nothing). Never under the three dots.
+    pub(crate) fn place_rect(&self) -> Rect {
+        let b = weather_app::PLACE_BTN;
+        let end = (self.place_mark_x() + 8 + 22).min(rp_app::menu::MORE.x - 8);
+        Rect::new(b.x, b.y, end.max(b.x + b.w) - b.x, b.h)
+    }
+
+    /// The Weather band menu's own actions (then Settings and About, as
+    /// every app's, R412): Refresh, Places, and the station's instruments
+    /// once one answers. With how many there are.
+    #[must_use]
+    pub fn weather_actions(&self) -> ([WeatherRow; 3], u8) {
+        let acts = [
+            (
+                WeatherAct::Refresh,
+                &b"Refresh"[..],
+                &b"Read the forecast now"[..],
+            ),
+            (WeatherAct::Places, b"Places", b"Add, remove, choose"),
+            (
+                WeatherAct::Station,
+                b"Station",
+                b"Your station's instruments",
+            ),
+        ];
+        (acts, if self.station.is_some() { 3 } else { 2 })
+    }
+
+    /// The band's menu over the page: the kit's ([`rp_app::menu::Menu`]),
+    /// one glass panel under the dots, the actions, then Settings and
+    /// About after a divider; the row pressed or focused in the blue glow.
+    pub(crate) fn weather_menu_scene(&self, f: &mut Frame) {
+        use rp_app::kit;
+        use rp_app::menu::Menu;
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = self.program_ctx(&fonts, &look);
+        let (acts, n) = self.weather_actions();
+        kit::panel(f, &cx, Menu::sheet(n));
+        let tail = [
+            (&b"Settings"[..], &b"Weather's own page"[..]),
+            (b"About", b"Version, credits"),
+        ];
+        let rows = acts[..usize::from(n)]
+            .iter()
+            .map(|a| (a.1, a.2))
+            .chain(tail);
+        let lit = |k: u8| {
+            self.pressed == Some(Target::MoreItem(k)) || self.focus == Some(Target::MoreItem(k))
+        };
+        for (k, (word, note)) in rows.enumerate() {
+            let k = k as u8;
+            let r = Menu::row(n, k);
+            if lit(k) {
+                kit::key(f, &cx, r, kit::KeyState::On);
+            } else if k > 0 && !lit(k - 1) {
+                let (y, a) = if k == n {
+                    (r.y - 5, 0x70)
+                } else {
+                    (r.y - 2, 0x28)
+                };
+                f.push(Cmd::Fill {
+                    r: Rect::new(r.x + 10, y, r.w - 20, 1),
+                    color: kit::alpha(TEXT, a),
+                });
+            }
+            kit::text(f, r.x + 12, r.y + 21, cx.fonts.ui, TEXT, word);
+            kit::fitted(f, r.x + 12, r.y + 40, cx.fonts.label, DIM, note, r.w - 24);
+        }
+    }
+
+    /// About Weather: the kit's About page (as every app's), with the
+    /// credits Weather owes.
+    pub(crate) fn weather_about_scene(&self, f: &mut Frame) {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = self.program_ctx(&fonts, &look);
+        rp_app::menu::about(
+            f,
+            &cx,
+            b"Weather",
+            rp_app::kit::tint::WEATHER,
+            &[
+                b"Forecasts: Open-Meteo, the NWS",
+                b"Weather icons by VClouds",
+                b"Radar: RainViewer; maps: Natural Earth, Mapzen",
+            ],
+        );
+    }
+
     pub(crate) fn alert_rect(&self) -> Rect {
         self.alert_chip().map_or(Rect::new(0, 0, 0, 0), |(r, _)| r)
     }
 
-    /// The header's alert chip and the part of the alert's name that fits
-    /// it: it ends before the STATION chip (or the reading's time), a long
-    /// name cut with ".." (the owner's run, 2026-10-31: both chips shown).
+    /// The band's alert chip and the part of the alert's name that fits
+    /// it: it ends before the dots, a long name cut with ".." (the owner's
+    /// run, 2026-10-31).
     pub(crate) fn alert_chip(&self) -> Option<(Rect, Line)> {
-        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let label = self.fonts.label;
         let name = self.alert_name()?;
-        let mx = weather_app::PLACE_BTN.x + 14 + ui.width(self.wx.place.as_bytes());
-        let x = mx + 22 + 14 * u16::from(self.wset.n_places.min(10)) + 8;
-        let end = if self.station.is_some() {
-            weather_app::STATION_BTN.x
-        } else {
-            W - 12 - label.width(self.read_at().as_bytes())
-        }
-        .saturating_sub(8);
+        // On the band's title row, after "Weather", before the dots (R469:
+        // the live line under it holds the place and the sky's summary).
+        let x = rp_app::MARGIN + 14 + self.fonts.title.width(b"Weather") + 14;
+        let end = rp_app::menu::MORE.x - 8;
         let room = end.saturating_sub(x + 34);
         let mut n = name.len();
         while n > 0 && label.width(&name[..n]) > room {
@@ -1188,7 +2100,7 @@ impl Shell {
             (
                 Rect::new(
                     x,
-                    weather_app::HEAD.y + 5,
+                    weather_app::HEAD.y + 12,
                     label.width(text.as_bytes()) + 34,
                     24,
                 ),
@@ -1197,9 +2109,21 @@ impl Shell {
         })
     }
 
+    /// The forecast shown is older than the owner's refresh setting (3
+    /// hours with "pull to refresh"): the hero says when it came (look
+    /// sheet item 9, the owner's pick 2026-12-01). A stand-in has no age.
+    pub(crate) fn forecast_old(&self) -> bool {
+        let every = match u32::from(self.wset.refresh_minutes()) * 60_000 {
+            0 => 3 * 3600 * 1000,
+            e => e,
+        };
+        self.came_at
+            .is_some_and(|at| self.now.wrapping_sub(at) >= every)
+    }
+
     /// When the forecast was read, as a clock time ("sample" before any).
     pub(crate) fn read_at(&self) -> Line {
-        match self.fetched_at {
+        match self.came_at {
             None if self.wants(Ask::Forecast) => Line::new().push(b"updating"),
             None => Line::new().push(b"sample"),
             Some(at) => {
@@ -1266,7 +2190,8 @@ impl Shell {
             rp_weather::alerts::Severity::Minor => b"MINOR",
             rp_weather::alerts::Severity::Unknown => b"",
         };
-        // Until "2 NOVEMBER 11:00 AM", from the service's local ISO time
+        // Until "NOVEMBER 2 11:00 AM" (or "2 NOVEMBER 11:00", the region's
+        // order and clock), from the service's local ISO time
         // ("2026-11-02T11:00:00-07:00"); anything else as it came.
         let u = a.until.as_bytes();
         let num = |r: core::ops::Range<usize>| {
@@ -1276,11 +2201,13 @@ impl Shell {
         };
         let until = match (num(5..7), num(8..10), num(11..13), num(14..16)) {
             (Some(mo @ 1..=12), Some(d @ 1..=31), Some(h @ 0..=23), Some(mi @ 0..=59)) => {
-                Line::new()
-                    .num(i32::from(d))
-                    .push(b" ")
-                    .push(MONTHS[usize::from(mo - 1)])
-                    .push(b" ")
+                let month = MONTHS[usize::from(mo - 1)];
+                let date = if self.region.month_first {
+                    Line::new().push(month).push(b" ").num(i32::from(d))
+                } else {
+                    Line::new().num(i32::from(d)).push(b" ").push(month)
+                };
+                date.push(b" ")
                     .push(self.region.time(h, mi, true).as_bytes())
             }
             _ => Line::new().push(u.get(..16).unwrap_or(u)),
@@ -1290,33 +2217,67 @@ impl Shell {
             .push(b"  UNTIL ")
             .push(until.as_bytes());
         f.text(r.x + 16, r.y + 58, label, DIM, meta.as_bytes());
-        let mut y = r.y + 92;
-        for (text, font, color) in [
-            (a.headline.as_bytes(), ui, TEXT),
-            (a.text.as_bytes(), ui, DIM),
-        ] {
-            let mut rest = text;
-            while !rest.is_empty() && y + 8 < r.y + r.h {
-                // Words to the line's width.
-                let mut end = rest.len();
-                while font.width(&rest[..end]) > r.w - 32 {
-                    end = rest[..end]
-                        .iter()
-                        .rposition(|&b| b == b' ')
-                        .unwrap_or(end - 1);
-                }
-                f.text(r.x + 16, y, font, color, &rest[..end]);
-                rest = rest[end..].strip_prefix(b" ").unwrap_or(&rest[end..]);
-                y += 26;
-            }
-            y += 12;
-        }
+        // The headline and the words, all of them, in a window the stylus
+        // drags and the D-pad scrolls (R475, the owner 2026-12-03: every
+        // screen by D-pad and stylus; a long warning's end was cut off).
+        f.push(Cmd::Clip { r: ALERT_BOX });
+        let top = i32::from(ALERT_BOX.y) + 26 - self.alert_scroll.offset();
+        self.alert_words(Some(f), top);
+        f.push(Cmd::Clip {
+            r: Rect::new(0, 0, W, H),
+        });
         if self.n_alerts > 1 {
             let more = Line::new()
                 .num(i32::from(self.n_alerts - 1))
                 .push(b" more in force");
             f.text(r.x + 16, r.y + r.h - 12, label, DIM, more.as_bytes());
         }
+    }
+
+    /// The alert's headline and words from `top` (the first line's
+    /// baseline), each line to the card's width, drawn into `f` where they
+    /// show in [`ALERT_BOX`]; returns how tall they are.
+    fn alert_words(&self, mut f: Option<&mut Frame>, top: i32) -> i32 {
+        let Some(a) = self.alerts.first().filter(|_| self.n_alerts > 0) else {
+            return 0;
+        };
+        let ui = self.fonts.ui;
+        let mut y = top;
+        for (text, color) in [
+            (a.headline.as_bytes(), TEXT),
+            (self.alert_text.as_bytes(), DIM),
+        ] {
+            let mut rest = text;
+            while !rest.is_empty() {
+                // Words to the line's width.
+                let mut end = rest.len();
+                while ui.width(&rest[..end]) > ALERT_BOX.w - 32 {
+                    end = rest[..end]
+                        .iter()
+                        .rposition(|&b| b == b' ')
+                        .unwrap_or(end - 1);
+                }
+                let (lo, hi) = (
+                    i32::from(ALERT_BOX.y),
+                    i32::from(ALERT_BOX.y) + i32::from(ALERT_BOX.h),
+                );
+                if let Some(f) = f.as_deref_mut()
+                    && y + 8 > lo
+                    && y - 22 < hi
+                {
+                    f.text(ALERT_BOX.x + 16, y as u16, ui, color, &rest[..end]);
+                }
+                rest = rest[end..].strip_prefix(b" ").unwrap_or(&rest[end..]);
+                y += 26;
+            }
+            y += 12;
+        }
+        y - top
+    }
+
+    /// How far the alert's words scroll (their height past the window).
+    fn alert_max(&self) -> u16 {
+        (self.alert_words(None, 0) + 8 - i32::from(ALERT_BOX.h)).clamp(0, 30_000) as u16
     }
 
     /// The app's name in the title bar.
@@ -1331,6 +2292,8 @@ impl Shell {
             Screen::KeyEntry => "Station key",
             Screen::Station => "Your station",
             Screen::Alert => "Weather alert",
+            Screen::WeatherAbout => "About Weather",
+            Screen::Program => self.program.borrow().as_ref().map_or("", |p| p.title()),
         }
     }
 
@@ -1338,7 +2301,8 @@ impl Shell {
     /// the dock's relay brings them: for the PC's previews, which have no
     /// relay.
     pub fn set_alerts_from_nws(&mut self, json: &[u8]) {
-        self.n_alerts = rp_weather::alerts::from_nws(json, &mut self.alerts) as u8;
+        self.n_alerts =
+            rp_weather::alerts::from_nws(json, &mut self.alerts, &mut self.alert_text) as u8;
         self.dirty(weather_app::HEAD);
     }
 
@@ -1421,6 +2385,15 @@ impl Shell {
     /// picture composed ahead to the renderer's own screens).
     pub fn redraw_all(&mut self) {
         self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The 2700G's memory was a game's (Game Mode's hand-back, os-build.md
+    /// O4c-7): the whole screen drawn, and no return to Today started from
+    /// a picture kept before the game (it is gone).
+    pub fn chip_memory_lost(&mut self) {
+        self.today_kept_n = None;
+        self.from_kept = false;
+        self.redraw_all();
     }
 
     /// Marks `r` to be drawn: the device changed what lies under it (the
@@ -1519,6 +2492,13 @@ impl Shell {
         core::mem::take(&mut self.from_kept)
     }
 
+    /// Whether this is a development image (its Start menu has "Back to
+    /// loader"): only then does the PC's `RPCMD HOME` do the same.
+    #[must_use]
+    pub const fn dev_exit(&self) -> bool {
+        self.dev_exit
+    }
+
     fn menu_len(&self) -> u8 {
         Self::menu_entries(self.dev_exit)
     }
@@ -1588,22 +2568,31 @@ impl Shell {
     pub fn rect_of(&self, t: Target) -> Rect {
         match t {
             Target::Start => START,
+            Target::Bar => shade::BAR,
             Target::Quick(i) => quick_rect(i),
             Target::SoftLeft => SOFT_LEFT,
             Target::SoftRight => SOFT_RIGHT,
+            Target::Orb => ORB,
             Target::Menu(i) => Self::menu_entry(i),
             Target::Hero => HERO,
+            Target::Day(i) => day_rect(i),
             Target::Tab(i) => weather_app::tab_rect(i),
             Target::Back | Target::Row(_) | Target::Cap(_) => self.settings_rect(t),
             Target::Play => weather_app::PLAY,
-            Target::Station => weather_app::STATION_BTN,
+            Target::More => rp_app::menu::MORE,
+            Target::MoreItem(k) => rp_app::menu::Menu::row(self.weather_actions().1, k),
             Target::Ok => OK_BOX,
-            Target::PlaceMenu => weather_app::PLACE_BTN,
+            Target::PlaceMenu => self.place_rect(),
             Target::PlaceItem(i) => Self::place_item(i),
+            Target::Look(i) => self.look_segment(i),
+            Target::LookSheet(i) => self.look_choice(i),
+            Target::TimePick(i) => self.time_pick_key(i),
             Target::Alert => self.alert_rect(),
             Target::Timeline => weather_app::TIMELINE,
             Target::Reading(i) => self.reading_rect(i),
             Target::Span(i) => chart::span_chip(i),
+            Target::Agenda => CALENDAR_PANEL,
+            Target::TasksLine => TASKS_LINE,
         }
     }
 
@@ -1624,17 +2613,24 @@ impl Shell {
         } else {
             0
         };
-        let today = [Target::Start]
+        // The organiser apps' controls and the reminder banner's buttons
+        // before what they may lie over (the banner over Today's hero).
+        let today = [Target::Start, Target::Bar]
             .into_iter()
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
             .chain((0..hero).map(|_| Target::Hero))
+            .chain((0..hero * DAY_TILES).map(Target::Day))
+            // The tasks line before the panel it lies on.
+            .chain((0..hero).flat_map(|_| [Target::TasksLine, Target::Agenda]))
             .chain((0..quick).map(Target::Quick))
             .chain((0..tabs).map(Target::Tab))
             .chain(
-                (self.screen == Screen::Weather && self.station.is_some())
-                    .then_some(Target::Station),
+                (0..self.weather_actions().1 + 2)
+                    .filter(|_| self.weather_menu && self.screen == Screen::Weather)
+                    .map(Target::MoreItem),
             )
+            .chain((self.screen == Screen::Weather).then_some(Target::More))
             .chain((self.screen == Screen::Weather).then_some(Target::PlaceMenu))
             .chain(
                 (self.screen == Screen::Weather && self.alert_name().is_some())
@@ -1645,6 +2641,25 @@ impl Shell {
                     .filter(|_| self.place_menu && self.screen == Screen::Weather)
                     .map(Target::PlaceItem),
             )
+            .chain(
+                // The set times' keys before the card they lie on.
+                [2, 3, 0, 1]
+                    .into_iter()
+                    .filter(|_| self.look_sheet && self.screen == Screen::WeatherSettings)
+                    .map(Target::LookSheet),
+            )
+            .chain(
+                (0..=weather_settings::PICK_DONE)
+                    .filter(|_| self.time_pick.is_some() && self.screen == Screen::WeatherSettings)
+                    .map(Target::TimePick),
+            )
+            .chain(
+                (0..3)
+                    .filter(|_| {
+                        self.screen == Screen::WeatherSettings && self.appearance_row().is_some()
+                    })
+                    .map(Target::Look),
+            )
             .chain((0..self.rows()).map(Target::Row))
             .chain((0..caps).map(Target::Cap))
             .chain((0..radar).flat_map(|_| [Target::Play, Target::Timeline]))
@@ -1654,7 +2669,9 @@ impl Shell {
                     .map(Target::Reading),
             )
             .chain((0..2).filter(|_| self.chart.is_some()).map(Target::Span))
-            .chain([Target::SoftLeft, Target::SoftRight])
+            .chain([Target::SoftLeft])
+            .chain(self.orb_shown().then_some(Target::Orb))
+            .chain([Target::SoftRight])
             // With the menu open only Start (to close it) and the menu act;
             // with a chart open, Start, its chips and the softkeys.
             .filter(|t| !self.menu_open || *t == Target::Start)
@@ -1669,7 +2686,9 @@ impl Shell {
     }
 
     fn hit(&self, x: u16, y: u16) -> Option<Target> {
+        // The status bar's tap is the shade's own (`shade_input`), first.
         self.targets()
+            .filter(|&t| t != Target::Bar)
             .find(|&t| self.rect_of(t).contains_point(x, y))
     }
 
@@ -1677,11 +2696,82 @@ impl Shell {
     /// notice past its time goes.
     pub fn tick(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        if self.carousel.is_some() && self.screen != Screen::Today {
+            self.close_carousel();
+        }
+        if let Some(c) = self.carousel.as_mut() {
+            let o = c.tick(now_ms);
+            return self.carousel_out(o);
+        }
         self.net_tick();
+        // An alarm rings again, louder, until answered (R411).
+        self.alarm_tick();
+        // An app's window opening: its next step, then the whole screen
+        // once it is open.
+        // (Opening, the app's screen; closing, Today's: anywhere else it
+        // was left mid-way.)
+        let its_screen = if self.prog_back {
+            Screen::Today
+        } else {
+            Screen::Program
+        };
+        if self.prog_step.is_some() && self.screen != its_screen {
+            self.end_opening();
+            return Action::Redraw;
+        }
+        if let Some((start, from, ms)) = self.prog_open {
+            // Captured first (four frames, the screen as it was), the clock
+            // not running yet.
+            if matches!(self.prog_step, Some(OpenStep::Capture(_))) {
+                self.restate();
+                return Action::Redraw;
+            }
+            // It begins at the first step after the capture, not at the
+            // touch.
+            let start = if core::mem::take(&mut self.prog_fresh) {
+                self.prog_open = Some((now_ms, from, ms));
+                now_ms
+            } else {
+                start
+            };
+            if now_ms.wrapping_sub(start) >= ms {
+                // Whole: one frame more lands it.
+                self.prog_open = None;
+                self.prog_step = Some(OpenStep::Land);
+            }
+            // (The step is the frame's layers, not its list: nothing in it
+            // changed.)
+            self.restate();
+            return Action::Redraw;
+        }
+        // A program's motion: its next step when due.
+        if let Some(due) = self.prog_anim
+            && now_ms.wrapping_sub(due) < 1 << 31
+        {
+            self.prog_anim = None;
+            if self.desk_start || self.desk_home() {
+                // A desktop's motion or its press held (its icon menu).
+                let a = self.desk_tick();
+                if a != Action::Nothing {
+                    return a;
+                }
+            } else if self.screen == Screen::Program {
+                // The program's answer itself: a change or a place asked
+                // on a step of its clock is the caller's to do.
+                let a = self.program_event(rp_app::Event::Tick);
+                if a != Action::Nothing {
+                    return a;
+                }
+            }
+        }
         if self.radar_step(now_ms) && self.anim.is_none() && self.notice.is_none() {
             return Action::Redraw;
         }
         if self.sky_step(now_ms) && self.notice.is_none() {
+            return Action::Redraw;
+        }
+        if self.screen == Screen::Alert && self.alert_scroll.step(now_ms) {
+            self.dirty(ALERT_BOX);
             return Action::Redraw;
         }
         if self.screen == Screen::Weather && self.scroll.step(now_ms) {
@@ -1693,11 +2783,19 @@ impl Shell {
         if let Some(start) = self.anim {
             // A page arriving: redraw it every pass until it's in place.
             let area = self.page_area();
-            // On the planes an entrance moves the layer's window only.
-            let planes = self.layer_tab().is_some() || self.reveal_plane().is_some();
+            // On the planes an entrance moves the layer's window only
+            // (Reveal: its window's new edge and the gliding band on screen
+            // 0 too, R470).
+            let planes = self.layer_tab().is_some();
+            let was = self.reveal_last.take();
             if now_ms.wrapping_sub(start) >= weather_app::ANIM_MS {
                 self.anim = None;
                 self.expanding = false;
+            }
+            if let Some(was) = was.filter(|_| self.screen == Screen::Weather) {
+                let now = self.reveal_window();
+                self.reveal_dirty(was, now.unwrap_or(Rect::new(0, TITLE.h, W, H - TITLE.h)));
+                self.reveal_last = now;
             }
             if !planes {
                 self.dirty(area);
@@ -1726,6 +2824,21 @@ impl Shell {
         let was_light = self.light();
         self.time = t;
         self.dirty(TITLE_CLOCK);
+        // The shade's time, date and Auto's line (R448).
+        if self.shade {
+            self.dirty(shade::SHEET);
+        }
+        // The forecast turning old: the hero (and the Now page's card)
+        // gains its UPDATED line (look sheet item 9).
+        if self.forecast_old() != self.hero_old {
+            self.hero_old = !self.hero_old;
+            self.dirty(HERO);
+            if self.screen == Screen::Weather {
+                self.dirty(weather_app::PAGE);
+            }
+        }
+        let _ = date_changed;
+        self.reminders_tick();
         // Auto's change at sunrise or sunset: every screen in the other look.
         if self.light() != was_light {
             self.dirty(Rect::new(0, 0, W, H));
@@ -1775,7 +2888,14 @@ impl Shell {
         self.pressed = p;
     }
 
+    /// Shows `what` in the notice for a moment (the caller's word, as a
+    /// program that could not be opened).
+    pub fn tell(&mut self, what: &'static str) {
+        self.show_notice(what);
+    }
+
     fn show_notice(&mut self, what: &'static str) {
+        self.notice_not_yet = false;
         self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
         self.dirty(NOTICE);
     }
@@ -1816,12 +2936,44 @@ impl Shell {
             }
         }
         match t {
-            Target::Start => self.set_menu(!self.menu_open),
+            Target::Orb => return self.orb_open(None),
+            Target::Bar => {
+                self.set_shade(true);
+                return Action::Redraw;
+            }
+            Target::Start => {
+                if !self.desk_start_pressed() {
+                    self.set_menu(!self.menu_open);
+                }
+            }
+            // The first quick button starts a note (the Notes program).
+            Target::Quick(0) if self.programs => {
+                self.intent = rp_app::INTENT_NEW;
+                return Action::OpenProgram(3);
+            }
+            // Media and Games: the ring's Music and Games pages.
+            Target::Quick(3) if self.programs => {
+                return self.open_place(rp_app::system::Place::Page(2));
+            }
+            Target::Quick(4) if self.programs => {
+                return self.open_place(rp_app::system::Place::Page(0));
+            }
             Target::Quick(i) => {
                 self.show_notice(not_yet(QUICK[usize::from(i).min(QUICK.len() - 1)]))
             }
+            Target::SoftLeft if self.desk_home() => {
+                return self.desk_softkey(false).unwrap_or(Action::Nothing);
+            }
+            Target::SoftRight if self.desk_home() => {
+                return self.desk_softkey(true).unwrap_or(Action::Redraw);
+            }
             Target::SoftLeft => match self.screen {
-                Screen::Today => self.show_notice(not_yet(self.softkeys().0)),
+                // Today's left softkey opens Calendar (the Calendar program).
+                Screen::Today if self.programs => return Action::OpenProgram(0),
+                Screen::Today => self.show_notice(not_yet("Calendar")),
+                Screen::Program => {
+                    return self.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+                }
                 // Refresh (T4); the header's control goes back.
                 Screen::Weather => self.refresh(),
                 // Back (Cancel on the keyboard), I7: the left softkey and
@@ -1830,17 +2982,54 @@ impl Shell {
             },
             Target::SoftRight => match self.screen {
                 Screen::Today => self.show_notice(not_yet(self.softkeys().1)),
-                Screen::Weather => self.open(Screen::WeatherSettings),
+                // Menu: the band's menu, as its dots (R469; Windows
+                // Mobile's right softkey job).
+                Screen::Weather => return self.activate(Target::More),
                 Screen::KeyEntry | Screen::AddPlace => self.field_done(),
                 Screen::WeatherPlaces => {
                     self.removing = !self.removing;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
-                Screen::WeatherSettings | Screen::WeatherFrom | Screen::Alert => {}
+                Screen::WeatherSettings
+                | Screen::WeatherFrom
+                | Screen::Alert
+                | Screen::WeatherAbout => {}
                 Screen::Station => self.refresh(),
+                Screen::Program => {
+                    return self.program_event(rp_app::Event::Key(rp_app::Key::SoftRight));
+                }
             },
             Target::Hero => self.open_weather(),
-            Target::Station => self.open(Screen::Station),
+            Target::Day(_) => self.open_weather_days(),
+            // The calendar panel opens Calendar and its tasks line Tasks
+            // (ui.md: each one tap from Today).
+            Target::Agenda if self.programs => return Action::OpenProgram(0),
+            Target::Agenda => self.show_notice(not_yet("Calendar")),
+            Target::TasksLine if self.programs => return Action::OpenProgram(2),
+            Target::TasksLine => self.show_notice(not_yet("Tasks")),
+            Target::More => {
+                self.weather_menu = !self.weather_menu;
+                self.place_menu = false;
+                if self.weather_menu && self.focus.is_some() {
+                    self.focus = Some(Target::MoreItem(0));
+                }
+                self.dirty(Rect::new(0, 0, W, H));
+            }
+            Target::MoreItem(k) => {
+                self.weather_menu = false;
+                self.dirty(Rect::new(0, 0, W, H));
+                if self.focus.is_some() {
+                    self.focus = Some(Target::More);
+                }
+                let (acts, n) = self.weather_actions();
+                match acts.get(usize::from(k)).filter(|_| k < n).map(|a| a.0) {
+                    Some(WeatherAct::Refresh) => self.refresh(),
+                    Some(WeatherAct::Places) => self.open(Screen::WeatherPlaces),
+                    Some(WeatherAct::Station) => self.open(Screen::Station),
+                    None if k == n => self.open(Screen::WeatherSettings),
+                    None => self.open(Screen::WeatherAbout),
+                }
+            }
             Target::Ok => self.go_back(),
             Target::PlaceMenu => {
                 self.place_menu = !self.place_menu;
@@ -1860,6 +3049,9 @@ impl Shell {
             Target::Tab(i) => self.set_tab(i),
             Target::Back => self.go_back(),
             Target::Row(i) => self.row_tapped(i),
+            Target::Look(i) => self.look_tapped(i),
+            Target::LookSheet(i) => self.look_chosen(i),
+            Target::TimePick(i) => self.time_pick_tapped(i),
             Target::Cap(i) => self.cap_tapped(i),
             Target::Play => {
                 self.radar_play = !self.radar_play;
@@ -1895,7 +3087,20 @@ impl Shell {
                     self.dirty(Rect::new(0, 0, W, H));
                     return Action::Redraw;
                 }
+                let sheet = self.menu_rect();
                 self.set_menu(false);
+                if self.programs
+                    && let Some(n) = rp_app::system::app(label.as_bytes())
+                {
+                    // (It opens out of the menu's sheet.)
+                    self.open_from = Some(sheet);
+                    return Action::OpenProgram(n);
+                }
+                if label == "Programs" && self.programs {
+                    // Every program: the ring's Applications page.
+                    self.open_from = Some(sheet);
+                    return self.open_place(rp_app::system::Place::Page(1));
+                }
                 if label == "Today" {
                     self.go_today();
                 } else {
@@ -1908,14 +3113,43 @@ impl Shell {
 
     /// Back to the Today screen (from anywhere).
     fn go_today(&mut self) {
+        // Left mid-way, an opening or a closing ends here.
+        self.end_opening();
+        if self.screen == Screen::Program {
+            // The app closes as it opened, backwards (the owner's pick
+            // "4", 2026-12-05: "closing is the same backwards"): Today is
+            // captured (from its kept picture where there is one: one
+            // frame), then rises from 94% and brightens under the app's
+            // last picture going forward to 106% and fading out.
+            if self.depth && self.layers && self.shown.is_some() && self.motion_allowed() {
+                self.prog_open = Some((self.now, Rect::default(), rp_draw::depth::MS + 34));
+                self.prog_step = Some(OpenStep::Capture(0));
+                self.prog_fresh = true;
+                self.prog_back = true;
+            }
+            self.left_app = true;
+            *self.program.borrow_mut() = None;
+            self.prog_held = None;
+            // What it asked the picture store for goes with it.
+            if let Some(pics) = self.app_pics {
+                pics.free_owned(PROGRAM_PICS);
+            }
+            self.shapes.forget();
+            self.prog_map_closed();
+        }
+        // A swoop's page that never opened (its program refused) leaves
+        // no in-place opening behind for the next one.
+        self.open_in_place = false;
         if self.screen != Screen::Today {
             // A key half typed is forgotten on the way.
             self.typed = [0; rp_weather::settings::KEY_MAX];
             self.typed_n = 0;
             self.screen = Screen::Today;
             self.place_menu = false;
+            self.weather_menu = false;
             self.chart = None;
             self.anim = None;
+            self.reveal_last = None;
             self.pressed = None;
             if self.focus.is_some() {
                 self.focus = Some(Target::Hero);
@@ -1928,15 +3162,30 @@ impl Shell {
     fn softkey_bar(&self, f: &mut Frame, (l, r): (&'static str, &'static str)) {
         let ui = self.fonts.ui;
         let app = self.screen != Screen::Today;
-        f.push(Cmd::HGradient {
-            r: SOFTKEYS,
-            left: if app { APP_SOFT_LEFT } else { BAR_LEFT },
-            right: if app { APP_SOFT_RIGHT } else { BAR_RIGHT },
-        });
-        if app && !r.is_empty() {
+        let solid = self.solid_bars();
+        let (left, right) = if solid {
+            APP_SOFT_LIGHT
+        } else if app {
+            (APP_SOFT_LEFT, APP_SOFT_RIGHT)
+        } else {
+            (BAR_LEFT, BAR_RIGHT)
+        };
+        if !self.desk_bars_drawn.get() {
+            f.push(Cmd::HGradient {
+                r: SOFTKEYS,
+                left,
+                right,
+            });
+        }
+        let orb = self.orb_shown();
+        if app && !r.is_empty() && !orb {
             f.push(Cmd::Fill {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
-                color: APP_SOFT_DIVIDER,
+                color: if solid {
+                    APP_SOFT_DIVIDER_LIGHT
+                } else {
+                    APP_SOFT_DIVIDER
+                },
             });
         }
         self.press_under(f, Target::SoftLeft);
@@ -1945,6 +3194,15 @@ impl Shell {
         self.centred(f, SOFT_RIGHT, H - 14, ui, TEXT, r.as_bytes());
         self.decorate(f, Target::SoftLeft);
         self.decorate(f, Target::SoftRight);
+        if orb {
+            self.press_under(f, Target::Orb);
+            f.push(Cmd::Image {
+                x: ORB.x + (ORB.w - orb_art::ORB.w) / 2,
+                y: ORB.y + (ORB.h - orb_art::ORB.h) / 2,
+                img: &orb_art::ORB,
+            });
+            self.decorate(f, Target::Orb);
+        }
     }
 
     /// The softkeys' names on the screen up.
@@ -1952,7 +3210,14 @@ impl Shell {
         if let Some(k) = self.chart_softkeys() {
             return k;
         }
+        if let Some(k) = self.desk_softkeys() {
+            return k;
+        }
         match self.screen {
+            // The carousel's own (D-pad and stylus everywhere): Today
+            // swoops back as Home does, Open into the card in the glow as
+            // Enter does; Today's would be dead under it.
+            Screen::Today if self.carousel_staged => ("Today", "Open"),
             Screen::Today => ("Calendar", "Edit"),
             // T4: Refresh, and Menu (the settings list); the header's
             // control goes back.
@@ -1963,7 +3228,12 @@ impl Shell {
             Screen::AddPlace => ("Cancel", "Add"),
             Screen::KeyEntry => ("Cancel", "Done"),
             Screen::Station => ("Back", "Refresh"),
-            Screen::Alert => ("Back", ""),
+            Screen::Alert | Screen::WeatherAbout => ("Back", ""),
+            Screen::Program => self
+                .program
+                .borrow()
+                .as_ref()
+                .map_or(("Back", ""), |p| p.softkeys()),
         }
     }
 
@@ -1986,6 +3256,18 @@ impl Shell {
         }
         match self.gesture {
             Gesture::None => {}
+            // The alert's words: up and down only.
+            Gesture::Pending { x0, y0 } if self.screen == Screen::Alert => {
+                let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
+                if dy.abs() >= SLOP && dy.abs() >= dx.abs() {
+                    self.gesture = Gesture::Scroll;
+                    self.set_pressed(None);
+                    self.scroll_to_pen(y);
+                } else if dx.abs() >= SLOP {
+                    self.gesture = Gesture::None;
+                    self.alert_scroll.release(self.now);
+                }
+            }
             Gesture::Pending { x0, y0 } => {
                 let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
                 if dy.abs() >= SLOP && dy.abs() >= dx.abs() && self.tab == weather_app::RADAR {
@@ -2017,6 +3299,14 @@ impl Shell {
 
     /// The list follows the pen to `y`.
     fn scroll_to_pen(&mut self, y: u16) {
+        if self.screen == Screen::Alert {
+            let before = self.alert_scroll.offset();
+            self.alert_scroll.drag(y, self.now);
+            if self.alert_scroll.offset() != before {
+                self.dirty(ALERT_BOX);
+            }
+            return;
+        }
         let before = self.scroll.offset();
         self.scroll.drag(y, self.now);
         if self.scroll.offset() != before {
@@ -2033,6 +3323,19 @@ impl Shell {
             self.pen_move(x, y);
         }
         let g = core::mem::replace(&mut self.gesture, Gesture::None);
+        if self.screen == Screen::Alert {
+            return match g {
+                Gesture::Scroll => {
+                    self.alert_scroll.release(self.now);
+                    Some(Action::Redraw)
+                }
+                Gesture::Pending { .. } => {
+                    self.alert_scroll.release(self.now);
+                    None
+                }
+                _ => None,
+            };
+        }
         match g {
             Gesture::Scroll => {
                 // T4: let go pulled past the top's rebound: refresh.
@@ -2134,8 +3437,916 @@ impl Shell {
         }
     }
 
+    /// Opens the app program `p` ([`Screen::Program`]).
+    pub fn open_program(&mut self, p: &'static mut dyn rp_app::Program) {
+        // Out of Today its window opens as Weather's does (the owner on
+        // the X51v, 2026-11-15: "entering full screen app with animation
+        // doesnt happen with these apps like how it does for the weather
+        // app"): it grows from what was touched (the Start menu's sheet,
+        // the tile under the stylus, the screen's middle for a button) to
+        // the whole window. Weather's page is a picture on the video
+        // plane, which an app's live screen is not; an app's window is
+        // the renderer's floor and a clip, and only the window is drawn
+        // each step: Today stays on the screen round it, not drawn again.
+        // From one app to another (its button, pressed in another app:
+        // the owner, 2026-11-15, "the switching animation from one full
+        // screen app to another needs to make more sense"; it grew from a
+        // square in the middle of the old app): the new app comes over
+        // the old one from the right edge, the old one left on the screen
+        // until it is covered, as a page is turned.
+        let from_app = self.screen == Screen::Program || self.left_app;
+        self.left_app = false;
+        let from = if let Some(menu) = self.open_from.take() {
+            menu
+        } else if from_app {
+            Rect::new(W - 8, TITLE.h, 8, H - TITLE.h)
+        } else {
+            // The window's own shape round the touch (the app grows out
+            // of it unsquashed); a menu's sheet and a switch's strip are
+            // the shapes they are.
+            let (x, y) = self.tap.unwrap_or((W / 2, H / 2));
+            window_shaped(Rect::new(
+                x.saturating_sub(48).min(W - 96),
+                y.saturating_sub(48),
+                96,
+                96,
+            ))
+        };
+        // On the renderer's layers (R395), with the lists kept that tell
+        // whether anything changed under it; else at once.
+        let in_place = core::mem::take(&mut self.open_in_place);
+        let opening = (self.screen == Screen::Today || from_app)
+            && self.layers
+            && self.shown.is_some()
+            && self.motion_allowed()
+            && !in_place;
+        self.set_menu(false);
+        // Its pictures are its own from here, given back when it closes.
+        if let Some(pics) = self.app_pics {
+            pics.free_owned(PROGRAM_PICS);
+        }
+        self.shapes.forget();
+        self.prog_map_closed();
+        *self.program.borrow_mut() = Some(p);
+        self.prog_held = None;
+        self.screen = Screen::Program;
+        self.prog_field = None;
+        self.program_keyboard();
+        self.pressed = None;
+        self.focus = None;
+        self.prog_open = None;
+        self.prog_step = None;
+        self.prog_back = false;
+        if opening {
+            // Captured into layer B over four frames, then the window grows
+            // over the screen as it was (layer A) to the whole window, then
+            // B lands ([`OpenStep`]). (Over another app in half the time:
+            // a switch, not an entrance.)
+            // In depth: the motion's own length, and a frame more for its
+            // last alpha to be on the glass before it lands (the motion's
+            // clock is the renderer's, started at its first flip).
+            let ms = if self.depth {
+                rp_draw::depth::MS + 34
+            } else if from_app {
+                SWITCH_MS
+            } else {
+                ENTRANCE_MS
+            };
+            self.prog_open = Some((self.now, from, ms));
+            self.prog_step = Some(OpenStep::Capture(0));
+            self.prog_fresh = true;
+        }
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// While an app opens out of Today: the card its whole window is drawn
+    /// into, scaled, so far: out of what was touched, on the carousel's
+    /// critically damped spring (fastest at the start, settling without
+    /// overshoot, 98% in the opening's time).
+    #[must_use]
+    pub fn prog_window(&self) -> Option<Rect> {
+        let (start, from, ms) = self.prog_open.filter(|_| self.screen == Screen::Program)?;
+        // (Where it began until its first step: the clock starts after
+        // the capture.)
+        let t = if self.prog_fresh {
+            0.0
+        } else {
+            self.now.wrapping_sub(start).min(ms) as f32 / ms as f32
+        };
+        // x(t) = 1 - (1 + wt) e^-wt, w for 98% at the end (wT = 5.83),
+        // over x(1) so the last step is the whole window: no 2% jump when
+        // it lands.
+        let x = |t: f32| 1.0 - (1.0 + 5.83 * t) * rp_ring::motion::exp_neg(5.83 * t);
+        let done = (x(t) / x(1.0)).clamp(0.0, 1.0);
+        let left = ((1.0 - done) * 1024.0) as i32;
+        let lerp =
+            |a: u16, b: u16| (i32::from(b) + (i32::from(a) - i32::from(b)) * left / 1024) as u16;
+        Some(Rect::new(
+            lerp(from.x, 0),
+            lerp(from.y, TITLE.h),
+            lerp(from.w, W),
+            lerp(from.h, H - TITLE.h),
+        ))
+    }
+
+    /// The look's setting (Light, Dark, Auto with the sun): the previews
+    /// draw each.
+    pub fn set_appearance(&mut self, a: rp_weather::settings::Appearance) {
+        self.wset.appearance = a;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The keyboard follows the program's field (design-language.md
+    /// version 2): the pad for numbers, ".com" for e-mail, capitals ready
+    /// at the start of a name, an address or a sentence.
+    fn program_keyboard(&mut self) {
+        let field = self.kb_field();
+        if field != self.prog_field {
+            self.prog_field = field;
+            self.kb = keyboard::Keyboard {
+                pad: matches!(field, Some(rp_app::Field::Phone | rp_app::Field::Number)),
+                email: field == Some(rp_app::Field::Email),
+                shift: matches!(
+                    field,
+                    Some(rp_app::Field::Name | rp_app::Field::Address | rp_app::Field::Sentence)
+                ),
+                symbols: false,
+            };
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// What the next program opened is for ([`rp_app::Opening::intent`]),
+    /// taken once.
+    pub fn take_intent(&mut self) -> u8 {
+        core::mem::take(&mut self.intent)
+    }
+
+    /// The organiser's Start menu entries open app programs from now on
+    /// ([`Action::OpenProgram`]).
+    pub fn use_programs(&mut self, yes: bool) {
+        self.programs = yes;
+    }
+
+    /// The device's offset from UTC (minutes): online calendars' UTC
+    /// times are moved by it.
+    pub fn set_utc_offset(&mut self, minutes: i32) {
+        self.utc_offset = minutes;
+    }
+
+    /// The picture store programs paint into (the renderer's own).
+    pub fn give_pics(&mut self, pics: &'static rp_draw::pics::Pics<'static>) {
+        self.app_pics = Some(pics);
+    }
+
+    /// The Weather app's row-size picture for icon `id` (1-22), lent to
+    /// programs (the calendar's days).
+    #[must_use]
+    pub fn row_icon(&self, id: u8) -> Option<Pic> {
+        self.icons
+            .row
+            .get(usize::from(id.checked_sub(1)?))
+            .copied()
+            .flatten()
+    }
+
+    /// The Weather app's big picture for icon `id` (1-22), else its card
+    /// size until the big one is made (as [`Icons::big`]).
+    #[must_use]
+    pub fn hero_icon(&self, id: u8) -> Option<Pic> {
+        let k = usize::from(id.checked_sub(1)?);
+        let pic = |a: &[Option<Pic>; 22]| a.get(k).copied().flatten();
+        pic(&self.icons.hero).or(pic(&self.icons.card))
+    }
+
+    /// The forecast by day, as programs are lent it.
+    pub fn set_app_forecast(&mut self, days: &[rp_app::DayWeather]) {
+        let n = days.len().min(self.forecast.len());
+        self.forecast[..n].copy_from_slice(&days[..n]);
+        self.forecast_n = n as u8;
+    }
+
+    /// What a program is lent each call.
+    fn program_fonts(&self) -> rp_app::Fonts {
+        rp_app::Fonts {
+            ui: self.fonts.ui,
+            label: self.fonts.label,
+            big: self.fonts.big,
+            num: self.fonts.num,
+            title: self.fonts.title,
+        }
+    }
+
+    fn program_look(&self) -> rp_app::Look {
+        let light = self.light();
+        // In its own window over the backdrop: the window's glass and, in
+        // the light look, the white gel keys (design-language.md version 3).
+        let window = self.backdrops;
+        rp_app::Look {
+            light,
+            panel: if window {
+                panel::window(self.glass, light)
+            } else {
+                panel::art(self.glass, light)
+            },
+            pressed: if window {
+                panel::window_pressed(self.glass, light)
+            } else {
+                panel::pressed(self.glass, light)
+            },
+            // The graphite keys read as holes in the frosted white: the
+            // light look's keys are its glass, a shade down under the pen;
+            // the chosen one is the blue glow in both.
+            key: match (light, window) {
+                (true, true) => &panel_art::KEY_LIGHT,
+                (true, false) => panel::art(self.glass, true),
+                (false, _) => &panel_art::KEY,
+            },
+            key_down: match (light, window) {
+                (true, true) => &panel_art::KEY_LIGHT_DOWN,
+                (true, false) => panel::pressed(self.glass, true),
+                (false, _) => &panel_art::KEY_DOWN,
+            },
+            on: &panel_art::ON,
+        }
+    }
+
+    fn program_now(&self) -> rp_app::Now {
+        rp_app::Now {
+            day: self.today(),
+            minute: u16::from(self.time.hour) * 60 + u16::from(self.time.minute),
+        }
+    }
+
+    /// A program's keyboard and its strip's suggestions, when it types
+    /// (its area is drawn after the look's pass, [`Self::program_content`]).
+    fn program_scene(&self, f: &mut Frame) {
+        let mut words: [[u8; 24]; 3] = [[0; 24]; 3];
+        let mut lens = [0usize; 3];
+        let typing = {
+            let mut p = self.program.borrow_mut();
+            let Some(p) = p.as_mut() else { return };
+            for (k, w) in p.suggestions().iter().enumerate() {
+                let n = w.len().min(24);
+                words[k][..n].copy_from_slice(&w[..n]);
+                lens[k] = n;
+            }
+            (p.keyboard(), p.keyboard_next())
+        };
+        let (typing, next) = typing;
+        if typing.is_some() {
+            let pressed = match self.pressed {
+                Some(Target::Cap(i)) => Some(i),
+                _ => None,
+            };
+            let focus = match self.focus {
+                Some(Target::Cap(i)) => Some(i),
+                _ => None,
+            };
+            self.kb.draw_named(
+                f,
+                (self.fonts.ui, self.fonts.label),
+                pressed,
+                focus,
+                FOCUS,
+                if next { b"NEXT" } else { b"DONE" },
+            );
+            for (k, w) in words.iter().enumerate() {
+                // The suggestion keys sit at a different index on the pad.
+                let at = (0..keyboard::CAPS).find_map(|i| match self.kb.cap(i) {
+                    Some((keyboard::Cap::Suggest(j), r)) if usize::from(j) == k => Some(r),
+                    _ => None,
+                });
+                if let Some(r) = at
+                    && lens[k] > 0
+                {
+                    // Cut to the key at a character with "..", never over
+                    // its neighbour.
+                    let ui = self.fonts.ui;
+                    let mut n = lens[k];
+                    let mut cut = [0u8; 26];
+                    while n > 0 && ui.width(&w[..n]) + 6 > r.w {
+                        n -= 1;
+                    }
+                    let shown: &[u8] = if n < lens[k] {
+                        let n = n.saturating_sub(1);
+                        cut[..n].copy_from_slice(&w[..n]);
+                        cut[n..n + 2].copy_from_slice(b"..");
+                        &cut[..n + 2]
+                    } else {
+                        &w[..n]
+                    };
+                    keyboard::centre_in(f, r, ui, TEXT, shown);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` (a call into the app program) with the picture store
+    /// naming the program as the owner of what it asks for: only what the
+    /// program itself asks for is its own (the shell's pictures made while
+    /// an app is up stay the shell's).
+    fn owning<R>(&self, f: impl FnOnce() -> R) -> R {
+        if let Some(pics) = self.app_pics {
+            pics.set_owner(PROGRAM_PICS);
+        }
+        let r = f();
+        if let Some(pics) = self.app_pics {
+            pics.set_owner(0);
+        }
+        r
+    }
+
+    /// The open program's area, drawn after the look's pass: a program
+    /// chooses its own colours (its rounded shapes' corners are pictures
+    /// the pass can't recolour, so the pass would split body from corner).
+    fn program_content(&self, f: &mut Frame) {
+        if self.screen != Screen::Program {
+            return;
+        }
+        // (Before the program is borrowed: the style asks it its accent.)
+        let style = self.style_now();
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = rp_app::Ctx {
+            fonts: &fonts,
+            look: &look,
+            now: self.program_now(),
+            pics: self.app_pics,
+            forecast: &self.forecast[..usize::from(self.forecast_n)],
+            // The region's date order and the clock chosen (R383: it was
+            // `true` whatever the settings said).
+            us: self.region.month_first,
+            clock12: self.region.clock12,
+            utc_offset: self.utc_offset,
+            shapes: &self.shapes,
+            clip: &self.clip,
+            pim: Some(&self.apps.store),
+            ms: self.now,
+        };
+        let mut p = self.program.borrow_mut();
+        let Some(p) = p.as_mut() else { return };
+        // Under the keyboard when one is up.
+        let area = if p.keyboard().is_some() {
+            Rect::new(
+                0,
+                rp_app::CONTENT.y,
+                W,
+                keyboard::PANEL.y - rp_app::CONTENT.y,
+            )
+        } else {
+            rp_app::CONTENT
+        };
+        // In the light look the program's colours take the same rule as
+        // the shell's (its own pass ran before the program drew), its
+        // corner pictures painted to match.
+        let light = self.light();
+        self.shapes.set_paint(if light {
+            LIGHT_FILLS[match style {
+                LightStyle::Grey => 0,
+                LightStyle::Frosted => 1,
+                LightStyle::Tonal => 2,
+                LightStyle::Washed => 3,
+                LightStyle::Window => 4,
+            }]
+        } else {
+            |c| c
+        });
+        // Its own window, no wallpaper behind: the renderer's floor
+        // ([`Self::floor`]).
+        let start = f.len();
+        f.clip(Some(area));
+        self.owning(|| p.draw(f, &cx));
+        f.clip(None);
+        if light {
+            f.map_colors_from(start, |c, text| look_color(c, text, style));
+        }
+    }
+
+    /// The answer to the open program's network question.
+    pub(crate) fn program_net(&mut self, ok: bool, body: &[u8]) {
+        if self.program_net_reply(ok, body) != rp_app::Reply::Nothing {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// The open program's answer to `body`, nothing marked to redraw (the
+    /// page behind Today: R504).
+    pub(crate) fn program_net_reply(&mut self, ok: bool, body: &[u8]) -> rp_app::Reply {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        {
+            let cx = rp_app::Ctx {
+                fonts: &fonts,
+                look: &look,
+                now: self.program_now(),
+                pics: self.app_pics,
+                forecast: &self.forecast[..usize::from(self.forecast_n)],
+                // The region's date order and the clock chosen (R383: it was
+                // `true` whatever the settings said).
+                us: self.region.month_first,
+                clock12: self.region.clock12,
+                utc_offset: self.utc_offset,
+                shapes: &self.shapes,
+                clip: &self.clip,
+                pim: Some(&self.apps.store),
+                ms: self.now,
+            };
+            let mut p = self.program.borrow_mut();
+            match p.as_mut() {
+                Some(p) => self.owning(|| p.net_answer(ok, body, &cx)),
+                None => rp_app::Reply::Nothing,
+            }
+        }
+    }
+
+    /// The open program's body for its question in flight (a `PUT` to the
+    /// PC or a `CARDPUT`): its bytes from `at` into `out`, how many (0: no
+    /// more).
+    pub fn program_body(&mut self, at: usize, out: &mut [u8]) -> usize {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = rp_app::Ctx {
+            fonts: &fonts,
+            look: &look,
+            now: self.program_now(),
+            pics: self.app_pics,
+            forecast: &self.forecast[..usize::from(self.forecast_n)],
+            // The region's date order and the clock chosen (R383).
+            us: self.region.month_first,
+            clock12: self.region.clock12,
+            utc_offset: self.utc_offset,
+            shapes: &self.shapes,
+            clip: &self.clip,
+            pim: Some(&self.apps.store),
+            ms: self.now,
+        };
+        let mut p = self.program.borrow_mut();
+        p.as_mut().map_or(0, |p| p.net_body(at, out, &cx))
+    }
+
+    /// The open program's question for the device's own card
+    /// ([`rp_app::Program::card_ask`]), taken: its name, argument, and (a
+    /// `CARDPUT`) the body's length. The device answers it with
+    /// [`Shell::card_answer`]; no dock is needed.
+    pub fn card_ask(&mut self) -> Option<(&'static [u8], rp_app::Text<64>, usize)> {
+        let ask = self
+            .program
+            .borrow_mut()
+            .as_mut()
+            .and_then(|p| p.card_ask());
+        // The page behind Today's (R504), when no app is open.
+        let ask = match ask {
+            Some(a) => Some(a),
+            None if self.behind.is_some() => self.behind_card_ask(),
+            None => None,
+        };
+        // A desktop's own (its icons), when no app asks.
+        let ask = match ask {
+            Some(a) => {
+                self.desk_asking = false;
+                a
+            }
+            None => {
+                let a = self.desk.borrow_mut().as_mut()?.card_ask()?;
+                self.desk_asking = true;
+                a
+            }
+        };
+        let len = if ask.what == b"CARDPUT" {
+            ask.arg
+                .get()
+                .split(|&c| c == b' ')
+                .next()
+                .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Some((ask.what, ask.arg, len))
+    }
+
+    /// The device's answer to the open program's card question.
+    pub fn card_answer(&mut self, ok: bool, body: &[u8]) {
+        if self.behind_asking {
+            self.behind_card_answer(ok, body);
+        } else if core::mem::take(&mut self.desk_asking) {
+            self.desk_card_answer(ok, body);
+        } else {
+            self.program_net(ok, body);
+        }
+    }
+
+    /// Sends `e` to the open program and does what it answers. The answer
+    /// carries what the caller must do (a change of the system's settings
+    /// for the card, a place to open): never dropped (the soft keys did,
+    /// so Settings' Done never changed the wallpaper: emu-happy,
+    /// 2026-12-04).
+    #[must_use]
+    fn program_event(&mut self, e: rp_app::Event) -> Action {
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let reply = {
+            let cx = rp_app::Ctx {
+                fonts: &fonts,
+                look: &look,
+                now: self.program_now(),
+                pics: self.app_pics,
+                forecast: &self.forecast[..usize::from(self.forecast_n)],
+                // The region's date order and the clock chosen (R383: it was
+                // `true` whatever the settings said).
+                us: self.region.month_first,
+                clock12: self.region.clock12,
+                utc_offset: self.utc_offset,
+                shapes: &self.shapes,
+                clip: &self.clip,
+                pim: Some(&self.apps.store),
+                ms: self.now,
+            };
+            let mut p = self.program.borrow_mut();
+            match p.as_mut() {
+                Some(p) => self.owning(|| p.event(e, &cx)),
+                None => rp_app::Reply::Nothing,
+            }
+        };
+        // What the program says it did, when it says (the ring's pages: the
+        // page turned to), as a run-log line: the keyboard's DONE has its
+        // own (`log_done`), and the clock's ticks say nothing.
+        if !matches!(e, rp_app::Event::Done | rp_app::Event::Tick) {
+            let mut said = [0u8; 96];
+            let (title, n) = match self.program.borrow_mut().as_mut() {
+                Some(p) => (p.title(), p.log(&mut said)),
+                None => ("", 0),
+            };
+            if n > 0 {
+                let mut buf = [0u8; 160];
+                let mut line = rp_app::Bytes::new(&mut buf[..159]);
+                let _ = core::fmt::Write::write_fmt(&mut line, format_args!("program: {title}: "));
+                line.push(&said[..n.min(said.len())]);
+                let k = line.len();
+                buf[k] = b'\n';
+                self.push_log(&buf[..=k]);
+            }
+        }
+        // A Settings page's Sound row tapped: its tone (R411).
+        let tone = self.program.borrow_mut().as_mut().and_then(|p| p.sound());
+        if let Some(t) = tone {
+            self.play_tone(t);
+        }
+        self.program_keyboard();
+        self.reminders_follow();
+        self.program_caps();
+        // A setting the program asked to change (Settings' pages): the
+        // caller keeps it and does what needs the card.
+        if let Some(a) = self.program_change() {
+            self.restate();
+            return a;
+        }
+        // What changed is found from the draw lists (R191's difference,
+        // `rp_draw::changes`): a program can't say where its answer shows,
+        // and marking the whole screen drew all of it again for every
+        // reply, ~500 blits and ~47 ms a frame for Calendar's Day (priced,
+        // `cargo xtask motion-cost`), a week strip's 448 x 62 slide
+        // included. With no lists kept, a restatement is the whole screen
+        // as before.
+        match reply {
+            rp_app::Reply::Nothing => Action::Nothing,
+            rp_app::Reply::Redraw => {
+                self.restate();
+                Action::Redraw
+            }
+            rp_app::Reply::Animate => {
+                // The next step about a frame later (the 33 ms rule).
+                self.prog_anim = Some(self.now.wrapping_add(30));
+                self.restate();
+                Action::Redraw
+            }
+            rp_app::Reply::Close => {
+                self.go_today();
+                Action::Redraw
+            }
+            rp_app::Reply::Open(p) => self.open_place(p),
+        }
+    }
+
+    /// The pen in a program's area and keyboard, and the D-pad, while a
+    /// program is open; `None` leaves the input to the shell (the bars,
+    /// Start, Home, the softkeys).
+    fn program_input(&mut self, e: Input) -> Option<Action> {
+        if self.screen != Screen::Program || self.menu_open {
+            return None;
+        }
+        self.program_keyboard();
+        let typing = self.prog_field.is_some();
+        if let Some(a) = self.keyboard_touch(e) {
+            return Some(a);
+        }
+        let area = |x: u16, y: u16| {
+            rp_app::CONTENT.contains_point(x, y)
+                && !(typing && keyboard::PANEL.contains_point(x, y))
+        };
+        self.program_pen_and_keys(e, area)
+    }
+
+    /// The keyboard's touch, for whichever types into it (the open program,
+    /// or a desktop's Start menu: [`Self::kb_field`]); `None` when the
+    /// input isn't the keyboard's.
+    pub(crate) fn keyboard_touch(&mut self, e: Input) -> Option<Action> {
+        let typing = self.prog_field.is_some();
+        // The keyboard's touch, from its landing to its lift (R416): the
+        // key under the stylus is shown large above it as it goes down and
+        // follows it as it slides, and the key under it when it lifts is
+        // the one typed. The touch filter reports a landing at its first
+        // steady sample, 11 ms in, and refines the place with the samples
+        // after (drivers/touch-cal); typing on the landing took a place
+        // still settling: run today-0016 went down at 414,536 (the space
+        // key) and lifted at 414,565 (DONE), so a space was typed and the
+        // number never kept. iOS and Android type on the lift too; Windows
+        // Mobile's SIP typed on the touch. A slide off the keyboard types
+        // nothing.
+        if let Some(down) = self.kb_touch {
+            let at = match e {
+                Input::PenMove { x, y } | Input::PenUp { x, y } => Some((x, y)),
+                _ => None,
+            };
+            if let Some((x, y)) = at {
+                let on = typing && keyboard::PANEL.contains_point(x, y);
+                let under = if on { self.cap_at(x, y) } else { None };
+                // Between two keys the one shown stays; off the panel, none.
+                let cap = match (on, under, self.pressed) {
+                    (false, ..) => None,
+                    (true, Some(i), _) => Some(i),
+                    (true, None, Some(Target::Cap(i))) => Some(i),
+                    (true, None, _) => None,
+                };
+                if let Input::PenUp { .. } = e {
+                    self.kb_touch = None;
+                    self.set_pressed(None);
+                    let Some(i) = cap else {
+                        return Some(Action::Redraw);
+                    };
+                    return Some(self.type_cap(i, down, (x, y)));
+                }
+                self.set_pressed(cap.map(Target::Cap));
+                return Some(Action::Redraw);
+            }
+        }
+        match e {
+            Input::PenDown { x, y } if typing && keyboard::PANEL.contains_point(x, y) => {
+                self.kb_touch = Some((x, y));
+                // The key under the stylus shown large above it while it
+                // is down, as in Weather's settings (the owner on the
+                // X51v, 2026-11-15, "it used to show up in a box above the
+                // key ... i liked that and now its gone").
+                self.set_pressed(self.cap_at(x, y).map(Target::Cap));
+                Some(Action::Redraw)
+            }
+            Input::PenUp { x, y } | Input::PenMove { x, y }
+                if typing && keyboard::PANEL.contains_point(x, y) =>
+            {
+                Some(Action::Nothing)
+            }
+            _ => None,
+        }
+    }
+
+    /// The program's pen in `area` and its keys (the keyboard's touch
+    /// already taken by [`Self::keyboard_touch`]).
+    fn program_pen_and_keys(
+        &mut self,
+        e: Input,
+        area: impl Fn(u16, u16) -> bool,
+    ) -> Option<Action> {
+        match e {
+            Input::PenDown { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenDown { x, y }))
+            }
+            Input::PenMove { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenMove { x, y }))
+            }
+            Input::PenUp { x, y } if area(x, y) => {
+                Some(self.program_event(rp_app::Event::PenUp { x, y }))
+            }
+            // The Start key from inside an app (the owner on the X51v,
+            // 2026-11-15: "you cannot select the start menu with the
+            // dpad"): the app has the arrows, so Start was out of their
+            // reach. Up, where the app has nothing higher to go to, lands
+            // on Start; there the centre opens the menu and down gives the
+            // arrows back to the app.
+            Input::Key(k) if self.focus == Some(Target::Start) => Some(match k {
+                Key::Enter => self.activate(Target::Start),
+                Key::Down => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                // Right to the status bar: the shade (R555).
+                Key::Right => {
+                    self.set_focus(Some(Target::Bar));
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            // The status bar from inside an app (R555): the centre opens
+            // the shade, Left back to Start, Down gives the arrows back.
+            Input::Key(k) if self.focus == Some(Target::Bar) => Some(match k {
+                Key::Enter => self.activate(Target::Bar),
+                Key::Left => {
+                    self.set_focus(Some(Target::Start));
+                    Action::Redraw
+                }
+                Key::Down => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            // The orb from inside a ring page (the owner on the X51v,
+            // 2026-12-05: "i cant get the dpad down to it in most
+            // applications"): Down, where the app has nothing lower to go
+            // to, lands on it, as Up lands on Start; the centre lifts the
+            // ring, up gives the arrows back.
+            Input::Key(k) if self.focus == Some(Target::Orb) => Some(match k {
+                Key::Enter => self.activate(Target::Orb),
+                Key::Up => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            Input::Key(Key::Up) => {
+                let a = self.program_event(rp_app::Event::Key(rp_app::Key::Up));
+                if a == Action::Nothing && self.prog_field.is_none() {
+                    self.set_focus(Some(Target::Start));
+                    return Some(Action::Redraw);
+                }
+                Some(a)
+            }
+            Input::Key(Key::Down) if self.orb_shown() && self.prog_field.is_none() => {
+                let a = self.program_event(rp_app::Event::Key(rp_app::Key::Down));
+                if a == Action::Nothing {
+                    self.set_focus(Some(Target::Orb));
+                    return Some(Action::Redraw);
+                }
+                Some(a)
+            }
+            Input::Key(k) => {
+                let k = match k {
+                    Key::Up => rp_app::Key::Up,
+                    Key::Down => rp_app::Key::Down,
+                    Key::Left => rp_app::Key::Left,
+                    Key::Right => rp_app::Key::Right,
+                    Key::Enter => rp_app::Key::Enter,
+                    Key::Home | Key::Calendar | Key::Contacts | Key::Record => return None,
+                };
+                Some(self.program_event(rp_app::Event::Key(k)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The program keyboard's key at a point, if any.
+    fn cap_at(&self, x: u16, y: u16) -> Option<u8> {
+        (0..keyboard::CAPS).find(|&i| self.kb.cap(i).is_some_and(|(_, r)| r.contains_point(x, y)))
+    }
+
+    /// Key `i` of the program's keyboard typed (the touch went down at
+    /// `down` and lifted at `up`, for the run log).
+    fn type_cap(&mut self, i: u8, down: (u16, u16), up: (u16, u16)) -> Action {
+        let field = self.prog_field;
+        let Some(cap) = self.kb.cap(i).map(|c| (i, c.0)) else {
+            return Action::Redraw;
+        };
+        {
+            {
+                let before = self.kb;
+                let ev = match self.kb.press(cap.1) {
+                    keyboard::Cap::Char(c) => {
+                        // Capitals at each word (names, addresses) and each
+                        // sentence; the shift comes back by itself.
+                        let next = match field {
+                            Some(rp_app::Field::Name | rp_app::Field::Address) => c == b' ',
+                            Some(rp_app::Field::Sentence) => {
+                                (c == b' ' && matches!(self.prog_last, b'.' | b'!' | b'?'))
+                                    || c == b'\n'
+                            }
+                            _ => false,
+                        };
+                        self.prog_last = c;
+                        if next {
+                            self.kb.shift = true;
+                        }
+                        Some(rp_app::Event::Char(c))
+                    }
+                    keyboard::Cap::Com => {
+                        for &c in b".co" {
+                            self.kb_event(rp_app::Event::Char(c));
+                        }
+                        Some(rp_app::Event::Char(b'm'))
+                    }
+                    keyboard::Cap::Suggest(n) => Some(rp_app::Event::Suggestion(n)),
+                    // The shared clipboard typed into the field.
+                    keyboard::Cap::Paste => {
+                        let clip = *self.clip.borrow();
+                        let text = clip.get();
+                        if text.is_empty() {
+                            self.show_notice("Clipboard empty");
+                            None
+                        } else {
+                            for &c in &text[..text.len() - 1] {
+                                self.kb_event(rp_app::Event::Char(c));
+                            }
+                            Some(rp_app::Event::Char(text[text.len() - 1]))
+                        }
+                    }
+                    keyboard::Cap::Delete => Some(rp_app::Event::Delete),
+                    keyboard::Cap::Done => Some(rp_app::Event::Done),
+                    _ => None,
+                };
+                if before.shift != self.kb.shift || before.symbols != self.kb.symbols {
+                    self.dirty(keyboard::PANEL);
+                }
+                let Some(ev) = ev else {
+                    return Action::Redraw;
+                };
+                let done = ev == rp_app::Event::Done;
+                let next = done
+                    && !self.desk_start
+                    && self
+                        .program
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.keyboard_next());
+                let a = self.kb_event(ev);
+                // DONE and NEXT in the run log with the program's answer
+                // (R416: nothing named the owner's DONE, so the log could
+                // not say whether it reached Contacts or what keep did).
+                if done {
+                    self.log_done(next, down, up);
+                }
+                a
+            }
+        }
+    }
+
+    /// One run-log line for the keyboard's DONE (or NEXT): where the
+    /// touch went down and lifted, the key the landing was on when it was
+    /// another (the case R416 found), and what the program said it did.
+    fn log_done(&mut self, next: bool, down: (u16, u16), up: (u16, u16)) {
+        let mut said = [0u8; 96];
+        let (title, n) = match self.program.borrow_mut().as_mut() {
+            Some(p) => (p.title(), p.log(&mut said)),
+            None => ("no program", 0),
+        };
+        let landed = match self.cap_at(down.0, down.1).and_then(|i| self.kb.cap(i)) {
+            Some((keyboard::Cap::Done, _)) => "",
+            Some(_) => " (landed on another key)",
+            None => " (landed between keys)",
+        };
+        let mut buf = [0u8; 192];
+        let mut line = rp_app::Bytes::new(&mut buf[..191]);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "keyboard: {} to {title}, down {},{} up {},{}{landed}: ",
+                if next { "NEXT" } else { "DONE" },
+                down.0,
+                down.1,
+                up.0,
+                up.1
+            ),
+        );
+        line.push(if n == 0 {
+            b"(the program said nothing)"
+        } else {
+            &said[..n.min(said.len())]
+        });
+        // The newline always fits: the line was cut one byte short.
+        let n = line.len();
+        buf[n] = b'\n';
+        self.push_log(&buf[..=n]);
+    }
+
+    fn push_log(&mut self, l: &[u8]) {
+        let room = LOG_BYTES - self.log_n;
+        if l.len() <= room {
+            self.log[self.log_n..self.log_n + l.len()].copy_from_slice(l);
+            self.log_n += l.len();
+        }
+    }
+
+    /// The lines for the run log since the last call (whole lines, each
+    /// ending in a newline), handed to `f` and forgotten.
+    pub fn take_log(&mut self, f: impl FnOnce(&[u8])) {
+        if self.log_n > 0 {
+            f(&self.log[..self.log_n]);
+            self.log_n = 0;
+        }
+    }
+
     /// Handles one input event.
     pub fn input(&mut self, e: Input) -> Action {
+        match e {
+            Input::PenUp { x, y } => self.tap = Some((x, y)),
+            Input::Key(_) => self.tap = None,
+            _ => {}
+        }
+        self.open_from = None;
         if self.align.is_some() {
             return self.align_input(e);
         }
@@ -2152,6 +4363,104 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // The carousel over Today: every touch and the D-pad are its; a
+        // key it doesn't take (the program buttons) closes it and goes on.
+        if let Some(c) = self.carousel.as_mut() {
+            let now = self.now;
+            // Its softkeys by stylus: a stroke down on one presses it as it
+            // lifts there (Windows Mobile's softkeys act on the lift).
+            let soft = |x, y| {
+                if !self.carousel_staged {
+                    None
+                } else if SOFT_LEFT.contains_point(x, y) {
+                    Some(Key::Home)
+                } else if SOFT_RIGHT.contains_point(x, y) {
+                    Some(Key::Enter)
+                } else {
+                    None
+                }
+            };
+            match e {
+                Input::PenDown { x, y } if soft(x, y).is_some() => {
+                    self.carousel_soft = soft(x, y);
+                    return Action::Nothing;
+                }
+                Input::PenMove { .. } if self.carousel_soft.is_some() => return Action::Nothing,
+                Input::PenUp { x, y } if self.carousel_soft.is_some() => {
+                    let k = self.carousel_soft.take().filter(|&k| soft(x, y) == Some(k));
+                    let out = k.and_then(|k| c.key(k, now));
+                    return out.map_or(Action::Nothing, |o| self.carousel_out(o));
+                }
+                _ => {}
+            }
+            let out = match e {
+                Input::PenDown { x, y } => Some(c.pen_down(x, y, now)),
+                Input::PenMove { x, y } => Some(c.pen_move(x, y, now)),
+                Input::PenUp { x, y } => Some(c.pen_up(x, y, now)),
+                Input::Key(k) => c.key(k, now),
+                _ => Some(carousel::Out::Still),
+            };
+            match out {
+                Some(o) => return self.carousel_out(o),
+                None => self.close_carousel(),
+            }
+        }
+        // The shade before anything (R448): open, every touch is its.
+        if let Some(a) = self.shade_input(e) {
+            return a;
+        }
+        // The recorder's saved banner (R554), over the screen and any
+        // reminder's banner.
+        if !self.menu_open
+            && let Some(a) = self.rec_banner_input(e)
+        {
+            return a;
+        }
+        // The program buttons (the owner, 2026-11-14: "physical buttons
+        // that are supposed to bring up apps, home button works but the
+        // others dont"): from any screen, the app open closed first.
+        if let Input::Key(k @ (Key::Calendar | Key::Contacts | Key::Record)) = e {
+            if !self.programs {
+                return Action::Nothing;
+            }
+            // Its own button, pressed while the app is open, is the app's
+            // to answer (Calendar steps through its views, as Windows
+            // Mobile's does; Contacts goes back to its list): it is not
+            // closed and opened again.
+            let own = match k {
+                Key::Calendar => "Calendar",
+                Key::Contacts => "Contacts",
+                _ => "",
+            };
+            if self.screen == Screen::Program
+                && self
+                    .program
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.title() == own)
+            {
+                return self.program_event(rp_app::Event::Key(rp_app::Key::App));
+            }
+            self.set_menu(false);
+            self.go_today();
+            let n = match k {
+                Key::Calendar => 0,
+                Key::Contacts => 1,
+                _ => {
+                    self.intent = rp_app::INTENT_NEW;
+                    3
+                }
+            };
+            return Action::OpenProgram(n);
+        }
+        // The reminder banner over any screen, before what lies under it
+        // (an app program's area took its touches: its keys were dead over
+        // an open app). The Start menu lies over the banner.
+        if !self.menu_open
+            && let Some(a) = self.banner_input(e)
+        {
+            return a;
+        }
         let before = self.damaged;
         if let Some(a) = self.chart_input(e) {
             return match a {
@@ -2159,13 +4468,34 @@ impl Shell {
                 a => a,
             };
         }
+        // An app program's area, its keyboard and its keys.
+        if let Some(a) = self.desk_input(e) {
+            return a;
+        }
+        if let Some(a) = self.program_input(e) {
+            return a;
+        }
         let act = match e {
             Input::PenDown { x, y } => {
                 self.gesture = Gesture::None;
+                self.today_stroke = (self.screen == Screen::Today
+                    && !self.has_desk()
+                    && !self.menu_open
+                    && self.programs)
+                    .then_some((x, y));
                 if self.on_page(x, y) {
                     // A touch catches a moving list; it may still be a tap.
                     let moving = self.scroll.moving();
                     self.scroll.press(y, self.now);
+                    self.gesture = if moving {
+                        Gesture::Scroll
+                    } else {
+                        Gesture::Pending { x0: x, y0: y }
+                    };
+                } else if self.screen == Screen::Alert && ALERT_BOX.contains_point(x, y) {
+                    // The alert's words the same way (R475).
+                    let moving = self.alert_scroll.moving();
+                    self.alert_scroll.press(y, self.now);
                     self.gesture = if moving {
                         Gesture::Scroll
                     } else {
@@ -2186,10 +4516,63 @@ impl Shell {
                     self.gesture = Gesture::None;
                     self.dirty(Rect::new(0, 0, W, H));
                 }
+                // The band's menu the same way, and the tap that closes it
+                // does nothing else (it lies over the page), as every app's.
+                let t = if self.weather_menu
+                    && !matches!(t, Some(Target::MoreItem(_) | Target::More))
+                {
+                    self.weather_menu = false;
+                    self.gesture = Gesture::None;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
+                // Auto's schedule sheet the same way, and the tap that
+                // closes it does nothing else (it lies over the rows).
+                let t = if self.look_sheet
+                    && !matches!(t, Some(Target::LookSheet(_) | Target::Look(0)))
+                {
+                    self.look_sheet = false;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
+                // The set-time picker the same way: a tap outside drops
+                // its draft and does nothing else.
+                let t = if self.time_pick.is_some() && !matches!(t, Some(Target::TimePick(_))) {
+                    self.time_pick = None;
+                    self.dirty(Rect::new(0, 0, W, H));
+                    None
+                } else {
+                    t
+                };
+                self.orb_down = (t == Some(Target::Orb)).then_some(y);
                 self.set_pressed(t);
                 Action::Nothing
             }
             Input::PenMove { x, y } => {
+                // A drag up from the orb lifts the ring with the stylus
+                // (SPB Shell 3D's bottom centre button, dragged up).
+                if let Some(y0) = self.orb_down
+                    && i32::from(y0) - i32::from(y) >= carousel::START_PX
+                {
+                    return self.orb_open(Some(y0));
+                }
+                // A swipe across Modern's Today lifts the carousel as it
+                // moves (the owner, 2026-12-05: right to left the overview
+                // with Games in the glow, left to right with System).
+                if let Some((x0, y0)) = self.today_stroke {
+                    let (dx, dy) = (i32::from(x) - i32::from(x0), i32::from(y) - i32::from(y0));
+                    if dx.abs() >= carousel::START_PX && dx.abs() > 2 * dy.abs() {
+                        self.today_stroke = None;
+                        self.set_pressed(None);
+                        self.gesture = Gesture::None;
+                        self.carousel = Some(carousel::Carousel::lift(x0, dx, self.now));
+                        return self.carousel_out(carousel::Out::Moved);
+                    }
+                }
                 self.pen_move(x, y);
                 Action::Nothing
             }
@@ -2198,6 +4581,8 @@ impl Shell {
                     self.set_pressed(None);
                     return a;
                 }
+                self.today_stroke = None;
+                self.orb_down = None;
                 let t = self.pressed;
                 self.set_pressed(None);
                 if t == Some(Target::Timeline) && weather_app::TIMELINE.contains_point(x, y) {
@@ -2207,6 +4592,21 @@ impl Shell {
                     Some(t) if self.rect_of(t).contains_point(x, y) => self.activate(t),
                     _ => Action::Nothing,
                 }
+            }
+            // Home on Today itself lifts the carousel (the owner,
+            // 2026-12-05: "I dont see a dpad way to trigger the carousel
+            // without navigating to it"; HTC Sense's Leap and TouchWiz's
+            // overview are the home key pressed at home). Anywhere else
+            // Home goes to Today, as Windows Mobile's; a second press is
+            // the ring.
+            Input::Key(Key::Home)
+                if self.screen == Screen::Today
+                    && !self.menu_open
+                    && self.ring_page_shown().is_none()
+                    && self.orb_shown() =>
+            {
+                self.set_focus(None);
+                self.orb_open(None)
             }
             Input::Key(Key::Home) => {
                 self.set_menu(false);
@@ -2226,8 +4626,13 @@ impl Shell {
             // In the Weather app left and right turn the page, and up and
             // down scroll the Hourly list (WM's keys: the D-pad moves within
             // what is shown).
+            // (But Right from Start, and the status bar's own keys, reach
+            // the shade's bar: R555.)
             Input::Key(k @ (Key::Left | Key::Right))
-                if self.screen == Screen::Weather && !self.menu_open =>
+                if self.screen == Screen::Weather
+                    && !self.menu_open
+                    && !(self.focus == Some(Target::Start) && k == Key::Right)
+                    && self.focus != Some(Target::Bar) =>
             {
                 let t = if k == Key::Left {
                     self.tab.saturating_sub(1)
@@ -2240,6 +4645,18 @@ impl Shell {
                 }
                 Action::Nothing
             }
+            // The alert's words by three lines (R475).
+            Input::Key(k @ (Key::Up | Key::Down))
+                if self.screen == Screen::Alert && self.alert_scroll.max() > 0 =>
+            {
+                let before = self.alert_scroll.offset();
+                self.alert_scroll
+                    .set(before + if k == Key::Up { -78 } else { 78 });
+                if self.alert_scroll.offset() != before {
+                    self.dirty(ALERT_BOX);
+                }
+                Action::Nothing
+            }
             Input::Key(k @ (Key::Up | Key::Down))
                 if self.screen == Screen::Weather && self.scroll.max() > 0 && !self.menu_open =>
             {
@@ -2247,6 +4664,22 @@ impl Shell {
                 Action::Nothing
             }
             Input::Key(k) => {
+                // Modern's Today: the D-pad past the last target on the
+                // right opens the carousel on Games, past the left on
+                // System (the swipe's two ways, D-pad and stylus
+                // everywhere).
+                if let Some(f) = self.focus
+                    && matches!(k, Key::Left | Key::Right)
+                    && self.screen == Screen::Today
+                    && !self.has_desk()
+                    && !self.menu_open
+                    && self.programs
+                    && self.neighbour(f, k).is_none()
+                {
+                    self.set_focus(None);
+                    self.carousel = Some(carousel::Carousel::by_key(k == Key::Right, self.now));
+                    return self.carousel_out(carousel::Out::Moved);
+                }
                 let next = match self.focus {
                     None => Some(if self.menu_open {
                         Target::Menu(0)
@@ -2267,6 +4700,18 @@ impl Shell {
 
     /// The nearest target from `from` in the direction of `k`.
     fn neighbour(&self, from: Target, k: Key) -> Option<Target> {
+        // The tasks line lies on the calendar panel: up and down reach the
+        // panel, right from it the line, left from the line the panel back;
+        // from the line, up and down go on as from the panel.
+        let from = match (from, k) {
+            (Target::Agenda, Key::Right) => return Some(Target::TasksLine),
+            // The status bar is right of Start, whatever lies near (R555).
+            (Target::Start, Key::Right) => return Some(Target::Bar),
+            (Target::TasksLine, Key::Left) => return Some(Target::Agenda),
+            (Target::TasksLine, Key::Right) => return None,
+            (Target::TasksLine, _) => Target::Agenda,
+            _ => from,
+        };
         let c = |r: Rect| {
             (
                 i32::from(r.x) + i32::from(r.w) / 2,
@@ -2288,7 +4733,10 @@ impl Shell {
             }
         };
         self.targets()
-            .filter(|&t| t != from)
+            .filter(|&t| t != from && t != Target::TasksLine)
+            // The status bar only by Right from Start (above, R555): Up from
+            // below still lands on Start, as the owner learned it.
+            .filter(|&t| t != Target::Bar)
             .filter_map(|t| {
                 let r = self.rect_of(t);
                 let (x, y) = c(r);
@@ -2321,10 +4769,16 @@ impl Shell {
     pub fn frame(&mut self, f: &mut Frame) {
         // The page handed to the layer or back: its area on screen 0 is
         // the wallpaper or the page.
+        // Opening by Reveal on the planes, only inside its window (R470:
+        // Today stays round it).
+        let opening = self
+            .reveal_window()
+            .filter(|_| self.planes)
+            .unwrap_or(Rect::new(0, 0, W, H));
         let layer = self.layer_tab().is_some();
         if layer != self.layer_was {
             self.layer_was = layer;
-            self.dirty(weather_app::PAGE);
+            self.dirty(weather_app::PAGE.intersect(&opening));
         }
         // Leaving Today, or back to it (the owner's ruling of 2026-11-12
         // on R191): back, with Today's list kept as it was left, the frame
@@ -2337,6 +4791,10 @@ impl Shell {
             && was.is_some_and(|s| s != Screen::Today)
             && self.today_kept_n.is_some()
             && self.shown.is_some();
+        // An opening app (R395): anything marked since its capture began
+        // changed what the layers hold.
+        let marked = self.damaged > 0;
+        let card = self.prog_window();
         f.clear();
         if !from_kept {
             for d in &self.damage[..self.damaged] {
@@ -2344,8 +4802,80 @@ impl Shell {
             }
         }
         self.damaged = 0;
+        // An app's own window under it (R201), carried by the frame; where
+        // it came, went or changed, everything under it is new (not on the
+        // way back to Today's kept picture, already right).
+        let floor = self.floor();
+        if floor != self.floor_was && !from_kept {
+            f.damage(opening);
+        }
+        self.floor_was = floor;
+        f.set_floor(floor);
+        f.set_floor_picture(self.backdrops && floor.is_some());
+        f.set_streak_look(rp_draw::frost::Streaks::of(self.light()));
+        let keys = self.softkeys();
+        self.left_app = false;
         self.scene(f);
         self.look(f);
+        self.program_content(f);
+        // The carousel over Today: its stage under the 3D area (the area is
+        // whole 16-row tiles, 560 of the window's 564 rows: the last four
+        // are 2D's, in the stage's colour; the scene draws the rest).
+        if self.carousel.is_some() && self.screen == Screen::Today {
+            f.push(Cmd::Fill {
+                r: Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16),
+                // The stage in the look's own colour (R511: both looks).
+                color: rp_ring::Look::of(self.light()).stage,
+            });
+        }
+        // A desktop program's home, its colours its own as a program's.
+        {
+            let start = f.len();
+            self.desk_scene(f);
+            if self.light() && f.len() > start {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+        // The previews' home, over everything (bars too), its colours its
+        // own as a program's are, the light look's rule after.
+        #[cfg(not(target_os = "none"))]
+        if self.screen == Screen::Today && self.preview_home.is_some() {
+            let start = f.len();
+            self.preview_home_scene(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+        // A program that changed its screen as it drew (Notes opened for
+        // a new note: its softkey read "New" on the note until something
+        // else redrew the bar, found by the apps check, 2026-11-15): the
+        // frame made again, once, with the bar it has now.
+        if self.softkeys() != keys {
+            self.dirty(Rect::new(0, 0, W, H));
+            self.drawn_screen = was;
+            return self.frame(f);
+        }
+        if self.screen == Screen::Program {
+            // Over the app: its overlays, in the look's colours.
+            let start = f.len();
+            self.overlays(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
+        // A desktop program's Start menu over everything (after its home
+        // and any app).
+        if self.desk_start {
+            let start = f.len();
+            self.desk_start_scene(f);
+            if self.light() {
+                let style = self.style_now();
+                f.map_colors_from(start, |c, text| look_color(c, text, style));
+            }
+        }
         // The list kept for the next frame, and a restatement's areas:
         // where this list differs from the last one drawn.
         let restated = core::mem::take(&mut self.restated);
@@ -2353,6 +4883,7 @@ impl Shell {
             if restated {
                 f.damage(Rect::new(0, 0, W, H));
             }
+            // (An opening needs the lists: it never began.)
             return;
         };
         let (lo, hi) = shown.split_at_mut(LIST_WORDS);
@@ -2393,6 +4924,74 @@ impl Shell {
                 _ => f.damage(Rect::new(0, 0, W, H)),
             }
         }
+        // An app's window opening on the renderer's layers ([`OpenStep`]):
+        // the frame's use of them, after its list (the list is the app's
+        // whole, the same every frame; the op is not in it, so the frame
+        // after the landing differs from it nowhere). After the capture's
+        // first frame the list must not change: what changed would not be
+        // in layer B, so the opening ends and the screen is drawn whole.
+        if let Some(step) = self.prog_step {
+            let still = step == OpenStep::Capture(0)
+                || !marked
+                    && match (self.shown_n, n) {
+                        // The same keys: nothing in the list changed (a
+                        // plain comparison, no second walk of the lists).
+                        (Some(m), Some(n)) => last[..m * k] == now[..n * k],
+                        _ => false,
+                    };
+            // (Closing: Today in one frame, its kept picture under it.)
+            let parts = if self.prog_back { 1 } else { CAPTURE_PARTS };
+            let op = match step {
+                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture { part, of: parts }),
+                OpenStep::Show if self.depth => {
+                    // Its place by the shell's clock (the frame's key: each
+                    // step is a new frame; the renderer keeps its own
+                    // clock for what it shows).
+                    let us = self.prog_open.map_or(u32::MAX, |(start, _, _)| {
+                        if self.prog_fresh {
+                            0
+                        } else {
+                            self.now.wrapping_sub(start).saturating_mul(1000)
+                        }
+                    });
+                    Some(rp_draw::LayerOp::Depth {
+                        p: rp_draw::depth::progress(us),
+                        back: self.prog_back,
+                    })
+                }
+                OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
+                    card,
+                    // The whole window, scaled into the card: the app
+                    // comes out of what was touched (iOS, Android 12,
+                    // Fluent alike), not a mask wiping over it.
+                    from: Rect::new(0, TITLE.h, W, H - TITLE.h),
+                    arriving_in_card: true,
+                    // The arriving app's title bar with its window's
+                    // first step, as the window grows.
+                    band: TITLE.h as u8,
+                }),
+                OpenStep::Land => Some(rp_draw::LayerOp::Land),
+            };
+            match op.filter(|_| still) {
+                Some(op) => {
+                    f.push(Cmd::Layers { op });
+                    self.prog_step = match step {
+                        OpenStep::Capture(k) if k + 1 < parts => Some(OpenStep::Capture(k + 1)),
+                        OpenStep::Capture(_) | OpenStep::Show => Some(OpenStep::Show),
+                        OpenStep::Land => {
+                            self.prog_back = false;
+                            None
+                        }
+                    };
+                }
+                None => {
+                    self.prog_open = None;
+                    self.prog_step = None;
+                    self.prog_back = false;
+                    f.damage(Rect::new(0, 0, W, H));
+                }
+            }
+        }
         self.shown_at ^= 1;
         self.shown_n = n;
     }
@@ -2406,11 +5005,23 @@ impl Shell {
         match self.wset.appearance {
             rp_weather::settings::Appearance::Light => true,
             rp_weather::settings::Appearance::Dark => false,
-            rp_weather::settings::Appearance::Auto => {
-                let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
-                m >= self.wx.sun.0 && m < self.wx.sun.1
-            }
+            rp_weather::settings::Appearance::Auto => !self.night(),
         }
+    }
+
+    /// The system's one day/night clock (ui.md L3, decided 2026-11-30):
+    /// night from sunset to sunrise at the place shown, worked out on the
+    /// device. Auto's look keys on it, and so must every other part that
+    /// changes by night (the night light's backlight, the wallpaper's
+    /// dimming, the radar map through the look), so nothing disagrees
+    /// about whether it is night.
+    #[must_use]
+    pub fn night(&self) -> bool {
+        let m = u16::from(self.time.hour) * 60 + u16::from(self.time.minute);
+        // Auto's schedule (look sheet item 8, B): the sun at the place
+        // shown, or the set times.
+        let (light, dark) = self.wset.schedule(self.wx.sun);
+        rp_weather::settings::night_at(m, light, dark)
     }
 
     /// The look on a frame just drawn: in the light look every neutral
@@ -2420,33 +5031,105 @@ impl Shell {
     /// theirs. One switch for every screen, so none is forgotten in one
     /// look (the owner's run, 2026-10-31: Light and Dark changed nothing,
     /// R160).
+    /// The light style of the screen up: the window's where an app's own
+    /// window is under it with its backdrop, the setting elsewhere.
+    fn style_now(&self) -> LightStyle {
+        if self.windowed() {
+            LightStyle::Window
+        } else {
+            self.light_style
+        }
+    }
+
     fn look(&self, f: &mut Frame) {
         if self.light() {
-            let style = self.light_style;
-            f.map_colors(|c, text| {
-                if sky::is_ink(c)
-                    || panel::is_panel(c)
-                    || c == WASH
-                    || c == keyboard::DONE_TEXT
-                    || c == weather_app::SHADOW_LIGHT
-                {
-                    // The living sky's own colours, chosen for each look,
-                    // the washed wallpaper's veil, and the dark text on an
-                    // accent fill (a lit switch, Done), which stays light
-                    // in both looks: mirrored it was light grey on light
-                    // blue (1.4:1, the light look's contrast test).
-                    c
-                } else if text {
-                    light_text(c)
-                } else {
-                    light_glass(c, style)
-                }
-            });
+            let style = self.style_now();
+            f.map_colors(|c, text| look_color(c, text, style));
         }
     }
 
     /// The previews' screens without their panels (the mock-ups of panel
     /// designs composite theirs under the words).
+    /// The previews' home drawn by `draw` in place of Today's scene, over
+    /// the wallpaper and under nothing (it may draw over the bars too): the
+    /// Classic desktop's concepts (R180). Host builds only.
+    #[cfg(not(target_os = "none"))]
+    pub fn preview_home(&mut self, draw: Option<fn(&mut Frame, &rp_app::Ctx)>) {
+        self.preview_home = draw;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The look sheet's options drawn for the owner's mock-ups (host
+    /// builds only; nothing in a device image): [`LOOK_TIMES_SHEET`] opens
+    /// Weather settings with Auto's schedule sheet up; [`LOOK_AGE_LINE`]
+    /// puts item 9's age under the hero's place whatever its age.
+    #[cfg(not(target_os = "none"))]
+    pub fn preview_look(&mut self, v: u8) {
+        self.look_preview = v;
+        if v & LOOK_TIMES_ANY != 0 {
+            self.open(Screen::WeatherSettings);
+        }
+        if v & LOOK_TIMES_PICKER != 0 {
+            self.wset.set_times = true;
+            self.look_chosen(3);
+        }
+        // The recorder's previews (R554): its key, a recording running
+        // (42 seconds, 1.2 MB so far) and the banner after a stop.
+        self.use_recorder(v & (LOOK_REC | LOOK_REC_ON | LOOK_REC_SAVED) != 0);
+        self.set_recording((v & LOOK_REC_ON != 0).then_some(recorder::Run {
+            ms: 42_000,
+            bytes: 1_258_291,
+        }));
+        self.rec_saved((v & LOOK_REC_SAVED != 0).then_some(recorder::Run {
+            ms: 84_000,
+            bytes: 2_202_009,
+        }));
+        if v & LOOK_SHADE != 0 {
+            self.set_shade(true);
+            if v & LOOK_REC != 0 && v & LOOK_REC_ON == 0 {
+                self.rec_key_focus(true);
+            }
+        }
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// [`Self::preview_look`]'s options: none in a device image, so every
+    /// branch on them is dropped there.
+    pub(crate) fn look_options(&self) -> u8 {
+        #[cfg(not(target_os = "none"))]
+        {
+            self.look_preview
+        }
+        #[cfg(target_os = "none")]
+        {
+            0
+        }
+    }
+
+    #[cfg(not(target_os = "none"))]
+    fn preview_home_scene(&self, f: &mut Frame) {
+        let Some(draw) = self.preview_home else {
+            return;
+        };
+        let (fonts, look) = (self.program_fonts(), self.program_look());
+        let cx = rp_app::Ctx {
+            fonts: &fonts,
+            look: &look,
+            now: self.program_now(),
+            pics: self.app_pics,
+            forecast: &self.forecast[..usize::from(self.forecast_n)],
+            us: self.region.month_first,
+            clock12: self.region.clock12,
+            utc_offset: self.utc_offset,
+            shapes: &self.shapes,
+            clip: &self.clip,
+            pim: None,
+            ms: self.now,
+        };
+        draw(f, &cx);
+    }
+
+    /// The previews' Today panels left out (mock-ups composite their own).
     pub fn preview_panels_off(&mut self, off: bool) {
         self.panels_off = off;
         self.dirty(Rect::new(0, 0, W, H));
@@ -2459,6 +5142,145 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
+    /// What fills an app's window behind it (the previews draw each).
+    pub fn set_window_body(&mut self, b: WindowBody) {
+        self.window_body = b;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The host paints each window's backdrop (design-language.md version
+    /// 3, light behind the glass: `rp_app::aurora`) into the renderer's
+    /// floor picture: before drawing a frame whose `floor_picture` is set,
+    /// it paints [`Self::backdrop_key`]'s if that isn't the one painted.
+    pub fn use_backdrops(&mut self, yes: bool) {
+        self.backdrops = yes;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// The backdrop the screen up wants (its colour, look and style, as
+    /// Settings > App background has them); `None` where there is no
+    /// window (Today, the radar).
+    #[must_use]
+    pub fn backdrop_key(&self) -> Option<rp_app::aurora::Backdrop> {
+        self.floor()?;
+        Some(self.system.backdrop_for(self.window_tint()?, self.light()))
+    }
+
+    /// The backdrop the thing under the stylus or the focus would open a
+    /// window on, while no window is up: the host paints it ahead, in
+    /// slices, so the frame that opens the window doesn't (R547: painted
+    /// in that frame it was 37 of its 37.4 ms, over the 33 ms a frame may
+    /// take). The web's "preload on touch-down" on a device where the
+    /// stylus is down ~150 ms before it lifts. A guess: a stroke that
+    /// ends elsewhere leaves a picture nobody reads, and the open paints
+    /// its own as before. `None` when a window is up (it reads the
+    /// picture), or nothing pressed or focused opens one known here (a
+    /// ring page's tint is its own: painted at its open).
+    #[must_use]
+    pub fn backdrop_ahead(&self) -> Option<rp_app::aurora::Backdrop> {
+        use rp_app::kit::tint;
+        if self.screen != Screen::Today || self.has_desk() {
+            return None;
+        }
+        // Each app's accent, in `rp_app::system::APPS`' order (Settings
+        // wears Weather's; the pages have their own each).
+        const APP_TINTS: [Argb; 6] = [
+            tint::CALENDAR,
+            tint::CONTACTS,
+            tint::TASKS,
+            tint::NOTES,
+            tint::CALCULATOR,
+            tint::WEATHER,
+        ];
+        let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
+        let tint = match self.pressed.or(self.focus)? {
+            Target::Hero | Target::Day(_) => Some(tint::WEATHER),
+            Target::Agenda | Target::SoftLeft if self.programs => app(0),
+            Target::TasksLine if self.programs => app(2),
+            Target::Quick(0) if self.programs => app(3),
+            Target::Menu(i) if self.programs => {
+                rp_app::system::app(self.menu_label(i).as_bytes()).and_then(app)
+            }
+            _ => None,
+        }?;
+        Some(self.system.backdrop_for(tint, self.light()))
+    }
+
+    /// The wallpaper's leading hue (`rp_app::system::leading_hue`), told
+    /// by the host whenever it loads a wallpaper: the apps' backgrounds
+    /// follow it where they match the wallpaper, and the open program is
+    /// told.
+    pub fn set_wall_hue(&mut self, hue: u8) {
+        if self.system.wall_hue != hue {
+            self.system.wall_hue = hue;
+            self.tell_program_system();
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
+    /// The tint of the window up: the app's accent, Weather's sky.
+    fn window_tint(&self) -> Option<Argb> {
+        match self.screen {
+            Screen::Today => None,
+            Screen::Program => self.program.borrow().as_ref().and_then(|p| p.accent()),
+            _ => Some(rp_app::kit::tint::WEATHER),
+        }
+    }
+
+    /// An app's bars drawn solid in the light look (the dark look's are
+    /// opaque already; the light look's pass would make them glass).
+    fn solid_bars(&self) -> bool {
+        (self.floor().is_some() || self.radar_window().is_some()) && self.light()
+    }
+
+    /// The open app's window body for the renderer (`set_floor` on
+    /// both): its area and its row's left and right colours, opaque, in
+    /// the look chosen; `None` off an app (the wallpaper). The renderer
+    /// puts it wherever it would read the wallpaper, so the program's glass
+    /// blends over the window, not the photo, at no cost per frame.
+    #[must_use]
+    pub fn floor(&self) -> Option<(Rect, Argb, Argb)> {
+        // Weather full screen too (the owner, 2026-11-14: "weather app,
+        // when its full screen, still shows the wallpaper"), but not over
+        // the radar (its map is the backdrop). While it opens out of Today,
+        // inside Reveal's window only (the Today screen round it): the app
+        // as the device's picture of it has it (R469).
+        let weather = self.screen != Screen::Today && self.screen != Screen::Program;
+        if self.screen == Screen::Today || weather && self.backdrop().is_some() {
+            return None;
+        }
+        // The wallpaper picker: the wallpaper itself behind its glass.
+        if self.screen == Screen::Program
+            && self
+                .program
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.over_wallpaper())
+        {
+            return None;
+        }
+        let light = self.light();
+        let (left, right) = if light { BODY_LIGHT } else { BODY_DARK };
+        let (left, right) = match self.window_body {
+            WindowBody::Solid => (left, left),
+            WindowBody::Aero => (left, right),
+            WindowBody::Tinted => {
+                let tint = self.window_tint().unwrap_or(left);
+                let k = if light { 6 } else { 10 };
+                (mix(left, tint, k, 100), mix(right, tint, k, 100))
+            }
+        };
+        // The whole screen (the light look's glass bars too; an opening
+        // app is drawn whole into its layer).
+        // (On the planes Reveal's window is the frame's damage, the floor
+        // the whole screen, so it never changes as the window grows.)
+        let r = self
+            .reveal_window()
+            .filter(|_| !self.planes)
+            .unwrap_or(Rect::new(0, 0, W, H));
+        Some((r, left, right))
+    }
+
     fn glass(&self, f: &mut Frame, r: Rect, left: Argb, right: Argb) {
         if self.panels_off {
             return;
@@ -2466,7 +5288,24 @@ impl Shell {
         // Every box the same glass (the owner, 2026-11-01): the tints
         // once passed here belonged to the flat look before it.
         let _ = (left, right);
-        panel::draw(f, r, self.light());
+        self.card(f, r);
+    }
+
+    /// Whether the screen up is in its own window over a backdrop the
+    /// host paints (design-language.md version 3).
+    pub(crate) fn windowed(&self) -> bool {
+        // (The radar's window is painted round its map: no floor.)
+        self.backdrops && (self.floor().is_some() || self.backdrop().is_some())
+    }
+
+    /// A glass card in the look: the window's thin glass in a window, the
+    /// wallpaper's elsewhere (one place decides, for every shell screen).
+    pub(crate) fn card(&self, f: &mut Frame, r: Rect) {
+        if self.windowed() {
+            panel::draw_window(f, r, self.glass, self.light());
+        } else {
+            panel::draw(f, r, self.glass, self.light());
+        }
     }
 
     fn centred(
@@ -2526,7 +5365,7 @@ impl Shell {
         self.centred(f, all, 150, label, TEXT, b"ALIGN SCREEN");
         let (line1, line2): (&[u8], &[u8]) = match a.stage() {
             align::Stage::Target(_) => (
-                b"Touch the centre of the target",
+                b"Touch the center of the target",
                 b"and hold until it turns green.",
             ),
             align::Stage::Check(_) => (b"Now touch the dot to check.", b""),
@@ -2601,11 +5440,24 @@ impl Shell {
         // boxed Start, the app's name, the status and time, and ok (back)
         // in an app.
         let app = self.screen != Screen::Today;
-        f.push(Cmd::HGradient {
-            r: TITLE,
-            left: if app { APP_TITLE_LEFT } else { BAR_LEFT },
-            right: if app { APP_TITLE_RIGHT } else { BAR_RIGHT },
-        });
+        let (left, right) = if self.solid_bars() {
+            APP_TITLE_LIGHT
+        } else if app {
+            (APP_TITLE_LEFT, APP_TITLE_RIGHT)
+        } else {
+            (BAR_LEFT, BAR_RIGHT)
+        };
+        // A desktop program's glass under both bars (C3), else the
+        // shell's.
+        let desk_bars = self.desk_bars(f);
+        self.desk_bars_drawn.set(desk_bars);
+        if !desk_bars {
+            f.push(Cmd::HGradient {
+                r: TITLE,
+                left,
+                right,
+            });
+        }
         let label = self.fonts.label;
         self.press_under(f, Target::Start);
         f.push(Cmd::Outline {
@@ -2662,7 +5514,9 @@ impl Shell {
             color: DIM,
         });
         // Online through the dock: a ring with a dot (only when it is).
+        let mut lx = bx;
         if self.dock {
+            lx = bx - 26;
             let c = Rect::new(bx - 26, 11, 15, 15);
             f.push(Cmd::Outline { r: c, color: TEXT });
             f.push(Cmd::Fill {
@@ -2670,19 +5524,26 @@ impl Shell {
                 color: TEXT,
             });
         }
+        // A recording running (R554's previews only).
+        self.rec_bar(f, lx - 10);
+        // The D-pad's focus on the bar (R555: Enter opens the shade).
+        self.decorate(f, Target::Bar);
 
-        // On the plane path the app is drawn whole (aside) and the window
-        // is the video plane's.
-        let reveal = self
-            .reveal_window()
-            .map(|(r, _)| r)
-            .filter(|_| !self.planes);
+        // On the planes too (R470): screen 0 draws the app's part inside
+        // the window, Today kept round it.
+        let reveal = self.reveal_window();
         // A chart open: what is under its sheet isn't drawn (its pictures
         // would take the 2D engine's cache from the chart's).
         if self.chart.is_some() {
             f.clip(Some(Rect::new(0, 36, W, chart::SHEET.y - 36)));
         }
         match self.screen {
+            // (The previews' home is drawn after the look's pass: frame.)
+            #[cfg(not(target_os = "none"))]
+            Screen::Today if self.preview_home.is_some() => {}
+            // (A desktop program's home is drawn after the look's pass:
+            // frame.)
+            Screen::Today if self.has_desk() => {}
             Screen::Today => self.today_scene(f),
             Screen::Weather => {
                 // Reveal on the 2D renderer: the app inside the opening
@@ -2698,6 +5559,10 @@ impl Shell {
                     f.clip(None);
                     self.place_menu_scene(f);
                 }
+                if self.weather_menu {
+                    f.clip(None);
+                    self.weather_menu_scene(f);
+                }
             }
             Screen::WeatherSettings | Screen::WeatherPlaces | Screen::WeatherFrom => {
                 self.settings_scene(f);
@@ -2706,6 +5571,8 @@ impl Shell {
             Screen::KeyEntry => self.key_scene(f),
             Screen::Station => self.station_scene(f),
             Screen::Alert => self.alert_scene(f),
+            Screen::WeatherAbout => self.weather_about_scene(f),
+            Screen::Program => self.program_scene(f),
         }
         if self.chart.is_some() {
             f.clip(None);
@@ -2726,20 +5593,139 @@ impl Shell {
             f.clip(None);
         }
         if let Some(n) = self.notice() {
-            self.centred(f, NOTICE, H - 14, ui, FOCUS, n.as_bytes());
+            let mut words = [0u8; 40];
+            let k = self.notice_words(n, &mut words);
+            self.centred(f, NOTICE, H - 14, ui, FOCUS, &words[..k]);
         }
 
-        // The Start menu over everything.
+        // Over an app the overlays are drawn after its content
+        // ([`Self::frame`]): the app's own window would cover them (the
+        // owner, 2026-11-14: "the full screen app is covering the start
+        // menu").
+        if self.screen != Screen::Program {
+            self.overlays(f);
+        }
+    }
+
+    /// What goes over whatever is up: a reminder's banner (the
+    /// notification centre's, docs/design/calendar-rule0.md) and the Start
+    /// menu over everything.
+    fn overlays(&self, f: &mut Frame) {
+        let ui = self.fonts.ui;
+        self.banner_scene(f);
+        self.rec_banner(f);
+        // The shade over the banner (R448).
+        self.shade_scene(f);
         if self.menu_open {
             let r = self.menu_rect();
             self.glass(f, r, MENU_LEFT, MENU_RIGHT);
             for i in 0..self.menu_len() {
                 let e = Self::menu_entry(i);
                 self.press_under(f, Target::Menu(i));
-                f.text(e.x + 16, e.y + 27, ui, TEXT, self.menu_label(i).as_bytes());
+                f.text(e.x + 16, e.y + 24, ui, TEXT, self.menu_label(i).as_bytes());
                 self.decorate(f, Target::Menu(i));
             }
         }
+    }
+
+    /// Today's calendar panel from the store ([`today_feed`]), in the T1
+    /// layout (today-screen-plan.md): "TODAY" and up to two rows of a time
+    /// and a title; what is left of today first, all day first, then
+    /// tomorrow's in the room they leave; on the top right the tasks line,
+    /// "3 TASKS DUE · 1 LATE". A tap on the panel opens Calendar, on the
+    /// tasks line Tasks.
+    fn calendar_panel(&self, f: &mut Frame) {
+        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let (p, line) = (CALENDAR_PANEL, TASKS_LINE);
+        let now = self.program_now();
+        let feed = {
+            let mut feed = self.feed.borrow_mut();
+            let store = self.apps.store.try_borrow().ok();
+            feed.update(
+                store.as_ref().and_then(|s| s.as_ref()),
+                now.day,
+                now.minute,
+                self.utc_offset,
+            );
+            *feed
+        };
+        if self.pressed == Some(Target::Agenda) && !self.panels_off {
+            panel::draw_pressed(f, p, self.glass, self.light());
+        } else {
+            self.glass(f, p, GLASS_LEFT, GLASS_RIGHT);
+        }
+        let all = &feed.rows[..usize::from(feed.n)];
+        let rows = &all[..all.len().min(2)];
+        let more =
+            u16::from(feed.more) + all[rows.len()..].iter().filter(|r| !r.tomorrow).count() as u16;
+        let head: &[u8] = if !rows.is_empty() && rows.iter().all(|r| r.tomorrow) {
+            b"TOMORROW"
+        } else {
+            b"TODAY"
+        };
+        f.text(p.x + 16, p.y + 28, label, DIM, head);
+        // The tasks line, right-aligned: the count due, then the late ones
+        // in the late colour (the words say it too: colour never alone).
+        // (The owner's pick A of three drawn, 2026-11-23, R374: the
+        // panel keeps both appointment rows.)
+        if feed.ready {
+            self.press_under(f, Target::TasksLine);
+            let mut due = Line::new();
+            if feed.due == 0 {
+                due = due.push(b"NO TASKS DUE");
+            } else {
+                due = due.num(i32::from(feed.due)).push(if feed.due == 1 {
+                    b" TASK DUE"
+                } else {
+                    b" TASKS DUE"
+                });
+            }
+            let late = if feed.late > 0 {
+                Line::new()
+                    .push(b"  \x80  ")
+                    .num(i32::from(feed.late))
+                    .push(b" LATE")
+            } else {
+                Line::new()
+            };
+            let right = line.x + line.w - 10;
+            let lw = label.width(late.as_bytes());
+            let dw = label.width(due.as_bytes());
+            let x = right - lw - dw;
+            f.text(x, p.y + 28, label, DIM, due.as_bytes());
+            f.text(x + dw, p.y + 28, label, rp_app::kit::LATE, late.as_bytes());
+            self.decorate(f, Target::TasksLine);
+        }
+        // The rows: a time (or "All day", or "Tomorrow" beside today's)
+        // and the title, cut to the panel.
+        let mixed = rows.iter().any(|r| !r.tomorrow);
+        for (k, r) in rows.iter().enumerate() {
+            let y = p.y + 58 + k as u16 * 28;
+            let when = match r.at {
+                _ if r.tomorrow && mixed => Line::new().push(b"Tomorrow"),
+                Some(m) => self.region.time((m / 60) as u8, (m % 60) as u8, true),
+                None => Line::new().push(b"All day"),
+            };
+            f.text(p.x + 16, y, ui, DIM, when.as_bytes());
+            let mut room = p.w - 112 - 16;
+            // "+2" after the last row: today's that did not fit.
+            if k + 1 == rows.len() && more > 0 {
+                let more = Line::new().push(b"+").num(i32::from(more));
+                let mw = ui.width(more.as_bytes());
+                f.text(p.x + p.w - 16 - mw, y, ui, DIM, more.as_bytes());
+                room -= mw + 12;
+            }
+            rp_app::kit::fitted(f, p.x + 112, y, ui, TEXT, r.title(), room);
+        }
+        if rows.is_empty() {
+            let words: &[u8] = if feed.ready {
+                b"Nothing more today"
+            } else {
+                b"Calendar loading"
+            };
+            f.text(p.x + 16, p.y + 58, ui, DIM, words);
+        }
+        self.decorate(f, Target::Agenda);
     }
 
     /// The Today screen under the title bar: the weather hero and the next
@@ -2752,7 +5738,7 @@ impl Shell {
         // The weather hero (a tap opens the Weather app), the living sky
         // behind its words and picture.
         if self.pressed == Some(Target::Hero) && !self.panels_off {
-            panel::draw_pressed(f, HERO, self.light());
+            panel::draw_pressed(f, HERO, self.glass, self.light());
         } else {
             self.glass(f, HERO, GLASS_LEFT, GLASS_RIGHT);
         }
@@ -2763,16 +5749,18 @@ impl Shell {
         self.decorate(f, Target::Hero);
 
         // The next five days: the card, its icon over the card's top edge,
-        // the day name and the high and low.
+        // the day name and the high and low. Each is a button (the owner on
+        // the X51v 2026-12-03: "pressing fri, sat, sun, mon, tue buttons,
+        // does nothing"): pressed, its glass darkens as the hero's does.
         const DAYS: [&[u8]; 7] = [b"MON", b"TUE", b"WED", b"THU", b"FRI", b"SAT", b"SUN"];
-        for (i, d) in wx.days[1..6].iter().enumerate() {
-            let r = Rect::new(
-                FORECAST_ROW.x + i as u16 * FORECAST_STEP,
-                FORECAST_TOP,
-                FORECAST_W,
-                FORECAST_H,
-            );
-            self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+        for (i, d) in wx.days[1..=usize::from(DAY_TILES)].iter().enumerate() {
+            let t = Target::Day(i as u8);
+            let r = day_rect(i as u8);
+            if self.pressed == Some(t) && !self.panels_off {
+                panel::draw_pressed(f, r, self.glass, self.light());
+            } else {
+                self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+            }
             // The icon's 66 px box reaches 30 px above the card (as in the mock-ups).
             if let Some(pic) = self.icons.card[usize::from(Icon::of(d.sky).id() - 1)] {
                 f.push(Cmd::Pic {
@@ -2792,33 +5780,10 @@ impl Shell {
             );
             let hl = rg.temp(d.high).push(b" ").push(rg.temp(d.low).as_bytes());
             self.centred(f, r, r.y + r.h - 8, ui, TEXT, hl.as_bytes());
+            self.decorate(f, t);
         }
 
-        // The calendar: sample lines until there is a calendar.
-        self.glass(f, CALENDAR_PANEL, GLASS_LEFT, GLASS_RIGHT);
-        f.text(
-            CALENDAR_PANEL.x + 16,
-            CALENDAR_PANEL.y + 28,
-            label,
-            DIM,
-            b"TODAY",
-        );
-        f.text(
-            CALENDAR_PANEL.x + CALENDAR_PANEL.w - 16 - ui.width(b"sample data"),
-            CALENDAR_PANEL.y + 28,
-            ui,
-            DIM,
-            b"sample data",
-        );
-        for (k, (h, m, what)) in [(11u8, 30u8, &b"Team call"[..]), (16, 0, b"Pick up parts")]
-            .iter()
-            .enumerate()
-        {
-            let y = CALENDAR_PANEL.y + 58 + k as u16 * 28;
-            let when = rg.time(*h, *m, true);
-            f.text(CALENDAR_PANEL.x + 16, y, ui, DIM, when.as_bytes());
-            f.text(CALENDAR_PANEL.x + 112, y, ui, TEXT, what);
-        }
+        self.calendar_panel(f);
 
         // Quick buttons.
         for (i, name) in QUICK.iter().enumerate() {
@@ -2920,8 +5885,9 @@ const MONTHS: [&[u8]; 12] = [
     b"DECEMBER",
 ];
 
-/// `MON 13 OCTOBER` into `buf` (spaced capitals are the label font's job).
-pub(crate) fn date_line(buf: &mut [u8; 32], t: Time) -> &[u8] {
+/// `MON OCTOBER 13` (`month_first`, the US's order) or `MON 13 OCTOBER`
+/// into `buf` (spaced capitals are the label font's job).
+pub(crate) fn date_line(buf: &mut [u8; 32], t: Time, month_first: bool) -> &[u8] {
     const DAYS: [&[u8]; 7] = [b"MON", b"TUE", b"WED", b"THU", b"FRI", b"SAT", b"SUN"];
     let day = DAYS[usize::from(t.weekday.min(6))];
     let month = MONTHS[usize::from(t.month.clamp(1, 12) - 1)];
@@ -2929,7 +5895,12 @@ pub(crate) fn date_line(buf: &mut [u8; 32], t: Time) -> &[u8] {
     let digits = [b'0' + d / 10, b'0' + d % 10];
     let dd: &[u8] = if d >= 10 { &digits } else { &digits[1..] };
     let mut n = 0;
-    for part in [day, b" ", dd, b" ", month] {
+    let (a, b) = if month_first {
+        (month, dd)
+    } else {
+        (dd, month)
+    };
+    for part in [day, b" ", a, b" ", b] {
         buf[n..n + part.len()].copy_from_slice(part);
         n += part.len();
     }

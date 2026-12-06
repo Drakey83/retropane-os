@@ -121,6 +121,7 @@ pub const fn depth_test(tsp: u32, mode: u32, write: bool) -> u32 {
 
 /// The TSP word Dell's driver writes with [`ISP_ALWAYS`]: flat-shaded
 /// (bit 22 clear), opaque; the other bits not yet decoded.
+// inherited: iv-A8, Dell's libGLES_CL TSP word
 pub const TSP_DELL: u32 = 0x2220_0E80;
 /// Ends an object list.
 pub const END: u32 = 0xF000_0000;
@@ -538,6 +539,7 @@ pub const PM_READY: u32 = 1 << 6;
 /// never writes `0x6D8` (static reading 2026-10-15), so DoomGLES renders
 /// with this; Dell's start table writes `0x01000000` (bit 27 clear) for
 /// its flat scenes.
+// inherited: iv-A8, the parameter memory set-up's 0x6D8 (Dell's libGLES_CL)
 pub const PM_6D8: u32 = 0x0900_0000;
 /// How far the parameter memory manager reaches: its pages must lie below
 /// 8 MiB of 2700G memory (`rp-mbx3d` version 14, 2026-10-15: with the
@@ -621,6 +623,7 @@ pub mod ta {
     /// Status bit: the TA finished (Dell's interrupt handler).
     pub const DONE: u32 = 1 << 4;
     /// `1.0e-5` as a float: `0x854` and `0x858`.
+    // inherited: iv-A8, Dell's TA start table (libGLES_CL 0x02261580)
     pub const EPSILON: u32 = 0x3727_C5AC;
 
     /// The TA's start table (`libGLES_CL.dll` `0x02261580`): `tail` a

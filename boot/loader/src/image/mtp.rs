@@ -11,12 +11,14 @@ use rp_drv_pxa_keypad::{Button, Keypad, Pressed};
 use rp_drv_pxa_udc::{Layout, Udc};
 use rp_fat::AnyVolume;
 use rp_fat::node::{Node, ROOT};
+use rp_hal_pxa27x::dma::Dma;
+use rp_hal_pxa27x::dma_map;
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::carve::{carve, carve_with};
-use rp_usb_msc::Storage;
+use rp_usb_msc::{BulkPipe, Storage};
 use rp_usb_mtp::fat::{Cards, FatDevice, FatState};
 use rp_usb_mtp::{
-    Consent, Identity, Kind, Level, MAX_DEPTH, Mtp, PACKET, Pipe, Slot, StoreError, Text,
+    Consent, DMA_ALIGN, Identity, Kind, Level, MAX_DEPTH, Mtp, PACKET, Pipe, Slot, StoreError, Text,
 };
 
 use super::{
@@ -32,11 +34,21 @@ use super::{
 /// device run (R53). A full table answers Device_Busy and is counted
 /// (`drive status`), never a crash.
 pub const HANDLES: usize = 65_536;
-/// The responder's staging buffer: 32 sectors, one card command per
-/// SendObject or GetObject step.
-const STAGING: usize = 16 * 1024;
-/// Card commands' scratch (FAT searches, directory sectors).
-const CARD_SCRATCH: usize = 16 * 1024;
+/// The responder's staging buffer: two 32 KiB halves (R463: one written
+/// to or read from the card while the UDC's DMA moves the other; a half is
+/// one transfer's most). Measured on the X51v 2026-12-02 (`usbbench mtp`):
+/// 16 KiB (8 KiB halves) wrote 230-272 KB/s, slower than whole, as an SD
+/// card's per-command cost beat the overlap; 32 KiB wrote ~535, read ~492
+/// (440-461 with the read-ahead); 64 KiB writes 598-983, reads 810-820.
+const STAGING: usize = 64 * 1024;
+/// Card commands' scratch (FAT searches, directory sectors, and every
+/// object read: GetObject's card reads go through it, at most this much a
+/// command). As large as the staging (R463): a fill asks for up to its
+/// free half or more, and at 16 KiB each took two card commands where the
+/// drive reads 32 KiB in one (an SD card's per-command cost: writes went
+/// 230-272 -> ~535 KB/s from 8 to 16 KiB pieces). On a whole cache line,
+/// carved so: the SD controller reads into it by DMA only then.
+const CARD_SCRATCH: usize = STAGING;
 /// The device icon's read buffer (Q5: Icons-Land's PDA, R60). The icon is
 /// served straight from the card as Windows asks for it (at every
 /// connection), so its size costs no RAM: this holds one request (at most a
@@ -101,9 +113,11 @@ pub struct Ui {
     keypad: Option<Keypad<Mmio>>,
     /// The buttons held when the question was asked (a press is a change).
     held: Pressed,
-    /// The friendly name (Q4): kept while the loader runs; the OS proper's
-    /// settings keep it across starts (quality audit C87).
+    /// The friendly name (Q4): the PC's rename, kept on the SD card
+    /// (`RPNAME.TXT`, quality audit C87) and read back from it.
     name: Text,
+    /// The SD card's kept name was looked for since its last change.
+    name_read: bool,
     /// The device icon's card and size (`None`: not looked for since the
     /// last card change; a size of 0: on neither card).
     icon_at: Option<(u8, u32)>,
@@ -117,6 +131,9 @@ pub struct Tables {
     pub icon: &'static mut [u8],
     pub format_ram: &'static mut [u8],
     pub ui: Ui,
+    /// DMA starts refused while USB was not configured (R463: tells that
+    /// reason from the channel's own refusal on the X51v).
+    pub unconfigured: u32,
 }
 
 impl Tables {
@@ -126,8 +143,13 @@ impl Tables {
         let (slots, pool) = carve(pool, HANDLES, Slot::default())?;
         let (index, pool) = carve(pool, 2 * HANDLES, 0u32)?;
         let (walk, pool) = carve::<Level>(pool, MAX_DEPTH, (0, 0, 0, false))?;
-        let (staging, pool) = carve(pool, STAGING, 0u8)?;
-        let (scratch, pool) = carve(pool, CARD_SCRATCH, 0u8)?;
+        // On a whole cache line: the UDC's DMA moves whole lines (C86).
+        let (staging, pool) = carve(pool, STAGING + DMA_ALIGN, 0u8)?;
+        let skip = staging.as_ptr().align_offset(DMA_ALIGN);
+        let staging = &mut staging[skip..skip + STAGING];
+        let (scratch, pool) = carve(pool, CARD_SCRATCH + DMA_ALIGN, 0u8)?;
+        let skip = scratch.as_ptr().align_offset(DMA_ALIGN);
+        let scratch = &mut scratch[skip..skip + CARD_SCRATCH];
         let (icon, pool) = carve(pool, ICON_SCRATCH, 0u8)?;
         let (format_ram, pool) = carve(pool, FORMAT_RAM, 0u8)?;
         let (state, pool) = carve(pool, 1, FatState::new())?;
@@ -149,8 +171,10 @@ impl Tables {
                 keypad: None,
                 held: Pressed::NONE,
                 name: Text::from_text(rp_hal_x51v::MODEL).unwrap_or_default(),
+                name_read: false,
                 icon_at: None,
             },
+            unconfigured: 0,
         })?;
         Some(tables)
     }
@@ -161,8 +185,11 @@ impl Tables {
     #[inline(never)]
     pub fn card_changed(&mut self, s: u8, present: bool) {
         self.state.forget(s);
-        // Either card may hold the device icon.
+        // Either card may hold the device icon; the SD card, the name.
         self.ui.icon_at = None;
+        if s == 0 {
+            self.ui.name_read = false;
+        }
         self.mtp.store_changed(s, false);
         if present {
             self.mtp.store_changed(s, true);
@@ -175,6 +202,7 @@ impl Tables {
     pub fn poll(
         &mut self,
         udc: &mut Udc<Mmio>,
+        dma: Option<&mut Dma>,
         lun: &mut Lun,
         cf: &mut CfLun,
         log: &mut dyn Write,
@@ -186,7 +214,9 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            unconfigured,
         } = self;
+        let read_name = !core::mem::replace(&mut ui.name_read, true);
         let mut cards = LoaderCards {
             lun,
             cf,
@@ -196,7 +226,10 @@ impl Tables {
             log,
         };
         let mut dev = FatDevice::new(&mut cards, scratch, state);
-        let mut pipe = UsbPipe(udc);
+        if read_name {
+            dev.load_name();
+        }
+        let mut pipe = UsbPipe(udc, dma);
         if let Some(tid) = pipe.0.take_mtp_cancel() {
             mtp.cancel(&mut dev, &mut pipe, tid);
         }
@@ -206,7 +239,11 @@ impl Tables {
         if pipe.0.take_mtp_cleared() {
             mtp.cleared();
         }
+        let refused = mtp.stats().refused;
         mtp.poll(&mut dev, &mut pipe);
+        if mtp.stats().refused != refused && !pipe.0.configured() {
+            *unconfigured += 1;
+        }
         let mut st = [0u8; 12];
         mtp.device_status(&mut st);
         pipe.0.set_mtp_status(u16::from_le_bytes([st[2], st[3]]));
@@ -218,6 +255,7 @@ impl Tables {
     pub fn bus_reset(
         &mut self,
         udc: &mut Udc<Mmio>,
+        dma: Option<&mut Dma>,
         lun: &mut Lun,
         cf: &mut CfLun,
         log: &mut dyn Write,
@@ -229,6 +267,7 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            ..
         } = self;
         let mut cards = LoaderCards {
             lun,
@@ -239,7 +278,7 @@ impl Tables {
             log,
         };
         let mut dev = FatDevice::new(&mut cards, scratch, state);
-        mtp.reset(&mut dev, &mut UsbPipe(udc));
+        mtp.reset(&mut dev, &mut UsbPipe(udc, dma));
     }
 
     /// The loader removed `loc` from store `s` (rule 10).
@@ -268,6 +307,7 @@ impl Tables {
             icon,
             format_ram,
             ui,
+            ..
         } = self;
         let mut cards = LoaderCards {
             lun,
@@ -296,10 +336,15 @@ impl Tables {
     }
 }
 
-/// Where `path` is on the SD card (the object the loader's `rm` removes).
+/// Where `path` is on its card, `cf:` first for the CF card's (the object
+/// the loader's `rm` removes).
 #[inline(never)]
-pub fn locate(lun: &mut Lun, path: &str) -> Option<u64> {
-    let mut vol = mount_any(lun.card.as_mut()?).ok()?;
+pub fn locate(lun: &mut Lun, cf: &mut CfLun, path: &str) -> Option<u64> {
+    let mut vol = match path.strip_prefix("cf:") {
+        Some(_) => mount_cf(cf).ok()?,
+        None => mount_any(lun.card.as_mut()?).ok()?,
+    };
+    let path = path.strip_prefix("cf:").unwrap_or(path);
     let mut at = [0u64; DEPTH];
     let want = path.split(['/', '\\']).filter(|s| !s.is_empty()).count();
     (want > 0 && node_path(&mut vol, path, &mut at) == want).then(|| at[want - 1])
@@ -613,9 +658,14 @@ impl Cards for LoaderCards<'_> {
 }
 
 /// The controller's MTP endpoints as the responder's pipe: the bulk pair
-/// (slots D and E, the drive's) and the event endpoint (slot F). CPU
-/// packets for now; DMA as the drive has it is quality audit C86.
-struct UsbPipe<'a>(&'a mut Udc<Mmio>);
+/// (slots D and E, the drive's) and the event endpoint (slot F), with the
+/// UDC's DMA channel for an object's whole packets (quality audit C86), as
+/// the drive has it (item 74).
+struct UsbPipe<'a>(&'a mut Udc<Mmio>, Option<&'a mut Dma>);
+
+// Half a staging buffer is one transfer at most, no top-up (R463: the
+// responder sends and receives at most half by DMA).
+const _: () = assert!(STAGING / 2 <= dma_map::max_bytes(dma_map::UDC));
 
 impl Pipe for UsbPipe<'_> {
     fn read_packet(&mut self, buf: &mut [u8; PACKET]) -> Option<usize> {
@@ -641,5 +691,19 @@ impl Pipe for UsbPipe<'_> {
     }
     fn service(&mut self) {
         self.0.poll();
+    }
+    // The drive's DMA hooks, the same endpoints and channel (one copy of
+    // the code in the loader).
+    fn send_dma(&mut self, data: &[u8]) -> bool {
+        super::Pipe(self.0, self.1.as_deref_mut()).send_dma(data)
+    }
+    fn receive_dma(&mut self, buf: &mut [u8]) -> bool {
+        super::Pipe(self.0, self.1.as_deref_mut()).receive_dma(buf)
+    }
+    fn dma_done(&mut self) -> Option<bool> {
+        super::Pipe(self.0, self.1.as_deref_mut()).dma_done()
+    }
+    fn dma_abort(&mut self) {
+        super::Pipe(self.0, self.1.as_deref_mut()).dma_abort();
     }
 }

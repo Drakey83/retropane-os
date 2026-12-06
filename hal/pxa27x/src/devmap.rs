@@ -89,7 +89,33 @@ pub const KERNEL_WINDOWS: &[Window] = &[
         len: MIB,
         memory: Memory::Device,
     },
+    // CompactFlash (PC Card socket 1): its attribute and common memory
+    // windows' first MiB (the X51v HAL hands out 4 KiB of each; the card
+    // log writes there). Missing until 2026-11-23: the kernel's first run
+    // on the X51v panicked on its first line to the CF card's log.
+    Window {
+        phys: 0x3800_0000,
+        virt: 0x9C10_0000,
+        len: MIB,
+        memory: Memory::Device,
+    },
+    Window {
+        phys: 0x3C00_0000,
+        virt: 0x9C20_0000,
+        len: MIB,
+        memory: Memory::Device,
+    },
 ];
+
+/// The physical address behind kernel virtual address `virt` under
+/// `windows`, if a window holds it.
+#[must_use]
+pub fn untranslate(windows: &[Window], virt: u32) -> Option<u32> {
+    windows
+        .iter()
+        .find(|w| virt >= w.virt && virt - w.virt < w.len)
+        .map(|w| w.phys + (virt - w.virt))
+}
 
 /// The kernel virtual address of physical `phys` under `windows`.
 #[must_use]
@@ -100,7 +126,7 @@ pub fn translate(windows: &[Window], phys: u32) -> Option<u32> {
         .map(|w| w.virt + (phys - w.phys))
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     static mut KERNEL_MAP: bool = false;
 
@@ -122,6 +148,18 @@ mod target {
         }
     }
 
+    /// The physical address of `virt` for a DMA controller or a register
+    /// that takes one: a device window's under the kernel map, else `virt`
+    /// (RAM is at its own address in both maps).
+    #[must_use]
+    pub fn pa(virt: usize) -> usize {
+        if kernel_map() {
+            super::untranslate(super::KERNEL_WINDOWS, virt as u32).map_or(virt, |p| p as usize)
+        } else {
+            virt
+        }
+    }
+
     /// Whether the kernel device map is in use.
     #[must_use]
     pub fn kernel_map() -> bool {
@@ -138,14 +176,57 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
-pub use target::{kernel_map, use_kernel_map, va};
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
+pub use target::{kernel_map, pa, use_kernel_map, va};
+
+/// Game Mode's game (the `user` build, os-build.md O4c): every device at
+/// its grant's address in the game (`rp_hal_user::grants`, the table the
+/// kernel mapped from), RAM at the game's own addresses.
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+mod game {
+    use rp_hal_user::grants;
+
+    /// The game's address of device physical address `phys`.
+    ///
+    /// # Panics
+    /// If no granted window holds it (a device the game wasn't given: a
+    /// bug, never a silent wrong address).
+    #[must_use]
+    pub fn va(phys: usize) -> usize {
+        grants::va_of(&grants::RUNNER, phys as u32).expect("device not granted to the game")
+            as usize
+    }
+
+    /// The address a DMA descriptor names for `virt`: the game's own (the
+    /// kernel translates it, and names a device side by its physical
+    /// address).
+    #[must_use]
+    pub fn pa(virt: usize) -> usize {
+        virt
+    }
+
+    /// The game's map is never the kernel's.
+    #[must_use]
+    pub fn kernel_map() -> bool {
+        false
+    }
+}
+
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
+pub use game::{kernel_map, pa, va};
 
 /// Identity on the host (tests never touch hardware).
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 #[must_use]
 pub fn va(phys: usize) -> usize {
     phys
+}
+
+/// Identity on the host, as [`va`].
+#[cfg(not(all(target_arch = "arm", target_os = "none")))]
+#[must_use]
+pub fn pa(virt: usize) -> usize {
+    virt
 }
 
 #[cfg(test)]
@@ -209,6 +290,55 @@ mod tests {
             translate(KERNEL_WINDOWS, 0xA800_0000),
             None,
             "RAM isn't a device"
+        );
+    }
+
+    /// Every HAL module that names a peripheral by its physical address and
+    /// reaches it through a raw pointer goes through [`va`]: under the
+    /// kernel's map the physical address is not mapped (2026-11-23, Game
+    /// Mode G7a: `dma.rs` wrote `DCSR` at `0x40000000` and the kernel took a
+    /// data abort; the bring-up map's identity had hidden it in every image).
+    #[test]
+    fn raw_peripheral_registers_go_through_the_device_map() {
+        extern crate std;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().is_none_or(|x| x != "rs") {
+                continue;
+            }
+            // Code only: a comment naming `devmap::va` proves nothing.
+            let text = std::fs::read_to_string(&path).unwrap();
+            let src: std::string::String = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .flat_map(|l| {
+                    [
+                        l, "
+",
+                    ]
+                })
+                .collect();
+            let names_peripheral = src.lines().any(|l| {
+                let l = l.trim_start();
+                (l.starts_with("const ") || l.starts_with("pub const "))
+                    && l.contains(": usize = 0x4")
+            });
+            let raw = src.contains(" as *mut u32).write_volatile")
+                || src.contains(" as *const u32).read_volatile");
+            if names_peripheral && raw {
+                checked += 1;
+                assert!(
+                    src.contains("devmap::va(") || src.contains("use crate::devmap::va;"),
+                    "{} reaches peripheral registers by raw pointer without devmap::va",
+                    path.display()
+                );
+            }
+        }
+        assert!(
+            checked >= 2,
+            "the scan found {checked} modules: the pattern went stale"
         );
     }
 }

@@ -1,0 +1,59 @@
+[package]
+name = "rp-port-runner"
+description = "The module runner as a test image (ADR-0039; `cargo xtask emu-xash`): the port layer, the C library and the module loader, with nothing of any game in it. It loads a program module from its folder on the card and runs it. A test harness only: the OS starts a port as Game Mode's one program (docs/design/game-mode.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Built only by `cargo xtask` with the C toolchain (xtask/src/cc.rs) and
+# the table of what the modules import (xtask/src/module.rs): the everyday
+# builds (`cross`, `ci`) need no C compiler.
+c = []
+# Game Mode's game under the OS (os-build.md O4c-6): the HAL's and the
+# board's `user` builds, linked as a user image (hal/user/user.x) that
+# `cargo xtask` packages as a PE, its modules in the large region.
+os = [
+    "rp-image/user",
+    "rp-hal-pxa27x/user",
+    "rp-hal-x51v/user",
+    "rp-port/os",
+]
+
+[[bin]]
+name = "rp-port-runner"
+path = "src/main.rs"
+required-features = ["c"]
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+# past-rating: C2's turbo multiplier past 624 MHz, a test run's `-rpcpu` only
+rp-hal-pxa27x = { path = "../../hal/pxa27x", features = ["past-rating", "event-sampling"] }
+rp-hal-cabi = { path = "../../hal/cabi" }
+rp-hal-simd = { path = "../../hal/simd" }
+rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
+rp-drv-blit2d = { path = "../../drivers/blit2d" }
+rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-fat = { path = "../../kernel/fat" }
+rp-port = { path = "../sys" }
+rp-audio-x51v = { path = "../../services/audio-x51v" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-wm8750 = { path = "../../drivers/wm8750" }
+rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
+rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
+rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
+rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
+rp-touch-cal = { path = "../../drivers/touch-cal" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

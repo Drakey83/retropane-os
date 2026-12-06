@@ -59,6 +59,35 @@ fn renderer<'a>(px: &'a mut [Argb], plane: &'a mut [u8]) -> CpuRenderer<'a> {
     CpuRenderer::new(layer, plane, W as usize * 4, PlaneFormat::Argb8888)
 }
 
+/// The stepped gradient is `gradient_at`, column for column: every span
+/// to 12 and the screen's widths, from every first column and past the
+/// end, colours rising, falling and equal in a channel.
+#[test]
+fn steps_are_gradient_at() {
+    let pairs = [
+        (0x0000_0000, 0xFFFF_FFFF),
+        (0xFFFF_FFFF, 0x0000_0000),
+        (0x4000_0000, 0xC0A0_A0A0),
+        (0xFF12_80FE, 0x01FE_8012),
+        (0x1234_5678, 0x1234_5678),
+        (0x80FF_0001, 0x7F00_FF02),
+    ];
+    for (l, r) in pairs {
+        for w in (0..13u32).chain([40, 239, 240, 456, 479, 480, 640]) {
+            for first in [0, 1, 2, w / 3, w / 2, w.saturating_sub(2), w, w + 5] {
+                let mut g = Gradient::new(l, r, first, w);
+                for k in first..first + w + 3 {
+                    assert_eq!(
+                        g.step(),
+                        gradient_at(l, r, k, w),
+                        "{l:08X}..{r:08X} column {k} of {w} from {first}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn gradient_ends_exactly_and_rounds_between() {
     assert_eq!(gradient_at(0x0000_0000, 0xFFFF_FFFF, 0, 5), 0);
@@ -246,4 +275,250 @@ fn a_store_picture_draws_as_the_same_image_and_a_stale_one_draws_nothing() {
         "stale"
     );
     assert_eq!(missed.get().last, Some((pic, rp_draw::pics::Miss::Stale)));
+}
+
+#[test]
+fn a_16_bit_picture_draws_as_its_pixels_widened() {
+    // `Cmd::Pic16`: two RGB565 pixels a word, the first in the low half,
+    // drawn as the opaque 32-bit picture of the same pixels widened as the
+    // 2D engine widens them (each channel's top bits repeated).
+    use rp_draw::pics::Pics;
+    let pics = Pics::new(
+        Box::leak(vec![0; 4 * 2 + 8 * 2].into_boxed_slice()),
+        &[(4, 2, 1), (8, 2, 1)],
+    );
+    let p = |i: usize| (i as u16).wrapping_mul(0x1F3D) ^ 0xA5C3;
+    let half = pics.alloc(4, 2).unwrap();
+    assert!(pics.write(half, |w| {
+        for (i, word) in w.iter_mut().enumerate() {
+            *word = u32::from(p(2 * i)) | u32::from(p(2 * i + 1)) << 16;
+        }
+    }));
+    let full = pics.alloc(8, 2).unwrap();
+    assert!(pics.write(full, |px| {
+        for (i, q) in px.iter_mut().enumerate() {
+            *q = from565(p(i));
+        }
+    }));
+    let draw = |c: Cmd| {
+        let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+        {
+            let mut r = renderer(&mut px, &mut plane);
+            r.set_pics(&pics);
+            let mut f = Frame::new();
+            f.push(c);
+            f.damage(rp_draw::Rect::new(0, 0, W as u16, H as u16));
+            r.draw(&f);
+            assert_eq!(r.missed.n, 0);
+        }
+        plane
+    };
+    for (x, y) in [(5, 3), (0, -1)] {
+        assert_eq!(
+            draw(Cmd::Pic16 { x, y, pic: half }),
+            draw(Cmd::Pic { x, y, pic: full }),
+            "at ({x}, {y})"
+        );
+    }
+    // Black and white widen to the ends (no channel short of 255).
+    assert_eq!(from565(0), 0xFF00_0000);
+    assert_eq!(from565(0xFFFF), 0xFFFF_FFFF);
+}
+
+/// R414: a moving list's rows drawn alone ([`CpuRenderer::draw_moving`]),
+/// in a strip at the rows' own screen places, then laid over the window's
+/// backdrop, give the frame's own pixels within 2 a channel (the 3D
+/// compose's reference; `over` is associative up to its rounding), and
+/// nothing outside the window or the strip is touched.
+#[test]
+fn a_moving_lists_rows_over_the_backdrop_are_the_frames_pixels() {
+    use rp_draw::Rect as R;
+    // A backdrop with every channel moving (RGB565).
+    let back: Vec<u16> = (0..W * H)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
+        .collect();
+    let mut f = Frame::new();
+    f.set_floor(Some((
+        R::new(0, 0, W as u16, H as u16),
+        0xFF10_2030,
+        0xFF30_2010,
+    )));
+    f.set_floor_picture(true);
+    f.damage(R::new(0, 0, W as u16, H as u16));
+    // Outside the list: must not be drawn by draw_moving.
+    f.push(Cmd::Fill {
+        r: R::new(0, 0, W as u16, 4),
+        color: 0xFFFF_0000,
+    });
+    f.push(Cmd::Moving {
+        r: R::new(0, 4, W as u16, 24),
+        offset: 7,
+    });
+    scene(&mut f, 9);
+    f.push(Cmd::Fill {
+        r: R::new(4, 14, 20, 6),
+        color: 0x6040_80C0,
+    });
+    f.push(Cmd::Clip {
+        r: rp_draw::NO_CLIP,
+    });
+    // After the list: not its own.
+    f.push(Cmd::Fill {
+        r: R::new(0, 28, W as u16, 4),
+        color: 0xFF00_FF00,
+    });
+    let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+    let mut reference = renderer(&mut px, &mut plane);
+    reference.set_floor_picture(Some(&back));
+    reference.draw(&f);
+    // The strip: screen rows 9..21, a buffer 12 rows tall.
+    let mut strip = vec![0x1234_5678; (W * 12) as usize];
+    let layer = Layer::new(&mut strip, W, 12, W as usize).unwrap().at_row(9);
+    let mut rows = CpuRenderer::new(layer, &mut [], 0, PlaneFormat::Argb8888);
+    let got = rows.draw_moving(&f, Rect::new(0, 0, W, H));
+    assert_eq!(got, Some((R::new(0, 4, W as u16, 24), 7)));
+    for y in 9..21 {
+        for x in 0..W {
+            let mine = rows.layer().get(x, y).unwrap();
+            let laid = layer::over(mine, from565(back[(y * W + x) as usize]));
+            let want = reference.layer().get(x, y).unwrap();
+            for s in [0, 8, 16, 24] {
+                let (a, b) = ((laid >> s) & 0xFF, (want >> s) & 0xFF);
+                assert!(a.abs_diff(b) <= 2, "({x}, {y}) {laid:08x} vs {want:08x}");
+            }
+        }
+    }
+    // A frame without a list draws nothing.
+    let mut none = Frame::new();
+    scene(&mut none, 1);
+    assert_eq!(rows.draw_moving(&none, Rect::new(0, 0, W, H)), None);
+}
+
+/// Glass for the streak tests: Aero, corners of two pixels (the outer one
+/// clear, as a curve's), a body of 40% grey.
+static GLASS_ROWS: [Argb; 64] = [0x6680_8080; 64];
+static CORNER: Image = Image {
+    w: 2,
+    h: 2,
+    px: &[0, 0x6680_8080, 0x6680_8080, 0x6680_8080],
+};
+static AERO: rp_draw::PanelArt = rp_draw::PanelArt {
+    radius: 2,
+    rows: &GLASS_ROWS,
+    top: [0x6680_8080; 2],
+    bottom: [0x6680_8080; 2],
+    side: 0x6680_8080,
+    corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+    frost: true,
+};
+
+fn lit(c: Argb, x: u32, y: u32) -> Argb {
+    let k = u32::from(rp_draw::frost::Streaks::DARK.at(x as usize, y as usize));
+    let ch = |s: u32| {
+        let v = (c >> s) & 0xFF;
+        v + ((255 - v) * k + 127) / 255
+    };
+    0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+fn close(a: Argb, b: Argb, d: u32) -> bool {
+    [0, 8, 16]
+        .iter()
+        .all(|&s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= d)
+}
+
+/// R509: the Weather pages' glass on the page layer, drawn by the CPU,
+/// shows over the window's backdrop as the GPU's app windows show theirs:
+/// the backdrop lit by the streaks under the glass (inside the corners'
+/// curve), the backdrop as it is round it. Then the same on a floor.
+#[test]
+fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
+    use rp_draw::Rect as R;
+    let back: Vec<Argb> = (0..W * H)
+        .map(|i| 0xFF00_0000 | (i.wrapping_mul(2_654_435_761) >> 8) & 0xFF_FFFF)
+        .collect();
+    let panel = R::new(4, 3, 36, 24);
+    let mut f = Frame::new();
+    f.damage(R::new(0, 0, W as u16, H as u16));
+    f.push(Cmd::Panel {
+        r: panel,
+        art: &AERO,
+        cut: 0,
+    });
+    let draw = |streaks: Option<i32>| {
+        let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+        let mut r = renderer(&mut px, &mut plane);
+        r.set_streaks(streaks);
+        r.draw(&f);
+        (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .map(|(x, y)| r.layer().get(x, y).unwrap())
+            .collect::<Vec<_>>()
+    };
+    // The page drawn at screen row 9 (its row 0).
+    let (plain, streaked) = (draw(None), draw(Some(9)));
+    let mut lit_seen = 0;
+    for y in 0..H {
+        for x in 0..W {
+            let i = (y * W + x) as usize;
+            let b = back[i];
+            let under = plain[i] >> 24 != 0;
+            let want = if under {
+                layer::over(plain[i], lit(b, x, y + 9))
+            } else {
+                b
+            };
+            let got = layer::over(streaked[i], b);
+            assert!(close(got, want, 3), "({x}, {y}): {got:08X} want {want:08X}");
+            lit_seen += u32::from(under && got != layer::over(plain[i], b));
+        }
+    }
+    assert!(lit_seen > 100, "the streaks showed: {lit_seen} pixels");
+    // A corner's clear pixel: the backdrop as it is.
+    assert_eq!(streaked[(3 * W + 4) as usize], 0, "outside the curve");
+
+    // On a floor (the 2D-only build's app window): the same, at screen
+    // rows, inside the window only.
+    let back16: Vec<u16> = (0..W * H)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u16)
+        .collect();
+    let mut f2 = Frame::new();
+    f2.set_floor(Some((
+        R::new(0, 16, W as u16, 16),
+        0xFF10_2030,
+        0xFF10_2030,
+    )));
+    f2.set_floor_picture(true);
+    f2.damage(R::new(0, 0, W as u16, H as u16));
+    f2.push(Cmd::Panel {
+        r: panel,
+        art: &AERO,
+        cut: 0,
+    });
+    let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+    let mut r = renderer(&mut px, &mut plane);
+    r.set_floor_picture(Some(&back16));
+    r.draw(&f2);
+    for y in 16..26 {
+        for x in 6..38 {
+            let b = from565(back16[(y * W + x) as usize]);
+            let want = layer::over(0x6680_8080, lit(b, x, y));
+            let got = r.layer().get(x, y).unwrap();
+            assert!(
+                close(got, want, 3),
+                "floor ({x}, {y}): {got:08X} want {want:08X}"
+            );
+        }
+    }
+    // Above the window the panel is over the plain layer: no streaks.
+    let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+    let mut none = renderer(&mut px, &mut plane);
+    none.draw(&f2);
+    for x in 6..38 {
+        assert_eq!(
+            r.layer().get(x, 8),
+            none.layer().get(x, 8),
+            "above the window ({x}, 8)"
+        );
+    }
 }

@@ -548,6 +548,15 @@ takes it down:
    mode** (entered with the reset button), the same path the community used for
    ROM updates. See the user's own 2008 guide:
    https://www.youtube.com/watch?v=vEDvCklrNs0
+   **A step of its own before the first flash boot (imitation audit item
+   77, R529, 2026-12-05):** the CPLD's shadow table is still seeded from
+   Windows Mobile's own values at hand-over (`Cpld::adopt`); booted from
+   flash there is no Windows Mobile to hand over, so every slot's value
+   must be ours: the slots still guessed are mapped (docs/hw/cpld.md),
+   RetroPane's own table is proven on the X51v by a card boot that
+   ignores Windows Mobile's (one watched run, one unknown bit a run:
+   the 2026-10-12 backlight blackout was a wrong shadow), and only then
+   does the flash image carry it.
 
 **Brick-proof rule: RetroPane never writes to the Dell bootloader region.** The
 installer and flash tools refuse to touch it, and tests verify that. With the

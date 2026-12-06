@@ -31,7 +31,7 @@ pub fn serve(kit: &Path) -> Result<(), String> {
     let ip = local_ip().unwrap_or_else(|| "<this PC's IP>".into());
     eprintln!("    serving the SD kit at  http://{ip}:{PORT}/");
     eprintln!(
-        "    on the Axim: Internet Explorer -> that address -> tap each file -> save to Storage Card"
+        "    on the Axim: Internet Explorer -> that address -> tap each file -> save to the SD Card"
     );
     eprintln!("    (allow access if Windows Firewall asks; Ctrl+C to stop)");
     for stream in listener.incoming().flatten() {
@@ -135,9 +135,9 @@ fn index_page() -> String {
     format!(
         "<html><head><title>RetroPane 26 SD kit</title></head><body>\n\
          <h3>RetroPane 26 SD kit</h3>\n\
-         <p>Tap each file and save it to the <b>Storage Card</b>, all in the same folder.</p>\n\
+         <p>Tap each file and save it to the <b>SD Card</b>, all in the same folder.</p>\n\
          {links}\
-         <p>Then open File Explorer, Storage Card, and tap <b>haret.exe</b>.</p>\n\
+         <p>Then open File Explorer, SD Card, and tap <b>haret.exe</b>.</p>\n\
          </body></html>\n"
     )
 }

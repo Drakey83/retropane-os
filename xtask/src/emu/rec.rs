@@ -1,0 +1,233 @@
+//! `cargo xtask emu-rec` (R554, docs/design/screen-capture.md): the screen
+//! recorder on the image in the emulator, end to end. The shade's RECORD
+//! SCREEN key is tapped, the image is walked through Today, Weather's
+//! pages (on the page layer), the Start menu and Calendar, then STOP and
+//! the banner's OK. The recording is read off the card image afterwards
+//! and played by LegacySync's capture job (`rp_legacysync::capture`):
+//! every screen the emulator showed at rest while recording must be one
+//! of the screens the replay makes, pixel for pixel (the title bar left
+//! out: its clock moves and it holds the recorder's own mark, which is
+//! never recorded).
+
+#[allow(clippy::wildcard_imports)]
+use super::*;
+use rp_shell::{Input, Key, Shell};
+
+/// The card: emu-apps' (the icon pack, the clock at noon on Monday 1
+/// January 2024, the seven programs and the organiser's files), 64 MiB:
+/// the image keeps its carousel faces, settings and pages on it, and on
+/// 16 MiB that left 1.3 MiB free, too little for a recording.
+const CARD_BYTES: usize = 64 * 1024 * 1024;
+
+fn tap(r: rp_draw::Rect) -> [Input; 2] {
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    [Input::PenDown { x, y }, Input::PenUp { x, y }]
+}
+
+/// The title bar's rows, left out of the comparison.
+const BAR_ROWS: usize = 36;
+
+/// Pixels that differ below the title bar.
+fn below_bar_differ(a: &[u8], b: &[u8]) -> usize {
+    let skip = BAR_ROWS * rp_today::W * 3;
+    a[skip..]
+        .chunks(3)
+        .zip(b[skip..].chunks(3))
+        .filter(|(x, y)| x != y)
+        .count()
+}
+
+/// The recordings on the card image: each file's name and bytes.
+fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("rec: the card image: {}", e.name()))?;
+    let mut names = Vec::new();
+    vol.list(rp_today::rec::FOLDER, &mut |n, dir, _| {
+        if !dir {
+            names.push(String::from_utf8_lossy(n).into_owned());
+        }
+    })
+    .map_err(|e| {
+        format!(
+            "rec: no {} folder on the card ({})",
+            rp_today::rec::FOLDER,
+            e.name()
+        )
+    })?;
+    let mut out = Vec::new();
+    for n in names {
+        let path = format!("{}/{n}", rp_today::rec::FOLDER);
+        let mut bytes = Vec::new();
+        vol.read_range(&path, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
+            bytes.extend_from_slice(b)
+        })
+        .map_err(|e| format!("rec: {path}: {}", e.name()))?;
+        out.push((n, bytes));
+    }
+    Ok(out)
+}
+
+pub fn rec(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let bin = dir.join("rp-today.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let sd = scratch(root, "rec-card.img")?;
+    std::fs::write(&sd, super::apps::card(&release, CARD_BYTES)?.0.0)
+        .map_err(|e| format!("{}: {e}", sd.display()))?;
+    let hands = super::apps::Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let shots: std::cell::RefCell<Vec<(String, Vec<u8>)>> = std::cell::RefCell::new(Vec::new());
+    let run = || -> Result<(), String> {
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        // Today up and still.
+        hands.hold(6000)?;
+        let shot = |name: &str| -> Result<(), String> {
+            hands.hold(2500)?;
+            let s = hands.dump(&format!("rec-{name}"))?;
+            shots.borrow_mut().push((name.to_owned(), s));
+            Ok(())
+        };
+        // The shade, RECORD SCREEN.
+        hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(rp_shell::recorder::KEY))?;
+        shot("today")?;
+        // Weather by the hero; its pages on the layer by the D-pad.
+        hands.play(
+            &mut qmp,
+            &[
+                Input::PenDown { x: 240, y: 150 },
+                Input::PenUp { x: 240, y: 150 },
+            ],
+        )?;
+        shot("weather-now")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Right)])?;
+        shot("weather-hourly")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Right)])?;
+        shot("weather-days")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        shot("today-again")?;
+        // The Start menu, then Calendar from it.
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        shot("start")?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(1)))?;
+        shot("calendar")?;
+        // Home over Today would lift the carousel and the tour would hang:
+        // stop here if Calendar never opened.
+        {
+            let s = shots.borrow();
+            let at = |n: &str| s.iter().find(|(m, _)| m == n).map(|(_, p)| p);
+            if let (Some(a), Some(b)) = (at("calendar"), at("today-again"))
+                && below_bar_differ(a, b) == 0
+            {
+                return Err("rec: Calendar never opened from the Start menu".into());
+            }
+        }
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        shot("today-last")?;
+        // STOP from the shade, the banner, OK.
+        hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(rp_shell::recorder::KEY))?;
+        hands.hold(3000)?;
+        let banner = hands.dump("rec-banner")?;
+        shots.borrow_mut().push(("banner".into(), banner));
+        hands.play(&mut qmp, &tap(rp_shell::recorder::banner_key(1)))?;
+        hands.hold(1000)?;
+        // Back to the loader through Start.
+        let entries = Shell::menu_entries(true);
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.hold(1000)?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        hands.hold(3000)
+    };
+    let out = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &["-icount", "shift=0"],
+            input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
+            during: Some(&run),
+            then: Some("RPL END"),
+            timeout: Duration::from_secs(1800),
+        },
+    )?;
+    let log = out
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("rec: the image never came back to the loader")?;
+    for l in log.lines().filter(|l| l.contains("recorder:")) {
+        eprintln!("    {}", l.trim());
+    }
+    if crashed(log) {
+        return Err(format!("rec: the image didn't return cleanly:{log}"));
+    }
+    let files = recordings(&sd)?;
+    let [(name, file)] = &files[..] else {
+        return Err(format!(
+            "rec: {} recordings on the card, not one: {:?}",
+            files.len(),
+            files.iter().map(|f| &f.0).collect::<Vec<_>>()
+        ));
+    };
+    let kept = root.join("target").join("capture");
+    std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    let copy = kept.join("emu-rec.rpcap");
+    std::fs::write(&copy, file).map_err(|e| format!("{}: {e}", copy.display()))?;
+    let mut played: Vec<Vec<u8>> = Vec::new();
+    let end = rp_legacysync::capture::play(
+        file,
+        None,
+        rp_legacysync::capture::new_pics(),
+        &mut |_, s| {
+            if played.last() != Some(&s) {
+                played.push(s);
+            }
+        },
+    )
+    .map_err(|e| format!("rec: {name}: {e}"))?;
+    eprintln!(
+        "    rec: {name}: {} bytes, {:.1} s, {} different screens replayed",
+        file.len(),
+        end as f64 / 1000.0,
+        played.len()
+    );
+    let mut bad = Vec::new();
+    for (shot, got) in shots.borrow().iter().filter(|(n, _)| n != "banner") {
+        let best = played
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (below_bar_differ(got, p), i))
+            .min();
+        match best {
+            Some((0, i)) => eprintln!("    rec: {shot}: replayed exactly (screen {i})"),
+            Some((n, i)) => {
+                let p = scratch(root, &format!("rec-{shot}-replayed.ppm"))?;
+                let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
+                ppm.extend_from_slice(&played[i]);
+                std::fs::write(&p, ppm).map_err(|e| e.to_string())?;
+                bad.push(format!(
+                    "{shot}: the nearest replayed screen ({i}) differs in {n} pixels below the bar (target/emulator/rec-{shot}.ppm against {})",
+                    p.display()
+                ));
+            }
+            None => bad.push(format!("{shot}: nothing replayed")),
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rec: {}", bad.join("; ")))
+    }
+}

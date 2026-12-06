@@ -1,0 +1,311 @@
+# Screen capture: record what is drawn, not the pixels
+
+The owner, 2026-12-06: "would a lightweight modern screen capture app be
+possible built into this OS? I would want it to capture everything that
+happens on the screen as a video file and not hardly negatively impact
+performance ... try to find a modern clever way for it to work."
+
+Status: research and design only (reminder R554). Nothing built.
+
+## Why the usual way can't work here
+
+Every modern recorder is a pixel pipeline feeding a **hardware video
+encoder**: Android's MediaProjection hands a virtual display to MediaCodec,
+iOS's ReplayKit and Windows' Game Bar the same through their H.264/HEVC
+blocks. The X51v has no encoder: the 2700G's MVED1 only decodes
+(docs/hw/2700g.md). Measured on this device:
+
+| Path | Speed | One 480 x 640 RGB565 frame (600 KB) |
+|---|---|---|
+| CPU reads of 2700G memory | ~12 MB/s (docs/hw/2700g.md, rp-cs3bus) | ~50 ms |
+| SD card writes, single-block FIFO | ~1.7 MB/s (docs/hw/sd.md) | ~350 ms |
+| SD card reads by DMA | 8.2 MB/s | (for comparison) |
+
+Raw frames would reach about 3 fps and take the bus the GPU and the screen
+need. A software encoder (MJPEG, let alone H.264) on the PXA270 would take
+most of the CPU at 480 x 640. So **real-time pixel recording is wishful
+thinking on this hardware**; recording at the screen's full rate is not.
+
+## Ours: a draw recording, made into video on the PC (or later on the X51v)
+
+Everything RetroPane shows passes one point: the graphics service
+(`services/graphics`). Apps and the shell hand it small command lists
+(`rp_draw::Frame`, at most 256 commands and 1 KB of text, ~6 KB at its
+fullest), the carousel hands it 3D scene jobs, and it moves the display's
+planes. The same lists already render on the PC, bit-checked against the
+X51v (the emulator checks and `ui-preview` draw through `rp_mbx_render`'s
+model). So the recorder keeps **what was asked to be drawn**, not what
+was drawn:
+
+1. **On the X51v (the cheap part).** At the graphics service's door, each
+   frame's command list, the 3D jobs, the planes' moves and a time stamp
+   go into a RAM ring, each list stored as its difference from the last
+   (most frames repeat most commands), then compressed. A picture is
+   recorded once, by content hash, or by file name when it came from the
+   card (icons, wallpapers). Audio as the mixer's events (which sound,
+   when, how loud), not samples. The ring goes to the card in 32 KB
+   writes when the loop is idle. Estimate before any measurement: ~1 KB a
+   changed frame after the difference, tens of KB/s at 30-60 fps, a few %
+   of the card's bandwidth and under ~1-3% of the CPU (the card's writes
+   are the CPU's own until SD DMA writes land; then ~0). A screen that
+   doesn't change records nothing.
+2. **On the PC: `cargo xtask capture <file>`.** The recording replays
+   through the same renderers at its time stamps, frame for frame, into
+   an MP4 (H.264 or AV1 by ffmpeg) at the panel's exact pixels: lossless
+   to the eye, 60 fps, no encoder artifacts a device encoder would add.
+   Upscaled cleanly for sharing.
+3. **Later, on the X51v itself.** While charging or overnight, the same
+   replay renders off-screen on the 2700G and is encoded slowly into a
+   Motion-JPEG `.avi` that plays on the device and on any PC: the cost
+   moved to a time it costs nothing.
+
+**Why it wins:** the recording costs bytes per frame instead of 600 KB,
+so it runs at the screen's full rate with almost no load, and the video
+it becomes is better than a phone's real-time encode. Others who capture
+this way: Skia's `.skp` picture recordings (Chrome, Android), browser
+session replay (rrweb records page changes, not pixels), apitrace and
+RenderDoc (graphics calls), and games' replay files (Doom's `.lmp`,
+Quake's `.dem`).
+
+## Where the PC's part lives: LegacySync (the owner, 2026-12-06)
+
+The PC's half is a job of **LegacySync** (ADR-0028, `pc/legacysync`), not
+a tool of its own: it already talks to the X51v over the cradle and moves
+its files, and it is Rust in this repository, so it links the renderers
+(`rp_draw`, `rp_mbx_render`'s model, the 3D core's) as libraries, the
+same code the emulator checks hold to the device. Docked, it finds new
+recordings, makes them MP4s in the PC's Videos folder with Windows' own
+encoder (Media Foundation's H.264, on the PC's GPU: no ffmpeg to ship),
+and says so. The whole-device replay needs our QEMU fork: downloaded
+from our releases the first time a recording asks for it, never bundled.
+`cargo xtask capture` stays the developer's door to the same library.
+
+Each recording names the OS build that made it; LegacySync renders only
+with that build's renderer and otherwise says plainly that it needs
+updating, never a subtly wrong video.
+
+## Games
+
+A port drawing 3D every frame sends far more to its driver than the
+shell does, and texture uploads besides: recording its command stream
+would be megabytes a second. Two better ways, both to measure:
+
+- **The engine's own demo.** GoldSrc records `.dem` files (`record`,
+  `playdemo`), the game state a frame, a few KB/s. Xash3D is likely to
+  keep it (to check). Rendered on the PC by the same engine at the
+  device's settings: the same play, not pixel-identical to the 2700G's
+  look.
+- **Pixel-identical:** the same demo replayed on the X51v image in the
+  emulator, rendered offline frame by frame (slow, exact).
+
+## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
+
+Old programs reach the screen three ways (apps-and-packs.md section 4);
+the recorder takes each its own way and names the way in the file:
+
+- **GDI programs** (Pocket Word, most WM apps): our compatibility layer
+  is the GDI, so its calls become the service's command lists and record
+  as ours do. Windows itself recorded GDI calls the same way (the enhanced
+  metafile).
+- **GAPI games** write pixels into a screen buffer themselves. In our
+  design that buffer is in the X51v's own RAM (fast to read, unlike the
+  2700G's ~12 MB/s) and the 2700G scales it; most such games were 240 x
+  320, a quarter of the panel. The recorder keeps only each frame's
+  changed tiles against the last, compressed; cheap for card and puzzle
+  games, to be measured for scrolling games where every pixel moves.
+- **Anything, exactly: the whole device replayed.** The X51v records
+  every input the system takes (presses, touches, clock reads, random
+  numbers, what files and the network returned), and the PC re-runs the
+  OS and the program in the emulator from them, frame for frame. The
+  limits: anything not recorded makes it drift, and the emulator must
+  model the 2700G enough for that program (2D well today, the 3D core
+  partly).
+
+## The fallback
+
+Anything else (a playing video, a path none of the above covers): only
+the rectangles that changed, read back by DMA at a low, capped rate and
+compressed, said so in the file. Never the default.
+
+## What it builds on
+
+- The input trail (`shell/today/src/trail.rs`) and `cargo xtask
+  emu-today-watch`, which already replays a device run's taps on the image
+  in the emulator and saves the screen every second: the input-only form
+  of this idea, and its first test bed.
+- `rp_mbx_render`'s model and the 3D core's, the renderers the replay
+  needs, already held to the device by the emulator checks.
+
+## Built and measured (2026-12-06, the owner: "work on building this out")
+
+**The recording** (`services/capture`, `rp-capture`, no_std, the same
+code on the X51v and the PC): a file of records; fonts, images, panel
+art and pictures defined once, the first time a frame uses them, by
+their whole content (a recording needs nothing of the build but its
+renderers); each frame its draw list as bytes, squeezed by a small LZ77
+against the last frame's list (`lz.rs`: LZ4's shape, a 4096-entry hash,
+the last list as its dictionary, so a command that moved still repeats);
+a frame drawn the same as the last is not recorded. Events for what is
+not in a frame: the wallpaper, the look, the windows' backdrop.
+
+**Rule 0 on the delta:** a delta that compares command *i* with command
+*i* breaks at the first inserted command (a row added to a list shifts
+every command after it); the dictionary finds a repeat wherever it
+moved, like zstd's dictionaries and VNC ZRLE's kept stream. Measured on
+the tour below: 176 bytes a recorded frame for 2-6 KB lists.
+
+**`cargo xtask capture-check`** drives the shell through a tour (Today,
+the Weather app's four pages and a scroll, Calendar, the shade by the
+D-pad, the look changed and back) at 30 frames a second as the image
+draws them, records it, plays the recording alone into a fresh renderer
+(LegacySync's own replay) and compares every screen: **all 55 different
+screens pixel-exact.** Measured:
+
+| | Bytes | |
+|---|---|---|
+| Frames (75 recorded of 137 drawn, 62 the same as the last) | 13,223 | 176 B a recorded frame, 97 B a drawn one, **2.9 KB/s** |
+| Definitions (once: 4 fonts 60 KB, 12 pictures 227 KB, images, art) | 306,757 | |
+| Events (the wallpaper 460 KB, the look, the backdrop) | 460,844 | |
+
+2.9 KB/s is 0.2% of the card's measured 1.7 MB/s write speed. The
+one-time part is the next to cut (R557): pictures and the wallpaper the
+X51v read from its card can be named by file and checked by hash
+(LegacySync reads them from the card when docked) instead of carried.
+
+**LegacySync's job** (`pc/legacysync/src/capture`, `legacysync capture
+<file>`): the recording replayed through the 2D engine's model and the
+image's own set-up code (`rp_today`), then a Motion-JPEG `.avi` at 30 fps
+(`jpeg.rs`, `avi.rs`; Windows' own players open it). The JPEG encoder
+counts each frame's symbols and writes its own Huffman tables (Annex
+K.2, as `cjpeg -optimize`) instead of the 1992 photographic examples.
+The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. Motion-JPEG
+is the plain first step: Windows' H.264 encoder (Media Foundation) for
+MP4s a tenth the size is the next (R557).
+
+ (the owner, 2026-12-06: "think of a workflow")
+
+**How others do it (surveyed first).** iOS: a key in Control Center, a
+3-2-1 count on it, the clock in the status bar turned into a red pill;
+a tap on the pill asks "Stop recording?"; saved to Photos with a banner.
+Android 11 and later: a Quick Settings tile opens a sheet (sound: none,
+media, mic or both; show touches), Start, a 3-2-1 count, then a red chip
+and a notification with Stop. Windows' Game Bar: Win+Alt+R, a small
+floating timer with a stop key, "Game clip recorded". macOS: Shift+Cmd+5's
+toolbar, a stop key in the menu bar. Windows Mobile 5 had none.
+
+**Why theirs count down.** A pixel recorder films whatever is on the
+screen, so the count gives a moment for Control Center or the sheet to
+close, and the first seconds of every video still show it closing and the
+red pill sitting in the corner. **Ours records the draw lists,** so the
+shade and the recorder's own marks are simply left out of the recording:
+
+1. **Start.** The shade (a tap on the status bar) holds one new key under
+   the look switch: RECORD SCREEN (`rec1-shade-record`). A tap starts it
+   and closes the shade; the video's first frame is the screen under the
+   shade. No count, no options sheet: the touches and the sound are
+   chosen when LegacySync makes the video (show the taps or not, the
+   sound or not, the size), since the recording keeps the input trail and
+   the mixer's events either way.
+2. **While it runs.** A red dot in the status bar, left of the battery:
+   with the time so far (A, `rec2a-bar-dot-time`): **the owner's pick,
+   2026-12-06, "A: dot + time"** (B, the dot alone, `rec2b-bar-dot`, was
+   not picked; its pictures stay in `docs/design/mockups/recorder/`).
+   Not in the video.
+3. **Stop.** A tap on the bar opens the shade with STOP RECORDING in the
+   key's place, the time and size so far beside it
+   (`rec3-shade-stop`). The recording ends at the frame before the shade
+   opened, so its end is clean too.
+4. **Saved.** The reminder banner's card (look A): SCREEN RECORDING
+   SAVED, its length and size, that LegacySync makes the video when
+   docked; DELETE and OK (`rec4-saved`). Nothing leaves the card without
+   the owner.
+5. **Docked.** LegacySync finds the recording, makes the MP4 in the
+   PC's Videos folder and says so.
+
+**D-pad and stylus (the HARD rule).** Every step works by both. The
+D-pad's way into the shade: the status bar becomes a focus stop after
+Start, Enter opens the shade (built 2026-12-06, R555: before it the
+shade had no D-pad way in, a gap in R448). In the shade, Down from the switch
+reaches the key (drawn focused in `rec1`), Enter presses it. The banner's
+keys take Left/Right and Enter as the reminder banner's do. **No new
+button job:** the Record button stays Windows Mobile's voice recorder.
+
+**Why ours wins:** one tap to start and one to stop, as iOS, but no count
+to wait through and nothing of the recorder in the video; and the choices
+others ask before the start (sound, touches) are made afterward, when
+they can be seen, and changed again without recording again.
+
+Drawn with the shell's own code (`shell/core/src/recorder.rs`, the
+previews' `LOOK_REC*` options; nothing in a device image), both looks:
+`docs/design/mockups/recorder/` and its `recorder-sheet.jpg`.
+
+## On the X51v (built 2026-12-06)
+
+**What is recorded, and where it is cut.** The image (`rp-today`) records
+at the compositor's door, not in the renderer: each frame it hands the
+compositor (after it is drawn, so a refused frame is not recorded), and
+what the compositor does outside a frame, as events:
+
+| Event | When the image... | The replay (LegacySync) |
+|---|---|---|
+| `KEEP` | keeps the screen for a return (Today left) | the 2D renderer's own `keep_shown` |
+| `SEED` | starts a frame from the kept screen | its own `seed` (whole if refused) |
+| `KEPT_NEXT` + a frame | composes Today ahead into the kept screen | draws it held (the graphics service holds every frame), copies it out as the compositor's landing does |
+| `PAGE_BAND` + a frame | draws a Weather page's band on the CPU (`build_page`) | the same CPU renderer, then 32 bits or ARGB4444 dithered, as the image |
+| `LAYER` | shows, moves or takes down the page layer | the page blended over the screen in its window by its alpha, rounded as the emulator's display model mixes planes (`intel-2700g.c`); the app's own frame held aside (an opening's last step) adds nothing: the replay drew it on screen |
+| `SCENE` | opens or closes the 3D area (the carousel) | the area drawn plainly (its jobs: R557) |
+| `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
+
+A recording starts with no kept screen and no page the replay has seen:
+the image draws every page again into it (their keys marked stale) and
+starts no frame from a screen kept before it. The shade is never
+recorded, and the bar's mark (dot and time) is left out by its commands'
+place in the frame (`Shell::rec_hidden`).
+
+**Rule 0 on the card writes.** Android and iOS append an MP4 through the
+file system's cache, cluster by cluster; on FAT every append rewrites the
+FAT and the directory entry. Ours reserves one free run at the start
+(`rp_fat` stage, 64 MiB tried first, down to 1 MiB), writes whole sectors
+straight into it from a 256 KiB RAM ring while the screen is still (or the
+ring half full), and at the stop links the run with its real length
+(`Staged::shorten`, new in `rp-fat`, then the commit): a reset part way
+leaves nothing allocated and no half file. The files are
+`Recordings/Screen Recording 2026-12-06 140533.rpcap` (Windows 11's own
+recordings' pattern, so they sort beside them).
+
+**RAM.** The recorder's working room (~33 KB: two frame bodies, the
+squeezer's table and output, the pictures defined) and the ring
+(256 KiB) come from the shell's RAM pool, made once at the start and
+untouched while nothing is recorded: none of the image's own RAM. The
+recorder itself (its tables of what it defined) is ~600 bytes.
+
+**Not yet recorded (R557):** the 3D carousel's drawing (its area shows
+plainly), the look's 250 ms cross-fade (the replay cuts), an app opening
+in depth (the video plane under the graphics plane), and the 3D core's
+composed lists, which the replay draws by the 2D engine (a step of
+RGB565 apart under glass at most, as emu-apps allows).
+
+**Proved in the emulator (`cargo xtask emu-rec`, 2026-12-06).** The tour
+records Today, Weather's three pages on the layer, the Start menu and
+Calendar for 28.3 s: 802,753 bytes on the card (188 frames recorded, 18
+the same skipped; 318,568 bytes of them the one-time definitions, so
+about 17 KB a second after them), and every one of the eight screens the
+emulator showed at rest is one the replay makes, pixel for pixel below the
+title bar. On the way it found three replay faults, each fixed in the
+replay rather than the image: the kept compose shown instead of held, the
+aside frame drawn as a grey glass, and the layer mixed without the
+display's rounding (off by one in 123,054 pixels; xtask's own planes
+model in `emu/today.rs` had the same and was fixed with it). The image
+logs its own cost at each stop (`recorder: saved ... CPU N us a frame
+recording, M ms writing the card in all`): the emulator's times are not
+the X51v's (the emulator's run: 285 us a frame, 3 ms of card writes in
+all), so the device run measures them (R554).
+
+## Open
+
+- Decided: the bar's mark is A, the dot and the time so far (the owner,
+  2026-12-06).
+- Privacy: a recording holds everything typed or shown; it is kept on the
+  card only, named as such, never sent anywhere without the owner.
+- Measure first (rule 0): the bytes a frame and the CPU cost on a real
+  session, the replay identical to the device's screendumps.

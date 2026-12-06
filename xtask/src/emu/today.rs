@@ -55,12 +55,24 @@ pub(crate) fn today_output(release: &Path, name: &str) -> Result<Vec<u8>, String
 /// picture (the preview's pictures show pages in place; the emulator check
 /// keeps the image's own timing). `alerts` is an alerts answer as the
 /// relay brings it (the previews'; the emulator's image has no relay).
+/// `prepare` sets the shell up further before the first screen (the
+/// organiser apps' memory and records).
+/// Texts drawn past what holds them, one a screen drawn
+/// ([`rp_app::kit::clipped_text`], R469): ui-preview reports them.
+pub(crate) static CLIPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// For each screen [`today_screens`] drew since this was last emptied: the
+/// lit backdrop's pieces of its moving list, were the 3D core to compose
+/// it (R536; none without a list it would).
+pub(crate) static GLASS: std::sync::Mutex<Vec<Vec<rp_graphics::compose::Piece>>> =
+    std::sync::Mutex::new(Vec::new());
+
 pub(crate) fn today_screens(
     wall: &[u8],
     map: Option<&[u8]>,
     steps: &[rp_shell::Input],
     settle: bool,
     alerts: Option<&[u8]>,
+    prepare: &dyn Fn(&mut rp_shell::Shell),
 ) -> Vec<Vec<u8>> {
     use rp_draw::{Frame, Renderer};
     use rp_mbx_render::model::{self, Bus, Mem};
@@ -75,7 +87,8 @@ pub(crate) fn today_screens(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     rp_today::keep_graph(&mut shell, preview_pics(), &mut None);
     shell.set_dials(today_dials());
@@ -92,14 +105,23 @@ pub(crate) fn today_screens(
         shell.set_station_from_tempest(PREVIEW_STATION);
         shell.set_history_from_tempest(preview_history().as_bytes());
     }
+    // As the image: the windows' backdrops painted (it has the picture).
+    shell.use_backdrops(true);
+    prepare(&mut shell);
     let mut frame = Frame::new();
     let mut screens = Vec::new();
     let mut shown = None;
     let mut painted = None;
     let mut chart_painted = None;
+    // The window backdrop painted last.
+    let mut window: Option<rp_app::aurora::Backdrop> = None;
     for step in std::iter::once(None).chain(steps.iter().map(Some)) {
-        if let Some(&e) = step {
-            shell.input(e);
+        if let Some(&e) = step
+            && let rp_shell::Action::OpenProgram(n) = shell.input(e)
+            && let Some(p) =
+                model_program(n, shell.today_days(), shell.take_intent(), shell.system())
+        {
+            shell.open_program(p);
         }
         if settle {
             shell.settle();
@@ -111,6 +133,34 @@ pub(crate) fn today_screens(
         rp_today::keep_chart(&mut shell, preview_pics(), &mut chart_painted);
         backdrop(&mut gpu, &shell, wall, map, &mut shown);
         shell.frame(&mut frame);
+        if let Some((ink, within, text)) = rp_app::kit::clipped_text(&frame) {
+            CLIPPED.lock().unwrap().push(format!(
+                "\"{}\" at {:?} past {:?}",
+                String::from_utf8_lossy(text),
+                ink,
+                within
+            ));
+        }
+        window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
+        // The lit backdrop's pieces under the Aero panels of a list the
+        // image's 3D core composes (R536): where its screen may be a step
+        // from this 2D picture (`Piece::slack`).
+        {
+            use rp_graphics::compose::{LITS, Piece, eligible, lit_pieces};
+            let mut ps = [Piece::default(); LITS];
+            let area = eligible(&frame).ok().map(|(_, _, area)| area);
+            let n = area
+                .and_then(|area| lit_pieces(&frame, area, &mut ps).ok())
+                .unwrap_or(0);
+            let mut ps = ps[..n].to_vec();
+            // With glass in it, the list's whole area a step too (what
+            // is see-through between the cards: `Piece::whole`).
+            if let Some(a) = area.filter(|_| n > 0) {
+                ps.push(Piece::whole(a));
+            }
+            GLASS.lock().unwrap().push(ps);
+        }
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -125,6 +175,70 @@ pub(crate) fn today_screens(
         screens.push(out);
     }
     screens
+}
+
+/// The window's backdrop in the model, as the image has it (every model
+/// path that draws a frame calls this before the draw, so no path is left
+/// on the old look: 2026-11-14, the plane path's model compared the X51v's
+/// backdrop against none): painted into the model's pool when the screen
+/// up wants another than `painted`, and given to the renderer.
+pub(crate) fn window_backdrop(
+    gpu: &mut rp_mbx_render::Mbx2dRenderer<rp_mbx_render::model::Bus, rp_mbx_render::model::Mem>,
+    mem: &rp_mbx_render::model::Shared,
+    shell: &rp_shell::Shell,
+    frame: &rp_draw::Frame,
+    painted: &mut Option<rp_app::aurora::Backdrop>,
+) {
+    if frame.floor_picture() {
+        paint_window_backdrop(gpu, mem, shell.backdrop_key(), painted);
+    }
+}
+
+/// The window's backdrop `want` painted into the model's pool and given to
+/// the renderer, unless it is `painted` already ([`window_backdrop`]; a
+/// recording's replay, `crate::capture`, from its events).
+pub(crate) fn paint_window_backdrop(
+    gpu: &mut rp_mbx_render::Mbx2dRenderer<rp_mbx_render::model::Bus, rp_mbx_render::model::Mem>,
+    mem: &rp_mbx_render::model::Shared,
+    want: Option<rp_app::aurora::Backdrop>,
+    painted: &mut Option<rp_app::aurora::Backdrop>,
+) {
+    // LegacySync's, the one its recordings replay through (R554).
+    rp_legacysync::capture::paint_window_backdrop(gpu, mem, want, painted);
+}
+
+/// App program `n` as the image's entry opens it (`rp_today::program`'s
+/// order): the PC's model of a loaded program.
+pub(crate) fn model_program(
+    n: u8,
+    today: i32,
+    intent: u8,
+    sys: rp_app::system::System,
+) -> Option<&'static mut dyn rp_app::Program> {
+    Some(match n {
+        0 => Box::leak(Box::new(rp_app_calendar::opened(today))),
+        1 => Box::leak(Box::new(rp_app_contacts::opened(today))),
+        2 => Box::leak(Box::new(rp_app_tasks::opened(today))),
+        3 => Box::leak(Box::new(rp_app_notes::opened_for(today, intent))),
+        4 => Box::leak(Box::new(rp_app_calculator::opened(today))),
+        // (As the image's entries make them: from the shell's settings.)
+        5 if intent == rp_app::INTENT_WALLPAPER => Box::leak(Box::new(
+            rp_app_settings::Settings::at(today, sys, rp_app_settings::Page::Wallpaper),
+        )),
+        5 => Box::leak(Box::new(rp_app_settings::Settings::new(today, sys))),
+        6 => Box::leak(Box::new(rp_app_home::Pages::opened(sys, intent))),
+        _ => return None,
+    })
+}
+
+/// The organiser apps' memory with an empty store, as the image has it on
+/// a card with no records yet.
+pub(crate) fn empty_organiser(shell: &mut rp_shell::Shell) {
+    shell.give_apps(vec![0u8; rp_shell::apps::MEMORY].leak());
+    if let Some(s) = shell.pim() {
+        s.load_start(None);
+    }
+    shell.pim_loaded();
 }
 
 /// Hourly as the X51v shows it on the plane path (the preview's device
@@ -163,7 +277,8 @@ pub(crate) fn today_page_on_planes(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     // The caller's set, else the image's (the previews' store holds one
     // set at a time: making the image's would give the caller's back).
     let icons = icons.unwrap_or_else(today_icons);
@@ -178,6 +293,7 @@ pub(crate) fn today_page_on_planes(
         month: 1,
     }));
     shell.use_planes(true);
+    shell.use_backdrops(true);
     if let Some(a) = alerts {
         shell.set_alerts_from_nws(a);
     }
@@ -194,6 +310,8 @@ pub(crate) fn today_page_on_planes(
     }
     let mut frame = Frame::new();
     shell.frame(&mut frame);
+    window_backdrop(&mut gpu, &mem, &shell, &frame, &mut None);
+    rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
     gpu.draw(&frame);
     while !gpu.poll() {}
     let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -220,6 +338,11 @@ pub(crate) fn today_page_on_planes(
             PlaneFormat::Argb8888,
         );
         cpu.set_pics(preview_pics());
+        // The window glass lit by the streaks, as the image draws it when
+        // its lit backdrop copy has room (R509; shell/today main.rs).
+        cpu.set_streaks(Some(
+            i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN),
+        ));
         let mut f = Frame::new();
         let mut top = 0u16;
         while u32::from(top) < rows {
@@ -268,7 +391,8 @@ pub(crate) fn today_page_on_planes(
             let o = ((usize::from(v.win.y) + y) * 480 + usize::from(v.win.x) + x) * 3;
             for k in 0..3 {
                 let d = u32::from(out[o + k]);
-                out[o + k] = ((c[k] * a + d * (255 - a)) / 255) as u8;
+                // The emulator's mix (intel-2700g.c's planes), rounded.
+                out[o + k] = ((c[k] * a + d * (255 - a) + 127) / 255) as u8;
             }
         }
     }
@@ -303,22 +427,24 @@ pub(crate) fn today_motion(
 /// rebound, an entrance); pages arrive as `motion`. With `live` empty,
 /// the last of `setup` starts the movement.
 /// What the display shows while Reveal's video window grows: `today`
-/// (RGB, 480 x 640) around the window, `app` inside it read `shift` rows
-/// lower (the shell's `reveal_window`; on the plane path, an offset in
-/// the picture's start address). Unchanged without both.
+/// (RGB, 480 x 640) around the window, `app` inside it in place (the
+/// shell's `reveal_window`; R469: the app held still in it). Unchanged
+/// without both.
 pub(crate) fn reveal_over(
     today: Option<&[u8]>,
     app: Vec<u8>,
-    window: Option<(rp_draw::Rect, u16)>,
+    window: Option<rp_draw::Rect>,
 ) -> Vec<u8> {
-    let (Some(today), Some((r, shift))) = (today, window) else {
+    let (Some(today), Some(r)) = (today, window) else {
         return app;
     };
     let mut out = today.to_vec();
     for y in r.y..r.bottom().min(640) {
-        let from = (usize::from(y) + usize::from(shift)).min(639);
         let (x0, x1) = (usize::from(r.x), usize::from(r.right().min(480)));
-        let (d, s) = ((usize::from(y) * 480 + x0) * 3, (from * 480 + x0) * 3);
+        let (d, s) = (
+            (usize::from(y) * 480 + x0) * 3,
+            (usize::from(y) * 480 + x0) * 3,
+        );
         out[d..d + (x1 - x0) * 3].copy_from_slice(&app[s..s + (x1 - x0) * 3]);
     }
     out
@@ -342,7 +468,8 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     shell.set_dials(today_dials());
     shell.set_time(rp_shell::Time {
@@ -362,6 +489,7 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
     let mut frame = Frame::new();
     let mut shot = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         shell.frame(&mut frame);
+        rp_today::frost_look(gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -384,6 +512,12 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
     let now = shot(&mut shell, &mut gpu);
     shell.input(rp_shell::Input::PenDown { x: 400, y: 620 });
     shell.input(rp_shell::Input::PenUp { x: 400, y: 620 });
+    // Menu opens the band's menu (R469); its Settings row.
+    let n = shell.weather_actions().1;
+    let r = shell.rect_of(rp_shell::Target::MoreItem(n));
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    shell.input(rp_shell::Input::PenDown { x, y });
+    shell.input(rp_shell::Input::PenUp { x, y });
     shell.settle();
     let settings = shot(&mut shell, &mut gpu);
     [today, now, settings]
@@ -409,7 +543,9 @@ pub(crate) fn panel_mock_layers(wall: &[u8], light: bool) -> (Vec<u8>, [Vec<u8>;
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
+    rp_today::frost_look(&mut gpu, &mut scratch, light);
     let mut frame = Frame::new();
     frame.damage(rp_draw::Rect::new(0, 0, 480, 640));
     gpu.draw(&frame);
@@ -486,7 +622,8 @@ pub(crate) fn today_sky(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     shell.set_time(rp_shell::Time {
         hour,
@@ -507,6 +644,7 @@ pub(crate) fn today_sky(
     for k in 0..n {
         shell.tick(10_000 + k * every_ms);
         shell.frame(&mut frame);
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -547,7 +685,8 @@ pub(crate) fn today_live(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     rp_today::keep_graph(&mut shell, preview_pics(), &mut None);
     shell.set_dials(today_dials());
@@ -563,6 +702,7 @@ pub(crate) fn today_live(
     let mut show = |shell: &mut rp_shell::Shell| {
         backdrop(&mut gpu, shell, wall, map, &mut shown);
         shell.frame(&mut frame);
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -621,10 +761,10 @@ thread_local! {
     /// hold it for good, as the image's do). It holds one set at a time:
     /// [`preview_set`] gives the last one back.
     pub(crate) static PREVIEW_PICS: &'static rp_draw::pics::Pics<'static> = {
-        // The big pictures' slots are the device's shape (250 x 176): square,
-        // they were roomier than the graph's, and a short big picture took
-        // the graph's slot (the store gives the least room that fits), so
-        // the previews drew Hourly and the charts without their line.
+        // The shell's pictures: the previews make every icon at every
+        // size (the image makes those on screen), so their classes are
+        // roomier here; the big pictures' slots are the device's shape
+        // (250 x 176: square, a short big picture took the graph's slot).
         let mut classes: Vec<(u16, u16, u8)> = rp_shell::Size::ALL
             .iter()
             .map(|&z| {
@@ -636,10 +776,24 @@ thread_local! {
         classes.push((gw, gh, 1));
         let (cw, ch) = rp_shell::chart::CHART_PIC;
         classes.push((cw, ch, 1));
-        Box::leak(Box::new(rp_draw::pics::Pics::new(
-            Box::leak(vec![0; rp_draw::pics::Pics::words(&classes)].into_boxed_slice()),
-            &classes,
-        )))
+        let shell = classes.len();
+        // The app programs': exactly the image's (rp_app::kit), behind
+        // the same wall, so an app runs out here where it does there.
+        classes.extend_from_slice(&rp_app::kit::PIC_CLASSES);
+        let pics: &'static rp_draw::pics::Pics<'static> =
+            Box::leak(Box::new(rp_draw::pics::Pics::new(
+                Box::leak(vec![0; rp_draw::pics::Pics::words(&classes)].into_boxed_slice()),
+                &classes,
+            )));
+        pics.wall(&classes[..shell]);
+        // Every slot asked for made (the store leaves out past its room in
+        // silence: the previews lost a program's map and ink layers so).
+        assert_eq!(
+            pics.slots(),
+            classes.iter().map(|c| usize::from(c.2)).sum::<usize>(),
+            "the previews' picture store is short of slots"
+        );
+        pics
     };
 }
 
@@ -675,12 +829,14 @@ pub(crate) fn today_icons() -> rp_shell::Icons {
 }
 
 /// An SD card image holding the default icon pack in its parts
-/// (`RPIC0A.PAK`, ...) as `cargo xtask load` puts it there, if the build
-/// made the pack (none without the art in local/: no card, no pictures).
+/// (`RPIC0A.PAK`, ...) as `cargo xtask load` puts it there, and the PC's
+/// time. A build without the art in local/ (GitHub's runners, a fresh
+/// worktree) makes no pack: the card then holds the time and an empty
+/// first part, a card with no pictures, so the run starts as the X51v's
+/// does with an empty pack (R556: no card at all left the image's clock
+/// and its kept-forecast path unlike the references').
 pub(crate) fn today_card(root: &Path, release: &Path) -> Result<Option<PathBuf>, String> {
-    let Ok(pack) = today_output(release, "rp-icons0.pak") else {
-        return Ok(None);
-    };
+    let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     let mut parts: Vec<(String, &[u8])> = pack
         .chunks(rp_today::PACK_PART)
         .enumerate()
@@ -925,7 +1081,13 @@ pub(crate) fn backdrop(
             gpu,
             wall,
             coloured.as_deref(),
-            &mut rp_today::WallScratch::new(),
+            want.and(shell.radar_window()),
+            &mut {
+                let mut s = rp_today::WallScratch::new();
+                s.set_light(shell.light());
+                s
+            },
+            rp_today::WALL_BASE,
         );
         if let (Some(look), Some(view)) = (want, coloured.as_deref()) {
             preview_bands(gpu, shell, view, look);
@@ -1119,6 +1281,15 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     // carries no pictures), read and decoded as on the device; the
     // references draw it as the image makes it (`today_icons`).
     let sd = today_card(root, &release)?;
+    // R194: this exact run (the images, the card, the wallpaper and map,
+    // and xtask itself, which draws the references) passed before? Then
+    // it is not booted again.
+    let (exe, map_bytes) = (super::memo::host_exe()?, map.clone().unwrap_or_default());
+    let mut files: Vec<&Path> = vec![&loader, &bin];
+    files.extend(sd.as_deref());
+    let Some(memo) = super::memo::run(root, "today", &files, &[&exe, &wall, &map_bytes])? else {
+        return Ok(());
+    };
     let start = rp_shell::START;
     let (sx, sy) = (start.x + start.w / 2, start.y + start.h / 2);
     let want = today_screens(
@@ -1130,6 +1301,14 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         ],
         false,
         None,
+        // As the image (R533): its organiser's entries open the programs
+        // on the card (`use_programs`), which is also what puts the
+        // carousel's orb in the bar (773a8102). Without it the reference
+        // had no orb: 875 pixels at the foot's middle.
+        &|s| {
+            s.use_programs(true);
+            empty_organiser(s);
+        },
     );
     let bare = compare_screens(&wall);
     // The Weather app's pages as the plane path shows them (screen 0's
@@ -1468,10 +1647,15 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         .lines()
         .find(|l| l.contains("calibrated:"))
         .ok_or_else(|| format!("today: the align screen never finished:{log}"))?;
+    // The kept forecast's start path ran on the card (R155): this card
+    // holds none (a kept one would change the hero the references draw).
+    if !log.contains("forecast: the card's not used (none kept)") {
+        return Err(format!("today: no kept-forecast line at start:{log}"));
+    }
     let stack =
         check_stack(log)?.ok_or_else(|| format!("today: no stack line in the run log:{log}"))?;
     eprintln!(
-        "    today OK: Today screen pixel-exact (clocks masked) and still up after 40 s idle, Start opened the menu pixel-exact, the align screen calibrated ({}) and the menu opened pixel-exact again, the wallpaper alone pixel-exact dithered and plain (16 bits), Weather on the plane path (Now and Hourly near the plane path model's, a drag moved the page and not the header or tabs, Home pixel-exact; {}), Back to loader returned; {}; stack {} of {} bytes",
+        "    today OK: Today screen pixel-exact (clocks masked) and still up after 40 s idle, Start opened the menu pixel-exact, no kept forecast on the card said, the align screen calibrated ({}) and the menu opened pixel-exact again, the wallpaper alone pixel-exact dithered and plain (16 bits), Weather on the plane path (Now and Hourly near the plane path model's, a drag moved the page and not the header or tabs, Home pixel-exact; {}), Back to loader returned; {}; stack {} of {} bytes",
         calibrated.trim(),
         log.lines()
             .find(|l| l.contains("plane path:") && l.contains("commits"))
@@ -1480,6 +1664,7 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         stack.0,
         stack.1
     );
+    memo.passed();
     Ok(())
 }
 

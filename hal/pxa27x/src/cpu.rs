@@ -46,9 +46,9 @@ pub const LINE: u32 = 32;
 /// D-cache size (32-way, 32 sets of 32-byte lines).
 pub const DCACHE_SIZE: u32 = 32 * 1024;
 /// The reserved region the whole-cache clean allocates lines in: the last
-/// 32 KiB of SDRAM's first MiB, kept free by `boot/link.x` (images end below
-/// the vector page at 0xA80F0000).
-pub const CLEAN_REGION: u32 = 0xA80F_8000;
+/// 32 KiB of the high vectors' MiB (`mmu::HIGH_PHYS`), kept free by
+/// `boot/link.x` (R208: 0xA80F8000 until 2026-12-01).
+pub const CLEAN_REGION: u32 = 0xA85F_8000;
 
 /// CPWAIT: makes a CP15 change take effect before the next instruction.
 #[inline(always)]
@@ -83,6 +83,32 @@ pub fn clean_invalidate_range(mva: u32, len: u32) {
                 a = in(reg) line,
                 options(nostack)
             );
+        }
+        line += LINE;
+    }
+    drain_write_buffer();
+}
+
+/// Discards the D-cache lines of `mva..mva + len` without writing them back,
+/// after a device wrote that memory (Linux's `dma_unmap` for a device's
+/// writes does the same on ARM): a dirty line would otherwise overwrite
+/// what the device wrote. A line the range covers only in part is written
+/// back first (its other bytes may be the caller's newer data), as Linux
+/// does at the edges.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn invalidate_range(mva: u32, len: u32) {
+    let end = mva.saturating_add(len);
+    let mut line = mva & !(LINE - 1);
+    while line < end {
+        let whole = line >= mva && line.saturating_add(LINE) <= end;
+        // SAFETY: a whole line's bytes are the range's, which the device
+        // has just written to memory; a partial line is cleaned first, so
+        // nothing outside the range is lost.
+        unsafe {
+            if !whole {
+                core::arch::asm!("mcr p15, 0, {}, c7, c10, 1", in(reg) line, options(nostack));
+            }
+            core::arch::asm!("mcr p15, 0, {}, c7, c6, 1", in(reg) line, options(nostack));
         }
         line += LINE;
     }
@@ -172,6 +198,46 @@ pub fn lock_dtlb(mva: u32) {
             "mcr p15, 0, {a}, c8, c6, 1",  // discard the D TLB entry
             "mcr p15, 0, {a}, c10, c8, 0", // translate and lock it
             a = in(reg) mva,
+            options(nostack)
+        );
+    }
+    cpwait();
+}
+
+/// Fetches the I-cache line holding `mva` and locks it there (CP15 c9, c1,
+/// 0; Intel's XScale core manual, "locking instructions in the
+/// instruction cache": a set holds at most 28 locked lines of its 32, and
+/// a lock past that is not taken). The line must hold code that won't
+/// change while locked: [`unlock_icache`] before any code is loaded.
+/// R324 run 92 (2026-11-18): the cascade's heavy frames lose 44.5% of
+/// their cycles to the I-cache. A claim until the X51v's counters show
+/// the locked code's stalls gone.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn lock_icache_line(mva: u32) {
+    // SAFETY: cache maintenance only: the line is fetched from memory as
+    // an ordinary miss would, and kept.
+    unsafe {
+        core::arch::asm!(
+            "mcr p15, 0, {a}, c9, c1, 0",
+            a = in(reg) mva & !(LINE - 1),
+            options(nostack)
+        );
+    }
+    cpwait();
+}
+
+/// Unlocks every locked I-cache line ([`lock_icache_line`]) and discards
+/// the I-cache and the branch target buffer, so nothing locked outlives
+/// the code it held.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn unlock_icache() {
+    // SAFETY: cache maintenance only; the discarded lines are fetched
+    // again from memory.
+    unsafe {
+        core::arch::asm!(
+            "mcr p15, 0, {z}, c9, c1, 1", // unlock the I-cache
+            "mcr p15, 0, {z}, c7, c5, 0", // invalidate the I-cache and BTB
+            z = in(reg) 0u32,
             options(nostack)
         );
     }

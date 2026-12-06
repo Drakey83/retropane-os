@@ -424,7 +424,6 @@ fn rectangular_tex0_carries_both_size_codes() {
 mod feed {
     extern crate std;
 
-    use core::sync::atomic::{AtomicU32, Ordering};
     use std::vec;
     use std::vec::Vec;
 
@@ -433,10 +432,20 @@ mod feed {
 
     use super::*;
 
-    // Starts just short of the wrap: timeouts must survive it.
-    static NOW: AtomicU32 = AtomicU32::new(u32::MAX - 5_000);
+    // Each test's own clock (R389): a static shared by the tests let one
+    // test's reads move another's time (libtest runs them on parallel
+    // threads, one thread a test), and a 20 ms limit ran out in another
+    // test's ticks (6 of 300 runs). Starts just short of the wrap: timeouts
+    // must survive it.
+    std::thread_local! {
+        static NOW: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX - 5_000) };
+    }
     fn tick() -> u32 {
-        NOW.fetch_add(1_000, Ordering::Relaxed)
+        NOW.with(|n| {
+            let t = n.get();
+            n.set(t.wrapping_add(1_000));
+            t
+        })
     }
     const CLOCK: ta::Clock = ta::Clock {
         now: tick,
@@ -818,6 +827,78 @@ mod feed {
         assert_eq!(fed.level_max, 0x1FE);
     }
 
+    /// R389: another test's clock reads (here a thread reading its own a
+    /// million times, as a parallel test does) never move this test's
+    /// time: the 20 ms scene of the test above comes out the same each time.
+    #[test]
+    fn another_threads_clock_reads_never_move_this_tests_time() {
+        let other = std::thread::spawn(|| {
+            for _ in 0..1_000_000 {
+                tick();
+            }
+        });
+        for _ in 0..50 {
+            let mut bus = idle(0);
+            bus.preset(MBX + reg::STATUS, 0);
+            let fed = ta::feed(
+                &mut bus,
+                &READY,
+                &GLESFEAT,
+                ta::draws(&[&[1]]),
+                CLOCK,
+                20_000,
+            );
+            assert!(!fed.done && fed.stuck.is_none());
+            assert_eq!(fed.words, 3);
+        }
+        other.join().unwrap();
+    }
+
+    #[test]
+    fn a_chip_that_always_says_room_cannot_hold_the_feed_past_its_limit() {
+        // R340, run 276: a wedged chip's timed-out status reads said the
+        // FIFO empty; the CPU's feed then wrote on for 30 s. Here every
+        // read says empty and each clock read is 1 ms: a 5 ms scene must
+        // end stuck after a few chunks, not after all 100,000 words.
+        let words: Vec<u32> = (0..100_000u32).collect();
+        let mut bus = idle(0);
+        let mut f = ta::Feed::start(&mut bus, &READY, &GLESFEAT, CLOCK, 5_000);
+        assert!(!f.put_words(&words));
+        let fed = f.finish();
+        assert!(fed.stuck.is_some());
+        assert!(!fed.done);
+        assert!(fed.words < 510 * 10, "{} words", fed.words);
+    }
+
+    #[test]
+    fn words_in_runs_write_what_words_one_at_a_time_write() {
+        // 3,000 words: past the 510-word FIFO many times and across the
+        // window's wrap (1,024 words), the FIFO full once along the way.
+        let words: Vec<u32> = (0..3_000u32).map(|k| 0x1000_0000 + k).collect();
+        let writes = |runs: bool| {
+            let mut bus = idle(0);
+            bus.script_reads(MBX + reg::STATUS, &[level(0), level(0x1FE), level(0)]);
+            let mut f = ta::Feed::start(&mut bus, &READY, &GLESFEAT, CLOCK, 200_000);
+            if runs {
+                assert!(f.put_words(&words[..7]));
+                assert!(f.put(ta::Item::End));
+                assert!(f.put_words(&words[7..]));
+            } else {
+                for &w in &words[..7] {
+                    assert!(f.put(ta::Item::Word(w)));
+                }
+                assert!(f.put(ta::Item::End));
+                for &w in &words[7..] {
+                    assert!(f.put(ta::Item::Word(w)));
+                }
+            }
+            let fed = f.finish();
+            assert!(fed.done);
+            (bus.writes(), fed.words)
+        };
+        assert_eq!(writes(true), writes(false));
+    }
+
     #[test]
     fn the_scene_end_bit_can_be_off_for_the_body_and_on_for_the_end() {
         let mut bus = idle(0);
@@ -1072,7 +1153,6 @@ mod quads {
 mod set_up {
     extern crate std;
 
-    use core::sync::atomic::{AtomicU32, Ordering};
     use std::vec;
     use std::vec::Vec;
 
@@ -1081,9 +1161,20 @@ mod set_up {
 
     use super::*;
 
-    static NOW: AtomicU32 = AtomicU32::new(u32::MAX - 5_000);
+    // Each test's own clock (R389): a static shared by the tests let one
+    // test's reads move another's time (libtest runs them on parallel
+    // threads, one thread a test), and a 20 ms limit ran out in another
+    // test's ticks (6 of 300 runs). Starts just short of the wrap: timeouts
+    // must survive it.
+    std::thread_local! {
+        static NOW: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX - 5_000) };
+    }
     fn tick() -> u32 {
-        NOW.fetch_add(1_000, Ordering::Relaxed)
+        NOW.with(|n| {
+            let t = n.get();
+            n.set(t.wrapping_add(1_000));
+            t
+        })
     }
     const CLOCK: ta::Clock = ta::Clock {
         now: tick,

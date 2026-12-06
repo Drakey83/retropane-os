@@ -7,7 +7,6 @@
 
 extern crate std;
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use rp_draw::{Cmd, Font, Frame, Glyph, Image, PanelArt, Rect, Renderer};
@@ -18,9 +17,18 @@ use rp_gfx::render::CpuRenderer;
 use super::model::{self, Bus, Mem};
 use super::*;
 
-static NOW: AtomicU32 = AtomicU32::new(0);
+// Each test's own clock (R389): a static shared by the tests let one
+// test's reads move another's time (libtest runs them on parallel threads,
+// one thread a test).
+std::thread_local! {
+    static NOW: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
 fn now() -> u32 {
-    NOW.fetch_add(1, Ordering::Relaxed)
+    NOW.with(|n| {
+        let t = n.get();
+        n.set(t.wrapping_add(1));
+        t
+    })
 }
 
 /// The wallpaper: a pattern with every channel moving, already quantised
@@ -89,6 +97,8 @@ fn work(mem: &model::Shared) -> Vec<u32> {
 struct Reference {
     work: Vec<u8>,
     plane: Vec<u8>,
+    /// The window's backdrop picture, if the test gave one.
+    backdrop: Option<Vec<u16>>,
 }
 
 impl Reference {
@@ -96,6 +106,7 @@ impl Reference {
         Self {
             work: std::vec![0; PICTURE_BYTES],
             plane: std::vec![0; PICTURE_BYTES],
+            backdrop: None,
         }
     }
 
@@ -103,6 +114,7 @@ impl Reference {
     fn draw(&mut self, f: &Frame) -> Vec<u32> {
         let layer = Layer::in_bytes(&mut self.work, u32::from(W), u32::from(H)).expect("layer");
         let mut cpu = CpuRenderer::new(layer, &mut self.plane, STRIDE, PlaneFormat::Argb8888);
+        cpu.set_floor_picture(self.backdrop.as_deref());
         cpu.draw(f);
         self.plane
             .as_chunks::<4>()
@@ -302,6 +314,7 @@ static PANEL: PanelArt = PanelArt {
     bottom: [0xF090_9298, 0xF0A0_A2A8],
     side: 0xF0C8_C8CC,
     corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
+    frost: false,
 };
 
 /// A scene with every command, glass under text and icons.
@@ -341,16 +354,22 @@ fn scene(f: &mut Frame, shift: u16) {
     f.push(Cmd::Panel {
         r: Rect::new(330, 60 + shift, 140, 200),
         art: &PANEL,
+        cut: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(330, 300, 90, 30),
         art: &PANEL,
+        cut: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(430, 300, 8, 8),
         art: &PANEL,
+        cut: 0,
     });
     f.text(340, 100 + shift, &FONT, 0xFF10_1010, b"AB");
+    // A label's pill over the tall panel and the text on it (R487): the
+    // panel darkened under it, never the wallpaper through it.
+    f.tint(Rect::new(336, 86 + shift, 60, 22), 0x5800_0000);
 }
 
 #[test]
@@ -542,14 +561,22 @@ fn glass_goes_in_the_background_once() {
     r.draw(&f);
     assert!(r.poll());
     assert!(r.last.background, "first frame builds it");
-    // Same glass, new text: no rebuild.
+    // Same glass, new text: the glass seen twice goes in (R414: glass is
+    // hoisted the second frame it stays, so moving glass never is).
+    scene(&mut f, 0);
+    f.text(300, 400, &FONT, 0xFFFF_FFFF, b"AB");
+    f.damage(Rect::new(290, 390, 40, 20));
+    r.draw(&f);
+    assert!(r.poll());
+    assert!(r.last.background);
+    // And again: no rebuild.
     scene(&mut f, 0);
     f.text(300, 400, &FONT, 0xFFFF_FFFF, b"AB");
     f.damage(Rect::new(290, 390, 40, 20));
     r.draw(&f);
     assert!(r.poll());
     assert!(!r.last.background);
-    // The glass moves: rebuilt.
+    // The glass moves: its old place rebuilt (it left).
     scene(&mut f, 9);
     f.damage(Rect::new(0, 50, 300, 140));
     r.draw(&f);
@@ -597,6 +624,53 @@ fn a_new_wallpaper_redraws_everything_and_no_cached_area_shows_the_old_one() {
             stale, 0,
             "frame {k}: pixels still showing the old wallpaper"
         );
+    }
+}
+
+/// Game Mode's hand-back (os-build.md O4c-7): every byte of the chip's
+/// memory overwritten but the screen shown, the wallpaper stored again and
+/// the renderer told; the next frames (both screens) are exactly the
+/// screen before the game, every cache that was warm then made again.
+#[test]
+fn after_the_memory_is_lost_the_frames_match_a_whole_redraw() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    for _ in 0..4 {
+        scene(&mut f, 0);
+        f.damage(SCREEN);
+        r.draw(&f);
+        assert!(r.poll());
+    }
+    assert!(r.last.cache_hits > 0, "warm before the game");
+    let before = shown(&mut r, &mem);
+    same(&before, &scene_whole(0), 6).expect("the scene as the reference draws it");
+    // The game: every byte but the screen shown.
+    let scadr = r.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+    let front = ((scadr & 0x7F_FFFF) * 16) as usize;
+    for (i, b) in mem.borrow_mut().iter_mut().enumerate() {
+        if !(front..front + SCREEN_BYTES).contains(&i) {
+            *b = (i * 7 + 0x5A) as u8;
+        }
+    }
+    let mut row = [0u32; W as usize];
+    for y in 0..H {
+        for (x, p) in row.iter_mut().enumerate() {
+            *p = wall(x as u16, y);
+        }
+        r.wallpaper_row(y, &row);
+    }
+    r.wallpaper_changed();
+    r.memory_lost();
+    for k in 0..3 {
+        scene(&mut f, 0);
+        // The shell's frame after the game: marked whole once, then only
+        // what changes (nothing).
+        if k == 0 {
+            f.damage(SCREEN);
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &before, 0).unwrap_or_else(|e| panic!("frame {k}: {e}"));
     }
 }
 
@@ -811,6 +885,7 @@ fn a_panel_opened_over_the_screen_draws_nothing_under_its_body() {
         f.push(Cmd::Panel {
             r: menu,
             art: &PANEL,
+            cut: 0,
         });
         f.text(16, 70, &FONT, 0xFFFF_FFFF, b"AB");
     };
@@ -854,19 +929,9 @@ fn a_panel_opened_over_the_screen_draws_nothing_under_its_body() {
 #[test]
 fn pieces_around_a_hole_cover_the_rest_exactly() {
     let c = Rect::new(0, 0, 100, 60);
-    let p = Pieces {
-        r: [
-            c,
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-            Rect::default(),
-        ],
-        n: 1,
-    };
+    let mut p = Pieces::default();
+    p.r[0] = c;
+    p.n = 1;
     let q = p.minus(Rect::new(10, 10, 20, 20)).unwrap();
     assert_eq!(q.n, 4);
     let area: u32 = q
@@ -884,13 +949,32 @@ fn pieces_around_a_hole_cover_the_rest_exactly() {
     // A hole missing it keeps it; one covering it leaves nothing.
     assert_eq!(p.minus(Rect::new(200, 0, 5, 5)).unwrap(), p);
     assert_eq!(p.minus(Rect::new(0, 0, 100, 60)).unwrap().n, 0);
-    // Too many pieces: refused.
+    // Too many pieces, none sharing an edge: refused.
     let mut many = Pieces::default();
     for (i, r) in many.r.iter_mut().enumerate() {
-        *r = Rect::new(i as u16 * 10, 0, 10, 10);
+        *r = Rect::new(i as u16 * 10, 0, 5, 10);
     }
     many.n = UNDER;
-    assert_eq!(many.minus(Rect::new(3, 3, 2, 2)), None);
+    assert_eq!(many.minus(Rect::new(1, 3, 2, 2)), None);
+    // Pieces sharing a whole edge are joined to make room (R414): a
+    // column of slivers cut at each card's top and bottom.
+    let mut col = Pieces::default();
+    for (i, r) in col.r.iter_mut().enumerate() {
+        *r = Rect::new(0, i as u16 * 10, 8, 10);
+    }
+    col.n = UNDER;
+    let q = col.minus(Rect::new(4, 3, 2, 2)).unwrap();
+    let area: u32 = q
+        .all()
+        .iter()
+        .map(|r| u32::from(r.w) * u32::from(r.h))
+        .sum();
+    assert_eq!(area, 8 * 10 * UNDER as u32 - 4);
+    for (i, a) in q.all().iter().enumerate() {
+        for b in &q.all()[i + 1..] {
+            assert!(a.intersect(b).is_empty());
+        }
+    }
 }
 
 /// [`scene`] at 0, damaged whole.
@@ -954,10 +1038,11 @@ fn a_scan_that_never_reaches_the_blanking_flips_late_and_counts_it() {
 }
 
 /// Glass sliding sideways (the Weather page's entrance, a dragged list):
-/// the background is made again only where the moved panel was and is,
-/// the frame after isn't drawn whole, and every frame matches the
-/// reference (2026-10-30: each such frame rebuilt the whole screen's
-/// background and forced two whole frames, 53-58 ms of CPU on the X51v).
+/// moving glass is drawn in place, the background made again only where
+/// glass settles or leaves, the frame after isn't drawn whole, and every
+/// frame matches the reference (2026-10-30: each such frame rebuilt the
+/// whole screen's background and forced two whole frames, 53-58 ms of CPU
+/// on the X51v; R414: then still its old and new places every frame).
 #[test]
 fn moving_glass_rebuilds_only_its_old_and_new_places() {
     let (mut r, mem) = gpu();
@@ -974,9 +1059,13 @@ fn moving_glass_rebuilds_only_its_old_and_new_places() {
         f.damage(Rect::new(0, 50, 300, 140));
         r.draw(&f);
         assert!(r.poll());
-        let moved = k != 3;
-        assert_eq!(r.last.background, moved, "frame {k}");
-        if moved {
+        // Frame 0: the still glass (seen twice now) goes in; the moving
+        // panel is drawn in place while it moves, never rebuilt under it
+        // (R414); it goes in when it stays (3) and its place is rebuilt
+        // when it leaves (4).
+        let rebuilt = [true, false, false, true, true, false][k];
+        assert_eq!(r.last.background, rebuilt, "frame {k}");
+        if rebuilt {
             // The fill and the outline, old and new: well under a screen.
             assert!(
                 r.last.background_px > 0 && r.last.background_px < 80_000,
@@ -1530,4 +1619,1175 @@ fn a_full_picture_cache_evicts_the_oldest_picture_not_the_whole_cache() {
         );
         same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
     }
+}
+
+/// An app's own window (R201): with a floor every command still matches
+/// the CPU renderer (glass over the window, not the wallpaper), and with
+/// it gone a change drawn later is over the wallpaper again.
+#[test]
+fn a_window_floor_matches_the_reference_and_goes() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let floor = Some((Rect::new(0, 36, W, 564), 0xFF10_1418, 0xFF2A_3440));
+    let mut f = Frame::new();
+    scene(&mut f, 0);
+    f.set_floor(floor);
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let with = cpu.draw(&f);
+    same(&shown(&mut r, &mem), &with, 2).unwrap();
+    // The window is opaque: no wallpaper pixel inside it.
+    let at = |v: &[u32], x: u16, y: u16| v[usize::from(y) * 480 + usize::from(x)];
+    assert_ne!(at(&with, 470, 590) & 0xFF_FFFF, wall(470, 590) & 0xFF_FFFF);
+    // Off: the same scene a little moved, over the wallpaper again.
+    let mut g = Frame::new();
+    scene(&mut g, 3);
+    g.damage(Rect::new(0, 0, W, H));
+    r.draw(&g);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&g), 2).unwrap();
+}
+
+/// The window's backdrop picture under the glass (design-language.md
+/// version 3): a frame whose floor is the picture matches the CPU
+/// renderer with the same picture, and a frame without the flag falls back
+/// to the floor's row.
+#[test]
+fn a_backdrop_picture_under_the_glass_matches_the_reference() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    // A picture with a slope in every channel, in the pool.
+    let at = 0xF0_0000usize;
+    let pic: Vec<u16> = (0..usize::from(H))
+        .flat_map(|y| {
+            (0..usize::from(W))
+                .map(move |x| ((x * 31 / 479) << 11 | (y * 63 / 639) << 5 | 9) as u16)
+        })
+        .collect();
+    {
+        let mut m = mem.borrow_mut();
+        for (y, row) in pic.chunks(usize::from(W)).enumerate() {
+            for (x, p) in row.iter().enumerate() {
+                let i = at + y * STRIDE16 + x * 2;
+                m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+            }
+        }
+    }
+    r.set_floor_picture(Some(at));
+    cpu.backdrop = Some(pic);
+    let mut f = Frame::new();
+    scene(&mut f, 0);
+    f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF10_1418, 0xFF2A_3440)));
+    f.set_floor_picture(true);
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
+    // Without the flag: the row, in both.
+    let mut g = Frame::new();
+    scene(&mut g, 2);
+    g.set_floor(Some((Rect::new(0, 0, W, H), 0xFF10_1418, 0xFF2A_3440)));
+    g.damage(Rect::new(0, 0, W, H));
+    r.draw(&g);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&g), 2).unwrap();
+}
+
+/// Ink's coverage picture (`Cmd::Cover`) draws exactly as the same pixels
+/// would as a 32-bit picture in its colour (each pixel's four bits widened
+/// by repeating them), the first pixel in a byte's high half, from an
+/// eighth of the bytes.
+#[test]
+fn a_coverage_picture_draws_as_its_colour_through_four_bits_a_pixel() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 4 + 32].into_boxed_slice()),
+        &[(2, 2, 1), (16, 2, 1)],
+    )));
+    // Sixteen pixels a row, two rows: coverage 0, 1, .. 15, then back.
+    let nib = |x: usize, y: usize| if y == 0 { x as u32 } else { 15 - x as u32 };
+    let cover = pics.alloc(2, 2).unwrap();
+    assert!(pics.write(cover, |w| {
+        for (i, word) in w.iter_mut().enumerate() {
+            let (y, x0) = (i / 2, (i % 2) * 8);
+            *word = (0..8usize).fold(0, |acc, k| {
+                let shift = 8 * (k / 2) as u32 + if k.is_multiple_of(2) { 4 } else { 0 };
+                acc | nib(x0 + k, y) << shift
+            });
+        }
+    }));
+    let colour = 0xFFC0_3030;
+    let argb = pics.alloc(16, 2).unwrap();
+    assert!(pics.write(argb, |px| {
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = (nib(i % 16, i / 16) * 17) << 24 | (colour & 0x00FF_FFFF);
+        }
+    }));
+    let draw = |c: Cmd| {
+        let (mut r, mem) = gpu();
+        r.set_pics(pics);
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 70, 40, 20),
+            color: 0xFF20_6080,
+        });
+        f.push(c);
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 0);
+        (shown(&mut r, &mem), r.last.image_bytes)
+    };
+    let (want, big) = draw(Cmd::Pic {
+        x: 30,
+        y: 80,
+        pic: argb,
+    });
+    let (got, small) = draw(Cmd::Cover {
+        x: 30,
+        y: 80,
+        pic: cover,
+        color: colour,
+    });
+    assert_eq!(got, want);
+    assert_eq!((small, big), (16, 128), "an eighth of the bytes uploaded");
+    // Placed off the left edge and above the top, it is cut, not skewed.
+    let (cut_want, _) = draw(Cmd::Pic {
+        x: 0,
+        y: -1,
+        pic: argb,
+    });
+    let (cut_got, _) = draw(Cmd::Cover {
+        x: 0,
+        y: -1,
+        pic: cover,
+        color: colour,
+    });
+    assert_eq!(cut_got, cut_want);
+}
+
+/// An opaque 16-bit picture (`Cmd::Pic16`) draws exactly as the same pixels
+/// would as a 32-bit opaque picture widened as the engine widens RGB565
+/// (each channel's top bits repeated), two pixels a word with the first in
+/// the low half, from half the bytes; cut at the top as `Pic` is.
+#[test]
+fn a_16_bit_picture_draws_as_its_widened_pixels_from_half_the_bytes() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 8 * 3 + 16 * 3].into_boxed_slice()),
+        &[(8, 3, 1), (16, 3, 1)],
+    )));
+    // Sixteen pixels a row, three rows, every channel's range walked.
+    let p565 = |x: usize, y: usize| {
+        ((x * 2 + y) as u16) << 11 | ((x * 4 + y * 7) as u16 & 0x3F) << 5 | (31 - x as u16)
+    };
+    let half = pics.alloc(8, 3).unwrap();
+    assert!(pics.write(half, |w| {
+        for (i, word) in w.iter_mut().enumerate() {
+            let (y, x) = (i / 8, (i % 8) * 2);
+            *word = u32::from(p565(x, y)) | u32::from(p565(x + 1, y)) << 16;
+        }
+    }));
+    let full = pics.alloc(16, 3).unwrap();
+    assert!(pics.write(full, |px| {
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = rp_gfx::render::from565(p565(i % 16, i / 16));
+        }
+    }));
+    let draw = |c: Cmd| {
+        let (mut r, mem) = gpu();
+        r.set_pics(pics);
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 70, 40, 20),
+            color: 0xFF20_6080,
+        });
+        f.push(c);
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 0);
+        (shown(&mut r, &mem), r.last.image_bytes)
+    };
+    for (x, y) in [(30, 80), (0, -1), (470, 637)] {
+        let (want, big) = draw(Cmd::Pic { x, y, pic: full });
+        let (got, small) = draw(Cmd::Pic16 { x, y, pic: half });
+        assert_eq!(got, want, "at ({x}, {y})");
+        assert_eq!((small, big), (96, 192), "half the bytes uploaded");
+    }
+}
+
+/// One cell of a 16-bit atlas drawn through a clip, the picture placed so
+/// the cell lands in the clip (Contacts' picture chooser, R397: twelve
+/// thumbnails in the program's map slot, each its own clipped `Pic16`):
+/// inside the clip the cell's pixels exactly, outside it the screen as it
+/// was.
+#[test]
+fn a_clipped_16_bit_picture_shows_one_cell_of_its_atlas() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 8 * 8].into_boxed_slice()),
+        &[(8, 8, 1)],
+    )));
+    // Sixteen pixels by eight: cells of 4, four across, two down.
+    let p565 = |x: usize, y: usize| ((x * 2 + y) as u16) << 11 | ((y * 8 + x) as u16) << 5 | 7;
+    let atlas = pics.alloc(8, 8).unwrap();
+    assert!(pics.write(atlas, |w| {
+        for (i, word) in w.iter_mut().enumerate() {
+            let (y, x) = (i / 8, (i % 8) * 2);
+            *word = u32::from(p565(x, y)) | u32::from(p565(x + 1, y)) << 16;
+        }
+    }));
+    let frame = |cell: Option<(u16, u16, usize, usize)>| {
+        let (mut r, mem) = gpu();
+        r.set_pics(pics);
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(90, 190, 30, 30),
+            color: 0xFF20_6080,
+        });
+        if let Some((x, y, ox, oy)) = cell {
+            f.clip(Some(Rect::new(x, y, 4, 4)));
+            f.push(Cmd::Pic16 {
+                x: x - ox as u16,
+                y: y as i16 - oy as i16,
+                pic: atlas,
+            });
+            f.clip(None);
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 0);
+        shown(&mut r, &mem)
+    };
+    let before = frame(None);
+    // Cell 6 (third across, second down), at an odd x on the screen.
+    for (x, y) in [(101u16, 201u16), (100, 200)] {
+        let got = frame(Some((x, y, 8, 4)));
+        for sy in 185..225u16 {
+            for sx in 85..125u16 {
+                let at = usize::from(sy) * usize::from(W) + usize::from(sx);
+                let inside = (x..x + 4).contains(&sx) && (y..y + 4).contains(&sy);
+                let want = if inside {
+                    let (cx, cy) = (usize::from(sx - x) + 8, usize::from(sy - y) + 4);
+                    model::widen(p565(cx, cy)) & 0x00FF_FFFF
+                } else {
+                    before[at]
+                };
+                assert_eq!(got[at], want, "({sx}, {sy}) with the cell at ({x}, {y})");
+            }
+        }
+    }
+}
+
+/// A zoom's layers (`Cmd::Layers`, Calendar's zoom D): a captured frame is
+/// drawn whole into layer B and the screen shown kept in layer A, the
+/// screen untouched; a shown frame is A whole with B's content scaled into
+/// the card by the scale word (nearest pixel, source `(i * s) >> 5`, B9),
+/// both ways; the next ordinary frame is drawn whole and right.
+#[test]
+fn a_zoom_shows_one_layer_whole_and_the_other_scaled_into_its_card() {
+    use rp_draw::LayerOp;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 36, W, 564),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 40, 30 + i * 3, 25),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    // What each view looks like drawn plainly.
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(k, None));
+        assert!(r.poll());
+        shown(&mut r, &mem)
+    };
+    let (month, day) = (plain(1), plain(2));
+    for zoom_in in [true, false] {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(1, None));
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), month);
+        // Captured: nothing shown changes. Only where the lists differ is
+        // drawn (the content: the shell's difference), the rest from the
+        // screen shown, and the landing shows exactly the day (below).
+        let mut f = Frame::new();
+        scene(&mut f, 2);
+        f.push(Cmd::Layers {
+            op: LayerOp::Capture { part: 0, of: 2 },
+        });
+        f.damage(Rect::new(0, 36, W, 564));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.rects, 1, "only the damage drawn, its top half");
+        assert_eq!(shown(&mut r, &mem), month, "the screen stays as it was");
+        // Part 1: the same list (no damage of its own), its bottom half.
+        let mut f = Frame::new();
+        scene(&mut f, 2);
+        f.push(Cmd::Layers {
+            op: LayerOp::Capture { part: 1, of: 2 },
+        });
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.rects, 1, "the damage's bottom half");
+        assert_eq!(shown(&mut r, &mem), month, "the screen still as it was");
+        // Layer A is the month (on screen at the capture), B the day; the
+        // card holds B zooming in, A zooming out.
+        let (whole, inner) = (&month, &day);
+        let content = Rect::new(0, 36, W, 564);
+        for card in [
+            Rect::new(80, 166, 64, 46),
+            Rect::new(46, 111, 239, 264),
+            Rect::new(0, 36, W, 564),
+        ] {
+            r.draw(&frame(
+                2,
+                Some(LayerOp::Show {
+                    card,
+                    from: content,
+                    arriving_in_card: zoom_in,
+                    band: 0,
+                }),
+            ));
+            assert!(r.poll());
+            let got = shown(&mut r, &mem);
+            let (sx, sy) = (
+                u32::from(content.w) * 32 / u32::from(card.w),
+                u32::from(content.h) * 32 / u32::from(card.h),
+            );
+            let (bg, fg) = if zoom_in {
+                (whole, inner)
+            } else {
+                (inner, whole)
+            };
+            for (y, x) in (0..H)
+                .step_by(7)
+                .flat_map(|y| (0..W).step_by(5).map(move |x| (y, x)))
+            {
+                let i = usize::from(y) * usize::from(W) + usize::from(x);
+                let want = if card.contains_point(x, y) {
+                    let fx = u32::from(content.x) + ((u32::from(x - card.x) * sx) >> 5);
+                    let fy = u32::from(content.y) + ((u32::from(y - card.y) * sy) >> 5);
+                    fg[fy as usize * usize::from(W) + fx as usize]
+                } else {
+                    bg[i]
+                };
+                assert_eq!(got[i], want, "{card:?} at ({x}, {y}), in {zoom_in}");
+            }
+        }
+        // Landed: layer B, the frame captured, is the screen's; then
+        // ordinary frames go on from it drawing nothing again (the other
+        // picture brought forward whole once), right every time.
+        r.draw(&frame(2, Some(LayerOp::Land)));
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), day, "landed on the captured frame");
+        let mut once = true;
+        for _ in 0..3 {
+            let mut f = frame(2, None);
+            // (The shell's difference: the list as the landed frame's, no
+            // damage.)
+            f.clear();
+            scene(&mut f, 2);
+            r.draw(&f);
+            assert!(r.poll());
+            assert_eq!(shown(&mut r, &mem), day);
+            if once {
+                assert_eq!(r.last.forward, 1, "the other picture brought forward");
+                once = false;
+            }
+            assert_eq!(r.last.rects, 0, "nothing drawn again");
+        }
+    }
+    // A zoom left before it lands: ordinary frames drawn whole, right.
+    let (mut r, mem) = gpu();
+    r.draw(&frame(1, None));
+    assert!(r.poll());
+    r.draw(&frame(2, Some(LayerOp::Capture { part: 0, of: 2 })));
+    assert!(r.poll());
+    r.draw(&frame(2, Some(LayerOp::Capture { part: 1, of: 2 })));
+    assert!(r.poll());
+    r.draw(&frame(
+        2,
+        Some(LayerOp::Show {
+            card: Rect::new(46, 111, 239, 264),
+            from: Rect::new(0, 36, W, 564),
+            arriving_in_card: true,
+            band: 0,
+        }),
+    ));
+    assert!(r.poll());
+    for _ in 0..3 {
+        let mut f = Frame::new();
+        scene(&mut f, 2);
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), day);
+    }
+}
+
+/// An app's window opening on the layers (R395): each step shows B's part
+/// of the window as it is (no scale word) and the title bar beside it, over
+/// A; the whole of A is copied only while the back picture doesn't already
+/// hold it round the last window (the first step), so a growing window
+/// costs its window, one copy; a shrinking one copies A whole again. Right
+/// pixel for pixel every step.
+#[test]
+fn an_opening_window_shows_its_part_of_b_and_copies_only_what_grew() {
+    use rp_draw::LayerOp;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 10 + i * 70, 30 + i * 3, 25),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f
+    };
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        let mut f = frame(k, None);
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        shown(&mut r, &mem)
+    };
+    let (today, app) = (plain(1), plain(2));
+    let (mut r, mem) = gpu();
+    let mut f = frame(1, None);
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    for part in 0..4 {
+        let mut f = frame(2, Some(LayerOp::Capture { part, of: 4 }));
+        if part == 0 {
+            f.damage(Rect::new(0, 0, W, H));
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), today, "the screen as it was");
+    }
+    let title = Rect::new(0, 0, W, 36);
+    let screen = u32::from(W) * u32::from(H);
+    let mut held = false;
+    for (i, card) in [
+        Rect::new(52, 252, 96, 96),
+        Rect::new(40, 200, 200, 200),
+        Rect::new(10, 100, 400, 450),
+        Rect::new(0, 36, W, H - 36),
+        // Smaller again (not an opening's, but the picture must be right).
+        Rect::new(100, 300, 50, 50),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r.draw(&frame(
+            2,
+            Some(LayerOp::Show {
+                card,
+                from: card,
+                arriving_in_card: true,
+                band: 36,
+            }),
+        ));
+        assert!(r.poll());
+        let got = shown(&mut r, &mem);
+        for (y, x) in (0..H)
+            .step_by(3)
+            .flat_map(|y| (0..W).step_by(3).map(move |x| (y, x)))
+        {
+            let k = usize::from(y) * usize::from(W) + usize::from(x);
+            let want = if card.contains_point(x, y) || title.contains_point(x, y) {
+                app[k]
+            } else {
+                today[k]
+            };
+            assert_eq!(got[k], want, "step {i}: {card:?} at ({x}, {y})");
+        }
+        let window = u32::from(card.w) * u32::from(card.h) + u32::from(W) * 36;
+        // Steps 0 and 1 copy A whole (neither picture holds it round a
+        // window yet: step 1's back is the screen captured, A exactly, so
+        // only step 0 must); step 4 shrank.
+        let whole = r.last.px_copy == screen + window;
+        assert!(
+            whole || r.last.px_copy == window,
+            "step {i}: {}",
+            r.last.px_copy
+        );
+        match i {
+            0 | 4 => assert!(whole, "step {i}: A whole"),
+            _ => {
+                assert!(!whole, "step {i}: only the window");
+                held = true;
+            }
+        }
+    }
+    assert!(held);
+    // Landed: the app, then ordinary frames go on from it, right.
+    r.draw(&frame(2, Some(LayerOp::Land)));
+    assert!(r.poll());
+    assert_eq!(shown(&mut r, &mem), app);
+    for _ in 0..2 {
+        r.draw(&frame(2, None));
+        assert!(r.poll());
+        assert_eq!(shown(&mut r, &mem), app);
+    }
+}
+
+/// A list dragged (R414): rows of opaque and see-through fills redrawn at
+/// a new offset each frame. Last frame's damage comes forward only where
+/// this frame's misses it (a corner, not the whole window again), no
+/// background is copied under a fill (each writes its whole rectangle),
+/// glass moving every frame never rebuilds the background, and every
+/// frame matches the reference.
+#[test]
+fn a_dragged_list_copies_only_what_it_must() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let window = Rect::new(20, 100, 420, 400);
+    let list = |f: &mut Frame, off: u16| {
+        f.clear();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, 40),
+            color: 0xFF20_3040,
+        });
+        f.push(Cmd::Clip { r: window });
+        for k in 0..9u16 {
+            let y = 100 + k * 50 - off;
+            f.push(Cmd::Fill {
+                r: Rect::new(20, y, 420, 40),
+                color: if k % 2 == 0 { 0xFF30_4050 } else { 0x9040_5060 },
+            });
+            f.text(40, y + 28, &FONT, 0xFFFF_FFFF, b"AB");
+        }
+    };
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let mut f = Frame::new();
+    list(&mut f, 0);
+    f.damage(SCREEN);
+    r.draw(&f);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
+    // The window whole, then all of it but its lower right corner (a
+    // damage that misses 20 x 200 of the frame before's).
+    let corner = [Rect::new(20, 100, 420, 200), Rect::new(20, 300, 400, 200)];
+    for (k, off) in [3u16, 7, 12, 18, 25].into_iter().enumerate() {
+        list(&mut f, off);
+        if k % 2 == 0 {
+            f.damage(window);
+        } else {
+            for d in corner {
+                f.damage(d);
+            }
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        let drawn: u32 = f.dirty().iter().map(area).sum();
+        // (Frame 0: the still bar, seen twice, goes in.)
+        assert_eq!(r.last.background, k == 0, "frame {k}: background");
+        // Drawn: the fills' pixels and the gaps between them, plus what
+        // comes forward (the corner at most; frame 0 follows a whole frame
+        // and brings the whole screen forward).
+        assert!(
+            k == 0 || r.last.px_copy <= drawn + 20 * 200,
+            "frame {k}: {} px copied for {drawn} drawn",
+            r.last.px_copy
+        );
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+    }
+}
+
+/// R414: Notes' paper, each sheet a rounded rectangle (two crossing opaque
+/// fills) over a binding drawn under it, a translucent strip half under
+/// the next sheet and text the next sheet hides: every pixel is written
+/// once, not once a fill (the binding and the first fill only where the
+/// second leaves them; the text under a sheet not drawn), same pixels.
+#[test]
+fn opaque_paper_is_drawn_once_not_once_a_fill() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let window = Rect::new(20, 100, 420, 400);
+    let sheets = |f: &mut Frame, off: u16| {
+        f.clear();
+        f.push(Cmd::Clip { r: window });
+        for k in 0..5u16 {
+            let y = 104 + k * 80 - off;
+            // The binding, peeking out above the sheet.
+            f.push(Cmd::Fill {
+                r: Rect::new(60, y, 340, 12),
+                color: 0xFF60_5040,
+            });
+            // A translucent strip, its lower half under the sheet.
+            f.push(Cmd::Fill {
+                r: Rect::new(30, y + 2, 400, 16),
+                color: 0x8020_6080,
+            });
+            // Text the sheet hides whole.
+            f.text(80, y + 30, &FONT, 0xFF10_1010, b"AB");
+            // The sheet: a rounded rectangle, two crossing fills.
+            f.push(Cmd::Fill {
+                r: Rect::new(34, y + 10, 392, 70),
+                color: 0xFFF0_E8D0,
+            });
+            f.push(Cmd::Fill {
+                r: Rect::new(30, y + 14, 400, 62),
+                color: 0xFFF0_E8D0,
+            });
+            f.text(50, y + 40, &FONT, 0xFF20_2020, b"AB");
+        }
+    };
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let mut f = Frame::new();
+    sheets(&mut f, 0);
+    f.damage(SCREEN);
+    r.draw(&f);
+    assert!(r.poll());
+    same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap();
+    for (k, off) in [4u16, 9, 15, 22].into_iter().enumerate() {
+        sheets(&mut f, off);
+        f.damage(window);
+        r.draw(&f);
+        assert!(r.poll());
+        // Each pixel of the window copied (background or opaque fill) at
+        // most once (frame 0 follows a whole one: the screen comes forward);
+        // the strips blended only where no sheet covers them
+        // (8 rows of 400 a sheet, and the 4 x 4 of each end beside the
+        // sheet's narrower fill).
+        assert!(
+            k == 0 || r.last.px_copy <= area(&window),
+            "frame {k}: {} px copied for a {} px window",
+            r.last.px_copy,
+            area(&window)
+        );
+        assert!(
+            r.last.px_blend <= 5 * (400 * 8 + 4 * 8),
+            "frame {k}: {} px blended",
+            r.last.px_blend
+        );
+        // The hidden text of each sheet in the window, not drawn.
+        assert!(r.last.hidden >= 4, "frame {k}: {} hidden", r.last.hidden);
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+    }
+}
+
+static FROSTED: PanelArt = PanelArt {
+    radius: 4,
+    rows: &[0; 64],
+    top: [0; 2],
+    bottom: [0; 2],
+    side: 0,
+    corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
+    frost: true,
+};
+
+/// A corner clear only at its outer pixel, and all but clear elsewhere.
+static CURVE_PX: [u32; 16] = {
+    let mut p = [0x0100_0000u32; 16];
+    p[0] = 0;
+    p
+};
+static CURVE: Image = Image {
+    w: 4,
+    h: 4,
+    px: &CURVE_PX,
+};
+static FROSTED_CURVE: PanelArt = PanelArt {
+    radius: 4,
+    rows: &[0; 64],
+    top: [0; 2],
+    bottom: [0; 2],
+    side: 0,
+    corners: [&CURVE, &CURVE, &CURVE, &CURVE],
+    frost: true,
+};
+
+/// The owner's photo, 2026-12-05 (square corners on every glass plate):
+/// inside a corner's curve the frost, as under the body; outside it (the
+/// corner clear there) the sharp wallpaper.
+#[test]
+fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    f.clear();
+    f.push(Cmd::Panel {
+        r: Rect::new(100, 100, 300, 200),
+        art: &FROSTED_CURVE,
+        cut: 0,
+    });
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 2)
+    };
+    let green = model::widen(0x07E0) & 0xFF_FFFF;
+    assert_eq!(
+        v[100 * 480 + 100],
+        wall(100, 100) & 0xFF_FFFF,
+        "outside the curve"
+    );
+    assert!(
+        near(v[101 * 480 + 101], green),
+        "inside the curve: the frost"
+    );
+    assert!(
+        near(v[103 * 480 + 102], green),
+        "the corner's square, inside"
+    );
+    // The body beside it, the frost too: no square seam.
+    assert!(near(v[101 * 480 + 110], green));
+}
+
+/// R201 under the frost (the kit of 2026-12-05 showed the wallpaper through
+/// every app): an Aero panel inside an app's window reads the window's
+/// floor, never the frost; outside the window, the frost.
+#[test]
+fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    let floor = 0xFF20_4060u32;
+    let mut f = Frame::new();
+    // The window: the lower half; the panel across both halves.
+    f.set_floor(Some((Rect::new(0, 320, W, 320), floor, floor)));
+    f.push(Cmd::Panel {
+        r: Rect::new(100, 200, 300, 300),
+        art: &FROSTED_CURVE,
+        cut: 0,
+    });
+    f.damage(Rect::new(0, 0, W, H));
+    r.draw(&f);
+    assert!(r.poll());
+    let v = shown(&mut r, &mem);
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 4)
+    };
+    let green = model::widen(0x07E0) & 0xFF_FFFF;
+    assert!(
+        near(v[250 * 480 + 250], green),
+        "above the window: the frost"
+    );
+    assert!(
+        near(v[400 * 480 + 250], floor & 0xFF_FFFF),
+        "in the window: its floor, {:08X}",
+        v[400 * 480 + 250]
+    );
+    // The corners inside the window too (bottom ones at y 496..500).
+    // (The test corner's alpha of 1 is a sixteenth in the engine: ~6%.)
+    let dim = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 10)
+    };
+    assert!(
+        dim(v[498 * 480 + 102], floor & 0xFF_FFFF) && !near(v[498 * 480 + 102], green),
+        "a corner in the window: {:08X} (the body beside it {:08X})",
+        v[498 * 480 + 102],
+        v[498 * 480 + 150]
+    );
+}
+
+/// The glass streaks in every glass panel (the owner, 2026-12-05: "the
+/// glass planes should be universal ... universal means universal"): with
+/// a backdrop picture of two screens, Aero glass inside the window reads
+/// the second (the first lit by the streaks); the window's bare backdrop,
+/// and glass that is not Aero, read the first.
+#[test]
+fn aero_glass_in_an_app_window_reads_the_backdrops_lit_copy() {
+    let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
+    for y in 0..H {
+        r.frost_row(y, &frost);
+    }
+    // The backdrop: a screen of dark blue, and under it a screen of red
+    // (standing for its lit copy: unmistakable).
+    let at = rp_vram_map::POOL.at as usize;
+    let (plain, lit) = (0x0010u16, 0xF800u16);
+    {
+        let mut m = mem.borrow_mut();
+        for (k, px) in [plain, lit].into_iter().enumerate() {
+            for i in 0..usize::from(W) * usize::from(H) {
+                let o = at + k * crate::SCREEN_BYTES + i * 2;
+                m[o..o + 2].copy_from_slice(&px.to_le_bytes());
+            }
+        }
+    }
+    let draw = |r: &mut Mbx2dRenderer<Bus, Mem>, art: &'static PanelArt| {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF00_0000, 0xFF00_0000)));
+        f.set_floor_picture(true);
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 200, 300, 300),
+            art,
+            cut: 0,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+    };
+    let near = |a: u32, b: u16| {
+        let b = model::widen(b);
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 8)
+    };
+    let (body, bare) = (350 * 480 + 250, 50 * 480 + 250);
+    // One screen only: glass reads the backdrop as it is (as before).
+    r.set_floor_picture(Some(at));
+    draw(&mut r, &FROSTED);
+    let v = shown(&mut r, &mem);
+    assert!(near(v[body], plain) && near(v[bare], plain));
+    // Two: Aero glass reads the lit copy, the bare backdrop the plain one.
+    r.set_floor_picture(Some(at));
+    r.set_floor_frost(true);
+    draw(&mut r, &FROSTED);
+    let v = shown(&mut r, &mem);
+    assert!(near(v[body], lit), "under Aero glass: {:08X}", v[body]);
+    assert!(near(v[bare], plain), "the bare backdrop: {:08X}", v[bare]);
+}
+
+/// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
+/// as it is) the wallpaper until every frost row is in, then the frost;
+/// a new frost (from row 0) is read once it is whole.
+#[test]
+fn aero_glass_reads_the_frost_once_it_is_whole() {
+    let (mut r, mem) = gpu();
+    let mut f = Frame::new();
+    let body = (300usize, 200usize); // a pixel inside the body
+    let draw = |r: &mut Mbx2dRenderer<Bus, Mem>, f: &mut Frame| {
+        f.clear();
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 100, 300, 200),
+            art: &FROSTED,
+            cut: 0,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(f);
+        assert!(r.poll());
+    };
+    let at = |v: &[u32]| v[body.1 * 480 + body.0];
+    let frost = 0x07E0u16; // green
+    let row = [frost; W as usize];
+    // Half the rows: not yet.
+    for y in 0..H / 2 {
+        r.frost_row(y, &row);
+    }
+    draw(&mut r, &mut f);
+    assert_eq!(at(&shown(&mut r, &mem)), wall(300, 200) & 0xFF_FFFF);
+    for y in H / 2..H {
+        r.frost_row(y, &row);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+        assert_eq!(at(&shown(&mut r, &mem)), model::widen(frost) & 0xFF_FFFF);
+    }
+    // Outside the panel: the wallpaper, sharp.
+    assert_eq!(shown(&mut r, &mem)[50 * 480 + 50], wall(50, 50) & 0xFF_FFFF);
+    // A new frost: not read until it is whole, then read.
+    let blue = [0x001Fu16; W as usize];
+    for y in 0..H / 2 {
+        r.frost_row(y, &blue);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+    }
+    assert_eq!(at(&shown(&mut r, &mem)), wall(300, 200) & 0xFF_FFFF);
+    for y in H / 2..H {
+        r.frost_row(y, &blue);
+    }
+    for _ in 0..2 {
+        draw(&mut r, &mut f);
+    }
+    assert_eq!(at(&shown(&mut r, &mem)), model::widen(0x001F) & 0xFF_FFFF);
+}
+
+/// The screen as the display mixes it (the reference the emulator matches:
+/// `rp_drv_mbx_display::scanout`), RGB888 a pixel.
+fn mixed(r: &mut Mbx2dRenderer<Bus, Mem>, mem: &model::Shared) -> Vec<[u8; 3]> {
+    let mut out = vec![0u8; usize::from(W) * usize::from(H) * 3];
+    let regs = &r.parts().0.regs;
+    // (The rig never starts the panel's sync, which the model takes for a
+    // dark screen: every picture would compare equal, black.)
+    let read = |o| regs.reg(o) | u32::from(o == rp_drv_mbx_display::reg::DSCTRL) << 31;
+    rp_drv_mbx_display::scanout::compose(read, &mem.borrow(), &mut out);
+    out.as_chunks::<3>().0.to_vec()
+}
+
+/// An app closing in depth captures Today in one frame: the kept picture
+/// of Today is layer B's base (`seed`), so only what the frame marks is
+/// drawn, never Today whole, and never the app's pixels under it. The
+/// motion then runs backwards from the app whole and ends on Today.
+#[test]
+fn an_app_closing_in_depth_starts_todays_picture_from_the_kept_one() {
+    use rp_draw::LayerOp;
+    let frame = |k: u32, op: Option<LayerOp>, mark: Rect| {
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(mark);
+        f
+    };
+    let whole = Rect::new(0, 0, W, H);
+    let show = |r: &mut Mbx2dRenderer<Bus, Mem>, f: &Frame| {
+        r.draw(f);
+        assert!(r.poll());
+        r.flip();
+    };
+    let (mut r, mem) = gpu();
+    show(&mut r, &frame(1, None, whole));
+    let home = mixed(&mut r, &mem);
+    // Today left: kept by the next draw, the app's.
+    r.keep_shown();
+    show(&mut r, &frame(2, None, whole));
+    let app = mixed(&mut r, &mem);
+    assert_ne!(home, app);
+    // Back: Today's frame differs from the kept picture nowhere but a
+    // corner it marks; one captured frame.
+    assert!(r.seed());
+    let blits0 = r.last.blits;
+    let _ = blits0;
+    show(
+        &mut r,
+        &frame(
+            1,
+            Some(LayerOp::Capture { part: 0, of: 1 }),
+            Rect::new(0, 0, 40, 40),
+        ),
+    );
+    assert!(r.last.seeded, "from the kept picture");
+    assert_eq!(mixed(&mut r, &mem), app, "captured, not shown");
+    let back = LayerOp::Depth { p: 0, back: true };
+    show(&mut r, &frame(1, Some(back), Rect::default()));
+    assert!(r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), app, "nothing changes as it starts");
+    for _ in 0..20 {
+        NOW.with(|n| n.set(n.get().wrapping_add(18)));
+        show(&mut r, &frame(1, Some(back), Rect::default()));
+    }
+    assert!(r.depth_tick());
+    assert_eq!(mixed(&mut r, &mem), home, "Today whole as the motion ends");
+    show(&mut r, &frame(1, Some(LayerOp::Land), Rect::default()));
+    assert!(!r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), home, "landed on Today, every pixel");
+}
+
+/// An app opening in depth (`LayerOp::Depth`, the owner's pick of
+/// 2026-12-05): from its first frame the display mixes the two layers (the
+/// leaving one on the video plane over black, the arriving one on the
+/// graphics plane over it); nothing changes on the glass as it starts, the
+/// mix on the way is the two layers at their size steps and alphas, and it
+/// ends on the arriving layer with the planes as they always are. Closing
+/// runs it backwards; left mid-way, or with the video plane taken, the
+/// screen is simply right.
+#[test]
+fn an_opening_in_depth_mixes_the_two_layers_on_the_planes() {
+    use rp_draw::{LayerOp, depth};
+    use rp_drv_mbx_display::layers::reg as lreg;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(k, None));
+        assert!(r.poll());
+        mixed(&mut r, &mem)
+    };
+    let (home, app) = (plain(1), plain(2));
+    assert!(
+        home != app && home.iter().any(|p| *p != [0; 3]),
+        "pictures read"
+    );
+    let solo = |r: &mut Mbx2dRenderer<Bus, Mem>| {
+        let regs = &r.parts().0.regs;
+        let g = regs.reg(rp_drv_mbx_display::reg::GSCADR);
+        (
+            g & (3 << 27 | 3 << 24),
+            regs.reg(lreg::VSCADR) >> 31,
+            regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24,
+        )
+    };
+    let captured = || {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(1, None));
+        assert!(r.poll());
+        for part in 0..2 {
+            r.draw(&frame(2, Some(LayerOp::Capture { part, of: 2 })));
+            assert!(r.poll());
+        }
+        assert_eq!(mixed(&mut r, &mem), home);
+        (r, mem)
+    };
+    let later = |ms: u32| NOW.with(|n| n.set(n.get().wrapping_add(ms)));
+    let at = |pic: &[[u8; 3]], x: u32, y: u32| pic[(y * u32::from(W) + x) as usize];
+    for back in [false, true] {
+        let (mut r, mem) = captured();
+        // Opening: A (home) leaves, B (the app) arrives. Closing: B rises
+        // under A leaving, so it starts on A whole as well.
+        let (far, near) = if back { (&app, &home) } else { (&home, &app) };
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+        assert!(r.poll());
+        r.flip();
+        assert!(r.depth_shown());
+        if !back {
+            assert_eq!(mixed(&mut r, &mem), home, "nothing changes as it starts");
+        }
+        let mut seen_steps = std::collections::BTreeSet::new();
+        for _ in 0..12 {
+            later(18);
+            r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+            assert!(r.poll());
+            r.flip();
+            let regs = &r.parts().0.regs;
+            let a = regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24;
+            let d = regs.reg(lreg::VBBASE) >> 24;
+            // The alphas are one place of the motion's.
+            let q = a as u8;
+            assert_eq!(d, u32::from(depth::dim(q)), "the dimming with the fade");
+            // The mix is the two layers at the size steps drawn (a frame
+            // ahead of the alphas' place at most), every pixel.
+            let dp = r.depth.expect("under way");
+            let (fs, ns) = (
+                u32::from(dp.far.unwrap()),
+                u32::from(dp.near[r.front].unwrap()),
+            );
+            let (sunk, crop) = (
+                Rect::new(
+                    (W - (u32::from(W) * 32 / fs) as u16) / 2,
+                    (H - (u32::from(H) * 32 / fs) as u16) / 2,
+                    (u32::from(W) * 32 / fs) as u16,
+                    (u32::from(H) * 32 / fs) as u16,
+                ),
+                (
+                    (W - (u32::from(W) * ns / 32) as u16) / 2,
+                    (H - (u32::from(H) * ns / 32) as u16) / 2,
+                ),
+            );
+            let got = mixed(&mut r, &mem);
+            for y in 0..u32::from(H) {
+                for x in 0..u32::from(W) {
+                    let n = at(
+                        near,
+                        u32::from(crop.0) + ((x * ns) >> 5),
+                        u32::from(crop.1) + ((y * ns) >> 5),
+                    );
+                    let f = if sunk.contains_point(x as u16, y as u16) {
+                        at(
+                            far,
+                            ((x - u32::from(sunk.x)) * fs) >> 5,
+                            ((y - u32::from(sunk.y)) * fs) >> 5,
+                        )
+                    } else {
+                        [0; 3]
+                    };
+                    for ch in 0..3 {
+                        let v = (u32::from(f[ch]) * d + 127) / 255;
+                        let want = (u32::from(n[ch]) * a + v * (255 - a) + 127) / 255;
+                        assert_eq!(
+                            u32::from(at(&got, x, y)[ch]),
+                            want,
+                            "({x}, {y}) at alpha {a}, dim {d}, steps {fs} {ns}, closing {back}"
+                        );
+                    }
+                }
+            }
+            seen_steps.insert((fs, ns));
+        }
+        assert!(seen_steps.len() >= 3, "the sizes stepped: {seen_steps:?}");
+        // Past its length: the arriving layer whole and opaque; landed,
+        // the planes are the graphics plane alone and the picture B.
+        later(300);
+        assert!(r.depth_tick());
+        let end = mixed(&mut r, &mem);
+        r.draw(&frame(2, Some(LayerOp::Land)));
+        assert!(r.poll());
+        r.flip();
+        assert_eq!(solo(&mut r), (0, 0, 0xFF), "the planes as they always are");
+        assert!(!r.depth_shown());
+        assert_eq!(mixed(&mut r, &mem), app, "landed on layer B");
+        if !back {
+            assert_eq!(end, app, "nothing pops as it lands");
+        }
+    }
+    // Left mid-way by an ordinary frame: the planes put back, the screen
+    // drawn whole, right.
+    let (mut r, mem) = captured();
+    for _ in 0..3 {
+        later(30);
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+        assert!(r.poll());
+        r.flip();
+    }
+    assert!(r.depth_shown());
+    r.draw(&frame(2, None));
+    assert_eq!(solo(&mut r), (0, 0, 0xFF), "put back before it draws");
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(mixed(&mut r, &mem), app);
+    // The video plane taken (the page layer, the look's fade): the frame
+    // lands at once, the planes untouched.
+    let (mut r, mem) = captured();
+    r.allow_depth(false);
+    r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(solo(&mut r), (0, 0, 0xFF));
+    assert_eq!(mixed(&mut r, &mem), app);
 }

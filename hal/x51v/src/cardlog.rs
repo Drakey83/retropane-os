@@ -29,8 +29,22 @@
 /// The folder every card log goes in (the card is shared: nothing else is
 /// written, docs/hw/sd.md).
 pub const FOLDER: &str = "rplog";
-/// Each run's file: 4x the SDRAM run log, for long soaks.
+/// The least a run's file holds: 4x the SDRAM run log (the slots' first
+/// size, kept where a card has no free run for [`RUN_BYTES`]).
 pub const FILE_BYTES: usize = 256 * 1024;
+/// A run's file as the loader makes it now: a whole session (the owner,
+/// 2026-12-05: "we should be able to capture an entire session"; the kit
+/// run's 256 KiB filled at 710 s, ~360 bytes a second: 4 MiB holds about
+/// three hours). Android's logcat and Windows' event tracing keep a ring
+/// and lose the oldest lines; ours keeps the run whole, 128 MiB a card for
+/// all [`SLOTS`]. The program writes up to the file's own size (the
+/// state's [`File::sectors`]), so either size reads back the same way.
+pub const RUN_BYTES: usize = 4 * 1024 * 1024;
+/// Only a card this large has its slots grown to [`RUN_BYTES`] (all 32
+/// then take an eighth of it at most): a small card (the emulator's 32
+/// MiB, an old CF card) keeps its room for the files a run needs (Game
+/// Mode's swap file, the pages).
+pub const GROW_CARD_BYTES: u64 = 1024 * 1024 * 1024;
 /// Sector size on both cards.
 pub const SECTOR: usize = 512;
 /// The longest image name a file may carry (`name` command).
@@ -141,7 +155,23 @@ pub struct State {
     /// Bit per unit whose folders or FAT the loader changed to set this
     /// run's log up (slots or index made): the PC re-reads it too.
     pub changed: u32,
+    /// Bit per unit where the PC had seen (read or written, so may have
+    /// cached) the run's log file or the index before the run rewrote them
+    /// (quality audit C82): the loader then has the PC re-read it.
+    pub seen_before: u32,
+    /// Per unit, what the PC had seen of the card since its last fresh
+    /// look (`rp_usb_msc::Seen`'s words: `[first, end)` ranges, then how
+    /// many), kept across the run for the next one's check.
+    pub seen: [[[u32; 2]; SEEN_RANGES]; 2],
+    /// How many of `seen`'s ranges are used, per unit.
+    pub seen_len: [u32; 2],
 }
+
+/// [`State::seen`]'s ranges per unit (`rp_usb_msc::seen::RANGES`).
+pub const SEEN_RANGES: usize = 16;
+
+// The state and the sector buffer after it share the card log's page.
+const _: () = assert!(core::mem::size_of::<State>() <= 0x200);
 
 impl State {
     /// A fresh state for run `number` with these files (0 sectors: none).
@@ -166,6 +196,9 @@ impl State {
             first: [0; 2],
             taken: 0,
             changed: 0,
+            seen_before: 0,
+            seen: [[[0; 2]; SEEN_RANGES]; 2],
+            seen_len: [u32::MAX; 2],
         }
     }
 
@@ -323,7 +356,10 @@ fn finished(state: &mut State, unit: usize, ok: bool) {
 /// Puts the stream not yet on a card onto one: the sector holding the
 /// first byte not written, then each after it, until the cards hold the
 /// whole stream (or neither can take more). Notes a move to the other
-/// card, a pause and a full file in the stream itself, once each.
+/// card, a pause and a full file in the stream itself, once each. Built
+/// for size (ADR-0005 rule 8: a card write's time is the card's, not this
+/// code's).
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn sync(state: &mut State, io: &mut dyn Io, sector: &mut [u8; SECTOR]) {
     if !state.valid() || state.busy != 0 {
         return;

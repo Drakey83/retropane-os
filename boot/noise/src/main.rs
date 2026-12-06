@@ -432,7 +432,8 @@ mod image {
         // xtask put`): only this start's restart-test row, a few seconds a
         // run, for the 1,000 restarts SP 800-90B's restart test needs.
         let quick = card.as_mut().is_some_and(|sd| {
-            mount(sd).is_ok_and(|mut v| v.read_back("noise-quick.txt", fat, &mut |_| {}).is_ok())
+            mount(sd, fat)
+                .is_ok_and(|mut v| v.read_back("noise-quick.txt", fat, &mut |_| {}).is_ok())
         });
         if quick {
             let _ = writeln!(out, "quick mode (noise-quick.txt): the restart row only");
@@ -631,7 +632,8 @@ mod image {
         }
         if let Some(sd) = card.as_mut().filter(|_| !quick) {
             let text = &out.buf[..out.len];
-            let ok = mount(sd).and_then(|mut v| v.put("noise.txt", text, fat).map_err(|_| "write"));
+            let ok =
+                mount(sd, fat).and_then(|mut v| v.put("noise.txt", text, fat).map_err(|_| "write"));
             let _ = writeln!(RunLog, "noise.txt: {}", ok.map_or_else(|e| e, |_| "saved"));
         }
         if let Some(uart) = rt::take_ffuart() {
@@ -751,13 +753,19 @@ mod image {
         cpld.set_backlight_enable(true);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()
+        SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)).ok()
     }
 
-    fn mount(sd: &mut Sd) -> Result<AnyVolume<Fed<'_>>, &'static str> {
-        let mut block = [0u8; rp_drv_sdcard::BLOCK];
-        sd.read(0, &mut block).map_err(|_| "card read")?;
-        let start = mbr_partitions(&block)
+    /// The card's volume. The MBR is read into `scratch` (the FAT buffer the
+    /// caller then lends the volume: read before the volume uses it), not a
+    /// sector on this frame (R149: rp-noise's deepest path was 12,296 B,
+    /// 75% of its 16 KiB stack, the line).
+    fn mount<'a>(sd: &'a mut Sd, scratch: &mut [u8]) -> Result<AnyVolume<Fed<'a>>, &'static str> {
+        let block = scratch
+            .first_chunk_mut::<{ rp_drv_sdcard::BLOCK }>()
+            .ok_or("no room for a sector")?;
+        sd.read(0, block).map_err(|_| "card read")?;
+        let start = mbr_partitions(block)
             .and_then(|p| p[0])
             .map_or(0, |p| p.start);
         AnyVolume::mount(Fed(sd), start).map_err(|_| "not FAT or exFAT")
@@ -768,7 +776,8 @@ mod image {
     fn save(out: &mut Text<'_>, sd: Option<&mut Sd>, name: &str, samples: &[u16], fat: &mut [u8]) {
         let Some(sd) = sd else { return };
         let bytes = rp_hal_mem::pixels_as_bytes(samples);
-        let ok = mount(sd).and_then(|mut v| v.put(name, bytes, fat).map_err(|_| "write failed"));
+        let ok =
+            mount(sd, fat).and_then(|mut v| v.put(name, bytes, fat).map_err(|_| "write failed"));
         let _ = writeln!(out, "  {name}: {}", ok.map_or_else(|e| e, |_| "saved"));
     }
 
@@ -782,7 +791,7 @@ mod image {
         fat: &mut [u8],
     ) {
         let Some(sd) = sd else { return };
-        let Ok(mut vol) = mount(sd) else { return };
+        let Ok(mut vol) = mount(sd, fat) else { return };
         let mut have = 0usize;
         let mut fits = true;
         let _ = vol.read_back("noise-ri.bin", fat, &mut |piece| {

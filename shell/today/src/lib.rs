@@ -26,13 +26,132 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+// The card files' code (`kept`, `cardfiles`) built for size where its
+// generics land, as rp-fat's (R208, ADR-0005 rule 8).
+#![feature(optimize_attribute)]
 
+/// The picture store's slots (side, count): the shell's sizes
+/// (`rp_shell::Size`), as many of each as the screens show at once
+/// plus a spare, so a pick replaces a picture with no gap (the sheet's
+/// 250 x2, 66 x8, 40 x16; Hourly's 160 x6, not x2: every hour's card
+/// picture is kept, so a pick never waits on a decode, P1).
+/// The big pictures are fitted inside 250 x 176 (the hero's box), so
+/// their slots are that, not square (-148 KB). Hourly's graph is one
+/// picture of its own (its line and band, painted once a forecast).
+/// One list for the image and for the PC's model of it (2026-11-14: the
+/// model's store had 22 big slots where the X51v has 2, so an app that ran
+/// the device out of slots passed every check).
+/// How many of [`PIC_CLASSES`] are the shell's own (the rest are the app
+/// programs', behind the store's wall: `rp_draw::pics::Pics::wall`).
+pub const SHELL_PIC_CLASSES: usize = 6;
+// (The app programs' are the kit's whole list.)
+const _: () = assert!(PIC_CLASSES.len() == SHELL_PIC_CLASSES + rp_app::kit::PIC_CLASSES.len());
+
+/// The weather conditions a pack holds a picture of (`Shell::wanted`
+/// asks at most one picture a size of each).
+const CONDITIONS: u8 = 22;
+
+/// The picture store's classes (see above).
+pub const PIC_CLASSES: [(u16, u16, u8); 18] = [
+    // Each class holds the most its screens can ask for at once (R467:
+    // the hours' seventh condition took the hero's spare slot, the
+    // smallest free one that fit, and the sky test's big picture had none:
+    // gone on the X51v, run today-0012): the hero's two (the forecast's
+    // and the sky test's), every condition once for the hours and rows,
+    // the five forecast cards.
+    (rp_shell::Size::Hero.side(), rp_shell::HERO_PIC_H, 2),
+    (
+        rp_shell::Size::Mid.side(),
+        rp_shell::Size::Mid.side(),
+        CONDITIONS,
+    ),
+    (rp_shell::Size::Card.side(), rp_shell::Size::Card.side(), 8),
+    (
+        rp_shell::Size::Row.side(),
+        rp_shell::Size::Row.side(),
+        CONDITIONS,
+    ),
+    (
+        rp_shell::weather_app::GRAPH_PIC.0,
+        rp_shell::weather_app::GRAPH_PIC.1,
+        1,
+    ),
+    // The open chart's line, its own picture (Hourly's left be).
+    (
+        rp_shell::chart::CHART_PIC.0,
+        rp_shell::chart::CHART_PIC.1,
+        1,
+    ),
+    // The app programs' marks, avatars and the card's big avatar
+    // (rp_app::kit::PIC_CLASSES, design-language.md version 2).
+    rp_app::kit::PIC_CLASSES[0],
+    rp_app::kit::PIC_CLASSES[1],
+    rp_app::kit::PIC_CLASSES[2],
+    rp_app::kit::PIC_CLASSES[3],
+    rp_app::kit::PIC_CLASSES[4],
+    rp_app::kit::PIC_CLASSES[5],
+    rp_app::kit::PIC_CLASSES[6],
+    rp_app::kit::PIC_CLASSES[7],
+    rp_app::kit::PIC_CLASSES[8],
+    rp_app::kit::PIC_CLASSES[9],
+    rp_app::kit::PIC_CLASSES[10],
+    rp_app::kit::PIC_CLASSES[11],
+];
+// Every size the app programs may ask for (a size added to the kit's
+// list and not here fails the build).
+const _: () = assert!(rp_app::kit::PIC_CLASSES.len() == 12);
+// Every slot asked for is made (past `SLOTS` the store leaves the rest out
+// in silence).
+const _: () = assert!({
+    let mut n = 0;
+    let mut i = 0;
+    while i < PIC_CLASSES.len() {
+        n += PIC_CLASSES[i].2 as usize;
+        i += 1;
+    }
+    n <= rp_draw::pics::SLOTS
+});
+
+pub mod askcache;
+pub mod cardfiles;
+pub mod cardread;
 pub mod clock;
 pub mod fonts;
+
+// Every shipped font within the engine's glyph tables: a font longer than
+// `rp_mbx_render::GLYPHS` is refused by the GPU renderer and its text drawn
+// by nothing (BIG grew to 133 for the calculator's point, comma and minus,
+// R399; the GPU check caught Today's big text gone).
+const _: () = {
+    let fonts = [
+        &fonts::UI,
+        &fonts::LABEL,
+        &fonts::BIG,
+        &fonts::NUM,
+        &fonts::TITLE,
+    ];
+    let mut k = 0;
+    while k < fonts.len() {
+        assert!(fonts[k].glyphs.len() <= rp_mbx_render::GLYPHS);
+        k += 1;
+    }
+};
+pub mod facecard;
+pub mod fcard;
+pub mod gameicon;
 pub mod kept;
+pub mod link;
+pub mod logpace;
 pub mod look;
+pub mod organiser;
+pub mod ownwall;
+pub mod program;
 pub mod rain;
+pub mod rec;
 pub mod replay;
+pub mod swapfile;
+pub mod syscard;
+pub mod trail;
 
 use rp_draw::Image;
 use rp_draw::pics::{Pic, Pics};
@@ -66,6 +185,8 @@ pub fn shell_fonts() -> rp_shell::Fonts {
         ui: &fonts::UI,
         label: &fonts::LABEL,
         big: &fonts::BIG,
+        num: &fonts::NUM,
+        title: &fonts::TITLE,
     }
 }
 
@@ -494,19 +615,51 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     wallpaper: &[u8],
     map: Option<&[u32]>,
+    window: Option<rp_app::aurora::Backdrop>,
     s: &mut WallScratch,
+    id: u32,
 ) {
     match map {
         Some(m) => {
             for (y, row) in m.as_chunks::<W>().0.iter().enumerate().take(MAP_H) {
                 r.wallpaper_row(MAP_TOP + y as u16, row);
             }
+            // Radar in its window (the owner on the X51v, 2026-11-15:
+            // "radar still shows the wallpaper, it isnt in a full screen
+            // window"): the map is the wallpaper under the page, so the
+            // rows above and below it take the window's backdrop (its tint
+            // and look) while it is up; leaving puts the wallpaper back
+            // whole, as it already did for the map's rows.
+            show_window(r, window);
         }
         None => load_wallpaper(r, wallpaper, Depth::Rgb565, s),
     }
     r.wallpaper_changed();
     if map.is_none() {
-        r.wallpaper_is(WALL_BASE);
+        r.wallpaper_is(id);
+    }
+}
+
+/// The radar's window round its map: the rows above and below the map
+/// take the window's backdrop (`window`: its tint and look). Called
+/// wherever the map goes into the wallpaper: the device's own path
+/// ([`show_radar`]) never did, so on the X51v the photo stayed above and
+/// below the map through two fixes that only the PC's previews ran (the
+/// owner, 2026-11-15, three times: "radar is still not a full window
+/// app"; the emulator's radar screen showed the sunset in those rows).
+// Once a radar opening: built for size (ADR-0005 rule 8).
+#[optimize(size)]
+pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    window: Option<rp_app::aurora::Backdrop>,
+) {
+    if let Some(b) = window {
+        rp_app::aurora::rows(b, |y, row| {
+            if y < usize::from(MAP_TOP) || y >= usize::from(MAP_TOP) + MAP_H {
+                r.wallpaper_row565(y as u16, row);
+            }
+        });
+        r.wallpaper_changed();
     }
 }
 
@@ -650,22 +803,18 @@ pub fn radar_into(
 /// Bytes of the wallpaper's planes (4:2:0, `W` x `H`).
 pub const WALLPAPER_BYTES: usize = W * H * 3 / 2;
 
-/// Unpacks the image's packed wallpaper (zlib of the Paeth-filtered Y, U
-/// and V planes, made by the build: sheet today-image-room.md) into `dst`
+/// Unpacks the image's packed wallpaper (its Y, U and V planes as one
+/// `RPPL` stream, `rp_inflate::plane`, made by the build: R208) into `dst`
 /// ([`WALLPAPER_BYTES`]; the image's is in the RAM pool). The checksum is
 /// checked; damage is an error, never a fault.
 ///
 /// # Errors
 /// `packed` damaged, or `dst` the wrong size.
 pub fn unpack_wallpaper(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate::Error> {
-    if rp_inflate::zlib(packed, dst)? != WALLPAPER_BYTES || dst.len() != WALLPAPER_BYTES {
+    if dst.len() != WALLPAPER_BYTES {
         return Err(rp_inflate::Error::Bad);
     }
-    let (y, uv) = dst.split_at_mut(W * H);
-    let (u, v) = uv.split_at_mut(W * H / 4);
-    rp_inflate::unpaeth(y, W, H);
-    rp_inflate::unpaeth(u, W / 2, H / 2);
-    rp_inflate::unpaeth(v, W / 2, H / 2);
+    rp_inflate::unpack_planes(packed, &[(W, H), (W / 2, H / 2), (W / 2, H / 2)], dst)?;
     Ok(())
 }
 
@@ -695,10 +844,49 @@ pub fn show_gpu<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r.show(delay_us);
 }
 
-/// The renderer's name for the image's own wallpaper, dithered to RGB565
-/// (`Mbx2dRenderer::wallpaper_is`): every load of it writes the same
-/// pixels, so Today's kept screen stays usable after the radar's map has
-/// been written over it and the wallpaper put back.
+/// Whether `stem` names one of the system's own picture files a program
+/// may read by `CARDPACK` (O3b): Settings' wallpaper tiles (`WPTBI`,
+/// `WPT00`-`WPT09`) and a desktop's icon atlases (`DKI` and two
+/// letters or digits). Never a wallpaper, a program, the settings or the
+/// user's files.
+#[must_use]
+pub fn system_pack(stem: &[u8; 5]) -> bool {
+    let tail = |a: u8, b: u8| a.is_ascii_alphanumeric() && b.is_ascii_alphanumeric();
+    match stem {
+        b"WPTBI" => true,
+        [b'W', b'P', b'T', b'0', d] => d.is_ascii_digit(),
+        [b'D', b'K', b'I', a, b] => tail(*a, *b),
+        _ => false,
+    }
+}
+
+/// The user's own wallpaper's card stem ([`ownwall`]).
+pub const OWN_WALL: [u8; 5] = ownwall::STEM;
+
+/// The wallpaper dimmed for the night (O3b's "Dim wallpaper at night",
+/// by the system's one day/night clock, `Shell::night`): every colour
+/// taken 40% toward black, luma and chroma alike, so it darkens without
+/// turning greyer or more vivid. Iterate, don't imitate (rule 0): Windows
+/// Mobile had no such switch, and Android's dims the whole screen by an
+/// overlay drawn every frame; ours rewrites the planes once at sunset (and
+/// reads them back at sunrise), so a night frame costs nothing more.
+pub fn dim_wallpaper(wall: &mut [u8]) {
+    let (luma, chroma) = wall.split_at_mut((W * H).min(wall.len()));
+    for y in luma {
+        *y = (16 + (i32::from(*y) - 16) * 3 / 5).clamp(0, 255) as u8;
+    }
+    for c in chroma {
+        *c = (128 + (i32::from(*c) - 128) * 3 / 5).clamp(0, 255) as u8;
+    }
+}
+
+/// The renderer's name for the image's own wallpaper as shown at start
+/// (`Mbx2dRenderer::wallpaper_is`): every load of the same wallpaper
+/// writes the same pixels, so Today's kept screen stays usable after the
+/// radar's map has been written over it and the wallpaper put back. A
+/// wallpaper the user picks (O3b) takes the next number up (the image
+/// counts them), so a screen kept over the last one is never taken for
+/// this one's.
 pub const WALL_BASE: u32 = 1;
 
 /// How the wallpaper's rows are made. The renderer keeps the wallpaper as
@@ -725,6 +913,17 @@ pub struct WallScratch {
     /// Error per channel for this row and the next, one column of margin
     /// each side.
     err: [[[i16; 3]; W + 2]; 2],
+    /// The frost's small copy (`rp_draw::frost`), its blocks summed as the
+    /// rows go by (SPB-7b: no second pass over the wallpaper).
+    small: [u32; rp_draw::frost::WORDS],
+    /// One row of blocks' sums, per channel.
+    acc: [[u32; 3]; rp_draw::frost::FW],
+    /// The wallpaper's leading hue (`rp_app::system::leading_hue`), from
+    /// the small copy before its blur.
+    hue: u8,
+    /// The look's streaks lit into the frost (R542: the light look's at a
+    /// quarter of the dark look's).
+    look: rp_draw::frost::Streaks,
 }
 
 impl Default for WallScratch {
@@ -740,7 +939,34 @@ impl WallScratch {
         Self {
             row: [0; W],
             err: [[[0; 3]; W + 2]; 2],
+            small: [0; rp_draw::frost::WORDS],
+            acc: [[0; 3]; rp_draw::frost::FW],
+            hue: rp_app::system::NO_HUE,
+            look: rp_draw::frost::Streaks::DARK,
         }
+    }
+
+    /// Whether the frost's streaks are the look's (`light`).
+    #[must_use]
+    pub fn lit_for(&self, light: bool) -> bool {
+        self.look == rp_draw::frost::Streaks::of(light)
+    }
+
+    /// The frost's streaks made the look's (`light`); whether they changed,
+    /// and so the frost is to be written again ([`write_frost`]).
+    pub fn set_light(&mut self, light: bool) -> bool {
+        let look = rp_draw::frost::Streaks::of(light);
+        let changed = look != self.look;
+        self.look = look;
+        changed
+    }
+
+    /// The leading hue of the wallpaper loaded last
+    /// ([`load_wallpaper`]): what an app's background takes where it
+    /// matches the wallpaper (`rp_shell::Shell::set_wall_hue`).
+    #[must_use]
+    pub const fn hue(&self) -> u8 {
+        self.hue
     }
 }
 
@@ -763,6 +989,9 @@ pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     s: &mut WallScratch,
 ) {
     wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
+    s.hue = rp_app::system::leading_hue(&s.small);
+    rp_draw::frost::blur(&mut s.small);
+    write_frost(r, s);
 }
 
 /// `wallpaper` (planar 4:2:0) as XRGB8888 rows at `depth`, each handed to
@@ -812,9 +1041,59 @@ pub fn wallpaper_rows(
             };
             s.row[x] =
                 0xFF00_0000 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2]);
+            let a = &mut s.acc[x / rp_draw::frost::CELL];
+            a[0] += u32::from(r8);
+            a[1] += u32::from(g8);
+            a[2] += u32::from(b8);
         }
         f(y as u16, &s.row);
+        // A row of blocks done: their means into the frost's small copy.
+        let cell = rp_draw::frost::CELL;
+        if y % cell == cell - 1 {
+            let n = (cell * cell) as u32;
+            for (cx, a) in s.acc.iter_mut().enumerate() {
+                let m = |v: u32| (v + n / 2) / n;
+                s.small[(y / cell) * rp_draw::frost::FW + cx] =
+                    m(a[0]) << 16 | m(a[1]) << 8 | m(a[2]);
+                *a = [0; 3];
+            }
+        }
     }
+}
+
+/// The frost (SPB-7b, `rp_draw::frost`) from the small copy the last
+/// [`load_wallpaper`] summed and blurred, lit by Vista's streaks (SPB-7c)
+/// at the look's strength ([`WallScratch::set_light`]; written again when
+/// the look changes), then written into the renderer row
+/// by row after the wallpaper (a wallpaper row written forgets the last
+/// frost); Aero glass reads it from the last row on.
+pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    s: &mut WallScratch,
+) {
+    let mut row = [0u16; W];
+    for y in 0..H {
+        rp_draw::frost::row(&s.small, y, Some(s.look), &mut row);
+        r.frost_row(y as u16, &row);
+    }
+}
+
+/// The frost lit at the look's strength (R542: `light` the light look's,
+/// a quarter of the dark look's), written again when it was the other
+/// look's and the whole screen drawn afresh; whether it was. The image
+/// asks every pass, the engine idle; the emulator check's reference as it
+/// draws each step.
+pub fn frost_look<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    s: &mut WallScratch,
+    light: bool,
+) -> bool {
+    if !s.set_light(light) {
+        return false;
+    }
+    write_frost(r, s);
+    r.wallpaper_changed();
+    true
 }
 
 /// The probe's test pixels: every red and blue level, and every green one.
@@ -950,7 +1229,7 @@ impl Latency {
     #[must_use]
     pub fn summary(&mut self) -> (u32, u32, u32) {
         let kept = &mut self.kept[..self.n];
-        kept.sort_unstable();
+        rp_draw::sort_small(kept, |&v| v);
         let median = kept.get(kept.len() / 2).copied().unwrap_or(0);
         (self.count, median, self.worst)
     }
@@ -981,8 +1260,12 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
     }
     for c in f.cmds() {
         match *c {
-            Cmd::Fill { r, color } | Cmd::Outline { r, color } => {
-                mix(if matches!(c, Cmd::Fill { .. }) { 1 } else { 2 });
+            Cmd::Fill { r, color } | Cmd::Outline { r, color } | Cmd::Tint { r, color } => {
+                mix(match c {
+                    Cmd::Fill { .. } => 1,
+                    Cmd::Outline { .. } => 2,
+                    _ => 11,
+                });
                 mix(rect(r));
                 mix(size(r));
                 mix(color);
@@ -1008,6 +1291,42 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                 mix(pic.key());
                 mix(u32::from(pic.w) | u32::from(pic.h) << 16);
             }
+            Cmd::Cover { x, y, pic, color } => {
+                mix(9);
+                mix(u32::from(x) | u32::from(y.cast_unsigned()) << 16);
+                mix(pic.key());
+                mix(u32::from(pic.w) | u32::from(pic.h) << 16);
+                mix(color);
+            }
+            Cmd::Layers { op } => {
+                mix(11 + u32::from(op == rp_draw::LayerOp::Land));
+                if let rp_draw::LayerOp::Capture { part, of } = op {
+                    mix(u32::from(part) | u32::from(of) << 8);
+                }
+                if let rp_draw::LayerOp::Depth { p, back } = op {
+                    mix(0x4400 | u32::from(p) | u32::from(back) << 16);
+                }
+                if let rp_draw::LayerOp::Show {
+                    card,
+                    from,
+                    arriving_in_card,
+                    band,
+                } = op
+                {
+                    mix(rect(card));
+                    mix(size(card));
+                    mix(rect(from));
+                    mix(size(from));
+                    mix(u32::from(arriving_in_card));
+                    mix(u32::from(band));
+                }
+            }
+            Cmd::Pic16 { x, y, pic } => {
+                mix(10);
+                mix(u32::from(x) | u32::from(y.cast_unsigned()) << 16);
+                mix(pic.key());
+                mix(u32::from(pic.w) | u32::from(pic.h) << 16);
+            }
             Cmd::Text {
                 x,
                 baseline,
@@ -1023,8 +1342,8 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                     mix(u32::from(b));
                 }
             }
-            Cmd::Panel { r, art } => {
-                mix(8);
+            Cmd::Panel { r, art, cut } => {
+                mix(8 | u32::from(cut) << 8);
                 mix(rect(r));
                 mix(size(r));
                 // Its art is fixed: the same art, the same pixels.
@@ -1032,6 +1351,12 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
             }
             Cmd::Clip { r } => {
                 mix(6);
+                mix(rect(r));
+                mix(size(r));
+            }
+            Cmd::Moving { r, offset } => {
+                mix(14);
+                mix(offset.cast_unsigned());
                 mix(rect(r));
                 mix(size(r));
             }
@@ -1043,47 +1368,21 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
 /// The FNV-1a start for [`frame_key`].
 pub const KEY_START: u32 = 0x811C_9DC5;
 
-/// How long Today must have been still before the Weather app is composed
-/// ahead for Reveal (R188, the owner's ruling of 2026-11-10): composing
-/// replaces the 2D renderer's background and pushes Today's pictures out,
-/// so the next Today frame redid both (about half of the touch replay's
-/// rise, 4fa4dbad). A tap on the hero within this second of a change opens
-/// Reveal the old way, the app composed on the tap.
-pub const STILL_BEFORE_AHEAD_MS: u64 = 1000;
-
-/// Whether the app may be composed ahead: Today unchanged since `still_since`
-/// (ms) for [`STILL_BEFORE_AHEAD_MS`] at `now` (ms).
-#[must_use]
-pub const fn ahead_due(still_since: u64, now: u64) -> bool {
-    now.saturating_sub(still_since) >= STILL_BEFORE_AHEAD_MS
-}
-
-/// Reveal's window on the video plane (place x, y, size w, h, the app's row
-/// and column at its top left) from the shell's window `r` and how many
-/// rows lower the app is read in it (screen row y shows the app's row
-/// y + `shift`, as the preview composes it: the big panel starts where the
-/// card was): the left edge down to the 8-pixel grid the plane's start
-/// needs at 2 bytes a pixel (the width grown to keep the right edge),
-/// sizes even, never reading past the app's last row.
-#[must_use]
-pub fn reveal_window(r: rp_draw::Rect, shift: u16) -> (u16, u16, u16, u16, u16, u16) {
-    let x = r.x & !7;
-    let w = ((r.w + (r.x - x)).min(W as u16 - x)) & !1;
-    let row = (r.y + shift).min(H as u16 - 2);
-    let h = (r.h.min(H as u16 - r.y).min(H as u16 - row)) & !1;
-    (x, r.y, w.max(2), h.max(2), row, x)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The Weather app as Reveal shows it (composed ahead, whole, in 2D)
-    /// and as it rests (its chrome on the screen, its Now page's picture on
-    /// the layer at its window), each drawn by the CPU renderer at 32 bits
-    /// over nothing: they must be the same pixels, or the opening's end
-    /// changes the picture (the owner's "glitch at the end", 2026-11-01).
-    fn reveal_and_rest(light: bool) -> (std::vec::Vec<u32>, std::vec::Vec<u32>) {
+    /// The Weather app `ms` into Reveal (R470), as the X51v shows it (its
+    /// chrome drawn on screen 0 inside the window, its Now page's picture on
+    /// the layer at the gliding window, row and column `page_layer` gives)
+    /// and as the 2D path draws it, each by the CPU renderer at 32 bits over
+    /// one wallpaper; and the window. Inside the window they must be the
+    /// same pixels, or the page sits wrong on the glide (the owner's
+    /// "glitch at the end", 2026-11-01, was such a mismatch).
+    fn glide_planes_and_2d(
+        light: bool,
+        ms: u32,
+    ) -> (std::vec::Vec<u32>, std::vec::Vec<u32>, rp_draw::Rect) {
         use rp_draw::Renderer as _;
         use rp_gfx::layer::{Layer, PlaneFormat};
         use rp_gfx::render::CpuRenderer;
@@ -1108,31 +1407,40 @@ mod tests {
                     .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect::<std::vec::Vec<u32>>()
             };
-        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
-        shell.set_time(rp_shell::Time {
-            hour: if light { 12 } else { 22 },
-            minute: 0,
-            weekday: 0,
-            day: 1,
-            month: 11,
-        });
-        shell.use_planes(true);
-        let mut f = rp_draw::Frame::new();
-        shell.frame(&mut f);
-        shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
-        shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
-        shell.settle();
-        assert_eq!(shell.screen(), rp_shell::Screen::Weather);
-        let ahead = draw(W, H, &mut |f, cpu| {
-            shell.weather_preview(f);
-            let _ = cpu.draw(f);
-        });
+        let opened = |planes: bool| {
+            let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+            shell.set_time(rp_shell::Time {
+                hour: if light { 12 } else { 22 },
+                minute: 0,
+                weekday: 0,
+                day: 1,
+                month: 11,
+            });
+            shell.use_planes(planes);
+            shell.set_motion(rp_shell::Motion::Reveal);
+            shell.tick(1_000);
+            let mut f = rp_draw::Frame::new();
+            shell.frame(&mut f);
+            shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
+            shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
+            assert_eq!(shell.screen(), rp_shell::Screen::Weather);
+            shell.tick(1_000 + ms);
+            shell
+        };
+        let mut shell = opened(true);
+        let r = shell.reveal_window().expect("opening");
         let chrome = draw(W, H, &mut |f, cpu| {
-            shell.weather_chrome_preview(f);
+            shell.redraw_all();
+            shell.frame(f);
             let _ = cpu.draw(f);
         });
         let rows = usize::from(rp_shell::picture_rows(0));
+        // The page's glass lit by the streaks where its row 0 is on screen
+        // at this moment (R509; the image bakes the resting phase, see
+        // `the_page_layer_s_streaks_rest_where_the_image_bakes_them`).
+        let v = shell.page_layer().expect("the Now page on the layer");
         let page = draw(W, rows, &mut |f, cpu| {
+            cpu.set_streaks(Some(i32::from(v.win.y) - i32::from(v.row)));
             let mut top = 0;
             while top < rows {
                 let n = usize::from(PAGE_BAND).min(rows - top);
@@ -1141,7 +1449,15 @@ mod tests {
                 top += n;
             }
         });
-        let v = shell.page_layer().expect("the Now page on the layer");
+        let mut flat = opened(false);
+        // The 2D path at the same point (its height not rounded to even).
+        let rf = flat.reveal_window().expect("opening in 2D");
+        assert_eq!((rf.x, rf.y, rf.w, rf.h & !1), (r.x, r.y, r.w, r.h));
+        let two_d = draw(W, H, &mut |f, cpu| {
+            flat.redraw_all();
+            flat.frame(f);
+            let _ = cpu.draw(f);
+        });
         // Over a wallpaper (a grey ramp) as the display mixes planes
         // (straight alpha): the screen's pixels, then the layer's over them.
         let over = |p: u32, d: u32| {
@@ -1159,12 +1475,12 @@ mod tests {
             let g = (i % W * 255 / W) as u32;
             0xFF00_0000 | g << 16 | (255 - g) << 8 | (i / W * 255 / H) as u32
         };
-        let ahead: std::vec::Vec<u32> = ahead
+        let two_d: std::vec::Vec<u32> = two_d
             .iter()
             .enumerate()
             .map(|(i, &p)| over(p, wall(i)))
             .collect();
-        let mut rest: std::vec::Vec<u32> = chrome
+        let mut planes: std::vec::Vec<u32> = chrome
             .iter()
             .enumerate()
             .map(|(i, &p)| over(p, wall(i)))
@@ -1173,10 +1489,10 @@ mod tests {
             for x in 0..usize::from(v.win.w) {
                 let (sx, sy) = (usize::from(v.win.x) + x, usize::from(v.win.y) + y);
                 let p = page[(usize::from(v.row) + y) * W + usize::from(v.win.x) + x];
-                rest[sy * W + sx] = over(p, rest[sy * W + sx]);
+                planes[sy * W + sx] = over(p, planes[sy * W + sx]);
             }
         }
-        (ahead, rest)
+        (planes, two_d, r)
     }
 
     /// The Weather pages' pictures stay put while nothing on them changes:
@@ -1262,33 +1578,53 @@ mod tests {
     }
 
     #[test]
-    fn reveal_ends_on_the_same_picture_the_app_rests_on() {
+    fn reveal_s_glide_on_the_planes_is_the_2d_path_s_picture_inside_the_window() {
         for light in [false, true] {
-            let (ahead, rest) = reveal_and_rest(light);
-            if let Some(dir) = option_env!("RP_REVEAL_DUMP") {
-                let raw = |v: &[u32]| {
-                    v.iter()
-                        .flat_map(|p| p.to_le_bytes())
-                        .collect::<std::vec::Vec<u8>>()
-                };
-                std::fs::write(std::format!("{dir}/ahead-{light}.raw"), raw(&ahead)).unwrap();
-                std::fs::write(std::format!("{dir}/rest-{light}.raw"), raw(&rest)).unwrap();
-            }
-            let mut n = 0;
-            let mut b = (W, H, 0, 0);
-            for y in 0..H {
-                for x in 0..W {
-                    let (p, q) = (ahead[y * W + x], rest[y * W + x]);
-                    let off =
-                        (0..4).any(|k| ((p >> (8 * k)) & 0xFF).abs_diff((q >> (8 * k)) & 0xFF) > 3);
-                    if off {
-                        n += 1;
-                        b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            for ms in [17, 150, 300, 480] {
+                let (planes, two_d, r) = glide_planes_and_2d(light, ms);
+                let mut n = 0;
+                let mut b = (W, H, 0, 0);
+                for y in usize::from(r.y)..usize::from(r.bottom()) {
+                    for x in usize::from(r.x)..usize::from(r.right()) {
+                        let (p, q) = (planes[y * W + x], two_d[y * W + x]);
+                        let off = (0..4)
+                            .any(|k| ((p >> (8 * k)) & 0xFF).abs_diff((q >> (8 * k)) & 0xFF) > 3);
+                        if off {
+                            n += 1;
+                            b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+                        }
                     }
                 }
+                assert_eq!(
+                    n, 0,
+                    "light {light}, {ms} ms: {n} pixels differ, within {b:?}"
+                );
             }
-            assert_eq!(n, 0, "light {light}: {n} pixels differ, within {b:?}");
         }
+    }
+
+    /// The image lights Weather's page glass once, at the page's resting
+    /// phase (`PAGE.y - LAYER_MARGIN`, shell/today's `set_streaks`): at
+    /// rest, scrolled to the top, the page's row 0 is there on screen, so
+    /// its streaks meet the GPU's under every other window's glass.
+    #[test]
+    fn the_page_layer_s_streaks_rest_where_the_image_bakes_them() {
+        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+        shell.use_planes(true);
+        shell.set_motion(rp_shell::Motion::Reveal);
+        shell.tick(1_000);
+        let mut f = rp_draw::Frame::new();
+        shell.frame(&mut f);
+        shell.input(rp_shell::Input::PenDown { x: 240, y: 150 });
+        shell.input(rp_shell::Input::PenUp { x: 240, y: 150 });
+        assert_eq!(shell.screen(), rp_shell::Screen::Weather);
+        shell.tick(6_000);
+        assert!(shell.reveal_window().is_none(), "at rest");
+        let v = shell.page_layer().expect("the Now page on the layer");
+        assert_eq!(
+            i32::from(v.win.y) - i32::from(v.row),
+            i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
+        );
     }
 
     /// The text a storm's Today frame draws, by day and by night, fits the
@@ -1517,6 +1853,58 @@ mod tests {
         host_icons_in().0
     }
 
+    /// Every sky test's big picture is made in the image's own store
+    /// (`PIC_CLASSES`) at the pictures' real sizes, the sample forecast
+    /// shown (the owner on the X51v, 2026-12-02, run today-0012: the
+    /// sky test's hero icon gone). Pictures at real sizes: a smaller one
+    /// takes a larger free slot when its own class is full (`Pics::alloc`).
+    #[test]
+    fn every_sky_test_gets_its_big_picture_in_the_real_store() {
+        let pics: &'static Pics<'static> = Box::leak(Box::new(Pics::new(
+            Box::leak(vec![0; Pics::words(&PIC_CLASSES)].into_boxed_slice()),
+            &PIC_CLASSES,
+        )));
+        let mut shell = rp_shell::Shell::new(shell_fonts(), rp_shell::Icons::NONE, true);
+        let mut k = Keeper::new();
+        let at_size = |size: Size, _: usize, p: &Pics| {
+            let h = if size == Size::Hero {
+                rp_shell::HERO_PIC_H
+            } else {
+                size.side()
+            };
+            p.alloc(size.side(), h)
+        };
+        let settle = |shell: &mut rp_shell::Shell, k: &mut Keeper| {
+            let mut missing = Vec::new();
+            for _ in 0..200 {
+                match k.step(shell, pics, 0, at_size) {
+                    Kept::Idle => return missing,
+                    Kept::Missing(z, i) => missing.push((z, i)),
+                    _ => {}
+                }
+            }
+            panic!("the keeper never settled");
+        };
+        assert_eq!(
+            settle(&mut shell, &mut k),
+            vec![],
+            "the forecast's pictures"
+        );
+        for test in 1..6 {
+            shell.next_sky_test();
+            let missing = settle(&mut shell, &mut k);
+            let want = shell.wanted();
+            for hero in (0..22).filter(|&i| want.has(Size::Hero, i)) {
+                assert!(
+                    shell.pic(Size::Hero, hero).is_some(),
+                    "sky test {test}: no big picture for condition {hero}; missing {missing:?}; {} of {} slots used",
+                    pics.used(),
+                    pics.slots()
+                );
+            }
+        }
+    }
+
     /// The Keeper makes what the screens show and nothing else, a picture
     /// a step; a new pack replaces each in turn, the old one shown until
     /// then; what no screen shows any more is given back; a picture the
@@ -1654,7 +2042,7 @@ mod tests {
     /// from, byte for byte; damage is refused.
     #[test]
     fn the_packed_wallpaper_unpacks_to_its_planes() {
-        let packed = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.zz"));
+        let packed = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.rppl"));
         let raw = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.yuv"));
         let mut out = vec![0u8; WALLPAPER_BYTES];
         assert_eq!(unpack_wallpaper(packed, &mut out), Ok(()));
@@ -1840,6 +2228,12 @@ mod tests {
             1,
         );
         show_gpu(&mut gpu, &wall, |_| {}, &mut WallScratch::new());
+        // The CPU's reference has no frost (it draws the Weather pages,
+        // whose glass is the window's): the frost restarted, so the engine
+        // clears its panels to the sharp wallpaper as the reference does.
+        // The frost's own path: mbx-render's
+        // `aero_glass_reads_the_frost_once_it_is_whole`.
+        gpu.frost_row(0, &[0; W]);
         gpu.dither = false;
         let mut work = vec![0u8; PICTURE_BYTES];
         let mut plane = vec![0u8; PICTURE_BYTES];
@@ -2011,22 +2405,6 @@ mod tests {
     }
 
     #[test]
-    fn reveals_window_sits_on_the_planes_grid_and_keeps_its_edges() {
-        for (x, w) in [(16u16, 448u16), (13, 454), (0, 480), (7, 466)] {
-            let r = rp_draw::Rect::new(x, 60, w, 301);
-            let (wx, wy, ww, wh, row, col) = reveal_window(r, 20);
-            assert_eq!(wx % 8, 0);
-            assert_eq!(col, wx);
-            assert!(wx <= x && wx + ww >= x + w - 1 && wx + ww <= 480, "{x} {w}");
-            assert_eq!((ww % 2, wh % 2), (0, 0));
-            assert_eq!((wy, wh, row), (60, 300, 80));
-            // Read lower, never past the app's last row.
-            let (_, _, _, wh, row, _) = reveal_window(rp_draw::Rect::new(x, 300, w, 340), 52);
-            assert!(row + wh <= 640, "{row} + {wh}");
-        }
-    }
-
-    #[test]
     fn the_real_fonts_fit_the_shell() {
         // Every frame of the real Today screen fits, menu open included.
         let mut s = rp_shell::Shell::new(shell_fonts(), host_icons(), true);
@@ -2038,8 +2416,11 @@ mod tests {
         assert!(s.menu_open());
         s.frame(&mut f);
         assert!(!f.overflowed());
-        // The big font has the clock's digits and the degree sign.
-        for c in b"0123456789:\xb0" {
+        // The big font has the clock's digits and the degree sign, and
+        // every sign the calculator's large answer and a below-zero
+        // temperature draw (the point, comma and minus were missing: the
+        // answer drew "12.5" as "125", R399).
+        for c in b"0123456789:\xb0.,-" {
             assert!(
                 fonts::BIG.glyph(*c).is_some_and(|g| g.w > 0),
                 "{}",
@@ -2184,9 +2565,17 @@ mod tests {
         tap(&mut shell, Target::Hero);
         step(&mut shell, &mut r);
         let mut last_round = 0;
-        for round in 0..3 {
+        // Four rounds (R469): Menu opens the band's menu before each
+        // round's switch, so the menu shows a round's look before the rest
+        // of it does; the fourth round is the first whose every screen,
+        // the menu too, was drawn in its look before.
+        for round in 0..4 {
             let mut seen = 0;
+            // Menu, then the band menu's Settings (R469).
             tap(&mut shell, Target::SoftRight);
+            seen += uploads(&step(&mut shell, &mut r));
+            let n = shell.weather_actions().1;
+            tap(&mut shell, Target::MoreItem(n));
             seen += uploads(&step(&mut shell, &mut r));
             let row = shell.appearance_row().expect("an Appearance row");
             tap(&mut shell, row);
@@ -2207,8 +2596,9 @@ mod tests {
             }
             last_round = seen;
         }
-        // Both looks seen twice over: the third round uploads nothing.
-        assert_eq!(last_round, 0, "the third round uploaded text again");
+        // Every screen seen in its look before: the last round uploads
+        // nothing.
+        assert_eq!(last_round, 0, "the last round uploaded text again");
         tap(&mut shell, Target::Back);
         assert_eq!(shell.screen(), Screen::Today);
         let back = step(&mut shell, &mut r);
@@ -2380,6 +2770,8 @@ mod look_hourly {
         let mut n = 0;
         while shell.light() != want && n < 4 {
             tap(&mut shell, rp_shell::Target::SoftRight);
+            let acts = shell.weather_actions().1;
+            tap(&mut shell, rp_shell::Target::MoreItem(acts));
             let row = shell.appearance_row().unwrap();
             tap(&mut shell, row);
             tap(&mut shell, rp_shell::Target::SoftLeft);
@@ -2440,7 +2832,7 @@ mod look_hourly {
     /// under every forecast swept (temperatures, rain, humidity, wind, sky).
     #[test]
     fn hourly_look_points_hold_off_the_graph_under_every_forecast() {
-        let graph = rp_draw::Rect::new(16, 78, 448, 240); // weather_app::HOURLY_GRAPH
+        let graph = rp_draw::Rect::new(16, 120, 448, 240); // weather_app::HOURLY_GRAPH
         let raw = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.yuv"));
         let mut wall = std::vec::Vec::with_capacity(W * 640);
         wallpaper_rows(raw, Depth::Full, &mut WallScratch::new(), |_, row| {
@@ -2460,7 +2852,7 @@ mod look_hourly {
                     };
                     assert!(!inside(graph), "({}, {}) on the graph", p.x, p.y);
                     assert!(
-                        !(py >= 326 && p.x < 196),
+                        !(py >= 368 && p.x < 196),
                         "({}, {}) on the card's picture",
                         p.x,
                         p.y
@@ -2488,19 +2880,5 @@ mod look_hourly {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod ahead {
-    /// R188, the owner's ruling of 2026-11-10: the app is composed ahead
-    /// only once Today has been still for a second.
-    #[test]
-    fn the_app_is_composed_ahead_only_after_a_second_still() {
-        assert!(!super::ahead_due(5_000, 5_000));
-        assert!(!super::ahead_due(5_000, 5_999));
-        assert!(super::ahead_due(5_000, 6_000));
-        // A change "later" than now (a clock read out of order) waits.
-        assert!(!super::ahead_due(7_000, 6_000));
     }
 }

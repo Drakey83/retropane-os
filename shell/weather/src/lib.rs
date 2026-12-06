@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alerts;
+pub mod fcard;
 mod json;
 pub mod mapcard;
 pub mod maplayers;
@@ -77,6 +78,24 @@ impl Line {
             }
         }
         self
+    }
+
+    /// Adds an unsigned whole number past `i32` (a Unix time past 2038,
+    /// to 2106) with 32-bit division only: the high digits through
+    /// [`Self::num`], the low five padded.
+    #[must_use]
+    pub fn wide(self, v: u32) -> Self {
+        let (hi, lo) = (v / 100_000, v % 100_000);
+        if hi == 0 {
+            return self.num(lo as i32);
+        }
+        let mut s = self.num(hi as i32);
+        let mut d = 10_000;
+        while d > 0 {
+            s = s.push(&[b'0' + (lo / d % 10) as u8]);
+            d /= 10;
+        }
+        s
     }
 
     /// Adds a whole number.
@@ -281,20 +300,25 @@ pub struct Region {
     pub wind: Wind,
     /// 12-hour clock with AM and PM.
     pub clock12: bool,
+    /// Dates month first ("Jan 1") and weeks from Sunday, as the US and
+    /// Canada write them; else "1 Jan" and weeks from Monday.
+    pub month_first: bool,
 }
 
 impl Region {
-    /// US customary: °F, mph, 12-hour clock.
+    /// US customary: °F, mph, 12-hour clock, month first.
     pub const US: Self = Self {
         temp: Temp::F,
         wind: Wind::Mph,
         clock12: true,
+        month_first: true,
     };
-    /// Metric: °C, km/h, 24-hour clock.
+    /// Metric: °C, km/h, 24-hour clock, day first.
     pub const METRIC: Self = Self {
         temp: Temp::C,
         wind: Wind::Kmh,
         clock12: false,
+        month_first: false,
     };
 
     /// A temperature (tenths of °C) as a whole number in this region's unit.
@@ -584,7 +608,8 @@ pub struct Hour {
     pub rain: u16,
     /// UV index.
     pub uv: u8,
-    /// Visibility, tenths of a km.
+    /// Visibility, tenths of a km ([`VIS_UNKNOWN`] when the provider
+    /// gives none).
     pub vis: u16,
 }
 
@@ -605,6 +630,8 @@ pub struct Day {
 
 /// Hours held: a day ahead.
 pub const HOURS: usize = 24;
+/// An hour's visibility its provider does not give (MET Norway: R143).
+pub const VIS_UNKNOWN: u16 = u16::MAX;
 /// Days held: today and nine more.
 pub const DAYS: usize = 10;
 

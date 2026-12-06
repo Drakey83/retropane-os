@@ -33,6 +33,15 @@ pub struct Scan {
     pub line_ns: u32,
 }
 
+impl Scan {
+    /// One refresh, microseconds, rounded up: a wait this long always
+    /// crosses into the next refresh (R111: a fixed 16,700 us was shorter
+    /// than Windows Mobile's 17.7 ms refresh).
+    pub const fn refresh_us(&self) -> u32 {
+        (self.total * self.line_ns).div_ceil(1000)
+    }
+}
+
 /// The X51v's VGA scan under Windows Mobile's 56 Hz set-up (`DISPPLL`
 /// `0xEC5`; GC2BZ: 645 lines, 17.7 ms a refresh).
 pub const X51V: Scan = Scan {
@@ -74,6 +83,10 @@ pub enum Plan {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Schedule {
     us: [u32; KEEP],
+    /// Each frame's lower bound (C92): what the fast side plans from.
+    /// Half-words (the service lives on an app's stack): a bound over
+    /// 65,535 us is kept as that, lower, so still a lower bound.
+    lo: [u16; KEEP],
     n: usize,
     next: usize,
 }
@@ -84,14 +97,26 @@ impl Schedule {
     pub const fn new() -> Self {
         Self {
             us: [0; KEEP],
+            lo: [0; KEEP],
             n: 0,
             next: 0,
         }
     }
 
-    /// A frame's render time, us.
+    /// A frame's render time, us (known exactly).
     pub fn record(&mut self, render_us: u32) {
-        self.us[self.next] = render_us;
+        self.record_bounds(render_us, render_us);
+    }
+
+    /// A frame's render time known between `lo` and `hi` us (a poll's last
+    /// look that saw it running and its first that saw it done, quality
+    /// audit C92): the slow side plans from `hi`, the fast side from `lo`,
+    /// so an over-long reading can't start a frame earlier than its real
+    /// speed allows. A `lo` of 0 (no look saw it running) is `hi`.
+    pub fn record_bounds(&mut self, lo: u32, hi: u32) {
+        self.us[self.next] = hi;
+        let lo = if lo == 0 { hi } else { lo.min(hi) };
+        self.lo[self.next] = u16::try_from(lo).unwrap_or(u16::MAX);
         self.next = (self.next + 1) % KEEP;
         self.n = (self.n + 1).min(KEEP);
     }
@@ -111,7 +136,7 @@ impl Schedule {
     #[must_use]
     pub fn band(&self) -> Option<(u32, u32)> {
         let recent = &self.us[..self.n];
-        let lo = *recent.iter().min()?;
+        let lo = u32::from(*self.lo[..self.n].iter().min()?);
         let hi = *recent.iter().max()?;
         let last = self.us[(self.next + KEEP - 1) % KEEP];
         let fast = lo / 5 * 4 + lo % 5 * 4 / 5;
@@ -371,6 +396,28 @@ mod tests {
         }
     }
 
+    /// C92: a render the poll saw done late (8,400 us seen, 7,000 real,
+    /// last seen running at 6,900) plans its fast side from the lower
+    /// bound, so the real time never overtakes the scan; with no lower
+    /// bound the reading alone is planned from, as before.
+    #[test]
+    fn the_fast_side_plans_from_the_last_look_that_saw_it_running() {
+        let mut s = Schedule::new();
+        for _ in 0..4 {
+            s.record_bounds(6_900, 8_400);
+        }
+        let (fast, slow) = s.band().unwrap();
+        assert_eq!(fast, 6_900 / 5 * 4);
+        assert!(slow >= 8_400 * 2);
+        let Plan::Behind { line } = s.plan(&X51V, true) else {
+            panic!("fits C");
+        };
+        assert!(tear_free(&X51V, line, 7_000), "line {line}");
+        let mut t = Schedule::new();
+        t.record_bounds(0, 8_400);
+        assert_eq!(t.band().unwrap().0, 8_400 / 5 * 4);
+    }
+
     #[test]
     fn a_sudden_spike_never_overtakes_the_scan() {
         // The owner's rule: a run of fast frames, then one twice as long.
@@ -412,6 +459,15 @@ mod tests {
             with(&[12_500; 4]).plan(&X51V, true),
             Plan::Behind { .. }
         ));
+    }
+
+    /// A refresh by each scan: Windows Mobile's 56 Hz the longer, both
+    /// rounded up (645 x 27,460 ns = 17,711.7 us; 645 x 25,687 = 16,568.1).
+    #[test]
+    fn a_refresh_rounds_up_and_windows_mobiles_is_the_longer() {
+        assert_eq!(X51V.refresh_us(), 17_712);
+        assert_eq!(X51V_60HZ.refresh_us(), 16_569);
+        assert!(X51V.refresh_us() > X51V_60HZ.refresh_us());
     }
 
     #[test]

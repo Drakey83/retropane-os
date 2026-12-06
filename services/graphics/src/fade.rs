@@ -1,0 +1,252 @@
+//! The look's cross-fade (R442 L4, the owner's yes of 2026-12-01 to look
+//! sheet item 8's first question: "a 250 ms cross-fade" at a light/dark
+//! switch, never in the middle of a touch).
+//!
+//! **Rule 0.** Phones fade by drawing both screens into a third one every
+//! frame (Android's theme change: a screenshot of the old screen faded out
+//! over the new one, composited by the GPU each frame); ui.md planned the
+//! same on the 3D core. On the 2700G that is a full-screen 3D effect a
+//! frame (compositor.md C3: ~20-35 frames a second at today's clock). The
+//! display controller already mixes its planes during scan-out with one
+//! global alpha (`VBBASE`, mode 2: proven on the X51v by `rp-blend`
+//! 2026-10-12; the gate harness's wake fade, 0-8 us a frame). So the old
+//! picture, already in 2700G memory as the shown screen, goes onto the
+//! video plane over the graphics plane, opaque; the new look's frame is
+//! drawn and flipped under it as any whole-screen frame; then the video
+//! plane's alpha steps down once a refresh, written in the blanking, and
+//! the plane goes off. Nothing is drawn or copied for the fade: a register
+//! write a refresh, every refresh of the 250 ms, at 60 frames a second.
+//!
+//! **Where it can't:** the video plane is the page layer's (ADR-0034 C4 as
+//! changed, L2) and a 3D scene's frames copy into the shown screen
+//! (amendment P), so a fade starts only from a plain 2D screen: no layer,
+//! no commit, no scene, nothing in flight. Elsewhere the look changes at
+//! once, as before (logged; quality-audit C105).
+//!
+//! **Never over a newer frame:** the faded picture is the renderer's back
+//! picture once the new one shows, so any frame after the first ends the
+//! fade before it draws (a tap during the fade answers at once, the 50 ms
+//! promise first).
+
+use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg};
+use rp_hal_api::RegisterBus;
+use rp_mbx_render::LocalMem;
+use rp_mbx3d_render::Clock;
+
+use crate::{Graphics, Job, Step};
+
+/// The fade's length (ui.md L4), us.
+pub const FADE_US: u32 = 250_000;
+
+/// Where the fade is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fade {
+    /// The old picture is over the screen, opaque; the new look's frame
+    /// not yet asked for.
+    Armed,
+    /// Its frame is drawn and waiting for its flip.
+    Drawn,
+    /// The new frame is on screen since this time (the service's clock);
+    /// the old one fading over it.
+    Fading(u32),
+}
+
+/// Why a fade wasn't started (the look then changes at once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoFade {
+    /// A frame or commit is in flight, or one is held aside.
+    Busy,
+    /// The page layer is on screen (it holds the video plane).
+    Layer,
+    /// A 3D scene is open (its frames copy into the shown screen).
+    Scene,
+    /// A fade is running already.
+    Fading,
+}
+
+/// The old picture's opacity `t` us into the fade: 255 down to 0 along a
+/// smoothstep (`3s^2 - 2s^3`), so the change eases in and out rather than
+/// starting and stopping on a step; in whole steps of the 8-bit alpha.
+#[must_use]
+pub fn alpha_at(t: u32) -> u8 {
+    if t >= FADE_US {
+        return 0;
+    }
+    // s in 1/65536ths; s^2 (3 - 2s) in the same.
+    let s = (u64::from(t) << 16) / u64::from(FADE_US);
+    let eased = (((s * s) >> 16) * (3 * 65_536 - 2 * s)) >> 16;
+    (255 - (eased * 255 + 32_768) / 65_536) as u8
+}
+
+impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
+    /// Starts the look's cross-fade: the picture on screen put on the video
+    /// plane over it, opaque (nothing on the glass changes), for the next
+    /// [`Self::frame`] to draw the new look under. Then [`Self::fade_poll`]
+    /// each pass while [`Self::fading`].
+    ///
+    /// # Errors
+    /// [`NoFade`]: the look then changes at once, as any frame.
+    // Control code, once a pass or a look change: held to size (R427's
+    // class), out of line so the frame paths stay as they were.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn fade_begin(&mut self) -> Result<(), NoFade> {
+        if self.fade.is_some() {
+            return Err(NoFade::Fading);
+        }
+        if self.job != Job::None
+            || self.aside_held()
+            || self.commit_pending()
+            || self.two_d.depth_busy()
+        {
+            return Err(NoFade::Busy);
+        }
+        if self.layer().is_some() {
+            return Err(NoFade::Layer);
+        }
+        if self.open().is_some() {
+            return Err(NoFade::Scene);
+        }
+        // `video_show`'s steps without its scaler (1:1 here: its filter
+        // code is kilobytes rp-today has no room for): the stream off, the
+        // overlay clock on, the plane's registers, the stream on last; the
+        // gamma bit the graphics plane's.
+        let plane = VideoPlane::new(
+            VideoFormat::Rgb565,
+            rp_mbx_render::W,
+            rp_mbx_render::H,
+            self.two_d.front(),
+        );
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(255),
+        };
+        let (e, _) = self.two_d.parts();
+        let gamma = e.regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+        let v = e.regs.read32(lreg::VSCADR);
+        e.regs.write32(lreg::VSCADR, v & !(1 << 31));
+        let c = e.regs.read32(lreg::VOVRCLK);
+        e.regs.write32(lreg::VOVRCLK, c | 1);
+        for (offset, value) in plane.registers(over, gamma) {
+            e.regs.write32(offset, value);
+        }
+        self.fade = Some(Fade::Armed);
+        Ok(())
+    }
+
+    /// Whether a fade is running (the caller polls [`Self::fade_poll`]).
+    #[must_use]
+    pub const fn fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    /// The fade's step: once the new frame is on screen, the old one's
+    /// alpha for now, written in the blanking (a write mid-refresh would
+    /// show two alphas in one refresh), and the plane off at the end.
+    /// `Some(t)`: poll again at `t` (the next blanking, the service's
+    /// clock); `None`: no fade.
+    // Control code, once a pass or a look change: held to size (R427's
+    // class), out of line so the frame paths stay as they were.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn fade_poll<C: Clock>(&mut self, clock: &mut C) -> Option<u32> {
+        let since = match self.fade? {
+            Fade::Fading(since) => since,
+            // The new frame not on screen yet: the frame's own poll wakes
+            // the caller.
+            Fade::Armed | Fade::Drawn => return Some(clock.now_us().wrapping_add(1_000)),
+        };
+        let start = *rp_drv_mbx_display::BLANK_LINES.start();
+        let end = *rp_drv_mbx_display::BLANK_LINES.end();
+        if self.scan().is_some()
+            && let Some(Step::Wait(t)) = self.reach_line(start, end, clock)
+        {
+            return Some(t);
+        }
+        let a = alpha_at(clock.now_us().wrapping_sub(since));
+        if a == 0 {
+            self.fade_end();
+            return None;
+        }
+        let (e, _) = self.two_d.parts();
+        let v = e.regs.read32(lreg::VBBASE);
+        e.regs
+            .write32(lreg::VBBASE, (v & 0x00FF_FFFF) | u32::from(a) << 24);
+        // The next blanking, a refresh on.
+        Some(self.when_line(start, clock))
+    }
+
+    /// Ends the fade: the video plane off (parked, its clock off). At once:
+    /// a frame after the fade's first is about to draw into the old picture.
+    // Control code, once a pass or a look change: held to size (R427's
+    // class), out of line so the frame paths stay as they were.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn fade_end(&mut self) {
+        if self.fade.take().is_some() {
+            let (e, _) = self.two_d.parts();
+            rp_drv_mbx_display::video_hide(&mut e.regs);
+        }
+    }
+
+    /// Called by every way a frame starts: the fade's own frame (the first
+    /// [`Self::frame`] after [`Self::fade_begin`], `first`) goes on, any
+    /// other ends the fade first.
+    // Control code, once a pass or a look change: held to size (R427's
+    // class), out of line so the frame paths stay as they were.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(crate) fn fade_frame(&mut self, first: bool) {
+        // The video plane is this path's from here: an app opening in
+        // depth on it ends first (a scene, a page commit). A 2D frame
+        // decides for itself (its own op goes on; any other ends it).
+        if !first {
+            self.two_d.depth_end();
+        }
+        match self.fade {
+            Some(Fade::Armed) if first => self.fade = Some(Fade::Drawn),
+            Some(_) => self.fade_end(),
+            None => {}
+        }
+    }
+
+    /// The fade's frame went on screen (its flip): the fade starts now.
+    pub(crate) fn fade_flipped<C: Clock>(&mut self, clock: &mut C) {
+        if self.fade == Some(Fade::Drawn) {
+            self.fade = Some(Fade::Fading(clock.now_us()));
+        }
+    }
+
+    /// The fade's frame must flip, never be copied into the old picture.
+    pub(crate) const fn fade_wants_flip(&self) -> bool {
+        matches!(self.fade, Some(Fade::Drawn))
+    }
+
+    /// An app opening in depth's alphas for this refresh, between its
+    /// frames (`rp_draw::depth`: the fade and the dimming are every
+    /// refresh's, register writes in the blanking as the fade's; the sizes
+    /// change with its frames). `Some(t)`: poll again at `t`; `None`: no
+    /// opening is on the planes.
+    // Control code, once a pass: held to size (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn depth_poll<C: Clock>(&mut self, clock: &mut C) -> Option<u32> {
+        if !self.two_d.depth_shown() {
+            return None;
+        }
+        let start = *rp_drv_mbx_display::BLANK_LINES.start();
+        let end = *rp_drv_mbx_display::BLANK_LINES.end();
+        if self.scan().is_some()
+            && let Some(Step::Wait(t)) = self.reach_line(start, end, clock)
+        {
+            return Some(t);
+        }
+        self.two_d.depth_tick();
+        Some(self.when_line(start, clock))
+    }
+
+    /// The next frame is the fade's (drawn whole by 2D, no scene).
+    pub(crate) const fn fade_wants_flip_soon(&self) -> bool {
+        matches!(self.fade, Some(Fade::Armed))
+    }
+}

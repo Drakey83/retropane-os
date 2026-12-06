@@ -20,6 +20,11 @@ pub mod reg {
     /// Wi-Fi power sequence step 1 (bit 6, likely). Dell writes this bit
     /// at `0x02`, AxDroid at `0x00` (cpld.md): which offset is open.
     pub const PWR0: usize = 0x00;
+    /// The latched interrupt flags behind GPIO13, read and acknowledged
+    /// here (the same offset as [`PWR0`]; Dell's kernel, cpld.md "Dell's
+    /// acknowledge"): bit 1 the CF socket, 3, 8, 9 other sources, 6 and 7
+    /// cleared and dropped.
+    pub const IRQ: usize = 0x00;
     /// Status (read): bit 1 clear while a CompactFlash card is in (likely).
     pub const STATUS04: usize = 0x04;
     /// Bit 1 set by Windows Mobile's reboot just before its board reset
@@ -106,8 +111,10 @@ const SD_POWER: u16 = 0x0001;
 /// From setting the LCD-type readout's enable to reading it. Dell's driver
 /// waits ~1 ms (a 1 ms sleep), AxDroid 1 ms before and 1 ms after: copied,
 /// not measured (open: the device's shortest working wait).
+// inherited: iv-A5, Dell's display driver and AxDroid (a 1 ms sleep)
 const PANEL_ID_SETTLE_US: u32 = 1000;
 /// Between the two power stages.
+// inherited: iv-A11, Windows Mobile's CF socket driver (10 ms between stages)
 const CF_POWER_STEP_US: u32 = 10_000;
 
 /// Something that can wait: the driver needs short delays in sequences.
@@ -189,6 +196,20 @@ impl<B: RegisterBus16, S: Shadow> Cpld<B, S> {
     /// was written (diagnostics; the latches are the shadow's).
     pub fn read(&mut self, offset: usize) -> u16 {
         self.bus.read16(offset)
+    }
+
+    /// The CPLD's pending interrupt flags ([`reg::IRQ`]).
+    pub fn pending(&mut self) -> u16 {
+        self.bus.read16(reg::IRQ)
+    }
+
+    /// Clears the interrupt flags in `bits` by writing them back to
+    /// [`reg::IRQ`] (Dell's kernel writes one bit; ours, every bit handled
+    /// in one store, so none waits behind the edge-triggered GPIO13). Not
+    /// a latch: the shadow is left alone. Proven on the X51v by R24 step 3
+    /// (`rp-storfast` C8) before the OS relies on it.
+    pub fn acknowledge(&mut self, bits: u16) {
+        self.bus.write16(reg::IRQ, bits);
     }
 
     /// What a register holds, as far as the shadow knows.
@@ -292,6 +313,19 @@ mod tests {
         fn delay_us(&mut self, us: u32) {
             self.0.push(us);
         }
+    }
+
+    #[test]
+    fn an_acknowledge_writes_the_flags_back_and_leaves_the_shadow() {
+        let mut bus = MockBus::new();
+        bus.script_reads(reg::IRQ, &[0x00ca]);
+        let mut cpld = Cpld::new(bus, Own([0x1234; REGS]));
+        assert_eq!(cpld.pending(), 0x00ca);
+        cpld.acknowledge(0x0002);
+        cpld.acknowledge(0x00c8);
+        assert_eq!(cpld.shadow(reg::IRQ), 0x1234, "not a latch");
+        let bus = cpld.into_inner();
+        assert_eq!(bus.writes(), [(reg::IRQ, 0x0002), (reg::IRQ, 0x00c8)]);
     }
 
     #[test]

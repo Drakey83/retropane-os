@@ -4,20 +4,41 @@
 #![forbid(unsafe_code)]
 
 mod adrs;
+mod app_frame_mockups;
+mod app_mockups;
+mod appskit;
 mod calib;
+mod capture;
+mod cc;
+mod classic_mockups;
+mod design_v3;
+mod deskicons;
 mod devlock;
 mod emu;
 mod eol;
+mod forecast_convert;
 mod frames;
 mod g7;
+mod games_mockups;
 mod gate;
+mod hl_mockups;
+mod hlprep;
 mod lookcheck;
 mod measure;
+mod menu_fit_mockups;
+mod menu_mockups;
+mod module;
+mod motion_cost;
 mod mutants;
+mod osbuild;
 mod perf;
+mod picture_mockups;
+mod pim_mockups;
 mod policy;
 mod profile;
 mod reminders;
+mod ring_pages_mockups;
+mod sampled;
 mod screen;
 mod sdkit;
 mod serve;
@@ -30,6 +51,9 @@ mod ui_preview;
 mod usb;
 mod usbbench;
 mod userimg;
+mod wallpacks;
+mod xash;
+mod xashkit;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -107,6 +131,8 @@ commands:
   stacks    every image again with the compiler's frame sizes (target-stack):
             no frame of 4 KB or more but main's, the deepest call path
             under 75% of the image's stack (docs/design/weather-rule0.md P6)
+  scope     Rule 0 reaches the build: each app's build list (docs/design/
+            app-scope.md) covers its plan, nothing pending or unblocked-later
   coverage  host test coverage (needs cargo-llvm-cov), 80% line floor
   gate      count the performance gate's checklist lines (docs/ROADMAP.md)
   adrs      the ADR index (docs/adr/README.md) must match the records
@@ -121,6 +147,11 @@ commands:
             in the emulator
             (downloads it if needed)
   qemu      build the emulator locally in WSL from ../retropane-qemu (fast loop)
+  apps-kit  the organiser apps' device test kit (target/apps-kit): the
+            image with the chime at 5%, the test files read back by the
+            device's parsers, the numbered steps (--stage: put the files on
+            the card and in the PC's Documents folder, RetroPane: a device
+            action, on a go)
   sdkit     SD card kit for the real X51v: HaRET + raw image (target/sdkit)
             (--serve: also serve it over Wi-Fi for the device's browser)
   axim      who is using the docked Axim, if anyone: every command that
@@ -128,8 +159,10 @@ commands:
             waits while another holds it (--no-wait, or RP_AXIM_NO_WAIT=1:
             fail at once instead; RP_AXIM_WHO=<label> names the holder)
   net       the dock's dev-only relay (R132, audit C95): answers a running
-            image's Tempest request with the forecast for local/tempest-key.txt
-  usb       talk to an X51v running the USB link test (target/sdkit/usb) over
+            image's Tempest request with the forecast for local/tempest-key.txt;
+            `net --wait <secs>` serves the OS's port a whole session
+  home      RetroPane (a development image) back to the loader from the PC
+  usb     talk to an X51v running the USB link test (target/sdkit/usb) over
             its sync cable: find the COM port, check the banner and echo
   codegen-variant <image> <label> <--config ...>...
             build a measurement variant of an image with other build
@@ -229,6 +262,44 @@ commands:
             and its computed filters read back as written, put back
   emu-blend only the rp-blend check (plane blending, three stages
             pixel-exact): run it before `load rp-blend`
+  cc        the C compiler and C library for the X51v, ready (the pinned
+            Clang and picolibc: downloaded by their hashes on first use,
+            467 MB; xtask/src/cc.rs)
+  xash-eval  the Half-Life port's evaluation build: Xash3D FWGS and the
+            Half-Life SDK (target/ports-src, fetched by hand) compiled
+            for the X51v, each part's size and what the port layer
+            still lacks (xtask/src/xash.rs)
+  xash-modules  the Half-Life port as it runs (ADR-0039): its three module
+            files linked at their addresses against the module runner
+            (ports/runner), which is built to keep exactly the names
+            they import; sizes and counts (xtask/src/module.rs)
+  xash-os   the same modules for Half-Life under the OS (os-build.md
+            O4c-6): linked for Game Mode's pool against the runner's
+            user build, and the runner packaged as the PE the shell
+            starts (target/xash-modules-os); with the game's files, the
+            OS card's rp-xash for play (target/xash-os-card)
+  os-build  the OS for the card (os-build.md O1): target/os/card and its
+            manifest. --stage <drive>: copied onto a card in the PC's
+            reader, its cache written out, compared; --check <drive>
+  emu-xash  those modules on a card in the emulator under the runner (a
+            test image): the engine must say its own start-up lines and
+            stop with its own message (the card has no game files);
+            with RETROPANE_HL_FILES=<the folder holding valve> the card
+            gets the game's files too and the run is shown, not checked
+            (RETROPANE_XASH_UNTIL, RETROPANE_XASH_SECS; RETROPANE_XASH_SKIP
+            leaves files off the card by a part of their path); the
+            menu's background is made for the screen on the way
+            (xtask/src/hlprep.rs) and the engine's 30th frame comes back
+            as target/xash-modules/frame.png
+  xash-profile [samples.bin] [elf folder]  where a run of the port
+            runner spent its time: the samples it wrote with -rpsample
+            (the kit's run does; `cargo xtask get rp-xash/samples.bin
+            target/xash-kit/samples.bin` after a device run) named against
+            the kit's own ELFs (target/xash-kit/elf), by the run's steps,
+            with the callers of the float and copy helpers
+            (xtask/src/sampled.rs, R285)
+  emu-chello  the first C program (rp-port-hello: printf, the heap, software
+            floats, the maths library, checked by itself) in the emulator
   emu-mbx   only the GPU check (rp-mbx: fills by the emulated MBX 2D
             engine, edges exact): run it before `load rp-mbx`
   emu-mbx-blend  only the blend and display-event probe (rp-mbx-blend:
@@ -244,8 +315,8 @@ commands:
             refused safely, the 3D core isn't modelled; back on a button):
             run it before `load rp-mbx3d-api`
   emu-tabench the performance gate's P4 (rp-tabench: the CPU binner drawn
-            repeatably on the modelled 3D core, every TA way timing out
-            safely, the fork having no TA; back on a button): run it before
+            repeatably on the modelled 3D core, every TA way through the
+            fork's TA drawing exactly the binner's picture; back on a button): run it before
             `load rp-tabench`
   emu-cs3bus the 2700G bus-timing experiment (rp-cs3bus: every step and
             the soak run, MSC1 put back): run it before `load rp-cs3bus`
@@ -264,8 +335,25 @@ commands:
             the clocks and voltage put back): run it before `load rp-clocks`
   ui-preview the shell's screens drawn on the PC by the image's own shell and 2D
             renderer code: PNGs and an index page in target/ui-preview/
+  motion-cost Calendar's motion (the week strip, the zooms) frame by frame
+            through the shell, the app and the 2D engine's model, each frame
+            priced from the engine's measured rates against the 33 ms rule
   emu-today the shell's Today screen (ADR-0021): pixel-exact, a tap on
             Start opens the menu, Back to loader returns with latencies
+  emu-apps  the organiser's app programs (version 2) on the image: each
+            read from the card, loaded, hosted, its screen pixel-exact
+            against the PC's model
+  emu-game  Game Mode from the shell (os-build.md O4b): Classic's Half-Life
+            icon runs the probe game as the one user process, the shell's
+            RAM frozen and thawed; the probe's checks and the screen after.
+            --xash: the real game (O4c-8), built by xash-os, on a card with
+            RETROPANE_HL_FILES' valve: its first map played, its clean end
+  emu-happy the OS's happy path (os-build.md O7): the OS build's card
+            started by the loader with no PC, the six apps, a wallpaper,
+            Classic, Half-Life in Game Mode and back, Modern again
+  emu-rec   the screen recorder on the image (R554): RECORD SCREEN, a walk
+            through Today, Weather's pages, Start and Calendar, STOP; the
+            card's recording replayed by LegacySync, every screen shown
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -288,6 +376,8 @@ commands:
             wait, the CPLD shadow adopted from Windows Mobile's table)
   emu-nightlight only the night-light experiment's check (rp-nightlight)
   emu-cfdetect only the CF detect diagnostic's check (rp-cfdetect)
+  emu-wifiprobe only Wi-Fi's first step's check (rp-wifiprobe, R444)
+  emu-kernel-loader the kernel's device build (G5) under the loader
   emu-screen-measure the colorimeter patches' check (rp-screen-measure driven
             by a measurement program: steps on time, the table switched, a
             damaged program refused; not part of `emu`): run it before `measure`
@@ -360,6 +450,51 @@ commands:
   bench     deterministic emulator benchmarks vs bench/baseline-emulator.json
             (--update records a new baseline)";
 
+/// Rule 0 reaches the build (the owner, 2026-11-14): every app in
+/// docs/design/app-scope.md has a build list covering its row of
+/// apps-and-packs.md's "Modernize" column, with nothing left pending or
+/// waiting without a named blocker. The rules gate checks the same at each
+/// commit touching an app; here it is strict, so no push carries an app
+/// whose survey stopped short of its build.
+fn scope_check() -> Result {
+    let root = workspace_root();
+    let script = root.join("tools/remind/rules_gate.py");
+    for python in ["python", "python3"] {
+        match std::process::Command::new(python)
+            .arg("-I")
+            .arg(&script)
+            .args(["scope", "--strict"])
+            .current_dir(&root)
+            .status()
+        {
+            Ok(st) if st.success() => return Ok(()),
+            Ok(_) => {
+                return Err("scope: an app's build list falls short of its plan (above)".into());
+            }
+            Err(_) => continue,
+        }
+    }
+    Err("scope: no python found to run tools/remind/rules_gate.py".into())
+}
+
+/// CI's last step, the app scope (rule 0 reaches the build). With
+/// `--backup` (the owner's ruling 2026-11-17, "Allow a backup push") it is
+/// run and shown but not enforced, and the stamp says `backup`: the rules
+/// gate then lets that commit go only to `backup/...` branches, never to a
+/// working branch or `main`, so an app short of its plan still never
+/// reaches either.
+fn ci_scope(backup: bool) -> Result {
+    if !backup {
+        return run_step("scope");
+    }
+    if let Err(e) = scope_check() {
+        eprintln!(
+            "xtask: {e}; reported, not enforced: a backup pass (`ci --backup`), its pushes to backup/... only"
+        );
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let cmd = args().nth(1).unwrap_or_default();
     let flag = args().nth(2).unwrap_or_default();
@@ -378,7 +513,8 @@ fn main() -> ExitCode {
         ]
         .iter()
         .try_for_each(|c| run_step(c))
-        .and_then(|()| ci_stamp(&workspace_root())),
+        .and_then(|()| ci_scope(flag == "--backup"))
+        .and_then(|()| ci_stamp(&workspace_root(), flag == "--backup")),
         "eol"
         | "reminders"
         | "fmt"
@@ -389,8 +525,22 @@ fn main() -> ExitCode {
         | "test"
         | "cross"
         | "stacks"
+        | "scope"
         | "coverage"
         | "emu"
+        | "emu-apps"
+        | "emu-game"
+        | "emu-happy"
+        | "emu-rec"
+        | "cc"
+        | "emu-chello"
+        | "xash-eval"
+        | "xash-modules"
+        | "xash-os"
+        | "xash-kit"
+        | "emu-xash-kit"
+        | "xash-profile"
+        | "emu-xash"
         | "emu-picture"
         | "emu-blend"
         | "emu-blend-scale"
@@ -410,11 +560,14 @@ fn main() -> ExitCode {
         | "emu-today"
         | "emu-today-watch"
         | "emu-today-steps"
+        | "emu-heap-ratio"
         | "emu-today-radar-card"
         | "look-replay"
+        | "capture-check"
         | "look-judge"
         | "emu-today-look"
         | "ui-preview"
+        | "motion-cost"
         | "emu-crash"
         | "emu-probe"
         | "emu-cf"
@@ -433,8 +586,11 @@ fn main() -> ExitCode {
         | "emu-handover"
         | "emu-nightlight"
         | "emu-cfdetect"
+        | "emu-wifiprobe"
+        | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
+        | "emu-os"
         | "emu-tone"
         | "emu-audio-s1"
         | "emu-audio-sleep"
@@ -451,7 +607,52 @@ fn main() -> ExitCode {
         | "emu-cardlog"
         | "emu-format"
         | "mutants"
-        | "qemu" => run_step(&cmd),
+        | "qemu"
+        | "qemu-pinned" => run_step(&cmd),
+        "apps-kit" => {
+            eprintln!("==> apps-kit {flag}");
+            if flag == "--stage" {
+                appskit::stage(&workspace_root())
+            } else if flag == "--load" {
+                appskit::load(&workspace_root())
+            } else {
+                // The images built with `RP_KIT_QUIET` (rp-today's chime at
+                // the test level): a child build with it in its environment
+                // alone.
+                appskit::quiet_cross().and_then(|()| appskit::build(&workspace_root()))
+            }
+        }
+        "os-build" => {
+            eprintln!("==> os-build {flag}");
+            if flag == "--check" {
+                match args().nth(3) {
+                    // The SD kit built fresh: its boot files are what the
+                    // card's are checked against.
+                    Some(card) => cross()
+                        .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| {
+                            osbuild::check(&workspace_root(), Path::new(&format!("{card}/")))
+                        }),
+                    None => Err("usage: cargo xtask os-build --check <card drive, e.g. I:>".into()),
+                }
+            } else if flag == "--stage" {
+                match args().nth(3) {
+                    Some(card) => cross()
+                        .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| {
+                            osbuild::stage(&workspace_root(), Path::new(&format!("{card}/")))
+                        }),
+                    None => Err("usage: cargo xtask os-build --stage <card drive, e.g. I:>".into()),
+                }
+            } else if flag.is_empty() {
+                osbuild::build(&workspace_root())
+            } else {
+                Err(
+                    "usage: cargo xtask os-build [--stage <card drive> | --check <card drive>]"
+                        .into(),
+                )
+            }
+        }
         "sdkit" => {
             eprintln!("==> sdkit");
             cross()
@@ -469,9 +670,20 @@ fn main() -> ExitCode {
             eprintln!("==> usb");
             usb::run()
         }
+        "home" => {
+            eprintln!("==> home (RetroPane back to the loader, from the PC)");
+            usb::home(&workspace_root())
+        }
         "net" => {
             eprintln!("==> net (the dock's dev relay: settings, place search, forecasts, Tempest)");
-            usb::net(&workspace_root(), flag == "--canned")
+            if flag == "--wait" {
+                match args().nth(3).map(|n| n.parse::<u64>()) {
+                    Some(Ok(s)) => usb::net_session(&workspace_root(), s),
+                    _ => Err("usage: cargo xtask net --wait <seconds>".into()),
+                }
+            } else {
+                usb::net(&workspace_root(), flag == "--canned")
+            }
         }
         "adr-index" => adrs::write(&workspace_root()),
         "perf" => {
@@ -796,11 +1008,29 @@ fn args() -> impl Iterator<Item = String> {
     std::env::args().filter(|a| a != devlock::NO_WAIT_FLAG)
 }
 
+/// The emulator suite's check times so far (R194), slowest first, with the
+/// suite's total: written after every check, so a failure keeps them.
+fn emu_suite_times(root: &std::path::Path, times: &[(&str, f64)], total: f64) {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut text = format!(
+        "emulator suite: {} checks timed, {total:.0} s in all\n",
+        times.len()
+    );
+    for (name, secs) in &sorted {
+        text.push_str(&format!("{secs:8.1} s  {name}\n"));
+    }
+    let path = root.join("target").join("emulator").join("suite-times.txt");
+    if std::fs::create_dir_all(path.parent().unwrap_or(root)).is_ok() {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
 /// After a full `ci` pass: `target/ci-pass.txt` holds HEAD and whether
 /// tracked files were clean, the stamp `tools/remind/rules_gate.py`
 /// checks before a push (the owner's rule: full CI before every push;
 /// 2026-10-25, a push found three problems a skipped CI would have).
-fn ci_stamp(root: &std::path::Path) -> Result {
+fn ci_stamp(root: &std::path::Path, backup: bool) -> Result {
     let git = |args: &[&str]| -> std::result::Result<String, String> {
         let out = std::process::Command::new("git")
             .args(args)
@@ -826,11 +1056,12 @@ fn ci_stamp(root: &std::path::Path) -> Result {
     let head = git(&["rev-parse", "HEAD"])?;
     let dirty = !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
     let state = if dirty { "dirty" } else { "clean" };
+    let kind = if backup { " backup" } else { "" };
     let path = root.join("target").join("ci-pass.txt");
     std::fs::write(
         &path,
         format!(
-            "{head} {state}
+            "{head} {state}{kind}
 "
         ),
     )
@@ -862,6 +1093,37 @@ fn run_step(step: &str) -> Result {
         "test" => cargo(&["test", "--workspace"]),
         "cross" => cross(),
         "stacks" => stack_check(),
+        "scope" => scope_check(),
+        "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "emu-game" if args().nth(2).as_deref() == Some("--xash") => cross()
+            .and_then(|()| xash_os())
+            .and_then(|set| emu::game_xash(&workspace_root(), &set.files)),
+        "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
+        "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
+        "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
+        "cc" => cc::ready(&workspace_root()).map(|_| ()),
+        "xash-eval" => xash::eval(&workspace_root()),
+        "xash-modules" => xash_modules().map(|_| ()),
+        "xash-os" => xash_os().map(|_| ()),
+        "emu-xash" => emu_xash(),
+        "xash-kit" => xash_kit().map(|_| ()),
+        "emu-xash-kit" => emu_xash_kit(args().nth(2).as_deref() == Some("--cf")),
+        "xash-profile" => {
+            let root = workspace_root();
+            let kit = root.join("target").join("xash-kit");
+            let file = args()
+                .nth(2)
+                .map_or_else(|| kit.join("samples.bin"), PathBuf::from);
+            let elf = args().nth(3).map_or_else(|| kit.join("elf"), PathBuf::from);
+            sampled::run(&file, &elf, &elf.join("rp-port-runner")).and_then(|report| {
+                print!("{report}");
+                let text = file.with_extension("txt");
+                std::fs::write(&text, &report).map_err(|e| format!("{}: {e}", text.display()))?;
+                eprintln!("    written to {}", text.display());
+                Ok(())
+            })
+        }
+        "emu-chello" => c_hello().and_then(|()| emu::boot_chello(&workspace_root())),
         "emu-picture" => cross().and_then(|()| emu::boot_loader_picture(&workspace_root())),
         "emu-blend" => cross().and_then(|()| emu::boot_loader_blend(&workspace_root())),
         "emu-blend-scale" => cross().and_then(|()| emu::boot_loader_blend_scale(&workspace_root())),
@@ -882,7 +1144,9 @@ fn run_step(step: &str) -> Result {
         "emu-clocks" => cross().and_then(|()| emu::boot_loader_clocks(&workspace_root())),
         "emu-noise" => cross().and_then(|()| emu::boot_loader_noise(&workspace_root())),
         "ui-preview" => cross().and_then(|()| ui_preview::run(&workspace_root())),
+        "motion-cost" => cross().and_then(|()| motion_cost::run(&workspace_root())),
         "emu-today-steps" => cross().and_then(|()| emu::today_steps(&workspace_root())),
+        "emu-heap-ratio" => cross().and_then(|()| emu::heap_ratio(&workspace_root())),
         "emu-today-watch" => cross()
             .and_then(|()| emu::today_watch(&workspace_root(), &args().nth(2).unwrap_or_default())),
         "emu-today" => cross()
@@ -892,6 +1156,7 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "capture-check" => capture::check(&workspace_root()),
         "look-judge" => lookcheck::judge_file(&args().nth(2).unwrap_or_default()),
         "emu-today-look" => cross().and_then(|()| emu::today_look(&workspace_root())),
         "emu-crash" => cross().and_then(|()| emu::boot_loader_crash(&workspace_root())),
@@ -910,8 +1175,11 @@ fn run_step(step: &str) -> Result {
         "emu-handover" => cross().and_then(|()| emu::boot_loader_handover(&workspace_root())),
         "emu-nightlight" => cross().and_then(|()| emu::boot_loader_nightlight(&workspace_root())),
         "emu-cfdetect" => cross().and_then(|()| emu::boot_loader_cfdetect(&workspace_root())),
+        "emu-wifiprobe" => cross().and_then(|()| emu::boot_loader_wifiprobe(&workspace_root())),
+        "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
+        "emu-os" => cross().and_then(|()| emu::boot_loader_os(&workspace_root())),
         "emu-tone" => cross().and_then(|()| emu::boot_loader_tone(&workspace_root())),
         "emu-audio-s1" => cross().and_then(|()| emu::boot_loader_audio_s1(&workspace_root())),
         "emu-audio-sleep" => cross().and_then(|()| emu::boot_loader_audio_sleep(&workspace_root())),
@@ -978,12 +1246,17 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_clocks", emu::boot_loader_clocks),
                 ("boot_loader_noise", emu::boot_loader_noise),
                 ("boot_loader_today", emu::boot_loader_today),
+                ("apps", emu::apps),
+                ("game", emu::game),
                 ("boot_loader_crash", emu::boot_loader_crash),
                 ("boot_loader_handover", emu::boot_loader_handover),
                 ("boot_loader_nightlight", emu::boot_loader_nightlight),
                 ("boot_loader_cfdetect", emu::boot_loader_cfdetect),
+                ("boot_loader_wifiprobe", emu::boot_loader_wifiprobe),
+                ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),
+                ("boot_loader_os", emu::boot_loader_os),
                 ("boot_loader_refresh", emu::boot_loader_refresh),
                 ("boot_usb_link", emu::boot_usb_link),
                 ("boot_loader_usb", emu::boot_loader_usb),
@@ -1017,14 +1290,37 @@ fn run_step(step: &str) -> Result {
                     .ok_or_else(|| format!("RETROPANE_EMU_FROM: no check named {name}"))?,
                 None => 0,
             };
-            for (_, check) in &checks[start..] {
-                check(&workspace_root())?;
+            // `RETROPANE_EMU_ONLY=<check>` runs that one check alone (a
+            // targeted check for what changed, not the hour-long suite).
+            if let Ok(name) = std::env::var("RETROPANE_EMU_ONLY") {
+                let (_, check) = checks
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .ok_or_else(|| format!("RETROPANE_EMU_ONLY: no check named {name}"))?;
+                return check(&workspace_root());
+            }
+            // Every check timed (R194: where the suite's hour goes,
+            // measured before anything runs in parallel), kept in
+            // target/emulator/suite-times.txt, slowest first, as it goes.
+            let mut times: Vec<(&str, f64)> = Vec::new();
+            let suite_t0 = std::time::Instant::now();
+            for (name, check) in &checks[start..] {
+                let t0 = std::time::Instant::now();
+                let r = check(&workspace_root());
+                times.push((name, t0.elapsed().as_secs_f64()));
+                emu_suite_times(&workspace_root(), &times, suite_t0.elapsed().as_secs_f64());
+                r?;
             }
             // The benchmark image's on-target checks (pixel paths, memory,
             // crypto, SD) and no regression past the baseline.
             emu::bench(&workspace_root(), false)
         }),
         "qemu" => emu::build_wsl(&workspace_root()),
+        "qemu-pinned" => emu::build_wsl_pinned(&workspace_root()),
+        "forecast-convert" => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            forecast_convert::run(&rest)
+        }
         "coverage" => cargo(&[
             "llvm-cov",
             "--workspace",
@@ -1324,6 +1620,7 @@ fn lint() -> Result {
             violations.extend(policy::check_crash_path(path, &text));
             violations.extend(policy::check_unchecked_2d(path, &text));
             violations.extend(policy::check_mbxclk_writes(path, &text));
+            violations.extend(policy::check_program_glass(path, &text));
             violations.extend(policy::check_climbing_paths(path, &text));
             // Device-run claims point at committed reports (item 2).
             violations.extend(policy::check_run_reports(path, &text));
@@ -1336,6 +1633,10 @@ fn lint() -> Result {
             }
         }
     }
+    // The checklist's rows and the code's tags agree (R9).
+    let list = std::fs::read_to_string(workspace_root().join(policy::INHERITED_LIST))
+        .map_err(|e| format!("{}: {e}", policy::INHERITED_LIST))?;
+    violations.extend(policy::check_inherited_rows(&list, &inherited));
     let mut items: Vec<(&str, usize)> = Vec::new();
     for t in &inherited {
         match items.iter_mut().find(|(i, _)| *i == t.item) {
@@ -1427,6 +1728,311 @@ fn measure_options() -> Result<profile::Options> {
     Ok(o)
 }
 
+/// Images holding a C program: built only by their own commands, with the
+/// C toolchain ([`cc`]), never by `cross` (a checkout without the toolchain
+/// builds everything else).
+const C_IMAGES: &[&str] = &["rp-port-hello", "rp-port-runner"];
+
+/// Builds the first C program's image: the C library, `ports/hello/c` and
+/// the Rust image that starts it.
+fn c_hello() -> Result {
+    let root = workspace_root();
+    let (tc, libc) = cc::ready(&root)?;
+    cc::program(&root, &tc, &libc, "rpcxx", &root.join("ports/libc"))?;
+    cc::program(&root, &tc, &libc, "hello", &root.join("ports/hello/c"))?;
+    let mut env = Command::new("");
+    env.env("RP_C_LIBS", &libc.lib_dir);
+    cargo_with(
+        &mut env,
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-port-hello",
+            "--features",
+            "c",
+        ],
+    )
+}
+
+/// The libraries linked into every module (ADR-0039 rule 6: what has no
+/// state and is hot lives in each module, not behind a call into the
+/// runner): the compiler's arithmetic helpers (software floating point,
+/// the integer divides), the memory routines (`rp-hal-mem`: the tuned
+/// ones every image uses) and `core`, which those two call. They are the
+/// very libraries a RetroPane image links, as cargo built them for the
+/// X51v: found from cargo's own report of what it built, not by a guess
+/// at a file name.
+fn arithmetic() -> Result<Vec<PathBuf>> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-hal-mem",
+            // The float routines of apps-and-packs.md's layer 2 in place
+            // of compiler_builtins' (R282): the modules only.
+            "--features",
+            "float",
+            "--message-format=json",
+        ])
+        .env("RP_BUILD_ID", build_id())
+        .env(local_input::VAR, local_inputs(&workspace_root()))
+        .current_dir(workspace_root())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("failed to run cargo: {e}"))?;
+    if !out.status.success() {
+        return Err("`cargo build -p rp-hal-mem` for the X51v failed".into());
+    }
+    module_libraries(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The libraries of [`arithmetic`] in cargo's `--message-format=json`
+/// report: the `.rlib` of `rp-hal-mem`, `compiler_builtins` and `core`.
+fn module_libraries(report: &str) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for want in ["rp_hal_mem", "compiler_builtins", "core"] {
+        let lib = report
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == want)
+            .find_map(|m| {
+                m["filenames"].as_array().and_then(|f| {
+                    f.iter()
+                        .filter_map(|n| n.as_str())
+                        .find(|n| n.ends_with(".rlib"))
+                        .map(PathBuf::from)
+                })
+            })
+            .ok_or_else(|| format!("cargo's report names no library for `{want}`"))?;
+        found.push(lib);
+    }
+    Ok(found)
+}
+
+/// The module runner's image, built with the C library and the table of
+/// what the modules import (both in `libs`): the linked image.
+fn build_runner(libs: &Path) -> Result<PathBuf> {
+    let mut env = Command::new("");
+    env.env("RP_C_LIBS", libs);
+    cargo_with(
+        &mut env,
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-port-runner",
+            "--features",
+            "c",
+        ],
+    )?;
+    Ok(arm_release(&workspace_root()).join("rp-port-runner"))
+}
+
+/// The runner as Game Mode's game under the OS (os-build.md O4c-6): the
+/// HAL's `user` build, linked as a user image; kept beside the bare one
+/// (`rp-port-runner-os`), since the two builds share the binary's name.
+fn build_runner_os(libs: &Path) -> Result<PathBuf> {
+    let mut env = Command::new("");
+    env.env("RP_C_LIBS", libs);
+    cargo_with(
+        &mut env,
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET_SPEC,
+            "-Zbuild-std=core,compiler_builtins",
+            "-Zjson-target-spec",
+            "-p",
+            "rp-port-runner",
+            "--features",
+            "c,os",
+        ],
+    )?;
+    let release = arm_release(&workspace_root());
+    let os = release.join(xash::OS_RUNNER_ELF);
+    std::fs::copy(release.join("rp-port-runner"), &os)
+        .map_err(|e| format!("{}: {e}", os.display()))?;
+    Ok(os)
+}
+
+/// `cargo xtask xash-os`: Half-Life under the OS (os-build.md O4c-6): the
+/// modules linked for Game Mode's pool against the runner's user build,
+/// and the runner packaged as the PE the shell starts.
+fn xash_os() -> Result<xash::Set> {
+    let root = workspace_root();
+    // The kit's engine build, the one played on the X51v.
+    let mut set = xash::modules_as(
+        &root,
+        &arithmetic()?,
+        &build_runner_os,
+        xashkit::LOW_MEMORY,
+        module::Pool::OS,
+    )?;
+    let elf = arm_release(&root).join(xash::OS_RUNNER_ELF);
+    let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+    let pe = xash::os_runner_pe(&bytes)?;
+    let dir = root.join("target").join("xash-modules-os");
+    let path = dir.join(xash::OS_RUNNER_PE);
+    std::fs::write(&path, &pe).map_err(|e| format!("{}: {e}", path.display()))?;
+    set.lines.push(format!(
+        "{}: {} KiB, the runner as Game Mode's game",
+        xash::OS_RUNNER_PE,
+        pe.len().div_ceil(1024)
+    ));
+    for line in &set.lines {
+        eprintln!("    {line}");
+    }
+    eprintln!("    written to {}", dir.display());
+    // The OS card's folder (O4c-8), when the owner's files are on this PC:
+    // `os-build` puts it on the card beside the runner.
+    if let Ok(game) = hl_files() {
+        let card = xashkit::os_card(&root, &set.files, &game, "")?;
+        let out = root.join("target").join(xash::OS_CARD);
+        let _ = std::fs::remove_dir_all(&out);
+        for (name, bytes) in &card {
+            let at = out.join(name);
+            if let Some(d) = at.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+        }
+        eprintln!(
+            "    the OS card's {} ({} files): {}",
+            xashkit::FOLDER,
+            card.len(),
+            out.display()
+        );
+    } else {
+        eprintln!(
+            "    no OS card folder: set {} for the game's prepared files",
+            emu::XASH_GAME_ENV
+        );
+    }
+    Ok(set)
+}
+
+/// `cargo xtask xash-modules`: the Half-Life port's three modules and the
+/// runner they are linked against (ADR-0039), with what the build found.
+fn xash_modules() -> Result<xash::Set> {
+    let root = workspace_root();
+    let set = xash::modules(&root, &arithmetic()?, &build_runner)?;
+    for line in &set.lines {
+        eprintln!("    {line}");
+    }
+    let names: Vec<&str> = set.files.iter().map(|f| f.0.as_str()).collect();
+    eprintln!(
+        "    written to {}: {}",
+        root.join("target").join("xash-modules").display(),
+        names.join(", ")
+    );
+    Ok(set)
+}
+
+/// `cargo xtask emu-xash`: the modules and the runner built, then booted
+/// in the emulator with the modules on the card.
+fn emu_xash() -> Result {
+    let root = workspace_root();
+    let set = xash_modules()?;
+    if let Some(game) = std::env::var_os(emu::XASH_GAME_ENV).filter(|g| !g.is_empty()) {
+        let output = emu::boot_xash_game(&root, &set.files, Path::new(&game))?;
+        eprint!("{output}");
+        return Ok(());
+    }
+    let found = emu::boot_xash(&root, &set.files)?;
+    let mut report = String::new();
+    for line in set.lines.iter().chain(&found) {
+        report.push_str(line);
+        report.push('\n');
+    }
+    for line in &found {
+        eprintln!("    {line}");
+    }
+    let file = root.join("target").join("xash-modules").join("report.txt");
+    std::fs::write(&file, report).map_err(|e| format!("{}: {e}", file.display()))?;
+    eprintln!("    emu-xash OK; written to {}", file.display());
+    Ok(())
+}
+
+/// The folder that holds the owner's `valve` (`RETROPANE_HL_FILES`, else
+/// the PC's copy in `local/hl`): the kit's background is made from it,
+/// and the emulator's card.
+fn hl_files() -> Result<PathBuf> {
+    emu::hl_folder().ok_or_else(|| {
+        format!(
+            "set {} to the folder that holds the game's `valve`, or copy it to {} (read only; nothing of it goes into the repository)",
+            emu::XASH_GAME_ENV,
+            emu::XASH_GAME_COPY
+        )
+    })
+}
+
+/// `cargo xtask xash-kit`: the Half-Life port's test run for the X51v
+/// laid out in target/xash-kit (xtask/src/xashkit.rs): the modules and
+/// the runner built as the low-memory experiment, whatever the
+/// environment says, the runner's image and the card's `rp-xash` folder.
+fn xash_kit() -> Result<xashkit::Kit> {
+    let root = workspace_root();
+    let game = hl_files()?;
+    let set = xash::modules_as(
+        &root,
+        &arithmetic()?,
+        &build_runner,
+        xashkit::LOW_MEMORY,
+        module::Pool::BARE,
+    )?;
+    for line in &set.lines {
+        eprintln!("    {line}");
+    }
+    xashkit::lay_out(
+        &root,
+        &arm_release(&root).join("rp-port-runner"),
+        &set.files,
+        &game,
+    )
+}
+
+/// `cargo xtask emu-xash-kit [--cf]`: the kit built, then its own bytes
+/// run under the loader in the emulator from start to their own end.
+fn emu_xash_kit(cf: bool) -> Result {
+    let root = workspace_root();
+    let game = hl_files()?;
+    // The loader (and every other image) first: the kit's build of the
+    // runner is the last thing to touch the runner's image.
+    cross()?;
+    let kit = xash_kit()?;
+    let found = emu::boot_xash_kit(&root, &kit, &game, cf)?;
+    let mut report = String::new();
+    for line in &found {
+        eprintln!("    {line}");
+        report.push_str(line);
+        report.push('\n');
+    }
+    let file = kit.dir.join(if cf {
+        "emu-report-cf.txt"
+    } else {
+        "emu-report.txt"
+    });
+    std::fs::write(&file, report).map_err(|e| format!("{}: {e}", file.display()))?;
+    eprintln!("    emu-xash-kit OK; written to {}", file.display());
+    Ok(())
+}
+
 fn cross() -> Result {
     let crates = workspace_crates()?;
     build_images(&crates, None)?;
@@ -1435,6 +2041,7 @@ fn cross() -> Result {
         .iter()
         .filter(|c| matches!(c.place, Placement::Os(_)) && c.lib_root.is_none())
         .map(|c| c.name.as_str())
+        .filter(|n| !C_IMAGES.contains(n))
         .collect();
     let release = crate::arm_release(&workspace_root());
     size::check(&release, &images)?;
@@ -1501,10 +2108,14 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
         "-Zjson-target-spec",
     ];
     user.extend(&dir_args);
+    // One build each: a build's features are unified, and a process's
+    // runtime (`runtime`) and an app program's (`app`) each bring a panic
+    // handler.
     for name in userimg::IMAGES {
-        user.extend(["-p", name]);
+        let mut one = user.clone();
+        one.extend(["-p", name]);
+        cargo_with(&mut env(None), &one)?;
     }
-    cargo_with(&mut env(None), &user)?;
     userimg::package_all(&release)?;
     let mut args = vec![
         "build".to_string(),
@@ -1521,6 +2132,7 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
         // Built on their own above: a build's features are unified, and a
         // program's runtime (its panic handler) mustn't reach the kernel.
         .filter(|c| !userimg::IMAGES.contains(&c.name.as_str()))
+        .filter(|c| !C_IMAGES.contains(&c.name.as_str()))
     {
         args.push("-p".into());
         args.push(c.name.clone());
@@ -1598,6 +2210,114 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
 mod tests {
     use std::path::Path;
 
+    /// Class guard for the relay's PowerShell (2026-11-14: `"ICAL $n: ..."`
+    /// stopped the whole relay script from parsing, so the device run had
+    /// no internet): in PowerShell `$name:` inside a string is a drive or
+    /// scope reference; only the scopes are meant. Every `$word:` in the
+    /// xtask sources' PowerShell must be `$script:`, `$env:`, `$global:` or
+    /// `$using:` (a variable before a colon is written `${name}`).
+    #[test]
+    fn powershell_strings_have_no_variable_before_a_colon() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let scopes = ["script", "env", "global", "using", "local", "private"];
+        let mut found = Vec::new();
+        let mut dirs = vec![src];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if !path.extension().is_some_and(|e| e == "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    // Comments explain the rule; scripts are in strings.
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let b = line.as_bytes();
+                    for k in 0..b.len() {
+                        if b[k] != b'$' {
+                            continue;
+                        }
+                        let w: Vec<u8> = b[k + 1..]
+                            .iter()
+                            .copied()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                            .collect();
+                        let after = k + 1 + w.len();
+                        if !w.is_empty()
+                            && b.get(after) == Some(&b':')
+                            && b.get(after + 1) != Some(&b':')
+                            && !scopes.contains(
+                                &std::str::from_utf8(&w)
+                                    .unwrap()
+                                    .to_ascii_lowercase()
+                                    .as_str(),
+                            )
+                        {
+                            found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "a variable before a colon in PowerShell: {found:#?}"
+        );
+    }
+
+    /// Class guard for the light look's keep mark (`rp_app::kit::keep`:
+    /// an alpha whose low nibble is 0xD): no colour written in the shell,
+    /// the apps or the renderer has it by accident, or the light look
+    /// would leave it unmapped. The CRC constant and the mark itself are
+    /// allowed by name.
+    #[test]
+    fn no_colour_carries_the_keep_mark_by_accident() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let allowed = ["0xEDB8_8320", "0x0D00_0000"];
+        let mut found = Vec::new();
+        let mut dirs = vec![
+            root.join("apps"),
+            root.join("shell/core/src"),
+            root.join("drivers/draw/src"),
+        ];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let b = text.as_bytes();
+                    for k in 0..b.len().saturating_sub(11) {
+                        let w = &b[k..k + 11];
+                        let before = &b[k.saturating_sub(10)..k];
+                        if w[0] == b'0'
+                            && w[1] == b'x'
+                            && w[3].eq_ignore_ascii_case(&b'd')
+                            && w[6] == b'_'
+                            && w[2..].iter().all(|c| c.is_ascii_hexdigit() || *c == b'_')
+                            && !allowed.iter().any(|a| a.as_bytes() == w)
+                            && !before.windows(5).any(|x| x == b"keep(")
+                        {
+                            found.push(format!(
+                                "{}: {}",
+                                path.display(),
+                                String::from_utf8_lossy(w)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "colours with the keep mark: {found:?}");
+    }
+
     /// Class guard for stale images: no xtask source names the X51v's build
     /// folder under `target` itself; every path comes from `arm_release`.
     #[test]
@@ -1637,6 +2357,48 @@ mod tests {
             found.is_empty(),
             "image paths outside arm_release: {found:?}"
         );
+    }
+
+    #[test]
+    fn the_modules_arithmetic_is_found_in_cargo_s_report() {
+        let line = |name: &str, files: &str| {
+            format!(
+                "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"{name}\"}},\"filenames\":[{files}]}}\n"
+            )
+        };
+        let mut report =
+            String::from("warning: not a message\n{\"reason\":\"build-script-executed\"}\n");
+        report += &line(
+            "core",
+            "\"/t/deps/libcore-1a.rlib\",\"/t/deps/libcore-1a.rmeta\"",
+        );
+        report += &line(
+            "compiler_builtins",
+            "\"/t/deps/libcompiler_builtins-2b.rmeta\",\"/t/deps/libcompiler_builtins-2b.rlib\"",
+        );
+        report += &line("rp_hal_api", "\"/t/deps/librp_hal_api-9.rlib\"");
+        report += &line("rp_hal_mem", "\"/t/deps/librp_hal_mem-3c.rlib\"");
+        report += "{\"reason\":\"build-finished\",\"success\":true}\n";
+        // The memory routines first, then the arithmetic, then what both
+        // call: the order the linker reads them in.
+        assert_eq!(
+            super::module_libraries(&report),
+            Ok(vec![
+                super::PathBuf::from("/t/deps/librp_hal_mem-3c.rlib"),
+                super::PathBuf::from("/t/deps/libcompiler_builtins-2b.rlib"),
+                super::PathBuf::from("/t/deps/libcore-1a.rlib"),
+            ])
+        );
+        // One of them missing from the report is an error, not a link
+        // that silently imports the arithmetic from somewhere else.
+        let without: String = report
+            .lines()
+            .filter(|l| !l.contains("compiler_builtins"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let err = super::module_libraries(&without).expect_err("missing");
+        assert!(err.contains("compiler_builtins"));
+        assert!(super::module_libraries("").is_err());
     }
 
     #[test]

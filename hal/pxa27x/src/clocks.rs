@@ -42,6 +42,11 @@ pub mod clkcfg {
     pub const B: u32 = 1 << 3;
 }
 
+/// `MDREFR` APD: the SDRAM's automatic power-down (its clock enable
+/// dropped whenever no access is pending, raised again on the next one).
+/// Windows Mobile leaves it on (`0x201EE030` from 208 MHz, clocks.md 5);
+/// a power feature, not a timing.
+pub const MDREFR_APD: u32 = 1 << 20;
 /// `MDREFR` refresh interval field.
 pub const MDREFR_DRI: u32 = 0xFFF;
 /// `MDREFR` SDCLK1 and SDCLK2 divide-by-2 (the SDRAM clocks; SDCLK0, the
@@ -449,7 +454,14 @@ pub const fn khz_from_cycles(cycles: u32, ticks: u32) -> u32 {
     (cycles as u64 * 3_250 / ticks as u64) as u32
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+// The registers themselves: the kernel's and the bare images' alone. A
+// Game Mode game (the `user` build) is never granted the clock manager,
+// the memory controller or the power manager (`rp_hal_user::grants`), so
+// none of this is built for it: a call is a compile error in the game,
+// never a refused window at run time (the runner's SDRAM power-down,
+// 2026-12-04, panicked so). The kernel does a game's clock work for it
+// (`SYS` game clock; the SDRAM's power-down off for all of Game Mode).
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
     use super::{CCCR, CCSR, MDCNFG, MDREFR, Plan, Point, Raw, clkcfg, plan};
     use crate::devmap::va;
@@ -459,6 +471,28 @@ mod target {
         // registers, mapped as device memory by both maps; reads have no
         // side effects.
         unsafe { (va(phys) as *const u32).read_volatile() }
+    }
+
+    /// The SDRAM's automatic power-down on or off (`MDREFR` APD alone,
+    /// every other bit as it is: the dividers, the refresh interval and
+    /// the timings untouched); whether it was on (ADR-0040 step 7g6: a
+    /// test run's `-rpnoapd`, put back at its end).
+    pub fn sdram_auto_power_down(on: bool) -> bool {
+        let now = rd(MDREFR);
+        let v = if on {
+            now | super::MDREFR_APD
+        } else {
+            now & !super::MDREFR_APD
+        };
+        if v != now {
+            // SAFETY: the memory controller's refresh register, device
+            // memory in both maps; only APD changes, which the PXA27x
+            // allows while the SDRAM is in use (it gates the clock enable
+            // between accesses, nothing of the timing or refresh).
+            unsafe { (va(MDREFR) as *mut u32).write_volatile(v) };
+            let _ = rd(MDREFR);
+        }
+        now & super::MDREFR_APD != 0
     }
 
     /// The power manager's configuration registers (no FIFOs, nothing
@@ -722,7 +756,7 @@ mod target {
     }
 }
 
-#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::*;
 
 #[cfg(test)]
@@ -841,6 +875,38 @@ mod tests {
             }
             .legal_past_rating()
         ); // bus 312
+    }
+
+    #[test]
+    fn route_c_682_keeps_the_memory_within_its_rating() {
+        // Route C's lowest step (the owner 2026-11-18, "Yes, try the clock";
+        // c2-cpu-overclock-test1.md section 10): L 15 x 2N 7, the core
+        // 682.5 MHz with the run clock, bus and memory 195 MHz and the SDRAM
+        // halved to 97.5, under its rated 104.
+        let p = pt(15, 7, true);
+        assert!(!p.legal() && p.legal_past_rating());
+        assert_eq!(
+            (p.core_khz(), p.bus_khz(), p.mem_khz(), p.sdclk_khz()),
+            (682_500, 195_000, 195_000, 97_500)
+        );
+        assert!(p.sdclk_khz() <= SDCLK_MAX_KHZ && p.sdram_div2());
+        // From 624: a relock with L 15, the dividers kept, the refresh
+        // interval the rule's for 195 MHz (never late at the slower clock
+        // during the change either: the smaller interval first).
+        let now = raw(POINTS[6].1, WM_MDREFR);
+        let pl = plan_past_rating(now, p).unwrap();
+        assert!(pl.relock);
+        assert_eq!(pl.cccr & 0xFFF, 15 | 7 << 7);
+        let rows = sdram_rows(WM_MDCNFG);
+        assert_eq!(pl.first & MDREFR_DRI, dri(195_000, rows));
+        assert_eq!(
+            pl.pre & MDREFR_DRI,
+            dri(195_000, rows).min(WM_MDREFR & MDREFR_DRI)
+        );
+        assert_eq!(pl.first & !MDREFR_DRI, WM_MDREFR & !MDREFR_DRI);
+        assert_eq!(pl.settle, None);
+        // Route B's 663 (L 17: the SDRAM past its rating) stays refused.
+        assert!(!pt(17, 6, true).legal_past_rating());
     }
 
     #[test]

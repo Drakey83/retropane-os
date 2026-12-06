@@ -66,12 +66,14 @@ fn every_pic() -> Icons {
     icons
 }
 
-fn shell(dev: bool) -> Shell {
+pub(crate) fn shell(dev: bool) -> Shell {
     let mut s = Shell::new(
         Fonts {
             ui: &FONT,
             label: &FONT,
             big: &FONT,
+            num: &FONT,
+            title: &FONT,
         },
         every_pic(),
         dev,
@@ -89,13 +91,25 @@ fn shell(dev: bool) -> Shell {
     s
 }
 
-fn tap(s: &mut Shell, r: Rect) -> Action {
+/// The right softkey: on Weather its Menu, then the menu's Settings row
+/// (R469: the band's menu, Settings after its actions, as every app's);
+/// elsewhere the softkey alone.
+pub(crate) fn soft_right(s: &mut Shell) -> Action {
+    let a = tap(s, SOFT_RIGHT);
+    if s.screen() == Screen::Weather && s.weather_menu {
+        let n = s.weather_actions().1;
+        return tap(s, rp_app::menu::Menu::row(n, n));
+    }
+    a
+}
+
+pub(crate) fn tap(s: &mut Shell, r: Rect) -> Action {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     s.input(Input::PenDown { x, y });
     s.input(Input::PenUp { x, y })
 }
 
-fn drawn(s: &mut Shell) -> Frame {
+pub(crate) fn drawn(s: &mut Shell) -> Frame {
     let mut f = Frame::new();
     s.frame(&mut f);
     f
@@ -149,8 +163,10 @@ fn a_tap_outside_the_menu_closes_it_and_does_nothing_else() {
 fn placeholders_say_not_yet_and_the_notice_goes() {
     let mut s = shell(false);
     s.tick(1000);
-    tap(&mut s, quick_rect(0));
-    assert_eq!(s.notice(), Some("Not yet: Notes"));
+    // The first quick button starts a note (batch 1 of the core apps);
+    // the second has no program yet.
+    tap(&mut s, quick_rect(1));
+    assert_eq!(s.notice(), Some(not_yet(QUICK[1])));
     drawn(&mut s);
     assert_eq!(s.tick(1000 + NOTICE_MS - 1), Action::Nothing);
     assert_eq!(s.tick(1000 + NOTICE_MS), Action::Redraw);
@@ -190,7 +206,7 @@ fn menu_entries_close_the_menu_and_today_says_nothing() {
     assert!(!s.menu_open());
     assert_eq!(s.notice(), None);
     tap(&mut s, START);
-    tap(&mut s, Shell::menu_entry(9)); // Settings
+    tap(&mut s, Shell::menu_entry(11)); // Settings
     assert_eq!(s.notice(), Some("Not yet: Settings"));
 }
 
@@ -204,6 +220,36 @@ fn the_d_pad_reaches_every_target() {
     // quick row under its middle, across it, down to the softkeys.
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Hero));
+    // The five days under it, along them both ways (the owner on the X51v
+    // 2026-12-03: they did nothing), then down to the calendar panel.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
+    for (k, want) in [(Key::Left, 1), (Key::Left, 0), (Key::Left, 0)] {
+        s.input(Input::Key(k));
+        assert_eq!(s.focus(), Some(Target::Day(want)));
+    }
+    for want in 1..=4 {
+        s.input(Input::Key(Key::Right));
+        assert_eq!(s.focus(), Some(Target::Day(want)));
+    }
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus(), Some(Target::Hero));
+    s.input(Input::Key(Key::Down));
+    // The calendar panel, its tasks line on the right and back; down from
+    // either to the quick row.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Agenda));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::TasksLine));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::TasksLine));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.focus(), Some(Target::Agenda));
+    s.input(Input::Key(Key::Right));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Agenda));
     s.input(Input::Key(Key::Down));
     assert_eq!(s.focus(), Some(Target::Quick(2)));
     s.input(Input::Key(Key::Left));
@@ -222,7 +268,10 @@ fn the_d_pad_reaches_every_target() {
     assert_eq!(s.focus(), Some(Target::SoftLeft));
     s.input(Input::Key(Key::Up));
     assert!(matches!(s.focus(), Some(Target::Quick(_))));
-    // Enter acts on the focus.
+    // Enter acts on the focus (a quick button with no program yet: the
+    // first one starts a note).
+    s.input(Input::Key(Key::Right));
+    assert!(matches!(s.focus(), Some(Target::Quick(1..))));
     s.input(Input::Key(Key::Enter));
     assert!(s.notice().is_some());
 }
@@ -277,14 +326,17 @@ fn text_formats() {
         day: 13,
         month: 10,
     };
-    assert_eq!(date_line(&mut b, t), b"TUE 13 OCTOBER");
+    assert_eq!(date_line(&mut b, t, false), b"TUE 13 OCTOBER");
+    // The region's order (R383 follow-on): month first in the US.
+    assert_eq!(date_line(&mut b, t, true), b"TUE OCTOBER 13");
     let t = Time {
         weekday: 6,
         day: 1,
         month: 1,
         ..t
     };
-    assert_eq!(date_line(&mut b, t), b"SUN 1 JANUARY");
+    assert_eq!(date_line(&mut b, t, false), b"SUN 1 JANUARY");
+    assert_eq!(date_line(&mut b, t, true), b"SUN JANUARY 1");
     // Out-of-range values are clamped, never a panic.
     let bad = Time {
         hour: 99,
@@ -293,7 +345,8 @@ fn text_formats() {
         day: 0,
         month: 0,
     };
-    assert_eq!(date_line(&mut b, bad), b"SUN 1 JANUARY");
+    assert_eq!(date_line(&mut b, bad, false), b"SUN 1 JANUARY");
+    assert_eq!(date_line(&mut b, bad, true), b"SUN JANUARY 1");
 }
 
 #[test]
@@ -492,6 +545,8 @@ fn incremental_frames_match_full_redraws() {
         );
         full.set_pics(store());
         let mut g = Frame::new();
+        // The screen's own window under it, as `frame` gives it (R201).
+        g.set_floor(s.floor());
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));
@@ -757,6 +812,36 @@ fn the_hero_opens_weather_and_home_comes_back() {
     assert_eq!(s.screen(), Screen::Today);
 }
 
+/// Today's five days are buttons, by stylus and D-pad (the owner on the
+/// X51v 2026-12-03: "pressing fri, sat, sun, mon, tue buttons, does
+/// nothing"): each opens Weather on its 10 Day page.
+#[test]
+fn each_of_today_s_days_opens_the_ten_days() {
+    for i in 0..5 {
+        let mut s = weather(0);
+        s.input(Input::Key(Key::Home));
+        assert_eq!(s.screen(), Screen::Today);
+        let r = s.rect_of(Target::Day(i));
+        tap(&mut s, r);
+        assert_eq!(
+            (s.screen(), s.weather_page().0),
+            (Screen::Weather, 2),
+            "day {i}"
+        );
+    }
+    let mut s = weather(0);
+    s.input(Input::Key(Key::Home));
+    s.input(Input::Key(Key::Enter));
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Day(2)));
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        (s.screen(), s.weather_page().0, s.focus()),
+        (Screen::Weather, 2, Some(Target::Tab(2)))
+    );
+}
+
 #[test]
 fn every_page_fits_a_frame_even_with_the_menu_open_and_while_moving() {
     for page in 0..3 {
@@ -1007,7 +1092,7 @@ fn back_goes_up_a_screen_by_header_softkey_or_home() {
     assert!(s.wants(Ask::Forecast));
     // Menu, then Add a place, then back up one at a time.
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     tap_item(&mut s, Item::AddPlace);
     assert_eq!(s.screen(), Screen::AddPlace);
@@ -1020,7 +1105,7 @@ fn back_goes_up_a_screen_by_header_softkey_or_home() {
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather);
     // Home from anywhere.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     s.input(Input::Key(Key::Home));
     assert_eq!(s.screen(), Screen::Today);
 }
@@ -1050,7 +1135,7 @@ fn row_of(s: &Shell, it: Item) -> Target {
 #[test]
 fn settings_rows_change_what_every_screen_shows_and_are_kept() {
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     drawn(&mut s);
     // Units: the next region and its units, every number redrawn, kept.
     tap_item(&mut s, Item::Units);
@@ -1077,7 +1162,7 @@ fn settings_rows_change_what_every_screen_shows_and_are_kept() {
         s.net_answer(false, b"");
     }
     let q = q.expect("a save");
-    assert_eq!(q.line(), b"RPNET SAVE 825\n");
+    assert_eq!(q.line(), b"RPNET SAVE 827\n");
     let back = rp_weather::store::decode(
         &q.body.expect("the record"),
         rp_weather::settings::Secret::NONE,
@@ -1118,7 +1203,7 @@ fn type_keys(s: &mut Shell, text: &[u8]) {
 fn the_tempest_key_is_typed_masked_kept_and_never_drawn_in_full() {
     let key = b"0a1B2c3d-4e5f-6789-abcd-ef0123456789";
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::Station);
     tap_item(&mut s, Item::StationKind(0));
     assert_eq!(s.screen(), Screen::KeyEntry);
@@ -1133,7 +1218,7 @@ fn the_tempest_key_is_typed_masked_kept_and_never_drawn_in_full() {
     );
     assert!(shown.iter().any(|t| t.ends_with(b"6789")));
     // Done keeps it, connects the station and zeroes the typed copy.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherFrom);
     assert_eq!(s.wset.tempest_key.expose(), key);
     assert_eq!(s.wset.station, rp_weather::settings::Station::Tempest);
@@ -1161,7 +1246,7 @@ fn every_new_screen_fits_a_frame_and_the_d_pad_reaches_its_targets() {
         Screen::KeyEntry,
     ] {
         let mut s = weather(0);
-        tap(&mut s, SOFT_RIGHT);
+        soft_right(&mut s);
         s.open(screen);
         assert_eq!(s.screen(), screen);
         let f = drawn(&mut s);
@@ -1213,7 +1298,7 @@ fn the_dock_flow_loads_fetches_searches_adds_and_refreshes() {
     s.tick(s.now + 5 * 60_000);
     assert_eq!(s.read_at().as_bytes(), b"11:55 PM");
     // Add a place: typed, searched once typing pauses, a match tapped.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::AddPlace);
     type_keys(&mut s, b"Perryv");
     assert!(!s.wants(Ask::Find), "not while typing");
@@ -1261,6 +1346,403 @@ fn the_dock_flow_loads_fetches_searches_adds_and_refreshes() {
         );
     }
     assert_eq!((s.n_found, s.find_status), (0, "Nothing found"));
+}
+
+/// The recorded answer's slot: `current.time` 1793465100, interval 900 s.
+const SLOT: i64 = 1_793_465_100;
+
+/// Every question asked until none is left, each answered `ok` with
+/// `body` for the forecast and nothing for the rest.
+fn asks_until_quiet(s: &mut Shell, ok: bool, body: &[u8]) -> std::vec::Vec<Ask> {
+    let mut asked = std::vec::Vec::new();
+    while let Some(q) = s.next_ask() {
+        asked.push(q.ask);
+        s.net_answer(ok, if q.ask == Ask::Forecast { body } else { b"" });
+    }
+    asked
+}
+
+/// A shell whose clock is the PC's, `utc` Unix seconds now.
+fn clocked(utc: i64) -> Shell {
+    let mut s = weather(0);
+    s.set_clock_utc(utc - i64::from(s.now / 1000));
+    s
+}
+
+/// The kept file a forecast answer leaves: its header, then the body.
+fn kept_after_answer(s: &mut Shell) -> std::vec::Vec<u8> {
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    let h = s.take_forecast_to_keep().expect("a header to keep");
+    assert!(s.take_forecast_to_keep().is_none(), "handed over once");
+    let mut f = h.to_vec();
+    f.extend_from_slice(SEATTLE_JSON);
+    f
+}
+
+#[test]
+fn a_kept_forecast_shows_at_start_and_is_not_asked_while_fresh() {
+    // Answered two minutes into its slot: kept, good until the slot ends.
+    let mut s = clocked(SLOT + 120);
+    let file = kept_after_answer(&mut s);
+    let h = rp_weather::fcard::read(&file).unwrap();
+    assert_eq!((h.at, h.good_until), (SLOT + 120, SLOT + 900));
+    assert_eq!(h.provider, rp_weather::settings::Provider::OpenMeteo);
+    // The next start, ten minutes later, with no dock yet: the kept
+    // forecast is shown, the time it came with it, before any answer.
+    let mut t = clocked(SLOT + 720);
+    assert_ne!(t.wx.source, "Open-Meteo", "a stand-in before");
+    let got = t.forecast_from_card(&file).expect("used");
+    assert_eq!(got, h);
+    assert_eq!((t.wx.now.temp, t.wx.source), (61, "Open-Meteo"));
+    assert_eq!(t.wx, s.wx, "the same forecast as the network's");
+    let read_at = t.read_at();
+    assert_ne!(read_at.as_bytes(), b"sample");
+    assert_ne!(read_at.as_bytes(), b"updating");
+    // Inside the owner's refresh (3 hours): the relay's LOAD asks only the
+    // alerts, never the forecast, and the log says why.
+    let asked = asks_until_quiet(&mut t, false, b"");
+    assert!(!asked.contains(&Ask::Forecast), "{asked:?}");
+    assert!(asked.contains(&Ask::Alerts), "{asked:?}");
+    let mut log = std::vec::Vec::new();
+    t.take_log(|l| log.extend_from_slice(l));
+    assert!(
+        log.windows(48)
+            .any(|w| w == b"forecast: the kept one is fresh, not asked (10 m"),
+        "{}",
+        String::from_utf8_lossy(&log)
+    );
+    // The refresh comes when its window ends, counted from when it came,
+    // not from this start.
+    let now = t.now;
+    t.tick(now + (180 - 10) * 60_000 - 1000);
+    assert!(!t.wants(Ask::Forecast), "a second early");
+    t.tick(now + (180 - 10) * 60_000 + 1000);
+    assert!(t.wants(Ask::Forecast), "on time");
+}
+
+#[test]
+fn a_kept_forecast_past_its_window_or_elsewhere_is_asked_for() {
+    let mut s = clocked(SLOT + 120);
+    let file = kept_after_answer(&mut s);
+    // Four hours later: shown (better than a stand-in), and asked.
+    let mut t = clocked(SLOT + 120 + 4 * 3600);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert_eq!(t.wx.source, "Open-Meteo");
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // No PC clock: shown, its age unknown, so asked.
+    let mut t = weather(0);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // A clock behind the file (a card from another device): asked.
+    let mut t = clocked(SLOT);
+    assert!(t.forecast_from_card(&file).is_ok());
+    assert!(asks_until_quiet(&mut t, false, b"").contains(&Ask::Forecast));
+    // Another place's: not used at all, the stand-in stays.
+    let mut t = clocked(SLOT + 720);
+    t.wset.places[0].lat += 1;
+    let before = t.wx;
+    assert_eq!(
+        t.forecast_from_card(&file),
+        Err("another place's or provider's")
+    );
+    assert_eq!(t.wx, before);
+    // Damaged anywhere: not used, nothing shown from it.
+    let mut t = clocked(SLOT + 720);
+    for i in [0, 5, 20, 40, file.len() / 2, file.len() - 1] {
+        let mut d = file.clone();
+        d[i] ^= 1;
+        assert!(t.forecast_from_card(&d).is_err(), "byte {i}");
+    }
+    assert_eq!(t.wx, before);
+}
+
+#[test]
+fn the_timer_waits_for_the_providers_good_until() {
+    // "Every 15 min" with an answer whose slot holds 15 min from now:
+    // the timer waits for whichever is later.
+    let mut s = clocked(SLOT);
+    s.wset.refresh = 0;
+    assert_eq!(s.wset.refresh_minutes(), 15);
+    let _ = kept_after_answer(&mut s);
+    let now = s.now;
+    s.tick(now + 15 * 60_000 - 1000);
+    assert!(!s.wants(Ask::Forecast));
+    s.tick(now + 15 * 60_000 + 1000);
+    assert!(s.wants(Ask::Forecast));
+    // Answered late in its slot (14 min in), good until is a minute away:
+    // the owner's 15 minutes rule.
+    let mut s = clocked(SLOT + 14 * 60);
+    s.wset.refresh = 0;
+    let _ = kept_after_answer(&mut s);
+    let now = s.now;
+    s.tick(now + 60_000 + 1000);
+    assert!(!s.wants(Ask::Forecast), "not at good-until alone");
+    s.tick(now + 15 * 60_000 + 1000);
+    assert!(s.wants(Ask::Forecast));
+    // No clock: no header to keep, and the owner's timer as before.
+    let mut s = weather(0);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    assert!(s.take_forecast_to_keep().is_none());
+}
+
+#[test]
+fn a_translated_forecast_is_asked_changed_since_and_same_keeps_it() {
+    // P7 point 3: MET Norway's answer as the dock translates it, with its
+    // Last-Modified; the next ask sends it back, and SAME keeps the
+    // forecast shown, good until the provider's new Expires.
+    let body = br#"{"source":"MET Norway","current":{"time":1793465100,"interval":1560,"modified":1793464000,"temperature_2m":6.1}}"#;
+    let mut s = clocked(SLOT);
+    s.wset.provider = rp_weather::settings::Provider::MetNo;
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.ask, Ask::Forecast);
+    assert!(q.line().starts_with(b"RPNET METNO "));
+    assert!(!q.line().ends_with(b" 1793464000\n"), "nothing kept yet");
+    s.net_answer(true, body);
+    assert_eq!(s.wx.source, "MET Norway");
+    let _ = asks_until_quiet(&mut s, false, b"");
+    s.want(Ask::Forecast);
+    let q = s.next_ask().unwrap();
+    assert!(
+        q.line().ends_with(b" 1793464000\n"),
+        "{}",
+        String::from_utf8_lossy(q.line())
+    );
+    let before = s.wx;
+    s.net_answer(true, b"SAME 1793468000");
+    assert_eq!(s.wx, before);
+    assert_eq!(s.good_until, Some(s.now.wrapping_add(2_900_000)));
+    assert_eq!(s.came_at, Some(s.now));
+    let mut log = std::vec::Vec::new();
+    s.take_log(|l| log.extend_from_slice(l));
+    assert!(log.windows(9).any(|w| w == b"net: SAME"));
+    // Open-Meteo's own answers carry no validator: nothing is sent back.
+    let mut s = clocked(SLOT);
+    let _ = kept_after_answer(&mut s);
+    let _ = asks_until_quiet(&mut s, false, b"");
+    s.want(Ask::Forecast);
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.line(), b"RPNET OPENMETEO 47.606 -122.332\n");
+}
+
+#[test]
+fn a_slot_claimed_far_ahead_is_believed_three_hours_at_most() {
+    // A body whose slot ends a day ahead (a wrong clock or a hostile
+    // relay): good until is held to three hours.
+    let body = br#"{"current":{"time":1793465100,"interval":86400,"temperature_2m":6.1}}"#;
+    let mut s = clocked(SLOT);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, body);
+    let h = rp_weather::fcard::read(&s.take_forecast_to_keep().unwrap()).unwrap();
+    assert_eq!(h.good_until, SLOT + 3 * 3600);
+}
+
+#[test]
+fn an_old_forecast_says_when_it_came_on_the_hero() {
+    // Look sheet item 9 (the owner's pick, 2026-12-01): no line while the
+    // forecast is fresh; past the refresh setting (3 hours), "UPDATED"
+    // and the time it came, on Today and on the Now page's card.
+    let mut s = shell(true);
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Load));
+    s.net_answer(false, b"");
+    assert_eq!(s.next_ask().map(|q| q.ask), Some(Ask::Forecast));
+    s.net_answer(true, SEATTLE_JSON);
+    let updated = |s: &mut Shell| {
+        texts(&drawn(s))
+            .into_iter()
+            .find(|t| t.starts_with(b"UPDATED "))
+    };
+    assert_eq!(updated(&mut s), None, "fresh: no line");
+    // The clock moves with the ticks: it came at t0.
+    let t0 = s.time;
+    let came = s.region.time(t0.hour, t0.minute, true);
+    let later = |m: u32| {
+        let m = (u32::from(t0.hour) * 60 + u32::from(t0.minute) + m) % (24 * 60);
+        Time {
+            hour: (m / 60) as u8,
+            minute: (m % 60) as u8,
+            ..t0
+        }
+    };
+    let now = s.now;
+    s.tick(now + 3 * 3600 * 1000 - 60_000);
+    s.set_time(later(179));
+    assert_eq!(updated(&mut s), None, "a minute short of 3 hours");
+    s.tick(now + 3 * 3600 * 1000 + 1000);
+    s.set_time(later(180));
+    let line = updated(&mut s).expect("old: the line");
+    assert_eq!(
+        &line[8..],
+        came.as_bytes(),
+        "{}",
+        String::from_utf8_lossy(&line)
+    );
+    // A stand-in (nothing fetched) has no age to say.
+    let mut t = shell(true);
+    t.tick(t.now + 4 * 3600 * 1000);
+    t.set_time(Time {
+        minute: 3,
+        ..t.time
+    });
+    assert_eq!(updated(&mut t), None);
+}
+
+#[test]
+fn autos_sheet_picks_the_sun_or_set_times_and_the_segments_set_the_look() {
+    use rp_weather::settings::Appearance;
+    // Look sheet item 8, B (the owner's pick, 2026-12-01).
+    let mut s = weather(0);
+    soft_right(&mut s);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    assert_eq!(s.wset.appearance, Appearance::Auto);
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    assert!(!has(&words(&mut s), b"At set times"), "closed at first");
+    // Auto, on already: its sheet opens.
+    tap_t(&mut s, Target::Look(0));
+    assert!(has(&words(&mut s), b"By the sun") && has(&words(&mut s), b"At set times"));
+    // At set times: chosen, the sheet closes, the setting is saved.
+    tap_t(&mut s, Target::LookSheet(1));
+    assert!(s.wset.set_times);
+    assert!(s.wants(Ask::Save));
+    assert!(
+        !has(&words(&mut s), b"At set times"),
+        "closed after a choice"
+    );
+    // The one day/night clock follows the set times (7:00 AM to 7:00 PM).
+    let at = |s: &mut Shell, h: u8, m: u8| {
+        s.set_time(Time {
+            hour: h,
+            minute: m,
+            ..s.time
+        });
+        s.night()
+    };
+    assert!(at(&mut s, 6, 59));
+    assert!(!at(&mut s, 7, 0));
+    assert!(!at(&mut s, 18, 59));
+    assert!(at(&mut s, 19, 0));
+    // By the sun again: the place's sunrise and sunset rule.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(0));
+    assert!(!s.wset.set_times);
+    let (rise, set) = s.wx.sun;
+    assert!(!at(&mut s, (rise / 60) as u8, (rise % 60) as u8));
+    assert!(at(&mut s, (set / 60) as u8, (set % 60) as u8));
+    // A tap outside the open sheet only closes it: the row under it is
+    // not tapped (the living sky stays as it was).
+    tap_t(&mut s, Target::Look(0));
+    let sky = s.wset.living_sky;
+    let under = s.rect_of(Target::LookSheet(1));
+    tap(&mut s, Rect::new(20, under.y + 4, 40, 10));
+    assert_eq!(s.wset.living_sky, sky);
+    assert!(!has(&words(&mut s), b"At set times"));
+    // Light and Dark set at once (no cycling through), and Auto from them
+    // sets Auto without opening the sheet.
+    tap_t(&mut s, Target::Look(2));
+    assert_eq!(s.wset.appearance, Appearance::Dark);
+    tap_t(&mut s, Target::Look(1));
+    assert_eq!(s.wset.appearance, Appearance::Light);
+    tap_t(&mut s, Target::Look(0));
+    assert_eq!(s.wset.appearance, Appearance::Auto);
+    assert!(!has(&words(&mut s), b"At set times"));
+    // Leaving the screen closes the sheet.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::Back);
+    soft_right(&mut s);
+    assert!(!has(&words(&mut s), b"At set times"));
+}
+
+#[test]
+fn autos_set_times_change_in_the_picker_and_a_draft_is_kept_only_by_done() {
+    // R447, the owner's pick of look sheet item 11, A.
+    let mut s = weather(0);
+    soft_right(&mut s);
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    let night = |s: &mut Shell, h: u8, m: u8| {
+        s.set_time(Time {
+            hour: h,
+            minute: m,
+            ..s.time
+        });
+        s.night()
+    };
+    // The sheet shows both set times as keys; Dark's opens the picker on
+    // its time, nothing chosen yet.
+    tap_t(&mut s, Target::Look(0));
+    let w = words(&mut s);
+    assert!(has(&w, b"7:00 AM") && has(&w, b"7:00 PM"));
+    tap_t(&mut s, Target::LookSheet(3));
+    assert!(!s.wset.set_times);
+    assert!(has(&words(&mut s), b"Dark from"));
+    // 10 (key 9), :15, AM then PM: the draft follows, nothing saved.
+    let saves = s.wants(Ask::Save);
+    for k in [9, 13, 16] {
+        tap_t(&mut s, Target::TimePick(k));
+    }
+    assert!(has(&words(&mut s), b"10:15 AM"));
+    tap_t(&mut s, Target::TimePick(17));
+    assert!(has(&words(&mut s), b"10:15 PM"));
+    assert_eq!(s.wset.dark_from, 19 * 60);
+    assert_eq!(s.wants(Ask::Save), saves);
+    // Done: kept, Auto at set times, saved, the picker closed.
+    tap_t(&mut s, Target::TimePick(weather_settings::PICK_DONE));
+    assert_eq!(s.wset.dark_from, 22 * 60 + 15);
+    assert!(s.wset.set_times && s.wants(Ask::Save));
+    assert!(!has(&words(&mut s), b"Dark from"));
+    // The one day/night clock follows it.
+    assert!(!night(&mut s, 22, 14));
+    assert!(night(&mut s, 22, 15));
+    assert!(!night(&mut s, 7, 0));
+    // And the record keeps it.
+    let back = rp_weather::store::decode(
+        &rp_weather::store::encode(&s.wset),
+        rp_weather::settings::Secret::NONE,
+    );
+    assert_eq!((back.light_from, back.dark_from), (7 * 60, 22 * 60 + 15));
+    // 12 on the 12-hour keys is the half's first hour: 12 AM is midnight.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(11));
+    tap_t(&mut s, Target::TimePick(16));
+    assert!(has(&words(&mut s), b"12:00 AM"));
+    // A tap outside drops the draft and does nothing else.
+    let sky = s.wset.living_sky;
+    let row = s.rect_of(Target::Look(0));
+    tap(&mut s, Rect::new(20, row.y + 4, 40, 10));
+    assert_eq!(s.wset.light_from, 7 * 60);
+    assert_eq!(s.wset.living_sky, sky);
+    assert!(!has(&words(&mut s), b"Light from"));
+    // Back drops it too, and the screen stays.
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(0));
+    s.go_back();
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    assert_eq!(s.wset.light_from, 7 * 60);
+    // On a 24-hour clock the same keys read 12-23 in the day's second
+    // half: key 5 there is 17:00.
+    s.wset.clock12 = false;
+    s.apply_settings();
+    tap_t(&mut s, Target::Look(0));
+    tap_t(&mut s, Target::LookSheet(2));
+    tap_t(&mut s, Target::TimePick(17));
+    tap_t(&mut s, Target::TimePick(5));
+    tap_t(&mut s, Target::TimePick(12));
+    let w = words(&mut s);
+    assert!(has(&w, b"17:00") && has(&w, b"12-23"));
+    tap_t(&mut s, Target::TimePick(weather_settings::PICK_DONE));
+    assert_eq!(s.wset.light_from, 17 * 60);
 }
 
 #[test]
@@ -1482,14 +1964,21 @@ fn reveal_opens_from_the_card_and_cascade_grows_down_with_nothing_inside_moving(
     s.tick(1_000);
     drawn(&mut s);
     tap(&mut s, HERO);
-    let (first, shift) = s.reveal().expect("revealing");
+    let first = s.reveal().expect("revealing");
     assert_eq!(first, HERO, "it starts as the card");
-    assert_eq!(HERO.y + shift, 80, "the big panel read where the card was");
+    assert_eq!(
+        HERO.y + s.lift(),
+        weather_app::PANEL_Y,
+        "the big panel starts where the card was"
+    );
     assert_eq!(s.ease(0), 1024, "nothing inside counts up");
     let mut last = first;
+    let mut lift = s.lift();
     for k in 1..=20 {
         s.tick(1_000 + 25 * k);
-        if let Some((r, _)) = s.reveal() {
+        if let Some(r) = s.reveal() {
+            assert!(s.lift() <= lift, "it glides only down, at {k}");
+            lift = s.lift();
             assert!(r.w >= last.w && r.h >= last.h, "it only grows, at {k}");
             assert!(r.y >= TITLE.h, "never over the title bar, at {k}");
             last = r;
@@ -1498,6 +1987,7 @@ fn reveal_opens_from_the_card_and_cascade_grows_down_with_nothing_inside_moving(
     }
     s.tick(1_000 + weather_app::ANIM_MS);
     assert_eq!(s.reveal(), None, "open");
+    assert_eq!(s.lift(), 0, "in place as the window is whole");
 
     // Its pages then cascade: the page's window grows down from its top.
     s.set_tab(1);
@@ -1670,28 +2160,66 @@ fn on_the_planes_entrances_move_the_window_and_draw_nothing() {
     let mut s = shell(true);
     s.use_planes(true);
     drawn(&mut s);
-    // Reveal from the Today card: the app drawn whole once (aside), then
-    // only the window grows.
+    // Reveal from the Today card (R470): screen 0 draws only inside the
+    // window (Today kept round it), the page on its layer from the first
+    // frame, clipped to the window and gliding down with the band.
     tap(&mut s, HERO);
-    let (r0, _) = s.reveal_plane().expect("revealing");
+    let r0 = s.reveal_window().expect("revealing");
+    assert_eq!(r0, HERO);
     let f = drawn(&mut s);
     assert!(
-        f.dirty().contains(&Rect::new(0, 0, W, H)),
-        "the app, whole: {:?}",
+        f.dirty()
+            .iter()
+            .all(|d| *d == TITLE || HERO.intersect(d) == *d),
+        "the title bar and the card's window alone: {:?}",
         f.dirty()
     );
-    assert!(s.page_layer().is_none(), "the page waits for the reveal");
-    // Restarted when the window first shows: from the card again.
-    s.tick(300);
-    s.restart_entrance(300);
-    assert_eq!(s.reveal_plane().unwrap().0, r0, "from the card");
-    s.tick(400);
-    assert!(!s.needs_frame(), "no redraw while it opens");
-    let (r1, _) = s.reveal_plane().unwrap();
+    let v = s.page_layer().expect("the page on its layer");
+    assert!({
+        let c = Rect::new(v.win.x + 8, v.win.y, v.win.w - 8, v.win.h);
+        HERO.intersect(&c) == c
+    });
+    assert_eq!(v.win.x % 8, 0);
+    assert_eq!(v.win.y, HERO.y, "the window's top cuts the page");
+    // Its picture row: the page lifted, cut by the window's top.
+    let lifted = weather_app::PAGE.y - s.lift();
+    assert_eq!(
+        i32::from(v.row),
+        i32::from(weather_app::LAYER_MARGIN) + i32::from(v.win.y - lifted)
+    );
+    s.tick(200);
+    drawn(&mut s);
+    s.tick(217);
+    let r1 = s.reveal_window().unwrap();
     assert!(r1.w > r0.w && r1.y < r0.y, "{r0:?} to {r1:?}");
+    let f = drawn(&mut s);
+    assert!(
+        f.dirty().iter().all(|d| r1.intersect(d) == *d),
+        "inside the window only: {:?}",
+        f.dirty()
+    );
+    let px: u32 = f
+        .dirty()
+        .iter()
+        .map(|d| u32::from(d.w) * u32::from(d.h))
+        .sum();
+    assert!(
+        px < u32::from(r1.w) * u32::from(r1.h) / 2,
+        "its new edge and the band: {px}"
+    );
     s.tick(10_000);
-    assert!(s.reveal_plane().is_none());
-    assert!(s.page_layer().is_some());
+    assert!(s.reveal_window().is_none());
+    assert_eq!(s.lift(), 0);
+    assert_eq!(s.page_layer().unwrap().win, weather_app::PAGE, "in place");
+    let f = drawn(&mut s);
+    assert!(
+        f.dirty()
+            .iter()
+            .any(|d| d.intersect(&weather_app::HEAD) == weather_app::HEAD),
+        "the band, in place"
+    );
+    s.tick(10_100);
+    assert!(!s.animating() && !s.needs_frame(), "nothing left to draw");
     // Cascade between pages: the window grows down from the tabs' foot.
     drawn(&mut s);
     tap(&mut s, weather_app::tab_rect(2));
@@ -1736,24 +2264,7 @@ fn a_long_swipe_moves_the_tab_line_one_tab_at_most() {
         })
         .expect("the tab line");
     let next = weather_app::tab_rect(2);
-    assert_eq!(line.x, next.x + 1, "{line:?}: on 10 Day, not past it");
-}
-
-#[test]
-fn the_weather_preview_is_the_app_as_reveal_leaves_it_and_changes_nothing() {
-    // Composed ahead on the device: it must be exactly the app's frame at
-    // rest on Now (as the 2D path draws it), from the Today screen, and
-    // leave the Today screen as it was.
-    let mut s = shell(true);
-    drawn(&mut s);
-    let mut f = Frame::new();
-    s.weather_preview(&mut f);
-    assert_eq!(s.screen(), Screen::Today);
-    assert!(!s.needs_frame(), "nothing marked to draw");
-    let preview = texts(&f);
-    let mut w = weather(0);
-    w.dirty(Rect::new(0, 0, W, H));
-    assert_eq!(preview, texts(&drawn(&mut w)), "the app's own frame");
+    assert_eq!(line.x, next.x + 12, "{line:?}: on 10 Day, not past it");
 }
 
 #[test]
@@ -1778,12 +2289,14 @@ fn a_connected_station_becomes_the_place_shown_and_home() {
     assert_eq!(s.wset.home, s.wset.current);
     assert_eq!(s.wx.place.as_str(), "Liberty Hill Station");
     assert!(s.wants(Ask::Forecast) && s.wants(Ask::Save));
-    // The Station button, then its screen: every instrument card drawn,
-    // within one frame.
+    // The band menu's Station row (R469: after Refresh and Places), then
+    // its screen: every instrument card drawn, within one frame.
     assert!(s.station.is_some());
     s.open_weather();
     s.settle();
-    tap(&mut s, weather_app::STATION_BTN);
+    tap(&mut s, rp_app::menu::MORE);
+    assert_eq!(s.weather_actions().1, 3, "Station among the actions");
+    tap(&mut s, rp_app::menu::Menu::row(3, 2));
     assert_eq!(s.screen(), Screen::Station);
     let f = drawn(&mut s);
     assert!(!f.overflowed());
@@ -1791,11 +2304,11 @@ fn a_connected_station_becomes_the_place_shown_and_home() {
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather);
     // Seattle can go: Manage places, Remove, tap it.
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     s.open(Screen::WeatherSettings);
     tap_item(&mut s, Item::AllPlaces);
     assert_eq!(s.screen(), Screen::WeatherPlaces);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     tap_item(&mut s, Item::Place(0));
     assert_eq!(s.wset.n_places, 1);
     assert_eq!(s.wset.place().name.as_str(), "Liberty Hill Station");
@@ -1865,12 +2378,63 @@ fn an_alert_in_force_shows_in_the_header_and_opens_in_full() {
     tap(&mut s, chip);
     assert_eq!(s.screen(), Screen::Alert);
     let f = drawn(&mut s);
-    let meta = rp_weather::Line::new()
-        .push(b"MODERATE  UNTIL 2 NOVEMBER ")
-        .push(s.region.time(11, 0, true).as_bytes());
-    assert!(texts(&f).contains(&meta.as_bytes().to_vec()));
+    // In the region's order and clock: the US's, then a 24-hour day-first
+    // region's.
+    assert!(texts(&f).contains(&b"MODERATE  UNTIL NOVEMBER 2 11:00 AM".to_vec()));
+    s.set_region(rp_weather::Region::METRIC);
+    let f = drawn(&mut s);
+    assert!(texts(&f).contains(&b"MODERATE  UNTIL 2 NOVEMBER 11:00".to_vec()));
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather);
+}
+
+/// A long warning's words scroll by stylus and D-pad (R475, the owner
+/// 2026-12-03: every screen by D-pad and stylus; the alert's end was cut
+/// off at the card's foot).
+#[test]
+fn a_long_alert_scrolls_to_its_last_words() {
+    let mut s = weather(0);
+    let words = "Heavy snow and blowing snow are expected over the passes. ".repeat(25);
+    let json = format!(
+        r#"{{"type": "FeatureCollection", "features": [{{"properties": {{
+          "ends": "2026-11-02T11:00:00-07:00", "severity": "Severe",
+          "event": "Winter Storm Warning",
+          "headline": "Winter Storm Warning issued November 1 by NWS Seattle WA",
+          "description": "{words}THE LAST WORDS."}}}}]}}"#
+    );
+    s.set_alerts_from_nws(json.as_bytes());
+    let chip = s.alert_rect();
+    tap(&mut s, chip);
+    assert_eq!(s.screen(), Screen::Alert);
+    let last = |s: &mut Shell| {
+        let f = drawn(s);
+        texts(&f).iter().any(|t| t.ends_with(b"WORDS."))
+    };
+    assert!(!last(&mut s), "the end below the card at first");
+    // The D-pad scrolls it down to the end.
+    for _ in 0..20 {
+        s.input(Input::Key(Key::Down));
+    }
+    assert!(last(&mut s), "the D-pad reached the last words");
+    // The stylus drags it back to the top: the headline in sight again.
+    for _ in 0..6 {
+        s.input(Input::PenDown { x: 200, y: 140 });
+        for y in (150..=540).step_by(30) {
+            s.input(Input::PenMove { x: 200, y });
+        }
+        s.input(Input::PenUp { x: 200, y: 540 });
+        for t in 0..200 {
+            s.tick(10_000 + t * 16);
+        }
+    }
+    let f = drawn(&mut s);
+    assert!(
+        texts(&f)
+            .iter()
+            .any(|t| t.starts_with(b"Winter Storm Warning issued")),
+        "dragged back to the headline"
+    );
+    assert!(!last(&mut s));
 }
 
 /// A Tempest answer: the station's place and its reading now.
@@ -2057,6 +2621,37 @@ fn the_screens_draw_only_wanted_pictures_and_every_hour_s_card_is_wanted() {
 }
 
 #[test]
+fn classic_s_widget_sky_is_wanted_even_when_no_forecast_card_shows_it() {
+    // The owner's run, 2026-12-05: Overcast now, no card Overcast, and
+    // the Classic widget drew the Weather app's own icon.
+    let mut s = shell(true);
+    // Overcast now (WMO 3, full cover) and every card clear by day.
+    s.wx.now.sky = rp_weather::Sky {
+        wmo: 3,
+        night: false,
+        cover: 100,
+        wind: 0,
+    };
+    let now = s.wx.now.sky;
+    for d in &mut s.wx.days[1..6] {
+        d.sky = rp_weather::Sky {
+            wmo: 0,
+            night: false,
+            cover: 0,
+            wind: 0,
+        };
+    }
+    assert!(
+        s.wx.days[1..6]
+            .iter()
+            .all(|d| Icon::of(d.sky) != Icon::of(now)),
+        "no card shares the sky now"
+    );
+    let k = usize::from(Icon::of(s.sky_now()).id() - 1);
+    assert!(s.wanted().has(Size::Card, k), "the widget's picture");
+}
+
+#[test]
 fn the_default_pack_is_asked_by_offset_after_the_forecast_and_kept_by_the_device() {
     // Option C: an image with no card fills its copy of the default icon
     // pack from the PC a piece at a time; the shell only asks.
@@ -2124,7 +2719,7 @@ fn the_busiest_frame_leaves_a_quarter_of_the_frame_spare() {
         Screen::KeyEntry,
     ] {
         let mut s = weather(0);
-        tap(&mut s, SOFT_RIGHT);
+        soft_right(&mut s);
         s.open(screen);
         note(&drawn(&mut s), format!("{screen:?}"));
     }
@@ -2351,6 +2946,100 @@ fn the_real_radar_holds_its_newest_frame_until_all_thirteen_are_in() {
 }
 
 #[test]
+fn weathers_band_menu_is_every_apps_with_its_own_rows_and_closes_as_theirs() {
+    use rp_app::menu::{MORE, Menu};
+    // R469: Weather's band has the three dots where every app has them;
+    // their menu is the kit's sheet: Refresh, Places, then Settings and
+    // About (Station too once one answers).
+    let mut s = weather(0);
+    assert!(!s.weather_menu);
+    tap(&mut s, MORE);
+    assert!(s.weather_menu, "the dots open it");
+    assert_eq!(
+        s.page_layer(),
+        None,
+        "menus are drawn in 2D, the page off its layer"
+    );
+    let f = drawn(&mut s);
+    for w in [&b"Refresh"[..], b"Places", b"Settings", b"About"] {
+        assert!(
+            texts(&f).contains(&w.to_vec()),
+            "{:?}",
+            String::from_utf8_lossy(w)
+        );
+    }
+    assert_eq!(kit_clip(&f), None, "nothing cut");
+    // A tap off the sheet closes it and does nothing else (it lies over the
+    // page: a reading's chart must not open under it).
+    tap(&mut s, Rect::new(40, 500, 4, 4));
+    assert!(!s.weather_menu);
+    assert_eq!(s.screen(), Screen::Weather);
+    assert!(s.chart.is_none());
+    // The right softkey is Menu: the same sheet (Windows Mobile's job).
+    tap(&mut s, SOFT_RIGHT);
+    assert!(s.weather_menu, "Menu opens it");
+    let n = s.weather_actions().1;
+    assert_eq!(n, 2, "no station: Refresh and Places");
+    tap(&mut s, Menu::row(n, 1));
+    assert_eq!(s.screen(), Screen::WeatherPlaces, "Places");
+    s.go_back();
+    s.go_back();
+    assert_eq!(s.screen(), Screen::Weather);
+    tap(&mut s, MORE);
+    tap(&mut s, Menu::row(n, n + 1));
+    assert_eq!(s.screen(), Screen::WeatherAbout, "About");
+    let f = drawn(&mut s);
+    assert!(texts(&f).contains(&b"Weather icons by VClouds".to_vec()));
+    assert_eq!(kit_clip(&f), None, "About: nothing cut");
+    tap(&mut s, SOFT_LEFT);
+    assert_eq!(s.screen(), Screen::Weather, "Back from About");
+    // Refresh, its first row.
+    tap(&mut s, MORE);
+    tap(&mut s, Menu::row(n, 0));
+    assert!(!s.weather_menu && s.wants(Ask::Forecast), "Refresh");
+    // Another page or Home closes it.
+    tap(&mut s, MORE);
+    s.set_tab(1);
+    assert!(!s.weather_menu, "a page turn closes it");
+    tap(&mut s, MORE);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.weather_menu, "Home closes it");
+}
+
+/// The kit's clipped-text check on a shell frame (R469), as words.
+fn kit_clip(f: &Frame) -> Option<String> {
+    rp_app::kit::clipped_text(f).map(|(ink, within, t)| {
+        format!(
+            "{:?} at {ink:?} past {within:?}",
+            String::from_utf8_lossy(t)
+        )
+    })
+}
+
+#[test]
+fn the_place_arrow_opens_the_menu_whatever_the_name() {
+    // The owner's run, 2026-12-03: with "Perryville Loop Station" the arrow
+    // sat past the fixed 200 px button and did nothing. The tap area
+    // follows the drawn name and arrow, for any name, never under the dots.
+    for name in [
+        "Ely",
+        "Perryville Loop Station",
+        "Llanfairpwllgwyngyll Station West",
+    ] {
+        let mut s = weather(0);
+        s.wx.place = rp_weather::Name::new(name);
+        drawn(&mut s);
+        let mx = s.place_mark_x();
+        let arrow = Rect::new(mx, weather_app::PLACE_BTN.y + 4, 8, 20);
+        tap(&mut s, arrow);
+        assert!(s.place_menu, "{name}: the arrow at x {mx}");
+        let r = s.rect_of(Target::PlaceMenu);
+        assert!(r.right() <= rp_app::menu::MORE.x, "{name}: {r:?}");
+        assert!(r.right() >= mx + 8 + 16, "{name}: room past the arrow");
+    }
+}
+
+#[test]
 fn the_place_menu_closes_on_a_tap_outside_home_and_any_screen_or_page_change() {
     // Left open, the place menu kept the page off its layer and stayed
     // drawn behind Today and the app (the owner's run, 2026-10-31;
@@ -2534,10 +3223,15 @@ fn light_and_dark_change_every_screen_and_auto_follows_the_sun() {
     };
     let (day, night) = (t(rise + 60), t(set + 60));
     s.set_time(day);
-    assert!(s.light());
+    assert!(s.light() && !s.night());
     drawn(&mut s);
     s.set_time(night);
-    assert!(!s.light());
+    assert!(!s.light() && s.night());
+    // The day/night clock is the look's whatever the setting (L3): a
+    // fixed look doesn't move night.
+    s.wset.appearance = Appearance::Light;
+    assert!(s.light() && s.night());
+    s.wset.appearance = Appearance::Auto;
     assert!(drawn(&mut s).dirty().contains(&Rect::new(0, 0, W, H)));
 }
 
@@ -2663,7 +3357,7 @@ fn a_reading_opens_its_chart_the_marker_scrubs_and_the_sheet_closes() {
     // Up: the next reading round (temperature); the right softkey: 2 days.
     s.input(Input::Key(Key::Up));
     assert_eq!(s.chart.map(|c| c.reading), Some(chart::Reading::Temp));
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.chart.map(|c| c.span), Some(1));
     assert!(!drawn(&mut s).overflowed());
     // Close; then a tap above the sheet; then a pull down from its top.
@@ -2728,6 +3422,63 @@ fn the_sky_moves_only_with_a_real_forecast_at_its_own_pace() {
 }
 
 #[test]
+fn reveal_glides_the_page_down_as_the_window_grows() {
+    // R470, the owner on the X51v 2026-12-03: "can we get that card to
+    // slide down slowly during the animation to that new location?": one
+    // motion, from rest to rest, ending as the window does.
+    use weather_app::{HEAD, LIFT, PAGE};
+    let mut s = shell(false);
+    s.set_motion(weather_app::Motion::Reveal);
+    s.tick(1_000);
+    drawn(&mut s);
+    tap(&mut s, HERO);
+    let title = |s: &mut Shell| {
+        let f = drawn(s);
+        f.cmds()
+            .find_map(|c| match *c {
+                rp_draw::Cmd::Text { baseline, text, .. }
+                    if baseline > TITLE.h && f.text_of(text) == b"Weather" =>
+                {
+                    Some(i32::from(baseline))
+                }
+                _ => None,
+            })
+            .unwrap_or(-1)
+    };
+    assert_eq!(s.lift(), LIFT, "the big panel where the card was");
+    let mut last = LIFT;
+    let mut moved = 0;
+    for k in 1..=30u32 {
+        s.tick(1_000 + k * weather_app::ANIM_MS / 30);
+        let l = s.lift();
+        assert!(l <= last, "only down, at {k}");
+        if k == 1 {
+            assert!(LIFT - l <= 2, "from rest: {l}");
+        }
+        if s.reveal().is_some() && l < last {
+            moved += 1;
+        }
+        last = l;
+        let f = drawn(&mut s);
+        assert!(!f.overflowed());
+        // Nothing of the band over the title bar.
+        for (c, clip) in f.cmds_clipped() {
+            if let rp_draw::Cmd::HGradient { r, .. } = *c
+                && r.y < HEAD.y
+                && r.y + r.h > TITLE.h
+            {
+                assert!(clip.y >= TITLE.h, "at {k}: {r:?} in {clip:?}");
+            }
+        }
+    }
+    assert!(moved > 20, "it glides while the window grows: {moved}");
+    assert_eq!(s.lift(), 0);
+    assert!(!s.animating());
+    assert_eq!(title(&mut s), i32::from(HEAD.y) + 37, "in place");
+    assert_eq!(s.page_area(), PAGE);
+}
+
+#[test]
 fn reveal_starts_from_rest() {
     // The owner's 60 fps video (2026-11-01): the window's foot dropped
     // ~38 px in the first refresh. From rest now: a few px in the first
@@ -2737,11 +3488,11 @@ fn reveal_starts_from_rest() {
     s.tick(1000);
     drawn(&mut s);
     tap(&mut s, HERO);
-    let foot = |s: &Shell| s.reveal_window().map(|(r, _)| i32::from(r.y + r.h));
-    // It starts as Today's card, and reads the app in place throughout (a
-    // shift moved the app's wallpaper inside the window: the trace,
-    // 2026-11-01).
-    assert_eq!(s.reveal_window(), Some((HERO, 0)));
+    let foot = |s: &Shell| s.reveal_window().map(|r| i32::from(r.y + r.h));
+    // It starts as Today's card, its big panel where the card was (R470:
+    // gliding down as the window grows).
+    assert_eq!(s.reveal_window(), Some(HERO));
+    assert_eq!(HERO.y + s.lift(), weather_app::PANEL_Y);
     let start = foot(&s).expect("revealing");
     s.tick(1017);
     let one = foot(&s).expect("revealing");
@@ -2753,7 +3504,6 @@ fn reveal_starts_from_rest() {
     for k in 1..32 {
         s.tick(1000 + k * 17);
         let Some(f) = foot(&s) else { break };
-        assert_eq!(s.reveal_window().map(|(_, shift)| shift), Some(0));
         assert!(
             f - last <= mean * 2,
             "refresh {k}: {last} to {f}, mean {mean}"
@@ -2778,6 +3528,16 @@ fn the_sky_test_cycles_through_the_weathers_and_back() {
     };
     assert_eq!(pick(&mut s), Some("Sky test: rain"));
     assert!(s.sky_live() && weather_of_test(&s) == 63);
+    // The hero's big picture is asked for whatever sky it draws (R207:
+    // the test's was not, and the hero fell back to a card's), within
+    // the store's two big slots.
+    let big_wanted = |s: &Shell| {
+        let w = s.wanted();
+        let id = usize::from(rp_weather::Icon::of(s.sky_now()).id() - 1);
+        assert!(w.has(Size::Hero, id), "the hero's picture not asked for");
+        assert!(w.0[Size::Hero.at()].count_ones() <= 2);
+    };
+    big_wanted(&s);
     for want in [
         "Sky test: heavy rain",
         "Sky test: snow",
@@ -2786,6 +3546,7 @@ fn the_sky_test_cycles_through_the_weathers_and_back() {
     ] {
         assert_eq!(pick(&mut s), Some(want));
         assert!(!drawn(&mut s).overflowed());
+        big_wanted(&s);
     }
     assert_eq!(pick(&mut s), Some("Sky: the forecast's"));
     assert!(!s.sky_live());
@@ -2974,8 +3735,9 @@ fn todays_card_and_the_now_panel_are_one_card() {
     let mut s = shell(false);
     s.set_station_from_tempest(storm);
     s.dirty(Rect::new(0, 0, W, H));
-    // The same place on the screen, not only the same offsets (the window
-    // reads the app in place: nothing may move in the first refresh).
+    // The same offsets; Reveal reads the app so the panel is where the card
+    // is (R469: the band put the panel under it), so nothing moves in the
+    // first refresh.
     assert_eq!(HERO, Rect::new(16, 80, 448, 206));
     let today = card_texts(&drawn(&mut s), 80);
     assert!(
@@ -2985,7 +3747,7 @@ fn todays_card_and_the_now_panel_are_one_card() {
     let mut s2 = weather(0);
     s2.set_station_from_tempest(storm);
     s2.dirty(Rect::new(0, 0, W, H));
-    let panel = card_texts(&drawn(&mut s2), 80);
+    let panel = card_texts(&drawn(&mut s2), weather_app::PANEL_Y);
     for t in &today {
         assert!(
             panel.contains(t),
@@ -3047,51 +3809,143 @@ fn clouds_move_a_whole_pixel_at_an_even_pace() {
     );
 }
 
+/// L1's build check (R442, ui.md "Light and dark", decided 2026-11-30):
+/// every word every screen draws reads, in both looks, on what is really
+/// behind it. Rule 0: the proposal was a hand-kept role table, a light and
+/// a dark value per role, and a check refusing raw colours; the shell
+/// instead maps every colour of every frame through one function
+/// (`look_color`: neutrals mirrored, accents given computed twins), so no
+/// screen can be forgotten in one look by construction, and a hand table
+/// would only add a second place to drift. What the table's check was
+/// for, a word unreadable in one look, is checked here on the pixels: the
+/// frame drawn by the CPU renderer without its words, over the darkest
+/// and the lightest wallpaper pixel (black and white, so any wallpaper),
+/// and each word's ink box held to WCAG AA (4.5:1; 3:1 for large type,
+/// 24 px lines and up) on nine in ten of the pixels behind it (the rest
+/// are the edges of rims and rings its box grazes). It replaced the light
+/// look's own test (the owner's pick A, 2026-11-01, "nothing is super easy
+/// to see in light mode"), which held every word to the frosted glass
+/// alone: wrong for a word on a lit switch, blind to the dark look.
 #[test]
-fn the_light_look_reads_on_any_wallpaper() {
-    // The owner's pick A (2026-11-01, "nothing is super easy to see in
-    // light mode"): every text colour every screen draws in the light look
-    // has at least 4.5:1 contrast (WCAG AA) against the frosted glass, over
-    // the worst wallpaper pixel (black or white) behind it.
-    let glass = [
-        light_glass(GLASS_LEFT, LightStyle::Frosted),
-        light_glass(GLASS_RIGHT, LightStyle::Frosted),
-        // The glass panel's body, its top (the sheen) to its bottom.
-        panel::art(true).rows[0],
-        panel::art(true).rows[63],
-    ];
-    let behind: Vec<Argb> = glass
-        .iter()
-        .flat_map(|g| [over_rgb(*g, 0xFF00_0000), over_rgb(*g, 0xFFFF_FFFF)])
-        .collect();
+fn every_word_reads_in_both_looks() {
+    use rp_draw::Renderer;
+    use rp_gfx::layer::{Layer, PlaneFormat};
+    use rp_gfx::render::CpuRenderer;
+    use rp_weather::settings::Appearance;
+
+    let (w, h) = (u32::from(W), u32::from(H));
     let contrast = |a: Argb, b: Argb| {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     };
-    let check = |s: &mut Shell, what: &str| {
-        s.wset.appearance = rp_weather::settings::Appearance::Light;
-        s.dirty(Rect::new(0, 0, W, H));
-        let f = drawn(s);
-        for c in f.cmds() {
-            if let Cmd::Text {
-                color, font, text, ..
-            } = *c
-            {
+    let mut bad: Vec<String> = Vec::new();
+    let mut words = 0usize;
+    let mut check = |s: &mut Shell, what: &str| {
+        for look in [Appearance::Dark, Appearance::Light] {
+            s.wset.appearance = look;
+            let mut g = Frame::new();
+            g.set_floor(s.floor());
+            s.scene(&mut g);
+            s.look(&mut g);
+            // The same frame without its words: what lies behind each.
+            let mut bare = Frame::new();
+            bare.set_floor(s.floor());
+            for c in g.cmds() {
+                if !matches!(c, Cmd::Text { .. }) {
+                    bare.push(*c);
+                }
+            }
+            bare.damage(Rect::new(0, 0, W, H));
+            let mut px = vec![0; (w * h) as usize];
+            let mut plane = vec![0u8; (w * h * 4) as usize];
+            let mut r = CpuRenderer::new(
+                Layer::new(&mut px, w, h, w as usize).unwrap(),
+                &mut plane,
+                w as usize * 4,
+                PlaneFormat::Argb8888,
+            );
+            r.set_pics(store());
+            r.draw(&bare);
+            let plane = r.plane();
+            let all: Vec<(Cmd, Rect)> = g.cmds_clipped().map(|(c, cl)| (*c, cl)).collect();
+            let graph = s.graph();
+            for (i, &(ref c, clip)) in all.iter().enumerate() {
+                let Cmd::Text {
+                    x,
+                    baseline,
+                    font,
+                    color,
+                    text,
+                } = *c
+                else {
+                    continue;
+                };
                 // The sky's glyphs and the words' shadows aren't words.
                 if core::ptr::eq(font, &sky::SKY)
                     || core::ptr::eq(font, &sky::CLOUDS)
                     || color >> 24 < 0x80
                     || color == weather_app::SHADOW_LIGHT
+                    || color == weather_app::SHADOW_DARK
                 {
                     continue;
                 }
-                for b in &behind {
-                    let k = contrast(color, *b);
-                    assert!(
-                        k >= 4.5,
-                        "{what}: {:?} {color:08X} on {b:08X}: {k:.2}:1",
-                        String::from_utf8_lossy(f.text_of(text))
-                    );
+                let t = g.text_of(text);
+                let Some((l, rt, top, bot)) = font.ink(t) else {
+                    continue;
+                };
+                let (x0, y0) = (i32::from(x) + l, i32::from(baseline) + top);
+                let (x1, y1) = (i32::from(x) + rt, i32::from(baseline) + bot);
+                let x0 = x0.max(i32::from(clip.x)).max(0);
+                let y0 = y0.max(i32::from(clip.y)).max(0);
+                let x1 = x1.min(i32::from(clip.x + clip.w)).min(i32::from(W));
+                let y1 = y1.min(i32::from(clip.y + clip.h)).min(i32::from(H));
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let bx = Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16);
+                // A word a later panel or fill lies over (the Start menu
+                // over Today's quick row) isn't what the screen shows; a
+                // label Hourly's graph puts on its own line is the graph's
+                // design (the owner's), not a word on a background.
+                let hidden = all[i + 1..].iter().any(|(d, dc)| match *d {
+                    Cmd::Panel { r, .. } => !r.intersect(dc).intersect(&bx).is_empty(),
+                    Cmd::Fill { r, color } | Cmd::HGradient { r, left: color, .. } => {
+                        color >> 24 >= 0x80 && r.intersect(dc).intersect(&bx) == bx
+                    }
+                    _ => false,
+                });
+                let on_graph = all[..i].iter().any(|(d, _)| {
+                    matches!(*d, Cmd::Pic { pic, .. } if Some(pic) == graph)
+                        && !d.bounds(&g).intersect(&bx).is_empty()
+                });
+                if hidden || on_graph {
+                    continue;
+                }
+                let need = if font.line >= 24 { 3.0 } else { 4.5 };
+                let mut ks: Vec<(f64, Argb, Argb)> = Vec::new();
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        let i = (yy as usize * W as usize + xx as usize) * 4;
+                        let p = u32::from_le_bytes([
+                            plane[i],
+                            plane[i + 1],
+                            plane[i + 2],
+                            plane[i + 3],
+                        ]);
+                        for wall in [0xFF00_0000, 0xFFFF_FFFF] {
+                            let under = over_rgb(p, wall);
+                            ks.push((contrast(over_rgb(color, under), under), under, wall));
+                        }
+                    }
+                }
+                ks.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (k, kb, kw) = ks[ks.len() / 10];
+                words += 1;
+                if k < need {
+                    bad.push(format!(
+                        "{what} ({look:?}): {:?} {color:08X} at ({x}, {baseline}): {k:.2}:1, {need}:1 wanted (on {kb:08X}, wall {kw:08X})",
+                        String::from_utf8_lossy(t)
+                    ));
                 }
             }
         }
@@ -3103,10 +3957,12 @@ fn the_light_look_reads_on_any_wallpaper() {
     let mut s = shell(true);
     s.set_station_from_tempest(storm);
     check(&mut s, "Today");
+    tap(&mut s, START);
+    check(&mut s, "the Start menu");
     for page in 0..3 {
         let mut s = weather(page);
         s.set_station_from_tempest(storm);
-        check(&mut s, &format!("page {page}"));
+        check(&mut s, &format!("Weather page {page}"));
     }
     let mut s = weather(0);
     s.set_station_from_tempest(storm);
@@ -3123,6 +3979,13 @@ fn the_light_look_reads_on_any_wallpaper() {
         s.open(screen);
         check(&mut s, &format!("{screen:?}"));
     }
+    assert!(words > 200, "only {words} words checked");
+    assert!(
+        bad.is_empty(),
+        "{} of {words} words below WCAG AA:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
 }
 
 /// WCAG's relative luminance of an RGB colour.
@@ -3183,9 +4046,9 @@ fn the_pressed_weather_card_keeps_its_words_and_picture() {
     let mut after = false;
     for c in f.cmds() {
         match *c {
-            Cmd::Panel { r, art } if r == HERO => {
+            Cmd::Panel { r, art, .. } if r == HERO => {
                 assert!(
-                    core::ptr::eq(art, panel::pressed(s.light())),
+                    core::ptr::eq(art, panel::pressed(s.glass, s.light())),
                     "pressed glass"
                 );
                 glass += 1;
@@ -3216,9 +4079,9 @@ fn engine_commands_per_screen() {
         for c in f.cmds() {
             cmds += 1;
             match *c {
-                rp_draw::Cmd::Panel { r, art } => {
+                rp_draw::Cmd::Panel { r, art, cut } => {
                     panel += 1;
-                    rp_draw::panel_cmds(r, art, |p| {
+                    rp_draw::panel_cmds(r, art, cut, |p| {
                         ops += 1;
                         if let rp_draw::Cmd::Fill { color, .. } = p {
                             old += if color == rp_draw::CLEAR { 0 } else { 2 };
@@ -3349,6 +4212,8 @@ fn the_sky_drawn_where_it_changes_matches_it_drawn_whole() {
         );
         full.set_pics(store());
         let mut g = Frame::new();
+        // The screen's own window under it, as `frame` gives it (R201).
+        g.set_floor(s.floor());
         s.scene(&mut g);
         s.look(&mut g);
         g.damage(Rect::new(0, 0, W, H));
@@ -3866,7 +4731,7 @@ fn data_that_shows_little_or_nowhere_marks_only_that() {
     );
 
     let mut s = weather(0);
-    tap(&mut s, SOFT_RIGHT);
+    soft_right(&mut s);
     assert_eq!(s.screen(), Screen::WeatherSettings);
     s.frame(&mut f);
     let mut w = *s.forecast();
@@ -3876,4 +4741,2722 @@ fn data_that_shows_little_or_nowhere_marks_only_that() {
     assert!(s.needs_frame());
     s.frame(&mut f);
     assert!(f.dirty().is_empty(), "Settings: {:?}", f.dirty());
+}
+
+/// A reminder due comes up as the banner; Snooze takes it away and it
+/// comes back five minutes later; Dismiss then takes it away for good.
+#[test]
+fn a_snoozed_reminder_comes_back_five_minutes_later() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(14, 40));
+    {
+        let p = s.pim().unwrap();
+        p.load_start(None);
+        // Dentist at 15:00, reminded 15 minutes before.
+        let day = date::days_from(Date {
+            year: 2024,
+            month: 1,
+            day: 1,
+        });
+        let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+        let remind = 15u32.to_le_bytes();
+        p.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Dentist"),
+                (tag::START, &start),
+                (tag::REMIND, &remind),
+            ],
+        )
+        .unwrap();
+    }
+    s.pim_loaded();
+    assert!(!s.reminder_shown());
+    s.set_time(at(14, 45));
+    assert!(s.reminder_shown());
+    let snooze = crate::apps::preview::REMINDER_SNOOZE;
+    tap(&mut s, snooze);
+    assert!(!s.reminder_shown());
+    s.set_time(at(14, 49));
+    assert!(!s.reminder_shown());
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown(), "back after five minutes");
+    tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
+    s.set_time(at(14, 56));
+    assert!(!s.reminder_shown());
+}
+
+/// A program that draws one card and answers nothing (the window tests).
+struct Plain;
+
+impl rp_app::Program for Plain {
+    fn title(&self) -> &'static str {
+        "Plain"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: 0x8040_4040,
+        });
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+}
+
+/// A program that asks the system's settings to change on its left soft
+/// key (as Settings' Done on Wallpaper) and on its clock's step.
+struct Changer(Option<rp_app::system::Change>);
+
+impl rp_app::Program for Changer {
+    fn title(&self) -> &'static str {
+        "Changer"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Done", "Cancel")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: 0x8040_4040,
+        });
+    }
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        use rp_app::system::{Change, Motion};
+        match e {
+            rp_app::Event::Key(rp_app::Key::SoftLeft) => {
+                self.0 = Some(Change::Motion(Motion::Calm));
+                rp_app::Reply::Redraw
+            }
+            rp_app::Event::PenUp { .. } => rp_app::Reply::Animate,
+            rp_app::Event::Tick => {
+                self.0 = Some(Change::Motion(Motion::None));
+                rp_app::Reply::Redraw
+            }
+            _ => rp_app::Reply::Nothing,
+        }
+    }
+    fn change(&mut self) -> Option<rp_app::system::Change> {
+        self.0.take()
+    }
+}
+
+/// A program's answer reaches the image whichever way it came: the
+/// screen's soft keys handed it nothing back, so Settings' Done never
+/// changed the wallpaper (found by `cargo xtask emu-happy`, 2026-12-04),
+/// and a step of its clock turned any answer into a plain redraw.
+#[test]
+fn a_change_asked_on_a_soft_key_or_a_clock_step_reaches_the_caller() {
+    use rp_app::system::{Change, Motion};
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Changer(None))));
+    drawn(&mut s);
+    assert_eq!(
+        tap(&mut s, SOFT_LEFT),
+        Action::Changed(Change::Motion(Motion::Calm))
+    );
+    drawn(&mut s);
+    tap(&mut s, Rect::new(20, 100, 200, 40));
+    let mut got = Action::Nothing;
+    for t in [10_000, 10_050, 10_100, 10_200] {
+        let a = s.tick(t);
+        if a != Action::Nothing && a != Action::Redraw {
+            got = a;
+        }
+    }
+    assert_eq!(got, Action::Changed(Change::Motion(Motion::None)));
+}
+
+#[test]
+fn an_app_runs_in_its_own_opaque_window() {
+    use rp_weather::settings::Appearance;
+    // R201 (the owner, 2026-11-14): no wallpaper behind an app. The
+    // renderers' floor covers its whole area, opaque, in both looks; off
+    // an app the wallpaper is back.
+    for body in [WindowBody::Solid, WindowBody::Aero, WindowBody::Tinted] {
+        for look in [Appearance::Light, Appearance::Dark] {
+            let mut s = shell(true);
+            s.set_appearance(look);
+            s.set_window_body(body);
+            assert_eq!(s.floor(), None);
+            s.open_program(Box::leak(Box::new(Plain)));
+            let (r, left, right) = s.floor().expect("an app's window");
+            assert_eq!(r, Rect::new(0, 0, W, H));
+            assert_eq!((left >> 24, right >> 24), (0xFF, 0xFF), "{body:?} {look:?}");
+            if body == WindowBody::Solid {
+                assert_eq!(left, right);
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_apps_frames_carry_its_window() {
+    // The device run of emu-apps, 2026-11-14: Today composed ahead while
+    // an app was up came back on the app's window, not the wallpaper. The
+    // floor is the frame's: an app's frames carry it, Today's drawn ahead
+    // (and every other screen's) don't.
+    let mut s = shell(true);
+    s.keep_today_list(std::vec![0; LIST_WORDS].leak());
+    let today = drawn(&mut s);
+    assert_eq!(today.floor(), None);
+    s.open_program(Box::leak(Box::new(Plain)));
+    let app = drawn(&mut s);
+    assert!(app.floor().is_some());
+    let mut ahead = Frame::new();
+    ahead.set_floor(app.floor());
+    let _ = s.today_ahead(&mut ahead);
+    assert_eq!(ahead.floor(), None);
+}
+
+#[test]
+fn the_start_menu_and_banner_go_over_an_app() {
+    // The owner, 2026-11-14: "the full screen app is covering the start
+    // menu". Over an app the menu is drawn after the app's content.
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Plain)));
+    tap(&mut s, START_BOX);
+    assert!(s.menu_open);
+    let f = drawn(&mut s);
+    let cmds: std::vec::Vec<&Cmd> = f.cmds().collect();
+    let app = cmds
+        .iter()
+        .position(|c| {
+            matches!(
+                c,
+                Cmd::Fill {
+                    color: 0x8040_4040,
+                    ..
+                }
+            )
+        })
+        .expect("the app's card");
+    let menu = s.menu_rect();
+    let last_menu = cmds
+        .iter()
+        .rposition(|c| c.bounds(&f).intersect(&menu) == menu)
+        .expect("the menu's glass");
+    assert!(
+        last_menu > app,
+        "the menu ({last_menu}) under the app ({app})"
+    );
+}
+
+#[test]
+fn the_program_buttons_open_their_apps_from_anywhere() {
+    // The owner, 2026-11-14: "physical buttons that are supposed to bring
+    // up apps, home button works but the others dont".
+    let mut s = shell(true);
+    s.use_programs(true);
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
+    // From inside another app: it is closed first.
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert_eq!(s.input(Input::Key(Key::Contacts)), Action::OpenProgram(1));
+    assert_eq!(s.screen(), Screen::Today);
+    // Its own button with the app open is the app's: not opened again.
+    struct Cal(std::rc::Rc<core::cell::Cell<u32>>);
+    impl rp_app::Program for Cal {
+        fn title(&self) -> &'static str {
+            "Calendar"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("Back", "")
+        }
+        fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, e: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            if e == rp_app::Event::Key(rp_app::Key::App) {
+                self.0.set(self.0.get() + 1);
+            }
+            rp_app::Reply::Redraw
+        }
+    }
+    let presses = std::rc::Rc::new(core::cell::Cell::new(0));
+    s.open_program(Box::leak(Box::new(Cal(presses.clone()))));
+    assert_ne!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
+    assert_eq!((presses.get(), s.screen()), (1, Screen::Program));
+    assert_eq!(s.input(Input::Key(Key::Contacts)), Action::OpenProgram(1));
+    // The D-pad reaches Start from inside an app: up, where the app has
+    // nothing higher, lands on it; down gives the arrows back; the centre
+    // opens the menu.
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus, Some(Target::Start));
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus, None);
+    s.input(Input::Key(Key::Up));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.menu_open, "the Start menu from the D-pad, in an app");
+    s.input(Input::Key(Key::Home));
+    // Record: Notes on a new note.
+    assert_eq!(s.input(Input::Key(Key::Record)), Action::OpenProgram(3));
+    assert_eq!(s.take_intent(), rp_app::INTENT_NEW);
+    // Without programs they do nothing.
+    let mut s = shell(true);
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::Nothing);
+}
+
+/// A program that asks the picture store for a ring each time it draws
+/// for the first time (as Calendar's and Tasks' homes do).
+#[derive(Default)]
+struct Ringed {
+    ring: Option<rp_app::Pic>,
+    got: std::rc::Rc<core::cell::Cell<bool>>,
+}
+
+impl rp_app::Program for Ringed {
+    fn title(&self) -> &'static str {
+        "Ringed"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, cx: &rp_app::Ctx) {
+        if self.ring.is_none() {
+            self.ring = cx.pics.and_then(|p| p.alloc(4, 4));
+            self.got.set(self.ring.is_some());
+        }
+    }
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+}
+
+#[test]
+fn a_closed_app_gives_its_pictures_back() {
+    // emu-apps, 2026-11-14: the second Calendar found no slot for its
+    // ring: programs kept their pictures after closing. Open and close an
+    // app more times than the store has slots: each still gets its picture,
+    // and the shell's own pictures are untouched.
+    let mut s = shell(true);
+    let pics = store();
+    s.give_pics(pics);
+    let before = pics.used();
+    for round in 0..(pics.slots() + 4) {
+        let p: &'static mut Ringed = Box::leak(Box::default());
+        let got = p.got.clone();
+        s.open_program(p);
+        let _ = drawn(&mut s);
+        assert!(got.get(), "round {round}: no slot left");
+        s.input(Input::Key(Key::Home));
+        assert_eq!(pics.used(), before, "round {round}");
+    }
+}
+
+/// A task with a time is reminded of at its time, while it is not done,
+/// and its banner opens Tasks (the owner on the X51v, 2026-11-15: "you
+/// cant set a time for tasks?").
+#[test]
+fn a_task_with_a_time_brings_the_banner_at_its_time() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(14, 40));
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let (bank, done) = {
+        let p = s.pim().unwrap();
+        p.load_start(None);
+        let when = (date::start_of(day) + 15 * 60).to_le_bytes();
+        let bank = p
+            .put(
+                Kind::Task,
+                None,
+                &[(tag::TITLE, b"Call the bank"), (tag::REMIND_AT, &when)],
+            )
+            .unwrap();
+        // One done already, and one with no time: neither reminds.
+        let done = p
+            .put(
+                Kind::Task,
+                None,
+                &[
+                    (tag::TITLE, b"Done one"),
+                    (tag::REMIND_AT, &when),
+                    (tag::DONE, &when),
+                ],
+            )
+            .unwrap();
+        p.put(Kind::Task, None, &[(tag::TITLE, b"No time")])
+            .unwrap();
+        (bank, done)
+    };
+    s.pim_loaded();
+    s.set_time(at(14, 59));
+    assert!(!s.reminder_shown());
+    s.set_time(at(15, 0));
+    assert!(s.reminder_shown(), "at its time");
+    let _ = (bank, done);
+    // Open goes to Tasks (program 2), not Calendar.
+    s.input(Input::PenDown {
+        x: crate::apps::preview::REMINDER_OPEN.x + 5,
+        y: crate::apps::preview::REMINDER_OPEN.y + 5,
+    });
+    assert_eq!(
+        s.input(Input::PenUp {
+            x: crate::apps::preview::REMINDER_OPEN.x + 5,
+            y: crate::apps::preview::REMINDER_OPEN.y + 5,
+        }),
+        Action::OpenProgram(2)
+    );
+    s.set_time(at(15, 5));
+    assert!(!s.reminder_shown(), "the done one never reminded");
+}
+
+/// A program with a question for the network (the address typed, as
+/// Contacts asks).
+struct Asker(bool);
+
+impl rp_app::Program for Asker {
+    fn title(&self) -> &'static str {
+        "Asker"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        (!core::mem::replace(&mut self.0, true)).then(|| rp_app::NetAsk {
+            what: b"ADDR",
+            arg: rp_app::Text::of(b"410 Pi"),
+        })
+    }
+}
+
+#[test]
+fn every_question_is_one_whole_line() {
+    // The X51v, 2026-11-15: a program's question had no line end, so the
+    // relay read it run together with Weather's next one and refused both
+    // ("REFUSED 400 not an address"): no address, money rate or calendar
+    // was ever answered on the device. Every question sent, a program's
+    // and each of Weather's, is one line: a newline at its end and nowhere
+    // else.
+    let whole = |l: &[u8]| l.iter().position(|&c| c == 10) == Some(l.len() - 1);
+    let mut s = shell(true);
+    while let Some(q) = s.next_ask() {
+        assert!(whole(q.line()), "{:?}", core::str::from_utf8(q.line()));
+        s.net_answer(false, b"");
+    }
+    s.open_program(Box::leak(Box::new(Asker(false))));
+    let mut asked = false;
+    while let Some(q) = s.next_ask() {
+        assert!(whole(q.line()), "{:?}", core::str::from_utf8(q.line()));
+        asked |= q.line() == b"RPNET ADDR 410 Pi\n";
+        s.net_answer(false, b"");
+    }
+    assert!(asked, "the program's question was sent");
+}
+
+/// The frame's use of the renderer's layers, if any.
+fn layer_op(f: &Frame) -> Option<rp_draw::LayerOp> {
+    f.cmds().find_map(|c| match *c {
+        Cmd::Layers { op } => Some(op),
+        _ => None,
+    })
+}
+
+/// An opening's frames after its capture, ticked every 16 ms from `t`:
+/// each Show's card (its `from` the card, the title bar beside it, and
+/// nothing marked to draw), until the landing frame.
+fn opening_steps(s: &mut Shell, t: u32) -> std::vec::Vec<Rect> {
+    let mut cards = std::vec::Vec::new();
+    for ms in (t..t + 2 * weather_app::ANIM_MS).step_by(16) {
+        assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+        let f = drawn(s);
+        match layer_op(&f) {
+            Some(rp_draw::LayerOp::Show {
+                card,
+                from,
+                arriving_in_card,
+                band,
+            }) => {
+                // The whole window, scaled into the card.
+                assert!(arriving_in_card && u16::from(band) == TITLE.h);
+                assert_eq!(from, Rect::new(0, TITLE.h, W, H - TITLE.h));
+                assert!(f.dirty().is_empty(), "nothing drawn: {:?}", f.dirty());
+                cards.push(card);
+            }
+            Some(rp_draw::LayerOp::Land) => {
+                assert!(f.dirty().is_empty(), "nothing drawn to land");
+                return cards;
+            }
+            op => panic!("{op:?} at {ms} ms"),
+        }
+    }
+    panic!("never landed");
+}
+
+#[test]
+fn an_app_opens_out_of_today_on_the_layers() {
+    use rp_draw::LayerOp;
+    // The owner on the X51v, 2026-11-15: an app opens out of Today as
+    // Weather does, its window growing from the touch; 2026-11-24: "the
+    // transition animations seemed very slow and choppy" (every step drew
+    // the app again: R395). Now: the app captured into layer B in two
+    // frames (the screen as it was kept in A, nothing shown), then the
+    // window grows showing B's part of it, nothing drawn, then B lands.
+    // A renderer without layers: the app at once.
+    let mut s = shell(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(!s.opening_app(), "at once without layers");
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)), "whole");
+    let mut s = shell(true);
+    s.use_layers(true);
+    // (The window's look, kept beside the opening in depth.)
+    s.open_in_depth(false);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.input(Input::PenUp { x: 100, y: 300 });
+    s.open_program(Box::leak(Box::new(Plain)));
+    let first = s.prog_window().expect("opening");
+    // The window's own shape (480 x 600) round the touch, as wide as the
+    // tile: 96 x 120 centred on y 300.
+    assert_eq!(first, Rect::new(52, 240, 96, 120));
+    // Drawn whole into its layer: the floor is the whole screen's.
+    assert_eq!(s.floor().map(|f| f.0), Some(Rect::new(0, 0, W, H)));
+    // The capture: the whole app, a band of rows a frame from the top, the
+    // clock not running (the window where it began).
+    let f = drawn(&mut s);
+    let of = CAPTURE_PARTS;
+    assert_eq!(layer_op(&f), Some(LayerOp::Capture { part: 0, of }));
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
+    assert!(s.animating());
+    for part in 1..of {
+        assert_eq!(s.tick(1_100 + u32::from(part) * 100), Action::Redraw);
+        let f = drawn(&mut s);
+        assert_eq!(layer_op(&f), Some(LayerOp::Capture { part, of }));
+        assert!(f.dirty().is_empty(), "the same list: nothing of its own");
+        assert_eq!(s.prog_window(), Some(first));
+    }
+    assert_eq!(s.open_step(), Some(OpenStep::Show));
+    // The steps: from the touch, only ever larger, to the whole window.
+    let cards = opening_steps(&mut s, 1_516);
+    // 300 ms at 16 ms a frame.
+    assert!(cards.len() > 15, "{} steps", cards.len());
+    assert_eq!(cards[0], first, "the first step where it began");
+    for w in cards.windows(2) {
+        assert_eq!(w[1].union(&w[0]), w[1], "the window only grows");
+    }
+    // The last step within a frame's 2 px of the whole window (the spring
+    // reaches it exactly at the end, where it lands).
+    let last = *cards.last().unwrap();
+    let whole = Rect::new(0, TITLE.h, W, H - TITLE.h);
+    assert_eq!(whole.union(&last), whole);
+    assert!(last.w + 2 >= whole.w && last.h + 2 >= whole.h, "{last:?}");
+    // Landed: nothing more, and the next frame draws nothing again.
+    assert!(!s.opening_app() && !s.animating());
+    assert_eq!(s.prog_window(), None);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().is_empty(), "nothing drawn again: {:?}", f.dirty());
+}
+
+#[test]
+fn an_app_opens_in_depth_the_same_from_anywhere() {
+    use rp_draw::LayerOp;
+    // The owner, 2026-12-05: "dont base the animation on the card
+    // location", apps open from the Start menu, buttons, icons and cards;
+    // his pick, "4": the screen sinks back and dims, the app comes forward
+    // and fades in. One motion wherever the stylus was and whatever was
+    // left (Today or another app): the capture as before, then depth
+    // frames going only forward for the motion's length, then the landing.
+    let run = |tap: Option<(u16, u16)>, from_app: bool| {
+        let mut s = shell(true);
+        s.use_layers(true);
+        s.use_programs(true);
+        s.tick(1_000);
+        let _ = drawn(&mut s);
+        if from_app {
+            s.open_program(Box::leak(Box::new(Plain)));
+            s.settle();
+            let _ = drawn(&mut s);
+            assert!(!s.opening_app());
+        }
+        if let Some((x, y)) = tap {
+            s.input(Input::PenUp { x, y });
+        }
+        s.tick(5_000);
+        s.open_program(Box::leak(Box::new(Plain)));
+        let of = CAPTURE_PARTS;
+        for part in 0..of {
+            if part > 0 {
+                assert_eq!(s.tick(5_000 + u32::from(part) * 16), Action::Redraw);
+            }
+            assert_eq!(
+                layer_op(&drawn(&mut s)),
+                Some(LayerOp::Capture { part, of })
+            );
+        }
+        let mut steps = std::vec::Vec::new();
+        for ms in (5_100..6_000).step_by(16) {
+            assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+            match layer_op(&drawn(&mut s)) {
+                Some(LayerOp::Depth { p, back }) => {
+                    assert!(!back);
+                    steps.push((ms - 5_100, p));
+                }
+                Some(LayerOp::Land) => break,
+                op => panic!("{op:?} at {ms} ms"),
+            }
+        }
+        assert!(!s.opening_app() && !s.animating(), "landed");
+        let f = drawn(&mut s);
+        assert_eq!(layer_op(&f), None);
+        assert!(f.dirty().is_empty(), "nothing drawn again: {:?}", f.dirty());
+        steps
+    };
+    let steps = run(Some((100, 300)), false);
+    // From rest, only forward, whole by the motion's length, landed a
+    // frame or two after it: a quarter of a second, not seven tenths.
+    assert_eq!(steps[0].1, 0);
+    assert!(steps.windows(2).all(|w| w[1].1 >= w[0].1));
+    let (last_ms, last_p) = *steps.last().unwrap();
+    assert_eq!(last_p, 255);
+    assert!(
+        (rp_draw::depth::MS..rp_draw::depth::MS + 50).contains(&last_ms),
+        "{last_ms} ms"
+    );
+    // The same from a corner, with no touch at all (a button), and over
+    // another app.
+    assert_eq!(run(Some((470, 40)), false), steps);
+    assert_eq!(run(None, false), steps);
+    assert_eq!(run(None, true), steps);
+}
+
+#[test]
+fn an_app_closes_in_depth_backwards() {
+    use rp_draw::LayerOp;
+    // The owner's pick "4", 2026-12-05: "closing is the same backwards".
+    // Home from an app: Today captured in one frame (its kept picture is
+    // the renderer's base), then depth frames marked `back` for the
+    // motion's length, then the landing on Today, nothing drawn again.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.tick(5_000);
+    s.input(Input::Key(Key::Home));
+    assert_eq!(s.screen(), Screen::Today);
+    assert!(s.closing_app() && s.animating());
+    assert_eq!(
+        layer_op(&drawn(&mut s)),
+        Some(LayerOp::Capture { part: 0, of: 1 })
+    );
+    let mut steps = std::vec::Vec::new();
+    for ms in (5_016..6_000).step_by(16) {
+        assert_eq!(s.tick(ms), Action::Redraw, "every step a frame");
+        match layer_op(&drawn(&mut s)) {
+            Some(LayerOp::Depth { p, back }) => {
+                assert!(back);
+                steps.push((ms - 5_016, p));
+            }
+            Some(LayerOp::Land) => break,
+            op => panic!("{op:?} at {ms} ms"),
+        }
+    }
+    assert!(!s.opening_app() && !s.closing_app() && !s.animating());
+    assert_eq!(steps[0].1, 0);
+    assert!(steps.windows(2).all(|w| w[1].1 >= w[0].1));
+    let (last_ms, last_p) = *steps.last().unwrap();
+    assert_eq!(last_p, 255);
+    assert!((rp_draw::depth::MS..rp_draw::depth::MS + 50).contains(&last_ms));
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().is_empty(), "nothing drawn again: {:?}", f.dirty());
+
+    // Another app opened as this one closes: the closing gives way to the
+    // opening (never two motions).
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.tick(7_000);
+    s.input(Input::Key(Key::Home));
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(s.opening_app() && !s.closing_app());
+    assert_eq!(
+        layer_op(&drawn(&mut s)),
+        Some(LayerOp::Capture {
+            part: 0,
+            of: CAPTURE_PARTS
+        })
+    );
+    // With the window look (the switch off) closing is at once, as before.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.open_in_depth(false);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.opening_app());
+}
+
+#[test]
+fn one_app_comes_over_another_from_the_right_edge() {
+    use rp_draw::LayerOp;
+    // The owner on the X51v, 2026-11-15: "the switching animation from
+    // one full screen app to another needs to make more sense". An app's
+    // button pressed in another app: the new one's window is the screen's
+    // right edge growing left, its right side never leaving the edge, over
+    // the old app (layer A) until it is open, in half the time.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.open_in_depth(false);
+    s.use_programs(true);
+    s.tick(1_000);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    assert!(!s.opening_app());
+    s.tick(5_000);
+    assert!(matches!(
+        s.input(Input::Key(Key::Calendar)),
+        Action::OpenProgram(_)
+    ));
+    s.open_program(Box::leak(Box::new(Plain)));
+    let first = s.prog_window().expect("opening");
+    assert_eq!(first, Rect::new(W - 8, TITLE.h, 8, H - TITLE.h));
+    let of = CAPTURE_PARTS;
+    for part in 0..of {
+        if part > 0 {
+            s.tick(5_000 + u32::from(part) * 16);
+        }
+        assert_eq!(
+            layer_op(&drawn(&mut s)),
+            Some(LayerOp::Capture { part, of })
+        );
+    }
+    let cards = opening_steps(&mut s, 5_100);
+    for w in &cards {
+        assert_eq!((w.right(), w.y, w.h), (W, TITLE.h, H - TITLE.h));
+    }
+    let n = cards.len() as u32;
+    assert!(
+        n * 16 <= weather_app::ANIM_MS / 2 + 16,
+        "open in half the time: {n} steps"
+    );
+    // From the Start menu an app opens out of the menu's sheet.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    tap(&mut s, START);
+    let sheet = s.menu_rect();
+    s.input(Input::PenDown {
+        x: 60,
+        y: Shell::menu_entry(1).y + 4,
+    });
+    let a = s.input(Input::PenUp {
+        x: 60,
+        y: Shell::menu_entry(1).y + 4,
+    });
+    assert!(matches!(a, Action::OpenProgram(_)), "{a:?}");
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert_eq!(s.prog_window(), Some(sheet));
+}
+
+/// A program that changes what it draws when touched.
+struct Toggle(bool);
+
+impl rp_app::Program for Toggle {
+    fn title(&self) -> &'static str {
+        "Toggle"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, f: &mut Frame, _cx: &rp_app::Ctx) {
+        f.push(Cmd::Fill {
+            r: Rect::new(20, 100, 200, 40),
+            color: if self.0 { 0xFF80_4040 } else { 0xFF40_4080 },
+        });
+    }
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        if matches!(e, rp_app::Event::PenUp { .. }) {
+            self.0 = !self.0;
+            rp_app::Reply::Redraw
+        } else {
+            rp_app::Reply::Nothing
+        }
+    }
+}
+
+#[test]
+fn an_opening_that_anything_changes_under_ends_drawn_whole() {
+    // What the layers hold is the app as captured: a change under it (a
+    // tap the app answers, the clock's minute in the title bar) would never
+    // show if the opening went on and landed B. It ends at once instead,
+    // the screen drawn whole, never a stale picture; the pen never waits.
+    let opened = |s: &mut Shell| {
+        s.use_layers(true);
+        s.tick(1_000);
+        let _ = drawn(s);
+        s.open_program(Box::leak(Box::new(Toggle(false))));
+        let _ = drawn(s);
+        for part in 1..=CAPTURE_PARTS {
+            s.tick(1_000 + u32::from(part) * 16);
+            let _ = drawn(s);
+        }
+        s.tick(1_100);
+        let f = drawn(s);
+        assert!(matches!(layer_op(&f), Some(rp_draw::LayerOp::Depth { .. })));
+    };
+    // A tap the app answers.
+    let mut s = shell(true);
+    opened(&mut s);
+    s.input(Input::PenDown { x: 240, y: 300 });
+    s.input(Input::PenUp { x: 240, y: 300 });
+    s.tick(1_116);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None, "the opening ended");
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)), "drawn whole");
+    assert!(!s.opening_app());
+    // The clock's minute (the title bar is in layer B too).
+    let mut s = shell(true);
+    opened(&mut s);
+    s.set_time(Time {
+        hour: 11,
+        minute: 7,
+        weekday: 1,
+        day: 13,
+        month: 10,
+    });
+    s.tick(1_116);
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
+    // Mid-capture too, and settled: the app whole at once.
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.tick(1_000);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(Toggle(false))));
+    let _ = drawn(&mut s);
+    s.settle();
+    assert!(!s.opening_app());
+    let f = drawn(&mut s);
+    assert_eq!(layer_op(&f), None);
+    assert!(f.dirty().contains(&Rect::new(0, 0, W, H)));
+}
+
+#[test]
+fn a_reminder_made_after_its_time_shows_at_once_and_once() {
+    // The owner on the X51v, 2026-11-15: an alarm set in Calendar "never
+    // went off when it was supposed to, no alarm sounded". An appointment
+    // ten minutes off with its alert a quarter of an hour before: the
+    // alert's time is past as it is made, and only times still to come
+    // were looked for.
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(14, 49));
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    assert!(!s.reminder_shown());
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let put = |s: &mut Shell, title: &[u8], h: u32, m: u32, lead: u32| {
+        let start = (date::start_of(day) + h * 60 + m).to_le_bytes();
+        s.pim()
+            .unwrap()
+            .put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, title),
+                    (tag::START, &start),
+                    (tag::REMIND, &lead.to_le_bytes()),
+                ],
+            )
+            .unwrap();
+    };
+    put(&mut s, b"Dentist", 15, 0, 15);
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown(), "reminded at the next minute");
+    assert!(s.take_chime().is_some(), "with its sound");
+    tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
+    assert!(!s.reminder_shown());
+    // Another record made: the one answered stays away; one whose alert
+    // was hours ago, or that is over, is not brought up.
+    put(&mut s, b"Long ago", 16, 0, 600);
+    put(&mut s, b"Over", 13, 0, 0);
+    s.set_time(at(14, 51));
+    assert!(!s.reminder_shown());
+    assert!(s.take_chime().is_none());
+    // One at its start, to the minute.
+    put(&mut s, b"Alarm", 14, 53, 0);
+    s.set_time(at(14, 52));
+    assert!(!s.reminder_shown());
+    s.set_time(at(14, 53));
+    assert!(s.reminder_shown());
+    assert!(s.take_chime().is_some());
+}
+
+#[test]
+fn a_clear_stays_a_clear_in_every_look() {
+    // A program's fill of nothing means "the window here" (rp_draw::CLEAR):
+    // the light look's pass made it glass, and Calendar's zoom card showed
+    // the month through the day (2026-11-23, its preview).
+    for style in [
+        LightStyle::Grey,
+        LightStyle::Frosted,
+        LightStyle::Tonal,
+        LightStyle::Washed,
+        LightStyle::Window,
+    ] {
+        assert_eq!(look_color(rp_draw::CLEAR, false, style), rp_draw::CLEAR);
+        assert_eq!(look_color(rp_draw::CLEAR, true, style), rp_draw::CLEAR);
+    }
+}
+
+/// A program that wants a map (Contacts' address), and what it was lent.
+struct Mapper {
+    ask: Option<rp_app::MapAsk>,
+    got: std::rc::Rc<core::cell::Cell<Option<Option<Pic>>>>,
+}
+
+impl rp_app::Program for Mapper {
+    fn title(&self) -> &'static str {
+        "Mapper"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn map_ask(&self) -> Option<rp_app::MapAsk> {
+        self.ask
+    }
+    fn map_answer(
+        &mut self,
+        _ask: rp_app::MapAsk,
+        map: Option<Pic>,
+        _cx: &rp_app::Ctx,
+    ) -> rp_app::Reply {
+        self.got.set(Some(map));
+        rp_app::Reply::Redraw
+    }
+}
+
+#[test]
+fn a_programs_map_is_the_radars_coloured_into_its_picture() {
+    // contacts-rule0.md "Where they are" (group E): the program names a
+    // place; the shell asks the device (its RAM, its card), else the relay
+    // for the radar's layers there; the layers come back coloured in the
+    // look shown into the program's 16-bit picture, the place at its middle.
+    const CLASSES: [(u16, u16, u8); 1] = [(rp_app::kit::MAP_PIC.0 / 2, rp_app::kit::MAP_PIC.1, 1)];
+    let pics: &'static rp_draw::pics::Pics<'static> =
+        Box::leak(Box::new(rp_draw::pics::Pics::new(
+            Box::leak(vec![0; rp_draw::pics::Pics::words(&CLASSES)].into_boxed_slice()),
+            &CLASSES,
+        )));
+    let mut s = shell(true);
+    s.give_pics(pics);
+    let got = std::rc::Rc::new(core::cell::Cell::new(None));
+    let ask = rp_app::MapAsk {
+        lat: 38_887_100,
+        lon: -77_094_700,
+        zoom: 10,
+    };
+    s.open_program(Box::leak(Box::new(Mapper {
+        ask: Some(ask),
+        got: got.clone(),
+    })));
+    // The device is asked once, by the radar's key (thousandths, rounded).
+    let key = rp_weather::mapcard::Key {
+        lat: 38_887,
+        lon: -77_095,
+        zoom: 10,
+    };
+    assert_eq!(s.prog_map_wanted(), Some(key));
+    assert_eq!(s.prog_map_key(), Some(key));
+    // Not on its card: the relay is asked for the radar's layers there.
+    s.prog_map_card(None);
+    assert_eq!(s.prog_map_wanted(), None, "asked once");
+    let q = loop {
+        let q = s.next_ask().expect("the map asked");
+        if q.ask == crate::weather_net::Ask::ProgMap {
+            break q;
+        }
+        s.net_answer(false, b"");
+    };
+    assert_eq!(q.line(), b"RPNET LAYERS 38.887 -77.095 10\n");
+    assert!(q.tile.is_some_and(|t| t.0.is_none()), "taken as a map");
+    assert!(s.layers_for_program());
+    assert_eq!(s.layers_key(), key);
+    // The layers: land everywhere, a road across the middle row.
+    let (w, h) = (rp_weather::maplayers::W, rp_weather::maplayers::H);
+    let mut layers = vec![0u8; rp_weather::maplayers::BYTES];
+    layers[..w * h].fill(255);
+    let road = rp_weather::maplayers::Layer::Road as usize;
+    layers[road * w * h + (h / 2) * w..road * w * h + (h / 2 + 1) * w].fill(255);
+    s.prog_map_layers(key, &layers);
+    s.net_answer(true, b"");
+    let pic = got.get().flatten().expect("a picture lent");
+    assert_eq!(
+        (pic.w, pic.h),
+        (rp_app::kit::MAP_PIC.0 / 2, rp_app::kit::MAP_PIC.1)
+    );
+    // Each pixel the radar's own colour for its layers there (the dark
+    // look: Night), at 16 bits on the device's dither.
+    let look = rp_weather::maplayers::Look::Night;
+    let mut row = vec![0u32; w];
+    pics.read(pic, |px| {
+        let pw = usize::from(pic.w);
+        for y in [0usize, 167, 168, 335] {
+            rp_weather::maplayers::colour_row(&layers, y + (h - 336) / 2, look, &mut row);
+            for x in [0usize, 1, 223, 447] {
+                let pair = px[y * pw + x / 2];
+                let got = if x % 2 == 0 {
+                    pair as u16
+                } else {
+                    (pair >> 16) as u16
+                };
+                let want = crate::prog_map::dither565(row[x + (w - 448) / 2], x, y);
+                assert_eq!(got, want, "({x}, {y})");
+            }
+        }
+    })
+    .expect("readable");
+    // A look change colours it again, from the device's RAM or card.
+    s.set_appearance(rp_weather::settings::Appearance::Light);
+    assert_eq!(s.prog_map_wanted(), Some(key));
+    s.prog_map_layers(key, &layers);
+    assert!(
+        got.get().flatten().is_some(),
+        "coloured again, the old one given back"
+    );
+    // A zoom the relay can't draw is never asked.
+    let mut s = shell(true);
+    s.give_pics(pics);
+    s.open_program(Box::leak(Box::new(Mapper {
+        ask: Some(rp_app::MapAsk { zoom: 11, ..ask }),
+        got: got.clone(),
+    })));
+    assert_eq!(s.prog_map_wanted(), None);
+    // No connection and none kept: the program is told none can be had.
+    got.set(None);
+    s.open_program(Box::leak(Box::new(Mapper {
+        ask: Some(ask),
+        got: got.clone(),
+    })));
+    s.prog_map_wanted();
+    s.prog_map_card(None);
+    while let Some(q) = s.next_ask() {
+        let map = q.ask == crate::weather_net::Ask::ProgMap;
+        s.net_answer(false, b"");
+        if map {
+            break;
+        }
+    }
+    assert_eq!(got.get(), Some(None), "told: no map");
+    // Back to Today: forgotten (its picture went with its others).
+    s.input(Input::Key(Key::Home));
+    assert_eq!(s.prog_map_key(), None);
+}
+
+/// A program asking with an argument of any script (R382).
+struct Abroad(&'static [u8], bool);
+
+impl rp_app::Program for Abroad {
+    fn title(&self) -> &'static str {
+        "Abroad"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        (!core::mem::replace(&mut self.1, true)).then(|| rp_app::NetAsk {
+            what: b"ADDR",
+            arg: rp_app::Text::of(self.0),
+        })
+    }
+}
+
+#[test]
+fn an_address_of_any_script_reaches_the_relay_whole() {
+    // R382: only ASCII went, so "Zürich" was asked as "Zrich". Letters of
+    // every script go as their UTF-8 bytes in %XX (the relay decodes and
+    // checks them); symbols, control bytes and broken UTF-8 stay out; a
+    // letter that won't fit whole is left off, the line always ends.
+    let ask = |arg: &'static [u8]| {
+        let mut s = shell(true);
+        while s.next_ask().is_some() {
+            s.net_answer(false, b"");
+        }
+        s.open_program(Box::leak(Box::new(Abroad(arg, false))));
+        let q = s.next_ask().expect("asked");
+        std::string::String::from_utf8(q.line().to_vec()).unwrap()
+    };
+    assert_eq!(
+        ask("Bahnhofstrasse 1, Zürich".as_bytes()),
+        "RPNET ADDR Bahnhofstrasse 1, Z%C3%BCrich\n"
+    );
+    assert_eq!(ask("東京".as_bytes()), "RPNET ADDR %E6%9D%B1%E4%BA%AC\n");
+    assert_eq!(
+        ask("Kraków; €5\u{7}".as_bytes()),
+        "RPNET ADDR Krak%C3%B3w 5\n"
+    );
+    assert_eq!(ask(b"Z\xFFrich \xC3"), "RPNET ADDR Zrich \n");
+    // 64 bytes of three-byte letters (21 of them): as many whole as fit.
+    let long = ask("東".repeat(21).leak().as_bytes());
+    assert!(long.ends_with('\n') && long.len() <= 95, "{long}");
+    let body = &long["RPNET ADDR ".len()..long.len() - 1];
+    assert!(
+        body.len() % 9 == 0 && !body.is_empty(),
+        "whole letters only: {body}"
+    );
+}
+
+/// The notification service's day (calendar-rule0.md, tasks-rule0.md):
+/// a shell with an empty store loaded on Monday 1 January 2024.
+fn reminders_shell() -> (Shell, i32) {
+    use rp_pim::date::{self, Date};
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    s.set_time(clock(8, 0));
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    (s, day)
+}
+
+fn clock(h: u8, m: u8) -> Time {
+    Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    }
+}
+
+/// An appointment at `h`:`m` on `day` with `leads` and an optional repeat.
+fn appointment(s: &mut Shell, day: i32, h: u32, m: u32, leads: &[u32], repeat: Option<u32>) -> u32 {
+    use rp_pim::store::{Kind, tag};
+    let start = (rp_pim::date::start_of(day) + h * 60 + m).to_le_bytes();
+    let mut buf = [0u8; 4 * rp_pim::remind::LEADS_MAX];
+    let n = rp_pim::remind::pack(leads, &mut buf);
+    let rp = repeat.unwrap_or(0).to_le_bytes();
+    let mut f: std::vec::Vec<(u8, &[u8])> = std::vec![
+        (tag::TITLE, &b"Dentist"[..]),
+        (tag::PLACE, b"Dr. Lee, 410 Pine St"),
+        (tag::START, &start),
+        (tag::REMIND, &buf[..n]),
+    ];
+    if repeat.is_some() {
+        f.push((tag::REPEAT, &rp));
+    }
+    s.pim().unwrap().put(Kind::Appointment, None, &f).unwrap()
+}
+
+/// Several alerts on one appointment (a day, an hour and 15 minutes
+/// before): each sounds at its time, the later one takes the earlier's
+/// place on the banner (one card per appointment), and an answered one
+/// never comes back.
+#[test]
+fn several_alerts_on_one_appointment_each_sound_once() {
+    let (mut s, day) = reminders_shell();
+    appointment(&mut s, day, 15, 0, &[60, 15, 0], None);
+    s.set_time(clock(13, 59));
+    assert!(!s.reminder_shown());
+    s.set_time(clock(14, 0));
+    assert!(s.reminder_shown(), "an hour before");
+    assert!(s.take_chime().is_some());
+    s.set_time(clock(14, 30));
+    assert!(s.take_chime().is_none(), "nothing between the alerts");
+    s.set_time(clock(14, 45));
+    assert!(s.take_chime().is_some(), "15 minutes before, sounded again");
+    assert_eq!(s.apps.n_due, 1, "one card for the appointment");
+    tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
+    assert!(!s.reminder_shown());
+    s.set_time(clock(14, 59));
+    assert!(!s.reminder_shown());
+    s.set_time(clock(15, 0));
+    assert!(s.reminder_shown(), "at its start");
+    assert!(s.take_chime().is_some());
+    tap(&mut s, crate::apps::preview::REMINDER_DISMISS);
+    s.set_time(clock(15, 30));
+    assert!(!s.reminder_shown());
+}
+
+/// 15 MIN snoozes for fifteen minutes; the next minute it would sound is
+/// what the device must wake for.
+#[test]
+fn snooze_fifteen_and_the_next_wake() {
+    let (mut s, day) = reminders_shell();
+    let start = rp_pim::date::start_of(day);
+    appointment(&mut s, day, 15, 0, &[30], None);
+    s.set_time(clock(14, 0));
+    assert_eq!(s.next_reminder(), Some(start + 14 * 60 + 30), "its alert");
+    s.set_time(clock(14, 30));
+    assert!(s.reminder_shown());
+    tap(&mut s, crate::apps::preview::REMINDER_SNOOZE_15);
+    assert!(!s.reminder_shown());
+    assert_eq!(s.next_reminder(), Some(start + 14 * 60 + 45), "the snooze");
+    s.set_time(clock(14, 44));
+    assert!(!s.reminder_shown());
+    s.set_time(clock(14, 45));
+    assert!(s.reminder_shown(), "back after fifteen minutes");
+    assert!(s.take_chime().is_some());
+}
+
+/// A weekly appointment reminds on each week's day, with that day's time
+/// on the card, not only on its first.
+#[test]
+fn a_repeating_appointment_reminds_every_time() {
+    use rp_pim::repeat::{Every, Rule};
+    let (mut s, day) = reminders_shell();
+    let weekly = Rule {
+        every: Every::Week,
+        n: 1,
+        days: 0,
+        until: None,
+        after: false,
+    }
+    .pack(day - 14);
+    appointment(&mut s, day - 14, 10, 0, &[15], Some(weekly));
+    s.set_time(clock(9, 44));
+    assert!(!s.reminder_shown());
+    s.set_time(clock(9, 45));
+    assert!(s.reminder_shown(), "the third week's");
+    assert_eq!(
+        s.apps_due_start(),
+        Some(rp_pim::date::start_of(day) + 10 * 60)
+    );
+}
+
+/// Over an open app the banner's keys are the banner's (they were the
+/// app's: the app's area took the touch first), and a stroke that starts
+/// on the app and lifts on the banner stays the app's.
+#[test]
+fn the_banner_answers_over_an_open_app() {
+    struct Counter(std::rc::Rc<core::cell::Cell<u32>>);
+    impl rp_app::Program for Counter {
+        fn title(&self) -> &'static str {
+            "Counter"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            self.0.set(self.0.get() + 1);
+            rp_app::Reply::Nothing
+        }
+    }
+    let (mut s, day) = reminders_shell();
+    s.use_programs(true);
+    let hits = std::rc::Rc::new(core::cell::Cell::new(0));
+    s.open_program(Box::leak(Box::new(Counter(hits.clone()))));
+    appointment(&mut s, day, 9, 0, &[0], None);
+    s.set_time(clock(9, 0));
+    assert!(s.reminder_shown());
+    // A stroke from the app onto the banner: the app's, the banner stays.
+    let k = crate::apps::preview::REMINDER_DISMISS;
+    s.input(Input::PenDown { x: 240, y: 400 });
+    s.input(Input::PenUp {
+        x: k.x + 5,
+        y: k.y + 5,
+    });
+    assert!(s.reminder_shown());
+    let before = hits.get();
+    assert!(before > 0);
+    // OPEN on the banner: the banner's, not the app's.
+    let o = crate::apps::preview::REMINDER_OPEN;
+    s.input(Input::PenDown {
+        x: o.x + 5,
+        y: o.y + 5,
+    });
+    assert_eq!(
+        s.input(Input::PenUp {
+            x: o.x + 5,
+            y: o.y + 5,
+        }),
+        Action::OpenProgram(0)
+    );
+    assert_eq!(hits.get(), before, "the app saw none of it");
+    assert!(!s.reminder_shown());
+}
+
+/// The banner draws its card and four keys inside the screen, the keys
+/// inside the card and apart.
+#[test]
+fn the_banner_fits_and_draws() {
+    let (mut s, day) = reminders_shell();
+    appointment(&mut s, day, 9, 0, &[0], None);
+    s.set_time(clock(9, 0));
+    {
+        let (card, keys) = s.banner_layout();
+        assert!(card.x + card.w <= W && card.y + card.h <= rp_app::CONTENT.y + rp_app::CONTENT.h);
+        for (i, k) in keys.iter().enumerate() {
+            assert!(
+                k.x >= card.x
+                    && k.y >= card.y
+                    && k.x + k.w <= card.x + card.w
+                    && k.y + k.h <= card.y + card.h,
+                "key {i}"
+            );
+            for o in &keys[i + 1..] {
+                assert_eq!(k.intersect(o).w, 0, "keys overlap");
+            }
+        }
+        let mut f = Frame::new();
+        s.frame(&mut f);
+        // Each key, pressed and let go elsewhere, answers nothing.
+        let k = keys[0];
+        s.input(Input::PenDown {
+            x: k.x + 2,
+            y: k.y + 2,
+        });
+        s.input(Input::PenUp {
+            x: card.x + 2,
+            y: card.y + card.h - 2,
+        });
+        assert!(s.reminder_shown());
+    }
+}
+
+/// A task ticked done, or an appointment moved or deleted, while its
+/// banner shows: the card goes at once (it was left up, or blank and
+/// still catching touches).
+#[test]
+fn the_banner_follows_the_records() {
+    use rp_pim::store::{Kind, tag};
+    let (mut s, day) = reminders_shell();
+    let id = appointment(&mut s, day, 9, 0, &[0], None);
+    let at = (rp_pim::date::start_of(day) + 9 * 60).to_le_bytes();
+    let task = s
+        .pim()
+        .unwrap()
+        .put(
+            Kind::Task,
+            None,
+            &[(tag::TITLE, b"Bank"), (tag::REMIND_AT, &at)],
+        )
+        .unwrap();
+    s.set_time(clock(9, 0));
+    assert_eq!(s.apps.n_due, 2);
+    s.pim().unwrap().change(task, &[(tag::DONE, &at)]).unwrap();
+    s.reminders_follow();
+    assert_eq!(s.apps.n_due, 1, "the done task's card gone");
+    // Moved to 11:00: its card goes; it reminds again at 11:00.
+    let later = (rp_pim::date::start_of(day) + 11 * 60).to_le_bytes();
+    s.pim()
+        .unwrap()
+        .change(id, &[(tag::START, &later)])
+        .unwrap();
+    s.reminders_follow();
+    assert!(!s.reminder_shown());
+    s.set_time(clock(11, 0));
+    assert!(s.reminder_shown());
+    s.pim().unwrap().remove(id).unwrap();
+    s.reminders_follow();
+    assert!(!s.reminder_shown(), "deleted: gone");
+}
+
+/// Today's calendar panel and tasks line from the store (calendar-rule0.md,
+/// tasks-rule0.md): what is left of today with its time, the tasks due and
+/// late on the top right; the panel opens Calendar and the line Tasks.
+#[test]
+fn todays_panel_shows_the_store_and_opens_calendar_and_tasks() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = shell(true);
+    s.use_programs(true);
+    // Before the store is given: the panel says so, no sample lines.
+    let t = texts(&drawn(&mut s));
+    assert!(t.iter().any(|x| x == b"Calendar loading"));
+    assert!(!t.iter().any(|x| x == b"Team call" || x == b"sample data"));
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    s.set_time(Time {
+        hour: 10,
+        minute: 0,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    {
+        let p = s.pim().unwrap();
+        p.load_start(None);
+        let at = |m: u32| (date::start_of(day) + m).to_le_bytes();
+        let (nine, three) = (at(9 * 60), at(15 * 60));
+        p.put(
+            Kind::Appointment,
+            None,
+            &[(tag::TITLE, b"Stand-up"), (tag::START, &nine)],
+        )
+        .unwrap();
+        p.put(
+            Kind::Appointment,
+            None,
+            &[(tag::TITLE, b"Dentist"), (tag::START, &three)],
+        )
+        .unwrap();
+        let (today, late) = ((day as u32).to_le_bytes(), ((day - 2) as u32).to_le_bytes());
+        p.put(
+            Kind::Task,
+            None,
+            &[(tag::TITLE, b"Pay rent"), (tag::DUE, &today)],
+        )
+        .unwrap();
+        p.put(
+            Kind::Task,
+            None,
+            &[(tag::TITLE, b"Taxes"), (tag::DUE, &late)],
+        )
+        .unwrap();
+    }
+    s.dirty(Rect::new(0, 0, W, H));
+    let t = texts(&drawn(&mut s));
+    // The stand-up ended at 10:00: the dentist is what is left.
+    assert!(t.iter().any(|x| x == b"Dentist"));
+    assert!(!t.iter().any(|x| x == b"Stand-up"));
+    assert!(t.iter().any(|x| x == b"3:00 PM"));
+    assert!(t.iter().any(|x| x == b"2 TASKS DUE"));
+    assert!(t.iter().any(|x| x.ends_with(b"1 LATE")));
+    assert_eq!(tap_t(&mut s, Target::TasksLine), Action::OpenProgram(2));
+    assert_eq!(tap_t(&mut s, Target::Agenda), Action::OpenProgram(0));
+}
+
+/// R383: the clock is a setting of its own beside the region. The Clock
+/// row switches it and nothing else; every screen's clock follows, and it
+/// is kept with the other settings.
+#[test]
+fn the_clock_row_switches_the_24_hour_clock_and_only_it() {
+    let mut s = weather(0);
+    s.set_time(Time {
+        hour: 14,
+        minute: 5,
+        ..Time::default()
+    });
+    soft_right(&mut s);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    let before = (s.wset.region, s.wset.metric, s.region.temp);
+    assert!(s.region.clock12);
+    tap_item(&mut s, Item::Clock);
+    assert!(!s.wset.clock12 && !s.region.clock12);
+    assert_eq!((s.wset.region, s.wset.metric, s.region.temp), before);
+    // Its row shows the choice lit, the screen still fits above the bar.
+    let t = texts(&drawn(&mut s));
+    assert!(t.contains(&b"Clock".to_vec()) && t.contains(&b"24-hour".to_vec()));
+    let (items, n) = s.items();
+    let last = s.settings_rect(Target::Row(n - 1));
+    assert_eq!(items[usize::from(n) - 1], Item::Icons);
+    assert!(last.y + last.h <= H - 40, "the rows fit above the bar");
+    // The title clock follows.
+    tap(&mut s, SOFT_LEFT);
+    assert!(texts(&drawn(&mut s)).contains(&b"14:05".to_vec()));
+    // Kept.
+    let back = rp_weather::store::decode(
+        &rp_weather::store::encode(&s.wset),
+        rp_weather::settings::Secret::NONE,
+    );
+    assert!(!back.clock12);
+    // A region moved to brings its own clock (the next is Canada's 12-hour).
+    s.wset.next_region();
+    assert!(s.wset.clock12);
+}
+
+/// A program asking like Contacts' map: once, and again at once after a
+/// "no link" answer; the answers it heard kept.
+type Heard = std::rc::Rc<core::cell::RefCell<std::vec::Vec<(bool, std::vec::Vec<u8>)>>>;
+
+struct MapAsker {
+    asks: std::rc::Rc<core::cell::Cell<u32>>,
+    pending: bool,
+    heard: Heard,
+}
+
+impl rp_app::Program for MapAsker {
+    fn title(&self) -> &'static str {
+        "Map"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        if !core::mem::replace(&mut self.pending, false) {
+            return None;
+        }
+        self.asks.set(self.asks.get() + 1);
+        Some(rp_app::NetAsk {
+            what: b"ADDR",
+            arg: rp_app::Text::of(b"Unter den Linden 1 Berlin"),
+        })
+    }
+    fn net_answer(&mut self, ok: bool, body: &[u8], _cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.heard.borrow_mut().push((ok, body.to_vec()));
+        self.pending = body == rp_app::NO_LINK;
+        rp_app::Reply::Redraw
+    }
+}
+
+fn map_asker() -> &'static mut MapAsker {
+    Box::leak(Box::new(MapAsker {
+        asks: std::rc::Rc::default(),
+        pending: true,
+        heard: std::rc::Rc::default(),
+    }))
+}
+
+const ADDR_LINE: &[u8] = b"RPNET ADDR Unter den Linden 1 Berlin\n";
+
+#[test]
+fn a_program_question_lost_to_a_closed_port_is_sent_again_and_none_starve() {
+    // Run today-0014 (R398): "RPNET PHOTOS 0" was asked, the port closed
+    // under it (the PC's load reading the log), and `net_retry` made it a
+    // wanted bit that no question clears: Weather's questions still went,
+    // but no program asked again for the rest of the run, so the
+    // contact's map never asked its address.
+    let mut s = shell(true);
+    while let Some(_q) = s.next_ask() {
+        s.net_answer(false, b"");
+    }
+    s.open_program(map_asker());
+    let q = s.next_ask().expect("the map's question");
+    assert_eq!(q.line(), ADDR_LINE);
+    s.net_retry();
+    let q = s.next_ask().expect("asked again when the port opens");
+    assert_eq!(q.line(), ADDR_LINE, "the same question, whole");
+    s.net_answer(true, b"[]");
+    // And nothing stuck: Weather's next question still goes, and so does
+    // a program's after it.
+    s.want(Ask::Forecast);
+    assert!(s.next_ask().is_some());
+    s.net_answer(false, b"");
+    assert!(s.next_ask().is_none(), "nothing wanted is left over");
+}
+
+#[test]
+fn the_open_program_asks_before_weather_s_queue_then_they_take_turns() {
+    // R398: a program's question went only when Weather wanted nothing,
+    // so it waited behind Weather's start-up questions (queued while there
+    // was no link). The open program's goes first, then turn about.
+    let mut s = shell(true);
+    s.open_program(map_asker());
+    s.want(Ask::Forecast);
+    s.want(Ask::Alerts);
+    let q = s.next_ask().unwrap();
+    assert_eq!(q.line(), ADDR_LINE, "the program first, over Load");
+    s.net_answer(false, b"");
+    assert_ne!(s.next_ask().unwrap().ask, Ask::Program, "then Weather's");
+}
+
+#[test]
+fn with_no_link_the_program_hears_so_once_and_is_answered_when_it_comes() {
+    // R398: with no link the map said "Finding the address..." for good.
+    // Down past the grace, its question is answered NO_LINK at once (its
+    // page says no connection); it asks again and that question is held,
+    // never answered "no link" twice in one outage, and sent when the
+    // link is back.
+    let mut s = shell(true);
+    let m = map_asker();
+    let (asks, log) = (m.asks.clone(), m.heard.clone());
+    s.open_program(m);
+    let heard = || log.borrow().clone();
+    for _ in 0..3 {
+        s.net_link(false);
+    }
+    assert_eq!(heard(), [(false, rp_app::NO_LINK.to_vec())]);
+    s.net_link(true);
+    let q = s.next_ask().expect("the question asked again goes");
+    assert_eq!(q.line(), ADDR_LINE);
+    s.net_answer(true, b"[]");
+    assert_eq!(heard().len(), 2);
+    assert_eq!(asks.get(), 2);
+}
+
+/// The real Contacts behind the shell, its store on.
+fn contacts_shell() -> Shell {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(rp_app_contacts::Contacts::new())));
+    drawn(&mut s);
+    s
+}
+
+/// The program keyboard's key that is `cap`.
+fn cap_rect(s: &Shell, cap: keyboard::Cap) -> Rect {
+    (0..keyboard::CAPS)
+        .find_map(|i| s.kb.cap(i).filter(|(c, _)| *c == cap).map(|(_, r)| r))
+        .expect("the key")
+}
+
+/// A new person typed through the shell's keyboard, on to the mobile
+/// number's pad.
+fn ada_to_her_number(s: &mut Shell) {
+    tap(s, SOFT_RIGHT);
+    drawn(s);
+    assert_eq!(
+        s.prog_field,
+        Some(rp_app::Field::Name),
+        "the name typed first"
+    );
+    // The name field starts with Shift on: its A, then "da".
+    let a = s.kb.cap_of(b'A').expect("Shift on for a name");
+    tap_t(s, Target::Cap(a));
+    type_keys(s, b"da");
+    for _ in 0..8 {
+        if s.kb.pad {
+            break;
+        }
+        s.input(Input::Key(Key::Down));
+        drawn(s);
+    }
+    assert!(s.kb.pad, "the phone pad up");
+    type_keys(s, b"5095550100");
+    drawn(s);
+}
+
+/// Each kept person's mobile number, its digits only.
+fn kept_numbers(s: &mut Shell) -> std::vec::Vec<std::vec::Vec<u8>> {
+    use rp_pim::store::{Kind, tag};
+    let p = s.pim().unwrap();
+    p.all(Kind::Contact)
+        .map(|r| {
+            r.text(tag::MOBILE)
+                .iter()
+                .copied()
+                .filter(u8::is_ascii_digit)
+                .collect()
+        })
+        .collect()
+}
+
+fn log_of(s: &mut Shell) -> std::string::String {
+    let mut out = std::string::String::new();
+    s.take_log(|l| out.push_str(core::str::from_utf8(l).unwrap()));
+    out
+}
+
+#[test]
+fn the_phone_pads_done_keeps_the_number_where_the_pen_lifts() {
+    // R416, run today-0016: the pen went down at 414,536, on the space key
+    // just above DONE, and lifted at 414,565 on DONE. The key was typed on
+    // the landing: a space went into the number and nothing was kept. The
+    // key under the lift is the one typed.
+    let mut s = contacts_shell();
+    ada_to_her_number(&mut s);
+    let space = cap_rect(&s, keyboard::Cap::Char(b' '));
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    let (x, y0) = (done.x + done.w / 2, space.y + space.h - 6);
+    let y1 = done.y + done.h / 2;
+    s.input(Input::PenDown { x, y: y0 });
+    assert_eq!(
+        s.pressed,
+        Some(Target::Cap(s.cap_at(x, y0).unwrap())),
+        "shown at once"
+    );
+    s.input(Input::PenMove { x, y: y1 });
+    s.input(Input::PenUp { x, y: y1 });
+    drawn(&mut s);
+    assert_eq!(s.prog_field, None, "the keyboard closed: the person kept");
+    let kept = kept_numbers(&mut s);
+    assert_eq!(kept.len(), 1);
+    // Kept in full form (+1, the US plan).
+    assert_eq!(kept[0], b"15095550100");
+    let log = log_of(&mut s);
+    assert!(
+        log.starts_with("keyboard: DONE to Contacts, down "),
+        "{log}"
+    );
+    assert!(log.contains("(landed on another key)"), "{log}");
+    assert!(log.contains("kept as new record"), "{log}");
+    assert!(log.ends_with('\n'));
+    // Taken: said once.
+    assert!(log_of(&mut s).is_empty());
+}
+
+#[test]
+fn a_key_types_once_on_the_lift_and_a_slide_off_the_keyboard_types_nothing() {
+    let mut s = contacts_shell();
+    ada_to_her_number(&mut s);
+    let one = cap_rect(&s, keyboard::Cap::Char(b'1'));
+    let (x, y) = (one.x + one.w / 2, one.y + one.h / 2);
+    // Down: shown, nothing typed yet; the lift types it.
+    s.input(Input::PenDown { x, y });
+    s.input(Input::PenUp { x, y });
+    // Down on 1, slid off the keyboard into the form: nothing typed, and
+    // the form under the lift isn't tapped.
+    s.input(Input::PenDown { x, y });
+    s.input(Input::PenMove { x, y: 200 });
+    assert_eq!(s.pressed, None, "off the keyboard: no key shown");
+    s.input(Input::PenUp { x, y: 200 });
+    assert!(s.kb.pad, "still typing the number");
+    // DONE pressed where it is: kept with the one 1 added.
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    tap(&mut s, done);
+    assert_eq!(kept_numbers(&mut s), [b"150955501001".to_vec()]);
+    let log = log_of(&mut s);
+    assert!(!log.contains("landed"), "a clean press: {log}");
+}
+
+#[test]
+fn a_refused_keep_is_said_on_the_form_and_in_the_log() {
+    // A keep with no name: the form says so, the log says why, the
+    // keyboard stays.
+    let mut s = contacts_shell();
+    soft_right(&mut s);
+    drawn(&mut s);
+    let done = cap_rect(&s, keyboard::Cap::Done);
+    tap(&mut s, done);
+    assert!(s.prog_field.is_some(), "still typing");
+    let log = log_of(&mut s);
+    assert!(log.contains("not kept: no name"), "{log}");
+}
+
+/// An organiser with its store loaded at 14:49 on 1 January 2024.
+fn organiser_at(h: u8, m: u8) -> Shell {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    s.set_time(Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    s
+}
+
+#[test]
+fn an_alarm_rings_rising_until_stopped_and_rings_out_as_missed() {
+    // R411: an appointment set to ring as an alarm: soft at first, louder
+    // each ring to full at 30 s, STOP takes it away; unanswered for five
+    // minutes it stops by itself and the banner says it was missed.
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    let put = |s: &mut Shell, ring: u8, tone: u8| {
+        s.pim()
+            .unwrap()
+            .put(
+                Kind::Appointment,
+                None,
+                &[
+                    (tag::TITLE, b"Dentist"),
+                    (tag::START, &start),
+                    (tag::REMIND, &10u32.to_le_bytes()),
+                    (tag::RING, &[ring]),
+                    (tag::TONE, &[tone]),
+                ],
+            )
+            .unwrap()
+    };
+    put(&mut s, 1, 1);
+    s.tick(1_000);
+    let at = |h: u8, m: u8| Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(14, 50));
+    assert!(s.reminder_shown());
+    let first = s.take_chime().expect("it rings");
+    assert_eq!((first.tone, first.level), (1, 20), "soft at first");
+    let (card, keys) = s.banner_layout();
+    assert!(card.h > 300, "the ringing card");
+    // Rings again every 2.5 s, louder, full by 30 s.
+    s.tick(3_600);
+    let second = s.take_chime().expect("again");
+    assert!(second.level > 20 && second.level < 100, "{second:?}");
+    s.tick(40_000);
+    assert_eq!(s.take_chime().map(|c| c.level), Some(100));
+    // STOP: gone, quiet.
+    tap(&mut s, keys[0]);
+    assert!(!s.reminder_shown());
+    s.tick(45_000);
+    assert!(s.take_chime().is_none());
+    // Another, never answered: missed after five minutes.
+    let mut s = organiser_at(14, 49);
+    put(&mut s, 1, 0);
+    s.tick(1_000);
+    s.set_time(at(14, 50));
+    let _ = s.take_chime();
+    s.tick(1_000 + 5 * 60_000 + 10);
+    assert!(s.reminder_shown(), "still on the banner");
+    assert_eq!(
+        s.banner_layout().0.h,
+        124,
+        "the plain banner, saying it was missed"
+    );
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|t| t.starts_with(b"MISSED ALARM")));
+    s.tick(1_000 + 6 * 60_000);
+    assert!(s.take_chime().is_none(), "quiet once missed");
+}
+
+#[test]
+fn a_chime_alert_sounds_once_and_an_alarm_snoozes_for_ten_minutes() {
+    use rp_pim::date::{self, Date};
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(14, 49);
+    let day = date::days_from(Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let start = (date::start_of(day) + 15 * 60).to_le_bytes();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Call"),
+                (tag::START, &start),
+                (tag::REMIND, &10u32.to_le_bytes()),
+                (tag::RING, &[1]),
+            ],
+        )
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 14,
+        minute: 50,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    let _ = s.take_chime();
+    let (_, keys) = s.banner_layout();
+    // 10 MIN: gone now, back at 15:00.
+    tap(&mut s, keys[2]);
+    assert!(!s.reminder_shown());
+    assert_eq!(s.next_reminder(), Some(date::start_of(day) + 15 * 60));
+}
+
+#[test]
+fn a_birthday_reminds_the_day_before_at_nine_by_contacts_settings() {
+    use rp_pim::store::{Kind, tag};
+    let mut s = organiser_at(8, 59);
+    let born = rp_pim::contact::Day {
+        year: Some(1815),
+        month: 1,
+        day: 2,
+    }
+    .field()
+    .unwrap();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[
+                (tag::FIRST, b"Ada"),
+                (tag::LAST, b"Kit"),
+                (tag::BIRTHDAY, &born),
+            ],
+        )
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 9,
+        minute: 0,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    assert!(s.reminder_shown(), "the day before, 9:00 AM");
+    assert!(s.take_chime().is_some());
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|t| t.starts_with(b"BIRTHDAY")));
+    assert!(shown.iter().any(|t| t == b"Ada Kit"));
+    // Off in Contacts' Settings: none next year.
+    let off = [0u8, 0, 0, 0];
+    let mut s = organiser_at(8, 59);
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Data,
+            None,
+            &[(tag::NAME, b"settings:Contacts"), (tag::TEXT, &off)],
+        )
+        .unwrap();
+    s.pim()
+        .unwrap()
+        .put(
+            Kind::Contact,
+            None,
+            &[(tag::FIRST, b"Ada"), (tag::BIRTHDAY, &born)],
+        )
+        .unwrap();
+    s.tick(1_000);
+    s.set_time(Time {
+        hour: 9,
+        minute: 0,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    });
+    assert!(!s.reminder_shown());
+}
+
+#[test]
+fn the_shade_opens_from_the_status_bar_and_its_switch_sets_the_look() {
+    use rp_weather::settings::Appearance;
+    // R448, look sheet item 10 A (the owner's pick, 2026-12-01).
+    let mut s = weather(0);
+    let screen = s.screen();
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    assert!(!s.shade_open());
+    tap(&mut s, shade::BAR);
+    assert!(s.shade_open(), "a tap on the status bar opens it");
+    assert_eq!(s.layer_tab(), None, "the page layer steps aside under it");
+    let w = words(&mut s);
+    for word in [
+        &b"LIGHT"[..],
+        b"DARK",
+        b"REMINDERS",
+        b"No reminders",
+        b"AUTO: ",
+    ] {
+        assert!(has(&w, word), "{}", String::from_utf8_lossy(word));
+    }
+    // DARK: the look fixed dark (Auto off), saved; the shade stays open.
+    tap(&mut s, shade::segment(1));
+    assert_eq!(s.wset.appearance, Appearance::Dark);
+    assert!(!s.light());
+    assert!(s.wants(Ask::Save));
+    assert!(s.shade_open());
+    assert!(has(&words(&mut s), b"AUTO IS OFF"));
+    // A tap outside only closes it: nothing under it is tapped.
+    soft_right(&mut s);
+    assert!(!s.shade_open());
+    assert_eq!(s.screen(), screen, "the softkey under the tap not pressed");
+    // The D-pad: Left gives light, Enter closes.
+    tap(&mut s, shade::BAR);
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.wset.appearance, Appearance::Light);
+    assert!(s.light());
+    s.input(Input::Key(Key::Enter));
+    assert!(!s.shade_open());
+    // The grip closes it; the sheet elsewhere doesn't.
+    tap(&mut s, shade::BAR);
+    tap(&mut s, Rect::new(200, 60, 10, 10));
+    assert!(s.shade_open());
+    tap(&mut s, shade::GRIP);
+    assert!(!s.shade_open());
+    // Home closes it and goes on to Today.
+    tap(&mut s, shade::BAR);
+    s.input(Input::Key(Key::Home));
+    assert!(!s.shade_open());
+    assert_eq!(s.screen(), Screen::Today);
+    // Start keeps its own tap.
+    tap(&mut s, START);
+    assert!(!s.shade_open());
+}
+
+#[test]
+fn a_swipe_across_today_opens_the_carousel_and_enter_opens_the_glowing_card() {
+    // The owner, 2026-12-05: "right to left opening up games, but you
+    // should have it hover over the games card in carousel navigation
+    // view, and then left to right being setting, but in carousel
+    // navigation view".
+    for (dx, focus, page) in [(-200i32, 1usize, 0u8), (200, 7, 6)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        assert_eq!(s.screen(), Screen::Today);
+        let x0: u16 = if dx < 0 { 400 } else { 80 };
+        s.input(Input::PenDown { x: x0, y: 300 });
+        for k in 1..=20 {
+            t += 10;
+            s.tick(t);
+            let x = (i32::from(x0) + dx * k / 20) as u16;
+            s.input(Input::PenMove { x, y: 302 });
+            if k == 10 {
+                let v = s
+                    .carousel_view()
+                    .expect("the ring lifts as the stylus moves");
+                assert!(v.pull > 0.3 && v.pull < 0.6, "{v:?}");
+            }
+        }
+        s.input(Input::PenUp {
+            x: (i32::from(x0) + dx) as u16,
+            y: 302,
+        });
+        // It settles in the overview, the card in the glow, not opened.
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        let v = s.carousel_view().expect("open");
+        assert_eq!((v.pull, v.focus), (1.0, focus));
+        assert!(!s.animating());
+        assert_eq!(s.screen(), Screen::Today);
+        // Enter swoops into it and opens it.
+        assert_eq!(s.input(Input::Key(Key::Enter)), Action::Redraw);
+        let mut opened = None;
+        for _ in 0..40 {
+            t += 16;
+            if let a @ Action::OpenProgram(_) = s.tick(t) {
+                opened = Some(a);
+                break;
+            }
+        }
+        assert_eq!(opened, Some(Action::OpenProgram(rp_app::system::PAGES)));
+        assert!(s.carousel_view().is_none());
+        assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + page);
+    }
+}
+
+#[test]
+fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
+    // No dead control under the ring (D-pad and stylus everywhere): Open
+    // swoops into the card in the glow as Enter does, Today back as Home.
+    for (x, opens) in [(SOFT_RIGHT.x + 40, true), (SOFT_LEFT.x + 40, false)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        assert_eq!(s.softkeys(), ("Calendar", "Edit"));
+        s.input(Input::PenDown { x: 400, y: 300 });
+        for k in 1..=20 {
+            t += 10;
+            s.tick(t);
+            s.input(Input::PenMove {
+                x: 400 - 10 * k,
+                y: 302,
+            });
+        }
+        s.input(Input::PenUp { x: 200, y: 302 });
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        assert_eq!(s.carousel_view().expect("open").focus, 1);
+        assert_eq!(s.softkeys(), ("Today", "Open"));
+        // A stroke down on the key and off it presses nothing.
+        let y = SOFT_LEFT.y + 20;
+        s.input(Input::PenDown { x, y });
+        s.input(Input::PenUp { x: 240, y: 300 });
+        assert_eq!(s.carousel_view().expect("still open").pull, 1.0);
+        // Down and up on it: pressed.
+        s.input(Input::PenDown { x, y });
+        assert_eq!(s.input(Input::PenUp { x, y }), Action::Redraw);
+        let mut opened = None;
+        for _ in 0..40 {
+            t += 16;
+            if let a @ Action::OpenProgram(_) = s.tick(t) {
+                opened = Some(a);
+            }
+        }
+        assert!(s.carousel_view().is_none());
+        if opens {
+            assert_eq!(opened, Some(Action::OpenProgram(rp_app::system::PAGES)));
+            assert_eq!(s.take_intent(), rp_app::INTENT_PAGE);
+        } else {
+            assert_eq!(opened, None);
+            assert_eq!(s.screen(), Screen::Today);
+            assert_eq!(s.softkeys(), ("Calendar", "Edit"));
+        }
+    }
+}
+
+#[test]
+fn home_in_the_carousel_swoops_back_into_today_and_a_program_button_still_works() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    s.input(Input::PenDown { x: 400, y: 300 });
+    s.input(Input::PenMove { x: 380, y: 300 });
+    s.input(Input::PenMove { x: 150, y: 300 });
+    s.input(Input::PenUp { x: 150, y: 300 });
+    assert!(s.carousel_view().is_some());
+    s.input(Input::Key(Key::Home));
+    for _ in 0..60 {
+        t += 16;
+        s.tick(t);
+    }
+    assert!(s.carousel_view().is_none());
+    assert_eq!(s.screen(), Screen::Today);
+    // Again, then the Calendar button: the carousel closes, Calendar opens.
+    s.input(Input::PenDown { x: 400, y: 300 });
+    s.input(Input::PenMove { x: 380, y: 300 });
+    s.input(Input::PenMove { x: 150, y: 300 });
+    s.input(Input::PenUp { x: 150, y: 300 });
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::OpenProgram(0));
+    assert!(s.carousel_view().is_none());
+}
+
+#[test]
+fn the_d_pad_past_todays_last_target_opens_the_carousel_both_ways() {
+    // D-pad and stylus everywhere (the owner, 2026-12-03): the swipe's
+    // carousel by the keys too, Right toward Games, Left toward System.
+    for (k, focus) in [(Key::Right, 1usize), (Key::Left, 7)] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        let mut t = 10_000;
+        s.tick(t);
+        let mut opened = false;
+        for _ in 0..40 {
+            s.input(Input::Key(k));
+            if s.carousel_view().is_some() {
+                opened = true;
+                break;
+            }
+        }
+        assert!(opened, "{k:?} never left Today's targets");
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        let v = s.carousel_view().unwrap();
+        assert_eq!((v.pull, v.focus), (1.0, focus), "{k:?}");
+        s.input(Input::Key(Key::Home));
+        for _ in 0..40 {
+            t += 16;
+            s.tick(t);
+        }
+        assert!(s.carousel_view().is_none());
+    }
+}
+
+/// A ring page as a program (its title one of `RING_PAGES`).
+struct RingPage(&'static str);
+impl rp_app::Program for RingPage {
+    fn title(&self) -> &'static str {
+        self.0
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Today", "Next")
+    }
+    fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+    fn event(&mut self, e: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        // A page with nothing to move to: its keys go unused.
+        if matches!(e, rp_app::Event::Key(_)) {
+            rp_app::Reply::Nothing
+        } else {
+            rp_app::Reply::Redraw
+        }
+    }
+}
+
+/// Ticks `s` on 16 ms at a time for `n` frames from `*t`; the last
+/// action that opened a program, if any.
+fn run_frames(s: &mut Shell, t: &mut u32, n: u32) -> Option<Action> {
+    let mut opened = None;
+    for _ in 0..n {
+        *t += 16;
+        if let a @ Action::OpenProgram(_) = s.tick(*t) {
+            opened = Some(a);
+        }
+    }
+    opened
+}
+
+#[test]
+fn the_orb_in_the_bars_middle_lifts_the_ring_by_tap_by_enter_and_by_a_drag_up() {
+    // The owner, 2026-12-05: "build the carousel button in the middle of
+    // the bottom bar like the default SPB mobile shell flow has".
+    let (cx, cy) = (ORB.x + ORB.w / 2, ORB.y + ORB.h / 2);
+    // A tap on Today: the overview with Today in front and in the glow.
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    assert!(s.orb_shown());
+    assert_eq!(s.hit(cx, cy), Some(Target::Orb));
+    s.input(Input::PenDown { x: cx, y: cy });
+    assert_eq!(s.input(Input::PenUp { x: cx, y: cy }), Action::Redraw);
+    run_frames(&mut s, &mut t, 40);
+    let v = s.carousel_view().expect("the orb lifts the ring");
+    assert_eq!((v.pull, v.focus), (1.0, 0));
+    assert!(!s.orb_shown(), "the orb gives the bar to Today and Open");
+    s.input(Input::Key(Key::Home));
+    assert_eq!(run_frames(&mut s, &mut t, 40), None);
+    assert!(s.carousel_view().is_none());
+    assert!(s.orb_shown());
+
+    // By the D-pad: the orb is a target between the softkeys; Enter on it.
+    s.focus = Some(Target::SoftLeft);
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus, Some(Target::Orb));
+    s.input(Input::Key(Key::Enter));
+    run_frames(&mut s, &mut t, 40);
+    assert_eq!(s.carousel_view().expect("by Enter").focus, 0);
+    s.input(Input::Key(Key::Home));
+    run_frames(&mut s, &mut t, 40);
+
+    // On a ring page (Music, card 3): a drag up follows the stylus, the
+    // page's card kept in front; let go past the open share, it opens.
+    let page = rp_app::system::RING_PAGES[2];
+    s.open_program(Box::leak(Box::new(RingPage(page))));
+    run_frames(&mut s, &mut t, 40);
+    assert_eq!(s.ring_page_shown(), Some(2));
+    assert!(s.orb_shown());
+    s.input(Input::PenDown { x: cx, y: cy });
+    let mut y = cy;
+    for _ in 0..12 {
+        t += 16;
+        s.tick(t);
+        y -= 10;
+        s.input(Input::PenMove { x: cx, y });
+    }
+    assert_eq!(s.screen(), Screen::Today, "the page left for the ring");
+    let v = s.carousel_view().expect("the drag lifts it");
+    assert!(v.pull > 0.4 && v.pull < 0.6, "{v:?}");
+    assert_eq!(v.focus, 3);
+    s.input(Input::PenUp { x: cx, y });
+    run_frames(&mut s, &mut t, 40);
+    let v = s.carousel_view().expect("open");
+    assert_eq!((v.pull, v.focus), (1.0, 3));
+    s.input(Input::Key(Key::Home));
+    run_frames(&mut s, &mut t, 40);
+
+    // A short, slow drag up from a page falls back into that page.
+    s.open_program(Box::leak(Box::new(RingPage(page))));
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::PenDown { x: cx, y: cy });
+    let mut y = cy;
+    for _ in 0..3 {
+        t += 200;
+        s.tick(t);
+        y -= 9;
+        s.input(Input::PenMove { x: cx, y });
+    }
+    t += 200;
+    s.tick(t);
+    s.input(Input::PenUp { x: cx, y });
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + 2);
+    assert!(s.carousel_view().is_none());
+}
+
+#[test]
+fn the_orb_is_on_modern_today_and_the_ring_pages_only() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(RingPage("Calendar"))));
+    s.tick(20_000);
+    assert!(!s.orb_shown(), "an app's bar keeps its own middle");
+    assert!(!s.targets().any(|t| t == Target::Orb));
+}
+
+#[test]
+fn a_page_swooped_into_opens_in_place_and_keeps_its_orb() {
+    // The owner's run, 2026-12-05: after the swoop the page's window came in
+    // again (the landing), read as it glitching, vanishing and loading, the
+    // orb gone meanwhile. The swoop is the entrance.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_layers(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Right));
+    let mut opened = false;
+    for _ in 0..40 {
+        s.input(Input::Key(Key::Right));
+        if s.carousel_view().is_some() {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened);
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    assert!(!s.opening_app(), "no second entrance");
+    assert!(s.orb_shown(), "the orb stays in the bar");
+    // The next app opened from it has its entrance again.
+    let _ = drawn(&mut s);
+    s.input(Input::PenUp { x: 100, y: 300 });
+    s.open_program(Box::leak(Box::new(Plain)));
+    assert!(s.opening_app());
+}
+
+#[test]
+fn the_d_pad_reaches_the_orb_below_a_page_and_home_on_today_lifts_the_ring() {
+    // The owner's run, 2026-12-05: "i cant get the dpad down to it in most
+    // applications and I dont see a dpad way to trigger the carousel
+    // without navigating to it".
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_layers(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    // Home on Today: the ring, Today's card in front.
+    s.input(Input::Key(Key::Home));
+    assert!(s.carousel_view().is_some(), "Home at home lifts the ring");
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Right));
+    run_frames(&mut s, &mut t, 40);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(
+        run_frames(&mut s, &mut t, 40),
+        Some(Action::OpenProgram(rp_app::system::PAGES))
+    );
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    let _ = drawn(&mut s);
+    // Down past the page's last: the orb; Up gives the arrows back.
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus, Some(Target::Orb));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus, None);
+    // Down again and the centre: the ring, this page's card in front.
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.carousel_view().is_some(), "the orb by the D-pad");
+    // On a page Home is still Today (Windows Mobile's), not the ring.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.input(Input::Key(Key::Home));
+    assert!(s.carousel_view().is_none());
+}
+
+/// A ring page that reads one file from the card, then draws a panel.
+static BEHIND_EVENTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+struct BehindPage {
+    asked: bool,
+    answered: bool,
+}
+impl rp_app::Program for BehindPage {
+    fn title(&self) -> &'static str {
+        rp_app::system::RING_PAGES[4]
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Agenda", "Media")
+    }
+    fn draw(&mut self, f: &mut rp_app::Frame, cx: &rp_app::Ctx) {
+        if self.answered {
+            rp_app::kit::panel(f, cx, Rect::new(16, 120, 448, 200));
+        }
+    }
+    fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        BEHIND_EVENTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        rp_app::Reply::Redraw
+    }
+    fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        (!core::mem::replace(&mut self.asked, true)).then(|| rp_app::NetAsk {
+            what: b"CARDLIST",
+            arg: rp_app::Text::of(b"pictures"),
+        })
+    }
+    fn net_answer(&mut self, ok: bool, _: &[u8], _: &rp_app::Ctx) -> rp_app::Reply {
+        self.answered = ok;
+        rp_app::Reply::Redraw
+    }
+}
+
+/// R504: a ring page held behind Modern's Today reads its files, draws in
+/// its own window into a frame for its face, and never shows or takes
+/// input; Today isn't redrawn for it; it is let go before anything else.
+#[test]
+fn a_ring_page_behind_today_reads_and_draws_its_face_unseen() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let page: &'static mut BehindPage = Box::leak(Box::new(BehindPage {
+        asked: false,
+        answered: false,
+    }));
+    assert!(s.hold_behind(page));
+    assert!(s.holds_behind());
+    assert_eq!(s.screen(), Screen::Today);
+    // Its card question, answered quietly.
+    drawn(&mut s);
+    let (what, arg, _) = s.card_ask().expect("the page's question");
+    assert_eq!((what, arg.get()), (&b"CARDLIST"[..], &b"pictures"[..]));
+    s.card_answer(true, b"a.jpg\n");
+    assert!(!s.needs_frame(), "Today is not redrawn for it");
+    assert!(s.card_ask().is_none(), "nothing more to read");
+    // Input is Today's.
+    s.input(Input::Key(Key::Down));
+    s.tick(t + 16);
+    t += 16;
+    let _ = t;
+    // Its face's frame: the page in its window, its glass at the setting.
+    let mut f = Frame::new();
+    assert!(s.behind_frame(&mut f));
+    assert!(f.floor().is_some(), "drawn in its window");
+    assert!(
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Panel { r, .. } if *r == Rect::new(16, 120, 448, 200))),
+        "its panel"
+    );
+    assert_eq!(s.screen(), Screen::Today, "Today still up");
+    assert!(s.drop_behind());
+    assert!(!s.holds_behind() && !s.drop_behind());
+    assert_eq!(
+        BEHIND_EVENTS.load(core::sync::atomic::Ordering::Relaxed),
+        0,
+        "no input reached the page behind"
+    );
+    // Not on a program's screen, nor under Classic.
+    let other: &'static mut BehindPage = Box::leak(Box::new(BehindPage {
+        asked: true,
+        answered: true,
+    }));
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[0]))));
+    assert!(!s.hold_behind(other), "only behind Today");
+}
+
+/// R511 (the owner, 2026-12-05: "we are supposed to be designing the light
+/// mode and dark mode simultaneously!!"): the carousel's stage under the
+/// ring is each look's own, never the dark one in the light look.
+#[test]
+fn the_carousel_s_stage_is_each_look_s_own() {
+    for (appearance, look) in [
+        (rp_weather::settings::Appearance::Dark, rp_ring::Look::DARK),
+        (
+            rp_weather::settings::Appearance::Light,
+            rp_ring::Look::LIGHT,
+        ),
+    ] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.wset.appearance = appearance;
+        let mut t = 10_000;
+        s.tick(t);
+        let _ = drawn(&mut s);
+        for _ in 0..40 {
+            s.input(Input::Key(Key::Right));
+            if s.carousel_view().is_some() {
+                break;
+            }
+        }
+        assert!(s.carousel_view().is_some());
+        run_frames(&mut s, &mut t, 20);
+        let mut f = Frame::new();
+        s.redraw_all();
+        s.frame(&mut f);
+        let stage = Rect::new(0, rp_ring::TOP as u16, W, rp_ring::VIEW_H as u16);
+        assert!(
+            f.cmds()
+                .any(|c| matches!(*c, Cmd::Fill { r, color } if r == stage && color == look.stage)),
+            "{appearance:?}: the stage in its look's colour"
+        );
+    }
+}
+
+#[test]
+fn the_backdrop_a_press_would_open_is_named_ahead_and_is_the_one_the_window_reads() {
+    // R547: the host paints it while the stylus is still down.
+    use rp_app::kit::tint;
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_backdrops(true);
+    assert_eq!(s.backdrop_ahead(), None, "nothing pressed or focused");
+    struct Cal;
+    impl rp_app::Program for Cal {
+        fn title(&self) -> &'static str {
+            "Calendar"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("Back", "")
+        }
+        fn accent(&self) -> Option<rp_app::Argb> {
+            Some(tint::CALENDAR)
+        }
+        fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Redraw
+        }
+    }
+    for (t, want) in [
+        (Target::Agenda, tint::CALENDAR),
+        (Target::SoftLeft, tint::CALENDAR),
+        (Target::TasksLine, tint::TASKS),
+        (Target::Quick(0), tint::NOTES),
+        (Target::Hero, tint::WEATHER),
+        (Target::Day(2), tint::WEATHER),
+    ] {
+        s.pressed = Some(t);
+        assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(want), "{t:?}");
+        // By the D-pad's focus too.
+        s.pressed = None;
+        s.focus = Some(t);
+        assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(want), "{t:?}");
+        s.focus = None;
+    }
+    // Something that opens no window: no guess.
+    s.pressed = Some(Target::Start);
+    assert_eq!(s.backdrop_ahead(), None);
+    // The guess for Calendar is the picture its window then reads; with
+    // the window up there is no guess (the window reads the picture).
+    s.pressed = Some(Target::Agenda);
+    let ahead = s.backdrop_ahead();
+    s.pressed = None;
+    s.open_program(Box::leak(Box::new(Cal)));
+    s.settle();
+    assert_eq!(s.backdrop_key(), ahead);
+    assert!(ahead.is_some());
+    s.pressed = Some(Target::Start);
+    assert_eq!(s.backdrop_ahead(), None);
+    // One colour for every window (Settings): the same guess whatever
+    // is pressed.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.system.backdrop.per_app = false;
+    s.pressed = Some(Target::Agenda);
+    let a = s.backdrop_ahead();
+    s.pressed = Some(Target::Hero);
+    assert_eq!(s.backdrop_ahead(), a);
+}
+
+#[test]
+fn the_d_pad_opens_the_shade_from_the_status_bar() {
+    // R555 (the HARD rule: every screen by the D-pad and the stylus): Right
+    // from Start reaches the bar, Enter opens the shade; Up from below
+    // still lands on Start, not the bar.
+    let mut s = weather(0);
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::Bar));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open(), "Enter on the bar opens the shade");
+    s.input(Input::Key(Key::Enter));
+    assert!(!s.shade_open(), "Enter closes it again");
+    // On Today, Up from the hero goes to Start as before, not the bar.
+    let mut t = shell(true);
+    drawn(&mut t);
+    t.input(Input::Key(Key::Down));
+    t.input(Input::Key(Key::Down));
+    assert_eq!(t.focus(), Some(Target::Hero));
+    t.input(Input::Key(Key::Up));
+    assert_eq!(t.focus(), Some(Target::Start));
+    t.input(Input::Key(Key::Right));
+    assert_eq!(t.focus(), Some(Target::Bar));
+    t.input(Input::Key(Key::Down));
+    assert_ne!(t.focus(), Some(Target::Bar), "Down leaves the bar");
+    // Inside an app: Up lands on Start, Right on the bar, Enter opens it.
+    struct Plain;
+    impl rp_app::Program for Plain {
+        fn title(&self) -> &'static str {
+            "Plain"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+    }
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::Bar));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open(), "from inside an app too");
+}
+
+#[test]
+fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
+    // R554: no key without a recorder; with one, RECORD SCREEN by the
+    // stylus and by the D-pad (Down from the switch, Enter), the shade
+    // closed as it starts; the bar's mark while it runs is named by its
+    // commands so the recording leaves it out; STOP the same ways; the
+    // banner's DELETE and OK by both too.
+    let mut s = shell(true);
+    drawn(&mut s);
+    tap(&mut s, shade::BAR);
+    assert!(s.shade_open());
+    assert_eq!(
+        tap(&mut s, recorder::KEY),
+        Action::Redraw,
+        "no recorder: no key"
+    );
+    s.input(Input::Key(Key::Up));
+    assert!(!s.shade_open());
+    s.use_recorder(true);
+    // The stylus.
+    tap(&mut s, shade::BAR);
+    assert_eq!(
+        tap(&mut s, recorder::KEY),
+        Action::Recorder(recorder::RecAct::Start)
+    );
+    assert!(!s.shade_open(), "the shade closes as it starts");
+    s.set_recording(Some(recorder::Run {
+        ms: 65_000,
+        bytes: 300_000,
+    }));
+    assert!(s.recording());
+    let f = drawn(&mut s);
+    let hide = s.rec_hidden();
+    assert!(!hide.is_empty(), "the bar's mark drawn and named");
+    let red = f
+        .cmds()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Cmd::Fill { color, .. } if *color == recorder::RED))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    assert!(
+        !red.is_empty() && red.iter().all(|i| hide.contains(i)),
+        "every red fill is the mark's: {red:?} in {hide:?}"
+    );
+    let words = f
+        .cmds()
+        .skip(hide.start)
+        .take(hide.len())
+        .any(|c| matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"1:05"));
+    assert!(words, "the time so far, m:ss");
+    // The D-pad: the bar, Enter, Down to the key (STOP), Enter.
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Up));
+    while s.focus() != Some(Target::Bar) {
+        s.input(Input::Key(Key::Right));
+    }
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open());
+    let f = drawn(&mut s);
+    assert!(s.rec_hidden().is_empty(), "no mark under the shade");
+    assert!(
+        texts(&f).iter().any(|t| t == b"1:05   293 KB"),
+        "the shade's row: the time and size so far: {:?}",
+        texts(&f)
+            .iter()
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+            .collect::<Vec<_>>()
+    );
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Up));
+    assert!(s.shade_open(), "Up from the key goes back to the switch");
+    s.input(Input::Key(Key::Down));
+    assert_eq!(
+        s.input(Input::Key(Key::Enter)),
+        Action::Recorder(recorder::RecAct::Stop)
+    );
+    assert!(!s.shade_open());
+    s.set_recording(None);
+    // The banner: DELETE by the stylus.
+    s.rec_saved(Some(recorder::Run {
+        ms: 84_000,
+        bytes: 2_202_009,
+    }));
+    let f = drawn(&mut s);
+    assert!(
+        texts(&f)
+            .iter()
+            .any(|t| t == b"1 min 24 s, 2.1 MB on the card")
+    );
+    assert_eq!(
+        tap(&mut s, recorder::banner_key(0)),
+        Action::Recorder(recorder::RecAct::Delete)
+    );
+    // OK by the D-pad (Enter alone is OK; Left then Enter is DELETE).
+    s.rec_saved(Some(recorder::Run::default()));
+    assert_eq!(s.input(Input::Key(Key::Enter)), Action::Redraw);
+    let f = drawn(&mut s);
+    assert!(!texts(&f).iter().any(|t| t == b"SCREEN RECORDING SAVED"));
+    s.rec_saved(Some(recorder::Run::default()));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(
+        s.input(Input::Key(Key::Enter)),
+        Action::Recorder(recorder::RecAct::Delete)
+    );
 }

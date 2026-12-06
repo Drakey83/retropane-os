@@ -21,8 +21,11 @@ pub struct RegionInfo {
     pub metric: bool,
     /// Wind under Metric (the UK keeps mph, the Nordics m/s).
     pub wind: Wind,
-    /// 12-hour clock with AM and PM.
+    /// 12-hour clock with AM and PM (its default: the clock is a setting
+    /// of its own, [`Settings::clock12`]).
     pub clock12: bool,
+    /// Dates month first and weeks from Sunday ([`Region::month_first`]).
+    pub month_first: bool,
 }
 
 /// The regions offered (a first set; each a row, so more cost nothing).
@@ -32,48 +35,56 @@ pub const REGIONS: [RegionInfo; 8] = [
         metric: false,
         wind: Wind::Kmh,
         clock12: true,
+        month_first: true,
     },
     RegionInfo {
         name: "Canada",
         metric: true,
         wind: Wind::Kmh,
         clock12: true,
+        month_first: true,
     },
     RegionInfo {
         name: "United Kingdom",
         metric: true,
         wind: Wind::Mph,
         clock12: false,
+        month_first: false,
     },
     RegionInfo {
         name: "Australia",
         metric: true,
         wind: Wind::Kmh,
         clock12: true,
+        month_first: false,
     },
     RegionInfo {
         name: "Germany",
         metric: true,
         wind: Wind::Kmh,
         clock12: false,
+        month_first: false,
     },
     RegionInfo {
         name: "Norway",
         metric: true,
         wind: Wind::Ms,
         clock12: false,
+        month_first: false,
     },
     RegionInfo {
         name: "Japan",
         metric: true,
         wind: Wind::Ms,
         clock12: false,
+        month_first: false,
     },
     RegionInfo {
         name: "India",
         metric: true,
         wind: Wind::Kmh,
         clock12: true,
+        month_first: false,
     },
 ];
 
@@ -122,6 +133,29 @@ pub const SEATTLE: Place = Place {
     lat: 47_606,
     lon: -122_332,
 };
+
+/// Auto at set times, as a fresh install has them: the light look from
+/// 7:00 AM, the dark from 7:00 PM (minutes of the day). The user changes
+/// them in Auto's sheet (R447, the owner's pick of look sheet item 11, A:
+/// the picker), kept in [`Settings::light_from`] and [`Settings::dark_from`].
+pub const LIGHT_FROM: u16 = 7 * 60;
+/// See [`LIGHT_FROM`].
+pub const DARK_FROM: u16 = 19 * 60;
+
+/// Whether minute `m` of the day is night when the light look runs from
+/// `light` to `dark` (minutes of the day): either order works, so a
+/// schedule may wrap past midnight (light from 10:00 PM, dark from 2:00
+/// PM for a night worker); equal times never change the look.
+#[must_use]
+pub const fn night_at(m: u16, light: u16, dark: u16) -> bool {
+    if light == dark {
+        false
+    } else if light < dark {
+        !(m >= light && m < dark)
+    } else {
+        m >= dark && m < light
+    }
+}
 
 /// Where the forecast comes from (T3; R125 checks each one's terms before
 /// the sources ADR).
@@ -341,6 +375,10 @@ pub struct Settings {
     pub region: u8,
     /// Metric rather than US customary.
     pub metric: bool,
+    /// The 12-hour clock with AM and PM rather than the 24-hour one: the
+    /// region's own until changed, as the units are (Android's and iOS's
+    /// "24-hour time" switch beside the region).
+    pub clock12: bool,
     /// The places, the first `n_places` of them used.
     pub places: [Place; PLACES_MAX],
     /// How many places.
@@ -362,6 +400,15 @@ pub struct Settings {
     /// The living sky behind the weather card (the owner, 2026-11-01: "a
     /// way to turn it off if you dont like it or want to save power").
     pub living_sky: bool,
+    /// Auto's schedule (look sheet item 8, B, the owner's pick 2026-12-01):
+    /// by the sun at the place shown (false), or at set times (true,
+    /// [`Self::light_from`] to [`Self::dark_from`]).
+    pub set_times: bool,
+    /// Auto's set times: the light look from, the dark look from (minutes
+    /// of the day, on a quarter hour; R447).
+    pub light_from: u16,
+    /// See [`Self::light_from`].
+    pub dark_from: u16,
     /// The Tempest station's key (never stored: R130).
     pub tempest_key: Secret,
 }
@@ -378,6 +425,7 @@ impl Settings {
     pub const DEFAULT: Self = Self {
         region: 0,
         metric: false,
+        clock12: true,
         places: {
             let mut p = [Place::NONE; PLACES_MAX];
             p[0] = SEATTLE;
@@ -394,8 +442,23 @@ impl Settings {
         // way better then the ink map".
         appearance: Appearance::Auto,
         living_sky: true,
+        set_times: false,
+        light_from: LIGHT_FROM,
+        dark_from: DARK_FROM,
         tempest_key: Secret::NONE,
     };
+
+    /// When Auto changes the look, (light from, dark from) in minutes of
+    /// the day: the set times, or `sun` (today's sunrise and sunset at the
+    /// place shown).
+    #[must_use]
+    pub const fn schedule(&self, sun: (u16, u16)) -> (u16, u16) {
+        if self.set_times {
+            (self.light_from, self.dark_from)
+        } else {
+            sun
+        }
+    }
 
     /// The region's details.
     #[must_use]
@@ -403,10 +466,11 @@ impl Settings {
         REGIONS[usize::from(self.region) % REGIONS.len()]
     }
 
-    /// Moves to the next region; its default units come with it.
+    /// Moves to the next region; its default units and clock come with it.
     pub fn next_region(&mut self) {
         self.region = (self.region + 1) % REGIONS.len() as u8;
         self.metric = self.region_info().metric;
+        self.clock12 = self.region_info().clock12;
     }
 
     /// How numbers and times are shown under these settings.
@@ -417,13 +481,15 @@ impl Settings {
             Region {
                 temp: Temp::C,
                 wind: r.wind,
-                clock12: r.clock12,
+                clock12: self.clock12,
+                month_first: r.month_first,
             }
         } else {
             Region {
                 temp: Temp::F,
                 wind: Wind::Mph,
-                clock12: r.clock12,
+                clock12: self.clock12,
+                month_first: r.month_first,
             }
         }
     }

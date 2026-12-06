@@ -31,7 +31,12 @@ row with every new ADR that decides an area of code.
 | kernel/mm/ | 0003, 0006, 0008, 0011, 0019 |
 | kernel/sched/ | 0010 |
 | kernel/ipc/ | 0016 |
+| kernel/os/ | 0003, 0006, 0008, 0010, 0016, 0039 |
 | kernel/pe/ | 0009 |
+| ports/xash/ | 0039 |
+| ports/runner/ | 0039 |
+| ports/sys/src/module.rs | 0039 |
+| xtask/src/module.rs | 0039 |
 | kernel/power/ | 0031 |
 | kernel/crypto/ | 0029 |
 | hal/pxa27x/src/clocks.rs | 0031 |

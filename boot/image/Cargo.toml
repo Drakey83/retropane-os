@@ -13,5 +13,10 @@ rp-hal-x51v = { path = "../../hal/x51v" }
 rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 
+[features]
+# The crash path and the end as Game Mode's game has them (os-build.md
+# O4c): no serial port, the run log the kernel's, the end the game's exit.
+user = ["rp-hal-pxa27x/user", "rp-hal-x51v/user"]
+
 [lints]
 workspace = true

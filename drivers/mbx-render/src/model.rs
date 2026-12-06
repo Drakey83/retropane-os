@@ -71,6 +71,8 @@ pub struct Bus {
     dest: (u32, u32),
     src: (u32, u32),
     origin: u32,
+    /// The scale word's 32nds a destination pixel, across and down.
+    scale: (u32, u32),
     blend: u32,
     op: u32,
     colour: u32,
@@ -85,6 +87,12 @@ pub struct Bus {
     line: u32,
     /// The scan line each `GSCADR` write fell on.
     pub flip_lines: Vec<u32>,
+    /// A busy engine: command words are queued, not run, until
+    /// [`Self::run_held`] (the X51v's engine is still working when the
+    /// CPU first polls a frame's fence; the model otherwise finishes at
+    /// once and hides a caller that waits wrongly: R395, run today-0013).
+    pub hold: bool,
+    held: Vec<u32>,
 }
 
 impl Bus {
@@ -98,6 +106,7 @@ impl Bus {
             dest: (0, 0),
             src: (0, 0),
             origin: 0,
+            scale: (32, 32),
             blend: 0,
             op: 0,
             colour: 0,
@@ -107,6 +116,17 @@ impl Bus {
             scan_step: 0,
             line: 0,
             flip_lines: Vec::new(),
+            hold: false,
+            held: Vec::new(),
+        }
+    }
+
+    /// Runs the command words held while [`Self::hold`] was set (the
+    /// engine catching up), and stops holding.
+    pub fn run_held(&mut self) {
+        self.hold = false;
+        for w in core::mem::take(&mut self.held) {
+            self.command(w);
         }
     }
 
@@ -125,7 +145,13 @@ impl Bus {
                     self.origin = w;
                     Want::Command
                 }
-                0x6 | 0x7 => Want::Command,
+                // The scale word (rp-mbx-blend B9): 32nds of a source pixel
+                // a destination pixel, each way.
+                0x6 => {
+                    self.scale = ((w >> 18) & 0x3FF, (w >> 4) & 0x3FF);
+                    Want::Command
+                }
+                0x7 => Want::Command,
                 0x8 => {
                     self.op = w;
                     if w & (1 << 16) != 0 {
@@ -222,15 +248,30 @@ impl Bus {
                         assert_eq!(dfmt, BPP32, "model: 32 bpp fills only");
                         self.colour
                     }
+                    // 4 bpp coverage (code 5): the colour word through a
+                    // pixel's four bits, widened to eight by repeating
+                    // them, the first pixel in a byte's high half
+                    // (rp-mbx-blend B1 on the X51v; the emulator's model).
+                    (0xCCCC, true) if sfmt == COVERAGE4 => {
+                        let i = sx + x - x0;
+                        let at = i64::from(self.src.1) + (sy + y - y0) * stride(self.src.0) + i / 2;
+                        let byte =
+                            u32::from(m[usize::try_from(at).expect("model: address below 0")]);
+                        let n = if i & 1 == 0 { byte >> 4 } else { byte & 15 };
+                        let s = (n * 17) << 24 | (self.colour & 0x00FF_FFFF);
+                        blend(self.blend, s, rd(&m, d_at, dfmt))
+                    }
                     (0xCCCC, b) => {
                         assert!(
                             sfmt == BPP32 || sfmt == RGB565,
                             "model: 32 bpp and RGB565 sources only"
                         );
                         let spx = if sfmt == BPP32 { 4 } else { 2 };
+                        // Nearest pixel through the scale word (1:1 at 32).
+                        let (kx, ky) = (i64::from(self.scale.0), i64::from(self.scale.1));
                         let s_at = i64::from(self.src.1)
-                            + (sy + y - y0) * stride(self.src.0)
-                            + (sx + x - x0) * spx;
+                            + (sy + (((y - y0) * ky) >> 5)) * stride(self.src.0)
+                            + (sx + (((x - x0) * kx) >> 5)) * spx;
                         let s = rd(&m, s_at, sfmt);
                         if b {
                             blend(self.blend, s, rd(&m, d_at, dfmt))
@@ -254,6 +295,7 @@ impl Bus {
 /// The surface format fields (bits 19-15 of a surface word).
 const BPP32: u32 = 0xC;
 const RGB565: u32 = 0xA;
+const COVERAGE4: u32 = 0x5;
 
 /// An RGB565 pixel as the engine reads it: each channel widened to 8 bits
 /// by repeating its top bits (measured 2026-10-17, 64 of 64 pixels).
@@ -330,7 +372,11 @@ impl RegisterBus for Bus {
             self.flip_lines.push(line);
         }
         if (PORT..PORT + PORT_SIZE).contains(&offset) {
-            self.command(value);
+            if self.hold {
+                self.held.push(value);
+            } else {
+                self.command(value);
+            }
         } else {
             self.regs.insert(offset, value);
         }

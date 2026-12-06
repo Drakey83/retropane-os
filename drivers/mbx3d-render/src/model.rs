@@ -258,9 +258,17 @@ impl Gpu {
         };
         let mut quads = 0u32;
         let mut n = 0;
-        for k in 0..4096 {
+        for k in 0..128 * 128 {
             let w0 = Self::word(&m, regions + 8 * k);
-            let list = Self::word(&m, regions + 8 * k + 4) & m3::ADDR_MASK;
+            let mut list = Self::word(&m, regions + 8 * k + 4) & m3::ADDR_MASK;
+            if w0 & REGION_EMPTY != 0 {
+                // The tile accelerator's empty tile (`rp-tabench` run 4:
+                // "tiles without a quad left untouched"): not rendered.
+                if w0 & m3::LAST_REGION != 0 {
+                    return (n, quads / 2);
+                }
+                continue;
+            }
             let (tx, ty) = (w0 & 127, (w0 >> 8) & 127);
             let mut tile = Tile {
                 x: tx * m3::TILE_W,
@@ -268,18 +276,40 @@ impl Gpu {
                 c: [0xFFFF_FFFF; 128],
                 z: [clear_z; 128],
             };
-            for j in 0..512 {
-                let p = Self::word(&m, list + 4 * j);
+            let mut objects = 0u32;
+            for _ in 0..LIST_MAX {
+                let p = Self::word(&m, list);
+                list += 4;
                 if p >> 28 == 0xF {
                     break;
                 }
+                if p >> 28 == 0xE {
+                    // The TA's 16-word blocks link on in word 15 (Dell's
+                    // captured frame, `local/g7-dell-frame.bin`).
+                    list = p & m3::ADDR_MASK;
+                    continue;
+                }
                 let at = params + (p & 0x001F_FFFF) * 4;
-                let o = match p & 0xFFE0_0000 {
-                    m3::STRIP_ONE_TRIANGLE => Obj::flat(&m, at, 3),
-                    tex::STRIP_GAME => Obj::textured(&m, at, 3),
-                    m3::STRIP_QUAD => Obj::flat(&m, at, 4),
-                    tex::STRIP_QUAD => Obj::textured(&m, at, 4),
-                    f => panic!("strip pointer flags {f:#010x} never measured"),
+                let mask = (p >> 25) & 0x3F;
+                let corners = ((p >> 21) & 3) as usize + 3;
+                assert!(
+                    p & m3::LAST_REGION == 0 && mask != 0 && mask & ((1 << (8 - corners)) - 1) == 0,
+                    "strip pointer {p:#010x} never measured"
+                );
+                let o = match (p >> 23) & 3 {
+                    1 => Obj::flat(&m, at, corners, mask),
+                    2 => Obj::textured(&m, at, corners, mask),
+                    // A two-unit object (the TA's, `rp-glesfeat` M): the
+                    // hang a reset alone keeps (C53, M2).
+                    3 => {
+                        self.hung = true;
+                        self.hang_needs_clock = true;
+                        self.clock_cycled = false;
+                        return (n, 0);
+                    }
+                    _ => panic!(
+                        "strip pointer {p:#010x}: the GLES clear's colourless object (class 0) drew nothing on the X51v (audit C80)"
+                    ),
                 };
                 // TEX1 bit 30 without bit 29 (mipmap "linear", no levels)
                 // hung the core too (version 24).
@@ -294,11 +324,12 @@ impl Gpu {
                 // background), each half a quad (run 2's fit); a
                 // four-corner object as its two triangles (assumed: its
                 // time on the core is to measure).
-                if j > 0 {
+                if objects > 0 {
                     // 1:1 assumed: the model doesn't keep the quad's scale.
                     let c = quad_cost(o.tex.is_some().then_some(16), o.tsp & m3::TSP_BLEND != 0);
-                    quads += c * (o.n as u32 - 2);
+                    quads += c * o.mask.count_ones();
                 }
+                objects += 1;
             }
             // The target's format (`0x650`, version 26 and `rp-gpubench`
             // runs P and P2): bits 2-0 the layout, 0 RGB555 with the top
@@ -365,10 +396,15 @@ impl Gpu {
     }
 }
 
+/// Region header bit 25: the tile accelerator's empty tile.
+const REGION_EMPTY: u32 = 1 << 25;
+/// Words a tile's list may run to, its links followed.
+const LIST_MAX: u32 = 16_384;
+
 /// The 3D core's dither (`0x650` bit 3, `rp-gpubench` run P2 on the
 /// X51v): a 4 x 4 ordered matrix from the target's first pixel, in
 /// sixteenths of a step; 16 never rounds up.
-const DITHER: [u32; 16] = [11, 3, 9, 1, 7, 15, 5, 13, 10, 2, 12, 4, 6, 14, 8, 16];
+pub const DITHER: [u32; 16] = [11, 3, 9, 1, 7, 15, 5, 13, 10, 2, 12, 4, 6, 14, 8, 16];
 
 /// An 8-bit channel `v` to `bits`: truncated, or one step up where the
 /// dropped fraction reaches threshold `t` (sixteenths of a step; run P2:
@@ -454,6 +490,32 @@ struct V {
     argb: u32,
     u: f64,
     v: f64,
+    /// 1/w: u and v are corrected by it.
+    rhw: f64,
+}
+
+/// u, v at screen weights `w`, corrected by each corner's 1/w as the X51v
+/// draws (`rp-glesfeat` test P run 1, R289, 2026-11-16: 31 of 31 and 34 of
+/// 36 probes the perspective-correct texel, none the affine one). With the
+/// three 1/w equal (every object before R289 sent 1.0) the affine sum,
+/// taken as such so those pictures stay bit for bit; a 1/w that isn't a
+/// positive finite number falls back to it too (never measured). The QEMU
+/// fork's `m3_tex_uv` is the same.
+fn tex_uv(v: [V; 3], w: [f64; 3]) -> (f64, f64) {
+    let r = w[0] * v[0].rhw + w[1] * v[1].rhw + w[2] * v[2].rhw;
+    let flat = (v[0].rhw == v[1].rhw && v[1].rhw == v[2].rhw)
+        || v.iter().any(|c| !c.rhw.is_finite() || c.rhw <= 0.0)
+        || r == 0.0;
+    if flat {
+        return (
+            w[0] * v[0].u + w[1] * v[1].u + w[2] * v[2].u,
+            w[0] * v[0].v + w[1] * v[1].v + w[2] * v[2].v,
+        );
+    }
+    (
+        (w[0] * v[0].u * v[0].rhw + w[1] * v[1].u * v[1].rhw + w[2] * v[2].u * v[2].rhw) / r,
+        (w[0] * v[0].v * v[0].rhw + w[1] * v[1].v * v[1].rhw + w[2] * v[2].v * v[2].rhw) / r,
+    )
 }
 
 struct Obj {
@@ -461,9 +523,11 @@ struct Obj {
     isp: u32,
     tsp: u32,
     tex: Option<[u32; 3]>,
-    /// The corners, in strip order; `n` of them (3 or 4).
-    v: [V; 4],
+    /// The corners, in strip order; `n` of them (3 to 6).
+    v: [V; 6],
     n: usize,
+    /// The strip pointer's triangle mask (bit 5 the first triangle).
+    mask: u32,
 }
 
 fn f(w: u32) -> f64 {
@@ -473,15 +537,16 @@ fn f(w: u32) -> f64 {
 impl Obj {
     /// A flat object of `n` corners: ISP, TSP, the x/y pairs, then z, 1/w
     /// and the colours, `n` words each (17 words for 3, 22 for 4).
-    fn flat(m: &[u8], at: u32, n: usize) -> Self {
+    fn flat(m: &[u8], at: u32, n: usize, mask: u32) -> Self {
         let w = |k: u32| Gpu::word(m, at + 4 * k);
         let c = n as u32;
-        let v = [0, 1, 2, 3].map(|k: u32| {
+        let v = [0, 1, 2, 3, 4, 5].map(|k: u32| {
             let k = k.min(c - 1);
             V {
                 x: f(w(2 + 2 * k)),
                 y: f(w(3 + 2 * k)),
                 z: f(w(2 + 2 * c + k)),
+                rhw: f(w(2 + 3 * c + k)),
                 argb: w(2 + 4 * c + k),
                 u: 0.0,
                 v: 0.0,
@@ -493,21 +558,23 @@ impl Obj {
             tex: None,
             v,
             n,
+            mask,
         }
     }
 
     /// A textured object of `n` corners: ISP, TEX0-2, TSP, the x/y pairs,
     /// z, 1/w (`n` words each), then colour, u, v a corner (26 words for 3,
     /// 33 for 4).
-    fn textured(m: &[u8], at: u32, n: usize) -> Self {
+    fn textured(m: &[u8], at: u32, n: usize, mask: u32) -> Self {
         let w = |k: u32| Gpu::word(m, at + 4 * k);
         let c = n as u32;
-        let v = [0, 1, 2, 3].map(|k: u32| {
+        let v = [0, 1, 2, 3, 4, 5].map(|k: u32| {
             let k = k.min(c - 1);
             V {
                 x: f(w(5 + 2 * k)),
                 y: f(w(6 + 2 * k)),
                 z: f(w(5 + 2 * c + k)),
+                rhw: f(w(5 + 3 * c + k)),
                 argb: w(5 + 4 * c + 3 * k),
                 u: f(w(6 + 4 * c + 3 * k)),
                 v: f(w(7 + 4 * c + 3 * k)),
@@ -519,18 +586,22 @@ impl Obj {
             tex: Some([w(1), w(2), w(3)]),
             v,
             n,
+            mask,
         }
     }
 
-    /// Draws its triangles into the tile: `v0 v1 v2`, then for a
-    /// four-corner object `v1 v3 v2` (the strip's second triangle, its
-    /// winding kept; which corner leads, and so the order the model sums
-    /// in, is assumed: our two-triangle form's, `rp-mbx3d` versions 21-23).
+    /// Draws the triangles its mask holds into the tile, each the strip's
+    /// corners `i, i+1, i+2`, odd ones `i, i+2, i+1` (the winding kept: a
+    /// four-corner object `v0 v1 v2`, `v1 v3 v2`; which corner leads, and
+    /// so the order the model sums in, is assumed: our two-triangle
+    /// form's, `rp-mbx3d` versions 21-23).
     fn draw(&self, m: &[u8], t: &mut Tile) {
         let v = self.v;
-        self.triangle(m, t, [v[0], v[1], v[2]]);
-        if self.n == 4 {
-            self.triangle(m, t, [v[1], v[3], v[2]]);
+        for i in 0..self.n - 2 {
+            if self.mask & (0x20 >> i) != 0 {
+                let odd = i & 1;
+                self.triangle(m, t, [v[i], v[i + 1 + odd], v[i + 2 - odd]]);
+            }
         }
     }
 
@@ -589,8 +660,7 @@ impl Obj {
                     } else {
                         w
                     };
-                    let u = w[0] * v[0].u + w[1] * v[1].u + w[2] * v[2].u;
-                    let vv = w[0] * v[0].v + w[1] * v[1].v + w[2] * v[2].v;
+                    let (u, vv) = tex_uv(v, w);
                     // TEX2 bit 13 (Dell's opaque combine word) makes the
                     // texel's alpha 1 (version 23: texture alpha blended
                     // only with it clear; version 24: a 32-bit texel at
@@ -602,10 +672,7 @@ impl Obj {
                                 let (a, b) = (v[(i + 1) % 3], v[(i + 2) % 3]);
                                 e(a, b, px, py) / area
                             });
-                            (
-                                w[0] * v[0].u + w[1] * v[1].u + w[2] * v[2].u,
-                                w[0] * v[0].v + w[1] * v[1].v + w[2] * v[2].v,
-                            )
+                            tex_uv(v, w)
                         },
                         x,
                         y,
@@ -614,7 +681,17 @@ impl Obj {
                     if tw[2] & (1 << 13) != 0 {
                         t |= 0xFF00_0000;
                     }
-                    src = modulate(t, src);
+                    // TEX2 bits 31-28 0xD (Dell's display word and GLES's
+                    // DECAL / REPLACE): the texel's colour, the corner's
+                    // alpha (`rp-gpubench` CR1, 2026-12-04: dark corner
+                    // colours left opaque pages bright, the reflections'
+                    // corner alpha faded them); 0x8 (MODULATE) multiplies
+                    // both.
+                    src = if tw[2] >> 28 == 0xD {
+                        (modulate(t, src) & 0xFF00_0000) | (t & 0x00FF_FFFF)
+                    } else {
+                        modulate(t, src)
+                    };
                 }
                 // The alpha test (the second word; `rp-glesfeat` A): a
                 // pixel that fails is neither drawn nor writes its depth.
@@ -720,7 +797,13 @@ fn texel(m: &[u8], [tex0, tex1, _]: [u32; 3], level: u32, x: u32, y: u32) -> u32
         + (0..level)
             .map(|k| ((1usize << bu) >> k) * ((1usize << bv) >> k) * texel_bytes)
             .sum::<usize>();
-    let i = tex::twiddle_rect(x, y, bu.saturating_sub(level), bv.saturating_sub(level)) as usize;
+    // TEX0 bit 0 with TEX1 bit 29: row order at a stride of the width
+    // (`rp-gpubench` GC2CH, GC2CI on the X51v), no levels.
+    let i = if tex0 & crate::TEX0_ROWS != 0 && tex1 & tex::TEX1_MIP_NEAREST != 0 {
+        (y << bu | x) as usize
+    } else {
+        tex::twiddle_rect(x, y, bu.saturating_sub(level), bv.saturating_sub(level)) as usize
+    };
     let word = |a: usize| u32::from_le_bytes([m[a], m[a + 1], m[a + 2], m[a + 3]]);
     let wide = |c: u32, bits: u32| match bits {
         5 => c << 3 | c >> 2,
@@ -818,8 +901,14 @@ fn blend(tsp: u32, s: u32, d: u32) -> u32 {
     let (fs, fd) = ((tsp >> 29) & 7, (tsp >> 26) & 7);
     // Without bit 13 alpha acts as 1 (version 21).
     let on = tsp & m3::TSP_BLEND != 0;
-    let sa = if on { s >> 24 } else { 256 };
-    let da = if on { d >> 24 } else { 256 };
+    // An alpha of 255 weighs as 256 (R421, `rp-gpubench` run P2's P2c:
+    // 0xc08040 at alpha 0xFF over black stores 0xc08040 exactly, not one
+    // step low; 0x55 and 0xAA store `value x a >> 8` exactly, so
+    // `a + (a >> 7)` is ruled out: it gives 0x80 at 0xAA, the X51v 0x7f).
+    // The destination's alpha the same way (assumed: not measured alone).
+    let weigh = |a: u32| if a == 255 { 256 } else { a };
+    let sa = if on { weigh(s >> 24) } else { 256 };
+    let da = if on { weigh(d >> 24) } else { 256 };
     (0..4)
         .map(|i| {
             let sh = 8 * i;
@@ -838,4 +927,190 @@ fn blend(tsp: u32, s: u32, d: u32) -> u32 {
             v.min(255) << sh
         })
         .fold(0, |a, b| a | b)
+}
+
+#[cfg(test)]
+mod blend_points {
+    //! R421: the blend against `rp-gpubench` run P2's P2c, the X51v's own
+    //! words (`local/rp-gpubench-runP2.txt`): 0xc08040 at alpha 0, 0x55,
+    //! 0xAA and 0xFF over 0x00000000, source alpha and its inverse.
+
+    use super::{blend, m3};
+
+    #[test]
+    fn a_source_blends_as_the_x51v_stored_it_at_every_alpha_measured() {
+        // Source alpha (4) and its inverse (5), blending on.
+        let tsp = 4 << 29 | 5 << 26 | m3::TSP_BLEND;
+        let at = |a: u32| blend(tsp, a << 24 | 0x00c0_8040, 0) & 0x00FF_FFFF;
+        assert_eq!(at(0x00), 0);
+        assert_eq!(at(0x55), 0x003f_2a15);
+        assert_eq!(at(0xAA), 0x007f_552a);
+        assert_eq!(at(0xFF), 0x00c0_8040, "opaque is the source, exactly");
+        // Its alpha blended as the colour (code 6's 0, 28, 112, 255).
+        let a = |a: u32| blend(tsp, a << 24 | 0x00c0_8040, 0) >> 24;
+        assert_eq!([a(0), a(0x55), a(0xAA), a(0xFF)], [0, 28, 112, 255]);
+        // At 255 the destination counts for nothing, whatever it is.
+        assert_eq!(blend(tsp, 0xFFC0_8040, 0xFFFF_FFFF), 0xFFC0_8040);
+    }
+}
+
+#[cfg(test)]
+mod ta_forms {
+    //! The tile accelerator's list forms (R288; Dell's captured frame
+    //! `local/g7-dell-frame.bin`, `rp-tabench` run 4), as the QEMU fork's
+    //! 3D core reads them: the two must agree.
+
+    use super::{Gpu, LocalMem, Mem, SimClock, memory};
+    use rp_drv_blit2d::MBX;
+    use rp_drv_mbx3d::{self as m3};
+    use rp_hal_api::RegisterBus;
+
+    const PARAMS: u32 = 0x10_0000;
+    const REGIONS: u32 = 0x30_0000;
+    const TARGET: u32 = 0x40_0000;
+    const STRIDE: u32 = 480 * 4;
+    const RED: u32 = 0xFFFF_0000;
+    const GREEN: u32 = 0xFF00_FF00;
+    const BLUE: u32 = 0xFF00_00FF;
+    const YELLOW: u32 = 0xFFFF_FF00;
+    const PREFILL: u32 = 0x5A5A_5A5A;
+
+    /// A flat six-corner strip (class 1, layout 7) over x 0-16, y 0-16:
+    /// triangles T0-T3 lead with red, green, blue, yellow; listed with only
+    /// T0 and T3 (`0x48E00000`, the form of Dell's frame's `0x48ea7340`),
+    /// tile 0's list reached through a link word, tile 2 empty (bit 25).
+    #[test]
+    fn a_masked_six_corner_strip_through_a_link_and_an_empty_tile() {
+        let shared = memory();
+        let clock = SimClock::default();
+        let mut mem = Mem::new(shared.clone());
+        let f = |v: f32| v.to_bits();
+        let xy = [
+            (0.0, 0.0),
+            (0.0, 16.0),
+            (8.0, 0.0),
+            (8.0, 16.0),
+            (16.0, 0.0),
+            (16.0, 16.0),
+        ];
+        let mut obj = vec![0xE000_0000, 0x2220_0E80];
+        obj.extend(xy.iter().flat_map(|&(x, y)| [f(x), f(y)]));
+        obj.extend([f(1.0); 6]); // z
+        obj.extend([f(1.0); 6]); // 1/w
+        obj.extend([RED, GREEN, BLUE, YELLOW, BLUE, BLUE]);
+        mem.store(PARAMS as usize, &obj);
+        let ptr = 0x48E0_0000;
+        mem.store(0x20_0000, &[0xE000_0000 | 0x20_0100]);
+        mem.store(0x20_0100, &[ptr, 0xF000_0000]);
+        mem.store(0x20_0200, &[ptr, 0xF000_0000]);
+        mem.store(
+            REGIONS as usize,
+            &[
+                0x2000_0000,
+                0x20_0000,
+                0x2000_0001,
+                0x20_0200,
+                0x2000_0002 | 1 << 25 | m3::LAST_REGION,
+                0,
+            ],
+        );
+        mem.fill(TARGET, STRIDE, (0, 0, 24, 16), PREFILL);
+        let mut gpu = Gpu::new(shared, &clock);
+        rp_drv_mbx_display::clock::restore(&mut gpu, 0x6);
+        gpu.write32(MBX + 0x838, 1);
+        for (off, v) in [
+            (0x608, REGIONS),
+            (0x60C, PARAMS),
+            (0x650, 6),
+            (0x65C, TARGET),
+            (0x660, STRIDE / 4),
+            (0x6DC, 0),
+            (m3::START, 1),
+        ] {
+            gpu.write32(MBX + off, v);
+        }
+        assert!(!gpu.hung());
+        let px = |x, y| mem.px(TARGET, STRIDE, x, y);
+        assert_eq!(px(1, 1), RED, "T0, through the link");
+        assert_eq!(px(6, 14), 0xFFFF_FFFF, "T1 masked out: uncovered");
+        assert_eq!(px(9, 1), 0xFFFF_FFFF, "T2 masked out");
+        assert_eq!(px(14, 14), YELLOW, "T3, its lead corner v3");
+        assert_eq!(px(17, 3), PREFILL, "the empty tile untouched");
+        let _ = (GREEN, BLUE);
+    }
+
+    /// u, v corrected by 1/w (R289, `rp-glesfeat` test P on the X51v): a
+    /// textured triangle whose right corner lies 16 times deeper samples,
+    /// halfway across the screen, the texel perspective puts there (u =
+    /// 0.0588, texel 0), not the affine one (u = 0.5, texel 4).
+    #[test]
+    fn textures_are_corrected_by_each_corners_1_over_w() {
+        const TEX: u32 = 0x50_0000;
+        let shared = memory();
+        let clock = SimClock::default();
+        let mut mem = Mem::new(shared.clone());
+        // Every texel its own green (RGB565, the stored index as the six
+        // green bits, twiddled order).
+        let words: std::vec::Vec<u32> = (0..32u32)
+            .map(|k| (2 * k) << 5 | (2 * k + 1) << 21)
+            .collect();
+        mem.store(TEX as usize, &words);
+        let mut texw = m3::ta::dell_texture(TEX);
+        texw[0] = m3::tex::tex0(0, m3::tex::RGB565);
+        texw[2] = 0x8608_6610;
+        let v = |x, y, rhw, u| m3::tex::Vertex {
+            x,
+            y,
+            z: 0.5,
+            rhw,
+            argb: 0xFFFF_FFFF,
+            u,
+            v: 0.07,
+        };
+        let tri = m3::tex::triangle(
+            m3::ISP_ALWAYS,
+            texw,
+            m3::ta::TSP_DELL_TEXTURED,
+            &[
+                v(0.0, 0.0, 1.0, 0.0),
+                v(64.0, 0.0, 1.0 / 16.0, 1.0),
+                v(0.0, 16.0, 1.0, 0.0),
+            ],
+        );
+        mem.store(PARAMS as usize, &tri);
+        mem.store(0x20_0000, &[m3::tex::STRIP_GAME, 0xF000_0000]);
+        mem.store(
+            REGIONS as usize,
+            &[0x2000_0004 | m3::LAST_REGION, 0x20_0000],
+        );
+        let mut gpu = Gpu::new(shared, &clock);
+        rp_drv_mbx_display::clock::restore(&mut gpu, 0x6);
+        gpu.write32(MBX + 0x838, 1);
+        for (off, val) in [
+            (0x608, REGIONS),
+            (0x60C, PARAMS),
+            (0x650, 6),
+            (0x65C, TARGET),
+            (0x660, STRIDE / 4),
+            (0x6DC, 0),
+            (m3::START, 1),
+        ] {
+            gpu.write32(MBX + off, val);
+        }
+        // Pixel (32, 1): screen weights from its centre (32.5, 1.5).
+        let (x, y) = (32.5f64, 1.5f64);
+        let w1 = x / 64.0;
+        let w2 = y / 16.0;
+        let w0 = 1.0 - w1 - w2;
+        let u = w1 / 16.0 / (w0 + w1 / 16.0 + w2);
+        let texel = rp_drv_mbx3d::tex::twiddle((u * 8.0) as u32, 0);
+        let green = |i: u32| (i << 2) | (i >> 4);
+        let got = (mem.px(TARGET, STRIDE, 32, 1) >> 8) & 0xFF;
+        assert_eq!(got, green(texel), "u {u:.4}: the perspective texel");
+        assert_ne!(
+            got,
+            green(rp_drv_mbx3d::tex::twiddle(4, 0)),
+            "not the affine one"
+        );
+    }
 }

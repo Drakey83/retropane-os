@@ -1,0 +1,32 @@
+[package]
+name = "rp-kernel-os"
+description = "The kernel under the OS image (O4a): its map, its frames over the RAM the image doesn't hold, the shell's RAM lent from them; Game Mode's run of a game as the one checked user process (O4b)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-kernel-mm = { path = "../mm" }
+rp-lz4 = { path = "../lz4" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-crypto = { path = "../crypto" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-hal-api = { path = "../../hal/api" }
+# `event-sampling`: Game Mode's profile call starts the event sampler
+# (`target/game.rs`); named here, where it is used, so a build of one image
+# alone (emu-today's replay variant) has it, not only the workspace's.
+rp-hal-pxa27x = { path = "../../hal/pxa27x", features = ["event-sampling"] }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-hal-user = { path = "../../hal/user" }
+rp-kernel-gamemode = { path = "../gamemode" }
+rp-kernel-pe = { path = "../pe" }
+rp-kernel-sched = { path = "../sched" }
+rp-mode = { path = "../mode" }
+
+[lints]
+workspace = true

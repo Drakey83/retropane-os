@@ -133,8 +133,11 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     s.expect(Screen::Weather, "the hero")?;
     let mut looks = vec![s.shell.light()];
     for round in 0..3 {
+        // Menu opens the band's menu (R469); its Settings row.
         s.tap(Target::SoftRight, 4_000);
-        s.expect(Screen::WeatherSettings, "Menu")?;
+        let n = s.shell.weather_actions().1;
+        s.tap(Target::MoreItem(n), 1_500);
+        s.expect(Screen::WeatherSettings, "Menu, Settings")?;
         let row = s
             .shell
             .appearance_row()

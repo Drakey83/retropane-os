@@ -48,6 +48,16 @@ budget (`xtask/src/size.rs`). See ADR-0005 and the four lenses (🔁 iterate,
 | 2026-10-21 | `rp-crash`'s data-abort variant (`RP_CRASH_DATA`, `emu-crash`) over its budget since C38's crash path, found by the new variant size check (quality audit C45). Budget 20 -> 23 KiB (test image rule) | `rp-crash` (data abort) loaded size | 20,480 B budget | 20,668 B |
 | 2026-10-21 | `rp-gpubench` run FF (quality audit C37): the 2D renderer and its frame in the image (`FF_FRAME`, a static). Zeroed RAM budget 22 -> 24 KiB (test image rule); `cargo xtask load` refused the run at 22,840 B. The emulator check builds variants without the size check: quality audit C45 | `rp-gpubench` (run FF) zeroed RAM | 20,216 B (run A) | 22,840 B |
 | 2026-10-21 | Every crash through one path, `rp-image` (quality audit C38): each image now carries the card-log writer for its crash line (~4 KB, the largest part; images that never wrote the run log before gain it), the crash box where the image takes the display (console and font, ~2 KB; none in the kernel or other images without a display), the fault's word and SPSR, and the panic's message. Trimmed on the way: one crash-line type instead of a closure per kind (no call shims, ~1 KB an image), and `return_to_loader`'s stack line without `&str` padding (`Formatter::pad`, ~1 KB in images that had no other use). **Kernel raised 95 -> 112 KiB under the standing rule (+6.6 KB, under 8 KB a step)**; 15 test images ratcheted to measured + ~10% (reasons beside each in `xtask/src/size.rs`); 13 shrank or held. Clean `main` vs the C38 branch, both built the same day (`rp-looks` and `rp-today` left out: their photos are `local/` files) | `rp-kernel` / `rp-bench` / test images in all (36) loaded size | 96,732 / 54,293 B | 103,360 / 69,444 B (+6,628 / +15,151; all 36: +116,103 B, ~3.2 KB each) |
+| 2026-11-23 | Game Mode G7a in `rp-kernel`: the game as a user process with its large region in sections, its cache and DMA system calls (the chain checked and translated by the kernel), the embedded test game, the kernel stacks' guard and `VM kernel stacks` check, the DMA HAL in the kernel. Trimmed 147,240 -> 143,592 B first (the channel's stop as one register bit, one copy of the chain splitter, `RUN` back in `.bss`). **Kernel raised 136 -> 152 KiB: +13.4 KB in one step, over the standing rule's 8 KB, approved by the owner (R388)** | `rp-kernel` loaded / zeroed | 130,176 / 123,844 B (138ddc6f) | 143,592 / 126,452 B |
+| 2026-11-23 | Game Mode G7a-2 in `rp-kernel` (both batches): the media unit lent lazily, `SYS_SLEEP`, `SYS_ICACHE` (first, +4.0 KB to 147,564 B); then the game's second thread and every thread ended on its way out, the clock profiles, write-allocate sections and the profiler (159,180 B before trimming, over the 152 KiB budget). Trimmed: `with_vm` made a shim over one non-generic body (it had copied ~600 B of the VM's assembly into each of its ~40 callers). Within the approved 152 KiB: no raise | `rp-kernel` loaded / zeroed | 143,592 / 126,452 B (G7a) | 146,008 / 128,108 B |
+| 2026-12-02 | R465: the 2D picture cache's uploads in `rp-today` staged in the internal SRAM and sent by DMA (`rp_vram_map::StagingMem` over `Staged`; stores of 256 words or more, shorter ones by the CPU), on a fifth DMA channel of their own (`dma_map::UPLOAD`, 8 descriptors; the chain budget 1,664 -> 1,792 B). Claude's call (the owner's delegation 2026-11-30): budget 952 -> 960 KiB loaded, 109 -> 110 KiB zeroed | `rp-today` loaded / zeroed | 974,360 B / 111,352 B | 979,776 B / 111,632 B |
+| 2026-12-05 | Settings > App background (R523): the picture store's slots 216 -> 224 for the ten style tiles (their pixels, 152 KB at 16 bits, in the RAM pool). Claude's call (the owner's delegation 2026-11-30): `rp-today`'s zeroed-RAM budget 263 -> 264 KiB | `rp-today` zeroed RAM | 269,228 B | 269,388 B |
+| 2026-12-05 | The damage list folds to the one rectangle round it once its pieces add up to more (`rp_draw::add_damage`, R532). Test image: `rp-scene`'s load budget 202 -> 203 KiB | `rp-scene` loaded | 206,304 B | 207,212 B |
+| 2026-12-05 | The app opening in depth (`LayerOp::Depth`, R521): the 2D renderer's two scaled copies, the border's fills and the planes' switch. Test image: `rp-scene`'s load budget 203 -> 209 KiB; `rp-today` 1,142,7xx B of 1,223,680 | `rp-scene` loaded | 207,212 B | 213,036 B |
+| 2026-12-05 | An app's backdrop painted with its second copy lit by the glass streaks (`rp_draw::frost::light_packed`, three multiplies a pixel, in place). The first version widened and divided: 200 ms | backdrop painted (emulator's count) | 25.1 ms | 35.1 ms |
+| 2026-12-05 | Calendar's Month to Week "Unfold" (R532), with Week's header and blocks drawn by the unfolding's last step and the month's shape, name and bars shared | `rp-app-calendar.pe` (limit 196,608 B) | 192,512 B | 196,608 B |
+| 2026-12-05 | The carousel's glow and halo textures written from their formulas, not from two 8 KB arrays on `Ring::new`'s stack (R535, `upload_from`) | `rp-today` deepest stack (static, of 40,960 B) | 34,784 B (84%) | 27,680 B (67%, with R536's pieces) |
+| 2026-12-05 | The glass streaks under a moving list's Aero panels (R536): the lit backdrop a second texture, three opaque quads a panel; band objects 16 px wide. the low end as before (median 21.3, 22.7, 18.8 ms for Contacts, Tasks, Calendar: the core textures only the nearer opaque layer), the high end one textured layer more a lit tile (29.9, 31.7, 26.3 ms; worst 30.7, 32.0, 27.8), all 23 frames of each drag still by the 3D core; Notes' sheets have no Aero glass (22.7-25.8). Banded tiles fell 4-7% to content with the bands a pair of columns wide. The X51v decides between the ends (R537) | banded tiles a frame (Tasks, Contacts, Calendar, Notes) | 978, 703, 684, 204 | 937, 654, 642, 192 |
 | 2026-10-20 | The card log for every run (quality audit C24, owner's vote B): the loader reserves the files, every image writes its lines through the run log's writer (`rp_hal_x51v::cardsink`). **Loader budget raised 112 -> 124 KiB, approved by the owner**; the test images over their budgets ratcheted to measured + ~10% (the test-image rule; reasons beside each in `xtask/src/size.rs`); rp-gpubench lowered 196 -> 117 KiB (its own card log and file systems gone). The image side is the board HAL's own SD/CF sector writer (the drivers sit a layer above it), checked register for register against the drivers. The kernel doesn't grow | `rp-loader` / a typical test image (`rp-light`) / `rp-gpubench` loaded size | 114,516 / 19,885 / 185,436 B | 121,204 / 24,185 / 112,152 B |
 | 2026-10-22 | `rp-probe`: a 32 KiB stack (the device's runs used 16,076-16,268 of 16 KiB; quality audit C50) and the gate's CPU benchmarks (cache walk, copy sweep, prefetch sweep, SRAM). **Zeroed RAM ratcheted 20 -> 40 KiB** (test image rule) | `rp-probe` zeroed RAM | 20,208 B | 36,592 B |
 | 2026-10-22 | `rp-probe`: the gate's CPU benchmarks (cache walk, copy and prefetch sweeps, SRAM patterns, DMA as a copy engine). **Loaded budget ratcheted 85 -> 96 KiB** (test image rule) | `rp-probe` loaded size | 83,168 B (the first of tonight's builds) | 87,328 B |
@@ -301,6 +311,29 @@ interface thread's priority, for eight policies: the table is in ADR-0010,
 (touch 5.1 ms worst, the frame's own time; 35 of 35 frames on time; a busy
 pair keeps 99.5% of its work). A switch between two threads with 16 KiB
 working sets costs ~100 µs in all, of which 13 µs is the register switch.
+
+### The kernel on the real X51v (2026-11-23, `rp-kernel` G5 run 4)
+
+The whole kernel's first pass on the device (`RP_KERNEL_RETURN=1`, under
+the loader, `local/rp-kernel-g5-run4.txt`; 3.25 MHz ticks converted, the
+CPU at the loader's clock). One run: numbers to repeat before they are
+leaned on.
+
+| What | Device | Note |
+|---|---|---|
+| Kernel tables built (`boot_kernel_tables`) | 10.5 ms | once at boot |
+| Demand-zero fault (`vm_fault_zero`, 63) | 21.9 us each | |
+| Compress a page (`vm_compress_page`, 32) | 104 us each | design B's estimate was 183 us |
+| Restore a compressed page (`vm_restore_page`) | 51 us | |
+| Reclaim sweep (`vm_reclaim_sweep`, 16 pages) | 55 us a page | |
+| Freeze a process (`vm_freeze_process`, 47 pages) | 3.8 ms, 81 us a page | Game Mode's fast tier |
+| Thaw on touch (`vm_thaw_page`, 16) | 43 us a page | design B used 134 us |
+| Freeze / thaw a process's threads | 49 us / 7 us | `THREADS freeze` |
+| XXH32 over 64 KiB (`gm_xxh32_64k`) | 512 us (128 MB/s) | the return record and the tier's run hashes |
+| Full tier round trip, 1 store frame to a RAM card (`gm_tier_out`, `gm_tier_in`) | 165 us out, 226 us back | the card's own time comes from R364: 5.0 MB/s out, 7.3 MB/s back |
+| A word every 4 KiB across 4 MiB of 1 MiB sections (`gm_section_walk`, 4,096 reads) | 0.27 us a read | 4 KiB pages to compare with R270 |
+| IPC call round trip (`ipc_call_roundtrip`, 2,036 calls, two clients, nested) | 27.6 us a call | emulator ~13 us real time |
+| Trace event (`trace_event`, 1,000) | 1.15 us each | |
 
 ### Windows Mobile baseline (2026-10-13, `rp-wmbench` v2 and v3, ROADMAP Phase 0)
 

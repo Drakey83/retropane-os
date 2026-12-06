@@ -135,6 +135,8 @@ impl<'a> Console<'a> {
 }
 
 impl core::fmt::Write for Console<'_> {
+    // The debug console: built for size (ADR-0005 rule 8).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         for c in s.chars() {
             self.put(c);

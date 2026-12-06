@@ -1,0 +1,232 @@
+//! The card's answers kept in RAM (R541, the owner's run os-0008: a
+//! page's icons and pictures "load ... very slowly, and once we re enter
+//! a card selection that we have already loaded once before, the icons
+//! and effect briefly popup and get reloaded again").
+//!
+//! Iterate, don't imitate (rule 0): Windows Mobile's shell read each
+//! icon from its file as a window drew it (its icon cache held a few
+//! dozen small icons); SPB Mobile Shell kept its pages live in one
+//! process; Android and iOS keep decoded pictures in a memory cache in
+//! front of the disk (Glide, `NSCache`), bounded and evicted oldest first.
+//! Here every program is loaded afresh when it opens (bare metal, one
+//! program buffer), so the answers it asked for last time are what must
+//! outlive it: the shell keeps each card answer (a picture pack, a
+//! folder's list, a picture's piece) by its exact question, in one ring
+//! of RAM, and answers the same question from it at once, even while the
+//! screen moves (the card is asked only when it is still). The warm-up
+//! behind Today runs every page, so the pages' answers are kept before the
+//! user first swipes to them. A write to the card forgets everything.
+//! Host-tested; no allocation.
+
+/// Questions kept at once.
+const ENTRIES: usize = 48;
+/// A question's bytes kept to compare (`what`, a space, the words).
+const KEY: usize = 48;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    key: [u8; KEY],
+    key_len: u8,
+    at: u32,
+    len: u32,
+}
+
+const NONE: Entry = Entry {
+    key: [0; KEY],
+    key_len: 0,
+    at: 0,
+    len: 0,
+};
+
+/// The kept answers.
+pub struct AskCache<'a> {
+    buf: &'a mut [u8],
+    entries: [Entry; ENTRIES],
+    /// Entries in use, oldest first.
+    n: usize,
+    /// Where the next answer goes in `buf`.
+    next: usize,
+}
+
+/// The question's key: `what`, a space, `words`; `None` if too long to
+/// keep.
+fn key_of(what: &[u8], words: &[u8]) -> Option<([u8; KEY], u8)> {
+    let n = what.len() + 1 + words.len();
+    if n > KEY {
+        return None;
+    }
+    let mut k = [0u8; KEY];
+    k[..what.len()].copy_from_slice(what);
+    k[what.len()] = b' ';
+    k[what.len() + 1..n].copy_from_slice(words);
+    Some((k, n as u8))
+}
+
+impl<'a> AskCache<'a> {
+    /// A cache in `buf`.
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self {
+            buf,
+            entries: [NONE; ENTRIES],
+            n: 0,
+            next: 0,
+        }
+    }
+
+    /// Whether `what` is a question whose answer can be kept: a reading of
+    /// the card (a system picture pack, a folder's list, a file's piece).
+    #[must_use]
+    pub fn keeps(what: &[u8]) -> bool {
+        matches!(what, b"CARDPACK" | b"CARDFILES" | b"CARDFILE")
+    }
+
+    /// The answer kept for the question, if any.
+    #[must_use]
+    pub fn get(&self, what: &[u8], words: &[u8]) -> Option<&[u8]> {
+        let (k, kn) = key_of(what, words)?;
+        let e = self.entries[..self.n]
+            .iter()
+            .rev()
+            .find(|e| e.key_len == kn && e.key[..usize::from(kn)] == k[..usize::from(kn)])?;
+        self.buf.get(e.at as usize..(e.at + e.len) as usize)
+    }
+
+    /// Keeps `answer` for the question (the oldest answers it overlaps,
+    /// and the same question's older answer, forgotten). An answer larger
+    /// than the cache, or a question too long, is not kept.
+    pub fn put(&mut self, what: &[u8], words: &[u8], answer: &[u8]) {
+        let Some((k, kn)) = key_of(what, words) else {
+            return;
+        };
+        let len = answer.len();
+        if len > self.buf.len() {
+            return;
+        }
+        let same = |e: &Entry| e.key_len == kn && e.key[..usize::from(kn)] == k[..usize::from(kn)];
+        self.forget(|e| same(e));
+        if self.next + len > self.buf.len() {
+            self.next = 0;
+        }
+        let (from, to) = (self.next, self.next + len);
+        self.forget(|e| (e.at as usize) < to && from < (e.at + e.len) as usize);
+        if self.n == ENTRIES {
+            self.forget_first();
+        }
+        self.buf[from..to].copy_from_slice(answer);
+        self.entries[self.n] = Entry {
+            key: k,
+            key_len: kn,
+            at: from as u32,
+            len: len as u32,
+        };
+        self.n += 1;
+        self.next = to;
+    }
+
+    /// Forgets every answer (the card was written).
+    pub fn clear(&mut self) {
+        (self.n, self.next) = (0, 0);
+    }
+
+    /// Answers kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Whether none is.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    fn forget(&mut self, gone: impl Fn(&Entry) -> bool) {
+        let mut w = 0;
+        for r in 0..self.n {
+            if !gone(&self.entries[r]) {
+                self.entries[w] = self.entries[r];
+                w += 1;
+            }
+        }
+        self.n = w;
+    }
+
+    fn forget_first(&mut self) {
+        self.entries.copy_within(1..self.n, 0);
+        self.n -= 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    #[test]
+    fn an_answer_comes_back_for_its_question_only() {
+        let mut buf = vec![0u8; 1000];
+        let mut c = AskCache::new(&mut buf);
+        assert!(c.get(b"CARDPACK", b"DKI48").is_none());
+        c.put(b"CARDPACK", b"DKI48", b"icons");
+        c.put(b"CARDFILES", b"mus", b"songs");
+        assert_eq!(c.get(b"CARDPACK", b"DKI48"), Some(&b"icons"[..]));
+        assert_eq!(c.get(b"CARDFILES", b"mus"), Some(&b"songs"[..]));
+        assert!(c.get(b"CARDPACK", b"DKI24").is_none());
+        assert!(
+            c.get(b"CARDFILES", b"mu").is_none(),
+            "a prefix is not the question"
+        );
+        assert!(c.get(b"CARDFILE", b"S mus").is_none());
+        // The same question again: the newer answer.
+        c.put(b"CARDFILES", b"mus", b"more songs");
+        assert_eq!(c.get(b"CARDFILES", b"mus"), Some(&b"more songs"[..]));
+        assert_eq!(c.len(), 2);
+        c.clear();
+        assert!(c.is_empty() && c.get(b"CARDPACK", b"DKI48").is_none());
+    }
+
+    #[test]
+    fn the_oldest_answers_give_way_and_none_is_ever_half_overwritten() {
+        let mut buf = vec![0u8; 100];
+        let mut c = AskCache::new(&mut buf);
+        let a = [1u8; 40];
+        let b = [2u8; 40];
+        let d = [3u8; 40];
+        c.put(b"CARDFILE", b"1", &a);
+        c.put(b"CARDFILE", b"2", &b);
+        // No room left at the end: wraps over the first, which is gone.
+        c.put(b"CARDFILE", b"3", &d);
+        assert!(c.get(b"CARDFILE", b"1").is_none());
+        assert_eq!(c.get(b"CARDFILE", b"2"), Some(&b[..]));
+        assert_eq!(c.get(b"CARDFILE", b"3"), Some(&d[..]));
+        // Every kept answer is what was put, at every step of many.
+        for k in 0..500u32 {
+            let len = (k * 7 % 37 + 1) as usize;
+            let v = vec![k as u8; len];
+            let w = std::format!("{k}");
+            c.put(b"CARDFILE", w.as_bytes(), &v);
+            for j in k.saturating_sub(60)..=k {
+                let len = (j * 7 % 37 + 1) as usize;
+                if let Some(got) = c.get(b"CARDFILE", std::format!("{j}").as_bytes()) {
+                    assert_eq!(got, &vec![j as u8; len][..], "answer {j} after {k}");
+                }
+            }
+            assert!(c.get(b"CARDFILE", w.as_bytes()).is_some());
+        }
+        // Too big, or too long a question: not kept, nothing lost.
+        c.put(b"CARDPACK", b"BIG00", &[9u8; 101]);
+        assert!(c.get(b"CARDPACK", b"BIG00").is_none());
+        c.put(b"CARDFILE", &[b'x'; 60], b"x");
+        assert!(c.get(b"CARDFILE", &[b'x'; 60]).is_none());
+    }
+
+    #[test]
+    fn only_readings_of_the_card_are_kept() {
+        assert!(AskCache::keeps(b"CARDPACK"));
+        assert!(AskCache::keeps(b"CARDFILES"));
+        assert!(AskCache::keeps(b"CARDFILE"));
+        assert!(!AskCache::keeps(b"CARDPUT"));
+        assert!(!AskCache::keeps(b"GET"));
+    }
+}

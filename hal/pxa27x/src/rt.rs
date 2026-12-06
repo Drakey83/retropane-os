@@ -66,6 +66,9 @@ _start:
     @ the owner chose by which script he started (R193). Nothing below uses
     @ r6 before it is stored.
     mov     r6, r2
+    @ ...and r0 (r7): 0 from HaRET and QEMU, the start's token from the
+    @ loader (C77), which an image checks before handing back to it.
+    mov     r7, r0
 
     @ ...and the memory: stop what Windows Mobile left running that writes
     @ RAM by itself, before we use any of it. All 32 DMA channels (DCSRn:
@@ -122,6 +125,8 @@ _start:
     str     r4, [r0]
     ldr     r0, =rp_handoff_r2
     str     r6, [r0]
+    ldr     r0, =rp_handoff_r0
+    str     r7, [r0]
 
     @ Paint the SVC stack below us, so `stack_used` can find how deep it
     @ went (a silent overflow into .bss lost a glyph atlas, 2026-10-14).
@@ -160,6 +165,11 @@ rp_vectors:
 rp_fiq_entry:
     mrs     r9, spsr
     ldr     r8, =rp_fault_spsr
+    str     r9, [r8]
+    @ Where it was stuck: the interrupted instruction (lr_fiq - 4), the
+    @ report's address (2026-11-14: a frozen run's report said 0).
+    sub     r9, lr, #4
+    ldr     r8, =rp_fault_pc
     str     r9, [r8]
 "#,
     fp_asm!(fiq),
@@ -205,6 +215,16 @@ rp_irq_entry:
     @ its own entry into the vector page, iwmmxt.rs, and falls back here.)
     .global rp_undef_entry
 rp_undef_entry:
+    @ A probe's instruction registered in .rp_fixup (a coprocessor that
+    @ may not exist, diag::coprocessor_survey) resumes at its fixup
+    @ instead (ADR-0040 step 7g7); anything else is reported as before.
+    stmfd   sp!, {{r0-r3, r12, lr}}
+    sub     r0, lr, #4
+    bl      rp_undef_fixup
+    cmp     r0, #0
+    strne   r0, [sp, #20]
+    ldmfdne sp!, {{r0-r3, r12, pc}}^
+    ldmfd   sp!, {{r0-r3, r12, lr}}
 "#,
     fp_asm!(keep r1),
     r#"
@@ -312,6 +332,11 @@ static mut HANDOFF_DMA: u32 = 0;
 #[unsafe(export_name = "rp_handoff_r2")]
 static mut HANDOFF_R2: u32 = 0;
 
+/// `r0` at the image's first instruction (the loader's start token, C77),
+/// recorded by `_start`.
+#[unsafe(export_name = "rp_handoff_r0")]
+static mut HANDOFF_R0: u32 = 0;
+
 /// What the previous owner of the CPU (Windows Mobile through HaRET, or a
 /// RetroPane image through the loader) left running that writes memory by
 /// itself. `_start` stops all of it before anything else; this says what
@@ -324,6 +349,9 @@ pub struct Handoff {
     /// at a start after Windows Mobile; untrusted, checked before any use
     /// (`rp_hal_x51v::atags`).
     pub r2: u32,
+    /// `r0` as the starter left it: 0 from HaRET and QEMU, the start's
+    /// token from the loader ([`crate::handback::token`], quality audit C77).
+    pub r0: u32,
 }
 
 /// What `_start` found running (see [`Handoff`]).
@@ -334,6 +362,7 @@ pub fn handoff() -> Handoff {
         Handoff {
             dma_running: core::ptr::addr_of!(HANDOFF_DMA).read(),
             r2: core::ptr::addr_of!(HANDOFF_R2).read(),
+            r0: core::ptr::addr_of!(HANDOFF_R0).read(),
         }
     }
 }
@@ -789,6 +818,40 @@ pub fn take_dma(ch: u32) -> Option<crate::dma::Dma> {
     Some(crate::dma::Dma::new(ch))
 }
 
+/// A second handle to DMA channel `ch`, whether or not it was taken: for
+/// the OS's kernel lending a channel to Game Mode's game while the
+/// channel's owner (the shell) is frozen (os-build.md O4c-5). The handle
+/// shares the channel's descriptor slots (this image's zeroed RAM, never
+/// the frozen RAM). `None` for a channel `crate::dma_map` doesn't list.
+///
+/// # Safety
+/// The channel's owner must not use it for the handle's whole life: its
+/// transfers stopped before the lend, and the handle halted and dropped
+/// before the owner runs again.
+pub unsafe fn lend_dma(ch: u32) -> Option<crate::dma::Dma> {
+    if crate::dma_map::descriptors(ch) == 0 {
+        return None;
+    }
+    enable_clock(CKEN_DMA);
+    Some(crate::dma::Dma::new(ch))
+}
+
+/// The MMC/SD controller's registers lent while their owner (the program
+/// that [`take_mmc`]'d them) can't run: Game Mode's kernel writes the
+/// frozen shell's swap file through them (os-build.md O4c-6c). Its clock
+/// enabled.
+///
+/// # Safety
+/// The owner must not run, nor any card log write, until the handle is
+/// dropped; the caller leaves the controller idle between commands.
+pub unsafe fn lend_mmc() -> Option<Mmio> {
+    enable_clock(CKEN_MMC);
+    let base = NonNull::new(va(0x4110_0000) as *mut u32)?;
+    // SAFETY: the MMC controller's register window, as `take_mmc`'s; the
+    // caller's contract keeps the one owner away meanwhile.
+    Some(unsafe { Mmio::new(base, 0x100) })
+}
+
 /// CKEN bit for PWM0 (and PWM2).
 pub const CKEN_PWM0: u32 = 0;
 
@@ -846,6 +909,8 @@ static mut TICK_PERIOD: u32 = 0;
 static mut TICKS: u32 = 0;
 /// OS timer match 1 is a one-shot alarm (tickless) rather than the tick.
 static mut ALARM_MODE: bool = false;
+/// Run on every tick after the sample ([`set_tick_hook`]).
+static mut TICK_HOOK: Option<fn()> = None;
 /// Interrupt claims and signals (ADR-0007). Written by the IRQ handler and,
 /// with IRQs masked, by main code.
 static mut DISPATCH: crate::soc::Dispatch = crate::soc::Dispatch::new();
@@ -1010,13 +1075,15 @@ fn route_run_limit() {
 extern "C" fn rp_fiq() -> ! {
     let expired = ost_block().read32(crate::soc::ost_reg::OSSR) & 1 << 4 != 0;
     disarm_run_limit();
+    // SAFETY: a plain word the FIQ entry wrote just before this call.
+    let pc = unsafe { core::ptr::addr_of!(FAULT_PC).read_volatile() };
     report_fault(
         if expired {
             Fault::RunLimit
         } else {
             Fault::Undefined
         },
-        0,
+        pc,
     )
 }
 
@@ -1194,6 +1261,13 @@ pub fn stack_used() -> (usize, usize) {
     }
 }
 
+/// The undefined-instruction entry's question: where a registered probe
+/// instruction at `pc` resumes (0: none, report the fault).
+#[unsafe(no_mangle)]
+extern "C" fn rp_undef_fixup(pc: u32) -> u32 {
+    fixup_for(pc).unwrap_or(0)
+}
+
 /// The fixup address registered for a faulting instruction at `pc`.
 fn fixup_for(pc: u32) -> Option<u32> {
     unsafe extern "C" {
@@ -1273,129 +1347,17 @@ pub fn try_write(addr: usize, value: u32) -> bool {
     failed == 0
 }
 
-/// A global value for bare-metal images, used safely: [`with`](Self::with)
-/// masks IRQs for the duration (one core, so that's exclusive), and
-/// re-entering it (say, from an abort taken while it's held) panics instead
-/// of aliasing. Lets images keep kernel state in `static`s without `unsafe`.
-pub struct Global<T> {
-    value: core::cell::UnsafeCell<T>,
-    busy: core::cell::Cell<bool>,
-}
-
-// SAFETY: every access goes through `with`, which masks IRQs and refuses
-// re-entry, so on this single-core CPU no two contexts ever hold the value.
-unsafe impl<T: Send> Sync for Global<T> {}
-
-impl<T> Global<T> {
-    /// A global holding `value` (usually zero-initialised, so it's `.bss`).
-    pub const fn new(value: T) -> Self {
-        Self {
-            value: core::cell::UnsafeCell::new(value),
-            busy: core::cell::Cell::new(false),
-        }
-    }
-
-    /// Runs `f` with exclusive access to the value.
-    ///
-    /// # Panics
-    /// If called again while already inside `with` on the same global.
-    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let was = irq_save();
-        assert!(!self.busy.replace(true), "Global re-entered");
-        // SAFETY: IRQs are masked and `busy` was false, so this is the only
-        // live reference (see the Sync impl).
-        let r = f(unsafe { &mut *self.value.get() });
-        self.busy.set(false);
-        irq_restore(was);
-        r
-    }
-}
-
-/// One long-lived object of an image, kept in `.bss` instead of on the
-/// stack: the build's zeroed-RAM budget counts it, where a local of `main`
-/// was found only by an overflow at run time (rp-today's `main` held 22 KiB
-/// of objects in its frame, 2026-10-17).
-///
-/// **Filled once per image start, never re-initialised in place.**
-/// [`put_with`](Self::put_with) fills the slot and lends the object for the
-/// rest of the run; a second fill returns `None` (the caller crashes loudly)
-/// and never hands back, or quietly overwrites, the first. The slot is fresh
-/// at every start because nothing re-enters a running image: the loader
-/// starts an image only after receiving and checking it
-/// (`handoff::launch`), `_start` zeroes `.bss` before `rp_main`, and a soft
-/// reset or the watchdog restarts the whole device. Anything that one day
-/// re-enters an image (or restarts a service in its own process) without
-/// that hits the refusal at start-up, not stale state.
-///
-/// In-flight state: the object is never dropped (nor were the locals of a
-/// `main` that never returns), so hardware it drives must be stopped by the
-/// image before it returns to the loader. Hardware the next image inherits
-/// is that image's to check: the 2700G isn't reset between images
-/// (docs/hw/2700g.md).
-pub struct Slot<T> {
-    filled: core::cell::Cell<bool>,
-    value: core::cell::UnsafeCell<core::mem::MaybeUninit<T>>,
-}
-
-// SAFETY: the claim (`filled`) is taken with IRQs masked on this
-// single-core CPU, so exactly one context ever gets the reference; the
-// object is made in that context and stays there (`&'static mut T` is only
-// `Send` when `T` is), so `T` itself needn't be `Send`.
-unsafe impl<T> Sync for Slot<T> {}
-
-impl<T> Slot<T> {
-    /// An empty slot (all zero: it lives in `.bss`).
-    #[allow(clippy::new_without_default)]
-    pub const fn new() -> Self {
-        Self {
-            filled: core::cell::Cell::new(false),
-            value: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-        }
-    }
-
-    /// Makes the object with `make` straight into the slot and lends it for
-    /// the rest of the run; `None` if the slot was filled already this
-    /// start. Not inlined, so any temporary `make` needs is in this call's
-    /// frame, gone once it returns, not in the caller's for the whole run.
-    #[inline(never)]
-    pub fn put_with(&'static self, make: impl FnOnce() -> T) -> Option<&'static mut T> {
-        let was = irq_save();
-        let filled = self.filled.replace(true);
-        irq_restore(was);
-        if filled {
-            return None;
-        }
-        // SAFETY: `filled` went false -> true under masked IRQs just now, and
-        // nothing ever sets it back, so this is the only reference made.
-        let value = unsafe { &mut *self.value.get() };
-        Some(value.write(make()))
-    }
-}
-
-impl<T> Slot<T> {
-    /// Makes the object with `init` in the slot itself (`init` writes it
-    /// through the `MaybeUninit` and returns it), for objects too big to
-    /// be made on the stack and moved (the shell, 7.6 KB: `put_with` took
-    /// a 15.8 KB frame for it); `None` if the slot was filled already.
-    #[inline(never)]
-    pub fn put_in(
-        &'static self,
-        init: impl FnOnce(&'static mut core::mem::MaybeUninit<T>) -> &'static mut T,
-    ) -> Option<&'static mut T> {
-        let was = irq_save();
-        let filled = self.filled.replace(true);
-        irq_restore(was);
-        if filled {
-            return None;
-        }
-        // SAFETY: as `put_with`: the only reference ever made.
-        Some(init(unsafe { &mut *self.value.get() }))
-    }
-}
+pub use crate::global::{Global, Slot};
 
 /// The SPSR at the last fault, kept by its exception entry.
 #[unsafe(export_name = "rp_fault_spsr")]
 static mut FAULT_SPSR: u32 = 0;
+
+/// The interrupted instruction when the run limit stopped a program, kept
+/// by the FIQ entry or the IRQ path: where it was stuck, the report's
+/// address (until 2026-11-14 a run-limit report said `at 0x00000000`).
+#[unsafe(export_name = "rp_fault_pc")]
+static mut FAULT_PC: u32 = 0;
 
 /// The CPSR of the code that hit the last fault (mode bits, and bit 5 for
 /// Thumb state): kept by every fault's entry (the aborts since C44, the run
@@ -1472,6 +1434,558 @@ extern "C" fn rp_fault(kind: u32, addr: u32) -> ! {
 static mut PREEMPT_HOOK: Option<fn()> = None;
 static mut SIGNAL_HOOK: Option<fn(u32)> = None;
 
+/// The sampler ([`start_sampling`]): where its samples go, how many fit,
+/// how many are in, and how many ticks found it full. Touched by main code
+/// only with IRQs masked, by the tick's handler otherwise.
+static mut SAMPLE_BUF: *mut u8 = core::ptr::null_mut();
+static mut SAMPLE_CAP: u32 = 0;
+static mut SAMPLE_N: u32 = 0;
+static mut SAMPLE_FULL: u32 = 0;
+/// The event sampler's period ([`start_event_sampling`]): a sample every
+/// this many events counted by `PMN0`; 0 while the tick samples (or
+/// nothing does).
+static mut SAMPLE_EVERY: u32 = 0;
+/// The event sampler's running totals ([`event_totals`]): core cycles, the
+/// sampled event, then `PMN1`-`PMN3`'s events; and the cycle counter at the
+/// last sample.
+#[cfg(feature = "event-sampling")]
+static mut EVENT_TOTALS: [u64; 5] = [0; 5];
+#[cfg(feature = "event-sampling")]
+static mut EVENT_CCNT: u32 = 0;
+/// Bytes a sample takes: the interrupted instruction, then the return
+/// address, each a little-endian word.
+pub const SAMPLE_BYTES: usize = 8;
+
+/// Samples where the program is, `hz` times a second, into `buf`, whose
+/// every [`SAMPLE_BYTES`] become one sample: the interrupted instruction
+/// and the interrupted mode's return address (for a leaf function, such as
+/// a software-float helper, the place that called it). The tick runs on
+/// the OS timer's channel 1 and IRQs are turned on; what code runs with
+/// IRQs masked is sampled where it unmasks them. Answers where a program's
+/// time goes on the X51v with no change to the program (R285).
+pub fn start_sampling(buf: &'static mut [u8], hz: u32) {
+    irq_disable();
+    // SAFETY: IRQs are masked, so the tick's handler can't run; `buf` is
+    // held here until `stop_sampling` gives it back.
+    unsafe {
+        core::ptr::addr_of_mut!(SAMPLE_CAP).write((buf.len() / SAMPLE_BYTES) as u32);
+        core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+        core::ptr::addr_of_mut!(SAMPLE_FULL).write(0);
+        core::ptr::addr_of_mut!(SAMPLE_BUF).write(buf.as_mut_ptr());
+    }
+    start_tick(hz);
+}
+
+/// The spare-timer sampler's period in OS timer ticks
+/// ([`start_spare_sampling`]); 0 while it isn't running.
+static mut SPARE_PERIOD: u32 = 0;
+
+/// [`start_sampling`] on OS timer match 2, the spare channel, instead of
+/// match 1: for a kernel, whose scheduler's tickless alarm is match 1 (the
+/// tick would have replaced it). Each match takes a sample and sets the
+/// next one `period` after it (not after the interrupt, so the rate holds).
+/// IRQs are left as they were. `Err(buf)` (nothing started, the buffer
+/// back: os-build.md O4b, a kernel's one sample page isn't lost to a
+/// refusal) if the spare channel is taken ([`take_spare_timer`]) or a
+/// sampler runs.
+/// [`stop_sampling`] stops it and gives the channel and the buffer back;
+/// [`drain_samples`] reads what it took meanwhile.
+pub fn start_spare_sampling(buf: &'static mut [u8], hz: u32) -> Result<(), &'static mut [u8]> {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't read these meanwhile; the
+    // spare channel's flag is shared with `take_spare_timer` (single core).
+    let ok = unsafe {
+        let busy = !core::ptr::addr_of!(SAMPLE_BUF).read().is_null();
+        if busy || core::ptr::addr_of_mut!(SPARE_TIMER_TAKEN).replace(true) {
+            false
+        } else {
+            let period = TICK_HZ / hz.clamp(1, TICK_HZ);
+            core::ptr::addr_of_mut!(SAMPLE_CAP).write((buf.len() / SAMPLE_BYTES) as u32);
+            core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+            core::ptr::addr_of_mut!(SAMPLE_FULL).write(0);
+            core::ptr::addr_of_mut!(SAMPLE_BUF).write(buf.as_mut_ptr());
+            core::ptr::addr_of_mut!(SPARE_PERIOD).write(period);
+            true
+        }
+    };
+    if ok {
+        ensure_intc();
+        let mut t = spare();
+        t.quiesce();
+        let at = t.now().wrapping_add(TICK_HZ / hz.clamp(1, TICK_HZ));
+        t.arm(at);
+        intc().enable(crate::soc::irq::OST2);
+    }
+    irq_restore(was);
+    if ok { Ok(()) } else { Err(buf) }
+}
+
+/// The spare channel's registers (match 2), for the sampler.
+fn spare() -> crate::soc::SpareTimer<Mmio> {
+    // SAFETY: the OS timer's register window; only channel 2's match,
+    // status and enable bits are touched (OIER read-modify-written with
+    // IRQs masked), and only while the sampler owns the channel.
+    crate::soc::SpareTimer(unsafe {
+        Mmio::new(NonNull::new_unchecked(va(OST_BASE) as *mut u32), 0x20)
+    })
+}
+
+/// The spare-timer sampler's match: acknowledged, the next set `period`
+/// after this one (or after now, if that has passed), and a sample.
+fn spare_sample(frame: *const u32) {
+    // SAFETY: the IRQ handler; written only with IRQs masked.
+    let period = unsafe { core::ptr::addr_of!(SPARE_PERIOD).read() };
+    let mut t = spare();
+    let now = t.now();
+    let mut at = t.0.read32(crate::soc::ost_reg::OSMR2).wrapping_add(period);
+    if at.wrapping_sub(now).wrapping_sub(1) >= period {
+        at = now.wrapping_add(period);
+    }
+    t.arm(at);
+    sample(frame);
+}
+
+/// Hands the samples taken since the start or the last drain to `f` (the
+/// filled part of the buffer, [`SAMPLE_BYTES`] each), then starts the
+/// buffer over, the sampler running on; IRQs masked meanwhile. Returns how
+/// many samples found the buffer full since the last drain (lost), or
+/// `None` if no sampler runs.
+pub fn drain_samples(f: &mut dyn FnMut(&[u8])) -> Option<u32> {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't write the buffer or the
+    // counts meanwhile; `SAMPLE_BUF` is the `&'static mut [u8]` a start
+    // was given, `SAMPLE_N` samples of it written.
+    let full = unsafe {
+        let buf = core::ptr::addr_of!(SAMPLE_BUF).read();
+        if buf.is_null() {
+            None
+        } else {
+            let n = core::ptr::addr_of!(SAMPLE_N).read_volatile() as usize;
+            f(core::slice::from_raw_parts(buf, n * SAMPLE_BYTES));
+            core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+            Some(core::ptr::addr_of_mut!(SAMPLE_FULL).replace(0))
+        }
+    };
+    irq_restore(was);
+    full
+}
+
+/// Samples where the program is every `every` events `event` (an XScale
+/// event number, `pmu::Event`) into `buf`, as [`start_sampling`] does on
+/// the tick: `PMN0` counts the event from `-every` up and its overflow
+/// interrupt (the interrupt controller's source 12) takes the sample and
+/// starts it again. With `event` 0x02 (cycles stalled on a load in flight)
+/// the samples fall where the program waits on memory, not merely where it
+/// runs; with 0x0B, where its data-cache misses are. Iterate, don't imitate
+/// (rule 0, R324 run 88: the frames are bus-bound): a timer profile ranks
+/// functions by time, which hides which of them wait on the bus; Linux's
+/// `perf record -e` samples on a counter's overflow the same way, here
+/// with no kernel or driver under it. The tick's own work (its hook) goes
+/// on if started; it no longer samples. The monitor's other counters are
+/// left to count (`PMN1`: data-cache misses, `PMN2`: instructions), and
+/// the cycle counter is not reset.
+#[cfg(feature = "event-sampling")]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn start_event_sampling(buf: &'static mut [u8], event: u8, every: u32) {
+    irq_disable();
+    let every = every.max(1_000);
+    // SAFETY: IRQs are masked, so no handler runs; `buf` is held until
+    // `stop_sampling` gives it back.
+    unsafe {
+        core::ptr::addr_of_mut!(SAMPLE_CAP).write((buf.len() / SAMPLE_BYTES) as u32);
+        core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(0);
+        core::ptr::addr_of_mut!(SAMPLE_FULL).write(0);
+        core::ptr::addr_of_mut!(SAMPLE_BUF).write(buf.as_mut_ptr());
+        core::ptr::addr_of_mut!(SAMPLE_EVERY).write(every);
+        core::ptr::addr_of_mut!(EVENT_TOTALS).write([0; 5]);
+        core::ptr::addr_of_mut!(EVENT_CCNT).write(cycles());
+    }
+    // PMN1-PMN3 count the other bus waits for [`event_totals`]: cycles with
+    // the write and fill buffers full, cycles the I-cache could not
+    // deliver, and data-cache misses.
+    let sel = u32::from(event) | 0x08 << 8 | 0x01 << 16 | 0x0B << 24;
+    // SAFETY: the performance monitor's registers (CP14; XScale core:
+    // EVTSEL c8, c1; PMNC c0, c1 with E on and nothing reset, the cycle
+    // counter running as `cycle_counter_start` left it; PMN0 c0, c2; the
+    // overflow flags c5, c1, written 1 to clear; INTEN c4, c1, bit 1
+    // PMN0's). Only the sampler uses the event counters in a runner.
+    unsafe {
+        core::arch::asm!(
+            "mcr p14, 0, {sel}, c8, c1, 0",
+            "mcr p14, 0, {on}, c0, c1, 0",
+            "mcr p14, 0, {start}, c0, c2, 0",
+            "mcr p14, 0, {z}, c1, c2, 0",
+            "mcr p14, 0, {z}, c2, c2, 0",
+            "mcr p14, 0, {z}, c3, c2, 0",
+            "mcr p14, 0, {all}, c5, c1, 0",
+            "mcr p14, 0, {en}, c4, c1, 0",
+            sel = in(reg) sel,
+            on = in(reg) 1u32,
+            start = in(reg) every.wrapping_neg(),
+            all = in(reg) 0x1Fu32,
+            z = in(reg) 0u32,
+            en = in(reg) 0b10u32,
+            options(nostack),
+        );
+    }
+    ensure_intc();
+    intc().enable(crate::soc::irq::PMU);
+    irq_enable();
+}
+
+/// The event sampler's overflow: the flags cleared, `PMN0` started again
+/// from `-every`, and a sample; IRQs masked (the IRQ handler).
+#[cfg(feature = "event-sampling")]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+fn event_sample(frame: *const u32) {
+    // SAFETY: only the IRQ handler and (IRQs masked) the start and stop
+    // touch it.
+    let every = unsafe { core::ptr::addr_of!(SAMPLE_EVERY).read() };
+    let flags: u32;
+    // SAFETY: the overflow flags read and cleared (CP14 c5, c1).
+    unsafe {
+        core::arch::asm!(
+            "mrc p14, 0, {f}, c5, c1, 0",
+            "mcr p14, 0, {f}, c5, c1, 0",
+            f = out(reg) flags,
+            options(nostack),
+        );
+    }
+    if every != 0 && flags & 0b10 != 0 {
+        // SAFETY: PMN0 written (CP14 c0, c2).
+        unsafe {
+            core::arch::asm!(
+                "mcr p14, 0, {v}, c0, c2, 0",
+                v = in(reg) every.wrapping_neg(),
+                options(nostack)
+            );
+        }
+        let (a, b, c): (u32, u32, u32);
+        // SAFETY: PMN1-PMN3 read and zeroed (CP14 c1-c3, c2; PMN3 at c3, c2
+        // as the XScale manual has it).
+        unsafe {
+            core::arch::asm!(
+                "mrc p14, 0, {a}, c1, c2, 0",
+                "mrc p14, 0, {b}, c2, c2, 0",
+                "mrc p14, 0, {c}, c3, c2, 0",
+                "mcr p14, 0, {z}, c1, c2, 0",
+                "mcr p14, 0, {z}, c2, c2, 0",
+                "mcr p14, 0, {z}, c3, c2, 0",
+                a = out(reg) a,
+                b = out(reg) b,
+                c = out(reg) c,
+                z = in(reg) 0u32,
+                options(nostack),
+            );
+        }
+        let now = cycles();
+        // SAFETY: the IRQ handler is the only writer while sampling.
+        unsafe {
+            let t = &mut *core::ptr::addr_of_mut!(EVENT_TOTALS);
+            let last = core::ptr::addr_of_mut!(EVENT_CCNT).replace(now);
+            t[0] += u64::from(now.wrapping_sub(last));
+            t[1] += u64::from(every);
+            t[2] += u64::from(a);
+            t[3] += u64::from(b);
+            t[4] += u64::from(c);
+        }
+        sample(frame);
+    }
+}
+
+/// The event sampler's totals so far, as of its last sample: core cycles,
+/// the sampled event, cycles with the data cache's buffers full, cycles
+/// the I-cache could not deliver, and data-cache misses. Zero when the
+/// event sampler isn't running.
+#[must_use]
+#[cfg(feature = "event-sampling")]
+pub fn event_totals() -> [u64; 5] {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't write it meanwhile.
+    let t = unsafe { core::ptr::addr_of!(EVENT_TOTALS).read() };
+    irq_restore(was);
+    t
+}
+
+/// R346's frames ([`sample_keep`]): keep one sample in this many of a
+/// frame that was not slow (0: every sample, the sampler as it was), a
+/// frame this long or longer (us) kept whole; where this frame's samples
+/// start; the running count the one-in-N picks from.
+static mut SAMPLE_KEEP: u32 = 0;
+static mut SAMPLE_SLOW_US: u32 = 0;
+static mut SAMPLE_MARK: u32 = 0;
+static mut SAMPLE_PHASE: u32 = 0;
+
+/// The mark before a slow frame's samples ([`sample_frame`]): its first
+/// word (never an instruction's address); the second is the frame's
+/// samples (low 16 bits) and its milliseconds (high 16).
+pub const SAMPLE_SLOW_MARK: u32 = 0xFFFF_FFFF;
+
+/// R346: a long run's samples kept by the frame (the owner's fights: a
+/// 15-minute free play at 1,000 a second fills the room at 65 s, and the
+/// tick that samples also drives the screen's 1 ms pump, so the rate
+/// stays). Iterate, don't imitate (rule 0): a profiler's usual answer is
+/// a lower rate or a ring of the last seconds, which either blurs the
+/// hitches or keeps only the end; ours keeps every sample of a frame that
+/// took `slow_us` or longer (the hitches themselves, at full rate, behind
+/// a [`SAMPLE_SLOW_MARK`]), and one in `every` of the others (the whole
+/// run's picture), decided as each frame ends ([`sample_frame`]).
+pub fn sample_keep(every: u32, slow_us: u32) {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the tick's handler can't run meanwhile.
+    unsafe {
+        core::ptr::addr_of_mut!(SAMPLE_KEEP).write(every);
+        core::ptr::addr_of_mut!(SAMPLE_SLOW_US).write(slow_us);
+        core::ptr::addr_of_mut!(SAMPLE_MARK).write(core::ptr::addr_of!(SAMPLE_N).read_volatile());
+        core::ptr::addr_of_mut!(SAMPLE_PHASE).write(0);
+    }
+    irq_restore(was);
+}
+
+/// R346: a frame ended, `us` after the last ([`sample_keep`]): its
+/// samples kept whole behind a mark if it was slow (and `counted`: the
+/// first frame's time is no frame's), else one in N of them. A few
+/// words moved with IRQs masked; nothing when not sampling by frames.
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub fn sample_frame(us: u32, counted: bool) {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the tick's handler (the only other writer of
+    // the samples and their count) can't run; every sample moved lies
+    // inside the buffer's first `SAMPLE_N` samples, the mark written at
+    // `SAMPLE_N` only when it is below `SAMPLE_CAP`.
+    unsafe {
+        let every = core::ptr::addr_of!(SAMPLE_KEEP).read();
+        let buf = core::ptr::addr_of!(SAMPLE_BUF).read();
+        if every == 0 || buf.is_null() {
+            irq_restore(was);
+            return;
+        }
+        let n = core::ptr::addr_of!(SAMPLE_N).read_volatile();
+        let m = core::ptr::addr_of!(SAMPLE_MARK).read().min(n);
+        let cap = core::ptr::addr_of!(SAMPLE_CAP).read();
+        let slow = counted && us >= core::ptr::addr_of!(SAMPLE_SLOW_US).read();
+        let end = if slow && n < cap && n > m {
+            // the frame's samples up one, the mark before them
+            core::ptr::copy(
+                buf.add(m as usize * SAMPLE_BYTES),
+                buf.add((m as usize + 1) * SAMPLE_BYTES),
+                (n - m) as usize * SAMPLE_BYTES,
+            );
+            let at = buf.add(m as usize * SAMPLE_BYTES);
+            let ms = (us / 1000).min(0xFFFF);
+            at.cast::<[u8; 4]>()
+                .write_unaligned(SAMPLE_SLOW_MARK.to_le_bytes());
+            at.add(4)
+                .cast::<[u8; 4]>()
+                .write_unaligned(((n - m).min(0xFFFF) | ms << 16).to_le_bytes());
+            n + 1
+        } else {
+            // (a slow frame with no room for its mark: one in N, as any)
+            let mut phase = core::ptr::addr_of!(SAMPLE_PHASE).read();
+            let mut w = m;
+            for i in m..n {
+                if phase % every == 0 {
+                    if w != i {
+                        core::ptr::copy(
+                            buf.add(i as usize * SAMPLE_BYTES),
+                            buf.add(w as usize * SAMPLE_BYTES),
+                            SAMPLE_BYTES,
+                        );
+                    }
+                    w += 1;
+                }
+                phase = phase.wrapping_add(1);
+            }
+            core::ptr::addr_of_mut!(SAMPLE_PHASE).write(phase);
+            w
+        };
+        core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(end);
+        core::ptr::addr_of_mut!(SAMPLE_MARK).write(end);
+    }
+    irq_restore(was);
+}
+
+/// R346: the one-in-N and the slow frames' length [`sample_keep`] set.
+#[must_use]
+pub fn sample_kept() -> (u32, u32) {
+    // SAFETY: plain reads of words written with IRQs masked.
+    unsafe {
+        (
+            core::ptr::addr_of!(SAMPLE_KEEP).read(),
+            core::ptr::addr_of!(SAMPLE_SLOW_US).read(),
+        )
+    }
+}
+
+/// Samples taken so far.
+#[must_use]
+pub fn samples_taken() -> u32 {
+    // SAFETY: a plain read of a word the handler writes whole.
+    unsafe { core::ptr::addr_of!(SAMPLE_N).read_volatile() }
+}
+
+/// Stops the sampler, its tick, and IRQs (as before it started): the
+/// buffer back, the samples in it, and the ticks that found it full.
+/// `None` when it was not running.
+pub fn stop_sampling() -> Option<(&'static mut [u8], u32, u32)> {
+    stop_sampler(true)
+}
+
+/// [`stop_sampling`] for a kernel: the spare-timer or event sampler
+/// stopped, the tick (match 1, the scheduler's alarm) left alone, and IRQs
+/// as they were.
+pub fn stop_kernel_sampling() -> Option<(&'static mut [u8], u32, u32)> {
+    let was = irq_save();
+    let r = stop_sampler(false);
+    irq_restore(was);
+    r
+}
+
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+fn stop_sampler(tick: bool) -> Option<(&'static mut [u8], u32, u32)> {
+    irq_disable();
+    // SAFETY: IRQs masked: the spare sampler's period read and cleared,
+    // its channel quiesced and given back.
+    if unsafe { core::ptr::addr_of_mut!(SPARE_PERIOD).replace(0) } != 0 {
+        intc().disable(crate::soc::irq::OST2);
+        spare().quiesce();
+        // SAFETY: as above.
+        unsafe { core::ptr::addr_of_mut!(SPARE_TIMER_TAKEN).write(false) };
+    } else if tick {
+        stop_tick();
+    }
+    // SAFETY: IRQs masked: the event sampler's overflow interrupt off at
+    // the counter (INTEN 0) and at the controller, its period cleared.
+    #[cfg(feature = "event-sampling")]
+    unsafe {
+        if core::ptr::addr_of_mut!(SAMPLE_EVERY).replace(0) != 0 {
+            core::arch::asm!("mcr p14, 0, {z}, c4, c1, 0", z = in(reg) 0u32, options(nostack));
+            intc().disable(crate::soc::irq::PMU);
+        }
+    }
+    // SAFETY: IRQs are masked and the tick stopped: nothing else touches
+    // the sampler; the pointer and length are the `&'static mut [u8]`
+    // `start_sampling` was given and kept.
+    unsafe {
+        let buf = core::ptr::addr_of_mut!(SAMPLE_BUF).replace(core::ptr::null_mut());
+        if buf.is_null() {
+            return None;
+        }
+        let cap = core::ptr::addr_of!(SAMPLE_CAP).read() as usize;
+        Some((
+            core::slice::from_raw_parts_mut(buf, cap * SAMPLE_BYTES),
+            core::ptr::addr_of!(SAMPLE_N).read_volatile(),
+            core::ptr::addr_of!(SAMPLE_FULL).read(),
+        ))
+    }
+}
+
+/// Where the sampler may read memory to name a sample's caller
+/// ([`set_sample_window`]): `[lo, hi)`, empty by default.
+static mut SAMPLE_LO: u32 = 0;
+static mut SAMPLE_HI: u32 = 0;
+
+/// Lets the sampler name the caller of a function that uses `lr` as a
+/// data register (run 57, 2026-11-17: the engine's `memset` and
+/// `__aeabi_memcpy4` fill and copy with `lr` among eight registers, so
+/// ~3% of Half-Life's samples had a caller of 0): when the interrupted
+/// `lr` is not a return address (a word in `[lo, hi)` whose word before is
+/// a `bl` or `blx`), the first return address in the interrupted stack's
+/// 16 top words is taken instead, the frame the function pushed on
+/// entry. `[lo, hi)` must be mapped RAM holding the code and the stacks
+/// (the runner: all of SDRAM). Iterate, don't imitate (rule 0): gprof
+/// and perf unwind with frame pointers or DWARF tables the build does not
+/// keep; the classic stack-scan heuristic (a word after a call) costs a
+/// few reads and needs nothing from the program.
+pub fn set_sample_window(lo: u32, hi: u32) {
+    // SAFETY: set before sampling starts (the tick's handler reads them).
+    unsafe {
+        core::ptr::addr_of_mut!(SAMPLE_LO).write(lo);
+        core::ptr::addr_of_mut!(SAMPLE_HI).write(hi);
+    }
+}
+
+/// `a` a return address: inside the window, after a `bl`, `blx` (either
+/// form) on a word boundary.
+fn is_return(a: u32, lo: u32, hi: u32) -> bool {
+    if a % 4 != 0 || a < lo.saturating_add(4) || a >= hi {
+        return false;
+    }
+    // SAFETY: `a - 4` lies in the window, mapped RAM by the caller of
+    // `set_sample_window`, word-aligned.
+    let w = unsafe { ((a - 4) as *const u32).read_volatile() };
+    (w & 0x0F00_0000 == 0x0B00_0000 && w >> 28 != 0xF)
+        || w >> 25 == 0x7D
+        || w & 0x0FFF_FFF0 == 0x012F_FF30
+}
+
+/// The caller to record for a sample: `lr`, or a return address found on
+/// the stack at `sp` when `lr` is not one (see [`set_sample_window`]).
+fn caller(lr: u32, sp: u32) -> u32 {
+    // SAFETY: plain reads of words set before sampling started.
+    let (lo, hi) = unsafe {
+        (
+            core::ptr::addr_of!(SAMPLE_LO).read(),
+            core::ptr::addr_of!(SAMPLE_HI).read(),
+        )
+    };
+    if lo >= hi || is_return(lr, lo, hi) || sp % 4 != 0 || sp < lo || sp >= hi - 64 {
+        return lr;
+    }
+    for k in 0..16 {
+        // SAFETY: `sp + 4k` is inside the window (checked above), aligned.
+        let w = unsafe { ((sp + 4 * k) as *const u32).read_volatile() };
+        if is_return(w, lo, hi) {
+            return w;
+        }
+    }
+    lr
+}
+
+/// One sample from the IRQ entry's `frame`, if the sampler runs.
+fn sample(frame: *const u32) {
+    // SAFETY: in the IRQ handler, IRQs masked: the only writer while the
+    // sampler runs; `frame` is the 18-word frame (r0-r12, user sp, user
+    // lr, svc lr, pc, cpsr); a sample is written inside the buffer's
+    // `SAMPLE_CAP` samples.
+    unsafe {
+        let buf = core::ptr::addr_of!(SAMPLE_BUF).read();
+        if buf.is_null() {
+            return;
+        }
+        let n = core::ptr::addr_of!(SAMPLE_N).read_volatile();
+        if n >= core::ptr::addr_of!(SAMPLE_CAP).read() {
+            let full = core::ptr::addr_of_mut!(SAMPLE_FULL);
+            full.write(full.read().wrapping_add(1));
+            return;
+        }
+        let cpsr = frame.add(17).read();
+        let pc = frame.add(16).read();
+        // Supervisor mode's lr was saved apart; user and system mode's
+        // is the user one.
+        let lr = if cpsr & 0x1F == 0x13 {
+            frame.add(15).read()
+        } else {
+            frame.add(14).read()
+        };
+        // The interrupted stack: user and system mode's is the saved user
+        // sp; supervisor mode's is just above the frame (rp_irq_entry
+        // pushed its 72 bytes there).
+        let sp = if cpsr & 0x1F == 0x13 {
+            (frame as u32).wrapping_add(72)
+        } else {
+            frame.add(13).read()
+        };
+        let lr = caller(lr, sp);
+        let at = buf.add(n as usize * SAMPLE_BYTES);
+        at.cast::<[u8; 4]>().write_unaligned(pc.to_le_bytes());
+        at.add(4)
+            .cast::<[u8; 4]>()
+            .write_unaligned(lr.to_le_bytes());
+        core::ptr::addr_of_mut!(SAMPLE_N).write_volatile(n + 1);
+    }
+}
+
 /// Sets what runs when a claimed interrupt fires (after the first-level
 /// handler masked and recorded it): the kernel's chance to wake the thread
 /// waiting for it, e.g. by setting the event that thread waits on, so an
@@ -1508,11 +2022,47 @@ pub fn last_irq_cycles() -> u32 {
     unsafe { core::ptr::addr_of!(IRQ_CYCLES).read_volatile() }
 }
 
+/// Every IRQ's arrival (`CCNT`) stirred into eight words, one word an IRQ
+/// in turn: ADR-0029's source A (two-crystal jitter by interrupt, measured
+/// 0.0629 bit a sample on the X51v, docs/hw/entropy.md) gathered as the
+/// device runs, for [`irq_pool`]'s readers to condense (SHA-256). A
+/// rotate and an XOR a sample (Linux's `add_interrupt_randomness` keeps a
+/// fast pool the same way); nothing is credited here (ADR-0029 R1: the
+/// restart test is still to run).
+static mut IRQ_POOL: [u32; 8] = [0; 8];
+/// Samples stirred in so far (its low bits pick the word).
+static mut IRQ_POOL_N: u32 = 0;
+
+/// The interrupt-timing pool ([`IRQ_POOL`]) and how many samples it holds.
+#[must_use]
+pub fn irq_pool() -> ([u32; 8], u32) {
+    let was = irqs_enabled_now();
+    irq_disable();
+    // SAFETY: IRQs masked: the IRQ path, the only writer, can't run.
+    let out = unsafe {
+        (
+            core::ptr::addr_of!(IRQ_POOL).read(),
+            core::ptr::addr_of!(IRQ_POOL_N).read(),
+        )
+    };
+    if was {
+        irq_enable();
+    }
+    out
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rp_irq_frame(frame: *const u32) {
-    // First, before any dispatch: the timestamp.
+    // First, before any dispatch: the timestamp, stirred into the pool.
+    let c = cycles();
     // SAFETY: IRQs are masked in the handler; the only writer.
-    unsafe { core::ptr::addr_of_mut!(IRQ_CYCLES).write_volatile(cycles()) };
+    unsafe {
+        core::ptr::addr_of_mut!(IRQ_CYCLES).write_volatile(c);
+        let n = core::ptr::addr_of!(IRQ_POOL_N).read();
+        let w = &mut (*core::ptr::addr_of_mut!(IRQ_POOL))[(n & 7) as usize];
+        *w = w.rotate_left(7) ^ c;
+        core::ptr::addr_of_mut!(IRQ_POOL_N).write(n.wrapping_add(1));
+    }
     rp_irq(frame);
     // SAFETY: `frame` is the 18-word frame the IRQ entry built; word 17 is
     // the interrupted CPSR.
@@ -1571,7 +2121,9 @@ fn rp_irq(frame: *const u32) {
             #[cfg(rp_frame_pointers)]
             core::ptr::addr_of_mut!(FAULT_FP).write_volatile(frame.add(11).read());
         }
-        report_fault(Fault::RunLimit, 0);
+        // Where it was stuck: the frame's pc (word 16).
+        // SAFETY: as above.
+        report_fault(Fault::RunLimit, unsafe { frame.add(16).read() });
     }
     if pending & (1 << crate::soc::irq::OST1) != 0 {
         // SAFETY: the IRQ handler is the only writer of TICKS (main code only
@@ -1585,13 +2137,37 @@ fn rp_irq(frame: *const u32) {
             let t = core::ptr::addr_of_mut!(TICKS);
             t.write_volatile(t.read_volatile().wrapping_add(1));
         }
+        // SAFETY: a word only written with IRQs masked.
+        if unsafe { core::ptr::addr_of!(SAMPLE_EVERY).read() } == 0 {
+            sample(frame);
+        }
+        // SAFETY: written only with IRQs masked (`set_tick_hook`).
+        if let Some(h) = unsafe { core::ptr::addr_of!(TICK_HOOK).read() } {
+            h();
+        }
+    }
+    // The spare-timer sampler's match (only while it runs: otherwise match
+    // 2's interrupt belongs to whoever took the spare timer).
+    // SAFETY: a word only written with IRQs masked.
+    let spare_sampling = unsafe { core::ptr::addr_of!(SPARE_PERIOD).read() } != 0;
+    if spare_sampling && pending & (1 << crate::soc::irq::OST2) != 0 {
+        spare_sample(frame);
     }
     // Everything else: mask and signal its owner, or mask and record it as
     // unclaimed (ADR-0007). No driver code runs here. That includes the
     // shared OS timer line when it isn't the run limit (channels 5-11 as an
     // IRQ, `rp-noise`): left out, it was never masked and fired forever
     // (2026-10-15, found in the emulator).
-    let other = pending & !(1 << crate::soc::irq::OST1);
+    #[cfg(feature = "event-sampling")]
+    if pending & (1 << crate::soc::irq::PMU) != 0 {
+        event_sample(frame);
+    }
+    let mine = if spare_sampling {
+        1 << crate::soc::irq::OST2
+    } else {
+        0
+    };
+    let other = pending & !(1 << crate::soc::irq::OST1 | 1 << crate::soc::irq::PMU | mine);
     if other != 0 {
         // SAFETY: we're in the IRQ handler with IRQs masked, and main code
         // only touches DISPATCH with IRQs masked, so this access is exclusive.
@@ -1628,13 +2204,13 @@ pub fn unclaimed_gpio_irqs() -> [u32; 4] {
 /// Masks IRQs, returning whether they were enabled (for [`irq_restore`]).
 /// Not generic, so critical sections cost one call, not a copy per caller.
 #[inline(never)]
-fn irq_save() -> bool {
+pub(crate) fn irq_save() -> bool {
     let was = irqs_enabled();
     irq_disable();
     was
 }
 
-fn irq_restore(was_enabled: bool) {
+pub(crate) fn irq_restore(was_enabled: bool) {
     if was_enabled {
         irq_enable();
     }
@@ -1793,7 +2369,7 @@ pub fn wait_any_signal() {
 }
 
 /// Whether IRQs are enabled at the CPU (for code that must restore it).
-pub(crate) fn irqs_enabled_now() -> bool {
+pub fn irqs_enabled_now() -> bool {
     irqs_enabled()
 }
 
@@ -1898,6 +2474,48 @@ pub fn take_kdata_page() -> Option<&'static mut [u32; 1024]> {
     Some(page)
 }
 
+/// Turns the bring-up map's ordinary-RAM sections in `[from, to)` (whole
+/// MiBs of SDRAM, mapped as [`crate::mmu::Memory::Normal`]) to write-back
+/// with read **and write** allocate: the XScale's X bit (bit 12, TEX[0])
+/// with C and B (Intel's XScale core developer's manual, the X bit's
+/// table). The PXA270's cache otherwise allocates a line on a read only,
+/// so a table one stage writes and the next reads (Half-Life's model
+/// records, R306) goes to SDRAM and back. Only the allocation policy
+/// changes: the lines stay valid and write-back, so no cache maintenance
+/// of the data is needed; the table words are cleaned and the TLB
+/// invalidated. Returns the sections changed (0: refused, nothing done).
+/// Unmeasured on the X51v until the run that asks for it (`-rpwalloc`).
+pub fn write_allocate_sections(from: u32, to: u32) -> u32 {
+    const MIB: u32 = 1 << 20;
+    let normal = crate::mmu::section(0, crate::mmu::Memory::Normal) & 0xFFFFF;
+    if from % MIB != 0 || to % MIB != 0 || from >= to {
+        return 0;
+    }
+    if !crate::mmu::SDRAM.contains(&from) || !crate::mmu::SDRAM.contains(&(to - 1)) {
+        return 0;
+    }
+    let mut n = 0;
+    for mib in (from >> 20)..(to >> 20) {
+        // SAFETY: L1_TABLE is the bring-up table (reserved SDRAM, identity
+        // mapped, boot/link.x); each word read and changed only where it
+        // is an identity-mapped normal section of SDRAM (checked), its
+        // address and access bits kept: nothing moves.
+        unsafe {
+            let e = (crate::mmu::L1_TABLE as *mut u32).add(mib as usize);
+            let v = e.read_volatile();
+            if v & 0xFFFFF != normal || v >> 20 != mib {
+                continue;
+            }
+            e.write_volatile(v | 1 << 12);
+            crate::cpu::clean_range(e as u32, 4);
+        }
+        n += 1;
+    }
+    crate::cpu::drain_write_buffer();
+    crate::cpu::invalidate_tlb_all();
+    n
+}
+
 /// Maps the 1 MiB at `virt` to SDRAM at `phys` in the bring-up map (normal
 /// memory, as the RAM sections), for self-tests of addresses no bring-up
 /// region covers: the native process slots (`0xC0000000`-`0xFDFFFFFF`,
@@ -1963,6 +2581,32 @@ pub fn fault_probe(addr: usize) -> u32 {
     // memory (the caller promises no read side effects there) or aborts into
     // the fault handler, which doesn't return.
     unsafe { (addr as *const u32).read_volatile() }
+}
+
+/// Calls an app program's entry (`rp_hal_user::app_entry!`) with `arg`:
+/// first writes back and discards the caches over `image` (the program's
+/// bytes just written there are code now), then calls `entry` as
+/// `extern "Rust" fn(&mut A)` and returns when it does.
+///
+/// The caller loaded `image` from a PE file it checked (`rp_today::program`:
+/// the machine, the size, the layout, relocated to where it lies) and
+/// `entry` is that file's entry point inside `image`; the program was built
+/// from the same sources in the same build, its `A` the caller's. In the
+/// test stage the program shares the shell's address space (quality audit
+/// C99); under the kernel it is a process instead (ADR-0016).
+pub fn call_program<A>(entry: usize, image: &[u8], arg: &mut A) {
+    let at = image.as_ptr() as usize;
+    if entry < at || entry >= at + image.len() {
+        return;
+    }
+    crate::cpu::clean_invalidate_range(at as u32, image.len() as u32);
+    // SAFETY: `entry` lies inside `image`, which holds a relocated program
+    // the caller loaded and checked, whose entry is `extern "Rust" fn(&mut
+    // A)` (`app_entry!`); the caches over it were cleaned and the I-cache
+    // discarded, so the CPU fetches what was written.
+    let f: extern "Rust" fn(&mut A) =
+        unsafe { core::mem::transmute::<usize, extern "Rust" fn(&mut A)>(entry) };
+    f(arg);
 }
 
 /// Jumps to `addr` to exercise the fault path's prefetch abort: an
@@ -2112,6 +2756,17 @@ pub fn stop_tick() {
         intc().disable(crate::soc::irq::OST1);
         ostimer().stop();
     });
+}
+
+/// A function the tick runs after its sample, IRQs masked (Half-Life kit
+/// 69: the screen's pump, so a frame's render starts within a tick of the
+/// chip having taken the frame, not at the program's next clock read).
+/// `None` takes it off. It must be short and must not wait.
+pub fn set_tick_hook(f: Option<fn()>) {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler can't read it meanwhile.
+    unsafe { core::ptr::addr_of_mut!(TICK_HOOK).write(f) };
+    irq_restore(was);
 }
 
 /// Ticks since [`start_tick`].

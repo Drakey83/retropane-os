@@ -49,6 +49,13 @@ const NO_FAT_CHAIN: u8 = 0x02;
 const VOLUME_DIRTY: u8 = 0x02;
 /// Directory entries per sector.
 const SLOTS: usize = SECTOR / ENTRY;
+/// An unused entry that doesn't end the directory: a deleted file entry
+/// with nothing in it (what a delete leaves, in-use bit clear).
+const UNUSED_ENTRY: [u8; ENTRY] = {
+    let mut e = [0; ENTRY];
+    e[0] = T_FILE & 0x7F;
+    e
+};
 /// A file entry set: the file entry, the stream extension, up to 17 name
 /// entries (255 characters).
 const MAX_SECONDARY: usize = 18;
@@ -207,6 +214,7 @@ pub(crate) fn set_checksum(set: &[[u8; ENTRY]]) -> u16 {
 impl<D: BlockDevice> ExVolume<D> {
     /// Mounts the exFAT volume whose boot sector is at `base`.
     #[inline(never)]
+    #[optimize(size)]
     pub fn mount(mut dev: D, base: u32) -> Result<Self, Error> {
         let mut buf = [0u8; SECTOR];
         // The boot region: 11 sectors checksummed, sector 11 repeats the sum.
@@ -276,36 +284,50 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Bytes per cluster.
     #[must_use]
+    #[optimize(size)]
     pub fn cluster_bytes(&self) -> usize {
         SECTOR << self.cluster_shift
     }
 
     /// Data clusters on the volume.
     #[must_use]
+    #[optimize(size)]
     pub fn clusters(&self) -> u32 {
         self.clusters
     }
 
     /// The block device.
+    #[optimize(size)]
     pub fn device(&self) -> &D {
         &self.dev
     }
 
+    /// The block device, for its own upkeep (a queue of writes it holds
+    /// back: R431, `rp_port::behind`). Not for transfers.
+    #[optimize(size)]
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
     /// Gives the device back.
+    #[optimize(size)]
     pub fn into_inner(self) -> D {
         self.dev
     }
 
+    #[optimize(size)]
     pub(crate) fn valid_cluster(&self, c: u32) -> bool {
         (2..2 + self.clusters).contains(&c)
     }
 
+    #[optimize(size)]
     pub(crate) fn cluster_lba(&self, c: u32) -> u32 {
         // In range by mount's checks for any valid cluster.
         self.heap_start + ((c - 2) << self.cluster_shift)
     }
 
     #[inline(never)]
+    #[optimize(size)]
     pub(crate) fn fat_next(&mut self, c: u32) -> Result<Option<u32>, Error> {
         let sector = self.fat_start + c / (SECTOR as u32 / 4);
         self.dev.read_blocks(sector, &mut self.buf)?;
@@ -320,6 +342,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// The root directory (always chained through the FAT).
+    #[optimize(size)]
     fn root(&self) -> Dir {
         Dir {
             first: self.root_cluster,
@@ -330,6 +353,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// The cluster after `c` in `dir`, if it has one (`k`: clusters so far).
+    #[optimize(size)]
     pub(crate) fn dir_next(&mut self, dir: Dir, c: u32, k: u32) -> Result<Option<u32>, Error> {
         if k + 1 >= dir.len {
             // A folder ends at its size. The root has no size: its bound is
@@ -347,6 +371,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// end-of-directory entry: its sector, that sector's place in the
     /// directory, and its slot. Stops when `f` returns `true`.
     #[inline(never)]
+    #[optimize(size)]
     pub(crate) fn walk_slots(&mut self, dir: Dir, f: &mut SlotVisit<'_>) -> Result<(), Error> {
         let mut cluster = dir.first;
         let mut nth = 0u32;
@@ -370,6 +395,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// `dir`'s `nth` sector, if the directory has that many.
+    #[optimize(size)]
     fn dir_sector(&mut self, dir: Dir, nth: u32) -> Result<Option<u32>, Error> {
         let mut cluster = dir.first;
         for k in 0..nth >> self.cluster_shift {
@@ -386,6 +412,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// Calls `f` for each file or folder in `dir` whose entry set checks
     /// out, with its name (ASCII; other characters as `?`, cut at
     /// [`NAME_MAX`]) and where its set is; stops when `f` returns `true`.
+    #[optimize(size)]
     fn walk_dir(
         &mut self,
         dir: Dir,
@@ -450,6 +477,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// nothing reached. `seen` needs a bit per cluster; `scratch` a sector
     /// and 4 bytes.
     #[inline(never)]
+    #[optimize(size)]
     pub fn check(&mut self, seen: &mut [u8], scratch: &mut [u8]) -> Result<crate::Health, Error> {
         use crate::check::{BATCH, PENDING, Seen};
         let total = self.clusters + 2;
@@ -566,6 +594,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Whether cluster `c` is marked used in the bitmap (one sector cached in
     /// `cache`: its first 4 bytes the sector index + 1, then the sector).
+    #[optimize(size)]
     fn bitmap_bit(&mut self, c: u32, cache: &mut [u8]) -> Result<bool, Error> {
         let (lba0, _) = self.bitmap()?;
         let bit = c - 2;
@@ -580,6 +609,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// Marks one cluster of a file or folder and checks the bitmap has it.
+    #[optimize(size)]
     fn mark_one(
         &mut self,
         c: u32,
@@ -603,6 +633,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// Marks a file's clusters (one run, or its chain).
+    #[optimize(size)]
     fn mark_file(
         &mut self,
         f: &ExFile,
@@ -649,6 +680,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Marks a folder's clusters; `true` if all were reached for the first
     /// time (so it is walked once).
+    #[optimize(size)]
     fn mark_dir(
         &mut self,
         dir: Dir,
@@ -770,17 +802,20 @@ fn set_stream(set: &mut [[u8; ENTRY]], first_cluster: u32, size: u64, contiguous
 
 impl<D: BlockDevice> ExVolume<D> {
     /// Calls `f` with each root file's name and details.
+    #[optimize(size)]
     pub fn for_each_root(&mut self, f: impl FnMut(&[u8], &ExFile)) -> Result<(), Error> {
         self.for_each(self.root(), f)
     }
 
     /// Calls `f` with the name and details of each entry of the folder
     /// `path`.
+    #[optimize(size)]
     pub fn for_each_in(&mut self, path: &str, f: impl FnMut(&[u8], &ExFile)) -> Result<(), Error> {
         let dir = self.open_dir(path, 0)?;
         self.for_each(dir, f)
     }
 
+    #[optimize(size)]
     fn for_each(&mut self, dir: Dir, mut f: impl FnMut(&[u8], &ExFile)) -> Result<(), Error> {
         self.walk_dir(dir, &mut |n, file, _| {
             f(n, file);
@@ -790,6 +825,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Finds a file or folder by path (`/` or `\` between names; ASCII,
     /// case-insensitive).
+    #[optimize(size)]
     pub fn find(&mut self, path: &str) -> Result<ExFile, Error> {
         let (dir, leaf) = self.parent_of(path)?;
         self.find_set(dir, leaf).map(|(file, _)| file)
@@ -797,6 +833,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// The folder `path` names (all of it, less `skip_last` components).
     #[inline(never)]
+    #[optimize(size)]
     fn open_dir(&mut self, path: &str, skip_last: usize) -> Result<Dir, Error> {
         let parts = crate::components(path)?;
         let n = crate::components(path)?.count();
@@ -816,6 +853,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// The folder an entry describes, checked against the volume.
+    #[optimize(size)]
     fn dir_of(&self, f: &ExFile) -> Result<Dir, Error> {
         let cb = self.cluster_bytes() as u64;
         if !self.valid_cluster(f.first_cluster) || f.size == 0 || !f.size.is_multiple_of(cb) {
@@ -836,12 +874,14 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// The folder holding `path`'s last component, and that component.
+    #[optimize(size)]
     fn parent_of<'p>(&mut self, path: &'p str) -> Result<(Dir, &'p str), Error> {
         let leaf = crate::components(path)?.next_back().ok_or(Error::BadName)?;
         Ok((self.open_dir(path, 1)?, leaf))
     }
 
     #[inline(never)]
+    #[optimize(size)]
     fn find_set(&mut self, dir: Dir, name: &str) -> Result<(ExFile, Found), Error> {
         let want = name.as_bytes();
         let mut found = None;
@@ -872,6 +912,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Panics
     /// If `scratch` is shorter than a sector.
     #[inline(never)]
+    #[optimize(size)]
     pub fn mkdir(&mut self, path: &str, scratch: &mut [u8]) -> Result<(), Error> {
         assert!(scratch.len() >= SECTOR, "scratch must hold a sector");
         let (parent, leaf) = self.parent_of(path)?;
@@ -908,6 +949,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Panics
     /// If `scratch` is shorter than a sector.
     #[inline(never)]
+    #[optimize(size)]
     pub fn put(&mut self, path: &str, data: &[u8], scratch: &mut [u8]) -> Result<Written, Error> {
         self.put_fill(path, Fill::Bytes(data), scratch)
     }
@@ -921,6 +963,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Errors
     /// [`Error::NoRoom`] for an empty file, [`Error::Fragmented`] with no
     /// free run that long, or the device's.
+    #[optimize(size)]
     pub fn stage(
         &mut self,
         path: &str,
@@ -947,6 +990,7 @@ impl<D: BlockDevice> ExVolume<D> {
             first_cluster: first,
             clusters: need,
             len: bytes,
+            cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
         })
     }
 
@@ -956,6 +1000,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Errors
     /// [`Error::NoRoom`] for a piece not whole sectors or past the run, or
     /// the device's.
+    #[optimize(size)]
     pub fn stage_write(&mut self, st: &crate::Staged, at: u32, data: &[u8]) -> Result<(), Error> {
         let n = u32::try_from(data.len() / SECTOR).map_err(|_| Error::NoRoom)?;
         if !data.len().is_multiple_of(SECTOR) || at.checked_add(n).is_none_or(|e| e > st.sectors) {
@@ -970,6 +1015,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Errors
     /// [`Error::Fragmented`] if a cluster of the run was taken since the
     /// stage (the old file stays whole), or as [`Self::put`].
+    #[optimize(size)]
     pub fn commit(
         &mut self,
         path: &str,
@@ -982,6 +1028,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// Where an existing file lies if it's stored as one run ("no FAT
     /// chain", as [`Self::reserve`] makes it): its first sector and its
     /// sectors, without changing anything on the card.
+    #[optimize(size)]
     pub fn extent(&mut self, path: &str) -> Result<Reserved, Error> {
         let f = self.find(path)?;
         if f.is_dir || f.first_cluster < 2 || f.size == 0 {
@@ -1005,6 +1052,7 @@ impl<D: BlockDevice> ExVolume<D> {
     ///
     /// # Panics
     /// If `scratch` is shorter than a sector.
+    #[optimize(size)]
     pub fn reserve(
         &mut self,
         path: &str,
@@ -1023,6 +1071,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     #[inline(never)]
+    #[optimize(size)]
     fn put_fill(
         &mut self,
         path: &str,
@@ -1120,6 +1169,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// first (file entry's sector first, so it vanishes at once), then its
     /// clusters freed in the bitmap; a cut in between leaks space.
     #[inline(never)]
+    #[optimize(size)]
     pub fn remove(&mut self, path: &str) -> Result<(), Error> {
         let (dir, leaf) = self.parent_of(path)?;
         let (file, at) = self.find_set(dir, leaf)?;
@@ -1145,6 +1195,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Sets or clears VolumeDirty (outside the boot checksum by design);
     /// PercentInUse becomes "unknown", which it now is.
+    #[optimize(size)]
     pub(crate) fn set_dirty(&mut self, dirty: bool) -> Result<(), Error> {
         self.dev.read_blocks(self.base, &mut self.buf)?;
         let flags = self.buf[106];
@@ -1162,6 +1213,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// The allocation bitmap: the root's bitmap entry, checked to cover
     /// every cluster and to be one run (as formatters write it).
+    #[optimize(size)]
     fn bitmap(&mut self) -> Result<(u32, u32), Error> {
         if let Some(b) = self.bitmap {
             return Ok(b);
@@ -1198,6 +1250,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// The first run of `n` free clusters from cluster `from` on, and how
     /// many free clusters the scan saw (all of them from `from` when there
     /// is no such run).
+    #[optimize(size)]
     pub(crate) fn scan(
         &mut self,
         from: u32,
@@ -1244,6 +1297,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// Marks clusters `first..first + n` used or free in the bitmap.
+    #[optimize(size)]
     pub(crate) fn mark(&mut self, first: u32, n: u32, used: bool) -> Result<(), Error> {
         let (lba0, _) = self.bitmap()?;
         let bits_per = SECTOR as u32 * 8;
@@ -1267,6 +1321,7 @@ impl<D: BlockDevice> ExVolume<D> {
         Ok(())
     }
 
+    #[optimize(size)]
     pub(crate) fn fat_set(&mut self, c: u32, v: u32) -> Result<(), Error> {
         let sector = self.fat_start + c / (SECTOR as u32 / 4);
         self.dev.read_blocks(sector, &mut self.buf)?;
@@ -1279,6 +1334,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// Stores `data` in free clusters, marked used: one run with no FAT
     /// chain if there is one long enough, else chained through the FAT.
     #[inline(never)]
+    #[optimize(size)]
     fn store(&mut self, data: Fill<'_>, scratch: &mut [u8]) -> Result<Written, Error> {
         if let Fill::Staged(st) = data {
             // Its data written a piece at a time into clusters still free
@@ -1355,6 +1411,7 @@ impl<D: BlockDevice> ExVolume<D> {
 
     /// Frees an old file's clusters in the bitmap (FAT entries of free
     /// clusters mean nothing in exFAT, so they stay).
+    #[optimize(size)]
     fn release(&mut self, file: &ExFile) -> Result<(), Error> {
         if file.size == 0 || !self.valid_cluster(file.first_cluster) {
             return Ok(());
@@ -1387,6 +1444,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// its file entry's sector (which ends the directory until then) lands.
     /// A full directory grows by a cluster first.
     #[inline(never)]
+    #[optimize(size)]
     pub(crate) fn add_set(
         &mut self,
         mut dir: Dir,
@@ -1408,6 +1466,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// the FAT first (ignored while its entry still says "no FAT chain").
     /// Then one sector write of the folder's entry (size, chain flag) makes
     /// the cluster part of it.
+    #[optimize(size)]
     fn grow(&mut self, dir: &mut Dir, scratch: &mut [u8]) -> Result<(), Error> {
         if dir.entry.is_none() && dir.first != self.root_cluster {
             return Err(Error::NoRoom); // a folder whose entry spans sectors
@@ -1476,6 +1535,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// [`ExVolume::add_set`] without growing: `NoRoom` when it doesn't fit.
+    #[optimize(size)]
     pub(crate) fn place_set(&mut self, dir: Dir, set: &[[u8; ENTRY]]) -> Result<u64, Error> {
         let count = set.len();
         let mut middle = None;
@@ -1507,7 +1567,20 @@ impl<D: BlockDevice> ExVolume<D> {
             self.write_entries(lba, slot, set)?;
             return Ok(u64::from(lba) << 4 | slot as u64);
         }
-        let (lba, nth, slot) = end.ok_or(Error::NoRoom)?;
+        let (mut lba, mut nth, mut slot) = end.ok_or(Error::NoRoom)?;
+        // Never a file entry in its sector's last slot (quality audit C85):
+        // there its stream entry would start the next sector, and the set
+        // could only change by being moved (a folder couldn't grow in
+        // place). The end slot becomes an unused entry instead, written
+        // last: until then it ends the directory and hides the set behind
+        // it, so that one write is the set's commit, as the file entry's
+        // sector is otherwise.
+        let skipped = (slot == SLOTS - 1).then_some(lba);
+        if skipped.is_some() {
+            nth += 1;
+            lba = self.dir_sector(dir, nth)?.ok_or(Error::NoRoom)?;
+            slot = 0;
+        }
         // Every sector it needs must exist before anything is written.
         let spill = (slot + count).div_ceil(SLOTS) as u32;
         let mut sectors = [0u32; KEEP];
@@ -1521,9 +1594,13 @@ impl<D: BlockDevice> ExVolume<D> {
             self.write_entries(sectors[k as usize], 0, &set[from..to])?;
         }
         self.write_entries(lba, slot, &set[..(SLOTS - slot).min(count)])?;
+        if let Some(end) = skipped {
+            self.write_entries(end, SLOTS - 1, &[UNUSED_ENTRY])?;
+        }
         Ok(u64::from(lba) << 4 | slot as u64)
     }
 
+    #[optimize(size)]
     fn write_entries(
         &mut self,
         lba: u32,
@@ -1540,6 +1617,7 @@ impl<D: BlockDevice> ExVolume<D> {
     }
 
     /// Marks a set's entries unused (its file entry's sector first).
+    #[optimize(size)]
     fn delete_set(&mut self, dir: Dir, at: &Found) -> Result<(), Error> {
         let spill = (at.slot + at.count).div_ceil(SLOTS) as u32;
         for k in 0..spill {
@@ -1566,6 +1644,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Panics
     /// If `scratch` is shorter than a sector.
     #[inline(never)]
+    #[optimize(size)]
     pub fn read_file(
         &mut self,
         file: &ExFile,
@@ -1630,6 +1709,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// # Panics
     /// If `scratch` is shorter than a sector.
     #[inline(never)]
+    #[optimize(size)]
     pub fn read_range(
         &mut self,
         file: &ExFile,
@@ -1666,11 +1746,30 @@ impl<D: BlockDevice> ExVolume<D> {
             c
         };
         let mut at = start;
-        let mut k = first;
+        let mut pos = first * cb; // where `cluster` starts in the file
         while at < end {
-            let pos = k * cb;
-            let lba = self.cluster_lba(cluster);
-            let stop = (pos + cb).min(end);
+            // A run of clusters next to each other, as long as the scratch
+            // holds: one card command (R463; FAT32's reads already did).
+            let run_start = cluster;
+            let mut run = 1u64;
+            let mut after = None; // the cluster after the run, if looked up
+            while (run + 1) * cb <= max && pos + run * cb < end {
+                let next = if file.contiguous {
+                    cluster + 1
+                } else {
+                    match self.fat_next(cluster)? {
+                        Some(c) if c == cluster + 1 => c,
+                        other => {
+                            after = Some(other);
+                            break;
+                        }
+                    }
+                };
+                cluster = next;
+                run += 1;
+            }
+            let lba = self.cluster_lba(run_start);
+            let stop = (pos + run * cb).min(end);
             while at < stop {
                 let off = at - pos;
                 let in_sec = off % SECTOR as u64;
@@ -1690,12 +1789,16 @@ impl<D: BlockDevice> ExVolume<D> {
                 f(&piece[a..b]);
                 at += n;
             }
-            k += 1;
+            pos += run * cb;
             if at < end {
                 cluster = if file.contiguous {
                     cluster + 1
                 } else {
-                    self.fat_next(cluster)?.ok_or(Error::Corrupt)?
+                    match after {
+                        Some(c) => c,
+                        None => self.fat_next(cluster)?,
+                    }
+                    .ok_or(Error::Corrupt)?
                 };
             }
         }
@@ -1711,6 +1814,7 @@ impl<D: BlockDevice> ExVolume<D> {
     /// a protected name needs more than two name entries (over 30
     /// characters).
     #[inline(never)]
+    #[optimize(size)]
     pub fn guard(&mut self, names: &[&str]) -> Result<crate::Guard, Error> {
         use crate::guard::{
             EX_SET, EX_VOLATILE, ExGuard, ExProtected, FILES, add_run, sector_hash,
@@ -2286,16 +2390,48 @@ mod tests {
         consistent(&mut v);
     }
 
-    /// Sets whose file entry ends a sector take the add-then-delete path,
-    /// and sets created across sectors at the end of the directory.
+    /// Moves `name`'s set (at a sector's slot 0) back one slot, so its file
+    /// entry ends the sector before: the layout another writer (Windows,
+    /// a camera) may leave, which ours never makes (quality audit C85).
+    fn vendor_edge_set(v: &mut ExVolume<Mem>, name: &str) {
+        let root = v.root();
+        let (_, at) = v.find_set(root, name).unwrap();
+        assert_eq!(at.slot, 0);
+        let prev = v.dir_sector(root, at.nth - 1).unwrap().unwrap();
+        let n = at.count;
+        v.write_entries(prev, SLOTS - 1, &at.set[..1]).unwrap();
+        v.write_entries(at.lba, 0, &at.set[1..n]).unwrap();
+        v.write_entries(at.lba, n - 1, &[[0; ENTRY]]).unwrap();
+        let (_, at) = v.find_set(root, name).unwrap();
+        assert_eq!(at.slot, SLOTS - 1);
+    }
+
+    /// No set of ours starts in a sector's last slot.
+    fn no_set_ends_a_sector(v: &mut ExVolume<Mem>) {
+        let root = v.root();
+        let mut bad = Vec::new();
+        v.walk_dir(root, &mut |n, _, at| {
+            if at.slot == SLOTS - 1 {
+                bad.push(String::from_utf8_lossy(n).into_owned());
+            }
+            false
+        })
+        .unwrap();
+        assert!(bad.is_empty(), "file entries in a last slot: {bad:?}");
+    }
+
+    /// A new set never starts in a sector's last slot (that slot becomes an
+    /// unused entry); one another writer left there takes the
+    /// add-then-delete path; sets are created across sectors at the end.
     #[test]
     fn sets_across_sector_boundaries() {
         let (img, _, _) = image();
         let mut v = ExVolume::mount(Mem(img), PARTITION_START).unwrap();
         let mut scratch = vec![0u8; 4096];
         // Root: bitmap, up-case, then sets of 3, 5, 3 entries: slot 13 next.
-        // Six 3-entry files fill 13..30; the next set's file entry is at 31
-        // (the last slot of the second sector) and spills into the third.
+        // Six 3-entry files fill 13..30; slot 31 is the last of the second
+        // sector, so the next set starts the third and 31 holds an unused
+        // entry (C85).
         for i in 0..6 {
             v.put(&format!("f{i}"), &[i as u8; 10], &mut scratch)
                 .unwrap();
@@ -2304,8 +2440,17 @@ mod tests {
         v.put(edge, b"first", &mut scratch).unwrap();
         let root = v.root();
         let (_, at) = v.find_set(root, edge).unwrap();
-        assert_eq!((at.nth, at.slot), (1, 15));
+        assert_eq!((at.nth, at.slot), (2, 0));
+        let second = v.dir_sector(root, 1).unwrap().unwrap();
+        v.dev.read_blocks(second, &mut v.buf).unwrap();
+        assert_eq!(v.buf[(SLOTS - 1) * ENTRY], T_FILE & 0x7F);
+        no_set_ends_a_sector(&mut v);
+        assert_eq!(read_all(&mut v, edge, 512), b"first");
+        // Another writer's set at slot 31: rewritten elsewhere, not in place.
+        vendor_edge_set(&mut v, edge);
+        assert_eq!(read_all(&mut v, edge, 512), b"first");
         v.put(edge, b"second", &mut scratch).unwrap();
+        no_set_ends_a_sector(&mut v);
         assert_eq!(read_all(&mut v, edge, 512), b"second");
         let mut seen = 0;
         v.for_each_root(|n, _| seen += usize::from(n == edge.as_bytes()))
@@ -2314,6 +2459,88 @@ mod tests {
         for i in 0..6 {
             assert_eq!(read_all(&mut v, &format!("f{i}"), 512), [i as u8; 10]);
         }
+        consistent(&mut v);
+    }
+
+    /// C85 (b): a folder another writer left with its file entry in a
+    /// sector's last slot can't grow there (Store_Full while the card has
+    /// room); `node_resettle` writes its set again where it fits one
+    /// sector, and then it grows, its files all still in it.
+    #[test]
+    fn a_folder_left_in_a_last_slot_is_re_placed_and_then_grows() {
+        use crate::node::{Node, ROOT};
+        let u = |t: &str| t.encode_utf16().collect::<Vec<u16>>();
+        let (img, _, _) = image();
+        let mut v = ExVolume::mount(Mem(img), PARTITION_START).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        for i in 0..6 {
+            v.put(&format!("f{i}"), &[i as u8; 10], &mut scratch)
+                .unwrap();
+        }
+        let name = "a folder named long enough for two";
+        let made = v
+            .node_create(ROOT, &u(name), true, false, (None, None), &mut scratch)
+            .unwrap();
+        vendor_edge_set(&mut v, name);
+        // Its location now: the last slot of the sector before.
+        let mut dir = 0;
+        let (mut cursor, mut n) = (0u64, Node::default());
+        while v.node_child(ROOT, &mut cursor, &mut n).unwrap() {
+            if n.name() == u(name).as_slice() {
+                dir = n.loc;
+            }
+        }
+        assert_ne!(dir, made);
+        assert_eq!(dir & 15, (SLOTS - 1) as u64);
+        // Filled until it must grow: refused, the card not full.
+        let mut files = 0;
+        let refused = loop {
+            match v.node_create(
+                dir,
+                &u(&format!("file {files}")),
+                false,
+                false,
+                (None, None),
+                &mut scratch,
+            ) {
+                Ok(_) => files += 1,
+                Err(e) => break e,
+            }
+            assert!(files < 1000);
+        };
+        assert_eq!(refused, Error::NoRoom);
+        // Re-placed: one sector, then it grows.
+        let moved = v.node_resettle(ROOT, dir, &mut scratch).unwrap();
+        assert_ne!(moved & 15, (SLOTS - 1) as u64);
+        assert_eq!(
+            v.node_resettle(ROOT, moved, &mut scratch).unwrap(),
+            moved,
+            "settled once"
+        );
+        for k in 0..files + 5 {
+            v.node_create(
+                moved,
+                &u(&format!("more {k}")),
+                false,
+                false,
+                (None, None),
+                &mut scratch,
+            )
+            .unwrap();
+        }
+        let mut count = 0;
+        let mut cursor = 0u64;
+        while v.node_child(moved, &mut cursor, &mut n).unwrap() {
+            count += 1;
+        }
+        assert_eq!(count, 2 * files + 5, "every file still in the folder");
+        let mut named = 0;
+        let mut cursor = 0u64;
+        while v.node_child(ROOT, &mut cursor, &mut n).unwrap() {
+            named += usize::from(n.name() == u(name).as_slice());
+        }
+        assert_eq!(named, 1, "one set for the folder");
+        no_set_ends_a_sector(&mut v);
         consistent(&mut v);
     }
 
@@ -2326,12 +2553,16 @@ mod tests {
         let mut scratch = vec![0u8; 2048];
         let new = pattern(12_000, 11);
         let edge = "a name long enough for two name entries";
-        // A card where the edge-case set already exists.
+        // A card whose directory's next free slot ends a sector (a create
+        // there skips it, C85), and one where another writer's set already
+        // starts in that slot.
         let mut prep = ExVolume::mount(Mem(img.clone()), PARTITION_START).unwrap();
         for i in 0..6 {
             prep.put(&format!("f{i}"), &[1; 10], &mut scratch).unwrap();
         }
+        let six_img = prep.dev.data.clone();
         prep.put(edge, b"old", &mut scratch).unwrap();
+        vendor_edge_set(&mut prep, edge);
         let edge_img = prep.into_inner().data;
         // Fragmented: every other free cluster taken.
         let mut frag = ExVolume::mount(Mem(img.clone()), PARTITION_START).unwrap();
@@ -2344,9 +2575,10 @@ mod tests {
         let frag_img = frag.into_inner().data;
         // (card, file put, its old contents if it existed)
         type Case<'a> = (&'a Vec<u8>, &'a str, Option<&'a [u8]>);
-        let cases: [Case<'_>; 4] = [
+        let cases: [Case<'_>; 5] = [
             (&img, "retropane.bin", Some(&a)),
             (&img, "brand new.bin", None),
+            (&six_img, edge, None),
             (&edge_img, edge, Some(b"old")),
             (&frag_img, "retropane.bin", Some(&a)),
         ];

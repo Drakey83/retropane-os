@@ -1,0 +1,1610 @@
+//! The shared app kit (design-language.md version 2): every look an app
+//! needs is one call here, so five apps keep one look.
+//!
+//! Everything is drawn with the renderer's own commands: panels from their
+//! pre-made art, colour as fills inside them, round things (avatars, the
+//! tick, dots) as pictures painted once into the picture store and then
+//! only placed. Nothing paints pixels per frame.
+
+use rp_draw::look::theme;
+use rp_draw::pics::{Pic, Pics};
+use rp_draw::{Argb, Cmd, Font, Frame, Rect};
+
+use crate::{Ctx, MARGIN, W, WIDE};
+
+/// Text.
+pub const TEXT: Argb = theme(0xFFF0_F2F4);
+/// Secondary text: labels, hints, times.
+pub const DIM: Argb = theme(0xFFCC_D3DA);
+/// The system accent: focus, the caret.
+pub const FOCUS: Argb = theme(0xFF7F_D0FF);
+/// Done, a ticked box.
+pub const DONE: Argb = theme(0xFF81_C08B);
+/// Late, delete.
+pub const LATE: Argb = theme(0xFFD9_9086);
+/// Warning.
+pub const AMBER: Argb = theme(0xFFD2_B37B);
+
+/// The app tints (design-language.md "App tints").
+pub mod tint {
+    use super::{Argb, theme};
+    /// Calendar.
+    pub const CALENDAR: Argb = theme(0xFFD9_907E);
+    /// Contacts.
+    pub const CONTACTS: Argb = theme(0xFF74_B1A7);
+    /// Tasks.
+    pub const TASKS: Argb = theme(0xFF74_9DD3);
+    /// Notes.
+    pub const NOTES: Argb = theme(0xFFD2_B37B);
+    /// The calculator's operators.
+    pub const CALCULATOR: Argb = theme(0xFFD6_A270);
+    /// Weather (the shell's own app): the sky.
+    pub const WEATHER: Argb = theme(0xFF7A_ADD3);
+}
+
+/// Every accent's light-look twins, (dark look, fill, text): its hue and
+/// chroma kept in OKLCH, darkened until it reads on the light glass at
+/// its darkest, 3:1 for a fill (a bar, a dot) and 4.5:1 for text. Written
+/// by `tools/shell-assets/accents.py`, never by hand.
+pub const LIGHT_TWINS: [(Argb, Argb, Argb); 17] = [
+    (theme(0xFF81_C08B), theme(0xFF10_5223), theme(0xFF00_3310)),
+    (theme(0xFFD9_9086), theme(0xFF73_342D), theme(0xFF54_1713)),
+    (theme(0xFFD2_B37B), theme(0xFF5C_4100), theme(0xFF3C_2902)),
+    (theme(0xFFD9_907E), theme(0xFF73_3425), theme(0xFF53_1708)),
+    (theme(0xFF74_B1A7), theme(0xFF0C_5048), theme(0xFF00_322D)),
+    (theme(0xFF74_9DD3), theme(0xFF22_4777), theme(0xFF05_2C5A)),
+    (theme(0xFFD6_A270), theme(0xFF68_3C03), theme(0xFF44_2501)),
+    (theme(0xFFA0_C07E), theme(0xFF33_4E0A), theme(0xFF1E_3201)),
+    (theme(0xFF7A_ADD3), theme(0xFF18_4B6C), theme(0xFF01_2F4A)),
+    (theme(0xFF78_86CD), theme(0xFF38_4182), theme(0xFF1F_2462)),
+    (theme(0xFFA7_8ED4), theme(0xFF52_3A78), theme(0xFF38_1E5A)),
+    (theme(0xFFD9_8BA6), theme(0xFF73_2F4A), theme(0xFF53_112F)),
+    (theme(0xFF79_A6D5), theme(0xFF1E_4972), theme(0xFF00_2C52)),
+    (theme(0xFFD5_A275), theme(0xFF69_3D0C), theme(0xFF44_2300)),
+    (theme(0xFF8F_B4D2), theme(0xFF28_4963), theme(0xFF0C_2F47)),
+    (theme(0xFF76_94BB), theme(0xFF2D_486B), theme(0xFF13_2D4D)),
+    (theme(0xFFCC_AA7E), theme(0xFF5E_4115), theme(0xFF40_2700)),
+];
+
+/// [`LIGHT_TWINS`] for the window's white glass (design-language.md
+/// version 3): the same rule against a far lighter glass, so an accent
+/// keeps its colour there. Written by `tools/shell-assets/accents.py`.
+pub const WINDOW_TWINS: [(Argb, Argb, Argb); 17] = [
+    (theme(0xFF81_C08B), theme(0xFF55_9260), theme(0xFF37_7444)),
+    (theme(0xFFD9_9086), theme(0xFFB8_7268), theme(0xFF99_564E)),
+    (theme(0xFFD2_B37B), theme(0xFF9E_8049), theme(0xFF81_642D)),
+    (theme(0xFFD9_907E), theme(0xFFB9_7362), theme(0xFF99_5646)),
+    (theme(0xFF74_B1A7), theme(0xFF53_8F85), theme(0xFF34_7168)),
+    (theme(0xFF74_9DD3), theme(0xFF5F_87BC), theme(0xFF43_6A9C)),
+    (theme(0xFFD6_A270), theme(0xFFAC_7A49), theme(0xFF8E_5E2D)),
+    (theme(0xFFA0_C07E), theme(0xFF70_8E4E), theme(0xFF54_7031)),
+    (theme(0xFF7A_ADD3), theme(0xFF58_89AE), theme(0xFF3C_6D90)),
+    (theme(0xFF78_86CD), theme(0xFF72_80C6), theme(0xFF56_62A6)),
+    (theme(0xFFA7_8ED4), theme(0xFF92_79BD), theme(0xFF74_5B9D)),
+    (theme(0xFFD9_8BA6), theme(0xFFB9_6E89), theme(0xFF99_516C)),
+    (theme(0xFF79_A6D5), theme(0xFF5B_87B5), theme(0xFF40_6B97)),
+    (theme(0xFFD5_A275), theme(0xFFAB_7A4E), theme(0xFF8D_5E33)),
+    (theme(0xFF8F_B4D2), theme(0xFF65_89A5), theme(0xFF49_6B87)),
+    (theme(0xFF76_94BB), theme(0xFF69_86AD), theme(0xFF4E_6A8F)),
+    (theme(0xFFCC_AA7E), theme(0xFFA0_7F54), theme(0xFF82_6339)),
+];
+
+/// An accent's twin on the light look's window glass ([`WINDOW_TWINS`]).
+#[must_use]
+pub fn window_twin(c: Argb, text: bool) -> Option<Argb> {
+    let rgb = c & 0x00FF_FFFF;
+    WINDOW_TWINS
+        .iter()
+        .find(|t| t.0 & 0x00FF_FFFF == rgb)
+        .map(|t| (c & 0xFF00_0000) | (if text { t.2 } else { t.1 } & 0x00FF_FFFF))
+}
+
+/// An accent's light-look twin (`text` for lettering), its alpha kept;
+/// `None` for a colour that isn't one of the accents.
+#[must_use]
+pub fn light_twin(c: Argb, text: bool) -> Option<Argb> {
+    let rgb = c & 0x00FF_FFFF;
+    LIGHT_TWINS
+        .iter()
+        .find(|t| t.0 & 0x00FF_FFFF == rgb)
+        .map(|t| (c & 0xFF00_0000) | (if text { t.2 } else { t.1 } & 0x00FF_FFFF))
+}
+
+/// A colour that stays itself in every look (paper, ink on it): the
+/// shell's light look maps a program's colours (white text to dark, glass
+/// to frosted) but leaves a kept one alone. Marked in its alpha's low
+/// nibble, 0xD (no other colour in the system has it: a change of at most
+/// 13/255 in opacity, unseen), so translucent ones can be kept too.
+#[must_use]
+pub const fn keep(c: Argb) -> Argb {
+    (c & 0xF0FF_FFFF) | 0x0D00_0000
+}
+
+/// Whether `c` is [`keep`]'s.
+#[must_use]
+pub const fn kept(c: Argb) -> bool {
+    (c >> 24) & 0xF == 0xD
+}
+
+/// The eight identity colours (calendars, lists, notes, avatars): coral,
+/// amber, lime, teal, sky, indigo, violet, rose.
+pub const IDENTITY: [Argb; 8] = [
+    theme(0xFFD9_907E),
+    theme(0xFFD2_B37B),
+    theme(0xFFA0_C07E),
+    theme(0xFF74_B1A7),
+    theme(0xFF7A_ADD3),
+    theme(0xFF78_86CD),
+    theme(0xFFA7_8ED4),
+    theme(0xFFD9_8BA6),
+];
+
+/// A name's identity colour: a hash of its bytes, so it never changes.
+#[must_use]
+pub fn colour_of(name: &[u8]) -> Argb {
+    // FNV-1a: well spread for short names, a few instructions a byte.
+    let h = name.iter().fold(0x811C_9DC5_u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    IDENTITY[(h >> 29) as usize]
+}
+
+/// `c` at `alpha` (0-255) of its own.
+#[must_use]
+pub const fn alpha(c: Argb, alpha: u8) -> Argb {
+    (c & 0x00FF_FFFF) | ((alpha as u32) << 24)
+}
+
+/// Every size of picture an app program may ask the picture store for:
+/// small marks, row avatars, the card's big avatar, a note's ink panel and
+/// a note card's miniature. One list, built into the device's store and
+/// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
+/// only, so the X51v drew no ink once the pen lifted and every check
+/// passed). An app that needs a new size adds it here.
+pub const PIC_CLASSES: [(u16, u16, u8); 12] = [
+    // Marks and a desktop's 24 px menu icons (Classic's Start rows).
+    (24, 24, 40),
+    (40, 40, 24),
+    // The big avatars of a favourites row and small dials.
+    (64, 64, 12),
+    (96, 96, 2),
+    (INK_LAYER.0, INK_LAYER.1, INK_LAYERS),
+    (INK_MINI.0, INK_MINI.1, 4),
+    // A program's map (Contacts' address, [`crate::MapAsk`]): one, at 16
+    // bits two pixels a word (`Cmd::Pic16`), 301 KB of the 48 MiB RAM
+    // pool, only while a program holds it.
+    (MAP_PIC.0 / 2, MAP_PIC.1, 1),
+    // Settings' wallpaper tiles (board P): the built-in and the pack's ten
+    // at 132 x 176, the screen's 3:4, made on the PC at this size.
+    (THUMB.0, THUMB.1, 11),
+    // A desktop's icons, one picture each (Classic: the desktop's 48s,
+    // the Start menu's recent strip and the small icon size at 32). One
+    // atlas a size was the first draft: 27 icons at 48 px is 249 KB, and
+    // three sizes passed the 2700G's 384 KiB picture cache in one frame;
+    // only the icons shown are made, 13 at 48 px is 120 KB.
+    (ICON.0, ICON.1, 16),
+    (ICON_SMALL.0, ICON_SMALL.1, 12),
+    // The ring's Pictures page (spb-pages.md SPB-7f): the card's first
+    // sixteen pictures as 96 px squares at 16 bits, two pixels a word
+    // (`Cmd::Pic16`): 295 KB of the pool while the page's program is up,
+    // half of 32 bits, and under the 2700G's 384 KiB picture cache for a
+    // screenful.
+    (PHOTO.0 / 2, PHOTO.1, 16),
+    // Settings' App background tiles: the ten styles in the color chosen
+    // (`aurora::thumb`), at 16 bits, two pixels a word (`Cmd::Pic16`):
+    // 152 KB of the pool, half of 32 bits.
+    (STYLE_TILE.0 / 2, STYLE_TILE.1, 10),
+];
+
+/// An App background style's tile in pixels ([`PIC_CLASSES`]: a 16-bit
+/// picture, its handle `STYLE_TILE.0 / 2` words wide): the screen's 3:4.
+pub const STYLE_TILE: (u16, u16) = (76, 100);
+
+/// A card picture's thumbnail ([`PIC_CLASSES`], 16 bits).
+pub const PHOTO: (u16, u16) = (96, 96);
+
+/// A wallpaper tile's picture ([`PIC_CLASSES`]).
+pub const THUMB: (u16, u16) = (132, 176);
+/// A desktop's icon ([`PIC_CLASSES`]).
+pub const ICON: (u16, u16) = (48, 48);
+/// A desktop's small icon.
+pub const ICON_SMALL: (u16, u16) = (32, 32);
+
+/// A program's map picture in pixels ([`crate::MapAsk`]): the radar's 480
+/// x 462 view less a margin, the content's width inside its margins. It is
+/// a 16-bit picture (`Cmd::Pic16`): its handle is `MAP_PIC.0 / 2` words
+/// wide.
+pub const MAP_PIC: (u16, u16) = (448, 336);
+
+/// The first ink panel's picture (the design concepts name it still; the
+/// store has no such class any more).
+pub const INK_PIC: (u16, u16) = (448, 196);
+/// A note's sheet of ink, in pixels (Notes): the whole sheet under the
+/// title (the first ink panel was its top 196 rows: the owner on the
+/// X51v, 2026-11-15, "you are only able to draw on the top half").
+pub const INK_SHEET: (u16, u16) = (448, 352);
+/// An ink layer's picture: the sheet's coverage in one colour, eight
+/// pixels a word (`Cmd::Cover`), 79 KB.
+pub const INK_LAYER: (u16, u16) = (INK_SHEET.0 / 8, INK_SHEET.1);
+/// A layer for every colour ink can be (six pens, the marker's yellow and
+/// its six hues): a note is never short of one.
+pub const INK_LAYERS: u8 = 13;
+/// A note card's ink miniature (Notes).
+pub const INK_MINI: (u16, u16) = (212, 84);
+
+/// A glass panel.
+pub fn panel(f: &mut Frame, cx: &Ctx, r: Rect) {
+    f.push(Cmd::Panel {
+        r,
+        art: cx.look.panel,
+        cut: 0,
+    });
+}
+
+/// A glass panel under the pen.
+pub fn pressed(f: &mut Frame, cx: &Ctx, r: Rect) {
+    f.push(Cmd::Panel {
+        r,
+        art: cx.look.pressed,
+        cut: 0,
+    });
+}
+
+/// `top` laid over `base` at `strength` (0-255), as one opaque colour.
+#[must_use]
+pub const fn mix(base: Argb, top: Argb, strength: u8) -> Argb {
+    const fn ch(base: Argb, top: Argb, s: u32, shift: u32) -> u32 {
+        let b = (base >> shift) & 0xFF;
+        let t = (top >> shift) & 0xFF;
+        ((b * (255 - s) + t * s) / 255) << shift
+    }
+    let s = strength as u32;
+    0xFF00_0000 | ch(base, top, s, 16) | ch(base, top, s, 8) | ch(base, top, s, 0)
+}
+
+/// The rounded shapes' corner radius.
+pub const CORNER: u16 = 12;
+
+/// The dark glass of a shape with no tint of its own.
+pub const GLASS: Argb = 0xFF2A_3038;
+
+/// A rounded rectangle in one opaque colour: two fills crossing and a disc
+/// picture at each corner (painted once per colour, `Shapes`), so the
+/// shape is one colour edge to edge with anti-aliased corners.
+///
+/// Version 2's first chips and cards laid a tint inside the glass panel's
+/// art: the chosen chip read as a box on a button and the art's corners
+/// showed as light squares at chip height (the owner, 2026-11-14). The
+/// colour is opaque on purpose: the 2D engine lays a translucent fill over
+/// the wallpaper itself (`rp_mbx_render`'s `Fill`), so a translucent body
+/// and its corner pictures would blend twice where they meet.
+pub fn round_rect(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb) {
+    // Opaque; a kept colour keeps its mark (paper is paper in both looks:
+    // without it the light look's pass turned a sheet into grey glass).
+    let c = if kept(c) { c } else { c | 0xFF00_0000 };
+    let k = CORNER;
+    let disc = cx.pics.and_then(|p| cx.shapes.disc(p, c));
+    if r.w < 2 * k || r.h < 2 * k || disc.is_none() {
+        f.push(Cmd::Fill { r, color: c });
+        return;
+    }
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x + k, r.y, r.w - 2 * k, r.h),
+        color: c,
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
+        color: c,
+    });
+    if let Some(pic) = disc {
+        let (x1, y1) = (r.x + r.w - 2 * k, r.y + r.h - 2 * k);
+        for (x, y) in [(r.x, r.y), (x1, r.y), (r.x, y1), (x1, y1)] {
+            f.push(Cmd::Pic {
+                x,
+                y: y as i16,
+                pic,
+            });
+        }
+    }
+}
+
+/// A card that belongs to something with a colour (a calendar, a list, a
+/// note): the glass panel with the colour as an accent bar on its left
+/// edge. Aero, not Metro (the owner, 2026-11-14): colour marks a thing, it
+/// never floods a tile. `strength` above half makes the bar a little
+/// wider, for the one card a screen wants to stand out.
+pub fn tinted(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb, strength: u8) {
+    panel(f, cx, r);
+    let w = if strength > 0x80 { 6 } else { 4 };
+    if r.h > 16 {
+        f.push(Cmd::Fill {
+            r: Rect::new(r.x + 6, r.y + 7, w, r.h - 14),
+            color: c | 0xFF00_0000,
+        });
+    }
+}
+
+/// An Aero glass key: at rest, under the pen, or the chosen one (the
+/// blue glow).
+pub fn key(f: &mut Frame, cx: &Ctx, r: Rect, state: KeyState) {
+    let art = match state {
+        KeyState::Rest => cx.look.key,
+        KeyState::Down => cx.look.key_down,
+        KeyState::On => cx.look.on,
+    };
+    f.push(Cmd::Panel { r, art, cut: 0 });
+}
+
+/// How a key is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyState {
+    /// At rest.
+    Rest,
+    /// Under the pen.
+    Down,
+    /// Chosen: the blue glow.
+    On,
+}
+
+/// The rows of a list's page `page`, `rows` a page, of `n` (R408: every
+/// app's file list reaches every file the same way; Notes stopped at eight
+/// and Contacts and Calendar at ten).
+#[must_use]
+pub fn page_rows(n: usize, rows: usize, page: usize) -> core::ops::Range<usize> {
+    let first = (page * rows).min(n);
+    first..(first + rows).min(n)
+}
+
+/// The pages of `n` rows, `rows` a page (one at least).
+#[must_use]
+pub fn pages(n: usize, rows: usize) -> usize {
+    n.div_ceil(rows.max(1)).max(1)
+}
+
+/// A list's MORE key, the row after its page: "MORE", and which page of
+/// how many shows (from the last page it turns back to the first).
+pub fn more_key(f: &mut Frame, cx: &Ctx, r: Rect, page: usize, pages: usize) {
+    key(f, cx, r, KeyState::Rest);
+    let mut t = [0u8; 24];
+    let mut k = 0;
+    for &b in b"MORE   " {
+        t[k] = b;
+        k += 1;
+    }
+    for v in [page + 1, pages] {
+        if v >= 10 {
+            t[k] = b'0' + (v / 10 % 10) as u8;
+            k += 1;
+        }
+        t[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        if v == page + 1 {
+            for &b in b" OF " {
+                t[k] = b;
+                k += 1;
+            }
+        }
+    }
+    centred(f, r, r.y + r.h / 2 + 6, cx.fonts.label, TEXT, &t[..k]);
+}
+
+/// A row's colour bar: 4 px on its left edge.
+pub fn colour_bar(f: &mut Frame, r: Rect, c: Argb) {
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x + 6, r.y + 7, 4, r.h.saturating_sub(14)),
+        color: c,
+    });
+}
+
+/// Text from the pen at `x`, baseline `y`.
+pub fn text(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[u8]) {
+    f.text(x, y, font, c, s);
+}
+
+/// Text ending at `right`.
+pub fn right(f: &mut Frame, right: u16, y: u16, font: &'static Font, c: Argb, s: &[u8]) {
+    let w = font.width(s);
+    f.text(right.saturating_sub(w), y, font, c, s);
+}
+
+/// Text centred in `r` across, baseline `y`.
+pub fn centred(f: &mut Frame, r: Rect, y: u16, font: &'static Font, c: Argb, s: &[u8]) {
+    let w = font.width(s);
+    f.text(r.x + r.w.saturating_sub(w) / 2, y, font, c, s);
+}
+
+/// Text cut to `max` px wide at a character, with "..", never shrunk.
+pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[u8], max: u16) {
+    if font.width(s) <= max {
+        f.text(x, y, font, c, s);
+        return;
+    }
+    let dots = font.width(b"..");
+    let mut n = s.len();
+    while n > 0 && font.width(&s[..n]) + dots > max {
+        n -= 1;
+    }
+    let mut buf = [0u8; 96];
+    let n = n.min(buf.len() - 2);
+    buf[..n].copy_from_slice(&s[..n]);
+    buf[n..n + 2].copy_from_slice(b"..");
+    f.text(x, y, font, c, &buf[..n + 2]);
+}
+
+/// The large title band's height (design-language.md "The large title").
+pub const TITLE_BAND: u16 = 76;
+
+/// R469, the owner's yes 2026-12-03 ("there isnt a universal app design
+/// theme"): every app screen is one frame, the kit's. The band's top (under
+/// the shell's title bar).
+pub const BAND_TOP: u16 = 36;
+/// The content's box: under the band, above the foot tabs, 16 px margins.
+/// Nothing an app draws goes past it (a long text is cut with "..", a
+/// long list goes to its next page): [`clipped_text`] holds it.
+pub const CONTENT: Rect = Rect::new(
+    MARGIN,
+    BAND_TOP + TITLE_BAND + 8,
+    WIDE,
+    FOOT.y - 8 - (BAND_TOP + TITLE_BAND + 8),
+);
+
+/// An app screen's band: `title` in 30 px beside a tint mark, the one-line
+/// live `summary` under it (cut to leave the three-dot key its room at the
+/// right, [`crate::menu::MORE`]). `top` is [`BAND_TOP`] on every app
+/// screen. Returns the y under the band.
+pub fn large_title(
+    f: &mut Frame,
+    cx: &Ctx,
+    top: u16,
+    title: &[u8],
+    summary: &[u8],
+    tint: Argb,
+) -> u16 {
+    large_title_at(f, cx, i32::from(top), title, summary, tint);
+    top + TITLE_BAND
+}
+
+/// [`large_title`] with its top at any row, above the screen's top too:
+/// what lies above row 0 is cut (the Weather app's band while it settles
+/// into place, R469's two-step opening; the caller clips under the title
+/// bar).
+pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: &[u8], tint: Argb) {
+    // A part from `y` (band rows) `h` tall, cut at row 0.
+    let cut = |y: u16, h: u16| {
+        let a = top + i32::from(y);
+        let b = a + i32::from(h);
+        (b > 0).then(|| (a.max(0) as u16, (b - a.max(0)) as u16))
+    };
+    if let Some((y, h)) = cut(0, TITLE_BAND) {
+        f.push(Cmd::HGradient {
+            r: Rect::new(0, y, W, h),
+            left: alpha(0xFF0A_0E14, 0xB0),
+            right: alpha(0xFF0A_0E14, 0x20),
+        });
+    }
+    if let Some((y, h)) = cut(8, 30) {
+        f.push(Cmd::Fill {
+            r: Rect::new(MARGIN, y, 4, h),
+            color: tint,
+        });
+    }
+    let room = WIDE - 14 - crate::menu::MORE.w - 8;
+    // A line whose baseline is above the top is under the title bar whole.
+    for (y, font, c, t) in [
+        (37, cx.fonts.title, TEXT, title),
+        (64, cx.fonts.ui, DIM, summary),
+    ] {
+        if let Ok(b) = u16::try_from(top + y) {
+            fitted(f, MARGIN + 14, b, font, c, t, room);
+        }
+    }
+}
+
+/// A grouped card's row height: a title and a line under it.
+pub const ROW: u16 = 52;
+
+/// A grouped card (design language v3: "lists in grouped cards, rows
+/// inside one glass card with hairlines between, not a stack of separate
+/// pills"): one panel of `rows` rows at `y`, hairlines from `lead` px in
+/// (past a row's mark or picture). Returns the card; [`group_row`] gives
+/// its rows.
+pub fn group(f: &mut Frame, cx: &Ctx, x: u16, y: u16, w: u16, rows: u16, lead: u16) -> Rect {
+    let r = Rect::new(x, y, w, rows * ROW + 8);
+    panel(f, cx, r);
+    for k in 1..rows {
+        f.push(Cmd::Fill {
+            r: Rect::new(
+                x + 12 + lead,
+                y + 4 + k * ROW,
+                w.saturating_sub(24 + lead),
+                1,
+            ),
+            color: alpha(TEXT, 0x28),
+        });
+    }
+    r
+}
+
+/// A glass panel `h` rows tall whose top is at `y` on the screen, which
+/// may be above its top (a tall card of a scrolled list, R540: drawn cut,
+/// its shading and rims where the whole panel's would be, never left out
+/// because its top is off the screen). The part on the screen, `None` if
+/// none of it is.
+pub fn panel_at(f: &mut Frame, cx: &Ctx, x: u16, y: i32, w: u16, h: u16) -> Option<Rect> {
+    let cut = u16::try_from(-y.min(0)).ok()?;
+    let shown = h.checked_sub(cut).filter(|&n| n > 0)?;
+    let r = Rect::new(x, u16::try_from(y.max(0)).ok()?, w, shown);
+    f.push(Cmd::Panel {
+        r,
+        art: cx.look.panel,
+        cut,
+    });
+    Some(r)
+}
+
+/// A grouped card at `y`, which may be above the screen's top (a scrolled
+/// list, R540): [`group`]'s card cut there ([`panel_at`]), its hairlines
+/// on the screen drawn. `None` if none of it is on the screen.
+#[allow(clippy::too_many_arguments)]
+pub fn group_at(
+    f: &mut Frame,
+    cx: &Ctx,
+    x: u16,
+    y: i32,
+    w: u16,
+    rows: u16,
+    lead: u16,
+) -> Option<Group> {
+    panel_at(f, cx, x, y, w, rows * ROW + 8)?;
+    for k in 1..rows {
+        if let Ok(ly) = u16::try_from(y + 4 + i32::from(k * ROW)) {
+            f.push(Cmd::Fill {
+                r: Rect::new(x + 12 + lead, ly, w.saturating_sub(24 + lead), 1),
+                color: alpha(TEXT, 0x28),
+            });
+        }
+    }
+    Some(Group { x, y, w })
+}
+
+/// A grouped card placed by [`group_at`].
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    x: u16,
+    y: i32,
+    w: u16,
+}
+
+impl Group {
+    /// Row `k`, if its top is on the screen (a row whose top is above it
+    /// lies above a scrolled list's window, under its top edge).
+    #[must_use]
+    pub fn row(&self, k: u16) -> Option<Rect> {
+        let y = u16::try_from(self.y + 4 + i32::from(k * ROW)).ok()?;
+        Some(Rect::new(self.x, y, self.w, ROW))
+    }
+}
+
+/// Row `k` of a grouped card `g` ([`group`]).
+#[must_use]
+pub const fn group_row(g: Rect, k: u16) -> Rect {
+    Rect::new(g.x, g.y + 4 + k * ROW, g.w, ROW)
+}
+
+/// A grouped row's words: `title` (with `note` under it in the label
+/// font, if any) from `lead` px in, and `value` at the right in `vc`; each
+/// cut to its room, never past the row.
+#[allow(clippy::too_many_arguments)]
+pub fn row_words(
+    f: &mut Frame,
+    cx: &Ctx,
+    r: Rect,
+    lead: u16,
+    title: &[u8],
+    note: &[u8],
+    value: &[u8],
+    vc: Argb,
+) {
+    let vw = if value.is_empty() {
+        0
+    } else {
+        cx.fonts.label.width(value).min(r.w / 2) + 12
+    };
+    let x = r.x + 12 + lead;
+    let w = r.w.saturating_sub(24 + lead + vw);
+    if note.is_empty() {
+        fitted(f, x, r.y + 32, cx.fonts.ui, TEXT, title, w);
+    } else {
+        fitted(f, x, r.y + 23, cx.fonts.ui, TEXT, title, w);
+        fitted(f, x, r.y + 43, cx.fonts.label, DIM, note, w);
+    }
+    if !value.is_empty() {
+        let vw = vw - 12;
+        fitted(
+            f,
+            r.x + r.w - 12 - vw,
+            r.y + 31,
+            cx.fonts.label,
+            vc,
+            value,
+            vw,
+        );
+    }
+}
+
+/// The first text of `f` drawn past what holds it (R469: "a lot of
+/// clipping", the owner 2026-12-03): its ink (from the font's glyph masks),
+/// the box it overflows and its bytes. A text's box is the last panel or
+/// opaque shape (40 px or more each way) drawn under its pen, else the
+/// screen; and its clip (a text wholly outside its clip is hidden, not
+/// cut; a moving list's window is its scroll edge). A text whose pen is above the foot tabs may not reach into them,
+/// one in the content may not reach up into the band. `None` when every
+/// text is whole. The host checks of every app screen call it.
+#[must_use]
+pub fn clipped_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
+    let mut boxes = [Rect::new(0, 0, 0, 0); 64];
+    let mut nb = 0;
+    // The clip now, and whether it is a moving list's window (a row
+    // sliding under a scrolling list's edge is the list scrolled, not a
+    // text cut: the check is of what stands still).
+    let (mut clip, mut moving) = (Rect::new(0, 0, W, crate::H), false);
+    // The band's rule holds on a screen that has the band.
+    let banded = f
+        .cmds()
+        .any(|c| matches!(*c, Cmd::HGradient { r, .. } if r.y == BAND_TOP && r.h == TITLE_BAND));
+    for c in f.cmds() {
+        match *c {
+            Cmd::Clip { r } => {
+                (clip, moving) = (r, false);
+                continue;
+            }
+            Cmd::Moving { r, .. } => {
+                (clip, moving) = (r, true);
+                continue;
+            }
+            _ => {}
+        }
+        let shape = match *c {
+            Cmd::Panel { r, .. } => Some(r),
+            Cmd::Fill { r, color } if color >> 24 == 0xFF && r.w >= 40 && r.h >= 40 => Some(r),
+            _ => None,
+        };
+        if let Some(r) = shape {
+            if nb < boxes.len() {
+                boxes[nb] = r;
+                nb += 1;
+            }
+            continue;
+        }
+        let Cmd::Text {
+            x,
+            baseline,
+            font,
+            text,
+            ..
+        } = *c
+        else {
+            continue;
+        };
+        let Some((l, r, t, b)) = font.ink(f.text_of(text)) else {
+            continue;
+        };
+        let (x, y) = (i32::from(x), i32::from(baseline));
+        let ink = (x + l, y + t, x + r, y + b);
+        // Where the text starts: its ink's top left (a text that starts
+        // in a card and runs out of it is the card's).
+        let (px, py) = (ink.0 + 1, ink.1 + 2);
+        let inside = |q: &Rect| {
+            px >= i32::from(q.x)
+                && px < i32::from(q.x) + i32::from(q.w)
+                && py >= i32::from(q.y)
+                && py < i32::from(q.y) + i32::from(q.h)
+        };
+        let held = |q: Rect| {
+            ink.0 >= i32::from(q.x)
+                && ink.2 <= i32::from(q.x) + i32::from(q.w)
+                && ink.1 >= i32::from(q.y)
+                && ink.3 <= i32::from(q.y) + i32::from(q.h)
+        };
+        // A text wholly outside its clip is hidden (under the keyboard),
+        // not cut.
+        let meets = ink.0 < i32::from(clip.x) + i32::from(clip.w)
+            && ink.2 > i32::from(clip.x)
+            && ink.1 < i32::from(clip.y) + i32::from(clip.h)
+            && ink.3 > i32::from(clip.y);
+        if !meets {
+            continue;
+        }
+        // Its box: the last drawn under its pen (what it is drawn on: a
+        // menu's panel over a card, a row's inside its card).
+        let mut within = boxes[..nb]
+            .iter()
+            .rev()
+            .find(|q| inside(q))
+            .copied()
+            .unwrap_or(Rect::new(0, 0, W, crate::H));
+        // The frame's own lines: the foot tabs and the band.
+        if py < i32::from(FOOT.y) && within.y + within.h > FOOT.y {
+            within.h = FOOT.y.saturating_sub(within.y);
+        }
+        if banded && y >= i32::from(CONTENT.y) && within.y < CONTENT.y - 8 {
+            let end = within.y + within.h;
+            within.y = CONTENT.y - 8;
+            within.h = end.saturating_sub(within.y);
+        }
+        let ink_r = Rect::new(
+            ink.0.max(0) as u16,
+            ink.1.max(0) as u16,
+            (ink.2 - ink.0).max(0) as u16,
+            (ink.3 - ink.1).max(0) as u16,
+        );
+        // In a moving list a card is cut at the window too: only across.
+        let across =
+            ink.0 >= i32::from(within.x) && ink.2 <= i32::from(within.x) + i32::from(within.w);
+        if !(held(within) || moving && across) {
+            return Some((ink_r, within, f.text_of(text)));
+        }
+        if !moving && !held(clip) {
+            return Some((ink_r, clip, f.text_of(text)));
+        }
+    }
+    None
+}
+
+/// A section label in spaced capitals with a hairline to the right.
+pub fn section(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
+    let w = cx.fonts.label.width(s);
+    text(f, MARGIN + 4, y + 15, cx.fonts.label, c, s);
+    f.push(Cmd::Fill {
+        r: Rect::new(MARGIN + 12 + w, y + 9, WIDE.saturating_sub(16 + w), 1),
+        color: alpha(c, 0x60),
+    });
+}
+
+/// A row of chips across `r`: the chosen one filled in `tint`.
+pub fn chips(f: &mut Frame, cx: &Ctx, r: Rect, labels: &[&[u8]], chosen: usize, tint: Argb) {
+    for (i, l) in labels.iter().enumerate() {
+        let c = chip(r, labels.len(), i);
+        // Aero glass keys; the chosen one glows blue (XP and Vista's
+        // selection), whatever the app's tint.
+        let _ = tint;
+        key(
+            f,
+            cx,
+            c,
+            if i == chosen {
+                KeyState::On
+            } else {
+                KeyState::Rest
+            },
+        );
+        centred(f, c, c.y + c.h / 2 + 6, cx.fonts.label, TEXT, l);
+    }
+}
+
+/// Chip `i` of `n` across `r` ([`chips`]' layout: what a tap on one hits).
+#[must_use]
+pub fn chip(r: Rect, n: usize, i: usize) -> Rect {
+    let n = n.max(1) as u16;
+    let gap = 6;
+    let cw = (r.w - gap * (n - 1)) / n;
+    Rect::new(r.x + i as u16 * (cw + gap), r.y, cw, r.h)
+}
+
+// ---- Design language version 3: what every app's home is built from ----
+
+/// Where the foot tabs sit: above the softkeys, under the thumb (as
+/// Weather's Now / Hourly / 10 Day). Content ends at its top.
+pub const FOOT: Rect = Rect::new(0, 558, crate::W, 38);
+
+/// A glass card with a spaced-capital label in `c` (none if empty).
+pub fn card(f: &mut Frame, cx: &Ctx, r: Rect, label: &[u8], c: Argb) {
+    panel(f, cx, r);
+    if !label.is_empty() {
+        text(f, r.x + 16, r.y + 22, cx.fonts.label, c, label);
+    }
+}
+
+/// A gel key with its word (the chosen or main one glows).
+pub fn gel(f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], on: bool) {
+    key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
+    centred(f, r, r.y + r.h / 2 + 6, cx.fonts.label, TEXT, word);
+}
+
+/// Foot tab `i` of `n` ([`foot_tabs`]' layout: what a tap on one hits).
+#[must_use]
+pub fn foot_tab(n: usize, i: usize) -> Rect {
+    let w = WIDE / n.max(1) as u16;
+    Rect::new(MARGIN + i as u16 * w, FOOT.y + 2, w, FOOT.h - 2)
+}
+
+/// An app's views as tabs along the foot: words, the chosen one brighter
+/// and underlined in the app's tint.
+pub fn foot_tabs(f: &mut Frame, cx: &Ctx, words: &[&[u8]], chosen: usize, c: Argb) {
+    f.push(Cmd::Fill {
+        r: Rect::new(0, FOOT.y, crate::W, 1),
+        color: alpha(TEXT, 0x30),
+    });
+    for (i, word) in words.iter().enumerate() {
+        let r = foot_tab(words.len(), i);
+        centred(
+            f,
+            r,
+            r.y + 24,
+            cx.fonts.ui,
+            if i == chosen { TEXT } else { DIM },
+            word,
+        );
+        if i == chosen {
+            f.push(Cmd::Fill {
+                r: Rect::new(r.x + 12, r.y + r.h - 3, r.w - 24, 3),
+                color: c,
+            });
+        }
+    }
+}
+
+/// A stat tile: a small card with an accent bar, a label and one number
+/// in the numerals' font.
+pub fn stat(f: &mut Frame, cx: &Ctx, r: Rect, label: &[u8], value: &[u8], c: Argb) {
+    panel(f, cx, r);
+    colour_bar(f, r, c);
+    text(f, r.x + 16, r.y + 22, cx.fonts.label, DIM, label);
+    text(f, r.x + 16, r.y + r.h - 10, cx.fonts.num, TEXT, value);
+}
+
+/// An accent as a picture painted for this look should use it (pictures
+/// aren't recoloured by the look's pass): the accent in the dark, its
+/// window twin in the light.
+#[must_use]
+pub fn painted(cx: &Ctx, c: Argb) -> Argb {
+    if cx.look.light {
+        window_twin(c, false).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+/// A gauge's track for this look: faint light on the dark glass, faint
+/// slate on the white.
+#[must_use]
+pub fn track(cx: &Ctx) -> Argb {
+    if cx.look.light {
+        0x3040_5068
+    } else {
+        alpha(TEXT, 0x38)
+    }
+}
+
+/// A ring gauge painted into `px` (`size` x `size`): a `track` all the way
+/// round and `fill` over `part` of 256 of it, clockwise from the top, both
+/// `thick` px wide, edges blended by coverage; a soft gloss on its upper
+/// left (the Aero light). Design-language.md version 3: an app's numbers
+/// are drawn, as Weather draws its dials, not only written.
+pub fn paint_ring(px: &mut [Argb], size: u16, thick: u16, part: u16, fill: Argb, track: Argb) {
+    let s = i32::from(size);
+    let (outer, inner) = (s * 8 - 8, s * 8 - 8 - i32::from(thick) * 16);
+    for y in 0..s {
+        for x in 0..s {
+            // The pixel's centre from the ring's, in 1/16 px.
+            let (dx, dy) = (x * 16 + 8 - s * 8, y * 16 + 8 - s * 8);
+            let d2 = dx * dx + dy * dy;
+            // An integer square root (Newton, three steps from a good guess).
+            let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
+            for _ in 0..3 {
+                d = (d + d2 / d) / 2;
+            }
+            // Coverage: a pixel's width of blend at each edge.
+            let cover = ((outer - d).clamp(0, 16) * (d - inner).clamp(0, 16)) as u32;
+            if cover == 0 {
+                px[(y * s + x) as usize] = 0;
+                continue;
+            }
+            // The angle clockwise from the top, 0-1023 a turn: an octant's
+            // angle is near enough its tangent (within 4 degrees: a gauge,
+            // not a protractor).
+            let (ax, ay) = (dx.abs(), dy.abs());
+            let t = if ax.max(ay) == 0 {
+                0
+            } else {
+                ax.min(ay) * 128 / ax.max(ay)
+            };
+            let in_quadrant = if ax < ay { t } else { 256 - t };
+            let turn = match (dx >= 0, dy < 0) {
+                (true, true) => in_quadrant,
+                (true, false) => 512 - in_quadrant,
+                (false, false) => 512 + in_quadrant,
+                (false, true) => 1024 - in_quadrant,
+            };
+            let on = turn * 256 < i32::from(part) * 1024;
+            let c = if on { fill } else { track };
+            // Gloss: lighter toward the upper left.
+            let gloss = ((-(dx + dy)).clamp(0, s * 8) * 60 / (s * 8)) as u8;
+            let c = if on { mix(c, 0xFFFF_FFFF, gloss) } else { c };
+            let a = (c >> 24) * cover / 256;
+            px[(y * s + x) as usize] = (c & 0x00FF_FFFF) | (a << 24);
+        }
+    }
+}
+
+/// [`paint_ring`] into a new picture of the store.
+pub fn ring(pics: &Pics, size: u16, thick: u16, part: u16, fill: Argb, track: Argb) -> Option<Pic> {
+    let p = pics.alloc(size, size)?;
+    pics.write(p, |px| paint_ring(px, size, thick, part, fill, track));
+    Some(p)
+}
+
+/// A glossy disc (an avatar's, a colour well's): `fill` with the Aero
+/// light on its upper half and a darker foot, edges blended by coverage.
+pub fn paint_gloss_disc(px: &mut [Argb], size: u16, fill: Argb) {
+    let s = i32::from(size);
+    let r = s * 8 - 4;
+    for y in 0..s {
+        for x in 0..s {
+            let (dx, dy) = (x * 16 + 8 - s * 8, y * 16 + 8 - s * 8);
+            let d2 = dx * dx + dy * dy;
+            let mut d = (dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2).max(1);
+            for _ in 0..3 {
+                d = (d + d2 / d) / 2;
+            }
+            let cover = (r - d).clamp(0, 16) as u32;
+            if cover == 0 {
+                px[(y * s + x) as usize] = 0;
+                continue;
+            }
+            // Top to foot: lit, the colour, shaded; a bright cap above the
+            // middle (the gel highlight).
+            let v = y * 256 / s;
+            let mut c = if v < 128 {
+                mix(fill, 0xFFFF_FFFF, ((128 - v) * 90 / 128) as u8)
+            } else {
+                mix(fill, 0xFF00_0000, ((v - 128) * 70 / 128) as u8)
+            };
+            let cap = (dx * dx / 2 + (dy + s * 4) * (dy + s * 4)) < (s * 5) * (s * 5) && dy < -s;
+            if cap {
+                c = mix(c, 0xFFFF_FFFF, 46);
+            }
+            // A thin dark rim.
+            if r - d < 20 {
+                c = mix(c, 0xFF00_0000, 60);
+            }
+            px[(y * s + x) as usize] = (c & 0x00FF_FFFF) | ((0xFF * cover / 16) << 24);
+        }
+    }
+}
+
+/// [`paint_gloss_disc`] into a new picture of the store.
+pub fn gloss_disc(pics: &Pics, size: u16, fill: Argb) -> Option<Pic> {
+    let p = pics.alloc(size, size)?;
+    pics.write(p, |px| paint_gloss_disc(px, size, fill));
+    Some(p)
+}
+
+/// What a tap can hit, recorded as a screen is drawn (the owner,
+/// 2026-11-14: "everything needs to be clickable via the stylus"): each
+/// thing drawn that looks tappable adds its rectangle, so nothing drawn is
+/// left without a target and the tap code never repeats the layout. The
+/// last added wins (drawn on top).
+pub struct Hits<T: Copy, const N: usize> {
+    at: [(Rect, Option<T>); N],
+    n: usize,
+}
+
+impl<T: Copy, const N: usize> Default for Hits<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Copy, const N: usize> Hits<T, N> {
+    /// None yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            at: [(Rect::new(0, 0, 0, 0), None); N],
+            n: 0,
+        }
+    }
+
+    /// Forgets the last drawing's (at the start of a draw).
+    pub fn clear(&mut self) {
+        self.n = 0;
+    }
+
+    /// `r` taps as `t` (past `N` the rest are dropped; size `N` for the
+    /// busiest screen, a test checks it).
+    pub fn add(&mut self, r: Rect, t: T) {
+        if self.n < N {
+            self.at[self.n] = (r, Some(t));
+            self.n += 1;
+        }
+    }
+
+    /// What a tap at (`x`, `y`) hits: the last added there.
+    #[must_use]
+    pub fn at(&self, x: u16, y: u16) -> Option<T> {
+        self.at[..self.n]
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains_point(x, y))
+            .and_then(|(_, t)| *t)
+    }
+
+    /// Where `t` was drawn (the last added), if it was.
+    #[must_use]
+    pub fn find(&self, t: T) -> Option<Rect>
+    where
+        T: PartialEq,
+    {
+        self.at[..self.n]
+            .iter()
+            .rev()
+            .find(|(_, h)| *h == Some(t))
+            .map(|(r, _)| *r)
+    }
+
+    /// Every target's rectangle, as drawn (what [`Focus`] walks).
+    pub fn rects(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.at[..self.n].iter().map(|(r, _)| *r)
+    }
+
+    /// How many were added (tests: under `N`).
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.n
+    }
+
+    /// Whether none were.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Forgets those added after the first `n` (a frame that draws two
+    /// screens, a zoom's, keeps only the targets of the one arriving).
+    pub fn keep(&mut self, n: usize) {
+        self.n = self.n.min(n);
+    }
+}
+
+/// The D-pad's place on a screen (R203: the D-pad works in every app):
+/// one of the screen's stylus targets, walked by the arrows, tapped by the
+/// centre. Built on the targets a screen already records, so a screen
+/// never keeps a second layout for the keys and nothing tappable is out
+/// of the D-pad's reach. Windows Mobile walks its controls in tab order
+/// whatever the arrow; this goes to the nearest target the arrow points
+/// at, as a TV's remote does.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Focus(Option<Rect>);
+
+impl Focus {
+    /// Nothing focused (a tap, or another screen).
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// The focused target.
+    #[must_use]
+    pub const fn rect(&self) -> Option<Rect> {
+        self.0
+    }
+
+    /// The point a focus on `r` taps ([`Self::point`]'s, to ask whether
+    /// the focus is on `r`).
+    #[must_use]
+    pub fn at(r: Rect) -> Option<(u16, u16)> {
+        Self(Some(r)).point()
+    }
+
+    /// The focus put on target `r` (where a screen says the arrows start,
+    /// or the same target after the screen moved it).
+    pub fn set(&mut self, r: Rect) {
+        self.0 = Some(r);
+    }
+
+    /// The point the centre key taps: the focused target's middle.
+    #[must_use]
+    pub fn point(&self) -> Option<(u16, u16)> {
+        self.0.map(|r| (r.x + r.w / 2, r.y + r.h / 2))
+    }
+
+    /// An arrow `k` among `rects`: the nearest target that way (the first
+    /// press: the topmost, leftmost). False when `k` is no arrow or
+    /// nothing lies that way (the focus stays).
+    pub fn step(&mut self, k: crate::Key, mut rects: impl Iterator<Item = Rect>) -> bool {
+        self.step_in(k, &mut rects)
+    }
+
+    /// [`Self::step`]'s one copy: the targets read through `dyn`, so an
+    /// app's long chain of target lists isn't compiled into the search
+    /// (Calendar's was 6.5 KB of step and ring, its program past the
+    /// shell's 192 KiB buffer, R414, 2026-11-25).
+    #[inline(never)]
+    fn step_in(&mut self, k: crate::Key, rects: &mut dyn Iterator<Item = Rect>) -> bool {
+        use crate::Key;
+        if !matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
+            return false;
+        }
+        // How far apart two spans lie: 0 only where they overlap, 1 where
+        // they touch (the cells of a grid touch: counted as overlapping,
+        // right of a month's cell was the cell a row up, and some days
+        // were out of reach; found by Calendar's reach test).
+        let gap = |a: u16, al: u16, b: u16, bl: u16| {
+            let (a, b) = (i32::from(a), i32::from(b));
+            (b - a - i32::from(al) + 1)
+                .max(a - b - i32::from(bl) + 1)
+                .max(0)
+        };
+        let mid = |r: Rect| {
+            (
+                i32::from(r.x) + i32::from(r.w) / 2,
+                i32::from(r.y) + i32::from(r.h) / 2,
+            )
+        };
+        let mut best: Option<(i32, Rect)> = None;
+        for r in rects
+            .into_iter()
+            .filter(|r| r.w > 0 && r.h > 0 && Some(*r) != self.0)
+        {
+            let (x, y) = mid(r);
+            let score = match self.0 {
+                None => y * 4 + x,
+                Some(from) => {
+                    let (fx, fy) = mid(from);
+                    let (gx, gy) = (gap(from.x, from.w, r.x, r.w), gap(from.y, from.h, r.y, r.h));
+                    // That way at all (its middle past the focus's); then
+                    // the gap along the arrow, the gap off its line three
+                    // times as dear, and anything in the focused target's
+                    // own beam before anything beside it (a tile under a
+                    // wide card is straight below it wherever it sits; a
+                    // box inside its row is straight left of the row).
+                    let (ahead, along, off) = match k {
+                        Key::Down => (y - fy, gy, gx),
+                        Key::Up => (fy - y, gy, gx),
+                        Key::Right => (x - fx, gx, gy),
+                        _ => (fx - x, gx, gy),
+                    };
+                    // Past the focused target's edge that way, or in
+                    // its beam (a box inside its row): a tile up and to
+                    // the left is not "left".
+                    let beyond = match k {
+                        Key::Down => r.y >= from.y + from.h,
+                        Key::Up => r.y + r.h <= from.y,
+                        Key::Right => r.x >= from.x + from.w,
+                        _ => r.x + r.w <= from.x,
+                    };
+                    if ahead < 4 || !(beyond || off == 0) {
+                        continue;
+                    }
+                    along + 3 * off + if off > 0 { 4096 } else { 0 }
+                }
+            };
+            if best.is_none_or(|(b, _)| score < b) {
+                best = Some((score, r));
+            }
+        }
+        match best {
+            Some((_, r)) => {
+                self.0 = Some(r);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The focus ring round the focused target, while it is one of
+    /// `rects` (none once the screen changed under it).
+    pub fn ring(&self, f: &mut Frame, mut rects: impl Iterator<Item = Rect>) {
+        self.ring_in(f, &mut rects);
+    }
+
+    /// [`Self::ring`]'s one copy (as [`Self::step_in`]).
+    #[inline(never)]
+    fn ring_in(&self, f: &mut Frame, rects: &mut dyn Iterator<Item = Rect>) {
+        let Some(r) = self.0 else { return };
+        if Iterator::any(&mut { rects }, |q| q == r) {
+            for grow in [1u16, 2] {
+                f.push(Cmd::Outline {
+                    r: Rect::new(
+                        r.x.saturating_sub(grow),
+                        r.y.saturating_sub(grow),
+                        r.w + 2 * grow,
+                        r.h + 2 * grow,
+                    ),
+                    color: FOCUS,
+                });
+            }
+        }
+    }
+}
+
+/// The 4-bit-free antialiased disc: `px` is `size` x `size` ARGB, filled
+/// with `fill` inside the circle (and a `ring` of 2 px if given),
+/// transparent outside, edges blended by coverage.
+pub fn paint_disc(px: &mut [Argb], size: u16, fill: Argb, ring: Option<Argb>) {
+    paint_disc_as(px, size, fill, ring, true);
+}
+
+/// A flat disc, no highlight: the rounded corners of a flat shape (a
+/// sheet of paper, a bar) are quarters of one (the orb's gloss showed as
+/// an arc in every corner, 2026-11-14).
+pub fn flat_disc(pics: &Pics, size: u16, fill: Argb) -> Option<Pic> {
+    let p = pics.alloc(size, size)?;
+    pics.write(p, |px| paint_disc_as(px, size, fill, None, false));
+    Some(p)
+}
+
+fn paint_disc_as(px: &mut [Argb], size: u16, fill: Argb, ring: Option<Argb>, orb: bool) {
+    let s = i32::from(size);
+    // Radius and the ring's inner radius, in 1/16 px.
+    let r = s * 8;
+    let inner = r - 32;
+    for y in 0..s {
+        for x in 0..s {
+            // Coverage from a 4 x 4 grid of samples in the pixel.
+            let mut cover = 0u32;
+            let mut ring_cover = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let dx = (x * 16 + sx * 4 + 2) - r;
+                    let dy = (y * 16 + sy * 4 + 2) - r;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r * r {
+                        cover += 1;
+                        if ring.is_some() && d2 > inner * inner {
+                            ring_cover += 1;
+                        }
+                    }
+                }
+            }
+            let i = (y * s + x) as usize;
+            px[i] = if cover == 0 {
+                0
+            } else {
+                let base = if ring_cover * 2 >= cover {
+                    ring.unwrap_or(fill)
+                } else {
+                    fill
+                };
+                // The Aero orb: a soft highlight over the upper part, an
+                // ellipse lit from above, and the lower edge a shade deeper.
+                let lit = if orb && ring.is_none() {
+                    let (hx, hy) = (x * 2 - s, y * 4 - s);
+                    let d = (hx * hx + hy * hy) as u32;
+                    let r2 = (s * s) as u32;
+                    if y * 2 < s && d < r2 {
+                        110 - 110 * d / r2
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                let shade = if orb && ring.is_none() && y * 4 > s * 3 {
+                    24
+                } else {
+                    0
+                };
+                let ch = |sh: u32| {
+                    let v = (base >> sh) & 0xFF;
+                    let v = v + (255 - v) * lit / 255;
+                    (v * (255 - shade) / 255) << sh
+                };
+                let a = (base >> 24) * cover / 16;
+                ch(16) | ch(8) | ch(0) | (a << 24)
+            };
+        }
+    }
+}
+
+/// A disc picture of `size` (one of [`PIC_CLASSES`]) in `fill`, with an
+/// optional ring: painted once, then only placed.
+#[must_use]
+pub fn disc(pics: &Pics, size: u16, fill: Argb, ring: Option<Argb>) -> Option<Pic> {
+    let p = pics.alloc(size, size)?;
+    pics.write(p, |px| paint_disc(px, size, fill, ring));
+    Some(p)
+}
+
+/// The initials of a name: the first letter of its first two words, in
+/// capitals ("Grace Hopper" is "GH").
+#[must_use]
+pub fn initials(name: &[u8]) -> ([u8; 2], usize) {
+    let mut out = [0u8; 2];
+    let mut n = 0;
+    let mut start = true;
+    for &b in name {
+        if b == b' ' {
+            start = true;
+        } else if start {
+            if n < 2 && b.is_ascii_alphanumeric() {
+                out[n] = b.to_ascii_uppercase();
+                n += 1;
+            }
+            start = false;
+        }
+    }
+    (out, n)
+}
+
+/// An avatar: the disc picture `pic` (in the person's colour) at x, y with
+/// the initials over it in `font`.
+pub fn avatar(
+    f: &mut Frame,
+    pic: Option<Pic>,
+    x: u16,
+    y: u16,
+    size: u16,
+    font: &'static Font,
+    name: &[u8],
+) {
+    if let Some(pic) = pic {
+        f.push(Cmd::Pic {
+            x,
+            y: y as i16,
+            pic,
+        });
+    }
+    let (ini, n) = initials(name);
+    let base = y + size / 2 + u16::from(font.ascent) * 2 / 5;
+    centred(f, Rect::new(x, y, size, size), base, font, TEXT, &ini[..n]);
+}
+
+/// The round tick box at x, y (24 px): `ring` open, `full` ticked (both
+/// pictures from [`disc`]), with the tick drawn over a full one.
+pub fn round_check(
+    f: &mut Frame,
+    cx: &Ctx,
+    x: u16,
+    y: u16,
+    ring: Option<Pic>,
+    full: Option<Pic>,
+    done: bool,
+) {
+    let pic = if done { full } else { ring };
+    if let Some(pic) = pic {
+        f.push(Cmd::Pic {
+            x,
+            y: y as i16,
+            pic,
+        });
+    }
+    if done {
+        centred(
+            f,
+            Rect::new(x, y, 24, 24),
+            y + 18,
+            cx.fonts.ui,
+            0xFF10_1418,
+            b"v",
+        );
+    }
+}
+
+/// A small dot picture placed at x, y.
+pub fn dot(f: &mut Frame, pic: Option<Pic>, x: u16, y: u16) {
+    if let Some(pic) = pic {
+        f.push(Cmd::Pic {
+            x,
+            y: y as i16,
+            pic,
+        });
+    }
+}
+
+/// A thin progress ring drawn as a bar under a label (rings are pictures
+/// the app paints; this is the bar form for rows).
+pub fn progress_bar(f: &mut Frame, r: Rect, done: u16, of: u16, c: Argb) {
+    // Opaque: a translucent track is laid over the wallpaper, not the
+    // panel under it (see `tinted`).
+    f.push(Cmd::Fill {
+        r,
+        color: mix(0xFF14_181E, TEXT, 0x40),
+    });
+    if of > 0 {
+        let w = (u32::from(r.w) * u32::from(done.min(of)) / u32::from(of)) as u16;
+        f.push(Cmd::Fill {
+            r: Rect::new(r.x, r.y, w, r.h),
+            color: c,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::Key;
+
+    #[test]
+    fn the_dpad_goes_to_the_nearest_target_the_arrow_points_at() {
+        // A wide card over two columns of three tiles, a row under them.
+        let mut hits: Hits<u8, 16> = Hits::new();
+        hits.add(Rect::new(16, 40, 448, 100), 0);
+        for k in 0..6u8 {
+            let (c, r) = (u16::from(k % 2), u16::from(k / 2));
+            hits.add(Rect::new(16 + c * 228, 150 + r * 70, 220, 60), 1 + k);
+        }
+        hits.add(Rect::new(16, 370, 448, 40), 7);
+        let mut fo = Focus::default();
+        let go = |fo: &mut Focus, k| {
+            assert!(fo.step(k, hits.rects()), "{k:?}");
+            let (x, y) = fo.point().unwrap();
+            hits.at(x, y).unwrap()
+        };
+        // The first press: the top; down the left column; across; down to
+        // the row; up comes back to a tile; nothing lies left of the left.
+        assert_eq!(go(&mut fo, Key::Down), 0);
+        assert_eq!(go(&mut fo, Key::Down), 1);
+        assert_eq!(go(&mut fo, Key::Right), 2);
+        assert_eq!(go(&mut fo, Key::Down), 4);
+        assert_eq!(go(&mut fo, Key::Down), 6);
+        assert_eq!(go(&mut fo, Key::Down), 7);
+        assert_eq!(go(&mut fo, Key::Up), 5);
+        assert!(!fo.step(Key::Left, hits.rects()));
+        assert!(!fo.step(Key::Enter, hits.rects()));
+        // Every target is within the arrows' reach from the first press.
+        let mut seen = [false; 8];
+        let mut todo = std::vec![Focus::default()];
+        while let Some(from) = todo.pop() {
+            for k in [Key::Up, Key::Down, Key::Left, Key::Right] {
+                let mut fo = from;
+                if fo.step(k, hits.rects()) {
+                    let (x, y) = fo.point().unwrap();
+                    let t = usize::from(hits.at(x, y).unwrap());
+                    if !seen[t] {
+                        seen[t] = true;
+                        todo.push(fo);
+                    }
+                }
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+}
+
+#[cfg(test)]
+mod pager_tests {
+    use super::{page_rows, pages};
+
+    #[test]
+    fn page_rows_cover_every_row_once() {
+        for n in 0..30 {
+            for rows in 1..10 {
+                let mut seen = 0;
+                for p in 0..pages(n, rows) {
+                    let r = page_rows(n, rows, p);
+                    assert_eq!(r.start, seen);
+                    assert!(r.len() <= rows);
+                    seen = r.end;
+                }
+                assert_eq!(seen, n);
+                assert!(
+                    page_rows(n, rows, pages(n, rows)).is_empty(),
+                    "past the last: none"
+                );
+            }
+        }
+        assert_eq!(pages(0, 8), 1, "an empty list is one page");
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    //! [`clipped_text`] (R469): the check every app screen is held to.
+    extern crate std;
+    use super::*;
+    use rp_draw::{Font, Glyph};
+
+    /// A 10 px wide, 12 px tall glyph for every character.
+    static GLYPHS: [Glyph; 95] = [Glyph {
+        w: 10,
+        h: 12,
+        left: 0,
+        top: 12,
+        advance: 10,
+        cover: &[],
+    }; 95];
+    static FONT: Font = Font {
+        line: 16,
+        ascent: 12,
+        first: 32,
+        glyphs: &GLYPHS,
+    };
+
+    fn frame() -> std::boxed::Box<Frame> {
+        std::boxed::Box::new(Frame::new())
+    }
+
+    #[test]
+    fn a_text_inside_its_card_passes() {
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 200, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 230, &FONT, TEXT, b"Hello");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn a_text_past_its_cards_edge_fails_both_ways() {
+        // Past the right edge.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 100, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 230, &FONT, TEXT, b"Too long a text");
+        let (_, within, text) = clipped_text(&f).expect("cut at the right");
+        assert_eq!(within, Rect::new(16, 200, 100, 60));
+        assert_eq!(text, b"Too long a text");
+        // Past the bottom.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 200, 60),
+            color: 0xFF20_2020,
+        });
+        f.text(30, 266, &FONT, TEXT, b"Low");
+        assert!(clipped_text(&f).is_some(), "cut at the bottom");
+    }
+
+    #[test]
+    fn the_last_card_drawn_under_the_pen_holds_it() {
+        // A menu's panel over a small tile: its row is measured against the
+        // menu, not the tile under it.
+        let mut f = frame();
+        f.push(Cmd::Fill {
+            r: Rect::new(16, 200, 80, 60),
+            color: 0xFF20_2020,
+        });
+        f.push(Cmd::Fill {
+            r: Rect::new(40, 190, 300, 100),
+            color: 0xFF30_3030,
+        });
+        f.text(50, 230, &FONT, TEXT, b"Settings page");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn the_foot_tabs_and_the_band_are_edges_too() {
+        // A text in the content reaching into the foot tabs.
+        let mut f = frame();
+        f.text(30, FOOT.y + 6, &FONT, TEXT, b"Under");
+        assert!(clipped_text(&f).is_some(), "into the foot");
+        // A content text up into the band, on a screen with the band.
+        let mut f = frame();
+        f.push(Cmd::HGradient {
+            r: Rect::new(0, BAND_TOP, W, TITLE_BAND),
+            left: 0,
+            right: 0,
+        });
+        f.text(30, CONTENT.y + 2, &FONT, TEXT, b"High");
+        assert!(clipped_text(&f).is_some(), "into the band");
+        // The same text on a screen without the band (an editor's paper).
+        let mut f = frame();
+        f.text(30, CONTENT.y + 2, &FONT, TEXT, b"High");
+        assert!(clipped_text(&f).is_none());
+    }
+
+    #[test]
+    fn a_text_cut_by_its_clip_fails_unless_hidden_or_in_a_moving_list() {
+        let mut f = frame();
+        f.clip(Some(Rect::new(0, 100, W, 100)));
+        f.text(30, 205, &FONT, TEXT, b"Half");
+        assert!(clipped_text(&f).is_some(), "half cut by a clip");
+        // Wholly outside its clip: hidden (under the keyboard), not cut.
+        let mut f = frame();
+        f.clip(Some(Rect::new(0, 100, W, 100)));
+        f.text(30, 400, &FONT, TEXT, b"Hidden");
+        assert!(clipped_text(&f).is_none());
+        // A moving list's window: its edge is the list scrolled.
+        let mut f = frame();
+        f.push(Cmd::Moving {
+            r: Rect::new(0, 100, W, 100),
+            offset: 0,
+        });
+        f.text(30, 205, &FONT, TEXT, b"Half");
+        assert!(clipped_text(&f).is_none());
+    }
+}

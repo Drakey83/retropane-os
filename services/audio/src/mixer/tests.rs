@@ -536,9 +536,14 @@ fn the_block_path_gives_exactly_what_the_frame_path_gives() {
                 let start = sim.m.status(id, 0).unwrap().actual_start.unwrap();
                 let s = sim.m.slots.iter_mut().flatten().next().unwrap();
                 assert!(s.ramp.2 > start, "the ramp is inside the stream");
-                for b in (start.saturating_sub(64)..start + frames(600)).step_by(BLOCK / 2) {
+                // Both lanes: into a mix with something in it, and the
+                // block's first stream written in (`fresh`).
+                for (b, fresh) in (start.saturating_sub(64)..start + frames(600))
+                    .step_by(BLOCK / 2)
+                    .flat_map(|b| [(b, false), (b, true)])
+                {
                     let mut fast = [0i32; 2 * BLOCK];
-                    if s.add_fast(b, &mut fast) {
+                    if s.add_fast(b, &mut fast, fresh) {
                         used += 1;
                         let mut exact = [0i32; 2 * BLOCK];
                         let starved = s.starved_at;
@@ -550,7 +555,7 @@ fn the_block_path_gives_exactly_what_the_frame_path_gives() {
                         );
                         assert_eq!(
                             fast, exact,
-                            "{rate} Hz, {ch} ch, volume {volume}, block {b}"
+                            "{rate} Hz, {ch} ch, volume {volume}, block {b}, fresh {fresh}"
                         );
                     }
                 }
@@ -676,6 +681,45 @@ fn small_writes_close_together_mark_an_old_program_interactive() {
     sim.run(200, &mut |_, _| false);
     sim.m.write(id, &[0; 4_410], sim.ms).unwrap();
     assert!(!sim.m.status(id, sim.ms).unwrap().interactive);
+}
+
+/// A single-threaded game wakes the mixer only from its own frame: with
+/// the short interval's 35 ms of mix, a frame that takes longer is heard as
+/// a gap. Marked as keeping its own pace, the same small writes stay
+/// background: the mix runs to the end of its data and no wake is late.
+#[test]
+fn a_program_at_its_own_pace_is_never_interactive_by_its_writes() {
+    for own_pace in [false, true] {
+        let mut sim = Sim::new(false);
+        let mut cfg = StreamConfig::new(Role::Media, 22_050, 1, 882);
+        cfg.own_pace = own_pace;
+        let id = sim.open(cfg);
+        // 25 fps: 40 ms of sound every 40 ms, 80 ms kept queued, and the
+        // mixer woken only then.
+        let buf: Vec<i16> = (0..882).map(|n| noise(5, n, 0, 3_000)).collect();
+        sim.m.write(id, &buf, sim.ms).unwrap();
+        sim.m.write(id, &buf, sim.ms).unwrap();
+        sim.tick();
+        let mut interactive = 0;
+        for _ in 0..40 {
+            sim.pass_to(sim.dma.time + frames(40));
+            sim.ms += 40;
+            sim.m.write(id, &buf, sim.ms).unwrap();
+            interactive += u32::from(sim.tick().interactive);
+        }
+        let s = sim.m.stats();
+        if own_pace {
+            assert_eq!(interactive, 0);
+            assert_eq!((s.late, s.starved, s.stops), (0, 0, 0), "{s:?}");
+        } else {
+            // The control: the pattern takes it for a game with a waker,
+            // and the engine reaches the end of the short mix.
+            assert!(
+                interactive > 0 && s.late + s.stops > 0,
+                "{interactive} {s:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -831,6 +875,16 @@ fn a_wake_that_takes_time_to_mix_still_wakes_again_in_time() {
     let mut f = music(&mut sim, 11, 8_000, 4);
     sim.dma.lag = 9;
     sim.run(3_500, &mut |m, now| f.feed(m, now));
+    // C19: and the engine never stops in the music (it used to, ~5 times,
+    // 98 frames of silence): checked in real time (the fake's `idle`
+    // counts every output frame the started engine sat stopped), which
+    // `heard` can't show.
+    assert_eq!(
+        sim.m.stats().restarts,
+        0,
+        "the engine stopped and restarted"
+    );
+    assert_eq!(sim.dma.idle, 0, "a gap in what went out");
     assert_eq!(sim.m.stats().late, 0);
     assert_eq!(sim.m.stats().starved, 0);
     // One rewrite (the placement); mixing past the data: 37.
@@ -1442,4 +1496,75 @@ fn resampled_streams_are_the_resampler_s_output() {
             f64::from(q8) / 256.0
         );
     }
+}
+
+/// Half-Life's sound as the port drives it (`ports/xash/platform/s_rp.c`
+/// over `ports/sys/src/sound.rs`): one own-pace 44.1 kHz stereo Media
+/// stream; each game frame (25 to 45 ms apart) the engine reads its played
+/// position, paints up to 120 ms past it (`_snd_mixahead` 0.12) and writes
+/// that; the port ticks the mixer before each write and again after one.
+/// Returns the mixer's counts after `secs`.
+fn half_life_pattern(secs: u32) -> Stats {
+    let mut sim = Sim::new(true);
+    let mut cfg = StreamConfig::new(Role::Media, 44_100, 2, 1_411);
+    cfg.own_pace = true;
+    let id = sim.open(cfg);
+    let (mut written, mut seed, mut next_frame) = (0u64, 0x1234_5678u32, 0u32);
+    while sim.ms < secs * 1_000 {
+        sim.ms += 1;
+        sim.pass_to(frames(sim.ms));
+        if sim.ms >= sim.next_wake {
+            sim.tick();
+        }
+        if sim.ms < next_frame {
+            continue;
+        }
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        next_frame = sim.ms + 25 + seed % 21;
+        // rp_snd_played (a tick), then the paint up to 120 ms ahead
+        sim.tick();
+        let played = sim.m.status(id, sim.ms).unwrap().played;
+        let end = played + 5_292;
+        if end <= written {
+            continue;
+        }
+        let room = sim.m.status(id, sim.ms).unwrap().room;
+        let n = (end - written).min(room);
+        let samples: Vec<i16> = (0..n as usize * 2)
+            .map(|k| noise(7, written + (k / 2) as u64, k % 2, 8_000))
+            .collect();
+        sim.tick();
+        let took = sim.m.write(id, &samples, sim.ms).unwrap();
+        written += took;
+        if took > 0 {
+            sim.tick();
+        }
+    }
+    sim.m.stats()
+}
+
+#[test]
+fn half_life_s_writes_are_mixed_about_once() {
+    let st = half_life_pattern(30);
+    let played = u64::from(30u32) * 44_100;
+    eprintln!(
+        "half-life pattern: {} wakes, mixed {} frames for {} played, {} re-mixed by {} rewrites, {} late, {} starved",
+        st.wakes, st.mixed, played, st.rewritten, st.rewrites, st.late, st.starved
+    );
+    // 2026-11-16: 1,338,304 mixed for 1,323,000 played, 1 rewrite. The
+    // emulator's 44% re-mixed (its game frames slower than the 120 ms
+    // mix-ahead) is not the X51v's; this guards the device's pattern.
+    assert!(
+        st.rewritten * 50 < played,
+        "re-mixed {} of {played}",
+        st.rewritten
+    );
+    assert!(
+        st.mixed < played + played / 20,
+        "mixed {} for {played}",
+        st.mixed
+    );
+    assert_eq!(st.late, 0);
 }

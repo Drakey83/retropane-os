@@ -22,15 +22,68 @@ OUT = os.path.join(os.path.dirname(__file__), "..", "..", "shell", "core", "src"
 K = 12  # the corners' radius (px)
 RIM = 2.2  # the rim's width (px)
 
+# The glass look everywhere since the owner's word of 2026-12-04 ("I like
+# these shiny glass transparency textures, use this look on the today
+# screen and the apps we have made"): every glass panel frosted with
+# Vista's streaks and a chrome rim, the light look and the apps' windows
+# as the dark look already was. Each opacity is the most see-through that
+# keeps every word at WCAG AA over a black and a white wallpaper (the
+# shell's and the apps' contrast tests).
+ALPHA_LIGHT = 0.82
+ALPHA_WINDOW = 0.70
+ALPHA_WINDOW_LIGHT = 0.68
+
 LOOKS = {
-    "LIGHT": dict(top=(176, 178, 183), bottom=(140, 142, 148), alpha=0.93, rim=0.85, sheen=0.26),
-    "DARK": dict(top=(64, 66, 74), bottom=(40, 42, 48), alpha=0.90, rim=0.65, sheen=0.18),
+    "LIGHT": dict(top=(176, 178, 183), bottom=(140, 142, 148), alpha=ALPHA_LIGHT, rim=0.85, sheen=0.26, chrome=True, frost=True),
+    # The dark look is Vista's Aero since the owner's sign-off of 2026-12-04
+    # ("chrome glass sleek modern retro, realism Areo", "window vista
+    # styler"; docs/design/spb-pages.md "The look, second pass"): smoked
+    # glass (0.80, from 0.90: the frosted backing, SPB-7b, is under it; the
+    # most see-through that keeps every word at WCAG AA over a white
+    # wallpaper, `every_word_reads_in_both_looks`), a bright band at the
+    # top, a chrome rim lit at the top and the foot.
+    "DARK": dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=0.80, rim=0.9, sheen=0.20, chrome=True, frost=True),
 }
 # A pressed panel (the weather card under the pen): the same glass a shade
 # darker, words and pictures kept (a dark fill over it replaced them all,
 # the card gone for the press, the owner's video of 2026-11-01).
 LOOKS["LIGHT_PRESSED"] = dict(LOOKS["LIGHT"], dim=0.80)
 LOOKS["DARK_PRESSED"] = dict(LOOKS["DARK"], dim=0.70)
+# The Aero buttons (design-language.md version 2, the owner 2026-11-14:
+# "Aero / Windows XP", not Metro's flat colour): an 8 px corner for chips
+# and keys, and the classic gloss: a bright upper half, a hard line at the
+# middle, a deeper lower half, a bright rim. KEY is a chip or key at rest,
+# KEY_DOWN under the pen, ON the chosen one (the blue glow of XP and Vista
+# selection).
+# Since 2026-12-04 the dark key is Vista's black gloss (the taskbar's):
+# near black, the upper half lit, a chrome rim.
+LOOKS["KEY"] = dict(top=(44, 48, 56), bottom=(12, 13, 17), alpha=0.95, rim=0.8, sheen=0.0, gloss=0.30, k=8, chrome=True)
+LOOKS["KEY_DOWN"] = dict(LOOKS["KEY"], dim=0.65, gloss=0.12)
+LOOKS["ON"] = dict(top=(120, 196, 246), bottom=(22, 92, 176), alpha=0.95, rim=0.85, sheen=0.0, gloss=0.38, k=8)
+# Window glass (design-language.md version 3, 2026-11-14): the glass of a
+# card inside an app's own window, over its backdrop of light, not over a
+# photo. Vista's Aero glass was thin (the desktop showed through, a bright
+# rim and a soft sheen gave it its edge); the wallpaper's glass above is
+# near opaque because words had to read over any photo. Over the calm
+# backdrop the glass can be Aero's: two thirds opaque in the dark so the
+# light glows through it, a brighter rim; in the light look white frost
+# with a cool darker edge (a white rim on white glass has no edge).
+LOOKS["WINDOW_DARK"] = dict(top=(40, 44, 54), bottom=(14, 16, 22), alpha=ALPHA_WINDOW, rim=0.95, sheen=0.20, chrome=True, frost=True)
+LOOKS["WINDOW_DARK_PRESSED"] = dict(LOOKS["WINDOW_DARK"], dim=0.70)
+LOOKS["WINDOW_LIGHT"] = dict(
+    # Soft, not white (the owner on the X51v, 2026-11-15: light mode "WAY
+    # too bright ... doesnt have to mean blinding mode"; was 255 / 240-250
+    # at 0.72).
+    # Then 226-204, "still seems too blinding": set by measurement, the
+    # glass near 40% of white's light over its backdrop (aurora.rs).
+    top=(190, 194, 201), bottom=(170, 176, 186), alpha=ALPHA_WINDOW_LIGHT, rim=0.55, sheen=0.0, edge=(78, 90, 110), chrome=True, frost=True
+)
+LOOKS["WINDOW_LIGHT_PRESSED"] = dict(LOOKS["WINDOW_LIGHT"], dim=0.88)
+# The light look's gel key: white gloss over a cool foot, the same edge.
+LOOKS["KEY_LIGHT"] = dict(
+    top=(186, 191, 199), bottom=(146, 154, 168), alpha=0.94, rim=0.6, sheen=0.0, gloss=0.3, k=8, edge=(72, 84, 104), chrome=True
+)
+LOOKS["KEY_LIGHT_DOWN"] = dict(LOOKS["KEY_LIGHT"], dim=0.86, gloss=0.2)
 
 
 def smooth(e0, e1, v):
@@ -45,7 +98,27 @@ def body(look, f):
     t, b = look["top"], look["bottom"]
     c = [t[i] + (b[i] - t[i]) * f for i in range(3)]
     g = look["sheen"] * math.exp(-(((f - 0.05) / 0.25) ** 2))
+    # The Aero gloss: the upper half lifted toward white, cut sharply at
+    # the middle (a slight fade into the line keeps it from banding).
+    gl = look.get("gloss", 0.0)
+    if gl and f < 0.48:
+        g += gl * (1 - f / 0.48 * 0.4)
     return [(c[i] * (1 - g) + 255 * g) * look.get("dim", 1.0) for i in range(3)]
+
+
+# The chrome rim's tones (Aero looks, `chrome`): bright at the top edge, a
+# darker band beneath it, a lighter line again at the foot (a polished
+# metal edge reflecting a sky above and a floor below).
+CHROME_TOP = [(238, 240, 246), (168, 172, 182)]
+CHROME_BOTTOM = [(112, 116, 126), (196, 200, 210)]
+CHROME_SIDE = (146, 150, 160)
+
+
+def chrome_at(f):
+    """The chrome's tone at fraction f down the panel."""
+    if f < 0.5:
+        return mix(CHROME_TOP[0], min(1.0, f * 4), CHROME_SIDE)
+    return mix(CHROME_SIDE, max(0.0, (f - 0.75) * 4), CHROME_BOTTOM[1])
 
 
 def rim_at(look, inward, lit):
@@ -59,13 +132,15 @@ def argb(rgb, a):
     return (a << 24) | (r << 16) | (g << 8) | b
 
 
-def mix(rgb, w):
-    return [rgb[i] * (1 - w) + 255 * w for i in range(3)]
+def mix(rgb, w, to=(255, 255, 255)):
+    """`rgb` toward `to` (white: a lit rim; a look's `edge`: a drawn one)."""
+    return [rgb[i] * (1 - w) + to[i] * w for i in range(3)]
 
 
 def corner(look, k):
     """Corner k (0 top left, 1 top right, 2 bottom left, 3 bottom right),
-    K x K, from a rounded rectangle of radius K."""
+    K x K, from a rounded rectangle of radius K (the look's own `k`)."""
+    K = look.get("k", globals()["K"])
     ss = 4
     px = []
     left = k % 2 == 0
@@ -85,10 +160,16 @@ def corner(look, k):
                     cover = max(0.0, min(1.0, 0.5 - d))
                     if cover <= 0:
                         continue
-                    f = 0.0 if top else 1.0
-                    rgb = body(look, f)
+                    # The body's own row at this height (rp_draw::panel_cmds
+                    # draws the corners' bands with the art's first and last
+                    # K rows as they are), rounded as the rows are.
+                    f = (y if top else 63 - (K - 1 - y)) / 63
+                    rgb = shown(body(look, f))
                     lit = 0.55 + 0.45 * max(0.0, min(1.0, 1 - (0 if left else 0.5) - (0 if top else 0.7)))
-                    rgb = mix(rgb, rim_at(look, -d, lit))
+                    if look.get("chrome"):
+                        rgb = mix(rgb, 1 - smooth(0, RIM, -d), chrome_at(y / K * 0.15 if top else 0.85 + y / K * 0.15))
+                    else:
+                        rgb = mix(rgb, rim_at(look, -d, lit), look.get("edge", (255, 255, 255)))
                     a = cover * look["alpha"]
                     for i in range(3):
                         acc_rgb[i] += rgb[i] * a
@@ -110,11 +191,18 @@ def shown(rgb):
 
 
 def art(name, look):
+    K = look.get("k", globals()["K"])
     rows = [argb(shown(body(look, i / 63)), look["alpha"]) for i in range(64)]
     top_lit, bottom_lit, side_lit = 0.8, 0.57, 0.73
-    top = [argb(mix(body(look, 0.0), rim_at(look, y + 0.5, top_lit)), look["alpha"]) for y in range(2)]
-    bottom = [argb(mix(body(look, 1.0), rim_at(look, 1.5 - y, bottom_lit)), look["alpha"]) for y in range(2)]
-    side = argb(mix(body(look, 0.5), rim_at(look, 0.5, side_lit)), look["alpha"])
+    edge = look.get("edge", (255, 255, 255))
+    top = [argb(mix(body(look, 0.0), rim_at(look, y + 0.5, top_lit), edge), look["alpha"]) for y in range(2)]
+    bottom = [argb(mix(body(look, 1.0), rim_at(look, 1.5 - y, bottom_lit), edge), look["alpha"]) for y in range(2)]
+    side = argb(mix(body(look, 0.5), rim_at(look, 0.5, side_lit), edge), look["alpha"])
+    if look.get("chrome"):
+        a = max(look["alpha"], 0.92)
+        top = [argb(c, a) for c in CHROME_TOP]
+        bottom = [argb(c, a) for c in CHROME_BOTTOM]
+        side = argb(CHROME_SIDE, a)
     corners = [corner(look, k) for k in range(4)]
     out = []
     for k, c in enumerate(corners):
@@ -135,6 +223,7 @@ def art(name, look):
     out.append(f"    bottom: [0x{bottom[0]:08X}, 0x{bottom[1]:08X}],")
     out.append(f"    side: 0x{side:08X},")
     out.append(f"    corners: [&{name}_C0, &{name}_C1, &{name}_C2, &{name}_C3],")
+    out.append(f"    frost: {'true' if look.get('frost') else 'false'},")
     out.append("};")
     return out
 

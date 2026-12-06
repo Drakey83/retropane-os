@@ -191,6 +191,28 @@ impl DmaEngine for NoDma {
     fn abort(&mut self) {}
 }
 
+/// An engine that may be absent: `None` refuses every arm, as [`NoDma`]
+/// (the driver uses programmed I/O), `Some` is the engine. One driver type
+/// serves a program that has its DMA channel and one that lends it out
+/// now and then (Game Mode's kernel drives the shell's card with the
+/// card's channel, the shell without: one copy of the card driver).
+impl<D: DmaEngine> DmaEngine for Option<D> {
+    fn arm_from_device(&mut self, port: Port, buf: &mut [u8]) -> bool {
+        self.as_mut().is_some_and(|d| d.arm_from_device(port, buf))
+    }
+    fn arm_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
+        self.as_mut().is_some_and(|d| d.arm_to_device(port, buf))
+    }
+    fn done(&mut self) -> Option<bool> {
+        self.as_mut().map_or(Some(false), DmaEngine::done)
+    }
+    fn abort(&mut self) {
+        if let Some(d) = self.as_mut() {
+            d.abort();
+        }
+    }
+}
+
 /// Memory-to-memory DMA out of a device's data window: a register that
 /// answers at every address of a window (a CompactFlash card's data
 /// register, 0x400-0x7FF of its common memory), read `window` bytes at a

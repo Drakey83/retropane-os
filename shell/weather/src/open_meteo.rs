@@ -38,11 +38,24 @@ pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
     f.source = "Open-Meteo";
     // The offset first: local hours and days depend on it.
     let mut offset = 0i64;
-    Json::new(json).object(|k, v| {
-        if k == b"utc_offset_seconds" {
+    Json::new(json).object(|k, v| match k {
+        b"utc_offset_seconds" => {
             offset = whole(v.number(), -16 * 3600, 16 * 3600).unwrap_or(0) / 60;
         }
+        // The dock's translation of another provider says whose it is
+        // (R143); Open-Meteo's own answer has no such field.
+        b"source" => match v.string() {
+            Some(b"MET Norway") => f.source = "MET Norway",
+            Some(b"NWS") => f.source = "NWS",
+            _ => {}
+        },
+        _ => {}
     })?;
+    // Visibility unknown until an answer gives it (MET Norway has none):
+    // never the last provider's left standing.
+    for h in &mut f.hours {
+        h.vis = crate::VIS_UNKNOWN;
+    }
     let mut have_now = false;
     Json::new(json).object(|k, v| match k {
         b"current" => {
@@ -202,6 +215,49 @@ pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
     have_now.then_some(f)
 }
 
+/// When Open-Meteo's answer can next differ (Unix seconds, R155): its
+/// current slot's time plus the slot's interval (900 s). It sends no
+/// `Expires` or `Last-Modified` (measured 2026-11-23), so the body's own
+/// words are its lifetime. `None` if either is missing or out of range.
+#[must_use]
+pub fn good_until(json: &[u8]) -> Option<i64> {
+    times(json).0
+}
+
+/// The provider's `Last-Modified` the dock wrote on a translated answer
+/// (Unix seconds; R155, P7 point 3): sent back with the next ask, so the
+/// dock asks its provider "changed since?" and may answer `SAME`. `None`
+/// on Open-Meteo's own answers (it has no validators).
+#[must_use]
+pub fn modified(json: &[u8]) -> Option<i64> {
+    times(json).1
+}
+
+/// [`good_until`] and [`modified`] in one walk of the body (one copy of
+/// the walker in the image, not two).
+#[inline(never)]
+fn times(json: &[u8]) -> (Option<i64>, Option<i64>) {
+    let (mut time, mut interval, mut modified) = (None, None, None);
+    // `modified` rides in `current` beside the slot: one inner match.
+    let walked = Json::new(json).object(|k, v| {
+        if k == b"current" {
+            let _ = v.object(|k, v| {
+                let n = whole(v.number(), 0, 1 << 40);
+                match k {
+                    b"time" => time = n,
+                    b"interval" => interval = n.filter(|i| (60..=86_400).contains(i)),
+                    b"modified" => modified = n,
+                    _ => {}
+                }
+            });
+        }
+    });
+    if walked.is_none() {
+        return (None, None);
+    }
+    (time.zip(interval).map(|(t, i)| t + i), modified)
+}
+
 /// Open-Meteo's place search answer: the matches written to `out`, how
 /// many. A match without a name or a position in range is skipped.
 #[must_use]
@@ -254,6 +310,32 @@ mod tests {
     const SEATTLE: &[u8] = include_bytes!("../tests/data/open-meteo-seattle.json");
     const PERRYVILLE: &[u8] = include_bytes!("../tests/data/open-meteo-find-perryville.json");
     const ZIP: &[u8] = include_bytes!("../tests/data/open-meteo-find-98101.json");
+
+    #[test]
+    fn the_answer_says_how_long_it_holds() {
+        // The recorded answer's slot: 1793465100 + 900 s.
+        assert_eq!(good_until(SEATTLE), Some(1_793_466_000));
+        // Either word missing, or out of range: nothing claimed.
+        assert_eq!(good_until(br#"{"current":{"time":100}}"#), None);
+        assert_eq!(good_until(br#"{"current":{"interval":900}}"#), None);
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":59}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":86401}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":-1,"interval":900}}"#),
+            None
+        );
+        assert_eq!(
+            good_until(br#"{"current":{"time":100,"interval":60}}"#),
+            Some(160)
+        );
+        assert_eq!(good_until(b"{\"current\":"), None);
+    }
 
     #[test]
     fn the_recorded_forecast_fills_every_field() {

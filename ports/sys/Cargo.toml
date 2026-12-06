@@ -1,0 +1,27 @@
+[package]
+name = "rp-port"
+description = "The port layer (docs/design/half-life-readiness.md lines 4 and 5): what a C game calls for files, sound, input and the screen; the files first, as handles over the card's FAT or exFAT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The runner as Game Mode's game under the OS: modules placed in its large
+# region (`module::OS_POOL`), not the bare image's pool.
+os = []
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-cabi = { path = "../../hal/cabi" }
+rp-fat = { path = "../../kernel/fat" }
+rp-audio = { path = "../../services/audio" }
+rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
+rp-touch-cal = { path = "../../drivers/touch-cal" }
+
+[dev-dependencies]
+rp-fat = { path = "../../kernel/fat", features = ["std"] }
+
+[lints]
+workspace = true

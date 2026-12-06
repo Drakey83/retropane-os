@@ -1,0 +1,363 @@
+# Loose ends, pass 4: one session, Claude decides (2026-11-30 to 12-01)
+
+The owner, 2026-11-30: "I want to start working only in one session and
+addressing all of the things that were missed or left behind ... I will let
+you make the small decisions, the only thing I want input on are the look
+and design of thing and the ports". Then: "stop asking me to keep going,
+just keep working until you are done doing everything you can do without
+needing my input". This session worked that way on
+`fix/core-apps-2026-11-13`. His one sheet of questions, looks and ports
+only: [2026-12-01-owner-look-sheet.md](2026-12-01-owner-look-sheet.md).
+
+## Fixed and built
+
+| What | Commit | Proof |
+|---|---|---|
+| R68: the loader's `rm` takes `cf:` (boot folder refused in any case or slash; MTP, medium change, guard follow the unit) | 5c94a435 | emu-format, emu-usb-suite |
+| R67: `install-cf` gives the CF card its drive icon | 5c94a435 | host test |
+| R111: rp-glesfeat's frame wait from the measured scan (17,712 us) | 5c94a435 | host test; the suite's glesfeat |
+| C7/R44: a frame the loader got short is sent again (twice at most); the cause's lead (`TRN`) recorded | edd22db3 | host test |
+| Three loader replies had lost their `\r\n` since b6dd9e14 | edd22db3 | emu-usb-suite |
+| R52: naps judged by the controller's pending work, the PC's pace counted apart | edd22db3 | emu-drive |
+| R96: rp-gpubench logs why at every helper that gives up without a picture | edd22db3 | the suite's gpubench (0 skips) |
+| R402: Tasks' REPEAT row and sheet; a cancelled Typed... no longer captures the next task | edd22db3, 2c4948e4 | host tests, mock-ups |
+| R403: Notes' Import on its home; a cancelled import leaves no blank note | 6d070481, 11fd009d | host tests, mock-up |
+| R427: the look check fits again (forecast parsers out of that test build only) and passes | 6d070481 | emu-today-look: 0 wrong, worst moving 13.3 ms |
+| R248: Today composed ahead once a minute, not every second | f5ad36d9 | emu-today |
+| rp-today back inside its area: rp-graphics' generic control code held to size (952,520 -> 949,812 B) | f5ad36d9 | cross, emu-today, apps, look (worst moving 13.5 ms) |
+| R149: rp-noise off the stack line, `DEPTH_OVER` empty | 694c77b8 | `cargo xtask stacks`, emu noise |
+| R443: the fork's broken rp-v0.35.1 release marked | (GitHub) | the release page |
+| R194: every suite check timed; runs remembered by what they ran (gpubench first) | f5ad36d9, 9f6385d9 | host tests; first timed run |
+| `emu-audio-s2` broken since 24f27fc3 (the codec's taper): found, bisected, fixed | this pass | bisect of seven tree exports; the suite |
+
+## Decided by Claude (recorded where each lives)
+
+R10, R73, R74 dropped with reasons; R413 Wi-Fi moved up (ROADMAP Phase 6);
+the sync plan's order, Notes format and Microsoft (sync-plan.md
+"Decided"); R365 dropped; R153 (P4) and R155 (P7) adopted as their sheet
+proposes; R154 (P5) only where pixels stay the same; R442's L1, L2, L3, L5;
+R427's option.
+
+## Started: Wi-Fi (Phase 6)
+
+[docs/hw/acx100.md](../hw/acx100.md): two firmware files and their checked
+format; the driver's register layer (direct below `0x400`, an address/data
+pair at `+4`/`+8`); 20 of its 30 offsets matched to acx-mac80211's ACX100
+table; the chip ID (`0x8400104C`, register `0x900`) and the start sequence
+from the driver. `rp-wifiprobe` (R444) reads all of it with Windows Mobile
+powering the chip, writing nothing; `emu-wifiprobe` passes.
+
+## Found
+
+- **The suite's hour (R194):** of 5,087 s to audio S2, rp-gpubench took
+  2,958 s (~300 research runs). The memo skips runs byte-identical to a pass.
+- **C102:** the suite ran too rarely, so audio S2 was broken unseen for two
+  weeks; the memo is the way to run it on every change.
+- **R208:** rp-today's 928 KiB area is a layout choice; the plan for 4 MiB
+  is in [memory-map.md](../hw/memory-map.md) "Planned", shared with the
+  port runner.
+
+## Waiting on the owner (not questions: things only he can do)
+
+- Permission clicks: the push of `fix/core-apps-2026-11-13` and
+  `backup/main-2026-12-01` (CI passed on f5ad36d9), the R196 merge, an edit
+  to CLAUDE.md recording his one-session rule.
+- R247 (Google registration), R64 (one UAC click).
+- The next kit run on the X51v, with R444's step: Wi-Fi switched on in
+  Windows Mobile before starting the loader.
+
+## Push record (2026-12-01)
+
+On the owner's "Yes, push": `fix/core-apps-2026-11-13` moved 952b7bb5 ->
+8226fd30 (a fast-forward) and `backup/main-2026-12-01` created at
+8226fd30, both on GitHub; `cargo xtask ci` had passed clean on exactly
+8226fd30. Never forced; GitHub's `main` untouched. The R196 merge and the
+CLAUDE.md edit waited for his word (below).
+
+## Continued (2026-12-01, the owner's "keep working on the next things on your list")
+
+| What | Commit | Proof |
+|---|---|---|
+| R442 L1: every word on every shell screen checked on its real pixels in both looks over any wallpaper; it found the light look's lit switch words at 3.85:1, now light on the gel | f8ea659f | `every_word_reads_in_both_looks` (868 words) |
+| R442 L3: one day/night clock (`Shell::night`) | 71997e27 | host test |
+| R194/C102: the memo covers glesfeat, Today and the apps | 2447547d | unchanged glesfeat + Today + apps 1,083 s -> 58 s, every skip said |
+| R153 step 1: card reads by DMA, 64 sectors a command (the stack scratch was off cache lines, so the CPU moved them) | c25dc2aa | emu-today, emu-apps; the X51v's next Today run |
+| R153 step 2: the Weather pages made after Today, not before | c25dc2aa | emu-today (the plane path on) |
+| Wi-Fi (R413): the start, the firmware download and the command mailbox read from Windows Mobile's driver | d419d8ba | facts tagged, acx100.md |
+| R208: the image area to 4,064 KiB (the fixed pages moved above the resident loader; zeroed RAM and stacks after each image's bytes) | (R208 commit) | the full emulator suite: 27 of 28 checks, then the apps check alone |
+| emu-apps keeps the screen after each tap (R446: step 12 went astray once in the suite, never again alone or with all 28 cores busy; a walk waiting on each tap's model screen was tried and taken out) | (R208 commit) | emu-apps |
+
+**Found on the way:** the load knob (`RETROPANE_EMU_LOAD=1`) can't run, WSL's
+emulator being rp-v0.33.0 (R445).
+
+| P7 (R155) points 1-2: the forecast kept on the card (`RPFC.BIN`), shown at start before any dock answer, asked only past its refresh window and its provider's good-until; rp-today's budget 928 -> 936 KiB (Claude's call) | (P7 commit) | host tests (format, card, shell rules), emu-today (its start line), emu-apps; the X51v's next Today run |
+
+Waiting on the owner: L2's control (look sheet item 8) and item 9 (an old
+forecast's age on the hero).
+
+## Merge and push record (2026-12-01, later)
+
+On the owner's "do the merge and edit Claude.md": `fix/x50v-usb-2026-11-13`
+merged (a7992db0; docs-only conflicts; `cargo xtask cross` and
+emu-usb-suite passed on it), CLAUDE.md rule 5 written (24202cd4). `cargo
+xtask ci` passed clean on 24202cd4; both `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-01` moved 8226fd30 -> 24202cd4 on GitHub (never
+forced; `main` untouched).
+
+## Push record (2026-12-01, evening)
+
+On the owner's "Yes, push" (relayed again by the loose-ends session):
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-01` moved 24202cd4 ->
+6c5c3425 on GitHub, fast-forwards, never forced; `main` untouched. `cargo
+xtask ci` passed clean on exactly 6c5c3425 after three failed runs, each
+fixed in its own commit: clippy's constant assert (9ec8538f), rustfmt on
+that fix (2c9d824e), and the PC sizing a `put` by R208's new area while the
+cards' loader takes 928 KiB (6c5c3425, audit C104).
+
+## Push record (2026-12-01, later): P7
+
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-01` moved 6c5c3425 ->
+49726f0d (P7, R155), fast-forwards, never forced; `main` untouched. `cargo
+xtask ci` passed clean on exactly 49726f0d first time (formatting and
+clippy run before it). GitHub's own CI runs only on `main` and pull
+requests, so these branch pushes have no GitHub run.
+
+## Look sheet items 8 and 9: mock-ups
+
+Drawn by the shell's own code (`Shell::preview_look`, host builds only;
+a device image has none of it), light and dark, linked from
+[the sheet](2026-12-01-owner-look-sheet.md): item 8's two places for the
+light-and-dark schedule, item 9's hero with and without an old forecast's
+time.
+
+## Push record (2026-12-01, later): the mock-ups
+
+Both branches moved 49726f0d -> b1e77a04 (the look sheet's mock-ups),
+fast-forwards, never forced; `main` untouched; `cargo xtask ci` passed
+clean on exactly b1e77a04.
+
+## Wi-Fi: every ACX100 command named
+
+Windows Mobile's driver sends each command through its own small
+function; acx-mac80211's list names every code, both agreeing (Likely
+until the X51v answers): [acx100.md](../hw/acx100.md). FCC_TEST (`0x17`)
+is known to both and sent by neither (Claude first told the owner in
+chat that Windows Mobile sends it: wrong, its send function only gives it
+a fixed timeout).
+
+## Push record (2026-12-01, later): Wi-Fi commands and C104 part 1
+
+Both branches moved b1e77a04 -> 397b5ae3 (424ad068 the ACX100 commands
+named, c19b8086 the loader's `room` command, 397b5ae3 its reply's line
+ending), fast-forwards, never forced; `main` untouched. CI failed once on
+c19b8086 (a scripted edit left a real line break, so a CRLF, inside the
+reply's string) and passed clean on exactly 397b5ae3.
+
+## The owner's picks built, and their push (2026-12-01, evening)
+
+The owner: "B and the line". Built the same day (966d481e): Auto's
+schedule sheet (look sheet item 8, B; changing the set times is R447, a
+look for the next sheet) and an old forecast's UPDATED line (item 9). Its
+test found the refresh timer resetting the forecast's time with no answer,
+fixed as a class (`came_at`). Both branches moved 397b5ae3 -> 966d481e
+(76e5bfe7 the previous push record, then 966d481e), fast-forwards, never
+forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+966d481e. Item 8's other question (cross-fade, the shade's toggle) is
+still the owner's.
+
+**Push record (2026-12-01, after the owner's "Yes to both" to item 8's
+first question).** f69a97cd: the look's 250 ms cross-fade on the
+display's own mixer (R442 L4; emu-today-look 0 wrong, both switches
+faded; rp-today's budget 936 -> 944 KiB) and look sheet item 10, the
+shade's toggle as mock-ups A and B (the shade was never drawn: R448);
+74fe70e9: R448's row fixed (a bar in its words split the table, the
+first CI run's one failure). Both branches moved 966d481e -> 74fe70e9,
+fast-forwards, never forced; `main` untouched; `cargo xtask ci` passed
+clean on exactly 74fe70e9.
+
+**Push record (2026-12-01, after the owner's pick of item 10, "A, the
+switch").** 9508d3e0 (the last push's record) and 47a27a68: the shade
+with its Light | Dark switch, built as picked (R448; emu-today and
+emu-apps pass). Both branches moved 74fe70e9 -> 47a27a68, fast-forwards,
+never forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+47a27a68.
+
+## Look sheet item 11 and its pick (2026-12-01, night)
+
+Drawn (1ea396e1, R447): two ways to change Auto's set times, A a picker
+and B steps of 15 minutes, light and dark; R442 closed (L1-L4 and the
+shade's toggle built, L5 with the Windows Mobile layer). The owner: "A,
+the picker". Built the same day: the set times as keys on Auto's sheet,
+the picker in its place (a draft kept only by Done; one panel for both
+clocks), the settings record's version 3 (versions 2 and 1 still read,
+the dock taking both lengths), the day/night rule for either order.
+rp-today's budget 944 -> 952 KiB (Claude's call: 971,448 B measured; the
+picker out of line was tried first and was 524 B worse). Host tests
+(rp-shell 148, rp-weather 51), clippy and fmt pass; on the pinned
+emulator (rp-v0.35.3) emu-today-look (0 wrong, worst moving 11.8 ms,
+worst whole-screen change 43.6 ms) and emu-apps pass; emu-today passed
+on its second run, its first having one whole-screen change at 45,116 us
+against the 45,000 allowed (R450). Not pushed yet.
+
+**Push record (2026-12-01, after the owner's "Yes, push").** Both
+branches moved 47a27a68 -> 61498497 (2a349bb9 the last push's record,
+1ea396e1 look sheet item 11's mock-ups, d23f676d the picker, 61498497
+R447's row), fast-forwards, never forced; `main` untouched; `cargo xtask
+ci` passed clean on exactly 61498497.
+
+## Forecasts from MET Norway and NWS, and "changed since?" (2026-12-01, late)
+
+R143: the dock translates MET Norway's and NWS's answers into the one
+shape the device reads (`cargo xtask forecast-convert`), e5020b19; R445:
+`cargo xtask qemu-pinned` builds the pinned emulator in WSL, same commit;
+P7 point 3 (R155): the provider's `Last-Modified` sent back, the relay's
+`If-Modified-Since`, a 304 reaching the device as `SAME <expires>`,
+628ba307 (live from the PC: MET Norway 62 KB then 304, NWS 163 KB then
+304; rp-today 973,068 of 974,848 B); R63: emu-mtp 3 of 3 under the load
+knob, 02bb7869. Host tests (rp-shell 149, rp-weather 51, xtask 264),
+clippy, emu-today, emu-today-look and emu-apps pass.
+
+**Push record (2026-12-01, after the owner's "Yes, push").** Both
+branches moved 61498497 -> 02bb7869 (de3bdde4 the last push's record,
+e5020b19, ad06215f, 628ba307, d1be03d0, 02bb7869), fast-forwards, never
+forced; `main` untouched; `cargo xtask ci` passed clean on exactly
+02bb7869.
+
+**Push record (2026-12-02, after the owner's "Push it").**
+`fix/core-apps-2026-11-13` moved 6e02f731 -> e0eb16c9 (0a67a337 R463 MTP
+overlap, f62f40ce R461 plan screens, 407a6c2f C3 SRAM map, dbad56a6 T2
+staged uploads, e0eb16c9 its clippy fix), a fast-forward, never forced;
+new backup branch `backup/main-2026-12-02` at e0eb16c9; `main` untouched.
+`cargo xtask ci` (this PC, Windows) passed clean on exactly e0eb16c9;
+checked with `git ls-remote origin` after the push. Branch pushes have no
+GitHub workflow run.
+
+**Push record (2026-12-02, after the owner's "Push it").** Both
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-02` moved e0eb16c9 ->
+5d7a5317 (9d753ca8 the last push's record, ea0156aa run E and the MTP
+finding, 6c3831c5 the DMA channel freed at every bus reset, 94b80558,
+0c99ae17 the FAT's merged writes, 5d7a5317 MTP's read-ahead and 64 KiB
+staging), fast-forwards, never forced; `main` untouched (de678cd5).
+`cargo xtask ci` (this PC, Windows) passed clean on exactly 5d7a5317;
+checked with `git ls-remote origin` after the push.
+
+**Push record (2026-12-03, after the owner's "push it").**
+`fix/core-apps-2026-11-13` moved 5d7a5317 -> 966d30c3 (e20cbaec the last
+push's record; d5f1d909 R465 staged uploads; 8bf50f23 R463 MTP reads;
+f4d7b4d4 R467 sky test; d55de0a9 R468 concepts; 318fe4e1, df08cc8a,
+00f73842, 269d9390, 0cee65ab, bfd953c7, e07fd3fd R469 one app frame;
+966d30c3 R469 Weather's summary in the band and Reveal in two steps), a
+fast-forward, never forced; new backup branch `backup/main-2026-12-03` at
+966d30c3; `main` untouched (de678cd5). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly 966d30c3; checked with `git ls-remote
+origin` after the push. Branch pushes have no GitHub workflow run.
+
+**Merge record, 2026-12-05** (the owner: "why has nothing been pushed live
+since november?", then "I already said so"): `fix/core-apps-2026-11-13`
+pushed from 966d30c3 to df9cc6e7 (the carousel, the orb, the owner's
+2026-12-05 run answers, the ring library moved to `drivers/ring`), a
+fast-forward, never forced; new backup branch `backup/main-2026-12-05` at
+df9cc6e7; pull request 18 opened to `main`
+(https://github.com/Drakey83/retropane-os/pull/18); `main` untouched
+(de678cd5) until it is merged. `cargo xtask ci` (this PC, Windows) passed
+clean on exactly df9cc6e7; checked with `git ls-remote origin` after the
+push. GitHub's workflow (Linux) started on the pull request (run
+47559564520), its result not in when this was written.
+
+**Merge record, 2026-12-05 (second push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from df9cc6e7 to cc36f4b8 (the merge
+record above, the Windows Mobile data work b47afe6a: wm-compat.md W1, W4
+and W2's data, and the iCal reader's stack fix cc36f4b8), a fast-forward,
+never forced; pull request 18 to `main` follows it; `main` untouched
+(de678cd5). `cargo xtask ci` (this PC, Windows) passed clean on exactly
+cc36f4b8 (its first try on b47afe6a was refused by the stack rule: the
+iCal reader's frame at 4,416 B, fixed by cc36f4b8); checked with
+`git ls-remote origin` after the push. GitHub's workflow (Linux) on
+df9cc6e7 (run 47559564520) failed in `cargo xtask emu`'s first check:
+`boot_hello`'s screen has its top 160 rows black (62,367 to 122,287
+pixels wrong, varying by machine). It fails the same here on emulators
+rp-v0.34.0 and rp-v0.35.3, so the cause is in the code since de678cd5
+(main's last green run, 2026-11-14): being found by bisection. Run
+47563538390 on cc36f4b8 was queued when this was written.
+
+**Merge record, 2026-12-05 (third push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from cc36f4b8 to 35cbfa52 (the second
+push's merge record 876d20d0 and the emulator screenshot fix 35cbfa52), a
+fast-forward, never forced; pull request 18 to `main` follows it; `main`
+untouched (de678cd5). The bisection (de678cd5 good, cc36f4b8 bad) named
+6f860f12 (O4c-6a), whose non-blocking monitor drain took away the 300 ms
+the screendump used to wait: `boot_hello`'s one screenshot caught the
+screen before the emulated display's refresh. Every Boot screenshot now
+retries until its check passes (`screen_until`); `boot_hello` and
+`boot_probe` pass here alone. `cargo xtask ci` (this PC, Windows) passed
+clean on exactly 35cbfa52; checked with `git ls-remote origin` after the
+push. GitHub's run 47563538390 on cc36f4b8 failed only in "boot in x51v
+emulator" (every other job green); run 47573088232 on 35cbfa52 was in
+progress when this was written.
+
+**Merge record, 2026-12-05 (fourth push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-05` pushed from 35cbfa52 to da46b02b (the third
+push's merge record 603f4f63; boot_kernel's test-kernel start word
+ef791eaf; Classic's sky icon 0eac532d; run os-0007's reminders d9dd40ee;
+R509's window glass on the CPU fdd59c8d; R504's faces drawn behind Today
+25bf667c; rp-gpubench's test budget 43533605; the stack rule's two frames
+1ad4370a; R511's carousel in both looks b641e2f6 and the owner's pick, L2
+pearl, da46b02b), a fast-forward, never forced; pull request 18 to `main`
+follows it; `main` untouched (de678cd5). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly da46b02b (its run on 43533605 was refused
+by the stack rule: `paint_backdrop` 7,168 B and `CpuRenderer::set_columns`
+5,352 B, fixed by 1ad4370a); checked with `git ls-remote origin` after the
+push. The emulator suite here from boot_kernel on (35cbfa52 with
+ef791eaf's fix) passed every check through tabench run 8, then stopped on
+rp-gpubench's size (fixed by 43533605); emu-game and emu-happy passed on
+the R504 and R511 builds. GitHub's run 47573088232 on 35cbfa52 failed in
+boot_kernel (the cause fixed by ef791eaf); the run on da46b02b had not
+started when this was written.
+
+**Merge record, 2026-12-06 (fifth push)**: `fix/core-apps-2026-11-13`
+pushed from da46b02b to 8f79977c, a fast-forward, never forced, and the
+same commit as a new backup branch `backup/main-2026-12-06`; `main`
+untouched. In it: run os-0008's answers (32d129e1), the faces kept on the
+card, the card answers in RAM and the cut panel (0db8458f, R504, R540,
+R541), the light look's level and Classic's sky at 160 px and the game's
+screen logging (9a3f618d, R235, R542, R544, R545), emu-today's references
+(d9efd552), the light look's streaks at a quarter (8150c965, the owner's
+pick for R542), and the rule 0 deep dive's branch merged again (c9e98fd5,
+the owner's "Yes, merge it": the background painted ahead in bands R547,
+programs read into their slots R548, its emulator-check fixes; this
+branch's Windows Mobile data design kept over its packed field, Claude's
+call), then three fixes `cargo xtask ci` asked for: clippy with warnings
+denied (8c86f4ca), the reminders' numbers without a gap (3ee991a9), the
+stack rule (8f79977c, rp-today 76% -> 74%). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly 8f79977c; checked with `git ls-remote
+origin` after the push. GitHub's run 47583195185 on da46b02b failed only
+in "boot in x51v emulator" (the emu-today reference and frame-budget
+causes both fixed in this push); its run 47650914986 on 8f79977c was in
+progress when this was written. Nothing in this push has run on the
+X51v.
+
+**Merge record, 2026-12-06 (sixth push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-06` pushed from 8f79977c to d055807e, a
+fast-forward, never forced; `main` untouched. In it: the fifth push's
+merge record (c8045831), the screen recorder researched and designed
+(d0fae78e, 8a9f2389, ed2e8a18: R554, docs/design/screen-capture.md, the
+PC's half in LegacySync), and its controls drawn for the owner's pick
+(d055807e: the workflow, the mock-ups in both looks, R555 parked).
+`cargo xtask ci` (this PC, Windows) passed clean on exactly d055807e;
+checked with `git ls-remote origin` after the push. GitHub's runs
+47650914986 (8f79977c) and 47663166431 (d055807e) were in progress when
+this was written. Nothing in this push has run on the X51v.
+
+**Merge record, 2026-12-06 (seventh and eighth pushes)**: the branch
+and `backup/main-2026-12-06` pushed from d055807e to 4560ceeb (the
+sixth push's record 22e8f0b2, the shade's D-pad way in ca3ba704 for
+R555, R555 closed 4560ceeb), then to fe5cfa6e (GitHub's emulator job
+given the card it lacked without the art, R556), each a fast-forward,
+never forced; `main` untouched. `cargo xtask ci` passed clean on exactly
+4560ceeb and exactly fe5cfa6e; checked with `git ls-remote origin` after
+each push. GitHub's run 47650914986 on 8f79977c failed in "boot in x51v
+emulator" (`today: the run had no SD card`, R556's cause); 47664074467
+(4560ceeb) and 47666256815 (fe5cfa6e) were running when this was
+written. fe5cfa6e's fix was checked first in a worktree with no local/
+(today OK, every screen pixel-exact). Nothing in these pushes has run on
+the X51v.

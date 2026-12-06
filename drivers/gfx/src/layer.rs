@@ -166,28 +166,31 @@ pub struct LayerView<'a> {
     w: u32,
     h: u32,
     stride: usize,
+    /// The screen row its first row is ([`Layer::at_row`]).
+    oy: u32,
 }
 
 impl<'a> LayerView<'a> {
     /// The whole view.
     #[must_use]
     pub fn bounds(&self) -> Rect {
-        Rect::new(0, 0, self.w, self.h)
+        Rect::new(0, self.oy, self.w, self.h)
     }
 
     /// Row `y` (its `w` pixels).
     ///
     /// # Panics
-    /// If `y` is past the bottom.
+    /// If `y` is above the top or past the bottom.
     #[must_use]
     pub fn row(&self, y: u32) -> &'a [Argb] {
-        let at = y as usize * self.stride;
+        let at = (y - self.oy) as usize * self.stride;
         &self.px[at..at + self.w as usize]
     }
 
     /// The pixel at `(x, y)`.
     #[must_use]
     pub fn get(&self, x: u32, y: u32) -> Option<Argb> {
+        let y = y.checked_sub(self.oy)?;
         (x < self.w && y < self.h).then(|| self.px[y as usize * self.stride + x as usize])
     }
 }
@@ -221,6 +224,8 @@ pub struct Layer<'a> {
     w: u32,
     h: u32,
     stride: usize,
+    /// The screen row its first row is ([`Self::at_row`]).
+    oy: u32,
 }
 
 impl<'a> Layer<'a> {
@@ -228,7 +233,22 @@ impl<'a> Layer<'a> {
     /// short or `stride < w`.
     #[must_use]
     pub fn new(px: &'a mut [Argb], w: u32, h: u32, stride: usize) -> Option<Self> {
-        fits(px.len(), w, h, stride).then_some(Self { px, w, h, stride })
+        fits(px.len(), w, h, stride).then_some(Self {
+            px,
+            w,
+            h,
+            stride,
+            oy: 0,
+        })
+    }
+
+    /// The same layer holding screen rows `oy..oy + h` (a strip: a moving
+    /// list's newly shown rows drawn at their own screen places into a
+    /// buffer that tall, R414): every draw lands on the strip's own rows,
+    /// [`Self::bounds`] starts at row `oy`.
+    #[must_use]
+    pub fn at_row(self, oy: u32) -> Self {
+        Self { oy, ..self }
     }
 
     /// The pixels and the row stride, to paint what commands can't (Hourly's
@@ -247,7 +267,7 @@ impl<'a> Layer<'a> {
     /// The whole layer.
     #[must_use]
     pub fn bounds(&self) -> Rect {
-        Rect::new(0, 0, self.w, self.h)
+        Rect::new(0, self.oy, self.w, self.h)
     }
 
     /// A read-only view of it.
@@ -258,6 +278,7 @@ impl<'a> Layer<'a> {
             w: self.w,
             h: self.h,
             stride: self.stride,
+            oy: self.oy,
         }
     }
 
@@ -267,9 +288,56 @@ impl<'a> Layer<'a> {
         self.view().get(x, y)
     }
 
+    /// Every pixel of `r` (clipped) where `under(x, y, pixel)` holds made to show
+    /// what is under the layer lit by the glass's streaks
+    /// ([`rp_draw::frost::streak_argb`]), the streaks read at screen pixel
+    /// (`x`, `y + dy`): an app window's glass on the CPU (R509).
+    #[inline(never)]
+    pub fn streak(
+        &mut self,
+        r: Rect,
+        dy: i32,
+        look: rp_draw::frost::Streaks,
+        under: impl Fn(u32, u32, Argb) -> bool,
+    ) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y..r.bottom() {
+            let sy = (y as i32 + dy).max(0) as usize;
+            let row = self.span(r.x, y, r.w);
+            for (x, p) in (r.x..).zip(row.iter_mut()) {
+                if under(x, y, *p) {
+                    *p = rp_draw::frost::streak_argb(*p, x as usize, sy, look);
+                }
+            }
+        }
+    }
+
+    /// Every pixel of `r` (clipped) where `under(x, y)` holds lit toward
+    /// white by the streaks at screen pixel (`x`, `y`)
+    /// ([`rp_draw::frost::lit`]): a floor's own pixels under a corner of
+    /// an app window's glass on the CPU, before the corner is drawn over
+    /// them (R509).
+    #[inline(never)]
+    pub fn light(
+        &mut self,
+        r: Rect,
+        look: rp_draw::frost::Streaks,
+        under: impl Fn(u32, u32) -> bool,
+    ) {
+        let r = r.intersect(&self.bounds());
+        for y in r.y..r.bottom() {
+            let row = self.span(r.x, y, r.w);
+            for (x, p) in (r.x..).zip(row.iter_mut()) {
+                if under(x, y) {
+                    *p = rp_draw::frost::lit(*p, x as usize, y as usize, look);
+                }
+            }
+        }
+    }
+
     /// Row `y`, columns `x..x + w` (already clipped by the caller).
     fn span(&mut self, x: u32, y: u32, w: u32) -> &mut [Argb] {
-        let at = y as usize * self.stride + x as usize;
+        let at = (y - self.oy) as usize * self.stride + x as usize;
         &mut self.px[at..at + w as usize]
     }
 
@@ -370,6 +438,45 @@ impl<'a> Layer<'a> {
             for (p, &c) in self.span(to.x, to.y + row, to.w).iter_mut().zip(cover) {
                 if c != 0 {
                     *p = over(div255(a * u32::from(c)) << 24 | rgb, *p);
+                }
+            }
+        }
+    }
+
+    /// A 4 bpp coverage picture (`Cmd::Cover`: `w` x `h` pixels, eight a
+    /// word, the first in the high half of the first byte) drawn in
+    /// `color` at `(dx, dy)`, only inside `clip`: a pixel's four bits
+    /// widened to eight by repeating them, as the 2D engine widens them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_cover4_in(
+        &mut self,
+        words: &[u32],
+        (w, h): (u32, u32),
+        color: Argb,
+        dx: i32,
+        dy: i32,
+        clip: Rect,
+    ) {
+        let row_words = w as usize / 8;
+        if words.len() < row_words * h as usize {
+            return;
+        }
+        let Some((to, sx, sy)) = self.place(w, h, dx, dy, clip) else {
+            return;
+        };
+        let rgb = color & 0x00FF_FFFF;
+        for row in 0..to.h {
+            let base = (sy + row) as usize * row_words;
+            for (k, p) in self.span(to.x, to.y + row, to.w).iter_mut().enumerate() {
+                let i = sx as usize + k;
+                let byte = (words[base + i / 8] >> (8 * ((i / 2) % 4))) & 0xFF;
+                let n = if i.is_multiple_of(2) {
+                    byte >> 4
+                } else {
+                    byte & 15
+                };
+                if n != 0 {
+                    *p = over((n * 17) << 24 | rgb, *p);
                 }
             }
         }

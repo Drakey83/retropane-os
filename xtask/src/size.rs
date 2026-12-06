@@ -96,7 +96,9 @@ pub const BUDGETS: &[Budget] = &[
         // renderer's CPU set-up benchmarked (R88, R78 item 3: `rp-mbx3d-
         // render` whole, its frames into a stand-in bus); 96.6 KiB measured,
         // +~8%.
-        max_load: 104 * 1024,
+        // Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 107,648 B
+        // measured.
+        max_load: 106 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -163,7 +165,38 @@ pub const BUDGETS: &[Budget] = &[
         // log's writer, ~4 KB), the crash path and the fault's word and SPSR;
         // the kernel never takes the display, so no crash box. Measured
         // 100.9 KiB + ~10%.
-        max_load: 112 * 1024,
+        // Raised 112 -> 124 KiB on 2026-11-23 under the standing rule (a
+        // planned kernel subsystem: Game Mode, design B, steps G1-G3, each
+        // under 8 KB): `Vm::freeze` and its check, the scheduler's
+        // freeze/thaw and its live check, and the return record (A/B commit,
+        // checks, XXH32: ~2.6 KB of code, kept non-generic so each caller
+        // costs a call, not a copy) with its check. 115,584 B measured
+        // (104,236 before G1; the stack guard of item 5 is in between).
+        // Measured 112.9 KiB + ~10%.
+        // Raised 124 -> 136 KiB on 2026-11-23 under the standing rule (G8,
+        // +7.7 KB, under 8 KB): Game Mode's full tier (the store's frames out
+        // to the card and back, `Frames::take`, the store parked and taken
+        // back with every link checked, handles rehomed) and its emulator
+        // check with a RAM stand-in for the card. 128,984 B measured
+        // (121,328 after G4). Measured 126.0 KiB + ~8%.
+        // Raised 136 -> 152 KiB on 2026-11-23, G7a: +13.4 KB in one step,
+        // over the standing rule's 8 KB, **approved by the owner** (R388:
+        // "Yes, keep it"). Game Mode's
+        // one program, its cache and DMA calls (a chain read from the game's
+        // own memory, checked, split and translated, the channel started;
+        // the game's way out taking it all back), the embedded test game
+        // (1.5 KB), the kernel stacks' guard and check, and the DMA HAL now
+        // linked into the kernel. Trimmed first (147,240 -> 143,592 B): the
+        // channel's stop read as one bit, not the HAL's streaming `done`;
+        // one copy of the chain splitter; the channel kept out of `RUN`, so
+        // that record went back to `.bss`. 130,176 B before (138ddc6f),
+        // 143,592 B measured. Measured 140.2 KiB + ~8%.
+        // G7a-2 (2026-11-23) inside it: 147,564 B after its first batch;
+        // its second (the game's second thread, clock profiles,
+        // write-allocate sections, the profiler) measured 159,180 B, so
+        // trimmed first: `with_vm` a shim over one non-generic body (it was
+        // copied into each of ~40 callers): 146,008 B with all of it.
+        max_load: 152 * 1024,
         // Raised 100 -> 112 KiB with the load budget (approved by the owner):
         // the 12 KiB compression buffers live here, not on a kernel stack
         // (on the 4 KiB abort stack they overflowed into the frame
@@ -174,7 +207,12 @@ pub const BUDGETS: &[Budget] = &[
         // threads, not 5 KiB), the port table without `Option`, and callers'
         // slots kept in their kernel stack frames, not an IPC table.
         // Measured 112.9 KiB + ~6%.
-        max_zero: 120 * 1024,
+        // Raised 120 -> 128 KiB on 2026-11-23 under the standing rule (G8):
+        // the compressed store's frame set (2 KiB, one bit a frame: the
+        // tier's page map, no table a page) and the tier's map while a game
+        // runs (2.4 KiB: the store parked, a hash a run). 123,844 B
+        // measured. Measured 120.9 KiB + ~6%.
+        max_zero: 128 * 1024,
         device: OnDevice::NeverReturns,
     },
     // The display+input driver host (ADR-0016, item 46): a user process
@@ -184,6 +222,28 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-display-host",
         max_load: 1280,
+        max_zero: 256,
+        device: OnDevice::NeverReturns,
+    },
+    // Game Mode's test game (G7a), embedded in the test kernel and started
+    // there as Game Mode's one program. First budget = measured + ~10%
+    // (992 B of code, no data; its stack and large region are the kernel's
+    // mappings, not the image's).
+    // Raised 1088 -> 1536 B on 2026-11-23 (a test image, ratcheted freely):
+    // G7a-2's checks (the media unit, a timed sleep, the I-cache lock, four
+    // more refusals). 1,396 B measured + ~10%.
+    // Raised 1536 -> 2624 B on 2026-11-23 (a test image, ratcheted
+    // freely): G7a-2's second batch (the second thread, the clock
+    // profiles, write-allocate sections, the profiler's drain and its
+    // samples checked, six more refusals). 2,384 B measured + ~10%.
+    // Raised 2624 -> 3776 B on 2026-12-04 (a test image, ratcheted
+    // freely): O4c-5's checks under the runner's grants (the board page,
+    // every megabyte of a region sized by free memory, the run log, the
+    // bulk chain and a read of the 2700G's memory, the audio ring, seven
+    // more refusals). 3,428 B measured + ~10%.
+    Budget {
+        image: "rp-game-probe",
+        max_load: 3776,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
@@ -362,9 +422,24 @@ pub const BUDGETS: &[Budget] = &[
     // card layer on rp-fat's node layer, the loader's glue and the keypad
     // for a format's yes); one disk type for the drive and MTP keeps rp-fat
     // built once (9 KB saved); 228,650 B measured (Thumb), + ~9%.
+    // Ratcheted 244 -> 248 KiB on 2026-12-02 (test image, ADR-0013's rule):
+    // MTP's data by the UDC's DMA (quality audit C86: the responder's whole
+    // packets, the drive's hooks shared), the card's AU for `format` (C84),
+    // the PC's name kept on the card (C87), the timed SD power-up (C76);
+    // 250,836 B measured (Thumb).
+    // Ratcheted 248 -> 250 KiB on 2026-12-02 (the same rule): the drive's
+    // record of what the PC saw, kept across a run (C82), and a folder
+    // another writer left unable to grow re-placed before MTP writes into
+    // it (C85); `settle` kept out of line didn't shrink it; 254,176 B
+    // measured (Thumb).
+    // Ratcheted 250 -> 254 KiB on 2026-12-04 (the same rule): the OS build
+    // started from the card (docs/design/os-build.md O2: the manifest read
+    // and the image checked by SHA-256 before it may run, the countdown and
+    // Record to stay); built as Thumb it grew 688 B more, so it stays ARM;
+    // 257,872 B measured.
     Budget {
         image: "rp-loader",
-        max_load: 244 * 1024,
+        max_load: 254 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality
@@ -531,11 +606,308 @@ pub const BUDGETS: &[Budget] = &[
     // the 2D renderer's glyph pairs 16 -> 32 slots (R172's return leg: Today
     // with the sky and Weather in both looks draw 25 pairs; each slot's
     // glyph table cut 160 -> 130 entries and one 256-byte chunk table for
-    // all, ~3.4 KiB more in `.bss`); 78.6 KiB measured.
+    // all, ~3.4 KiB more in `.bss`); 78.6 KiB measured. Then 80 -> 84 KiB
+    // on 2026-11-13 (test image): the organiser apps' state in the shell
+    // (the targets on screen, the calculator, the form's numbers: 1.9
+    // KiB; their store and lists are in the RAM pool); 80.9 KiB measured.
+    // The zeroed RAM and stacks lie above the image area since the same
+    // day (boot/link.x, `__ram_at`), so the area holds the loaded bytes.
+    // Loaded bytes 900 -> 912 KiB on 2026-11-14 (test image): the
+    // organiser store on the card (shell/today/src/organiser.rs and the
+    // loop's load and save) brought the image to 909,936 B and its
+    // look-check variant (the replay and the look judge built in) to
+    // 923,164 B, 1,564 B over 900 KiB (emu-today's look check refused it).
+    // The image area holds 950,272 B and the span check below holds every
+    // build to it. 2026-11-14: 920 KiB (938,380 B plain) for the version 2
+    // apps' host, kit and the 30 px title font while the version 1 apps
+    // are still in the image; the apps leave the image as their own
+    // programs (the owner, 2026-11-14), which brings it back down: with
+    // them out, 880,920 B plain (the program host and the title font in),
+    // so 880 KiB. 2026-11-14 evening: 912 KiB (the owner's yes), for the
+    // design language's version 3 materials: the window glass and the
+    // light gel keys (six panel arts, ~13 KB), the window backdrop's
+    // painter and the renderers' floor; 913,936 B measured with them. The
+    // image area holds 950,272 B.
+    // 912 -> 916 KiB on 2026-11-24 (test image): an app's window opening
+    // on the 2D engine's layers (R395: the shell's capture, steps and
+    // landing, the renderer's plain card copy, band and record of what a
+    // show left, a capture in any number of parts, the run log's "open:"
+    // line): 923,484 B plain (+4,408 over 919,076), its look-check variant
+    // ~935.0 KB, past 912 KiB. Cut first: `Show`'s band a row count (a
+    // rectangle grew every frame's command slots, +2 KiB zeroed RAM), the
+    // list check a plain comparison (no second `changed_areas`), the
+    // renderer's rectangle checks out of line.
+    // 916 -> 920 KiB on 2026-11-25 (test image): the 2D renderer skips
+    // what a later fill or panel's clear writes over (R414, Notes' paper):
+    // 940,408 B plain measured, +2,424 over 916 KiB.
+    // 920 -> 928 KiB, the image area itself, on 2026-11-25 (test image):
+    // the apps' moving lists composed by the 3D core (R414 build step 4,
+    // docs/design/list-3d-compose.md): the compose (rows ring, tile kinds,
+    // the per-tile objects) and the 3D renderer's set-up and slot code
+    // this 2D-only image never linked, ~+24 KB with the scene's room kept
+    // for reuse. Cut first (ADR-0005 rule 8, cold code for size): the
+    // graphics service (control code), the touch calibration's fit, and
+    // the image's `main` (start-up and the loop's glue), map keeping and
+    // page building at size, ~-18 KB: 947,240 B measured (3.0 KB inside
+    // the area). Its look-check variant (+13.9 KB) was already past the
+    // area before this step (~954 KB): a follow-up.
+    // 928 -> 936 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30), the first step past the old area that R208 opened (the
+    // area is 4,064 KiB now; this budget stays the ratchet): P7's kept
+    // forecast (R155: the card file's read and write, the shell's rules,
+    // its log lines), ~5.3 KB, 954,772 B measured. Past 928 KiB the image
+    // loads only on a loader built since R208: the next kit installs it
+    // first (R208's row).
+    // 936 -> 944 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30): R442 L4's cross-fade (the owner's yes the same day): the
+    // service's fade (~1.2 KB: start, step, end) and the loop's call to it,
+    // which moved the inlining of the image's 129 KB `main` by ~2.4 KB
+    // however it was written (out of line, an exact wake or the 1 ms one:
+    // within 72 B of each other); 961,744 B measured, ~5 KB left for the
+    // next step.
+    // 944 -> 952 KiB on 2026-12-01 (Claude's call, the owner's delegation
+    // 2026-11-30): R447, Auto's set-time picker (the owner's pick of look
+    // sheet item 11, A): the picker's panel, keys and taps, the sheet's
+    // time keys, the record's version 3 and the day/night rule for either
+    // order, ~6.4 KB: 971,448 B measured. Tried first: the picker's
+    // functions out of line (`inline(never)`), +524 B worse, taken out.
+    // ~4.4 KB left for the next step.
+    // 952 -> 960 KiB on 2026-12-02 (Claude's call, the owner's delegation
+    // 2026-11-30): R465, the 2D picture cache's uploads staged in SRAM and
+    // sent by DMA (run E: 29.6 ms a MiB against the CPU's 40.5). 974,360 B
+    // before, 979,776 B with it (+5.4 KB: the DMA engine's copy path,
+    // never linked here before (arm, done, abort, the chain's top-up,
+    // ~2.4 KB), the staging (~1.5 KB), the run-log line). Tried first:
+    // the CPU's store out of line, +4.6 KB worse, taken out; the sender
+    // optimized for size, -100 B, kept. ~3.2 KB left for the next step.
+    // 960 -> 968 KiB on 2026-12-03 (Claude's call, the owner's delegation
+    // 2026-11-30): R469, Weather in the one app frame (the owner's yes
+    // 2026-12-03): the kit's band, its three-dot menu and About page drawn
+    // by the shell, the kit foot tabs (the old header, tab strip and
+    // Station button gone). 979,776 B before, 982,880 B the plain image
+    // and 984,444 B the replay-profile variant with it (+3.1 KB; the
+    // variant 1.4 KB over 960 KiB). The parts are the kit's, the same
+    // code the programs draw with (no copy of the menu's drawing). ~6.6 KB
+    // left for the next step.
+    // 968 -> 1008 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): the OS build's O3 (the owner's 2026-12-04 "build out
+    // anything that needs to be built out"): the system's settings kept on
+    // the card (two sectors in turn), the wallpaper pack read and shown,
+    // the user's own JPEG made the wallpaper once (rp_pim's decoder, ~10
+    // KB, the largest part), the glass at eleven darknesses, the desktop
+    // host and the keyboard routed to a desktop's Start. 987,532 B before,
+    // 1,063,260 B first built. Cut first: rp-fat compiled twice (the new
+    // card code took `&mut &mut SdCard`: taken by reference now, -33 KB),
+    // the system's log lines as the record's numbers, not derived `Debug`
+    // text (-3 KB), the new cold code built for size (-1 KB): 1,026,024 B
+    // measured, ~6 KB left for the next step. Classic itself is its own
+    // program (57 KB, rp-app-classic), none of it here.
+    // 1008 -> 1024 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): the kernel under the shell (os-build.md O4a, CE 6.0's
+    // model: the shell in the kernel's image): the kernel's map built and
+    // switched to, the first-level table moved into on-chip SRAM, the
+    // frame allocator and the page tables' code (rp-kernel-mm, the test
+    // kernel's own), the OS's RAM lent and given back; and the HAL's DMA
+    // taking physical addresses (`devmap::pa`) so the 2700G's uploads run
+    // under the kernel's map. 1,026,024 B before, 1,041,624 B with it
+    // (+15.6 KB). 1091 KiB on 2026-12-04 (Claude's call, the owner's
+    // delegation 2026-11-30): Game Mode under the shell (os-build.md O4b):
+    // the scheduler, the game's process (the VM's fault, map, unmap and
+    // copy-on-write paths over the kernel's frames, 26 KB), the PE loader,
+    // LZ4 both ways and the compressed store (the freeze), G7's checked
+    // calls ported from the test kernel (cache, DMA, threads, clocks,
+    // I-cache, profiler: 34 KB with the run's setup and take-back), and
+    // the shell's hand-over through G6's mode manager (rp-mode: the one
+    // way in and out, the 5 s watchdog); 1,116,788 B measured (+75.2 KB). Shrunk
+    // before measuring: the image's page rights as a byte each and the
+    // copy page out of the kernel's record (12 KB of loaded `.data` moved
+    // to `.bss`). 1092 KiB on 2026-12-04 (Claude's call, the owner's
+    // delegation 2026-11-30): O4c's kernel side so far: a DMA chain's
+    // memory asked once a contiguous run, not once a page (`GameMemory::
+    // span`), and a game image linked at the large region mapped there
+    // (os-build.md O4c-6: the runner's modules reach it with a plain
+    // branch); 1,117,380 B measured (+592 B). Found on the way: a field
+    // with a non-zero start value moved the 5 KB loaded-image record from
+    // `.bss` into the file (kept zero: a flag, not an address). 1112 KiB
+    // on 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+    // O4c-5, the kernel's grants for the port runner: every window, the
+    // 2700G's sections, their clocks, the board page, the image area's
+    // tail and the large region sized by free memory, the shell's DMA
+    // channels lent, the bulk chain call (3.4 KB), the audio ring's calls
+    // (2 KB with the HAL's ring start at a physical address), the run log
+    // call (1 KB) and the HAL's safe lends (the kernel forbids `unsafe`);
+    // 1,137,768 B measured (+20.4 KB), all code, no one part over 3.4 KB.
+    // 1136 KiB on 2026-12-04 (Claude's call, the owner's delegation
+    // 2026-11-30): Game Mode's full tier (os-build.md O4c-6c): the swap
+    // card (the tier's runs through the card driver, which the shell and
+    // the kernel now share as one type, `CardHost`: a second copy for the
+    // kernel's DMA engine had cost 6 KB more), ChaCha12 and the key's
+    // SHA-256, the tier's out and back with the frozen table's rehoming
+    // (built for size: they run once a game), the swap file's finding and
+    // making, the card log's hold; 1,159,728 B measured (+21.96 KB) for
+    // the game's 3.6 MiB of the shell's store freed. 1141 KiB on
+    // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30): a
+    // game's own icon from its files (the owner: "use the one from the
+    // game file"; shell/today/src/gameicon.rs: ICO and TGA read with every
+    // bound checked, the black backing taken off, the cubic resample with
+    // the edge kept sharp; built for size, it runs once a pack);
+    // 1,167,388 B measured (+4.1 KB). 1146 KiB on 2026-12-04 (Claude's
+    // call, the owner's delegation 2026-11-30): O4c-7's 2700G hand-back
+    // (the display's registers kept and put back where a game changed
+    // them, the renderer's and the service's copies in the chip's memory
+    // forgotten, the last screen kept in the page layer's scratch and
+    // shown at once on the way back, the wallpaper, pages and radar bands
+    // made again; built for size, it runs once a game); 1,172,684 B
+    // measured (+5.3 KB).
+    // 1148 KiB on 2026-12-04: the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30);
+    // 1,174,752 B measured (+2.1 KB).
     Budget {
         image: "rp-today",
-        max_load: 900 * 1024,
-        max_zero: 80 * 1024,
+        // 1151 KiB on 2026-12-04 (Claude's call, the owner's delegation
+        // 2026-11-30): the frost (SPB-7b: `rp_draw::frost`'s blur and
+        // bilinear rows, the renderer's frost rows and its clear under Aero
+        // glass, every kept picture made again when a frost starts or is
+        // whole); 1,177,704 B measured. 1152 KiB the same day: Vista's
+        // streaks lit into the frost (SPB-7c, their 833-byte table made
+        // offline); 1,178,632 B measured. 1155 KiB on 2026-12-05 (Claude's
+        // call): the glass corners' frost under their curve (the owner's
+        // kit); 1,182,552 B measured. 1186 KiB the same day (Claude's call,
+        // the owner's delegation 2026-11-30; his "you havent started the
+        // carousel yet?!"): the carousel (SPB-3e): `rp-ring`'s geometry
+        // and motion (~11 KB), the image's faces and scene (~7 KB), the
+        // shell's carousel state (~4 KB), the f32 helpers it links (2.4 KB,
+        // quality audit C108), each built for size and out of line;
+        // 1,213,848 B measured. 1189 KiB with the focus glow (its quad and
+        // 64 x 64 texture made at start) and the carousel's frame-time line
+        // (R502); 1,216,560 B measured. 1190 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30): the carousel's close
+        // kept until the service has closed the scene (a close refused as
+        // Busy had left it live, refusing every face after it: emu-happy);
+        // 1,217,544 B measured (8 B over). 1195 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30): the carousel's glass
+        // orb in the bar's middle (the owner's ask, 2026-12-05), its 34 px
+        // picture 4,624 B (made offline, `tools/shell-assets/orb_art.py`)
+        // and its tap, drag up and D-pad; 1,222,080 B measured. 1200 KiB
+        // the same day (Claude's call, the owner's delegation 2026-11-30;
+        // his run's answers): the app entrance on the spring, the window's
+        // picture scaled into its card, the D-pad down to the orb and Home
+        // at home lifting the ring, the carousel made again after a game
+        // (the service's memory epoch) and its faces through a band held
+        // for life; 1,224,464 B measured. 1211 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30; his run os-0007): the
+        // CPU renderer's window glass lit by the streaks (R509, Weather's
+        // pages as every app's, 1,231,524 B) and every carousel face drawn
+        // behind Today before the ring first lifts (R504: the pages program
+        // held unseen, its card questions answered, composed into the kept
+        // picture and halved; the backdrop's paint made one out-of-line
+        // function for both callers); 1,239,556 B measured. 1220 KiB the
+        // same day (Claude's call, the owner's delegation 2026-11-30; his
+        // "we are supposed to be designing the light mode and dark mode
+        // simultaneously!!"): the carousel in both looks (R511: the light
+        // stage, its glow and focus glow, the far pages' fade toward it,
+        // remade at a look switch, `rp_ring::scene_each` slot by slot), and
+        // the stack rule's frames (the backdrop's rows a row a write, the
+        // aurora's rows out of line); 1,249,028 B measured. 1221 KiB the
+        // same day: the owner's pick of the light stage, L2 pearl (its
+        // shading quad from the view's top to the floor); 1,249,936 B
+        // measured. 1234 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the rule 0 deep dive's branch merged in
+        // (the app opening in depth and its closing, R521; the app
+        // background's ten styles and its Settings page, R523; the lit
+        // backdrop copy for the glass in every app and under a moving list,
+        // R536; the formula textures, R535), both branches' work in one
+        // kit; 1,263,216 B measured. 1245 KiB the same day (Claude's call,
+        // the owner's delegation 2026-11-30; his run os-0008): the
+        // carousel's faces kept on the card and brought back at start,
+        // after a game and at a look switch (R504, `facecard`), the card's
+        // answers kept in RAM (R541, `askcache`), a program's file read
+        // only when the buffer holds another, and a panel cut by the
+        // screen's top drawn (R540); 1,274,256 B measured. 1247 KiB the
+        // same day (Claude's call, the owner's delegation 2026-11-30): the
+        // light look's level (R235, R542: the backlight dimmed while the
+        // light look is up, the backlight driver in the image) and its
+        // record beside the settings; 1,275,692 B measured before two dead
+        // stores were taken out. 1248 KiB the same day (Claude's call, the
+        // owner's delegation 2026-11-30): the light look's glass streaks at
+        // a quarter (R542, the owner's pick), an 833-byte table made when
+        // the image is built rather than a shift a pixel (~2 ms an app's
+        // opening); 1,277,232 B measured. 1252 KiB the next day (Claude's
+        // call, the owner's delegation 2026-11-30): the rule 0 deep dive's
+        // branch merged in again: the app background painted ahead of its
+        // window in bands (R547, +2.3 KB on its branch) and programs read
+        // straight into their slots (R548, the 256 KiB file buffer gone
+        // from RAM); 1,281,680 B measured. 1282 KiB on 2026-12-06 (Claude's
+        // call, the owner's delegation 2026-11-30; his "work on building
+        // this out"): the screen recorder (R554, ADR-0028): `rp-capture`'s
+        // recorder and its LZ77 against the last frame (built for size,
+        // ADR-0005 rule 8), the card writer and its ring, the shade's
+        // RECORD SCREEN key, the bar's dot and time and the saved banner,
+        // every recorder function out of line and built for size;
+        // 1,311,908 B measured (+30.2 KB). 1283 KiB the same day (Claude's
+        // call): the recorder's own cost counted (CPU a frame, the card's
+        // writes, logged at each stop for the device run to measure), its
+        // card helpers all built for size and its calls' shared body made
+        // once; 1,312,708 B measured.
+        max_load: 1283 * 1024,
+        // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
+        // programs run on it; shell/today/build.rs). 101 KiB on
+        // 2026-11-23 (test image): Today's calendar panel keeps its feed
+        // from the store (shell/core/src/today_feed.rs, ~170 B) so the
+        // records are walked once a change, not once a frame; 102,464 B
+        // measured with it. 102 KiB on 2026-11-25 (test image): the 2D
+        // renderer remembers the last frame's glass by key (48 of them,
+        // 192 B) so moving glass is drawn in place, not rebuilt into the
+        // background every frame (R414: a dragged list's frames 66 ->
+        // ~45 ms priced); 103,584 B measured. 109 KiB on 2026-11-25 (test
+        // image): the service's 3D state lent (R414 step 4: the scene, the
+        // texture blocks, the tile kinds and the compose's state, 7,528 B;
+        // the compose's ~50 KB of rows and keys are in the RAM pool);
+        // 111,128 B measured. 110 KiB on 2026-12-02 (Claude's call, the
+        // owner's delegation 2026-11-30): R465's DMA channel for uploads
+        // (its 8-descriptor chain, 128 B, in every DMA image) and the
+        // staging's state in the renderer (148 B); 111,632 B measured.
+        // 119 KiB on 2026-12-04 (Claude's call, the owner's delegation
+        // 2026-11-30): O3's glass at eleven darknesses (their art and
+        // corner pictures' descriptions, 7,368 B; their pixels, 205 KB,
+        // are in the RAM pool) and the picture store's 40 more slots for
+        // Classic's icons (800 B); 120,800 B measured. 191 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+        // the kernel under the shell (os-build.md O4a): its frame
+        // allocator over the OS's 58 MiB (14,848 frames at 5 B each,
+        // 74,240 B: the buddy lists the test kernel keeps for its 48 MiB)
+        // and its page tables' counts; 195,080 B measured. 240 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30):
+        // Game Mode (O4b): the scheduler's records (7.4 KB), LZ4's table
+        // and a work page shared by the freeze and the VM (16 KB), the
+        // loaded image's frames and rights (5 KB), the compressed store's
+        // classes (2 KB), the DMA chain (1.5 KB), the HAL's stack lengths
+        // (1 KB); the frozen shell's table is in the kernel's own pages,
+        // sized to the shell (a static for all 14,848 pages was 59 KB);
+        // 245,440 B measured. 244 KiB on 2026-12-04 (Claude's call, the
+        // owner's delegation 2026-11-30): the full tier's page map (the
+        // store's frame set and a hash a run, 2,428 B, G8's map; the
+        // hashes never leave RAM); 248,124 B measured. 263 KiB on
+        // 2026-12-04 (Claude's call, the owner's delegation 2026-11-30): the
+        // frost's small copy (SPB-7b: the wallpaper's 8 x 8 blocks, 60 x 80
+        // words, 19,200 B, summed as the wallpaper's rows are made, so no
+        // second pass over the wallpaper; the full-size blur would be 600
+        // KB) and a row of block sums (720 B); 268,300 B measured. 264 KiB
+        // on 2026-12-05 (Claude's call, the owner's delegation 2026-11-30):
+        // the picture store's 8 more slots for Settings' ten App background
+        // style tiles (160 B; their pixels, 152 KB at 16 bits, are in the
+        // RAM pool) and the wallpaper's leading hue (1 B); 269,388 B
+        // measured. 266 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the app background's painter kept
+        // between passes (R547: two rows of nodes and the grain's rows,
+        // ~1.7 KB, so the background is painted ahead of its window in
+        // slices and not inside the frame that opens it); 271,068 B
+        // measured. 267 KiB on 2026-12-06 (Claude's call, the owner's
+        // delegation 2026-11-30): the screen recorder's state (R554: its
+        // tables of what it defined, the ring's place, the live
+        // recording's name and stores, ~0.9 KB) in a slot rather than the
+        // main loop's frame, which the stack rule refused at 76% (74%
+        // after); 272,732 B measured.
+        max_zero: 267 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -583,10 +955,62 @@ pub const BUDGETS: &[Budget] = &[
     // renderer draws nothing under a panel's body (the owner's ruling (b)
     // on R191's Start menu: the panel search 1.9 KB, the pieces 0.7 KB),
     // 186,976 B (182.6 KiB) measured.
+    // Then load 184 -> 186 KiB (2026-11-14, test image): the renderer's
+    // floor, an app's own window under its glass (R201, ADR-0023), 189,140 B
+    // (184.7 KiB) measured.
+    // Then load 186 -> 187 KiB (2026-11-15, test image): the renderer's
+    // rows stepped without a division a column and one-colour rows shared
+    // by every width (R209, R221), 190,480 B (186.0 KiB) measured, 16 B
+    // over.
+    // Then load 187 -> 188 KiB (2026-11-15, test image): the renderers'
+    // coverage picture (`Cmd::Cover`, ink a sheet at an eighth of the
+    // bytes: R215, R221), 191,552 B (187.1 KiB) measured.
+    // Then load 188 -> 190 KiB (2026-11-23, test image): the renderers'
+    // 16-bit picture (`Cmd::Pic16`, a program's map at half the bytes) and
+    // a zoom's layers (`Cmd::Layers`: a frame captured into layer B, shown
+    // as two 16-bit copies, Calendar's zoom D), 193,760 B (189.2 KiB)
+    // measured; 191 KiB with the capture in two parts (one a frame inside
+    // the budget), 194,748 B (190.2 KiB) measured.
+    // Then load 191 -> 194 KiB (2026-11-24, test image): an app's window
+    // opening on the layers (R395): a show's plain 1:1 copy, its title-bar
+    // band and the per-screen record of what a show left (the whole layer
+    // copied only when the back picture lacks it), a capture in any
+    // number of parts and taking the kept screen: 198,068 B (193.4 KiB)
+    // measured, 3,276 B over 194,792. Zeroed RAM +40 B (the record): `Show`'s band is a row
+    // count, not a rectangle, so no frame's command slots grew.
+    // Then load 194 -> 198 KiB (2026-11-25, test image): the 2D renderer
+    // skips what a later fill or panel's clear writes over (R414: Notes'
+    // paper, two crossing fills a sheet over its binding, copied 2.1 and
+    // blended 1.7 times its damage a frame), its pieces joined where they
+    // share an edge: 201,456 B (196.7 KiB) measured, +3,280 over 198,176.
+    // Zeroed RAM 53 -> 55 KiB (2026-11-25, test image): the 3D state's
+    // tile kinds (the renderer's per-tile selection, 600 B) and the 3D
+    // compose's state (R414 step 3, ~400 B): 55,256 B measured; its load
+    // 3 KB smaller (the graphics service built for size, ADR-0005 rule 8).
+    // Then load 198 -> 200 KiB and zeroed RAM 55 -> 56 KiB (2026-12-04,
+    // test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 204,672 B and 56,400 B measured (the textures'
+    // two new fields in the service's tables).
+    // Then load 200 -> 201 KiB (2026-12-04, test image): the 2D renderer's
+    // frost rows and its clear under Aero glass (SPB-7b); 204,804 B
+    // measured, 4 B over. 202 KiB on 2026-12-05 (test image): the
+    // service's `Fill::Projected` (the carousel's perspective quads, SPB-3d)
+    // in its quad path; 206,304 B measured. 203 KiB the same day (test
+    // image): the damage list folding to the one rectangle round it once
+    // its pieces add up to more (`rp_draw::add_damage`, R532); 207,212 B
+    // measured. 209 KiB the same day (test image): the 2D renderer's
+    // opening in depth (`LayerOp::Depth`, R521: its two scaled copies, the
+    // border's fills and the planes' switch); 213,036 B measured.
     Budget {
         image: "rp-scene",
-        max_load: 184 * 1024,
-        max_zero: 53 * 1024,
+        // 210 KiB on 2026-12-05: `rp_draw::panel_cmds` draws a panel cut
+        // by the screen's top (R540); 214,496 B measured. 211 KiB the same
+        // day: the light look's streak table (R542, `rp_draw::frost::
+        // STREAKS_LIGHT`, 833 B) the frame names; 215,424 B measured.
+        // 212 KiB the next day: the deep dive's branch merged in
+        // (`rp_draw::on_glass`, the lit see-through fills, R538);
+        // 216,236 B measured.
+        max_load: 212 * 1024,
+        max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (item 69): the first GPU-drawn rectangle (MBX 2D engine),
@@ -804,10 +1228,13 @@ pub const BUDGETS: &[Budget] = &[
     // Load 200 -> 204 KiB on 2026-11-07 (test image): the GC2 writeout,
     // renders and force variant measured 207,108 B with every image's stack
     // guard check (quality audit C27) and the service's cures by clock
-    // (ADR-0035 amendment E, proposed).
+    // (ADR-0035 amendment E, proposed). Load 204 -> 208 KiB on 2026-12-05
+    // (test image, the budget rule): the shared renderers' growth since
+    // (the carousel's 3D service, R509's glass) put the same variant at
+    // 210,120 B (the emulator suite's build in the CI worktree).
     Budget {
         image: "rp-gpubench",
-        max_load: 204 * 1024,
+        max_load: 208 * 1024,
         max_zero: 76 * 1024,
         device: OnDevice::Returns,
     },
@@ -944,7 +1371,10 @@ pub const BUDGETS: &[Budget] = &[
     // writes and the sync); 23.6 KiB measured, + ~10%.
     Budget {
         image: "rp-light",
-        max_load: 27 * 1024,
+        // 28 KiB on 2026-12-04 (diagnostics): every image's IRQ entry
+        // stirs its cycle count into the interrupt-timing pool (ADR-0029's
+        // source A, `rt::irq_pool`), +20 B, and this one sat 20 B under 27.
+        max_load: 28 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -983,6 +1413,14 @@ pub const BUDGETS: &[Budget] = &[
     // every run the loader starts (rp_hal_x51v::cardsink, quality audit C24:
     // each line onto the SD or CF card the loader set up, ~4.5 KiB of sector
     // writes and the sync); 22.7 KiB measured, + ~10%.
+    // Test image: Wi-Fi's first device step (R444, read only). Set at its
+    // first build: measured, +~10%.
+    Budget {
+        image: "rp-wifiprobe",
+        max_load: 29 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-cfdetect",
         // Ratcheted 26 -> 29 KiB on 2026-10-21 (test image): quality
@@ -1222,10 +1660,11 @@ pub fn check_allotments(
     Ok(())
 }
 
-/// Where the loader puts every image, and where its area ends (the vector
-/// page): `rp_hal_x51v::devices::IMAGE_BASE` and `IMAGE_MAX`, docs/hw/memory-map.md.
-const IMAGE_BASE: u64 = 0xA800_8000;
-const IMAGE_END: u64 = 0xA80F_0000;
+/// Where the loader puts every image, and where its area ends (the
+/// resident loader's home, R208): `rp_hal_x51v::devices::IMAGE_BASE` and
+/// `IMAGE_MAX`, docs/hw/memory-map.md.
+pub const IMAGE_BASE: u64 = 0xA800_8000;
+pub const IMAGE_END: u64 = 0xA840_0000;
 
 /// Loaded and zero-initialised byte counts of an ELF32 image.
 #[derive(Debug, PartialEq, Eq)]
@@ -1236,6 +1675,11 @@ pub struct Sizes {
     pub zero: u64,
     /// The lowest and highest address the allocated sections cover.
     pub span: Option<(u64, u64)>,
+    /// The same for the loaded (PROGBITS) sections alone, and for the
+    /// zeroed (NOBITS) ones.
+    pub load_span: Option<(u64, u64)>,
+    /// See [`Sizes::load_span`].
+    pub zero_span: Option<(u64, u64)>,
 }
 
 const SHF_ALLOC: u32 = 0x2;
@@ -1259,6 +1703,8 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
         load: 0,
         zero: 0,
         span: None,
+        load_span: None,
+        zero_span: None,
     };
     for i in 0..shnum {
         let sh = shoff + i * shentsize;
@@ -1270,8 +1716,16 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
             continue;
         }
         if size > 0 {
-            let (lo, hi) = sizes.span.unwrap_or((addr, addr + size));
-            sizes.span = Some((lo.min(addr), hi.max(addr + size)));
+            let grow = |span: &mut Option<(u64, u64)>| {
+                let (lo, hi) = span.unwrap_or((addr, addr + size));
+                *span = Some((lo.min(addr), hi.max(addr + size)));
+            };
+            grow(&mut sizes.span);
+            grow(if kind == SHT_NOBITS {
+                &mut sizes.zero_span
+            } else {
+                &mut sizes.load_span
+            });
         }
         if kind == SHT_NOBITS {
             sizes.zero += size;
@@ -1287,7 +1741,16 @@ pub fn measure(elf: &[u8]) -> Result<Sizes, String> {
 /// tens to over a hundred cycles; hot code uses fixed point, and floats
 /// the 3D core consumes are built from integers or folded at compile
 /// time). Empty: no image needs one (checked 2026-10-15).
-const FLOAT_ALLOWED: &[(&str, &str)] = &[];
+const FLOAT_ALLOWED: &[(&str, &str)] = &[
+    (
+        "rp-port-runner",
+        "times the compiler's generic float routines against ours with `-rpfloat` (R282): the generic ones are what it measures",
+    ),
+    (
+        "rp-today",
+        "the carousel's ring (rp-ring, SPB-3e) is the f32 geometry runs CR1-CR4 timed on the X51v, bit for bit with the 3D core's model: a few hundred float operations a frame while it moves (~0.2 ms), none at rest; its fixed-point form is quality audit C108",
+    ),
+];
 
 /// Whether `name` is a software floating-point helper (EABI or
 /// compiler-rt names) or float formatting (`core::fmt` printing an `f32`
@@ -1379,15 +1842,17 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
             over.push(b.image);
         }
         // An image loaded where the loader puts every image must end, zeroed
-        // data and stacks included, before the reserved vector page (2026-10-30:
-        // rp-today's code fit its budget but its .bss and stack ran over the
-        // vector page, and it never took the screen in the emulator).
+        // data and stacks included, before the resident loader's home
+        // (2026-10-30: rp-today's .bss and stack once ran over the vector
+        // page, then the area's end, and it never took the screen in the
+        // emulator; R208, 2026-12-01: the area runs to the loader, 4,064
+        // KiB, and every image keeps its zeroed RAM after its loaded bytes).
         if let Some((lo, hi)) = s.span
             && lo == IMAGE_BASE
             && hi > IMAGE_END
         {
             return Err(format!(
-                "{}: ends at {hi:#x}, past the image area's end {IMAGE_END:#x} (the vector page): loaded {} B + zeroed RAM and stacks {} B must fit {} B",
+                "{}: ends at {hi:#x}, past the image area's end {IMAGE_END:#x} (the resident loader): loaded {} B + zeroed RAM and stacks {} B must fit {} B",
                 b.image,
                 s.load,
                 s.zero,
@@ -1473,6 +1938,10 @@ mod tests {
                 load: 1000,
                 zero: 500,
                 span: Some((0, 1000)),
+                // Loaded and zeroed apart (the test's sections all sit
+                // at 0): what the image-area check reads.
+                load_span: Some((0, 1000)),
+                zero_span: Some((0, 500)),
             }
         );
     }

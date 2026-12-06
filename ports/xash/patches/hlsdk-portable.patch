@@ -1,0 +1,2087 @@
+diff --git a/cl_dll/StudioModelRenderer.cpp b/cl_dll/StudioModelRenderer.cpp
+index 97ac1fb..f43cfdb 100644
+--- a/cl_dll/StudioModelRenderer.cpp
++++ b/cl_dll/StudioModelRenderer.cpp
+@@ -770,6 +770,111 @@ float CStudioModelRenderer::StudioEstimateFrame( mstudioseqdesc_t *pseqdesc )
+ 	return f;
+ }
+ 
++#if XASH_RETROPANE
++// R438 (the owner's yes, 2026-11-28: run 435a's crowd frame is 64 ms, the
++// client's bone work about 5 ms of it). While the frames are slow (their
++// time, averaged, past 36 ms; over under 30 ms: the goal's 30 a second) a
++// monster's pose is worked every other frame: its bones' own matrices
++// (the animation's, before the monster's place and turn are joined on)
++// are kept, and on the frame between they are joined onto this frame's
++// place and turn. So the monster moves and turns every frame as ever; its
++// limbs step at half the frame rate. Half the monsters are worked on even
++// frames and half on odd ones (by entity number), so no frame carries
++// them all. A new sequence is worked at once, and so is a second draw of
++// the same entity in a frame (the same pose: exact). Not for the player,
++// the weapon in the hands, temporary entities or models over 64 bones.
++// R440 (run 438a, the owner: "the monster movements didnt look as
++// smooth"): only for a monster 768 units and more from the eye, where a
++// limb's step between two frames is under a pixel or two of the 640
++// (320 / 768 of a pixel a unit); a nearer one is worked every frame as
++// ever. -rpbonesnear: R438's way, near ones too.
++// Vendor: every bone of every model every frame. -rpbonesfull or
++// -rpnoload: that way; -rpload: always on (the emulator is never slow).
++enum { RP_POSE_SLOTS = 32, RP_POSE_BONES = 64 };
++struct rp_pose_t
++{
++	int            ent, frame, seq, numbones;
++	const model_t *mdl;
++	float          bm[RP_POSE_BONES][3][4];
++};
++static rp_pose_t rp_pose[RP_POSE_SLOTS];
++
++// The entity's kept matrices (to read on a hit, to fill otherwise), or
++// NULL when its pose is worked as ever. (Not inlined: StudioSetupBones is
++// on the SRAM's hot list.)
++__attribute__(( noinline )) static float ( *RP_Pose( const cl_entity_t *e, const float *eye, const model_t *mdl, int numbones, int frame, float dt, int *hit ))[3][4]
++{
++	static int      mode = -1, on, last_frame = -1, near_too = -1;
++	static float    avg_ms = 20.0f;
++	static unsigned kept_n, worked_n;
++	rp_pose_t      *s = NULL, *old = &rp_pose[0];
++
++	*hit = 0;
++	if( mode < 0 )
++		mode = ( gEngfuncs.CheckParm( "-rpnoload", NULL ) || gEngfuncs.CheckParm( "-rpbonesfull", NULL )) ? 0
++			: gEngfuncs.CheckParm( "-rpload", NULL ) ? 2 : 1;
++	if( near_too < 0 )
++		near_too = gEngfuncs.CheckParm( "-rpbonesnear", NULL ) != 0;
++	if( !mode )
++		return NULL;
++	if( frame != last_frame )
++	{
++		last_frame = frame;
++		avg_ms += ( dt * 1000.0f - avg_ms ) * 0.125f;
++		if( mode == 2 || avg_ms > 36.0f )
++			on = 1;
++		else if( avg_ms < 30.0f )
++			on = 0;
++		if(( frame & ( mode == 2 ? 127 : 2047 )) == 0 && kept_n + worked_n )
++		{
++			gEngfuncs.Con_Printf( "rp-bones: R438 the monsters' poses while the frames are slow: %u kept from the frame before, %u worked\n", kept_n, worked_n );
++			kept_n = worked_n = 0;
++		}
++	}
++	if( !on || e->index <= gEngfuncs.GetMaxClients() || e->player || numbones > RP_POSE_BONES || e == gEngfuncs.GetViewModel())
++		return NULL;
++	if( !near_too )
++	{
++		const float dx = e->origin[0] - eye[0], dy = e->origin[1] - eye[1], dz = e->origin[2] - eye[2];
++
++		if( dx * dx + dy * dy + dz * dz < 768.0f * 768.0f )
++			return NULL;
++	}
++	for( int i = 0; i < RP_POSE_SLOTS; i++ )
++	{
++		if( rp_pose[i].ent == e->index )
++		{
++			s = &rp_pose[i];
++			break;
++		}
++		if( rp_pose[i].frame < old->frame )
++			old = &rp_pose[i];
++	}
++	if( s && s->mdl == mdl && s->numbones == numbones && s->seq == e->curstate.sequence
++		&& ( s->frame == frame || ( frame - s->frame == 1 && (( frame + e->index ) & 1 ))))
++	{
++		kept_n++;
++		*hit = 1;
++		return s->bm;
++	}
++	if( !s )
++	{
++		// a slot in use this frame or the last stays (more monsters in
++		// sight than slots: the others are worked as ever)
++		if( old->ent && frame - old->frame >= 0 && frame - old->frame <= 1 )
++			return NULL;
++		s = old;
++	}
++	s->ent = e->index;
++	s->frame = frame;
++	s->seq = e->curstate.sequence;
++	s->numbones = numbones;
++	s->mdl = mdl;
++	worked_n++;
++	return s->bm;
++}
++#endif
++
+ /*
+ ====================
+ StudioSetupBones
+@@ -810,6 +915,63 @@ void CStudioModelRenderer::StudioSetupBones( void )
+ 		//Con_DPrintf( "%f %f\n", m_pCurrentEntity->prevframe, f );
+ 	}
+ 
++#if XASH_RETROPANE
++	// RetroPane kit 81 (R324, run 80 on the X51v: the cascade's heavy half
++	// ~110 debris pieces a frame, the client's bone set-up ~15% of it):
++	// a model with no blends, no bone controllers, no sequence blending
++	// in progress and no gait has local bone matrices that are a function
++	// of (model, sequence, frame) alone, the same for every entity of it
++	// (debris: one model, one frame, many pieces). They are kept and
++	// reused; only each entity's own transform is joined on. The same
++	// bits: the kept matrices are the ones QuaternionMatrix made.
++	// Kit 110 (the 500-piece storm, run 205: its gibs, hgibs.mdl, have 13
++	// bones and missed the cache every piece): up to 16 bones (12 KB)
++	enum { RP_BC_SLOTS = 16, RP_BC_BONES = 16 };
++	struct rp_bc_t
++	{
++		const model_t *mdl;
++		// R352 (found by reading, 2026-11-21): a model's slot address is
++		// not the model. The engine hands a freed slot to the next model
++		// loaded (a later map's), and the same address with the same
++		// sequence, bone count and frame then gave that model the old
++		// one's matrices: its parts drawn where another model's bones
++		// were. The kept name says whose they are.
++		char name[64];
++		int seq, numbones;
++		double f;
++		float bm[RP_BC_BONES][3][4];
++	};
++	static rp_bc_t rp_bc[RP_BC_SLOTS];
++	rp_bc_t *rp_slot = NULL;
++	int rp_hit = 0;
++	const bool rp_interp = m_fDoInterp && m_pCurrentEntity->latched.sequencetime
++		&& ( m_pCurrentEntity->latched.sequencetime + 0.2 > m_clTime )
++		&& ( m_pCurrentEntity->latched.prevsequence < m_pStudioHeader->numseq );
++
++	// R338's bisection (the snark drawn stretched): -rpnobc turns kit 81 off
++	static int rp_nobc = -1;
++	if( rp_nobc < 0 )
++		rp_nobc = gEngfuncs.CheckParm( "-rpnobc", NULL ) != 0 || gEngfuncs.CheckParm( "-rpr338", NULL ) != 0;
++	if( !rp_nobc && pseqdesc->numblends == 1 && !rp_interp && !( m_pPlayerInfo && m_pPlayerInfo->gaitsequence != 0 )
++		&& m_pStudioHeader->numbonecontrollers == 0 && m_pStudioHeader->numbones <= RP_BC_BONES )
++	{
++		rp_slot = &rp_bc[( (uintptr_t)m_pRenderModel >> 4 ^ (uintptr_t)m_pCurrentEntity->curstate.sequence * 31u ) % RP_BC_SLOTS];
++		rp_hit = rp_slot->mdl == m_pRenderModel && rp_slot->seq == m_pCurrentEntity->curstate.sequence
++			&& rp_slot->numbones == m_pStudioHeader->numbones && !memcmp( &rp_slot->f, &f, sizeof( f ))
++			&& !strncmp( rp_slot->name, m_pRenderModel->name, sizeof( rp_slot->name )); // R352: the same model, not only the same slot
++	}
++	// R438: a monster's pose kept from the frame before (RP_Pose above)
++	float ( *rp_bm )[3][4] = rp_slot ? rp_slot->bm : NULL;
++	if( !rp_slot )
++		rp_bm = RP_Pose( m_pCurrentEntity, m_vRenderOrigin, m_pRenderModel, m_pStudioHeader->numbones, m_nFrameCount, (float)( m_clTime - m_clOldTime ), &rp_hit );
++	if( rp_hit )
++	{
++		if( !rp_interp )
++			m_pCurrentEntity->latched.prevframe = f; // as the no-interpolation branch below
++	}
++	else
++	{
++#endif
+ 	panim = StudioGetAnim( m_pRenderModel, pseqdesc );
+ 	StudioCalcRotations( pos, q, pseqdesc, panim, f );
+ 
+@@ -919,19 +1081,121 @@ void CStudioModelRenderer::StudioSetupBones( void )
+ 			memcpy( q[i], q2[i], sizeof(q[i]) );
+ 		}
+ 	}
++#if XASH_RETROPANE
++	} // kit 81: !rp_hit
++	pbones = (mstudiobone_t *)( (byte *)m_pStudioHeader + m_pStudioHeader->boneindex );
++	if( rp_slot && !rp_hit )
++	{
++		rp_slot->mdl = m_pRenderModel;
++		strncpy( rp_slot->name, m_pRenderModel->name, sizeof( rp_slot->name )); // R352
++		rp_slot->seq = m_pCurrentEntity->curstate.sequence;
++		rp_slot->numbones = m_pStudioHeader->numbones;
++		rp_slot->f = f;
++	}
++#endif
++
++
++	// RetroPane kit 53 (run 51: ConcatTransforms 1.7% of the play): with
++	// the hardware path (Xash's IsHardware is 1) a root's light transform is
++	// its bone transform copied, and a child's both are its parent's times
++	// the same bone matrix: the same bits, worked twice. A bone whose root
++	// StudioFxTransform left as it was (no distort, hologram or explode
++	// change) has its light transform copied, not worked again; exact.
++	byte rp_same[MAXSTUDIOBONES];
++	int rp_hw = IEngineStudio.IsHardware();
++	static int rp_no53 = -1; // R338: -rpno53 turns kit 53 off
++	if( rp_no53 < 0 )
++		rp_no53 = gEngfuncs.CheckParm( "-rpno53", NULL ) != 0 || gEngfuncs.CheckParm( "-rpr338", NULL ) != 0;
++#if XASH_RETROPANE
++	// Kit 110 (the 500-piece storm, run 205: ConcatTransforms +0.84 ms a
++	// frame, a gib model of 13 bones joined whole for each piece though its
++	// body shows one gib): for a temporary entity (index 0: debris, gibs,
++	// shells; no attachments read back, no hit boxes) only the bones its
++	// chosen body's vertices and normals use, and their parents, are joined
++	// onto its transform. The drawn bones get the same bits; the others are
++	// not read for it. Vendor: every bone, every model. The bones a (model,
++	// body) needs are found once from the model's own tables and kept.
++	uint32_t rp_need = 0xFFFFFFFFu;
++
++	static int rp_nobn = -1; // R338: -rpnobn turns kit 110 off
++	if( rp_nobn < 0 )
++		rp_nobn = gEngfuncs.CheckParm( "-rpnobn", NULL ) != 0 || gEngfuncs.CheckParm( "-rpr338", NULL ) != 0;
++	if( !rp_nobn && m_pCurrentEntity->index == 0 && m_pStudioHeader->numbones <= 32 )
++	{
++		enum { RP_BN_SLOTS = 32 };
++		struct rp_bn_t { const model_t *mdl; char name[64]; int body; uint32_t need; }; // R352: the name, as kit 81's
++		static rp_bn_t rp_bn[RP_BN_SLOTS];
++		rp_bn_t *bn = &rp_bn[( (uintptr_t)m_pRenderModel >> 4 ^ (uintptr_t)m_pCurrentEntity->curstate.body * 7u ) % RP_BN_SLOTS];
++
++		if( bn->mdl != m_pRenderModel || bn->body != m_pCurrentEntity->curstate.body
++			|| strncmp( bn->name, m_pRenderModel->name, sizeof( bn->name ))) // R352: the same model, not only the same slot
++		{
++			uint32_t need = 0;
++			mstudiobodyparts_t *bp = (mstudiobodyparts_t *)( (byte *)m_pStudioHeader + m_pStudioHeader->bodypartindex );
+ 
++			for( int b = 0; b < m_pStudioHeader->numbodyparts; b++, bp++ )
++			{
++				if( bp->nummodels <= 0 || bp->base <= 0 )
++				{
++					need = 0xFFFFFFFFu;
++					break;
++				}
++				int idx = ( m_pCurrentEntity->curstate.body / bp->base ) % bp->nummodels;
++				mstudiomodel_t *sm = (mstudiomodel_t *)( (byte *)m_pStudioHeader + bp->modelindex ) + idx;
++				const byte *vb = (const byte *)m_pStudioHeader + sm->vertinfoindex;
++				const byte *nb = (const byte *)m_pStudioHeader + sm->norminfoindex;
++
++				for( int k = 0; k < sm->numverts; k++ )
++					need |= vb[k] < 32 ? 1u << vb[k] : 0xFFFFFFFFu;
++				for( int k = 0; k < sm->numnorms; k++ )
++					need |= nb[k] < 32 ? 1u << nb[k] : 0xFFFFFFFFu;
++			}
++			// and every parent of a bone needed (a parent's number is lower)
++			for( int k = m_pStudioHeader->numbones - 1; k >= 0; k-- )
++				if( k < 32 && ( need >> k & 1 ) && pbones[k].parent >= 0 && pbones[k].parent < 32 )
++					need |= 1u << pbones[k].parent;
++			bn->mdl = m_pRenderModel;
++			strncpy( bn->name, m_pRenderModel->name, sizeof( bn->name )); // R352
++			bn->body = m_pCurrentEntity->curstate.body;
++			bn->need = need;
++		}
++		rp_need = bn->need;
++	}
++#endif
+ 
+ 	for( i = 0; i < m_pStudioHeader->numbones; i++ )
+ 	{
++#if XASH_RETROPANE
++		if( rp_hit )
++			memcpy( bonematrix, rp_bm[i], sizeof( bonematrix ));
++		else
++		{
++#endif
+ 		QuaternionMatrix( q[i], bonematrix );
+ 
+ 		bonematrix[0][3] = pos[i][0];
+ 		bonematrix[1][3] = pos[i][1];
+ 		bonematrix[2][3] = pos[i][2];
++#if XASH_RETROPANE
++			if( rp_bm )
++				memcpy( rp_bm[i], bonematrix, sizeof( bonematrix ));
++		}
++#endif
++#if XASH_RETROPANE
++		// R338: a 32-bit mask says only bones 0-31 (kit 110 is used only
++		// for models of 32 bones or fewer); a shift by 32 or more is no bit
++		// (ARM: 0), which left bone 32 on of every larger model unjoined:
++		// the snark, grenade and satchel hands (75 bones) drawn stretched
++		if( i < 32 && !( rp_need >> i & 1 ))
++		{
++			rp_same[i] = 0; // kit 110: a bone its body does not use
++			continue;
++		}
++#endif
+ 
+ 		if( pbones[i].parent == -1 )
+ 		{
+-			if( IEngineStudio.IsHardware() )
++			if( rp_hw )
+ 			{
+ 				ConcatTransforms( (*m_protationmatrix), bonematrix, (*m_pbonetransform)[i] );
+ 
+@@ -947,13 +1211,46 @@ void CStudioModelRenderer::StudioSetupBones( void )
+ 
+ 			// Apply client-side effects to the transformation matrix
+ 			StudioFxTransform( m_pCurrentEntity, (*m_pbonetransform)[i] );
++			rp_same[i] = !rp_no53 && rp_hw && !memcmp( (*m_pbonetransform)[i], (*m_plighttransform)[i], sizeof( float[3][4] ));
+ 		} 
+ 		else 
+ 		{
+-			ConcatTransforms( (*m_pbonetransform)[pbones[i].parent], bonematrix, (*m_pbonetransform)[i] );
+-			ConcatTransforms( (*m_plighttransform)[pbones[i].parent], bonematrix, (*m_plighttransform)[i] );
++			int parent = pbones[i].parent;
++
++			ConcatTransforms( (*m_pbonetransform)[parent], bonematrix, (*m_pbonetransform)[i] );
++			rp_same[i] = ( !rp_no53 && parent >= 0 && parent < i ) ? rp_same[parent] : 0;
++			if( rp_same[i] )
++				memcpy( (*m_plighttransform)[i], (*m_pbonetransform)[i], sizeof( float[3][4] ));
++			else
++				ConcatTransforms( (*m_plighttransform)[parent], bonematrix, (*m_plighttransform)[i] );
++		}
++	}
++#if XASH_RETROPANE
++	// R338's bisection: -rpbonedump, the view model's bones once a second
++	// (each bone's parent, its animated place and quaternion, and where
++	// it ends relative to the model's origin): a stretched part's bone
++	// and the step that sent it away read off the log
++	{
++		static int   rp_dump = -1;
++		static float rp_next;
++
++		if( rp_dump < 0 )
++			rp_dump = gEngfuncs.CheckParm( "-rpbonedump", NULL ) != 0;
++		if( rp_dump && m_pCurrentEntity == gEngfuncs.GetViewModel() && m_clTime >= rp_next )
++		{
++			rp_next = m_clTime + 1.0f;
++			gEngfuncs.Con_Printf( "rp-bones: %s seq %d frame %.2f, %d bones, hit %d\n", m_pRenderModel->name,
++				m_pCurrentEntity->curstate.sequence, (double)f, m_pStudioHeader->numbones, (int)rp_hit );
++			for( i = 0; i < m_pStudioHeader->numbones; i++ )
++				gEngfuncs.Con_Printf( "rp-bones: %2d %-12s parent %2d pos %8.2f %8.2f %8.2f q %6.3f %6.3f %6.3f %6.3f at %8.2f %8.2f %8.2f\n",
++					i, pbones[i].name, pbones[i].parent, (double)pos[i][0], (double)pos[i][1], (double)pos[i][2],
++					(double)q[i][0], (double)q[i][1], (double)q[i][2], (double)q[i][3],
++					(double)( (*m_pbonetransform)[i][0][3] - m_pCurrentEntity->origin[0] ),
++					(double)( (*m_pbonetransform)[i][1][3] - m_pCurrentEntity->origin[1] ),
++					(double)( (*m_pbonetransform)[i][2][3] - m_pCurrentEntity->origin[2] ));
+ 		}
+ 	}
++#endif
+ }
+ 
+ /*
+diff --git a/cl_dll/studio_util.cpp b/cl_dll/studio_util.cpp
+index 441aca8..cafd671 100644
+--- a/cl_dll/studio_util.cpp
++++ b/cl_dll/studio_util.cpp
+@@ -36,8 +36,335 @@ ConcatTransforms
+ 
+ ================
+ */
++#if XASH_RETROPANE
++#include <stdint.h>
++// RetroPane OS (the Dell Axim X51v, no FPU): ConcatTransforms in integers.
++// Run 39's samples: the client's skeleton was 4.9% of the play in software
++// floats, ConcatTransforms half of it (36 multiplies and 27 adds a bone,
++// ~3,500 cycles). Iterate, don't imitate: the SDK's own way is floats (NEON
++// where there is one); ours takes each float's bits straight to fixed point
++// (rotation 4.28, offset 16.16), works the product in 32 x 32 -> 64
++// multiplies and makes the floats back from their bits, no helper call,
++// and keeps the float path for any value outside those ranges.
++static inline int rp_cf_fix( float f, int q, int32_t *out )
++{
++	uint32_t u, m;
++	int      sh;
++	int32_t  v;
++
++	__builtin_memcpy( &u, &f, sizeof( u ));
++	__asm__( "" : "+r"( u )); // the bit tests stay integer tests
++	if(( u & 0x7FFFFFFFu ) == 0 )
++	{
++		*out = 0;
++		return 1;
++	}
++	sh = (int)( u >> 23 & 0xFF ) - 127 - 23 + q;
++	if( sh < -24 )
++	{
++		*out = 0;
++		return 1;
++	}
++	if( sh > 7 ) // |f| at least 2^(31 - q): outside the range
++		return 0;
++	m = ( u & 0x007FFFFFu ) | 0x00800000u;
++	v = (int32_t)( sh >= 0 ? m << sh : m >> -sh );
++	*out = u >> 31 ? -v : v;
++	return 1;
++}
++
++static inline float rp_cf_float( int32_t v, int q )
++{
++	uint32_t a, s = 0, bits;
++	int      e;
++	float    f;
++
++	if( v == 0 )
++		return 0.0f;
++	if( v < 0 )
++	{
++		s = 0x80000000u;
++		a = 0u - (uint32_t)v;
++	}
++	else
++		a = (uint32_t)v;
++	e = 31 - __builtin_clz( a );
++	a = e > 23 ? a >> ( e - 23 ) : a << ( 23 - e );
++	bits = s | (uint32_t)( e - q + 127 ) << 23 | ( a & 0x007FFFFFu );
++	__builtin_memcpy( &f, &bits, sizeof( f ));
++	return f;
++}
++
++// R338's bisection (the throwables drawn stretched in hand): -rpnocf the
++// SDK's ConcatTransforms, -rpnoq the SDK's quaternions (all three)
++static int rp_r338_off( int *flag, const char *word )
++{
++	if( *flag < 0 )
++		*flag = gEngfuncs.CheckParm( (char *)word, NULL ) != 0;
++	return *flag;
++}
++static int rp_nocf = -1, rp_noq = -1;
++
++// 1 when done in integers, 0 when a value is out of range (the caller's
++// floats then).
++static inline int rp_concat_fixed( float in1[3][4], float in2[3][4], float out[3][4] )
++{
++	int32_t a[3][4], b[3][4];
++
++	for( int i = 0; i < 3; i++ )
++		for( int j = 0; j < 4; j++ )
++			if( !rp_cf_fix( in1[i][j], j == 3 ? 16 : 28, &a[i][j] ) || !rp_cf_fix( in2[i][j], j == 3 ? 16 : 28, &b[i][j] ))
++				return 0;
++	for( int i = 0; i < 3; i++ )
++	{
++		for( int j = 0; j < 4; j++ )
++		{
++			int64_t sum = (int64_t)a[i][0] * b[0][j] + (int64_t)a[i][1] * b[1][j] + (int64_t)a[i][2] * b[2][j];
++			int64_t r = sum >> 28;
++
++			if( j == 3 )
++				r += a[i][3];
++			if( r > 0x7FFFFFFF || r < -0x7FFFFFFF )
++				return 0;
++			out[i][j] = rp_cf_float( (int32_t)r, j == 3 ? 16 : 28 );
++		}
++	}
++	return 1;
++}
++#endif // XASH_RETROPANE
++
++#if XASH_RETROPANE
++// RetroPane OS (the Dell Axim X51v, no FPU; ADR-0039's FPS work, kit 51,
++// R306): the rest of the client's skeleton in integers. Run 50's samples:
++// the client's software floats 3.4% of the play (rp_fadd 1.7%, rp_fmul
++// 1.7%), all but a little from QuaternionMatrix, QuaternionSlerp and
++// AngleQuaternion, and AngleQuaternion's six sin/cos in doubles on top.
++// Iterate, don't imitate: the SDK's way is floats with libm (NEON's
++// sin_ps/acos_ps where there is NEON); a fixed-point skeleton is how the
++// float-less consoles of HL's day did it (a 4096-entry sine table, no
++// slerp). Ours: the floats' bits straight to 2.30 (rp_cf_fix, no helper
++// call), the half angles' sines from a quarter-wave table of 1,025 2.30
++// entries read linearly (within 3e-7 of sin, and relatively exact near
++// 0, where adjacent frames' slerps live), the slerp's angle by CORDIC
++// (28 shift-and-add steps, no acos) from the cosine and the length of q's
++// part across p (exact to the last bit for small angles, where
++// sqrt(1 - c^2) loses half its bits), one 64-bit divide for both weights;
++// the floats made back from their bits. The same quaternions to within
++// 1e-6 (checked against doubles over 20,000 random cases: 1e-4 units on a
++// 100-unit bone, far under a pixel); any value out of range takes the
++// SDK's float path.
++static int32_t  rp_qsin[1025]; // sin(i pi / 2048), 2.30
++static uint32_t rp_qatan[28];  // atan(2^-i) in turns x 2^32
++static int      rp_q_ready;
++
++static void rp_q_init( void )
++{
++	for( int i = 0; i <= 1024; i++ )
++		rp_qsin[i] = (int32_t)( sin( i * ( M_PI / 2048.0 )) * 1073741824.0 + 0.5 );
++	for( int i = 0; i < 28; i++ )
++		rp_qatan[i] = (uint32_t)( atan( ldexp( 1.0, -i )) / ( 2.0 * M_PI ) * 4294967296.0 + 0.5 );
++	rp_q_ready = 1;
++}
++
++// sin of a phase (a turn is 2^32), 2.30
++static inline int32_t rp_qsin_at( uint32_t ph )
++{
++	uint32_t x = ph & 0x3FFFFFFFu;
++	int32_t  v;
++	uint32_t i, f;
++
++	if( ph & 0x40000000u )
++		x = 0x40000000u - x; // the quarter mirrored
++	i = x >> 20;
++	f = x & 0xFFFFFu; // all 20 bits: a phase's last bits are the small angles' (adjacent frames)
++	v = i >= 1024 ? rp_qsin[1024] : rp_qsin[i] + (int32_t)(( (int64_t)( rp_qsin[i + 1] - rp_qsin[i] ) * f ) >> 20 );
++	return ( ph & 0x80000000u ) ? -v : v;
++}
++
++static inline int32_t rp_qmul( int32_t a, int32_t b )
++{
++	return (int32_t)(( (int64_t)a * b ) >> 30 );
++}
++
++// a half angle's phase from radians (|a| below 128): a x 2^32 / 4 pi
++static inline int rp_q_half( float a, uint32_t *ph )
++{
++	int32_t v;
++
++	if( !rp_cf_fix( a, 24, &v ))
++		return 0;
++	*ph = (uint32_t)(( (int64_t)v * 341782638 ) >> 24 ); // 2^32 / 4 pi
++	return 1;
++}
++
++static int rp_angle_quaternion( const float *angles, vec4_t q )
++{
++	uint32_t py, pp, pr;
++	int32_t  sy, cy, sp, cp, sr, cr, srcp, crsp, crcp, srsp;
++
++	if( !rp_q_ready )
++		rp_q_init();
++	if( !rp_q_half( angles[2], &py ) || !rp_q_half( angles[1], &pp ) || !rp_q_half( angles[0], &pr ))
++		return 0;
++	sy = rp_qsin_at( py );
++	cy = rp_qsin_at( py + 0x40000000u );
++	sp = rp_qsin_at( pp );
++	cp = rp_qsin_at( pp + 0x40000000u );
++	sr = rp_qsin_at( pr );
++	cr = rp_qsin_at( pr + 0x40000000u );
++	srcp = rp_qmul( sr, cp );
++	crsp = rp_qmul( cr, sp );
++	crcp = rp_qmul( cr, cp );
++	srsp = rp_qmul( sr, sp );
++	q[0] = rp_cf_float( rp_qmul( srcp, cy ) - rp_qmul( crsp, sy ), 30 ); // X
++	q[1] = rp_cf_float( rp_qmul( crsp, cy ) + rp_qmul( srcp, sy ), 30 ); // Y
++	q[2] = rp_cf_float( rp_qmul( crcp, sy ) - rp_qmul( srsp, cy ), 30 ); // Z
++	q[3] = rp_cf_float( rp_qmul( crcp, cy ) + rp_qmul( srsp, sy ), 30 ); // W
++	return 1;
++}
++
++static int rp_quaternion_matrix( const vec4_t q, float ( *m )[4] )
++{
++	int32_t x, y, z, w;
++
++	if( !rp_cf_fix( q[0], 30, &x ) || !rp_cf_fix( q[1], 30, &y ) || !rp_cf_fix( q[2], 30, &z ) || !rp_cf_fix( q[3], 30, &w ))
++		return 0;
++	{
++		// the doubled products: 2ab as (ab) << 1, 2.30 (each within +-2)
++		int32_t xx = rp_qmul( x, x ), yy = rp_qmul( y, y ), zz = rp_qmul( z, z );
++		int32_t xy = rp_qmul( x, y ), xz = rp_qmul( x, z ), yz = rp_qmul( y, z );
++		int32_t wx = rp_qmul( w, x ), wy = rp_qmul( w, y ), wz = rp_qmul( w, z );
++		const int32_t one = 0x40000000;
++
++		if( xx + yy + zz > one + ( one >> 2 ))
++			return 0; // far from a unit quaternion: the doubled sums leave 2.30
++		m[0][0] = rp_cf_float( one - 2 * ( yy + zz ), 30 );
++		m[1][0] = rp_cf_float( 2 * ( xy + wz ), 30 );
++		m[2][0] = rp_cf_float( 2 * ( xz - wy ), 30 );
++		m[0][1] = rp_cf_float( 2 * ( xy - wz ), 30 );
++		m[1][1] = rp_cf_float( one - 2 * ( xx + zz ), 30 );
++		m[2][1] = rp_cf_float( 2 * ( yz + wx ), 30 );
++		m[0][2] = rp_cf_float( 2 * ( xz + wy ), 30 );
++		m[1][2] = rp_cf_float( 2 * ( yz - wx ), 30 );
++		m[2][2] = rp_cf_float( one - 2 * ( xx + yy ), 30 );
++	}
++	return 1;
++}
++
++// sqrt of a 64-bit value, rounded down (bit by bit: 32 steps)
++static inline uint32_t rp_isqrt64( uint64_t v )
++{
++	uint64_t r = 0, bit = (uint64_t)1 << 62;
++
++	while( bit > v )
++		bit >>= 2;
++	while( bit )
++	{
++		if( v >= r + bit )
++		{
++			v -= r + bit;
++			r = ( r >> 1 ) + bit;
++		}
++		else
++			r >>= 1;
++		bit >>= 2;
++	}
++	return (uint32_t)r;
++}
++
++static int rp_quaternion_slerp( vec4_t p, vec4_t q, float t, vec4_t qt )
++{
++	int32_t a[4], b[4], tf, sclp, sclq;
++	int64_t dot = 0;
++
++	if( !rp_q_ready )
++		rp_q_init();
++	for( int i = 0; i < 4; i++ )
++		if( !rp_cf_fix( p[i], 30, &a[i] ) || !rp_cf_fix( q[i], 30, &b[i] ))
++			return 0;
++	if( !rp_cf_fix( t, 30, &tf ) || tf < 0 || tf > 0x40000000 )
++		return 0;
++	for( int i = 0; i < 4; i++ )
++		dot += (int64_t)a[i] * b[i];
++	// the SDK's test (|p - q|^2 > |p + q|^2) is the dot's sign: q turned,
++	// as the SDK turns it (in the caller's array too)
++	if( dot < 0 )
++	{
++		for( int i = 0; i < 4; i++ )
++		{
++			b[i] = -b[i];
++			q[i] = -q[i];
++		}
++		dot = -dot;
++	}
++	{
++		int32_t c = (int32_t)( dot >> 30 );
++
++		if( 0x40000000 - c > 1074 ) // the SDK's 1 - cos > 0.000001
++		{
++			// sin w: q's part across p, |q - c p|
++			uint64_t ss = 0;
++			uint32_t s, ph = 0;
++			int64_t  x, y, inv;
++			int32_t  sw, st, s1;
++
++			for( int i = 0; i < 4; i++ )
++			{
++				int32_t r = b[i] - rp_qmul( c, a[i] );
++
++				ss += (uint64_t)( (int64_t)r * r );
++			}
++			s = rp_isqrt64( ss );
++			// w = atan2(s, c) by CORDIC (first quadrant), a turn as 2^32
++			x = c;
++			y = s;
++			for( int i = 0; i < 28; i++ )
++			{
++				int64_t nx;
++
++				if( y > 0 )
++				{
++					nx = x + ( y >> i );
++					y -= x >> i;
++					ph += rp_qatan[i];
++				}
++				else
++				{
++					nx = x - ( y >> i );
++					y += x >> i;
++					ph -= rp_qatan[i];
++				}
++				x = nx;
++			}
++			// the weights sin((1 - t) w) / sin w and sin(t w) / sin w,
++			// from the table for the angle found (one divide for both)
++			sw = rp_qsin_at( ph );
++			if( sw < 1024 )
++				return 0;
++			st = rp_qsin_at( (uint32_t)(( (uint64_t)ph * (uint32_t)tf ) >> 30 ));
++			s1 = rp_qsin_at( (uint32_t)(( (uint64_t)ph * (uint32_t)( 0x40000000 - tf )) >> 30 ));
++			inv = ( (int64_t)1 << 60 ) / sw; // 2.30 / sw as 2.30
++			sclq = (int32_t)(( (int64_t)st * inv ) >> 30 );
++			sclp = (int32_t)(( (int64_t)s1 * inv ) >> 30 );
++		}
++		else
++		{
++			sclp = 0x40000000 - tf;
++			sclq = tf;
++		}
++	}
++	for( int i = 0; i < 4; i++ )
++		qt[i] = rp_cf_float( rp_qmul( a[i], sclp ) + rp_qmul( b[i], sclq ), 30 );
++	return 1;
++}
++#endif // XASH_RETROPANE
++
+ void ConcatTransforms( float in1[3][4], float in2[3][4], float out[3][4] )
+ {
++#if XASH_RETROPANE
++	if( !rp_r338_off( &rp_nocf, "-rpnocf" ) && rp_concat_fixed( in1, in2, out ))
++		return;
++#endif
+ #if XASH_SIMD_NEON
+ 	float32x4_t in2_row0 = vld1q_f32( in2[0] );
+ 	float32x4_t in2_row1 = vld1q_f32( in2[1] );
+@@ -107,6 +434,10 @@ AngleQuaternion
+ */
+ void AngleQuaternion( float *angles, vec4_t quaternion )
+ {
++#if XASH_RETROPANE
++	if( !rp_r338_off( &rp_noq, "-rpnoq" ) && rp_angle_quaternion( angles, quaternion ))
++		return;
++#endif
+ 	float angle;
+ 	float sr, sp, sy, cr, cp, cy;
+ 
+@@ -197,6 +528,10 @@ void QuaternionSlerp( vec4_t p, vec4_t q, float t, vec4_t qt )
+ 	sclp = NEON_MLS( ct, cosom, sclq );   // ct - cosom*sclq
+ 	vst1q_f32( qt, NEON_MLA( vmulq_f32( p_reg, sclp ), q_reg, sclq ));
+ #else // XASH_SIMD_NEON
++#if XASH_RETROPANE
++	if( !rp_r338_off( &rp_noq, "-rpnoq" ) && rp_quaternion_slerp( p, q, t, qt ))
++		return;
++#endif
+ 	int i;
+ 	float omega, cosom, sinom, sclp, sclq;
+ 
+@@ -223,10 +558,25 @@ void QuaternionSlerp( vec4_t p, vec4_t q, float t, vec4_t qt )
+ 	{
+ 		if( ( 1.0f - cosom ) > 0.000001f )
+ 		{
++#if XASH_RETROPANE
++			// RetroPane OS (no FPU; ADR-0039's FPS work, run 47: the client's
++			// bones 3.4% of the play, this slerp a quarter of its float adds and
++			// the double acos's helpers): the SDK's scalar way is one acos, three
++			// sin and two divides, all in doubles (software, ~2x a float's cost).
++			// Ours in floats (the inputs are floats) by the identity the SDK's own
++			// NEON path uses: sin((1 - t)w) = sin w cos tw - cos w sin tw, so
++			// sclp = cos tw - cos w sclq; sin w = sqrt((1 - c)(1 + c)): one acosf,
++			// one sinf, one cosf, one sqrtf, one divide. The same slerp.
++			omega = acosf( cosom );
++			sinom = sqrtf(( 1.0f - cosom ) * ( 1.0f + cosom ));
++			sclq = sinf( t * omega ) / sinom;
++			sclp = cosf( t * omega ) - cosom * sclq;
++#else
+ 			omega = acos( cosom );
+ 			sinom = sin( omega );
+ 			sclp = sin( ( 1.0f - t ) * omega ) / sinom;
+ 			sclq = sin( t * omega ) / sinom;
++#endif
+ 		}
+ 		else
+ 		{
+@@ -311,6 +661,10 @@ QuaternionMatrix
+ */
+ void QuaternionMatrix( vec4_t quaternion, float (*matrix)[4] )
+ {
++#if XASH_RETROPANE
++	if( !rp_r338_off( &rp_noq, "-rpnoq" ) && rp_quaternion_matrix( quaternion, matrix ))
++		return;
++#endif
+ 	matrix[0][0] = 1.0f - 2.0f * quaternion[1] * quaternion[1] - 2.0f * quaternion[2] * quaternion[2];
+ 	matrix[1][0] = 2.0f * quaternion[0] * quaternion[1] + 2.0f * quaternion[3] * quaternion[2];
+ 	matrix[2][0] = 2.0f * quaternion[0] * quaternion[2] - 2.0f * quaternion[3] * quaternion[1];
+diff --git a/common/byteswap.h b/common/byteswap.h
+index 1ca2950..735cc31 100644
+--- a/common/byteswap.h
++++ b/common/byteswap.h
+@@ -84,6 +84,20 @@ inline T Unaligned( T& x )
+ 	return y;
+ }
+ 
++#if defined( __retropane__ ) && defined( __arm__ )
++// RetroPane (kit 67, run 64: the bones' two-byte memcpy calls): a short by
++// two byte loads in assembly, never a halfword load at an odd address
++// (R280) and never a call (memcpy is one in this freestanding build)
++template <>
++inline short Unaligned<short>( short& x )
++{
++	unsigned int lo, hi;
++
++	__asm__( "ldrb %0, [%2]\n\tldrb %1, [%2, #1]" : "=&r"( lo ), "=&r"( hi ) : "r"( &x ), "m"( *(const char (*)[2])&x ));
++	return (short)( lo | hi << 8 );
++}
++#endif
++
+ #ifdef XASH_BIG_ENDIAN
+ 	#define LittleToHost( x )   Byteswap( x )
+ 	#define LittleToHostSW( x ) ( x = Byteswap( x ) )
+diff --git a/common/cl_entity.h b/common/cl_entity.h
+index d5323aa..a66849e 100644
+--- a/common/cl_entity.h
++++ b/common/cl_entity.h
+@@ -57,7 +57,12 @@ typedef struct
+ 
+ typedef struct cl_entity_s cl_entity_t;
+ 
+-#define HISTORY_MAX		64		// Must be power of 2
++// RetroPane (R298, run 40: the next map's load short of 1.3 MB): 16, not
++// 64: every entity carries this ring (1.6 MB of the 64 MB device's heap
++// at 900 entities) for multiplayer smoothing; cl_interp's 0.1 s needs 3
++// entries at 25 a second, 16 keeps 0.6 s. The engine and the game's
++// client share this struct: both copies change together.
++#define HISTORY_MAX		16		// Must be power of 2
+ #define HISTORY_MASK	( HISTORY_MAX - 1 )
+ 
+ #include "entity_state.h"
+diff --git a/dlls/basemonster.h b/dlls/basemonster.h
+index 6d59164..1eb5bef 100644
+--- a/dlls/basemonster.h
++++ b/dlls/basemonster.h
+@@ -43,6 +43,23 @@ public:
+ 	float m_flFieldOfView;// width of monster's field of view ( dot product )
+ 	float m_flWaitFinished;// if we're told to wait, this is the time that the wait will be over.
+ 	float m_flMoveWaitFinished;
++#if XASH_RETROPANE
++	int m_rpCoverDone; // RetroPane: FindCover's place in its search, kept between thinks (monsters.cpp)
++	int m_rpTriAt; // FTriangulate's next attempt for the goal below, when it stopped for the think's budget
++	Vector m_rpTriGoal;
++	int m_rpTriPauses; // how often that search has stopped for the budget (three at most, then it runs out)
++	int m_rpSimplifyOwed; // RouteSimplify put off to the next think
++	// R432: a route search that stopped for the frame's time (monsters.cpp)
++	Vector m_rpGoal; // the goal of a search to an entity that stopped: the same goal when it goes on
++	float m_rpGoalTime;
++	int m_rpGoalOn;
++	struct { Vector a, b; edict_t *t; int r; float d; float time; } m_rpClm[6]; // the stopped search's finished trial walks
++	int m_rpClmN;
++	Vector m_rpWalkA, m_rpWalkB, m_rpWalkAt; // the trial walk it stopped in, and where
++	float m_rpWalkStep, m_rpWalkTime;
++	int m_rpWalkOn, m_rpWalkFlags;
++	edict_t *m_rpWalkGround;
++#endif
+ 
+ 	Activity m_Activity;// what the monster is doing (animation)
+ 	Activity m_IdealActivity;// monster should switch to this activity
+diff --git a/dlls/client.cpp b/dlls/client.cpp
+index da2e9e1..7403e3c 100644
+--- a/dlls/client.cpp
++++ b/dlls/client.cpp
+@@ -804,8 +804,32 @@ void ParmsChangeLevel( void )
+ //
+ // GLOBALS ASSUMED SET:  g_ulFrameCount
+ //
++#if XASH_RETROPANE
++extern "C" unsigned long long rp_clock_us( void );
++extern unsigned long long rp_frame_t0;
++extern unsigned rp_search_n[4];
++extern unsigned rp_search_by[3];
++#endif
++
+ void StartFrame( void )
+ {
++#if XASH_RETROPANE
++	rp_frame_t0 = rp_clock_us(); // R432: the frame's time for route searches starts (schedule.cpp)
++	{
++		static unsigned frames;
++
++		if( ++frames % 500 == 0 && ( rp_search_n[0] | rp_search_n[1] ) )
++		{
++			char line[320];
++
++			snprintf( line, sizeof( line ), "rp-search: R432 since the last report: %u route searches stopped inside a trial walk, %u between walks; %u walks gone on with, %u answered from the search's kept ones; the stops inside: %u straight, %u detour, %u smoothing\n",
++				rp_search_n[0], rp_search_n[1], rp_search_n[2], rp_search_n[3], rp_search_by[0], rp_search_by[1], rp_search_by[2] );
++			rp_search_by[0] = rp_search_by[1] = rp_search_by[2] = 0;
++			g_engfuncs.pfnServerPrint( line );
++			rp_search_n[0] = rp_search_n[1] = rp_search_n[2] = rp_search_n[3] = 0;
++		}
++	}
++#endif
+ 	//ALERT( at_console, "SV_Physics( %g, frametime %g )\n", gpGlobals->time, gpGlobals->frametime );
+ 
+ 	if( g_pGameRules )
+@@ -1202,14 +1226,14 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+ 	// Round animtime to nearest millisecond
+ 	state->animtime = (int)( 1000.0f * ent->v.animtime ) / 1000.0f;
+ 
+-	memcpy( state->origin, ent->v.origin, 3 * sizeof(float) );
+-	memcpy( state->angles, ent->v.angles, 3 * sizeof(float) );
+-	memcpy( state->mins, ent->v.mins, 3 * sizeof(float) );
+-	memcpy( state->maxs, ent->v.maxs, 3 * sizeof(float) );
++	__builtin_memcpy( state->origin, ent->v.origin, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
++	__builtin_memcpy( state->angles, ent->v.angles, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
++	__builtin_memcpy( state->mins, ent->v.mins, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
++	__builtin_memcpy( state->maxs, ent->v.maxs, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
+ 
+-	memcpy( state->startpos, ent->v.startpos, 3 * sizeof(float) );
+-	memcpy( state->endpos, ent->v.endpos, 3 * sizeof(float) );
+-	memcpy( state->velocity, ent->v.velocity, 3 * sizeof(float) );
++	__builtin_memcpy( state->startpos, ent->v.startpos, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
++	__builtin_memcpy( state->endpos, ent->v.endpos, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
++	__builtin_memcpy( state->velocity, ent->v.velocity, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
+ 
+ 	state->impacttime = ent->v.impacttime;
+ 	state->starttime = ent->v.starttime;
+@@ -1292,7 +1316,7 @@ int AddToFullPack( struct entity_state_s *state, int e, edict_t *ent, edict_t *h
+ 	// Special stuff for players only
+ 	if( player )
+ 	{
+-		memcpy( state->basevelocity, ent->v.basevelocity, 3 * sizeof(float) );
++		__builtin_memcpy( state->basevelocity, ent->v.basevelocity, 3 * sizeof(float) ); // RetroPane kit 67: aligned floats, no call
+ 
+ 		state->weaponmodel	= MODEL_INDEX( STRING( ent->v.weaponmodel ) );
+ 		state->gaitsequence	= ent->v.gaitsequence;
+diff --git a/dlls/enginecallback.h b/dlls/enginecallback.h
+index d9d709d..2276fcf 100644
+--- a/dlls/enginecallback.h
++++ b/dlls/enginecallback.h
+@@ -48,7 +48,13 @@ extern enginefuncs_t g_engfuncs;
+ #define MAKE_STATIC		(*g_engfuncs.pfnMakeStatic)
+ #define ENT_IS_ON_FLOOR	(*g_engfuncs.pfnEntIsOnFloor)
+ #define DROP_TO_FLOOR	(*g_engfuncs.pfnDropToFloor)
++#if XASH_RETROPANE
++// RetroPane: the trial walks counted (schedule.cpp: a think's work is its walks, not its time)
++extern unsigned rp_walks;
++#define WALK_MOVE( e, yaw, dist, mode )	( rp_walks++, (*g_engfuncs.pfnWalkMove)( e, yaw, dist, mode ))
++#else
+ #define WALK_MOVE		(*g_engfuncs.pfnWalkMove)
++#endif
+ #define SET_ORIGIN		(*g_engfuncs.pfnSetOrigin)
+ #define EMIT_SOUND_DYN2 (*g_engfuncs.pfnEmitSound)
+ #define BUILD_SOUND_MSG (*g_engfuncs.pfnBuildSoundMsg)
+diff --git a/dlls/monsters.cpp b/dlls/monsters.cpp
+index dbd0ba1..eaf2113 100644
+--- a/dlls/monsters.cpp
++++ b/dlls/monsters.cpp
+@@ -515,6 +515,15 @@ CSound *CBaseMonster::PBestScent( void )
+ 	return NULL;
+ }
+ 
++#if XASH_RETROPANE
++void RP_ThinkBegin( void );
++void RP_ThinkPause( void );
++void RP_ThinkResume( void );
++int RP_ThinkEnd( void );
++extern unsigned rp_think_w0;
++extern unsigned rp_walks;
++#endif
++
+ //=========================================================
+ // Monster Think - calls out to core AI functions and handles this
+ // monster's specific animation events
+@@ -523,7 +532,29 @@ void CBaseMonster::MonsterThink( void )
+ {
+ 	pev->nextthink = gpGlobals->time + 0.1f;// keep monster thinking.
+ 
++#if XASH_RETROPANE
++	// R434 (schedule.cpp): the search's budget is the think's, over RunAI
++	// and Move, not MaintainSchedule's alone
++	struct rp_think_on
++	{
++		CBaseMonster *m;
++		rp_think_on( CBaseMonster *who ) : m( who ) { RP_ThinkBegin(); }
++		~rp_think_on()
++		{
++			if( !RP_ThinkEnd() )
++			{
++				// no search of this think stopped: nothing kept is gone on with
++				m->m_rpClmN = 0;
++				m->m_rpWalkOn = 0;
++				m->m_rpGoalOn = 0;
++			}
++		}
++	} rp_think( this );
++#endif
+ 	RunAI();
++#if XASH_RETROPANE
++	RP_ThinkPause();
++#endif
+ 
+ 	float flInterval = StudioFrameAdvance( ); // animate
+ 
+@@ -557,6 +588,9 @@ void CBaseMonster::MonsterThink( void )
+ 
+ 	if( !MovementIsComplete() )
+ 	{
++#if XASH_RETROPANE
++		RP_ThinkResume();
++#endif
+ 		Move( flInterval );
+ 	}
+ #if _DEBUG	
+@@ -814,8 +848,40 @@ int ShouldSimplify( int routeType )
+ // unnecessary nodes & cutting corners.
+ //
+ //=========================================================
++#if XASH_RETROPANE
++unsigned rp_w_tri, rp_w_simp; // trial walks spent in detours and in route smoothing (schedule.cpp's log)
++extern int rp_cover_budget, rp_cover_more, rp_tri_paused; // the cover search's budget (FindCover, below)
++extern unsigned rp_cover_w0;
++extern int rp_search_paused;
++extern unsigned rp_search_n[4];
++unsigned rp_search_by[3]; // stops inside a walk: of a route's first straight walk or other, of a detour search, of a route's smoothing
++static int rp_search_ctx;
++#define RP_SAY( ... ) do { char rp_l[360]; snprintf( rp_l, sizeof( rp_l ), __VA_ARGS__ ); g_engfuncs.pfnServerPrint( rp_l ); } while( 0 )
++struct rp_ctx { int was; rp_ctx( int c ) : was( rp_search_ctx ) { rp_search_ctx = c; } ~rp_ctx() { rp_search_ctx = was; } };
++int RP_SearchUp( void );
++int RP_SearchInside( void );
++struct rp_walk_count
++{
++	unsigned &sum, from;
++	rp_walk_count( unsigned &s ) : sum( s ), from( rp_walks ) {}
++	~rp_walk_count() { sum += rp_walks - from; }
++};
++#endif
++
+ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+ {
++#if XASH_RETROPANE
++	// the route is good as it is; making it shorter costs trial walks (run
++	// 318w: 174 of a chase's 636) and can wait for the next think when this
++	// one has spent its own (schedule.cpp's MaintainSchedule asks again)
++	if( RP_SearchUp() )
++	{
++		m_rpSimplifyOwed = 1;
++		return;
++	}
++	rp_walk_count rp_count( rp_w_simp );
++	rp_ctx rp_in( 2 );
++#endif
+ 	// BUGBUG: this doesn't work 100% yet
+ 	int		i, count, outCount;
+ 	Vector		vecStart;
+@@ -843,6 +909,19 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+ 	vecStart = pev->origin;
+ 	for( i = 0; i < count - 1; i++ )
+ 	{
++#if XASH_RETROPANE
++		if( i > 0 && RP_SearchUp() )
++		{
++			// R432: the frame's time is spent: the points done stay smoothed,
++			// the rest go in as they are (a good route), and the smoothing is
++			// asked again at the next think from where the monster is then
++			for( ; i < count - 1; i++ )
++				outRoute[outCount++] = m_Route[m_iRouteIndex + i];
++			m_rpSimplifyOwed = 1;
++			rp_search_n[1]++;
++			break;
++		}
++#endif
+ 		// Don't eliminate path_corners
+ 		if( !ShouldSimplify( m_Route[m_iRouteIndex + i].iType ) )
+ 		{
+@@ -887,6 +966,17 @@ void CBaseMonster::RouteSimplify( CBaseEntity *pTargetEnt )
+ 		vecStart = outRoute[outCount].vecLocation;
+ 		outCount++;
+ 	}
++#if XASH_RETROPANE
++	if( rp_tri_paused )
++	{
++		// (R432: a trial walk of the smoothing stopped for the frame's time:
++		// the route is good unsmoothed, and the smoothing goes on at the next
++		// think from the walk it stopped in)
++		rp_tri_paused = 0;
++		m_rpSimplifyOwed = 1;
++		return;
++	}
++#endif
+ 	ASSERT( i < count );
+ 	outRoute[outCount] = m_Route[m_iRouteIndex + i];
+ 	outCount++;
+@@ -1298,10 +1388,73 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 
+ 	vecStartPos = pev->origin;
+ 
++#if XASH_RETROPANE
++	// R432 (schedule.cpp): inside a think's route search a trial walk can stop
++	// for the frame's time and go on at the next think from the step it was on
++	// (not a walk of a route's smoothing: the monster is walking then, and a
++	// walk from where it was is never asked again; the smoothing stops
++	// between its points instead, RouteSimplify)
++	const int rp_on = RP_SearchInside() && rp_search_ctx < 2 && !( pev->flags & ( FL_FLY | FL_SWIM ) ); // (2: a route's smoothing, 3: Move's look ahead)
++	const int rp_flags0 = pev->flags & ( FL_ONGROUND | FL_PARTIALGROUND );
++	edict_t *const rp_ground0 = pev->groundentity;
++	edict_t *const rp_target = pTarget ? pTarget->edict() : NULL;
++	float rp_from = 0;
++	const Vector rp_a = vecStart; // (a copy: the caller's start is often the monster's own origin, which the walk moves)
++
++	if( rp_on )
++	{
++		if( rp_tri_paused )
++			return LOCALMOVE_INVALID; // (the search has stopped: no walk after the one it stopped in)
++		for( int j = 0; j < m_rpClmN; j++ )
++		{
++			if( m_rpClm[j].a == rp_a && m_rpClm[j].b == vecEnd && m_rpClm[j].t == rp_target
++				&& gpGlobals->time - m_rpClm[j].time < 1.0f && gpGlobals->time >= m_rpClm[j].time )
++			{
++				// a walk of this same search, finished at an earlier think
++				if( pflDist != NULL && m_rpClm[j].d >= 0 )
++					*pflDist = m_rpClm[j].d;
++				rp_search_n[3]++;
++				return m_rpClm[j].r;
++			}
++		}
++	}
++#endif
+ 	flYaw = UTIL_VecToYaw( vecEnd - vecStart );// build a yaw that points to the goal.
+ 	flDist = ( vecEnd - vecStart ).Length2D();// get the distance.
+ 	iReturn = LOCALMOVE_VALID;// assume everything will be ok.
+ 
++#if XASH_RETROPANE
++	float rp_d = -1;
++
++	if( rp_on && m_rpWalkOn && m_rpWalkA == rp_a && m_rpWalkB == vecEnd
++		&& gpGlobals->time - m_rpWalkTime < 1.0f && gpGlobals->time >= m_rpWalkTime )
++	{
++		// the walk this search stopped in: on from that step
++		UTIL_SetOrigin( pev, m_rpWalkAt );
++		pev->flags = ( pev->flags & ~( FL_ONGROUND | FL_PARTIALGROUND ) ) | m_rpWalkFlags;
++		pev->groundentity = m_rpWalkGround;
++		rp_from = m_rpWalkStep;
++		rp_search_n[2]++;
++	}
++	else
++	{
++		UTIL_SetOrigin( pev, vecStart );
++		if( !( pev->flags & ( FL_FLY | FL_SWIM ) ) )
++			DROP_TO_FLOOR( ENT( pev ) );
++	}
++	if( rp_on && m_rpWalkOn && !rp_from )
++	{
++		static int said;
++		if( said < 16 && g_engfuncs.CheckParm( (char *)"-rpsearchsay", NULL ) )
++		{
++			said++;
++			RP_SAY( "rp-search: not gone on: ent %d task %d ctx %d asks from %.1f %.1f %.1f to %.1f %.1f %.1f, kept from %.1f %.1f %.1f to %.1f %.1f %.1f t %.2f kept at %.2f\n", ENTINDEX( edict() ),
++				GetTask() ? GetTask()->iTask : -1, rp_search_ctx, rp_a.x, rp_a.y, rp_a.z, vecEnd.x, vecEnd.y, vecEnd.z, m_rpWalkA.x, m_rpWalkA.y, m_rpWalkA.z, m_rpWalkB.x, m_rpWalkB.y, m_rpWalkB.z, gpGlobals->time, m_rpWalkTime );
++		}
++	}
++	if( rp_on )
++		m_rpWalkOn = 0; // (a walk outside a think's search, Move's look ahead, leaves it)
++#else
+ 	// move the monster to the start of the local move that's to be checked.
+ 	UTIL_SetOrigin( pev, vecStart );// !!!BUGBUG - won't this fire triggers? - nope, SetOrigin doesn't fire
+ 
+@@ -1309,6 +1462,7 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	{
+ 		DROP_TO_FLOOR( ENT( pev ) );//make sure monster is on the floor!
+ 	}
++#endif
+ 
+ 	//pev->origin.z = vecStartPos.z;//!!!HACKHACK
+ 
+@@ -1327,8 +1481,43 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	}
+ */
+ 	// this loop takes single steps to the goal.
++#if XASH_RETROPANE
++	for( flStep = rp_from; flStep < flDist; flStep += LOCAL_STEP_SIZE )
++	{
++		if( rp_on && flStep > rp_from && RP_SearchUp() )
++		{
++			// the frame's time for searches is spent: this walk goes on at
++			// the next think from here; the monster back where and as it stood
++			m_rpWalkA = rp_a;
++			m_rpWalkB = vecEnd;
++			m_rpWalkAt = pev->origin;
++			m_rpWalkStep = flStep;
++			m_rpWalkTime = gpGlobals->time;
++			m_rpWalkFlags = pev->flags & ( FL_ONGROUND | FL_PARTIALGROUND );
++			m_rpWalkGround = pev->groundentity;
++			m_rpWalkOn = 1;
++			rp_tri_paused = 1;
++			rp_search_paused = 1;
++			rp_search_n[0]++;
++			rp_search_by[rp_search_ctx]++;
++			{
++				static int said;
++				if( said < 16 && g_engfuncs.CheckParm( (char *)"-rpsearchsay", NULL ) )
++				{
++					said++;
++					RP_SAY( "rp-search: stop: ent %d %s task %d ctx %d at step %.0f of %.0f, from %.1f %.1f %.1f to %.1f %.1f %.1f t %.2f\n", ENTINDEX( edict() ), STRING( pev->classname ),
++						GetTask() ? GetTask()->iTask : -1, rp_search_ctx, flStep, flDist, rp_a.x, rp_a.y, rp_a.z, vecEnd.x, vecEnd.y, vecEnd.z, gpGlobals->time );
++				}
++			}
++			pev->flags = ( pev->flags & ~( FL_ONGROUND | FL_PARTIALGROUND ) ) | rp_flags0;
++			pev->groundentity = rp_ground0;
++			UTIL_SetOrigin( pev, vecStartPos );
++			return LOCALMOVE_INVALID;
++		}
++#else
+ 	for( flStep = 0; flStep < flDist; flStep += LOCAL_STEP_SIZE )
+ 	{
++#endif
+ 		stepSize = LOCAL_STEP_SIZE;
+ 
+ 		if( ( flStep + LOCAL_STEP_SIZE ) >= ( flDist - 1 ) )
+@@ -1343,6 +1532,9 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 			{
+ 				*pflDist = flStep;
+ 			}
++#if XASH_RETROPANE
++			rp_d = flStep;
++#endif
+ 			if( pTarget && pTarget->edict() == gpGlobals->trace_ent )
+ 			{
+ 				// if this step hits target ent, the move is legal.
+@@ -1386,6 +1578,26 @@ int CBaseMonster::CheckLocalMove( const Vector &vecStart, const Vector &vecEnd,
+ 	// since we've actually moved the monster during the check, undo the move.
+ 	UTIL_SetOrigin( pev, vecStartPos );
+ 
++#if XASH_RETROPANE
++	if( rp_on )
++	{
++		// kept for this search, should it stop later in this think and go on
++		if( m_rpClmN >= 6 )
++		{
++			for( int k = 0; k < 5; k++ )
++				m_rpClm[k] = m_rpClm[k + 1];
++			m_rpClmN = 5;
++		}
++		const int j = m_rpClmN++;
++
++		m_rpClm[j].a = rp_a;
++		m_rpClm[j].b = vecEnd;
++		m_rpClm[j].t = rp_target;
++		m_rpClm[j].r = iReturn;
++		m_rpClm[j].d = rp_d;
++		m_rpClm[j].time = gpGlobals->time;
++	}
++#endif
+ 	return iReturn;
+ }
+ 
+@@ -1518,8 +1730,31 @@ int CBaseMonster::RouteClassify( int iMoveFlag )
+ //=========================================================
+ // BuildRoute
+ //=========================================================
++#if XASH_RETROPANE
++BOOL CBaseMonster::BuildRoute( const Vector &vecGoalAsked, int iMoveFlag, CBaseEntity *pTarget )
++{
++	// R432: a search to an entity that stopped for the frame's time goes on
++	// to the goal it began with (an enemy moves; what the monster kept of the
++	// search fits that goal only), for three seconds from its start at most;
++	// the emulator's walk showed a running player's chasers starting over at
++	// every think when the goal followed him
++	Vector vecGoal = vecGoalAsked;
++
++	if( RP_SearchInside() && pTarget )
++	{
++		if( m_rpGoalOn && gpGlobals->time - m_rpGoalTime < 3.0f && gpGlobals->time >= m_rpGoalTime )
++			vecGoal = m_rpGoal;
++		else
++		{
++			m_rpGoal = vecGoalAsked;
++			m_rpGoalTime = gpGlobals->time;
++		}
++		m_rpGoalOn = 1; // (the think's end drops it when no search stopped)
++	}
++#else
+ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity *pTarget )
+ {
++#endif
+ 	float flDist;
+ 	Vector vecApex;
+ 	int iLocalMove;
+@@ -1563,6 +1798,10 @@ BOOL CBaseMonster::BuildRoute( const Vector &vecGoal, int iMoveFlag, CBaseEntity
+ 		return TRUE;
+ 	}
+ 
++#if XASH_RETROPANE
++	if( rp_tri_paused )
++		return FALSE; // (the detour search goes on at the next think: no answer yet)
++#endif
+ 	// last ditch, try nodes
+ 	if( FGetNodeRoute( vecGoal ) )
+ 	{
+@@ -1608,6 +1847,12 @@ void CBaseMonster::InsertWaypoint( Vector vecLocation, int afMoveFlags )
+ //=========================================================
+ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, float flDist, CBaseEntity *pTargetEnt, Vector *pApex )
+ {
++#if XASH_RETROPANE
++	rp_walk_count rp_count( rp_w_tri );
++	if( rp_cover_budget > 0 && rp_tri_paused )
++		return FALSE; // (R432: the search stopped in the walk before this)
++	rp_ctx rp_in( 1 );
++#endif
+ 	Vector		vecDir;
+ 	Vector		vecForward;
+ 	Vector		vecLeft;// the spot we'll try to triangulate to on the left
+@@ -1654,8 +1899,52 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+ 	if( pev->movetype == MOVETYPE_FLY )
+ 		vecDirUp = vecDirUp * sizeZ * 2;
+ 
++#if XASH_RETROPANE
++	// go on from the attempt kept for this goal; a goal that is not the kept
++	// one starts at the first and is not stopped (so a node is never left
++	// half searched twice)
++	// (run 318w on the X51v: an alien slave's Chase Enemy, task 8, 636 trial
++	// walks as it started, 455 of them here: every route's detours, not only
++	// a cover search's. The goal of a chase moves, so the kept attempt goes
++	// on for a goal near the kept one; and a search stops three times at
++	// most, then runs out, so a monster whose goal keeps moving still gets
++	// its route.)
++	const int rp_kept = rp_cover_budget > 0 && m_rpTriAt > 0 && m_rpTriAt < 8;
++	const int rp_same = rp_kept && ( m_rpTriGoal - vecEnd ).Length() < 128.0f;
++	const int rp_first = rp_same ? m_rpTriAt : 0;
++	// (R432: stopped as often as the frame's time asks, never run out: the
++	// goal of a search to an enemy is kept by BuildRoute while it goes on)
++	const int rp_may_stop = rp_cover_budget > 0 && ( RP_SearchInside() || m_rpTriPauses < 3 );
++
++	if( !rp_same )
++		m_rpTriPauses = 0;
++	m_rpTriAt = 0;
++	for( i = 0; i < rp_first; i++ )
++	{
++		vecRight = vecRight + vecDir;
++		vecLeft = vecLeft - vecDir;
++		if( pev->movetype == MOVETYPE_FLY )
++		{
++			vecTop = vecTop + vecDirUp;
++			vecBottom = vecBottom - vecDirUp;
++		}
++	}
++	for( i = rp_first; i < 8; i++ )
++	{
++		if( rp_may_stop && i > rp_first && RP_SearchUp() )
++		{
++			m_rpTriAt = i;
++			m_rpTriGoal = vecEnd;
++			m_rpTriPauses++;
++			rp_tri_paused = 1;
++			rp_search_paused = 1;
++			rp_search_n[1]++;
++			return FALSE;
++		}
++#else
+ 	for( i = 0; i < 8; i++ )
+ 	{
++#endif
+ // Debug, Draw the triangulation
+ #if 0
+ 		MESSAGE_BEGIN( MSG_BROADCAST, SVC_TEMPENTITY );
+@@ -1759,6 +2048,16 @@ BOOL CBaseMonster::FTriangulate( const Vector &vecStart, const Vector &vecEnd, f
+ #endif
+ 		}
+ 
++#if XASH_RETROPANE
++		if( rp_tri_paused )
++		{
++			// (R432: a walk of this attempt stopped: this attempt again at the
++			// next think, its finished walks kept and the stopped one gone on with)
++			m_rpTriAt = i;
++			m_rpTriGoal = vecEnd;
++			return FALSE;
++		}
++#endif
+ 		vecRight = vecRight + vecDir;
+ 		vecLeft = vecLeft - vecDir;
+ 		if( pev->movetype == MOVETYPE_FLY )
+@@ -1792,6 +2091,15 @@ void CBaseMonster::Move( float flInterval )
+ 		// so refresh it.
+ 		if( m_movementGoal == MOVEGOAL_NONE || !FRefreshRoute() )
+ 		{
++#if XASH_RETROPANE
++			if( rp_tri_paused )
++			{
++				// R434: its route's search stopped for the frame's time: not
++				// a failure, the search goes on at the next think
++				rp_tri_paused = 0;
++				return;
++			}
++#endif
+ 			ALERT( at_aiconsole, "Tried to move with no route!\n" );
+ 			TaskFail();
+ 			return;
+@@ -1851,7 +2159,21 @@ void CBaseMonster::Move( float flInterval )
+ 	// If this fails, it should be because of some dynamic entity blocking this guy.
+ 	// We've already checked this path, so we should wait and time out if the entity doesn't move
+ 	flDist = 0;
++#if XASH_RETROPANE
++	// R434: the look ahead is the monster's own next step, never stopped,
++	// and its steps are not the search's (the think's floor stays whole)
++	const unsigned rp_floor = rp_walks - rp_think_w0;
++	int rp_ahead;
++	{
++		rp_ctx rp_in( 3 );
++		rp_ahead = CheckLocalMove( pev->origin, pev->origin + vecDir * flCheckDist, pTargetEnt, &flDist );
++	}
++	rp_think_w0 = rp_walks - rp_floor;
++	rp_tri_paused = 0;
++	if( rp_ahead != LOCALMOVE_VALID )
++#else
+ 	if( CheckLocalMove( pev->origin, pev->origin + vecDir * flCheckDist, pTargetEnt, &flDist ) != LOCALMOVE_VALID )
++#endif
+ 	{
+ 		CBaseEntity *pBlocker;
+ 
+@@ -1886,6 +2208,16 @@ void CBaseMonster::Move( float flInterval )
+ 			}
+ 			else
+ 			{
++#if XASH_RETROPANE
++				if( rp_tri_paused )
++				{
++					// R434: the detour search stopped for the frame's time: the
++					// monster stands (Stop, above) and the search goes on at
++					// its next think from the walk it stopped in
++					rp_tri_paused = 0;
++					return;
++				}
++#endif
+ 				//ALERT( at_aiconsole, "Couldn't Triangulate\n" );
+ 				Stop();
+ 
+@@ -1893,6 +2225,13 @@ void CBaseMonster::Move( float flInterval )
+ 				if( m_moveWaitTime > 0 && !( m_afMemory & bits_MEMORY_MOVE_FAILED ) )
+ 				{
+ 					FRefreshRoute();
++#if XASH_RETROPANE
++					if( rp_tri_paused )
++					{
++						rp_tri_paused = 0; // (R434: the new route's search goes on at the next think)
++						return;
++					}
++#endif
+ 					if( FRouteClear() )
+ 					{
+ 						TaskFail();
+@@ -2209,6 +2548,39 @@ int CBaseMonster::IRelationship( CBaseEntity *pTarget )
+ 
+ //float CGraph::PathLength( int iStart, int iDest, int iHull, int afCapMask )
+ 
++#if XASH_RETROPANE
++/*
++RetroPane (the owner, runs 316 and 317: the hitch in the opening fire fight,
++frames of 267 to 312 ms in the server's movement and collision; the scripted
++fight in the emulator, the trial walks counted: one task, FIND_COVER_FROM_ENEMY
++of a soldier's TakeCover and GruntHideReload, makes about 3,300 trial walks
++as it starts; no other task over 80).
++
++FindCover tries the map's nodes one after another and walks a trial route
++to each that would hide the monster, until one can be reached: a string of
++WALK_MOVEs a node, each a few hull traces. With an FPU that is nothing; in
++software floats it is a quarter of a second in one think.
++
++Rule 0: the SDK's search is all or nothing in the think it starts. Ours
++can stop and go on: asked with a budget (rp_cover_budget, in trial walks),
++it stops after the node that spends it, keeps its place in the monster
++(m_rpCoverDone) and says so (rp_cover_more); the task stays running and
++its next think goes on from that node. The same nodes in the same order
++and the same answer, found over a few thinks instead of inside one frame.
++Callers that set no budget get the SDK's search whole.
++*/
++int rp_cover_budget, rp_cover_more;
++// The search's trial walks as the think began, and "a detour search stopped
++// for the budget" (FTriangulate below): one cover node's detours alone
++// took 690 of its 709 walks in the scripted fight, up to eight attempts
++// either side, each two trial routes. An attempt depends on its number
++// alone, so the search stops between two attempts when the think's walks
++// are spent, keeps the number (m_rpTriAt, for that goal) and FindCover
++// comes back to the same node at the next think and goes on from it.
++unsigned rp_cover_w0;
++int rp_tri_paused;
++#endif
++
+ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMinDist, float flMaxDist )
+ {
+ 	int i;
+@@ -2257,9 +2629,33 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+ 
+ 	vecLookersOffset = vecThreat + vecViewOffset;// calculate location of enemy's eyes
+ 
++#if XASH_RETROPANE
++	const unsigned rp_w0 = rp_walks;
++	const int rp_from = rp_cover_budget > 0 && m_rpCoverDone > 0 && m_rpCoverDone < WorldGraph.m_cNodes ? m_rpCoverDone : 0;
++
++	rp_cover_w0 = rp_w0;
++	rp_tri_paused = 0;
++	rp_cover_more = 0;
++	m_rpCoverDone = 0;
++	// we'll do a rough sample to find nodes that are relatively nearby
++	for( i = rp_from; i < WorldGraph.m_cNodes; i++ )
++	{
++		// (this think's walks are spent and nodes are left: the next think's)
++		if( rp_cover_budget > 0 && i > rp_from && RP_SearchUp() )
++		{
++			m_rpCoverDone = i;
++			rp_cover_more = 1;
++			rp_search_paused = 1;
++			return FALSE;
++		}
++#else
+ 	// we'll do a rough sample to find nodes that are relatively nearby
+ 	for( i = 0; i < WorldGraph.m_cNodes; i++ )
+ 	{
++#endif
++#if XASH_RETROPANE
++		const int rp_last = WorldGraph.m_iLastCoverSearch; // (put back if this node is to be gone on with)
++#endif
+ 		int nodeNumber = ( i + WorldGraph.m_iLastCoverSearch ) % WorldGraph.m_cNodes;
+ 
+ 		CNode &node = WorldGraph.Node( nodeNumber );
+@@ -2298,6 +2694,20 @@ BOOL CBaseMonster::FindCover( Vector vecThreat, Vector vecViewOffset, float flMi
+ 
+ 						return TRUE;
+ 					}
++#if XASH_RETROPANE
++					// its detour search stopped for the think's budget: this node
++					// again at the next think, from the attempt it had come to
++					if( rp_tri_paused )
++					{
++						rp_tri_paused = 0;
++						WorldGraph.m_iLastCoverSearch = rp_last;
++						m_rpCoverDone = i > 0 ? i : 0;
++						rp_cover_more = 1;
++						if( i == 0 )
++							rp_cover_more = 2; // (the first node: FindCover's "from the start" is this node)
++						return FALSE;
++					}
++#endif
+ 				}
+ 			}
+ 		}
+diff --git a/dlls/player.cpp b/dlls/player.cpp
+index bbb68ea..789ddf1 100644
+--- a/dlls/player.cpp
++++ b/dlls/player.cpp
+@@ -4439,6 +4439,46 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+ 		}
+ 	}
+ 
++#if defined( __retropane__ )
++	// RetroPane R437 (run 435a: this scan 1.6% of the crowd's slow frames:
++	// every edict slot's two fields fetched from memory at every weapon
++	// frame). The slots that can be aimed at (takedamage DAMAGE_AIM) are
++	// listed every 16th call and whenever the list is of another map; the
++	// scan walks the list with the same tests, so the answer is the same
++	// but for one that became aimable within those calls (a moment later).
++	static unsigned short rp_aim[512];
++	static int rp_aim_n = -1, rp_aim_calls;
++	static float rp_aim_time = -1.0f;
++	edict_t *const rp_first = pEdict;
++
++	if( rp_aim_n < 0 || ( ++rp_aim_calls & 15 ) == 0 || gpGlobals->time < rp_aim_time )
++	{
++		edict_t *e = rp_first;
++
++		rp_aim_n = 0;
++		for( int i = 1; i < gpGlobals->maxEntities && rp_aim_n < 512; i++, e++ )
++		{
++			unsigned int rp_bits;
++
++			if( e->free )
++				continue;
++			__builtin_memcpy( &rp_bits, &e->v.takedamage, sizeof( rp_bits ));
++			if( rp_bits == 0x40000000u )
++				rp_aim[rp_aim_n++] = (unsigned short)i;
++		}
++	}
++	rp_aim_time = gpGlobals->time;
++	for( int rp_k = 0; rp_k < rp_aim_n; rp_k++ )
++	{
++		Vector center;
++		Vector dir;
++		float dot;
++		const int i = rp_aim[rp_k];
++
++		pEdict = rp_first + ( i - 1 );
++		if( pEdict->free )	// Not in use
++			continue;
++#else
+ 	for( int i = 1; i < gpGlobals->maxEntities; i++, pEdict++ )
+ 	{
+ 		Vector center;
+@@ -4447,9 +4487,24 @@ Vector CBasePlayer::AutoaimDeflection( Vector &vecSrc, float flDist, float flDel
+ 
+ 		if( pEdict->free )	// Not in use
+ 			continue;
++#endif
++
++#if defined( __retropane__ )
++		// RetroPane R430 (run 428f: this scan of every edict slot a frame
++		// made 89% of the server's float compares in a crowd): takedamage
++		// is 2.0f (DAMAGE_AIM) exactly when its bits are 0x40000000, so the
++		// bits are compared as an integer, not by the soft float compare
++		{
++			unsigned int rp_bits;
+ 
++			__builtin_memcpy( &rp_bits, &pEdict->v.takedamage, sizeof( rp_bits ));
++			if( rp_bits != 0x40000000u )
++				continue;
++		}
++#else
+ 		if( pEdict->v.takedamage != DAMAGE_AIM )
+ 			continue;
++#endif
+ 		if( pEdict == edict() )
+ 			continue;
+ 		//if( pev->team > 0 && pEdict->v.team == pev->team )
+diff --git a/dlls/schedule.cpp b/dlls/schedule.cpp
+index 7512c9f..184689b 100644
+--- a/dlls/schedule.cpp
++++ b/dlls/schedule.cpp
+@@ -204,10 +204,188 @@ BOOL CBaseMonster::FScheduleValid( void )
+ // ensures that the monster leaves this function with a valid
+ // schedule!
+ //=========================================================
++#if XASH_RETROPANE
++extern "C" unsigned long long rp_clock_us( void ); // R431: the clock alone, no pumps
++/*
++RetroPane (the owner, runs 316 and 317: the hitch in the opening fire fight;
++the samples of both: frames of 267 to 312 ms, 90% in the server's movement
++and collision, CheckLocalMove among them; run 317's count: one monster's
++think 221 ms by itself, so a budget across monsters could not help).
++
++The loop below starts a monster's next task in the same think whenever the
++last one ends at once, up to ten times ("just here so infinite loops are
++impossible"): a soldier whose search for cover fails picks its fail
++schedule and searches again, and again, each search a string of trial
++walks, each walk hull traces in software floats.
++
++Rule 0: on a 1998 PC ten searches in one think cost nothing to see; the
++SDK's way is to run them all. A monster's schedule is already made to go on
++at its next think (a tenth of a second on): that is what happens whenever a
++task does not end at once. Ours ends the loop when this think has taken
++RP_THINK_US of real time, and the monster goes on from the same place at
++its next think: the same tasks in the same order, a tenth of a second
++later, and the frame never waits a quarter second for one soldier.
++A task that alone takes longer is said in the log, with its schedule.
++*/
++#define RP_THINK_US 8000u
++static unsigned rp_task_cuts, rp_task_long;
++unsigned rp_walks; // every WALK_MOVE (enginecallback.h)
++
++/*
++R432 (the owner, 2026-11-28, run 431b: "concentrate more on frame timing and
++get that smooth ... no matter what is on the screen ... rule 0 it"). Run
++431b's 290-340 ms frames were 80% trial steps: R318's budget counted steps
++(300 a think, about 20 ms by run 317's 0.067 ms a step), but a step in the
++crowd took about 0.3 ms, an attempt of a detour search is 300-480 steps and
++is not stopped inside, each monster had its own 300, and after three stops
++a search ran out in one think.
++
++The vendor way: a route search runs whole inside the think that asks (Valve's
++own note in CheckLocalMove: "!!!PERFORMANCE - should we try to load balance
++this?"). Ours: route searching has one window of real time a server frame,
++shared by every monster, read on the plain clock. Past it a search stops at
++the very step it is on, inside a trial walk, and the monster keeps: the walk
++and the place in it (it goes on from that step, not from the walk's start),
++the walks of this search already finished, and the goal of a search to a
++moving enemy (so what is kept still fits). No count of stops: a search is
++never run out in one frame. A think that goes on with a search makes
++RP_SEARCH_STEPS steps whatever the clock says, so every search advances at
++each think. The same search, the same steps, the same answer when nothing
++moved meanwhile; spread over frames instead of frozen in one.
++-rpsearchsteps N (a test): time is up after N steps a think, whatever the
++clock. -rpnosearchtime: R318's count of steps, as before.
++*/
++#define RP_FRAME_SEARCH_US 8000u
++#define RP_SEARCH_STEPS 6u
++unsigned long long rp_frame_t0; // the server frame's start (StartFrame, client.cpp)
++unsigned rp_think_w0;           // rp_walks as this think began
++int rp_search_paused;           // a search stopped in this think: what the monster keeps of it stays
++unsigned rp_search_n[4];        // stopped inside a walk, stopped between walks, walks gone on with, walks answered from the kept ones
++static int rp_search_mode = -2; // -2 not read; -1 the clock; 0.. steps a think (the test); -3 R318's count
++extern int rp_cover_budget, rp_cover_more, rp_tri_paused; // the think's budget of trial walks and what stopped for it (monsters.cpp)
++extern unsigned rp_cover_w0;
++#define RP_COVER_WALKS 300 // trial walks of a cover search a think: about 20 ms on the X51v by run 317's 221 ms for 3,300
++
++/*
++R434 (run 433a on the X51v: one alien slave's think took 84 ms, 54 ms, 50
++ms). R432's window was open only inside MaintainSchedule, and a think does
++its route work in three more places, all outside it: Move's detour search
++when the way ahead is blocked (eight attempts of two walks), the route
++built again when that fails, and the enemy check's route refresh. Those ran
++whole. Ours: the think itself opens the search's budget (MonsterThink), over
++RunAI and over Move; MaintainSchedule's own is a part of it. One floor of
++RP_SEARCH_STEPS a think, not one a part. Not Move's look ahead (200 units at
++most, the monster's own next step: never stopped).
++*/
++int rp_think_scope; // a think's own scope is open: MaintainSchedule's is a part of it
++void RP_ThinkBegin( void )
++{
++	rp_think_scope = 1;
++	rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++	rp_think_w0 = rp_walks; rp_search_paused = 0;
++}
++// (between RunAI and Move: the animation's events are not a search)
++void RP_ThinkPause( void )
++{
++	rp_cover_budget = 0; rp_tri_paused = 0;
++}
++void RP_ThinkResume( void )
++{
++	rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++}
++// The think is over: did a search of it stop (what the monster keeps of it stays)?
++int RP_ThinkEnd( void )
++{
++	rp_think_scope = 0;
++	rp_cover_budget = 0; rp_tri_paused = 0;
++	return rp_search_paused;
++}
++
++// Is this frame's time for route searches spent? (asked at every trial step)
++int RP_SearchUp( void )
++{
++	const unsigned done = rp_walks - rp_think_w0;
++
++	if( rp_cover_budget <= 0 )
++		return 0;
++	if( rp_search_mode == -2 )
++	{
++		char *next = NULL;
++
++		rp_search_mode = -1;
++		if( g_engfuncs.CheckParm( (char *)"-rpnosearchtime", NULL ) )
++			rp_search_mode = -3;
++		else if( g_engfuncs.CheckParm( (char *)"-rpsearchsteps", &next ) && next )
++			rp_search_mode = atoi( next );
++	}
++	if( rp_search_mode == -3 )
++		return rp_walks - rp_cover_w0 > (unsigned)rp_cover_budget;
++	if( rp_search_mode >= 0 )
++		return done >= (unsigned)rp_search_mode;
++	if( done < RP_SEARCH_STEPS )
++		return 0;
++	return (unsigned)( rp_clock_us() - rp_frame_t0 ) > RP_FRAME_SEARCH_US;
++}
++
++// The clock's mode read (CheckLocalMove stops inside a walk only by the clock or the test).
++int RP_SearchInside( void )
++{
++	return rp_cover_budget > 0 && rp_search_mode != -3;
++}
++static void RP_Say( const char *fmt, const char *a, int b, const char *c, unsigned d, int e )
++{
++	char line[200];
++
++	snprintf( line, sizeof( line ), fmt, a, b, c, d, e );
++	g_engfuncs.pfnServerPrint( line );
++}
++#endif
++
+ void CBaseMonster::MaintainSchedule( void )
+ {
+ 	Schedule_t *pNewSchedule;
+ 	int i;
++#if XASH_RETROPANE
++	const unsigned long long rp_t0 = rp_clock_us();
++	const unsigned rp_w0 = rp_walks;
++	// The think's budget of trial walks, for every task that builds a route
++	// (run 318w: the chase's routes cost as the cover search did): a detour
++	// search that spends it stops and the task starts again at the next
++	// think from the attempt it had come to; a route's shortening waits.
++	struct rp_budget_on
++	{
++		CBaseMonster *m;
++		rp_budget_on( CBaseMonster *who ) : m( who )
++		{
++			rp_cover_budget = RP_COVER_WALKS; rp_cover_w0 = rp_walks; rp_tri_paused = 0;
++			if( !rp_think_scope ) // (R434: inside a think's own scope this is a part of it)
++			{
++				rp_think_w0 = rp_walks; rp_search_paused = 0;
++			}
++		}
++		~rp_budget_on()
++		{
++			rp_tri_paused = 0;
++			if( rp_think_scope )
++				return; // (the think's end says what is kept)
++			rp_cover_budget = 0;
++			if( !rp_search_paused )
++			{
++				// no search of this think stopped: nothing kept is gone on with
++				m->m_rpClmN = 0;
++				m->m_rpWalkOn = 0;
++				m->m_rpGoalOn = 0;
++			}
++		}
++	} rp_budget( this );
++
++	if( m_rpSimplifyOwed )
++	{
++		m_rpSimplifyOwed = 0;
++		if( !FRouteClear() )
++			RouteSimplify( m_movementGoal == MOVEGOAL_ENEMY ? (CBaseEntity *)m_hEnemy : (CBaseEntity *)m_hTargetEnt );
++	}
++#endif
+ 
+ 	// UNDONE: Tune/fix this 10... This is just here so infinite loops are impossible
+ 	for( i = 0; i < 10; i++ )
+@@ -270,7 +448,36 @@ void CBaseMonster::MaintainSchedule( void )
+ 			Task_t *pTask = GetTask();
+ 			ASSERT( pTask != NULL );
+ 			TaskBegin();
++#if XASH_RETROPANE
++			{
++				const unsigned long long t1 = rp_clock_us();
++
++				const unsigned w1 = rp_walks;
++				extern unsigned rp_w_tri, rp_w_simp;
++				const unsigned tri1 = rp_w_tri, simp1 = rp_w_simp;
++
++				StartTask( pTask );
++				(void)t1;
++				if( rp_walks - w1 > 40u && rp_task_long < 300 )
++				{
++					rp_task_long++;
++					RP_Say( "rp-task: %s: task %d of %s took %u trial walks to start (turn %d of this think)\n", STRING( pev->classname ),
++						pTask->iTask, m_pSchedule && m_pSchedule->pName ? m_pSchedule->pName : "?", rp_walks - w1, i );
++					RP_Say( "rp-task:   of them%s %d in route smoothing%s, %u in detours (turn %d)\n", "", (int)( rp_w_simp - simp1 ), "", rp_w_tri - tri1, i );
++				}
++				if( rp_tri_paused )
++				{
++					// its route's detour search stopped for the budget: not a
++					// failure; the task is started again at the next think
++					rp_tri_paused = 0;
++					ClearConditions( bits_COND_TASK_FAILED );
++					m_iTaskStatus = TASKSTATUS_NEW;
++					break;
++				}
++			}
++#else
+ 			StartTask( pTask );
++#endif
+ 		}
+ 
+ 		// UNDONE: Twice?!!!
+@@ -281,6 +488,16 @@ void CBaseMonster::MaintainSchedule( void )
+ 
+ 		if( !TaskIsComplete() && m_iTaskStatus != TASKSTATUS_NEW )
+ 			break;
++#if XASH_RETROPANE
++		// this think's time is up: the schedule goes on at the next think
++		if( (unsigned)( rp_clock_us() - rp_t0 ) > RP_THINK_US )
++		{
++			if(( ++rp_task_cuts & 31 ) == 1 )
++				RP_Say( "rp-task: thinks ended early with their schedule to go on at the next: the latest %s at turn %d (%s, %u trial walks in it; %d so far)\n",
++					STRING( pev->classname ), i, m_pSchedule && m_pSchedule->pName ? m_pSchedule->pName : "?", rp_walks - rp_w0, (int)rp_task_cuts );
++			break;
++		}
++#endif
+ 	}
+ 
+ 	if( TaskIsRunning() )
+@@ -288,6 +505,14 @@ void CBaseMonster::MaintainSchedule( void )
+ 		Task_t *pTask = GetTask();
+ 		ASSERT( pTask != NULL );
+ 		RunTask( pTask );
++#if XASH_RETROPANE
++		if( rp_tri_paused )
++		{
++			// (a route rebuilt while the task runs: again at the next think)
++			rp_tri_paused = 0;
++			ClearConditions( bits_COND_TASK_FAILED );
++		}
++#endif
+ 	}
+ 
+ 	// UNDONE: We have to do this so that we have an animation set to blend to if RunTask changes the animation
+@@ -306,6 +531,23 @@ void CBaseMonster::RunTask( Task_t *pTask )
+ {
+ 	switch( pTask->iTask )
+ 	{
++#if XASH_RETROPANE
++	case TASK_FIND_COVER_FROM_ENEMY:
++		{
++			// RetroPane: the cover search going on where the last think left it
++			entvars_t *pevCover = m_hEnemy == 0 ? pev : m_hEnemy->pev;
++
++			const BOOL found = FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() );
++			if( found )
++			{
++				m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
++				TaskComplete();
++			}
++			else if( !rp_cover_more )
++				TaskFail();
++			break;
++		}
++#endif
+ 	case TASK_TURN_RIGHT:
+ 	case TASK_TURN_LEFT:
+ 		{
+@@ -753,6 +995,23 @@ void CBaseMonster::StartTask( Task_t *pTask )
+ 				m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
+ 				TaskComplete();
+ 			}
++#if XASH_RETROPANE
++			else
++			{
++				// the search with a budget of trial walks a think (monsters.cpp):
++				// found, none, or to go on at the next think (RunTask)
++				m_rpCoverDone = 0;
++				m_rpTriAt = 0;
++				const BOOL found = FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() );
++				if( found )
++				{
++					m_flMoveWaitFinished = gpGlobals->time + pTask->flData;
++					TaskComplete();
++				}
++				else if( !rp_cover_more )
++					TaskFail();
++			}
++#else
+ 			else if( FindCover( pevCover->origin, pevCover->view_ofs, 0, CoverRadius() ) )
+ 			{
+ 				// then try for plain ole cover
+@@ -764,6 +1023,7 @@ void CBaseMonster::StartTask( Task_t *pTask )
+ 				// no coverwhatsoever.
+ 				TaskFail();
+ 			}
++#endif
+ 			break;
+ 		}
+ 	case TASK_FIND_COVER_FROM_ORIGIN:
+diff --git a/dlls/util.cpp b/dlls/util.cpp
+index 27c7ffe..bd54792 100644
+--- a/dlls/util.cpp
++++ b/dlls/util.cpp
+@@ -32,6 +32,18 @@
+ #include "gamerules.h"
+ #include "byteswap.h"
+ 
++// RetroPane (R280; run 42 on the X51v: a data abort in CRestore::ReadField at
++// the first level change): the save buffer packs each field at whatever byte
++// offset it falls, and the SDK read them with word casts, fine on a PC's x86,
++// a fault on the PXA270 (ARMv5, alignment checking on). Every read from the
++// packed buffer goes through these: memcpy of a fixed size, byte loads where
++// the address may be odd.
++static inline int RP_RdInt( const void *p ) { int v; memcpy( &v, p, sizeof( v )); return v; }
++static inline short RP_RdShort( const void *p ) { short v; memcpy( &v, p, sizeof( v )); return v; }
++static inline float RP_RdFloat( const void *p ) { float v; memcpy( &v, p, sizeof( v )); return v; }
++static inline size_t RP_RdSize( const void *p ) { size_t v; memcpy( &v, p, sizeof( v )); return v; }
++
++
+ float UTIL_WeaponTimeBase( void )
+ {
+ #if CLIENT_WEAPONS
+@@ -406,8 +418,32 @@ int UTIL_EntitiesInBox( CBaseEntity **pList, int listMax, const Vector &mins, co
+ 	if( !pEdict )
+ 		return count;
+ 
+-	for( int i = 1; i < gpGlobals->maxEntities; i++, pEdict++ )
++	int last = gpGlobals->maxEntities;
++#if defined( __arm__ )
++	// RetroPane (R306 after run 51: still 2% of the play): every edict at or
++	// past the engine's high-water mark is free, so the walk stops there
++	// (the engine keeps it in the read-only cvar rp_sv_numedicts; Valve's
++	// loop ran on through the free slots to max_edicts). The same entities
++	// in the same order.
++	static cvar_t *rp_top;
++	if( !rp_top )
++		rp_top = CVAR_GET_POINTER( "rp_sv_numedicts" );
++	if( rp_top && rp_top->value >= 1.0f && (int)rp_top->value < last )
++		last = (int)rp_top->value;
++#endif
++	for( int i = 1; i < last; i++, pEdict++ )
+ 	{
++#if defined( __arm__ )
++		// RetroPane (Half-Life FPS, run 49: this loop 2.5% of the play): each
++		// edict is ~800 bytes and its free flag and flags sit on different
++		// cache lines, two SDRAM misses an edict on a CPU without a
++		// hardware prefetcher (the PXA270). Ask for the ones four edicts on
++		// (PLD never faults); the test itself is unchanged, so the game's
++		// results are exactly Valve's.
++		__builtin_prefetch( &pEdict[4].free );
++		__builtin_prefetch( &pEdict[4].v.flags );
++		__builtin_prefetch( &pEdict[4].v.absmin );
++#endif
+ 		if( pEdict->free )	// Not in use
+ 			continue;
+ 
+@@ -2174,7 +2210,7 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 						timeData += time;
+ 						memcpy( pOutputData, &timeData, 4 );
+ 					#else
+-						timeData = ULittleToHost( *(float *)pInputData );
++						timeData = ULittleToHost( RP_RdFloat( pInputData ));
+ 						// Re-base time variables
+ 						timeData += time;
+ 						*( (float *)pOutputData ) = timeData;
+@@ -2216,7 +2252,7 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 						}
+ 						break;
+ 					case FIELD_EVARS:
+-						entityIndex = ULittleToHost( *( int *)pInputData );
++						entityIndex = ULittleToHost( RP_RdInt( pInputData ));
+ 						pent = EntityFromIndex( entityIndex );
+ 						if( pent )
+ 							*( (entvars_t **)pOutputData ) = VARS( pent );
+@@ -2224,7 +2260,7 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 							*( (entvars_t **)pOutputData ) = NULL;
+ 						break;
+ 					case FIELD_CLASSPTR:
+-						entityIndex = ULittleToHost( *( int *)pInputData );
++						entityIndex = ULittleToHost( RP_RdInt( pInputData ));
+ 						pent = EntityFromIndex( entityIndex );
+ 						if( pent )
+ 							*( (CBaseEntity **)pOutputData ) = CBaseEntity::Instance( pent );
+@@ -2232,14 +2268,14 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 							*( (CBaseEntity **)pOutputData ) = NULL;
+ 						break;
+ 					case FIELD_EDICT:
+-						entityIndex = ULittleToHost( *(int *)pInputData );
++						entityIndex = ULittleToHost( RP_RdInt( pInputData ));
+ 						pent = EntityFromIndex( entityIndex );
+ 						*( (edict_t **)pOutputData ) = pent;
+ 						break;
+ 					case FIELD_EHANDLE:
+ 						// Input and Output sizes are different!
+ 						pInputData = (char*)pData + j * gInputSizes[pTest->fieldType];
+-						entityIndex = ULittleToHost( *(int *)pInputData );
++						entityIndex = ULittleToHost( RP_RdInt( pInputData ));
+ 						pent = EntityFromIndex( entityIndex );
+ 						if( pent )
+ 							*( (EHANDLE *)pOutputData ) = CBaseEntity::Instance( pent );
+@@ -2247,7 +2283,7 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 							*( (EHANDLE *)pOutputData ) = NULL;
+ 						break;
+ 					case FIELD_ENTITY:
+-						entityIndex = ULittleToHost( *(int *)pInputData );
++						entityIndex = ULittleToHost( RP_RdInt( pInputData ));
+ 						pent = EntityFromIndex( entityIndex );
+ 						if( pent )
+ 							*( (EOFFSET *)pOutputData ) = OFFSET( pent );
+@@ -2261,9 +2297,9 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 						ULittleToHostSW( ( (float*)pOutputData)[1] );
+ 						ULittleToHostSW( ( (float*)pOutputData)[2] );
+ 						#else
+-						( (float *)pOutputData )[0] = ULittleToHost( ( (float *)pInputData )[0] );
+-						( (float *)pOutputData )[1] = ULittleToHost( ( (float *)pInputData )[1] );
+-						( (float *)pOutputData )[2] = ULittleToHost( ( (float *)pInputData )[2] );
++						( (float *)pOutputData )[0] = ULittleToHost( RP_RdFloat( (char *)pInputData + 0 ));
++						( (float *)pOutputData )[1] = ULittleToHost( RP_RdFloat( (char *)pInputData + 4 ));
++						( (float *)pOutputData )[2] = ULittleToHost( RP_RdFloat( (char *)pInputData + 8 ));
+ 						#endif
+ 						break;
+ 					case FIELD_POSITION_VECTOR:
+@@ -2278,24 +2314,24 @@ int CRestore::ReadField( void *pBaseData, TYPEDESCRIPTION *pFields, int fieldCou
+ 							memcpy( pOutputData, &tmp, sizeof( Vector ) );
+ 						}
+ 						#else
+-						( (float *)pOutputData )[0] = ULittleToHost( ( (float *)pInputData )[0] ) + position.x;
+-						( (float *)pOutputData )[1] = ULittleToHost( ( (float *)pInputData )[1] ) + position.y;
+-						( (float *)pOutputData )[2] = ULittleToHost( ( (float *)pInputData )[2] ) + position.z;
++						( (float *)pOutputData )[0] = ULittleToHost( RP_RdFloat( (char *)pInputData + 0 )) + position.x;
++						( (float *)pOutputData )[1] = ULittleToHost( RP_RdFloat( (char *)pInputData + 4 )) + position.y;
++						( (float *)pOutputData )[2] = ULittleToHost( RP_RdFloat( (char *)pInputData + 8 )) + position.z;
+ 						#endif
+ 						break;
+ 					case FIELD_BOOLEAN:
+ 					case FIELD_INTEGER:
+-						*( (int *)pOutputData ) = ULittleToHost( *(int *)pInputData );
++						*( (int *)pOutputData ) = ULittleToHost( RP_RdInt( pInputData ));
+ 						break;
+ 					case FIELD_SHORT:
+-						*( (short *)pOutputData ) = ULittleToHost( *(short *)pInputData );
++						*( (short *)pOutputData ) = ULittleToHost( RP_RdShort( pInputData ));
+ 						break;
+ 					case FIELD_CHARACTER:
+ 						*( (char *)pOutputData ) = *(char *)pInputData;
+ 						break;
+ 					case FIELD_POINTER:
+ 						// TODO: There must be another solution for 64 bit big endian
+-						*( (void**)pOutputData ) = (void*)ULittleToHost( *(size_t *)pInputData );
++						*( (void**)pOutputData ) = (void*)ULittleToHost( RP_RdSize( pInputData ));
+ 						break;
+ 					case FIELD_FUNCTION:
+ 						if( ( (char *)pInputData )[0] == '\0' )
+@@ -2400,7 +2436,7 @@ int CRestore::ReadNamedInt( const char *pName )
+ 	HEADER header;
+ 
+ 	BufferReadHeader( &header );
+-	return LittleToHost( ( (int *)header.pData )[0] );
++	return LittleToHost( RP_RdInt( header.pData ));
+ }
+ 
+ char *CRestore::ReadNamedString( const char *pName )
+@@ -2409,7 +2445,7 @@ char *CRestore::ReadNamedString( const char *pName )
+ 
+ 	BufferReadHeader( &header );
+ #if TOKENIZE
+-	return (char *)( m_pdata->pTokens[*(short *)header.pData] );
++	return (char *)( m_pdata->pTokens[RP_RdShort( header.pData )] );
+ #else
+ 	return (char *)header.pData;
+ #endif
+diff --git a/public/build.h b/public/build.h
+index 5f4d861..4c70960 100644
+--- a/public/build.h
++++ b/public/build.h
+@@ -61,6 +61,7 @@ Then you can use another oneliner to query all variables:
+ #undef XASH_ARMv8
+ #undef XASH_BIG_ENDIAN
+ #undef XASH_DOS4GW
++#undef XASH_RETROPANE
+ #undef XASH_E2K
+ #undef XASH_EMSCRIPTEN
+ #undef XASH_FREEBSD
+@@ -102,6 +103,8 @@ Then you can use another oneliner to query all variables:
+ 	#define XASH_WIN32 1
+ #elif defined __WATCOMC__ && defined __DOS__
+ 	#define XASH_DOS4GW 1
++#elif defined __retropane__ // RetroPane OS (the Dell Axim X51v): not POSIX, its own port layer
++	#define XASH_RETROPANE 1
+ #else // POSIX compatible
+ 	#define XASH_POSIX 1
+ 	// OpenOrbis toolchain targets FreeBSD, but libc++ headers undefine __FreeBSD__

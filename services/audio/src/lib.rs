@@ -40,6 +40,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chain;
+pub mod chime;
 pub mod mixer;
 pub mod resample;
 pub mod role;
@@ -59,15 +60,15 @@ pub const RESTART_GUARD_MS: u32 = 700;
 /// After the codec's supply comes on, before anything else. Copied from
 /// Dell's driver (1 ms; imitation audit): `rp-tone` run 6 found the codec at
 /// 1 ms and 300 ms alike. Measured again in S1.
-// inherited: imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)
 pub const POWER_SETTLE_US: u32 = 1_000;
 /// After I2S starts (the codec's master clock), before the first I2C
 /// write. Copied from Dell's driver (1 ms; imitation audit).
-// inherited: imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)
 pub const CLOCK_SETTLE_US: u32 = 1_000;
 /// After the speaker amplifier comes on. Copied from Dell's driver (70 ms;
 /// imitation audit): its real settle is judged by ear in S1.
-// inherited: imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)
+// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)
 pub const AMP_SETTLE_US: u32 = 70_000;
 /// The jack line (GPIO83) is valid only once the codec's VMID has charged;
 /// the codec's set-up charges it on its fast divider and waits
@@ -114,6 +115,11 @@ pub trait Link {
     fn start(&mut self) -> bool;
     /// Switches it off.
     fn stop(&mut self);
+    /// Whether taking it found it on and switched it off (R301: a crashed
+    /// run's link, reset at take): that switch-off counts for the guard.
+    fn found_on(&self) -> bool {
+        false
+    }
 }
 
 impl<B: RegisterBus> Link for PxaI2s<B> {
@@ -123,6 +129,10 @@ impl<B: RegisterBus> Link for PxaI2s<B> {
 
     fn stop(&mut self) {
         PxaI2s::stop(self);
+    }
+
+    fn found_on(&self) -> bool {
+        PxaI2s::found_on(self)
     }
 }
 
@@ -189,13 +199,17 @@ pub struct Audio<B, I, L> {
 impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     /// Takes the board, the I2S link and the codec's I2C bus; audio is down
     /// (nothing switched). `level` is the output level, 0-100.
-    pub fn new(board: B, link: L, bus: I, level: u32) -> Self {
+    pub fn new(mut board: B, link: L, bus: I, level: u32) -> Self {
+        // R301: a link found on was switched off when it was taken, so the
+        // first switch-on waits out the guard (a crash never silences the
+        // next run; a clean start waits nothing)
+        let stopped_at = link.found_on().then(|| board.now_ms());
         Self {
             board,
             link,
             codec: Codec::Down(bus),
             level: level.min(100),
-            stopped_at: None,
+            stopped_at,
             jack_dirty: false,
             jack_pending: None,
             amp: false,

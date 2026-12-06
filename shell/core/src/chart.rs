@@ -420,7 +420,8 @@ impl Shell {
     /// page"): on Now with a station live, the big panel, the four cards
     /// and the strip's readings; on the Station screen, every tile.
     pub(crate) fn reading_shown(&self, i: u8) -> bool {
-        if !CHARTS || self.chart.is_some() || self.menu_open || self.place_menu {
+        if !CHARTS || self.chart.is_some() || self.menu_open || self.place_menu || self.weather_menu
+        {
             return false;
         }
         match self.screen {

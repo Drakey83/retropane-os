@@ -163,6 +163,61 @@ pub fn boot_loader_cfdetect(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Wi-Fi's first device step (`rp-wifiprobe`, R444) under the loader:
+/// read only, it logs the power bits as found, the socket-0 timings, and
+/// (the emulator's Wi-Fi being off, as Windows Mobile's is until the user
+/// switches it on) says it leaves the socket untouched, then returns. The
+/// emulator has no ACX100 yet (docs/hw/emulator.md), so the chip's read is
+/// the X51v's to give.
+pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-wifiprobe.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-wifiprobe"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(20),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("wifiprobe: no run log after the image returned")?;
+    for want in [
+        "step 1 of 3: power as found",
+        "  power step 5: CPLD 0x10 bit 0x0008 ",
+        "  GPIO89 (reset) ",
+        "step 2 of 3: socket 0 as found",
+        "  MCMEM0 0x",
+        "step 3 of 3: the chip",
+        "Wi-Fi is off: the socket is not touched",
+        "WIFIPROBE-OK",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("wifiprobe: no {want:?} in the run log:{log}"));
+        }
+    }
+    eprintln!(
+        "    wifi probe OK: read only, every step logged, the socket untouched with Wi-Fi off, back at the loader"
+    );
+    Ok(())
+}
+
 /// The night-light experiment (item 76) under the loader: every step runs
 /// and the channel is put back. The emulator's 2700G applies the graphics
 /// gamma table at scan-out (Windows Mobile's grey ramp at reset, gamma off
@@ -1677,6 +1732,16 @@ pub fn boot_loader_run_limit(root: &Path) -> Result<(), String> {
             "run limit: the fault line's SPSR 0x{spsr:08x} isn't SVC mode, where rp-hang spins"
         ));
     }
+    // Where it was stuck (2026-11-14: every run-limit report said
+    // `at 0x00000000`): the interrupted instruction, in the image.
+    let at = log
+        .split("FAULT RunLimit at 0x")
+        .nth(1)
+        .and_then(|v| u32::from_str_radix(v.get(..8)?, 16).ok())
+        .ok_or_else(|| format!("run limit: no address in the fault line:{log}"))?;
+    if at == 0 {
+        return Err(format!("run limit: the fault line names no address:{log}"));
+    }
     // rp-hang is built may-omit (ADR-0001): no walker, and its report says so.
     if !log.contains(rp_hal_pxa27x::backtrace::NO_CHAIN) || log.contains("CHAIN ") {
         return Err(format!(
@@ -1690,6 +1755,155 @@ pub fn boot_loader_run_limit(root: &Path) -> Result<(), String> {
     eprintln!(
         "    run limit OK: a program that never checked in came back to the loader after its 2 s limit, with a report and no reset ({} s in all)",
         took.as_secs()
+    );
+    Ok(())
+}
+
+/// A FAT card image at `path` holding `files` (card paths, their folders
+/// made as needed).
+pub(crate) fn files_card(path: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    use rp_hal_api::{BlockDevice, BlockError};
+    struct Mem(Vec<u8>);
+    impl BlockDevice for Mem {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let src = self.0.get(o..o + buf.len()).ok_or(BlockError::OutOfRange)?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+            let o = lba as usize * 512;
+            let dst = self
+                .0
+                .get_mut(o..o + buf.len())
+                .ok_or(BlockError::OutOfRange)?;
+            dst.copy_from_slice(buf);
+            Ok(())
+        }
+    }
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    let mut disk = Mem(img);
+    {
+        let mut vol = rp_fat::Volume::mount(&mut disk, rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("card: mount: {}", e.name()))?;
+        let mut scratch = vec![0u8; 64 * 1024];
+        let mut made: Vec<String> = Vec::new();
+        for (name, data) in files {
+            let mut dir = String::new();
+            let parts: Vec<&str> = name.split('/').collect();
+            for p in &parts[..parts.len() - 1] {
+                if !dir.is_empty() {
+                    dir.push('/');
+                }
+                dir.push_str(p);
+                if !made.contains(&dir) {
+                    vol.mkdir(&dir, &mut scratch)
+                        .map_err(|e| format!("card: mkdir {dir}: {}", e.name()))?;
+                    made.push(dir.clone());
+                }
+            }
+            vol.put(name, data, &mut scratch)
+                .map_err(|e| format!("card: {name}: {}", e.name()))?;
+        }
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, &disk.0).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The OS build started from the card (docs/design/os-build.md O2), three
+/// runs with no PC tool unless said: (1) a card with an OS build (a small
+/// image standing in for the OS: `rp-light`, so the check runs in seconds)
+/// whose image matches its manifest: checked, the countdown, started with
+/// no PC, and it runs; (2) the same card with one byte of the image changed:
+/// refused, never started; (3) the good card with the PC sending an image
+/// during the countdown: the loader stays and runs the PC's.
+pub fn boot_loader_os(root: &Path) -> Result<(), String> {
+    use rp_loadproto::{OS_IMAGE, OS_MANIFEST};
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    let light = dir.join("rp-light.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-light"), &light)?;
+    let os = std::fs::read(&light).map_err(|e| format!("{}: {e}", light.display()))?;
+    let manifest = crate::osbuild::manifest(&[(OS_IMAGE.to_string(), os.clone())]);
+    let good = scratch(root, "os-card.img")?;
+    files_card(
+        &good,
+        &[(OS_IMAGE, &os), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let mut broken = os.clone();
+    let mid = broken.len() / 2;
+    broken[mid] ^= 0x01;
+    let bad = scratch(root, "os-card-bad.img")?;
+    files_card(
+        &bad,
+        &[(OS_IMAGE, &broken), (OS_MANIFEST, manifest.as_bytes())],
+    )?;
+    let run = |card: &Path, marker: &str, input: Option<(&[u8], &str)>, then: Option<&str>| {
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker,
+                screenshot: None,
+                sd_image: Some(card),
+                steps: &[],
+                extra: &[],
+                input,
+                during: None,
+                then,
+                timeout: BOOT_TIMEOUT,
+            },
+        )
+    };
+    // (1) Started from the card, with no PC.
+    let out = run(
+        &good,
+        "OS: starting from the card",
+        None,
+        Some(LIGHT_MARKER),
+    )?;
+    if !out.contains(&format!(
+        "OS build on the card: {} bytes, checked",
+        os.len()
+    )) {
+        return Err(format!("os: no check line before the start:\n{out}"));
+    }
+    // (2) A copy that differs: refused.
+    let out = run(&bad, "os.bin differs from its manifest", None, None)?;
+    if out.contains("OS: starting from the card") {
+        return Err(format!("os: a damaged copy was started:\n{out}"));
+    }
+    // (3) The PC speaks first: the loader stays and runs what it sends.
+    let frame = rp_loadproto::frame(&os);
+    let out = run(&good, LOADER_MARKER, Some((&frame, "RPL END")), None)?;
+    if !out.contains("OS: the PC sent a command") || out.contains("OS: starting from the card") {
+        return Err(format!("os: the PC's load did not keep the loader:\n{out}"));
+    }
+    // (4) Stray bytes during the countdown (line noise, a port probe; the
+    // X51v stayed in the loader on one, 2026-12-05): ignored, the card
+    // start goes on.
+    let out = run(
+        &good,
+        LOADER_MARKER,
+        Some((b"AT\r\n\x00\xffR P", "OS: starting from the card")),
+        Some(LIGHT_MARKER),
+    )?;
+    if out.contains("OS: the PC sent a command") {
+        return Err(format!("os: stray bytes kept the loader:\n{out}"));
+    }
+    eprintln!(
+        "    os OK: the card's OS checked against its manifest ({} bytes) and started with no PC; a copy one byte off refused; a PC load during the countdown kept the loader; stray bytes did not",
+        os.len()
     );
     Ok(())
 }

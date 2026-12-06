@@ -17,10 +17,28 @@ use rp_kernel_pe::{Dir, MACHINE_ARM, scn};
 pub const BASE: u32 = 0x0001_0000;
 
 /// The programs packaged, by crate name (`target/.../release/<name>.pe`).
-pub const IMAGES: &[&str] = &["rp-display-host"];
+pub const IMAGES: &[&str] = &[
+    "rp-display-host",
+    // Game Mode's test game (G7a), embedded in the test kernel.
+    "rp-game-probe",
+    // The organiser's app programs (docs/design/app-scope.md): loaded by
+    // the shell when opened, released when left.
+    "rp-app-calendar",
+    "rp-app-contacts",
+    "rp-app-tasks",
+    "rp-app-notes",
+    "rp-app-calculator",
+    // Settings (O3-5) and the Classic desktop (O3-2), loaded the same way.
+    "rp-app-settings",
+    "rp-app-classic",
+    // The ring's pages beside Today (spb-pages.md SPB-7f).
+    "rp-app-home",
+];
 
 const SHT_REL: u32 = 9;
 const SHT_RELA: u32 = 4;
+/// A section with no bytes in the file: zeroed RAM.
+const SHT_NOBITS: u32 = 8;
 /// ARM relocation types: absolute words (fixed up) and position-relative
 /// ones (nothing to do when the whole image moves).
 const R_ARM_NONE: u32 = 0;
@@ -28,6 +46,13 @@ const R_ARM_ABS32: u32 = 2;
 const R_ARM_REL32: u32 = 3;
 const R_ARM_CALL: u32 = 28;
 const R_ARM_JUMP24: u32 = 29;
+/// Thumb's calls and branches (cold code built as Thumb, ADR-0015, as
+/// rp-pim's is): PC-relative, nothing to do when the whole image moves.
+const R_ARM_THM_CALL: u32 = 10;
+const R_ARM_THM_JUMP24: u32 = 30;
+const R_ARM_THM_JUMP11: u32 = 102;
+const R_ARM_THM_JUMP8: u32 = 103;
+const R_ARM_THM_JUMP19: u32 = 51;
 const R_ARM_TARGET1: u32 = 38;
 const R_ARM_V4BX: u32 = 40;
 const R_ARM_PREL31: u32 = 42;
@@ -106,13 +131,23 @@ fn sections(d: &[u8]) -> Result<(u32, Vec<Section<'_>>), String> {
 
 /// The PE file for the ELF `elf`.
 pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
+    package_at(elf, BASE)
+}
+
+/// [`package`] for a program linked at `base` (`user.x`'s
+/// `__rp_image_base`): the PE prefers that base.
+///
+/// # Errors
+/// As [`package`].
+pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
     let (entry, secs) = sections(elf)?;
     let want = [
         (".text", scn::CODE | scn::EXECUTE | scn::READ),
         (".rdata", scn::READ),
         (".data", scn::READ | scn::WRITE),
     ];
-    let mut kept: Vec<(usize, &[u8], u32, u32)> = Vec::new(); // (index, bytes, rva, flags)
+    // (index, bytes, its size in memory, rva, flags)
+    let mut kept: Vec<(usize, &[u8], u32, u32, u32)> = Vec::new();
     for (name, flags) in want {
         let Some(i) = secs.iter().position(|s| s.name == name) else {
             continue;
@@ -123,13 +158,19 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
         }
         let rva = s
             .addr
-            .checked_sub(BASE)
+            .checked_sub(base)
             .filter(|r| r.is_multiple_of(0x1000) && *r >= 0x1000)
             .ok_or_else(|| format!("{name} at {:#x}: not page-aligned past the base", s.addr))?;
-        let bytes = elf
-            .get(s.offset..s.offset.checked_add(s.size).ok_or("overflow")?)
-            .ok_or_else(|| format!("{name} outside the file"))?;
-        kept.push((i, bytes, rva, flags));
+        // Zeroed RAM (SHT_NOBITS, an app's state: emu-apps 2026-11-14)
+        // has no bytes in the file: packed as memory the loader zeroes, not
+        // as whatever the file held at its offset.
+        let bytes = if s.kind == SHT_NOBITS {
+            &[][..]
+        } else {
+            elf.get(s.offset..s.offset.checked_add(s.size).ok_or("overflow")?)
+                .ok_or_else(|| format!("{name} outside the file"))?
+        };
+        kept.push((i, bytes, s.size as u32, rva, flags));
     }
     // Every absolute word in a kept section, by address.
     let mut fixups: Vec<u32> = Vec::new();
@@ -152,7 +193,8 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
             match kind {
                 R_ARM_ABS32 | R_ARM_TARGET1 => fixups.push(at),
                 R_ARM_NONE | R_ARM_REL32 | R_ARM_CALL | R_ARM_JUMP24 | R_ARM_V4BX
-                | R_ARM_PREL31 => {}
+                | R_ARM_PREL31 | R_ARM_THM_CALL | R_ARM_THM_JUMP24 | R_ARM_THM_JUMP11
+                | R_ARM_THM_JUMP8 | R_ARM_THM_JUMP19 => {}
                 other => {
                     return Err(format!(
                         "{}: relocation type {other} at {at:#x} not supported",
@@ -167,18 +209,18 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     // `.reloc`: one block per page, after the last section.
     let end = kept
         .iter()
-        .map(|k| (k.2 + k.1.len() as u32).next_multiple_of(0x1000))
+        .map(|k| (k.3 + k.2).next_multiple_of(0x1000))
         .max()
         .ok_or("no code")?;
     let mut rel = vec![0u8; 16 + fixups.len() * 4 + 8 * fixups.len()];
     let mut len = 0;
     let mut i = 0;
     while i < fixups.len() {
-        let rva = fixups[i] - BASE;
+        let rva = fixups[i] - base;
         let page = rva & !0xFFF;
         let mut offsets = Vec::new();
-        while i < fixups.len() && (fixups[i] - BASE) & !0xFFF == page {
-            offsets.push(((fixups[i] - BASE) & 0xFFF) as u16);
+        while i < fixups.len() && (fixups[i] - base) & !0xFFF == page {
+            offsets.push(((fixups[i] - base) & 0xFFF) as u16);
             i += 1;
         }
         len += build::reloc_block(&mut rel[len..], page, &offsets).map_err(|e| e.name())?;
@@ -186,10 +228,10 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     rel.truncate(len);
     let mut specs: Vec<SectionSpec<'_>> = kept
         .iter()
-        .map(|&(i, bytes, rva, flags)| SectionSpec {
+        .map(|&(i, bytes, vsize, rva, flags)| SectionSpec {
             name: secs[i].name.as_bytes(),
             rva,
-            vsize: bytes.len() as u32,
+            vsize,
             data: bytes,
             characteristics: flags,
         })
@@ -205,8 +247,8 @@ pub fn package(elf: &[u8]) -> Result<Vec<u8>, String> {
     }
     let header = Header {
         machine: MACHINE_ARM,
-        image_base: BASE,
-        entry: entry.checked_sub(BASE).ok_or("entry below the base")?,
+        image_base: base,
+        entry: entry.checked_sub(base).ok_or("entry below the base")?,
         dll: false,
         relocs: (!rel.is_empty()).then_some(Dir {
             rva: end,
@@ -227,6 +269,34 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
         let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
+        // The shell reads a program whole into its slot and lays it out
+        // there (R548): a file past the slot never opens (R414,
+        // 2026-11-25: Calendar past the old file buffer was only caught by
+        // emu-apps, as "no file on the card").
+        use rp_today::program::{SCRATCH, SLOT, load, load_in_place};
+        if pe.len() > SLOT {
+            return Err(format!(
+                "{name}.pe is {} bytes, past the shell's {SLOT}-byte program slot (rp_today::program::SLOT)",
+                pe.len()
+            ));
+        }
+        // Laid out in its slot it is byte for byte what the two-buffer
+        // load makes (the reference), at an address like the device's.
+        let at = 0xA912_3000;
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut want = vec![0xEEu8; SLOT];
+        let mut slot = vec![0xC3u8; SLOT];
+        slot[..pe.len()].copy_from_slice(&pe);
+        let (a, b) = (
+            load(&pe, &mut want, at, &mut scratch),
+            load_in_place(&mut slot, pe.len(), at, &mut scratch),
+        );
+        if a != b || (a.is_ok() && slot != want) {
+            return Err(format!(
+                "{name}.pe: loaded in its slot ({b:?}) it differs from the two-buffer load ({a:?}) at byte {:?}",
+                slot.iter().zip(&want).position(|(x, y)| x != y)
+            ));
+        }
         let out = release.join(format!("{name}.pe"));
         std::fs::write(&out, &pe).map_err(|e| format!("{}: {e}", out.display()))?;
         eprintln!("    {name}.pe: {} bytes", pe.len());

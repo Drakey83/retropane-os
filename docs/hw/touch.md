@@ -305,8 +305,17 @@ on the X51v.**
     `rp-gpubench`'s warm runs and the temperature guard (R76), and of
     entropy.md. It is not a 2700G register: the "TEMP0" in 2700g.md is
     this one.
-  - **`TEMP1` isn't read yet.** With `TEMP0` it gives the absolute
-    temperature without calibration.
+  - **`TEMP1` is read since 2026-12-02 (R33, not yet on the X51v):**
+    `Tsc2046::diode` averages 64 conversions of each after 64 to settle,
+    and `Diode::celsius_x10` gives T = 2.573 K/mV x (V(TEMP1) - V(TEMP0))
+    - 273 against the internal 2.5 V reference, in integers (a multiply
+    and a shift). TI's single-diode way needs a reading at a known
+    temperature per chip; the two-current way cancels the part's own
+    level, so one figure means the same degrees on every X51v. One count
+    of the difference is ~1.57 degrees; how much the mean of 64 narrows
+    that is the first device run's to measure. `rp-gpubench` and
+    `rp-clocks` log both (`880 (25.4 C)`); the guard still runs on
+    `TEMP0` until that run (R451).
   - No Dell driver reads either: `touch.dll` and `battdrvr` send no
     `0x84`-`0x87` or `0xF4`-`0xF7`.
 - **So, beyond the touch controller's `TEMP0` we already read:** the

@@ -272,6 +272,11 @@ pub struct Stats {
     /// Packet-completes whose status or count changed between two reads
     /// (they are read until two agree).
     pub unsettled: u32,
+    /// Serial sessions ended: each time the host drops DTR (the program on
+    /// the port closed it, or was killed), its serial bytes are dropped
+    /// (quality audit C75); the driver's owner starts its own state afresh
+    /// when this moves.
+    pub closes: u32,
 }
 
 /// A byte ring. `N` must be a power of two.
@@ -392,6 +397,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
                 count_mismatch: 0,
                 last_mismatch: 0,
                 unsettled: 0,
+                closes: 0,
             },
         }
     }
@@ -713,6 +719,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
         self.stats.recent.copy_within(0..3, 1);
         self.stats.recent[0] = self.stats.last_request;
         let configuration = self.configuration;
+        let was_open = self.cdc.dtr();
         match self.cdc.handle(&s, configuration) {
             Reply::In(data) => {
                 let n = data.len().min(self.ep0_buf.len());
@@ -741,6 +748,9 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
                 self.bus.write32(reg::csr(0), reg::FST | reg::FTF);
                 self.ep0 = Ep0::Stall;
             }
+        }
+        if was_open && !self.cdc.dtr() {
+            self.serial_session_end();
         }
         if self.cdc.take_msc_reset() {
             self.msc_reset = true;
@@ -938,6 +948,26 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
 
     /// A bulk endpoint's status write: `bits`, plus `DME` while DMA serves
     /// it (a write without it would turn DMA off).
+    /// The end of a serial session (C75): the program on the port closed
+    /// it, so nothing of it may reach the next one: a reply it never read,
+    /// or the half command it left. Both rings and the serial FIFOs are
+    /// emptied (an endpoint under DMA is left to its owner). At the close,
+    /// not the next open: a host may send a program's first bytes before
+    /// its DTR (the emulator's does), and those are the new program's. A
+    /// tty does the same at hangup; a CDC-ACM function that doesn't hands
+    /// the next program the last one's bytes.
+    fn serial_session_end(&mut self) {
+        self.stats.closes += 1;
+        self.rx.clear();
+        self.tx.clear();
+        for slot in [SLOT_IN, SLOT_OUT] {
+            if !self.dma[slot] {
+                self.csr_write(slot, reg::FEF);
+            }
+        }
+        self.in_wait[SLOT_IN] = false;
+    }
+
     fn csr_write(&mut self, slot: usize, bits: u32) {
         let dme = if self.dma[slot] { reg::DME } else { 0 };
         let fst = if self.halted[slot] { reg::FST } else { 0 };
@@ -1023,6 +1053,14 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
             self.csr_write(slot, reg::SP);
         }
         short
+    }
+
+    /// Whether a mass storage OUT packet has arrived and waits to be taken
+    /// (no DMA on the endpoint): work for the device, not the host (R52).
+    pub fn msc_packet_waiting(&mut self) -> bool {
+        self.configured()
+            && !self.dma[SLOT_MSC_OUT]
+            && self.bus.read32(reg::csr(SLOT_MSC_OUT)) & reg::PC != 0
     }
 
     /// Whether a mass storage IN packet can be queued ([`Udc::in_room`]).

@@ -13,6 +13,121 @@
 #![cfg_attr(not(test), no_std)]
 #![no_builtins]
 
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+mod div_arm;
+pub mod float;
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+mod float_arm;
+pub mod trig;
+
+/// The ARM assembly float routines ([`float_arm`]), for the X51v's
+/// benchmark against [`float`] and the compiler's (`-rpfloat`).
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+pub mod asm {
+    unsafe extern "C" {
+        fn rp_fadd_asm(a: u32, b: u32) -> u32;
+        fn rp_fsub_asm(a: u32, b: u32) -> u32;
+        fn rp_fmul_asm(a: u32, b: u32) -> u32;
+        fn rp_fdiv_asm(a: u32, b: u32) -> u32;
+        fn rp_fdot3_asm(a: *const u32, b: *const u32) -> u32;
+        fn rp_fcmpeq_asm(a: u32, b: u32) -> i32;
+        fn rp_fcmplt_asm(a: u32, b: u32) -> i32;
+        fn rp_fcmple_asm(a: u32, b: u32) -> i32;
+        fn rp_fcmpgt_asm(a: u32, b: u32) -> i32;
+        fn rp_fcmpge_asm(a: u32, b: u32) -> i32;
+        fn rp_udiv_asm(n: u32, d: u32) -> u64;
+        fn rp_idiv_asm(n: i32, d: i32) -> u64;
+    }
+
+    /// `(n / d, n % d)`, unsigned ([`super::div_arm`]); `(0, n)` for a
+    /// zero `d`.
+    #[must_use]
+    pub fn udiv(n: u32, d: u32) -> (u32, u32) {
+        // SAFETY: the routine reads r0 and r1 and returns the quotient and
+        // remainder in r0 and r1 (a 64-bit result's halves, AAPCS); it
+        // touches no memory.
+        let v = unsafe { rp_udiv_asm(n, d) };
+        (v as u32, (v >> 32) as u32)
+    }
+
+    /// `(n / d, n % d)`, signed as C truncates; `(0, n)` for a zero `d`.
+    #[must_use]
+    pub fn idiv(n: i32, d: i32) -> (i32, i32) {
+        // SAFETY: as `udiv`.
+        let v = unsafe { rp_idiv_asm(n, d) };
+        (v as u32 as i32, (v >> 32) as u32 as i32)
+    }
+
+    /// `a + b`, IEEE single bits.
+    #[must_use]
+    pub fn add(a: u32, b: u32) -> u32 {
+        // SAFETY: the routine reads its two registers and writes r0, as
+        // the AAPCS says; it touches no memory but its own stack.
+        unsafe { rp_fadd_asm(a, b) }
+    }
+
+    /// `a - b`.
+    #[must_use]
+    pub fn sub(a: u32, b: u32) -> u32 {
+        // SAFETY: as `add`.
+        unsafe { rp_fsub_asm(a, b) }
+    }
+
+    /// `a * b`.
+    #[must_use]
+    pub fn mul(a: u32, b: u32) -> u32 {
+        // SAFETY: as `add`.
+        unsafe { rp_fmul_asm(a, b) }
+    }
+
+    /// `a / b`.
+    #[must_use]
+    pub fn div(a: u32, b: u32) -> u32 {
+        // SAFETY: as `add`; it reads `RP_FLOAT_RECIP`, a static table.
+        unsafe { rp_fdiv_asm(a, b) }
+    }
+
+    /// C's `(a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]`, bit for bit, in
+    /// one call (R316: the game modules' `DotProduct`).
+    #[must_use]
+    pub fn dot3(a: &[u32; 3], b: &[u32; 3]) -> u32 {
+        // SAFETY: the routine reads the three words at r0 and at r1 (both
+        // borrowed arrays, aligned) and writes r0, as the AAPCS says; it
+        // touches no other memory but its own stack.
+        unsafe { rp_fdot3_asm(a.as_ptr(), b.as_ptr()) }
+    }
+
+    /// The compares (kit 70): `[a == b, a < b, a <= b, a > b, a >= b]`,
+    /// each 1 or 0 as the AEABI's `__aeabi_fcmp*` (a NaN: all 0).
+    #[must_use]
+    pub fn compares(a: u32, b: u32) -> [i32; 5] {
+        // SAFETY: each routine reads r0 and r1 and writes r0; no memory.
+        unsafe {
+            [
+                rp_fcmpeq_asm(a, b),
+                rp_fcmplt_asm(a, b),
+                rp_fcmple_asm(a, b),
+                rp_fcmpgt_asm(a, b),
+                rp_fcmpge_asm(a, b),
+            ]
+        }
+    }
+
+    /// The rare cases of `rp_fdiv_asm` (a subnormal, an infinity, a NaN,
+    /// a zero divisor), which it hands on here.
+    #[unsafe(no_mangle)]
+    extern "C" fn rp_fdiv_rs(a: u32, b: u32) -> u32 {
+        super::float::div(a, b)
+    }
+
+    /// The rare cases of `rp_fmul_asm` (a zero, a subnormal, an infinity
+    /// or a NaN), which it hands on here.
+    #[unsafe(no_mangle)]
+    extern "C" fn rp_fmul_rs(a: u32, b: u32) -> u32 {
+        super::float::mul(a, b)
+    }
+}
+
 /// Makes a struct straight into its slot, a field at a time, so no whole
 /// struct is made on the stack and copied (the shell, 8.5 KB: made whole in
 /// `Slot::put_with` it took a 15.8 KB frame and overflowed the X51v's
@@ -24,7 +139,8 @@
 /// `&mut MaybeUninit<Type>` gives `&mut Type`; `in_place!(value Type {
 /// ... })` is the plain struct literal (for a `new` that returns the
 /// value, so one field list serves both). `field: @each value` fills an
-/// array field with `value` an element at a time. Every field is named, as in a
+/// array field with `value` an element at a time; `field: @with maker` makes
+/// a part in place with its own maker. Every field is named, as in a
 /// struct literal: a closure that is never called holds the same literal,
 /// so leaving a field out fails to compile.
 #[macro_export]
@@ -51,12 +167,25 @@ macro_rules! in_place {
     }};
     (@value $v:expr) => { $v };
     (@value $v:expr, each) => { [$v; _] };
+    (@value $v:expr, with) => {{
+        let mut m = core::mem::MaybeUninit::uninit();
+        $v(&mut m);
+        // SAFETY: `$v` is a maker in place, which writes every field.
+        unsafe { m.assume_init() }
+    }};
     (@write $field:ident, $v:expr) => {
         $field.write($v);
     };
     // `field: @each value`: an array, an element at a time (a repeat
     // expression is made whole on the stack first: the shell's 3.8 KB
     // alerts list was).
+    // `field: @with maker`: a part made in place by its own maker
+    // (`fn(&mut MaybeUninit<F>) -> &mut F`, itself an `in_place!`): a big
+    // part made whole first would be on the stack (Contacts' import list,
+    // R408).
+    (@write $field:ident, $v:expr, with) => {
+        $v($field);
+    };
     (@write $field:ident, $v:expr, each) => {
         for e in $crate::uninit_elems($field) {
             e.write($v);
@@ -420,6 +549,21 @@ unsafe fn copy_aligned_32(dst: *mut u32, src: *const u32, bytes: usize) {
         // SAFETY: both buffers are word-aligned and valid for `bytes`, a
         // non-zero multiple of 32; `pld` is a hint and never faults.
         unsafe {
+            // Kit 71 (Half-Life run 68: `__aeabi_memcpy4`'s copy loop 551
+            // samples on one instruction, mostly copies of 340 to 2,352
+            // bytes): the first four lines asked for at once, so their fills
+            // overlap instead of each waiting on the one before (the loop's
+            // own hint reaches only the fifth on). The game modules' build
+            // only (the `float` feature, ADR-0039 rule 6): the OS images keep
+            // the copy their size budgets were set with.
+            #[cfg(feature = "float")]
+            core::arch::asm!(
+                "pld [{s}, #32]",
+                "pld [{s}, #64]",
+                "pld [{s}, #96]",
+                s = in(reg) src,
+                options(nostack, readonly, preserves_flags),
+            );
             core::arch::asm!(
                 "2:",
                 // 128 bytes ahead: the C7 sweep on the X51v (2026-10-22,
@@ -537,6 +681,128 @@ unsafe fn set_aligned_32(dst: *mut u32, word: u32, bytes: usize) {
         for i in 0..bytes / 4 {
             *dst.add(i) = word;
         }
+    }
+}
+
+/// The float routines (the ARM assembly ones, [`asm`]) under the C and
+/// ARM EABI names the compiler calls, in place of `compiler_builtins`'
+/// (R282; apps-and-packs.md's layer 2): exported only with the
+/// `float` feature, which the game modules' build turns on (ADR-0039 rule
+/// 6: the arithmetic is linked into each module), so every other image
+/// keeps the routines it was measured with until the X51v says ours win.
+#[cfg(all(target_arch = "arm", target_os = "none", feature = "float"))]
+mod float_exports {
+    use super::asm;
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_fadd(a: u32, b: u32) -> u32 {
+        asm::add(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __addsf3(a: u32, b: u32) -> u32 {
+        asm::add(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_fsub(a: u32, b: u32) -> u32 {
+        asm::sub(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __subsf3(a: u32, b: u32) -> u32 {
+        asm::sub(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_frsub(a: u32, b: u32) -> u32 {
+        asm::sub(b, a)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_fmul(a: u32, b: u32) -> u32 {
+        asm::mul(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __mulsf3(a: u32, b: u32) -> u32 {
+        asm::mul(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_fdiv(a: u32, b: u32) -> u32 {
+        asm::div(a, b)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __divsf3(a: u32, b: u32) -> u32 {
+        asm::div(a, b)
+    }
+
+    // The compares, under the ARM EABI names (1 if true, 0 if not or
+    // unordered) and libgcc's (`float::compare`: a sign; a NaN gives the
+    // answer that makes the test false).
+    use super::float::compare;
+
+    // Kit 70: the AEABI's ordered compares are the assembly routines
+    // themselves (`float_arm`, the same answers as `compare`, checked by
+    // `-rpfloat`), under the names the compiler calls, no wrapper's call.
+    core::arch::global_asm!(
+        ".global __aeabi_fcmpeq",
+        ".set __aeabi_fcmpeq, rp_fcmpeq_asm",
+        ".global __aeabi_fcmplt",
+        ".set __aeabi_fcmplt, rp_fcmplt_asm",
+        ".global __aeabi_fcmple",
+        ".set __aeabi_fcmple, rp_fcmple_asm",
+        ".global __aeabi_fcmpgt",
+        ".set __aeabi_fcmpgt, rp_fcmpgt_asm",
+        ".global __aeabi_fcmpge",
+        ".set __aeabi_fcmpge, rp_fcmpge_asm",
+    );
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __aeabi_fcmpun(a: u32, b: u32) -> i32 {
+        i32::from(compare(a, b).is_none())
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __unordsf2(a: u32, b: u32) -> i32 {
+        i32::from(compare(a, b).is_none())
+    }
+
+    /// libgcc's sign: -1, 0, 1, or `nan` when unordered.
+    fn sign(a: u32, b: u32, nan: i32) -> i32 {
+        compare(a, b).map_or(nan, |o| o as i32)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __eqsf2(a: u32, b: u32) -> i32 {
+        sign(a, b, 1)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __nesf2(a: u32, b: u32) -> i32 {
+        sign(a, b, 1)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __ltsf2(a: u32, b: u32) -> i32 {
+        sign(a, b, 1)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __lesf2(a: u32, b: u32) -> i32 {
+        sign(a, b, 1)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __gtsf2(a: u32, b: u32) -> i32 {
+        sign(a, b, -1)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn __gesf2(a: u32, b: u32) -> i32 {
+        sign(a, b, -1)
     }
 }
 

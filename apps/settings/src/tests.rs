@@ -1,0 +1,698 @@
+//! Settings driven as the D-pad and the stylus drive it (the owner's rule
+//! of 2026-12-03: every screen by both), and its requests checked.
+
+extern crate std;
+
+use super::*;
+use rp_app::{Fonts, Look, Now, PanelArt, Shapes};
+use rp_draw::{Font, Image};
+use std::boxed::Box;
+use std::vec::Vec;
+
+static FONT: Font = Font {
+    line: 20,
+    ascent: 16,
+    first: 32,
+    glyphs: &[],
+};
+static CORNER: Image = Image {
+    w: 0,
+    h: 0,
+    px: &[],
+};
+static ROWS: [Argb; 64] = [0xFF20_2020; 64];
+static ART: PanelArt = PanelArt {
+    radius: 0,
+    rows: &ROWS,
+    top: [0, 0],
+    bottom: [0, 0],
+    side: 0,
+    corners: [&CORNER, &CORNER, &CORNER, &CORNER],
+    frost: false,
+};
+static FONTS: Fonts = Fonts {
+    ui: &FONT,
+    label: &FONT,
+    big: &FONT,
+    num: &FONT,
+    title: &FONT,
+};
+static LOOK: Look = Look {
+    light: false,
+    panel: &ART,
+    pressed: &ART,
+    key: &ART,
+    key_down: &ART,
+    on: &ART,
+};
+
+fn ctx() -> Ctx<'static> {
+    Ctx {
+        fonts: &FONTS,
+        look: &LOOK,
+        now: Now {
+            day: 19_723,
+            minute: 720,
+        },
+        pics: None,
+        forecast: &[],
+        us: true,
+        clock12: true,
+        utc_offset: 0,
+        shapes: Box::leak(Box::new(Shapes::new())),
+        clip: Box::leak(Box::new(core::cell::RefCell::new(Text::EMPTY))),
+        pim: None,
+        ms: 0,
+    }
+}
+
+fn sys() -> System {
+    System {
+        wallpapers: 10,
+        ..System::DEFAULT
+    }
+}
+
+fn app() -> Box<Settings> {
+    Box::new(Settings::new(19_723, sys()))
+}
+
+fn draw(s: &mut Settings) {
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &ctx());
+}
+
+fn tap_hit(s: &mut Settings, h: Hit) -> Reply {
+    draw(s);
+    if s.hits.find(h).is_none() {
+        // Scrolled to it first, as a user drags the list.
+        let r = s.nav.find(h).expect("on the page");
+        s.list.scroll.set(i32::from(r.y) - 40);
+        draw(s);
+    }
+    let r = s.hits.find(h).expect("drawn");
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    let cx = ctx();
+    s.event(Event::PenDown { x, y }, &cx);
+    s.event(Event::PenUp { x, y }, &cx)
+}
+
+fn changes(s: &mut Settings) -> Vec<Change> {
+    core::iter::from_fn(|| s.change()).collect()
+}
+
+#[test]
+fn every_built_page_is_reached_by_the_stylus_and_back() {
+    let mut s = app();
+    assert_eq!(tap_hit(&mut s, Hit::Applet(0)), Reply::Redraw);
+    assert_eq!(s.page(), Page::Themes);
+    assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
+    assert_eq!(s.page(), Page::Home);
+    tap_hit(&mut s, Hit::Applet(1));
+    assert_eq!(s.page(), Page::Wallpaper);
+    tap_hit(&mut s, Hit::Tile(11));
+    assert_eq!(s.page(), Page::Own, "the own-picture tile lists the card's");
+    assert_eq!(
+        s.card_ask().map(|a| a.what),
+        Some(&b"CARDFILES"[..]),
+        "the card's pictures asked for"
+    );
+    s.net_answer(true, b"0|beach.jpg\n3|IMG_0042.JPG\n", &ctx());
+    tap_hit(&mut s, Hit::OwnFile(1));
+    assert_eq!(s.page(), Page::Wallpaper);
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(changes(&mut s), [Change::OwnWallpaper(3)]);
+}
+
+#[test]
+fn a_not_yet_applet_says_so_through_the_shell() {
+    let mut s = app();
+    match tap_hit(&mut s, Hit::Applet(6)) {
+        Reply::Open(Place::NotYet(n)) => assert_eq!(n.get(), b"Brightness & power"),
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn the_desktop_switch_asks_at_once_with_its_motion() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(0));
+    tap_hit(&mut s, Hit::Desktop(1));
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Desktop(Desktop::Classic),
+            Change::Motion(Motion::Calm)
+        ]
+    );
+    // The shell's answer is what the page shows.
+    s.system(&System {
+        desktop: Desktop::Classic,
+        motion: Motion::Calm,
+        ..sys()
+    });
+    tap_hit(&mut s, Hit::Desktop(1));
+    assert!(changes(&mut s).is_empty(), "already Classic: nothing asked");
+    tap_hit(&mut s, Hit::Motion(2));
+    assert_eq!(changes(&mut s), [Change::Motion(Motion::None)]);
+}
+
+#[test]
+fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
+    // The owner on the kit, 2026-12-05: "clicking on a wallpaper thumbnail
+    // doesnt switch the wallpaper in real time".
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Tile(4));
+    assert_eq!(
+        changes(&mut s),
+        [Change::Wallpaper(Wallpaper::Pack(3))],
+        "at the tap"
+    );
+    tap_hit(&mut s, Hit::Tile(4));
+    assert!(changes(&mut s).is_empty(), "the same tile again: nothing");
+    // The owner's run, 2026-12-05: every choice seen on the wallpaper as
+    // it is made (the picker is over the wallpaper).
+    assert!(s.over_wallpaper());
+    tap_hit(&mut s, Hit::Dim);
+    assert_eq!(
+        changes(&mut s),
+        [Change::DimAtNight(true)],
+        "the dim at once"
+    );
+    s.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(s.page(), Page::Home);
+    assert!(!s.over_wallpaper(), "the other pages keep their window");
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Wallpaper(Wallpaper::BuiltIn),
+            Change::DimAtNight(false)
+        ],
+        "Cancel: the old ones back"
+    );
+    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Tile(4));
+    tap_hit(&mut s, Hit::Dim);
+    assert_eq!(
+        changes(&mut s),
+        [
+            Change::Wallpaper(Wallpaper::Pack(3)),
+            Change::DimAtNight(true)
+        ],
+    );
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert!(changes(&mut s).is_empty(), "Done: all asked already");
+}
+
+#[test]
+fn the_glass_slider_follows_the_pen_and_the_d_pad() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    // Down to the slider by the D-pad (it lies under the grid: the list
+    // scrolls to it).
+    draw(&mut s);
+    for _ in 0..12 {
+        s.event(Event::Key(Key::Down), &ctx());
+        draw(&mut s);
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Glass) {
+            break;
+        }
+    }
+    assert_eq!(
+        s.focus.rect(),
+        s.nav.find(Hit::Glass),
+        "the D-pad reaches it"
+    );
+    assert!(s.hits.find(Hit::Glass).is_some(), "and it shows");
+    assert!(s.list.offset() > 0, "the list scrolled to show it");
+    s.event(Event::Key(Key::Right), &ctx());
+    assert_eq!(s.draft_glass, 60);
+    s.event(Event::Key(Key::Left), &ctx());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(s.draft_glass, 40);
+    draw(&mut s);
+    let r = s.hits.find(Hit::Glass).expect("shown");
+    let t = slider_track(Rect::new(r.x, r.y, r.w, kit::ROW));
+    let y = r.y + r.h / 2;
+    s.event(Event::PenDown { x: t.x, y }, &ctx());
+    assert_eq!(s.draft_glass, 0);
+    s.event(Event::PenMove { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    assert_eq!(s.draft_glass, 100);
+    // Between steps: the nearest of the eleven made.
+    s.event(
+        Event::PenDown {
+            x: t.x + t.w * 33 / 100,
+            y,
+        },
+        &ctx(),
+    );
+    assert_eq!(s.draft_glass, 30);
+    s.event(
+        Event::PenMove {
+            x: t.x + t.w * 36 / 100,
+            y,
+        },
+        &ctx(),
+    );
+    assert_eq!(s.draft_glass, 40);
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenDown { x: t.x + t.w, y }, &ctx());
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(changes(&mut s), [Change::Glass(100)]);
+}
+
+#[test]
+fn every_target_on_every_page_is_reached_by_the_d_pad() {
+    for page in [Page::Home, Page::Themes, Page::Wallpaper] {
+        let mut s = app();
+        s.go(page);
+        draw(&mut s);
+        let mut seen = Vec::new();
+        // Walk down and across from the top, as a user would.
+        for _ in 0..60 {
+            for k in [Key::Down, Key::Right, Key::Right, Key::Left, Key::Left] {
+                s.event(Event::Key(k), &ctx());
+                draw(&mut s);
+                if let Some(p) = s.focus.point()
+                    && let Some(h) = s.nav.at(p.0, p.1)
+                    && !seen.contains(&h)
+                {
+                    // Shown whenever it has the focus.
+                    assert!(
+                        s.hits.find(h).is_some(),
+                        "{page:?}: {h:?} focused off screen"
+                    );
+                    seen.push(h);
+                }
+            }
+        }
+        let all: Vec<Hit> = match page {
+            Page::Home => (0..APPLETS.len() as u8)
+                .map(Hit::Applet)
+                .chain([Hit::Find])
+                .collect(),
+            Page::Themes => [Hit::Desktop(0), Hit::Desktop(1)]
+                .into_iter()
+                .chain((0..3).map(Hit::Motion))
+                .collect(),
+            _ => (0..TILES as u8)
+                .map(Hit::Tile)
+                .chain([Hit::Glass, Hit::Dim])
+                .collect(),
+        };
+        for h in all {
+            assert!(
+                seen.contains(&h),
+                "{page:?}: {h:?} out of the D-pad's reach"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_find_line_leaves_the_applets_named() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Find);
+    assert_eq!(s.keyboard(), Some(Field::Line));
+    for &c in b"wall" {
+        s.event(Event::Char(c), &ctx());
+    }
+    draw(&mut s);
+    assert!(s.hits.find(Hit::Applet(1)).is_some());
+    assert!(s.hits.find(Hit::Applet(0)).is_none());
+}
+
+#[test]
+fn a_tile_s_picture_is_asked_for_by_its_card_file() {
+    assert_eq!(&thumb_stem(0), b"WPTBI");
+    assert_eq!(&thumb_stem(1), b"WPT00");
+    assert_eq!(&thumb_stem(10), b"WPT09");
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(1));
+    draw(&mut s);
+    let a = s.card_ask().expect("the first tile's picture asked for");
+    assert_eq!(a.what, b"CARDPACK");
+    assert_eq!(a.arg.get(), b"WPTBI");
+    // A damaged answer is skipped, never a stuck page.
+    s.net_answer(true, b"not planes", &ctx());
+    draw(&mut s);
+    assert_eq!(
+        s.card_ask().map(|a| a.arg.get().to_vec()),
+        Some(b"WPT00".to_vec())
+    );
+}
+
+#[test]
+fn with_no_pack_on_the_card_only_the_built_in_and_own_can_be_picked() {
+    let mut s = Box::new(Settings::new(19_723, System::DEFAULT));
+    s.go(Page::Wallpaper);
+    draw(&mut s);
+    assert!(s.nav.find(Hit::Tile(0)).is_some());
+    assert!(s.nav.find(Hit::Tile(11)).is_some());
+    assert!(s.nav.find(Hit::Tile(1)).is_none());
+}
+
+fn one_color() -> Box<Settings> {
+    let mut sys = sys();
+    sys.backdrop.per_app = false;
+    Box::new(Settings::new(19_723, sys))
+}
+
+/// The shell's part: each change asked for is taken and the page told.
+fn settle(s: &mut Settings) -> Vec<Change> {
+    let got = changes(s);
+    let mut sys = s.sys;
+    for c in &got {
+        sys = sys.with(*c).expect("allowed");
+    }
+    s.system(&sys);
+    got
+}
+
+#[test]
+fn app_background_is_reached_and_each_choice_is_asked_at_once() {
+    let mut s = app();
+    assert_eq!(APPLETS[2].name, b"App background");
+    tap_hit(&mut s, Hit::Applet(2));
+    assert_eq!(s.page(), Page::Background);
+    assert_eq!(s.softkeys(), ("Done", "Cancel"));
+    // Each app has its own color: no color choices on the page.
+    draw(&mut s);
+    assert!(s.nav.find(Hit::Match).is_none() && s.nav.find(Hit::Hue).is_none());
+    tap_hit(&mut s, Hit::Style(8));
+    assert_eq!(settle(&mut s), [Change::BackdropStyle(Style::Linen)]);
+    tap_hit(&mut s, Hit::PerApp);
+    assert_eq!(settle(&mut s), [Change::BackdropPerApp(false)]);
+    // One color: the wallpaper's, a swatch, the strip.
+    tap_hit(&mut s, Hit::Swatch(2));
+    assert_eq!(settle(&mut s), [Change::BackdropColor(SWATCHES[2].1)]);
+    tap_hit(&mut s, Hit::Match);
+    assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Wallpaper)]);
+    // Done keeps them.
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(s.page(), Page::Home);
+    assert_eq!(changes(&mut s), []);
+    assert_eq!(
+        s.sys.backdrop,
+        AppBackground {
+            style: Style::Linen,
+            per_app: false,
+            color: Color::Wallpaper,
+            contrast: 50,
+        }
+    );
+}
+
+#[test]
+fn cancel_on_app_background_puts_back_what_it_opened_with() {
+    let mut s = app();
+    tap_hit(&mut s, Hit::Applet(2));
+    tap_hit(&mut s, Hit::Style(0));
+    settle(&mut s);
+    tap_hit(&mut s, Hit::PerApp);
+    settle(&mut s);
+    tap_hit(&mut s, Hit::Swatch(5));
+    settle(&mut s);
+    s.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(s.page(), Page::Home);
+    settle(&mut s);
+    assert_eq!(s.sys.backdrop, AppBackground::DEFAULT);
+}
+
+#[test]
+fn the_contrast_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() {
+    let mut s = app();
+    s.go(Page::Background);
+    draw(&mut s);
+    let row = s.hits.find(Hit::Contrast).expect("drawn");
+    let t = slider_track(row);
+    let cx = ctx();
+    let y = row.y + row.h / 2;
+    // Down at the track's start, dragged to its end: each tenth asked as
+    // the pen passes it, the newest replacing one still waiting.
+    s.event(Event::PenDown { x: t.x, y }, &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropContrast(0)]);
+    s.event(
+        Event::PenMove {
+            x: t.x + t.w / 4,
+            y,
+        },
+        &cx,
+    );
+    s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
+    assert_eq!(changes(&mut s), [Change::BackdropContrast(100)]);
+    let mut sys = s.sys;
+    sys.backdrop.contrast = 100;
+    s.system(&sys);
+    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
+    assert_eq!(changes(&mut s), []);
+    // The D-pad: ten a press, stopping at the ends.
+    draw(&mut s);
+    for _ in 0..40 {
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Contrast) {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &cx);
+        draw(&mut s);
+    }
+    assert_eq!(s.focus.rect(), s.nav.find(Hit::Contrast));
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), []);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropContrast(90)]);
+    // Cancel: as the page opened.
+    s.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropContrast(50)]);
+}
+
+#[test]
+fn the_hue_strip_follows_the_pen_and_the_d_pad() {
+    let mut s = one_color();
+    s.go(Page::Background);
+    draw(&mut s);
+    let r = s.hits.find(Hit::Hue).unwrap_or_else(|| {
+        let r = s.nav.find(Hit::Hue).expect("on the page");
+        s.list.scroll.set(i32::from(r.y) - 40);
+        draw(&mut s);
+        s.hits.find(Hit::Hue).expect("drawn")
+    });
+    let strip = Settings::hue_strip(Rect::new(r.x, r.y, r.w, 40));
+    let cx = ctx();
+    let y = strip.y + 4;
+    // Down at the strip's start (red), dragged to its middle, then past
+    // its end: each asked as the pen moves, the newest replacing one
+    // still waiting.
+    s.event(Event::PenDown { x: strip.x, y }, &cx);
+    s.event(
+        Event::PenMove {
+            x: strip.x + strip.w / 2,
+            y,
+        },
+        &cx,
+    );
+    assert_eq!(changes(&mut s), [Change::BackdropColor(Color::Hue(90))]);
+    s.event(Event::PenUp { x: 479, y }, &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Hue(179))]);
+    // The D-pad: to the strip, then six degrees a press, round the wheel.
+    draw(&mut s);
+    for _ in 0..40 {
+        if s.focus.rect() == s.nav.find(Hit::Hue) && s.focus.rect().is_some() {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &cx);
+        draw(&mut s);
+    }
+    assert_eq!(s.focus.rect(), s.nav.find(Hit::Hue));
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Hue(2))]);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [Change::BackdropColor(Color::Hue(179))]);
+}
+
+#[test]
+fn every_target_on_app_background_is_reached_by_the_d_pad_and_the_stylus() {
+    let mut s = one_color();
+    s.go(Page::Background);
+    draw(&mut s);
+    let all: Vec<Hit> = (0..10)
+        .map(Hit::Style)
+        .chain([Hit::Contrast, Hit::PerApp, Hit::Match, Hit::Hue])
+        .chain((0..8).map(Hit::Swatch))
+        .collect();
+    // Steered to each one as a user steers: down or up to its row, then
+    // across to it.
+    for &h in &all {
+        let mut s = one_color();
+        s.go(Page::Background);
+        draw(&mut s);
+        s.event(Event::Key(Key::Enter), &ctx());
+        draw(&mut s);
+        for _ in 0..40 {
+            let (Some(at), Some(to)) = (s.focus.rect(), s.nav.find(h)) else {
+                panic!("{h:?} not on the page");
+            };
+            if at == to {
+                break;
+            }
+            let k = if to.y >= at.y + at.h {
+                Key::Down
+            } else if to.y + to.h <= at.y {
+                Key::Up
+            } else if to.x > at.x {
+                Key::Right
+            } else {
+                Key::Left
+            };
+            s.event(Event::Key(k), &ctx());
+            settle(&mut s);
+            draw(&mut s);
+        }
+        assert_eq!(
+            s.focus.rect(),
+            s.nav.find(h),
+            "{h:?} out of the D-pad's reach"
+        );
+        assert!(s.hits.find(h).is_some(), "{h:?} focused off screen");
+    }
+    // The stylus: each one tapped where it is drawn (scrolled to if the
+    // page is taller than its window).
+    let mut s = one_color();
+    s.go(Page::Background);
+    for h in all {
+        if h != Hit::Hue && h != Hit::Contrast {
+            assert_eq!(tap_hit(&mut s, h), Reply::Redraw, "{h:?}");
+        }
+    }
+}
+
+#[test]
+fn the_style_tiles_are_made_one_a_frame_in_the_color_chosen() {
+    use rp_draw::pics::Pics;
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [u32] = Box::leak(std::vec![0u32; words].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
+    let cx = Ctx {
+        pics: Some(pics),
+        ..ctx()
+    };
+    let mut s = app();
+    s.go(Page::Background);
+    let mut frames = 0;
+    // A frame, then a tick answered "another" until every tile is in.
+    loop {
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+        frames += 1;
+        if s.event(Event::Tick, &cx) != Reply::Animate {
+            break;
+        }
+        assert!(frames < 20, "the tiles never finish");
+    }
+    assert_eq!(frames, 10);
+    assert!(s.styles.iter().all(Option::is_some));
+    let first = s.styles;
+    // One color for every app: the tiles made again in it.
+    let mut sys = s.sys;
+    sys.backdrop.per_app = false;
+    sys.backdrop.color = Color::Hue(6);
+    assert_eq!(s.system(&sys), Reply::Animate);
+    for _ in 0..10 {
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+    }
+    assert!(s.styles.iter().all(Option::is_some));
+    assert_ne!(s.styles, first);
+    assert_eq!(s.event(Event::Tick, &cx), Reply::Nothing);
+}
+
+/// R540 (the owner's photo, run os-0008: "half of the setting page
+/// disappeared when i was scrolling up and down"): at every scroll offset,
+/// every applet's row wholly inside the list's window has its name drawn,
+/// its group card with it (a tall group whose top went above the screen's
+/// was left out whole).
+#[test]
+fn every_row_in_the_window_is_drawn_at_every_scroll() {
+    let mut s = app();
+    let cx = ctx();
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &cx);
+    let max = s.list.scroll.max();
+    assert!(max > 0, "the home page scrolls");
+    let mut cut_seen = false;
+    for off in (0..=max).step_by(3) {
+        s.list.scroll.set(off);
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+        let texts: Vec<Vec<u8>> = f
+            .cmds()
+            .filter_map(|c| match *c {
+                Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+                _ => None,
+            })
+            .collect();
+        cut_seen |= f
+            .cmds()
+            .any(|c| matches!(*c, Cmd::Panel { cut, .. } if cut > 0));
+        for (k, a) in APPLETS.iter().enumerate() {
+            let Some(r) = s.hits.find(Hit::Applet(k as u8)) else {
+                continue;
+            };
+            if r.y >= s.view.y && r.y + r.h <= s.view.y + s.view.h {
+                assert!(
+                    texts.iter().any(|t| t.as_slice() == a.name),
+                    "scrolled {off}: {:?}'s row at {} not drawn",
+                    core::str::from_utf8(a.name),
+                    r.y
+                );
+            }
+        }
+    }
+    assert!(cut_seen, "a group was scrolled past the screen's top");
+}
+
+#[test]
+fn the_light_level_follows_the_d_pad_and_the_pen_and_never_goes_under_its_least() {
+    let mut s = app();
+    s.go(Page::Themes);
+    draw(&mut s);
+    let cx = ctx();
+    // The D-pad down to it (the page scrolls to show it), then ten a
+    // press, stopping at 100 and at the least.
+    for _ in 0..60 {
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::LightLevel) {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &cx);
+        draw(&mut s);
+    }
+    assert_eq!(
+        s.focus.rect(),
+        s.nav.find(Hit::LightLevel),
+        "reached by the D-pad"
+    );
+    assert_eq!(s.sys.light_level, 100);
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), []);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [Change::LightLevel(90)]);
+    let mut sys = s.sys;
+    sys.light_level = LIGHT_LEVEL_MIN;
+    s.system(&sys);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [], "not under the least");
+    // The pen: down at the track's start asks for the least, not 0; at
+    // its end, 100.
+    draw(&mut s);
+    let row = s.hits.find(Hit::LightLevel).expect("drawn");
+    let t = slider_track(row);
+    let y = row.y + row.h / 2;
+    s.event(Event::PenDown { x: t.x, y }, &cx);
+    assert_eq!(settle(&mut s), []);
+    s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
+    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
+    assert_eq!(settle(&mut s), [Change::LightLevel(100)]);
+}

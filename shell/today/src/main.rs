@@ -2,12 +2,28 @@
 //! documentation): input, the tickless loop, the latency log.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
 mod image {
     use core::cell::RefCell;
     use core::fmt::Write;
+
+    /// Numbers as six-digit hex words in a log line (`{:06X?}` of the
+    /// array brought 3 KB of the formatter's list builder for it).
+    struct Hex<'a>(&'a [u32]);
+    impl core::fmt::Display for Hex<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            for (k, v) in self.0.iter().enumerate() {
+                if k > 0 {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{v:06X}")?;
+            }
+            Ok(())
+        }
+    }
 
     use rp_draw::Frame;
     use rp_draw::Renderer as _;
@@ -25,7 +41,9 @@ mod image {
     use rp_fat::AnyVolume;
     use rp_gfx::layer::{Layer, PlaneFormat};
     use rp_gfx::render::CpuRenderer;
-    use rp_graphics::{ClientId, Graphics, Handle, LayerState, Source, Step, Window};
+    use rp_graphics::{
+        ClientId, Graphics, Handle, LayerState, NoFade, Source, Step, ThreeD, Window,
+    };
     use rp_hal_mem::{load32_volatile, store32_volatile};
     use rp_hal_pxa27x::soc::irq;
     use rp_hal_pxa27x::{Mmio, cpu, pmu, rt};
@@ -67,9 +85,59 @@ mod image {
     }
 
     /// 2700G local memory through the CPU's window onto it.
-    struct Vram(&'static mut [u8]);
+    struct VramCpu(&'static mut [u8]);
 
-    impl LocalMem for Vram {
+    /// 2700G local memory as the renderer stores into it: a picture's long
+    /// stores staged in the SRAM and sent by DMA, the rest by the CPU
+    /// (R465; `rp_vram_map::StagingMem` has the rule 0 and run E's times).
+    type Vram = rp_vram_map::StagingMem<'static, VramCpu, Upload>;
+
+    /// The uploads' DMA channel ([`dma_map::UPLOAD`]) and the physical
+    /// address of 2700G local memory.
+    struct Upload(rp_hal_pxa27x::dma::Dma, u32);
+
+    /// The longest a 32 KiB half may take (it takes ~1 ms at the bus's
+    /// 30 MB/s): past it the channel is stopped and the CPU stores it.
+    const UPLOAD_TIMEOUT_TICKS: u32 = 3_250 * 50;
+
+    impl rp_vram_map::Sender for Upload {
+        #[optimize(size)]
+        fn send(&mut self, words: &[u32], at: usize) -> bool {
+            let Ok(at) = u32::try_from(at) else {
+                return false;
+            };
+            self.0
+                .arm_copy_to_device_memory(rp_hal_mem::words_as_bytes(words), self.1 + at)
+        }
+
+        #[optimize(size)]
+        fn wait(&mut self) -> bool {
+            use rp_hal_api::DmaEngine as _;
+            let t0 = rt::ticks();
+            loop {
+                match self.0.done() {
+                    Some(ok) => return ok,
+                    None if rt::ticks().wrapping_sub(t0) > UPLOAD_TIMEOUT_TICKS => {
+                        self.0.abort();
+                        return false;
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// The uploads' channel and the SRAM layout's staging, if both are
+    /// free. The DMA takes physical addresses (`devmap::pa`: the 2700G's
+    /// and the SRAM's windows move under the kernel's map).
+    fn upload_stage(vram: &[u8]) -> Option<(Upload, &'static mut [u32])> {
+        let dma = rt::take_dma(rp_hal_pxa27x::dma_map::UPLOAD)?;
+        let staging = rp_hal_pxa27x::diag::take_sram_range(rp_hal_pxa27x::sram_map::STAGING)?;
+        let at = rp_hal_pxa27x::devmap::pa(vram.as_ptr().addr()) as u32;
+        Some((Upload(dma, at), staging))
+    }
+
+    impl LocalMem for VramCpu {
         fn store(&mut self, at: usize, words: &[u32]) {
             for (k, &w) in words.iter().enumerate() {
                 let _ = store32_volatile(self.0, at + 4 * k, w);
@@ -90,12 +158,17 @@ mod image {
     // and an older build overflowed its stack (2026-10-17).
     static TWO_D: rt::Slot<Mbx2dRenderer<Mmio, Vram>> = rt::Slot::new();
     static GFX: rt::Slot<Graphics<'static, Mmio, Vram>> = rt::Slot::new();
+    /// The service's 3D state (~6 KiB): lent for the apps' moving lists,
+    /// composed by the 3D core (R414, `docs/design/list-3d-compose.md`).
+    static THREE_D: rt::Slot<ThreeD> = rt::Slot::new();
     static SHELL: rt::Slot<Shell> = rt::Slot::new();
     static FRAME: rt::Slot<Frame> = rt::Slot::new();
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
     static LATENCY: rt::Slot<[Latency; 5]> = rt::Slot::new();
+    /// A window's backdrop being painted ahead of its open (R547).
+    static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
@@ -103,6 +176,10 @@ mod image {
     static BURST: rt::Slot<[Latency; 3]> = rt::Slot::new();
     /// The wallpaper's conversion rows (the 16-bit comparison's dither).
     static WALL: rt::Slot<WallScratch> = rt::Slot::new();
+    /// R115's windowless frames kept for the summary (704 B: out of
+    /// `main`'s frame, the stack rule).
+    type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
+    static WINDOWLESS: rt::Slot<Windowless> = rt::Slot::new();
     static DIAL_IMGS: rt::Slot<[rp_draw::Image; rp_shell::station::DIALS.len()]> = rt::Slot::new();
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
     static CF: rt::Slot<Option<(CfDisk, u32)>> = rt::Slot::new();
@@ -114,16 +191,34 @@ mod image {
     static PICS: rt::Slot<rp_draw::pics::Pics<'static>> = rt::Slot::new();
 
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
+    /// The screen recorder (R554).
+    static RECORDING: rt::Slot<Recording> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
+    /// Every glass darkness's corner pictures and panels (O3b,
+    /// `rp_shell::glass`; their pixels are in the RAM pool).
+    static GLASS_IMGS: rt::Slot<
+        [[rp_draw::Image; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS],
+    > = rt::Slot::new();
+    static GLASS_ARTS: rt::Slot<
+        [[rp_draw::PanelArt; rp_shell::glass::PANELS]; rp_shell::glass::LEVELS],
+    > = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
     const WALL_NAME: &str = env!("RP_TODAY_WALLPAPER_NAME");
 
     /// Touch screen chip select and pen interrupt (docs/hw/touch.md).
     const TS_CS: u8 = 24;
     const TS_PENIRQ: u8 = 94;
+    /// The Power button's line (docs/hw/README.md: GPIO0, 0 at rest; read
+    /// as held at 1, the emulator's model, R-row "Power's pressed level"
+    /// until a run on the X51v confirms it).
+    const POWER_GPIO: u8 = 0;
     /// OS timer ticks per millisecond.
     const TICKS_MS: u32 = 3250;
+    /// An answer's body read on within a pass (R472): until the link is
+    /// quiet this long, at most this long in all.
+    const NET_QUIET: u32 = TICKS_MS / 2;
+    const NET_BURST_MAX: u32 = 4 * TICKS_MS;
     /// Frames further apart than this end a movement (its summary line).
     const BURST_GAP_MS: u64 = 250;
     /// An answer to a touch slower than this gets its own log line.
@@ -163,11 +258,6 @@ mod image {
         }
         n
     }
-    /// R188's measurement: the Weather app not composed ahead on Today
-    /// (`RP_TODAY_NO_APP_AHEAD`; the bisect named 4fa4dbad, the app
-    /// composed ahead for Reveal, the first slow commit). Reveal then opens
-    /// without its picture: a measurement only.
-    const NO_APP_AHEAD: bool = option_env!("RP_TODAY_NO_APP_AHEAD").is_some();
     /// R188's measurement (the owner's list of 2026-11-09 item 4): the
     /// touch replay held until this many ms after the Today screen first
     /// shows (`RP_TODAY_REPLAY_HOLD_MS`; 0, the ratchet's, starts at once),
@@ -177,6 +267,23 @@ mod image {
         Some(v) => parse_u64(v),
         None => 0,
     };
+    /// The unattended game test (`RP_TODAY_AUTO_GAME=<s>`, a test image
+    /// only, never the OS's card kit): the first game started this many
+    /// seconds after the start as if its icon were tapped, Power held for
+    /// the player [`AUTO_GAME_END_S`] seconds into it, then the loader
+    /// again 15 s after the desktop is back, so a run on the X51v proves
+    /// Game Mode with no one at the device and the PC reads its log.
+    const AUTO_GAME_S: u64 = match option_env!("RP_TODAY_AUTO_GAME") {
+        Some(v) => parse_u64(v),
+        None => 0,
+    };
+    /// How long the unattended game test plays before its Power hold
+    /// (`RP_TODAY_AUTO_GAME_END=<s>`, 90 by default; a map's load can take
+    /// a minute).
+    const AUTO_GAME_END_S: u32 = match option_env!("RP_TODAY_AUTO_GAME_END") {
+        Some(v) => parse_u64(v) as u32,
+        None => 90,
+    };
     /// R185's look check (`RP_TODAY_LOOK_CHECK`, sheet
     /// `docs/research/sheets/r185-look-check-unattended.md`): while the
     /// Weather app is up and nothing is in flight, the look the panel
@@ -184,6 +291,14 @@ mod image {
     /// checked against the look chosen, every pass; a mismatch is logged
     /// `LOOK WRONG`.
     const LOOK_CHECK: bool = option_env!("RP_TODAY_LOOK_CHECK").is_some();
+
+    /// The apps' moving lists composed by the 3D core (R414 steps 3-4):
+    /// on, held pixel-exact by emu-apps (from rp-v0.35.0, whose 3D core
+    /// writes the dithered RGB565 target as the X51v does; rp-v0.34.0 wrote
+    /// it as 32-bit pixels, 2026-11-25). `RP_TODAY_LIST_2D` draws the lists
+    /// by the 2D path (a comparison build). The 32-bit texel's alpha on the
+    /// X51v is R419's device check, not yet run.
+    const LIST_3D: bool = option_env!("RP_TODAY_LIST_2D").is_none();
 
     /// The profile (`RP_TODAY_PROFILE`, with the replay; R81 item 1, the
     /// owner's "measure first"): the performance monitor around each hot
@@ -228,9 +343,23 @@ mod image {
         }
     }
 
-    /// The wallpaper, packed by the build (sheet today-image-room.md: 460
-    /// KB of planes in ~140 KB); unpacked at start into the RAM pool.
-    static WALLPAPER_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.zz"));
+    /// The reminder's chime ([`rp_audio::chime::REMINDER`]): its level
+    /// (0-100), each note's amplitude and the bytes of its DMA ring. A test
+    /// kit's build (`cargo xtask apps-kit` sets `RP_KIT_QUIET`) plays at the
+    /// owner's test level, 5% of full amplitude (the codec's taper: level 22
+    /// is 4.8%, xtask's `xashkit::TEST_LEVEL`; owner 2026-11-23: every test
+    /// at 5%); his own builds at 70.
+    const CHIME_LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
+        22
+    } else {
+        70
+    };
+    const CHIME_AMPLITUDE: u16 = 12_000;
+    const CHIME_RING: usize = 8192;
+
+    /// The wallpaper, packed by the build (R208, `rp_inflate::plane`: 460
+    /// KB of planes in ~98 KB); unpacked at start into the RAM pool.
+    static WALLPAPER_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper.rppl"));
 
     /// The plane path (sheet weather-gpu-movement.md, "The plane path
     /// build, as built"; ADR-0034 C4 as changed, L2): the Weather pages on
@@ -248,6 +377,460 @@ mod image {
     /// A page's picture and the key of the draw list it was drawn from.
     type Page = Option<(Handle, u32)>;
 
+    /// What a page's build records its bands into (R554).
+    struct RecTap<'a> {
+        r: &'a mut Recording,
+        card: &'a mut Option<(Card, u32)>,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        now: u64,
+        /// The pages' glass lit by the streaks (the lit backdrop's copy
+        /// had room).
+        streaks: bool,
+    }
+
+    /// The screen recorder (R554, `rp_today::rec`): the recorder and its
+    /// ring, made once in the RAM pool, and the recording running.
+    struct Recording {
+        rec: rp_capture::Recorder<'static>,
+        ring: rp_today::rec::Ring<'static>,
+        live: Option<RecLive>,
+        /// The last recording saved, for the banner's DELETE.
+        saved: Option<[u8; 64]>,
+    }
+
+    /// A recording running: its file and what it last recorded outside
+    /// the frames (`None`: nothing yet, recorded at the next frame).
+    struct RecLive {
+        staged: rp_fat::Staged,
+        name: [u8; 64],
+        t0: u64,
+        light: Option<bool>,
+        window: Option<Option<rp_app::aurora::Backdrop>>,
+        layer: Option<Option<(u8, Window)>>,
+        scene: Option<Option<(u16, u16, u16, u16)>>,
+        /// A screen kept within the recording: only then may a frame start
+        /// from it (the replay has no kept screen from before).
+        kept: bool,
+        /// The compositor was told to keep the screen this pass.
+        keep: bool,
+        /// The next frame starts from the kept screen.
+        seed: bool,
+        /// The CPU's time in the recorder (frames and events made, the
+        /// ring's write-throughs) and in the card's writes, microseconds
+        /// (71 minutes of either fit): the cost the run log reports at the
+        /// stop.
+        rec_us: u32,
+        card_us: u32,
+    }
+
+    /// The build a recording names.
+    const REC_BUILD: &[u8] = concat!("RetroPane rp-today ", env!("CARGO_PKG_VERSION")).as_bytes();
+
+    /// `f` with the recorder and its card sink (nothing while none runs).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_with(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        f: impl FnOnce(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+    ) {
+        let mut f = Some(f);
+        rec_with_dyn(r, card, &mut |rec, sink| {
+            if let Some(f) = f.take() {
+                f(rec, sink);
+            }
+        });
+    }
+
+    /// [`rec_with`]'s body, once for all its callers.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_with_dyn(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        f: &mut dyn FnMut(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+    ) {
+        let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+            return;
+        };
+        let Some((c, start)) = card.as_mut() else {
+            return;
+        };
+        let start = *start;
+        let mut w = |at: u32, d: &[u8]| {
+            rp_hal_x51v::cardsink::settle();
+            rp_today::rec::piece(&mut *c, start, &st, at, d)
+        };
+        let mut sink = rp_today::rec::ToCard {
+            ring: &mut r.ring,
+            write: &mut w,
+        };
+        let t0 = rt::ticks();
+        f(&mut r.rec, &mut sink);
+        if let Some(l) = r.live.as_mut() {
+            l.rec_us = l
+                .rec_us
+                .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+        }
+    }
+
+    /// The ring's next whole sectors written (up to `most` bytes).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most: usize) {
+        let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+            return;
+        };
+        if let Some((c, start)) = card.as_mut() {
+            let start = *start;
+            let t0 = rt::ticks();
+            let _ = r.ring.flush(
+                &mut |at, d| {
+                    rp_hal_x51v::cardsink::settle();
+                    rp_today::rec::piece(&mut *c, start, &st, at, d)
+                },
+                most,
+            );
+            if let Some(l) = r.live.as_mut() {
+                l.card_us = l
+                    .card_us
+                    .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+            }
+        }
+    }
+
+    /// A recording started (the shade's RECORD SCREEN): its file reserved
+    /// on the card, its header and the wallpaper written.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_start(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        now_ms: u64,
+        scratch: &mut [u8],
+        wallpaper: &[u8],
+    ) {
+        if r.live.is_some() {
+            return;
+        }
+        let Some((c, start)) = card.as_mut() else {
+            shell.tell("No SD card");
+            return;
+        };
+        let start = *start;
+        let (year, t) = shell.rec_clock();
+        let mut s = (now_ms / 1000 % 60) as u8;
+        let mut name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+        rp_hal_x51v::cardsink::settle();
+        for _ in 0..60 {
+            if !rp_today::rec::taken(&mut *c, start, rp_today::rec::path(&name)) {
+                break;
+            }
+            s = (s + 1) % 60;
+            name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+        }
+        let t0 = rt::ticks();
+        let staged = match rp_today::rec::stage(&mut *c, start, rp_today::rec::path(&name), scratch)
+        {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = writeln!(
+                    RunLog,
+                    "recorder: no run reserved on the card ({})",
+                    e.name()
+                );
+                shell.tell("Card is full");
+                return;
+            }
+        };
+        r.ring.reset(staged.len());
+        r.live = Some(RecLive {
+            staged,
+            name,
+            t0: now_ms,
+            light: None,
+            window: None,
+            layer: None,
+            scene: None,
+            kept: false,
+            keep: false,
+            seed: false,
+            rec_us: 0,
+            card_us: 0,
+        });
+        rec_with(r, card, |rec, sink| {
+            rec.restart(REC_BUILD, now_ms, sink);
+            rec.event(now_ms, rp_capture::event::WALLPAPER, wallpaper, sink);
+        });
+        shell.set_recording(Some(rp_shell::recorder::Run::default()));
+        let _ = writeln!(
+            RunLog,
+            "recorder: started at {now_ms} ms into {} ({} KiB reserved, {} us)",
+            rp_today::rec::path(&name),
+            staged.len() >> 10,
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+    }
+
+    /// The recording stopped (STOP RECORDING, a full run or a refused
+    /// write): what was made written out and linked, the banner up.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_stop(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        now_ms: u64,
+        scratch: &mut [u8],
+    ) {
+        if r.live.is_none() {
+            return;
+        }
+        rec_with(r, card, |rec, sink| rec.end(now_ms, sink));
+        let Some(live) = r.live.take() else {
+            return;
+        };
+        let st = live.staged;
+        let len = r.ring.len() as usize;
+        let ring = &mut r.ring;
+        let t_end = rt::ticks();
+        let ok = card.as_mut().is_some_and(|(c, start)| {
+            let start = *start;
+            rp_hal_x51v::cardsink::settle();
+            ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d))
+                && rp_today::rec::commit(
+                    &mut *c,
+                    start,
+                    rp_today::rec::path(&live.name),
+                    st,
+                    len,
+                    scratch,
+                )
+                .is_ok()
+        });
+        let card_us = live
+            .card_us
+            .saturating_add(rt::ticks().wrapping_sub(t_end) / 13 * 4);
+        shell.set_recording(None);
+        let run = rp_shell::recorder::Run {
+            ms: now_ms.saturating_sub(live.t0) as u32,
+            bytes: len as u32,
+        };
+        if ok {
+            r.saved = Some(live.name);
+            shell.rec_saved(Some(run));
+        } else {
+            shell.tell("Recording not saved");
+        }
+        let _ = writeln!(
+            RunLog,
+            "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
+            if ok { "saved" } else { "NOT saved" },
+            rp_today::rec::path(&live.name),
+            r.rec.frames,
+            r.rec.same,
+            r.rec.def_bytes,
+            live.rec_us / r.rec.frames.max(1),
+            card_us / 1000,
+            match r.rec.stopped() {
+                Some(rp_capture::Stop::TooManyStatics) =>
+                    "; frames stopped: too many fonts or images",
+                Some(rp_capture::Stop::FrameTooBig) => "; frames stopped: a frame too big",
+                None => "",
+            }
+        );
+    }
+
+    /// The banner's DELETE: the recording just saved removed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_delete(r: &mut Recording, card: &mut Option<(Card, u32)>) {
+        let Some(name) = r.saved.take() else {
+            return;
+        };
+        let gone = card.as_mut().is_some_and(|(c, start)| {
+            rp_hal_x51v::cardsink::settle();
+            rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
+        });
+        let _ = writeln!(
+            RunLog,
+            "recorder: {} {}",
+            rp_today::rec::path(&name),
+            if gone { "deleted" } else { "NOT deleted" }
+        );
+    }
+
+    /// What the screen frame about to be recorded needs first (the look,
+    /// the window's backdrop, the kept screen), then the frame itself
+    /// (the recorder's own mark left out; nothing while the shade is up:
+    /// it is never recorded).
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_frame(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &Shell,
+        frame: &Frame,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        window: Option<rp_app::aurora::Backdrop>,
+        now_ms: u64,
+    ) {
+        let Some(live) = r.live.as_mut() else {
+            return;
+        };
+        let light = shell.light();
+        let look = (live.light != Some(light)).then(|| {
+            live.light = Some(light);
+            light
+        });
+        let back = (frame.floor_picture() && live.window != Some(window)).then(|| {
+            live.window = Some(window);
+            rp_today::rec::backdrop_bytes(window)
+        });
+        let keep = core::mem::take(&mut live.keep);
+        let seed = core::mem::take(&mut live.seed);
+        let shade = shell.shade_open();
+        let hide = shell.rec_hidden();
+        rec_with(r, card, |rec, sink| {
+            use rp_capture::event;
+            if let Some(l) = look {
+                rec.event(now_ms, event::LOOK, &[u8::from(l)], sink);
+            }
+            if let Some((b, n)) = back {
+                rec.event(now_ms, event::BACKDROP, &b[..n], sink);
+            }
+            if keep {
+                rec.event(now_ms, event::KEEP, &[], sink);
+            }
+            if seed {
+                rec.event(now_ms, event::SEED, &[], sink);
+            }
+            if !shade {
+                let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+                rec.frame(now_ms, frame, hide, &words, sink);
+            }
+        });
+    }
+
+    /// A frame drawn elsewhere than the screen (a page's band, the kept
+    /// screen's compose): the event naming where, then the frame.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_frame_to(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        frame: &Frame,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        kind: u8,
+        data: &[u8],
+        now_ms: u64,
+    ) {
+        if r.live.is_none() {
+            return;
+        }
+        rec_with(r, card, |rec, sink| {
+            rec.event(now_ms, kind, data, sink);
+            let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            rec.frame_to(now_ms, frame, &words, sink);
+        });
+    }
+
+    /// The page layer and the 3D area as shown now, recorded when they
+    /// change; the shell told how long and how big so far; the ring
+    /// written out while the screen is still (or half full); stopped when
+    /// the run is nearly full or a write was refused.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_pass(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        layer: Option<LayerState>,
+        scene: Option<(u16, u16, u16, u16)>,
+        pages: &[Page; 3],
+        still: bool,
+        now_ms: u64,
+        scratch: &mut [u8],
+    ) {
+        let Some(live) = r.live.as_mut() else {
+            return;
+        };
+        let shown = layer.map(|l| {
+            let tab = match l.src {
+                Source::Picture(h) => pages
+                    .iter()
+                    .position(|p| p.is_some_and(|(ph, _)| ph == h))
+                    .map_or(u8::MAX, |i| i as u8),
+                #[allow(unreachable_patterns)]
+                _ => u8::MAX,
+            };
+            (tab, l.win)
+        });
+        let layer_ev = (live.layer != Some(shown)).then(|| {
+            live.layer = Some(shown);
+            let mut d = [0u8; 13];
+            let n = match shown {
+                Some((tab, w)) => {
+                    d[0] = tab;
+                    for (i, v) in [w.x, w.y, w.w, w.h, w.row, w.col].into_iter().enumerate() {
+                        d[1 + 2 * i..3 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    13
+                }
+                None => 0,
+            };
+            (d, n)
+        });
+        let scene_ev = (live.scene != Some(scene)).then(|| {
+            live.scene = Some(scene);
+            let mut d = [0u8; 8];
+            let n = match scene {
+                Some((x, y, w, h)) => {
+                    for (i, v) in [x, y, w, h].into_iter().enumerate() {
+                        d[2 * i..2 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    8
+                }
+                None => 0,
+            };
+            (d, n)
+        });
+        let t0 = live.t0;
+        if layer_ev.is_some() || scene_ev.is_some() {
+            rec_with(r, card, |rec, sink| {
+                if let Some((d, n)) = layer_ev {
+                    rec.event(now_ms, rp_capture::event::LAYER, &d[..n], sink);
+                }
+                if let Some((d, n)) = scene_ev {
+                    rec.event(now_ms, rp_capture::event::SCENE, &d[..n], sink);
+                }
+            });
+        }
+        let half = r.ring.pending() as usize > rp_today::rec::RING / 2;
+        if still || half {
+            rec_flush(r, card, if half { 64 << 10 } else { 32 << 10 });
+        }
+        shell.set_recording(Some(rp_shell::recorder::Run {
+            ms: now_ms.saturating_sub(t0) as u32,
+            bytes: r.ring.len() as u32,
+        }));
+        if r.ring.failed() || r.ring.nearly_full(1 << 20) {
+            let _ = writeln!(
+                RunLog,
+                "recorder: stopping at {now_ms} ms: {}",
+                if r.ring.failed() {
+                    "a card write was refused or the run is full"
+                } else {
+                    "the run reserved is nearly full"
+                }
+            );
+            rec_stop(r, card, shell, now_ms, scratch);
+        }
+    }
+
     /// Page `tab`'s draw list's key, band by band (nothing drawn).
     fn page_key(shell: &mut Shell, f: &mut Frame, tab: u8) -> u32 {
         let rows = rp_shell::picture_rows(tab);
@@ -262,10 +845,719 @@ mod image {
         key
     }
 
+    /// A half picture's rows held: 288 (the halved render of 576 rows: 36
+    /// tiles; the ring reads its first 282).
+    const FACE_ROWS: u16 = 288;
+    /// The band a face is halved from, held for the ring's life: 288 rows
+    /// (18 tiles) at the 512 stride, half the window's; a face is made in
+    /// two bands. Held, so a face never waits on the pool for a large free
+    /// block (the owner's run, 2026-12-05: "no room for the page" from the
+    /// 21st face on); half height, so holding it costs 288 KiB, not 576.
+    const BAND_ROWS: u16 = 288;
+    /// The carousel's 2700G memory: eight faces, the band, the glow and the
+    /// focus glow, eight plain cards.
+    const RING_QUOTA: u32 =
+        8 * 512 * FACE_ROWS as u32 + 1024 * BAND_ROWS as u32 + 2 * 64 * 64 * 2 + 8 * 128 + 4096;
+    /// The 3D area: whole 16-row tiles from the window's top (560 of its
+    /// 564 rows; the shell draws the stage under it).
+    const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
+
+    /// The ring's pages drawn behind Today for their faces (R504, the
+    /// owner's run os-0007: cards "just loading as colored cards until they
+    /// are selected the first time, this is not acceptable"). Each card
+    /// with no face, while Today is up and still: the pages program entered
+    /// on that page and held behind Today (`Shell::hold_behind`), its card
+    /// questions answered as an open program's are, then, once they stop,
+    /// its page composed whole into the kept picture and the card's face
+    /// halved from it; the program let go. One step a pass.
+    #[derive(Default)]
+    struct Warm {
+        /// The card held behind Today (1 ..= 7) and since when (ms).
+        card: Option<(usize, u64)>,
+        /// Passes with the card free and nothing asked, since the last ask.
+        quiet: u8,
+        /// Cards that failed in this memory epoch (a bit each): not tried
+        /// again every pass.
+        failed: u8,
+        epoch: u32,
+        /// Since when Today has been up and still (ms).
+        still_since: u64,
+    }
+
+    /// A page held this long is drawn as it is (its questions unanswered:
+    /// a card slow or gone), never held for ever.
+    const WARM_CAP_MS: u64 = 4000;
+
+    /// The card's answers kept in RAM (R541, `rp_today::askcache`): a
+    /// page's icon pack (~110 KB), its folders' lists and its pictures.
+    const ASK_CACHE: usize = 512 * 1024;
+
+    /// The window's backdrop painted straight into the renderer's picture
+    /// `h` (and, when `lit`, the same rows lit by the glass streaks into its
+    /// second screen, `rp_draw::frost::light_packed`), a row a write (no
+    /// 600 KB in RAM, and under the stack rule's 4 KiB: two rows a write
+    /// held 7 KB in this frame), with the engine idle; the renderer pointed
+    /// at them. Whether every write landed.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn paint_backdrop(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        gclock: &mut TickClock,
+        pc: ClientId,
+        (h, lit): (Handle, bool),
+        backdrop: rp_app::aurora::Backdrop,
+    ) -> bool {
+        while matches!(gfx.poll(gclock), Step::Wait(_)) {}
+        let mut row_px = [0u32; rp_app::aurora::W / 2];
+        let mut ok = true;
+        let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
+        rp_app::aurora::rows(backdrop, |y, row| {
+            for (w, p) in row_px.iter_mut().zip(row.chunks_exact(2)) {
+                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+            }
+            let off = (y * rp_app::aurora::W * 2) as u32;
+            ok &= gfx.write_picture(pc, h, off, &row_px).is_ok();
+            if lit {
+                rp_draw::frost::light_packed(
+                    y,
+                    &mut row_px,
+                    rp_draw::frost::Streaks::of(backdrop.light),
+                );
+                ok &= gfx.write_picture(pc, h, second + off, &row_px).is_ok();
+            }
+        });
+        ok &= gfx.floor_picture(pc, Some(h)).is_ok();
+        ok
+    }
+
+    /// The carousel drawn by the 3D core (SPB-3d, SPB-3e): its client, the
+    /// cards' faces (half pictures, kept as each page is left), the plain
+    /// cards for pages never shown, the floor's glow, the scene's state.
+    struct Ring {
+        c: ClientId,
+        /// The band faces are halved from ([`BAND_ROWS`]).
+        band: Option<Handle>,
+        /// The service's memory epoch its textures were made in: a game's
+        /// return moves it, and everything here is made again.
+        epoch: u32,
+        faces: [Option<Handle>; rp_ring::PAGES],
+        plain: [Option<Handle>; rp_ring::PAGES],
+        glow: Option<Handle>,
+        /// White, tinted the stage over a far page: the light look's depth
+        /// fade (`rp_ring::scene_in`).
+        wash: Option<Handle>,
+        /// The look its glow, focus glow and faces were made in (ui.md:
+        /// both looks designed together, R511): a switch makes them again.
+        light: bool,
+        /// The focus glow round the card in focus (`rp_ring::halo`).
+        halo: Option<Handle>,
+        /// Faces kept on the card (R504, `rp_today::facecard`): the next
+        /// card to bring back (`None`: all brought back), the face coming
+        /// in (its card, its next piece, its picture), the faces brought
+        /// back and not yet drawn again this start (a bit a card), the faces
+        /// taken and not yet written, the face going out (its card, its
+        /// next piece).
+        load_from: Option<usize>,
+        loading: Option<(usize, usize, Handle)>,
+        stale: u8,
+        dirty: u8,
+        saving: Option<(usize, usize)>,
+        open: bool,
+        /// The scene refused this opening: logged once, the 2D stage
+        /// shown until the carousel closes (never tried every pass).
+        refused: bool,
+        drawn: Option<rp_shell::carousel::View>,
+        /// The ring page on screen as last seen (its face taken as it goes).
+        shown: Option<u8>,
+        /// A page was left for the ring (its orb) and Today not drawn since:
+        /// the screen shown is that page's, so the opening keeps Today's
+        /// face as it was.
+        left_page: bool,
+        /// Its frames since it opened (R502, CR5 on the OS): how many, the
+        /// time between them summed and the longest (ticks), the last's.
+        frames: u32,
+        gaps: u32,
+        worst: u32,
+        last: Option<u32>,
+    }
+
+    impl Ring {
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn new(gfx: &mut Graphics<'static, Mmio, Vram>) -> Option<Self> {
+            let c = gfx.client(RING_QUOTA)?;
+            // The band first, while the pool is whole.
+            let band = gfx
+                .picture_texture(c, rp_ring::CODE, rp_ring::TALLER, BAND_ROWS)
+                .ok();
+            let mut r = Self {
+                c,
+                band,
+                epoch: gfx.memory_epoch(),
+                faces: [None; rp_ring::PAGES],
+                plain: [None; rp_ring::PAGES],
+                glow: None,
+                halo: None,
+                wash: None,
+                light: false,
+                load_from: None,
+                loading: None,
+                stale: 0,
+                dirty: 0,
+                saving: None,
+                open: false,
+                refused: false,
+                drawn: None,
+                shown: None,
+                left_page: false,
+                frames: 0,
+                gaps: 0,
+                worst: 0,
+                last: None,
+            };
+            r.make(gfx);
+            Some(r)
+        }
+
+        /// The glow, the focus glow and the plain cards made (again: what
+        /// was there before freed first); the faces dropped, each made
+        /// again as its page is next shown.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn make(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
+            let c = self.c;
+            if let Some((_, _, h)) = self.loading.take() {
+                let _ = gfx.free(c, h);
+            }
+            // The faces brought back from the card (in the look now), then
+            // drawn again behind Today; any half written is not kept.
+            (self.load_from, self.stale, self.dirty, self.saving) = (Some(0), 0, 0, None);
+            for h in self.faces.iter_mut().chain(self.plain.iter_mut()).chain([
+                &mut self.glow,
+                &mut self.halo,
+                &mut self.wash,
+            ]) {
+                if let Some(h) = h.take() {
+                    let _ = gfx.free(c, h);
+                }
+            }
+            self.epoch = gfx.memory_epoch();
+            // Each texel made as it is written (the stack rule: the two
+            // 64 x 64 pictures were 16 KB of this frame).
+            type Texel = fn(u32, u32) -> u16;
+            let (glow, halo): (Texel, Texel) = if self.light {
+                (rp_ring::glow_over_light_stage, rp_ring::halo_light_texel)
+            } else {
+                (rp_ring::glow_over_stage, rp_ring::halo_texel)
+            };
+            let glow = gfx
+                .upload_texture_from(
+                    c,
+                    rp_ring::GLOW_CODE,
+                    rp_mbx3d_render::format::RGB565,
+                    &glow,
+                )
+                .ok();
+            let halo = gfx
+                .upload_texture_from(
+                    c,
+                    rp_ring::HALO_CODE,
+                    rp_mbx3d_render::format::ARGB4444,
+                    &halo,
+                )
+                .ok();
+            for (i, p) in self.plain.iter_mut().enumerate() {
+                *p = gfx
+                    .upload_texture(
+                        c,
+                        0,
+                        rp_mbx3d_render::format::RGB565,
+                        &[rp_ring::PAGE_COLOURS[i]; 64],
+                    )
+                    .ok();
+            }
+            self.wash = gfx
+                .upload_texture(c, 0, rp_mbx3d_render::format::RGB565, &[0xFFFF; 64])
+                .ok();
+            (self.glow, self.halo) = (glow, halo);
+            self.drawn = None;
+        }
+
+        /// The ring in the shell's look: its glow, focus glow and stage
+        /// made for it, the faces (pictures of the other look's screens)
+        /// dropped to be drawn again (behind Today, [`Warm`]).
+        fn set_look(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>, light: bool) {
+            if self.light != light && !self.open {
+                self.light = light;
+                self.make(gfx);
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: made for the {} look, the faces to be drawn again",
+                    if light { "light" } else { "dark" }
+                );
+            }
+        }
+
+        /// Made again if a game had the 2700G since they were made.
+        fn check_memory(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
+            if self.epoch != gfx.memory_epoch() {
+                self.make(gfx);
+                let _ = writeln!(
+                    RunLog,
+                    "carousel: the 2700G came back from a game: its glow and cards made again, the faces to be taken again"
+                );
+            }
+        }
+
+        /// Card `card`'s face made from the screen shown now (`Shot::Shown`)
+        /// or the kept one: its window's rows copied into a page picture,
+        /// halved by the 3D core into the card's face, the page picture
+        /// given back. Logged; `false` if anything refused.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn take_face(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            card: usize,
+            from: rp_graphics::Shot,
+            clock: &mut impl Clock,
+        ) -> bool {
+            let t0 = rt::ticks();
+            let face = match self.faces[card] {
+                Some(h) => Some(h),
+                None => gfx
+                    .picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
+                    .ok(),
+            };
+            self.faces[card] = face;
+            let Some(face) = face else {
+                let _ = writeln!(RunLog, "carousel: card {card}'s face: no room");
+                return false;
+            };
+            let Some(band) = self.band else {
+                let _ = writeln!(RunLog, "carousel: card {card}'s face: no band");
+                return false;
+            };
+            // Two bands of 288 rows (the window's 564 and the 12 under
+            // it), each halved into its half of the face.
+            let mut r = Ok(());
+            for k in 0..2u16 {
+                r = r
+                    .and_then(|()| {
+                        gfx.copy_rows_into(
+                            self.c,
+                            band,
+                            from,
+                            rp_ring::TOP as u16 + k * BAND_ROWS,
+                            BAND_ROWS,
+                        )
+                    })
+                    .and_then(|()| {
+                        gfx.halve_into(
+                            self.c,
+                            band,
+                            face,
+                            (480, BAND_ROWS),
+                            k * BAND_ROWS / 2,
+                            clock,
+                        )
+                    });
+            }
+            let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            match r {
+                Ok(()) => {
+                    let _ = writeln!(RunLog, "carousel: card {card}'s face taken in {us} us");
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: card {card}'s face refused ({e:?}) in {us} us"
+                    );
+                }
+            }
+            if r.is_err() {
+                // A face half made is never shown: the plain card instead.
+                if let Some(h) = self.faces[card].take() {
+                    let _ = gfx.free(self.c, h);
+                }
+            } else {
+                // Drawn now: written to the card when the loop is quiet.
+                self.dirty |= 1 << card;
+                self.stale &= !(1 << card);
+            }
+            r.is_ok()
+        }
+
+        /// One piece of the faces' card work (R504, `rp_today::facecard`):
+        /// a face coming back from the card first, else (`may_save`: Today
+        /// still, the ring closed) a face taken and not yet written going
+        /// out. 32 KiB a pass, a few milliseconds; called with the engines
+        /// idle. Whether anything was done.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn card_work(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            card: &mut Card,
+            kept: &mut rp_today::facecard::Kept,
+            may_save: bool,
+        ) -> bool {
+            use rp_graphics::Words;
+            use rp_today::facecard as fc;
+            let (c, light) = (self.c, self.light);
+            if self.loading.is_none()
+                && let Some(from) = self.load_from
+            {
+                let next =
+                    (from..rp_ring::PAGES).find(|&k| self.faces[k].is_none() && kept.has(light, k));
+                self.load_from = None;
+                if let Some(k) = next {
+                    match gfx.picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS) {
+                        Ok(h) => self.loading = Some((k, 0, h)),
+                        Err(e) => {
+                            let _ = writeln!(
+                                RunLog,
+                                "carousel: card {k}'s face from the card: no room ({e:?})"
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some((k, piece, h)) = self.loading.take() {
+                let t0 = rt::ticks();
+                let r = rp_today::cardread::with(|scratch| {
+                    fc::read_piece(card, kept, (light, k, piece), scratch, &mut |off, w| {
+                        gfx.texture_words(c, h, off, Words::Write(w)).is_ok()
+                    })
+                });
+                match r {
+                    Ok(()) if piece + 1 < fc::PIECES => self.loading = Some((k, piece + 1, h)),
+                    Ok(()) => {
+                        self.faces[k] = Some(h);
+                        self.stale |= 1 << k;
+                        self.drawn = None;
+                        self.load_from = Some(k + 1);
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: card {k}'s face from the card ({} look), its last piece in {} us",
+                            if light { "light" } else { "dark" },
+                            rt::ticks().wrapping_sub(t0) / 13 * 4
+                        );
+                    }
+                    Err(e) => {
+                        let _ = gfx.free(c, h);
+                        self.load_from = Some(k + 1);
+                        let _ = writeln!(RunLog, "carousel: card {k}'s face from the card: {e}");
+                    }
+                }
+                return true;
+            }
+            if !may_save || self.open || self.load_from.is_some() {
+                return false;
+            }
+            if self.saving.is_none() {
+                let Some(k) = (0..rp_ring::PAGES).find(|&k| self.dirty & 1 << k != 0) else {
+                    return false;
+                };
+                self.dirty &= !(1 << k);
+                if self.faces[k].is_none() {
+                    return true;
+                }
+                if let Err(e) = fc::mark(card, kept, light, k, false) {
+                    let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                    return true;
+                }
+                self.saving = Some((k, 0));
+            }
+            let Some((k, piece)) = self.saving.take() else {
+                return false;
+            };
+            // Drawn again while going out: written again from its start.
+            let Some(h) = self.faces[k].filter(|_| self.dirty & 1 << k == 0) else {
+                return true;
+            };
+            let t0 = rt::ticks();
+            let r = rp_today::cardread::with(|scratch| {
+                fc::write_piece(card, kept, (light, k, piece), scratch, &mut |off, w| {
+                    gfx.texture_words(c, h, off, Words::Read(w)).is_ok()
+                })
+            });
+            match r {
+                Ok(()) if piece + 1 < fc::PIECES => self.saving = Some((k, piece + 1)),
+                Ok(()) => {
+                    let r = fc::mark(card, kept, light, k, true);
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: card {k}'s face to the card ({} look){}, its last piece in {} us",
+                        if light { "light" } else { "dark" },
+                        if r.is_ok() { "" } else { " (its mark refused)" },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                }
+            }
+            true
+        }
+
+        /// The carousel's state on this pass: the scene opened (Today's face
+        /// taken first) or closed, and the ring's quads set when the view
+        /// changed. Returns whether a frame is due for it.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn step(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            view: Option<rp_shell::carousel::View>,
+            clock: &mut impl Clock,
+        ) -> bool {
+            let Some(v) = view else {
+                self.refused = false;
+                // Left some other way (Home, Back): Today is drawn next.
+                self.left_page = false;
+                if self.open {
+                    // Refused while the core still renders the last frame
+                    // (Busy): kept open and closed on a later pass (the loop
+                    // passes while it is busy). Marked closed only once the
+                    // service has closed it: a scene left live refuses every
+                    // face and opening after it (emu-happy, 2026-12-05).
+                    if gfx.close_scene(self.c) == Err(rp_graphics::Error::Busy) {
+                        return false;
+                    }
+                    let us = |t: u32| t / 13 * 4;
+                    let n = self.frames.saturating_sub(1).max(1);
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: closed, {} frames, {} us apart on average, the longest {} us",
+                        self.frames,
+                        us(self.gaps) / n,
+                        us(self.worst)
+                    );
+                    (self.open, self.drawn) = (false, None);
+                    (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
+                }
+                return false;
+            };
+            if gfx.busy() {
+                return self.drawn != Some(v);
+            }
+            if self.refused {
+                return false;
+            }
+            if !self.open {
+                // Today is on the screen as the swipe starts: its face.
+                // Opened from a page's orb, the screen is still that page.
+                if !core::mem::take(&mut self.left_page) {
+                    self.take_face(gfx, 0, rp_graphics::Shot::Shown, clock);
+                }
+                let (x, y, w, h) = RING_AREA;
+                match gfx.open_scene(self.c, x, y, w, h) {
+                    Ok(()) => {
+                        let _ =
+                            gfx.set_background(self.c, Some(rp_ring::Look::of(self.light).stage));
+                        self.open = true;
+                        let faces = self.faces.iter().filter(|f| f.is_some()).count();
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: opened, {faces} of {} cards with their faces",
+                            rp_ring::PAGES
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(RunLog, "carousel: the scene refused ({e:?})");
+                        self.refused = true;
+                        return false;
+                    }
+                }
+            }
+            if self.drawn == Some(v) {
+                return false;
+            }
+            // Tags for the ring's textures (its `at`): the card for a page
+            // or its half, the glow; mapped to this client's handles.
+            let tag = |k: u32| {
+                rp_mbx3d_render::Texture::rows_at(
+                    k,
+                    rp_ring::CODE,
+                    rp_ring::TALLER,
+                    rp_mbx3d_render::format::RGB565,
+                )
+            };
+            let full: [rp_mbx3d_render::Texture; rp_ring::PAGES] =
+                core::array::from_fn(|k| tag(k as u32));
+            let half: [rp_mbx3d_render::Texture; rp_ring::PAGES] =
+                core::array::from_fn(|k| tag((rp_ring::PAGES + k) as u32));
+            let glow_tag = tag(2 * rp_ring::PAGES as u32);
+            let wash_tag = tag(2 * rp_ring::PAGES as u32 + 1);
+            let cam = v.cam();
+            let top = rp_ring::TOP as i32 * rp_mbx3d_render::SUB;
+            let (c, glow, wash) = (self.c, self.glow, self.wash);
+            let (faces, plain) = (&self.faces, &self.plain);
+            rp_ring::scene_each(
+                rp_ring::Look::of(self.light),
+                &cam,
+                v.spin,
+                &full,
+                Some(&half),
+                (glow_tag, wash_tag),
+                &mut |slot, d| {
+                    let q = d.and_then(|d| {
+                        let rp_mbx3d_render::Paint::Projected {
+                            tex,
+                            uv,
+                            tints,
+                            rhw,
+                        } = d.paint
+                        else {
+                            return None;
+                        };
+                        let k = tex.at as usize;
+                        let h = if k == 2 * rp_ring::PAGES {
+                            glow
+                        } else if k == 2 * rp_ring::PAGES + 1 {
+                            wash
+                        } else {
+                            let card = k % rp_ring::PAGES;
+                            faces[card].or(plain[card])
+                        }?;
+                        Some(rp_graphics::Quad {
+                            corners: d.corners.map(|p| rp_mbx3d_render::Point {
+                                x: p.x,
+                                y: p.y - top,
+                            }),
+                            fill: rp_graphics::Fill::Projected {
+                                tex: h,
+                                uv,
+                                tints,
+                                rhw,
+                            },
+                            blend: d.blend,
+                            depth: d.depth,
+                            alpha: d.alpha,
+                        })
+                    });
+                    let _ = gfx.set(c, slot, q.as_ref());
+                },
+            );
+            // The card in focus in our blue glow, after the ring (in the
+            // overview; not while swooping in).
+            let halo = (v.swoop.is_none() && v.pull > 0.5)
+                .then_some(())
+                .and(self.halo)
+                .and_then(|h| {
+                    let d = rp_ring::halo(&cam, v.spin, v.focus, glow_tag)?;
+                    let rp_mbx3d_render::Paint::Projected { uv, tints, rhw, .. } = d.paint else {
+                        return None;
+                    };
+                    Some(rp_graphics::Quad {
+                        corners: d.corners.map(|p| rp_mbx3d_render::Point {
+                            x: p.x,
+                            y: p.y - top,
+                        }),
+                        fill: rp_graphics::Fill::Projected {
+                            tex: h,
+                            uv,
+                            tints,
+                            rhw,
+                        },
+                        blend: d.blend,
+                        depth: d.depth,
+                        alpha: d.alpha,
+                    })
+                });
+            let _ = gfx.set(self.c, rp_ring::LOOK_SLOTS, halo.as_ref());
+            self.drawn = Some(v);
+            // A frame while it moves: the time since the last one (a pause
+            // at rest, over 100 ms, isn't a frame's time).
+            let t = rt::ticks();
+            if let Some(l) = self.last.replace(t) {
+                let gap = t.wrapping_sub(l);
+                if gap < 100_000 / 4 * 13 {
+                    self.gaps = self.gaps.wrapping_add(gap);
+                    self.worst = self.worst.max(gap);
+                    self.frames += 1;
+                }
+            } else {
+                self.frames = 1;
+            }
+            true
+        }
+
+        /// A ring page left (`shown` before, not now): its face taken from
+        /// the screen still showing it.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn watch(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            now: Option<u8>,
+            clock: &mut impl Clock,
+        ) {
+            self.check_memory(gfx);
+            if let Some(p) = self.shown
+                && now != self.shown
+                && !self.open
+                && !gfx.busy()
+            {
+                self.take_face(gfx, usize::from(p) + 1, rp_graphics::Shot::Shown, clock);
+            }
+            if self.shown.is_some() && now.is_none() {
+                self.left_page = true;
+            } else if now.is_some() {
+                self.left_page = false;
+            }
+            self.shown = now;
+        }
+    }
+
     /// Page `tab` drawn once by the CPU, band by band, into its layer in
     /// SDRAM (straight alpha) and out as ARGB4444 with the shipped dither
     /// (V3), then written into a new picture of the pages' client: the
-    /// picture and its draw list's key; the times logged.
+    /// picture and its draw list's key; the times logged. Built for size
+    /// (ADR-0005 rule 8): glue around the CPU renderer and the uploads,
+    /// once a page's list changes.
+    #[optimize(size)]
+    /// The next `n` bands of a window's backdrop written into its
+    /// picture `h`, two rows a write (no 600 KB in RAM), and into the
+    /// picture's second screen the same rows lit by the glass streaks
+    /// when it has one (`lit`). The engine must be idle. Whether every
+    /// write was taken.
+    fn backdrop_bands(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        pc: ClientId,
+        h: Handle,
+        lit: bool,
+        painter: &mut rp_app::aurora::Painter,
+        n: usize,
+    ) -> bool {
+        // The look's streaks (R542: the light look's at a quarter).
+        let look = rp_draw::frost::Streaks::of(painter.backdrop().light);
+        let mut pair = [0u32; rp_app::aurora::W];
+        let mut ok = true;
+        let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
+        painter.bands(n, &mut |y, row| {
+            let half = rp_app::aurora::W / 2;
+            let at = (y & 1) * half;
+            for (w, p) in pair[at..].iter_mut().zip(row.as_chunks::<2>().0) {
+                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+            }
+            if y & 1 == 1 {
+                let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
+                ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
+                if lit {
+                    // The same two rows under the glass streaks, lit in
+                    // place, into the picture's second screen.
+                    let (a, b) = pair.split_at_mut(half);
+                    rp_draw::frost::light_packed(y - 1, a, look);
+                    rp_draw::frost::light_packed(y, b, look);
+                    ok &= gfx.write_picture(pc, h, second + off, &pair).is_ok();
+                }
+            }
+        });
+        ok
+    }
+
     fn build_page(
         gfx: &mut Graphics<'static, Mmio, Vram>,
         pc: ClientId,
@@ -273,6 +1565,7 @@ mod image {
         cpu: &mut CpuRenderer<'_>,
         f: &mut Frame,
         tab: u8,
+        tap: &mut RecTap<'_>,
     ) -> Page {
         let t0 = rt::ticks();
         let rows = rp_shell::picture_rows(tab);
@@ -281,6 +1574,25 @@ mod image {
         while top < rows {
             let n = rp_today::PAGE_BAND.min(rows - top);
             shell.page_band(tab, f, top, n);
+            // The screen recorder (R554): the band, where it goes first.
+            if tap.r.live.is_some() {
+                let mut d = [0u8; 9];
+                d[0] = tab;
+                d[1..3].copy_from_slice(&top.to_le_bytes());
+                d[3..5].copy_from_slice(&n.to_le_bytes());
+                d[5..7].copy_from_slice(&rows.to_le_bytes());
+                d[7] = u8::from(tab == 1);
+                d[8] = u8::from(tap.streaks);
+                rec_frame_to(
+                    tap.r,
+                    tap.card,
+                    f,
+                    tap.pics,
+                    rp_capture::event::PAGE_BAND,
+                    &d,
+                    tap.now,
+                );
+            }
             key = rp_today::frame_key(f, key);
             let _ = cpu.draw(f);
             top += n;
@@ -365,7 +1677,9 @@ mod image {
                 w: v.win.w,
                 h: v.win.h,
                 row: v.row,
-                col: 0,
+                // The page's picture is the screen's columns (Reveal's
+                // window starts right of 0, R470).
+                col: v.win.x,
             },
         }
     }
@@ -419,32 +1733,6 @@ mod image {
     /// Refreshes kept per opening (~1.6 s at 60 Hz).
     const TRACE: usize = 96;
 
-    /// The layer's window over the whole of a screen-sized picture.
-    const WHOLE: Window = Window {
-        x: 0,
-        y: 0,
-        w: W as u16,
-        h: H as u16,
-        row: 0,
-        col: 0,
-    };
-
-    /// Reveal's window over the app composed aside.
-    fn reveal_state(r: rp_draw::Rect, shift: u16) -> LayerState {
-        let (x, y, w, h, row, col) = rp_today::reveal_window(r, shift);
-        LayerState {
-            src: Source::Aside,
-            win: Window {
-                x,
-                y,
-                w,
-                h,
-                row,
-                col,
-            },
-        }
-    }
-
     /// The dock's dev relay (R132, quality audit C95: dev-only, TLS at the
     /// PC while developing): the image brings up its own USB serial port
     /// (the loader switched USB off before starting it) and asks the PC's
@@ -461,31 +1749,7 @@ mod image {
     /// A big picture's stream read from a card pack (the largest ~170 KB),
     /// and a pack's table.
     const STREAM_BUF: usize = 256 * 1024;
-    /// The picture store's slots (side, count): the shell's sizes
-    /// (`rp_shell::Size`), as many of each as the screens show at once
-    /// plus a spare, so a pick replaces a picture with no gap (the sheet's
-    /// 250 x2, 66 x8, 40 x16; Hourly's 160 x6, not x2: every hour's card
-    /// picture is kept, so a pick never waits on a decode, P1).
-    /// The big pictures are fitted inside 250 x 176 (the hero's box), so
-    /// their slots are that, not square (-148 KB). Hourly's graph is one
-    /// picture of its own (its line and band, painted once a forecast).
-    const PIC_CLASSES: [(u16, u16, u8); 6] = [
-        (rp_shell::Size::Hero.side(), rp_shell::HERO_PIC_H, 2),
-        (rp_shell::Size::Mid.side(), rp_shell::Size::Mid.side(), 6),
-        (rp_shell::Size::Card.side(), rp_shell::Size::Card.side(), 8),
-        (rp_shell::Size::Row.side(), rp_shell::Size::Row.side(), 16),
-        (
-            rp_shell::weather_app::GRAPH_PIC.0,
-            rp_shell::weather_app::GRAPH_PIC.1,
-            1,
-        ),
-        // The open chart's line, its own picture (Hourly's left be).
-        (
-            rp_shell::chart::CHART_PIC.0,
-            rp_shell::chart::CHART_PIC.1,
-            1,
-        ),
-    ];
+    use rp_today::PIC_CLASSES;
     /// The keeper's tag while no pack is in yet (apart from every pack).
     const NOT_YET: u8 = 0xFE;
 
@@ -518,6 +1782,7 @@ mod image {
     /// three of 48 bands (every band of 13 frames), each smaller if the
     /// pool can't give it (halved down to 6 bands); logged.
     #[inline(never)]
+    #[optimize(size)]
     fn take_band_pics(gfx: &mut Graphics<'static, Mmio, Vram>, rc: ClientId, pool: &mut Bands) {
         use rp_today::rain::{BAND_H, PICS, SLOTS, SLOTS_PER_PIC};
         let mut want = SLOTS;
@@ -740,6 +2005,9 @@ mod image {
     /// go (a log line mid-read would send the card log's sector).
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
+    // Card reads and writes a step at a time (cold): built for size
+    // (ADR-0005 rule 8).
+    #[optimize(size)]
     fn kept_map_pass(
         shell: &mut rp_shell::Shell,
         kept: &mut KeptMap,
@@ -816,10 +2084,61 @@ mod image {
                 }
             }
         }
+        // The open program's map (Contacts' address: prog_map.rs) the same
+        // way: the layers still in RAM coloured at once, else its file on
+        // the card read a piece a pass, else the relay's.
+        if let Some(key) = shell.prog_map_wanted() {
+            if kept.ram == Some(key) {
+                shell.prog_map_layers(key, map_layers);
+                let _ = writeln!(RunLog, "program map: its layers still in RAM, coloured");
+            } else {
+                if !*card_tried {
+                    *card_tried = true;
+                    *card = take_card();
+                }
+                let t0 = rt::ticks();
+                let got = match card.as_mut() {
+                    Some((c, start)) => map_head(c, *start, key, map_file),
+                    None => Err("no SD card"),
+                };
+                kept.asked_ms = now_ms;
+                kept.read_us = us(t0);
+                kept.unpack_us = 0;
+                match got {
+                    Ok((h, run)) => {
+                        shell.prog_map_card(Some(h.crc));
+                        kept.ram = None;
+                        kept.key = None;
+                        *layers_of = None;
+                        *coloured = None;
+                        kept.step = MapStep::Read {
+                            key,
+                            head: h,
+                            run,
+                            got: if run.is_some() { 0 } else { HEAD },
+                        };
+                        let _ = writeln!(
+                            RunLog,
+                            "program map: on the card ({} bytes): reading it",
+                            h.len
+                        );
+                    }
+                    Err(why) => {
+                        shell.prog_map_card(None);
+                        let _ =
+                            writeln!(RunLog, "program map: not on the card ({why}): the dock's");
+                    }
+                }
+            }
+        }
         // A step under way for a place no longer shown stops.
-        let current = shell.radar_key();
+        let current = shell.prog_map_key().unwrap_or_else(|| shell.radar_key());
         let fail = |shell: &mut rp_shell::Shell, kept: &mut KeptMap, why: &str| {
-            shell.radar_map_card(None);
+            if shell.layers_for_program() {
+                shell.prog_map_card_failed();
+            } else {
+                shell.radar_map_card(None);
+            }
             kept.key = None;
             kept.ram = None;
             kept.step = MapStep::Idle;
@@ -888,6 +2207,20 @@ mod image {
                             key,
                             layer: layer + 1,
                         };
+                    }
+                    Ok(()) if shell.layers_for_program() => {
+                        // The program's map: coloured into its picture (the
+                        // radar's layers are another place's now).
+                        kept.ram = Some(key);
+                        kept.step = MapStep::Idle;
+                        *layers_of = None;
+                        *coloured = None;
+                        shell.prog_map_layers(key, map_layers);
+                        let _ = writeln!(
+                            RunLog,
+                            "program map: from the card, {} bytes: read in {} us, unpacked in {} us",
+                            kept.len, kept.read_us, kept.unpack_us
+                        );
                     }
                     Ok(()) => {
                         kept.ram = Some(key);
@@ -1053,6 +2386,7 @@ mod image {
     /// condition and its picture (its key, and whether the store still
     /// holds it), or "none" (R181: a card drawn without its icon said
     /// nothing).
+    #[optimize(size)]
     fn cards_line(shell: &rp_shell::Shell, pics: &rp_draw::pics::Pics<'_>) {
         let _ = write!(RunLog, "today cards:");
         for (id, pic) in shell.today_cards() {
@@ -1074,52 +2408,54 @@ mod image {
     /// bytes but the last): one ranged read a part, the volume mounted
     /// once. False if the card, a part or a byte is missing. Nothing is
     /// logged while it reads.
+    #[optimize(size)]
     fn read_span(card: &mut Card, start: u32, stem: [u8; 5], off: u64, out: &mut [u8]) -> bool {
         rp_hal_x51v::cardsink::settle();
         // FAT or exFAT alike (audit C98).
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
             return false;
         };
-        let mut scratch = [0u8; 2 * BLOCK];
-        let part_len = rp_today::PACK_PART as u64;
-        let mut done = 0usize;
-        while done < out.len() {
-            let at = off + done as u64;
-            let part = at / part_len;
-            if part >= 26 {
-                return false;
-            }
-            let name = [
-                stem[0],
-                stem[1],
-                stem[2],
-                stem[3],
-                stem[4],
-                b'A' + part as u8,
-                b'.',
-                b'P',
-                b'A',
-                b'K',
-            ];
-            let Ok(file) = core::str::from_utf8(&name) else {
-                return false;
-            };
-            let in_part = at % part_len;
-            let n = (out.len() - done).min((part_len - in_part) as usize);
-            let mut got = 0usize;
-            let dst = &mut out[done..done + n];
-            let ok = vol.read_range(file, in_part, n as u64, &mut scratch, &mut |c| {
-                if let Some(o) = dst.get_mut(got..got + c.len()) {
-                    o.copy_from_slice(c);
+        rp_today::cardread::with(|scratch| {
+            let part_len = rp_today::PACK_PART as u64;
+            let mut done = 0usize;
+            while done < out.len() {
+                let at = off + done as u64;
+                let part = at / part_len;
+                if part >= 26 {
+                    return false;
                 }
-                got += c.len();
-            });
-            if ok.is_err() || got != n {
-                return false;
+                let name = [
+                    stem[0],
+                    stem[1],
+                    stem[2],
+                    stem[3],
+                    stem[4],
+                    b'A' + part as u8,
+                    b'.',
+                    b'P',
+                    b'A',
+                    b'K',
+                ];
+                let Ok(file) = core::str::from_utf8(&name) else {
+                    return false;
+                };
+                let in_part = at % part_len;
+                let n = (out.len() - done).min((part_len - in_part) as usize);
+                let mut got = 0usize;
+                let dst = &mut out[done..done + n];
+                let ok = vol.read_range(file, in_part, n as u64, scratch, &mut |c| {
+                    if let Some(o) = dst.get_mut(got..got + c.len()) {
+                        o.copy_from_slice(c);
+                    }
+                    got += c.len();
+                });
+                if ok.is_err() || got != n {
+                    return false;
+                }
+                done += n;
             }
-            done += n;
-        }
-        true
+            true
+        })
     }
 
     /// Pack `n`'s table from the card (two reads: the header, then the
@@ -1148,6 +2484,9 @@ mod image {
     #[derive(Default)]
     struct Batch {
         made: u32,
+        /// Wanted pictures not made (the pack lacks them, or no slot):
+        /// said, not silent (R467).
+        missing: u32,
         passes: u32,
         us: u32,
         worst: (u32, u32),
@@ -1165,7 +2504,11 @@ mod image {
         /// From the CF card (else the SD card).
         from_cf: bool,
     }
-    type Card = SdCard<PxaMmc<Mmio>>;
+    /// The card's driver with an engine that may be absent: the shell
+    /// drives it without DMA, Game Mode's kernel with the card's channel
+    /// (`rp_kernel_os::CardHost`: the same type, so one copy of the
+    /// driver in the image).
+    type Card = SdCard<rp_kernel_os::CardHost>;
     type CfDisk = rp_drv_cf::CfCard<Mmio, Mmio>;
 
     /// The CF card, adopted as the loader left it when its card log is on
@@ -1190,6 +2533,7 @@ mod image {
     /// on (no command sent: the log keeps writing through the same
     /// controller between the image's reads, `cardsink::settle` first),
     /// else started fresh; and its first partition's start.
+    #[optimize(size)]
     fn take_card() -> Option<(Card, u32)> {
         let id = rp_hal_x51v::cardsink::current().map(|s| Identity {
             rca: s.sd.rca as u16,
@@ -1201,8 +2545,8 @@ mod image {
         // taken (the PC re-reads it after the run).
         let mmc = rt::take_mmc()?;
         let mut card = match id {
-            Some(id) if id.rca != 0 => SdCard::adopt(PxaMmc::new(mmc), id),
-            _ => SdCard::try_init(PxaMmc::new(mmc)).ok()?,
+            Some(id) if id.rca != 0 => SdCard::adopt(PxaMmc::with_dma(mmc, None), id),
+            _ => SdCard::try_init(PxaMmc::with_dma(mmc, None)).ok()?,
         };
         let mut block = [0u8; BLOCK];
         card.read(0, &mut block).ok()?;
@@ -1212,6 +2556,244 @@ mod image {
         Some((card, start))
     }
 
+    /// The system changes waiting for a still moment and a free answer
+    /// buffer (O3: a wallpaper read and shown, the desktop's program
+    /// loaded, the record kept on the card).
+    struct SysTodo {
+        /// The wallpaper read again (picked, or dimmed or not at night).
+        wall: bool,
+        /// The card's picture `n` to make the wallpaper.
+        own: Option<u16>,
+        /// Classic's program to load.
+        load_desk: bool,
+        /// The record to write.
+        save: bool,
+        /// Where the record lies (`None`: no card at start).
+        kept: Option<rp_today::syscard::Kept>,
+        /// The wallpaper up is dimmed (night, and asked for).
+        dimmed: bool,
+        /// The desktop's arrangement as kept (given to Classic when it
+        /// loads, written with every save).
+        desk: rp_today::syscard::Desk,
+    }
+
+    /// The system's settings in the run log, as their kept record's
+    /// numbers (`rp_app::system::System::encode`: version, desktop 0
+    /// Modern 1 Classic, motion 0 full 1 calm 2 none, light 0 auto 1 light
+    /// 2 dark, wallpaper kind 0 built-in 1 pack 2 own and its number, glass,
+    /// dim at night): a derived `Debug` of each type was 3 KB of image.
+    #[optimize(size)]
+    fn log_system(what: &str, s: &rp_app::system::System) {
+        let b = s.encode();
+        let _ = writeln!(
+            RunLog,
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {}",
+            b[1], b[2], b[3], b[4], b[5], b[6], b[7], s.light_level
+        );
+    }
+
+    /// A game's run in the run log (os-build.md O4b): how it ended, and
+    /// what Game Mode cost (OS timer ticks shown as microseconds).
+    #[optimize(size)]
+    fn log_game(name: &str, o: &rp_kernel_os::Outcome, c: &rp_kernel_os::Costs) {
+        use rp_kernel_os::Outcome;
+        let us = |t: u32| t / 13 * 4;
+        let _ = match *o {
+            Outcome::Ended(r) => writeln!(
+                RunLog,
+                "game: {name} ended: report {:#x} {:#x} {:#x} {:#x}",
+                r[0], r[1], r[2], r[3]
+            ),
+            Outcome::Fault { addr, pc } => {
+                writeln!(
+                    RunLog,
+                    "game: {name} faulted at {addr:#010x} (pc {pc:#010x})"
+                )
+            }
+            Outcome::Power => writeln!(RunLog, "game: {name} ended by Power held 3 s"),
+            Outcome::Refused(why) => writeln!(RunLog, "game: {name} refused: {why}"),
+        };
+        let f = &c.frozen;
+        let _ = writeln!(
+            RunLog,
+            "game: Game Mode out: the shell's {} pages frozen in {} us ({} zero, {} whole, {} store frames), thawed in {} us; the game ran {} us with {} frames free at its start, {} large-region sections; kernel stack margin {} words",
+            f.pages,
+            us(c.freeze_ticks),
+            f.zero,
+            f.whole,
+            f.store_frames,
+            us(c.thaw_ticks),
+            us(c.game_ticks),
+            c.free_at_start,
+            c.sections,
+            c.stack_free
+        );
+        let t = &c.tier;
+        let _ = if t.frames > 0 {
+            writeln!(
+                RunLog,
+                "game: full tier: {} store frames out to the card in {} runs in {} us, back in {} us ({} moved, {} runs read twice)",
+                t.frames,
+                t.runs,
+                us(t.out_ticks),
+                us(t.back_ticks),
+                t.moved,
+                t.retried
+            )
+        } else {
+            writeln!(
+                RunLog,
+                "game: full tier not used: {}",
+                t.why.unwrap_or("no swap file")
+            )
+        };
+        if let Some(id) = c.card {
+            let _ = writeln!(
+                RunLog,
+                "game: the card started again after the game: rca {:#06x}",
+                id.rca
+            );
+        }
+    }
+
+    /// A wallpaper in the run log: `b` built-in, `p` and its number (a
+    /// pack's), `o` the user's own.
+    fn wall_tag(w: rp_app::system::Wallpaper) -> (char, u8) {
+        match w {
+            rp_app::system::Wallpaper::BuiltIn => ('b', 0),
+            rp_app::system::Wallpaper::Pack(n) => ('p', n),
+            rp_app::system::Wallpaper::Own => ('o', 0),
+        }
+    }
+
+    /// How many of the card's wallpaper pack's files are there (`WPF00`,
+    /// `WPF01`, ...: the first gap ends it; at most ten).
+    #[optimize(size)]
+    fn count_walls(card: &mut Card, start: u32) -> u8 {
+        rp_hal_x51v::cardsink::settle();
+        let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+            return 0;
+        };
+        let mut n = 0u8;
+        while n < 10 {
+            let name = [
+                b'W',
+                b'P',
+                b'F',
+                b'0',
+                b'0' + n,
+                b'A',
+                b'.',
+                b'P',
+                b'A',
+                b'K',
+            ];
+            let Ok(file) = core::str::from_utf8(&name) else {
+                break;
+            };
+            match vol.extent(file) {
+                Ok(_) | Err(rp_fat::Error::Fragmented) => n += 1,
+                Err(_) => break,
+            }
+        }
+        n
+    }
+
+    /// Wallpaper `w` into `wall` (the screen's planes, 4:2:0): the
+    /// built-in unpacked from the image, a pack's read from the card into
+    /// `buf` and unpacked, the user's own read as kept (already the
+    /// screen's planes). On an error `wall` may hold part of it: the caller
+    /// puts the built-in back.
+    #[optimize(size)]
+    fn wall_into(
+        card: &mut Option<(Card, u32)>,
+        w: rp_app::system::Wallpaper,
+        buf: &mut [u8],
+        wall: &mut [u8],
+    ) -> Result<(), &'static str> {
+        use rp_app::system::Wallpaper;
+        match (w, card.as_mut()) {
+            (Wallpaper::BuiltIn, _) => {
+                rp_today::unpack_wallpaper(WALLPAPER_PACKED, wall).map_err(|_| "built-in damaged")
+            }
+            (_, None) => Err("no card"),
+            (Wallpaper::Pack(n), Some((c, start))) => {
+                let stem = [b'W', b'P', b'F', b'0', b'0' + n.min(9)];
+                let len = read_pack(c, *start, stem, buf).ok_or("not on the card")?;
+                rp_today::unpack_wallpaper(&buf[..len], wall).map_err(|_| "damaged")
+            }
+            (Wallpaper::Own, Some((c, start))) => {
+                match read_pack(c, *start, rp_today::OWN_WALL, wall) {
+                    Some(rp_today::WALLPAPER_BYTES) => Ok(()),
+                    _ => Err("not on the card"),
+                }
+            }
+        }
+    }
+
+    #[optimize(size)]
+    /// Each game's own icon, from its files on the card, into the desktop
+    /// icon pack just read into `buf[..n]` (`DKI` and its side: the owner,
+    /// 2026-12-04, "use the one from the game file"; `rp_today::gameicon`).
+    /// The file and the work room are `room` (the radar map's write
+    /// scratch, idle while a pack is read: the pack's spare bytes shrank
+    /// to 4 KB once the games had slots of their own); a game without its
+    /// file keeps the generic icon.
+    fn game_icons(
+        card: &mut Card,
+        start: u32,
+        stem: [u8; 5],
+        buf: &mut [u8],
+        n: usize,
+        room: &mut [u8],
+    ) {
+        let side = match stem {
+            [b'D', b'K', b'I', a @ b'0'..=b'9', b @ b'0'..=b'9'] => {
+                usize::from(a - b'0') * 10 + usize::from(b - b'0')
+            }
+            _ => return,
+        };
+        let Some(pack) = buf.get_mut(..n) else {
+            return;
+        };
+        let (file, work) = room.split_at_mut(room.len() - (room.len() / 2).min(16 * 1024));
+        let games = rp_today::program::GAMES;
+        for (g, &slot) in games.iter().zip(&rp_app::system::GAME_ICONS) {
+            let at = usize::from(slot) * side * side * 4;
+            let Some(out) = pack.get_mut(at..at + side * side * 4) else {
+                continue;
+            };
+            let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+                return;
+            };
+            let read = rp_today::cardread::with(|scratch| {
+                g.icon.iter().find_map(|path| {
+                    let (mut len, mut over) = (0usize, false);
+                    let r = vol.read_range(path, 0, u64::MAX, scratch, &mut |chunk| {
+                        match file.get_mut(len..len + chunk.len()) {
+                            Some(o) => o.copy_from_slice(chunk),
+                            None => over = true,
+                        }
+                        len += chunk.len();
+                    });
+                    (r.is_ok() && !over && len > 0).then_some((*path, len))
+                })
+            });
+            let shown = read
+                .is_some_and(|(_, len)| rp_today::gameicon::icon(&file[..len], work, out, side));
+            let _ = writeln!(
+                RunLog,
+                "card: {}'s icon at {side} px: {}",
+                g.name,
+                match (read, shown) {
+                    (Some((path, _)), true) => path,
+                    (Some(_), false) => "its file isn't a picture read, the generic one",
+                    (None, _) => "no file of its own, the generic one",
+                }
+            );
+        }
+    }
+
     /// The card file `stem` from the card's root into `out`: its parts
     /// (`<stem>A.PAK`, `B`, ...: the loader takes files up to its image
     /// area's size, a pack is 1.2-1.6 MB) joined, up to the first missing
@@ -1219,34 +2801,46 @@ mod image {
     /// Icon pack `n` is `RPIC<n>`.
     /// Nothing is logged while it reads (a log line would send the card
     /// log's sector mid-read).
+    #[optimize(size)]
     fn read_pack(card: &mut Card, start: u32, stem: [u8; 5], out: &mut [u8]) -> Option<usize> {
         rp_hal_x51v::cardsink::settle();
         // FAT or exFAT alike (audit C98).
         let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
-        let mut scratch = [0u8; 2 * BLOCK];
-        let (mut at, mut over) = (0usize, false);
-        for part in b'A'..=b'Z' {
-            let name = [
-                stem[0], stem[1], stem[2], stem[3], stem[4], part, b'.', b'P', b'A', b'K',
-            ];
-            let file = core::str::from_utf8(&name).ok()?;
-            let before = at;
-            match vol.read_range(file, 0, u64::MAX, &mut scratch, &mut |chunk| {
-                match out.get_mut(at..at + chunk.len()) {
-                    Some(o) => o.copy_from_slice(chunk),
-                    None => over = true,
+        rp_today::cardread::with(|scratch| {
+            let (mut at, mut over) = (0usize, false);
+            for part in b'A'..=b'Z' {
+                let name = [
+                    stem[0], stem[1], stem[2], stem[3], stem[4], part, b'.', b'P', b'A', b'K',
+                ];
+                let file = core::str::from_utf8(&name).ok()?;
+                let before = at;
+                match vol.read_range(file, 0, u64::MAX, scratch, &mut |chunk| {
+                    match out.get_mut(at..at + chunk.len()) {
+                        Some(o) => o.copy_from_slice(chunk),
+                        None => over = true,
+                    }
+                    at += chunk.len();
+                }) {
+                    Ok(_) => {}
+                    Err(rp_fat::Error::NotFound) => break,
+                    Err(_) => return None,
                 }
-                at += chunk.len();
-            }) {
-                Ok(_) => {}
-                Err(rp_fat::Error::NotFound) => break,
-                Err(_) => return None,
+                if at == before {
+                    break;
+                }
             }
-            if at == before {
-                break;
+            if over {
+                // Never silent (R414, 2026-11-25: Calendar grew past the
+                // program buffer and the shell said "no file on the card").
+                let _ = writeln!(
+                    RunLog,
+                    "card: {} is {at} bytes, past its {}-byte buffer",
+                    core::str::from_utf8(&stem).unwrap_or("?"),
+                    out.len()
+                );
             }
-        }
-        (!over && at > 0).then_some(at)
+            (!over && at > 0).then_some(at)
+        })
     }
 
     /// The bytes one background read takes from the card (~30 ms on the
@@ -1257,6 +2851,7 @@ mod image {
     /// at `part`/`off` into `out`: the bytes read (0 when that part is
     /// done: the next part from 0), or `None` once there is no next part
     /// (or no card). Nothing is logged while it reads.
+    #[optimize(size)]
     fn read_chunk<D: rp_hal_api::BlockDevice>(
         card: &mut D,
         start: u32,
@@ -1281,24 +2876,25 @@ mod image {
             b'K',
         ];
         let file = core::str::from_utf8(&name).ok()?;
-        let mut scratch = [0u8; 2 * BLOCK];
-        let mut at = 0usize;
-        let mut over = false;
-        let len = PACK_CHUNK.min(out.len() as u64);
-        let (size, _) = vol
-            .read_range(file, off, len, &mut scratch, &mut |c| {
-                match out.get_mut(at..at + c.len()) {
-                    Some(o) => o.copy_from_slice(c),
-                    None => over = true,
-                }
-                at += c.len();
-            })
-            .ok()?;
-        // An empty part past the first ends the file.
-        if part > 0 && off == 0 && size == 0 {
-            return None;
-        }
-        (!over).then_some(at)
+        rp_today::cardread::with(|scratch| {
+            let mut at = 0usize;
+            let mut over = false;
+            let len = PACK_CHUNK.min(out.len() as u64);
+            let (size, _) = vol
+                .read_range(file, off, len, scratch, &mut |c| {
+                    match out.get_mut(at..at + c.len()) {
+                        Some(o) => o.copy_from_slice(c),
+                        None => over = true,
+                    }
+                    at += c.len();
+                })
+                .ok()?;
+            // An empty part past the first ends the file.
+            if part > 0 && off == 0 && size == 0 {
+                return None;
+            }
+            (!over).then_some(at)
+        })
     }
 
     /// The kept radar map's header for `key` (R184 step 3,
@@ -1324,6 +2920,125 @@ mod image {
     ) -> Option<usize> {
         rp_hal_x51v::cardsink::settle();
         rp_today::kept::piece(&mut *card, start, key, off, out)
+    }
+
+    /// The forecast kept on the card at start (R155,
+    /// [`rp_today::fcard::read`]), given to the shell to check and show;
+    /// logged after the card is let go.
+    #[inline(never)]
+    #[optimize(size)]
+    fn kept_forecast(
+        shell: &mut rp_shell::Shell,
+        card: &mut Option<(Card, u32)>,
+        buf: &mut [u8],
+        offset: Option<i32>,
+    ) {
+        let t0 = rt::ticks();
+        let got = match card.as_mut() {
+            Some((c, start)) => {
+                rp_hal_x51v::cardsink::settle();
+                rp_today::fcard::read(&mut *c, *start, buf)
+            }
+            None => Err("no SD card"),
+        };
+        let t1 = rt::ticks();
+        let used = got.and_then(|n| shell.forecast_from_card(&buf[..n]).map(|h| (h, n)));
+        let t2 = rt::ticks();
+        let (read_us, parse_us) = (t1.wrapping_sub(t0) / 13 * 4, t2.wrapping_sub(t1) / 13 * 4);
+        // Local clock times (the PC's offset; UTC without one).
+        let hm = |t: i64| {
+            let m = (t.div_euclid(60) + i64::from(offset.unwrap_or(0))).rem_euclid(24 * 60);
+            (m / 60, m % 60)
+        };
+        let _ = match used {
+            Ok((h, n)) => {
+                let ((a, b), (c, d)) = (hm(h.at), hm(h.good_until));
+                writeln!(
+                    RunLog,
+                    "forecast: kept from {a:02}:{b:02} ({:?}, {n} bytes), read in {read_us} us, parsed in {parse_us} us, good until {c:02}:{d:02}",
+                    h.provider
+                )
+            }
+            Err(e) => writeln!(RunLog, "forecast: the card's not used ({e})"),
+        };
+    }
+
+    /// R442 L4 (the owner's yes, 2026-12-01): the first frame of a new
+    /// look is drawn under the old one, which fades out over 250 ms on the
+    /// display's own mixer (`Graphics::fade_begin`); never in the middle of
+    /// a touch (ui.md), and only from a plain 2D screen: otherwise the look
+    /// changes at once. Out of line: in the loop it cost 4 KB of `main`.
+    #[inline(never)]
+    #[optimize(size)]
+    fn look_fade(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        light: bool,
+        hand_off: bool,
+        touching: bool,
+        now_ms: u64,
+    ) {
+        let why = if hand_off {
+            Some("a hand-off")
+        } else if touching {
+            Some("a touch in progress")
+        } else {
+            gfx.fade_begin().err().map(|w| match w {
+                NoFade::Busy => "a frame in flight",
+                NoFade::Layer => "the page layer up",
+                NoFade::Scene => "a 3D scene open",
+                NoFade::Fading => "a fade running",
+            })
+        };
+        let _ = writeln!(
+            RunLog,
+            "look: {} at {now_ms} ms, {}{}",
+            if light { "light" } else { "dark" },
+            if why.is_some() {
+                "at once: "
+            } else {
+                "a cross-fade"
+            },
+            why.unwrap_or("")
+        );
+    }
+
+    /// A forecast answer kept on the card (R155, [`rp_today::fcard::write`]):
+    /// `h` put in front of the answer's `l` bytes in `buf` (read already),
+    /// written whole; logged after the card is let go.
+    #[inline(never)]
+    #[optimize(size)]
+    fn keep_forecast(
+        card: &mut Option<(Card, u32)>,
+        card_tried: &mut bool,
+        buf: &mut [u8],
+        l: usize,
+        h: &[u8; rp_weather::fcard::HEAD],
+        scratch: &mut [u8],
+    ) {
+        let n = h.len() + l;
+        if buf.len() < n {
+            let _ = writeln!(RunLog, "forecast: not kept ({l} bytes, no room)");
+            return;
+        }
+        buf.copy_within(..l, h.len());
+        buf[..h.len()].copy_from_slice(h);
+        if !*card_tried {
+            *card_tried = true;
+            *card = take_card();
+        }
+        let t0 = rt::ticks();
+        let r = match card.as_mut() {
+            Some((c, start)) => {
+                rp_hal_x51v::cardsink::settle();
+                rp_today::fcard::write(&mut *c, *start, &buf[..n], scratch).map_err(|e| e.name())
+            }
+            None => Err("no SD card"),
+        };
+        let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let _ = match r {
+            Ok(()) => writeln!(RunLog, "forecast: kept on the card ({n} bytes) in {us} us"),
+            Err(e) => writeln!(RunLog, "forecast: not kept on the card ({e}, {us} us)"),
+        };
     }
 
     /// The free run for `key`'s kept map ([`rp_today::kept::stage`]).
@@ -1443,6 +3158,12 @@ mod image {
     /// several).
     const NET_TIMEOUT_MS: u64 = 20_000;
 
+    /// How long the link is down before the open program hears there is
+    /// none (`Shell::net_link`): past a port's blink (the PC's `load`
+    /// opening it to read the log), well before anyone gives up on a
+    /// "Finding..." page (R398).
+    const LINK_GRACE_MS: u64 = 3_000;
+
     /// The relay link: the port, the question being sent (line and Save's
     /// record) and how much of it went, whether an answer is awaited and
     /// since when, the answer's header so far, its length and bytes in.
@@ -1461,9 +3182,28 @@ mod image {
         tile: Option<(Option<u8>, u8, rp_weather::tiles::View)>,
         /// The default icon pack's piece being fetched (option C).
         pack: bool,
+        /// A `PUT`'s body: its length and the bytes sent so far (the
+        /// program writes it a piece at a time, `Shell::program_body`).
+        stream: usize,
+        streamed: usize,
+        /// The question in flight is the link's ping (R406), answered
+        /// here and never given to the shell.
+        ping: bool,
+        /// When the relay last answered anything (R406, `rp_today::link`).
+        heard: rp_today::link::Heard,
+        /// The PC's "back to the loader" line, looked for between answers.
+        cmd: rp_today::link::Command,
+        /// It came: acted on once the frame's input is read.
+        home: bool,
     }
 
     impl Net {
+        /// The relay heard recently, or a question sent while it was is
+        /// still being answered (a slow web fetch keeps the link up).
+        fn heard(&self, now_ms: u64) -> bool {
+            self.heard.up(now_ms, self.waiting && !self.ping)
+        }
+
         /// Ready for the next question.
         fn reset(&mut self) {
             self.out_n = 0;
@@ -1474,6 +3214,9 @@ mod image {
             self.got = 0;
             self.tile = None;
             self.pack = false;
+            self.stream = 0;
+            self.streamed = 0;
+            self.ping = false;
         }
     }
 
@@ -1482,6 +3225,11 @@ mod image {
         let utc: i64 = env!("RP_TODAY_UTC_MIN").parse().unwrap_or(0);
         let off: i64 = env!("RP_TODAY_OFFSET_MIN").parse().unwrap_or(0);
         utc + off
+    }
+
+    /// The year of local minutes from 1970 (the organiser's dates).
+    fn year_at(minutes: i64) -> u16 {
+        clock::civil(minutes.div_euclid(24 * 60)).0 as u16
     }
 
     /// Windows Mobile's virtual keys for the D-pad and Home (docs/hw/keypad.md).
@@ -1493,21 +3241,37 @@ mod image {
             0x27 => Key::Right,
             0x0D => Key::Enter,
             0xC4 => Key::Home,
+            // The program buttons (docs/hw/keypad.md: VK_APP1 Calendar,
+            // VK_APP2 Contacts, VK_APP5 Record; Mail has no app yet).
+            0xC1 => Key::Calendar,
+            0xC2 => Key::Contacts,
+            0xC5 => Key::Record,
             _ => return None,
         })
     }
 
+    // Built for size (ADR-0005 rule 8): the start-up (cold, once) and the
+    // loop's glue around the shell's frames and the renderers (each in
+    // its own crate, at its own level): 73 KB at opt-level 3, room for the
+    // 3D-composed lists (R414) inside the image area.
+    #[optimize(size)]
     fn main() -> ! {
         rt::init_mmu();
         // The image's start, for the start-to-screen time (the sheet's
         // target: under 0.5 s; P4's baseline).
         let t_image = rt::ticks();
+        // The kernel under the shell (os-build.md O4a): its map live before
+        // any device is taken (each handle carries its window's address).
+        let booted = rp_kernel_os::boot();
         let Some((regs, vram)) = rp_image::take_mbx() else {
             crash(format_args!("no display"))
         };
         let mut d = Display::new(regs);
         let _ = d.adopt(MBX_VRAM_SIZE as usize);
         let before = Snapshot::take(d.regs());
+        // The backlight (R235, R542): its found light is 100% of the light
+        // look's level; a channel never lit (the emulator) is left alone.
+        let mut pwm0 = rt::take_pwm0();
         // R105: the state the picture is shown through, for the owner's
         // look check against the decided one (display-calibration.md,
         // 2026-10-22: the S-curve 1.75, saturation 1.2x): the build's
@@ -1521,10 +3285,12 @@ mod image {
             for (k, g) in gam.iter_mut().enumerate() {
                 *g = r.read32(reg::GFXGAM0 + 4 * k);
             }
-            let pwm = rt::take_pwm0().map(|mut p| (p.read32(0), p.read32(4), p.read32(8)));
+            let pwm = pwm0
+                .as_mut()
+                .map(|p| (p.read32(0), p.read32(4), p.read32(8)));
             let _ = writeln!(
                 RunLog,
-                "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {gam:06X?}; backlight PWM0 (CR, DCR, PCR) {pwm:X?}",
+                "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {}; backlight PWM0 (CR, DCR, PCR) {pwm:X?}",
                 if rp_draw::look::ON {
                     "the default picture"
                 } else {
@@ -1533,6 +3299,7 @@ mod image {
                 rp_draw::look::SAT_NUM,
                 rp_draw::look::SAT_DEN,
                 if gsctrl & 1 << 26 != 0 { "on" } else { "off" },
+                Hex(&gam),
             );
         }
 
@@ -1541,7 +3308,10 @@ mod image {
             Mbx2dRenderer::new_in(
                 m,
                 d.into_inner(),
-                Vram(vram),
+                {
+                    let stage = upload_stage(vram);
+                    Vram::new(VramCpu(vram), stage)
+                },
                 Layout::X51V,
                 rt::ticks,
                 TICKS_MS,
@@ -1554,14 +3324,26 @@ mod image {
         };
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
-        let Some(pool) = rp_hal_x51v::devices::take_ram_pool() else {
-            crash(format_args!("no RAM pool"))
+        let booted = match booted {
+            Ok(b) => b,
+            Err(e) => crash(format_args!("the kernel's map: {e}")),
+        };
+        // The shell's RAM: lent by the kernel from the OS's RAM; the part
+        // not carved below goes back as the kernel's frames (a game's).
+        let Some(pool) = rp_kernel_os::lend_shell() else {
+            crash(format_args!("no RAM from the kernel"))
         };
         let pool_words = pool.len();
         let (pics_px, rest) = pool.split_at_mut(rp_draw::pics::Pics::words(&PIC_CLASSES));
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
+        // Every glass darkness's art (O3b, ~205 KB): made once below.
+        let (glass_px, rest) = rest.split_at_mut(rp_shell::glass::WORDS);
+        // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
+        // only while a picture is made the wallpaper (zeros the rest of the
+        // time, which Game Mode's compression keeps for nothing).
+        let (own_acc, rest) = rest.split_at_mut(rp_today::ownwall::ACC_WORDS);
         let (map_words, rest) = rest.split_at_mut(rp_weather::maplayers::BYTES.div_ceil(4));
         // The plane path's page drawing: the CPU's layer (ARGB8888) and the
         // picture it is flushed into (ARGB4444), the tallest page's size.
@@ -1571,6 +3353,11 @@ mod image {
         let (trace_words, rest) = rest.split_at_mut(TRACE * 10);
         // The relay's answer (the dock's dev relay).
         let (net_words, rest) = rest.split_at_mut(NET_BUF / 4);
+        // The 3D compose of the apps' moving lists (R414): its strip, the
+        // rows ring's keys and classes, ~50 KB.
+        let (compose_words, rest) = rest.split_at_mut(rp_graphics::compose::WORDS);
+        // The reminder's sound: the ring its samples go out through (DMA).
+        let (ring_words, rest) = rest.split_at_mut(CHIME_RING / 4);
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
@@ -1579,6 +3366,10 @@ mod image {
         let (today_words, rest) = rest.split_at_mut(rp_shell::LIST_WORDS);
         // The pictures (option C): the default pack's file, a card pack's
         // picture stream read in, the radar map's file, the filter's rows.
+        // Every card read's scratch, on a cache line so its reads go by
+        // DMA, 64 sectors a command (R153 step 1, rp_today::cardread).
+        let (read_words, rest) = rest.split_at_mut(rp_today::cardread::WORDS);
+        rp_today::cardread::give(read_words);
         let (def_words, rest) = rest.split_at_mut(DEF_FILE / 4);
         let def_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(def_words);
         let (stream_words, rest) = rest.split_at_mut(STREAM_BUF / 4);
@@ -1604,6 +3395,47 @@ mod image {
         let map_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(map_file_words);
         let (map_scratch_words, rest) = rest.split_at_mut(MAP_SCRATCH / 4);
         let map_scratch: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(map_scratch_words);
+        // The organiser (Calendar, Contacts, Tasks, Notes): its store's
+        // records and the apps' tables (rp_shell::apps::MEMORY, 284 KB),
+        // and the piece its load reads from the card (32 KB).
+        let (apps_words, rest) = rest.split_at_mut(rp_shell::apps::MEMORY.div_ceil(4));
+        let (org_words, rest) = rest.split_at_mut(rp_today::organiser::BUF / 4);
+        let org_buf: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(org_words);
+        // The app programs (rp_today::program): the slot the open one is
+        // laid out in, and the file it is read into first.
+        let (slot_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
+        let prog_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(slot_words);
+        // The desktop's program (O3-2: Classic), resident beside the open
+        // app's: an app opened over it never unloads it.
+        let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
+        let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
+        let (file_words, rest) = rest.split_at_mut(rp_today::program::GAME_FILE / 4);
+        let game_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
+        let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
+        let prog_scratch: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(scratch_words);
+        // The card's answers kept (R541): 512 KiB of the pool, a page's icon
+        // pack, its folders' lists and pictures, answered again at once.
+        let (cache_words, rest) = rest.split_at_mut(ASK_CACHE / 4);
+        let mut ask_cache =
+            rp_today::askcache::AskCache::new(rp_hal_mem::words_as_bytes_mut(cache_words));
+        // The screen recorder (R554): its working room and its ring (~290
+        // KB), made once; untouched while nothing is recorded.
+        let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
+        let Some((rec_room, rec_ring)) = rp_today::rec::carve(rec_words) else {
+            crash(format_args!("the recorder's room"))
+        };
+        let Some(rec) = rp_capture::Recorder::idle(rec_room) else {
+            crash(format_args!("the recorder's room"))
+        };
+        // In its slot, not main's frame (the stack rule: ~1 KB).
+        let Some(recording) = RECORDING.put_with(|| Recording {
+            rec,
+            ring: rp_today::rec::Ring::new(rec_ring, 0),
+            live: None,
+            saved: None,
+        }) else {
+            crash(format_args!("the recorder's slot"))
+        };
         let mut kept = KeptMap {
             key: None,
             len: 0,
@@ -1630,6 +3462,23 @@ mod image {
             rp_draw::pics::Pics::words(&PIC_CLASSES) * 4,
             (rp_today::BIG_WORDS + rp_today::Maker::shrink_words()) * 4,
         );
+        match rp_kernel_os::give_back(rest) {
+            Ok(kept) => {
+                let (free, order) = rp_kernel_os::free_frames();
+                let _ = writeln!(
+                    RunLog,
+                    "kernel: map live (first-level table at {:#010x}{}), the shell keeps {kept} pages, {free} frames free (largest block 2^{} pages)",
+                    booted.l1,
+                    if booted.l1_in_sram {
+                        ", on-chip SRAM"
+                    } else {
+                        ""
+                    },
+                    order.unwrap_or(0),
+                );
+            }
+            Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
+        }
         let net_buf = rp_hal_mem::words_as_bytes_mut(net_words);
         let plane_bytes = rp_hal_mem::words_as_bytes_mut(plane_words);
         let wall_bytes =
@@ -1641,7 +3490,8 @@ mod image {
             crash(format_args!("wallpaper unpacking: {e:?}"))
         }
         let unpacked_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-        let wallpaper: &'static [u8] = wall_bytes;
+        // Rewritten when the user picks another (O3b), between frames.
+        let wallpaper: &'static mut [u8] = wall_bytes;
         // The radar's base map as layers (R184, rp_weather::maplayers): the
         // place's, drawn by the dock's relay; coloured into the view in the
         // look the app's appearance names, again only when the look or the
@@ -1660,7 +3510,9 @@ mod image {
         // The frame being composed, a step a pass; whether the background
         // composing waits for room; the pages whose pictures Radar holds.
         let mut radar_job: Option<Job> = None;
-        // The living sky's last logged state, when, and its counts then.
+        // The living sky's last logged state, when, and its counts then;
+        // the gap to its next counts line and the pace of the last
+        // (rp_today::logpace: doubling while the pace holds).
         #[allow(clippy::type_complexity)]
         let mut sky_logged: Option<(
             (bool, &'static str, u8, bool, u8, u8),
@@ -1668,6 +3520,8 @@ mod image {
             u32,
             u32,
         )> = None;
+        let mut sky_log_gap = rp_today::logpace::FIRST_MS;
+        let mut sky_log_pace = 0u32;
         let mut no_band_room = false;
         let mut pages_lent = 0u8;
         let mut spans_shown = [None; rp_today::rain::BANDS];
@@ -1697,11 +3551,23 @@ mod image {
                 let _ = writeln!(RunLog, "probe: the engine didn't finish the 16-bit copy");
             }
         }
-        // The graphics service (ADR-0030) owns the engines from here; 2D
-        // only, so no 3D state is lent (ThreeD: ~5 KiB).
-        let Some(gfx) = GFX.put_with(|| Graphics::new(two_d, Pool::new(POOL), None)) else {
+        // The graphics service (ADR-0030) owns the engines from here; the
+        // 3D state is lent for the apps' moving lists (R414: the 3D core
+        // composes a list's window from its rows ring and the backdrop).
+        let three_d = if LIST_3D {
+            let Some(t) = THREE_D.put_in(ThreeD::new_in) else {
+                crash(format_args!("started twice"))
+            };
+            Some(t)
+        } else {
+            None
+        };
+        let Some(gfx) = GFX.put_with(|| Graphics::new(two_d, Pool::new(POOL), three_d)) else {
             crash(format_args!("started twice"))
         };
+        if LIST_3D && !gfx.lend_rows(compose_words) {
+            crash(format_args!("the 3D compose's RAM"))
+        }
         let mut gclock = TickClock {
             last: rt::ticks(),
             us: 0,
@@ -1713,6 +3579,13 @@ mod image {
         );
         // The comparison's frame after a depth switch: its time is logged.
         let mut compare_frame = false;
+        // The 3D compose's line's pace (`logpace::Compose`).
+        let mut compose_seen = rp_today::logpace::Compose::default();
+        // R471's check of the 3D-composed lists on the X51v: the composed
+        // frames seen, checks made, tiles read and found wrong, lines logged.
+        let mut check_seen = 0u32;
+        let (mut checks, mut check_tiles, mut check_wrong, mut check_lines) =
+            (0u32, 0u32, 0u32, 0u32);
         // The pictures unpacked once into the RAM pool (SDRAM outside the
         // image area, unused by this image): R129, the lean rule.
         let Some(pics) = PICS.put_in(|m| rp_draw::pics::Pics::new_in(m, pics_px, &PIC_CLASSES))
@@ -1720,6 +3593,9 @@ mod image {
             crash(format_args!("started twice"))
         };
         let pics: &'static rp_draw::pics::Pics<'static> = pics;
+        // The shell's slots and the app programs' apart (neither takes the
+        // other's).
+        pics.wall(&PIC_CLASSES[..rp_today::SHELL_PIC_CLASSES]);
         gfx.two_d().set_pics(pics);
         let mut keeper = rp_today::Keeper::new();
         let mut maker = rp_today::Maker::new(big_px, shrink_px).timed(|| rt::ticks() / 13 * 4);
@@ -1767,6 +3643,32 @@ mod image {
         };
         shell.set_dials(dials);
         shell.keep_lists(shown_words);
+        shell.give_apps(rp_hal_mem::words_as_bytes_mut(apps_words));
+        // The organiser's entries open the app programs on the card.
+        shell.give_pics(pics);
+        shell.use_programs(true);
+        shell.use_recorder(true);
+        let t0 = rt::ticks();
+        let glass = match (
+            GLASS_IMGS.put_with(|| {
+                [[rp_shell::glass::NO_IMAGE; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS]
+            }),
+            GLASS_ARTS.put_with(|| [rp_shell::glass::NO_SET; rp_shell::glass::LEVELS]),
+        ) {
+            (Some(imgs), Some(arts)) => rp_shell::glass::make(glass_px, imgs, arts),
+            _ => None,
+        };
+        shell.give_glass(glass);
+        let _ = writeln!(
+            RunLog,
+            "glass: {} darkness levels made in {} us",
+            if glass.is_some() {
+                rp_shell::glass::LEVELS + 1
+            } else {
+                1
+            },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
         // The Weather settings `cargo xtask load` put on the card (the
         // relay's record): the chosen icon pack and place known before the
         // first picture is made (the relay answers ~15 s in).
@@ -1778,20 +3680,96 @@ mod image {
         let mut card_tried = true;
         *card = take_card();
         let t0 = rt::ticks();
-        // The PC's time at the load (R182), else the build's.
-        card_min = card
+        // The PC's time at the load (R182), carried forward by the
+        // real-time clock when the OS started from the card with no PC
+        // (os-build.md O2, docs/hw/rtc.md), else the build's.
+        let mut tf = [0u8; clock::LEN];
+        let tf_n = card
             .as_mut()
             .and_then(|(c, start)| read_pack(c, *start, *b"RPTIM", stream_buf))
-            .and_then(|n| clock::from_card(&stream_buf[..n]));
+            .map(|n| {
+                let n = n.min(clock::LEN);
+                tf[..n].copy_from_slice(&stream_buf[..n]);
+                n
+            });
+        let mut kept_anchor = [0u8; clock::ANCHOR_LEN];
+        let anchor_n = card
+            .as_mut()
+            .and_then(|(c, start)| read_pack(c, *start, *b"RPCLK", stream_buf))
+            .map(|n| {
+                let n = n.min(clock::ANCHOR_LEN);
+                kept_anchor[..n].copy_from_slice(&stream_buf[..n]);
+                n
+            });
+        let rtc_now = rp_hal_pxa27x::rtc::seconds();
+        let (time_file, how, fresh) = clock::resolve(
+            tf_n.map(|n| &tf[..n]),
+            anchor_n.map(|n| &kept_anchor[..n]),
+            rtc_now,
+        );
+        if let (Some(a), Some((c, start))) = (fresh, card.as_mut()) {
+            // A PC load's time: kept with the count, for a later start
+            // from the card.
+            rp_hal_x51v::cardsink::settle();
+            let kept = AnyVolume::mount(&mut *c, *start)
+                .ok()
+                .is_some_and(|mut vol| {
+                    rp_today::cardread::with(|scratch| vol.put("RPCLKA.PAK", &a, scratch).is_ok())
+                });
+            let _ = writeln!(
+                RunLog,
+                "clock: the PC's time kept with the real-time clock at {rtc_now} ({})",
+                if kept { "on the card" } else { "not written" }
+            );
+        }
+        let carried = match how {
+            clock::How::Carried(s) => i64::from(s / 60),
+            _ => 0,
+        };
+        card_min = time_file
+            .as_ref()
+            .and_then(|f| clock::from_card(f))
+            .map(|m| m + carried);
+        match how {
+            clock::How::Carried(s) => {
+                let _ = writeln!(
+                    RunLog,
+                    "clock: started from the card, the PC's last time carried {s} s by the real-time clock ({rtc_now})"
+                );
+            }
+            clock::How::Stale => {
+                let _ = writeln!(
+                    RunLog,
+                    "clock: the real-time clock's count ({rtc_now}) can't carry the PC's last time: it is stale"
+                );
+            }
+            clock::How::Pc | clock::How::None => {}
+        }
+        // The zone's offset, for times kept in UTC (an online calendar's).
+        let utc_offset = time_file.as_ref().and_then(|f| clock::offset_of(f));
+        if let Some(off) = utc_offset {
+            shell.set_utc_offset(off);
+        }
+        // The PC's clock in UTC, for the kept forecast's age (R155): only
+        // the PC's, never the build's.
+        if let (Some(m), Some(off)) = (card_min, utc_offset) {
+            shell.set_clock_utc((m - i64::from(off)) * 60);
+        }
         match card_min {
             Some(m) => {
                 let t = clock::time_at(m);
+                shell.set_year(year_at(m));
                 shell.set_time(t);
                 // The date and time set, to check against the PC's (R182).
                 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
                 let _ = writeln!(
                     RunLog,
-                    "clock: the PC's time at the load, set to {} {}/{} {:02}:{:02} (local)",
+                    "clock: {}, set to {} {}/{} {:02}:{:02} (local)",
+                    if carried > 0 {
+                        "carried by the real-time clock"
+                    } else {
+                        "the PC's time at the load"
+                    },
                     DAYS[usize::from(t.weekday % 7)],
                     t.month,
                     t.day,
@@ -1800,12 +3778,68 @@ mod image {
                 );
             }
             None => {
+                shell.set_year(year_at(start_minutes()));
                 let _ = writeln!(
                     RunLog,
                     "clock: the build's time (no time file on the card: R182)"
                 );
             }
         }
+        // The organiser's two files on the card (docs/design/pim-store.md):
+        // found where they lie, or made on a card's first run (2 MiB of
+        // zeros, once ever; the image checks in around it). The store's
+        // load starts here and goes on a piece a pass in the loop. With no
+        // card, or no room on it, the apps keep their records in RAM for
+        // the run, and the log says nothing is saved.
+        rt::check_in();
+        let org_t0 = rt::ticks();
+        let org: Option<rp_today::organiser::Files> = match card.as_mut().map(|(c, start)| {
+            rp_hal_x51v::cardsink::settle();
+            rp_today::organiser::find(&mut *c, *start, map_scratch).map(|(files, made)| {
+                let picked = shell
+                    .pim()
+                    .and_then(|s| rp_today::organiser::begin(&mut *c, &files, s));
+                (files, made, picked)
+            })
+        }) {
+            Some(Ok((files, made, picked))) => {
+                let _ = writeln!(
+                    RunLog,
+                    "organiser: its files on the card at sectors {} and {} ({made} made) in {} us; {}",
+                    files.lba[0],
+                    files.lba[1],
+                    rt::ticks().wrapping_sub(org_t0) / 13 * 4,
+                    match picked {
+                        Some((0, _)) => "loading from slot A",
+                        Some(_) => "loading from slot B",
+                        None => "a new store",
+                    }
+                );
+                Some(files)
+            }
+            got => {
+                if let Some(s) = shell.pim() {
+                    s.load_start(None);
+                }
+                shell.pim_loaded();
+                let _ = writeln!(
+                    RunLog,
+                    "organiser: records kept in RAM only this run ({})",
+                    match got {
+                        Some(Err(e)) => e,
+                        _ => "no SD card",
+                    }
+                );
+                None
+            }
+        };
+        rt::check_in();
+        // The store's card work: sectors read by the load and its time,
+        // sectors saved and the slowest save, and whether a stall was
+        // logged.
+        let mut org_load = (0usize, 0u32);
+        let mut org_saved = (0u32, 0u32);
+        let mut org_stall_logged = false;
         match card
             .as_mut()
             .and_then(|(c, start)| read_pack(c, *start, *b"RPSET", stream_buf))
@@ -1826,6 +3860,87 @@ mod image {
                 );
             }
         }
+        // The system's settings (O3-4): the card's wallpaper pack counted,
+        // the kept record read (a new card: the defaults), the wallpaper
+        // picked shown before the first frame, Classic loaded in the loop.
+        let walls = card.as_mut().map_or(0, |(c, start)| count_walls(c, *start));
+        // The wallpaper's name for the renderer (rp_today::WALL_BASE at
+        // start, one up each change).
+        let mut wall_id = rp_today::WALL_BASE;
+        // Game Mode's swap file (the full tier, os-build.md O4c-6c): found
+        // or made at the first game, kept for the rest.
+        let mut swap_place: Option<rp_today::swapfile::Place> = None;
+        let mut sys = SysTodo {
+            wall: false,
+            own: None,
+            load_desk: false,
+            save: false,
+            kept: None,
+            dimmed: false,
+            desk: rp_today::syscard::Desk::NONE,
+        };
+        let mut system = rp_app::system::System {
+            wallpapers: walls,
+            ..rp_app::system::System::DEFAULT
+        };
+        if let Some((c, start)) = card.as_mut() {
+            rp_hal_x51v::cardsink::settle();
+            match rp_today::syscard::open(
+                &mut *c,
+                *start,
+                &mut map_scratch[..rp_today::cardfiles::SCRATCH],
+                walls,
+            ) {
+                Ok((k, s)) => {
+                    sys.kept = Some(k);
+                    if let Some((s, desk)) = s {
+                        system = s;
+                        sys.desk = desk;
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(RunLog, "system: the settings' file: {e}");
+                }
+            }
+        }
+        shell.set_system(system);
+        // The built-in wallpaper's hue (loaded at start: `show_gpu`).
+        shell.set_wall_hue(wall.hue());
+        log_system("kept", &system);
+        let _ = writeln!(RunLog, "system: {walls} wallpapers on the card");
+        if system.wallpaper != rp_app::system::Wallpaper::BuiltIn || system.dim_at_night {
+            let t0 = rt::ticks();
+            let dim = system.dim_at_night && shell.night();
+            match wall_into(card, system.wallpaper, net_buf, wallpaper) {
+                Ok(()) => {
+                    if dim {
+                        rp_today::dim_wallpaper(wallpaper);
+                    }
+                    sys.dimmed = dim;
+                }
+                Err(e) => {
+                    let (k, n) = wall_tag(system.wallpaper);
+                    let _ = writeln!(RunLog, "wallpaper: {k}{n}: {e}");
+                    let _ = wall_into(card, rp_app::system::Wallpaper::BuiltIn, net_buf, wallpaper);
+                }
+            }
+            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+            rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+            shell.set_wall_hue(wall.hue());
+            gfx.two_d().wallpaper_changed();
+            wall_id += 1;
+            gfx.two_d().wallpaper_is(wall_id);
+            let (k, n) = wall_tag(system.wallpaper);
+            let _ = writeln!(
+                RunLog,
+                "wallpaper: {k}{n}{} up in {} us",
+                if dim { ", dimmed for the night" } else { "" },
+                rt::ticks().wrapping_sub(t0) / 13 * 4
+            );
+        }
+        sys.load_desk = system.desktop == rp_app::system::Desktop::Classic;
+        // The forecast kept on the card (R155), shown before any answer.
+        kept_forecast(shell, card, stream_buf, utc_offset);
 
         // The plane path: the pages' client and their pictures, drawn once
         // now (rebuilt only when a page's draw list changes).
@@ -1851,6 +3966,14 @@ mod image {
         let Some(rc) = gfx.client(RADAR_QUOTA) else {
             crash(format_args!("no graphics client for the radar"))
         };
+        // The carousel (SPB-3e): its own client, its faces and the scene.
+        let mut ring3d = if pc.is_some() { Ring::new(gfx) } else { None };
+        let mut warm = Warm::default();
+        // A program opened this pass: its kept card answers served now.
+        let mut serve_now = false;
+        // The carousel's faces on the card (R504): not opened yet (`None`),
+        // or opened (`Some(None)`: the card has no room for them).
+        let mut face_card: Option<Option<rp_today::facecard::Kept>> = None;
         let Some(cpu_layer) = Layer::new(layer_px, W as u32, PIC_ROWS as u32, W) else {
             crash(format_args!("page layer"))
         };
@@ -1887,27 +4010,46 @@ mod image {
         // "this looks broken"; the page's picture was handed over as built,
         // and a look change asked no page to be rebuilt ahead).
         let mut page_light: [Option<bool>; 3] = [None; 3];
-        let mut chrome_light: Option<bool> = None;
         let mut last_light = shell.light();
-        if let Some(pc) = pc {
+        // The light look's level (R235, R542; the owner, run os-0008: "light
+        // mode is back to basically being unusable again"). Iterate, don't
+        // imitate (rule 0): Windows Mobile has one brightness for every
+        // screen; iOS's Reduce White Point and Android's Extra Dim scale
+        // the picture through the display's gamma table, which on this
+        // 6-bit panel would merge neighbouring levels of every gradient.
+        // Ours dims the backlight itself while the light look is up: the
+        // same picture, every level kept, less power, at once with the
+        // look; the dark look keeps the light the user set.
+        let mut backlight = pwm0.map(rp_drv_pxa_pwm::Backlight::new).and_then(|mut b| {
+            let (on, _) = b.duty();
+            (on > 0).then_some((b, on))
+        });
+        let mut backlight_on = 0u32;
+        // The look of the last frame drawn (R442 L4's fade starts at the
+        // first frame of a new look); none before the first frame, which
+        // never fades (the screen held something else before it: the
+        // emulator's look check, 2026-12-01, faded in at 0 ms).
+        let mut drawn_light: Option<bool> = None;
+        if pc.is_some() {
             shell.use_planes(true);
             // The clock first: the Now page's Sunset bar follows it.
+            shell.set_year(year_at(card_min.unwrap_or_else(start_minutes)));
             shell.set_time(clock::time_at(card_min.unwrap_or_else(start_minutes)));
-            for (tab, p) in pages.iter_mut().enumerate() {
-                *p = build_page(gfx, pc, shell, &mut cpu, frame, tab as u8);
-                page_light[tab] = Some(shell.light());
-            }
-            if pages.iter().any(Option::is_none) {
-                // Without every picture, the 2D way throughout.
-                shell.use_planes(false);
-                let _ = writeln!(RunLog, "plane path: off (a page picture failed)");
-            }
+            // Only Today before Today (R153 step 2, sheet P4 point 2): the
+            // three pages (~370 ms on the X51v, today-0150) are not drawn
+            // now but marked lent, the radar's way: each is made ahead in
+            // a still moment after Today shows, or when the app first hands
+            // over to it if it opens sooner.
+            pages_lent = 0b111;
         }
+        // The 2D renderer keeps two layers: an app's window opens on them
+        // (R395).
+        shell.use_layers(true);
         let _ = writeln!(
             RunLog,
             "plane path: {}",
-            if PLANES && pages.iter().all(Option::is_some) {
-                "on (the Weather pages on the page layer)"
+            if PLANES && pc.is_some() {
+                "on (the Weather pages on the page layer, made after Today)"
             } else {
                 "off (the 2D renderer draws every frame)"
             }
@@ -1915,33 +4057,11 @@ mod image {
         // The page the layer shows, a Reveal under way, a picture replaced
         // and given back once nothing shows it.
         let mut shown_tab: Option<u8> = None;
+        // A Reveal under way (R470: the app's planes from its first refresh,
+        // screen 0 drawn inside the window, the page gliding on its layer),
+        // its start (ms, commits), and the openings so far.
         let mut revealing = false;
-        // The opening runs on the page layer (no hand-off at its end).
-        let mut reveal_on_page = false;
-        // Reveal's window has shown (its clock restarted then).
-        let mut reveal_shown = false;
-        // The app's screen as Reveal leaves it, composed ahead (its picture
-        // and key), and whether the screen plane shows it now (handed back
-        // to the renderer by the next frame).
-        let mut chrome_pic: Option<(Handle, u32)> = None;
-        let mut screen_on_pic = false;
-        // The app composed ahead (its picture and key), whether to check it,
-        // and the open under way's start (ms, commits).
-        let mut app_pic: Option<(Handle, u32)> = None;
-        let mut app_check = true;
-        // When Today last changed (ms): the app is composed ahead only after
-        // a second still (R188, `rp_today::ahead_due`).
-        let mut still_since = 0u64;
-        // The opening's picture (the app composed ahead) while the screen
-        // plane rests on it after the opening: the very pixels the opening
-        // ended on, until something on the app changes or the pen comes
-        // down (the owner's run, 2026-11-01: the end's swap to the page's
-        // own picture changed every panel at once, ARGB4444 dithered for
-        // the RGB565 the opening showed).
-        let mut reveal_pic: Option<Handle> = None;
-        let mut rest_on_app = false;
         let (mut reveal_t0, mut reveal_c0) = (0u64, 0u32);
-        // Openings so far (the glide's alternation).
         let mut opens = 0u32;
         // Movements not given a line of their own (smooth, or a tap's two
         // frames).
@@ -1974,13 +4094,19 @@ mod image {
         // Since when another screen has been up and still (ms): Today is
         // composed ahead into its kept picture only after a second of it.
         let mut away_quiet_since = 0u64;
+        // The minute and look Today was last composed ahead (or checked)
+        // for while away: checked again only when either changes (R248: the
+        // living sky changed Today's list every second, so it was composed
+        // 600 times in ten minutes, 35-52 ms of CPU each, for a picture
+        // the return redraws wherever it differs anyway).
+        let mut ahead_for: Option<(u64, bool)> = None;
         // A page whose build found no room, by its draw list's key: not
         // tried again until that changes (today-0036 retried every pass,
         // 487 times).
         let mut no_room: [Option<u32>; 3] = [None; 3];
         // The pages' draw lists to check against their pictures (a new
         // minute), rebuilt ahead while the screen is still.
-        let mut pages_check = false;
+        let mut pages_check = pages_lent != 0;
 
         // Input: the keypad and the touch screen, interrupt-driven.
         let (Some(kp), Some(gpio), Some(ssp)) =
@@ -1991,6 +4117,36 @@ mod image {
         let mut keypad = Keypad::new(kp);
         keypad.enable();
         let gpio = RefCell::new(Gpio::new(gpio));
+        // The reminder's sound (R224): the audio service the audio images
+        // proved on the X51v (ADR-0032: the codec's supply and the
+        // speaker's amplifier through the CPLD, the codec over I2C, the
+        // samples by I2S and DMA), brought up when a reminder first
+        // sounds and put to sleep by its own idle rule; the two board bits
+        // go back as found when the image leaves. With any part missing
+        // the banner stays silent, as it was.
+        let cpld = rp_hal_x51v::devices::take_cpld().map(|(b, t)| rp_drv_cpld::Cpld::adopt(b, t).0);
+        let audio_found = rp_audio_x51v::found(cpld.as_ref());
+        let mut audio = match (
+            rt::take_i2c(),
+            rt::take_i2s(),
+            rt::take_dma(rp_hal_pxa27x::dma_map::AUDIO),
+        ) {
+            (Some(i2c), Some(i2s), Some(dma)) if audio_found.is_some() => Some((
+                rp_audio_x51v::service(&gpio, cpld, i2c, i2s, CHIME_LEVEL),
+                dma,
+            )),
+            _ => None,
+        };
+        let _ = writeln!(
+            RunLog,
+            "sound: {} (level {CHIME_LEVEL})",
+            if audio.is_some() {
+                "the reminder's chime is ready (nothing powered until it sounds)"
+            } else {
+                "no CPLD, I2C, I2S or DMA: reminders stay silent"
+            }
+        );
+        let ring = rp_hal_mem::words_as_bytes_mut(ring_words);
         // Windows Mobile leaves GPIO24 as SSP1's frame signal (function 2,
         // docs/hw/touch.md): then our chip-select writes do nothing and the
         // frame pulses per byte, so every reading is 0 (all taps at the top
@@ -2014,6 +4170,10 @@ mod image {
         };
         let mut key_events = Keys::new(Timing::DEFAULT);
         let mut net: Option<Net> = None;
+        // Since when the link to the PC has been down (`LINK_GRACE_MS`).
+        let mut link_down_since: Option<u64> = None;
+        let mut link_configured = false;
+        let mut link_said_down = false;
         // The dock's dev relay: USB up as a serial port (unplugged first,
         // so the PC sees a fresh device), asked once the PC opens it.
         if NET {
@@ -2042,6 +4202,12 @@ mod image {
                             got: 0,
                             tile: None,
                             pack: false,
+                            stream: 0,
+                            streamed: 0,
+                            ping: false,
+                            heard: rp_today::link::Heard::new(),
+                            cmd: rp_today::link::Command::default(),
+                            home: false,
                         });
                     }
                     Err(e) => {
@@ -2067,6 +4233,12 @@ mod image {
         let mut last_ticks = rt::ticks();
         let mut sub_ms = 0u32;
         let mut now_ms = 0u64;
+        // The unattended game test (`AUTO_GAME_S`): still to start, and
+        // when to go back to the loader after it.
+        let mut auto_game = AUTO_GAME_S > 0;
+        let mut auto_back_ms: Option<u64> = None;
+        // When a picture was last kept under a moving sky (below).
+        let mut kept_moving_ms = 0u64;
         let start_min = card_min.unwrap_or_else(start_minutes);
         let mut minute_shown = -1i64;
 
@@ -2099,11 +4271,21 @@ mod image {
         // CPU renderer's count when last read, the last one said and how
         // many lines (a picture missed every frame says so once).
         let mut pics_missed = 0u32;
+        // Commits the service refused as busy (each tried again).
+        let mut commits_busy = 0u32;
         let mut cpu_missed_seen = 0u32;
         let mut missed_said: Option<(rp_draw::pics::Pic, rp_draw::pics::Miss)> = None;
         let mut missed_lines = 0u32;
         let mut overflow_logged = false;
         let mut draw_us_worst = 0u32;
+        // An app's window opening on the renderer's layers (R395): when it
+        // began (ms), its frames and the worst wait for the frame before
+        // it (the engine's time; a slow frame's CPU has its own line).
+        let mut app_open: Option<(u64, u32, u32)> = None;
+        // Whether the opening under way was seen on the display's planes
+        // (in depth: R521), for its log line.
+        let mut open_planes = false;
+        let mut closing = false;
         // When the worst frame was drawn and on what (R171: the budget's
         // failures name their frame).
         let mut draw_worst_at = (0u64, rp_shell::Screen::Today, 0u8, false);
@@ -2121,11 +4303,59 @@ mod image {
         let mut pending: Option<u32> = None; // when the input being answered was read
         // An answered input whose frame is with the engine, not yet shown.
         let mut showing: Option<u32> = None;
+        // What was pressed and whether it was answered (the owner,
+        // 2026-11-14: a press with no answer left no line).
+        let mut trail = rp_today::trail::Trail::new();
+        // The window's backdrop (design-language.md version 3): a screen of
+        // RGB565 in the 2700G's pool, painted when the screen up wants
+        // another (an app opened, the look changed), and the one painted.
+        // Two screens where the pool has room: the second is the first
+        // lit by the glass streaks, for the glass in the window (the
+        // owner, 2026-12-05: "the glass planes should be universal").
+        let window_lit = pc.and_then(|pc| gfx.picture_rgb565_rows(pc, 1280).ok());
+        let window_pic = window_lit.or_else(|| pc.and_then(|pc| gfx.picture_rgb565(pc).ok()));
+        if window_pic.is_some() && window_lit.is_none() {
+            let _ = writeln!(RunLog, "backdrop: no room for its copy lit for the glass");
+        }
+        // The Weather pages' window glass, drawn by the CPU onto the page
+        // layer, lit by the same streaks as every app's (R509: Weather full
+        // screen an app like the others). Its picture's row 0 is this
+        // screen row at rest (the page below its clear margin).
+        cpu.set_streaks(
+            window_lit.map(|_| {
+                i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
+            }),
+        );
+        let mut window_key: Option<rp_app::aurora::Backdrop> = None;
+        // The backdrop painted ahead (R547): what the stylus is down on, or
+        // the D-pad's focus rests on, would open a window on it
+        // (`Shell::backdrop_ahead`), so it is painted a few bands a pass
+        // while no window reads the picture, and the frame that opens the
+        // window finds it done or finishes what is left. Painted whole in
+        // that frame it was 37,236 us of the frame's 37,432 (emu-today,
+        // 2026-12-05; a frame may take 33,000). While it is half painted
+        // `window_key` is `None`: the picture is nobody's.
+        let Some(ahead) = AHEAD.put_with(|| None) else {
+            crash(format_args!("started twice"))
+        };
+        // Bands a pass: 8 rows each, ~0.47 ms a band with its lit copy in
+        // the emulator's count, so a pass gives it under 4 ms.
+        const AHEAD_BANDS: usize = 8;
+        let (mut ahead_us, mut ahead_passes, mut ahead_ok) = (0u32, 0u32, true);
+        shell.use_backdrops(window_pic.is_some());
+        if window_pic.is_none() {
+            let _ = writeln!(
+                RunLog,
+                "backdrop: no picture for it (the windows keep their row)"
+            );
+        }
         // R115's chase (the owner, 2026-10-30: "2 more test to chase the
         // 7"): each 2D frame flipped for want of a copy window, kept for
         // the summary (no card write mid-run, C59): the scan line, its
         // rectangles (top, rows, pixels), the copies' band.
-        let mut windowless = [(0u32, [(0u16, 0u16, 0u32); 3], 0usize, None::<(u32, u32)>); 16];
+        let Some(windowless) = WINDOWLESS.put_with(|| [(0, [(0, 0, 0); 3], 0, None); 16]) else {
+            crash(format_args!("started twice"))
+        };
         let mut windowless_n = 0usize;
         let mut no_window_seen = 0u32;
         // R185's look check: passes judged right per look (dark, light) and
@@ -2134,9 +4364,6 @@ mod image {
         let mut look_wrong = 0u32;
         let mut look_unknown = 0u32;
         let mut look_last: Option<bool> = None;
-        // When the frame in flight next wants a poll (the service's clock,
-        // us): its flip's deadline, or the engine's next look (R115).
-        let mut flip_due: Option<u32> = None;
         // The GPU renderer's costs (rp_mbx_render::FrameStats), worst seen.
         let (mut queue_worst, mut wait_worst, mut engine_worst, mut rebuilds) =
             (0u32, 0u32, 0u32, 0u32);
@@ -2165,7 +4392,16 @@ mod image {
             // scan past it (today-0013: touch to flush +4.3 ms median with
             // the poll after the sample).
             let step = gfx.poll(&mut gclock);
-            flip_due = match step {
+            // A frame that ended without landing whole (a drop on a full
+            // FIFO, a stalled copy, a hung render: R396) left the screen
+            // stale: the next frame, drawn whole, comes now.
+            if step == Step::Recovered {
+                shell.redraw_all();
+            }
+            // When the frame in flight next wants a poll (the service's
+            // clock, us): its flip's deadline, or the engine's next look
+            // (R115). Each pass's own: set before anything reads it.
+            let flip_due = match step {
                 Step::Wait(t) => Some(t),
                 _ => None,
             };
@@ -2175,6 +4411,8 @@ mod image {
                 && !shell.needs_frame()
                 && !gfx.busy()
                 && !gfx.commit_pending()
+                // Mid-fade the glass is the two looks mixed (R442 L4).
+                && !gfx.fading()
             {
                 let want = shell.light();
                 let tab = shell.weather_page().0;
@@ -2221,11 +4459,20 @@ mod image {
                     if look_wrong <= 8 {
                         let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
                         let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        let _ = writeln!(
-                            RunLog,
-                            "LOOK WRONG at {now_ms} ms: page {tab}, the look is {}; the chrome says {chrome:?} {cl:?}, the page {on_page:?} {:?} (Some(true) light){}",
+                        // Written by hand, not `{:?}` (R427: the derived
+                        // Debug cost the look image its room).
+                        let mut w = RunLog;
+                        let _ = write!(
+                            w,
+                            "LOOK WRONG at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
                             if want { "light" } else { "dark" },
-                            &pl[..page.len()],
+                        );
+                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
+                        let _ = w.write_str(", the page ");
+                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
+                        let _ = writeln!(
+                            w,
+                            "{}",
                             if missing {
                                 "; no page on the layer"
                             } else {
@@ -2233,16 +4480,29 @@ mod image {
                             },
                         );
                         // Why: each plane's part at the page's first
-                        // points, and the layer as the service has it.
+                        // points, and the layer's window as the service
+                        // has it.
                         for p in page.iter().take(3) {
-                            let _ = writeln!(
-                                RunLog,
-                                "  at ({}, {}): {:x?}; the layer {:?}",
-                                p.x,
-                                p.y,
-                                gfx.shown_parts_at(pc, p.x, p.y),
-                                gfx.layer()
-                            );
+                            let _ = write!(w, "  at ({}, {}): ", p.x, p.y);
+                            let parts = gfx
+                                .shown_parts_at(pc, p.x, p.y)
+                                .map(|s| (s.under, s.over, s.out));
+                            let _ = rp_today::look::write_parts(&mut w, parts);
+                            match gfx.layer() {
+                                Some(l) => {
+                                    let _ = writeln!(
+                                        w,
+                                        "; the layer's window {},{} {}x{} from row {}",
+                                        l.win.x, l.win.y, l.win.w, l.win.h, l.win.row
+                                    );
+                                }
+                                None => {
+                                    let _ = w.write_str(
+                                        "; no layer
+",
+                                    );
+                                }
+                            }
                         }
                     }
                 } else if moving {
@@ -2258,12 +4518,16 @@ mod image {
                     if look_unknown <= 8 {
                         let l = |v: &Option<u32>| v.map_or(0, rp_today::look::luma);
                         let (cl, pl) = (cpx.map(|v| l(&v)), ppx.map(|v| l(&v)));
-                        let _ = writeln!(
-                            RunLog,
-                            "LOOK UNKNOWN at {now_ms} ms: page {tab}, the look is {}; the chrome says {chrome:?} {cl:?}, the page {on_page:?} {:?}; on the layer {on_layer}",
+                        let mut w = RunLog;
+                        let _ = write!(
+                            w,
+                            "LOOK UNKNOWN at {now_ms} ms: page {tab}, the look is {}; the chrome says ",
                             if want { "light" } else { "dark" },
-                            &pl[..page.len()],
                         );
+                        let _ = rp_today::look::write_vote(&mut w, chrome, &cl);
+                        let _ = w.write_str(", the page ");
+                        let _ = rp_today::look::write_vote(&mut w, on_page, &pl[..page.len()]);
+                        let _ = writeln!(w, "; on the layer {on_layer}");
                     }
                 }
                 if look_last != Some(want) {
@@ -2293,6 +4557,7 @@ mod image {
             if flip_due.is_none()
                 && let Some(at) = showing.take()
             {
+                trail.answered(now_ms as u32);
                 let total = rt::ticks().wrapping_sub(at) / 13 * 4;
                 latency.add(total);
                 let s = gfx.two_d().last;
@@ -2313,18 +4578,66 @@ mod image {
                 }
             }
 
+            // A press nothing answered within half a second, the loop still
+            // running: one line naming it and the inputs before it (the
+            // owner, 2026-11-14: "nothing was responding" left no line).
+            // Not in the replay: a line mid-run is a card write (C59).
+            if !REPLAY
+                && let Some(e) = trail.ignored(
+                    now_ms as u32,
+                    shell.needs_frame()
+                        || showing.is_some()
+                        || pending.is_some()
+                        || flip_due.is_some()
+                        || gfx.busy(),
+                )
+            {
+                let mut w = RunLog;
+                let _ = w.write_str("input ignored: ");
+                let _ = rp_today::trail::write_entry(&mut w, &e);
+                let _ = w.write_str(" (no frame followed it); the last inputs: ");
+                let _ = trail.write_last(&mut w);
+                let _ = w.write_str(
+                    "
+",
+                );
+            }
+
+            // The shell's own lines (R416: the keyboard's DONE and what
+            // the program did with it).
+            shell.take_log(|l| {
+                let _ =
+                    RunLog.write_str(core::str::from_utf8(l).unwrap_or("(log line not text)\n"));
+            });
+
             // The clock: once a minute.
             let minute = start_min + (now_ms / 60_000) as i64;
             if minute != minute_shown {
                 minute_shown = minute;
                 let time: Time = clock::time_at(minute);
+                shell.set_year(year_at(minute));
                 shell.set_time(time);
+                // A card that refused the organiser's writes: tried again
+                // each minute.
+                if let Some(s) = shell.pim()
+                    && s.stalled()
+                {
+                    s.retry();
+                }
                 pages_check = true;
-                app_check = true;
             }
             // Movement by itself (an entrance, a fling, a rebound) marks
             // what changed; it is drawn below, not counted as an answer.
-            shell.tick(now_ms as u32);
+            // What a program or desktop asked on its clock's step (a change
+            // for the card, a place to open) is acted on with the buttons'
+            // below, never dropped.
+            let tick_act = match shell.tick(now_ms as u32) {
+                a @ (Action::OpenProgram(_)
+                | Action::Changed(_)
+                | Action::Game(_)
+                | Action::Recorder(_)) => a,
+                _ => Action::Nothing,
+            };
 
             // Buttons, as Windows Mobile programs see them.
             // The scan acknowledges the controller and takes its activity
@@ -2334,16 +4647,42 @@ mod image {
             let scan = keypad.scan();
             let pressed = scan.held;
             let mut back = false;
-            key_events.update(rt::ticks() / TICKS_MS, scan, &mut |e| {
-                if matches!(e.kind, Kind::Down | Kind::Repeat)
-                    && let Some(k) = key_of(e.vk)
-                    && shell.input(Input::Key(k)) == Action::BackToLoader
-                {
-                    back = true;
+            // What a button asked for (an app to open), acted on with the
+            // pen's below.
+            let mut key_act = Action::Nothing;
+            // A button that changed the screen: its answer is timed like a
+            // touch's (the trail counted every button "no answer").
+            let mut key_redraw = false;
+            // The loop's own milliseconds (they wrap at 2^32, as the keys'
+            // arithmetic does; the tick counter's divided fall back to 0
+            // every 22 minutes, and a button held across that got no
+            // repeat and no press-and-hold until let go: R200).
+            key_events.update(now_ms as u32, scan, &mut |e| {
+                let screen = shell.screen().name();
+                match key_of(e.vk) {
+                    Some(k) if matches!(e.kind, Kind::Down | Kind::Repeat) => {
+                        trail.push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
+                        match shell.input(Input::Key(k)) {
+                            Action::BackToLoader => back = true,
+                            a @ (Action::OpenProgram(_)
+                            | Action::Changed(_)
+                            | Action::Game(_)
+                            | Action::Recorder(_)) => key_act = a,
+                            Action::Redraw => key_redraw = true,
+                            _ => {}
+                        }
+                    }
+                    None if e.kind == Kind::Down => {
+                        trail.push(now_ms as u32, rp_today::trail::What::Unused(e.vk), screen);
+                    }
+                    _ => {}
                 }
             });
             if key_event {
                 keys_irq.done();
+            }
+            if key_redraw {
+                pending.get_or_insert(rt::ticks());
             }
 
             // The pen: down and up are what the shell acts on.
@@ -2479,6 +4818,18 @@ mod image {
             }
             // The align screen takes stable raw samples; everything else,
             // points.
+            let screen = shell.screen().name();
+            match ev {
+                Pen::Down(rx, ry) if !shell.wants_raw() => {
+                    let (x, y) = map(rx, ry);
+                    trail.push(now_ms as u32, rp_today::trail::What::Down(x, y), screen);
+                }
+                Pen::Up(rx, ry) if !shell.wants_raw() => {
+                    let (x, y) = map(rx, ry);
+                    trail.push(now_ms as u32, rp_today::trail::What::Up(x, y), screen);
+                }
+                _ => {}
+            }
             let act = if shell.wants_raw() {
                 match ev {
                     Pen::Down(rx, ry) | Pen::Move(rx, ry) | Pen::Hold(rx, ry) => {
@@ -2519,6 +4870,37 @@ mod image {
             if matches!(ev, Pen::Up(..)) || raw.is_none() {
                 landed_ticks = None;
             }
+            // A program button's app, when the pen asked for nothing; then
+            // what the clock's step asked.
+            let act = if act == Action::Nothing { key_act } else { act };
+            let act = if act == Action::Nothing {
+                tick_act
+            } else {
+                act
+            };
+            // The unattended game test: the first game as if its icon were
+            // tapped, then the loader again once the desktop is back.
+            let act = if act == Action::Nothing && auto_game && now_ms >= AUTO_GAME_S * 1000 {
+                auto_game = false;
+                let _ = writeln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
+                Action::Game(0)
+            } else if act == Action::Nothing && auto_back_ms.is_some_and(|t| now_ms >= t) {
+                let _ = writeln!(RunLog, "auto: the game test goes back to the loader");
+                Action::BackToLoader
+            } else if act == Action::Nothing
+                && let Some(n) = net.as_mut()
+                && core::mem::take(&mut n.home)
+            {
+                if shell.dev_exit() {
+                    let _ = writeln!(RunLog, "pc: RPCMD HOME, back to the loader");
+                    Action::BackToLoader
+                } else {
+                    let _ = writeln!(RunLog, "pc: RPCMD HOME refused (not a development image)");
+                    act
+                }
+            } else {
+                act
+            };
             match act {
                 Action::BackToLoader => back = true,
                 Action::Calibrated(c) => {
@@ -2539,6 +4921,7 @@ mod image {
                     let t0 = rt::ticks();
                     let depth = if dithered { Depth::Rgb565 } else { Depth::Full };
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, depth, wall);
+                    shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();
                     let _ = writeln!(
                         RunLog,
@@ -2559,6 +4942,316 @@ mod image {
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
                     compare_frame = true;
+                    pending.get_or_insert(since);
+                }
+                Action::OpenProgram(n) => {
+                    // The slot and the file buffer are this program's now.
+                    if shell.drop_behind() {
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: the page behind Today let go for a program"
+                        );
+                    }
+                    warm.card = None;
+                    let programs = rp_today::program::PROGRAMS;
+                    let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
+                    let t0 = rt::ticks();
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_slot));
+                    let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                    let at = prog_slot.as_ptr() as u32;
+                    // Laid out where it was read (R548: no second buffer).
+                    let loaded = read.map(|len| {
+                        rp_today::program::load_in_place(prog_slot, len, at, prog_scratch)
+                    });
+                    let mut opening = rp_app::Opening::new(shell.today_days());
+                    opening.intent = shell.take_intent();
+                    opening.system = shell.system();
+                    match loaded {
+                        Some(Ok(entry)) => {
+                            rt::call_program(entry as usize, prog_slot, &mut opening);
+                            match opening.program.take() {
+                                Some(p) => {
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "program: {name} read in {read_us} us ({} bytes), loaded in {} us",
+                                        read.unwrap_or(0),
+                                        rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us
+                                    );
+                                    shell.open_program(p);
+                                    serve_now = true;
+                                }
+                                None => {
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "program: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
+                                        opening.layout, opening.theirs
+                                    );
+                                    shell.tell("This app needs updating");
+                                }
+                            }
+                        }
+                        Some(Err(why)) => {
+                            let _ = writeln!(RunLog, "program: {name} not loaded: {why:?}");
+                            shell.tell("This app's file is damaged");
+                        }
+                        None => {
+                            let _ = writeln!(RunLog, "program: {name}: no file on the card");
+                            shell.tell("This app isn't on the card");
+                        }
+                    }
+                    pending.get_or_insert(since);
+                }
+                Action::Recorder(r) => {
+                    use rp_shell::recorder::RecAct;
+                    // The frame in flight may be reading the card's buffers.
+                    while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    match r {
+                        RecAct::Start => {
+                            rec_start(&mut *recording, card, shell, now_ms, map_scratch, wallpaper);
+                            // Every page drawn again into the recording
+                            // (its pictures were made before it began),
+                            // and no frame started from a screen kept
+                            // before it.
+                            if recording.live.is_some() {
+                                for (_, k) in pages.iter_mut().flatten() {
+                                    *k ^= 1;
+                                }
+                                pages_check = true;
+                            }
+                        }
+                        RecAct::Stop => rec_stop(&mut *recording, card, shell, now_ms, map_scratch),
+                        RecAct::Delete => rec_delete(&mut *recording, card),
+                    }
+                    pending.get_or_insert(since);
+                }
+                Action::Changed(c) => {
+                    use rp_app::system::{Change, Desktop};
+                    match c {
+                        Change::Glass(_) => {
+                            // Another level's art: the renderer's pictures
+                            // dropped (keyed by address; each level has its
+                            // own, so nothing stale can show).
+                            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                            gfx.two_d().images_changed();
+                        }
+                        Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
+                        Change::OwnWallpaper(n) => sys.own = Some(n),
+                        Change::Desktop(Desktop::Classic) => sys.load_desk = true,
+                        // The apps' background: the next frame paints the
+                        // one wanted (its key differs from the one up).
+                        Change::Desktop(Desktop::Modern)
+                        | Change::Motion(_)
+                        | Change::Light(_)
+                        | Change::BackdropStyle(_)
+                        | Change::BackdropPerApp(_)
+                        | Change::BackdropColor(_)
+                        | Change::BackdropContrast(_)
+                        | Change::LightLevel(_) => {}
+                    }
+                    sys.save = true;
+                    log_system("changed", &shell.system());
+                    pending.get_or_insert(since);
+                }
+                Action::Game(n) => {
+                    shell.drop_behind();
+                    warm.card = None;
+                    // Game Mode (os-build.md O4b): the game's file read, the
+                    // card log and the 2700G's queue settled (nothing may
+                    // write into the shell's RAM once it is frozen: the
+                    // audio ring only runs inside a chime's call, the card
+                    // reads only inside this loop), then the kernel's call.
+                    // It returns when the game has gone, the shell's RAM
+                    // back byte for byte.
+                    let games = rp_today::program::GAMES;
+                    let rp_today::program::GamePort {
+                        name,
+                        stem,
+                        large,
+                        grants,
+                        ..
+                    } = games[usize::from(n).min(games.len() - 1)];
+                    // The swap file first (the game's file buffer is
+                    // its zeros' buffer the one time it is made).
+                    if swap_place.is_none()
+                        && let Some((c, start)) = card.as_mut()
+                    {
+                        rp_hal_x51v::cardsink::settle();
+                        let t0 = rt::ticks();
+                        match rp_today::swapfile::open(&mut *c, *start, game_file) {
+                            Ok(p) => {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: Game Mode's swap file {} at block {} ({} MiB) in {} us",
+                                    if p.made { "made" } else { "found" },
+                                    p.lba,
+                                    p.blocks / 2048,
+                                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                                );
+                                swap_place = Some(p);
+                            }
+                            Err(e) => {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: Game Mode's swap file: {e} (the shell stays in RAM)"
+                                );
+                            }
+                        }
+                    }
+                    let t0 = rt::ticks();
+                    // Into the megabytes the kernel keeps for games when
+                    // it has them (the runner's PE is past the shell's own
+                    // buffer, os-build.md O4c-7), else into that buffer.
+                    let read = card.as_mut().and_then(|(c, start)| {
+                        match rp_kernel_os::with_game_file(|buf| read_pack(c, *start, stem, buf)) {
+                            Some(r) => r.map(|n| (n, true)),
+                            None => read_pack(c, *start, stem, game_file).map(|n| (n, false)),
+                        }
+                    });
+                    match read {
+                        None => {
+                            let _ = writeln!(RunLog, "game: {name}: no file on the card");
+                            shell.tell("This game isn't on the card");
+                        }
+                        Some((len, lent)) => {
+                            let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+                            let _ = writeln!(
+                                RunLog,
+                                "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
+                            );
+                            // The 2700G lent (os-build.md O4c-7): the
+                            // display's registers kept, the screen shown
+                            // copied into the page layer's scratch (idle in
+                            // a game), so the way back shows it at once.
+                            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                            let chip = gfx.lend(cpu.scratch().get_mut(..rp_graphics::SHOWN_WORDS));
+                            // The shell's suspend: the 2700G's queue run
+                            // dry (its uploads are DMA from the shell's
+                            // RAM) and the card log on the card (a game
+                            // that hangs the device leaves it).
+                            let mut suspend = || {
+                                while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                                rp_hal_x51v::cardsink::flush();
+                                rt::check_in();
+                                true
+                            };
+                            // Its resume: the shell's other devices were
+                            // not the game's; the 2700G is taken back below,
+                            // once the kernel has returned.
+                            let mut resume = || rt::check_in();
+                            // The "Game not responding" question: its look
+                            // is still to be drawn (the shell is frozen
+                            // while it is up, so the kernel's plane will
+                            // show it); Power held 3 s closes the game.
+                            let mut ask = |up: bool| {
+                                let _ = writeln!(
+                                    RunLog,
+                                    "game: {name} {}",
+                                    if up {
+                                        "not responding (5 s with no system call)"
+                                    } else {
+                                        "responding again"
+                                    }
+                                );
+                            };
+                            // The unattended game test holds Power for the
+                            // player after `AUTO_GAME_END_S`.
+                            let auto_t0 = rt::ticks();
+                            let mut power = || {
+                                gpio.borrow_mut().read(POWER_GPIO)
+                                    || (AUTO_GAME_S > 0
+                                        && rt::ticks().wrapping_sub(auto_t0)
+                                            > AUTO_GAME_END_S * 3_250_000)
+                            };
+                            let swap = swap_place.zip(card.as_ref()).map(|(p, (c, _))| {
+                                rp_kernel_os::Swap {
+                                    lba: p.lba,
+                                    blocks: p.blocks,
+                                    card: c.identity(),
+                                }
+                            });
+                            let (outcome, costs) =
+                                rp_kernel_os::run_game(&mut rp_kernel_os::Game {
+                                    image: if lent {
+                                        rp_kernel_os::GameImage::Lent(len)
+                                    } else {
+                                        rp_kernel_os::GameImage::Bytes(&game_file[..len])
+                                    },
+                                    large,
+                                    grants,
+                                    suspend: &mut suspend,
+                                    resume: &mut resume,
+                                    ask: &mut ask,
+                                    power_held: &mut power,
+                                    swap,
+                                });
+                            log_game(name, &outcome, &costs);
+                            if AUTO_GAME_S > 0 {
+                                auto_back_ms = Some(now_ms + 15_000);
+                            }
+                            // The card as the kernel started it again after
+                            // the game (which may have given it another
+                            // address): driven as it is from now on.
+                            if let Some(id) = costs.card
+                                && let Some((c, start)) = card.take()
+                            {
+                                *card = Some((SdCard::adopt(c.into_inner(), id), start));
+                            }
+                            // Whatever was pressed meanwhile was the game's.
+                            let _ = pen_irq.take();
+                            // The light look's backlight written again.
+                            backlight_on = 0;
+                            // The 2700G back: the last screen shown at once,
+                            // the display's registers put back, every copy
+                            // in its memory made again when next needed.
+                            let t0 = rt::ticks();
+                            let px = cpu.scratch();
+                            let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
+                            px.fill(0);
+                            rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                            shell.set_wall_hue(wall.hue());
+                            gfx.two_d().wallpaper_changed();
+                            wall_id += 1;
+                            gfx.two_d().wallpaper_is(wall_id);
+                            // The pages' pictures: made again (lent, as to
+                            // the radar), the one on the layer in place.
+                            for i in 0..3 {
+                                if shown_tab == Some(i as u8) {
+                                    page_light[i] = None;
+                                } else if let (Some(pc), Some((h, _))) = (pc, pages[i].take()) {
+                                    let _ = gfx.free_picture(pc, h);
+                                    pages_lent |= 1 << i;
+                                }
+                            }
+                            pages_check = true;
+                            window_key = None;
+                            ahead_for = None;
+                            if band_pool.total() > 0 || radar_job.is_some() {
+                                banded = None;
+                                radar_job = None;
+                                for f in 0..rp_weather::radar::PAST {
+                                    rain_store.set_composed(f, None);
+                                }
+                                shell.set_radar_ready(0);
+                                for h in band_pool.take_pics().into_iter().flatten() {
+                                    let _ = gfx.free_picture(rc, h);
+                                }
+                            }
+                            shell.chip_memory_lost();
+                            let _ = writeln!(
+                                RunLog,
+                                "game: the 2700G back: {regs} display registers put back, the last screen shown, its copies made again from RAM in {} us",
+                                rt::ticks().wrapping_sub(t0) / 13 * 4
+                            );
+                            if let rp_kernel_os::Outcome::Refused(_) = outcome {
+                                shell.tell("This game didn't start");
+                            }
+                        }
+                    }
+                    // The game's result on the card at once (refused or
+                    // run: the line a person asks about first).
+                    rp_hal_x51v::cardsink::flush();
                     pending.get_or_insert(since);
                 }
                 Action::Nothing => {}
@@ -2602,7 +5295,56 @@ mod image {
                     look_seen[0], look_seen[1]
                 );
             }
+            // A reminder has come up: its chime, once (two rising notes
+            // that ring like a small bell, 0.68 s; the loop waits for it,
+            // the watchdog fed). Windows Mobile plays a wave file through
+            // its mixer; ours makes the notes as they go out, in the
+            // speaker's loudest band, no file and no mixer
+            // (rp_audio::chime).
+            if let Some(sound) = shell.take_chime()
+                && let Some((a, dma)) = audio.as_mut()
+            {
+                let rate = rp_audio::LINK_RATE.hz();
+                let t0 = rt::ticks();
+                // The alert's own tone at its level (an alarm rises from a
+                // fifth to full over 30 s, R411), under the image's level.
+                let level = (u32::from(CHIME_AMPLITUDE) * u32::from(sound.level.clamp(1, 100))
+                    / 100)
+                    .max(1) as u16;
+                let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
+                let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
+                let frames = chime.frames();
+                let played = a
+                    .play(
+                        dma,
+                        ring,
+                        &mut chime,
+                        frames,
+                        &mut rt::ticks,
+                        3_250_000 / 5,
+                        &mut rt::check_in,
+                    )
+                    .is_ok();
+                let _ = writeln!(
+                    RunLog,
+                    "sound: tone {} at {}% {} at {now_ms} ms, {} us in all",
+                    sound.tone,
+                    sound.level,
+                    if played { "played" } else { "FAILED" },
+                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                );
+            }
+            // (The codec sleeps once it has been quiet its idle time.)
+            if let Some((a, _)) = audio.as_mut() {
+                a.idle();
+            }
             if back {
+                // Sound down, the board's two bits as they were found.
+                if let Some((mut a, _)) = audio.take() {
+                    let _ = a.down();
+                    let c = a.board_mut().cpld.take();
+                    rp_audio_x51v::put_back(c, audio_found);
+                }
                 let (n, median, worst) = latency.summary();
                 let (stalls, fifo_full) = (gfx.two_d().stalls, gfx.two_d().fifo_full);
                 let _ = writeln!(
@@ -2623,10 +5365,24 @@ mod image {
                     draw_worst_at.2,
                     if draw_worst_at.3 { ", moving" } else { "" }
                 );
+                let up = gfx.two_d().mem().stats();
+                let _ = writeln!(
+                    RunLog,
+                    "uploads (R465): staged in SRAM {}; {} halves by DMA ({} words), {} words by the CPU, {} sends failed",
+                    gfx.two_d().mem().staged(),
+                    up.sent,
+                    up.sent_words,
+                    up.cpu_words,
+                    up.failed
+                );
+                let _ = writeln!(
+                    RunLog,
+                    "3d check: {checks} checks of the 3D-composed lists, {check_tiles} tiles read, {check_wrong} unlike the CPU's reference (R471)"
+                );
                 let cm = gfx.commits();
                 let _ = writeln!(
                     RunLog,
-                    "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}",
+                    "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
                     cm.done, cm.late, cm.last_line
                 );
                 let _ = writeln!(
@@ -2678,6 +5434,29 @@ mod image {
                         let _ = writeln!(RunLog, "PROFILE {name}: {}", z.tally.split());
                     }
                 }
+                // The organiser's changes still waiting reach the card
+                // before the image leaves.
+                if let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
+                    && let Some(s) = shell.pim()
+                {
+                    rp_hal_x51v::cardsink::settle();
+                    let (n, _) = rp_today::organiser::save(&mut *c, files, s, 4096);
+                    org_saved.0 += n as u32;
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "organiser: {} records; the load read {} sectors in {} us; {} sectors saved (slowest {} us){}",
+                    shell.pim().map_or(0, |s| s.len()),
+                    org_load.0,
+                    org_load.1,
+                    org_saved.0,
+                    org_saved.1,
+                    if shell.pim().is_some_and(|s| s.dirty()) {
+                        "; CHANGES NOT SAVED"
+                    } else {
+                        ""
+                    }
+                );
                 if let Some(n) = net.as_mut() {
                     n.udc.disable();
                     gpio.borrow_mut().write(USB_PULLUP, false);
@@ -2693,6 +5472,357 @@ mod image {
             // screens show, each picture decoded at its size from the pack
             // shown, else from the default (a pulled card: no gap, no box).
             let still = !filter.down() && !shell.animating() && !shell.needs_frame() && !gfx.busy();
+            // The organiser's store (docs/design/pim-store.md), while
+            // nothing moves: its load a piece a pass (32 KiB), then each
+            // change's sectors one a pass, written in place. A save isn't
+            // logged (a line mid-run is a card write in the loop, C59): the
+            // totals are in the run's last lines.
+            if still
+                && let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
+                && let Some(s) = shell.pim()
+            {
+                if !s.loaded() {
+                    rp_hal_x51v::cardsink::settle();
+                    let t0 = rt::ticks();
+                    org_load.0 += rp_today::organiser::load(&mut *c, files, s, org_buf);
+                    org_load.1 += rt::ticks().wrapping_sub(t0) / 13 * 4;
+                    if s.loaded() {
+                        let n = s.len();
+                        shell.pim_loaded();
+                        let _ = writeln!(
+                            RunLog,
+                            "organiser: loaded, {n} records ({} sectors read in {} us)",
+                            org_load.0, org_load.1
+                        );
+                    }
+                } else if s.dirty() && !s.stalled() {
+                    rp_hal_x51v::cardsink::settle();
+                    let t0 = rt::ticks();
+                    let (n, failed) = rp_today::organiser::save(&mut *c, files, s, 1);
+                    org_saved.0 += n as u32;
+                    org_saved.1 = org_saved.1.max(rt::ticks().wrapping_sub(t0) / 13 * 4);
+                    if failed && s.stalled() && !org_stall_logged {
+                        org_stall_logged = true;
+                        let _ = writeln!(
+                            RunLog,
+                            "organiser: the card refused three writes; the changes stay in RAM and are tried again each minute"
+                        );
+                    }
+                }
+            }
+            // The open program's card question (rp_today::cardfiles: an
+            // import's list of files, a file, an export written), answered
+            // here with no dock, in the RAM pool while no network answer
+            // is coming into it. Logged after the card is let go.
+            // The card never waits for the dock (R407: run today-0015's
+            // card lists and picture pieces waited out the PC's 20 s
+            // timeouts): answered while a network question is out as long
+            // as none of its answer is in the buffer yet (the port's bytes
+            // wait in the controller while the card is read) and it isn't
+            // the program's own.
+            let card_free = still
+                && net.as_ref().is_none_or(|n| {
+                    !n.waiting
+                        || (n.hn == 0
+                            && n.len.is_none()
+                            && n.got == 0
+                            && !n.ping
+                            && !shell.program_asking())
+                        || (n.ping && n.hn == 0)
+                });
+            // A program just opened has its kept answers before its first
+            // frame (R541: a page's icons never pop in again); one not
+            // kept is read from the card then, once.
+            let mut serve = 16u8;
+            loop {
+                let asked = if card_free || serve_now {
+                    shell.card_ask()
+                } else {
+                    None
+                };
+                // A page held behind Today (R504) settles once its questions
+                // stop: passes with the card free and nothing asked.
+                if shell.holds_behind() {
+                    match (card_free, asked.is_some()) {
+                        (true, false) => warm.quiet = warm.quiet.saturating_add(1),
+                        (_, true) => warm.quiet = 0,
+                        _ => {}
+                    }
+                }
+                let Some((what, arg, len)) = asked else {
+                    break;
+                };
+                if rp_today::askcache::AskCache::keeps(what)
+                    && let Some(kept) = ask_cache.get(what, arg.get())
+                {
+                    shell.card_answer(true, kept);
+                    serve -= 1;
+                    if serve == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                {
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let words = arg.get();
+                    let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
+                    let rest = words.get(first.len() + 1..).unwrap_or(&[]);
+                    let number = core::str::from_utf8(first)
+                        .ok()
+                        .and_then(|w| w.parse::<usize>().ok());
+                    let answer: Result<usize, &str> = match (card.as_mut(), what, number) {
+                        (None, ..) => Err("no card"),
+                        (Some((c, start)), b"CARDFILES", _) => {
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::list(&mut *c, *start, words, net_buf)
+                        }
+                        (Some((c, start)), b"CARDFILE", Some(k)) => {
+                            // "n kind [offset]".
+                            let mut w = rest.split(|&c| c == b' ');
+                            let kind = w.next().unwrap_or(&[]);
+                            let offset = w
+                                .next()
+                                .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
+                                .unwrap_or(0);
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
+                        }
+                        (Some((c, start)), b"CARDPACK", _) => {
+                            // One of the system's own picture files (O3b:
+                            // Settings' wallpaper tiles, a desktop's icons),
+                            // by stem; any other stem refused, so no app reads
+                            // another's file this way (security.md).
+                            match <[u8; 5]>::try_from(words) {
+                                Ok(stem) if rp_today::system_pack(&stem) => {
+                                    match read_pack(c, *start, stem, net_buf) {
+                                        Some(n) => {
+                                            game_icons(c, *start, stem, net_buf, n, map_scratch);
+                                            Ok(n)
+                                        }
+                                        None => Err("not on the card"),
+                                    }
+                                }
+                                _ => Err("not a system picture"),
+                            }
+                        }
+                        (Some((c, start)), b"CARDPUT", _) => {
+                            // The body a piece at a time from the app, each
+                            // staged on the card and linked whole at the end
+                            // (cardfiles::put_from): no file need fit the pool.
+                            let (scratch, piece) =
+                                net_buf.split_at_mut(rp_today::cardfiles::SCRATCH);
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::put_from(
+                                &mut *c,
+                                *start,
+                                rest,
+                                len,
+                                scratch,
+                                piece,
+                                &mut |at, out| shell.program_body(at, out),
+                            )
+                            .map(|()| 0)
+                        }
+                        _ => Err("not a card question"),
+                    };
+                    let _ = writeln!(
+                        RunLog,
+                        "card files: {} {} -> {}",
+                        core::str::from_utf8(what).unwrap_or("?"),
+                        core::str::from_utf8(words).unwrap_or("?"),
+                        match answer {
+                            Ok(_) => "done",
+                            Err(e) => e,
+                        }
+                    );
+                    // Kept for the next time it is asked (a write forgets all).
+                    match (answer, what) {
+                        (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
+                            ask_cache.put(what, words, &net_buf[..n]);
+                        }
+                        (Ok(_), b"CARDPUT") => ask_cache.clear(),
+                        _ => {}
+                    }
+                    // A refusal's reason as its body (an app may say it).
+                    match answer {
+                        Ok(n) => shell.card_answer(true, &net_buf[..n]),
+                        Err(e) => shell.card_answer(false, e.as_bytes()),
+                    }
+                }
+                break;
+            }
+            serve_now = false;
+            // The system's changes (O3), while nothing moves and the answer
+            // buffer holds nothing of a network answer (the card asks'
+            // rule): the wallpaper read and shown, Classic loaded, the
+            // record kept (one sector in place).
+            {
+                let night_dim = shell.system().dim_at_night && shell.night();
+                if night_dim != sys.dimmed {
+                    sys.wall = true;
+                }
+            }
+            if still
+                && net.as_ref().is_none_or(|n| {
+                    !n.waiting || (n.hn == 0 && n.len.is_none() && n.got == 0 && !n.ping)
+                })
+            {
+                if sys.wall && backdrop_shown.is_none() {
+                    sys.wall = false;
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let s = shell.system();
+                    let dim = s.dim_at_night && shell.night();
+                    let t0 = rt::ticks();
+                    let got = wall_into(card, s.wallpaper, net_buf, wallpaper);
+                    if let Err(e) = got {
+                        let _ =
+                            wall_into(card, rp_app::system::Wallpaper::BuiltIn, net_buf, wallpaper);
+                        shell.tell(match e {
+                            "no card" | "not on the card" => "That wallpaper isn't on the card",
+                            _ => "That wallpaper's file is damaged",
+                        });
+                    }
+                    if dim {
+                        rp_today::dim_wallpaper(wallpaper);
+                    }
+                    sys.dimmed = dim;
+                    while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                    shell.set_wall_hue(wall.hue());
+                    gfx.two_d().wallpaper_changed();
+                    wall_id += 1;
+                    gfx.two_d().wallpaper_is(wall_id);
+                    shell.wallpaper_changed();
+                    let (k, n) = wall_tag(s.wallpaper);
+                    let _ = writeln!(
+                        RunLog,
+                        "wallpaper: {k}{n}{}{} in {} us",
+                        if dim { ", dimmed for the night" } else { "" },
+                        match got {
+                            Ok(()) => "",
+                            Err(_) => " (refused: the built-in put back)",
+                        },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                if let Some(n) = sys.own.take() {
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let t0 = rt::ticks();
+                    let made = match card.as_mut() {
+                        Some((c, start)) => {
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::ownwall::make(
+                                &mut *c,
+                                *start,
+                                n,
+                                net_buf,
+                                own_acc,
+                                wallpaper,
+                                &mut map_scratch[..rp_today::cardfiles::SCRATCH],
+                            )
+                        }
+                        None => Err("no card"),
+                    };
+                    let _ = writeln!(
+                        RunLog,
+                        "wallpaper: the card's picture {n} made the wallpaper: {} in {} us",
+                        match made {
+                            Ok(()) => "done",
+                            Err(e) => e,
+                        },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                    if made.is_err() {
+                        shell.tell("That picture can't be made a wallpaper");
+                    }
+                    // Shown from the copy kept (or the one before, refused).
+                    sys.wall = true;
+                }
+                if sys.load_desk && !shell.has_desk() {
+                    sys.load_desk = false;
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    // Classic has no ring: no page behind it; the file
+                    // buffer is the desktop's now.
+                    shell.drop_behind();
+                    warm.card = None;
+                    let (name, stem) = rp_today::program::CLASSIC;
+                    let t0 = rt::ticks();
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, desk_slot));
+                    let at = desk_slot.as_ptr() as u32;
+                    let loaded = read.map(|len| {
+                        rp_today::program::load_in_place(desk_slot, len, at, prog_scratch)
+                    });
+                    match loaded {
+                        Some(Ok(entry)) => {
+                            let mut opening = rp_app::Opening::new(shell.today_days());
+                            opening.system = shell.system();
+                            rt::call_program(entry as usize, desk_slot, &mut opening);
+                            match opening.desktop.take() {
+                                Some(d) => {
+                                    shell.set_desktop(Some(d));
+                                    shell.restore_desk(sys.desk.get());
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "desktop: {name} loaded in {} us ({} bytes)",
+                                        rt::ticks().wrapping_sub(t0) / 13 * 4,
+                                        read.unwrap_or(0)
+                                    );
+                                }
+                                None => {
+                                    let _ = writeln!(
+                                        RunLog,
+                                        "desktop: {name} refused to open: the shell's shapes {:?}, the program's {:?}",
+                                        opening.layout, opening.theirs
+                                    );
+                                    shell.desktop_failed("Classic needs updating");
+                                }
+                            }
+                        }
+                        Some(Err(why)) => {
+                            let _ = writeln!(RunLog, "desktop: {name} not loaded: {why:?}");
+                            shell.desktop_failed("Classic's file is damaged");
+                        }
+                        None => {
+                            let _ = writeln!(RunLog, "desktop: {name}: no file on the card");
+                            shell.desktop_failed("Classic isn't on the card");
+                        }
+                    }
+                    // Modern again after a refusal: kept so.
+                    sys.save |= !shell.has_desk();
+                }
+                // The desktop's arrangement changed (an icon moved, its
+                // widget or size): kept with the settings.
+                let mut b = [0u8; rp_app::desktop::KEEP];
+                if let Some(n) = shell.desk_kept(&mut b) {
+                    sys.desk.b = b;
+                    sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
+                    sys.save = true;
+                }
+                if sys.save {
+                    sys.save = false;
+                    if let (Some(k), Some((c, _))) = (sys.kept.as_mut(), card.as_mut()) {
+                        rp_hal_x51v::cardsink::settle();
+                        let s = shell.system();
+                        if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &sys.desk) {
+                            let _ = writeln!(RunLog, "system: not kept: {e}");
+                        }
+                    }
+                }
+            }
             if still && def_index.is_none() && !def_failed {
                 if !card_tried {
                     card_tried = true;
@@ -2798,14 +5928,27 @@ mod image {
                 }
                 pack_shown = chosen.map_or(0, |(n, _)| n);
                 pages_check = true;
-                app_check = true;
             }
-            if still {
+            // The pictures are kept while the screen is still, and also
+            // while only the living sky moves (rain, snow, the sky test):
+            // then nothing is ever still on Today, and a picture the
+            // screen wants was never made (the owner on the X51v,
+            // 2026-11-15, run today-0146: the sky test's big picture made
+            // only once he left Today, 40 s later). A decode is ~80 ms, so
+            // under a moving sky one at most every 400 ms.
+            let sky_gap = !still
+                && shell.sky_live()
+                && !filter.down()
+                && !gfx.busy()
+                && now_ms.wrapping_sub(kept_moving_ms) >= 400;
+            if sky_gap {
+                kept_moving_ms = now_ms;
+            }
+            if still || sky_gap {
                 // A new forecast's hours: Hourly's graph painted again.
                 let t0 = rt::ticks();
                 if rp_today::keep_graph(shell, pics, &mut graph_key) {
                     pages_check = true;
-                    app_check = true;
                     let _ = writeln!(
                         RunLog,
                         "graph: Hourly's line painted again in {} us",
@@ -2872,25 +6015,27 @@ mod image {
                         break;
                     }
                     made += 1;
-                    if matches!(k, rp_today::Kept::Made(..)) {
-                        batch.made += 1;
+                    match k {
+                        rp_today::Kept::Made(..) => batch.made += 1,
+                        rp_today::Kept::Missing(..) => batch.missing += 1,
+                        _ => {}
                     }
                 }
                 let spent = rt::ticks().wrapping_sub(t_pass) / 13 * 4;
                 if made > 0 {
                     pages_check = true;
-                    app_check = true;
                     batch.us += spent;
                     batch.passes += 1;
                 } else if batch.passes > 0 {
                     // The batch done (the store holds what the screens
                     // show): one line for it, not one a pass (a line a
                     // pass filled the 64 KiB log, emu-today 2026-10-31).
-                    if batch.made > 0 {
+                    if batch.made > 0 || batch.missing > 0 {
                         let _ = writeln!(
                             RunLog,
-                            "icons: {} pictures made in {} passes, {} us in all (slowest {} us: inflate {} us, shrink {} us; {} inflates so far; {} of {} slots){}",
+                            "icons: {} pictures made, {} missing (the pack lacks them, or no slot) in {} passes, {} us in all (slowest {} us: inflate {} us, shrink {} us; {} inflates so far; {} of {} slots){}",
                             batch.made,
+                            batch.missing,
                             batch.passes,
                             batch.us,
                             batch.worst.0 + batch.worst.1,
@@ -2935,12 +6080,34 @@ mod image {
                 // Closed before an answer (another program had the port,
                 // `load` reading the log say): asked again on the next open.
                 if n.waiting && !n.udc.host_open() {
+                    // Said in the log: a question lost this way went
+                    // without a word (run today-0014: "RPNET PHOTOS 0" at
+                    // 528 s, then no program question for the rest of the
+                    // run, R398).
+                    let _ = writeln!(
+                        RunLog,
+                        "net: the port closed under the question at {now_ms} ms: asked again when it opens"
+                    );
                     shell.net_retry();
                     n.reset();
+                }
+                // The link's ping (R406): nothing in flight and the relay not
+                // heard for a while. Unanswered, the link is down within
+                // `link::PING_TIMEOUT_MS` and the open program is told at once.
+                if !n.waiting && n.udc.configured() && n.udc.host_open() && n.heard.ping_due(now_ms)
+                {
+                    let line = rp_today::link::PING;
+                    n.out[..line.len()].copy_from_slice(line);
+                    n.out_n = line.len();
+                    n.out_at = 0;
+                    n.waiting = true;
+                    n.ping = true;
+                    n.asked_ms = now_ms;
                 }
                 if !n.waiting
                     && n.udc.configured()
                     && n.udc.host_open()
+                    && n.heard(now_ms)
                     && let Some(q) = shell.next_ask()
                 {
                     let line = q.line();
@@ -2953,33 +6120,84 @@ mod image {
                     n.out_at = 0;
                     n.tile = q.tile;
                     n.pack = q.ask == rp_shell::Ask::Pack;
+                    n.stream = q.stream;
+                    n.streamed = 0;
                     n.waiting = true;
                     n.asked_ms = now_ms;
                     let _ = writeln!(
                         RunLog,
-                        "net: asked {:?} at {now_ms} ms",
+                        // (Quoted by hand: `{:?}` of a string brings the
+                        // library's Unicode escape tables, 5 KB, into the
+                        // image for a line of ASCII.)
+                        "net: asked \"{}\" at {now_ms} ms",
                         core::str::from_utf8(q.logged()).unwrap_or("?").trim_end()
                     );
                 }
-                // What is left of the question, as the port takes it.
+                // What is left of the question, as the port takes it; then
+                // a PUT's body, a piece at a time (zeros if the program's
+                // ran short: the relay reads the length it was told).
+                if n.out_at >= n.out_n && n.waiting && n.streamed < n.stream {
+                    let room = n.out.len().min(n.stream - n.streamed);
+                    let mut k = shell.program_body(n.streamed, &mut n.out[..room]);
+                    if k == 0 {
+                        n.out[..room].fill(0);
+                        k = room;
+                    }
+                    n.streamed += k;
+                    n.out_n = k;
+                    n.out_at = 0;
+                }
                 if n.out_at < n.out_n {
                     n.out_at += n.udc.write(&n.out[n.out_at..n.out_n]);
                 }
+                // While an answer's body is arriving the pass stays with
+                // the link (R472): the endpoint holds two 64-byte packets,
+                // and a pass a millisecond took them alone (the loop's 1 ms
+                // wait while asking), 128 bytes a millisecond: every large
+                // answer ran at 117-120 KB/s (today-0010..0016, a map drawn
+                // in 0.6 s on the PC arriving in 2.2 s). Read on until the
+                // body is in, the link is quiet half a millisecond, or 4 ms
+                // have gone (frames still go between passes).
+                let burst_from = rt::ticks();
+                let mut heard_at = burst_from;
                 let mut chunk = [0u8; 64];
                 loop {
                     let k = n.udc.read(&mut chunk);
                     if k == 0 {
+                        let now = rt::ticks();
+                        let arriving = n.waiting && n.len.is_some_and(|l| n.got < l);
+                        if arriving
+                            && now.wrapping_sub(heard_at) < NET_QUIET
+                            && now.wrapping_sub(burst_from) < NET_BURST_MAX
+                        {
+                            continue;
+                        }
                         break;
                     }
-                    // Nothing counts before a question (a loader command
-                    // from the PC on the same port, say).
-                    if !n.waiting {
-                        continue;
-                    }
+                    heard_at = rt::ticks();
                     for &b in &chunk[..k] {
+                        // Between answers only the PC's own command line
+                        // counts (a loader command from the PC on the same
+                        // port, say, is dropped).
+                        // While a ping waits too (with no relay the device
+                        // pings nearly all the time): any line answers it.
+                        if !n.waiting || n.ping {
+                            n.home |= n.cmd.feed(b);
+                            if !n.waiting {
+                                continue;
+                            }
+                        }
                         match n.len {
                             None => {
                                 if b == b'\n' {
+                                    n.heard.answered(now_ms);
+                                    // The ping's answer: the relay is there,
+                                    // whatever it said (an older relay
+                                    // refuses the word, and is there too).
+                                    if n.ping {
+                                        n.reset();
+                                        continue;
+                                    }
                                     // "RPNET <status> <length>"
                                     let h = core::str::from_utf8(&n.header[..n.hn]).unwrap_or("");
                                     let mut f = h.split(' ');
@@ -2990,7 +6208,7 @@ mod image {
                                         _ => {
                                             relay_failed |= n.pack;
                                             let _ =
-                                                writeln!(RunLog, "net: the relay answered {h:?}");
+                                                writeln!(RunLog, "net: the relay answered \"{h}\"");
                                             shell.net_answer(false, &[]);
                                             n.reset();
                                         }
@@ -3029,8 +6247,10 @@ mod image {
                             // The place's map: its layers in one answer (R184),
                             // the first for the place or the relay's newer one
                             // (a card read under way stops), kept to write to
-                            // the card in a later pass.
-                            let key = shell.radar_key();
+                            // the card in a later pass. Or the open program's
+                            // map (prog_map.rs), kept the same way.
+                            let prog = shell.layers_for_program();
+                            let key = shell.layers_key();
                             let t0 = rt::ticks();
                             let got = match map_file.get_mut(HEAD..HEAD + l) {
                                 Some(f) => {
@@ -3044,7 +6264,7 @@ mod image {
                                 "radar map: the place's layers, {l} bytes, unpacked {got:?} in {} us",
                                 rt::ticks().wrapping_sub(t0) / 13 * 4
                             );
-                            layers_of = got.is_ok().then_some(MapOf::Place);
+                            layers_of = (got.is_ok() && !prog).then_some(MapOf::Place);
                             coloured = None;
                             if got.is_ok() {
                                 kept.key = Some(key);
@@ -3057,8 +6277,11 @@ mod image {
                                 kept.ram = None;
                                 kept.step = MapStep::Idle;
                             }
+                            if prog && got.is_ok() {
+                                shell.prog_map_layers(key, map_layers);
+                            }
                             shell.net_answer(got.is_ok(), &[]);
-                            if got.is_ok() {
+                            if got.is_ok() && !prog {
                                 shell.radar_map_in();
                             }
                         }
@@ -3142,11 +6365,15 @@ mod image {
                                 m.iter().filter(|&&j| j != u8::MAX).count()
                             );
                         }
+                        // The forecast kept on the card (R155): its header
+                        // in front of the same bytes.
+                        if let Some(h) = shell.take_forecast_to_keep() {
+                            keep_forecast(card, &mut card_tried, net_buf, l, &h, map_scratch);
+                        }
                     }
                     let after = shell.forecast();
                     if *after != before {
                         pages_check = true;
-                        app_check = true;
                     }
                     let _ = writeln!(
                         RunLog,
@@ -3160,6 +6387,15 @@ mod image {
                     );
                     n.reset();
                 }
+                // The ping unanswered: the relay isn't there (said once an
+                // outage, by the link's line below).
+                if n.waiting
+                    && n.ping
+                    && now_ms.wrapping_sub(n.asked_ms) > rp_today::link::PING_TIMEOUT_MS
+                {
+                    n.heard.lost();
+                    n.reset();
+                }
                 // No answer in time: the shell decides what still matters.
                 if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
                     let _ = writeln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
@@ -3167,16 +6403,73 @@ mod image {
                     n.reset();
                 }
             }
+            // The link's state for the open program: up, or down past the
+            // grace (no relay yet, the cable out, no USB at all).
+            let configured = net.as_ref().is_some_and(|n| n.udc.configured());
+            // When the PC first took the port as a device (enumerated it):
+            // runs today-0013 and today-0014 showed only "USB serial up"
+            // and a first question at 329 s or never, with nothing to say
+            // whether Windows never saw the port or no program opened it
+            // (R398).
+            if configured && !link_configured {
+                link_configured = true;
+                let _ = writeln!(RunLog, "net: the PC configured the port at {now_ms} ms");
+            }
+            // Up only while the relay is heard (R406), not from the port's
+            // DTR alone.
+            let link_up = configured
+                && net
+                    .as_ref()
+                    .is_some_and(|n| n.udc.host_open() && n.heard(now_ms));
+            if link_up {
+                if link_down_since.take().is_some() {
+                    let _ = writeln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
+                }
+                link_said_down = false;
+                shell.net_link(true);
+            } else if now_ms.wrapping_sub(*link_down_since.get_or_insert(now_ms)) > LINK_GRACE_MS {
+                if !link_said_down {
+                    link_said_down = true;
+                    let _ = writeln!(
+                        RunLog,
+                        "net: no relay heard at {now_ms} ms: the link is down"
+                    );
+                }
+                shell.net_link(false);
+            }
 
             // A look change (Settings' Appearance, or Auto at sunrise or
             // sunset): every page and the app's pictures are made again
             // ahead, while still, as for any change of their draw lists (run
             // r184s3c: none was asked, and the light page showed after the
             // switch to dark).
+            if let Some((b, found)) = backlight.as_mut() {
+                let level = if shell.light() {
+                    u32::from(shell.system().light_level)
+                } else {
+                    100
+                };
+                let want = (*found * level / 100).max(1);
+                if want != backlight_on {
+                    b.set_on(want);
+                    backlight_on = want;
+                    let _ = writeln!(
+                        RunLog,
+                        "look: the backlight {want} of {found} counts on (the {} look, level {level}%)",
+                        if shell.light() { "light" } else { "dark" }
+                    );
+                }
+            }
+            // The wallpaper's frost lit at the look's strength (R542): at
+            // start and at every change of look, the engine idle.
+            if !wall.lit_for(shell.light()) {
+                while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                rp_today::frost_look(gfx.two_d(), wall, shell.light());
+                shell.wallpaper_changed();
+            }
             if shell.light() != last_light {
                 last_light = shell.light();
                 pages_check = true;
-                app_check = true;
                 let _ = writeln!(
                     RunLog,
                     "look: {} at {now_ms} ms: the pages and the app's pictures made again ahead",
@@ -3208,7 +6501,8 @@ mod image {
             // over it.
             // The living sky in the log (the owner, 2026-11-06: "it doesnt
             // do the animation at all"): when it starts or stops and why,
-            // and while it runs its steps and moves every 5 s.
+            // and while it runs its steps and moves: 5 s apart at first and
+            // after any change of pace, doubling to 5 min while it holds.
             let sky = shell.sky_report();
             let key = (sky.live, sky.why, sky.test, sky.moving, sky.wmo, sky.cover);
             if sky_logged.map(|(k, _, _, _)| k) != Some(key) {
@@ -3228,10 +6522,17 @@ mod image {
                     sky.words
                 );
                 sky_logged = Some((key, now_ms, sky.steps, sky.moved));
+                sky_log_gap = rp_today::logpace::FIRST_MS;
             } else if let Some((k, at, steps, moved)) = sky_logged
                 && sky.live
-                && now_ms.wrapping_sub(at) >= 5000
+                && now_ms.wrapping_sub(at) >= sky_log_gap
             {
+                let pace = rp_today::logpace::per_minute(
+                    sky.steps.wrapping_sub(steps),
+                    now_ms.wrapping_sub(at),
+                );
+                sky_log_gap = rp_today::logpace::next_gap(sky_log_gap, sky_log_pace, pace);
+                sky_log_pace = pace;
                 let _ = writeln!(
                     RunLog,
                     "sky: {} steps, {} of them moved something, in {} ms",
@@ -3275,12 +6576,16 @@ mod image {
                     no_band_room = false;
                     let t0 = rt::ticks();
                     if layers_of != Some(MapOf::Place) {
-                        // The place's map failed: dark water, never another
-                        // place's map.
-                        radar_view_map.fill(0xFF06_0E18);
+                        // The place's map failed: the map look's own water
+                        // (dark water in the light look's Paper too, until
+                        // R511's audit), never another place's map.
+                        radar_view_map.fill(look.map_or(0xFF06_0E18, rp_weather::maplayers::water));
                         coloured = None;
                     }
                     rp_today::show_radar(gfx.two_d(), radar_view_map, None);
+                    // Its window round the map (R214: this path never
+                    // painted it).
+                    rp_today::show_window(gfx.two_d(), shell.radar_window());
                     backdrop_shown = look;
                     let _ = writeln!(
                         RunLog,
@@ -3529,7 +6834,21 @@ mod image {
                     let t0 = rt::ticks();
                     let i = usize::from(t);
                     if pages[i].is_none() {
-                        pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                        pages[i] = build_page(
+                            gfx,
+                            pc,
+                            shell,
+                            &mut cpu,
+                            frame,
+                            t,
+                            &mut RecTap {
+                                r: &mut *recording,
+                                card: &mut *card,
+                                pics,
+                                now: now_ms,
+                                streaks: window_lit.is_some(),
+                            },
+                        );
                         page_light[i] = Some(shell.light());
                     }
                     let _ = writeln!(
@@ -3545,22 +6864,37 @@ mod image {
                     pages_lent &= !(1 << i);
                     pages_check |= pages_lent != 0;
                 }
-                // No map of the place yet, or Radar closed: the wallpaper.
-                let (changed, want) = (false, None);
-                if changed || want != backdrop_shown {
+                // Radar closed: the wallpaper. Radar open with no map of
+                // the place yet (read from the card or fetched, seconds on
+                // the first open): its window round the look's water, the
+                // page's loading chip over it, the map drawn in where it
+                // lands; never the wallpaper under a full-screen app (the
+                // owner on the X51v, 2026-11-24: "the wallpaper pops up for
+                // a few second before going back to being a full screen
+                // app, this looks very sloppy"; R214, R239).
+                let want = look;
+                if want != backdrop_shown {
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     let t0 = rt::ticks();
+                    if let Some(l) = want {
+                        radar_view_map.fill(rp_weather::maplayers::water(l));
+                        // Whatever it held is gone: the map is coloured
+                        // into it again when it lands.
+                        coloured = None;
+                    }
                     rp_today::show_backdrop(
                         gfx.two_d(),
                         wallpaper,
                         want.map(|_| &*radar_view_map),
+                        want.and(shell.radar_window()),
                         wall,
+                        wall_id,
                     );
                     let _ = writeln!(
                         RunLog,
                         "backdrop: {} in {} us",
                         if want.is_some() {
-                            "radar map"
+                            "the radar's window, its map still coming"
                         } else {
                             "wallpaper"
                         },
@@ -3592,7 +6926,21 @@ mod image {
                 let i = usize::from(v.tab);
                 if i < 3 && pages[i].is_none() && pages_lent & 1 << i != 0 {
                     let t0 = rt::ticks();
-                    pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                    pages[i] = build_page(
+                        gfx,
+                        pc,
+                        shell,
+                        &mut cpu,
+                        frame,
+                        v.tab,
+                        &mut RecTap {
+                            r: &mut *recording,
+                            card: &mut *card,
+                            pics,
+                            now: now_ms,
+                            streaks: window_lit.is_some(),
+                        },
+                    );
                     page_light[i] = Some(shell.light());
                     if pages[i].is_some() {
                         pages_lent &= !(1 << i);
@@ -3615,241 +6963,42 @@ mod image {
             });
             if let Some(pc) = pc.filter(|_| pages_ready) {
                 if !gfx.busy() && !gfx.commit_pending() {
-                    // Resting on the opening's picture: handed to the app's
-                    // own planes (its chrome drawn, its page on the layer)
-                    // once anything on it changes or the pen comes down,
-                    // so the change shows with the swap, never on its own.
-                    let wake = if !rest_on_app {
-                        None
-                    } else if filter.down() {
-                        Some("the pen down")
-                    } else if shell.animating() {
-                        Some("the app moving")
-                    } else if shell.page_layer().is_none() {
-                        Some("no page on the layer")
-                    } else if shell.needs_frame() {
-                        Some(if shell.only_sky_changed() {
-                            "the sky's area changed"
-                        } else {
-                            "the app changed"
-                        })
+                    if gfx.aside_held() {
+                        // A frame composed aside (none of ours now): the
+                        // screen takes it.
+                        let _ = gfx.show_aside(pc, None);
+                        shown_tab = None;
                     } else {
-                        None
-                    };
-                    if let Some(why) = wake {
-                        rest_on_app = false;
-                        // The page the app hands over to, built now if it
-                        // is out of date (the screen shows the opening's
-                        // picture meanwhile, as right as ever): never an
-                        // old page swapped in, then rebuilt.
-                        if let Some(v) = shell.page_layer() {
-                            let i = usize::from(v.tab);
-                            let key = page_key(shell, frame, v.tab);
-                            if pages[i].is_none_or(|(_, k)| k != key) {
-                                if let Some((h, _)) = pages[i].take() {
-                                    let _ = gfx.free_picture(pc, h);
-                                }
-                                pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
-                                page_light[i] = Some(shell.light());
-                            }
-                        }
-                        shell.redraw_all();
-                        let want = shell.page_layer().and_then(|v| {
-                            pages[usize::from(v.tab)].map(|(h, _)| (v.tab, page_state(h, v)))
-                        });
-                        commit = Some((want.map(|(_, st)| st), false, true));
-                        shown_tab = want.map(|(t, _)| t);
-                        pages_check = true;
-                        let _ = writeln!(
-                            RunLog,
-                            "rest: {now_ms} ms, the opening's picture handed to the app's planes ({why})"
-                        );
-                    }
-                    if commit.is_some() {
-                        // Handed over this pass.
-                    } else if let Some((r, shift)) = shell.reveal_plane() {
-                        if !gfx.aside_held() && !revealing {
-                            // The app drawn whole aside, shown through the
-                            // card's window, gliding from where the card is.
-                            // (The 2026-10-30 test held every second opening
-                            // still; left in, it jumped the app's lines 28 px
-                            // in their first refresh: the owner's video,
-                            // 2026-11-01, "just as jarring".)
+                        // Reveal (R470): its first refresh is the hand-off
+                        // below (the page onto its layer with screen 0's
+                        // first frame, one commit); each refresh after it
+                        // one commit too (the moves, below). Counted here.
+                        if shell.gliding() && !revealing {
                             opens += 1;
-                            shell.set_reveal_glide(true);
-                            // Never an old picture: the app composed ahead
-                            // is checked against the app now (the owner's
-                            // run, 2026-11-01: in the light look the opening
-                            // grew the dark app composed two minutes before,
-                            // the living sky having kept the Today screen
-                            // from ever being still). Stale, it is composed
-                            // now, aside.
-                            shell.weather_preview(frame);
-                            let now_key = rp_today::frame_key(frame, rp_today::KEY_START);
-                            frame.clear();
-                            let ahead = app_pic.filter(|&(_, k)| k == now_key);
-                            let _ = writeln!(
-                                RunLog,
-                                "open {}: the app composed ahead {}",
-                                opens,
-                                match (app_pic, ahead) {
-                                    (None, _) => "not yet: composed now, aside",
-                                    (Some(_), None) => "stale: composed now, aside",
-                                    (Some(_), Some(_)) => "matches the app now",
-                                }
-                            );
-                            let (r, shift) = shell.reveal_plane().unwrap_or((r, shift));
-                            let _ = writeln!(
-                                RunLog,
-                                "open {opens}: Reveal with the glide (the app read 28 rows lower, easing up)"
-                            );
-                            // On the page layer when the app's screen and
-                            // page are ready: the screen plane on the app's
-                            // screen and the window over its page, in one
-                            // commit at the next refresh; the opening then
-                            // ends as the app rests, with no hand-off (the
-                            // owner's run, 2026-10-31: the end's hand-off
-                            // changed the picture twice in 80 ms).
-                            // The whole app composed ahead grows from the
-                            // card over Today when it is ready, Today kept
-                            // round it (the owner's run, 2026-11-01: on the
-                            // page layer the first refresh swapped the whole
-                            // screen to the app's frame, Today's rows gone
-                            // and the header in at once, "still looks
-                            // jarring"); the page layer only without it.
-                            let on_page = app_pic
-                                .is_none()
-                                .then_some(chrome_pic)
-                                .flatten()
-                                .filter(|_| chrome_light == Some(shell.light()))
-                                .zip(shell.reveal_page())
-                                .and_then(|((ch, _), v)| {
-                                    pages[usize::from(v.tab)].map(|(h, _)| (ch, h, v))
-                                });
-                            if let Some((ch, h, v)) = on_page {
-                                if gfx.commit_screen(pc, ch, Some(page_state(h, v))).is_ok() {
-                                    revealing = true;
-                                    reveal_on_page = true;
-                                    reveal_shown = true;
-                                    shown_tab = None;
-                                    reveal_t0 = now_ms;
-                                    reveal_c0 = gfx.commits().done;
-                                    trace_n = 0;
-                                    trace_end = None;
-                                    trace_on = true;
-                                    trace_tail = 30;
-                                }
-                            } else {
-                                reveal_pic = ahead.map(|(h, _)| h);
-                                commit = Some(match ahead {
-                                    // Composed ahead: the window at the next
-                                    // refresh, no 2D work on the tap.
-                                    Some((h, _)) => {
-                                        let mut st = reveal_state(r, shift);
-                                        st.src = Source::Picture(h);
-                                        (Some(st), false, false)
-                                    }
-                                    // Not ready: composed now, aside.
-                                    None => (Some(reveal_state(r, shift)), true, true),
-                                });
-                            }
+                            revealing = true;
                             reveal_t0 = now_ms;
                             reveal_c0 = gfx.commits().done;
                             trace_n = 0;
                             trace_end = None;
                             trace_on = true;
                             trace_tail = 30;
-                        }
-                    } else if revealing
-                        && let Some((ch, _)) =
-                            chrome_pic.filter(|_| chrome_light == Some(shell.light()))
-                        && let Some(v) = shell.page_layer()
-                        && let Some((h, _)) = pages[usize::from(v.tab)]
-                    {
-                        // Reveal done: the screen plane on the app's screen
-                        // composed ahead and its page on the layer, in one
-                        // commit at the next refresh, nothing drawn (the
-                        // trace, 2026-10-31: drawing that screen during
-                        // Reveal froze it two refreshes). The renderer's own
-                        // screens come back with the next frame.
-                        if reveal_on_page {
-                            // Already as it rests: the window to the page's.
-                            let _ = gfx.move_layer(pc, page_state(h, v).win);
-                            shown_tab = Some(v.tab);
-                            screen_on_pic = true;
-                        } else if reveal_pic.take().is_some() && gfx.move_layer(pc, WHOLE).is_ok() {
-                            // The layer's window over the whole of the
-                            // opening's own picture: the same pixels, its
-                            // title bar in (below the bar, nothing changes).
-                            // The layer stays on (switched off here and on
-                            // again at the hand-over, the run of 2026-11-01
-                            // showed one wrong refresh). Rests there until
-                            // the app changes or is touched.
-                            rest_on_app = true;
-                            shown_tab = None;
-                        } else {
-                            let _ = gfx.commit_screen(pc, ch, Some(page_state(h, v)));
-                            shown_tab = Some(v.tab);
-                            // Kept on the picture until something on the
-                            // screen changes (below): nothing drawn now.
-                            screen_on_pic = true;
-                        }
-                        reveal_on_page = false;
-                        let n = gfx.commits().done - reveal_c0;
-                        let ms = (now_ms - reveal_t0).max(1);
-                        let _ = writeln!(
-                            RunLog,
-                            "open: {now_ms} ms, Reveal done: {n} window moves in {ms} ms (~{} fps); {}",
-                            u64::from(n) * 1000 / ms,
-                            if rest_on_app {
-                                "the screen on the opening's own picture, the layer off, resting"
-                            } else {
-                                "the screen on its picture composed ahead, the page on the layer, one commit"
-                            }
-                        );
-                        revealing = false;
-                        reveal_shown = false;
-                    } else if gfx.aside_held() {
-                        // Reveal done: the app takes the screen (the same
-                        // pixels), then its page goes onto the layer.
-                        let _ = gfx.show_aside(pc, None);
-                        let _ = writeln!(
-                            RunLog,
-                            "open: {now_ms} ms, Reveal done: the app handed to the screen"
-                        );
-                        revealing = false;
-                        reveal_shown = false;
-                        shown_tab = None;
-                    } else {
-                        if revealing {
-                            // Reveal done over the picture composed ahead:
-                            // the screen plane rests on it (as above), or
-                            // the screen's chrome and the page layer in one
-                            // commit (below), its frames counted.
-                            if reveal_pic.take().is_some() && gfx.move_layer(pc, WHOLE).is_ok() {
-                                rest_on_app = true;
-                                shown_tab = None;
-                            }
+                            let _ = writeln!(
+                                RunLog,
+                                "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
+                            );
+                        } else if revealing && !shell.gliding() && !shell.needs_frame() {
                             let n = gfx.commits().done - reveal_c0;
                             let ms = (now_ms - reveal_t0).max(1);
                             let _ = writeln!(
                                 RunLog,
-                                "open: {now_ms} ms, Reveal done: {n} window moves in {ms} ms (~{} fps); {}",
-                                u64::from(n) * 1000 / ms,
-                                if rest_on_app {
-                                    "the screen on the opening's own picture, the layer off, resting"
-                                } else {
-                                    "the screen and the page in one commit next"
-                                }
+                                "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms (~{} fps), the app on its own planes",
+                                u64::from(n) * 1000 / ms
                             );
                             revealing = false;
-                            reveal_shown = false;
                         }
                         let want = shell.page_layer();
                         let still = !(shell.animating() || filter.down());
-                        if rest_on_app {
-                            // Resting on the opening's picture (below).
-                        } else if want.map(|v| v.tab) != shown_tab {
+                        if want.map(|v| v.tab) != shown_tab {
                             // The picture as built: nothing is checked or
                             // drawn on the tap (the first device run: 40-70
                             // ms of CPU here); checks run while still.
@@ -3865,7 +7014,21 @@ mod image {
                                     if let Some((h, _)) = pages[i].take() {
                                         let _ = gfx.free_picture(pc, h);
                                     }
-                                    pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                                    pages[i] = build_page(
+                                        gfx,
+                                        pc,
+                                        shell,
+                                        &mut cpu,
+                                        frame,
+                                        v.tab,
+                                        &mut RecTap {
+                                            r: &mut *recording,
+                                            card: &mut *card,
+                                            pics,
+                                            now: now_ms,
+                                            streaks: window_lit.is_some(),
+                                        },
+                                    );
                                     page_light[i] = Some(shell.light());
                                     let _ = writeln!(
                                         RunLog,
@@ -3900,7 +7063,21 @@ mod image {
                             let t0 = rt::ticks();
                             let old = pages[i].take();
                             let old_light = page_light[i];
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                v.tab,
+                                &mut RecTap {
+                                    r: &mut *recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             if let Some((h, _)) = pages[i] {
                                 commit = Some((Some(page_state(h, v)), false, true));
@@ -3924,42 +7101,20 @@ mod image {
                 }
                 // Moves: the window follows (staged; the latest wins).
                 if commit.is_none() {
-                    if shell.reveal_plane().is_some() {
-                        if revealing && gfx.layer().is_some() && !reveal_shown {
-                            // The app's window is up: Reveal's clock starts
-                            // now, so it grows from the card rather than
-                            // jumping in partway (the composing took ~100 ms
-                            // of its 540 on the first device run).
-                            // Up at the next refresh (the app composed ahead),
-                            // so Reveal's clock runs on from the tap: a
-                            // restart here stepped the window back 8 px (the
-                            // trace, 2026-10-31).
-                            reveal_shown = true;
-                            let _ = writeln!(
-                                RunLog,
-                                "open: {now_ms} ms, the app composed aside and its window up ({} commits so far)",
-                                gfx.commits().done
-                            );
-                        }
-                        // Only once its window is up: moves staged while the
-                        // app was still composing showed it part-open, then
-                        // the restart snapped it back to the card (the
-                        // owner's second run, today-0022, his photos).
-                        if reveal_on_page {
-                            if let Some(v) = shell.reveal_page()
-                                && let Some((h, _)) = pages[usize::from(v.tab)]
-                            {
-                                let _ = gfx.move_layer(pc, page_state(h, v).win);
-                            }
-                        } else if reveal_shown && let Some((r, shift)) = shell.reveal_plane() {
-                            let _ = gfx.move_layer(pc, reveal_state(r, shift).win);
-                        }
-                    } else if let Some(v) = shell.page_layer()
+                    if let Some(v) = shell.page_layer()
                         && shown_tab == Some(v.tab)
                         && let Some((h, _)) = pages[usize::from(v.tab)]
                     {
                         let st = page_state(h, v);
-                        if gfx.layer().map(|l| l.win) != Some(st.win) {
+                        if revealing {
+                            // Reveal (R470): the window's new edge and the
+                            // gliding band drawn on screen 0 and the page's
+                            // window in one commit, so they move as one (a
+                            // busy engine: both wait a pass).
+                            if shell.needs_frame() && !gfx.busy() {
+                                commit = Some((Some(st), false, true));
+                            }
+                        } else if gfx.layer().map(|l| l.win) != Some(st.win) {
                             let _ = gfx.move_layer(pc, st.win);
                         }
                     }
@@ -3973,7 +7128,6 @@ mod image {
                 // when the app first hands over to it, above.)
                 if pages_check
                     && commit.is_none()
-                    && !rest_on_app
                     && !shell.animating()
                     && !filter.down()
                     && !shell.needs_frame()
@@ -4007,7 +7161,21 @@ mod image {
                             let i = usize::from(t);
                             let old = pages[i].take();
                             let old_light = page_light[i];
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                t,
+                                &mut RecTap {
+                                    r: &mut *recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             match (pages[i], shell.page_layer()) {
                                 (Some((h, _)), Some(v)) => {
@@ -4034,7 +7202,21 @@ mod image {
                             if let Some((h, _)) = pages[i].take() {
                                 let _ = gfx.free_picture(pc, h);
                             }
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                t,
+                                &mut RecTap {
+                                    r: &mut *recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             if pages[i].is_none() {
                                 no_room[i] = Some(page_key(shell, frame, t));
@@ -4050,75 +7232,6 @@ mod image {
                         None => pages_check = false,
                     }
                 }
-                // Today changing (a screen, a movement, the pen, anything but
-                // the sky) restarts the second it must be still for.
-                if shell.screen() != rp_shell::Screen::Today
-                    || shell.animating()
-                    || filter.down()
-                    || (shell.needs_frame() && !shell.only_sky_changed())
-                {
-                    still_since = now_ms;
-                }
-                // The app composed ahead while the Today screen is still (its
-                // key the draw list's: the header's clock makes it stale),
-                // so a tap opens Reveal's window at the next refresh; only
-                // after a second still (R188, the owner's ruling of
-                // 2026-11-10).
-                if app_check
-                    && !NO_APP_AHEAD
-                    && rp_today::ahead_due(still_since, now_ms)
-                    && commit.is_none()
-                    && shell.screen() == rp_shell::Screen::Today
-                    && !shell.animating()
-                    && !filter.down()
-                    && (!shell.needs_frame() || shell.only_sky_changed())
-                    && !gfx.busy()
-                    && !gfx.commit_pending()
-                    && !gfx.aside_held()
-                {
-                    app_check = false;
-                    shell.weather_preview(frame);
-                    let key = rp_today::frame_key(frame, rp_today::KEY_START);
-                    if app_pic.is_none_or(|(_, k)| k != key) {
-                        let h = match app_pic {
-                            Some((h, _)) => Ok(h),
-                            None => gfx.picture_rgb565(pc),
-                        };
-                        match h.and_then(|h| gfx.compose_into(pc, frame, h, &mut gclock).map(|_| h))
-                        {
-                            Ok(h) => app_pic = Some((h, key)),
-                            Err(e) => {
-                                let _ = writeln!(RunLog, "app picture: not composed ({e:?})");
-                            }
-                        }
-                        // The app's screen (its chrome) on a later pass.
-                        app_check = true;
-                    } else {
-                        // Then the app's screen as Reveal leaves it (the
-                        // same frame reused: one more would cost the image
-                        // its RAM budget).
-                        shell.weather_chrome_preview(frame);
-                        let key = rp_today::frame_key(frame, rp_today::KEY_START);
-                        if chrome_pic.is_none_or(|(_, k)| k != key) {
-                            let h = match chrome_pic {
-                                Some((h, _)) => Ok(h),
-                                None => gfx.picture_rgb565(pc),
-                            };
-                            match h.and_then(|h| {
-                                gfx.compose_into(pc, frame, h, &mut gclock).map(|_| h)
-                            }) {
-                                Ok(h) => {
-                                    chrome_pic = Some((h, key));
-                                    chrome_light = Some(shell.light());
-                                }
-                                Err(e) => {
-                                    let _ =
-                                        writeln!(RunLog, "chrome picture: not composed ({e:?})");
-                                }
-                            }
-                        }
-                    }
-                }
                 // Today composed ahead into its kept picture while another
                 // screen is up and still for a second, when Today's list no
                 // longer matches the kept one (a look switch, a new minute),
@@ -4132,7 +7245,12 @@ mod image {
                 {
                     away_quiet_since = now_ms;
                 }
-                if now_ms.saturating_sub(away_quiet_since) >= 1000
+                if shell.screen() == rp_shell::Screen::Today {
+                    ahead_for = None;
+                }
+                let ahead_key = (now_ms / 60_000, shell.light());
+                if ahead_for != Some(ahead_key)
+                    && now_ms.saturating_sub(away_quiet_since) >= 1000
                     && commit.is_none()
                     && !revealing
                     && !gfx.busy()
@@ -4140,10 +7258,23 @@ mod image {
                     && !gfx.aside_held()
                 {
                     away_quiet_since = now_ms;
+                    ahead_for = Some(ahead_key);
                     let t0 = rt::ticks();
                     if shell.today_ahead(frame) == Some(false) {
                         match gfx.compose_kept(pc, frame, &mut gclock) {
                             Ok(_) => {
+                                rec_frame_to(
+                                    &mut *recording,
+                                    card,
+                                    frame,
+                                    pics,
+                                    rp_capture::event::KEPT_NEXT,
+                                    &[],
+                                    now_ms,
+                                );
+                                if let Some(l) = recording.live.as_mut() {
+                                    l.kept = true;
+                                }
                                 shell.today_composed(frame);
                                 let _ = writeln!(
                                     RunLog,
@@ -4158,6 +7289,183 @@ mod image {
                     }
                     frame.clear();
                 }
+                // The ring's pages drawn behind Today for their faces
+                // (R504, [`Warm`]): every face there before the ring first
+                // lifts, and again after a game took the 2700G.
+                if let Some(r) = ring3d.as_mut() {
+                    r.check_memory(gfx);
+                    if warm.epoch != r.epoch {
+                        (warm.epoch, warm.failed) = (r.epoch, 0);
+                    }
+                    let today_still = shell.screen() == rp_shell::Screen::Today
+                        && shell.carousel_view().is_none()
+                        && !shell.animating()
+                        && !filter.down()
+                        && !shell.needs_frame()
+                        && commit.is_none()
+                        && !revealing;
+                    if !today_still {
+                        warm.still_since = now_ms;
+                    }
+                    let idle = !gfx.busy() && !gfx.commit_pending() && !gfx.aside_held();
+                    let quiet = now_ms.saturating_sub(warm.still_since) >= 1000;
+                    // The faces kept on the card brought back first (at the
+                    // start, after a game, at a look switch), those drawn
+                    // since written out while Today is still (R504).
+                    let mut carded = false;
+                    if idle && warm.card.is_none() {
+                        if !card_tried {
+                            card_tried = true;
+                            *card = take_card();
+                        }
+                        if let Some((c, start)) = card.as_mut() {
+                            rp_hal_x51v::cardsink::settle();
+                            let fc = face_card.get_or_insert_with(|| {
+                                rp_today::cardread::with(|s| rp_today::facecard::open(c, *start, s))
+                                    .map_err(|e| {
+                                        let _ = writeln!(
+                                            RunLog,
+                                            "carousel: no faces on the card ({e})"
+                                        );
+                                    })
+                                    .ok()
+                            });
+                            if let Some(kept) = fc.as_mut() {
+                                carded = r.card_work(gfx, c, kept, today_still && quiet);
+                            }
+                        }
+                    }
+                    let loading = r.load_from.is_some() || r.loading.is_some();
+                    match warm.card {
+                        None if today_still
+                            && idle
+                            && quiet
+                            && !carded
+                            && !loading
+                            && shell.can_hold_behind() =>
+                        {
+                            if let Some(k) = (1..rp_ring::PAGES).find(|&k| {
+                                (r.faces[k].is_none() || r.stale & 1 << k != 0)
+                                    && warm.failed & 1 << k == 0
+                            }) {
+                                let t0 = rt::ticks();
+                                let (_, stem) =
+                                    rp_today::program::PROGRAMS[usize::from(rp_app::system::PAGES)];
+                                if !card_tried {
+                                    card_tried = true;
+                                    *card = take_card();
+                                }
+                                // Read into its slot and laid out there
+                                // (R523), as an app's opening.
+                                let read = card
+                                    .as_mut()
+                                    .and_then(|(c, start)| read_pack(c, *start, stem, prog_slot));
+                                let at = prog_slot.as_ptr() as u32;
+                                let loaded = read.map(|len| {
+                                    rp_today::program::load_in_place(
+                                        prog_slot,
+                                        len,
+                                        at,
+                                        prog_scratch,
+                                    )
+                                });
+                                let mut opening = rp_app::Opening::new(shell.today_days());
+                                opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
+                                opening.system = shell.system();
+                                let held = match loaded {
+                                    Some(Ok(entry)) => {
+                                        rt::call_program(entry as usize, prog_slot, &mut opening);
+                                        opening.program.take().is_some_and(|p| shell.hold_behind(p))
+                                    }
+                                    _ => false,
+                                };
+                                if held {
+                                    warm.card = Some((k, now_ms));
+                                    warm.quiet = 0;
+                                    // Drawn once now, so what it shows asks
+                                    // for its files and pictures.
+                                    let _ = shell.behind_frame(frame);
+                                    frame.clear();
+                                } else {
+                                    warm.failed |= 1 << k;
+                                }
+                                let _ = writeln!(
+                                    RunLog,
+                                    "carousel: card {k}'s page {} behind Today in {} us",
+                                    if held { "held" } else { "not loaded" },
+                                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                                );
+                            }
+                        }
+                        Some((k, since))
+                            if idle
+                                && today_still
+                                && ((warm.quiet >= 2 && !shell.behind_asking())
+                                    || now_ms.saturating_sub(since) >= WARM_CAP_MS) =>
+                        {
+                            let t0 = rt::ticks();
+                            let mut ok = shell.behind_frame(frame);
+                            if ok
+                                && frame.floor_picture()
+                                && shell.behind_backdrop_key() != window_key
+                                && let (Some(h), Some(key)) =
+                                    (window_pic, shell.behind_backdrop_key())
+                            {
+                                ok &= paint_backdrop(
+                                    gfx,
+                                    &mut gclock,
+                                    pc,
+                                    (h, window_lit.is_some()),
+                                    key,
+                                );
+                                window_key = shell.behind_backdrop_key();
+                            }
+                            let composed = ok
+                                && match gfx.compose_kept(pc, frame, &mut gclock) {
+                                    Ok(mut st) => {
+                                        while let Step::Wait(_) = st {
+                                            st = gfx.poll(&mut gclock);
+                                        }
+                                        // The kept screen now holds a card's
+                                        // page the recording doesn't have.
+                                        if let Some(l) = recording.live.as_mut() {
+                                            l.kept = false;
+                                        }
+                                        true
+                                    }
+                                    Err(e) => {
+                                        let _ = writeln!(
+                                            RunLog,
+                                            "carousel: card {k}'s page not composed ({e:?})"
+                                        );
+                                        false
+                                    }
+                                };
+                            // The kept picture is this page's now, not Today's.
+                            shell.kept_reused();
+                            frame.clear();
+                            let taken = composed
+                                && r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut gclock);
+                            shell.drop_behind();
+                            if !taken {
+                                warm.failed |= 1 << k;
+                            }
+                            warm.card = None;
+                            let _ = writeln!(
+                                RunLog,
+                                "carousel: card {k}'s face drawn behind Today {} ms after its page was held{}, in {} us",
+                                now_ms.saturating_sub(since),
+                                if now_ms.saturating_sub(since) >= WARM_CAP_MS {
+                                    " (its questions not all answered)"
+                                } else {
+                                    ""
+                                },
+                                rt::ticks().wrapping_sub(t0) / 13 * 4
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 // A replaced picture goes back once nothing shows it.
                 if let Some(h) = retire
                     && !gfx.commit_pending()
@@ -4165,26 +7473,6 @@ mod image {
                 {
                     retire = None;
                 }
-            }
-
-            // The screen on a picture composed ahead stays on it until
-            // something on the screen changes; then the renderer's own
-            // screen, drawn whole, takes over with that change. Handed back
-            // at once after the opening (drawn whole, assumed the same
-            // pixels), the panel showed two other pictures in 80 ms: the
-            // owner's "flash at the end", DSIG 5435b376 -> 31a77120 ->
-            // 50804349 at the hand-back while the draw lists matched
-            // command for command (the 2D renderer's own drawing differs
-            // from the picture's, R135).
-            if screen_on_pic
-                && shell.needs_frame()
-                && commit.is_none()
-                && !gfx.busy()
-                && !gfx.commit_pending()
-            {
-                screen_on_pic = false;
-                shell.redraw_all();
-                commit = Some((gfx.layer(), false, true));
             }
 
             // The opening's trace: once a refresh, after its signature is
@@ -4300,9 +7588,147 @@ mod image {
             // new one waits a pass, the pen sampled meanwhile, rather than
             // the CPU spinning until the flip. Nothing while a frame is held
             // aside (Reveal): it waits for the hand-over.
-            if (commit.is_some() || shell.needs_frame() && !revealing && !rest_on_app)
+            // R471: a list frame the 3D core composed, shown, read back
+            // against the CPU's reference (every third: one band of tiles
+            // each, ~12 ms), before the next frame takes its place.
+            // Not while an app's window opens: screen 0 is then the
+            // opening's capture of the screen before (emu-happy, 2026-12-04:
+            // the one "wrong" check, the Start menu's own rectangle and
+            // glass, while every frame shown was right; R489).
+            if LIST_3D
+                && shell.screen() == rp_shell::Screen::Program
+                && !shell.opening_app()
+                && let Some(st) = gfx.compose_stats()
+                && st.frames != check_seen
+                && !gfx.busy()
+                && !gfx.commit_pending()
+            {
+                check_seen = st.frames;
+                if st.frames % 3 == 0
+                    && let Some(c) = gfx.check_compose(frame)
+                {
+                    checks += 1;
+                    check_tiles += u32::from(c.tiles);
+                    check_wrong += u32::from(c.wrong);
+                    if c.wrong > 0 && check_lines < 40 {
+                        check_lines += 1;
+                        let _ = writeln!(
+                            RunLog,
+                            "3d check: composed frame {}, rows {}-{} of {:?}: {} of {} tiles unlike the reference; {:?}",
+                            st.frames,
+                            c.rows.0,
+                            c.rows.1,
+                            c.area,
+                            c.wrong,
+                            c.tiles,
+                            &c.named[..usize::from(c.wrong).min(c.named.len())]
+                        );
+                    }
+                }
+            }
+            // The carousel: a ring page's face taken as it is left (the
+            // screen still shows it), the scene opened, set or closed.
+            let mut ring_due = false;
+            if let Some(r) = ring3d.as_mut() {
+                r.set_look(gfx, shell.light());
+                r.watch(gfx, shell.ring_page_shown(), &mut gclock);
+                ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
+            }
+            // The backdrop a press or the focus would open a window on,
+            // painted ahead a few bands a pass (R547): only while no
+            // window reads the picture, nothing is being drawn and the
+            // engine is idle. And the backdrop a window up now wants
+            // changed (the look switched under it, or an open the guess
+            // missed): the same bands a pass with its frame held until
+            // they are done, so the wait is passes that still read the
+            // stylus and the keys, not one long frame (the look check,
+            // 2026-12-06: the switch to light on Weather's settings was one
+            // frame of 76,296 us, 33 ms of it this painting; a whole-screen
+            // change may take 45,000). Nothing is drawn from the picture
+            // while a frame is held, so its rows changing are not seen.
+            let shown = shell.backdrop_key();
+            let late = shown.is_some_and(|k| Some(k) != window_key);
+            let mut held = false;
+            if let (Some(pc), Some(h)) = (pc, window_pic)
+                && commit.is_none()
+                && !revealing
                 && !gfx.busy()
                 && !gfx.aside_held()
+                && (late
+                    || shown.is_none()
+                        && !shell.needs_frame()
+                        // (A window still closing reads the picture.)
+                        && !shell.animating()
+                        && !shell.opening_app()
+                        && !shell.closing_app())
+            {
+                let want = if late {
+                    shown
+                } else {
+                    shell.backdrop_ahead().filter(|w| Some(*w) != window_key)
+                };
+                // Another guess: the one begun is dropped (the picture is
+                // nobody's until one is finished).
+                if let Some(w) = want
+                    && ahead.as_ref().is_none_or(|p| p.backdrop() != w)
+                {
+                    *ahead = Some(rp_app::aurora::Painter::new(w));
+                    (ahead_us, ahead_passes, ahead_ok) = (0, 0, true);
+                    window_key = None;
+                }
+                if let Some(p) = ahead.as_mut()
+                    && matches!(gfx.poll(&mut gclock), Step::Idle)
+                {
+                    let t0 = rt::ticks();
+                    ahead_ok &= backdrop_bands(gfx, pc, h, window_lit.is_some(), p, AHEAD_BANDS);
+                    ahead_us += rt::ticks().wrapping_sub(t0) / 13 * 4;
+                    ahead_passes += 1;
+                    held = late && !p.done();
+                    if p.done() {
+                        let b = p.backdrop();
+                        *ahead = None;
+                        if ahead_ok && gfx.floor_picture(pc, Some(h)).is_ok() {
+                            window_key = Some(b);
+                        }
+                        let _ = writeln!(
+                            RunLog,
+                            "backdrop: {}, tint {:08X}, painted {} in {ahead_us} us over {ahead_passes} passes{}",
+                            rp_app::aurora::Style::NAMES[b.style as usize],
+                            b.tint,
+                            if late {
+                                "under its window, the frame held,"
+                            } else {
+                                "ahead of its window"
+                            },
+                            if ahead_ok {
+                                ""
+                            } else {
+                                " (a write was refused: painted again at the open)"
+                            }
+                        );
+                    }
+                }
+            }
+            // The screen recorder (R554): the layer and the 3D area as
+            // shown, the time so far, the ring written out while still.
+            if recording.live.is_some() {
+                let still = !shell.animating() && !gfx.busy() && !filter.down();
+                rec_pass(
+                    &mut *recording,
+                    card,
+                    shell,
+                    gfx.layer(),
+                    gfx.scene_area(),
+                    &pages,
+                    still,
+                    now_ms,
+                    map_scratch,
+                );
+            }
+            if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
+                && !gfx.busy()
+                && !gfx.aside_held()
+                && !held
             {
                 let t0 = rt::ticks();
                 let draw = commit.is_none_or(|(_, _, d)| d);
@@ -4315,10 +7741,56 @@ mod image {
                     // 2026-11-01, "a fully different line graph").
                     if rp_today::keep_graph(shell, pics, &mut graph_key) {
                         pages_check = true;
-                        app_check = true;
                     }
                     rp_today::keep_chart(shell, pics, &mut chart_key);
                     z_shell.run(|| shell.frame(frame));
+                    // The window's backdrop, painted before the frame that
+                    // reads it: straight into the renderer's picture, with
+                    // the engine idle. What was painted ahead of this open
+                    // (R547) is kept; only what is left is painted here.
+                    if frame.floor_picture()
+                        && shell.backdrop_key() != window_key
+                        && let (Some(pc), Some(h), Some(backdrop)) =
+                            (pc, window_pic, shell.backdrop_key())
+                    {
+                        let t0 = rt::ticks();
+                        let begun = ahead.as_ref().is_some_and(|p| p.backdrop() == backdrop);
+                        if !begun {
+                            *ahead = Some(rp_app::aurora::Painter::new(backdrop));
+                            (ahead_us, ahead_passes, ahead_ok) = (0, 0, true);
+                        }
+                        let mut ok = ahead_ok;
+                        if let Some(p) = ahead.as_mut() {
+                            ok &= backdrop_bands(
+                                gfx,
+                                pc,
+                                h,
+                                window_lit.is_some(),
+                                p,
+                                rp_app::aurora::BANDS,
+                            );
+                        }
+                        *ahead = None;
+                        ok &= gfx.floor_picture(pc, Some(h)).is_ok();
+                        window_key = shell.backdrop_key();
+                        let _ = writeln!(
+                            RunLog,
+                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
+                            rp_app::aurora::Style::NAMES[backdrop.style as usize],
+                            backdrop.tint,
+                            backdrop.contrast,
+                            if backdrop.light { "light" } else { "dark" },
+                            rt::ticks().wrapping_sub(t0) / 13 * 4,
+                            ahead_us,
+                            ahead_passes,
+                            if ok { "" } else { " (a write was refused)" },
+                            if window_lit.is_some() {
+                                ", with its copy lit for the glass"
+                            } else {
+                                ", no room for its copy lit for the glass (app glass has no streaks)"
+                            }
+                        );
+                    }
                     // Today left: its picture kept by the next draw (one
                     // engine copy). Back to it: the frame starts from that
                     // picture, drawing only where Today's list differs from
@@ -4328,13 +7800,22 @@ mod image {
                         && let Some(pc) = pc
                     {
                         let _ = gfx.keep_screen(pc);
+                        if let Some(l) = recording.live.as_mut() {
+                            (l.keep, l.kept) = (true, true);
+                        }
                         let _ = writeln!(
                             RunLog,
                             "today: left at {now_ms} ms, its picture kept by the next draw"
                         );
                     }
                     if shell.take_from_kept() {
-                        let ok = pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                        // While recording, only from a screen kept within
+                        // the recording (the replay has none from before).
+                        let kept_ok = recording.live.as_ref().is_none_or(|l| l.kept);
+                        let ok = kept_ok && pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                        if let Some(l) = recording.live.as_mut() {
+                            l.seed = ok;
+                        }
                         if !ok {
                             frame.damage(rp_draw::Rect::new(0, 0, W as u16, H as u16));
                         }
@@ -4356,43 +7837,87 @@ mod image {
                 } else {
                     frame.clear();
                 }
-                if shell.screen() == rp_shell::Screen::Today && !sky_only {
-                    app_check = true;
+                if shell.screen() == rp_shell::Screen::Today && !sky_only {}
+                // R442 L4: the first frame of a new look fades in.
+                if draw
+                    && let Some(was) = drawn_light.replace(shell.light())
+                    && was != shell.light()
+                {
+                    look_fade(
+                        gfx,
+                        !was,
+                        commit.is_some(),
+                        filter.down() || touch.pen_down(),
+                        now_ms,
+                    );
                 }
                 let drew = z_compositor.run(|| match (commit, pc) {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);
-                        if r.is_ok() && layer.is_some_and(|l| matches!(l.src, Source::Picture(_))) && shell.reveal_plane().is_some() {
-                            revealing = true;
-                        }
-                        if r.is_ok() && aside {
-                            revealing = true;
-                        }
                         let cm = gfx.commits();
-                        let _ = writeln!(
-                            RunLog,
-                            "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
-                            match (layer.map(|l| l.src), aside) {
-                                (_, true) => "the app being composed aside for Reveal",
-                                (Some(Source::Picture(_)), _) => "screen 0's chrome + a page on the layer",
-                                _ => "the layer off, the page drawn on screen 0",
-                            },
-                            cm.last_line,
-                            cm.late
-                        );
-                        if let Err(e) = r {
-                            let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                        // A commit the service has no room for yet (Busy)
+                        // is tried again next pass: counted, not a line
+                        // each (an opening's ~230 of them, with their
+                        // hand-off lines, filled the 64 KiB run log and
+                        // dropped its last lines: emu-today, 2026-12-06).
+                        if matches!(r, Err(rp_graphics::Error::Busy)) {
+                            commits_busy += 1;
+                        } else {
+                            let _ = writeln!(
+                                RunLog,
+                                "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
+                                match (layer.map(|l| l.src), aside) {
+                                    (_, true) => "the app being composed aside for Reveal",
+                                    (Some(Source::Picture(_)), _) =>
+                                        "screen 0's chrome + a page on the layer",
+                                    _ => "the layer off, the page drawn on screen 0",
+                                },
+                                cm.last_line,
+                                cm.late
+                            );
+                            if let Err(e) = r {
+                                let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                            }
                         }
                         r
                     }
-                    _ => gfx.frame(frame, &mut gclock),
+                    _ => gfx.frame_moving(frame, &mut gclock),
                 });
+                // The 3D-composed lists (R414): a line when a list stops
+                // going by the 3D core or its reason changes, at its first
+                // composed frame, and every 256 frames of either kind
+                // (emu-apps requires one; `logpace::Compose`).
+                if let Some(st) = gfx.compose_stats()
+                    && compose_seen.line(st.skipped, st.frames, st.why.map(|w| w as u8))
+                {
+                    let t = st.tiles;
+                    let _ = writeln!(
+                        RunLog,
+                        "3d list: {} frames, {} rows drawn, tiles (content, banded, opaque, bare) {t:?}; {} by 2D (last {:?})",
+                        st.frames,
+                        st.rows,
+                        st.skipped,
+                        st.why.map(|w| w as u8)
+                    );
+                }
                 // A frame refused draws nothing, yet the shell keeps its list
                 // as drawn (the base the next frame's changes, a return to
                 // Today's among them, are found against): the next frame is
                 // drawn whole instead.
                 if drew.is_err() {
                     shell.redraw_all();
+                }
+                // The screen recorder (R554): the frame drawn, recorded.
+                if drew.is_ok() && draw {
+                    rec_frame(
+                        &mut *recording,
+                        card,
+                        shell,
+                        frame,
+                        pics,
+                        window_key,
+                        now_ms,
+                    );
                 }
                 let t1 = rt::ticks();
                 let us = t1.wrapping_sub(t0) / 13 * 4;
@@ -4417,6 +7942,49 @@ mod image {
                         RunLog,
                         "compare: the whole screen redrawn over it: CPU {us} us"
                     );
+                }
+                // An app's window opening (R395): one line when it lands,
+                // the device's times for `cargo xtask motion-cost`'s prices.
+                {
+                    let wait = gfx.two_d().last.wait_us;
+                    let landed = frame.cmds().any(|c| {
+                        matches!(
+                            c,
+                            rp_draw::Cmd::Layers {
+                                op: rp_draw::LayerOp::Land
+                            }
+                        )
+                    });
+                    if shell.opening_app() || landed {
+                        closing |= shell.closing_app();
+                        let o = app_open.get_or_insert((now_ms, 0, 0));
+                        o.1 += 1;
+                        o.2 = o.2.max(wait);
+                    }
+                    if !shell.opening_app()
+                        && let Some((t0, n, wait)) = app_open.take()
+                    {
+                        let _ = writeln!(
+                            RunLog,
+                            "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
+                            if core::mem::take(&mut closing) {
+                                "close"
+                            } else {
+                                "open"
+                            },
+                            if landed {
+                                "landed"
+                            } else {
+                                "ended early, drawn whole"
+                            },
+                            now_ms - t0,
+                            if core::mem::take(&mut open_planes) {
+                                "yes"
+                            } else {
+                                "no"
+                            }
+                        );
+                    }
                 }
                 if us > draw_us_worst {
                     draw_worst_at = (
@@ -4589,6 +8157,13 @@ mod image {
                 }
             }
 
+            // The look's fade: its next alpha, in the blanking (woken each
+            // millisecond meanwhile, its last 2.2 ms waited on the CPU).
+            // An app opening in depth: its fade and dimming, each
+            // refresh, between its frames (rp_draw::depth).
+            let in_depth = gfx.depth_poll(&mut gclock).is_some();
+            open_planes |= in_depth;
+            let fading = gfx.fade_poll(&mut gclock).is_some() | in_depth;
             // Sleep until the next reason to wake.
             // Never a loop without a pause (2026-10-13: sampling back to
             // back while the pen-detect line read "down" hung touch on the
@@ -4602,6 +8177,7 @@ mod image {
             }
             let net_busy = net.as_ref().is_some_and(|n| n.waiting);
             let wait_ms: u32 = if showing.is_some()
+                || fading
                 || gfx.busy()
                 || gfx.commit_pending()
                 || net_busy

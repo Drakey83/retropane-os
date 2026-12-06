@@ -544,6 +544,12 @@ mod image {
             let cpld = a.board_mut().cpld.take();
             finish(cpld, found)
         }
+        // R461: every step the owner is asked for, from the first screen
+        // (they follow one another, nothing long between them).
+        let _ = writeln!(
+            out,
+            "YOUR STEPS, one after another (about a minute in all):\n1. headphones in, listen\n2. pull them out when asked (within {CHANGE_WAIT_S} s)\n3. leave them out, listen\n4. put them back in when asked (within {DOWN_WAIT_S} s)"
+        );
         let _ = writeln!(out, "STEP 1: HEADPHONES IN. LISTEN: 3 NOTES");
         if !up(&mut out, &mut a, "first") {
             finish(a.board_mut().cpld.take(), found)

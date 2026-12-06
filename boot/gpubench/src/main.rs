@@ -105,6 +105,9 @@ mod g21;
 #[cfg(any(target_os = "none", test))]
 mod wg;
 
+#[cfg(any(target_os = "none", test))]
+mod ring;
+
 #[cfg(target_os = "none")]
 // The nested modules' files sit beside this one: `src` named outright, so
 // no path goes through `src/image/..`, which Windows resolves and Linux
@@ -161,6 +164,10 @@ mod image {
     /// Run LIM, the 3D core's limits (the gate's P14).
     #[path = "limits.rs"]
     mod limits;
+    /// Run CR2, the carousel's ring on the 3D core (R491,
+    /// docs/design/spb-pages.md).
+    #[path = "ring_run.rs"]
+    mod ring_run;
     /// Run FI2, the status bits run FI left (the gate's P18).
     #[path = "statusbits.rs"]
     mod statusbits;
@@ -178,6 +185,9 @@ mod image {
     /// Run WG (`RP_GPUBENCH_WEATHER`): the Weather app's movement on the
     /// planes, the sheet's device tests M1-M5 and M7 (see [`weather`]).
     const WEATHER: bool = option_env!("RP_GPUBENCH_WEATHER").is_some();
+    /// Run CR2 (`RP_GPUBENCH_RING`): R491's carousel ring, unattended
+    /// (see [`ring_run`]).
+    const RING: bool = option_env!("RP_GPUBENCH_RING").is_some();
     /// Run LIM: the 3D core's limits (the gate's P14; unattended).
     const LIMITS: bool = option_env!("RP_GPUBENCH_LIMITS").is_some();
     /// Run FI2: the status bits run FI left (the gate's P18; reads only).
@@ -612,6 +622,8 @@ mod image {
         pool: Pool,
         resets: u32,
         hangs: u32,
+        /// Reasons [`skip_reason`] has logged (R96).
+        skips: u32,
         measured: u32,
         keypad: Option<Keypad<Mmio>>,
         pressed: bool,
@@ -882,7 +894,14 @@ mod image {
             );
             self.sync_resets(r);
             match res {
-                Ok(at) => at,
+                Ok(Some(at)) => Some(at),
+                Ok(None) => {
+                    skip_reason(
+                        &mut self.skips,
+                        format_args!("the renderer had nothing to render"),
+                    );
+                    None
+                }
                 Err(err) => {
                     log!("    render refused: {err:?}");
                     None
@@ -945,6 +964,14 @@ mod image {
                     Poll::Wait(t) => at = t,
                     Poll::Done(_) => {
                         self.measured += 1;
+                        if exact.is_none() {
+                            skip_reason(
+                                &mut self.skips,
+                                format_args!(
+                                    "the render ended without RENDER_DONE in 500 ms (no time)"
+                                ),
+                            );
+                        }
                         return exact;
                     }
                     p => {
@@ -1141,6 +1168,9 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         t.at = g.pool.alloc(t.bytes(), 128)?;
         let bits = u32::from(code) + 3;
@@ -1158,6 +1188,9 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.side() * t.side();
@@ -1187,6 +1220,9 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let at = g.pool.alloc(t.bytes(), 128)?;
         let words = t.bytes() / 4;
@@ -1360,6 +1396,9 @@ mod image {
                 v_mode: address::CLAMP as u8,
                 linear: false,
                 levels: 1,
+                alpha32: false,
+                rows: false,
+                taller: 0,
             };
             let (x0, y0) = if w == 480 { (0, 0) } else { (64, 64) };
             // The uv: (w / 2^bu, h / 2^bv) of the texture, 1:1.
@@ -2089,6 +2128,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let base = t.words()[0];
         let quarter = UV_ONE / 4;
@@ -2489,6 +2531,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         })
     }
 
@@ -6289,6 +6334,8 @@ mod image {
                 .iter()
                 .all(|&w| g.mem.load(twd as usize + 4 * w) == Some(staging[w]));
             log!("  E1e the texture in 2700G memory is right: {landed}");
+            rt::check_in();
+            staged_uploads(g, &mut dma, sram, px, staging, twd);
         } else {
             log!("  E1e: no SRAM");
         }
@@ -6321,6 +6368,123 @@ mod image {
         e4_text(g);
     }
 
+    /// The OS's DMA side of a staged upload (`rp_vram_map::Sender`): the
+    /// SRAM to 2700G memory, waited for as E1e waits.
+    struct DmaSender<'d>(&'d mut rp_hal_pxa27x::dma::Dma);
+
+    impl rp_vram_map::Sender for DmaSender<'_> {
+        fn send(&mut self, words: &[u32], at: usize) -> bool {
+            self.0
+                .arm_copy_to_device_memory(words_as_bytes(words), CS3 + at as u32)
+        }
+        fn wait(&mut self) -> bool {
+            dma_wait(self.0)
+        }
+    }
+
+    /// E1f and E1g (backlog CPU T2, 2026-12-02): the OS's own staging
+    /// (`rp_vram_map::Staged`, which `rp-today`'s 2D picture cache uploads
+    /// through since R465) on the X51v. E1f: the texture reorder stored
+    /// through it (E1e's work, the OS's code). E1g: a plain copy, as the 2D picture cache and a game's
+    /// textures make, three ways: the CPU straight in, one DMA straight
+    /// from SDRAM (nothing for the CPU to reorder, so no fight over SDRAM),
+    /// and staged. Which wins decides how those paths upload.
+    #[inline(never)]
+    fn staged_uploads(
+        g: &mut Rig,
+        dma: &mut rp_hal_pxa27x::dma::Dma,
+        sram: &mut [u32],
+        px: &[u16],
+        staging: &[u32],
+        twd: u32,
+    ) {
+        let rate = |what: &str, bytes: usize, us: u32| {
+            log!(
+                "  {what}: {bytes} bytes in {us} us, {} MB/s",
+                bytes as u32 / us.max(1)
+            );
+        };
+        let landed = |g: &Rig| {
+            [0usize, 1, 777, TW / 2, TW - 1]
+                .iter()
+                .all(|&w| g.mem.load(twd as usize + 4 * w) == Some(staging[w]))
+        };
+        let clear = |g: &mut Rig| {
+            for w in [0usize, 1, 777, TW / 2, TW - 1] {
+                g.mem.store(twd as usize + 4 * w, &[!staging[w]]);
+            }
+            g.mem.sync();
+        };
+        // E1f: the reorder through the OS's staging.
+        clear(g);
+        let t0 = rt::ticks();
+        let stats = {
+            let mut send = DmaSender(&mut *dma);
+            let mut st = rp_vram_map::Staged::new(&mut g.mem, &mut send, &mut *sram);
+            let mut buf = [0u32; 32];
+            for b in 0..TW / 32 {
+                block(px, b, &mut buf);
+                st.store(twd as usize + 128 * b, &buf);
+            }
+            st.sync();
+            st.stats()
+        };
+        rate(
+            "E1f fast reorder through the OS's staging (rp_vram_map::Staged)",
+            TW * 4,
+            us_since(t0),
+        );
+        log!(
+            "  E1f {} halves by DMA ({} words), {} words by the CPU, {} sends failed; the texture is right: {}",
+            stats.sent,
+            stats.sent_words,
+            stats.cpu_words,
+            stats.failed,
+            landed(g)
+        );
+        rt::check_in();
+        // E1g: a plain copy of the same megabyte, in order.
+        clear(g);
+        let t0 = rt::ticks();
+        g.mem.store(twd as usize, staging);
+        g.mem.sync();
+        rate("E1g plain copy, the CPU straight in", TW * 4, us_since(t0));
+        log!("  E1g (CPU) right: {}", landed(g));
+        clear(g);
+        let t0 = rt::ticks();
+        let mut ok = true;
+        for (k, piece) in words_as_bytes(staging).chunks(DMA_PIECE).enumerate() {
+            ok &= dma.arm_copy_to_device_memory(piece, CS3 + twd + (k * DMA_PIECE) as u32)
+                && dma_wait(dma);
+        }
+        rate(
+            "E1g plain copy, one DMA straight from SDRAM",
+            TW * 4,
+            us_since(t0),
+        );
+        log!("  E1g (DMA from SDRAM) right: {}; DMA ok {ok}", landed(g));
+        clear(g);
+        let t0 = rt::ticks();
+        let stats = {
+            let mut send = DmaSender(&mut *dma);
+            let mut st = rp_vram_map::Staged::new(&mut g.mem, &mut send, &mut *sram);
+            st.store(twd as usize, staging);
+            st.sync();
+            st.stats()
+        };
+        rate(
+            "E1g plain copy, staged in SRAM (rp_vram_map::Staged)",
+            TW * 4,
+            us_since(t0),
+        );
+        log!(
+            "  E1g (staged) right: {}; {} halves by DMA, {} failed",
+            landed(g),
+            stats.sent,
+            stats.failed
+        );
+    }
+
     /// Word `w` of the texture the plain way (G5's order, bit by bit): the
     /// reference the fast reorder must match.
     fn ref_word(px: &[u16], w: u32) -> u32 {
@@ -6348,6 +6512,9 @@ mod image {
             v_mode: address::WRAP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let bytes = 512 * 512;
         let Some(at) = g.pool.alloc(bytes, 128) else {
@@ -13600,21 +13767,12 @@ mod image {
         ))
     }
 
-    /// `TEMP0`, 64 conversions after 64 to settle, averaged (12-bit: the
-    /// voltage of the chip's own diode, which falls as it warms). `None`:
-    /// no thermometer.
-    fn gc2ba_temp(touch: &mut Option<Touch<'_>>) -> Option<u32> {
-        let t = touch.as_mut()?;
-        for _ in 0..64 {
-            t.read_single(single::TEMP0);
-        }
-        let sum: u32 = (0..64)
-            .map(|_| u32::from(t.read_single(single::TEMP0)))
-            .sum();
-        // A differential conversion powers the converter down and re-arms
-        // the pen interrupt, as the touch driver leaves it (rp-noise's).
-        t.read(channel::Y);
-        Some(sum / 64)
+    /// The touch chip's diode (`Tsc2046::diode`, R33): `TEMP0`'s mean
+    /// (12-bit: the voltage of the chip's own diode, which falls as it
+    /// warms; the figure the guard and earlier runs use) and the
+    /// two-current degrees beside it in the logs. `None`: no thermometer.
+    fn gc2ba_temp(touch: &mut Option<Touch<'_>>) -> Option<rp_drv_tsc2046::Diode> {
+        Some(touch.as_mut()?.diode())
     }
 
     /// `scene` set on `r` (the background and every slot).
@@ -14865,6 +15023,40 @@ mod image {
     const GC2BD_PAIRS: u32 = if GC2_RENDERS < 20 { 2 } else { 300 };
     const GC2BD_CONTROL_PAIRS: u32 = if GC2_RENDERS < 20 { 2 } else { 150 };
 
+    /// Lines [`skip_reason`] logs at most (a stuck core would otherwise fill
+    /// the card log with one line a render).
+    const SKIP_LOG_MAX: u32 = 64;
+    /// Why a render or round was left undrawn (R96, the testing rule: no
+    /// silent errors): GC2BY skipped 3-4 rounds in 100 with no reason
+    /// logged. Every helper that gives up without a picture says why here,
+    /// the first [`SKIP_LOG_MAX`] times, then once that it stops.
+    fn skip_reason(logged: &mut u32, why: core::fmt::Arguments<'_>) {
+        let n = *logged;
+        *logged = n.saturating_add(1);
+        if n < SKIP_LOG_MAX {
+            log!("    undrawn: {why}");
+        } else if n == SKIP_LOG_MAX {
+            log!("    undrawn: {SKIP_LOG_MAX} reasons logged; the rest only counted");
+        }
+    }
+
+    /// A 2D fill (a target's poison) sent and waited for; false, with the
+    /// reason logged, when it was refused or didn't finish in 200 ms.
+    fn fill_done(g: &mut Rig, w: &[u32]) -> bool {
+        if let Err(e) = g.e.submit(w) {
+            skip_reason(&mut g.skips, format_args!("a 2D fill refused: {e}"));
+            return false;
+        }
+        if let Err(e) = g.e.finish(g.mem.0, 200_000) {
+            skip_reason(
+                &mut g.skips,
+                format_args!("a 2D fill didn't finish in 200 ms: {e}"),
+            );
+            return false;
+        }
+        true
+    }
+
     /// A 2D fill of `rows` rows of a 480-wide RGB565 picture at `at` with
     /// `c`, finished before the 3D core starts (R30: no 2D work behind a
     /// render).
@@ -14879,7 +15071,7 @@ mod image {
             ),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// Run GC2BD (see [`GC2_STRIP`]): fix (A)'s one shape measured. Scene 20
@@ -17966,7 +18158,7 @@ mod image {
             ),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// GC2CA's mesh frame `kind` at `size` set into all of `r`'s slots.
@@ -24553,6 +24745,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let target = Target {
@@ -25087,6 +25282,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         // Rows (bit 0), 512 down (code 5 -> 6), the width as stride (TEX1
@@ -25611,6 +25809,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -25859,6 +26060,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let opaque = tex.words()[2];
         let rows = 1 | (5 ^ 6) << 20;
@@ -27091,7 +27295,7 @@ mod image {
             cmd::fill(f, at as usize, stride as usize, (0, 0, size.0, size.1), c),
             "a 2D rectangle",
         );
-        g.e.submit(&w).is_ok() && g.e.finish(g.mem.0, 200_000).is_ok()
+        fill_done(g, &w)
     }
 
     /// Starts `r`'s render into `t`: the time to poll at, `None` (logged)
@@ -29076,6 +29280,9 @@ mod image {
             v_mode: address::CLAMP as u8,
             linear: false,
             levels: 1,
+            alpha32: false,
+            rows: false,
+            taller: 0,
         };
         let cards = (card(at16, format::RGB565), card(at32, format::ARGB8888));
         let Some(mut r) = Renderer::new(&mut g.pool, 32, 32) else {
@@ -30191,7 +30398,7 @@ mod image {
         run: &mut Gc2ea<'_>,
     ) {
         use rp_drv_mbx_display::heat::{self, HeatGuard};
-        let Some(t0) = gc2ba_temp(touch) else {
+        let Some(t0) = gc2ba_temp(touch).map(rp_drv_tsc2046::Diode::temp0) else {
             log!("  GC2EA: no TEMP0 reading: nothing run");
             return;
         };
@@ -30243,7 +30450,7 @@ mod image {
                 tot.1,
                 tot.2
             );
-            if let Some(r) = guard.reading(ms, t.map(|v| v as u16)) {
+            if let Some(r) = guard.reading(ms, t.map(|v| v.temp0() as u16)) {
                 log!(
                     "  GC2EA STEP DOWN at {} s, TEMP0 {t:?} at or under the trip {}: to {}",
                     (ms - start) / 1000,
@@ -30293,7 +30500,7 @@ mod image {
                     (ms - start) / 1000,
                     gc2ea_step(guard.rung()).1
                 );
-                if let Some(r) = guard.reading(ms, t.map(|v| v as u16)) {
+                if let Some(r) = guard.reading(ms, t.map(|v| v.temp0() as u16)) {
                     log!(
                         "  GC2EA STEP UP at {} s of cooling, TEMP0 {t:?} at or over the clear {}: to {}",
                         (ms - start) / 1000,
@@ -36156,6 +36363,8 @@ mod image {
             "{MARKER}: run {}, MBXCLK 0x{clk0:x}",
             if PROBES {
                 "B (texture-word probes)"
+            } else if RING {
+                "CR4 (the carousel's ring with the glow blended beforehand and drawn opaque, at the OS's rung)"
             } else if WEATHER {
                 "WG (the Weather movement on the planes: M1-M5 judged by DSIG, a watched block, M7 last)"
             } else if TARGETS2 {
@@ -36261,6 +36470,7 @@ mod image {
             pool: Pool::new(map::POOL),
             resets: 0,
             hangs: 0,
+            skips: 0,
             measured: 0,
             keypad,
             pressed: false,
@@ -36301,6 +36511,8 @@ mod image {
             probes(&mut g);
         } else if HARNESS {
             harness::run(&mut g);
+        } else if RING {
+            ring_run::run(&mut g);
         } else if WEATHER {
             weather::run(&mut g);
         } else if LIMITS {
@@ -36570,157 +36782,9 @@ mod image {
         false
     }
 
-    /// A working X51v's 2700G (run S, `local/rp-gpubench-runS1-healthy.txt`,
-    /// 2026-10-20, after a soft reset into Windows Mobile and the loader):
-    /// name, offset, value.
-    const HEALTHY: [(&str, usize, u32); 146] = [
-        ("SYSCFG", 0x0000, 0x0),
-        ("PFBASE", 0x0004, 0x0),
-        ("PFCEIL", 0x0008, 0x3FDFFE0),
-        ("POLLFLAG", 0x000C, 0x0),
-        ("NINTPW", 0x0014, 0x1C),
-        ("MINTENABLE", 0x0018, 0x800F),
-        ("MINTSTAT", 0x001C, 0x0),
-        ("SINTENABLE", 0x0020, 0x0),
-        ("SINTSTAT", 0x0024, 0x10),
-        ("SYSCLKSRC", 0x002C, 0x2),
-        ("PIXCLKSRC", 0x0030, 0x1),
-        ("CLKSLEEP", 0x0034, 0x0),
-        ("COREPLL", 0x0038, 0xBB1),
-        ("DISPPLL", 0x003C, 0xFC5),
-        ("PLLSTAT", 0x0040, 0x7),
-        ("VOVRCLK", 0x0044, 0x0),
-        ("PIXCLK", 0x0048, 0x1),
-        ("MEMCLK", 0x004C, 0x1),
-        ("M24CLK", 0x0050, 0x2),
-        ("MBXCLK", 0x0054, 0x5),
-        ("SDCLK", 0x0058, 0x1),
-        ("PIXCLKDIV", 0x005C, 0x1),
-        ("LCD_CONFIG", 0x0060, 0x2EFA0000),
-        ("ODFBPWR", 0x0064, 0x0),
-        ("ODFBSTAT", 0x0068, 0x4),
-        ("GPIOCGF", 0x006C, 0x1),
-        ("GPIOHI", 0x0070, 0x0),
-        ("GPIOLO", 0x0074, 0x0),
-        ("GPIOSTAT", 0x0078, 0x0),
-        ("PWMCFG", 0x0204, 0x3),
-        ("PWM0DIV", 0x0210, 0x0),
-        ("PWM0DUTY", 0x0214, 0x0),
-        ("PWM0PER", 0x0218, 0x4),
-        ("PWM1DIV", 0x0220, 0x0),
-        ("PWM1DUTY", 0x0224, 0x0),
-        ("PWM1PER", 0x0228, 0x4),
-        ("ID", 0x0FF0, 0x1727189),
-        ("LMCFG", 0x1004, 0x27),
-        ("LMPWR", 0x1008, 0x0),
-        ("LMPWRSTAT", 0x100C, 0x0),
-        ("LMCEMR", 0x1010, 0x0),
-        ("LMTYPE", 0x1014, 0xAC8),
-        ("LMTIM", 0x1018, 0x73392),
-        ("LMREFRESH", 0x101C, 0x615),
-        ("LMPROTMIN", 0x1020, 0x0),
-        ("LMPROTMAX", 0x1024, 0x3FDFFFC),
-        ("LMPROTCFG", 0x1028, 0x0),
-        ("LMPROTERR", 0x102C, 0x0),
-        ("GSCTRL", 0x2000, 0x3C0EFA7F),
-        ("VSCTRL", 0x2004, 0x600780F),
-        ("GBBASE", 0x2020, 0x0),
-        ("VBBASE", 0x2024, 0x0),
-        ("GDRCTRL", 0x2040, 0xFFFFFF),
-        ("VCMSK", 0x2044, 0xFFFFFF),
-        ("GSCADR", 0x2060, 0x80000000),
-        ("VSCADR", 0x2064, 0x1000000),
-        ("VUBASE", 0x2084, 0x0),
-        ("VVBASE", 0x20A4, 0x0),
-        ("GSADR", 0x20C0, 0xEC00000),
-        ("VSADR", 0x20C4, 0x0),
-        ("HCCTRL", 0x2100, 0x0),
-        ("HCSIZE", 0x2110, 0x40000000),
-        ("HCPOS", 0x2120, 0x0),
-        ("HCBADR", 0x2130, 0x0),
-        ("HCCKMSK", 0x2140, 0xFFFFFF),
-        ("GPLUT", 0x2150, 0x0),
-        ("DSCTRL", 0x2154, 0x8000002A),
-        ("DHT01", 0x2158, 0x400288),
-        ("DHT02", 0x215C, 0x500050),
-        ("DHT03", 0x2160, 0x2300230),
-        ("DVT01", 0x2164, 0x20284),
-        ("DVT02", 0x2168, 0x30003),
-        ("DVT03", 0x216C, 0x2830283),
-        ("DBCOL", 0x2170, 0x0),
-        ("BGCOLOR", 0x2174, 0x0),
-        ("DINTRS", 0x2178, 0x5),
-        ("DINTRE", 0x217C, 0x0),
-        ("DINTRCNT", 0x2180, 0x0),
-        ("DSIG", 0x2184, 0xFE6D32F),
-        ("DMCTRL", 0x2188, 0x10303010),
-        ("CLIPCTRL", 0x218C, 0x0),
-        ("SPOCTRL", 0x2190, 0xC8030000),
-        ("SVCTRL", 0x2194, 0x0),
-        ("VSCOEFF0", 0x2198, 0x0),
-        ("VSCOEFF1", 0x219C, 0x0),
-        ("VSCOEFF2", 0x21A0, 0x0),
-        ("VSCOEFF3", 0x21A4, 0x0),
-        ("VSCOEFF4", 0x21A8, 0x0),
-        ("SHCTRL", 0x21B0, 0x20000000),
-        ("HSCOEFF0", 0x21B4, 0x0),
-        ("HSCOEFF1", 0x21B8, 0x0),
-        ("HSCOEFF2", 0x21BC, 0x0),
-        ("HSCOEFF3", 0x21C0, 0x0),
-        ("HSCOEFF4", 0x21C4, 0x0),
-        ("HSCOEFF5", 0x21C8, 0x0),
-        ("HSCOEFF6", 0x21CC, 0x0),
-        ("HSCOEFF7", 0x21D0, 0x0),
-        ("HSCOEFF8", 0x21D4, 0x0),
-        ("SSSIZE", 0x21D8, 0x0),
-        ("VIDGAM0", 0x2200, 0x0),
-        ("VIDGAM1", 0x2204, 0x101010),
-        ("VIDGAM2", 0x2208, 0x202020),
-        ("VIDGAM3", 0x220C, 0x303030),
-        ("VIDGAM4", 0x2210, 0x404040),
-        ("VIDGAM5", 0x2214, 0x505050),
-        ("VIDGAM6", 0x2218, 0x606060),
-        ("VIDGAM7", 0x221C, 0x6F6F6F),
-        ("VIDGAM8", 0x2220, 0x808080),
-        ("VIDGAM9", 0x2224, 0x909090),
-        ("VIDGAM10", 0x2228, 0xA0A0A0),
-        ("VIDGAM11", 0x222C, 0xB0B0B0),
-        ("VIDGAM12", 0x2230, 0xC0C0C0),
-        ("VIDGAM13", 0x2234, 0xCFCFCF),
-        ("VIDGAM14", 0x2238, 0xDFDFDF),
-        ("VIDGAM15", 0x223C, 0xF0F0F0),
-        ("VIDGAM16", 0x2240, 0xFFFFFF),
-        ("GFXGAM0", 0x2250, 0x0),
-        ("GFXGAM1", 0x2254, 0xF0F0F),
-        ("GFXGAM2", 0x2258, 0x1F1F1F),
-        ("GFXGAM3", 0x225C, 0x2F2F2F),
-        ("GFXGAM4", 0x2260, 0x3F3F3F),
-        ("GFXGAM5", 0x2264, 0x4F4F4F),
-        ("GFXGAM6", 0x2268, 0x5F5F5F),
-        ("GFXGAM7", 0x226C, 0x6F6F6F),
-        ("GFXGAM8", 0x2270, 0x7F7F7F),
-        ("GFXGAM9", 0x2274, 0x8E8E8E),
-        ("GFXGAM10", 0x2278, 0x9E9E9E),
-        ("GFXGAM11", 0x227C, 0xAEAEAE),
-        ("GFXGAM12", 0x2280, 0xBEBEBE),
-        ("GFXGAM13", 0x2284, 0xCECECE),
-        ("GFXGAM14", 0x2288, 0xDEDEDE),
-        ("GFXGAM15", 0x228C, 0xEEEEEE),
-        ("GFXGAM16", 0x2290, 0xFDFDFD),
-        ("DLSTS", 0x2300, 0x800000),
-        ("DLLCTRL", 0x2304, 0x0),
-        ("DVLNUM", 0x2308, 0xE2),
-        ("DUCTRL", 0x230C, 0x0),
-        ("DVECTRL", 0x2310, 0x2830002),
-        ("DHDET", 0x2314, 0x500230),
-        ("DVDET", 0x2318, 0x30283),
-        ("DODMSK", 0x231C, 0x0),
-        ("CSC01", 0x2330, 0x12A),
-        ("CSC02", 0x2334, 0x95199),
-        ("CSC03", 0x2338, 0x39879C),
-        ("CSC04", 0x233C, 0x10292A),
-        ("CSC05", 0x2340, 0x0),
-    ];
+    /// A working X51v's 2700G (run S): moved into the display driver,
+    /// where the runner's recovery (R344) takes it from too.
+    const HEALTHY: [(&str, usize, u32); 146] = rp_drv_mbx_display::rebuild::HEALTHY;
 
     /// The healthy value of `name`.
     fn healthy(name: &str) -> u32 {

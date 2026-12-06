@@ -99,7 +99,7 @@ mod image {
         ) {
             Cpld::adopt(cpld.0, cpld.1).0.set_sd_power(true);
             rt::delay_us(10_000);
-            match SdCard::init(PxaMmc::with_dma(mmc, dma)) {
+            match SdCard::init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
                 Ok(mut card) => {
                     suite::sd(&mut r, &mut card, sd_buf);
                     sd_dma_past_chain(&mut r, &mut card, layer_work);

@@ -1,0 +1,1019 @@
+//! R180: the Classic desktop and the Modern / Classic switch, concept
+//! screens for the owner's votes (docs/design/classic-desktop.md). Each is
+//! drawn on the X51v's own wallpaper by the image's 2D renderer code (the
+//! shell's previews' home hook, host builds only) with the kit's pieces
+//! (glass panels, gel keys, the blue glow) and the stand-in icon set
+//! rendered once on the PC (`docs/design/mockups/classic/icon-atlas.png`,
+//! made by `tools/mockups/classic_icon_atlas.py`), as the shipped set will
+//! be: so each is what the X51v can draw, nothing a mock-up tool invents.
+//!
+//! Iterate, don't imitate (rule 0), the finding per part:
+//! - **Windows Mobile 5's Today:** no desktop icons; plug-in rows (date,
+//!   owner, messages, tasks, appointments); the Start menu a list from the
+//!   top left with a strip of six recent programs over it; one tap opens.
+//! - **Windows XP:** free icons on the wallpaper, double-click, right-click
+//!   menu, Arrange Icons By, Auto Arrange, Align to Grid; a two-column
+//!   Start menu (programs left, places right), the blue Luna bar.
+//! - **Windows Vista / 7:** the same desktop with Sidebar gadgets (7: on
+//!   the desktop anywhere); a one-column Start menu with a search box at
+//!   its foot; the black Aero glass bar.
+//! - **SPB Mobile Shell / Android launchers:** a grid that snaps, long
+//!   press for an item's menu, folders, resizable widgets, badges.
+//!
+//! Ours (the page says why each beats its source): WM's one tap with XP's
+//! free, editable desktop; Android's badges and snap; Vista's search but
+//! typed into any Start menu; the whole desktop a still picture made once
+//! (P3, P4), so Classic draws no frame at rest and costs no CPU, where the
+//! living sky costs ~12% at 30 a second.
+
+use std::sync::OnceLock;
+
+use rp_app::kit::{self, DIM, KeyState, TEXT, keep};
+use rp_app::{Argb, Cmd, Ctx, Event, Frame, Program, Rect, Reply};
+use rp_draw::Image;
+
+use crate::app_mockups::Mock;
+
+/// The atlas's columns (tools/mockups/classic_icon_atlas.py's NAMES, in
+/// its order).
+const NAMES: [&str; 27] = [
+    "Calendar",
+    "Tasks",
+    "Notes",
+    "Inbox",
+    "Contacts",
+    "Weather",
+    "Browser",
+    "Media",
+    "Games",
+    "Settings",
+    "My Device",
+    "Trash can",
+    "Folder",
+    "Documents folder",
+    "Calculator",
+    "File Explorer",
+    "Programs",
+    "Today",
+    "Start: orb",
+    "Clock & Alarms",
+    "Pictures & Videos",
+    "Web page",
+    "Help",
+    "Search",
+    "Themes & desktop",
+    "Record",
+    "Reader",
+];
+/// The atlas's rows: the sizes, stacked.
+const SIZES: [u16; 4] = [64, 48, 32, 24];
+
+/// Every icon at every size, cut from the atlas once.
+fn icons() -> &'static Vec<[&'static Image; 4]> {
+    static ICONS: OnceLock<Vec<[&'static Image; 4]>> = OnceLock::new();
+    ICONS.get_or_init(|| {
+        let png = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../docs/design/mockups/classic/icon-atlas.png"),
+        )
+        .expect("the Classic icon atlas (tools/mockups/classic_icon_atlas.py)");
+        let (w, h): (usize, usize) = (
+            NAMES.len() * 64,
+            SIZES.iter().map(|&s| usize::from(s)).sum(),
+        );
+        let mut out = vec![0u32; w * h];
+        let mut data = vec![0u8; png.len()];
+        let mut raw = vec![0u8; h * (1 + w * 4)];
+        assert_eq!(
+            rp_weather::png::decode(&png, &mut out, &mut data, &mut raw),
+            Ok((w as u32, h as u32)),
+            "the atlas's size"
+        );
+        (0..NAMES.len())
+            .map(|i| {
+                let mut y0 = 0;
+                SIZES.map(|s| {
+                    let s = usize::from(s);
+                    let mut px = Vec::with_capacity(s * s);
+                    for y in 0..s {
+                        let row = (y0 + y) * w + i * 64;
+                        px.extend_from_slice(&out[row..row + s]);
+                    }
+                    y0 += s;
+                    let img: &'static Image = Box::leak(Box::new(Image {
+                        w: s as u16,
+                        h: s as u16,
+                        px: Box::leak(px.into_boxed_slice()),
+                    }));
+                    img
+                })
+            })
+            .collect()
+    })
+}
+
+/// Icon `name` at `size` (one of [`SIZES`]) with its top left at x, y.
+pub(crate) fn icon(f: &mut Frame, name: &str, size: u16, x: u16, y: u16) {
+    let i = NAMES.iter().position(|n| *n == name).expect(name);
+    let k = SIZES.iter().position(|&s| s == size).expect("a size");
+    f.push(Cmd::Image {
+        x,
+        y,
+        img: icons()[i][k],
+    });
+}
+
+const W: u16 = 480;
+const SHADOW: Argb = keep(0xB000_0000);
+/// White kept white in either look (words on the wallpaper and the bars).
+const WHITE: Argb = keep(0xFFFF_FFFF);
+
+/// Words with a soft shadow (a desktop label on any wallpaper).
+fn shadowed(f: &mut Frame, cx: &Ctx, r: Rect, y: u16, s: &[u8]) {
+    let w = cx.fonts.ui.width(s);
+    let x = r.x + r.w.saturating_sub(w) / 2;
+    // A soft dark pill under the words, then their shadow (XP's drop
+    // shadow alone fails on a bright photo: the sunset's labels were
+    // unreadable without it).
+    f.push(Cmd::Fill {
+        r: Rect::new(x.saturating_sub(5), y - 16, w + 10, 22),
+        color: keep(0x5800_0000),
+    });
+    f.text(x + 1, y + 1, cx.fonts.ui, SHADOW, s);
+    f.text(x, y, cx.fonts.ui, WHITE, s);
+}
+
+/// A vertical gloss: `stops` colours from top to bottom, one picture
+/// made once (as the shipped bar's art is made on the PC: one command a
+/// bar, never a fill a row).
+fn vgloss(f: &mut Frame, r: Rect, stops: &[(u16, Argb)]) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    /// Each bar's picture by width, height and colours.
+    type Made = Mutex<HashMap<(u16, u16, usize), &'static Image>>;
+    static MADE: OnceLock<Made> = OnceLock::new();
+    let key = (r.w, r.h, stops.as_ptr() as usize);
+    let img = *MADE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(key)
+        .or_insert_with(|| {
+            let mut px = Vec::with_capacity(usize::from(r.w) * usize::from(r.h));
+            for y in 0..r.h {
+                let t = y * 100 / r.h.max(1);
+                let mut c = stops[0].1;
+                for w in stops.windows(2) {
+                    if t >= w[0].0 && t <= w[1].0 {
+                        let k = u32::from(t - w[0].0) * 255 / u32::from((w[1].0 - w[0].0).max(1));
+                        c = lerp(w[0].1, w[1].1, k);
+                    }
+                }
+                px.extend(std::iter::repeat_n(c, usize::from(r.w)));
+            }
+            Box::leak(Box::new(Image {
+                w: r.w,
+                h: r.h,
+                px: Box::leak(px.into_boxed_slice()),
+            }))
+        });
+    f.push(Cmd::Image {
+        x: r.x,
+        y: r.y,
+        img,
+    });
+}
+
+fn lerp(a: Argb, b: Argb, k: u32) -> Argb {
+    let ch = |s: u32| {
+        let (x, y) = ((a >> s) & 0xFF, (b >> s) & 0xFF);
+        ((x * (255 - k) + y * k) / 255) << s
+    };
+    ch(24) | ch(16) | ch(8) | ch(0)
+}
+
+/// How the Classic desktop's bars look (question C3).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Bars {
+    /// B1: blue glass, XP's Luna and WM5's own blue bar (our art).
+    Blue,
+    /// B2: Vista's black glass with the blue glow.
+    Black,
+    /// B3: the bars Modern has (the shell's own), only the home differs.
+    Shared,
+}
+
+const BLUE: [(u16, Argb); 4] = [
+    (0, 0xFF6C_A6EE),
+    (45, 0xFF2D_6FD2),
+    (50, 0xFF1C_57BC),
+    (100, 0xFF2A_63C6),
+];
+const BLACK: [(u16, Argb); 4] = [
+    (0, 0xFF4A_5260),
+    (48, 0xFF23_2A34),
+    (52, 0xFF0E_1218),
+    (100, 0xFF18_2028),
+];
+
+/// The title bar and softkeys in a look (B3 leaves the shell's).
+pub(crate) fn bars(f: &mut Frame, cx: &Ctx, b: Bars, start_on: bool) {
+    let stops: &[(u16, Argb)] = match b {
+        Bars::Shared => return,
+        Bars::Blue => &BLUE,
+        Bars::Black => &BLACK,
+    };
+    let (top, foot) = (Rect::new(0, 0, W, 36), Rect::new(0, 600, W, 40));
+    vgloss(f, top, stops);
+    vgloss(f, foot, stops);
+    // The glass's edge: a light line under the top bar, over the foot.
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 35, W, 1),
+        color: keep(0x60FF_FFFF),
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 600, W, 1),
+        color: keep(0x60FF_FFFF),
+    });
+    // Start: the mark and its word; the blue glow while its menu is up.
+    let start = Rect::new(2, 2, 104, 32);
+    if start_on {
+        kit::key(f, cx, start, KeyState::On);
+    }
+    icon(f, "Start: orb", 24, 10, 6);
+    f.text(42, 25, cx.fonts.ui, WHITE, b"Start");
+    // Status: the clock and the battery (not read yet: an outline).
+    let ui = cx.fonts.ui;
+    let w = ui.width(b"12:00 PM");
+    f.text(W - 10 - w, 25, ui, WHITE, b"12:00 PM");
+    let bx = W - 10 - w - 44;
+    f.push(Cmd::Outline {
+        r: Rect::new(bx, 12, 28, 13),
+        color: keep(0xFFE8_F0FF),
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(bx + 2, 14, 18, 9),
+        color: keep(0xFFE8_F0FF),
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(bx + 28, 16, 3, 5),
+        color: keep(0xFFE8_F0FF),
+    });
+    // The softkeys (the home's decided pair) and their divider.
+    kit::centred(f, Rect::new(0, 600, 240, 40), 627, ui, WHITE, b"Calendar");
+    kit::centred(
+        f,
+        Rect::new(240, 600, 240, 40),
+        627,
+        ui,
+        WHITE,
+        b"Edit Today",
+    );
+    f.push(Cmd::Fill {
+        r: Rect::new(239, 608, 1, 24),
+        color: keep(0x80FF_FFFF),
+    });
+}
+
+/// The still weather widget, large (W1): place and date, the temperature,
+/// the sky in words, high and low, the next five days; no living sky.
+fn widget_large(f: &mut Frame, cx: &Ctx, r: Rect) {
+    kit::panel(f, cx, r);
+    let deg = rp_weather::DEG;
+    kit::text(
+        f,
+        r.x + 16,
+        r.y + 26,
+        cx.fonts.label,
+        DIM,
+        b"SEATTLE  MON 1 JAN",
+    );
+    f.text(r.x + 14, r.y + 96, cx.fonts.big, TEXT, b"68\xB0");
+    kit::text(f, r.x + 18, r.y + 124, cx.fonts.ui, TEXT, b"Partly cloudy");
+    kit::text(
+        f,
+        r.x + 18,
+        r.y + 148,
+        cx.fonts.ui,
+        DIM,
+        &[b"High 75", &[deg][..], b"  Low 52", &[deg][..]].concat(),
+    );
+    icon(f, "Weather", 64, r.right() - 92, r.y + 26);
+    let days: [(&[u8], &[u8]); 5] = [
+        (b"TUE", b"73/52"),
+        (b"WED", b"63/48"),
+        (b"THU", b"61/48"),
+        (b"FRI", b"59/46"),
+        (b"SAT", b"70/50"),
+    ];
+    let step = (r.w - 24) / 5;
+    for (k, (d, t)) in days.iter().enumerate() {
+        let c = Rect::new(r.x + 12 + k as u16 * step, r.y + r.h - 40, step, 36);
+        kit::centred(f, c, c.y + 14, cx.fonts.label, DIM, d);
+        kit::centred(f, c, c.y + 34, cx.fonts.ui, TEXT, t);
+    }
+    // A line between now and the days.
+    f.push(Cmd::Fill {
+        r: Rect::new(r.x + 14, r.y + r.h - 46, r.w - 28, 1),
+        color: 0x40FF_FFFF,
+    });
+}
+
+/// The small widget (W2): one glass line.
+fn widget_small(f: &mut Frame, cx: &Ctx, r: Rect) {
+    kit::panel(f, cx, r);
+    icon(f, "Weather", 48, r.x + 8, r.y + (r.h - 48) / 2);
+    f.text(r.x + 64, r.y + 34, cx.fonts.title, TEXT, b"68");
+    let dx = cx.fonts.title.width(b"68");
+    kit::text(
+        f,
+        r.x + 64 + dx,
+        r.y + 22,
+        cx.fonts.ui,
+        TEXT,
+        &[rp_weather::DEG],
+    );
+    kit::text(f, r.x + 130, r.y + 25, cx.fonts.ui, TEXT, b"Partly cloudy");
+    kit::text(
+        f,
+        r.x + 130,
+        r.y + 47,
+        cx.fonts.label,
+        DIM,
+        b"SEATTLE  H 75  L 52",
+    );
+}
+
+/// One desktop icon: picture, label, an optional badge; `on` the blue
+/// glow of the stylus's or the D-pad's choice.
+fn desk_icon(f: &mut Frame, cx: &Ctx, cell: Rect, name: &str, label: &[u8], on: bool, badge: u8) {
+    if on {
+        kit::key(
+            f,
+            cx,
+            Rect::new(cell.x + 6, cell.y, cell.w - 12, cell.h - 2),
+            KeyState::On,
+        );
+    }
+    let x = cell.x + (cell.w - 48) / 2;
+    icon(f, name, 48, x, cell.y + 6);
+    if badge > 0 {
+        let b = Rect::new(x + 34, cell.y + 2, 22, 22);
+        kit::round_rect(f, cx, b, 0xFFD8_3A2A);
+        kit::centred(f, b, b.y + 17, cx.fonts.label, WHITE, &[b'0' + badge]);
+    }
+    shadowed(f, cx, cell, cell.y + 78, label);
+}
+
+/// The default desktop's icons, in cells of 4 columns.
+const DESK: [(&str, &[u8], u8); 12] = [
+    ("Calendar", b"Calendar", 0),
+    ("Tasks", b"Tasks", 0),
+    ("Notes", b"Notes", 0),
+    ("Inbox", b"Inbox", 3),
+    ("Contacts", b"Contacts", 0),
+    ("Browser", b"Browser", 0),
+    ("Media", b"Media", 0),
+    ("Games", b"Games", 0),
+    ("Documents folder", b"Files", 0),
+    ("Calculator", b"Calculator", 0),
+    ("Settings", b"Settings", 0),
+    ("My Device", b"My Device", 0),
+];
+const CELL_W: u16 = 120;
+const CELL_H: u16 = 94;
+
+fn cell(col: u16, row: u16, top: u16, cols: u16) -> Rect {
+    let w = W / cols;
+    Rect::new(col * w, top + row * CELL_H, w, CELL_H)
+}
+
+/// The desktop's icons from `top`, `cols` wide; `on` the one chosen,
+/// `skip` one left out (lifted).
+fn desktop_icons(f: &mut Frame, cx: &Ctx, top: u16, cols: u16, on: Option<usize>, skip: &[usize]) {
+    for (k, (name, label, badge)) in DESK.iter().enumerate() {
+        if skip.contains(&k) {
+            continue;
+        }
+        let c = cell(k as u16 % cols, k as u16 / cols, top, cols);
+        desk_icon(f, cx, c, name, label, on == Some(k), *badge);
+    }
+}
+
+/// The Classic desktop whole: the widget, the icons, the bars.
+fn desktop(f: &mut Frame, cx: &Ctx, b: Bars) {
+    widget_large(f, cx, Rect::new(12, 46, 456, 200));
+    desktop_icons(f, cx, 258, 4, None, &[]);
+    bars(f, cx, b, false);
+}
+
+fn desk_blue(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Blue);
+}
+fn desk_black(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Black);
+}
+fn desk_shared(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Shared);
+}
+
+/// A dimmed screen under a menu.
+fn dim(f: &mut Frame, r: Rect) {
+    f.push(Cmd::Fill {
+        r,
+        color: 0x6000_0000,
+    });
+}
+
+/// A menu row: a 24 px icon (or none), its word, `on` the blue glow; a
+/// `more` arrow for a row that opens another.
+fn row(f: &mut Frame, cx: &Ctx, r: Rect, name: Option<&str>, word: &[u8], on: bool, more: bool) {
+    if on {
+        kit::key(f, cx, r, KeyState::On);
+    }
+    let mut x = r.x + 10;
+    if let Some(n) = name {
+        icon(f, n, 24, x, r.y + (r.h - 24) / 2);
+        x += 34;
+    }
+    kit::text(f, x, r.y + r.h / 2 + 7, cx.fonts.ui, TEXT, word);
+    if more {
+        kit::right(f, r.right() - 12, r.y + r.h / 2 + 7, cx.fonts.ui, DIM, b">");
+    }
+}
+
+fn divider(f: &mut Frame, x: u16, y: u16, w: u16) {
+    f.push(Cmd::Fill {
+        r: Rect::new(x, y, w, 1),
+        color: 0x40FF_FFFF,
+    });
+}
+
+/// A typed-to-find line (what WM5's and XP's Start menus lacked).
+fn find_line(f: &mut Frame, cx: &Ctx, r: Rect, hint: &[u8]) {
+    kit::key(f, cx, r, KeyState::Rest);
+    icon(f, "Search", 24, r.x + 8, r.y + (r.h - 24) / 2);
+    kit::text(f, r.x + 40, r.y + r.h / 2 + 7, cx.fonts.ui, DIM, hint);
+}
+
+/// S1: Windows Mobile 5's Start menu, our take: the recent programs'
+/// strip on top, the list with icons, Programs, Settings, Help; a find
+/// line at its head.
+fn start_wm5(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Blue);
+    dim(f, Rect::new(0, 36, W, 564));
+    bars(f, cx, Bars::Blue, true);
+    let p = Rect::new(4, 38, 300, 556);
+    kit::panel(f, cx, p);
+    find_line(
+        f,
+        cx,
+        Rect::new(p.x + 8, p.y + 8, p.w - 16, 40),
+        b"Type to find",
+    );
+    // The recent six, as WM5's strip.
+    for (k, n) in [
+        "Calendar",
+        "Inbox",
+        "Notes",
+        "Weather",
+        "Browser",
+        "Calculator",
+    ]
+    .iter()
+    .enumerate()
+    {
+        icon(f, n, 32, p.x + 14 + k as u16 * 47, p.y + 58);
+    }
+    divider(f, p.x + 8, p.y + 98, p.w - 16);
+    let rows: [(&str, &[u8], bool); 7] = [
+        ("Today", b"Today", false),
+        ("Calendar", b"Calendar", false),
+        ("Contacts", b"Contacts", false),
+        ("Inbox", b"Inbox", false),
+        ("Tasks", b"Tasks", false),
+        ("Notes", b"Notes", false),
+        ("Weather", b"Weather", false),
+    ];
+    let mut y = p.y + 104;
+    for (k, (n, w, _)) in rows.iter().enumerate() {
+        row(
+            f,
+            cx,
+            Rect::new(p.x + 8, y, p.w - 16, 44),
+            Some(n),
+            w,
+            k == 1,
+            false,
+        );
+        y += 44;
+    }
+    divider(f, p.x + 8, y + 3, p.w - 16);
+    y += 8;
+    for (n, w, more) in [
+        ("Programs", &b"Programs"[..], true),
+        ("Settings", b"Settings", true),
+        ("Help", b"Help", false),
+    ] {
+        row(
+            f,
+            cx,
+            Rect::new(p.x + 8, y, p.w - 16, 44),
+            Some(n),
+            w,
+            false,
+            more,
+        );
+        y += 44;
+    }
+}
+
+/// S2: XP's two columns: programs left (pinned, then most used, All
+/// programs), places right on blue glass, Lock and Turn off at its foot.
+fn start_xp(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Blue);
+    dim(f, Rect::new(0, 36, W, 564));
+    bars(f, cx, Bars::Blue, true);
+    let p = Rect::new(4, 38, 472, 556);
+    kit::panel(f, cx, p);
+    // Its head: the owner's name (Owner info).
+    vgloss(f, Rect::new(p.x + 6, p.y + 6, p.w - 12, 50), &BLUE);
+    icon(f, "Contacts", 32, p.x + 16, p.y + 15);
+    kit::text(f, p.x + 58, p.y + 39, cx.fonts.ui, WHITE, b"Ada's Axim");
+    let left = Rect::new(p.x + 8, p.y + 64, 262, 0);
+    let rows: [(&str, &[u8]); 8] = [
+        ("Browser", b"Browser"),
+        ("Inbox", b"Inbox"),
+        ("Calendar", b"Calendar"),
+        ("Notes", b"Notes"),
+        ("Weather", b"Weather"),
+        ("Tasks", b"Tasks"),
+        ("Calculator", b"Calculator"),
+        ("Media", b"Media"),
+    ];
+    let mut y = left.y;
+    for (k, (n, w)) in rows.iter().enumerate() {
+        let r = Rect::new(left.x, y, left.w, 46);
+        if k == 2 {
+            kit::key(f, cx, r, KeyState::On);
+        }
+        icon(f, n, 32, r.x + 8, r.y + 7);
+        kit::text(f, r.x + 50, r.y + 30, cx.fonts.ui, TEXT, w);
+        y += 46;
+        if k == 1 {
+            divider(f, left.x, y + 2, left.w);
+            y += 6;
+        }
+    }
+    divider(f, left.x, y + 2, left.w);
+    let all = Rect::new(left.x, y + 8, left.w, 42);
+    kit::key(f, cx, all, KeyState::Rest);
+    kit::text(
+        f,
+        all.x + 14,
+        all.y + 28,
+        cx.fonts.ui,
+        TEXT,
+        b"All programs  >",
+    );
+    // The places.
+    let right = Rect::new(p.x + 276, p.y + 62, p.w - 284, 0);
+    kit::panel(f, cx, Rect::new(right.x, right.y, right.w, 428));
+    let places: [(&str, &[u8]); 8] = [
+        ("Documents folder", b"Documents"),
+        ("Pictures & Videos", b"Pictures"),
+        ("My Device", b"My Device"),
+        ("Contacts", b"Contacts"),
+        ("Settings", b"Settings"),
+        ("Search", b"Search"),
+        ("Help", b"Help"),
+        ("Clock & Alarms", b"Clock"),
+    ];
+    for (k, (n, w)) in places.iter().enumerate() {
+        let r = Rect::new(right.x, right.y + 6 + k as u16 * 52, right.w, 50);
+        icon(f, n, 24, r.x + 8, r.y + 13);
+        kit::text(f, r.x + 40, r.y + 32, cx.fonts.ui, TEXT, w);
+    }
+    // Its foot.
+    let foot = Rect::new(p.x + 6, p.bottom() - 54, p.w - 12, 48);
+    vgloss(f, foot, &BLUE);
+    for (k, w) in [&b"Lock"[..], b"Turn off"].iter().enumerate() {
+        let r = Rect::new(foot.right() - 230 + k as u16 * 114, foot.y + 6, 108, 36);
+        kit::key(f, cx, r, KeyState::Rest);
+        kit::centred(f, r, r.y + 25, cx.fonts.ui, TEXT, w);
+    }
+}
+
+/// S3: Vista's one column: the find line at its foot (type at once), the
+/// places as a row of icons over the list.
+fn start_vista(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Black);
+    dim(f, Rect::new(0, 36, W, 564));
+    bars(f, cx, Bars::Black, true);
+    let p = Rect::new(4, 38, 340, 556);
+    kit::panel(f, cx, p);
+    for (k, n) in [
+        "Documents folder",
+        "Pictures & Videos",
+        "My Device",
+        "Settings",
+        "Help",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = Rect::new(p.x + 10 + k as u16 * 64, p.y + 8, 60, 52);
+        kit::key(f, cx, r, KeyState::Rest);
+        icon(f, n, 32, r.x + 14, r.y + 10);
+    }
+    let rows: [(&str, &[u8], &[u8]); 7] = [
+        ("Calendar", b"Calendar", b"Lunch with Sam, 12:30"),
+        ("Inbox", b"Inbox", b"3 new"),
+        ("Notes", b"Notes", b""),
+        ("Weather", b"Weather", b"68\x7F, partly cloudy"),
+        ("Tasks", b"Tasks", b"2 due today"),
+        ("Browser", b"Browser", b""),
+        ("Calculator", b"Calculator", b""),
+    ];
+    let mut y = p.y + 70;
+    for (k, (n, w, note)) in rows.iter().enumerate() {
+        let r = Rect::new(p.x + 8, y, p.w - 16, 54);
+        if k == 0 {
+            kit::key(f, cx, r, KeyState::On);
+        }
+        icon(f, n, 32, r.x + 8, r.y + 11);
+        if note.is_empty() {
+            kit::text(f, r.x + 50, r.y + 34, cx.fonts.ui, TEXT, w);
+        } else {
+            kit::text(f, r.x + 50, r.y + 25, cx.fonts.ui, TEXT, w);
+            kit::text(f, r.x + 50, r.y + 45, cx.fonts.label, DIM, note);
+        }
+        y += 54;
+    }
+    divider(f, p.x + 8, y + 2, p.w - 16);
+    let all = Rect::new(p.x + 8, y + 6, p.w - 16, 40);
+    kit::text(
+        f,
+        all.x + 12,
+        all.y + 27,
+        cx.fonts.ui,
+        TEXT,
+        b"All programs  >",
+    );
+    find_line(
+        f,
+        cx,
+        Rect::new(p.x + 8, p.bottom() - 50, p.w - 16, 42),
+        b"Start search",
+    );
+}
+
+/// W2: the small widget, more room for icons.
+fn widget_small_desk(f: &mut Frame, cx: &Ctx) {
+    widget_small(f, cx, Rect::new(12, 46, 456, 68));
+    desktop_icons(f, cx, 128, 4, None, &[]);
+    let c = cell(0, 3, 128, 4);
+    desk_icon(f, cx, c, "Trash can", b"Trash can", false, 0);
+    desk_icon(f, cx, cell(1, 3, 128, 4), "Weather", b"Weather", false, 0);
+    bars(f, cx, Bars::Blue, false);
+}
+
+/// W3: a gadget column at the right (Vista's Sidebar): the weather, a
+/// clock, the next appointment, each its own glass; icons in 3 columns.
+fn widget_gadgets(f: &mut Frame, cx: &Ctx) {
+    let col = Rect::new(318, 44, 154, 548);
+    // Weather.
+    let w = Rect::new(col.x, col.y, col.w, 170);
+    kit::panel(f, cx, w);
+    icon(f, "Weather", 64, w.x + (w.w - 64) / 2, w.y + 6);
+    kit::centred(f, w, w.y + 106, cx.fonts.title, TEXT, b"68");
+    kit::centred(f, w, w.y + 130, cx.fonts.ui, TEXT, b"Partly cloudy");
+    kit::centred(f, w, w.y + 154, cx.fonts.label, DIM, b"SEATTLE");
+    // Clock.
+    let c = Rect::new(col.x, w.bottom() + 8, col.w, 110);
+    kit::panel(f, cx, c);
+    icon(f, "Clock & Alarms", 48, c.x + (c.w - 48) / 2, c.y + 8);
+    kit::centred(f, c, c.y + 80, cx.fonts.ui, TEXT, b"12:00 PM");
+    kit::centred(f, c, c.y + 100, cx.fonts.label, DIM, b"ALARM 6:30 AM");
+    // Next appointment.
+    let a = Rect::new(col.x, c.bottom() + 8, col.w, 128);
+    kit::panel(f, cx, a);
+    kit::text(f, a.x + 12, a.y + 24, cx.fonts.label, DIM, b"NEXT");
+    kit::text(f, a.x + 12, a.y + 52, cx.fonts.ui, TEXT, b"Lunch with");
+    kit::text(f, a.x + 12, a.y + 74, cx.fonts.ui, TEXT, b"Sam");
+    kit::text(f, a.x + 12, a.y + 104, cx.fonts.ui, DIM, b"12:30 PM");
+    // The icons beside it, 3 columns in 312 px.
+    for (k, (name, label, badge)) in DESK.iter().enumerate().take(15) {
+        let r = Rect::new(
+            (k as u16 % 3) * 104,
+            48 + (k as u16 / 3) * CELL_H,
+            104,
+            CELL_H,
+        );
+        desk_icon(f, cx, r, name, label, false, *badge);
+    }
+    bars(f, cx, Bars::Blue, false);
+}
+
+/// D2: tap and hold on Notes: its menu.
+fn icon_menu(f: &mut Frame, cx: &Ctx) {
+    widget_large(f, cx, Rect::new(12, 46, 456, 200));
+    desktop_icons(f, cx, 258, 4, Some(2), &[]);
+    bars(f, cx, Bars::Blue, false);
+    let p = Rect::new(180, 300, 284, 6 * 42 + 26);
+    kit::panel(f, cx, p);
+    let rows: [&[u8]; 6] = [
+        b"Open",
+        b"Rename",
+        b"Change icon...",
+        b"Move",
+        b"Remove from desktop",
+        b"Properties",
+    ];
+    let mut y = p.y + 8;
+    for (k, w) in rows.iter().enumerate() {
+        if k == 1 || k == 5 {
+            divider(f, p.x + 8, y + 2, p.w - 16);
+            y += 5;
+        }
+        row(
+            f,
+            cx,
+            Rect::new(p.x + 8, y, p.w - 16, 42),
+            None,
+            w,
+            k == 0,
+            false,
+        );
+        y += 42;
+    }
+}
+
+/// D3: Notes lifted and moving: the grid shown, its old place empty, the
+/// cell it will land in outlined.
+fn moving(f: &mut Frame, cx: &Ctx) {
+    widget_large(f, cx, Rect::new(12, 46, 456, 200));
+    // The grid: a dot at each cell's corner.
+    for row in 0..4u16 {
+        for col in 0..5u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(col * CELL_W.min(W / 4), 258 + row * CELL_H, 3, 3),
+                color: 0x90FF_FFFF,
+            });
+        }
+    }
+    desktop_icons(f, cx, 258, 4, None, &[2, 9]);
+    let land = cell(1, 2, 258, 4);
+    f.push(Cmd::Outline {
+        r: Rect::new(land.x + 4, land.y, land.w - 8, land.h - 4),
+        color: 0xFF7F_D0FF,
+    });
+    f.push(Cmd::Fill {
+        r: Rect::new(land.x + 5, land.y + 1, land.w - 10, land.h - 6),
+        color: 0x307F_D0FF,
+    });
+    // Lifted: larger, a shadow under it, under the stylus.
+    let (x, y) = (land.x + 22, land.y - 30);
+    f.push(Cmd::Fill {
+        r: Rect::new(x + 10, y + 64, 48, 6),
+        color: 0x4000_0000,
+    });
+    icon(f, "Notes", 64, x, y);
+    bars(f, cx, Bars::Blue, false);
+    let hint = Rect::new(70, 552, 340, 36);
+    kit::key(f, cx, hint, KeyState::Rest);
+    kit::centred(
+        f,
+        hint,
+        hint.y + 23,
+        cx.fonts.label,
+        TEXT,
+        b"ALIGN TO GRID: LIFT TO DROP",
+    );
+}
+
+/// D4: tap and hold on the wallpaper: the desktop's menu, Arrange icons
+/// by open.
+fn desktop_menu(f: &mut Frame, cx: &Ctx) {
+    desktop(f, cx, Bars::Blue);
+    let p = Rect::new(60, 200, 270, 9 * 42 + 30);
+    kit::panel(f, cx, p);
+    let rows: [(&[u8], bool); 9] = [
+        (b"New shortcut...", false),
+        (b"New folder", false),
+        (b"Arrange icons by", true),
+        (b"[x] Auto arrange", false),
+        (b"[x] Align to grid", false),
+        (b"Icon size", true),
+        (b"Weather widget", true),
+        (b"Change wallpaper...", false),
+        (b"Properties", false),
+    ];
+    let mut y = p.y + 8;
+    for (k, (w, more)) in rows.iter().enumerate() {
+        if k == 2 || k == 6 || k == 8 {
+            divider(f, p.x + 8, y + 2, p.w - 16);
+            y += 5;
+        }
+        row(
+            f,
+            cx,
+            Rect::new(p.x + 8, y, p.w - 16, 42),
+            None,
+            w,
+            k == 2,
+            *more,
+        );
+        y += 42;
+    }
+    let sub = Rect::new(p.right() - 6, p.y + 80, 150, 3 * 42 + 16);
+    kit::panel(f, cx, sub);
+    for (k, w) in [&b"Name"[..], b"Type", b"Most used"].iter().enumerate() {
+        row(
+            f,
+            cx,
+            Rect::new(sub.x + 8, sub.y + 8 + k as u16 * 42, sub.w - 16, 42),
+            None,
+            w,
+            false,
+            false,
+        );
+    }
+}
+
+/// The switch, in Settings' Themes & desktop page (S0): Modern or Classic,
+/// one tap, at once; the parts each changes listed under it.
+#[derive(Default)]
+pub struct SwitchPage;
+
+impl Program for SwitchPage {
+    fn title(&self) -> &'static str {
+        "Settings"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Back", "")
+    }
+    fn accent(&self) -> Option<Argb> {
+        Some(rp_app::kit::tint::WEATHER)
+    }
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        let m = rp_app::MARGIN;
+        let wide = rp_app::WIDE;
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Themes & desktop",
+            b"How your desktop looks and moves",
+            rp_app::kit::tint::WEATHER,
+        );
+        kit::section(f, cx, 118, b"DESKTOP", DIM);
+        let half = (wide - 12) / 2;
+        for (k, (art, what, on)) in [
+            (&b"Modern"[..], &b"THE LIVING SKY"[..], false),
+            (b"Classic", b"ICONS AND START", true),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = Rect::new(m + k as u16 * (half + 12), 142, half, 120);
+            kit::key(f, cx, r, if *on { KeyState::On } else { KeyState::Rest });
+            let n = if k == 0 { "Weather" } else { "Start: orb" };
+            icon(f, n, 48, r.x + (r.w - 48) / 2, r.y + 8);
+            kit::centred(f, r, r.y + 86, cx.fonts.title, TEXT, art);
+            kit::centred(f, r, r.y + 110, cx.fonts.label, DIM, what);
+        }
+        kit::section(f, cx, 272, b"CLASSIC CHANGES", DIM);
+        let lines: [&[u8]; 5] = [
+            b"Home: icons on your wallpaper",
+            b"Start menu and bars: Classic's",
+            b"Weather widget: still, no sky",
+            b"Motion: calm (below)",
+            b"Apps: the same in both",
+        ];
+        let p = Rect::new(m, 296, wide, 5 * 32 + 14);
+        kit::panel(f, cx, p);
+        for (k, l) in lines.iter().enumerate() {
+            kit::text(f, p.x + 14, p.y + 30 + k as u16 * 32, cx.fonts.ui, TEXT, l);
+        }
+        kit::section(f, cx, 478, b"MOTION", DIM);
+        kit::chips(
+            f,
+            cx,
+            Rect::new(m, 502, wide, 44),
+            &[b"Full", b"Calm", b"None"],
+            1,
+            rp_app::kit::tint::WEATHER,
+        );
+        kit::text(
+            f,
+            m + 4,
+            574,
+            cx.fonts.label,
+            DIM,
+            b"CALM: MENUS AND WINDOWS, NEVER THE SKY",
+        );
+    }
+    fn event(&mut self, _e: Event, _cx: &Ctx) -> Reply {
+        Reply::Nothing
+    }
+}
+
+/// Every R180 concept screen.
+pub fn mocks() -> Vec<Mock> {
+    let home = |name: &'static str, what: &'static str, draw: fn(&mut Frame, &Ctx)| Mock {
+        name,
+        what,
+        prepare: Box::new(move |s| s.preview_home(Some(draw))),
+    };
+    // The three bar looks in the dark look too (both looks, the owner's
+    // rule of 2026-11-14).
+    let dark = |name: &'static str, what: &'static str, draw: fn(&mut Frame, &Ctx)| Mock {
+        name,
+        what,
+        prepare: Box::new(move |s| {
+            s.set_appearance(rp_weather::settings::Appearance::Dark);
+            s.preview_home(Some(draw));
+        }),
+    };
+    vec![
+        dark(
+            "classic-desk-b1-blue-dark",
+            "B1 in the dark look",
+            desk_blue,
+        ),
+        dark(
+            "classic-desk-b2-black-dark",
+            "B2 in the dark look",
+            desk_black,
+        ),
+        dark(
+            "classic-desk-b3-shared-dark",
+            "B3 in the dark look",
+            desk_shared,
+        ),
+        home(
+            "classic-desk-b1-blue",
+            "Classic desktop, bars B1: blue glass (XP's Luna and WM5's bar, our art); the still weather widget W1; icons tap to open",
+            desk_blue,
+        ),
+        home(
+            "classic-desk-b2-black",
+            "Classic desktop, bars B2: Vista's black glass",
+            desk_black,
+        ),
+        home(
+            "classic-desk-b3-shared",
+            "Classic desktop, bars B3: Modern's bars kept, only the home differs",
+            desk_shared,
+        ),
+        home(
+            "classic-start-s1-wm5",
+            "Start menu S1: WM5's (recent strip, list, Programs, Settings, Help) with a find line on top",
+            start_wm5,
+        ),
+        home(
+            "classic-start-s2-xp",
+            "Start menu S2: XP's two columns, programs left, places right, Lock and Turn off",
+            start_xp,
+        ),
+        home(
+            "classic-start-s3-vista",
+            "Start menu S3: Vista's one column, places as icons, each row's news, search at its foot",
+            start_vista,
+        ),
+        home(
+            "classic-widget-w2-small",
+            "Weather widget W2: one glass line, a fourth row of icons",
+            widget_small_desk,
+        ),
+        home(
+            "classic-widget-w3-gadgets",
+            "Weather widget W3: gadgets in a column (Vista's Sidebar): weather, clock, next appointment",
+            widget_gadgets,
+        ),
+        home(
+            "classic-d2-icon-menu",
+            "D2: tap and hold an icon (Notes): its menu",
+            icon_menu,
+        ),
+        home(
+            "classic-d3-moving",
+            "D3: an icon lifted and moved, the grid shown, where it lands outlined",
+            moving,
+        ),
+        home(
+            "classic-d4-desktop-menu",
+            "D4: tap and hold the wallpaper: the desktop's menu, Arrange icons by open",
+            desktop_menu,
+        ),
+        Mock {
+            name: "classic-s0-switch",
+            what: "S0: the switch, Settings > Themes & desktop: Modern or Classic, and Classic's motion",
+            prepare: Box::new(|s| {
+                s.give_pics(crate::emu::preview_pics());
+                s.open_program(Box::leak(Box::new(SwitchPage)));
+            }),
+        },
+    ]
+}

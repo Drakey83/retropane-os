@@ -1,0 +1,1775 @@
+//! The ring's seven pages beside Today (docs/design/spb-pages.md, the
+//! owner's rulings for the carousel, 2026-12-04, and SPB-7f): Games,
+//! Applications, Music, Videos, Pictures, Agenda and System, one program
+//! the shell opens on a page ([`rp_app::INTENT_PAGE`]), drawn in the apps'
+//! frosted Aero glass over the wallpaper (SPB-7e).
+//!
+//! Iterate, don't imitate (rule 0), per part:
+//! - **SPB Mobile Shell 3's panels** were each a plug-in of the shell, in
+//!   memory all the time; Android's launcher pages are one app holding
+//!   every widget. Ours is one program loaded only while a page beside
+//!   Today is up (Today itself stays the shell's), so the seven pages cost
+//!   no RAM at home, and each page reads only what it shows: the card's
+//!   files listed when its page first opens, thumbnails cut once by the
+//!   one JPEG reader (`rp_pim::jpeg`), the agenda from the one store.
+//! - **Turning pages**: SPB swiped panels and had no keys for it; WM5 had
+//!   no pages. Ours turns by a swipe, by the softkeys (named for the pages
+//!   beside, so a key says where it goes), and by the D-pad past the last
+//!   thing on a side, so every page is reachable by stylus, finger and
+//!   D-pad alike (the owner's rule, 2026-12-03); the page past either end
+//!   is Today, the ring closed.
+//! - **Applications**: WM5's Start > Programs was a folder window; SPB's
+//!   launcher a grid of big icons. Ours is the grid with the icons the
+//!   Classic desktop already cut for the card (`DKI48`: no second set),
+//!   favourites first.
+//! - **Pictures**: WM5's Pictures & Videos read every file whole for its
+//!   thumbnails; ours reads a picture a piece at a time into a 96 px
+//!   square (the reader shrinks as it decodes: no full-size picture is
+//!   ever held), and a picture chosen becomes the wallpaper in one tap.
+//! - **System**: WM5 kept brightness five screens deep in Settings; ours
+//!   puts what a PDA changes daily on one page, each switch the system's
+//!   own checked change ([`Program::change`]), and what has no driver yet
+//!   says so plainly rather than pretending.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, KeyState, TEXT};
+use rp_app::scroll::{Answer, List};
+use rp_app::system::{Change, Desktop, Light, Motion, Name, Place, System};
+use rp_app::{
+    Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Program, Rect, Reply, Text, W, clock,
+};
+
+/// The pages, in the ring's order after Today.
+pub const PAGES: [&str; 7] = rp_app::system::RING_PAGES;
+/// Page numbers.
+pub const GAMES: u8 = 0;
+/// Applications.
+pub const APPLICATIONS: u8 = 1;
+/// Music.
+pub const MUSIC: u8 = 2;
+/// Videos.
+pub const VIDEOS: u8 = 3;
+/// Pictures.
+pub const PICTURES: u8 = 4;
+/// Agenda.
+pub const AGENDA: u8 = 5;
+/// System.
+pub const SYSTEM: u8 = 6;
+
+/// Each page's hint of colour (the owner: "hints of color is ok").
+const TINTS: [Argb; 7] = [
+    kit::tint::CALCULATOR,
+    FOCUS,
+    kit::tint::CONTACTS,
+    kit::tint::CALENDAR,
+    kit::tint::NOTES,
+    kit::tint::TASKS,
+    FOCUS,
+];
+
+/// The pages' window: under the title band, above the page dots.
+pub const VIEW: Rect = Rect::new(0, kit::CONTENT.y, W, kit::CONTENT.h);
+const MARGIN: u16 = 16;
+const WIDE: u16 = W - 2 * MARGIN;
+/// The page dots' strip (the kit's foot).
+const DOTS: Rect = kit::FOOT;
+/// A swipe this far across turns the page (the shell's Weather pages').
+const SWIPE: u16 = 80;
+
+/// The icon files' order (Classic's `ICONS`, `cargo xtask`'s `DKI48`).
+const ICON_FILE: [u8; 5] = *b"DKI48";
+const ICON: u16 = 48;
+/// How many icons the file holds.
+const ICONS: usize = 28;
+const I_CALENDAR: u8 = 0;
+const I_TASKS: u8 = 1;
+const I_NOTES: u8 = 2;
+const I_INBOX: u8 = 3;
+const I_CONTACTS: u8 = 4;
+const I_WEATHER: u8 = 5;
+const I_BROWSER: u8 = 6;
+const I_MEDIA: u8 = 7;
+/// The generic games icon.
+const I_GAMES: u8 = 8;
+/// Half-Life's slot: the shell puts the game's own icon in it.
+const I_HALF_LIFE: u8 = rp_app::system::GAME_ICONS[0];
+const I_SETTINGS: u8 = 9;
+const I_CALCULATOR: u8 = 14;
+const I_FILES: u8 = 15;
+const I_CLOCK: u8 = 19;
+const I_PICTURES: u8 = 20;
+const I_RECORD: u8 = 25;
+const I_READER: u8 = 26;
+
+/// Where a program's tile goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Go {
+    /// Out of the pages.
+    Place(Place),
+    /// Another of the pages.
+    Page(u8),
+}
+
+const fn not_yet(n: &[u8]) -> Go {
+    Go::Place(Place::NotYet(Name::of(n)))
+}
+
+/// Applications' programs: icon, name, where it goes.
+pub const PROGRAMS: [(u8, &[u8], Go); 16] = [
+    (I_CALENDAR, b"Calendar", Go::Place(Place::App(0))),
+    (I_CONTACTS, b"Contacts", Go::Place(Place::App(1))),
+    (I_TASKS, b"Tasks", Go::Place(Place::App(2))),
+    (I_WEATHER, b"Weather", Go::Place(Place::Weather)),
+    (I_NOTES, b"Notes", Go::Place(Place::App(3))),
+    (I_CALCULATOR, b"Calculator", Go::Place(Place::App(4))),
+    (I_SETTINGS, b"Settings", Go::Place(Place::App(5))),
+    (I_GAMES, b"Games", Go::Page(GAMES)),
+    (I_MEDIA, b"Music", Go::Page(MUSIC)),
+    (I_PICTURES, b"Pictures", Go::Page(PICTURES)),
+    (I_CLOCK, b"Agenda", Go::Page(AGENDA)),
+    (I_INBOX, b"Inbox", not_yet(b"Inbox")),
+    (I_BROWSER, b"Browser", not_yet(b"Browser")),
+    (I_FILES, b"Files", not_yet(b"Files")),
+    (I_RECORD, b"Record", not_yet(b"Record")),
+    (I_READER, b"Reader", not_yet(b"Reader")),
+];
+/// The favourites (Applications' first row): [`PROGRAMS`]' first four.
+const FAVOURITES: usize = 4;
+
+/// The card's files a page lists: its kind's word (`rp_today::cardfiles`).
+const KINDS: [&[u8]; 3] = [b"mus", b"vid", b"pic"];
+/// The files a list keeps (the card's answer names 40 at most).
+pub const FILES: usize = 40;
+/// A file's name kept.
+type FileName = Text<40>;
+/// The pictures given thumbnails (the first of the list).
+pub const THUMBS: usize = 16;
+const THUMB: u16 = kit::PHOTO.0;
+const _: () = assert!(kit::PHOTO.0 as usize == rp_pim::jpeg::SIDE);
+/// A thumbnail's cell: four across.
+const CELL: u16 = (WIDE - 3 * 8) / 4;
+
+/// What a touch or the D-pad can act on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    /// Games: Play (Half-Life in Game Mode).
+    Play,
+    /// Games: game `n`'s tile.
+    Game(u8),
+    /// Games: "Add a game".
+    AddGame,
+    /// Applications: program `n` of [`PROGRAMS`].
+    Program(u8),
+    /// Music, Videos: the player's keys.
+    Player,
+    /// Music, Videos: file `n` of the page's list.
+    File(u8),
+    /// Pictures: picture `n`.
+    Picture(u8),
+    /// Pictures: the chosen picture made the wallpaper.
+    MakeWallpaper,
+    /// Agenda: the clock.
+    Clock,
+    /// Agenda: an occurrence (Calendar opens).
+    Event(u8),
+    /// Agenda: a task due (Tasks opens).
+    Task(u8),
+    /// System: a status key with no driver yet (its name).
+    Status(u8),
+    /// System: the look (Auto, Light, Dark).
+    Look(u8),
+    /// System: the motion (Full, Calm, None).
+    Motion(u8),
+    /// System: the glass (Clear, Medium, Dark).
+    Glass(u8),
+    /// System: the desktop (Modern, Classic).
+    Desk(u8),
+    /// System: Settings on its Wallpaper page.
+    Wallpaper,
+    /// System: all of Settings.
+    Settings,
+    /// Page dot `n` (0: Today).
+    Dot(u8),
+}
+
+/// System's status keys: the parts with no driver yet.
+const STATUS: [&[u8]; 4] = [b"Battery", b"Wi-Fi", b"Bluetooth", b"Sound"];
+/// System's glass steps (darkness 0-100).
+const GLASS: [u8; 3] = [25, 50, 75];
+
+/// A card list's state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Got {
+    /// Not asked yet (asked when its page is up).
+    No,
+    /// Asked.
+    Asking,
+    /// Its answer read.
+    Yes,
+    /// No card, or it couldn't be read.
+    Failed,
+}
+
+/// A thumbnail's state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Thumb {
+    No,
+    Made(Pic),
+    Failed,
+}
+
+/// The card question in flight.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ask {
+    Icons,
+    List(u8),
+    /// Picture `n`'s bytes from an offset.
+    Thumb(u8),
+}
+
+/// One kind's files on the card.
+#[derive(Clone, Copy)]
+struct Files {
+    got: Got,
+    n: u8,
+    names: [FileName; FILES],
+}
+
+impl Files {
+    const fn new() -> Self {
+        Self {
+            got: Got::No,
+            n: 0,
+            names: [FileName::EMPTY; FILES],
+        }
+    }
+
+    fn name(&self, k: usize) -> &[u8] {
+        self.names.get(k).map_or(&[], |t| t.get())
+    }
+}
+
+/// A pen stroke in progress.
+#[derive(Clone, Copy, Debug)]
+struct Stroke {
+    x: u16,
+    y: u16,
+    across: bool,
+}
+
+/// Every field's start, made as a value or straight into a slot
+/// (`rp_hal_mem::in_place!`): one list for [`Pages::opened`] and
+/// [`Pages::opened_in`].
+macro_rules! pages_start {
+    ($page:expr, $sys:expr; $($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Pages {
+            page: $page,
+            sys: $sys,
+            list: List::new(),
+            spots: Hits::new(),
+            dots: Hits::new(),
+            fsel: None,
+            tall: 0,
+            stroke: None,
+            down: None,
+            icons: @each None,
+            icons_got: Got::No,
+            files: @each Files::new(),
+            thumbs: @each Thumb::No,
+            dec: rp_pim::jpeg::Decoder::new(),
+            acc: None,
+            reading: 0,
+            started: false,
+            asking: None,
+            chosen: None,
+            change: None,
+            said: $page,
+        })
+    };
+}
+
+/// The pages.
+pub struct Pages {
+    page: u8,
+    sys: System,
+    list: List,
+    /// Every target, in the page's content (row 0 is the window's top
+    /// with the list at rest), so the D-pad reaches what is scrolled away.
+    spots: Hits<Hit, 72>,
+    /// The page dots (fixed on screen).
+    dots: Hits<Hit, 8>,
+    /// The D-pad's focus.
+    fsel: Option<Hit>,
+    /// The page's height (content px).
+    tall: u16,
+    stroke: Option<Stroke>,
+    /// The softkey or tile under the pen.
+    down: Option<Hit>,
+    icons: [Option<Pic>; ICONS],
+    icons_got: Got,
+    files: [Files; 3],
+    thumbs: [Thumb; THUMBS],
+    /// The picture being read: its decoder and its sums' slot.
+    dec: rp_pim::jpeg::Decoder,
+    acc: Option<Pic>,
+    /// The offset of the picture's next piece, and whether its reading
+    /// has started.
+    reading: u64,
+    started: bool,
+    asking: Option<Ask>,
+    /// Pictures' chosen picture.
+    chosen: Option<u8>,
+    change: Option<Change>,
+    /// The page last said in the run log ([`Program::log`]).
+    said: u8,
+}
+
+impl Pages {
+    /// The pages as an opening asks: on page `intent - INTENT_PAGE`
+    /// (Games when it names none).
+    #[must_use]
+    pub fn opened(sys: System, intent: u8) -> Self {
+        let page = Self::first_page(intent);
+        pages_start!(page, sys; value)
+    }
+
+    /// [`Self::opened`] made straight into the program's slot, a field at a
+    /// time (`rp_hal_mem::in_place!`): made whole and moved it took a
+    /// 7,240 B frame in the program's entry (`cargo xtask ci`'s stack
+    /// rule, 2026-12-05).
+    pub fn opened_in(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        sys: System,
+        intent: u8,
+    ) -> &mut Self {
+        let page = Self::first_page(intent);
+        pages_start!(page, sys; slot,)
+    }
+
+    /// The page an opening names (Games when it names none).
+    fn first_page(intent: u8) -> u8 {
+        intent
+            .checked_sub(rp_app::INTENT_PAGE)
+            .filter(|&p| usize::from(p) < PAGES.len())
+            .unwrap_or(GAMES)
+    }
+
+    /// The page up.
+    #[must_use]
+    pub const fn page(&self) -> u8 {
+        self.page
+    }
+
+    /// The D-pad's focus.
+    #[must_use]
+    pub const fn focus(&self) -> Option<Hit> {
+        self.fsel
+    }
+
+    /// Where `h` was drawn last, on the screen as the shell hosts the
+    /// program (the emulator's happy path taps it), if it is in the
+    /// window now.
+    #[must_use]
+    pub fn spot(&self, h: Hit) -> Option<Rect> {
+        if let Some(r) = self.dots.find(h) {
+            return Some(r);
+        }
+        let r = self.screen(self.spots.find(h)?)?;
+        let v = r.intersect(&VIEW);
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// The card's answer to a list, as the shell hands it (tests, the
+    /// previews: "n|name" lines).
+    pub fn take_list(&mut self, kind: u8, body: &[u8]) {
+        let Some(f) = self.files.get_mut(usize::from(kind)) else {
+            return;
+        };
+        f.n = 0;
+        for line in body.split(|&c| c == b'\n') {
+            let Some(bar) = line.iter().position(|&c| c == b'|') else {
+                continue;
+            };
+            if usize::from(f.n) < FILES {
+                f.names[usize::from(f.n)] = FileName::of(&line[bar + 1..]);
+                f.n += 1;
+            }
+        }
+        f.got = Got::Yes;
+    }
+
+    /// The icons as the card's `DKI48` holds them (tests, the previews).
+    pub fn take_icons(&mut self, body: &[u8], cx: &Ctx) {
+        self.icons_got = Got::Failed;
+        let Some(pics) = cx.pics else { return };
+        let each = usize::from(ICON) * usize::from(ICON) * 4;
+        for (i, slot) in self.icons.iter_mut().enumerate() {
+            if !wanted(i as u8) || slot.is_some() {
+                continue;
+            }
+            let Some(from) = body.get(i * each..(i + 1) * each) else {
+                continue;
+            };
+            let Some(p) = pics.alloc(ICON, ICON) else {
+                continue;
+            };
+            pics.write(p, |px| {
+                for (o, b) in px.iter_mut().zip(from.as_chunks::<4>().0) {
+                    *o = u32::from_le_bytes(*b);
+                }
+            });
+            *slot = Some(p);
+        }
+        self.icons_got = Got::Yes;
+    }
+
+    /// Picture `n`'s thumbnail given whole (tests, the previews).
+    pub fn take_thumb(&mut self, n: u8, pic: Pic) {
+        if let Some(t) = self.thumbs.get_mut(usize::from(n)) {
+            *t = Thumb::Made(pic);
+        }
+    }
+
+    // ---- turning ----
+
+    fn turn(&mut self, by: i8) -> Reply {
+        let next = i16::from(self.page) + i16::from(by);
+        if !(0..PAGES.len() as i16).contains(&next) {
+            // Past either end: Today, the ring closed.
+            return Reply::Close;
+        }
+        self.go(next as u8);
+        Reply::Redraw
+    }
+
+    fn go(&mut self, p: u8) {
+        if p != self.page {
+            self.page = p;
+            self.list.top();
+            self.fsel = None;
+            self.chosen = None;
+            self.spots.clear();
+        }
+    }
+
+    fn act(&mut self, h: Hit) -> Reply {
+        let open = |p: Place| Reply::Open(p);
+        match h {
+            Hit::Play | Hit::Game(_) => open(Place::Game(0)),
+            Hit::AddGame => open(Place::NotYet(Name::of(b"Add a game"))),
+            Hit::Program(n) => match PROGRAMS.get(usize::from(n)).map(|p| p.2) {
+                Some(Go::Place(p)) => open(p),
+                Some(Go::Page(p)) => {
+                    self.go(p);
+                    Reply::Redraw
+                }
+                None => Reply::Nothing,
+            },
+            Hit::Player | Hit::File(_) => open(Place::NotYet(Name::of(if self.page == VIDEOS {
+                b"Video player"
+            } else {
+                b"Music player"
+            }))),
+            Hit::Picture(n) => {
+                self.chosen = Some(n);
+                self.fsel = Some(h);
+                Reply::Redraw
+            }
+            Hit::MakeWallpaper => match self.chosen {
+                Some(n) => {
+                    self.change = Some(Change::OwnWallpaper(u16::from(n)));
+                    Reply::Redraw
+                }
+                None => Reply::Nothing,
+            },
+            Hit::Clock => open(Place::NotYet(Name::of(b"Clock & Alarms"))),
+            Hit::Event(_) => open(Place::App(0)),
+            Hit::Task(_) => open(Place::App(2)),
+            Hit::Status(n) => open(Place::NotYet(Name::of(
+                STATUS.get(usize::from(n)).copied().unwrap_or(b"That"),
+            ))),
+            Hit::Look(n) => self.ask(Change::Light(match n {
+                1 => Light::Light,
+                2 => Light::Dark,
+                _ => Light::Auto,
+            })),
+            Hit::Motion(n) => self.ask(Change::Motion(match n {
+                1 => Motion::Calm,
+                2 => Motion::None,
+                _ => Motion::Full,
+            })),
+            Hit::Glass(n) => self.ask(Change::Glass(GLASS[usize::from(n).min(2)])),
+            Hit::Desk(n) => self.ask(Change::Desktop(if n == 1 {
+                Desktop::Classic
+            } else {
+                Desktop::Modern
+            })),
+            Hit::Wallpaper => open(Place::Wallpaper),
+            Hit::Settings => open(Place::App(5)),
+            Hit::Dot(0) => Reply::Close,
+            Hit::Dot(n) => {
+                self.go(n - 1);
+                Reply::Redraw
+            }
+        }
+    }
+
+    fn ask(&mut self, c: Change) -> Reply {
+        self.change = Some(c);
+        Reply::Redraw
+    }
+
+    // ---- input ----
+
+    /// A content rect on the screen now (the list's offset applied), if
+    /// any part of it is on the screen's rows.
+    fn screen(&self, r: Rect) -> Option<Rect> {
+        let y = i32::from(VIEW.y) + i32::from(r.y) - self.list.offset();
+        let (top, bottom) = (y.max(0), y + i32::from(r.h));
+        (bottom > top && top < 640).then(|| Rect::new(r.x, top as u16, r.w, (bottom - top) as u16))
+    }
+
+    /// The screen point `(x, y)` in the page's content.
+    fn content(&self, x: u16, y: u16) -> Option<(u16, u16)> {
+        if !VIEW.contains_point(x, y) {
+            return None;
+        }
+        let cy = i32::from(y) - i32::from(VIEW.y) + self.list.offset();
+        u16::try_from(cy).ok().map(|cy| (x, cy))
+    }
+
+    fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
+        if let Some(h) = self.dots.at(x, y) {
+            return Some(h);
+        }
+        let (x, cy) = self.content(x, y)?;
+        self.spots.at(x, cy)
+    }
+
+    fn key(&mut self, k: Key) -> Reply {
+        match k {
+            Key::SoftLeft => self.turn(-1),
+            Key::SoftRight => self.turn(1),
+            Key::Enter => self.fsel.map_or(Reply::Nothing, |h| self.act(h)),
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                let mut f = Focus::default();
+                if let Some(r) = self.fsel.and_then(|h| self.spots.find(h)) {
+                    f.set(r);
+                }
+                if f.step(k, self.spots.rects()) {
+                    let r = f.rect().unwrap_or(VIEW);
+                    self.fsel = self.spots.at(r.x + r.w / 2, r.y + r.h / 2);
+                    self.list
+                        .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+                    return Reply::Redraw;
+                }
+                match k {
+                    // Past the last thing on a side: the page beside.
+                    Key::Left => self.turn(-1),
+                    Key::Right => self.turn(1),
+                    _ => Reply::Nothing,
+                }
+            }
+            Key::App => Reply::Nothing,
+        }
+    }
+
+    fn pen(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let ms = cx.ms;
+        match e {
+            Event::PenDown { x, y } => {
+                self.stroke = Some(Stroke {
+                    x,
+                    y,
+                    across: false,
+                });
+                self.down = self.hit_at(x, y);
+                let _ = self.list.event(e, VIEW, ms);
+                Reply::Redraw
+            }
+            Event::PenMove { x, y } => {
+                if let Some(s) = self.stroke.as_mut()
+                    && !s.across
+                    && x.abs_diff(s.x) > rp_app::scroll::DRAG_PX
+                    && x.abs_diff(s.x) > y.abs_diff(s.y)
+                {
+                    s.across = true;
+                    self.down = None;
+                }
+                if self.stroke.is_some_and(|s| s.across) {
+                    return Reply::Nothing;
+                }
+                match self.list.event(e, VIEW, ms) {
+                    Answer::Moved => {
+                        self.down = None;
+                        Reply::Animate
+                    }
+                    _ => Reply::Nothing,
+                }
+            }
+            Event::PenUp { x, y } => {
+                let s = self.stroke.take();
+                let a = self.list.event(e, VIEW, ms);
+                let down = self.down.take();
+                if let Some(s) = s
+                    && s.across
+                {
+                    if x.abs_diff(s.x) >= SWIPE {
+                        // A swipe left shows the page on the right.
+                        return self.turn(if x < s.x { 1 } else { -1 });
+                    }
+                    return Reply::Redraw;
+                }
+                match a {
+                    Answer::Moved => Reply::Animate,
+                    _ => match (down, self.hit_at(x, y)) {
+                        // Acts where the touch went down and came up.
+                        (Some(d), Some(u)) if d == u => self.act(d),
+                        _ => Reply::Redraw,
+                    },
+                }
+            }
+            Event::Tick => match self.list.event(e, VIEW, ms) {
+                Answer::Moved => Reply::Animate,
+                _ => Reply::Nothing,
+            },
+            _ => Reply::Nothing,
+        }
+    }
+
+    // ---- drawing ----
+
+    /// A target at content rect `r`: kept for the pen and the D-pad.
+    fn spot_at(&mut self, r: Rect, h: Hit) {
+        self.spots.add(r, h);
+    }
+
+    /// The key state of target `h`: glowing when chosen or focused,
+    /// pressed under the pen.
+    fn state(&self, h: Hit) -> KeyState {
+        if self.down == Some(h) {
+            KeyState::Down
+        } else if self.fsel == Some(h) {
+            KeyState::On
+        } else {
+            KeyState::Rest
+        }
+    }
+
+    /// Icon `i` with its top left at x, y (content), or its initial on a
+    /// plain key while the card's icons aren't in (a missing part draws
+    /// plainly, never vanishes).
+    fn icon(&self, f: &mut Frame, cx: &Ctx, i: u8, name: &[u8], x: u16, y: i32) {
+        let Ok(sy) = i16::try_from(y) else { return };
+        match self.icons.get(usize::from(i)).copied().flatten() {
+            Some(pic) => f.push(Cmd::Pic { x, y: sy, pic }),
+            None => {
+                if let Ok(uy) = u16::try_from(y) {
+                    let r = Rect::new(x + 4, uy + 4, ICON - 8, ICON - 8);
+                    kit::round_rect(f, cx, r, kit::alpha(0xFF50_5866, 0xC0));
+                    kit::centred(
+                        f,
+                        r,
+                        r.y + 28,
+                        cx.fonts.title,
+                        TEXT,
+                        &name[..1.min(name.len())],
+                    );
+                }
+            }
+        }
+    }
+
+    fn draw_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        match self.page {
+            GAMES => self.games(f, cx, top),
+            APPLICATIONS => self.applications(f, cx, top),
+            MUSIC | VIDEOS => self.media(f, cx, top),
+            PICTURES => self.pictures(f, cx, top),
+            AGENDA => self.agenda(f, cx, top),
+            _ => self.system_page(f, cx, top),
+        }
+    }
+
+    /// The page's summary under its name.
+    fn summary(&self, cx: &Ctx, out: &mut Text<48>) {
+        let mut b = [0u8; 48];
+        let mut n = 0;
+        let mut put = |s: &[u8]| {
+            for &c in s {
+                if n < b.len() {
+                    b[n] = c;
+                    n += 1;
+                }
+            }
+        };
+        let mut d = [0u8; 4];
+        match self.page {
+            GAMES => put(b"Half-Life, in Game Mode"),
+            APPLICATIONS => {
+                put(num(PROGRAMS.len(), &mut d));
+                put(b" programs");
+            }
+            MUSIC | VIDEOS | PICTURES => {
+                let k = usize::from(self.page - MUSIC);
+                let f = &self.files[k];
+                match f.got {
+                    Got::Yes => {
+                        put(num(usize::from(f.n), &mut d));
+                        put(b" on the card");
+                    }
+                    Got::Failed => put(b"The card can't be read"),
+                    _ => put(b"Reading the card"),
+                }
+            }
+            AGENDA => {
+                let dt = rp_pim::date::date_of(cx.now.day);
+                put(WEEKDAYS[usize::from(rp_pim::date::weekday(cx.now.day))]);
+                put(b", ");
+                put(MONTHS[usize::from(dt.month.clamp(1, 12)) - 1]);
+                put(b" ");
+                put(num(usize::from(dt.day), &mut d));
+            }
+            _ => put(b"Look, motion, glass, desktop"),
+        }
+        *out = Text::of(&b[..n]);
+    }
+
+    /// A section's name in content row `y` (on screen at `top + y`).
+    fn section(f: &mut Frame, cx: &Ctx, top: i32, y: u16, s: &[u8]) {
+        if let Ok(sy) = u16::try_from(top + i32::from(y)) {
+            kit::section(f, cx, sy, s, DIM);
+        }
+    }
+
+    /// A panel at content rect `r`, cut at the screen's top.
+    fn panel(&self, f: &mut Frame, cx: &Ctx, r: Rect) {
+        if let Some(s) = self.screen(r) {
+            kit::panel(f, cx, s);
+        }
+    }
+
+    /// A key with a word at content rect `r`, its target `h`.
+    fn word_key(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, word: &[u8], h: Hit) {
+        self.spot_at(r, h);
+        if let Some(s) = self.screen(r) {
+            kit::key(f, cx, s, self.state(h));
+            if s.h == r.h {
+                kit::centred(f, s, s.y + s.h / 2 + 6, cx.fonts.label, TEXT, word);
+            }
+        }
+    }
+
+    /// Text at content (x, y), if its line is on the screen.
+    fn text(
+        f: &mut Frame,
+        top: i32,
+        x: u16,
+        y: u16,
+        font: &'static rp_app::Font,
+        c: Argb,
+        s: &[u8],
+    ) {
+        if let Ok(sy) = u16::try_from(top + i32::from(y))
+            && sy > 20
+        {
+            kit::text(f, x, sy, font, c, s);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fitted(
+        f: &mut Frame,
+        top: i32,
+        x: u16,
+        y: u16,
+        font: &'static rp_app::Font,
+        c: Argb,
+        s: &[u8],
+        max: u16,
+    ) {
+        if let Ok(sy) = u16::try_from(top + i32::from(y))
+            && sy > 20
+        {
+            kit::fitted(f, x, sy, font, c, s, max);
+        }
+    }
+
+    /// A row of chips at content row `y`: `labels`, `chosen` glowing,
+    /// target `h(i)` each.
+    fn chips(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        y: u16,
+        labels: &[&[u8]],
+        chosen: usize,
+        h: fn(u8) -> Hit,
+    ) {
+        let r = Rect::new(MARGIN, y, WIDE, 44);
+        for (i, l) in labels.iter().enumerate() {
+            let c = kit::chip(r, labels.len(), i);
+            let hit = h(i as u8);
+            self.spot_at(c, hit);
+            if let Some(s) = self.screen(c) {
+                let st = if self.down == Some(hit) {
+                    KeyState::Down
+                } else if i == chosen {
+                    KeyState::On
+                } else {
+                    KeyState::Rest
+                };
+                kit::key(f, cx, s, st);
+                if s.h == c.h {
+                    kit::centred(f, s, s.y + s.h / 2 + 6, cx.fonts.label, TEXT, l);
+                }
+            }
+        }
+    }
+
+    /// G: the game to continue, then every game.
+    fn games(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        Self::section(f, cx, top, 0, b"CONTINUE");
+        let card = Rect::new(MARGIN, 24, WIDE, 168);
+        self.panel(f, cx, card);
+        self.icon(f, cx, I_HALF_LIFE, b"Half-Life", card.x + 20, top + 24 + 28);
+        Self::text(
+            f,
+            top,
+            card.x + 88,
+            24 + 44,
+            cx.fonts.title,
+            TEXT,
+            b"Half-Life",
+        );
+        Self::text(
+            f,
+            top,
+            card.x + 88,
+            24 + 72,
+            cx.fonts.ui,
+            DIM,
+            b"From Ports on the card, in Game Mode",
+        );
+        self.word_key(
+            f,
+            cx,
+            Rect::new(card.x + 88, 24 + 100, 168, 48),
+            b"Play",
+            Hit::Play,
+        );
+        Self::section(f, cx, top, 204, b"GAMES");
+        let grid = Rect::new(MARGIN, 228, WIDE, 184);
+        self.panel(f, cx, grid);
+        for (k, (name, h)) in [
+            (&b"Half-Life"[..], Hit::Game(0)),
+            (b"Add a game", Hit::AddGame),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = Rect::new(grid.x + 12 + k as u16 * 148, grid.y + 12, 136, 136);
+            self.spot_at(t, h);
+            if let Some(s) = self.screen(t) {
+                kit::key(f, cx, s, self.state(h));
+            }
+            let i = if k == 0 { I_HALF_LIFE } else { I_FILES };
+            self.icon(f, cx, i, name, t.x + 44, top + i32::from(t.y) + 24);
+            Self::text(
+                f,
+                top,
+                t.x + (t.w - cx.fonts.ui.width(name)) / 2,
+                t.y + 110,
+                cx.fonts.ui,
+                TEXT,
+                name,
+            );
+        }
+        Self::text(
+            f,
+            top,
+            grid.x + 16,
+            grid.y + 174,
+            cx.fonts.label,
+            DIM,
+            b"A GAME'S PORT ON THE CARD SHOWS UP HERE",
+        );
+        grid.bottom() + 8
+    }
+
+    /// A: the favourites, then every program, four across.
+    fn applications(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let cw = WIDE / 4;
+        let tile = |k: usize, y0: u16| {
+            let (col, row) = ((k % 4) as u16, (k / 4) as u16);
+            Rect::new(MARGIN + col * cw + 4, y0 + row * 100 + 8, cw - 8, 92)
+        };
+        let draw = |this: &mut Self, f: &mut Frame, k: usize, r: Rect| {
+            let (icon, name, _) = PROGRAMS[k];
+            let h = Hit::Program(k as u8);
+            this.spot_at(r, h);
+            if let Some(s) = this.screen(r)
+                && (this.fsel == Some(h) || this.down == Some(h))
+            {
+                kit::key(f, cx, s, this.state(h));
+            }
+            this.icon(
+                f,
+                cx,
+                icon,
+                name,
+                r.x + (r.w - ICON) / 2,
+                top + i32::from(r.y) + 6,
+            );
+            let w = cx.fonts.label.width(name).min(r.w);
+            Self::text(
+                f,
+                top,
+                r.x + (r.w - w) / 2,
+                r.y + 80,
+                cx.fonts.label,
+                TEXT,
+                name,
+            );
+        };
+        Self::section(f, cx, top, 0, b"FAVORITES");
+        self.panel(f, cx, Rect::new(MARGIN, 24, WIDE, 108));
+        for k in 0..FAVOURITES {
+            draw(self, f, k, tile(k, 24));
+        }
+        Self::section(f, cx, top, 144, b"ALL PROGRAMS");
+        let rest = PROGRAMS.len() - FAVOURITES;
+        let rows = rest.div_ceil(4) as u16;
+        self.panel(f, cx, Rect::new(MARGIN, 168, WIDE, rows * 100 + 16));
+        for k in 0..rest {
+            draw(self, f, FAVOURITES + k, tile(k, 168));
+        }
+        168 + rows * 100 + 24
+    }
+
+    /// M, V: the player (none yet, said so), then the card's files.
+    fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let video = self.page == VIDEOS;
+        let card = Rect::new(MARGIN, 0, WIDE, 128);
+        self.panel(f, cx, card);
+        self.icon(
+            f,
+            cx,
+            if video { I_PICTURES } else { I_MEDIA },
+            b"Media",
+            card.x + 20,
+            top + 20,
+        );
+        Self::text(
+            f,
+            top,
+            card.x + 88,
+            40,
+            cx.fonts.title,
+            TEXT,
+            b"Nothing playing",
+        );
+        Self::text(
+            f,
+            top,
+            card.x + 88,
+            66,
+            cx.fonts.ui,
+            DIM,
+            if video {
+                b"The video player is coming"
+            } else {
+                b"The music player is coming"
+            },
+        );
+        let kw = (card.w - 88 - 16 - 16) / 3;
+        for (k, w) in [&b"Back"[..], b"Play", b"Next"].into_iter().enumerate() {
+            self.word_key(
+                f,
+                cx,
+                Rect::new(card.x + 88 + k as u16 * (kw + 8), 78, kw, 40),
+                w,
+                Hit::Player,
+            );
+        }
+        // Three keys, one target: only the first is the D-pad's.
+        self.spots.keep(self.spots.len() - 2);
+        let k = usize::from(self.page - MUSIC);
+        let files = self.files[k];
+        let mut d = [0u8; 4];
+        let mut head = [0u8; 24];
+        let n = join(
+            &mut head,
+            &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
+        );
+        Self::section(f, cx, top, 140, &head[..n]);
+        let y0 = 164;
+        match files.got {
+            Got::Yes if files.n > 0 => {
+                let rows = u16::from(files.n);
+                let g = Rect::new(MARGIN, y0, WIDE, rows * kit::ROW + 8);
+                self.panel(f, cx, g);
+                for i in 0..files.n {
+                    let r = Rect::new(g.x, g.y + 4 + u16::from(i) * kit::ROW, g.w, kit::ROW);
+                    let h = Hit::File(i);
+                    self.spot_at(r, h);
+                    if self.fsel == Some(h)
+                        && let Some(s) = self.screen(r)
+                    {
+                        kit::key(f, cx, s, KeyState::On);
+                    }
+                    if i > 0
+                        && let Some(s) = self.screen(Rect::new(g.x + 16, r.y, g.w - 32, 1))
+                    {
+                        f.push(Cmd::Fill {
+                            r: s,
+                            color: kit::alpha(TEXT, 0x28),
+                        });
+                    }
+                    Self::fitted(
+                        f,
+                        top,
+                        g.x + 16,
+                        r.y + 33,
+                        cx.fonts.ui,
+                        TEXT,
+                        files.name(usize::from(i)),
+                        g.w - 32,
+                    );
+                }
+                g.bottom() + 8
+            }
+            got => {
+                let r = Rect::new(MARGIN, y0, WIDE, 76);
+                self.panel(f, cx, r);
+                let (a, b): (&[u8], &[u8]) = match got {
+                    Got::Yes if video => (
+                        b"No videos on the card",
+                        b"Put them in its root or RetroPane folder",
+                    ),
+                    Got::Yes => (
+                        b"No music on the card",
+                        b"Put songs in its root or RetroPane folder",
+                    ),
+                    Got::Failed => (b"The card can't be read", b"Is a card in?"),
+                    _ => (b"Reading the card...", b""),
+                };
+                Self::text(f, top, r.x + 16, r.y + 32, cx.fonts.ui, TEXT, a);
+                Self::text(f, top, r.x + 16, r.y + 58, cx.fonts.label, DIM, b);
+                r.bottom() + 8
+            }
+        }
+    }
+
+    /// P: the card's pictures four across; one chosen becomes the
+    /// wallpaper.
+    fn pictures(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let files = self.files[2];
+        let can = self.chosen.is_some();
+        let key = Rect::new(MARGIN, 0, WIDE, 44);
+        self.spot_at(key, Hit::MakeWallpaper);
+        if let Some(s) = self.screen(key) {
+            kit::key(
+                f,
+                cx,
+                s,
+                if can {
+                    self.state(Hit::MakeWallpaper)
+                } else {
+                    KeyState::Rest
+                },
+            );
+            if s.h == key.h {
+                kit::centred(
+                    f,
+                    s,
+                    s.y + 28,
+                    cx.fonts.label,
+                    if can { TEXT } else { DIM },
+                    if can {
+                        b"MAKE IT THE WALLPAPER"
+                    } else {
+                        b"CHOOSE A PICTURE FOR THE WALLPAPER"
+                    },
+                );
+            }
+        }
+        let mut d = [0u8; 4];
+        let mut head = [0u8; 24];
+        let n = join(
+            &mut head,
+            &[b"ON THE CARD  ", num(usize::from(files.n), &mut d)],
+        );
+        Self::section(f, cx, top, 56, &head[..n]);
+        let y0 = 80;
+        if files.got != Got::Yes || files.n == 0 {
+            let r = Rect::new(MARGIN, y0, WIDE, 76);
+            self.panel(f, cx, r);
+            let (a, b): (&[u8], &[u8]) = match files.got {
+                Got::Yes => (
+                    b"No pictures on the card",
+                    b"JPEG files in its root or RetroPane folder",
+                ),
+                Got::Failed => (b"The card can't be read", b"Is a card in?"),
+                _ => (b"Reading the card...", b""),
+            };
+            Self::text(f, top, r.x + 16, r.y + 32, cx.fonts.ui, TEXT, a);
+            Self::text(f, top, r.x + 16, r.y + 58, cx.fonts.label, DIM, b);
+            return r.bottom() + 8;
+        }
+        for i in 0..files.n {
+            let (col, row) = (u16::from(i) % 4, u16::from(i) / 4);
+            let r = Rect::new(MARGIN + col * (CELL + 8), y0 + row * (CELL + 8), CELL, CELL);
+            let h = Hit::Picture(i);
+            self.spot_at(r, h);
+            let Some(s) = self.screen(r) else { continue };
+            let st = if self.chosen == Some(i) || self.fsel == Some(h) {
+                KeyState::On
+            } else {
+                self.state(h)
+            };
+            kit::key(f, cx, s, st);
+            let (px, py) = (
+                r.x + (CELL - THUMB) / 2,
+                top + i32::from(r.y + (CELL - THUMB) / 2),
+            );
+            match self.thumbs.get(usize::from(i)) {
+                Some(Thumb::Made(pic)) => {
+                    if let Ok(py) = i16::try_from(py) {
+                        f.push(Cmd::Pic16 {
+                            x: px,
+                            y: py,
+                            pic: *pic,
+                        });
+                    }
+                }
+                _ => {
+                    // Not cut yet (or past the first 16): its name.
+                    Self::fitted(
+                        f,
+                        top,
+                        r.x + 8,
+                        r.y + CELL / 2 + 6,
+                        cx.fonts.label,
+                        DIM,
+                        files.name(usize::from(i)),
+                        CELL - 16,
+                    );
+                }
+            }
+        }
+        y0 + u16::from(files.n).div_ceil(4) * (CELL + 8) + 8
+    }
+
+    /// Y: the clock, today's events, the tasks due, from the one store.
+    fn agenda(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        let clock_r = Rect::new(MARGIN, 0, WIDE, 104);
+        self.spot_at(clock_r, Hit::Clock);
+        if let Some(s) = self.screen(clock_r) {
+            kit::key(f, cx, s, self.state(Hit::Clock));
+        }
+        let t = clock::time(cx.now.minute, cx.clock12);
+        let (digits, ampm) = split_time(t.get());
+        let (x0, base) = (clock_r.x + 20, 62u16);
+        let mut x = x0;
+        for part in digits.split(|&c| c == b':') {
+            if x > x0 {
+                // The number font has digits only: the colon two dots.
+                for dy in [26u16, 10] {
+                    if let Some(s) = self.screen(Rect::new(x + 2, base - dy, 5, 5)) {
+                        f.push(Cmd::Fill { r: s, color: TEXT });
+                    }
+                }
+                x += 12;
+            }
+            Self::text(f, top, x, base, cx.fonts.num, TEXT, part);
+            x += cx.fonts.num.width(part) + 2;
+        }
+        Self::text(f, top, x + 8, base, cx.fonts.title, TEXT, ampm);
+        // Today's occurrences and the tasks due, sorted by time.
+        let mut ev: [(u16, Text<40>); 8] = [(0, Text::EMPTY); 8];
+        let mut tasks: [(bool, Text<40>); 6] = [(false, Text::EMPTY); 6];
+        let (mut ne, mut nt, mut more_e, mut more_t) = (0usize, 0usize, 0usize, 0usize);
+        let ready = cx.pim.and_then(|c| c.try_borrow().ok()).is_some_and(|g| {
+            let Some(s) = g.as_ref().filter(|s| s.loaded()) else {
+                return false;
+            };
+            rp_pim::agenda::each(s, cx.now.day, cx.now.minute, cx.utc_offset, |o| {
+                if o.off != 0 {
+                    return;
+                }
+                let key = o.at.map_or(0, |a| a + 1);
+                if ne < ev.len() {
+                    ev[ne] = (key, Text::of(o.title));
+                    ne += 1;
+                } else {
+                    more_e += 1;
+                }
+            });
+            rp_pim::agenda::due(s, cx.now.day, |_, title, late| {
+                if nt < tasks.len() {
+                    tasks[nt] = (late, Text::of(title));
+                    nt += 1;
+                } else {
+                    more_t += 1;
+                }
+            });
+            true
+        });
+        ev[..ne].sort_unstable_by_key(|e| e.0);
+        // The next one still to come, under the clock.
+        let next = ev[..ne].iter().find(|e| e.0 > cx.now.minute).copied();
+        let mut line = [0u8; 64];
+        let n = match (ready, next) {
+            (false, _) => join(&mut line, &[b"Calendar loading"]),
+            (true, Some(e)) => {
+                let at = clock::time(e.0.saturating_sub(1), cx.clock12);
+                join(&mut line, &[b"Next: ", e.1.get(), b" at ", at.get()])
+            }
+            (true, None) => join(&mut line, &[b"Nothing more today"]),
+        };
+        Self::fitted(
+            f,
+            top,
+            clock_r.x + 20,
+            90,
+            cx.fonts.ui,
+            DIM,
+            &line[..n],
+            WIDE - 40,
+        );
+        let mut d = [0u8; 4];
+        let mut head = [0u8; 24];
+        let k = join(&mut head, &[b"TODAY  ", num(ne + more_e, &mut d)]);
+        Self::section(f, cx, top, 116, &head[..k]);
+        let mut y = 140u16;
+        y = self.rows(f, cx, top, y, ne, b"Nothing on today", |i| {
+            let (key, title) = ev[i];
+            let when = if key == 0 {
+                Text::of(b"All day")
+            } else {
+                let t = clock::time(key - 1, cx.clock12);
+                Text::<40>::of(t.get())
+            };
+            (Hit::Event(i as u8), when, title, false)
+        });
+        let k = join(&mut head, &[b"TASKS DUE  ", num(nt + more_t, &mut d)]);
+        Self::section(f, cx, top, y + 4, &head[..k]);
+        y += 28;
+        self.rows(f, cx, top, y, nt, b"Nothing due", |i| {
+            let (late, title) = tasks[i];
+            (
+                Hit::Task(i as u8),
+                Text::of(if late { b"Late" } else { b"Today" }),
+                title,
+                late,
+            )
+        })
+    }
+
+    /// A grouped card of `n` rows from content row `y` (or one row saying
+    /// `none`): each row's target, its lead word, its title, whether it is
+    /// late. Returns the row under it.
+    #[allow(clippy::too_many_arguments)]
+    fn rows(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        top: i32,
+        y: u16,
+        n: usize,
+        none: &[u8],
+        row: impl Fn(usize) -> (Hit, Text<40>, Text<40>, bool),
+    ) -> u16 {
+        let shown = n.max(1) as u16;
+        let g = Rect::new(MARGIN, y, WIDE, shown * kit::ROW + 8);
+        self.panel(f, cx, g);
+        if n == 0 {
+            Self::text(f, top, g.x + 16, g.y + 34, cx.fonts.ui, DIM, none);
+            return g.bottom() + 8;
+        }
+        for i in 0..n {
+            let (h, lead, title, late) = row(i);
+            let r = Rect::new(g.x, g.y + 4 + i as u16 * kit::ROW, g.w, kit::ROW);
+            self.spot_at(r, h);
+            if let Some(s) = self.screen(r)
+                && (self.fsel == Some(h) || self.down == Some(h))
+            {
+                kit::key(f, cx, s, self.state(h));
+            }
+            if let Some(s) = self.screen(Rect::new(g.x + 10, r.y + 12, 4, kit::ROW - 24)) {
+                kit::colour_bar(
+                    f,
+                    s,
+                    if late {
+                        kit::LATE
+                    } else {
+                        TINTS[usize::from(AGENDA)]
+                    },
+                );
+            }
+            Self::text(
+                f,
+                top,
+                g.x + 24,
+                r.y + 33,
+                cx.fonts.ui,
+                if late { kit::LATE } else { DIM },
+                lead.get(),
+            );
+            Self::fitted(
+                f,
+                top,
+                g.x + 120,
+                r.y + 33,
+                cx.fonts.ui,
+                TEXT,
+                title.get(),
+                g.w - 136,
+            );
+        }
+        g.bottom() + 8
+    }
+
+    /// S: what a PDA changes daily, each the system's own change.
+    fn system_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
+        Self::section(f, cx, top, 0, b"STATUS");
+        let w = (WIDE - 3 * 8) / 4;
+        for (k, name) in STATUS.iter().enumerate() {
+            let r = Rect::new(MARGIN + k as u16 * (w + 8), 24, w, 72);
+            let h = Hit::Status(k as u8);
+            self.spot_at(r, h);
+            if let Some(s) = self.screen(r) {
+                kit::key(f, cx, s, self.state(h));
+            }
+            let nw = cx.fonts.label.width(name).min(w);
+            Self::text(
+                f,
+                top,
+                r.x + (w - nw) / 2,
+                r.y + 30,
+                cx.fonts.label,
+                TEXT,
+                name,
+            );
+            let dw = cx.fonts.label.width(b"NOT YET").min(w);
+            Self::text(
+                f,
+                top,
+                r.x + (w - dw) / 2,
+                r.y + 54,
+                cx.fonts.label,
+                DIM,
+                b"NOT YET",
+            );
+        }
+        let s = self.sys;
+        let mut y = 108;
+        Self::section(f, cx, top, y, b"LOOK");
+        self.chips(
+            f,
+            cx,
+            y + 24,
+            &[b"Auto", b"Light", b"Dark"],
+            match s.light {
+                Light::Auto => 0,
+                Light::Light => 1,
+                Light::Dark => 2,
+            },
+            Hit::Look,
+        );
+        y += 80;
+        Self::section(f, cx, top, y, b"MOTION");
+        self.chips(
+            f,
+            cx,
+            y + 24,
+            &[b"Full", b"Calm", b"None"],
+            match s.motion {
+                Motion::Full => 0,
+                Motion::Calm => 1,
+                Motion::None => 2,
+            },
+            Hit::Motion,
+        );
+        y += 80;
+        Self::section(f, cx, top, y, b"GLASS");
+        let nearest = GLASS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, g)| g.abs_diff(s.glass))
+            .map_or(1, |(i, _)| i);
+        self.chips(
+            f,
+            cx,
+            y + 24,
+            &[b"Clear", b"Medium", b"Dark"],
+            nearest,
+            Hit::Glass,
+        );
+        y += 80;
+        Self::section(f, cx, top, y, b"DESKTOP");
+        self.chips(
+            f,
+            cx,
+            y + 24,
+            &[b"Modern", b"Classic"],
+            usize::from(s.desktop == Desktop::Classic),
+            Hit::Desk,
+        );
+        y += 80;
+        let half = (WIDE - 8) / 2;
+        self.word_key(
+            f,
+            cx,
+            Rect::new(MARGIN, y, half, 48),
+            b"Wallpaper...",
+            Hit::Wallpaper,
+        );
+        self.word_key(
+            f,
+            cx,
+            Rect::new(MARGIN + half + 8, y, half, 48),
+            b"All settings",
+            Hit::Settings,
+        );
+        y + 56
+    }
+
+    /// The page dots: Today first, this page lit.
+    fn draw_dots(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.dots.clear();
+        let n = PAGES.len() as u16 + 1;
+        let each = 40;
+        let x0 = (W - n * each) / 2;
+        for k in 0..n {
+            let r = Rect::new(x0 + k * each, DOTS.y, each, DOTS.h);
+            self.dots.add(r, Hit::Dot(k as u8));
+            let on = k == u16::from(self.page) + 1;
+            let side = if on { 12 } else { 8 };
+            let d = Rect::new(r.x + (each - side) / 2, r.y + (r.h - side) / 2, side, side);
+            f.push(Cmd::Fill {
+                r: d,
+                color: if on {
+                    TINTS[usize::from(self.page)]
+                } else {
+                    kit::alpha(TEXT, if cx.look.light { 0x90 } else { 0x60 })
+                },
+            });
+        }
+    }
+
+    // ---- the card ----
+
+    fn next_ask(&self) -> Option<Ask> {
+        if self.icons_got == Got::No {
+            return Some(Ask::Icons);
+        }
+        if (MUSIC..=PICTURES).contains(&self.page) {
+            let k = self.page - MUSIC;
+            if self.files[usize::from(k)].got == Got::No {
+                return Some(Ask::List(k));
+            }
+        }
+        if self.page == PICTURES && self.files[2].got == Got::Yes {
+            let n = usize::from(self.files[2].n).min(THUMBS);
+            if let Some(k) = self.thumbs[..n].iter().position(|t| *t == Thumb::No) {
+                return Some(Ask::Thumb(k as u8));
+            }
+        }
+        None
+    }
+
+    fn thumb_piece(&mut self, n: u8, ok: bool, body: &[u8], cx: &Ctx) {
+        let Some(pics) = cx.pics else {
+            self.thumbs[usize::from(n)] = Thumb::Failed;
+            return;
+        };
+        let fail = |this: &mut Self| {
+            if let Some(a) = this.acc.take() {
+                pics.free(a);
+            }
+            this.thumbs[usize::from(n)] = Thumb::Failed;
+            this.reading = 0;
+            this.started = false;
+        };
+        let (true, Some(size)) = (ok, body.get(..4)) else {
+            return fail(self);
+        };
+        if !self.started {
+            self.started = true;
+            // A new picture: the reader's sums in a slot of their own.
+            self.dec = rp_pim::jpeg::Decoder::new();
+            if self.acc.is_none() {
+                self.acc = pics.alloc(THUMB, THUMB);
+            }
+            let Some(a) = self.acc else { return fail(self) };
+            pics.write(a, |px| px.fill(0));
+        }
+        let Some(acc) = self.acc else {
+            return fail(self);
+        };
+        let size = u64::from(u32::from_le_bytes([size[0], size[1], size[2], size[3]]));
+        let data = &body[4..];
+        let last = self.reading + data.len() as u64 >= size;
+        let mut got = Ok(rp_pim::jpeg::Progress::Done);
+        let dec = &mut self.dec;
+        pics.write(acc, |px| got = dec.feed(data, last, px));
+        match got {
+            Ok(rp_pim::jpeg::Progress::More(k)) if k > 0 || !data.is_empty() => {
+                self.reading += k as u64;
+            }
+            Ok(rp_pim::jpeg::Progress::Done) => {
+                self.reading = 0;
+                self.started = false;
+                // Kept at 16 bits, two pixels a word (`Cmd::Pic16`), the
+                // 2 x 2 ordered dither hiding the steps.
+                let Some(out) = pics.alloc(THUMB / 2, THUMB) else {
+                    return fail(self);
+                };
+                let dec = &self.dec;
+                pics.write(acc, |sums| {
+                    pics.write(out, |words| {
+                        let side = usize::from(THUMB);
+                        for (i, w) in words.iter_mut().enumerate().take(side * side / 2) {
+                            let (x, y) = (i * 2 % side, i * 2 / side);
+                            let px = |x: usize| {
+                                let (r, g, b) = dec.rgb(sums, x, y);
+                                u32::from(to565(r, g, b, x, y))
+                            };
+                            *w = px(x) | px(x + 1) << 16;
+                        }
+                    });
+                });
+                self.thumbs[usize::from(n)] = Thumb::Made(out);
+            }
+            _ => fail(self),
+        }
+    }
+}
+
+/// A pixel at 16 bits, the 2 x 2 ordered dither at (x, y) (Contacts'
+/// chooser's).
+fn to565(r: u8, g: u8, b: u8, x: usize, y: usize) -> u16 {
+    let d = [[0u16, 2], [3, 1]][y & 1][x & 1];
+    let c5 = |v: u8| ((u16::from(v) + d * 2).min(255) >> 3) & 31;
+    let c6 = |v: u8| ((u16::from(v) + d).min(255) >> 2) & 63;
+    c5(r) << 11 | c6(g) << 5 | c5(b)
+}
+
+/// Whether icon `i` is drawn by any page (only those are cut).
+fn wanted(i: u8) -> bool {
+    PROGRAMS.iter().any(|p| p.0 == i)
+        || i == I_GAMES
+        || i == I_HALF_LIFE
+        || i == I_FILES
+        || i == I_MEDIA
+}
+
+const WEEKDAYS: [&[u8]; 7] = [
+    b"Monday",
+    b"Tuesday",
+    b"Wednesday",
+    b"Thursday",
+    b"Friday",
+    b"Saturday",
+    b"Sunday",
+];
+const MONTHS: [&[u8]; 12] = [
+    b"January",
+    b"February",
+    b"March",
+    b"April",
+    b"May",
+    b"June",
+    b"July",
+    b"August",
+    b"September",
+    b"October",
+    b"November",
+    b"December",
+];
+
+/// `n` in decimal, in `out`.
+fn num(n: usize, out: &mut [u8; 4]) -> &[u8] {
+    let n = n.min(9999);
+    let mut k = 4;
+    let mut v = n;
+    loop {
+        k -= 1;
+        out[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 || k == 0 {
+            break;
+        }
+    }
+    &out[k..]
+}
+
+/// `parts` one after another in `out`: the bytes written.
+fn join(out: &mut [u8], parts: &[&[u8]]) -> usize {
+    let mut n = 0;
+    for p in parts {
+        for &c in *p {
+            if n < out.len() {
+                out[n] = c;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// "9:41 AM" as its digits and its "AM" ("15:05": all digits).
+fn split_time(t: &[u8]) -> (&[u8], &[u8]) {
+    match t.iter().position(|&c| c == b' ') {
+        Some(k) => (&t[..k], &t[k + 1..]),
+        None => (t, &[]),
+    }
+}
+
+impl Program for Pages {
+    fn title(&self) -> &'static str {
+        PAGES[usize::from(self.page)]
+    }
+
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        let p = usize::from(self.page);
+        (
+            if p == 0 { "Today" } else { PAGES[p - 1] },
+            PAGES.get(p + 1).copied().unwrap_or("Today"),
+        )
+    }
+
+    fn accent(&self) -> Option<Argb> {
+        Some(TINTS[usize::from(self.page)])
+    }
+
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        let mut sum = Text::<48>::EMPTY;
+        self.summary(cx, &mut sum);
+        kit::large_title(
+            f,
+            cx,
+            kit::BAND_TOP,
+            PAGES[usize::from(self.page)].as_bytes(),
+            sum.get(),
+            TINTS[usize::from(self.page)],
+        );
+        self.spots.clear();
+        let outer = self.list.window(f, VIEW);
+        let top = i32::from(VIEW.y) - self.list.offset();
+        self.tall = self.draw_page(f, cx, top);
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit(self.tall, VIEW.h);
+        // The D-pad's ring, where its target is on the screen.
+        if let Some(r) = self.fsel.and_then(|h| self.spot(h)) {
+            let mut fc = Focus::default();
+            fc.set(r);
+            fc.ring(f, core::iter::once(r));
+        }
+        self.draw_dots(f, cx);
+    }
+
+    fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        match e {
+            Event::Key(k) => self.key(k),
+            Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
+                self.pen(e, cx)
+            }
+            _ => Reply::Nothing,
+        }
+    }
+
+    fn change(&mut self) -> Option<Change> {
+        self.change.take()
+    }
+
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        // A page turned since the last event: which (the happy path and
+        // the kit read it).
+        if core::mem::replace(&mut self.said, self.page) == self.page {
+            return 0;
+        }
+        join(out, &[b"on ", PAGES[usize::from(self.page)].as_bytes()])
+    }
+
+    fn system(&mut self, s: &System) -> Reply {
+        self.sys = *s;
+        Reply::Redraw
+    }
+
+    fn card_ask(&mut self) -> Option<NetAsk> {
+        if self.asking.is_some() {
+            return None;
+        }
+        let a = self.next_ask()?;
+        self.asking = Some(a);
+        match a {
+            Ask::Icons => self.icons_got = Got::Asking,
+            Ask::List(k) => self.files[usize::from(k)].got = Got::Asking,
+            Ask::Thumb(_) => {}
+        }
+        Some(match a {
+            Ask::Icons => NetAsk {
+                what: b"CARDPACK",
+                arg: Text::of(&ICON_FILE),
+            },
+            Ask::List(k) => NetAsk {
+                what: b"CARDFILES",
+                arg: Text::of(KINDS[usize::from(k)]),
+            },
+            Ask::Thumb(n) => {
+                let mut a = [0u8; 4];
+                let mut o = [0u8; 20];
+                let mut line = [0u8; 32];
+                let k = join(
+                    &mut line,
+                    &[
+                        num(usize::from(n), &mut a),
+                        b" pic ",
+                        digits(self.reading, &mut o),
+                    ],
+                );
+                NetAsk {
+                    what: b"CARDFILE",
+                    arg: Text::of(&line[..k]),
+                }
+            }
+        })
+    }
+
+    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        let Some(a) = self.asking.take() else {
+            return Reply::Nothing;
+        };
+        match a {
+            Ask::Icons if ok => self.take_icons(body, cx),
+            Ask::Icons => self.icons_got = Got::Failed,
+            Ask::List(k) if ok => self.take_list(k, body),
+            Ask::List(k) => self.files[usize::from(k)].got = Got::Failed,
+            Ask::Thumb(n) => self.thumb_piece(n, ok, body, cx),
+        }
+        Reply::Redraw
+    }
+}
+
+/// `v` in decimal, in `out`.
+fn digits(v: u64, out: &mut [u8; 20]) -> &[u8] {
+    let mut k = 20;
+    let mut v = v;
+    loop {
+        k -= 1;
+        out[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 || k == 0 {
+            break;
+        }
+    }
+    &out[k..]
+}
+
+#[cfg(test)]
+mod tests;
