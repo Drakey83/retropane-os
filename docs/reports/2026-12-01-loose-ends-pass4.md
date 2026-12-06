@@ -335,3 +335,15 @@ in "boot in x51v emulator" (the emu-today reference and frame-budget
 causes both fixed in this push); its run 47650914986 on 8f79977c was in
 progress when this was written. Nothing in this push has run on the
 X51v.
+
+**Merge record, 2026-12-06 (sixth push)**: `fix/core-apps-2026-11-13`
+and `backup/main-2026-12-06` pushed from 8f79977c to d055807e, a
+fast-forward, never forced; `main` untouched. In it: the fifth push's
+merge record (c8045831), the screen recorder researched and designed
+(d0fae78e, 8a9f2389, ed2e8a18: R554, docs/design/screen-capture.md, the
+PC's half in LegacySync), and its controls drawn for the owner's pick
+(d055807e: the workflow, the mock-ups in both looks, R555 parked).
+`cargo xtask ci` (this PC, Windows) passed clean on exactly d055807e;
+checked with `git ls-remote origin` after the push. GitHub's runs
+47650914986 (8f79977c) and 47663166431 (d055807e) were in progress when
+this was written. Nothing in this push has run on the X51v.
