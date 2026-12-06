@@ -313,3 +313,25 @@ rp-gpubench's size (fixed by 43533605); emu-game and emu-happy passed on
 the R504 and R511 builds. GitHub's run 47573088232 on 35cbfa52 failed in
 boot_kernel (the cause fixed by ef791eaf); the run on da46b02b had not
 started when this was written.
+
+**Merge record, 2026-12-06 (fifth push)**: `fix/core-apps-2026-11-13`
+pushed from da46b02b to 8f79977c, a fast-forward, never forced, and the
+same commit as a new backup branch `backup/main-2026-12-06`; `main`
+untouched. In it: run os-0008's answers (32d129e1), the faces kept on the
+card, the card answers in RAM and the cut panel (0db8458f, R504, R540,
+R541), the light look's level and Classic's sky at 160 px and the game's
+screen logging (9a3f618d, R235, R542, R544, R545), emu-today's references
+(d9efd552), the light look's streaks at a quarter (8150c965, the owner's
+pick for R542), and the rule 0 deep dive's branch merged again (c9e98fd5,
+the owner's "Yes, merge it": the background painted ahead in bands R547,
+programs read into their slots R548, its emulator-check fixes; this
+branch's Windows Mobile data design kept over its packed field, Claude's
+call), then three fixes `cargo xtask ci` asked for: clippy with warnings
+denied (8c86f4ca), the reminders' numbers without a gap (3ee991a9), the
+stack rule (8f79977c, rp-today 76% -> 74%). `cargo xtask ci` (this PC,
+Windows) passed clean on exactly 8f79977c; checked with `git ls-remote
+origin` after the push. GitHub's run 47583195185 on da46b02b failed only
+in "boot in x51v emulator" (the emu-today reference and frame-budget
+causes both fixed in this push); its run 47650914986 on 8f79977c was in
+progress when this was written. Nothing in this push has run on the
+X51v.
