@@ -503,7 +503,9 @@ impl<'a> EventFields<'a> {
             (tag::REPEAT, self.rule.as_ref().map_or(&[][..], |r| &r[..])),
             (tag::ZONE, e.zone.get()),
             (tag::REMIND, self.alarm.as_ref().map_or(&[][..], |r| &r[..])),
-            (0, &[]),
+            // Pocket Calendar's fields no screen shows yet (wm-compat.md
+            // W1): kept as they came.
+            (tag::WM, e.wm.bytes()),
         ]
     }
 }

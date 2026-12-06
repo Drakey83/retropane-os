@@ -84,8 +84,8 @@ pub mod id {
     pub const ATTENDEES: u8 = 43;
     /// More attendees, as [`ATTENDEES`].
     pub const ATTENDEES_MORE: u8 = 44;
-    /// The days a repeating appointment leaves out, as iCalendar's EXDATE
-    /// values, a comma between two.
+    /// The days a repeating appointment leaves out: each EXDATE line
+    /// after its name (parameters and values), a line break between two.
     pub const EXDATES: u8 = 45;
     /// The reminder's sound file.
     pub const SOUND: u8 = 46;

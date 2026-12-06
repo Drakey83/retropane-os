@@ -578,3 +578,94 @@ fn a_merge_keeps_both_cards_windows_mobile_fields_and_counts_what_has_no_room() 
     assert_eq!(c.skipped, 2);
     assert_eq!(c.wm.get(id::ADR3), b"H;;3");
 }
+
+/// A contact with a number of every kind Pocket Contacts had (twelve).
+const WM_PHONES: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Hopper;Grace;;;\r\nFN:Grace Hopper\r\nTEL;TYPE=WORK,VOICE:+1 206 555 0101\r\nTEL;TYPE=WORK,VOICE:+1 206 555 0102\r\nTEL;TYPE=WORK,FAX:+1 206 555 0103\r\nTEL;TYPE=MAIN:+1 206 555 0104\r\nTEL;TYPE=HOME,VOICE:+1 206 555 0105\r\nTEL;TYPE=HOME,VOICE:+1 206 555 0106\r\nTEL;TYPE=HOME,FAX:+1 206 555 0107\r\nTEL;TYPE=CELL:+1 206 555 0108\r\nTEL;TYPE=PAGER:+1 206 555 0109\r\nTEL;TYPE=CAR,VOICE:+1 206 555 0110\r\nTEL;TYPE=X-RADIO:+1 206 555 0111\r\nTEL;TYPE=X-ASSISTANT:+1 206 555 0112\r\nEND:VCARD\r\n";
+
+#[test]
+fn every_windows_mobile_phone_kind_comes_in_is_stored_and_goes_out_equal() {
+    use crate::store::{Kind, Store};
+    let c = all(WM_PHONES)[0];
+    assert_eq!((c.n_phones, c.skipped), (12, 0));
+    let labels = |c: &Card| -> Vec<Vec<u8>> {
+        c.phones[..c.n_phones]
+            .iter()
+            .map(|p| p.label.get().to_ascii_lowercase())
+            .collect()
+    };
+    let want: Vec<Vec<u8>> = [
+        "work",
+        "work",
+        "work fax",
+        "main",
+        "home",
+        "home",
+        "home fax",
+        "mobile",
+        "pager",
+        "car",
+        "radio",
+        "assistant",
+    ]
+    .iter()
+    .map(|w| w.as_bytes().to_vec())
+    .collect();
+    assert_eq!(labels(&c), want);
+    // Kept in the store: the first mobile, home and work in their own
+    // fields, the other nine packed, each with its kind; "work 2" and
+    // "home 2" are the second of their kind, in the file's order.
+    let mut m = store_mem();
+    let mut s = Store::sized(&mut m, 64);
+    s.load_start(None);
+    let mut sc = Scratch::new();
+    sc.fill(&c, crate::phone::plan(*b"US").unwrap());
+    let id = s.put(Kind::Contact, None, &sc.fields(&c)).unwrap();
+    let back = card_of(&s.get(id).unwrap());
+    assert_eq!(back.n_phones, 12);
+    let numbers = |c: &Card, kind: &[u8]| -> Vec<Vec<u8>> {
+        c.phones[..c.n_phones]
+            .iter()
+            .filter(|p| p.label.get().eq_ignore_ascii_case(kind))
+            .map(|p| p.value.get().to_vec())
+            .collect()
+    };
+    assert_eq!(
+        numbers(&back, b"work"),
+        [b"+12065550101".to_vec(), b"+12065550102".to_vec()]
+    );
+    assert_eq!(
+        numbers(&back, b"home"),
+        [b"+12065550105".to_vec(), b"+12065550106".to_vec()]
+    );
+    for (kind, number) in [
+        (&b"car"[..], &b"+12065550110"[..]),
+        (b"radio", b"+12065550111"),
+        (b"assistant", b"+12065550112"),
+        (b"main", b"+12065550104"),
+        (b"pager", b"+12065550109"),
+    ] {
+        assert_eq!(numbers(&back, kind), [number.to_vec()]);
+    }
+    // Out in both versions with each kind's own word, and in again with
+    // the same twelve kinds and numbers.
+    for v in [Version::V3, Version::V4] {
+        let file = written(&back, v);
+        let text = std::str::from_utf8(&file).unwrap().to_ascii_lowercase();
+        for word in ["car", "x-radio", "x-assistant", "pager", "main"] {
+            assert!(text.contains(word), "{word} missing from:\n{text}");
+        }
+        let again = all(&file)[0];
+        assert_eq!((again.n_phones, again.skipped), (12, 0));
+        let mut a = labels(&again);
+        let mut b = labels(&back);
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        for kind in [&b"work"[..], b"home", b"car", b"radio", b"assistant"] {
+            assert_eq!(numbers(&again, kind), numbers(&back, kind));
+        }
+    }
+    // An e-mail is never a car's or an assistant's.
+    assert_eq!(label_type(b"Car", false), None);
+    assert_eq!(label_type(b"Assistant", false), None);
+}

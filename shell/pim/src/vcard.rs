@@ -26,8 +26,10 @@ use crate::contact::{Address, Day};
 use crate::net::Short;
 use crate::wm::{self, Wm};
 
-/// Phones a card keeps.
-pub const PHONES: usize = 8;
+/// Phones a card keeps: Pocket Contacts' twelve (work, work 2, work fax,
+/// company main, home, home 2, home fax, mobile, pager, car, radio,
+/// assistant; wm-compat.md W1). 8 until 2026-12-05.
+pub const PHONES: usize = 12;
 /// E-mails a card keeps.
 pub const EMAILS: usize = 6;
 /// The longest line this reader copies to decode (a note longer is cut;
@@ -570,6 +572,15 @@ fn phone_label(h: &Head) -> &'static [u8] {
         b"MOBILE"
     } else if h.has_type(b"PAGER") {
         b"Pager"
+    // Windows Mobile's fixed kinds with no line of their own: a car
+    // phone (the standard's CAR), a radio phone and the assistant's
+    // number (no standard word: X- names, as Outlook-family writers do).
+    } else if h.has_type(b"CAR") {
+        b"Car"
+    } else if h.has_type(b"X-RADIO") || h.has_type(b"RADIO") {
+        b"Radio"
+    } else if h.has_type(b"X-ASSISTANT") || h.has_type(b"ASSISTANT") {
+        b"Assistant"
     } else if fax && h.has_type(b"HOME") {
         b"Home fax"
     } else if fax && h.has_type(b"WORK") {
@@ -1057,6 +1068,12 @@ fn label_type(label: &[u8], phone: bool) -> Option<&'static [u8]> {
         b"work,fax"
     } else if is(b"Pager") {
         b"pager"
+    } else if phone && is(b"Car") {
+        b"car"
+    } else if phone && is(b"Radio") {
+        b"x-radio"
+    } else if phone && is(b"Assistant") {
+        b"x-assistant"
     } else if is(b"Main") {
         if phone { b"main" } else { return None }
     } else if is(b"Other") || l.is_empty() {

@@ -95,6 +95,7 @@ fn out<'a>(e: &'a Event, id: u32) -> Out<'a> {
         rule: e.rule,
         zone: e.zone.get(),
         alarm: e.alarm,
+        wm: e.wm.bytes(),
     }
 }
 
@@ -227,4 +228,250 @@ fn hostile_files_never_panic() {
     assert!(ev[0].title.is_full());
     assert_eq!(utc_offset(b"+9999"), None);
     assert_eq!(utc_offset(b"0100"), None);
+}
+
+/// A meeting as Outlook on a Windows Mobile partner could hold it: every
+/// field `IAppointment` has that our screens don't show.
+const WM_EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+UID:1@x\r\nDTSTART:20261207T090000Z\r\nDTEND:20261207T100000Z\r\nSUMMARY:Budget\r\n\
+RRULE:FREQ=WEEKLY;BYDAY=MO\r\n\
+TRANSP:OPAQUE\r\nX-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE\r\nCLASS:CONFIDENTIAL\r\n\
+CATEGORIES:Business,Budget\\, 2027\r\nSTATUS:CONFIRMED\r\n\
+ORGANIZER;CN=Ada Lovelace:mailto:ada@example.org\r\n\
+ATTENDEE;CN=Grace Hopper;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:grace@example.org\r\n\
+ATTENDEE;CN=Alan Turing;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:alan@example.org\r\n\
+EXDATE:20261214T090000Z\r\nEXDATE:20261221T090000Z,20261228T090000Z\r\n\
+BEGIN:VALARM\r\nACTION:AUDIO\r\nATTACH:Alarm2.wav\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+fn event_file(e: &Event) -> Vec<u8> {
+    let mut file = Vec::new();
+    head(&[], |b| file.extend_from_slice(b));
+    event(&out(e, 1), 0, |b| file.extend_from_slice(b));
+    tail(|b| file.extend_from_slice(b));
+    file
+}
+
+#[test]
+fn every_windows_mobile_appointment_field_comes_in_and_goes_out_equal() {
+    use crate::wm::id;
+    let mut ev = [Event::new(); 2];
+    assert_eq!(ics(WM_EVENT, &mut ev), 1);
+    let e = ev[0];
+    for (i, want) in [
+        (id::BUSY, &b"1"[..]),
+        (id::SENSITIVITY, b"3"),
+        (id::CATEGORIES, b"Business,Budget\\, 2027"),
+        (id::STATUS, b"CONFIRMED"),
+        (id::ORGANISER, b";CN=Ada Lovelace:mailto:ada@example.org"),
+        (
+            id::ATTENDEES,
+            b";CN=Grace Hopper;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:grace@example.org\n;CN=Alan Turing;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:alan@example.org",
+        ),
+        (
+            id::EXDATES,
+            b":20261214T090000Z\n:20261221T090000Z,20261228T090000Z",
+        ),
+        (id::SOUND, b"Alarm2.wav"),
+    ] {
+        assert_eq!(e.wm.get(i), want, "id {i}");
+    }
+    assert_eq!(e.alarm, Some(15));
+    // Out and in again: the same event, and a second trip changes no byte.
+    let file = event_file(&e);
+    let mut again = [Event::new(); 2];
+    assert_eq!(ics(&file, &mut again), 1);
+    assert_eq!(again[0], e, "{}", String::from_utf8_lossy(&file));
+    assert_eq!(event_file(&again[0]), file);
+    let has = |line: &[u8]| file.windows(line.len()).any(|w| w == line);
+    assert!(has(b"X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE\r\n"));
+    assert!(has(b"ACTION:AUDIO\r\nATTACH:Alarm2.wav\r\n"));
+    assert!(has(b"EXDATE:20261214T090000Z\r\n"));
+    // Each "shown as": free is the standard's TRANSPARENT; busy, the
+    // default, writes nothing.
+    for (cdo, want) in [("FREE", &b"0"[..]), ("BUSY", b""), ("OOF", b"3")] {
+        let text = String::from_utf8_lossy(WM_EVENT).replace("TENTATIVE", cdo);
+        let mut one = [Event::new(); 1];
+        assert_eq!(ics(text.as_bytes(), &mut one), 1);
+        assert_eq!(one[0].wm.get(id::BUSY), want, "{cdo}");
+        let mut back = [Event::new(); 1];
+        assert_eq!(ics(&event_file(&one[0]), &mut back), 1);
+        assert_eq!(back[0], one[0], "{cdo}");
+    }
+    let plain =
+        b"BEGIN:VEVENT\nDTSTART:20261207T090000Z\nSUMMARY:x\nTRANSP:TRANSPARENT\nEND:VEVENT\n";
+    let mut one = [Event::new(); 1];
+    assert_eq!(ics(plain, &mut one), 1);
+    assert_eq!(one[0].wm.get(id::BUSY), b"0");
+    // An event with none of them is written as before.
+    let mut bare = one[0];
+    bare.wm.clear();
+    let file = event_file(&bare);
+    for name in [
+        "TRANSP",
+        "CLASS",
+        "CATEGORIES",
+        "STATUS",
+        "ORGANIZER",
+        "ATTENDEE",
+        "EXDATE",
+    ] {
+        assert!(!String::from_utf8_lossy(&file).contains(name), "{name}");
+    }
+}
+
+/// A task as Outlook writes one, with every field Pocket Tasks held.
+const WM_TODO: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:1\r\nSUMMARY:File the\\, report\r\nDESCRIPTION:Two copies\\nsigned\r\nDTSTART;VALUE=DATE:20261201\r\nDUE;VALUE=DATE:20261211\r\nPRIORITY:1\r\nSTATUS:IN-PROCESS\r\nPERCENT-COMPLETE:40\r\nCLASS:PRIVATE\r\nCATEGORIES:Business,Year end\r\nRRULE:FREQ=WEEKLY;INTERVAL=2\r\nX-RP-REGENERATES:1\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261210T170000Z\r\nEND:VALARM\r\nEND:VTODO\r\nBEGIN:VTODO\r\nSUMMARY:Done one\r\nDUE:20261205T120000Z\r\nSTATUS:COMPLETED\r\nCOMPLETED:20261204T200000Z\r\nPRIORITY:9\r\nEND:VTODO\r\nBEGIN:VTODO\r\nSUMMARY:Ticked\\; no date\r\nSTATUS:COMPLETED\r\nBEGIN:VALARM\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VTODO\r\nBEGIN:VEVENT\r\nSUMMARY:Not a task\r\nDTSTART:20261205T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+fn todos(text: &[u8], now: u32, offset: i16) -> Vec<Todo> {
+    let mut v = Vec::new();
+    todos_each(text, now, offset, |t| {
+        v.push(*t);
+        true
+    });
+    v
+}
+
+#[test]
+fn every_windows_mobile_task_field_comes_in_is_stored_and_goes_out_equal() {
+    use crate::store::{Kind, Store, tag};
+    use crate::wm::id;
+    // Seattle in winter: 8 hours behind UTC.
+    let (now, offset) = (date::start_of(day(2026, 12, 5)) + 600, -480i16);
+    let got = todos(WM_TODO, now, offset);
+    assert_eq!(got.len(), 3, "the event is no task");
+    let t = got[0];
+    assert_eq!(t.title.get(), b"File the, report");
+    assert_eq!(t.note.get(), b"Two copies\nsigned");
+    assert_eq!(t.due, Some(day(2026, 12, 11)));
+    assert_eq!(t.priority, 3);
+    assert_eq!(t.done, None);
+    // Every two weeks from the day it was done (regenerating).
+    let r = t.rule.unwrap();
+    assert_eq!((r.every, r.n, r.after), (Every::Week, 2, true));
+    // 17:00 UTC is 9:00 that morning on the device.
+    assert_eq!(
+        t.remind_at,
+        Some(date::start_of(day(2026, 12, 10)) + 9 * 60)
+    );
+    for (i, want) in [
+        (id::START, &b"20261201"[..]),
+        (id::TASK_STATUS, b"IN-PROCESS"),
+        (id::PERCENT, b"40"),
+        (id::SENSITIVITY, b"2"),
+        (id::CATEGORIES, b"Business,Year end"),
+    ] {
+        assert_eq!(t.wm.get(i), want, "field {i}");
+    }
+    // Done, with its date (noon UTC is still the 5th; done 12:00 the 4th
+    // local), and low priority.
+    let d = got[1];
+    assert_eq!(d.due, Some(day(2026, 12, 5)));
+    assert_eq!(d.done, Some(date::start_of(day(2026, 12, 4)) + 12 * 60));
+    assert_eq!(d.priority, 1);
+    assert!(d.wm.is_empty());
+    // Ticked with no date: done now; an alarm before a due day it hasn't
+    // got is left.
+    assert_eq!(got[2].title.get(), b"Ticked; no date");
+    assert_eq!((got[2].done, got[2].remind_at), (Some(now), None));
+
+    // Into the store as the Tasks app keeps a task, and out of it.
+    let mut m = std::vec![0u8; 64 * 1024 + crate::store::INDEX_BYTES];
+    let mut s = Store::sized(&mut m, 64);
+    s.load_start(None);
+    let n = |v: u32| v.to_le_bytes();
+    let (due, at, pri) = (
+        n(t.due.unwrap() as u32),
+        n(t.remind_at.unwrap()),
+        n(u32::from(t.priority)),
+    );
+    let rep = n(r.pack(t.due.unwrap()));
+    let rec = s
+        .put(
+            Kind::Task,
+            None,
+            &[
+                (tag::TITLE, t.title.get()),
+                (tag::NOTE, t.note.get()),
+                (tag::DUE, &due),
+                (tag::PRIORITY, &pri),
+                (tag::REPEAT, &rep),
+                (tag::REMIND_AT, &at),
+                (tag::WM, t.wm.bytes()),
+            ],
+        )
+        .unwrap();
+    // An edit that names other fields keeps the Windows Mobile ones.
+    s.change(rec, &[(tag::TITLE, b"File the, report")]).unwrap();
+    let k = s.get(rec).unwrap();
+    let out = TodoOut {
+        id: k.id,
+        title: k.text(tag::TITLE),
+        note: k.text(tag::NOTE),
+        due: k.num(tag::DUE).map(|d| d as i32),
+        priority: k.num(tag::PRIORITY).unwrap_or(0) as u8,
+        done: k.num(tag::DONE),
+        rule: k
+            .num(tag::REPEAT)
+            .and_then(|v| Rule::unpack(v, t.due.unwrap())),
+        remind_at: k.num(tag::REMIND_AT),
+        wm: k.text(tag::WM),
+    };
+    let write = |o: &TodoOut<'_>| {
+        let mut file = Vec::new();
+        head(&[], |b| file.extend_from_slice(b));
+        todo(o, 0, offset, |b| file.extend_from_slice(b));
+        tail(|b| file.extend_from_slice(b));
+        file
+    };
+    let file = write(&out);
+    let text = std::str::from_utf8(&file).unwrap();
+    for line in [
+        "SUMMARY:File the\\, report\r\n",
+        "DTSTART;VALUE=DATE:20261201\r\n",
+        "DUE;VALUE=DATE:20261211\r\n",
+        "PRIORITY:1\r\n",
+        "STATUS:IN-PROCESS\r\n",
+        "PERCENT-COMPLETE:40\r\n",
+        "CLASS:PRIVATE\r\n",
+        "CATEGORIES:Business,Year end\r\n",
+        "RRULE:FREQ=WEEKLY;INTERVAL=2\r\n",
+        "X-RP-REGENERATES:1\r\n",
+        "TRIGGER;VALUE=DATE-TIME:20261210T170000Z\r\n",
+    ] {
+        assert!(text.contains(line), "{line:?} missing from:\n{text}");
+    }
+    // Read again it is the same task, and a second trip changes no byte.
+    let back = todos(&file, now, offset);
+    assert_eq!(back, [t]);
+    // The done one: its date out in UTC, in again the same.
+    let done = TodoOut {
+        id: 2,
+        title: d.title.get(),
+        note: d.note.get(),
+        due: d.due,
+        priority: d.priority,
+        done: d.done,
+        rule: d.rule,
+        remind_at: d.remind_at,
+        wm: d.wm.bytes(),
+    };
+    let file = write(&done);
+    let text = std::str::from_utf8(&file).unwrap();
+    assert!(text.contains("STATUS:COMPLETED\r\nCOMPLETED:20261204T200000Z\r\n"));
+    assert!(text.contains("PRIORITY:9\r\n"));
+    assert_eq!(todos(&file, now, offset), [d]);
+    // Events read from a file of tasks: none; tasks from the event
+    // reader: none either.
+    assert_eq!(all(&file).len(), 0);
+}
+
+#[test]
+fn a_to_do_file_cut_anywhere_or_of_junk_never_panics() {
+    for cut in 0..WM_TODO.len() {
+        todos(&WM_TODO[..cut], 0, 0);
+        todos(&WM_TODO[cut..], u32::MAX, i16::MIN);
+    }
+    let junk = b"BEGIN:VTODO\r\nDUE:99999999\r\nCOMPLETED:19000101T000000Z\r\nPRIORITY:\r\nRRULE:FREQ=\r\nDTSTART:\r\nBEGIN:VALARM\r\nTRIGGER;VALUE=DATE-TIME:00000000T999999Z\r\nTRIGGER:-P99999999999W\r\nEND:VTODO\r\n";
+    assert_eq!(todos(junk, 0, i16::MAX).len(), 1);
 }

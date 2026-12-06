@@ -1021,6 +1021,28 @@ fn the_calendar_is_exported_a_piece_at_a_time_and_reads_back_whole() {
                             b""
                         },
                     ),
+                    // Pocket Calendar's fields (wm-compat.md W1), on the
+                    // first: out with the file.
+                    (
+                        tag::WM,
+                        if k == 0 {
+                            &[
+                                rp_pim::wm::id::STATUS,
+                                9,
+                                b'T',
+                                b'E',
+                                b'N',
+                                b'T',
+                                b'A',
+                                b'T',
+                                b'I',
+                                b'V',
+                                b'E',
+                            ][..]
+                        } else {
+                            b""
+                        },
+                    ),
                 ],
             )
             .unwrap();
@@ -1066,6 +1088,8 @@ fn the_calendar_is_exported_a_piece_at_a_time_and_reads_back_whole() {
     });
     assert_eq!(back.len(), 40);
     assert_eq!(back[0].zone.get(), b"Europe/London");
+    assert_eq!(back[0].wm.get(rp_pim::wm::id::STATUS), b"TENTATIVE");
+    assert!(back[1].wm.is_empty());
     // A floating time is written in the device's zone.
     assert_eq!(back[1].zone.get(), b"America/Los_Angeles");
     assert_eq!(back[1].minutes, 45);

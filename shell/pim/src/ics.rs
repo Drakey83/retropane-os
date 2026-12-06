@@ -22,6 +22,7 @@
 use crate::date::{self, Date};
 use crate::net::Short;
 use crate::repeat::{Every, Rule};
+use crate::wm::{self, Wm};
 use crate::zone::{self, Edge};
 
 /// One event read from an iCalendar file.
@@ -46,6 +47,11 @@ pub struct Event {
     pub zone: Short<40>,
     /// The first alarm, minutes before the start.
     pub alarm: Option<u32>,
+    /// Pocket Calendar's fields with no line above: shown as (busy,
+    /// free...), the sensitivity, the categories, the meeting's state,
+    /// organiser and attendees, the days left out, the reminder's sound
+    /// ([`crate::wm::id`]; docs/design/wm-compat.md W1).
+    pub wm: Wm,
 }
 
 impl Event {
@@ -60,7 +66,66 @@ impl Event {
             rule: None,
             zone: Short::new(),
             alarm: None,
+            wm: Wm::new(),
         }
+    }
+}
+
+/// CLASS as the store's sensitivity ([`wm::id::SENSITIVITY`]).
+fn class(v: &[u8]) -> &'static [u8] {
+    if v.eq_ignore_ascii_case(b"PRIVATE") {
+        b"2"
+    } else if v.eq_ignore_ascii_case(b"CONFIDENTIAL") {
+        b"3"
+    } else {
+        b""
+    }
+}
+
+/// A Windows Mobile field read off an event or a to-do, if `key` is one
+/// both kinds have: the sensitivity and the categories. `rest` is the
+/// line after its name (parameters, the colon, the value).
+#[inline(never)]
+fn shared_field(w: &mut Wm, key: &[u8], value: &[u8]) -> bool {
+    match key {
+        b"CLASS" => w.set(wm::id::SENSITIVITY, class(value)),
+        // A list: kept as the file writes it.
+        b"CATEGORIES" => w.add(wm::id::CATEGORIES, b",", value),
+        _ => false,
+    }
+}
+
+/// The lines for [`shared_field`]'s fields, written back.
+fn put_shared(f: &mut Folder<'_>, w: &[u8]) {
+    match field(w, wm::id::SENSITIVITY) {
+        b"2" => raw_line(f, b"CLASS:", b"PRIVATE"),
+        b"3" => raw_line(f, b"CLASS:", b"CONFIDENTIAL"),
+        _ => {}
+    }
+    raw_line(f, b"CATEGORIES:", field(w, wm::id::CATEGORIES));
+}
+
+/// Entry `id` of a stored [`crate::store::tag::WM`] field.
+fn field(w: &[u8], id: u8) -> &[u8] {
+    wm::entries(w).find(|e| e.0 == id).map_or(&[], |e| e.1)
+}
+
+/// `head` and `value` as one line, the value as it is (kept as it was
+/// read); nothing for an empty value.
+#[inline(never)]
+fn raw_line(f: &mut Folder<'_>, head: &[u8], value: &[u8]) {
+    if !value.is_empty() {
+        f.put(head);
+        f.put(value);
+        f.end();
+    }
+}
+
+/// A line of `name` for each line of `value` (the attendees, the days
+/// left out: each kept as the file had it after the name).
+fn raw_lines(f: &mut Folder<'_>, name: &[u8], value: &[u8]) {
+    for l in value.split(|&c| c == b'\n') {
+        raw_line(f, name, l);
     }
 }
 
@@ -562,14 +627,19 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
     let (mut end, mut dur, mut rr) = (None::<u32>, None::<u32>, Short::<128>::new());
     let mut is_early = false;
     let mut alarm = false;
+    // Outlook's own word for "shown as" was read: TRANSP says less.
+    let mut cdo = false;
     while let Some(line) = lines.next_into(&mut buf) {
         let Some(colon) = line.iter().position(|&c| c == b':') else {
             continue;
         };
         let (name, value) = (&line[..colon], &line[colon + 1..]);
         let key = &name[..name.iter().position(|&c| c == b';').unwrap_or(name.len())];
+        // The line after its name, for the fields kept as written.
+        let rest = &line[key.len()..];
         match key {
             b"BEGIN" if value == b"VEVENT" => {
+                cdo = false;
                 cur = Some(Event::new());
                 rule_of_zone = None;
                 (end, dur, rr) = (None, None, Short::new());
@@ -599,6 +669,13 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 }
             }
             _ if alarm => {
+                // Its sound (Pocket Calendar's reminder sound file).
+                if key == b"ATTACH"
+                    && let Some(e) = cur.as_mut()
+                    && e.wm.get(wm::id::SOUND).is_empty()
+                {
+                    e.wm.set(wm::id::SOUND, value);
+                }
                 // The first alarm before the start (an absolute or after-
                 // the-start one is left: the store reminds before).
                 if key == b"TRIGGER"
@@ -657,7 +734,47 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                 rr = Short::new();
                 rr.push(value);
             }
-            _ => {}
+            // Windows Mobile's fields (wm-compat.md W1).
+            _ => {
+                let Some(e) = cur.as_mut() else { continue };
+                let w = &mut e.wm;
+                match key {
+                    b"TRANSP" if !cdo => {
+                        let free = value.eq_ignore_ascii_case(b"TRANSPARENT");
+                        w.set(wm::id::BUSY, if free { b"0" } else { b"" });
+                    }
+                    b"X-MICROSOFT-CDO-BUSYSTATUS" => {
+                        cdo = true;
+                        let v: &[u8] = if value.eq_ignore_ascii_case(b"FREE") {
+                            b"0"
+                        } else if value.eq_ignore_ascii_case(b"TENTATIVE") {
+                            b"1"
+                        } else if value.eq_ignore_ascii_case(b"OOF") {
+                            b"3"
+                        } else {
+                            b""
+                        };
+                        w.set(wm::id::BUSY, v);
+                    }
+                    b"STATUS" => {
+                        w.set(wm::id::STATUS, value);
+                    }
+                    b"ORGANIZER" => {
+                        w.set(wm::id::ORGANISER, rest);
+                    }
+                    b"ATTENDEE" => {
+                        if !w.add(wm::id::ATTENDEES, b"\n", rest) {
+                            w.add(wm::id::ATTENDEES_MORE, b"\n", rest);
+                        }
+                    }
+                    b"EXDATE" => {
+                        w.add(wm::id::EXDATES, b"\n", rest);
+                    }
+                    _ => {
+                        shared_field(w, key, value);
+                    }
+                }
+            }
         }
     }
 }
@@ -688,6 +805,8 @@ pub struct Out<'a> {
     pub zone: &'a [u8],
     /// Remind this many minutes before.
     pub alarm: Option<u32>,
+    /// The record's Windows Mobile fields (the store's `WM`, as kept).
+    pub wm: &'a [u8],
 }
 
 type Folder<'f> = crate::vcard::Folder<'f>;
@@ -874,71 +993,45 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
         }
     }
     if let Some(r) = e.rule {
-        let day = date::day_of(e.start);
-        f.put(b"RRULE:FREQ=");
-        f.put(match r.every {
-            Every::Day => b"DAILY",
-            Every::Week => b"WEEKLY",
-            Every::MonthDate | Every::MonthWeekday => b"MONTHLY",
-            Every::Year => b"YEARLY",
-        });
-        if r.n > 1 {
-            f.put(b";INTERVAL=");
-            digits(&mut f, u32::from(r.n), 1);
-        }
-        const DAYS: [&[u8]; 7] = [b"MO", b"TU", b"WE", b"TH", b"FR", b"SA", b"SU"];
-        match r.every {
-            Every::Week if r.days != 0 => {
-                f.put(b";BYDAY=");
-                let mut first = true;
-                for (k, d) in DAYS.iter().enumerate() {
-                    if r.days & (1 << k) != 0 {
-                        if !first {
-                            f.put(b",");
-                        }
-                        f.put(d);
-                        first = false;
-                    }
-                }
-            }
-            Every::MonthWeekday => {
-                let d = date::date_of(day);
-                f.put(b";BYDAY=");
-                if (d.day - 1) / 7 >= 4 {
-                    f.put(b"-1");
-                } else {
-                    digits(&mut f, u32::from((d.day - 1) / 7 + 1), 1);
-                }
-                f.put(DAYS[usize::from(date::weekday(day))]);
-            }
-            _ => {}
-        }
-        if let Some(u) = r.until {
-            f.put(b";UNTIL=");
-            let end = i64::from(u) * 1440 + 1439;
-            if e.all_day {
-                put_time(&mut f, end, false);
-            } else {
-                // RFC 5545: a zoned start's UNTIL is in UTC.
-                let rule = if known {
-                    zone::find(e.zone).map(|z| z.rule())
-                } else {
-                    None
-                };
-                put_time(&mut f, rule.map_or(end, |r| r.utc_of(end)), true);
-                f.put(b"Z");
-            }
-        }
-        f.end();
+        let rule = if known {
+            zone::find(e.zone).map(|z| z.rule())
+        } else {
+            None
+        };
+        put_rule(&mut f, r, date::day_of(e.start), e.all_day, rule);
     }
+    // Windows Mobile's fields (wm-compat.md W1): "shown as" in the
+    // standard's word and in Outlook's (the standard has only busy or
+    // not), then the ones kept as they were read.
+    let busy: Option<(&[u8], &[u8])> = match field(e.wm, wm::id::BUSY) {
+        b"0" => Some((b"TRANSPARENT", b"FREE")),
+        b"1" => Some((b"OPAQUE", b"TENTATIVE")),
+        b"3" => Some((b"OPAQUE", b"OOF")),
+        _ => None,
+    };
+    if let Some((transp, cdo)) = busy {
+        raw_line(&mut f, b"TRANSP:", transp);
+        raw_line(&mut f, b"X-MICROSOFT-CDO-BUSYSTATUS:", cdo);
+    }
+    put_shared(&mut f, e.wm);
+    raw_line(&mut f, b"STATUS:", field(e.wm, wm::id::STATUS));
+    raw_line(&mut f, b"ORGANIZER", field(e.wm, wm::id::ORGANISER));
+    raw_lines(&mut f, b"ATTENDEE", field(e.wm, wm::id::ATTENDEES));
+    raw_lines(&mut f, b"ATTENDEE", field(e.wm, wm::id::ATTENDEES_MORE));
+    raw_lines(&mut f, b"EXDATE", field(e.wm, wm::id::EXDATES));
     if let Some(a) = e.alarm {
-        for l in [
-            &b"BEGIN:VALARM"[..],
-            b"ACTION:DISPLAY",
-            b"DESCRIPTION:Reminder",
-        ] {
-            f.put(l);
+        let sound = field(e.wm, wm::id::SOUND);
+        f.put(b"BEGIN:VALARM");
+        f.end();
+        if sound.is_empty() {
+            f.put(b"ACTION:DISPLAY");
             f.end();
+            f.put(b"DESCRIPTION:Reminder");
+            f.end();
+        } else {
+            f.put(b"ACTION:AUDIO");
+            f.end();
+            raw_line(&mut f, b"ATTACH:", sound);
         }
         f.put(b"TRIGGER:-PT");
         digits(&mut f, a, 1);
@@ -951,10 +1044,70 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
     f.end();
 }
 
+/// `r` as an RRULE line, for a start on `day`: its end as a date for an
+/// all-day start, else in UTC (by `zone`, the start's own, when it has one).
+#[inline(never)]
+fn put_rule(f: &mut Folder<'_>, r: Rule, day: i32, all_day: bool, zone: Option<zone::Rule>) {
+    f.put(b"RRULE:FREQ=");
+    f.put(match r.every {
+        Every::Day => b"DAILY",
+        Every::Week => b"WEEKLY",
+        Every::MonthDate | Every::MonthWeekday => b"MONTHLY",
+        Every::Year => b"YEARLY",
+    });
+    if r.n > 1 {
+        f.put(b";INTERVAL=");
+        digits(f, u32::from(r.n), 1);
+    }
+    const DAYS: [&[u8]; 7] = [b"MO", b"TU", b"WE", b"TH", b"FR", b"SA", b"SU"];
+    match r.every {
+        Every::Week if r.days != 0 => {
+            f.put(b";BYDAY=");
+            let mut first = true;
+            for (k, d) in DAYS.iter().enumerate() {
+                if r.days & (1 << k) != 0 {
+                    if !first {
+                        f.put(b",");
+                    }
+                    f.put(d);
+                    first = false;
+                }
+            }
+        }
+        Every::MonthWeekday => {
+            let d = date::date_of(day);
+            f.put(b";BYDAY=");
+            if (d.day - 1) / 7 >= 4 {
+                f.put(b"-1");
+            } else {
+                digits(f, u32::from((d.day - 1) / 7 + 1), 1);
+            }
+            f.put(DAYS[usize::from(date::weekday(day))]);
+        }
+        _ => {}
+    }
+    if let Some(u) = r.until {
+        f.put(b";UNTIL=");
+        let end = i64::from(u) * 1440 + 1439;
+        if all_day {
+            put_time(f, end, false);
+        } else {
+            // RFC 5545: a zoned start's UNTIL is in UTC.
+            put_time(f, zone.map_or(end, |r| r.utc_of(end)), true);
+            f.put(b"Z");
+        }
+    }
+    f.end();
+}
+
 /// The calendar's end.
 pub fn tail(mut out: impl FnMut(&[u8])) {
     out(b"END:VCALENDAR\r\n");
 }
+
+#[path = "ics_todo.rs"]
+mod todo;
+pub use todo::{Todo, TodoOut, todo, todos_each};
 
 #[cfg(test)]
 #[path = "ics_tests.rs"]

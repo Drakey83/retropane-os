@@ -1130,6 +1130,7 @@ fn emit_from(
             rule,
             zone: zone.get(),
             alarm: r.num(tag::REMIND),
+            wm: r.text(tag::WM),
         };
         rp_pim::ics::event(&e, stamp, |b| go = go && sink(k + 1, b));
     }
