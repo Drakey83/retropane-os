@@ -123,7 +123,7 @@ fn record(wall: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>, u32) {
                     &[u8::from(shell.light())],
                     &mut file,
                 );
-                screen.look(shell.light());
+                screen.look(shell.light(), shell.system().streaks);
             }
             if frame.floor_picture() && window != shell.backdrop_key() {
                 window = shell.backdrop_key();

@@ -29,6 +29,7 @@ static ART: PanelArt = PanelArt {
     side: 0,
     corners: [&CORNER, &CORNER, &CORNER, &CORNER],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 static FONTS: Fonts = Fonts {
     ui: &FONT,
@@ -206,41 +207,52 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
 }
 
 #[test]
-fn the_glass_slider_follows_the_pen_and_the_d_pad() {
+fn the_glass_sliders_follow_the_pen_and_the_d_pad() {
     let mut s = app();
     tap_hit(&mut s, Hit::Applet(1));
-    // Down to the slider by the D-pad (it lies under the grid: the list
-    // scrolls to it).
+    // Down to the first slider by the D-pad (they lie under the grid: the
+    // list scrolls to them).
     draw(&mut s);
     for _ in 0..12 {
         s.event(Event::Key(Key::Down), &ctx());
         draw(&mut s);
-        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Glass) {
+        if s.glass_focused().is_some() {
             break;
         }
     }
     assert_eq!(
-        s.focus.rect(),
-        s.nav.find(Hit::Glass),
-        "the D-pad reaches it"
+        s.glass_focused(),
+        Some(0),
+        "the D-pad reaches the shade first"
     );
-    assert!(s.hits.find(Hit::Glass).is_some(), "and it shows");
+    assert!(s.hits.find(Hit::Glass(0)).is_some(), "and it shows");
     assert!(s.list.offset() > 0, "the list scrolled to show it");
+    // The shade: 50, the approved glass, one step lighter.
     s.event(Event::Key(Key::Right), &ctx());
-    assert_eq!(s.draft_glass, 60);
-    s.event(Event::Key(Key::Left), &ctx());
-    s.event(Event::Key(Key::Left), &ctx());
-    assert_eq!(s.draft_glass, 40);
+    assert_eq!(s.draft_glass, [60, 50, 50]);
+    // The transparency under it, two steps less see-through.
+    s.event(Event::Key(Key::Down), &ctx());
     draw(&mut s);
-    let r = s.hits.find(Hit::Glass).expect("shown");
+    assert_eq!(s.glass_focused(), Some(1));
+    s.event(Event::Key(Key::Left), &ctx());
+    s.event(Event::Key(Key::Left), &ctx());
+    assert_eq!(s.draft_glass, [60, 30, 50]);
+    // The streaks by the pen (the D-pad brings them into view): off,
+    // then twice the approved.
+    s.event(Event::Key(Key::Down), &ctx());
+    draw(&mut s);
+    assert_eq!(s.glass_focused(), Some(2));
+    let r = s.hits.find(Hit::Glass(2)).expect("shown");
     let t = slider_track(Rect::new(r.x, r.y, r.w, kit::ROW));
     let y = r.y + r.h / 2;
     s.event(Event::PenDown { x: t.x, y }, &ctx());
-    assert_eq!(s.draft_glass, 0);
+    assert_eq!(s.draft_glass, [60, 30, 0]);
     s.event(Event::PenMove { x: t.x + t.w, y }, &ctx());
     s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
-    assert_eq!(s.draft_glass, 100);
+    assert_eq!(s.draft_glass, [60, 30, 100]);
     // Between steps: the nearest of the eleven made.
+    let r = s.hits.find(Hit::Glass(1)).expect("shown");
+    let y = r.y + r.h / 2;
     s.event(
         Event::PenDown {
             x: t.x + t.w * 33 / 100,
@@ -248,7 +260,7 @@ fn the_glass_slider_follows_the_pen_and_the_d_pad() {
         },
         &ctx(),
     );
-    assert_eq!(s.draft_glass, 30);
+    assert_eq!(s.draft_glass, [60, 30, 100]);
     s.event(
         Event::PenMove {
             x: t.x + t.w * 36 / 100,
@@ -256,12 +268,18 @@ fn the_glass_slider_follows_the_pen_and_the_d_pad() {
         },
         &ctx(),
     );
-    assert_eq!(s.draft_glass, 40);
+    assert_eq!(s.draft_glass, [60, 40, 100]);
     s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
-    s.event(Event::PenDown { x: t.x + t.w, y }, &ctx());
-    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+    assert_eq!(s.draft_glass, [60, 100, 100]);
     s.event(Event::Key(Key::SoftLeft), &ctx());
-    assert_eq!(changes(&mut s), [Change::Glass(100)]);
+    // The transparency is the darkness turned round: 100 see-through is
+    // darkness 0.
+    let mut got = changes(&mut s);
+    got.sort_by_key(|c| std::format!("{c:?}"));
+    assert_eq!(
+        got,
+        [Change::Glass(0), Change::Streaks(100), Change::Tint(60)]
+    );
 }
 
 #[test]
@@ -300,7 +318,8 @@ fn every_target_on_every_page_is_reached_by_the_d_pad() {
                 .collect(),
             _ => (0..TILES as u8)
                 .map(Hit::Tile)
-                .chain([Hit::Glass, Hit::Dim])
+                .chain((0..3).map(Hit::Glass))
+                .chain([Hit::Dim])
                 .collect(),
         };
         for h in all {

@@ -195,14 +195,9 @@ mod image {
     static RECORDING: rt::Slot<Recording> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
-    /// Every glass darkness's corner pictures and panels (O3b,
-    /// `rp_shell::glass`; their pixels are in the RAM pool).
-    static GLASS_IMGS: rt::Slot<
-        [[rp_draw::Image; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS],
-    > = rt::Slot::new();
-    static GLASS_ARTS: rt::Slot<
-        [[rp_draw::PanelArt; rp_shell::glass::PANELS]; rp_shell::glass::LEVELS],
-    > = rt::Slot::new();
+    /// Every glass setting's art records (O3b, R560: `rp_shell::glass`;
+    /// no pixels of their own: the approved art's, transformed as drawn).
+    static GLASS_ARTS: rt::Slot<rp_shell::glass::Grid> = rt::Slot::new();
     /// The wallpaper this image was built with (`RP_TODAY_WALLPAPER`).
     const WALL_NAME: &str = env!("RP_TODAY_WALLPAPER_NAME");
 
@@ -404,7 +399,7 @@ mod image {
         staged: rp_fat::Staged,
         name: [u8; 64],
         t0: u64,
-        light: Option<bool>,
+        light: Option<(bool, u8)>,
         window: Option<Option<rp_app::aurora::Backdrop>>,
         layer: Option<Option<(u8, Window)>>,
         scene: Option<Option<(u16, u16, u16, u16)>>,
@@ -680,7 +675,9 @@ mod image {
         let Some(live) = r.live.as_mut() else {
             return;
         };
-        let light = shell.light();
+        // The look and the streaks' strength (R560): the frost a replay
+        // lights.
+        let light = (shell.light(), shell.system().streaks);
         let look = (live.light != Some(light)).then(|| {
             live.light = Some(light);
             light
@@ -695,8 +692,8 @@ mod image {
         let hide = shell.rec_hidden();
         rec_with(r, card, |rec, sink| {
             use rp_capture::event;
-            if let Some(l) = look {
-                rec.event(now_ms, event::LOOK, &[u8::from(l)], sink);
+            if let Some((l, s)) = look {
+                rec.event(now_ms, event::LOOK, &[u8::from(l), s], sink);
             }
             if let Some((b, n)) = back {
                 rec.event(now_ms, event::BACKDROP, &b[..n], sink);
@@ -943,7 +940,7 @@ mod image {
                 rp_draw::frost::light_packed(
                     y,
                     &mut row_px,
-                    rp_draw::frost::Streaks::of(backdrop.light),
+                    rp_draw::frost::Streaks::of(backdrop.light).at_strength(backdrop.streaks),
                 );
                 ok &= gfx.write_picture(pc, h, second + off, &row_px).is_ok();
             }
@@ -1554,7 +1551,8 @@ mod image {
         n: usize,
     ) -> bool {
         // The look's streaks (R542: the light look's at a quarter).
-        let look = rp_draw::frost::Streaks::of(painter.backdrop().light);
+        let b = painter.backdrop();
+        let look = rp_draw::frost::Streaks::of(b.light).at_strength(b.streaks);
         let mut pair = [0u32; rp_app::aurora::W];
         let mut ok = true;
         let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
@@ -2609,8 +2607,8 @@ mod image {
         let b = s.encode();
         let _ = writeln!(
             RunLog,
-            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {}",
-            b[1], b[2], b[3], b[4], b[5], b[6], b[7], s.light_level
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} tint {} streaks {}",
+            b[1], b[2], b[3], b[4], b[5], b[6], b[7], s.light_level, s.tint, s.streaks
         );
     }
 
@@ -3360,8 +3358,6 @@ mod image {
         let (wall_words, rest) = rest.split_at_mut(rp_today::WALLPAPER_BYTES.div_ceil(4));
         let (radar_px, rest) = rest.split_at_mut(rp_today::RADAR_WORDS);
         let (dial_px, rest) = rest.split_at_mut(rp_shell::station::DIAL_WORDS);
-        // Every glass darkness's art (O3b, ~205 KB): made once below.
-        let (glass_px, rest) = rest.split_at_mut(rp_shell::glass::WORDS);
         // The user's own wallpaper's decode (O3b, 1.2 MB): its sums, used
         // only while a picture is made the wallpaper (zeros the rest of the
         // time, which Game Mode's compression keeps for nothing).
@@ -3671,21 +3667,15 @@ mod image {
         shell.use_programs(true);
         shell.use_recorder(true);
         let t0 = rt::ticks();
-        let glass = match (
-            GLASS_IMGS.put_with(|| {
-                [[rp_shell::glass::NO_IMAGE; 4]; rp_shell::glass::LEVELS * rp_shell::glass::PANELS]
-            }),
-            GLASS_ARTS.put_with(|| [rp_shell::glass::NO_SET; rp_shell::glass::LEVELS]),
-        ) {
-            (Some(imgs), Some(arts)) => rp_shell::glass::make(glass_px, imgs, arts),
-            _ => None,
-        };
+        let glass = GLASS_ARTS
+            .put_in(rp_shell::glass::Grid::new_in)
+            .map(rp_shell::glass::make);
         shell.give_glass(glass);
         let _ = writeln!(
             RunLog,
-            "glass: {} darkness levels made in {} us",
+            "glass: {} settings' art made in {} us",
             if glass.is_some() {
-                rp_shell::glass::LEVELS + 1
+                rp_shell::glass::GRID
             } else {
                 1
             },
@@ -5055,13 +5045,6 @@ mod image {
                 Action::Changed(c) => {
                     use rp_app::system::{Change, Desktop};
                     match c {
-                        Change::Glass(_) => {
-                            // Another level's art: the renderer's pictures
-                            // dropped (keyed by address; each level has its
-                            // own, so nothing stale can show).
-                            while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
-                            gfx.two_d().images_changed();
-                        }
                         Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
                         Change::OwnWallpaper(n) => sys.own = Some(n),
                         Change::Desktop(Desktop::Classic) => sys.load_desk = true,
@@ -5074,7 +5057,14 @@ mod image {
                         | Change::BackdropPerApp(_)
                         | Change::BackdropColor(_)
                         | Change::BackdropContrast(_)
-                        | Change::LightLevel(_) => {}
+                        | Change::LightLevel(_)
+                        // The glass: each setting has art records of its
+                        // own (the renderer keeps their corners by them),
+                        // and the frost and the backdrops are lit again at
+                        // a streak change (their keys hold the strength).
+                        | Change::Glass(_)
+                        | Change::Tint(_)
+                        | Change::Streaks(_) => {}
                     }
                     sys.save = true;
                     log_system("changed", &shell.system());
@@ -6495,9 +6485,9 @@ mod image {
             }
             // The wallpaper's frost lit at the look's strength (R542): at
             // start and at every change of look, the engine idle.
-            if !wall.lit_for(shell.light()) {
+            if !wall.lit_for(shell.streaks()) {
                 while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
-                rp_today::frost_look(gfx.two_d(), wall, shell.light());
+                rp_today::frost_look(gfx.two_d(), wall, shell.streaks());
                 shell.wallpaper_changed();
             }
             if shell.light() != last_light {
@@ -7334,7 +7324,12 @@ mod image {
                         && shell.carousel_view().is_none()
                         && !shell.animating()
                         && !filter.down()
-                        && !shell.needs_frame()
+                        // The living sky's own steps are not activity
+                        // (R504: the owner's run os-0009, overcast, drew a
+                        // frame every 133 ms, Today never still for the
+                        // second the faces wait for: one face in 22
+                        // minutes, the rest plain colors).
+                        && (!shell.needs_frame() || shell.only_sky_changed())
                         && commit.is_none()
                         && !revealing;
                     if !today_still {

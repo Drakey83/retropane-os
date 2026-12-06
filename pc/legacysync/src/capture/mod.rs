@@ -61,12 +61,16 @@ pub fn backdrop_bytes(b: Option<Backdrop>) -> Vec<u8> {
 /// [`backdrop_bytes`] read back.
 #[must_use]
 pub fn backdrop_of(d: &[u8]) -> Option<Backdrop> {
-    let d: &[u8; 7] = d.try_into().ok()?;
+    // Seven bytes before the streaks' strength was kept (R560): 50.
+    if !(7..=8).contains(&d.len()) {
+        return None;
+    }
     Some(Backdrop {
         tint: u32::from_le_bytes([d[0], d[1], d[2], d[3]]),
         light: d[4] != 0,
         style: *Style::ALL.get(usize::from(d[5]))?,
         contrast: d[6],
+        streaks: d.get(7).copied().unwrap_or(50),
     })
 }
 
@@ -89,7 +93,11 @@ pub fn paint_window_backdrop(
         let mut m = mem.borrow_mut();
         rp_app::aurora::rows(b, |y, row| {
             let mut lit = *row;
-            rp_draw::frost::light(y, &mut lit, rp_draw::frost::Streaks::of(b.light));
+            rp_draw::frost::light(
+                y,
+                &mut lit,
+                rp_draw::frost::Streaks::of(b.light).at_strength(b.streaks),
+            );
             for (at, row) in [(AT, row), (AT + SCREEN_BYTES, &lit)] {
                 for (x, p) in row.iter().enumerate() {
                     let i = at + y * STRIDE16 + x * 2;
@@ -190,9 +198,11 @@ impl Replay {
         }
     }
 
-    /// The look (light or dark): the wallpaper's frost made again.
-    pub fn look(&mut self, light: bool) {
-        rp_today::frost_look(&mut self.gpu, &mut self.scratch, light);
+    /// The look (light or dark) and the streaks' strength (R560; 50 in a
+    /// recording from before it): the wallpaper's frost made again.
+    pub fn look(&mut self, light: bool, streaks: u8) {
+        let look = rp_draw::frost::Streaks::of(light).at_strength(streaks);
+        rp_today::frost_look(&mut self.gpu, &mut self.scratch, look);
     }
 
     /// The app windows' backdrop.
@@ -424,7 +434,9 @@ pub fn play(
                 map.insert(key, h);
             }
             Item::Event { kind, data, t } => match kind {
-                event::LOOK => screen.look(data.first() == Some(&1)),
+                event::LOOK => {
+                    screen.look(data.first() == Some(&1), data.get(1).copied().unwrap_or(50))
+                }
                 event::BACKDROP => screen.backdrop(backdrop_of(data)),
                 event::KEEP => screen.keep(),
                 event::SEED => screen.seed(),

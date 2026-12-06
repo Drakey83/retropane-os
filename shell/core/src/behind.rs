@@ -103,7 +103,7 @@ impl Shell {
             let floor = s.floor();
             f.set_floor(floor);
             f.set_floor_picture(s.backdrops && floor.is_some());
-            f.set_streak_look(rp_draw::frost::Streaks::of(s.light()));
+            f.set_streak_look(s.streaks());
             s.scene(f);
             s.look(f);
             s.program_content(f);

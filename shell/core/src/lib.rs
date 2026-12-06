@@ -1089,8 +1089,9 @@ pub struct Shell {
     desk_dirty: bool,
     /// The glass at the darkness set (O3b, [`glass::Glass`]).
     pub(crate) glass: glass::Glass,
-    /// Every darkness's glass, made once by the image ([`Self::give_glass`]).
-    glass_sets: Option<&'static [[rp_draw::PanelArt; glass::PANELS]; glass::LEVELS]>,
+    /// Every glass setting's art, made once by the image
+    /// ([`Self::give_glass`]).
+    glass_sets: Option<&'static [[rp_draw::PanelArt; glass::PANELS]; glass::GRID]>,
     /// The system's settings ([`rp_app::system::System`]).
     system: rp_app::system::System,
     /// A "Not yet" notice's words for a place a program named
@@ -4812,7 +4813,7 @@ impl Shell {
         self.floor_was = floor;
         f.set_floor(floor);
         f.set_floor_picture(self.backdrops && floor.is_some());
-        f.set_streak_look(rp_draw::frost::Streaks::of(self.light()));
+        f.set_streak_look(self.streaks());
         let keys = self.softkeys();
         self.left_app = false;
         self.scene(f);

@@ -438,6 +438,68 @@ pub struct PanelArt {
     /// clears read the wallpaper blurred ([`frost`]) where a renderer
     /// holds it, the sharp wallpaper where it doesn't.
     pub frost: bool,
+    /// The user's glass settings applied as the panel is drawn (R560: its
+    /// transparency and tint; [`Xf::NONE`] for the art as made).
+    pub xf: Xf,
+}
+
+/// A glass panel's colours as the user set them (R560), applied as each
+/// colour is drawn: the alpha scaled by the transparency (`level` 0-100,
+/// 50 the art's own: half to one and a half times it, clamped opaque),
+/// then the colour moved `share` (0-255) of the way toward `toward` (the
+/// tint, the look's band end).
+///
+/// Iterate, don't imitate (rule 0): Windows 7 recoloured its glass with a
+/// pixel shader every frame; our first darkness setting (O3b) made every
+/// level's pixels once, 205 KB for ten levels and one tint. Ours keeps
+/// the approved pixels alone and a transform of a few bytes on each
+/// panel's art: the fills' few colours are transformed as they are drawn,
+/// the corners' 144 pixels once when a renderer first draws them at a
+/// setting (kept by the art's place, so a setting never shows another's
+/// pixels), and any tint and transparency cost no memory more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Xf {
+    /// The transparency level, 0-100 (50: the art's alpha).
+    pub level: u8,
+    /// The share of the way toward [`Self::toward`], 0-255.
+    pub share: u8,
+    /// The tint's colour (RGB).
+    pub toward: u32,
+}
+
+impl Xf {
+    /// The art as made.
+    pub const NONE: Self = Self {
+        level: 50,
+        share: 0,
+        toward: 0,
+    };
+
+    /// Whether this changes nothing.
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        self.level == 50 && self.share == 0
+    }
+
+    /// `c` as the setting draws it; a clear pixel stays clear.
+    #[must_use]
+    #[inline]
+    pub fn apply(self, c: Argb) -> Argb {
+        let a = c >> 24;
+        if a == 0 || self.is_none() {
+            return c;
+        }
+        let lv = if self.level > 100 { 100 } else { self.level };
+        let k = lv as u32 + 50;
+        let a = if a * k / 100 > 255 { 255 } else { a * k / 100 };
+        let s = self.share as u32;
+        let ch = |shift: u32| {
+            let v = (c >> shift) & 0xFF;
+            let t = (self.toward >> shift) & 0xFF;
+            ((v * (255 - s) + t * s + 127) / 255) << shift
+        };
+        a << 24 | ch(16) | ch(8) | ch(0)
+    }
 }
 
 /// A panel's clear (fully see-through): see [`panel_cmds`].
@@ -505,7 +567,7 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) 
         if to > from {
             emit(Cmd::Fill {
                 r: Rect::new(x, r.y + (from - cut), w, to - from),
-                color,
+                color: art.xf.apply(color),
             });
         }
     };

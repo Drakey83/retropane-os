@@ -97,21 +97,69 @@ const fn quarter(t: [u8; 833]) -> [u8; 833] {
 }
 
 /// Which strength the streaks are lit at: the dark look's ([`STREAKS`])
-/// or the light look's ([`STREAKS_LIGHT`]). The frame carries it
-/// (`Frame::streak_look`), so every renderer lights the same glass alike.
+/// or the light look's ([`STREAKS_LIGHT`]), times the user's streak
+/// strength (System's Streaks slider, R560: 50 the approved art, 0 none,
+/// 100 twice it). The frame carries it (`Frame::streak_look`), so every
+/// renderer lights the same glass alike.
+///
+/// Iterate, don't imitate (rule 0): Vista drew its streaks into the glass
+/// texture, one strength, no setting; a table a strength would be 833
+/// bytes each. Ours scales the look's one table by a gain at the lookup
+/// (one multiply a lit pixel, none at the approved strength), so any
+/// strength costs no memory and is the same everywhere it is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Streaks(&'static [u8; 833]);
+pub struct Streaks {
+    table: &'static [u8; 833],
+    light: bool,
+    /// The share's gain, 256 = the table's own.
+    gain: u16,
+}
+
+/// The table gain of strength `s` (0-100; 50 the table's own).
+const fn gain(s: u8) -> u16 {
+    let s = if s > 100 { 100 } else { s };
+    (s as u16 * 256 + 25) / 50
+}
 
 impl Streaks {
     /// The dark look's streaks.
-    pub const DARK: Self = Self(&STREAKS);
+    pub const DARK: Self = Self {
+        table: &STREAKS,
+        light: false,
+        gain: 256,
+    };
     /// The light look's streaks.
-    pub const LIGHT: Self = Self(&STREAKS_LIGHT);
+    pub const LIGHT: Self = Self {
+        table: &STREAKS_LIGHT,
+        light: true,
+        gain: 256,
+    };
 
     /// The streaks of the light look when `light`, else the dark look's.
     #[must_use]
     pub const fn of(light: bool) -> Self {
         if light { Self::LIGHT } else { Self::DARK }
+    }
+
+    /// These streaks at strength `s` (0-100; 50 the approved art).
+    #[must_use]
+    pub const fn at_strength(self, s: u8) -> Self {
+        Self {
+            gain: gain(s),
+            ..self
+        }
+    }
+
+    /// The strength (0-100) these streaks are lit at.
+    #[must_use]
+    pub const fn strength(self) -> u8 {
+        ((self.gain as u32 * 50 + 128) / 256) as u8
+    }
+
+    /// Whether these are the light look's streaks.
+    #[must_use]
+    pub const fn is_light(self) -> bool {
+        self.light
     }
 
     /// The share of white at screen pixel (`x`, `y`), 0-255.
@@ -124,17 +172,26 @@ impl Streaks {
     /// The share at `at` (`x + y * 11 / 20`).
     #[inline]
     fn share(self, at: usize) -> u8 {
-        self.0[at.min(STREAKS.len() - 1)]
+        let v = self.table[at.min(STREAKS.len() - 1)];
+        if self.gain == 256 {
+            v
+        } else {
+            (u32::from(v) * u32::from(self.gain) >> 8).min(255) as u8
+        }
     }
 }
 
 impl core::fmt::Debug for Streaks {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(if *self == Self::LIGHT {
+        f.write_str(if self.light {
             "Streaks::LIGHT"
         } else {
             "Streaks::DARK"
-        })
+        })?;
+        match self.strength() {
+            50 => Ok(()),
+            n => write!(f, " at {n}"),
+        }
     }
 }
 
@@ -353,6 +410,26 @@ mod tests {
         let a = p >> 24;
         let ch = |sh: u32| (((p >> sh) & 0xFF) * a + ((s >> sh) & 0xFF) * (255 - a) + 127) / 255;
         ch(16) << 16 | ch(8) << 8 | ch(0)
+    }
+
+    #[test]
+    fn the_streaks_strength_scales_every_share_and_50_is_the_table() {
+        for light in [false, true] {
+            let s = Streaks::of(light);
+            assert_eq!(s.at_strength(50), s);
+            assert_eq!(s.strength(), 50);
+            for n in [0u8, 25, 75, 100] {
+                assert_eq!(s.at_strength(n).strength(), n);
+            }
+            for (x, y) in [(0, 0), (100, 40), (300, 600), (479, 639)] {
+                let v = u32::from(s.at(x, y));
+                assert_eq!(s.at_strength(0).at(x, y), 0, "none");
+                assert_eq!(u32::from(s.at_strength(100).at(x, y)), (2 * v).min(255));
+                let half = u32::from(s.at_strength(25).at(x, y));
+                assert!(half.abs_diff(v / 2) <= 1, "{half} {v}");
+            }
+            assert_eq!(s.at_strength(200), s.at_strength(100), "clamped");
+        }
     }
 
     #[test]

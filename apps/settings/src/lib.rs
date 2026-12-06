@@ -198,8 +198,9 @@ pub enum Hit {
     Motion(u8),
     /// A wallpaper tile.
     Tile(u8),
-    /// The glass darkness slider.
-    Glass,
+    /// The glass's sliders (R560): 0 the shade, 1 the transparency, 2 the
+    /// streaks ([`GLASS_ROWS`]).
+    Glass(u8),
     /// The dim-at-night switch.
     Dim,
     /// One of the card's pictures.
@@ -252,13 +253,14 @@ pub struct Settings {
     was_wall: Wallpaper,
     /// The glass and the night dimming when the picker opened: both
     /// change at once too, and Cancel puts them back.
-    was_glass: u8,
+    was_glass: [u8; 3],
     was_dim: bool,
     /// The picker's own picture is already the wallpaper (made at its tap).
     live_own: bool,
     /// The tile already made the wallpaper (asked at its tap).
     live_wall: Option<Wallpaper>,
-    draft_glass: u8,
+    /// The glass's sliders as shown ([`glass_shown`]).
+    draft_glass: [u8; 3],
     draft_dim: bool,
     /// The tiles' pictures, when in.
     thumbs: [Option<Pic>; TILES],
@@ -274,6 +276,8 @@ pub struct Settings {
     own_read: bool,
     /// The glass slider under the pen.
     sliding: bool,
+    /// Which glass slider the pen holds.
+    slide_k: u8,
     /// The find line's words and whether it is being typed.
     find: Text<24>,
     typing: bool,
@@ -313,11 +317,11 @@ macro_rules! settings_start {
             draft_wall: $sys.wallpaper,
             draft_own: None,
             was_wall: $sys.wallpaper,
-            was_glass: $sys.glass,
+            was_glass: glass_shown(&$sys),
             was_dim: $sys.dim_at_night,
             live_own: false,
             live_wall: None,
-            draft_glass: $sys.glass,
+            draft_glass: glass_shown(&$sys),
             draft_dim: $sys.dim_at_night,
             thumbs: [None; TILES],
             thumb_next: 0,
@@ -327,6 +331,7 @@ macro_rules! settings_start {
             own_n: 0,
             own_read: false,
             sliding: false,
+            slide_k: 0,
             find: Text::EMPTY,
             typing: false,
             was_backdrop: $sys.backdrop,
@@ -401,9 +406,9 @@ impl Settings {
             self.was_wall = self.sys.wallpaper;
             self.live_own = false;
             self.live_wall = None;
-            self.draft_glass = self.sys.glass;
+            self.draft_glass = glass_shown(&self.sys);
             self.draft_dim = self.sys.dim_at_night;
-            self.was_glass = self.sys.glass;
+            self.was_glass = self.draft_glass;
             self.was_dim = self.sys.dim_at_night;
         }
         if p == Page::Own && !self.own_read {
@@ -445,12 +450,13 @@ impl Settings {
         }
     }
 
-    /// The glass at `v`, at once (the picker is over the wallpaper: the
-    /// glass is seen as it will be).
-    fn live_glass(&mut self, v: u8) {
-        if v != self.draft_glass {
-            self.draft_glass = v;
-            self.queue(Change::Glass(v));
+    /// Glass slider `k` at `v` as shown, at once (the picker is over the
+    /// wallpaper: the glass is seen as it will be).
+    fn live_glass(&mut self, k: u8, v: u8) {
+        let k = usize::from(k.min(2));
+        if v != self.draft_glass[k] {
+            self.draft_glass[k] = v;
+            self.queue(glass_change(k, v));
         }
     }
 
@@ -845,28 +851,29 @@ impl Settings {
                 t.w,
             );
         }
-        // Glass darkness and dim at night.
+        // The glass's three sliders (R560) and dim at night.
         let mut y = py + i32::from(panel.h) + 12;
-        let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
+        let g = Rect::new(MARGIN, 0, WIDE, 4 * kit::ROW + 8);
         if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 2, 0);
-            let r0 = kit::group_row(card, 0);
-            kit::text(
-                f,
-                r0.x + 12,
-                r0.y + 32,
-                cx.fonts.ui,
-                TEXT,
-                b"Glass darkness",
-            );
-            slider(f, cx, slider_track(r0), self.draft_glass);
-            let r1 = kit::group_row(card, 1);
-            kit::row_words(f, cx, r1, 0, b"Dim wallpaper at night", b"", b"", DIM);
-            switch(f, cx, switch_rect(r1), self.draft_dim);
+            let card = kit::group(f, cx, r.x, r.y, r.w, 4, 0);
+            for (k, name) in GLASS_ROWS.iter().enumerate() {
+                let rk = kit::group_row(card, k as u16);
+                kit::text(f, rk.x + 12, rk.y + 32, cx.fonts.ui, TEXT, name);
+                slider(f, cx, slider_track(rk), self.draft_glass[k]);
+            }
+            let r3 = kit::group_row(card, 3);
+            kit::row_words(f, cx, r3, 0, b"Dim wallpaper at night", b"", b"", DIM);
+            switch(f, cx, switch_rect(r3), self.draft_dim);
         }
         let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
-        self.target(Hit::Glass, row, y + 4);
-        self.target(Hit::Dim, row, y + 4 + i32::from(kit::ROW));
+        for k in 0..3u8 {
+            self.target(
+                Hit::Glass(k),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
+        }
+        self.target(Hit::Dim, row, y + 4 + 3 * i32::from(kit::ROW));
         y += i32::from(g.h) + 16;
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
@@ -1296,7 +1303,7 @@ impl Settings {
                 }
                 Reply::Redraw
             }
-            Hit::Glass | Hit::Hue | Hit::Contrast | Hit::LightLevel => Reply::Nothing,
+            Hit::Glass(_) | Hit::Hue | Hit::Contrast | Hit::LightLevel => Reply::Nothing,
             Hit::Dim => {
                 self.draft_dim = !self.draft_dim;
                 self.queue(Change::DimAtNight(self.draft_dim));
@@ -1355,10 +1362,12 @@ impl Settings {
         if self.live_wall.is_some_and(|w| w != self.was_wall) || self.live_own {
             self.queue(Change::Wallpaper(self.was_wall));
         }
-        if self.draft_glass != self.was_glass {
-            self.queue(Change::Glass(self.was_glass));
-            self.draft_glass = self.was_glass;
+        for k in 0..3 {
+            if self.draft_glass[k] != self.was_glass[k] {
+                self.queue(glass_change(k, self.was_glass[k]));
+            }
         }
+        self.draft_glass = self.was_glass;
         if self.draft_dim != self.was_dim {
             self.queue(Change::DimAtNight(self.was_dim));
             self.draft_dim = self.was_dim;
@@ -1367,9 +1376,16 @@ impl Settings {
         self.live_wall = None;
     }
 
+    /// The glass slider the D-pad's focus is on, if one.
+    fn glass_focused(&self) -> Option<u8> {
+        let at = self.focus.rect()?;
+        (0..3).find(|&k| self.nav.find(Hit::Glass(k)) == Some(at))
+    }
+
     fn slide_to(&mut self, x: u16) -> Reply {
         // The slider's row on the screen now.
-        let Some(r) = self.nav.find(Hit::Glass) else {
+        let k = self.slide_k;
+        let Some(r) = self.nav.find(Hit::Glass(k)) else {
             return Reply::Nothing;
         };
         let Ok(y) = u16::try_from(i32::from(r.y) + self.top) else {
@@ -1377,14 +1393,14 @@ impl Settings {
         };
         let t = slider_track(Rect::new(r.x, y, r.w, r.h));
         let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
-        // To the nearest tenth: the shell made the glass at eleven
-        // darknesses once (rp_shell::glass), so the slider shows exactly
-        // the glass that will be drawn.
+        // To the nearest tenth: the shell made the glass's records at
+        // eleven steps of each once (rp_shell::glass), so the slider shows
+        // exactly the glass that will be drawn.
         let v = ((v + 5) / 10 * 10) as u8;
-        if v == self.draft_glass {
+        if v == self.draft_glass[usize::from(k)] {
             return Reply::Nothing;
         }
-        self.live_glass(v);
+        self.live_glass(k, v);
         Reply::Redraw
     }
 
@@ -1520,12 +1536,11 @@ impl Settings {
                 self.queue(Change::BackdropColor(Color::Hue(h)));
                 Reply::Redraw
             }
-            Key::Left | Key::Right
-                if self.focus.rect().is_some()
-                    && self.focus.rect() == self.nav.find(Hit::Glass) =>
-            {
+            Key::Left | Key::Right if self.glass_focused().is_some() => {
+                let g = self.glass_focused().unwrap_or(0);
                 let step: i16 = if k == Key::Left { -10 } else { 10 };
-                self.live_glass((i16::from(self.draft_glass) + step).clamp(0, 100) as u8);
+                let v = i16::from(self.draft_glass[usize::from(g)]) + step;
+                self.live_glass(g, v.clamp(0, 100) as u8);
                 Reply::Redraw
             }
             Key::Up | Key::Down | Key::Left | Key::Right => {
@@ -1576,9 +1591,12 @@ impl Settings {
         // A slider follows the pen once it is held.
         match e {
             Event::PenDown { x, y }
-                if self.hits.at(x, y) == Some(Hit::Glass)
+                if matches!(self.hits.at(x, y), Some(Hit::Glass(_)))
                     && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
             {
+                if let Some(Hit::Glass(k)) = self.hits.at(x, y) {
+                    self.slide_k = k;
+                }
                 self.sliding = true;
                 self.focus.clear();
                 return self.slide_to(x);
@@ -1743,24 +1761,26 @@ fn slider_track(row: Rect) -> Rect {
     Rect::new(row.x + 190, row.y + row.h / 2 - 2, row.w - 190 - 24, 4)
 }
 
-/// A slider: its track, the part up to `v` (0-100) lit, a knob.
-fn slider(f: &mut Frame, cx: &Ctx, t: Rect, v: u8) {
-    f.push(Cmd::Fill {
-        r: t,
-        color: kit::alpha(TEXT, 0x50),
-    });
-    let at = t.x + (u32::from(t.w) * u32::from(v.min(100)) / 100) as u16;
-    f.push(Cmd::Fill {
-        r: Rect::new(t.x, t.y, at - t.x, t.h),
-        color: kit::FOCUS,
-    });
-    kit::key(
-        f,
-        cx,
-        Rect::new(at.saturating_sub(11), t.y - 11, 22, 26),
-        KeyState::On,
-    );
+/// The glass's sliders' names (R560), as [`Hit::Glass`] numbers them.
+const GLASS_ROWS: [&[u8]; 3] = [b"Shade", b"Transparency", b"Streaks"];
+
+/// The glass's sliders as shown (R560): the shade (0 the darkest), the
+/// transparency (the darkness the shell keeps, turned round: 0 the least
+/// see-through), the streaks.
+fn glass_shown(s: &System) -> [u8; 3] {
+    [s.tint, 100 - s.glass.min(100), s.streaks]
 }
+
+/// The change glass slider `k` shown at `v` asks for.
+fn glass_change(k: usize, v: u8) -> Change {
+    match k {
+        0 => Change::Tint(v),
+        1 => Change::Glass(100 - v.min(100)),
+        _ => Change::Streaks(v),
+    }
+}
+
+use kit::slider;
 
 /// The switch's place in a row.
 fn switch_rect(row: Rect) -> Rect {

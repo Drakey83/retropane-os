@@ -8,7 +8,7 @@
 
 use rp_draw::look::theme;
 use rp_draw::pics::{Pic, Pics};
-use rp_draw::{Argb, Cmd, Font, Frame, Rect};
+use rp_draw::{Argb, Cmd, Font, Frame, PanelArt, Rect};
 
 use crate::{Ctx, MARGIN, W, WIDE};
 
@@ -434,6 +434,10 @@ pub fn fitted(f: &mut Frame, x: u16, y: u16, font: &'static Font, c: Argb, s: &[
 /// The large title band's height (design-language.md "The large title").
 pub const TITLE_BAND: u16 = 76;
 
+/// The rows of the title band's glass above its top, under the title bar
+/// (its rounded top corners never show).
+const BAND_TUCK: u16 = 14;
+
 /// R469, the owner's yes 2026-12-03 ("there isnt a universal app design
 /// theme"): every app screen is one frame, the kit's. The band's top (under
 /// the shell's title bar).
@@ -475,13 +479,18 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
         let b = a + i32::from(h);
         (b > 0).then(|| (a.max(0) as u16, (b - a.max(0)) as u16))
     };
-    if let Some((y, h)) = cut(0, TITLE_BAND) {
-        f.push(Cmd::HGradient {
-            r: Rect::new(0, y, W, h),
-            left: alpha(0xFF0A_0E14, 0xB0),
-            right: alpha(0xFF0A_0E14, 0x20),
-        });
-    }
+    // The band is the look's glass (R509: the owner's os-0009 photo, a
+    // flat gradient beside glass cards was "still not universal"): one
+    // panel the screen's width, its top corners tucked under the title
+    // bar, so its darkness, frost and streaks are every card's.
+    let _ = panel_at(
+        f,
+        cx,
+        0,
+        top - i32::from(BAND_TUCK),
+        W,
+        TITLE_BAND + BAND_TUCK,
+    );
     if let Some((y, h)) = cut(8, 30) {
         f.push(Cmd::Fill {
             r: Rect::new(MARGIN, y, 4, h),
@@ -498,6 +507,34 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
             fitted(f, MARGIN + 14, b, font, c, t, room);
         }
     }
+}
+
+/// A slider: its track `t`, the part up to `v` (0-100) lit, a glass knob
+/// in the blue glow (Settings' and the ring's System page's).
+pub fn slider(f: &mut Frame, cx: &Ctx, t: Rect, v: u8) {
+    f.push(Cmd::Fill {
+        r: t,
+        color: alpha(TEXT, 0x50),
+    });
+    let at = t.x + (u32::from(t.w) * u32::from(v.min(100)) / 100) as u16;
+    f.push(Cmd::Fill {
+        r: Rect::new(t.x, t.y, at - t.x, t.h),
+        color: FOCUS,
+    });
+    key(
+        f,
+        cx,
+        Rect::new(at.saturating_sub(11), t.y - 11, 22, 26),
+        KeyState::On,
+    );
+}
+
+/// The value (0-100, to the nearest ten) of a slider with track `t` at
+/// the pen's `x`.
+#[must_use]
+pub fn slider_at(t: Rect, x: u16) -> u8 {
+    let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w.max(1));
+    ((v + 5) / 10 * 10) as u8
 }
 
 /// A grouped card's row height: a title and a line under it.
@@ -531,14 +568,19 @@ pub fn group(f: &mut Frame, cx: &Ctx, x: u16, y: u16, w: u16, rows: u16, lead: u
 /// because its top is off the screen). The part on the screen, `None` if
 /// none of it is.
 pub fn panel_at(f: &mut Frame, cx: &Ctx, x: u16, y: i32, w: u16, h: u16) -> Option<Rect> {
+    art_at(f, cx.look.panel, x, y, w, h)
+}
+
+/// [`panel_at`] under the pen ([`pressed`]).
+pub fn pressed_at(f: &mut Frame, cx: &Ctx, x: u16, y: i32, w: u16, h: u16) -> Option<Rect> {
+    art_at(f, cx.look.pressed, x, y, w, h)
+}
+
+fn art_at(f: &mut Frame, art: &'static PanelArt, x: u16, y: i32, w: u16, h: u16) -> Option<Rect> {
     let cut = u16::try_from(-y.min(0)).ok()?;
     let shown = h.checked_sub(cut).filter(|&n| n > 0)?;
     let r = Rect::new(x, u16::try_from(y.max(0)).ok()?, w, shown);
-    f.push(Cmd::Panel {
-        r,
-        art: cx.look.panel,
-        cut,
-    });
+    f.push(Cmd::Panel { r, art, cut });
     Some(r)
 }
 

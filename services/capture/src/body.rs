@@ -8,7 +8,7 @@
 //! Fonts, images and arts are named by the ids their definitions gave
 //! them; pictures by their handle's key.
 
-use rp_draw::{Cmd, Font, Frame, Image, LayerOp, PanelArt, Rect, frost::Streaks};
+use rp_draw::{Cmd, Font, Frame, Image, LayerOp, PanelArt, Rect};
 
 use crate::Ids;
 use crate::wire::Out;
@@ -55,9 +55,17 @@ pub(crate) fn rect(o: &mut dyn Out, r: Rect) {
 /// mark).
 pub fn put(f: &Frame, hide: &core::ops::Range<usize>, ids: &Ids<'_>, o: &mut dyn Out) {
     let floor = f.floor();
+    let look = f.streak_look();
+    // Bit 3: the streaks' strength follows (R560; a file without it was
+    // made at the approved 50).
+    let strong = look.strength() != 50;
     o.u8(u8::from(f.floor_picture())
         | u8::from(floor.is_some()) << 1
-        | u8::from(f.streak_look() == Streaks::LIGHT) << 2);
+        | u8::from(look.is_light()) << 2
+        | u8::from(strong) << 3);
+    if strong {
+        o.u8(look.strength());
+    }
     if let Some((r, a, b)) = floor {
         rect(o, r);
         o.u32(a);
@@ -219,5 +227,13 @@ pub fn put_art(a: &PanelArt, corners: &[u16; 4], o: &mut dyn Out) {
     for &c in corners {
         o.var(u32::from(c));
     }
-    o.u8(u8::from(a.frost));
+    // Bit 1: the user's glass transform follows (R560; a file without it
+    // drew the art as made).
+    let xf = !a.xf.is_none();
+    o.u8(u8::from(a.frost) | u8::from(xf) << 1);
+    if xf {
+        o.u8(a.xf.level);
+        o.u8(a.xf.share);
+        o.u32(a.xf.toward);
+    }
 }

@@ -37,6 +37,13 @@ impl Shell {
         self.system
     }
 
+    /// The glass streaks as the look and the user's strength light them
+    /// (R560).
+    #[must_use]
+    pub fn streaks(&self) -> rp_draw::frost::Streaks {
+        rp_draw::frost::Streaks::of(self.light()).at_strength(self.system.streaks)
+    }
+
     /// The system's settings as kept (at start: the card's copy, its
     /// `wallpapers` the card's pack count): the look follows at once; the
     /// desktop's program is the caller's to load ([`Self::set_desktop`]).
@@ -47,9 +54,9 @@ impl Shell {
             wall_hue: self.system.wall_hue,
             ..s
         };
-        // The glass at its darkness (the caller drops the renderer's
-        // pictures after a change: Action::Changed(Change::Glass)).
-        self.glass = crate::glass::Glass::at(self.glass_sets, s.glass);
+        // The glass as set (each pair has its own art records: nothing
+        // for the renderer to drop).
+        self.glass = crate::glass::Glass::at(self.glass_sets, s.tint, s.glass);
         self.wset.appearance = match s.light {
             Light::Auto => rp_weather::settings::Appearance::Auto,
             Light::Light => rp_weather::settings::Appearance::Light,
@@ -64,14 +71,14 @@ impl Shell {
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
-    /// Every darkness's glass ([`crate::glass::make`], once at start-up):
-    /// the setting's level drawn from now on.
+    /// Every glass setting's art ([`crate::glass::make`], once at
+    /// start-up): the settings' pair drawn from now on.
     pub fn give_glass(
         &mut self,
-        sets: Option<&'static [[rp_draw::PanelArt; crate::glass::PANELS]; crate::glass::LEVELS]>,
+        sets: Option<&'static [[rp_draw::PanelArt; crate::glass::PANELS]; crate::glass::GRID]>,
     ) {
         self.glass_sets = sets;
-        self.glass = crate::glass::Glass::at(sets, self.system.glass);
+        self.glass = crate::glass::Glass::at(sets, self.system.tint, self.system.glass);
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 

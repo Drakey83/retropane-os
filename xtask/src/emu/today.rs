@@ -160,7 +160,7 @@ pub(crate) fn today_screens(
             }
             GLASS.lock().unwrap().push(ps);
         }
-        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.streaks());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -311,7 +311,7 @@ pub(crate) fn today_page_on_planes(
     let mut frame = Frame::new();
     shell.frame(&mut frame);
     window_backdrop(&mut gpu, &mem, &shell, &frame, &mut None);
-    rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
+    rp_today::frost_look(&mut gpu, &mut scratch, shell.streaks());
     gpu.draw(&frame);
     while !gpu.poll() {}
     let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -489,7 +489,7 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
     let mut frame = Frame::new();
     let mut shot = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         shell.frame(&mut frame);
-        rp_today::frost_look(gpu, &mut scratch, shell.light());
+        rp_today::frost_look(gpu, &mut scratch, shell.streaks());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -545,7 +545,7 @@ pub(crate) fn panel_mock_layers(wall: &[u8], light: bool) -> (Vec<u8>, [Vec<u8>;
     gpu.set_pics(preview_pics());
     let mut scratch = rp_today::WallScratch::new();
     rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
-    rp_today::frost_look(&mut gpu, &mut scratch, light);
+    rp_today::frost_look(&mut gpu, &mut scratch, rp_draw::frost::Streaks::of(light));
     let mut frame = Frame::new();
     frame.damage(rp_draw::Rect::new(0, 0, 480, 640));
     gpu.draw(&frame);
@@ -644,7 +644,7 @@ pub(crate) fn today_sky(
     for k in 0..n {
         shell.tick(10_000 + k * every_ms);
         shell.frame(&mut frame);
-        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.streaks());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -702,7 +702,7 @@ pub(crate) fn today_live(
     let mut show = |shell: &mut rp_shell::Shell| {
         backdrop(&mut gpu, shell, wall, map, &mut shown);
         shell.frame(&mut frame);
-        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.streaks());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -1084,7 +1084,7 @@ pub(crate) fn backdrop(
             want.and(shell.radar_window()),
             &mut {
                 let mut s = rp_today::WallScratch::new();
-                s.set_light(shell.light());
+                s.set_light(shell.streaks());
                 s
             },
             rp_today::WALL_BASE,

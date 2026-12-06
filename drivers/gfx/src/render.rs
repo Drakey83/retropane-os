@@ -396,6 +396,30 @@ impl<'a> CpuRenderer<'a> {
         self.floor = floor;
     }
 
+    /// A piece of a panel ([`rp_draw::panel_cmds`]): its corners in the
+    /// user's glass setting (R560; the fills come transformed).
+    fn panel_part(&mut self, frame: &Frame, p: &Cmd, xf: rp_draw::Xf, clip: Rect) {
+        let mut px = [0; 256];
+        match *p {
+            Cmd::Image { x, y, img }
+                if !xf.is_none() && usize::from(img.w) * usize::from(img.h) <= px.len() =>
+            {
+                let n = usize::from(img.w) * usize::from(img.h);
+                for (d, &c) in px.iter_mut().zip(&img.px[..n.min(img.px.len())]) {
+                    *d = xf.apply(c);
+                }
+                let src = ArgbImage {
+                    px: &px[..n],
+                    w: u32::from(img.w),
+                    h: u32::from(img.h),
+                };
+                self.layer
+                    .draw_over_in(&src, i32::from(x), i32::from(y), clip);
+            }
+            _ => self.command(frame, p, clip),
+        }
+    }
+
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.
@@ -403,12 +427,12 @@ impl<'a> CpuRenderer<'a> {
                 // Aero glass in a window shows the backdrop lit by the
                 // streaks under it, as the GPU's twin does (R509).
                 if !art.frost {
-                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
                 } else if let Some(dy) = self.streaks {
                     // On the page layer: each glass pixel made to show over
                     // the plain backdrop as it would over the lit one
                     // (`streak_argb`, exact), its clear pixels left clear.
-                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
                     self.layer
                         .streak(rect(r).intersect(&clip), dy, self.streak_look, |_, _, p| {
                             p >> 24 != 0
@@ -434,11 +458,11 @@ impl<'a> CpuRenderer<'a> {
                                 img.px.get(i).is_some_and(|&c| c >> 24 != 0)
                             });
                         }
-                        self.command(frame, &p, clip);
+                        self.panel_part(frame, &p, art.xf, clip);
                     });
                     self.streak_floor = false;
                 } else {
-                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.panel_part(frame, &p, art.xf, clip));
                 }
             }
             Cmd::Fill { r, color } if self.floor.is_some() => {

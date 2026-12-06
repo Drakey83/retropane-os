@@ -946,16 +946,16 @@ impl WallScratch {
         }
     }
 
-    /// Whether the frost's streaks are the look's (`light`).
+    /// Whether the frost is lit by `look` (the look's streaks at the
+    /// user's strength, R560).
     #[must_use]
-    pub fn lit_for(&self, light: bool) -> bool {
-        self.look == rp_draw::frost::Streaks::of(light)
+    pub fn lit_for(&self, look: rp_draw::frost::Streaks) -> bool {
+        self.look == look
     }
 
-    /// The frost's streaks made the look's (`light`); whether they changed,
-    /// and so the frost is to be written again ([`write_frost`]).
-    pub fn set_light(&mut self, light: bool) -> bool {
-        let look = rp_draw::frost::Streaks::of(light);
+    /// The frost's streaks made `look`; whether they changed, and so the
+    /// frost is to be written again ([`write_frost`]).
+    pub fn set_light(&mut self, look: rp_draw::frost::Streaks) -> bool {
         let changed = look != self.look;
         self.look = look;
         changed
@@ -1086,9 +1086,9 @@ pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 pub fn frost_look<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     s: &mut WallScratch,
-    light: bool,
+    look: rp_draw::frost::Streaks,
 ) -> bool {
-    if !s.set_light(light) {
+    if !s.set_light(look) {
         return false;
     }
     write_frost(r, s);

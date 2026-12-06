@@ -175,8 +175,8 @@ pub fn remove<D: BlockDevice>(card: D, start: u32, path: &str) -> bool {
 /// `rp_app::aurora::Style::ALL`), contrast.
 #[must_use]
 #[optimize(size)]
-pub fn backdrop_bytes(b: Option<rp_app::aurora::Backdrop>) -> ([u8; 7], usize) {
-    let mut d = [0u8; 7];
+pub fn backdrop_bytes(b: Option<rp_app::aurora::Backdrop>) -> ([u8; 8], usize) {
+    let mut d = [0u8; 8];
     let Some(b) = b else { return (d, 0) };
     let style = rp_app::aurora::Style::ALL
         .iter()
@@ -186,7 +186,9 @@ pub fn backdrop_bytes(b: Option<rp_app::aurora::Backdrop>) -> ([u8; 7], usize) {
     d[4] = u8::from(b.light);
     d[5] = style;
     d[6] = b.contrast;
-    (d, 7)
+    // The streaks' strength (R560; seven bytes before it: 50).
+    d[7] = b.streaks;
+    (d, 8)
 }
 
 /// The ring: what the recorder has made, written out to the card's

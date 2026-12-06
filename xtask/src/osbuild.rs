@@ -348,6 +348,19 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
         }
         bytes += std::fs::copy(&from, &to).map_err(|e| format!("{path}: {e}"))?;
     }
+    // The PC's time now (R564): the clock starts from it on the card's
+    // start. Only a USB load wrote it before, so a kit staged here ran on
+    // the last load's time carried by the real-time clock (the owner's run
+    // os-0009 showed Saturday, December 5 on Sunday the 6th).
+    let utc_min = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 60) as i64);
+    let time = rp_today::clock::card_time(utc_min, crate::usb::local_offset_minutes());
+    for (name, part) in crate::usb::parts("RPTIM", &time) {
+        let to = card.join(&name);
+        std::fs::write(&to, &part).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    eprintln!("    the PC's time written (RPTIM): the clock starts from it");
     let letter = card
         .to_string_lossy()
         .chars()

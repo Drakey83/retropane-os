@@ -322,6 +322,7 @@ static CUT_ART: PanelArt = PanelArt {
     side: 0xFF12_3456,
     corners: [&CUT_CORNER, &CUT_CORNER, &CUT_CORNER, &CUT_CORNER],
     frost: true,
+    xf: crate::Xf::NONE,
 };
 
 /// Each screen row's pixels across a panel's width, as its fills paint

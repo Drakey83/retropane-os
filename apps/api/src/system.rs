@@ -196,6 +196,37 @@ pub struct System {
     /// as the user left it ([`LIGHT_LEVEL_MIN`] to 100; R235, R542): the
     /// backlight in the light look, the dark look's untouched.
     pub light_level: u8,
+    /// The glass's shade, 0 (darkest) to 100 (lightest), 50 the approved
+    /// art (R560: one position both looks keep, each look mapping it into
+    /// its own band where its words keep 7:1: [`TINT_BANDS`]).
+    pub tint: u8,
+    /// The glass's streaks' strength, 0 (none) to 100 (twice the
+    /// approved), 50 the approved art (R560).
+    pub streaks: u8,
+}
+
+/// Each look's glass shade at the tint slider's ends (dark look, light
+/// look): the RGB the glass's colours move toward below 50 and above it.
+/// The dark look runs from black to the lightest grey white words keep
+/// 7:1 on (relative luminance 0.10: sRGB 0x59), the light look from the
+/// darkest grey black words keep 7:1 on (0.30: sRGB 0x95) to white.
+pub const TINT_BANDS: [(u32, u32); 2] = [(0x00_0000, 0x59_5959), (0x95_9595, 0xFF_FFFF)];
+
+/// The glass's tint and streaks as kept beside the settings (four bytes:
+/// a mark, the tint, the streaks, one spare; R560).
+#[must_use]
+pub const fn glass_record(tint: u8, streaks: u8) -> [u8; 4] {
+    [0xD3, tint, streaks, 0]
+}
+
+/// The tint and streaks [`glass_record`] kept, if whole and in range
+/// (a record from before them: `None`, the approved 50 and 50 stand).
+#[must_use]
+pub fn glass_of(b: &[u8]) -> Option<(u8, u8)> {
+    match *b.get(..4)? {
+        [0xD3, t, s, 0] if t <= 100 && s <= 100 => Some((t, s)),
+        _ => None,
+    }
 }
 
 /// The dimmest the light look's level goes (percent): below it black
@@ -417,6 +448,8 @@ impl System {
         backdrop: AppBackground::DEFAULT,
         wall_hue: NO_HUE,
         light_level: 100,
+        tint: 50,
+        streaks: 50,
     };
 
     /// The backdrop behind an app whose own color is `app`, in the `light`
@@ -432,6 +465,7 @@ impl System {
             light,
             style: self.backdrop.style,
             contrast: self.backdrop.contrast,
+            streaks: self.streaks,
         }
     }
 
@@ -458,6 +492,9 @@ impl System {
             Change::BackdropContrast(v) => s.backdrop.contrast = v,
             Change::LightLevel(v) if !(LIGHT_LEVEL_MIN..=100).contains(&v) => return None,
             Change::LightLevel(v) => s.light_level = v,
+            Change::Tint(v) | Change::Streaks(v) if v > 100 => return None,
+            Change::Tint(v) => s.tint = v,
+            Change::Streaks(v) => s.streaks = v,
         }
         Some(s)
     }
@@ -521,6 +558,8 @@ impl System {
             backdrop: AppBackground::DEFAULT,
             wall_hue: NO_HUE,
             light_level: 100,
+            tint: 50,
+            streaks: 50,
         })
     }
 }
@@ -559,6 +598,10 @@ pub enum Change {
     BackdropContrast(u8),
     /// How bright the light look shines, [`LIGHT_LEVEL_MIN`]-100 percent.
     LightLevel(u8),
+    /// The glass's shade, 0 (darkest) to 100 (lightest).
+    Tint(u8),
+    /// The glass's streaks' strength, 0-100.
+    Streaks(u8),
 }
 
 #[cfg(test)]

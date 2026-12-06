@@ -725,7 +725,7 @@ fn missing_close(text: &str, reset_after: bool) -> Option<&'static str> {
 /// The PC's offset from UTC, minutes (0 if it can't be read): Windows by
 /// .NET's offset (no window: an output-captured child), elsewhere `date
 /// +%z`.
-fn local_offset_minutes() -> i32 {
+pub(crate) fn local_offset_minutes() -> i32 {
     let run = |cmd: &str, args: &[&str]| {
         Command::new(cmd)
             .args(args)

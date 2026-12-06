@@ -32,6 +32,7 @@ static ART: PanelArt = PanelArt {
     side: 0,
     corners: [&CORNER, &CORNER, &CORNER, &CORNER],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 static FONTS: Fonts = Fonts {
     ui: &FONT,
@@ -490,12 +491,56 @@ fn the_agenda_without_a_store_says_it_is_coming() {
 }
 
 #[test]
+fn system_s_glass_sliders_follow_the_pen_and_the_d_pad() {
+    let mut p = on(SYSTEM);
+    for k in 0..3u8 {
+        assert!(p.spots.find(Hit::Glass(k)).is_some(), "slider {k}");
+    }
+    // The shade by the pen: held at the track's left end, drawn right.
+    let r = p.spots.find(Hit::Glass(0)).unwrap();
+    p.list
+        .show(i32::from(r.y), i32::from(r.h), i32::from(VIEW.h));
+    draw(&mut p);
+    let row = p.spot(Hit::Glass(0)).expect("shown");
+    let t = glass_track(row);
+    let y = row.y + row.h / 2;
+    p.event(Event::PenDown { x: t.x, y }, &ctx(0));
+    assert_eq!(p.change(), Some(Change::Tint(0)));
+    p.event(
+        Event::PenMove {
+            x: t.x + t.w * 7 / 10,
+            y,
+        },
+        &ctx(20),
+    );
+    assert_eq!(p.change(), Some(Change::Tint(70)));
+    p.event(
+        Event::PenUp {
+            x: t.x + t.w * 7 / 10,
+            y,
+        },
+        &ctx(40),
+    );
+    assert_eq!(p.sys.tint, 70, "shown at once");
+    assert_eq!(p.page, SYSTEM, "a drag along a slider turns no page");
+    // The transparency by the D-pad: down from the shade, one step more
+    // see-through (the darkness the shell keeps, turned round).
+    key(&mut p, Key::Down);
+    assert_eq!(p.fsel, Some(Hit::Glass(1)));
+    key(&mut p, Key::Right);
+    assert_eq!(p.change(), Some(Change::Glass(40)));
+    key(&mut p, Key::Down);
+    key(&mut p, Key::Left);
+    assert_eq!(p.change(), Some(Change::Streaks(40)));
+    assert_eq!(glass_shown(&p.sys), [70, 60, 40]);
+}
+
+#[test]
 fn system_s_switches_ask_the_system_s_own_changes() {
     let mut p = on(SYSTEM);
     for (h, c) in [
         (Hit::Look(2), Change::Light(Light::Dark)),
         (Hit::Motion(1), Change::Motion(Motion::Calm)),
-        (Hit::Glass(0), Change::Glass(25)),
         (Hit::Desk(1), Change::Desktop(Desktop::Classic)),
     ] {
         let r = p.spots.find(h).unwrap();

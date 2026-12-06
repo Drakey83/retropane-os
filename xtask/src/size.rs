@@ -848,7 +848,12 @@ pub const BUDGETS: &[Budget] = &[
         // writes, logged at each stop for the device run to measure), its
         // card helpers all built for size and its calls' shared body made
         // once; 1,312,708 B measured.
-        max_load: 1283 * 1024,
+        // 1288 KiB on 2026-12-06 (Claude's call, the owner's delegation
+        // 2026-11-30): the glass's three sliders (R560): the transform each
+        // panel's art carries applied to its fills and, once a setting, to
+        // its corners (`rp_draw::Xf`, both renderers' corner paths), the
+        // streaks' strength, the sliders' records; 1,317,856 B measured.
+        max_load: 1288 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -906,8 +911,14 @@ pub const BUDGETS: &[Budget] = &[
         // tables of what it defined, the ring's place, the live
         // recording's name and stores, ~0.9 KB) in a slot rather than the
         // main loop's frame, which the stack rule refused at 76% (74%
-        // after); 272,732 B measured.
-        max_zero: 267 * 1024,
+        // after); 272,732 B measured. 309 KiB on 2026-12-06 (Claude's
+        // call, the owner's delegation 2026-11-30): the glass's records
+        // for every slider setting (R560: eleven shades by eleven
+        // transparencies, eight panels each, ~50 KB, no pixels: each points
+        // at the approved art with its transform) in a slot, where the ten
+        // darkness levels' pixels took 205 KB of the RAM pool, now freed:
+        // 163 KB less RAM in all; 315,708 B measured.
+        max_zero: 309 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -1008,8 +1019,11 @@ pub const BUDGETS: &[Budget] = &[
         // STREAKS_LIGHT`, 833 B) the frame names; 215,424 B measured.
         // 212 KiB the next day: the deep dive's branch merged in
         // (`rp_draw::on_glass`, the lit see-through fills, R538);
-        // 216,236 B measured.
-        max_load: 212 * 1024,
+        // 216,236 B measured. 214 KiB on 2026-12-06 (Claude's call, the
+        // owner's delegation 2026-11-30): the glass's transform on every
+        // panel's fills and corners and the streaks' strength (R560);
+        // 218,292 B measured.
+        max_load: 214 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

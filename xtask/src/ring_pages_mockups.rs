@@ -119,6 +119,66 @@ fn agenda_data(s: &mut rp_shell::Shell) {
     s.pim_loaded();
 }
 
+/// The glass's settings the R560 sheet shows: name, shade, darkness (the
+/// transparency turned round), streaks.
+const GLASS_SETS: [(&str, u8, u8, u8); 5] = [
+    ("approved", 50, 50, 50),
+    ("shade0", 0, 50, 50),
+    ("shade100", 100, 50, 50),
+    ("clear-streaky", 50, 0, 100),
+    ("solid-plain", 50, 100, 0),
+];
+
+/// Agenda and System at each of [`GLASS_SETS`], light and dark (R560:
+/// the three sliders; R509: the clock card and the title band glass).
+fn glass_mocks() -> Vec<Mock> {
+    let mut all = Vec::new();
+    for (suffix, look) in [
+        ("", rp_weather::settings::Appearance::Light),
+        ("-dark", rp_weather::settings::Appearance::Dark),
+    ] {
+        for (set, tint, glass, streaks) in GLASS_SETS {
+            for page in [rp_app_home::AGENDA, rp_app_home::SYSTEM] {
+                let sys = System {
+                    tint,
+                    glass,
+                    streaks,
+                    ..System::DEFAULT
+                };
+                let name = PAGES[usize::from(page)].to_ascii_lowercase();
+                all.push(Mock {
+                    name: Box::leak(format!("glass-{set}-{name}{suffix}").into_boxed_str()),
+                    what: "R560: the glass's three sliders at one setting",
+                    prepare: Box::new(move |s| {
+                        s.set_appearance(look);
+                        let grid = Box::leak(Box::new(rp_shell::glass::Grid {
+                            sets: [rp_shell::glass::NO_SET; rp_shell::glass::GRID],
+                        }));
+                        s.give_glass(Some(rp_shell::glass::make(grid)));
+                        s.set_system(System {
+                            light: s.system().light,
+                            ..sys
+                        });
+                        s.set_appearance(look);
+                        if page == rp_app_home::AGENDA {
+                            agenda_data(s);
+                        } else {
+                            crate::emu::empty_organiser(s);
+                        }
+                        s.give_pics(crate::emu::preview_pics());
+                        s.open_program(Box::leak(Box::new(Pages::opened(
+                            sys,
+                            rp_app::INTENT_PAGE + page,
+                        ))));
+                        answer_card(s);
+                    }),
+                });
+            }
+        }
+    }
+    all
+}
+
 /// Every page, light and dark.
 pub fn mocks() -> Vec<Mock> {
     let whats = [
@@ -130,7 +190,7 @@ pub fn mocks() -> Vec<Mock> {
         "Ring page 7, Agenda: the clock, today's events and the tasks due from the store",
         "Ring page 8, System: status, the look, the motion, the glass, the desktop",
     ];
-    let mut all = Vec::new();
+    let mut all = glass_mocks();
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),

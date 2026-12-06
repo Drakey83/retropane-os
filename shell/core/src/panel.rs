@@ -45,19 +45,19 @@ pub fn is_panel(c: Argb) -> bool {
 /// Draws box `r` as the window's glass in the look ([`window`]).
 pub fn draw_window(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     let art = window(g, light);
-    draw_art(f, r, art, art.rows[32]);
+    draw_art(f, r, art, art.xf.apply(art.rows[32]));
 }
 
 /// Draws box `r` as the window's glass under the pen.
 pub fn draw_window_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     let art = window_pressed(g, light);
-    draw_art(f, r, art, art.rows[32]);
+    draw_art(f, r, art, art.xf.apply(art.rows[32]));
 }
 
 /// Draws box `r` as glass in the look.
 pub fn draw(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     let art = art(g, light);
-    draw_art(f, r, art, art.rows[32]);
+    draw_art(f, r, art, art.xf.apply(art.rows[32]));
 }
 
 /// The glass of a card inside an app's own window, over its backdrop
@@ -86,7 +86,7 @@ pub fn pressed(g: Glass, light: bool) -> &'static PanelArt {
 /// card gone for the press (the owner's video, 2026-11-01).
 pub fn draw_pressed(f: &mut Frame, r: Rect, g: Glass, light: bool) {
     let art = pressed(g, light);
-    draw_art(f, r, art, art.rows[32]);
+    draw_art(f, r, art, art.xf.apply(art.rows[32]));
 }
 
 fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {

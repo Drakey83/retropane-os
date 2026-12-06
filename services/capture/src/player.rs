@@ -216,7 +216,17 @@ impl<'a> Player<'a> {
                 for c in &mut corners {
                     *c = self.images.get(r.var()? as usize).copied().flatten()?;
                 }
-                let frost = r.u8()? != 0;
+                let flags = r.u8()?;
+                let frost = flags & 1 != 0;
+                let xf = if flags & 2 != 0 {
+                    rp_draw::Xf {
+                        level: r.u8()?,
+                        share: r.u8()?,
+                        toward: r.u32()?,
+                    }
+                } else {
+                    rp_draw::Xf::NONE
+                };
                 set(
                     &mut self.arts,
                     id,
@@ -228,6 +238,7 @@ impl<'a> Player<'a> {
                         side,
                         corners,
                         frost,
+                        xf,
                     })),
                 );
                 None
@@ -312,7 +323,8 @@ impl<'a> Player<'a> {
         } else {
             None
         });
-        f.set_streak_look(Streaks::of(flags & 4 != 0));
+        let strength = if flags & 8 != 0 { r.u8()? } else { 50 };
+        f.set_streak_look(Streaks::of(flags & 4 != 0).at_strength(strength));
         let nd = r.var()?;
         let mut dirty = Vec::new();
         for _ in 0..nd {

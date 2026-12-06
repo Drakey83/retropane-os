@@ -2141,6 +2141,69 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.upload(key, img.px.get(..n)?)
     }
 
+    /// A panel's corner `img` at (`x`, `y`) in the user's glass setting
+    /// (`art.xf`, R560): as made, or its pixels transformed once and kept
+    /// by the art's place and the corner's number (each setting has its
+    /// own art, so its corners are never another setting's). Keys ending
+    /// in 2: a static picture's are 4-aligned, the store's end in 1.
+    fn corner(
+        &mut self,
+        art: &'static rp_draw::PanelArt,
+        x: u16,
+        y: u16,
+        img: &'static rp_draw::Image,
+        clip: Rect,
+        dst: usize,
+    ) {
+        if art.xf.is_none() {
+            self.command_image(x, y, img, clip, dst);
+            return;
+        }
+        let Some((to, sx, sy)) = place(img.w, img.h, i32::from(x), i32::from(y), clip) else {
+            return;
+        };
+        let i = art
+            .corners
+            .iter()
+            .position(|c| core::ptr::eq(*c, img))
+            .unwrap_or(0);
+        let key = (core::ptr::from_ref(art) as usize + 4 * i) | 2;
+        let at = match self.cached(key) {
+            Some(at) => Some(at),
+            None => {
+                let n = usize::from(img.w) * usize::from(img.h);
+                let mut px = [0; 256];
+                let Some(src) = img.px.get(..n).filter(|_| n <= px.len()) else {
+                    return;
+                };
+                for (d, &c) in px.iter_mut().zip(src) {
+                    *d = art.xf.apply(c);
+                }
+                self.upload(key, &px[..n])
+            }
+        };
+        if let Some(at) = at {
+            self.blend_from(dst, to, (at, usize::from(img.w) * 4), sx, sy);
+        }
+    }
+
+    /// A static picture drawn ([`Cmd::Image`]).
+    fn command_image(
+        &mut self,
+        x: u16,
+        y: u16,
+        img: &'static rp_draw::Image,
+        clip: Rect,
+        dst: usize,
+    ) {
+        let Some((to, sx, sy)) = place(img.w, img.h, i32::from(x), i32::from(y), clip) else {
+            return;
+        };
+        if let Some(at) = self.image(img) {
+            self.blend_from(dst, to, (at, usize::from(img.w) * 4), sx, sy);
+        }
+    }
+
     /// Where the store's `pic` is uploaded (uploading it now if it isn't):
     /// kept by its handle's key (slot and era, ADR-0030 G3), so a slot
     /// reused for another picture is uploaded again, never shown stale.
@@ -2655,9 +2718,11 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                             self.over(dst, t, color);
                         }
                     }
-                    Cmd::Image { x, y, img } if art.frost && self.frost_rows == H => {
-                        self.frost_corner(dst, x, y, img, clip);
-                        self.command(frame, &p, clip, dst);
+                    Cmd::Image { x, y, img } => {
+                        if art.frost && self.frost_rows == H {
+                            self.frost_corner(dst, x, y, img, clip);
+                        }
+                        self.corner(art, x, y, img, clip, dst);
                     }
                     p => self.command(frame, &p, clip, dst),
                 });
@@ -2717,15 +2782,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     self.over(dst, edge.intersect(&clip), color);
                 }
             }
-            Cmd::Image { x, y, img } => {
-                let Some((to, sx, sy)) = place(img.w, img.h, i32::from(x), i32::from(y), clip)
-                else {
-                    return;
-                };
-                if let Some(at) = self.image(img) {
-                    self.blend_from(dst, to, (at, usize::from(img.w) * 4), sx, sy);
-                }
-            }
+            Cmd::Image { x, y, img } => self.command_image(x, y, img, clip, dst),
             Cmd::Pic { x, y, pic } => {
                 let Some((to, sx, sy)) = place(pic.w, pic.h, i32::from(x), i32::from(y), clip)
                 else {

@@ -157,6 +157,10 @@ pub struct Backdrop {
     /// deeper darks and brighter lights). The owner, 2026-12-05: "add a
     /// dark to light contrast slider".
     pub contrast: u8,
+    /// The glass streaks' strength lit into its copy under glass, 0-100
+    /// (50 the approved; System's Streaks slider, R560): part of the
+    /// backdrop's key, so a change paints it again.
+    pub streaks: u8,
 }
 
 /// A style as it was drawn ([`Backdrop::contrast`]).
@@ -171,6 +175,7 @@ impl Backdrop {
             light,
             style: Style::SoftRibbons,
             contrast: CONTRAST,
+            streaks: 50,
         }
     }
 
@@ -840,6 +845,7 @@ mod tests {
                     light,
                     style,
                     contrast: 70,
+                    streaks: 50,
                 };
                 let mut whole = vec![0u16; W * H];
                 paint(&mut whole, b);
@@ -894,6 +900,7 @@ mod tests {
                 light,
                 style,
                 contrast: CONTRAST,
+                streaks: 50,
             },
         );
         px
@@ -1007,6 +1014,7 @@ mod tests {
                             light,
                             style,
                             contrast,
+                            streaks: 50,
                         };
                         let mut worst = 0;
                         for gy in 0..GH - 1 {
@@ -1106,6 +1114,7 @@ mod tests {
                             light,
                             style,
                             contrast,
+                            streaks: 50,
                         })
                     };
                     let (low, mid, high) = (at(0), at(CONTRAST), at(100));
@@ -1146,6 +1155,7 @@ mod tests {
                 light: false,
                 style,
                 contrast: CONTRAST,
+                streaks: 50,
             };
             let big = painted(b.tint, b.light, style);
             let (w, h) = (76, 100);

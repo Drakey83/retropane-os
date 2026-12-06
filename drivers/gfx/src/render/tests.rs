@@ -410,6 +410,7 @@ static AERO: rp_draw::PanelArt = rp_draw::PanelArt {
     side: 0x6680_8080,
     corners: [&CORNER, &CORNER, &CORNER, &CORNER],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 fn lit(c: Argb, x: u32, y: u32) -> Argb {

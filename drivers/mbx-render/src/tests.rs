@@ -315,6 +315,7 @@ static PANEL: PanelArt = PanelArt {
     side: 0xF0C8_C8CC,
     corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 
 /// A scene with every command, glass under text and icons.
@@ -2304,6 +2305,7 @@ static FROSTED: PanelArt = PanelArt {
     side: 0,
     corners: [&CORNERS[0], &CORNERS[1], &CORNERS[2], &CORNERS[3]],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 /// A corner clear only at its outer pixel, and all but clear elsewhere.
@@ -2325,6 +2327,7 @@ static FROSTED_CURVE: PanelArt = PanelArt {
     side: 0,
     corners: [&CURVE, &CURVE, &CURVE, &CURVE],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 /// The owner's photo, 2026-12-05 (square corners on every glass plate):

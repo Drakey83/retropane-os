@@ -29,6 +29,7 @@ static ART: PanelArt = PanelArt {
     side: 0,
     corners: [&CORNER, &CORNER, &CORNER, &CORNER],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 static FONTS: Fonts = Fonts {
     ui: &FONT,

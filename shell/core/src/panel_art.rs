@@ -123,6 +123,7 @@ pub static LIGHT: PanelArt = PanelArt {
     side: 0xEB9296A0,
     corners: [&LIGHT_C0, &LIGHT_C1, &LIGHT_C2, &LIGHT_C3],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static DARK_C0_PX: [Argb; 144] = [
@@ -244,6 +245,7 @@ pub static DARK: PanelArt = PanelArt {
     side: 0xEB9296A0,
     corners: [&DARK_C0, &DARK_C1, &DARK_C2, &DARK_C3],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static LIGHT_PRESSED_C0_PX: [Argb; 144] = [
@@ -370,6 +372,7 @@ pub static LIGHT_PRESSED: PanelArt = PanelArt {
         &LIGHT_PRESSED_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static DARK_PRESSED_C0_PX: [Argb; 144] = [
@@ -496,6 +499,7 @@ pub static DARK_PRESSED: PanelArt = PanelArt {
         &DARK_PRESSED_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static KEY_C0_PX: [Argb; 64] = [
@@ -577,6 +581,7 @@ pub static KEY: PanelArt = PanelArt {
     side: 0xF29296A0,
     corners: [&KEY_C0, &KEY_C1, &KEY_C2, &KEY_C3],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 
 static KEY_DOWN_C0_PX: [Argb; 64] = [
@@ -658,6 +663,7 @@ pub static KEY_DOWN: PanelArt = PanelArt {
     side: 0xF29296A0,
     corners: [&KEY_DOWN_C0, &KEY_DOWN_C1, &KEY_DOWN_C2, &KEY_DOWN_C3],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 
 static ON_C0_PX: [Argb; 64] = [
@@ -739,6 +745,7 @@ pub static ON: PanelArt = PanelArt {
     side: 0xF2AACCEB,
     corners: [&ON_C0, &ON_C1, &ON_C2, &ON_C3],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 
 static WINDOW_DARK_C0_PX: [Argb; 144] = [
@@ -865,6 +872,7 @@ pub static WINDOW_DARK: PanelArt = PanelArt {
         &WINDOW_DARK_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static WINDOW_DARK_PRESSED_C0_PX: [Argb; 144] = [
@@ -991,6 +999,7 @@ pub static WINDOW_DARK_PRESSED: PanelArt = PanelArt {
         &WINDOW_DARK_PRESSED_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static WINDOW_LIGHT_C0_PX: [Argb; 144] = [
@@ -1117,6 +1126,7 @@ pub static WINDOW_LIGHT: PanelArt = PanelArt {
         &WINDOW_LIGHT_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static WINDOW_LIGHT_PRESSED_C0_PX: [Argb; 144] = [
@@ -1243,6 +1253,7 @@ pub static WINDOW_LIGHT_PRESSED: PanelArt = PanelArt {
         &WINDOW_LIGHT_PRESSED_C3,
     ],
     frost: true,
+    xf: rp_draw::Xf::NONE,
 };
 
 static KEY_LIGHT_C0_PX: [Argb; 64] = [
@@ -1324,6 +1335,7 @@ pub static KEY_LIGHT: PanelArt = PanelArt {
     side: 0xF09296A0,
     corners: [&KEY_LIGHT_C0, &KEY_LIGHT_C1, &KEY_LIGHT_C2, &KEY_LIGHT_C3],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };
 
 static KEY_LIGHT_DOWN_C0_PX: [Argb; 64] = [
@@ -1410,4 +1422,5 @@ pub static KEY_LIGHT_DOWN: PanelArt = PanelArt {
         &KEY_LIGHT_DOWN_C3,
     ],
     frost: false,
+    xf: rp_draw::Xf::NONE,
 };

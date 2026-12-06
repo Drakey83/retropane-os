@@ -390,3 +390,17 @@ on that code, and `cargo xtask ci` passed clean on exactly 8f762028;
 checked with `git ls-remote origin` after the push. GitHub's run
 47680774956 (af70fb7c) was in progress when this was written. Nothing in
 this push has run on the X51v.
+
+**Merge record, 2026-12-06 (eleventh push)**: the branch and
+`backup/main-2026-12-06` pushed from 8f762028 to 9b18ee72, a
+fast-forward, never forced; `main` untouched. In it: the tenth push's
+record (ac6929c8), and the owner's run os-0009 answered: the shell's card
+wait on every pass held the pen to one read in 140 ms (R562, R559), the
+run log kept to its 256 KiB of RAM (R563), a running recording saved on
+the way out and its free-run search sped up (R561), and the motion
+verdict on every log read. `cargo xtask ci` passed clean on exactly
+9b18ee72; checked with `git ls-remote origin` after the push. GitHub's
+run 47688394772 on 8f762028 failed in `cardlog sdtime` ("the CF card
+wasn't vouched for after a run that left it alone"), not in emu-apps
+(R556); run 47711019160 on 9b18ee72 was queued when this was written.
+Nothing in this push has run on the X51v.

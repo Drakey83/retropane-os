@@ -54,6 +54,7 @@ fn art() -> &'static PanelArt {
         side: 5,
         corners: [image(1), image(2), image(3), image(4)],
         frost: true,
+        xf: rp_draw::Xf::NONE,
     }))
 }
 
