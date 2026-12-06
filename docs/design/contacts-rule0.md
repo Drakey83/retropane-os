@@ -121,7 +121,7 @@ fixed 0adbd838).
   the US, the day first elsewhere), a day that isn't one said on its row
   ("NOT A DAY") and nothing kept until it is; a website. The store keeps
   the extras packed in one field (`tag::MORE`), so a record never runs
-  out of its 16 fields; the birthday is one number whose year 0004 means
+  out of its fields (24 since 2026-12-05; 16 before); the birthday is one number whose year 0004 means
   "no year" (`rp_pim::contact::Day`), what Calendar's Birthdays reads.
 - **The card:** a line per number, e-mail (with their own labels), the
   address on two lines, the birthday with the age at the next one
@@ -157,6 +157,16 @@ fixed 0adbd838).
   numbers, 2 e-mails, address"); **Merge into one** keeps every field of
   both (the picture the kept one lacks moved over), **Keep both** is
   remembered and never asked again.
+
+## WM data (wm-compat.md rule 3)
+
+Pocket Contacts' fields our screens don't show (title, middle name,
+suffix, nickname, department, office, IM, spouse, children, assistant,
+manager, categories, sensitivity, ringtone, account and customer ids, a
+second and third address) are kept in the record's `tag::WM` field and go
+in and out with a vCard (wm-compat.md "W1 as built", 2026-12-05; the test
+`every_windows_mobile_contact_field_comes_in_is_stored_and_goes_out_equal`).
+Still open: Windows Mobile's fixed phone kinds as a label list.
 
 ## What would overturn it
 

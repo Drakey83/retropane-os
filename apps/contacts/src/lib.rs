@@ -984,9 +984,12 @@ impl Contacts {
         let Some(store) = guard.as_mut() else {
             return self.refuse(Said::NoStore);
         };
-        // The note isn't the form's: kept as it is.
+        // The note isn't the form's: kept as it is. So are Windows
+        // Mobile's fields the form doesn't show (an empty one here would
+        // take them off the record: wm-compat.md W1).
         if let Some(r) = self.editing.and_then(|id| store.get(id)) {
             self.work.note.push(r.text(tag::NOTE));
+            self.work.wm = rp_pim::wm::Wm::of(r.text(tag::WM));
         }
         self.scratch.fill(&self.work, home);
         let f = self.scratch.fields(&self.work);

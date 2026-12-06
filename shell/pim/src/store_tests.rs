@@ -493,8 +493,16 @@ fn a_change_packs_when_the_arena_is_full_and_refuses_what_cannot_fit() {
         s.change(id + 100, &[(tag::TEXT, b"x")]),
         Err(Error::NotFound)
     );
-    let many: Vec<(u8, &[u8])> = (100..117).map(|t| (t, &b"x"[..])).collect();
-    assert_eq!(s.change(id, &many), Err(Error::TooLong), "over 16 fields");
+    // 24 fields a record (16 until tag::WM, 2026-12-05: a contact with
+    // every field of its own was 16 already): 22 more beside the two it
+    // has are kept, a 25th is refused and nothing changes.
+    let many: Vec<(u8, &[u8])> = (100..123).map(|t| (t, &b"x"[..])).collect();
+    assert_eq!(s.change(id, &many), Err(Error::TooLong), "over 24 fields");
+    assert_eq!(s.change(id, &many[..22]), Ok(id), "24 fields");
+    assert_eq!(s.get(id).unwrap().text(121), b"x");
+    assert_eq!(s.change(id, &many[22..]), Err(Error::TooLong), "a 25th");
+    let none: Vec<(u8, &[u8])> = (100..122).map(|t| (t, &b""[..])).collect();
+    assert_eq!(s.change(id, &none), Ok(id));
     assert_eq!(
         s.get(id).unwrap().text(tag::TITLE),
         b"T",

@@ -69,8 +69,12 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// The program slot: the largest app's view and its zeroed RAM (the five
 /// measured 16-49 KB of file on 2026-11-14; the view is a little more).
 pub const SLOT: usize = 256 * 1024;
-/// The largest program file read.
-pub const FILE: usize = 192 * 1024;
+/// The largest program file read. 192 KiB until 2026-12-05: Calendar was
+/// then 196,608 bytes exactly and Contacts, with Windows Mobile's fields
+/// read and written (wm-compat.md W1), 199,680. 32 KiB more of the RAM
+/// pool; the better answer is no second buffer at all, the file read
+/// straight into its slot (R523).
+pub const FILE: usize = 224 * 1024;
 /// The largest relocation table read.
 pub const RELOCS: usize = 16 * 1024;
 /// The scratch [`load`] needs: the relocation table and a page.

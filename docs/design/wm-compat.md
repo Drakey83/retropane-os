@@ -129,11 +129,73 @@ paired, encrypted link stays the default (docs/security.md).
   RNDIS right: then the ActiveSync way is for XP/Vista/7 PCs only, and
   LegacySync covers Windows 11.
 
+## W1 as built: one packed field (2026-12-05)
+
+**Claude's call (the owner's delegation 2026-11-30), with its reason.**
+The table's missing fields are about twenty for a contact alone. Three
+ways to keep them:
+
+| Way | Who does it | Cost here |
+|---|---|---|
+| A column a property | Windows Mobile 5 (`pim.vol`, a database engine) | A store field each: a record held 16 fields, and a contact with every field of its own, a favourite with its map pin, was at 16 already. Twenty more tags, and a card read on a program's stack would grow by a buffer each |
+| A row a datum | Android (`data` rows in SQLite) | A record per field: twenty index entries a person of the store's 2,048 |
+| **One field of small entries (ours)** | | `tag::WM` (90): each entry an id from a fixed list (`rp_pim::wm::id`), a length byte, the text. A record with none pays nothing; one with all of them pays their text and two bytes each (285 bytes for the test's full card); 400 bytes of room in a card |
+
+Why ours wins: nothing the old side could hold is dropped, at one field
+of the store; an edit on the device carries it whole (`Store::change`
+keeps the fields a caller doesn't name, and Contacts' form, which does
+name it, copies it from the record: its test fails without that line);
+and ActiveSync's and LegacySync's mappers find a property by its id.
+The ids are the store's format: never renumbered. The entries are kept in
+id order, so the same fields are the same bytes however they came.
+
+The store's limit went from 16 fields a record to 24 (`FIELDS_MAX`): a
+full contact with `tag::WM` is 17. Records are read by walking their
+fields, so an older reader reads a longer record as it is.
+
+**Contacts, through files (vCard 3 and 4):**
+
+| Windows Mobile's field | In | Out, version 3 | Out, version 4 |
+|---|---|---|---|
+| Title (Dr.), middle name, suffix | `N`'s 3rd to 5th parts | the same | the same |
+| Nickname | `NICKNAME` | the same | the same |
+| Department | `ORG`'s 2nd part | the same | the same |
+| IM address | `IMPP`, `X-MS-IMADDRESS` | `X-MS-IMADDRESS` | `IMPP` |
+| Spouse, children, assistant, manager | `RELATED` by its TYPE, `X-MS-SPOUSE` / `-CHILD` / `-ASSISTANT` / `-MANAGER`, `X-SPOUSE` and the like | the `X-MS-` names | `RELATED;TYPE=...;VALUE=text` |
+| Categories | `CATEGORIES` (the list kept as written) | the same | the same |
+| Private / confidential | `CLASS` | the same | the same |
+| Work, home and other addresses | every `ADR` with its TYPE: the first is the record's address (its kind kept), the second and third kept whole | each with its TYPE | the same |
+| Office, ringtone, account, customer id | `X-RP-OFFICE`, `X-RP-RINGTONE`, `X-RP-ACCOUNT`, `X-RP-CUSTOMERID` | the same | the same |
+
+Tests: `every_windows_mobile_contact_field_comes_in_is_stored_and_goes_out_equal`
+(a card with all of them: read, stored as a 17-field record, edited,
+written in both versions, read again equal, and a second trip changes no
+byte), `a_merge_keeps_both_cards_windows_mobile_fields_...`, the three in
+`rp_pim::wm`, and Contacts' form test.
+
+**Not exact, said plainly:**
+- The `X-MS-` names are **likely** (what Outlook's vCards are reported to
+  write), not checked against a file from the owner's Outlook or a WM5
+  device. The four `X-RP-` names are ours: no vCard property exists for
+  them, so they travel only between RetroPane devices by file; ActiveSync
+  carries those fields itself.
+- Children on several lines come back as one line ("George, John II").
+- The first address's PO box and second line are joined into its street,
+  as before; the second and third addresses are kept exactly.
+- A fourth address or a second IM address is still counted as skipped.
+- Phone kinds stay labels in `tag::MORE`. Windows Mobile's fixed kinds
+  (car, radio, assistant, company main, home 2, work 2) need a fixed
+  label list both ways: still to do in W1.
+- No screen shows or edits these fields yet (the page's rule: kept
+  first). Which of them Contacts' card shows is a look question for the
+  owner, with mock-ups.
+
 ## Steps (ROADMAP, the "WM compatibility" line)
 
 - [ ] W1. The store's missing fields, app by app (the table), each with a
   round-trip test: the record in through vCard/iCal with every field, out
-  again equal.
+  again equal. *(2026-12-05: **Contacts built** ("W1 as built" below);
+  Calendar and Tasks next, their ids already allotted in `rp_pim::wm::id`.)*
 - [ ] W2. `CATEGORIES` across Calendar, Contacts and Tasks.
 - [ ] W3. Read a WM5 `pim.vol` and `.pwi` notes copied off a WM device
   (import, on the PC side first): the owner's X50v, if it still runs WM, is a source.

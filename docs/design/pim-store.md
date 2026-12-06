@@ -82,7 +82,10 @@ four apps' sheets point at this page. Follows
   0: removed), body length (u16), id (u32), then fields: tag (u8), length
   (u16), bytes. Text is UTF-8; numbers are 4 bytes little-endian. Unknown
   tags are skipped, so fields can be added without a new version. The
-  newest record of an id wins.
+  newest record of an id wins. A record holds 24 fields at most (16
+  until 2026-12-05). Tag 90 (`WM`) is one field of small entries, id (u8),
+  length (u8), text: the Windows Mobile fields no screen shows yet
+  (`rp_pim::wm`, wm-compat.md "W1 as built").
 
 ## On the device (rp-today, `shell/today/src/organiser.rs`)
 

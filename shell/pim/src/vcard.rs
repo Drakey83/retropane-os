@@ -24,6 +24,7 @@
 
 use crate::contact::{Address, Day};
 use crate::net::Short;
+use crate::wm::{self, Wm};
 
 /// Phones a card keeps.
 pub const PHONES: usize = 8;
@@ -86,8 +87,14 @@ pub struct Card {
     pub note: Short<400>,
     /// The picture, when the file carries one inline.
     pub photo: Option<Photo>,
-    /// Fields read but not kept: a second address, a picture only linked,
-    /// numbers past [`PHONES`], nicknames, chat names.
+    /// Windows Mobile's fields with no line of their own above: the
+    /// name's other parts, the nickname, the department, the people
+    /// around them, the categories, a second and third address
+    /// ([`crate::wm::id`]). Read from a file, kept in the store, written
+    /// out again (docs/design/wm-compat.md W1).
+    pub wm: Wm,
+    /// Fields read but not kept: a fourth address, a picture only linked,
+    /// numbers past [`PHONES`], a second chat name.
     pub skipped: u16,
 }
 
@@ -124,6 +131,7 @@ impl Card {
             url: Short::new(),
             note: Short::new(),
             photo: None,
+            wm: Wm::new(),
             skipped: 0,
         }
     }
@@ -144,6 +152,7 @@ impl Card {
         self.url.clear();
         self.note.clear();
         self.photo = None;
+        self.wm.clear();
         self.skipped = 0;
     }
 
@@ -509,6 +518,50 @@ fn apple_label(v: &[u8]) -> &[u8] {
         .unwrap_or(v)
 }
 
+/// Which address a line is, from its TYPEs: `W` work, `O` other, else
+/// `H` home (a line that says nothing is taken for home, as the writer
+/// wrote every address before the kinds were kept).
+#[inline(never)]
+fn adr_kind(h: &Head) -> u8 {
+    if h.has_type(b"WORK") {
+        b'W'
+    } else if h.has_type(b"OTHER")
+        || h.has_type(b"POSTAL")
+        || h.has_type(b"PARCEL") && !h.has_type(b"HOME")
+    {
+        b'O'
+    } else {
+        b'H'
+    }
+}
+
+impl Card {
+    /// A Windows Mobile field kept; one that finds no room is counted.
+    #[inline(never)]
+    fn keep(&mut self, id: u8, value: &[u8]) {
+        if !self.wm.set(id, value) {
+            self.skipped += 1;
+        }
+    }
+    /// As [`Self::keep`], a plain value's escapes undone first.
+    #[inline(never)]
+    fn keep_plain(&mut self, id: u8, v: &[u8]) {
+        let mut text: Short<{ wm::VALUE_MAX }> = Short::new();
+        plain(v, &mut text);
+        self.keep(id, text.get());
+    }
+    /// As [`Self::keep_plain`], after what the field holds already (two
+    /// children on two lines are kept as "Nabby, John").
+    #[inline(never)]
+    fn keep_more(&mut self, id: u8, v: &[u8]) {
+        let mut text: Short<{ wm::VALUE_MAX }> = Short::new();
+        plain(v, &mut text);
+        if !self.wm.add(id, b", ", text.get()) {
+            self.skipped += 1;
+        }
+    }
+}
+
 /// A phone's label from its TYPEs: one of the three kept on their own, or
 /// a word for an extra one.
 fn phone_label(h: &Head) -> &'static [u8] {
@@ -619,9 +672,23 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                 have_n = true;
                 component(v, 0, &mut card.last);
                 component(v, 1, &mut card.first);
+                for (k, id) in [
+                    (2, wm::id::MIDDLE),
+                    (3, wm::id::PREFIX),
+                    (4, wm::id::SUFFIX),
+                ] {
+                    let mut part: Short<64> = Short::new();
+                    component(v, k, &mut part);
+                    card.keep(id, part.get());
+                }
             }
             b"FN" => plain(v, &mut fname),
-            b"ORG" => component(v, 0, &mut card.company),
+            b"ORG" => {
+                component(v, 0, &mut card.company);
+                let mut part: Short<64> = Short::new();
+                component(v, 1, &mut part);
+                card.keep(wm::id::DEPARTMENT, part.get());
+            }
             b"TITLE" => plain(v, &mut card.job),
             b"TEL" => {
                 let num = v.strip_prefix(b"tel:").unwrap_or(v);
@@ -651,6 +718,16 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
             }
             b"ADR" if !have_adr => {
                 have_adr = true;
+                // Home is what the writer says when nothing is kept.
+                let kind = adr_kind(&h);
+                card.keep(
+                    wm::id::ADR_KIND,
+                    if kind == b'H' {
+                        b""
+                    } else {
+                        core::slice::from_ref(&kind)
+                    },
+                );
                 // PO box; extended; street; locality; region; code; country.
                 let mut street: Short<48> = Short::new();
                 let mut ext: Short<48> = Short::new();
@@ -674,9 +751,74 @@ fn each_dyn(text: &[u8], card: &mut Card, take: &mut dyn FnMut(&Card) -> bool) -
                     component(v, k + 2, part);
                 }
             }
-            b"ADR" | b"NICKNAME" | b"IMPP" | b"X-SOCIALPROFILE" | b"RELATED" | b"GEO" => {
-                card.skipped += 1;
+            // A second and a third address, whole (Windows Mobile kept
+            // work, home and other): its kind's letter, then the value as
+            // the file has it.
+            b"ADR" => {
+                let id = [wm::id::ADR2, wm::id::ADR3]
+                    .into_iter()
+                    .find(|&id| card.wm.get(id).is_empty());
+                let mut whole: Short<{ wm::VALUE_MAX }> = Short::new();
+                whole.push(&[adr_kind(&h)]);
+                whole.push(v);
+                match id {
+                    Some(id) if !whole.is_full() => card.keep(id, whole.get()),
+                    _ => card.skipped += 1,
+                }
             }
+            b"X-SOCIALPROFILE" | b"GEO" => card.skipped += 1,
+            b"NICKNAME" => card.keep_plain(wm::id::NICKNAME, v),
+            b"IMPP" | b"X-MS-IMADDRESS" => {
+                if card.wm.get(wm::id::IM).is_empty() {
+                    card.keep_plain(wm::id::IM, v);
+                } else {
+                    card.skipped += 1;
+                }
+            }
+            // The people around them: vCard 4's RELATED by its TYPE,
+            // Outlook's and older phones' own names.
+            b"RELATED" => {
+                let id = if h.has_type(b"SPOUSE") {
+                    Some(wm::id::SPOUSE)
+                } else if h.has_type(b"CHILD") {
+                    Some(wm::id::CHILDREN)
+                } else if h.has_type(b"ASSISTANT") {
+                    Some(wm::id::ASSISTANT)
+                } else if h.has_type(b"MANAGER") {
+                    Some(wm::id::MANAGER)
+                } else {
+                    None
+                };
+                match id {
+                    Some(id) => card.keep_more(id, v),
+                    None => card.skipped += 1,
+                }
+            }
+            b"X-MS-SPOUSE" | b"X-SPOUSE" => card.keep_more(wm::id::SPOUSE, v),
+            b"X-MS-CHILD" | b"X-CHILD" => card.keep_more(wm::id::CHILDREN, v),
+            b"X-MS-ASSISTANT" | b"X-ASSISTANT" => card.keep_more(wm::id::ASSISTANT, v),
+            b"X-MS-MANAGER" | b"X-MANAGER" => card.keep_more(wm::id::MANAGER, v),
+            // A list: kept as the file writes it (a comma between two
+            // names, a comma inside a name escaped).
+            b"CATEGORIES" => {
+                if !card.wm.add(wm::id::CATEGORIES, b",", v) {
+                    card.skipped += 1;
+                }
+            }
+            b"CLASS" => {
+                let s: &[u8] = if v.eq_ignore_ascii_case(b"PRIVATE") {
+                    b"2"
+                } else if v.eq_ignore_ascii_case(b"CONFIDENTIAL") {
+                    b"3"
+                } else {
+                    b""
+                };
+                card.keep(wm::id::SENSITIVITY, s);
+            }
+            b"X-RP-OFFICE" => card.keep_plain(wm::id::OFFICE, v),
+            b"X-RP-RINGTONE" => card.keep_plain(wm::id::RINGTONE, v),
+            b"X-RP-ACCOUNT" => card.keep_plain(wm::id::ACCOUNT, v),
+            b"X-RP-CUSTOMERID" => card.keep_plain(wm::id::CUSTOMER, v),
             b"BDAY" => card.birthday = day(v, h.param(b"X-APPLE-OMIT-YEAR")),
             b"ANNIVERSARY" | b"X-ANNIVERSARY" | b"X-MS-ANNIVERSARY" => {
                 card.anniversary = day(v, h.param(b"X-APPLE-OMIT-YEAR"));
@@ -942,11 +1084,15 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         Version::V4 => b"VERSION:4.0",
     });
     f.end();
+    let w = &card.wm;
     f.put(b"N:");
     f.escaped(card.last.get());
     f.put(b";");
     f.escaped(card.first.get());
-    f.put(b";;;");
+    for id in [wm::id::MIDDLE, wm::id::PREFIX, wm::id::SUFFIX] {
+        f.put(b";");
+        f.escaped(w.get(id));
+    }
     f.end();
     // FN is required: the name, or the company for a company's card.
     f.put(b"FN:");
@@ -960,11 +1106,17 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.escaped(card.last.get());
     }
     f.end();
-    if !card.company.is_empty() {
+    let department = w.get(wm::id::DEPARTMENT);
+    if !card.company.is_empty() || !department.is_empty() {
         f.put(b"ORG:");
         f.escaped(card.company.get());
+        if !department.is_empty() {
+            f.put(b";");
+            f.escaped(department);
+        }
         f.end();
     }
+    line(&mut f, b"NICKNAME:", w.get(wm::id::NICKNAME));
     if !card.job.is_empty() {
         f.put(b"TITLE:");
         f.escaped(card.job.get());
@@ -1013,8 +1165,16 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
     for e in &card.emails[..card.n_emails.min(EMAILS)] {
         labelled(&mut f, b"EMAIL", e, false);
     }
+    let adr_type = |kind: Option<&u8>| -> &'static [u8] {
+        match kind {
+            Some(b'W') => b"ADR;TYPE=work:",
+            Some(b'O') => b"ADR;TYPE=other:",
+            _ => b"ADR;TYPE=home:",
+        }
+    };
     if !card.address().is_empty() {
-        f.put(b"ADR;TYPE=home:;;");
+        f.put(adr_type(w.get(wm::id::ADR_KIND).first()));
+        f.put(b";;");
         for (k, part) in card.address.iter().enumerate() {
             if k > 0 {
                 f.put(b";");
@@ -1022,6 +1182,14 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
             f.escaped(part.get());
         }
         f.end();
+    }
+    // The second and third: the value as it was read.
+    for id in [wm::id::ADR2, wm::id::ADR3] {
+        if let [kind, value @ ..] = w.get(id) {
+            f.put(adr_type(Some(kind)));
+            f.put(value);
+            f.end();
+        }
     }
     if let Some(d) = card.birthday {
         put_day(&mut f, b"BDAY", d, v);
@@ -1047,6 +1215,65 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.escaped(card.note.get());
         f.end();
     }
+    // Windows Mobile's fields (wm-compat.md W1). Version 4 has RELATED
+    // and IMPP; in version 3 the names Outlook reads.
+    line(
+        &mut f,
+        match v {
+            Version::V3 => b"X-MS-IMADDRESS:",
+            Version::V4 => b"IMPP:",
+        },
+        w.get(wm::id::IM),
+    );
+    for (id, v3, v4) in [
+        (
+            wm::id::SPOUSE,
+            &b"X-MS-SPOUSE:"[..],
+            &b"RELATED;TYPE=spouse;VALUE=text:"[..],
+        ),
+        (
+            wm::id::CHILDREN,
+            b"X-MS-CHILD:",
+            b"RELATED;TYPE=child;VALUE=text:",
+        ),
+        (
+            wm::id::ASSISTANT,
+            b"X-MS-ASSISTANT:",
+            b"RELATED;TYPE=assistant;VALUE=text:",
+        ),
+        (
+            wm::id::MANAGER,
+            b"X-MS-MANAGER:",
+            b"RELATED;TYPE=manager;VALUE=text:",
+        ),
+    ] {
+        line(
+            &mut f,
+            match v {
+                Version::V3 => v3,
+                Version::V4 => v4,
+            },
+            w.get(id),
+        );
+    }
+    if !w.get(wm::id::CATEGORIES).is_empty() {
+        f.put(b"CATEGORIES:");
+        f.put(w.get(wm::id::CATEGORIES));
+        f.end();
+    }
+    match w.get(wm::id::SENSITIVITY) {
+        b"2" => line(&mut f, b"CLASS:", b"PRIVATE"),
+        b"3" => line(&mut f, b"CLASS:", b"CONFIDENTIAL"),
+        _ => {}
+    }
+    for (id, name) in [
+        (wm::id::OFFICE, &b"X-RP-OFFICE:"[..]),
+        (wm::id::RINGTONE, b"X-RP-RINGTONE:"),
+        (wm::id::ACCOUNT, b"X-RP-ACCOUNT:"),
+        (wm::id::CUSTOMER, b"X-RP-CUSTOMERID:"),
+    ] {
+        line(&mut f, name, w.get(id));
+    }
     if let Some((bytes, mime)) = photo {
         match v {
             Version::V3 => {
@@ -1065,6 +1292,16 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
     }
     f.put(b"END:VCARD");
     f.end();
+}
+
+/// A line of `head` and a plain `value`, left out when the value is empty.
+#[inline(never)]
+fn line(f: &mut Folder<'_>, head: &[u8], value: &[u8]) {
+    if !value.is_empty() {
+        f.put(head);
+        f.escaped(value);
+        f.end();
+    }
 }
 
 fn base64(f: &mut Folder<'_>, b: &[u8]) {
@@ -1098,7 +1335,7 @@ const MORE_BYTES: usize = (PHONES + EMAILS) * (3 + crate::contact::LABEL_MAX + 6
 
 /// The store's fields a contact has, in the order [`Scratch::fields`]
 /// lists them (an empty one is taken off a record that had it).
-pub const FIELDS: usize = 14;
+pub const FIELDS: usize = 15;
 
 /// Where a card's fields are put together for the store: the numbers as
 /// E.164, the address's five lines, the extra entries packed, the days.
@@ -1245,6 +1482,7 @@ impl Scratch {
             (tag::ANNIVERSARY, day(1)),
             (tag::WEBSITE, card.url.get()),
             (tag::NOTE, card.note.get()),
+            (tag::WM, card.wm.bytes()),
         ]
     }
 }
@@ -1297,6 +1535,7 @@ pub fn read_into(r: &crate::store::Rec<'_>, c: &mut Card) {
     c.anniversary = Day::of_field(r.text(tag::ANNIVERSARY));
     c.url.push(r.text(tag::WEBSITE));
     c.note.push(r.text(tag::NOTE));
+    c.wm = Wm::of(r.text(tag::WM));
 }
 
 /// Whether two cards are one person: a phone number or an e-mail in
@@ -1368,6 +1607,7 @@ pub fn merge(keep: &mut Card, other: &Card) {
             keep.skipped += 1;
         }
     }
+    keep.skipped += keep.wm.take_missing(&other.wm);
     let (kn, on) = (keep.note, other.note);
     if !on.is_empty() && kn.get() != on.get() {
         if !kn.is_empty() {

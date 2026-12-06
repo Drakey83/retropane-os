@@ -22,4 +22,5 @@ pub mod remind;
 pub mod repeat;
 pub mod store;
 pub mod vcard;
+pub mod wm;
 pub mod zone;

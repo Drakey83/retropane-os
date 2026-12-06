@@ -1,5 +1,9 @@
 # The Today screen on the Axim: from today's test screen to the mock-up
 
+> **Overtaken (marked 2026-12-05, R511).** This is the first plan of
+> 2026-10-17, kept for its history. The home screen as designed now is in
+> [spb-pages.md](spb-pages.md) and [ui.md](ui.md); read those, not this.
+
 Plan for a vote (owner, 2026-10-17: "put the real Today screen on the Axim").
 Nothing here is built. The look is [ui.md](ui.md); the pictures are in
 [mockups/](mockups/README.md); the shell is ADR-0021.

@@ -378,7 +378,28 @@ fn every_field_is_typed_and_a_kept_person_is_changed_and_deleted() {
     pim.borrow_mut()
         .as_mut()
         .unwrap()
-        .change(id, &[(tag::NOTE, b"Met at the Royal Society")])
+        .change(
+            id,
+            &[
+                (tag::NOTE, b"Met at the Royal Society"),
+                // Windows Mobile's fields too (wm-compat.md W1): the form
+                // names tag::WM in its save, so it must carry them.
+                (
+                    tag::WM,
+                    &[
+                        rp_pim::wm::id::SPOUSE,
+                        7,
+                        b'W',
+                        b'i',
+                        b'l',
+                        b'l',
+                        b'i',
+                        b'a',
+                        b'm',
+                    ],
+                ),
+            ],
+        )
         .unwrap();
     // Changed from the card: every field comes back as kept; the last
     // name retyped, the work number emptied, the rest left alone.
@@ -442,6 +463,10 @@ fn every_field_is_typed_and_a_kept_person_is_changed_and_deleted() {
     );
     assert_eq!(get(&f, tag::FAVOURITE), 1u32.to_le_bytes());
     assert_eq!(rec(tag::NOTE), b"Met at the Royal Society");
+    assert_eq!(
+        rp_pim::wm::Wm::of(&rec(tag::WM)).get(rp_pim::wm::id::SPOUSE),
+        b"William"
+    );
     assert_eq!(rp_pim::contact::entries(&rec(tag::MORE)).count(), 2);
     // Deleted: asked once, then gone; a move away takes the question back.
     draw(&mut c, &cx);

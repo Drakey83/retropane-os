@@ -120,8 +120,10 @@ fn a_40_file_with_uris_dates_without_years_and_two_cards() {
     assert_eq!(c.anniversary.and_then(|d| d.year), Some(1930));
     let mut px = [0u8; 8];
     assert_eq!(photo_bytes(V4, c.photo.unwrap(), &mut px), Some(6));
-    // The nickname and the linked picture: counted, not kept.
-    assert_eq!(c.skipped, 2);
+    // The linked picture: counted, not kept. The nickname is kept
+    // (wm-compat.md W1).
+    assert_eq!(c.skipped, 1);
+    assert_eq!(c.wm.get(crate::wm::id::NICKNAME), b"Amazing Grace");
     assert_eq!(cards[1].company.get(), b"Acme Corp");
     assert!(!cards[1].is_empty());
 }
@@ -429,4 +431,150 @@ fn duplicates_are_found_by_a_number_or_a_mail_and_merged_whole() {
     }
     merge(&mut full, &b);
     assert!(full.skipped >= 1);
+}
+
+/// A card as Outlook on a Windows Mobile partner could hold it: every
+/// field `IContact` has that our screens don't show.
+const WM_CARD: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\n\
+N:Adams;John;Quincy;Dr.;Jr.\r\nFN:Dr. John Quincy Adams Jr.\r\n\
+NICKNAME:Old Man Eloquent\r\nORG:State Department;Treaties\\, Europe\r\nTITLE:Secretary\r\n\
+TEL;TYPE=cell:+12025550101\r\nTEL;TYPE=home:+12025550102\r\nTEL;TYPE=work:+12025550103\r\n\
+TEL;TYPE=pager:+12025550104\r\nEMAIL;TYPE=work:jqa@example.org\r\n\
+URL:https://example.org/jqa\r\nBDAY:1767-07-11\r\nX-ANNIVERSARY:1797-07-26\r\n\
+ADR;TYPE=work:;;1600 Pennsylvania Ave;Washington;DC;20500;USA\r\n\
+ADR;TYPE=home:;;141 Franklin St;Quincy;MA;02169;USA\r\n\
+ADR;TYPE=other:PO Box 7;;Summer\\; house;Braintree;MA;02184;USA\r\n\
+X-MS-IMADDRESS:jqa@im.example.org\r\nX-MS-SPOUSE:Louisa Catherine\r\n\
+X-MS-CHILD:George\r\nX-MS-CHILD:John II\r\nX-MS-ASSISTANT:William\r\nX-MS-MANAGER:James Monroe\r\n\
+CATEGORIES:Family,Business\\, old\r\nCLASS:PRIVATE\r\n\
+X-RP-OFFICE:Room 12\r\nX-RP-RINGTONE:Hail.wav\r\nX-RP-ACCOUNT:ACC-6\r\nX-RP-CUSTOMERID:C-1825\r\n\
+NOTE:Sixth\r\nEND:VCARD\r\n";
+
+fn written(c: &Card, v: Version) -> Vec<u8> {
+    let mut out = Vec::new();
+    write(c, None, v, |b| out.extend_from_slice(b));
+    out
+}
+
+#[test]
+fn every_windows_mobile_contact_field_comes_in_is_stored_and_goes_out_equal() {
+    use crate::store::{Kind, tag};
+    use crate::wm::id;
+    let cards = all(WM_CARD);
+    assert_eq!(cards.len(), 1);
+    let c = cards[0];
+    // Nothing of it was dropped, and each field is where its id says.
+    assert_eq!(c.skipped, 0);
+    for (i, want) in [
+        (id::PREFIX, &b"Dr."[..]),
+        (id::MIDDLE, b"Quincy"),
+        (id::SUFFIX, b"Jr."),
+        (id::NICKNAME, b"Old Man Eloquent"),
+        (id::DEPARTMENT, b"Treaties, Europe"),
+        (id::OFFICE, b"Room 12"),
+        (id::IM, b"jqa@im.example.org"),
+        (id::SPOUSE, b"Louisa Catherine"),
+        (id::CHILDREN, b"George, John II"),
+        (id::ASSISTANT, b"William"),
+        (id::MANAGER, b"James Monroe"),
+        (id::RINGTONE, b"Hail.wav"),
+        (id::ACCOUNT, b"ACC-6"),
+        (id::CUSTOMER, b"C-1825"),
+        (id::ADR_KIND, b"W"),
+        (id::ADR2, b"H;;141 Franklin St;Quincy;MA;02169;USA"),
+        (
+            id::ADR3,
+            b"OPO Box 7;;Summer\\; house;Braintree;MA;02184;USA",
+        ),
+        (id::CATEGORIES, b"Family,Business\\, old"),
+        (id::SENSITIVITY, b"2"),
+    ] {
+        assert_eq!(c.wm.get(i), want, "id {i}");
+    }
+    assert_eq!(c.address[1].get(), b"Washington");
+    // Into the store and out: the same card (a favourite with its map
+    // pin too: 17 fields, one more than a record held before).
+    let mut memory = store_mem();
+    let mut s = crate::store::Store::sized(&mut memory, 64);
+    s.load_start(None);
+    let mut scratch = Scratch::new();
+    let home = crate::phone::plan(*b"US").unwrap();
+    scratch.fill(&c, home);
+    let f = scratch.fields(&c);
+    let mut all_fields = f.to_vec();
+    all_fields.push((tag::FAVOURITE, &[1, 0, 0, 0]));
+    all_fields.push((tag::GEO, &[1; 8]));
+    assert_eq!(all_fields.iter().filter(|f| !f.1.is_empty()).count(), 17);
+    let rec = s.put(Kind::Contact, None, &all_fields).unwrap();
+    let back = card_of(&s.get(rec).unwrap());
+    assert_eq!(back.wm, c.wm);
+    // An edit that names other fields keeps them (the form's save).
+    s.change(rec, &[(tag::JOB, b"President")]).unwrap();
+    assert_eq!(card_of(&s.get(rec).unwrap()).wm, c.wm);
+    // Out as a file in either version and in again: equal, field for
+    // field (the first read joined the children's two lines).
+    for v in [Version::V3, Version::V4] {
+        let file = written(&back, v);
+        let again = all(&file);
+        assert_eq!(again.len(), 1, "{v:?}");
+        assert_eq!(
+            again[0].wm,
+            c.wm,
+            "{v:?}: {}",
+            String::from_utf8_lossy(&file)
+        );
+        assert_eq!(again[0].skipped, 0);
+        assert_eq!(
+            written(&again[0], v),
+            file,
+            "{v:?}: a second trip changes nothing"
+        );
+    }
+    // Version 4 names the people by RELATED, version 3 as Outlook does.
+    let has = |file: &[u8], line: &[u8]| file.windows(line.len()).any(|w| w == line);
+    let v4 = written(&back, Version::V4);
+    assert!(has(
+        &v4,
+        b"RELATED;TYPE=spouse;VALUE=text:Louisa Catherine\r\n"
+    ));
+    assert!(has(&v4, b"IMPP:jqa@im.example.org\r\n"));
+    assert!(has(&v4, b"N:Adams;John;Quincy;Dr.;Jr.\r\n"));
+    assert!(has(&v4, b"ORG:State Department;Treaties\\, Europe\r\n"));
+    let v3 = written(&back, Version::V3);
+    assert!(has(&v3, b"X-MS-SPOUSE:Louisa Catherine\r\n"));
+    assert!(has(
+        &v3,
+        b"ADR;TYPE=work:;;1600 Pennsylvania Ave;Washington;DC;20500;USA\r\n"
+    ));
+    assert!(has(
+        &v3,
+        b"ADR;TYPE=other:PO Box 7;;Summer\\; house;Braintree;MA;02184;USA\r\n"
+    ));
+    // A card with none of them is written as before, no empty lines.
+    let plain = all(b"BEGIN:VCARD\nVERSION:3.0\nN:Hopper;Grace\nORG:Navy\nEND:VCARD\n")[0];
+    assert!(plain.wm.is_empty());
+    assert_eq!(
+        written(&plain, Version::V3),
+        b"BEGIN:VCARD\r\nVERSION:3.0\r\nN:Hopper;Grace;;;\r\nFN:Grace Hopper\r\nORG:Navy\r\nEND:VCARD\r\n"
+    );
+}
+
+#[test]
+fn a_merge_keeps_both_cards_windows_mobile_fields_and_counts_what_has_no_room() {
+    use crate::wm::id;
+    let mut a = all(WM_CARD)[0];
+    let mut b = Card::new();
+    b.first.push(b"John");
+    b.wm.set(id::SPOUSE, b"Someone else");
+    b.wm.set(id::RINGTONE, b"Other.wav");
+    a.wm.set(id::RINGTONE, b"");
+    merge(&mut a, &b);
+    assert_eq!(a.wm.get(id::SPOUSE), b"Louisa Catherine");
+    assert_eq!(a.wm.get(id::RINGTONE), b"Other.wav");
+    // A fourth address, and a second chat name: counted, as before.
+    let c =
+        all(b"BEGIN:VCARD\nN:A;B\nADR:;;1\nADR:;;2\nADR:;;3\nADR:;;4\nIMPP:x\nIMPP:y\nEND:VCARD\n")
+            [0];
+    assert_eq!(c.skipped, 2);
+    assert_eq!(c.wm.get(id::ADR3), b"H;;3");
 }

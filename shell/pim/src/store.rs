@@ -28,6 +28,12 @@ pub const SLOT_SECTORS: u32 = 2048;
 pub const INDEX_MAX: usize = 2048;
 /// The longest field (a note's text).
 pub const TEXT_MAX: usize = 2000;
+/// The fields one record holds at most. 16 until 2026-12-05: a contact
+/// with every field of its own, a favourite with its map pin, was 16
+/// already, so [`tag::WM`] would have been refused on it (wm-compat.md
+/// W1). A record's fields are found by walking them, so a reader of the
+/// older limit reads a longer record as it is.
+pub const FIELDS_MAX: usize = 24;
 /// Bytes of the caller's memory the index takes (the arena gets the rest).
 pub const INDEX_BYTES: usize = 8 * INDEX_MAX;
 /// The memory a store is given on the device: a 256 KiB arena and the index.
@@ -205,6 +211,11 @@ pub mod tag {
     pub const RING: u8 = 80;
     /// Appointment or task: its tone, 0-5 (`rp_audio::chime::TONES`).
     pub const TONE: u8 = 81;
+
+    /// Contact, appointment, task: its Windows Mobile counterpart's
+    /// fields that no screen of ours shows yet, one field of small
+    /// entries ([`crate::wm`]; docs/design/wm-compat.md W1).
+    pub const WM: u8 = 90;
 }
 
 /// A record as stored: read-only.
@@ -620,8 +631,8 @@ impl<'a> Store<'a> {
                 self.next_id
             }
         };
-        // Empty fields aren't stored: at most 16 a record.
-        let mut kept = [(0u8, &[][..]); 16];
+        // Empty fields aren't stored: at most [`FIELDS_MAX`] a record.
+        let mut kept = [(0u8, &[][..]); FIELDS_MAX];
         let mut k = 0;
         for f in fields.iter().filter(|f| !f.1.is_empty()) {
             *kept.get_mut(k).ok_or(Error::TooLong)? = *f;
@@ -640,7 +651,7 @@ impl<'a> Store<'a> {
     /// the stack.
     ///
     /// # Errors
-    /// [`Error::NotFound`], [`Error::TooLong`] (over 16 fields, a field
+    /// [`Error::NotFound`], [`Error::TooLong`] (over [`FIELDS_MAX`] fields, a field
     /// over [`TEXT_MAX`], or a record over a group), [`Error::Full`],
     /// [`Error::Loading`].
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
@@ -673,7 +684,7 @@ impl<'a> Store<'a> {
         let (kind, kept, n_kept) = measure(self).ok_or(Error::NotFound)?;
         let fresh = changes.iter().filter(|c| !c.1.is_empty());
         let body = kept + fresh.clone().map(|c| 3 + c.1.len()).sum::<usize>();
-        if n_kept + fresh.count() > 16 {
+        if n_kept + fresh.count() > FIELDS_MAX {
             return Err(Error::TooLong);
         }
         let len = REC_HEAD + body;
