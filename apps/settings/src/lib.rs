@@ -1768,7 +1768,7 @@ const GLASS_ROWS: [&[u8]; 3] = [b"Shade", b"Transparency", b"Streaks"];
 /// transparency (the darkness the shell keeps, turned round: 0 the least
 /// see-through), the streaks.
 fn glass_shown(s: &System) -> [u8; 3] {
-    [s.tint, 100 - s.glass.min(100), s.streaks]
+    [s.shade(), 100 - s.glass.min(100), s.streaks]
 }
 
 /// The change glass slider `k` shown at `v` asks for.

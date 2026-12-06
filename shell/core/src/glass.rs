@@ -146,30 +146,37 @@ pub fn make(grid: &'static mut Grid) -> &'static [[PanelArt; PANELS]; GRID] {
     arts
 }
 
-/// The glass to draw: a pair's set, or the approved art (50 and 50, and
-/// before [`make`] ran). Copied freely; the shell keeps the one in use.
+/// The glass to draw: each look's pair's set (dark, light), or the
+/// approved art (50 and 50, and before [`make`] ran). Each look has its
+/// own shade (the owner, 2026-12-06), so its panels come from the set of
+/// its own shade; a set holds both looks' panels, so two shades cost no
+/// more records. Copied freely; the shell keeps the one in use.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Glass(Option<&'static [PanelArt; PANELS]>);
+pub struct Glass([Option<&'static [PanelArt; PANELS]>; 2]);
 
 impl Glass {
     /// The approved art (shade 50, transparency 50).
-    pub const APPROVED: Self = Self(None);
+    pub const APPROVED: Self = Self([None; 2]);
 
-    /// Shade `tint` and transparency `level` (each rounded to its ten)
-    /// from the sets made.
+    /// Each look's shade `tints` (dark, light) and the transparency
+    /// `level` (each rounded to its ten) from the sets made.
     #[must_use]
-    pub fn at(sets: Option<&'static [[PanelArt; PANELS]; GRID]>, tint: u8, level: u8) -> Self {
-        match (sets, step(tint), step(level)) {
-            (_, 5, 5) | (None, ..) => Self::APPROVED,
-            (Some(s), t, l) => Self(s.get(t * STEPS + l)),
-        }
+    pub fn at(
+        sets: Option<&'static [[PanelArt; PANELS]; GRID]>,
+        tints: [u8; 2],
+        level: u8,
+    ) -> Self {
+        Self(tints.map(|tint| match (sets, step(tint), step(level)) {
+            (_, 5, 5) | (None, ..) => None,
+            (Some(s), t, l) => s.get(t * STEPS + l),
+        }))
     }
 
     /// Panel `w` in the look (`light`).
     #[must_use]
     pub fn art(self, w: Which, light: bool) -> &'static PanelArt {
         let i = (w as usize) * 2 + usize::from(light);
-        match self.0 {
+        match self.0[usize::from(light)] {
             Some(set) => &set[i],
             None => source(i),
         }
@@ -191,17 +198,25 @@ mod tests {
         // 50 and 50 (and anything rounding to them): the approved art.
         for (t, l) in [(50, 50), (47, 54)] {
             assert!(core::ptr::eq(
-                Glass::at(Some(sets), t, l).art(Which::Panel, true),
+                Glass::at(Some(sets), [t, t], l).art(Which::Panel, true),
                 &pa::LIGHT
             ));
         }
         assert!(core::ptr::eq(
-            Glass::at(None, 90, 10).art(Which::Pressed, true),
+            Glass::at(None, [90, 90], 10).art(Which::Pressed, true),
             &pa::LIGHT_PRESSED
         ));
+        // Each look its own shade: the dark look's panels from the dark
+        // shade's set, the light look's from the light shade's.
+        let g = Glass::at(Some(sets), [20, 80], 50);
+        assert_eq!(g.art(Which::Panel, false).xf, xf(20, 50, false));
+        assert_eq!(g.art(Which::Panel, true).xf, xf(80, 50, true));
+        let g = Glass::at(Some(sets), [50, 80], 50);
+        assert!(core::ptr::eq(g.art(Which::Window, false), &pa::WINDOW_DARK));
+        assert_eq!(g.art(Which::Window, true).xf, xf(80, 50, true));
         for tint in (0..=100u8).step_by(10) {
             for level in (0..=100u8).step_by(10) {
-                let g = Glass::at(Some(sets), tint, level);
+                let g = Glass::at(Some(sets), [tint, tint], level);
                 for (i, w) in [
                     Which::Panel,
                     Which::Pressed,
@@ -225,8 +240,8 @@ mod tests {
         }
         // Each pair its own records (the renderers key corners by place).
         assert!(!core::ptr::eq(
-            Glass::at(Some(sets), 40, 50).art(Which::Panel, true),
-            Glass::at(Some(sets), 60, 50).art(Which::Panel, true)
+            Glass::at(Some(sets), [40, 40], 50).art(Which::Panel, true),
+            Glass::at(Some(sets), [60, 60], 50).art(Which::Panel, true)
         ));
     }
 

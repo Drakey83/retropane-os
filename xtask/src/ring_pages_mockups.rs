@@ -140,7 +140,7 @@ fn glass_mocks() -> Vec<Mock> {
         for (set, tint, glass, streaks) in GLASS_SETS {
             for page in [rp_app_home::AGENDA, rp_app_home::SYSTEM] {
                 let sys = System {
-                    tint,
+                    tints: [tint, tint],
                     glass,
                     streaks,
                     ..System::DEFAULT

@@ -521,7 +521,9 @@ fn system_s_glass_sliders_follow_the_pen_and_the_d_pad() {
         },
         &ctx(40),
     );
-    assert_eq!(p.sys.tint, 70, "shown at once");
+    assert_eq!(p.sys.shade(), 70, "shown at once");
+    // The look shown's shade only (each look keeps its own: dark here).
+    assert_eq!(p.sys.tints, [70, 50]);
     assert_eq!(p.page, SYSTEM, "a drag along a slider turns no page");
     // The transparency by the D-pad: down from the shade, one step more
     // see-through (the darkness the shell keeps, turned round).

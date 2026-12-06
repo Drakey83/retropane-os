@@ -198,7 +198,7 @@ pub enum Hit {
 /// System's status keys: the parts with no driver yet.
 const STATUS: [&[u8]; 4] = [b"Battery", b"Wi-Fi", b"Bluetooth", b"Sound"];
 /// System's glass sliders' names (R560), as [`Hit::Glass`] numbers them:
-/// one shade both looks keep (each look maps it into its own band), the
+/// the shade of the look shown (each look keeps its own), the
 /// transparency (the darkness the shell keeps, turned round), the
 /// streaks' strength.
 const GLASS_ROWS: [&[u8]; 3] = [b"Shade", b"Transparency", b"Streaks"];
@@ -208,7 +208,7 @@ const SLIDER_ROW: u16 = 48;
 /// The glass's sliders as shown (R560): the shade, the transparency, the
 /// streaks.
 fn glass_shown(s: &System) -> [u8; 3] {
-    [s.tint, 100 - s.glass.min(100), s.streaks]
+    [s.shade(), 100 - s.glass.min(100), s.streaks]
 }
 
 /// The change glass slider `k` shown at `v` asks for.

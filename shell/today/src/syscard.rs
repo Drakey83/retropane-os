@@ -81,7 +81,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     // (a record from before the setting has zeros there: the default).
     b[BACKDROP..SECTOR - 4].copy_from_slice(&s.backdrop.encode());
     b[LEVEL..BACKDROP].copy_from_slice(&rp_app::system::light_level_record(s.light_level));
-    b[GLASS..LEVEL].copy_from_slice(&rp_app::system::glass_record(s.tint, s.streaks));
+    b[GLASS..LEVEL].copy_from_slice(&rp_app::system::glass_record(s.tints, s.streaks));
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -90,7 +90,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
 /// What a whole sector holds: its sequence number, the settings record,
 /// the desktop, and the apps' background with the light look's level and
 /// the glass's shade and streaks.
-type Sector<'a> = (u32, &'a [u8], Desk, (AppBackground, u8, (u8, u8)));
+type Sector<'a> = (u32, &'a [u8], Desk, (AppBackground, u8, ([u8; 2], u8)));
 
 /// A sector's sequence number, record and desktop bytes, if it is whole.
 #[optimize(size)]
@@ -110,7 +110,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
         (
             AppBackground::decode(&b[BACKDROP..SECTOR - 4]).unwrap_or(AppBackground::DEFAULT),
             rp_app::system::light_level_of(&b[LEVEL..BACKDROP]).unwrap_or(100),
-            rp_app::system::glass_of(&b[GLASS..LEVEL]).unwrap_or((50, 50)),
+            rp_app::system::glass_of(&b[GLASS..LEVEL]).unwrap_or(([50, 50], 50)),
         ),
     ))
 }
@@ -151,11 +151,11 @@ pub fn open<D: BlockDevice>(
         if card.read_blocks(lba + u32::from(k), &mut b).is_err() {
             continue;
         }
-        if let Some((seq, rec, desk, (backdrop, light_level, (tint, streaks)))) = read_sector(&b)
+        if let Some((seq, rec, desk, (backdrop, light_level, (tints, streaks)))) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
                 light_level,
-                tint,
+                tints,
                 streaks,
                 ..s
             })
@@ -258,8 +258,9 @@ mod tests {
             s.wallpaper = Wallpaper::Pack(n);
             // The light look's level kept beside them (R235).
             s.light_level = 100 - 10 * n;
-            // The glass's shade and streaks beside them (R560).
-            s.tint = 10 * n;
+            // The glass's shades (each look's) and streaks beside them
+            // (R560).
+            s.tints = [10 * n, 90 - 10 * n];
             s.streaks = 100 - 20 * n;
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);

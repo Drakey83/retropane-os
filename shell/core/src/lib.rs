@@ -2840,9 +2840,12 @@ impl Shell {
         }
         let _ = date_changed;
         self.reminders_tick();
-        // Auto's change at sunrise or sunset: every screen in the other look.
+        // Auto's change at sunrise or sunset: every screen in the other look,
+        // and the open program told (each look has its own glass shade: its
+        // slider shows the look now shown's).
         if self.light() != was_light {
             self.dirty(Rect::new(0, 0, W, H));
+            self.tell_program_system();
         }
         if self.screen == Screen::Weather {
             // The header's "read at" time; the Now page's sunset bar.

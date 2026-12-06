@@ -31,10 +31,14 @@ pub(crate) const DESKTOP_PICS: u8 = 2;
 const AREA: Rect = Rect::new(0, TITLE.h, crate::W, H - TITLE.h - SOFTKEYS.h);
 
 impl Shell {
-    /// The system's settings.
+    /// The system's settings, stamped with the look shown now
+    /// ([`System::lit`]: which look's shade a program shows and changes).
     #[must_use]
     pub fn system(&self) -> System {
-        self.system
+        System {
+            lit: self.light(),
+            ..self.system
+        }
     }
 
     /// The glass streaks as the look and the user's strength light them
@@ -56,7 +60,7 @@ impl Shell {
         };
         // The glass as set (each pair has its own art records: nothing
         // for the renderer to drop).
-        self.glass = crate::glass::Glass::at(self.glass_sets, s.tint, s.glass);
+        self.glass = crate::glass::Glass::at(self.glass_sets, s.tints, s.glass);
         self.wset.appearance = match s.light {
             Light::Auto => rp_weather::settings::Appearance::Auto,
             Light::Light => rp_weather::settings::Appearance::Light,
@@ -78,7 +82,7 @@ impl Shell {
         sets: Option<&'static [[rp_draw::PanelArt; crate::glass::PANELS]; crate::glass::GRID]>,
     ) {
         self.glass_sets = sets;
-        self.glass = crate::glass::Glass::at(sets, self.system.tint, self.system.glass);
+        self.glass = crate::glass::Glass::at(sets, self.system.tints, self.system.glass);
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
 
@@ -570,7 +574,8 @@ impl Shell {
     /// what needs the card or the screen ([`Action::Changed`]), and the
     /// program told the settings now.
     pub fn change_system(&mut self, c: Change) -> Action {
-        let Some(s) = self.system.with(c) else {
+        // A shade is the look shown's.
+        let Some(s) = self.system().with(c) else {
             self.show_notice("Can't change that");
             return Action::Redraw;
         };
@@ -590,7 +595,7 @@ impl Shell {
 
     /// The open program told the system's settings (after a change).
     pub(crate) fn tell_program_system(&mut self) {
-        let s = self.system;
+        let s = self.system();
         let reply = self
             .program
             .borrow_mut()

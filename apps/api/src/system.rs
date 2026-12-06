@@ -196,10 +196,16 @@ pub struct System {
     /// as the user left it ([`LIGHT_LEVEL_MIN`] to 100; R235, R542): the
     /// backlight in the light look, the dark look's untouched.
     pub light_level: u8,
-    /// The glass's shade, 0 (darkest) to 100 (lightest), 50 the approved
-    /// art (R560: one position both looks keep, each look mapping it into
-    /// its own band where its words keep 7:1: [`TINT_BANDS`]).
-    pub tint: u8,
+    /// The glass's shade in each look (dark, light), 0 (darkest) to 100
+    /// (lightest), 50 the approved art, each mapped into its look's band
+    /// where its words keep 7:1 ([`TINT_BANDS`]). Each look keeps its own
+    /// (the owner, 2026-12-06, R560: "a separate Shade for each look ...
+    /// do this"): switching looks brings back that look's.
+    pub tints: [u8; 2],
+    /// Whether the light look is on now: the shell's own finding, stamped
+    /// on every copy it hands out (`Shell::system`), never kept. A shade
+    /// change ([`Change::Tint`]) is the look shown's.
+    pub lit: bool,
     /// The glass's streaks' strength, 0 (none) to 100 (twice the
     /// approved), 50 the approved art (R560).
     pub streaks: u8,
@@ -212,19 +218,23 @@ pub struct System {
 /// darkest grey black words keep 7:1 on (0.30: sRGB 0x95) to white.
 pub const TINT_BANDS: [(u32, u32); 2] = [(0x00_0000, 0x59_5959), (0x95_9595, 0xFF_FFFF)];
 
-/// The glass's tint and streaks as kept beside the settings (four bytes:
-/// a mark, the tint, the streaks, one spare; R560).
+/// The glass's shades and streaks as kept beside the settings (four
+/// bytes: a mark, the dark look's shade, the streaks, the light look's
+/// shade; R560).
 #[must_use]
-pub const fn glass_record(tint: u8, streaks: u8) -> [u8; 4] {
-    [0xD3, tint, streaks, 0]
+pub const fn glass_record(tints: [u8; 2], streaks: u8) -> [u8; 4] {
+    [0xD4, tints[0], streaks, tints[1]]
 }
 
-/// The tint and streaks [`glass_record`] kept, if whole and in range
-/// (a record from before them: `None`, the approved 50 and 50 stand).
+/// The shades (dark, light) and streaks [`glass_record`] kept, if whole
+/// and in range; a record of the one shade both looks shared (mark 0xD3,
+/// 2026-12-06's first build) gives it to both. A record from before them:
+/// `None`, the approved 50s stand.
 #[must_use]
-pub fn glass_of(b: &[u8]) -> Option<(u8, u8)> {
+pub fn glass_of(b: &[u8]) -> Option<([u8; 2], u8)> {
     match *b.get(..4)? {
-        [0xD3, t, s, 0] if t <= 100 && s <= 100 => Some((t, s)),
+        [0xD4, d, s, l] if d <= 100 && s <= 100 && l <= 100 => Some(([d, l], s)),
+        [0xD3, t, s, 0] if t <= 100 && s <= 100 => Some(([t, t], s)),
         _ => None,
     }
 }
@@ -448,9 +458,16 @@ impl System {
         backdrop: AppBackground::DEFAULT,
         wall_hue: NO_HUE,
         light_level: 100,
-        tint: 50,
+        tints: [50, 50],
+        lit: false,
         streaks: 50,
     };
+
+    /// The glass's shade in the look shown now ([`Self::lit`]).
+    #[must_use]
+    pub const fn shade(&self) -> u8 {
+        self.tints[self.lit as usize]
+    }
 
     /// The backdrop behind an app whose own color is `app`, in the `light`
     /// or the dark look.
@@ -493,7 +510,7 @@ impl System {
             Change::LightLevel(v) if !(LIGHT_LEVEL_MIN..=100).contains(&v) => return None,
             Change::LightLevel(v) => s.light_level = v,
             Change::Tint(v) | Change::Streaks(v) if v > 100 => return None,
-            Change::Tint(v) => s.tint = v,
+            Change::Tint(v) => s.tints[usize::from(s.lit)] = v,
             Change::Streaks(v) => s.streaks = v,
         }
         Some(s)
@@ -558,7 +575,8 @@ impl System {
             backdrop: AppBackground::DEFAULT,
             wall_hue: NO_HUE,
             light_level: 100,
-            tint: 50,
+            tints: [50, 50],
+            lit: false,
             streaks: 50,
         })
     }
@@ -598,7 +616,8 @@ pub enum Change {
     BackdropContrast(u8),
     /// How bright the light look shines, [`LIGHT_LEVEL_MIN`]-100 percent.
     LightLevel(u8),
-    /// The glass's shade, 0 (darkest) to 100 (lightest).
+    /// The glass's shade in the look shown now ([`System::lit`]), 0
+    /// (darkest) to 100 (lightest).
     Tint(u8),
     /// The glass's streaks' strength, 0-100.
     Streaks(u8),
@@ -628,6 +647,26 @@ mod tests {
         assert_eq!(light_level_of(&[0xD1, 101, 0, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 80, 1, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 80]), None);
+    }
+
+    #[test]
+    fn each_look_keeps_its_own_shade_and_the_record_both() {
+        // A change is the look shown's; the other look's stays.
+        let dark = System::DEFAULT.with(Change::Tint(20)).unwrap();
+        assert_eq!(dark.tints, [20, 50]);
+        let lit = System { lit: true, ..dark };
+        assert_eq!(lit.shade(), 50, "the light look's own");
+        let both = lit.with(Change::Tint(90)).unwrap();
+        assert_eq!(both.tints, [20, 90]);
+        assert_eq!(System { lit: false, ..both }.shade(), 20);
+        assert_eq!(lit.with(Change::Tint(101)), None);
+        // Kept and read back; the first build's one shared shade (0xD3)
+        // given to both; damage and old records refused.
+        assert_eq!(glass_of(&glass_record([20, 90], 70)), Some(([20, 90], 70)));
+        assert_eq!(glass_of(&[0xD3, 30, 60, 0]), Some(([30, 30], 60)));
+        assert_eq!(glass_of(&[0xD4, 30, 60, 101]), None);
+        assert_eq!(glass_of(&[0; 4]), None);
+        assert_eq!(glass_of(&[0xD4, 30]), None);
     }
 
     #[test]

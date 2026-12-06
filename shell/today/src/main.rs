@@ -2607,8 +2607,18 @@ mod image {
         let b = s.encode();
         let _ = writeln!(
             RunLog,
-            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} tint {} streaks {}",
-            b[1], b[2], b[3], b[4], b[5], b[6], b[7], s.light_level, s.tint, s.streaks
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} shade {} dark {} light streaks {}",
+            b[1],
+            b[2],
+            b[3],
+            b[4],
+            b[5],
+            b[6],
+            b[7],
+            s.light_level,
+            s.tints[0],
+            s.tints[1],
+            s.streaks
         );
     }
 
