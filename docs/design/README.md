@@ -82,6 +82,7 @@ this repository.
 | A faster Quake 3 port | [ROADMAP](../ROADMAP.md) "At the end: a faster Quake 3 port" |
 | Security every design respects (internet-connected device, signed packs, legacy never locked out) | [security.md](../security.md) |
 | Which Windows Mobile and Dell values are still copied, not measured | [research/imitation-audit.md](../research/imitation-audit.md) |
+| What the largest app programs carry, by crate, and the levers to shrink them | [research/app-sizes.md](../research/app-sizes.md) |
 
 ## Owner decisions, by date
 

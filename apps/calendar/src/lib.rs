@@ -971,7 +971,13 @@ impl Calendar {
                     // A day either side: a zone's day can be the device's
                     // day before or after.
                     for day in (from - 1).max(first)..from + WINDOW + 1 {
-                        if k < MAX && rule.occurs(first, day) && inside(day) {
+                        // (A day the appointment leaves out is no
+                        // occurrence: R525.)
+                        if k < MAX
+                            && rule.occurs(first, day)
+                            && !rp_pim::wm::left_out(r.text(tag::WM), day)
+                            && inside(day)
+                        {
                             self.appts[k] = Some(make(day));
                             k += 1;
                         }

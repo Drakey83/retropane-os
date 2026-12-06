@@ -268,14 +268,18 @@ fn every_windows_mobile_appointment_field_comes_in_and_goes_out_equal() {
             id::ATTENDEES,
             b";CN=Grace Hopper;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:grace@example.org\n;CN=Alan Turing;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:alan@example.org",
         ),
-        (
-            id::EXDATES,
-            b":20261214T090000Z\n:20261221T090000Z,20261228T090000Z",
-        ),
         (id::SOUND, b"Alarm2.wav"),
     ] {
         assert_eq!(e.wm.get(i), want, "id {i}");
     }
+    // The three Mondays left out, as the event's own days.
+    let out_days: Vec<i32> = e.wm.days_left_out().collect();
+    assert_eq!(
+        out_days,
+        [day(2026, 12, 14), day(2026, 12, 21), day(2026, 12, 28)]
+    );
+    assert!(crate::wm::left_out(e.wm.bytes(), day(2026, 12, 21)));
+    assert!(!crate::wm::left_out(e.wm.bytes(), day(2026, 12, 7)));
     assert_eq!(e.alarm, Some(15));
     // Out and in again: the same event, and a second trip changes no byte.
     let file = event_file(&e);
@@ -286,7 +290,9 @@ fn every_windows_mobile_appointment_field_comes_in_and_goes_out_equal() {
     let has = |line: &[u8]| file.windows(line.len()).any(|w| w == line);
     assert!(has(b"X-MICROSOFT-CDO-BUSYSTATUS:TENTATIVE\r\n"));
     assert!(has(b"ACTION:AUDIO\r\nATTACH:Alarm2.wav\r\n"));
-    assert!(has(b"EXDATE:20261214T090000Z\r\n"));
+    assert!(has(
+        b"EXDATE:20261214T090000Z,20261221T090000Z,20261228T090000Z\r\n"
+    ));
     // Each "shown as": free is the standard's TRANSPARENT; busy, the
     // default, writes nothing.
     for (cdo, want) in [("FREE", &b"0"[..]), ("BUSY", b""), ("OOF", b"3")] {
@@ -474,4 +480,44 @@ fn a_to_do_file_cut_anywhere_or_of_junk_never_panics() {
     }
     let junk = b"BEGIN:VTODO\r\nDUE:99999999\r\nCOMPLETED:19000101T000000Z\r\nPRIORITY:\r\nRRULE:FREQ=\r\nDTSTART:\r\nBEGIN:VALARM\r\nTRIGGER;VALUE=DATE-TIME:00000000T999999Z\r\nTRIGGER:-P99999999999W\r\nEND:VTODO\r\n";
     assert_eq!(todos(junk, 0, i16::MAX).len(), 1);
+}
+
+#[test]
+fn a_day_left_out_is_the_events_own_day_whatever_zone_the_file_names_it_in() {
+    // A weekly 9 pm New York meeting; the file leaves one out in UTC,
+    // where it is already the next day (02:00 the 15th), one by its zone
+    // and one as a bare date.
+    let text = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261207T210000\r\nDTEND;TZID=America/New_York:20261207T220000\r\nSUMMARY:Late call\r\nRRULE:FREQ=WEEKLY\r\nEXDATE:20261215T020000Z\r\nEXDATE;TZID=America/New_York:20261221T210000\r\nEXDATE;VALUE=DATE:20261228\r\nEXDATE:junk,20261214T210000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let e = all(text)[0];
+    assert_eq!(e.zone.get(), b"America/New_York");
+    let days: Vec<i32> = e.wm.days_left_out().collect();
+    // The 14th twice (UTC's 15th, and the floating one): kept once.
+    assert_eq!(
+        days,
+        [day(2026, 12, 14), day(2026, 12, 21), day(2026, 12, 28)]
+    );
+    // Written in the start's zone, and read back the same.
+    let file = event_file(&e);
+    // (Unfolded: the line is longer than a file's 75 columns.)
+    let s = String::from_utf8_lossy(&file).replace("\r\n ", "");
+    assert!(
+        s.contains(
+            "EXDATE;TZID=America/New_York:20261214T210000,20261221T210000,20261228T210000\r\n"
+        ),
+        "{s}"
+    );
+    assert_eq!(all(&file)[0], e);
+    // An all-day repeat writes dates.
+    let text = b"BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261207\nRRULE:FREQ=DAILY\nSUMMARY:x\nEXDATE;VALUE=DATE:20261209,20261210\nEND:VEVENT\n";
+    let e = all(text)[0];
+    let file = event_file(&e);
+    assert!(String::from_utf8_lossy(&file).contains("EXDATE;VALUE=DATE:20261209,20261210\r\n"));
+    assert_eq!(all(&file)[0], e);
+    // More days than an entry holds: the first kept, none half-written.
+    let mut w = crate::wm::Wm::new();
+    for d in 0..200 {
+        w.leave_out(20_000 + d);
+    }
+    assert_eq!(w.days_left_out().count(), crate::wm::LEFT_OUT_MAX);
+    assert!(!w.leave_out(-1) && !w.leave_out(70_000));
 }

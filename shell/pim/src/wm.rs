@@ -84,8 +84,10 @@ pub mod id {
     pub const ATTENDEES: u8 = 43;
     /// More attendees, as [`ATTENDEES`].
     pub const ATTENDEES_MORE: u8 = 44;
-    /// The days a repeating appointment leaves out: each EXDATE line
-    /// after its name (parameters and values), a line break between two.
+    /// The days a repeating appointment leaves out (a file's EXDATE, an
+    /// occurrence deleted): the appointment's own wall days, two bytes
+    /// each (days from 1970, little-endian), [`super::LEFT_OUT_MAX`] at
+    /// most ([`super::left_out`], [`super::Wm::leave_out`]).
     pub const EXDATES: u8 = 45;
     /// The reminder's sound file.
     pub const SOUND: u8 = 46;
@@ -109,6 +111,39 @@ pub mod id {
     /// The sensitivity: `0` normal, `1` personal, `2` private, `3`
     /// confidential (absent: normal).
     pub const SENSITIVITY: u8 = 101;
+}
+
+/// The days a stored field leaves out, as they were named.
+pub fn days_left_out(field: &[u8]) -> impl Iterator<Item = i32> + '_ {
+    entries(field)
+        .find(|e| e.0 == id::EXDATES)
+        .map_or(&[][..], |e| e.1)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|d| i32::from(u16::from_le_bytes(*d)))
+}
+
+/// The days one appointment can leave out (two bytes each in an entry).
+pub const LEFT_OUT_MAX: usize = VALUE_MAX / 2;
+
+/// Whether a repeating appointment leaves `day` out (its own wall day,
+/// days from 1970): `field` is its stored [`crate::store::tag::WM`].
+/// Asked beside [`crate::repeat::Rule::occurs`] wherever a repeat is laid
+/// out (R525: Calendar's views, Today's agenda, the reminders).
+#[must_use]
+pub fn left_out(field: &[u8], day: i32) -> bool {
+    let Ok(day) = u16::try_from(day) else {
+        return false;
+    };
+    entries(field)
+        .find(|e| e.0 == id::EXDATES)
+        .is_some_and(|e| {
+            e.1.as_chunks::<2>()
+                .0
+                .iter()
+                .any(|d| u16::from_le_bytes(*d) == day)
+        })
 }
 
 /// One record's entries. Its calls are built once each (an app built for
@@ -223,6 +258,27 @@ impl Wm {
         self.b[n..self.n.max(n)].fill(0);
         self.n = n;
         true
+    }
+
+    /// `day` (the appointment's own wall day) added to the days it leaves
+    /// out; once however often it is named. `false` when there is no room
+    /// or the day is outside what two bytes hold: nothing changed.
+    pub fn leave_out(&mut self, day: i32) -> bool {
+        let Ok(d) = u16::try_from(day) else {
+            return false;
+        };
+        if left_out(self.bytes(), day) {
+            return true;
+        }
+        if self.get(id::EXDATES).len() / 2 >= LEFT_OUT_MAX {
+            return false;
+        }
+        self.add(id::EXDATES, b"", &d.to_le_bytes())
+    }
+
+    /// The days left out, oldest named first.
+    pub fn days_left_out(&self) -> impl Iterator<Item = i32> + '_ {
+        days_left_out(self.bytes())
     }
 
     /// `value` added to entry `id` after `sep` (or set, when the entry is

@@ -203,15 +203,16 @@ byte), `a_merge_keeps_both_cards_windows_mobile_fields_...`, the three in
 | Private / confidential | `CLASS` | the same |
 | Categories | `CATEGORIES` (kept as written) | the same |
 | Meeting state, organiser, attendees | `STATUS`, `ORGANIZER`, every `ATTENDEE` line (kept whole, parameters and all; two entries' room, about 500 bytes) | the same lines |
-| A repeat's days left out | every `EXDATE` line, kept whole | the same lines |
+| A repeat's days left out | every `EXDATE` value, as the appointment's own day (moved into its zone first) | one `EXDATE` line of the start's kind |
 | The reminder's sound | the alarm's `ATTACH` | `ACTION:AUDIO` with `ATTACH` |
 
 Calendar stores them in the appointment's `tag::WM` (its import names the
 field; its export hands it to the writer) and keeps them through an edit
 (`Store::change`). Tests: `every_windows_mobile_appointment_field_comes_in_and_goes_out_equal`
 (`rp_pim::ics`), and Calendar's export test carries a record's field out.
-**Not exact:** the days left out are kept and written back but the views
-don't leave them out yet (R525); a sound with no reminder set is not
+The days left out are honoured (2026-12-06, R525): the views, Today's
+agenda and the reminders skip them. **Not exact:** one day of a repeat
+can't be deleted on the device yet (R529, a look question); a sound with no reminder set is not
 written; attendees past the two entries' room are dropped (none counted:
 the event reader has no skipped count yet); a moved instance (a second
 `VEVENT` with `RECURRENCE-ID`) is read as an event of its own.
@@ -245,8 +246,8 @@ look question for the owner: R524), so today the trip is the library's.
   round-trip test: the record in through vCard/iCal with every field, out
   again equal. *(2026-12-05: **built for Contacts, Calendar and Tasks**
   ("W1 as built" above, host tests; nothing on the X51v yet). Its
-  leftovers have their own rows: Tasks' file screen R524, the days left
-  out honoured in the views R525, the `X-MS-` and `x-` names checked
+  leftovers have their own rows: Tasks' file screen R524, deleting one
+  day of a repeat on the device R529, the `X-MS-` and `x-` names checked
   against a real Outlook file R492.)*
 - [ ] W2. `CATEGORIES` across Calendar, Contacts and Tasks.
 - [ ] W3. Read a WM5 `pim.vol` and `.pwi` notes copied off a WM device

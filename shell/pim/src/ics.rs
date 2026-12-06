@@ -767,8 +767,16 @@ fn each_dyn(text: &[u8], take: &mut dyn FnMut(&Event) -> bool) {
                             w.add(wm::id::ATTENDEES_MORE, b"\n", rest);
                         }
                     }
+                    // The days left out, each as the event's own wall
+                    // day (a UTC one or one in another zone moved into
+                    // the start's: its day there can be the one before or
+                    // after).
                     b"EXDATE" => {
-                        w.add(wm::id::EXDATES, b"\n", rest);
+                        for v in value.split(|&c| c == b',') {
+                            if let Some((t, _, _)) = wall_in(name, v, rule_of_zone, &files) {
+                                w.leave_out(date::day_of(t));
+                            }
+                        }
                     }
                     _ => {
                         shared_field(w, key, value);
@@ -1018,7 +1026,32 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
     raw_line(&mut f, b"ORGANIZER", field(e.wm, wm::id::ORGANISER));
     raw_lines(&mut f, b"ATTENDEE", field(e.wm, wm::id::ATTENDEES));
     raw_lines(&mut f, b"ATTENDEE", field(e.wm, wm::id::ATTENDEES_MORE));
-    raw_lines(&mut f, b"EXDATE", field(e.wm, wm::id::EXDATES));
+    // The days left out, written as the start is (the standard wants
+    // the same kind of value): each day at the start's time of day.
+    let mut first = true;
+    for day in wm::days_left_out(e.wm) {
+        let t = i64::from(day) * 1440 + i64::from(e.start % date::DAY_MIN);
+        if first {
+            f.put(b"EXDATE");
+            if e.all_day {
+                f.put(b";VALUE=DATE");
+            } else if known && !utc {
+                f.put(b";TZID=");
+                f.put(e.zone);
+            }
+            f.put(b":");
+        } else {
+            f.put(b",");
+        }
+        first = false;
+        put_time(&mut f, t, !e.all_day);
+        if utc && !e.all_day {
+            f.put(b"Z");
+        }
+    }
+    if !first {
+        f.end();
+    }
     if let Some(a) = e.alarm {
         let sound = field(e.wm, wm::id::SOUND);
         f.put(b"BEGIN:VALARM");

@@ -1243,6 +1243,53 @@ fn repeating_tasks_show_on_each_of_their_days() {
     assert_eq!(titles(&c, 19_727), [b"Run".to_vec()]);
 }
 
+/// R525: a day a repeating appointment leaves out (its file's EXDATE)
+/// shows no occurrence; the days either side do.
+#[test]
+fn a_repeat_shows_on_none_of_the_days_it_leaves_out() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let rule = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(19_723)
+        .to_le_bytes();
+        let start = (rp_pim::date::start_of(19_723) + 9 * 60).to_le_bytes();
+        let mut wm = rp_pim::wm::Wm::new();
+        assert!(wm.leave_out(19_724) && wm.leave_out(19_726));
+        s.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Standup"),
+                (tag::START, &start),
+                (tag::MINUTES, &30u32.to_le_bytes()),
+                (tag::REPEAT, &rule),
+                (tag::WM, wm.bytes()),
+            ],
+        )
+        .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    let shown = |c: &Calendar, day| {
+        let (list, n) = c.on(day);
+        list[..n].iter().filter(|a| !a.task).count()
+    };
+    assert_eq!(
+        [19_723, 19_724, 19_725, 19_726, 19_727].map(|d| shown(&c, d)),
+        [1, 0, 1, 0, 1]
+    );
+}
+
 /// The Birthdays calendar (calendar-rule0.md, contacts-rule0.md): made the
 /// first time a contact has a birthday, after this device's own calendar;
 /// the contacts' days on it, gone when hidden or when the contact goes;

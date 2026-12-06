@@ -211,8 +211,9 @@ Pocket Calendar's fields our screens don't show (shown as free,
 tentative, busy or out of office; private; categories; a meeting's state,
 organiser and attendees; a repeat's days left out; the reminder's sound)
 are kept in the appointment's `tag::WM` field and go in and out with an
-iCalendar file (wm-compat.md "W1 as built", 2026-12-05). Open: the views
-still show a repeat on a day the file left out (R525).
+iCalendar file (wm-compat.md "W1 as built", 2026-12-05). A day a repeat
+leaves out shows no occurrence, in the views, on Today and in the
+reminders (R525, 2026-12-06). Open: deleting one day on the device (R529).
 
 ## What would overturn it
 
