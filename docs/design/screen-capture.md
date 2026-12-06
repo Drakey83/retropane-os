@@ -81,12 +81,34 @@ would be megabytes a second. Two better ways, both to measure:
 - **Pixel-identical:** the same demo replayed on the X51v image in the
   emulator, rendered offline frame by frame (slow, exact).
 
+## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
+
+Old programs reach the screen three ways (apps-and-packs.md section 4);
+the recorder takes each its own way and names the way in the file:
+
+- **GDI programs** (Pocket Word, most WM apps): our compatibility layer
+  is the GDI, so its calls become the service's command lists and record
+  as ours do. Windows itself recorded GDI calls the same way (the enhanced
+  metafile).
+- **GAPI games** write pixels into a screen buffer themselves. In our
+  design that buffer is in the X51v's own RAM (fast to read, unlike the
+  2700G's ~12 MB/s) and the 2700G scales it; most such games were 240 x
+  320, a quarter of the panel. The recorder keeps only each frame's
+  changed tiles against the last, compressed; cheap for card and puzzle
+  games, to be measured for scrolling games where every pixel moves.
+- **Anything, exactly: the whole device replayed.** The X51v records
+  every input the system takes (presses, touches, clock reads, random
+  numbers, what files and the network returned), and the PC re-runs the
+  OS and the program in the emulator from them, frame for frame. The
+  limits: anything not recorded makes it drift, and the emulator must
+  model the 2700G enough for that program (2D well today, the 3D core
+  partly).
+
 ## The fallback
 
-Anything that draws outside the service (a future Windows CE program
-through a compatibility layer, a playing video): only the rectangles that
-changed, read back by DMA at a low, capped rate and compressed, said so
-in the file. Never the default.
+Anything else (a playing video, a path none of the above covers): only
+the rectangles that changed, read back by DMA at a low, capped rate and
+compressed, said so in the file. Never the default.
 
 ## What it builds on
 
