@@ -67,6 +67,23 @@ session replay (rrweb records page changes, not pixels), apitrace and
 RenderDoc (graphics calls), and games' replay files (Doom's `.lmp`,
 Quake's `.dem`).
 
+## Where the PC's part lives: LegacySync (the owner, 2026-12-06)
+
+The PC's half is a job of **LegacySync** (ADR-0028, `pc/legacysync`), not
+a tool of its own: it already talks to the X51v over the cradle and moves
+its files, and it is Rust in this repository, so it links the renderers
+(`rp_draw`, `rp_mbx_render`'s model, the 3D core's) as libraries, the
+same code the emulator checks hold to the device. Docked, it finds new
+recordings, makes them MP4s in the PC's Videos folder with Windows' own
+encoder (Media Foundation's H.264, on the PC's GPU: no ffmpeg to ship),
+and says so. The whole-device replay needs our QEMU fork: downloaded
+from our releases the first time a recording asks for it, never bundled.
+`cargo xtask capture` stays the developer's door to the same library.
+
+Each recording names the OS build that made it; LegacySync renders only
+with that build's renderer and otherwise says plainly that it needs
+updating, never a subtly wrong video.
+
 ## Games
 
 A port drawing 3D every frame sends far more to its driver than the
