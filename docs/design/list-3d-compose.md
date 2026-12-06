@@ -303,6 +303,42 @@ picture), at rest too, since the last composed frame stays on screen.
   rectangle), two opaque layers costing as one (the price's low end), and
   the look itself (R537).
 
+### See-through fills on the glass (R538, 2026-12-05)
+
+`cargo xtask emu-apps`, once its walk opened the ring's pages: Applications
+with no icon pack draws a letter tile for each program, see-through in the
+light look, on the glass cards. 190 pixels were 2 to 9 steps of RGB565 from
+the 2D model's, all in the tiles where a streak falls. The host probe (a
+see-through fill on a list's Aero panel, 3D against 2D): 4,600-5,753 pixels
+of 307,200 past a step; opaque fills exact.
+
+- **The cause:** a see-through fill writes the backdrop first, then
+  blends (ADR-0023 rule 3: the 2D engine never blends over what a panel
+  left). The 2D path wrote the plain backdrop; the compose's lit piece
+  spans the whole panel, so the fill's texel lay over the lit one.
+  Contacts' divider lines (`0x28FCFDFD`, a pixel tall, on every card) are
+  the same case, unseen only because the emulator's Contacts is empty.
+- **Vendor / textbook:** a compositor with a destination-alpha target
+  blends the fill over the finished glass (one more blend a pixel, and the
+  2D engine reading back what it wrote); the first fix tried here sent any
+  such list to the 2D path (`Why::Glass`), which put Contacts' drag back
+  at 36.8 ms a frame (0 of 23 frames by the 3D core).
+- **Ours:** one rule both paths read (`rp_draw::on_glass`): a see-through
+  fill or gradient wholly on an Aero panel's glass, off its corner
+  squares, starts from the backdrop the glass reads, the lit copy. The
+  streak runs on under a divider or a tile as under the card (the owner:
+  "the glass planes should be universal"), the 2D path's copy costs what
+  it did (another source address), and the compose needs nothing new.
+  A fill across the glass's edge, or a panel that isn't Aero on it, still
+  starts from the plain backdrop: such a list goes by the 2D path.
+- **Measured:** the host test
+  (`a_see_through_fill_on_a_lists_aero_glass_has_the_streaks_under_it`)
+  holds five see-through cases to a step of the 2D path's and the device
+  check's reference to none wrong; `emu-apps` passes with all seven
+  programs; motion-cost: Contacts, Tasks, Calendar and Notes 23 of 23
+  frames by the 3D core, their prices as before.
+- **Not proven on the X51v:** his eye on it (R537, 4).
+
 ## Checked against each rule
 
 **ADR-0030 (graphics service).**

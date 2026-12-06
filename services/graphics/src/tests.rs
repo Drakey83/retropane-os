@@ -3506,6 +3506,120 @@ mod moving {
     }
 
     #[test]
+    fn a_see_through_fill_on_a_lists_aero_glass_has_the_streaks_under_it() {
+        // R538 (`emu-apps`, 2026-12-05: the pages' Applications, letter
+        // tiles on its glass see-through in the light look). A see-through
+        // fill starts from the backdrop (ADR-0023 rule 3): the 2D path
+        // took the plain one, the compose had the lit piece under it:
+        // 4,600-5,753 pixels of 307,200 past a step where the streaks
+        // fall. Wholly on the glass both read the lit copy now
+        // (`rp_draw::on_glass`); across the glass's side, or a panel that
+        // isn't Aero on it, the list is the 2D path's, its very pixels.
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let art = aero();
+        let plain: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                frost: false,
+                ..*art
+            }));
+        let list = |over: &dyn Fn(&mut Frame, Rect)| {
+            let mut g = Frame::new();
+            g.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+            g.set_floor_picture(true);
+            g.damage(Rect::new(0, 0, 480, 640));
+            g.push(Cmd::Moving { r: WIN, offset: 0 });
+            for p in glass_list(0, 108, 144).1 {
+                g.push(Cmd::Panel { r: p, art, cut: 0 });
+                for k in 0..4u16 {
+                    over(&mut g, Rect::new(p.x + 36 + k * 112, p.y + 18, 40, 40));
+                }
+            }
+            g.push(Cmd::Clip { r: NO_CLIP });
+            g
+        };
+        type Over<'a> = &'a dyn Fn(&mut Frame, Rect);
+        let fill = |color: u32| move |g: &mut Frame, r: Rect| g.push(Cmd::Fill { r, color });
+        // 40 to the left: the first of a panel's four is across its side.
+        let across = |g: &mut Frame, r: Rect| {
+            g.push(Cmd::Fill {
+                r: Rect::new(r.x - 40, r.y, r.w, r.h),
+                color: 0x3050_5866,
+            });
+        };
+        let cases: [(Over, bool); 8] = [
+            (&fill(0xFF50_5866), true),
+            (&fill(0x3050_5866), true),
+            (&fill(0xC050_5866), true),
+            (&fill(0x18FF_FFFF), true),
+            (&across, false),
+            (
+                &|g, r| {
+                    g.push(Cmd::HGradient {
+                        r,
+                        left: 0x2050_5866,
+                        right: 0x8050_5866,
+                    });
+                },
+                true,
+            ),
+            (
+                &|g, r| {
+                    g.push(Cmd::HGradient {
+                        r,
+                        left: 0xFF50_5866,
+                        right: 0x8050_5866,
+                    });
+                },
+                true,
+            ),
+            (
+                &|g, r| {
+                    g.push(Cmd::Panel {
+                        r,
+                        art: plain,
+                        cut: 0,
+                    })
+                },
+                false,
+            ),
+        ];
+        for (n, (over, composed)) in cases.into_iter().enumerate() {
+            let mut r = rig_glass(&back, true);
+            let mut two = rig_glass(&back, true);
+            let mut f = list(over);
+            let mut out = [compose::Piece::default(); compose::LITS];
+            assert_eq!(
+                compose::lit_pieces(&f, AREA, &mut out).is_ok(),
+                composed,
+                "case {n}"
+            );
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "case {n}");
+            let st = r.g.compose_stats().unwrap();
+            let why = (!composed).then_some(compose::Why::Glass);
+            assert_eq!((st.frames, st.why), (u32::from(composed), why), "case {n}");
+            two.frame(&list(over));
+            // The device's check reads the lit copy under them too.
+            for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                if composed {
+                    let c = r.g.check_compose(&f).expect("checked");
+                    assert_eq!(c.wrong, 0, "case {n}: {c:?}");
+                }
+            }
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    // (Composed: a step under the glass, the corners' cuts.)
+                    let corner = !(28..452).contains(&x) && composed;
+                    assert!(
+                        a == b || composed && (near565(a, b) || corner),
+                        "case {n} ({x}, {y}): {a:06x} vs {b:06x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_lit_piece_is_its_panels_shape_cut_to_the_area() {
         let art = aero();
         let mut f = Frame::new();

@@ -16,7 +16,10 @@ rp-crypto = { path = "../crypto" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-hal-api = { path = "../../hal/api" }
-rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+# `event-sampling`: Game Mode's profile call starts the event sampler
+# (`target/game.rs`); named here, where it is used, so a build of one image
+# alone (emu-today's replay variant) has it, not only the workspace's.
+rp-hal-pxa27x = { path = "../../hal/pxa27x", features = ["event-sampling"] }
 rp-hal-x51v = { path = "../../hal/x51v" }
 rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-user = { path = "../../hal/user" }

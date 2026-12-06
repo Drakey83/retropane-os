@@ -14,6 +14,17 @@ This page is that philosophy. It holds for every screen, app, widget and
 effect in the shell, both looks (Modern and Classic). Weather is the first
 app built this way ([weather-rule0.md](weather-rule0.md)).
 
+**The rule 0 sheets, one per part (index added 2026-12-05, R529):**
+the apps: [weather-rule0.md](weather-rule0.md),
+[calendar-rule0.md](calendar-rule0.md),
+[contacts-rule0.md](contacts-rule0.md), [tasks-rule0.md](tasks-rule0.md),
+[notes-rule0.md](notes-rule0.md),
+[calculator-rule0.md](calculator-rule0.md); what the apps keep and
+exchange: [pim-store.md](pim-store.md), [wm-compat.md](wm-compat.md);
+moving lists: [list-3d-compose.md](list-3d-compose.md); the home pages:
+[spb-pages.md](spb-pages.md); the whole design audited against rule 0:
+[../research/rule0-deep-dive-2026-12.md](../research/rule0-deep-dive-2026-12.md).
+
 ## Rule 0, the foundation
 
 The owner's number one rule (CLAUDE.md rule 0) is the base of everything

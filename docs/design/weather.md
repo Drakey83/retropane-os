@@ -1,5 +1,9 @@
 # Weather: the app, the Today screen and the icon packs
 
+> **Overtaken (marked 2026-12-05, R529).** This is the first plan of
+> 2026-10-16, kept for its history. The Weather app as designed and built
+> is in [weather-rule0.md](weather-rule0.md); read that, not this.
+
 A headline feature Windows Mobile never had by default (owner, 2026-10-16).
 The look is in [ui.md](ui.md) ("Weather and icons", "The smoked-glass design language", boards N-R); the app list it belongs to is in
 [apps-and-packs.md](apps-and-packs.md).

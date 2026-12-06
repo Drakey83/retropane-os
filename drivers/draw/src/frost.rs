@@ -426,12 +426,12 @@ mod tests {
                 *p = (x * 131 + y * 17) as u16;
             }
             let mut words = [0u32; W / 2];
-            for (w, p) in words.iter_mut().zip(row.chunks_exact(2)) {
+            for (w, p) in words.iter_mut().zip(row.as_chunks::<2>().0) {
                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
             }
             light(y, &mut row, Streaks::DARK);
             light_packed(y, &mut words, Streaks::DARK);
-            for (w, p) in words.iter().zip(row.chunks_exact(2)) {
+            for (w, p) in words.iter().zip(row.as_chunks::<2>().0) {
                 assert_eq!(*w, u32::from(p[0]) | u32::from(p[1]) << 16, "row {y}");
             }
         }

@@ -2,9 +2,10 @@
 //! docs/design/app-scope.md) on the image in the emulator.
 //!
 //! The card holds what `cargo xtask load` puts on the X51v's: the icon
-//! pack, the clock file, and the five programs as PE files (`APCAL` ...,
+//! pack, the clock file, and the seven programs as PE files (`APCAL` ...,
 //! rp_today::program::PROGRAMS). The image is driven through Start to each
-//! app in turn: it reads the program's file, lays it out relocated in its
+//! app in turn (Settings by its row, the ring's pages by Programs, which
+//! opens them on Applications: R538): it reads the program's file, lays it out relocated in its
 //! program slot, calls its entry and hosts it; each app's first screen is
 //! compared pixel-exact with the PC's model, which opens the same program
 //! from its library ([`model_program`]). Home between apps releases the
@@ -25,13 +26,26 @@ const HOLD_MS: u32 = 150;
 const GAP_MS: u32 = 250;
 
 /// The programs' crates, in `rp_today::program::PROGRAMS`' order.
-const CRATES: [&str; 5] = [
+const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-calendar",
     "rp-app-contacts",
     "rp-app-tasks",
     "rp-app-notes",
     "rp-app-calculator",
+    "rp-app-settings",
+    "rp-app-home",
 ];
+/// Modern's Start menu row (`shell/core` MENU) that opens each of
+/// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
+/// Programs for the ring's pages (it opens them on Applications; they
+/// have no row of their own).
+const MENU_ROWS: [u8; rp_today::program::PROGRAMS.len()] = [1, 2, 3, 4, 5, 11, 10];
+
+/// The card's size: 16 MiB (a power of two, as QEMU wants). On the other
+/// checks' 8 MiB, with Settings and the pages on it too (R538), the run
+/// left no cluster free (1,784 of 1,784 in use after it): the settings'
+/// file was "not writable" and Notes' export "the folder not made".
+const CARD_BYTES: usize = 16 * 1024 * 1024;
 
 /// A card file's parts as the image reads them (`<stem>A.PAK`, ..., and
 /// an empty one after the last).
@@ -53,7 +67,7 @@ pub(crate) fn card_parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The card: the default icon pack, the clock, the five programs and the
+/// The card: the default icon pack, the clock, the seven programs and the
 /// organiser's files (an empty store). Where its partition starts.
 fn card(release: &Path) -> Result<(Disk, u32), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -72,7 +86,7 @@ fn card(release: &Path) -> Result<(Disk, u32), String> {
         .map(|(name, data)| rp_fat::format::Entry { name, data })
         .collect();
     let img = rp_fat::format::build(&rp_fat::format::Image {
-        total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+        total_sectors: (CARD_BYTES / 512) as u32,
         sectors_per_cluster: 8,
         files: &entries,
         blocked_clusters: &[],
@@ -366,13 +380,14 @@ pub fn apps(root: &Path) -> Result<(), String> {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
     };
-    // Each app: Start, its entry (the menu's rows 1-5), then Home.
+    // Each program: Start, its row, then Home. Every one the check's end
+    // asks the log for is opened here (R538: Settings and the pages were
+    // asked for and never opened).
     let mut steps: Vec<Input> = Vec::new();
     let mut at: Vec<(String, usize)> = Vec::new();
-    for n in 0..5u8 {
+    for (row, (name, _)) in MENU_ROWS.iter().zip(rp_today::program::PROGRAMS) {
         steps.extend(tap(rp_shell::START));
-        steps.extend(tap(Shell::menu_entry(1 + n)));
-        let (name, _) = rp_today::program::PROGRAMS[usize::from(n)];
+        steps.extend(tap(Shell::menu_entry(*row)));
         at.push((name.to_ascii_lowercase(), steps.len()));
         steps.push(Input::Key(Key::Home));
     }
@@ -563,7 +578,8 @@ pub fn apps(root: &Path) -> Result<(), String> {
             ));
         }
     }
-    notes_exported(&sd)?;
+    // (With the image's log: why it refused a file is said there.)
+    notes_exported(&sd).map_err(|e| format!("{e}:{log}"))?;
     // The stack's depth is required, not only checked when present: a run
     // whose image never reported it proves nothing about the programs'
     // stack (the overflow of 2026-11-14 was found here).
@@ -583,7 +599,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
         }
         eprintln!("    {}", line.trim());
     }
-    eprintln!("    apps OK: the five programs read from the card, loaded, hosted, pixel-exact");
+    eprintln!("    apps OK: the seven programs read from the card, loaded, hosted, pixel-exact");
     memo.passed();
     Ok(())
 }

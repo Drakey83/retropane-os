@@ -254,6 +254,27 @@ fn linear(t: &rp_gfx::Rect, px: &impl Fn(u32, u32) -> u32) -> bool {
     across || down
 }
 
+/// `RP_MOTION_LIGHT=1`: every scene in the light look (the owner's rule,
+/// 2026-12-05: every screen and motion drawn light and dark together), its
+/// frames kept beside the dark ones in `target/motion-cost-light`.
+fn motion_light() -> bool {
+    std::env::var("RP_MOTION_LIGHT").is_ok_and(|v| v == "1")
+}
+
+fn motion_dir() -> &'static str {
+    if motion_light() {
+        "motion-cost-light"
+    } else {
+        "motion-cost"
+    }
+}
+
+fn motion_look(shell: &mut rp_shell::Shell) {
+    if motion_light() {
+        shell.set_appearance(rp_weather::settings::Appearance::Light);
+    }
+}
+
 /// With `RP_MOTION_DETAIL` set, a frame's pixel work, one line (R414).
 fn detail(l: &rp_mbx_render::FrameStats, frame: &Frame) {
     if std::env::var("RP_MOTION_DETAIL").is_ok() {
@@ -337,7 +358,7 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
             start: tap(416, 578),
         },
     ];
-    let out = root.join("target").join("motion-cost");
+    let out = root.join("target").join(motion_dir());
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut worst_moving = 0;
     for sc in &scenes {
@@ -353,6 +374,7 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
         rp_today::show_gpu(&mut gpu, &wall, |_| {}, &mut rp_today::WallScratch::new());
         let mut shell =
             rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        motion_look(&mut shell);
         shell.use_backdrops(true);
         // The two lists the image keeps (the draw-list difference).
         shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
@@ -473,6 +495,7 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     gpu.set_pics(crate::emu::preview_pics());
     rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    motion_look(&mut shell);
     shell.use_backdrops(true);
     shell.use_planes(true);
     shell.use_layers(true);
@@ -619,6 +642,7 @@ fn contacts_scroll(wall: &[u8]) -> Result<u32, String> {
     gpu.set_pics(crate::emu::preview_pics());
     rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    motion_look(&mut shell);
     shell.use_backdrops(true);
     shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
     crate::app_mockups::sample_week(&mut shell);
@@ -715,6 +739,7 @@ fn list_scroll(wall: &[u8], name: &str, app: u8) -> Result<u32, String> {
     gpu.set_pics(crate::emu::preview_pics());
     rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    motion_look(&mut shell);
     shell.use_backdrops(true);
     shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
     crate::app_mockups::sample_week(&mut shell);

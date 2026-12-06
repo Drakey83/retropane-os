@@ -164,7 +164,7 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   zoom it replaces spent two frames (25 and 37 ms) with nothing moving,
   then 9-19 ms a frame on a stretched picture. As built, by the program
   through the X51v renderer:
-  [mockups/app-opening/calendar-unfold-built.jpg](mockups/app-opening/calendar-unfold-built.jpg).
+  [mockups/app-opening/calendar-unfold-built.jpg](mockups/app-opening/calendar-unfold-built.jpg) (the light look: [calendar-unfold-built-light.jpg](mockups/app-opening/calendar-unfold-built-light.jpg)).
   **Not run on the X51v yet** (the price runs high by the tool's own
   word; device times owed). Month to Day and Week to Day keep the zoom
   out of the day's cell (his pick D, and location-based already).

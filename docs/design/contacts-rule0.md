@@ -121,7 +121,7 @@ fixed 0adbd838).
   the US, the day first elsewhere), a day that isn't one said on its row
   ("NOT A DAY") and nothing kept until it is; a website. The store keeps
   the extras packed in one field (`tag::MORE`), so a record never runs
-  out of its 16 fields; the birthday is one number whose year 0004 means
+  out of its fields (24 since 2026-12-05; 16 before); the birthday is one number whose year 0004 means
   "no year" (`rp_pim::contact::Day`), what Calendar's Birthdays reads.
 - **The card:** a line per number, e-mail (with their own labels), the
   address on two lines, the birthday with the age at the next one

@@ -167,6 +167,8 @@ mod image {
     /// queue to flip; then the loop's period while the pen is down (the
     /// replay's: the first 256 of its ~530 count towards the median).
     static LATENCY: rt::Slot<[Latency; 5]> = rt::Slot::new();
+    /// A window's backdrop being painted ahead of its open (R547).
+    static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
@@ -1056,6 +1058,46 @@ mod image {
     /// (ADR-0005 rule 8): glue around the CPU renderer and the uploads,
     /// once a page's list changes.
     #[optimize(size)]
+    /// The next `n` bands of a window's backdrop written into its
+    /// picture `h`, two rows a write (no 600 KB in RAM), and into the
+    /// picture's second screen the same rows lit by the glass streaks
+    /// when it has one (`lit`). The engine must be idle. Whether every
+    /// write was taken.
+    fn backdrop_bands(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        pc: ClientId,
+        h: Handle,
+        lit: bool,
+        painter: &mut rp_app::aurora::Painter,
+        n: usize,
+    ) -> bool {
+        // The look's streaks (R542: the light look's at a quarter).
+        let look = rp_draw::frost::Streaks::of(painter.backdrop().light);
+        let mut pair = [0u32; rp_app::aurora::W];
+        let mut ok = true;
+        let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
+        painter.bands(n, &mut |y, row| {
+            let half = rp_app::aurora::W / 2;
+            let at = (y & 1) * half;
+            for (w, p) in pair[at..].iter_mut().zip(row.as_chunks::<2>().0) {
+                *w = u32::from(p[0]) | u32::from(p[1]) << 16;
+            }
+            if y & 1 == 1 {
+                let off = ((y - 1) * rp_app::aurora::W * 2) as u32;
+                ok &= gfx.write_picture(pc, h, off, &pair).is_ok();
+                if lit {
+                    // The same two rows under the glass streaks, lit in
+                    // place, into the picture's second screen.
+                    let (a, b) = pair.split_at_mut(half);
+                    rp_draw::frost::light_packed(y - 1, a, look);
+                    rp_draw::frost::light_packed(y, b, look);
+                    ok &= gfx.write_picture(pc, h, second + off, &pair).is_ok();
+                }
+            }
+        });
+        ok
+    }
+
     fn build_page(
         gfx: &mut Graphics<'static, Mmio, Vram>,
         pc: ClientId,
@@ -2887,8 +2929,8 @@ mod image {
         // app's: an app opened over it never unloads it.
         let (desk_words, rest) = rest.split_at_mut(rp_today::program::SLOT / 4);
         let desk_slot: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(desk_words);
-        let (file_words, rest) = rest.split_at_mut(rp_today::program::FILE / 4);
-        let prog_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
+        let (file_words, rest) = rest.split_at_mut(rp_today::program::GAME_FILE / 4);
+        let game_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
         let prog_scratch: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(scratch_words);
         // The card's answers kept (R541): 512 KiB of the pool, a page's icon
@@ -3428,12 +3470,6 @@ mod image {
         // The carousel (SPB-3e): its own client, its faces and the scene.
         let mut ring3d = if pc.is_some() { Ring::new(gfx) } else { None };
         let mut warm = Warm::default();
-        // Which program's file `prog_file` holds (its stem and length):
-        // read from the card only when it holds another (R541: a program
-        // opened again, a page behind Today, read once). Every writer of
-        // the buffer sets or clears it (the swap file's setup used it as
-        // scratch and the pages' file was then loaded from what it left).
-        let mut file_of: Option<([u8; 5], usize)> = None;
         // A program opened this pass: its kept card answers served now.
         let mut serve_now = false;
         // The carousel's faces on the card (R504): not opened yet (`None`),
@@ -3736,6 +3772,8 @@ mod image {
         // CPU renderer's count when last read, the last one said and how
         // many lines (a picture missed every frame says so once).
         let mut pics_missed = 0u32;
+        // Commits the service refused as busy (each tried again).
+        let mut commits_busy = 0u32;
         let mut cpu_missed_seen = 0u32;
         let mut missed_said: Option<(rp_draw::pics::Pic, rp_draw::pics::Miss)> = None;
         let mut missed_lines = 0u32;
@@ -3790,6 +3828,21 @@ mod image {
             }),
         );
         let mut window_key: Option<rp_app::aurora::Backdrop> = None;
+        // The backdrop painted ahead (R547): what the stylus is down on, or
+        // the D-pad's focus rests on, would open a window on it
+        // (`Shell::backdrop_ahead`), so it is painted a few bands a pass
+        // while no window reads the picture, and the frame that opens the
+        // window finds it done or finishes what is left. Painted whole in
+        // that frame it was 37,236 us of the frame's 37,432 (emu-today,
+        // 2026-12-05; a frame may take 33,000). While it is half painted
+        // `window_key` is `None`: the picture is nobody's.
+        let Some(ahead) = AHEAD.put_with(|| None) else {
+            crash(format_args!("started twice"))
+        };
+        // Bands a pass: 8 rows each, ~0.47 ms a band with its lit copy in
+        // the emulator's count, so a pass gives it under 4 ms.
+        const AHEAD_BANDS: usize = 8;
+        let (mut ahead_us, mut ahead_passes, mut ahead_ok) = (0u32, 0u32, true);
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
             let _ = writeln!(
@@ -4398,20 +4451,14 @@ mod image {
                     let programs = rp_today::program::PROGRAMS;
                     let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
                     let t0 = rt::ticks();
-                    let read = file_of
-                        .filter(|&(s, _)| s == stem)
-                        .map(|(_, n)| n)
-                        .or_else(|| {
-                            let r = card
-                                .as_mut()
-                                .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
-                            file_of = r.map(|n| (stem, n));
-                            r
-                        });
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_slot));
                     let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
                     let at = prog_slot.as_ptr() as u32;
+                    // Laid out where it was read (R548: no second buffer).
                     let loaded = read.map(|len| {
-                        rp_today::program::load(&prog_file[..len], prog_slot, at, prog_scratch)
+                        rp_today::program::load_in_place(prog_slot, len, at, prog_scratch)
                     });
                     let mut opening = rp_app::Opening::new(shell.today_days());
                     opening.intent = shell.take_intent();
@@ -4504,8 +4551,7 @@ mod image {
                     {
                         rp_hal_x51v::cardsink::settle();
                         let t0 = rt::ticks();
-                        file_of = None;
-                        match rp_today::swapfile::open(&mut *c, *start, prog_file) {
+                        match rp_today::swapfile::open(&mut *c, *start, game_file) {
                             Ok(p) => {
                                 let _ = writeln!(
                                     RunLog,
@@ -4532,10 +4578,7 @@ mod image {
                     let read = card.as_mut().and_then(|(c, start)| {
                         match rp_kernel_os::with_game_file(|buf| read_pack(c, *start, stem, buf)) {
                             Some(r) => r.map(|n| (n, true)),
-                            None => {
-                                file_of = None;
-                                read_pack(c, *start, stem, prog_file).map(|n| (n, false))
-                            }
+                            None => read_pack(c, *start, stem, game_file).map(|n| (n, false)),
                         }
                     });
                     match read {
@@ -4605,7 +4648,7 @@ mod image {
                                     image: if lent {
                                         rp_kernel_os::GameImage::Lent(len)
                                     } else {
-                                        rp_kernel_os::GameImage::Bytes(&prog_file[..len])
+                                        rp_kernel_os::GameImage::Bytes(&game_file[..len])
                                     },
                                     large,
                                     grants,
@@ -4811,7 +4854,7 @@ mod image {
                 let cm = gfx.commits();
                 let _ = writeln!(
                     RunLog,
-                    "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}",
+                    "plane path: {} commits (window moves and hand-offs), {} ending outside the plane window (lines 640-642), the last on line {:?}; {commits_busy} tried while the service was busy and tried again",
                     cm.done, cm.late, cm.last_line
                 );
                 let _ = writeln!(
@@ -5188,19 +5231,12 @@ mod image {
                     warm.card = None;
                     let (name, stem) = rp_today::program::CLASSIC;
                     let t0 = rt::ticks();
-                    let read = file_of
-                        .filter(|&(s, _)| s == stem)
-                        .map(|(_, n)| n)
-                        .or_else(|| {
-                            let r = card
-                                .as_mut()
-                                .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
-                            file_of = r.map(|n| (stem, n));
-                            r
-                        });
+                    let read = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_pack(c, *start, stem, desk_slot));
                     let at = desk_slot.as_ptr() as u32;
                     let loaded = read.map(|len| {
-                        rp_today::program::load(&prog_file[..len], desk_slot, at, prog_scratch)
+                        rp_today::program::load_in_place(desk_slot, len, at, prog_scratch)
                     });
                     match loaded {
                         Some(Ok(entry)) => {
@@ -6691,23 +6727,20 @@ mod image {
                                 let t0 = rt::ticks();
                                 let (_, stem) =
                                     rp_today::program::PROGRAMS[usize::from(rp_app::system::PAGES)];
-                                if file_of.is_none_or(|(s, _)| s != stem) {
-                                    if !card_tried {
-                                        card_tried = true;
-                                        *card = take_card();
-                                    }
-                                    file_of = card
-                                        .as_mut()
-                                        .and_then(|(c, start)| {
-                                            read_pack(c, *start, stem, prog_file)
-                                        })
-                                        .map(|n| (stem, n));
+                                if !card_tried {
+                                    card_tried = true;
+                                    *card = take_card();
                                 }
+                                // Read into its slot and laid out there
+                                // (R523), as an app's opening.
+                                let read = card
+                                    .as_mut()
+                                    .and_then(|(c, start)| read_pack(c, *start, stem, prog_slot));
                                 let at = prog_slot.as_ptr() as u32;
-                                let loaded = file_of.map(|(_, len)| {
-                                    rp_today::program::load(
-                                        &prog_file[..len],
+                                let loaded = read.map(|len| {
+                                    rp_today::program::load_in_place(
                                         prog_slot,
+                                        len,
                                         at,
                                         prog_scratch,
                                     )
@@ -6972,9 +7005,85 @@ mod image {
                 r.watch(gfx, shell.ring_page_shown(), &mut gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
             }
+            // The backdrop a press or the focus would open a window on,
+            // painted ahead a few bands a pass (R547): only while no
+            // window reads the picture, nothing is being drawn and the
+            // engine is idle. And the backdrop a window up now wants
+            // changed (the look switched under it, or an open the guess
+            // missed): the same bands a pass with its frame held until
+            // they are done, so the wait is passes that still read the
+            // stylus and the keys, not one long frame (the look check,
+            // 2026-12-06: the switch to light on Weather's settings was one
+            // frame of 76,296 us, 33 ms of it this painting; a whole-screen
+            // change may take 45,000). Nothing is drawn from the picture
+            // while a frame is held, so its rows changing are not seen.
+            let shown = shell.backdrop_key();
+            let late = shown.is_some_and(|k| Some(k) != window_key);
+            let mut held = false;
+            if let (Some(pc), Some(h)) = (pc, window_pic)
+                && commit.is_none()
+                && !revealing
+                && !gfx.busy()
+                && !gfx.aside_held()
+                && (late
+                    || shown.is_none()
+                        && !shell.needs_frame()
+                        // (A window still closing reads the picture.)
+                        && !shell.animating()
+                        && !shell.opening_app()
+                        && !shell.closing_app())
+            {
+                let want = if late {
+                    shown
+                } else {
+                    shell.backdrop_ahead().filter(|w| Some(*w) != window_key)
+                };
+                // Another guess: the one begun is dropped (the picture is
+                // nobody's until one is finished).
+                if let Some(w) = want
+                    && ahead.as_ref().is_none_or(|p| p.backdrop() != w)
+                {
+                    *ahead = Some(rp_app::aurora::Painter::new(w));
+                    (ahead_us, ahead_passes, ahead_ok) = (0, 0, true);
+                    window_key = None;
+                }
+                if let Some(p) = ahead.as_mut()
+                    && matches!(gfx.poll(&mut gclock), Step::Idle)
+                {
+                    let t0 = rt::ticks();
+                    ahead_ok &= backdrop_bands(gfx, pc, h, window_lit.is_some(), p, AHEAD_BANDS);
+                    ahead_us += rt::ticks().wrapping_sub(t0) / 13 * 4;
+                    ahead_passes += 1;
+                    held = late && !p.done();
+                    if p.done() {
+                        let b = p.backdrop();
+                        *ahead = None;
+                        if ahead_ok && gfx.floor_picture(pc, Some(h)).is_ok() {
+                            window_key = Some(b);
+                        }
+                        let _ = writeln!(
+                            RunLog,
+                            "backdrop: {}, tint {:08X}, painted {} in {ahead_us} us over {ahead_passes} passes{}",
+                            rp_app::aurora::Style::NAMES[b.style as usize],
+                            b.tint,
+                            if late {
+                                "under its window, the frame held,"
+                            } else {
+                                "ahead of its window"
+                            },
+                            if ahead_ok {
+                                ""
+                            } else {
+                                " (a write was refused: painted again at the open)"
+                            }
+                        );
+                    }
+                }
+            }
             if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
                 && !gfx.busy()
                 && !gfx.aside_held()
+                && !held
             {
                 let t0 = rt::ticks();
                 let draw = commit.is_none_or(|(_, _, d)| d);
@@ -6991,30 +7100,44 @@ mod image {
                     rp_today::keep_chart(shell, pics, &mut chart_key);
                     z_shell.run(|| shell.frame(frame));
                     // The window's backdrop, painted before the frame that
-                    // reads it: straight into the renderer's picture, two
-                    // rows a write (no 600 KB in RAM), with the engine idle.
+                    // reads it: straight into the renderer's picture, with
+                    // the engine idle. What was painted ahead of this open
+                    // (R547) is kept; only what is left is painted here.
                     if frame.floor_picture()
                         && shell.backdrop_key() != window_key
                         && let (Some(pc), Some(h), Some(backdrop)) =
                             (pc, window_pic, shell.backdrop_key())
                     {
                         let t0 = rt::ticks();
-                        let ok = paint_backdrop(
-                            gfx,
-                            &mut gclock,
-                            pc,
-                            (h, window_lit.is_some()),
-                            backdrop,
-                        );
+                        let begun = ahead.as_ref().is_some_and(|p| p.backdrop() == backdrop);
+                        if !begun {
+                            *ahead = Some(rp_app::aurora::Painter::new(backdrop));
+                            (ahead_us, ahead_passes, ahead_ok) = (0, 0, true);
+                        }
+                        let mut ok = ahead_ok;
+                        if let Some(p) = ahead.as_mut() {
+                            ok &= backdrop_bands(
+                                gfx,
+                                pc,
+                                h,
+                                window_lit.is_some(),
+                                p,
+                                rp_app::aurora::BANDS,
+                            );
+                        }
+                        *ahead = None;
+                        ok &= gfx.floor_picture(pc, Some(h)).is_ok();
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
-                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us{}{}",
+                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
                             rp_app::aurora::Style::NAMES[backdrop.style as usize],
                             backdrop.tint,
                             backdrop.contrast,
                             if backdrop.light { "light" } else { "dark" },
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
+                            ahead_us,
+                            ahead_passes,
                             if ok { "" } else { " (a write was refused)" },
                             if window_lit.is_some() {
                                 ", with its copy lit for the glass"
@@ -7078,19 +7201,29 @@ mod image {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);
                         let cm = gfx.commits();
-                        let _ = writeln!(
-                            RunLog,
-                            "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
-                            match (layer.map(|l| l.src), aside) {
-                                (_, true) => "the app being composed aside for Reveal",
-                                (Some(Source::Picture(_)), _) => "screen 0's chrome + a page on the layer",
-                                _ => "the layer off, the page drawn on screen 0",
-                            },
-                            cm.last_line,
-                            cm.late
-                        );
-                        if let Err(e) = r {
-                            let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                        // A commit the service has no room for yet (Busy)
+                        // is tried again next pass: counted, not a line
+                        // each (an opening's ~230 of them, with their
+                        // hand-off lines, filled the 64 KiB run log and
+                        // dropped its last lines: emu-today, 2026-12-06).
+                        if matches!(r, Err(rp_graphics::Error::Busy)) {
+                            commits_busy += 1;
+                        } else {
+                            let _ = writeln!(
+                                RunLog,
+                                "hand-off: {now_ms} ms, {} (the last commit on line {:?}, {} late so far)",
+                                match (layer.map(|l| l.src), aside) {
+                                    (_, true) => "the app being composed aside for Reveal",
+                                    (Some(Source::Picture(_)), _) =>
+                                        "screen 0's chrome + a page on the layer",
+                                    _ => "the layer off, the page drawn on screen 0",
+                                },
+                                cm.last_line,
+                                cm.late
+                            );
+                            if let Err(e) = r {
+                                let _ = writeln!(RunLog, "plane path: a commit refused ({e:?})");
+                            }
                         }
                         r
                     }

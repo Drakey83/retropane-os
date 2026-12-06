@@ -5089,6 +5089,46 @@ impl Shell {
         Some(self.system.backdrop_for(self.window_tint()?, self.light()))
     }
 
+    /// The backdrop the thing under the stylus or the focus would open a
+    /// window on, while no window is up: the host paints it ahead, in
+    /// slices, so the frame that opens the window doesn't (R547: painted
+    /// in that frame it was 37 of its 37.4 ms, over the 33 ms a frame may
+    /// take). The web's "preload on touch-down" on a device where the
+    /// stylus is down ~150 ms before it lifts. A guess: a stroke that
+    /// ends elsewhere leaves a picture nobody reads, and the open paints
+    /// its own as before. `None` when a window is up (it reads the
+    /// picture), or nothing pressed or focused opens one known here (a
+    /// ring page's tint is its own: painted at its open).
+    #[must_use]
+    pub fn backdrop_ahead(&self) -> Option<rp_app::aurora::Backdrop> {
+        use rp_app::kit::tint;
+        if self.screen != Screen::Today || self.has_desk() {
+            return None;
+        }
+        // Each app's accent, in `rp_app::system::APPS`' order (Settings
+        // wears Weather's; the pages have their own each).
+        const APP_TINTS: [Argb; 6] = [
+            tint::CALENDAR,
+            tint::CONTACTS,
+            tint::TASKS,
+            tint::NOTES,
+            tint::CALCULATOR,
+            tint::WEATHER,
+        ];
+        let app = |n: u8| APP_TINTS.get(usize::from(n)).copied();
+        let tint = match self.pressed.or(self.focus)? {
+            Target::Hero | Target::Day(_) => Some(tint::WEATHER),
+            Target::Agenda | Target::SoftLeft if self.programs => app(0),
+            Target::TasksLine if self.programs => app(2),
+            Target::Quick(0) if self.programs => app(3),
+            Target::Menu(i) if self.programs => {
+                rp_app::system::app(self.menu_label(i).as_bytes()).and_then(app)
+            }
+            _ => None,
+        }?;
+        Some(self.system.backdrop_for(tint, self.light()))
+    }
+
     /// The wallpaper's leading hue (`rp_app::system::leading_hue`), told
     /// by the host whenever it loads a wallpaper: the apps' backgrounds
     /// follow it where they match the wallpaper, and the open program is

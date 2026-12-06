@@ -269,14 +269,32 @@ pub fn package_all(release: &Path) -> Result<(), String> {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
         let pe = package(&elf).map_err(|e| format!("{name}: {e}"))?;
-        // The shell reads a program whole into one buffer: a file past it
-        // never opens (R414, 2026-11-25: Calendar at 197,120 bytes was
-        // only caught by emu-apps, as "no file on the card").
-        if pe.len() > rp_today::program::FILE {
+        // The shell reads a program whole into its slot and lays it out
+        // there (R548): a file past the slot never opens (R414,
+        // 2026-11-25: Calendar past the old file buffer was only caught by
+        // emu-apps, as "no file on the card").
+        use rp_today::program::{SCRATCH, SLOT, load, load_in_place};
+        if pe.len() > SLOT {
             return Err(format!(
-                "{name}.pe is {} bytes, past the shell's {}-byte program buffer (rp_today::program::FILE)",
-                pe.len(),
-                rp_today::program::FILE
+                "{name}.pe is {} bytes, past the shell's {SLOT}-byte program slot (rp_today::program::SLOT)",
+                pe.len()
+            ));
+        }
+        // Laid out in its slot it is byte for byte what the two-buffer
+        // load makes (the reference), at an address like the device's.
+        let at = 0xA912_3000;
+        let mut scratch = vec![0u8; SCRATCH];
+        let mut want = vec![0xEEu8; SLOT];
+        let mut slot = vec![0xC3u8; SLOT];
+        slot[..pe.len()].copy_from_slice(&pe);
+        let (a, b) = (
+            load(&pe, &mut want, at, &mut scratch),
+            load_in_place(&mut slot, pe.len(), at, &mut scratch),
+        );
+        if a != b || (a.is_ok() && slot != want) {
+            return Err(format!(
+                "{name}.pe: loaded in its slot ({b:?}) it differs from the two-buffer load ({a:?}) at byte {:?}",
+                slot.iter().zip(&want).position(|(x, y)| x != y)
             ));
         }
         let out = release.join(format!("{name}.pe"));

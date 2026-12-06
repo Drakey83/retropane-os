@@ -287,6 +287,39 @@ fn values_straddling_a_page_boundary_are_fixed_from_both_sides() {
 }
 
 #[test]
+fn the_whole_view_relocated_in_one_piece_equals_a_page_at_a_time() {
+    // Values inside a page, across two pages' edge, and running off the
+    // view's end (their missing bytes zero, never written): both ways.
+    let mut data = block(0x1000, &[HIGHLOW | 0x010, HIGHLOW | 0xFFD, 0]);
+    data.extend(block(0x2000, &[HIGHLOW | 0x7FC, HIGHLOW | 0xFFE]));
+    let rel = Relocations::new(&data).unwrap();
+    for delta in [0u32, 0x0100_0000, 0xFFFF_F000, 0x00FF_FFFF] {
+        let mut view: Vec<u8> = (0..3 * 4096u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let plain = view.clone();
+        let mut pages = Vec::new();
+        for p in 0..3usize {
+            let mut page: [u8; 4096] = plain[p * 4096..(p + 1) * 4096].try_into().unwrap();
+            let edge = |at: usize| -> [u8; 4] {
+                plain
+                    .get(at..at + 4)
+                    .map_or([0; 4], |s| s.try_into().unwrap())
+            };
+            let prev = if p > 0 { edge(p * 4096 - 4) } else { [0; 4] };
+            rel.apply(p as u32, &mut page, prev, edge((p + 1) * 4096), delta);
+            pages.extend_from_slice(&page);
+        }
+        rel.apply_view(&mut view, delta);
+        assert_eq!(view, pages, "delta {delta:#x}");
+        assert_eq!(view == plain, delta == 0);
+    }
+    // A block far past the view: nothing touched, nothing wraps.
+    let far = block(0xFFFF_F000, &[HIGHLOW | 0xFFE]);
+    let mut view = vec![0x5Au8; 64];
+    Relocations::new(&far).unwrap().apply_view(&mut view, 1);
+    assert_eq!(view, vec![0x5Au8; 64]);
+}
+
+#[test]
 fn relocation_framing_and_types_are_checked_up_front() {
     assert!(
         Relocations::new(&block(0x1000, &[1 << 12])).is_err(),

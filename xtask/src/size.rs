@@ -831,8 +831,13 @@ pub const BUDGETS: &[Budget] = &[
         // owner's delegation 2026-11-30): the light look's glass streaks at
         // a quarter (R542, the owner's pick), an 833-byte table made when
         // the image is built rather than a shift a pixel (~2 ms an app's
-        // opening); 1,277,232 B measured.
-        max_load: 1248 * 1024,
+        // opening); 1,277,232 B measured. 1252 KiB the next day (Claude's
+        // call, the owner's delegation 2026-11-30): the rule 0 deep dive's
+        // branch merged in again: the app background painted ahead of its
+        // window in bands (R547, +2.3 KB on its branch) and programs read
+        // straight into their slots (R548, the 256 KiB file buffer gone
+        // from RAM); 1,281,680 B measured.
+        max_load: 1252 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -880,8 +885,13 @@ pub const BUDGETS: &[Budget] = &[
         // the picture store's 8 more slots for Settings' ten App background
         // style tiles (160 B; their pixels, 152 KB at 16 bits, are in the
         // RAM pool) and the wallpaper's leading hue (1 B); 269,388 B
+        // measured. 266 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the app background's painter kept
+        // between passes (R547: two rows of nodes and the grain's rows,
+        // ~1.7 KB, so the background is painted ahead of its window in
+        // slices and not inside the frame that opens it); 271,068 B
         // measured.
-        max_zero: 264 * 1024,
+        max_zero: 266 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -980,7 +990,10 @@ pub const BUDGETS: &[Budget] = &[
         // by the screen's top (R540); 214,496 B measured. 211 KiB the same
         // day: the light look's streak table (R542, `rp_draw::frost::
         // STREAKS_LIGHT`, 833 B) the frame names; 215,424 B measured.
-        max_load: 211 * 1024,
+        // 212 KiB the next day: the deep dive's branch merged in
+        // (`rp_draw::on_glass`, the lit see-through fills, R538);
+        // 216,236 B measured.
+        max_load: 212 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
