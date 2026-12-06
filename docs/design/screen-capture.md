@@ -239,6 +239,68 @@ Drawn with the shell's own code (`shell/core/src/recorder.rs`, the
 previews' `LOOK_REC*` options; nothing in a device image), both looks:
 `docs/design/mockups/recorder/` and its `recorder-sheet.jpg`.
 
+## On the X51v (built 2026-12-06)
+
+**What is recorded, and where it is cut.** The image (`rp-today`) records
+at the compositor's door, not in the renderer: each frame it hands the
+compositor (after it is drawn, so a refused frame is not recorded), and
+what the compositor does outside a frame, as events:
+
+| Event | When the image... | The replay (LegacySync) |
+|---|---|---|
+| `KEEP` | keeps the screen for a return (Today left) | the 2D renderer's own `keep_shown` |
+| `SEED` | starts a frame from the kept screen | its own `seed` (whole if refused) |
+| `KEPT_NEXT` + a frame | composes Today ahead into the kept screen | draws it held (the graphics service holds every frame), copies it out as the compositor's landing does |
+| `PAGE_BAND` + a frame | draws a Weather page's band on the CPU (`build_page`) | the same CPU renderer, then 32 bits or ARGB4444 dithered, as the image |
+| `LAYER` | shows, moves or takes down the page layer | the page blended over the screen in its window by its alpha, rounded as the emulator's display model mixes planes (`intel-2700g.c`); the app's own frame held aside (an opening's last step) adds nothing: the replay drew it on screen |
+| `SCENE` | opens or closes the 3D area (the carousel) | the area drawn plainly (its jobs: R557) |
+| `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
+
+A recording starts with no kept screen and no page the replay has seen:
+the image draws every page again into it (their keys marked stale) and
+starts no frame from a screen kept before it. The shade is never
+recorded, and the bar's mark (dot and time) is left out by its commands'
+place in the frame (`Shell::rec_hidden`).
+
+**Rule 0 on the card writes.** Android and iOS append an MP4 through the
+file system's cache, cluster by cluster; on FAT every append rewrites the
+FAT and the directory entry. Ours reserves one free run at the start
+(`rp_fat` stage, 64 MiB tried first, down to 1 MiB), writes whole sectors
+straight into it from a 256 KiB RAM ring while the screen is still (or the
+ring half full), and at the stop links the run with its real length
+(`Staged::shorten`, new in `rp-fat`, then the commit): a reset part way
+leaves nothing allocated and no half file. The files are
+`Recordings/Screen Recording 2026-12-06 140533.rpcap` (Windows 11's own
+recordings' pattern, so they sort beside them).
+
+**RAM.** The recorder's working room (~33 KB: two frame bodies, the
+squeezer's table and output, the pictures defined) and the ring
+(256 KiB) come from the shell's RAM pool, made once at the start and
+untouched while nothing is recorded: none of the image's own RAM. The
+recorder itself (its tables of what it defined) is ~600 bytes.
+
+**Not yet recorded (R557):** the 3D carousel's drawing (its area shows
+plainly), the look's 250 ms cross-fade (the replay cuts), an app opening
+in depth (the video plane under the graphics plane), and the 3D core's
+composed lists, which the replay draws by the 2D engine (a step of
+RGB565 apart under glass at most, as emu-apps allows).
+
+**Proved in the emulator (`cargo xtask emu-rec`, 2026-12-06).** The tour
+records Today, Weather's three pages on the layer, the Start menu and
+Calendar for 28.3 s: 802,753 bytes on the card (188 frames recorded, 18
+the same skipped; 318,568 bytes of them the one-time definitions, so
+about 17 KB a second after them), and every one of the eight screens the
+emulator showed at rest is one the replay makes, pixel for pixel below the
+title bar. On the way it found three replay faults, each fixed in the
+replay rather than the image: the kept compose shown instead of held, the
+aside frame drawn as a grey glass, and the layer mixed without the
+display's rounding (off by one in 123,054 pixels; xtask's own planes
+model in `emu/today.rs` had the same and was fixed with it). The image
+logs its own cost at each stop (`recorder: saved ... CPU N us a frame
+recording, M ms writing the card in all`): the emulator's times are not
+the X51v's (the emulator's run: 285 us a frame, 3 ms of card writes in
+all), so the device run measures them (R554).
+
 ## Open
 
 - Decided: the bar's mark is A, the dot and the time so far (the owner,

@@ -51,8 +51,9 @@ pub(crate) fn rect(o: &mut dyn Out, r: Rect) {
     o.var(u32::from(r.h));
 }
 
-/// `f`'s body into `o`.
-pub fn put(f: &Frame, ids: &Ids<'_>, o: &mut dyn Out) {
+/// `f`'s body into `o`, its commands `hide` left out (the recorder's own
+/// mark).
+pub fn put(f: &Frame, hide: &core::ops::Range<usize>, ids: &Ids<'_>, o: &mut dyn Out) {
     let floor = f.floor();
     o.u8(u8::from(f.floor_picture())
         | u8::from(floor.is_some()) << 1
@@ -67,8 +68,9 @@ pub fn put(f: &Frame, ids: &Ids<'_>, o: &mut dyn Out) {
     for &r in d {
         rect(o, r);
     }
-    o.var(f.cmds().count() as u32);
-    for c in f.cmds() {
+    let shown = || f.cmds().enumerate().filter(|(i, _)| !hide.contains(i));
+    o.var(shown().count() as u32);
+    for (_, c) in shown() {
         match *c {
             Cmd::Fill { r, color } => {
                 o.u8(op::FILL);

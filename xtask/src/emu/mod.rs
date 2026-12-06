@@ -153,6 +153,8 @@ mod game;
 pub use game::{game, game_xash};
 mod happy;
 pub use happy::happy;
+mod rec;
+pub use rec::rec;
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;

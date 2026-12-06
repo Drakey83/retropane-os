@@ -29,6 +29,8 @@ rp-app = { path = "../../apps/api" }
 rp-today = { path = "../../shell/today" }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-gfx = { path = "../../drivers/gfx" }
+rp-shell = { path = "../../shell/core" }
 
 [lints]
 workspace = true

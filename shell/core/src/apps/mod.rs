@@ -144,7 +144,7 @@ pub(crate) struct Apps {
     /// ([`rp_app::Ctx::pim`]) while it draws and answers events.
     pub(crate) store: core::cell::RefCell<Option<Store<'static>>>,
     /// The year, when the caller has said ([`Shell::set_year`]).
-    year: Option<u16>,
+    pub(crate) year: Option<u16>,
     /// Alerts waiting (one per record: a later alert of the same record
     /// takes its place), the minute last checked, the next one due, and
     /// the store's change count it was worked out at.

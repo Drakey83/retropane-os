@@ -321,6 +321,39 @@ pub struct Staged {
     first_cluster: u32,
     clusters: u32,
     len: usize,
+    cluster_bytes: u32,
+}
+
+impl Staged {
+    /// The file's length as staged (or shortened).
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Never: a stage is refused for an empty file.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The staged file cut to `len` bytes before its commit: a file whose
+    /// length isn't known until it ends (the screen recorder's, R554)
+    /// stages the most it may need, writes as it goes, and links only what
+    /// it wrote; the clusters past it are never allocated (they stay free).
+    ///
+    /// # Errors
+    /// [`Error::NoRoom`] for an empty length or one longer than staged.
+    pub fn shorten(&mut self, len: usize) -> Result<(), Error> {
+        if len == 0 || len > self.len {
+            return Err(Error::NoRoom);
+        }
+        self.len = len;
+        self.sectors = u32::try_from(len.div_ceil(SECTOR)).map_err(|_| Error::NoRoom)?;
+        self.clusters =
+            u32::try_from(len.div_ceil(self.cluster_bytes as usize)).map_err(|_| Error::NoRoom)?;
+        Ok(())
+    }
 }
 
 /// What a store writes: bytes, or zeros (a reservation, written without a
@@ -1625,6 +1658,7 @@ impl<D: BlockDevice> Volume<D> {
             first_cluster: start,
             clusters: need,
             len: bytes,
+            cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
         })
     }
 

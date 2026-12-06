@@ -39,7 +39,7 @@ mod orb_art;
 pub mod panel;
 mod panel_art;
 pub mod prog_map;
-mod recorder;
+pub mod recorder;
 pub mod shade;
 pub mod sky;
 pub mod station;
@@ -307,7 +307,7 @@ pub const LOOK_SHADE: u8 = 8;
 pub const LOOK_TIMES_PICKER: u8 = 16;
 /// Every option that puts Weather settings up with Auto lit.
 pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER;
-/// The screen recorder's controls for the owner's pick (R554, not built:
+/// The screen recorder's controls as the owner picked them (R554,
 /// `recorder.rs`): with [`LOOK_SHADE`], the shade's RECORD SCREEN key.
 pub const LOOK_REC: u8 = 32;
 /// A recording running: the bar's dot and time (A, the owner's pick
@@ -622,6 +622,10 @@ pub enum Action {
         /// Dithered (the wallpaper as the OS keeps it) rather than plain.
         dithered: bool,
     },
+    /// The screen recorder's controls (R554): start, stop, or delete the
+    /// recording just saved; only when the caller records
+    /// ([`Shell::use_recorder`]).
+    Recorder(recorder::RecAct),
 }
 
 /// Wall-clock time as the shell shows it.
@@ -1385,6 +1389,8 @@ pub struct Shell {
     shade: bool,
     /// What the touch on the shade, or on the bar under it, went down on.
     shade_down: Option<shade::Part>,
+    /// The screen recorder's controls (R554).
+    rec: recorder::Rec,
     good_until: Option<u32>,
     /// The kept forecast's `Last-Modified` as the dock wrote it on a
     /// translated answer (Unix seconds): sent back with the next ask (P7
@@ -1604,6 +1610,7 @@ macro_rules! shell_start {
             time_pick: None,
             shade: false,
             shade_down: None,
+            rec: recorder::Rec::off(),
             good_until: None,
             modified: None,
             utc_at_zero: None,
@@ -4402,6 +4409,13 @@ impl Shell {
         if let Some(a) = self.shade_input(e) {
             return a;
         }
+        // The recorder's saved banner (R554), over the screen and any
+        // reminder's banner.
+        if !self.menu_open
+            && let Some(a) = self.rec_banner_input(e)
+        {
+            return a;
+        }
         // The program buttons (the owner, 2026-11-14: "physical buttons
         // that are supposed to bring up apps, home button works but the
         // others dont"): from any screen, the app open closed first.
@@ -5059,8 +5073,22 @@ impl Shell {
             self.wset.set_times = true;
             self.look_chosen(3);
         }
+        // The recorder's previews (R554): its key, a recording running
+        // (42 seconds, 1.2 MB so far) and the banner after a stop.
+        self.use_recorder(v & (LOOK_REC | LOOK_REC_ON | LOOK_REC_SAVED) != 0);
+        self.set_recording((v & LOOK_REC_ON != 0).then_some(recorder::Run {
+            ms: 42_000,
+            bytes: 1_258_291,
+        }));
+        self.rec_saved((v & LOOK_REC_SAVED != 0).then_some(recorder::Run {
+            ms: 84_000,
+            bytes: 2_202_009,
+        }));
         if v & LOOK_SHADE != 0 {
             self.set_shade(true);
+            if v & LOOK_REC != 0 && v & LOOK_REC_ON == 0 {
+                self.rec_key_focus(true);
+            }
         }
         self.dirty(Rect::new(0, 0, W, H));
     }

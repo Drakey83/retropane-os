@@ -7354,3 +7354,109 @@ fn the_d_pad_opens_the_shade_from_the_status_bar() {
     s.input(Input::Key(Key::Enter));
     assert!(s.shade_open(), "from inside an app too");
 }
+
+#[test]
+fn the_screen_recorder_starts_stops_and_is_left_out_of_its_recording() {
+    // R554: no key without a recorder; with one, RECORD SCREEN by the
+    // stylus and by the D-pad (Down from the switch, Enter), the shade
+    // closed as it starts; the bar's mark while it runs is named by its
+    // commands so the recording leaves it out; STOP the same ways; the
+    // banner's DELETE and OK by both too.
+    let mut s = shell(true);
+    drawn(&mut s);
+    tap(&mut s, shade::BAR);
+    assert!(s.shade_open());
+    assert_eq!(
+        tap(&mut s, recorder::KEY),
+        Action::Redraw,
+        "no recorder: no key"
+    );
+    s.input(Input::Key(Key::Up));
+    assert!(!s.shade_open());
+    s.use_recorder(true);
+    // The stylus.
+    tap(&mut s, shade::BAR);
+    assert_eq!(
+        tap(&mut s, recorder::KEY),
+        Action::Recorder(recorder::RecAct::Start)
+    );
+    assert!(!s.shade_open(), "the shade closes as it starts");
+    s.set_recording(Some(recorder::Run {
+        ms: 65_000,
+        bytes: 300_000,
+    }));
+    assert!(s.recording());
+    let f = drawn(&mut s);
+    let hide = s.rec_hidden();
+    assert!(!hide.is_empty(), "the bar's mark drawn and named");
+    let red = f
+        .cmds()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Cmd::Fill { color, .. } if *color == recorder::RED))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    assert!(
+        !red.is_empty() && red.iter().all(|i| hide.contains(i)),
+        "every red fill is the mark's: {red:?} in {hide:?}"
+    );
+    let words = f
+        .cmds()
+        .skip(hide.start)
+        .take(hide.len())
+        .any(|c| matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"1:05"));
+    assert!(words, "the time so far, m:ss");
+    // The D-pad: the bar, Enter, Down to the key (STOP), Enter.
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Up));
+    while s.focus() != Some(Target::Bar) {
+        s.input(Input::Key(Key::Right));
+    }
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open());
+    let f = drawn(&mut s);
+    assert!(s.rec_hidden().is_empty(), "no mark under the shade");
+    assert!(
+        texts(&f).iter().any(|t| t == b"1:05   293 KB"),
+        "the shade's row: the time and size so far: {:?}",
+        texts(&f)
+            .iter()
+            .map(|t| String::from_utf8_lossy(t).into_owned())
+            .collect::<Vec<_>>()
+    );
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Up));
+    assert!(s.shade_open(), "Up from the key goes back to the switch");
+    s.input(Input::Key(Key::Down));
+    assert_eq!(
+        s.input(Input::Key(Key::Enter)),
+        Action::Recorder(recorder::RecAct::Stop)
+    );
+    assert!(!s.shade_open());
+    s.set_recording(None);
+    // The banner: DELETE by the stylus.
+    s.rec_saved(Some(recorder::Run {
+        ms: 84_000,
+        bytes: 2_202_009,
+    }));
+    let f = drawn(&mut s);
+    assert!(
+        texts(&f)
+            .iter()
+            .any(|t| t == b"1 min 24 s, 2.1 MB on the card")
+    );
+    assert_eq!(
+        tap(&mut s, recorder::banner_key(0)),
+        Action::Recorder(recorder::RecAct::Delete)
+    );
+    // OK by the D-pad (Enter alone is OK; Left then Enter is DELETE).
+    s.rec_saved(Some(recorder::Run::default()));
+    assert_eq!(s.input(Input::Key(Key::Enter)), Action::Redraw);
+    let f = drawn(&mut s);
+    assert!(!texts(&f).iter().any(|t| t == b"SCREEN RECORDING SAVED"));
+    s.rec_saved(Some(recorder::Run::default()));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(
+        s.input(Input::Key(Key::Enter)),
+        Action::Recorder(recorder::RecAct::Delete)
+    );
+}

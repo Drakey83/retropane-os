@@ -147,6 +147,7 @@ pub mod organiser;
 pub mod ownwall;
 pub mod program;
 pub mod rain;
+pub mod rec;
 pub mod replay;
 pub mod swapfile;
 pub mod syscard;

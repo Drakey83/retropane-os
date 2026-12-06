@@ -83,7 +83,9 @@ fn record(wall: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>, u32) {
     shell.use_programs(true);
     crate::emu::empty_organiser(&mut shell);
     let mut file = File(Vec::new());
-    let mut rec = Recorder::new(b"capture-check", 0, &mut file);
+    let mut space = rp_capture::Space::new();
+    let mut rec =
+        Recorder::new(space.room(), b"capture-check", 0, &mut file).expect("a whole room");
     // The wallpaper as the image loaded it: the recording stands alone.
     rec.event(0, event::WALLPAPER, wall, &mut file);
     let words = |p: rp_draw::pics::Pic, f: &mut dyn FnMut(&[u32])| {
@@ -133,7 +135,13 @@ fn record(wall: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>, u32) {
                 );
                 screen.backdrop(window);
             }
-            rec.frame(u64::from(now), &frame, &words, &mut file);
+            rec.frame(
+                u64::from(now),
+                &frame,
+                shell.rec_hidden(),
+                &words,
+                &mut file,
+            );
             screens.push(screen.draw(&frame));
             drawn += 1;
             if !shell.animating() && k >= 2 {

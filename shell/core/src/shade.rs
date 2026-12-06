@@ -43,6 +43,8 @@ pub const GRIP: Rect = Rect::new((W - 120) / 2, SHEET.y + SHEET.h - 28, 120, 28)
 pub(crate) enum Part {
     /// LIGHT (0) or DARK (1).
     Look(u8),
+    /// The screen recorder's key (R554).
+    Rec,
     /// The grip, the bar, or outside the sheet: closes.
     Close,
     /// The sheet elsewhere: nothing.
@@ -55,12 +57,21 @@ pub const fn segment(i: u8) -> Rect {
     Rect::new(20 + i as u16 * SEG_W, ROW_Y, SEG_W, 52)
 }
 
-fn part_at(x: u16, y: u16) -> Part {
+/// The sheet's foot moved down by `extra` (the recorder's row).
+const fn lowered(r: Rect, extra: u16) -> Rect {
+    Rect::new(r.x, r.y + extra, r.w, r.h)
+}
+
+fn part_at(x: u16, y: u16, rec: bool) -> Part {
+    let extra = if rec { super::recorder::ROW_H } else { 0 };
+    let sheet = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra);
     if segment(0).contains_point(x, y) {
         Part::Look(0)
     } else if segment(1).contains_point(x, y) {
         Part::Look(1)
-    } else if SHEET.contains_point(x, y) && !GRIP.contains_point(x, y) {
+    } else if rec && super::recorder::KEY.contains_point(x, y) {
+        Part::Rec
+    } else if sheet.contains_point(x, y) && !lowered(GRIP, extra).contains_point(x, y) {
         Part::Sheet
     } else {
         Part::Close
@@ -78,6 +89,7 @@ impl Shell {
         if open != self.shade {
             self.shade = open;
             self.shade_down = None;
+            self.rec_key_focus(false);
             if open {
                 self.set_menu(false);
                 self.place_menu = false;
@@ -125,13 +137,23 @@ impl Shell {
                 _ => None,
             };
         }
+        let rec = self.rec_shown();
+        let on_key = self.rec_key_focused();
         match e {
-            Input::PenDown { x, y } => self.shade_down = Some(part_at(x, y)),
+            Input::PenDown { x, y } => self.shade_down = Some(part_at(x, y, rec)),
             Input::PenUp { x, y } => match self.shade_down.take() {
-                Some(Part::Look(i)) if part_at(x, y) == Part::Look(i) => self.shade_look(i == 1),
-                Some(Part::Close) if part_at(x, y) == Part::Close => self.set_shade(false),
+                Some(Part::Look(i)) if part_at(x, y, rec) == Part::Look(i) => {
+                    self.shade_look(i == 1);
+                }
+                Some(Part::Rec) if part_at(x, y, rec) == Part::Rec => return Some(self.rec_key()),
+                Some(Part::Close) if part_at(x, y, rec) == Part::Close => self.set_shade(false),
                 _ => {}
             },
+            // The record key (R554): Down from the switch, Up back to it.
+            Input::Key(Key::Down) => self.rec_key_focus(true),
+            Input::Key(Key::Up) if on_key => self.rec_key_focus(false),
+            Input::Key(Key::Enter) if on_key => return Some(self.rec_key()),
+            Input::Key(Key::Left | Key::Right) if on_key => {}
             Input::Key(Key::Left) => self.shade_look(false),
             Input::Key(Key::Right) => self.shade_look(true),
             Input::Key(Key::Enter | Key::Up) => self.set_shade(false),

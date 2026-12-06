@@ -1815,3 +1815,60 @@ fn generic_card_code_is_built_for_size_wherever_it_lands() {
         "generic functions without #[optimize(size)]: {missing:?}"
     );
 }
+
+/// R554: a staged file shortened before its commit (the screen recorder
+/// stages the most it may need, writes as it goes, links what it wrote):
+/// the commit links only the shortened length, and the clusters past it
+/// stay free (the next stage finds them), on FAT32 and exFAT alike.
+#[test]
+fn a_shortened_staged_file_links_only_what_was_written() {
+    for (fs, cluster) in [
+        (crate::mkfs::Fs::Fat32, 512),
+        (crate::mkfs::Fs::ExFat, 4096),
+    ] {
+        let (d, base) = small_fat(fs, 64 * 1024 * 1024 / 512, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        let cb = match &v {
+            AnyVolume::Fat(f) => f.cluster_bytes(),
+            AnyVolume::ExFat(e) => e.cluster_bytes(),
+        };
+        let mut s = v
+            .stage("Recordings/a.rpcap", 1 << 20, &mut scratch)
+            .unwrap();
+        assert_eq!(s.len(), 1 << 20);
+        let data = pattern(5000, 7);
+        let mut padded = data.clone();
+        padded.resize(5120, 0);
+        v.stage_write(&s, 0, &padded).unwrap();
+        assert_eq!(s.shorten(0), Err(Error::NoRoom), "{fs:?}: empty");
+        assert_eq!(
+            s.shorten((1 << 20) + 1),
+            Err(Error::NoRoom),
+            "{fs:?}: longer"
+        );
+        s.shorten(data.len()).unwrap();
+        assert_eq!(s.sectors, 10);
+        assert_eq!(
+            v.stage_write(&s, 10, &padded[..512]),
+            Err(Error::NoRoom),
+            "{fs:?}: past the shortened run"
+        );
+        let first = s.lba;
+        v.commit("Recordings/a.rpcap", s, &mut scratch).unwrap();
+        let mut out = Vec::new();
+        v.read_range(
+            "Recordings/a.rpcap",
+            0,
+            u64::MAX,
+            &mut [0u8; 512],
+            &mut |c| out.extend_from_slice(c),
+        )
+        .unwrap();
+        assert_eq!(out, data, "{fs:?}");
+        // The clusters past the shortened length were never taken.
+        let next = v.stage("Recordings/b.rpcap", 4096, &mut scratch).unwrap();
+        let used = data.len().div_ceil(cb) * cb / 512;
+        assert_eq!(next.lba, first + used as u32, "{fs:?}: the rest free");
+    }
+}

@@ -391,7 +391,8 @@ pub(crate) fn today_page_on_planes(
             let o = ((usize::from(v.win.y) + y) * 480 + usize::from(v.win.x) + x) * 3;
             for k in 0..3 {
                 let d = u32::from(out[o + k]);
-                out[o + k] = ((c[k] * a + d * (255 - a)) / 255) as u8;
+                // The emulator's mix (intel-2700g.c's planes), rounded.
+                out[o + k] = ((c[k] * a + d * (255 - a) + 127) / 255) as u8;
             }
         }
     }

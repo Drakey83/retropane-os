@@ -68,8 +68,9 @@ pub(crate) fn card_parts(stem: &str, data: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 /// The card: the default icon pack, the clock, the seven programs and the
-/// organiser's files (an empty store). Where its partition starts.
-fn card(release: &Path) -> Result<(Disk, u32), String> {
+/// organiser's files (an empty store), `bytes` long (`emu-rec`'s is
+/// bigger: it records onto it). Where its partition starts.
+pub(crate) fn card(release: &Path, bytes: usize) -> Result<(Disk, u32), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     if !pack.is_empty() {
@@ -86,7 +87,7 @@ fn card(release: &Path) -> Result<(Disk, u32), String> {
         .map(|(name, data)| rp_fat::format::Entry { name, data })
         .collect();
     let img = rp_fat::format::build(&rp_fat::format::Image {
-        total_sectors: (CARD_BYTES / 512) as u32,
+        total_sectors: (bytes / 512) as u32,
         sectors_per_cluster: 8,
         files: &entries,
         blocked_clusters: &[],
@@ -360,7 +361,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
     let wall = today_wallpaper(&release)?;
     let map = today_map(&release);
     PREVIEW_CLOCK.with(|c| c.set(None));
-    let (disk, _) = card(&release)?;
+    let (disk, _) = card(&release, CARD_BYTES)?;
     let sd = scratch(root, "apps-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     // R194: this exact run (the images, the card, the wallpaper and map,

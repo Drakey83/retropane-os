@@ -990,6 +990,7 @@ impl<D: BlockDevice> ExVolume<D> {
             first_cluster: first,
             clusters: need,
             len: bytes,
+            cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
         })
     }
 

@@ -805,7 +805,9 @@ dependencies = [
  "rp-ce-setup",
  "rp-draw",
  "rp-drv-mbx-display",
+ "rp-gfx",
  "rp-mbx-render",
+ "rp-shell",
  "rp-today",
 ]
 
@@ -1281,6 +1283,7 @@ dependencies = [
  "rp-app",
  "rp-audio",
  "rp-audio-x51v",
+ "rp-capture",
  "rp-draw",
  "rp-drv-blit2d",
  "rp-drv-cf",

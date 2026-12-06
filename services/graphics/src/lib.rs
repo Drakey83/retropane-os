@@ -927,6 +927,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.three_d.as_deref()?.scene.as_ref().filter(|s| s.live)
     }
 
+    /// The open scene's area (x, y, w, h), if one is open: the screen
+    /// recorder names it (R554), its drawing not recorded yet.
+    #[must_use]
+    pub fn scene_area(&self) -> Option<(u16, u16, u16, u16)> {
+        self.open().map(|s| (s.x, s.y, s.w, s.h))
+    }
+
     /// The open scene, if any, to change.
     fn open_mut(&mut self) -> Option<&mut Scene> {
         self.three_d

@@ -136,7 +136,7 @@ fn body_of(f: &Frame, r: &Recorder) -> Vec<u8> {
     };
     let mut space = alloc::vec![0u8; BODY];
     let mut w = wire::Writer::new(&mut space);
-    body::put(f, &ids, &mut w);
+    body::put(f, &(0..0), &ids, &mut w);
     w.written().to_vec()
 }
 
@@ -153,12 +153,13 @@ fn every_command_comes_back_as_it_was_drawn() {
     });
     let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
     let mut file = Vec::new();
-    let mut rec = Recorder::new(b"test-build", 1000, &mut file);
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
     let mut frames = Vec::new();
     for n in 0..5u16 {
         let mut f = Frame::new();
         every(&mut f, font, art, img, pic, n / 2);
-        rec.frame(1000 + 33 * u64::from(n), &f, &words, &mut file);
+        rec.frame(1000 + 33 * u64::from(n), &f, 0..0, &words, &mut file);
         frames.push(body_of(&f, &rec));
     }
     assert_eq!(rec.stopped(), None);
@@ -230,4 +231,54 @@ fn every_command_comes_back_as_it_was_drawn() {
         assert_eq!(show(f), show(&want), "frame {k}");
     }
     let _ = frames;
+}
+
+#[test]
+fn a_hidden_mark_is_left_out_and_a_band_never_skips_a_screen() {
+    // R554: the recorder's own mark (its commands' range) is not recorded;
+    // a frame drawn elsewhere (a page's band) is recorded even when it is
+    // the last again, and the screen frame after it is never skipped
+    // against it.
+    let pics_block = &mut alloc::vec![0u32; Pics::words(&[(8, 8, 1)])];
+    let pics = Pics::new(pics_block, &[(8, 8, 1)]);
+    let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let fill = |f: &mut Frame, c: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 10, 10),
+            color: c,
+        });
+    };
+    let mut screen = Frame::new();
+    fill(&mut screen, 1);
+    fill(&mut screen, 0xFFE0_3C3C);
+    fill(&mut screen, 3);
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+    rec.frame(0, &screen, 1..2, &words, &mut file);
+    rec.frame(10, &screen, 1..2, &words, &mut file);
+    assert_eq!((rec.frames, rec.same), (1, 1));
+    rec.frame_to(20, &screen, &words, &mut file);
+    rec.frame_to(30, &screen, &words, &mut file);
+    rec.frame(40, &screen, 1..2, &words, &mut file);
+    assert_eq!(
+        (rec.frames, rec.same),
+        (4, 1),
+        "bands kept, the screen after them too"
+    );
+    rec.end(50, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut counts = Vec::new();
+    while let Some(i) = p.read().unwrap() {
+        if let Item::Frame { .. } = i {
+            let mut f = Frame::new();
+            p.frame(&mut f, &|_| None).unwrap();
+            counts.push(f.cmds().count());
+        }
+    }
+    assert_eq!(
+        counts,
+        [2, 3, 3, 2],
+        "the mark left out of the screen frames only"
+    );
 }

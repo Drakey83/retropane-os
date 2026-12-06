@@ -836,8 +836,19 @@ pub const BUDGETS: &[Budget] = &[
         // branch merged in again: the app background painted ahead of its
         // window in bands (R547, +2.3 KB on its branch) and programs read
         // straight into their slots (R548, the 256 KiB file buffer gone
-        // from RAM); 1,281,680 B measured.
-        max_load: 1252 * 1024,
+        // from RAM); 1,281,680 B measured. 1282 KiB on 2026-12-06 (Claude's
+        // call, the owner's delegation 2026-11-30; his "work on building
+        // this out"): the screen recorder (R554, ADR-0028): `rp-capture`'s
+        // recorder and its LZ77 against the last frame (built for size,
+        // ADR-0005 rule 8), the card writer and its ring, the shade's
+        // RECORD SCREEN key, the bar's dot and time and the saved banner,
+        // every recorder function out of line and built for size;
+        // 1,311,908 B measured (+30.2 KB). 1283 KiB the same day (Claude's
+        // call): the recorder's own cost counted (CPU a frame, the card's
+        // writes, logged at each stop for the device run to measure), its
+        // card helpers all built for size and its calls' shared body made
+        // once; 1,312,708 B measured.
+        max_load: 1283 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

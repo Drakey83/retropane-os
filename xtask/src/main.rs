@@ -351,6 +351,9 @@ commands:
   emu-happy the OS's happy path (os-build.md O7): the OS build's card
             started by the loader with no PC, the six apps, a wallpaper,
             Classic, Half-Life in Game Mode and back, Modern again
+  emu-rec   the screen recorder on the image (R554): RECORD SCREEN, a walk
+            through Today, Weather's pages, Start and Calendar, STOP; the
+            card's recording replayed by LegacySync, every screen shown
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -528,6 +531,7 @@ fn main() -> ExitCode {
         | "emu-apps"
         | "emu-game"
         | "emu-happy"
+        | "emu-rec"
         | "cc"
         | "emu-chello"
         | "xash-eval"
@@ -1096,6 +1100,7 @@ fn run_step(step: &str) -> Result {
             .and_then(|set| emu::game_xash(&workspace_root(), &set.files)),
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
+        "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
         "xash-eval" => xash::eval(&workspace_root()),
         "xash-modules" => xash_modules().map(|_| ()),

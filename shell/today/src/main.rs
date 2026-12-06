@@ -375,6 +375,460 @@ mod image {
     /// A page's picture and the key of the draw list it was drawn from.
     type Page = Option<(Handle, u32)>;
 
+    /// What a page's build records its bands into (R554).
+    struct RecTap<'a> {
+        r: &'a mut Recording,
+        card: &'a mut Option<(Card, u32)>,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        now: u64,
+        /// The pages' glass lit by the streaks (the lit backdrop's copy
+        /// had room).
+        streaks: bool,
+    }
+
+    /// The screen recorder (R554, `rp_today::rec`): the recorder and its
+    /// ring, made once in the RAM pool, and the recording running.
+    struct Recording {
+        rec: rp_capture::Recorder<'static>,
+        ring: rp_today::rec::Ring<'static>,
+        live: Option<RecLive>,
+        /// The last recording saved, for the banner's DELETE.
+        saved: Option<[u8; 64]>,
+    }
+
+    /// A recording running: its file and what it last recorded outside
+    /// the frames (`None`: nothing yet, recorded at the next frame).
+    struct RecLive {
+        staged: rp_fat::Staged,
+        name: [u8; 64],
+        t0: u64,
+        light: Option<bool>,
+        window: Option<Option<rp_app::aurora::Backdrop>>,
+        layer: Option<Option<(u8, Window)>>,
+        scene: Option<Option<(u16, u16, u16, u16)>>,
+        /// A screen kept within the recording: only then may a frame start
+        /// from it (the replay has no kept screen from before).
+        kept: bool,
+        /// The compositor was told to keep the screen this pass.
+        keep: bool,
+        /// The next frame starts from the kept screen.
+        seed: bool,
+        /// The CPU's time in the recorder (frames and events made, the
+        /// ring's write-throughs) and in the card's writes, microseconds
+        /// (71 minutes of either fit): the cost the run log reports at the
+        /// stop.
+        rec_us: u32,
+        card_us: u32,
+    }
+
+    /// The build a recording names.
+    const REC_BUILD: &[u8] = concat!("RetroPane rp-today ", env!("CARGO_PKG_VERSION")).as_bytes();
+
+    /// `f` with the recorder and its card sink (nothing while none runs).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_with(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        f: impl FnOnce(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+    ) {
+        let mut f = Some(f);
+        rec_with_dyn(r, card, &mut |rec, sink| {
+            if let Some(f) = f.take() {
+                f(rec, sink);
+            }
+        });
+    }
+
+    /// [`rec_with`]'s body, once for all its callers.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_with_dyn(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        f: &mut dyn FnMut(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
+    ) {
+        let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+            return;
+        };
+        let Some((c, start)) = card.as_mut() else {
+            return;
+        };
+        let start = *start;
+        let mut w = |at: u32, d: &[u8]| {
+            rp_hal_x51v::cardsink::settle();
+            rp_today::rec::piece(&mut *c, start, &st, at, d)
+        };
+        let mut sink = rp_today::rec::ToCard {
+            ring: &mut r.ring,
+            write: &mut w,
+        };
+        let t0 = rt::ticks();
+        f(&mut r.rec, &mut sink);
+        if let Some(l) = r.live.as_mut() {
+            l.rec_us = l
+                .rec_us
+                .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+        }
+    }
+
+    /// The ring's next whole sectors written (up to `most` bytes).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most: usize) {
+        let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+            return;
+        };
+        if let Some((c, start)) = card.as_mut() {
+            let start = *start;
+            let t0 = rt::ticks();
+            let _ = r.ring.flush(
+                &mut |at, d| {
+                    rp_hal_x51v::cardsink::settle();
+                    rp_today::rec::piece(&mut *c, start, &st, at, d)
+                },
+                most,
+            );
+            if let Some(l) = r.live.as_mut() {
+                l.card_us = l
+                    .card_us
+                    .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
+            }
+        }
+    }
+
+    /// A recording started (the shade's RECORD SCREEN): its file reserved
+    /// on the card, its header and the wallpaper written.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_start(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        now_ms: u64,
+        scratch: &mut [u8],
+        wallpaper: &[u8],
+    ) {
+        if r.live.is_some() {
+            return;
+        }
+        let Some((c, start)) = card.as_mut() else {
+            shell.tell("No SD card");
+            return;
+        };
+        let start = *start;
+        let (year, t) = shell.rec_clock();
+        let mut s = (now_ms / 1000 % 60) as u8;
+        let mut name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+        rp_hal_x51v::cardsink::settle();
+        for _ in 0..60 {
+            if !rp_today::rec::taken(&mut *c, start, rp_today::rec::path(&name)) {
+                break;
+            }
+            s = (s + 1) % 60;
+            name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+        }
+        let t0 = rt::ticks();
+        let staged = match rp_today::rec::stage(&mut *c, start, rp_today::rec::path(&name), scratch)
+        {
+            Ok(st) => st,
+            Err(e) => {
+                let _ = writeln!(
+                    RunLog,
+                    "recorder: no run reserved on the card ({})",
+                    e.name()
+                );
+                shell.tell("Card is full");
+                return;
+            }
+        };
+        r.ring.reset(staged.len());
+        r.live = Some(RecLive {
+            staged,
+            name,
+            t0: now_ms,
+            light: None,
+            window: None,
+            layer: None,
+            scene: None,
+            kept: false,
+            keep: false,
+            seed: false,
+            rec_us: 0,
+            card_us: 0,
+        });
+        rec_with(r, card, |rec, sink| {
+            rec.restart(REC_BUILD, now_ms, sink);
+            rec.event(now_ms, rp_capture::event::WALLPAPER, wallpaper, sink);
+        });
+        shell.set_recording(Some(rp_shell::recorder::Run::default()));
+        let _ = writeln!(
+            RunLog,
+            "recorder: started at {now_ms} ms into {} ({} KiB reserved, {} us)",
+            rp_today::rec::path(&name),
+            staged.len() >> 10,
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+    }
+
+    /// The recording stopped (STOP RECORDING, a full run or a refused
+    /// write): what was made written out and linked, the banner up.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_stop(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        now_ms: u64,
+        scratch: &mut [u8],
+    ) {
+        if r.live.is_none() {
+            return;
+        }
+        rec_with(r, card, |rec, sink| rec.end(now_ms, sink));
+        let Some(live) = r.live.take() else {
+            return;
+        };
+        let st = live.staged;
+        let len = r.ring.len() as usize;
+        let ring = &mut r.ring;
+        let t_end = rt::ticks();
+        let ok = card.as_mut().is_some_and(|(c, start)| {
+            let start = *start;
+            rp_hal_x51v::cardsink::settle();
+            ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d))
+                && rp_today::rec::commit(
+                    &mut *c,
+                    start,
+                    rp_today::rec::path(&live.name),
+                    st,
+                    len,
+                    scratch,
+                )
+                .is_ok()
+        });
+        let card_us = live
+            .card_us
+            .saturating_add(rt::ticks().wrapping_sub(t_end) / 13 * 4);
+        shell.set_recording(None);
+        let run = rp_shell::recorder::Run {
+            ms: now_ms.saturating_sub(live.t0) as u32,
+            bytes: len as u32,
+        };
+        if ok {
+            r.saved = Some(live.name);
+            shell.rec_saved(Some(run));
+        } else {
+            shell.tell("Recording not saved");
+        }
+        let _ = writeln!(
+            RunLog,
+            "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
+            if ok { "saved" } else { "NOT saved" },
+            rp_today::rec::path(&live.name),
+            r.rec.frames,
+            r.rec.same,
+            r.rec.def_bytes,
+            live.rec_us / r.rec.frames.max(1),
+            card_us / 1000,
+            match r.rec.stopped() {
+                Some(rp_capture::Stop::TooManyStatics) =>
+                    "; frames stopped: too many fonts or images",
+                Some(rp_capture::Stop::FrameTooBig) => "; frames stopped: a frame too big",
+                None => "",
+            }
+        );
+    }
+
+    /// The banner's DELETE: the recording just saved removed.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_delete(r: &mut Recording, card: &mut Option<(Card, u32)>) {
+        let Some(name) = r.saved.take() else {
+            return;
+        };
+        let gone = card.as_mut().is_some_and(|(c, start)| {
+            rp_hal_x51v::cardsink::settle();
+            rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
+        });
+        let _ = writeln!(
+            RunLog,
+            "recorder: {} {}",
+            rp_today::rec::path(&name),
+            if gone { "deleted" } else { "NOT deleted" }
+        );
+    }
+
+    /// What the screen frame about to be recorded needs first (the look,
+    /// the window's backdrop, the kept screen), then the frame itself
+    /// (the recorder's own mark left out; nothing while the shade is up:
+    /// it is never recorded).
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_frame(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &Shell,
+        frame: &Frame,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        window: Option<rp_app::aurora::Backdrop>,
+        now_ms: u64,
+    ) {
+        let Some(live) = r.live.as_mut() else {
+            return;
+        };
+        let light = shell.light();
+        let look = (live.light != Some(light)).then(|| {
+            live.light = Some(light);
+            light
+        });
+        let back = (frame.floor_picture() && live.window != Some(window)).then(|| {
+            live.window = Some(window);
+            rp_today::rec::backdrop_bytes(window)
+        });
+        let keep = core::mem::take(&mut live.keep);
+        let seed = core::mem::take(&mut live.seed);
+        let shade = shell.shade_open();
+        let hide = shell.rec_hidden();
+        rec_with(r, card, |rec, sink| {
+            use rp_capture::event;
+            if let Some(l) = look {
+                rec.event(now_ms, event::LOOK, &[u8::from(l)], sink);
+            }
+            if let Some((b, n)) = back {
+                rec.event(now_ms, event::BACKDROP, &b[..n], sink);
+            }
+            if keep {
+                rec.event(now_ms, event::KEEP, &[], sink);
+            }
+            if seed {
+                rec.event(now_ms, event::SEED, &[], sink);
+            }
+            if !shade {
+                let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+                rec.frame(now_ms, frame, hide, &words, sink);
+            }
+        });
+    }
+
+    /// A frame drawn elsewhere than the screen (a page's band, the kept
+    /// screen's compose): the event naming where, then the frame.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_frame_to(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        frame: &Frame,
+        pics: &'static rp_draw::pics::Pics<'static>,
+        kind: u8,
+        data: &[u8],
+        now_ms: u64,
+    ) {
+        if r.live.is_none() {
+            return;
+        }
+        rec_with(r, card, |rec, sink| {
+            rec.event(now_ms, kind, data, sink);
+            let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+            rec.frame_to(now_ms, frame, &words, sink);
+        });
+    }
+
+    /// The page layer and the 3D area as shown now, recorded when they
+    /// change; the shell told how long and how big so far; the ring
+    /// written out while the screen is still (or half full); stopped when
+    /// the run is nearly full or a write was refused.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_pass(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        shell: &mut Shell,
+        layer: Option<LayerState>,
+        scene: Option<(u16, u16, u16, u16)>,
+        pages: &[Page; 3],
+        still: bool,
+        now_ms: u64,
+        scratch: &mut [u8],
+    ) {
+        let Some(live) = r.live.as_mut() else {
+            return;
+        };
+        let shown = layer.map(|l| {
+            let tab = match l.src {
+                Source::Picture(h) => pages
+                    .iter()
+                    .position(|p| p.is_some_and(|(ph, _)| ph == h))
+                    .map_or(u8::MAX, |i| i as u8),
+                #[allow(unreachable_patterns)]
+                _ => u8::MAX,
+            };
+            (tab, l.win)
+        });
+        let layer_ev = (live.layer != Some(shown)).then(|| {
+            live.layer = Some(shown);
+            let mut d = [0u8; 13];
+            let n = match shown {
+                Some((tab, w)) => {
+                    d[0] = tab;
+                    for (i, v) in [w.x, w.y, w.w, w.h, w.row, w.col].into_iter().enumerate() {
+                        d[1 + 2 * i..3 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    13
+                }
+                None => 0,
+            };
+            (d, n)
+        });
+        let scene_ev = (live.scene != Some(scene)).then(|| {
+            live.scene = Some(scene);
+            let mut d = [0u8; 8];
+            let n = match scene {
+                Some((x, y, w, h)) => {
+                    for (i, v) in [x, y, w, h].into_iter().enumerate() {
+                        d[2 * i..2 + 2 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    8
+                }
+                None => 0,
+            };
+            (d, n)
+        });
+        let t0 = live.t0;
+        if layer_ev.is_some() || scene_ev.is_some() {
+            rec_with(r, card, |rec, sink| {
+                if let Some((d, n)) = layer_ev {
+                    rec.event(now_ms, rp_capture::event::LAYER, &d[..n], sink);
+                }
+                if let Some((d, n)) = scene_ev {
+                    rec.event(now_ms, rp_capture::event::SCENE, &d[..n], sink);
+                }
+            });
+        }
+        let half = r.ring.pending() as usize > rp_today::rec::RING / 2;
+        if still || half {
+            rec_flush(r, card, if half { 64 << 10 } else { 32 << 10 });
+        }
+        shell.set_recording(Some(rp_shell::recorder::Run {
+            ms: now_ms.saturating_sub(t0) as u32,
+            bytes: r.ring.len() as u32,
+        }));
+        if r.ring.failed() || r.ring.nearly_full(1 << 20) {
+            let _ = writeln!(
+                RunLog,
+                "recorder: stopping at {now_ms} ms: {}",
+                if r.ring.failed() {
+                    "a card write was refused or the run is full"
+                } else {
+                    "the run reserved is nearly full"
+                }
+            );
+            rec_stop(r, card, shell, now_ms, scratch);
+        }
+    }
+
     /// Page `tab`'s draw list's key, band by band (nothing drawn).
     fn page_key(shell: &mut Shell, f: &mut Frame, tab: u8) -> u32 {
         let rows = rp_shell::picture_rows(tab);
@@ -1109,6 +1563,7 @@ mod image {
         cpu: &mut CpuRenderer<'_>,
         f: &mut Frame,
         tab: u8,
+        tap: &mut RecTap<'_>,
     ) -> Page {
         let t0 = rt::ticks();
         let rows = rp_shell::picture_rows(tab);
@@ -1117,6 +1572,25 @@ mod image {
         while top < rows {
             let n = rp_today::PAGE_BAND.min(rows - top);
             shell.page_band(tab, f, top, n);
+            // The screen recorder (R554): the band, where it goes first.
+            if tap.r.live.is_some() {
+                let mut d = [0u8; 9];
+                d[0] = tab;
+                d[1..3].copy_from_slice(&top.to_le_bytes());
+                d[3..5].copy_from_slice(&n.to_le_bytes());
+                d[5..7].copy_from_slice(&rows.to_le_bytes());
+                d[7] = u8::from(tab == 1);
+                d[8] = u8::from(tap.streaks);
+                rec_frame_to(
+                    tap.r,
+                    tap.card,
+                    f,
+                    tap.pics,
+                    rp_capture::event::PAGE_BAND,
+                    &d,
+                    tap.now,
+                );
+            }
             key = rp_today::frame_key(f, key);
             let _ = cpu.draw(f);
             top += n;
@@ -2942,6 +3416,21 @@ mod image {
         let (cache_words, rest) = rest.split_at_mut(ASK_CACHE / 4);
         let mut ask_cache =
             rp_today::askcache::AskCache::new(rp_hal_mem::words_as_bytes_mut(cache_words));
+        // The screen recorder (R554): its working room and its ring (~290
+        // KB), made once; untouched while nothing is recorded.
+        let (rec_words, rest) = rest.split_at_mut(rp_today::rec::WORDS);
+        let Some((rec_room, rec_ring)) = rp_today::rec::carve(rec_words) else {
+            crash(format_args!("the recorder's room"))
+        };
+        let Some(rec) = rp_capture::Recorder::idle(rec_room) else {
+            crash(format_args!("the recorder's room"))
+        };
+        let mut recording = Recording {
+            rec,
+            ring: rp_today::rec::Ring::new(rec_ring, 0),
+            live: None,
+            saved: None,
+        };
         let mut kept = KeptMap {
             key: None,
             len: 0,
@@ -3153,6 +3642,7 @@ mod image {
         // The organiser's entries open the app programs on the card.
         shell.give_pics(pics);
         shell.use_programs(true);
+        shell.use_recorder(true);
         let t0 = rt::ticks();
         let glass = match (
             GLASS_IMGS.put_with(|| {
@@ -4137,7 +4627,10 @@ mod image {
             // for the card, a place to open) is acted on with the buttons'
             // below, never dropped.
             let tick_act = match shell.tick(now_ms as u32) {
-                a @ (Action::OpenProgram(_) | Action::Changed(_) | Action::Game(_)) => a,
+                a @ (Action::OpenProgram(_)
+                | Action::Changed(_)
+                | Action::Game(_)
+                | Action::Recorder(_)) => a,
                 _ => Action::Nothing,
             };
 
@@ -4166,9 +4659,10 @@ mod image {
                         trail.push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
                         match shell.input(Input::Key(k)) {
                             Action::BackToLoader => back = true,
-                            a @ (Action::OpenProgram(_) | Action::Changed(_) | Action::Game(_)) => {
-                                key_act = a
-                            }
+                            a @ (Action::OpenProgram(_)
+                            | Action::Changed(_)
+                            | Action::Game(_)
+                            | Action::Recorder(_)) => key_act = a,
                             Action::Redraw => key_redraw = true,
                             _ => {}
                         }
@@ -4501,6 +4995,29 @@ mod image {
                             let _ = writeln!(RunLog, "program: {name}: no file on the card");
                             shell.tell("This app isn't on the card");
                         }
+                    }
+                    pending.get_or_insert(since);
+                }
+                Action::Recorder(r) => {
+                    use rp_shell::recorder::RecAct;
+                    // The frame in flight may be reading the card's buffers.
+                    while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    match r {
+                        RecAct::Start => {
+                            rec_start(&mut recording, card, shell, now_ms, map_scratch, wallpaper);
+                            // Every page drawn again into the recording
+                            // (its pictures were made before it began),
+                            // and no frame started from a screen kept
+                            // before it.
+                            if recording.live.is_some() {
+                                for (_, k) in pages.iter_mut().flatten() {
+                                    *k ^= 1;
+                                }
+                                pages_check = true;
+                            }
+                        }
+                        RecAct::Stop => rec_stop(&mut recording, card, shell, now_ms, map_scratch),
+                        RecAct::Delete => rec_delete(&mut recording, card),
                     }
                     pending.get_or_insert(since);
                 }
@@ -6312,7 +6829,21 @@ mod image {
                     let t0 = rt::ticks();
                     let i = usize::from(t);
                     if pages[i].is_none() {
-                        pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                        pages[i] = build_page(
+                            gfx,
+                            pc,
+                            shell,
+                            &mut cpu,
+                            frame,
+                            t,
+                            &mut RecTap {
+                                r: &mut recording,
+                                card: &mut *card,
+                                pics,
+                                now: now_ms,
+                                streaks: window_lit.is_some(),
+                            },
+                        );
                         page_light[i] = Some(shell.light());
                     }
                     let _ = writeln!(
@@ -6390,7 +6921,21 @@ mod image {
                 let i = usize::from(v.tab);
                 if i < 3 && pages[i].is_none() && pages_lent & 1 << i != 0 {
                     let t0 = rt::ticks();
-                    pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                    pages[i] = build_page(
+                        gfx,
+                        pc,
+                        shell,
+                        &mut cpu,
+                        frame,
+                        v.tab,
+                        &mut RecTap {
+                            r: &mut recording,
+                            card: &mut *card,
+                            pics,
+                            now: now_ms,
+                            streaks: window_lit.is_some(),
+                        },
+                    );
                     page_light[i] = Some(shell.light());
                     if pages[i].is_some() {
                         pages_lent &= !(1 << i);
@@ -6464,7 +7009,21 @@ mod image {
                                     if let Some((h, _)) = pages[i].take() {
                                         let _ = gfx.free_picture(pc, h);
                                     }
-                                    pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                                    pages[i] = build_page(
+                                        gfx,
+                                        pc,
+                                        shell,
+                                        &mut cpu,
+                                        frame,
+                                        v.tab,
+                                        &mut RecTap {
+                                            r: &mut recording,
+                                            card: &mut *card,
+                                            pics,
+                                            now: now_ms,
+                                            streaks: window_lit.is_some(),
+                                        },
+                                    );
                                     page_light[i] = Some(shell.light());
                                     let _ = writeln!(
                                         RunLog,
@@ -6499,7 +7058,21 @@ mod image {
                             let t0 = rt::ticks();
                             let old = pages[i].take();
                             let old_light = page_light[i];
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, v.tab);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                v.tab,
+                                &mut RecTap {
+                                    r: &mut recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             if let Some((h, _)) = pages[i] {
                                 commit = Some((Some(page_state(h, v)), false, true));
@@ -6583,7 +7156,21 @@ mod image {
                             let i = usize::from(t);
                             let old = pages[i].take();
                             let old_light = page_light[i];
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                t,
+                                &mut RecTap {
+                                    r: &mut recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             match (pages[i], shell.page_layer()) {
                                 (Some((h, _)), Some(v)) => {
@@ -6610,7 +7197,21 @@ mod image {
                             if let Some((h, _)) = pages[i].take() {
                                 let _ = gfx.free_picture(pc, h);
                             }
-                            pages[i] = build_page(gfx, pc, shell, &mut cpu, frame, t);
+                            pages[i] = build_page(
+                                gfx,
+                                pc,
+                                shell,
+                                &mut cpu,
+                                frame,
+                                t,
+                                &mut RecTap {
+                                    r: &mut recording,
+                                    card: &mut *card,
+                                    pics,
+                                    now: now_ms,
+                                    streaks: window_lit.is_some(),
+                                },
+                            );
                             page_light[i] = Some(shell.light());
                             if pages[i].is_none() {
                                 no_room[i] = Some(page_key(shell, frame, t));
@@ -6657,6 +7258,18 @@ mod image {
                     if shell.today_ahead(frame) == Some(false) {
                         match gfx.compose_kept(pc, frame, &mut gclock) {
                             Ok(_) => {
+                                rec_frame_to(
+                                    &mut recording,
+                                    card,
+                                    frame,
+                                    pics,
+                                    rp_capture::event::KEPT_NEXT,
+                                    &[],
+                                    now_ms,
+                                );
+                                if let Some(l) = recording.live.as_mut() {
+                                    l.kept = true;
+                                }
                                 shell.today_composed(frame);
                                 let _ = writeln!(
                                     RunLog,
@@ -6807,6 +7420,11 @@ mod image {
                                     Ok(mut st) => {
                                         while let Step::Wait(_) = st {
                                             st = gfx.poll(&mut gclock);
+                                        }
+                                        // The kept screen now holds a card's
+                                        // page the recording doesn't have.
+                                        if let Some(l) = recording.live.as_mut() {
+                                            l.kept = false;
                                         }
                                         true
                                     }
@@ -7086,6 +7704,22 @@ mod image {
                     }
                 }
             }
+            // The screen recorder (R554): the layer and the 3D area as
+            // shown, the time so far, the ring written out while still.
+            if recording.live.is_some() {
+                let still = !shell.animating() && !gfx.busy() && !filter.down();
+                rec_pass(
+                    &mut recording,
+                    card,
+                    shell,
+                    gfx.layer(),
+                    gfx.scene_area(),
+                    &pages,
+                    still,
+                    now_ms,
+                    map_scratch,
+                );
+            }
             if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
                 && !gfx.busy()
                 && !gfx.aside_held()
@@ -7161,13 +7795,22 @@ mod image {
                         && let Some(pc) = pc
                     {
                         let _ = gfx.keep_screen(pc);
+                        if let Some(l) = recording.live.as_mut() {
+                            (l.keep, l.kept) = (true, true);
+                        }
                         let _ = writeln!(
                             RunLog,
                             "today: left at {now_ms} ms, its picture kept by the next draw"
                         );
                     }
                     if shell.take_from_kept() {
-                        let ok = pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                        // While recording, only from a screen kept within
+                        // the recording (the replay has none from before).
+                        let kept_ok = recording.live.as_ref().is_none_or(|l| l.kept);
+                        let ok = kept_ok && pc.is_some_and(|pc| gfx.seed_next_frame(pc).is_ok());
+                        if let Some(l) = recording.live.as_mut() {
+                            l.seed = ok;
+                        }
                         if !ok {
                             frame.damage(rp_draw::Rect::new(0, 0, W as u16, H as u16));
                         }
@@ -7258,6 +7901,10 @@ mod image {
                 // drawn whole instead.
                 if drew.is_err() {
                     shell.redraw_all();
+                }
+                // The screen recorder (R554): the frame drawn, recorded.
+                if drew.is_ok() && draw {
+                    rec_frame(&mut recording, card, shell, frame, pics, window_key, now_ms);
                 }
                 let t1 = rt::ticks();
                 let us = t1.wrapping_sub(t0) / 13 * 4;

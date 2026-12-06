@@ -18,6 +18,8 @@ use rp_app::aurora::{Backdrop, Style};
 use rp_capture::event;
 use rp_capture::player::{Item, Player};
 use rp_draw::{Frame, Renderer, pics::Pic, pics::Pics};
+use rp_gfx::layer::{Layer, PlaneFormat};
+use rp_gfx::render::CpuRenderer;
 use rp_mbx_render::model::{self, Bus, Mem, Shared};
 use rp_mbx_render::{Layout, Mbx2dRenderer, SCREEN_BYTES, STRIDE16};
 
@@ -48,14 +50,12 @@ pub const W: usize = 480;
 /// See [`W`].
 pub const H: usize = 640;
 
-/// A backdrop as [`event::BACKDROP`]'s bytes (none: empty).
+/// A backdrop as [`event::BACKDROP`]'s bytes (none: empty), as the image
+/// writes them (`rp_today::rec::backdrop_bytes`).
 #[must_use]
 pub fn backdrop_bytes(b: Option<Backdrop>) -> Vec<u8> {
-    let Some(b) = b else { return Vec::new() };
-    let style = Style::ALL.iter().position(|&s| s == b.style).unwrap_or(0) as u8;
-    let mut v = b.tint.to_le_bytes().to_vec();
-    v.extend([u8::from(b.light), style, b.contrast]);
-    v
+    let (d, n) = rp_today::rec::backdrop_bytes(b);
+    d[..n].to_vec()
 }
 
 /// [`backdrop_bytes`] read back.
@@ -115,6 +115,28 @@ pub const fn rgb_565(p: u16) -> [u8; 3] {
     ]
 }
 
+/// A page picture as the X51v's `build_page` makes it: drawn band by
+/// band by the CPU, then 32 bits a pixel (Hourly) or ARGB4444 dithered,
+/// kept here as ARGB8888 words (each nibble repeated) for the blend.
+struct PagePic {
+    rows: u16,
+    words: Vec<u32>,
+}
+
+/// The page layer as shown: the page and its window (x, y, w, h, the
+/// picture's row and column at its corner).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Shown {
+    tab: u8,
+    win: [u16; 6],
+}
+
+/// The tallest page picture's rows (Hourly's): the CPU's layer, as the
+/// image's.
+fn pic_rows() -> usize {
+    usize::from(rp_shell::picture_rows(1))
+}
+
 /// The renderer a recording plays into, and what it was given outside
 /// the frames.
 pub struct Replay {
@@ -124,6 +146,13 @@ pub struct Replay {
     pub mem: Shared,
     scratch: rp_today::WallScratch,
     window: Option<Backdrop>,
+    /// The CPU's page renderer, as the image's (one for every page).
+    cpu: CpuRenderer<'static>,
+    pages: [Option<PagePic>; 3],
+    layer: Option<Shown>,
+    scene: Option<[u16; 4]>,
+    /// The last screen drawn, before the layer and the 3D area.
+    screen: Vec<u8>,
 }
 
 impl Replay {
@@ -142,11 +171,22 @@ impl Replay {
         gpu.set_pics(pics);
         let mut scratch = rp_today::WallScratch::new();
         rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
+        let rows = pic_rows();
+        let px = Box::leak(vec![0u32; W * rows].into_boxed_slice());
+        let plane = Box::leak(vec![0u8; W * 4 * rows].into_boxed_slice());
+        let layer = Layer::new(px, W as u32, rows as u32, W).expect("the page layer");
+        let mut cpu = CpuRenderer::new(layer, plane, W * 4, PlaneFormat::Argb8888);
+        cpu.set_pics(pics);
         Self {
             gpu,
             mem,
             scratch,
             window: None,
+            cpu,
+            pages: [None, None, None],
+            layer: None,
+            scene: None,
+            screen: vec![0; W * H * 3],
         }
     }
 
@@ -160,19 +200,171 @@ impl Replay {
         paint_window_backdrop(&mut self.gpu, &self.mem, want, &mut self.window);
     }
 
-    /// `f` drawn; the screen as RGB.
+    /// The screen as shown kept (the compositor's `keep_screen`).
+    pub fn keep(&mut self) {
+        self.gpu.keep_shown();
+    }
+
+    /// The next frame starts from the kept screen (drawn whole if it
+    /// can't, as the compositor does).
+    pub fn seed(&mut self) {
+        if !self.gpu.seed() {
+            self.gpu.invalidate_all();
+        }
+    }
+
+    /// `f` composed into the kept screen, not shown (the compositor's
+    /// `compose_kept` and its landing): drawn, copied out to the kept
+    /// picture, the screen on show copied back over the back picture.
+    pub fn compose_kept(&mut self, f: &Frame) {
+        self.gpu.kept_composed(None);
+        // Held, as the graphics service holds every frame (`hold`): the
+        // composed screen lands without being shown.
+        self.gpu.hold = true;
+        self.gpu.draw(f);
+        while self.gpu.landed().is_none() && !self.gpu.poll() {}
+        self.gpu.hold = false;
+        let Some(src) = self.gpu.landed() else {
+            self.gpu.kept_composed(Some(false));
+            return;
+        };
+        let (kept, front) = (self.gpu.kept_at(), self.gpu.front());
+        {
+            let mut m = self.mem.borrow_mut();
+            m.copy_within(src..src + SCREEN_BYTES, kept);
+            m.copy_within(front..front + SCREEN_BYTES, src);
+        }
+        self.gpu.keep_front();
+        self.gpu.kept_composed(Some(true));
+    }
+
+    /// A page's band drawn by the CPU (`d`: [`event::PAGE_BAND`]'s bytes);
+    /// the page's picture made when its last band is in.
+    pub fn page_band(&mut self, d: &[u8], f: &Frame) {
+        let Some(d) = d.get(..9) else { return };
+        let u = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]);
+        let (tab, top, n, rows, wide, lit) = (d[0], u(1), u(3), u(5), d[7] != 0, d[8] != 0);
+        self.cpu.set_streaks(
+            lit.then(|| {
+                i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
+            }),
+        );
+        let _ = self.cpu.draw(f);
+        if top + n < rows || usize::from(tab) >= self.pages.len() {
+            return;
+        }
+        let rows_n = usize::from(rows).min(pic_rows());
+        let mut words = vec![0u32; W * rows_n];
+        if wide {
+            let p = self.cpu.plane();
+            for (i, w) in words.iter_mut().enumerate() {
+                *w = u32::from_le_bytes([p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3]]);
+            }
+        } else {
+            let mut half = [0u8; W * 2];
+            for y in 0..rows_n {
+                let r = rp_gfx::Rect::new(0, y as u32, W as u32, 1);
+                let _ = rp_gfx::layer::flush(
+                    &self.cpu.layer().view(),
+                    PlaneFormat::Argb4444Dithered,
+                    &mut half,
+                    0,
+                    &[r],
+                );
+                for (x, q) in half.as_chunks::<2>().0.iter().enumerate() {
+                    let v = u16::from_le_bytes(*q);
+                    let n4 = |s: u16| u32::from((v >> s) & 15) * 17;
+                    words[y * W + x] = n4(12) << 24 | n4(8) << 16 | n4(4) << 8 | n4(0);
+                }
+            }
+        }
+        self.pages[usize::from(tab)] = Some(PagePic { rows, words });
+    }
+
+    /// The page layer (`d`: [`event::LAYER`]'s bytes; empty: down).
+    pub fn layer(&mut self, d: &[u8]) {
+        self.layer = d.get(..13).map(|d| {
+            let u = |i: usize| u16::from_le_bytes([d[1 + 2 * i], d[2 + 2 * i]]);
+            Shown {
+                tab: d[0],
+                win: [u(0), u(1), u(2), u(3), u(4), u(5)],
+            }
+        });
+    }
+
+    /// The 3D area (`d`: [`event::SCENE`]'s bytes; empty: closed).
+    pub fn scene(&mut self, d: &[u8]) {
+        self.scene = d.get(..8).map(|d| {
+            let u = |i: usize| u16::from_le_bytes([d[2 * i], d[2 * i + 1]]);
+            [u(0), u(1), u(2), u(3)]
+        });
+    }
+
+    /// `f` drawn; the screen as RGB, the layer and the 3D area over it.
     pub fn draw(&mut self, f: &Frame) -> Vec<u8> {
         self.gpu.draw(f);
         while !self.gpu.poll() {}
         let scadr = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
         let base = ((scadr & 0x7F_FFFF) * 16) as usize;
-        let m = self.mem.borrow();
-        m[base..base + SCREEN_BYTES]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|p| rgb_565(u16::from_le_bytes(*p)))
-            .collect()
+        self.screen = {
+            let m = self.mem.borrow();
+            m[base..base + SCREEN_BYTES]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|p| rgb_565(u16::from_le_bytes(*p)))
+                .collect()
+        };
+        self.shown()
+    }
+
+    /// The last screen with the page layer blended over it (each pixel by
+    /// its alpha, rounded, as the display's video plane does; a page the
+    /// recording never drew shows its window plainly) and the 3D area
+    /// plainly (its drawing not recorded yet: R557).
+    #[must_use]
+    pub fn shown(&self) -> Vec<u8> {
+        let mut out = self.screen.clone();
+        if let Some(s) = self.layer {
+            let [x0, y0, w, h, row, col] = s.win.map(usize::from);
+            let page = self.pages.get(usize::from(s.tab)).and_then(Option::as_ref);
+            for y in 0..h {
+                for x in 0..w {
+                    let (sx, sy) = (x0 + x, y0 + y);
+                    if sx >= W || sy >= H {
+                        continue;
+                    }
+                    let o = (sy * W + sx) * 3;
+                    let p = match page {
+                        Some(p) if row + y < usize::from(p.rows) && col + x < W => {
+                            p.words[(row + y) * W + col + x]
+                        }
+                        Some(_) => continue,
+                        // The app's own frame held aside (an opening's
+                        // last step): the replay drew it on screen already.
+                        None if s.tab == u8::MAX => continue,
+                        // A page the recording never drew: plainly, the
+                        // glass's middle grey, half through.
+                        None => 0x8080_8080,
+                    };
+                    let a = p >> 24;
+                    let c = [(p >> 16) & 255, (p >> 8) & 255, p & 255];
+                    for k in 0..3 {
+                        let d = u32::from(out[o + k]);
+                        // The emulator's mix (intel-2700g.c's planes), rounded.
+                        out[o + k] = ((c[k] * a + d * (255 - a) + 127) / 255) as u8;
+                    }
+                }
+            }
+        }
+        if let Some([x0, y0, w, h]) = self.scene.map(|a| a.map(usize::from)) {
+            for y in y0..(y0 + h).min(H) {
+                for x in x0..(x0 + w).min(W) {
+                    out[(y * W + x) * 3..(y * W + x) * 3 + 3].copy_from_slice(&[0x40, 0x48, 0x58]);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -214,6 +406,9 @@ pub fn play(
     let mut p = Player::new(file).map_err(bad)?;
     let mut frame = Frame::new();
     let mut end = 0;
+    // Where the next frame goes, if not the screen (its event's kind and
+    // bytes).
+    let mut target: Option<(u8, Vec<u8>)> = None;
     while let Some(item) = p.read().map_err(bad)? {
         match item {
             Item::Pic { key } => {
@@ -228,15 +423,33 @@ pub fn play(
                 });
                 map.insert(key, h);
             }
-            Item::Event { kind, data, .. } => match kind {
+            Item::Event { kind, data, t } => match kind {
                 event::LOOK => screen.look(data.first() == Some(&1)),
                 event::BACKDROP => screen.backdrop(backdrop_of(data)),
+                event::KEEP => screen.keep(),
+                event::SEED => screen.seed(),
+                event::KEPT_NEXT | event::PAGE_BAND => target = Some((kind, data.to_vec())),
+                event::LAYER | event::SCENE => {
+                    if kind == event::LAYER {
+                        screen.layer(data);
+                    } else {
+                        screen.scene(data);
+                    }
+                    // The layer moves without a frame: the screen shown
+                    // changes all the same.
+                    each(t, screen.shown());
+                    end = t;
+                }
                 _ => {}
             },
             Item::Frame { t } => {
                 p.frame(&mut frame, &|k| map.get(&k).copied())
                     .map_err(bad)?;
-                each(t, screen.draw(&frame));
+                match target.take() {
+                    Some((event::KEPT_NEXT, _)) => screen.compose_kept(&frame),
+                    Some((_, d)) => screen.page_band(&d, &frame),
+                    None => each(t, screen.draw(&frame)),
+                }
                 end = t;
             }
             Item::End { t } => end = t,

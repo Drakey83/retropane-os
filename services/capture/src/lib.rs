@@ -75,6 +75,30 @@ pub mod event {
     /// (1), style (its place in `rp_app::aurora::Style::ALL`), contrast;
     /// none (empty) when no backdrop is painted.
     pub const BACKDROP: u8 = 3;
+    /// The screen as shown kept for a return to it (the compositor's
+    /// `keep_screen`: the next screen frame copies it out).
+    pub const KEEP: u8 = 4;
+    /// The next screen frame starts from the kept screen (the
+    /// compositor's `seed_next_frame`, taken).
+    pub const SEED: u8 = 5;
+    /// The next frame is composed into the kept screen, not shown (the
+    /// compositor's `compose_kept`).
+    pub const KEPT_NEXT: u8 = 6;
+    /// The next frame is a band of a page picture drawn by the CPU: the
+    /// page (1 byte), the band's first row and rows, the page's rows (2
+    /// bytes each, little-endian), 32 bits a pixel (1) or 16 (0), the
+    /// glass lit by the streaks (1) or not (0).
+    pub const PAGE_BAND: u8 = 7;
+    /// The page layer: the page shown (1 byte) and its window (x, y, w,
+    /// h, the picture's row and column at its corner: 2 bytes each,
+    /// little-endian); none (empty) when the layer is down.
+    pub const LAYER: u8 = 8;
+    /// The 3D area (the carousel's scene): its rectangle (x, y, w, h: 2
+    /// bytes each); none (empty) when it closes. Its drawing is not
+    /// recorded yet (R557): the replay shows the area plainly.
+    pub const SCENE: u8 = 9;
+    /// The look's cross-fade began (1 light, 0 dark): the replay cuts.
+    pub const FADE: u8 = 10;
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20
@@ -146,20 +170,82 @@ impl<const N: usize> Seen<N> {
     }
 }
 
+/// The working memory a [`Recorder`] borrows (~33 KB in all): the image
+/// lends it from its RAM pool only while recording, so a recorder costs
+/// nothing of the image's own RAM when it isn't (the PC's [`Space`] owns
+/// one).
+pub struct Room<'a> {
+    /// The last frame's body, then this one's: [`ROOM_BUF`] bytes.
+    pub buf: &'a mut [u8],
+    /// A squeezed frame or picture part: [`ROOM_OUT`] bytes.
+    pub out: &'a mut [u8],
+    /// The squeezer's hash table: [`lz::TABLE`] entries.
+    pub table: &'a mut [u16],
+    /// Per picture slot, the generation defined, plus one (0: none):
+    /// [`PIC_SLOTS`] entries.
+    pub pics: &'a mut [u32],
+}
+
+/// [`Room::buf`]'s length.
+pub const ROOM_BUF: usize = 2 * BODY;
+/// [`Room::out`]'s length.
+pub const ROOM_OUT: usize = BODY + BODY / 8 + 64;
+
+/// A [`Room`] the PC owns.
+#[cfg(any(feature = "alloc", test))]
+pub struct Space {
+    buf: alloc::vec::Vec<u8>,
+    out: alloc::vec::Vec<u8>,
+    table: alloc::vec::Vec<u16>,
+    pics: alloc::vec::Vec<u32>,
+}
+
+#[cfg(any(feature = "alloc", test))]
+impl Default for Space {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(feature = "alloc", test))]
+impl Space {
+    /// A room's memory.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: alloc::vec![0; ROOM_BUF],
+            out: alloc::vec![0; ROOM_OUT],
+            table: alloc::vec![0; lz::TABLE],
+            pics: alloc::vec![0; PIC_SLOTS],
+        }
+    }
+
+    /// It lent as a [`Room`].
+    pub fn room(&mut self) -> Room<'_> {
+        Room {
+            buf: &mut self.buf,
+            out: &mut self.out,
+            table: &mut self.table,
+            pics: &mut self.pics,
+        }
+    }
+}
+
 /// A recording being made: give it each frame as it is drawn
-/// ([`Self::frame`]). Its buffers are its own (~33 KB): the image keeps
-/// one in a slot and lends it only while recording.
-pub struct Recorder {
+/// ([`Self::frame`]). Its big buffers are borrowed ([`Room`]); what it
+/// holds itself is ~600 bytes (the tables of what it defined).
+pub struct Recorder<'a> {
     fonts: Seen<FONTS>,
     images: Seen<IMAGES>,
     arts: Seen<ARTS>,
-    /// Per picture slot, the generation defined, plus one (0: none).
-    pics: [u32; PIC_SLOTS],
-    /// The last frame's body, then this one's.
-    buf: [u8; 2 * BODY],
+    pics: &'a mut [u32; PIC_SLOTS],
+    buf: &'a mut [u8; ROOM_BUF],
     last: usize,
-    table: [u16; lz::TABLE],
-    out: [u8; BODY + BODY / 8 + 64],
+    /// The last body recorded was a screen frame (a page band or a kept
+    /// screen's compose is never one to skip a screen frame against).
+    last_screen: bool,
+    table: &'a mut [u16; lz::TABLE],
+    out: &'a mut [u8; ROOM_OUT],
     /// The time of the last record, ms.
     t: u64,
     stopped: Option<Stop>,
@@ -177,26 +263,54 @@ pub struct Recorder {
 /// [`rp_draw::pics::Pics::read`]); false if the handle is stale.
 pub type PicWords<'a> = &'a dyn Fn(Pic, &mut dyn FnMut(&[u32])) -> bool;
 
-impl Recorder {
-    /// A recording starting at `t` ms, made by `build` (the OS build's
-    /// name), its header sent to `sink`.
-    pub fn new(build: &[u8], t: u64, sink: &mut dyn Sink) -> Self {
-        let r = Self {
+impl<'a> Recorder<'a> {
+    /// A recording starting at `t` ms in `room`, made by `build` (the OS
+    /// build's name), its header sent to `sink`; `None` if a part of
+    /// `room` isn't its length.
+    pub fn new(room: Room<'a>, build: &[u8], t: u64, sink: &mut dyn Sink) -> Option<Self> {
+        let mut r = Self::idle(room)?;
+        r.restart(build, t, sink);
+        Some(r)
+    }
+
+    /// A recorder in `room` not recording yet ([`Self::restart`] starts
+    /// one): the image makes it once and keeps it.
+    pub fn idle(room: Room<'a>) -> Option<Self> {
+        Some(Self {
             fonts: Seen::new(),
             images: Seen::new(),
             arts: Seen::new(),
-            pics: [0; PIC_SLOTS],
-            buf: [0; 2 * BODY],
+            pics: room.pics.try_into().ok()?,
+            buf: room.buf.try_into().ok()?,
             last: 0,
-            table: [0; lz::TABLE],
-            out: [0; BODY + BODY / 8 + 64],
-            t,
+            last_screen: false,
+            table: room.table.try_into().ok()?,
+            out: room.out.try_into().ok()?,
+            t: 0,
             stopped: None,
             frames: 0,
             same: 0,
             frame_bytes: 0,
             def_bytes: 0,
-        };
+        })
+    }
+
+    /// A new recording starting at `t` ms: nothing defined yet, its header
+    /// sent to `sink`.
+    pub fn restart(&mut self, build: &[u8], t: u64, sink: &mut dyn Sink) {
+        self.fonts = Seen::new();
+        self.images = Seen::new();
+        self.arts = Seen::new();
+        // What was lent may hold anything: no picture defined yet.
+        self.pics.fill(0);
+        self.last = 0;
+        self.last_screen = false;
+        self.t = t;
+        self.stopped = None;
+        self.frames = 0;
+        self.same = 0;
+        self.frame_bytes = 0;
+        self.def_bytes = 0;
         sink.put(MAGIC);
         record(sink, tag::HEADER, &|o| {
             o.var(build.len() as u32);
@@ -204,7 +318,6 @@ impl Recorder {
             o.var(u32::from(body::W));
             o.var(u32::from(body::H));
         });
-        r
     }
 
     /// Why it stopped taking frames, if it did.
@@ -215,11 +328,37 @@ impl Recorder {
 
     /// The frame `f` drawn at `t` ms: what it uses defined first, then it
     /// (or nothing, if it is the last one again).
-    pub fn frame(&mut self, t: u64, f: &Frame, pics: PicWords<'_>, sink: &mut dyn Sink) {
+    pub fn frame(
+        &mut self,
+        t: u64,
+        f: &Frame,
+        hide: core::ops::Range<usize>,
+        pics: PicWords<'_>,
+        sink: &mut dyn Sink,
+    ) {
+        self.put_frame(t, f, hide, pics, sink, true);
+    }
+
+    /// A frame drawn somewhere other than the screen at `t` ms (a page's
+    /// band, the kept screen: the event naming where went just before):
+    /// recorded even when it is the last one again.
+    pub fn frame_to(&mut self, t: u64, f: &Frame, pics: PicWords<'_>, sink: &mut dyn Sink) {
+        self.put_frame(t, f, 0..0, pics, sink, false);
+    }
+
+    fn put_frame(
+        &mut self,
+        t: u64,
+        f: &Frame,
+        hide: core::ops::Range<usize>,
+        pics: PicWords<'_>,
+        sink: &mut dyn Sink,
+        screen: bool,
+    ) {
         if self.stopped.is_some() {
             return;
         }
-        if let Err(s) = self.define(f, pics, sink) {
+        if let Err(s) = self.define(f, &hide, pics, sink) {
             self.stopped = Some(s);
             return;
         }
@@ -230,21 +369,23 @@ impl Recorder {
         };
         let (last, rest) = self.buf.split_at_mut(BODY);
         let mut w = Writer::new(&mut rest[..]);
-        body::put(f, &ids, &mut w);
+        body::put(f, &hide, &ids, &mut w);
         if w.full() {
             self.stopped = Some(Stop::FrameTooBig);
             return;
         }
         let n = w.len();
-        if n == self.last && last[..n] == rest[..n] && self.frames > 0 {
+        let again = screen && self.last_screen;
+        self.last_screen = screen;
+        if again && n == self.last && last[..n] == rest[..n] && self.frames > 0 {
             self.same += 1;
             return;
         }
         // The body after the last's, squeezed against it.
         self.buf.copy_within(BODY..BODY + n, self.last);
         let all = &self.buf[..self.last + n];
-        let mut o = Writer::new(&mut self.out);
-        lz::compress(all, self.last, &mut self.table, &mut o);
+        let mut o = Writer::new(&mut self.out[..]);
+        lz::compress(all, self.last, self.table, &mut o);
         let squeezed = o.len();
         let dt = t.saturating_sub(self.t);
         self.t = t;
@@ -273,7 +414,7 @@ impl Recorder {
     }
 
     /// The end, at `t` ms.
-    pub fn end(self, t: u64, sink: &mut dyn Sink) {
+    pub fn end(&mut self, t: u64, sink: &mut dyn Sink) {
         let dt = t.saturating_sub(self.t);
         record(sink, tag::END, &|o| {
             o.var(dt.min(u64::from(u32::MAX)) as u32)
@@ -282,8 +423,14 @@ impl Recorder {
 
     /// Every font, image, art and picture `f` uses that the recording
     /// hasn't defined yet, defined.
-    fn define(&mut self, f: &Frame, pics: PicWords<'_>, sink: &mut dyn Sink) -> Result<(), Stop> {
-        for c in f.cmds() {
+    fn define(
+        &mut self,
+        f: &Frame,
+        hide: &core::ops::Range<usize>,
+        pics: PicWords<'_>,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Stop> {
+        for (_, c) in f.cmds().enumerate().filter(|(i, _)| !hide.contains(i)) {
             match *c {
                 Cmd::Text { font, .. } => self.font(font, sink)?,
                 Cmd::Image { img, .. } => {
@@ -355,7 +502,9 @@ impl Recorder {
         if self.pics[slot] == era {
             return;
         }
-        let (table, out) = (&mut self.table, &mut self.out);
+        // The frame body's half of the buffer is free while defining.
+        let (table, out) = (&mut *self.table, &mut *self.out);
+        let raw = &mut self.buf[BODY..BODY + PIC_PART];
         let mut bytes = 0usize;
         let mut sent_head = false;
         let ok = pics(pic, &mut |words: &[u32]| {
@@ -366,7 +515,6 @@ impl Recorder {
                 o.var(words.len() as u32);
             });
             sent_head = true;
-            let mut raw = [0u8; PIC_PART];
             for part in words.chunks(PIC_PART / 4) {
                 for (b, w) in raw.as_chunks_mut::<4>().0.iter_mut().zip(part) {
                     *b = w.to_le_bytes();
