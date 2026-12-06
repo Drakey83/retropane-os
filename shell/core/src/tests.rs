@@ -7302,3 +7302,55 @@ fn the_backdrop_a_press_would_open_is_named_ahead_and_is_the_one_the_window_read
     s.pressed = Some(Target::Hero);
     assert_eq!(s.backdrop_ahead(), a);
 }
+
+#[test]
+fn the_d_pad_opens_the_shade_from_the_status_bar() {
+    // R555 (the HARD rule: every screen by the D-pad and the stylus): Right
+    // from Start reaches the bar, Enter opens the shade; Up from below
+    // still lands on Start, not the bar.
+    let mut s = weather(0);
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::Bar));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open(), "Enter on the bar opens the shade");
+    s.input(Input::Key(Key::Enter));
+    assert!(!s.shade_open(), "Enter closes it again");
+    // On Today, Up from the hero goes to Start as before, not the bar.
+    let mut t = shell(true);
+    drawn(&mut t);
+    t.input(Input::Key(Key::Down));
+    t.input(Input::Key(Key::Down));
+    assert_eq!(t.focus(), Some(Target::Hero));
+    t.input(Input::Key(Key::Up));
+    assert_eq!(t.focus(), Some(Target::Start));
+    t.input(Input::Key(Key::Right));
+    assert_eq!(t.focus(), Some(Target::Bar));
+    t.input(Input::Key(Key::Down));
+    assert_ne!(t.focus(), Some(Target::Bar), "Down leaves the bar");
+    // Inside an app: Up lands on Start, Right on the bar, Enter opens it.
+    struct Plain;
+    impl rp_app::Program for Plain {
+        fn title(&self) -> &'static str {
+            "Plain"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+    }
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus(), Some(Target::Bar));
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.focus(), Some(Target::Start));
+    s.input(Input::Key(Key::Right));
+    s.input(Input::Key(Key::Enter));
+    assert!(s.shade_open(), "from inside an app too");
+}

@@ -658,6 +658,9 @@ pub type WeatherRow = (WeatherAct, &'static [u8], &'static [u8]);
 pub enum Target {
     /// Start, top left.
     Start,
+    /// The status bar right of Start: the shade (R448), the D-pad's way in
+    /// (R555: Enter opens it, as a tap on the bar does).
+    Bar,
     /// A quick button on the Today screen.
     Quick(u8),
     /// The left softkey (Calendar).
@@ -2558,6 +2561,7 @@ impl Shell {
     pub fn rect_of(&self, t: Target) -> Rect {
         match t {
             Target::Start => START,
+            Target::Bar => shade::BAR,
             Target::Quick(i) => quick_rect(i),
             Target::SoftLeft => SOFT_LEFT,
             Target::SoftRight => SOFT_RIGHT,
@@ -2604,7 +2608,7 @@ impl Shell {
         };
         // The organiser apps' controls and the reminder banner's buttons
         // before what they may lie over (the banner over Today's hero).
-        let today = [Target::Start]
+        let today = [Target::Start, Target::Bar]
             .into_iter()
             .chain(self.shows_ok().then_some(Target::Ok))
             .chain((0..back).map(|_| Target::Back))
@@ -2675,7 +2679,9 @@ impl Shell {
     }
 
     fn hit(&self, x: u16, y: u16) -> Option<Target> {
+        // The status bar's tap is the shade's own (`shade_input`), first.
         self.targets()
+            .filter(|&t| t != Target::Bar)
             .find(|&t| self.rect_of(t).contains_point(x, y))
     }
 
@@ -2924,6 +2930,10 @@ impl Shell {
         }
         match t {
             Target::Orb => return self.orb_open(None),
+            Target::Bar => {
+                self.set_shade(true);
+                return Action::Redraw;
+            }
             Target::Start => {
                 if !self.desk_start_pressed() {
                     self.set_menu(!self.menu_open);
@@ -4118,6 +4128,25 @@ impl Shell {
                     self.set_focus(None);
                     Action::Redraw
                 }
+                // Right to the status bar: the shade (R555).
+                Key::Right => {
+                    self.set_focus(Some(Target::Bar));
+                    Action::Redraw
+                }
+                _ => Action::Nothing,
+            }),
+            // The status bar from inside an app (R555): the centre opens
+            // the shade, Left back to Start, Down gives the arrows back.
+            Input::Key(k) if self.focus == Some(Target::Bar) => Some(match k {
+                Key::Enter => self.activate(Target::Bar),
+                Key::Left => {
+                    self.set_focus(Some(Target::Start));
+                    Action::Redraw
+                }
+                Key::Down => {
+                    self.set_focus(None);
+                    Action::Redraw
+                }
                 _ => Action::Nothing,
             }),
             // The orb from inside a ring page (the owner on the X51v,
@@ -4583,8 +4612,13 @@ impl Shell {
             // In the Weather app left and right turn the page, and up and
             // down scroll the Hourly list (WM's keys: the D-pad moves within
             // what is shown).
+            // (But Right from Start, and the status bar's own keys, reach
+            // the shade's bar: R555.)
             Input::Key(k @ (Key::Left | Key::Right))
-                if self.screen == Screen::Weather && !self.menu_open =>
+                if self.screen == Screen::Weather
+                    && !self.menu_open
+                    && !(self.focus == Some(Target::Start) && k == Key::Right)
+                    && self.focus != Some(Target::Bar) =>
             {
                 let t = if k == Key::Left {
                     self.tab.saturating_sub(1)
@@ -4657,6 +4691,8 @@ impl Shell {
         // from the line, up and down go on as from the panel.
         let from = match (from, k) {
             (Target::Agenda, Key::Right) => return Some(Target::TasksLine),
+            // The status bar is right of Start, whatever lies near (R555).
+            (Target::Start, Key::Right) => return Some(Target::Bar),
             (Target::TasksLine, Key::Left) => return Some(Target::Agenda),
             (Target::TasksLine, Key::Right) => return None,
             (Target::TasksLine, _) => Target::Agenda,
@@ -4684,6 +4720,9 @@ impl Shell {
         };
         self.targets()
             .filter(|&t| t != from && t != Target::TasksLine)
+            // The status bar only by Right from Start (above, R555): Up from
+            // below still lands on Start, as the owner learned it.
+            .filter(|&t| t != Target::Bar)
             .filter_map(|t| {
                 let r = self.rect_of(t);
                 let (x, y) = c(r);
@@ -5459,6 +5498,8 @@ impl Shell {
         }
         // A recording running (R554's previews only).
         self.rec_bar(f, lx - 10);
+        // The D-pad's focus on the bar (R555: Enter opens the shade).
+        self.decorate(f, Target::Bar);
 
         // On the planes too (R470): screen 0 draws the app's part inside
         // the window, Today kept round it.

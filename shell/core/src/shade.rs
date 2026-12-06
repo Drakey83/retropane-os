@@ -10,7 +10,8 @@
 //! waiting. A tap on LIGHT or DARK sets that look (Auto off: Weather
 //! settings brings it back) through the 250 ms cross-fade, the shade left
 //! open so the change is seen; the grip, the bar or a tap outside closes it
-//! (that tap does nothing else). The D-pad: Left and Right pick the look,
+//! (that tap does nothing else). The D-pad opens it from the status bar,
+//! a focus stop Right of Start, by Enter (R555). Open: Left and Right pick the look,
 //! Enter or Up close; Home and the program buttons close it and go on. While it is open the touch
 //! is the shade's alone, before the banner or an app.
 //!

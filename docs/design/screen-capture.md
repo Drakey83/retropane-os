@@ -176,8 +176,8 @@ shade and the recorder's own marks are simply left out of the recording:
 
 **D-pad and stylus (the HARD rule).** Every step works by both. The
 D-pad's way into the shade: the status bar becomes a focus stop after
-Start, Enter opens the shade (the shade has no D-pad way in today: a gap
-in R448 this fixes for the switch too). In the shade, Down from the switch
+Start, Enter opens the shade (built 2026-12-06, R555: before it the
+shade had no D-pad way in, a gap in R448). In the shade, Down from the switch
 reaches the key (drawn focused in `rec1`), Enter presses it. The banner's
 keys take Left/Right and Enter as the reminder banner's do. **No new
 button job:** the Record button stays Windows Mobile's voice recorder.
