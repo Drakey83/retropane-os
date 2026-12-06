@@ -874,7 +874,7 @@ mod tests {
             .find(|r| r.0 == crate::reg::GSCADR)
             .unwrap()
             .1;
-        let mut lift = |bus: &mut MockBus, a: u8| {
+        let lift = |bus: &mut MockBus, a: u8| {
             bus.preset(crate::reg::GSCADR, over(a).scadr(gscadr));
             bus.preset(crate::reg::GBBASE, over(a).bbase(0));
         };

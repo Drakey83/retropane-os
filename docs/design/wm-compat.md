@@ -183,22 +183,75 @@ byte), `a_merge_keeps_both_cards_windows_mobile_fields_...`, the three in
 - The first address's PO box and second line are joined into its street,
   as before; the second and third addresses are kept exactly.
 - A fourth address or a second IM address is still counted as skipped.
-- Phone kinds stay labels in `tag::MORE`. Windows Mobile's fixed kinds
-  (car, radio, assistant, company main, home 2, work 2) need a fixed
-  label list both ways: still to do in W1.
+- Phone kinds are labels in `tag::MORE`, and Windows Mobile's fixed
+  kinds each have one both ways (2026-12-05): Car (`TYPE=car`), Radio
+  (`x-radio`), Assistant (`x-assistant`), Main (company main), Pager,
+  Home fax, Work fax; "home 2" and "work 2" are the second number of
+  their kind, kept in the file's order. A card holds twelve numbers (8
+  before), Pocket Contacts' count. `x-radio` and `x-assistant` are
+  **likely** names, as the `X-MS-` ones. Test:
+  `every_windows_mobile_phone_kind_comes_in_is_stored_and_goes_out_equal`.
 - No screen shows or edits these fields yet (the page's rule: kept
   first). Which of them Contacts' card shows is a look question for the
   owner, with mock-ups.
 
+**Calendar, through files (iCalendar events), 2026-12-05:**
+
+| Windows Mobile's field | In | Out |
+|---|---|---|
+| Shown as (free, tentative, busy, out of office) | `X-MICROSOFT-CDO-BUSYSTATUS` (Outlook's word, which wins), else `TRANSP` | both lines |
+| Private / confidential | `CLASS` | the same |
+| Categories | `CATEGORIES` (kept as written) | the same |
+| Meeting state, organiser, attendees | `STATUS`, `ORGANIZER`, every `ATTENDEE` line (kept whole, parameters and all; two entries' room, about 500 bytes) | the same lines |
+| A repeat's days left out | every `EXDATE` line, kept whole | the same lines |
+| The reminder's sound | the alarm's `ATTACH` | `ACTION:AUDIO` with `ATTACH` |
+
+Calendar stores them in the appointment's `tag::WM` (its import names the
+field; its export hands it to the writer) and keeps them through an edit
+(`Store::change`). Tests: `every_windows_mobile_appointment_field_comes_in_and_goes_out_equal`
+(`rp_pim::ics`), and Calendar's export test carries a record's field out.
+**Not exact:** the days left out are kept and written back but the views
+don't leave them out yet (R525); a sound with no reminder set is not
+written; attendees past the two entries' room are dropped (none counted:
+the event reader has no skipped count yet); a moved instance (a second
+`VEVENT` with `RECURRENCE-ID`) is read as an event of its own.
+
+**Tasks, through files (iCalendar to-dos, `rp_pim::ics::todos_each` and
+`todo`), 2026-12-05:**
+
+| Windows Mobile's field | In | Out |
+|---|---|---|
+| Subject, notes, due | `SUMMARY`, `DESCRIPTION`, `DUE` | the same (the due day as a date) |
+| Priority | `PRIORITY` 1-4 high, 5 normal, 6-9 low | 1, 5, 9 |
+| Complete and its date | `STATUS:COMPLETED`, `COMPLETED` (UTC, moved to the device's time; none given: now) | the same, in UTC |
+| Start | `DTSTART` (kept as written) | the same |
+| Status when open, percent | `STATUS` (`IN-PROCESS`, `CANCELLED`), `PERCENT-COMPLETE` | the same |
+| Private, categories | `CLASS`, `CATEGORIES` | the same |
+| Repeat on fixed days | `RRULE` | the same |
+| Repeat from the day it was done (regenerating) | `RRULE` with `X-RP-REGENERATES:1` (ours: no standard or Outlook line says it; ActiveSync carries it itself) | the same |
+| Reminder | the alarm's `TRIGGER`, a date and time or so long before the due day | a date and time, in UTC |
+
+The store already had done-with-its-date and the regenerating repeat
+(`Rule::after`); the start, the open state, the percent, the categories
+and the sensitivity are in `tag::WM`. Test:
+`every_windows_mobile_task_field_comes_in_is_stored_and_goes_out_equal`
+(in, a store record as Tasks keeps one, an edit, out, in again equal).
+**Not built:** Tasks has no screen that reads or writes a file yet (a
+look question for the owner: R524), so today the trip is the library's.
+
 ## Steps (ROADMAP, the "WM compatibility" line)
 
-- [ ] W1. The store's missing fields, app by app (the table), each with a
+- [x] W1. The store's missing fields, app by app (the table), each with a
   round-trip test: the record in through vCard/iCal with every field, out
-  again equal. *(2026-12-05: **Contacts built** ("W1 as built" below);
-  Calendar and Tasks next, their ids already allotted in `rp_pim::wm::id`.)*
+  again equal. *(2026-12-05: **built for Contacts, Calendar and Tasks**
+  ("W1 as built" above, host tests; nothing on the X51v yet). Its
+  leftovers have their own rows: Tasks' file screen R524, the days left
+  out honoured in the views R525, the `X-MS-` and `x-` names checked
+  against a real Outlook file R492.)*
 - [ ] W2. `CATEGORIES` across Calendar, Contacts and Tasks.
 - [ ] W3. Read a WM5 `pim.vol` and `.pwi` notes copied off a WM device
   (import, on the PC side first): the owner's X50v, if it still runs WM, is a source.
-- [ ] W4. Each app's Rule 0 sheet gets its "WM data" line.
+- [x] W4. Each app's Rule 0 sheet gets its "WM data" line. *(2026-12-05:
+  Contacts, Calendar, Tasks; Notes' says what W3 leaves open.)*
 - [ ] W5. The ActiveSync wire (RNDIS, RAPI, EAS sync), after LegacySync's
   link.

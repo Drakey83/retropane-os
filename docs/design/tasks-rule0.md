@@ -93,6 +93,15 @@ tick it off with a satisfying tap.
 | Its own program, loaded when opened and released when left | owner 2026-11-14 | built | apps/tasks/src/main.rs, shell/today/src/program.rs |
 | Records in internal storage (the card only as the test stage's stand-in) | owner 2026-11-14 | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format | |
 
+## WM data (wm-compat.md rule 3)
+
+Pocket Tasks' fields are all kept: done with its date and the repeat from
+the day it was done were the store's already; the start, the open state
+and percent, the categories and the sensitivity are in the task's
+`tag::WM` field, read and written as an iCalendar to-do by `rp_pim::ics`
+(wm-compat.md "W1 as built", 2026-12-05). Open: Tasks has no screen that
+reads or writes a file yet (R524, a look question).
+
 ## What would overturn it
 
 - Swipes misfiring with the stylus on the real panel: then the swipe

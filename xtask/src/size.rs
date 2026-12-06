@@ -787,8 +787,21 @@ pub const BUDGETS: &[Budget] = &[
         // call, the owner's delegation 2026-11-30): the carousel's glass
         // orb in the bar's middle (the owner's ask, 2026-12-05), its 34 px
         // picture 4,624 B (made offline, `tools/shell-assets/orb_art.py`)
-        // and its tap, drag up and D-pad; 1,222,080 B measured.
-        max_load: 1195 * 1024,
+        // and its tap, drag up and D-pad; 1,222,080 B measured. 1221 KiB
+        // on 2026-12-05 (test image; Claude's call, the owner's delegation
+        // 2026-11-30): the four commits after the orb (the app background's
+        // ten styles 00b88249, Calendar's Unfold, the Depth opening, the
+        // list's lit glass) were measured in a worktree with no `local/`
+        // art, where the built-in wallpaper is a 523 B stand-in for the
+        // real one's 97,794 B, so the image read ~97 KB small and its
+        // growth past the budget went unseen (1,150,684 B there is
+        // 1,247,955 B with the art); with the art linked in, and the
+        // background painted ahead of its window (R522, +2.3 KB) and
+        // programs loaded in place (R523, -0.4 KB): 1,249,908 B measured,
+        // and 1,251,308 B its replay-and-profile variant (emu-today's last
+        // step, which the same stand-in had kept under): 1223 KiB.
+        // R528: a checkout without the art says so beside this row.
+        max_load: 1223 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -836,8 +849,13 @@ pub const BUDGETS: &[Budget] = &[
         // the picture store's 8 more slots for Settings' ten App background
         // style tiles (160 B; their pixels, 152 KB at 16 bits, are in the
         // RAM pool) and the wallpaper's leading hue (1 B); 269,388 B
+        // measured. 266 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the app background's painter kept
+        // between passes (R522: two rows of nodes and the grain's rows,
+        // ~1.7 KB, so the background is painted ahead of its window in
+        // slices and not inside the frame that opens it); 271,068 B
         // measured.
-        max_zero: 264 * 1024,
+        max_zero: 266 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D

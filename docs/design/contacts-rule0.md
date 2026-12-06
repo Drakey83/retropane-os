@@ -166,7 +166,9 @@ manager, categories, sensitivity, ringtone, account and customer ids, a
 second and third address) are kept in the record's `tag::WM` field and go
 in and out with a vCard (wm-compat.md "W1 as built", 2026-12-05; the test
 `every_windows_mobile_contact_field_comes_in_is_stored_and_goes_out_equal`).
-Still open: Windows Mobile's fixed phone kinds as a label list.
+Windows Mobile's fixed phone kinds (car, radio, assistant, company main,
+pager, the faxes, a second home and work number) each have a label both
+ways, and a card holds its twelve numbers (2026-12-05).
 
 ## What would overturn it
 

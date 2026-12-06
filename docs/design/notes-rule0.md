@@ -151,6 +151,13 @@ measured.
   `apps/notes/words/`. Capitals: the app tells the keyboard where its caret
   is (`Program::caps`): a new paragraph, an item, and after `. `, `! `, `? `.
 
+## WM data (wm-compat.md rule 3)
+
+Kept today: a note's text, pages, ink, paper, colour and pin. Not yet:
+Pocket Notes' own `.pwi` file (typed text and ink with pen widths and
+colours, a recording inside), which is wm-compat.md's step W3 (read on
+the PC side first, from a file copied off a Windows Mobile device).
+
 ## What would overturn it
 
 - Ink feeling laggy on the device past one frame: then strokes are drawn

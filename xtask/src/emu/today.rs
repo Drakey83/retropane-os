@@ -1634,6 +1634,13 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     // The kept forecast's start path ran on the card (R155): this card
     // holds none (a kept one would change the hero the references draw).
     if !log.contains("forecast: the card's not used (none kept)") {
+        // R528: a worktree has no `local/` of its own, so the build makes
+        // no icon pack and the run gets no card.
+        if sd.is_none() {
+            return Err(
+                "today: the run had no SD card: this checkout built no icon pack (no art under local/icons). In a git worktree, link the main checkout's local/concept, local/icons, local/maps and local/wallpapers folders in (directory junctions), then run again".into(),
+            );
+        }
         return Err(format!("today: no kept-forecast line at start:{log}"));
     }
     let stack =

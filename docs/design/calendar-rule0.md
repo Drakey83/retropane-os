@@ -205,6 +205,15 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   card or the PC, a piece at a time; a calendar link's VTIMEZONEs now
   reach the device too.
 
+## WM data (wm-compat.md rule 3)
+
+Pocket Calendar's fields our screens don't show (shown as free,
+tentative, busy or out of office; private; categories; a meeting's state,
+organiser and attendees; a repeat's days left out; the reminder's sound)
+are kept in the appointment's `tag::WM` field and go in and out with an
+iCalendar file (wm-compat.md "W1 as built", 2026-12-05). Open: the views
+still show a repeat on a day the file left out (R525).
+
 ## What would overturn it
 
 - The owner finding the week strip or the zoom slower to use than plain

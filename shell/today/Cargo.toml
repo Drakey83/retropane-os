@@ -14,7 +14,7 @@ rp-hal-mem = { path = "../../hal/mem" }
 rp-hal-user = { path = "../../hal/user" }
 rp-draw = { path = "../../drivers/draw" }
 rp-shell = { path = "../core" }
-rp-ring = { path = "../ring" }
+rp-ring = { path = "../../drivers/ring" }
 rp-weather = { path = "../weather" }
 # Also on the host: the emulator check builds its reference screen with
 # the same set-up code (`show`).

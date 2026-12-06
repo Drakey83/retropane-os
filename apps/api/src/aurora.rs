@@ -685,19 +685,69 @@ pub fn rows(b: Backdrop, mut emit: impl FnMut(usize, &[u16; W])) {
 
 /// [`rows`], one copy in an image however many places paint.
 fn rows_to(b: Backdrop, emit: &mut dyn FnMut(usize, &[u16; W])) {
-    // Two rows of nodes at a time: nothing kept but them.
-    let mut above = [[0i32; 3]; GW];
-    let mut below = [[0i32; 3]; GW];
-    let mut grain = Grain::new(b);
-    for (gx, n) in above.iter_mut().enumerate() {
-        *n = node(gx, 0, b);
-    }
-    for gy in 0..GH - 1 {
-        for (gx, n) in below.iter_mut().enumerate() {
-            *n = node(gx, gy + 1, b);
+    let mut p = Painter::new(b);
+    p.bands(BANDS, emit);
+}
+
+/// The bands of [`CELL`] rows a backdrop is painted in.
+pub const BANDS: usize = GH - 1;
+
+/// A backdrop being painted a few bands at a time, top to bottom: what
+/// [`rows`] does in one go, in slices a caller fits between its frames
+/// (R522: painted whole inside the frame that opens a window it was 37 ms
+/// of that frame; the shell's image paints it ahead while the stylus is
+/// still down). Two rows of nodes and the grain's few rows are all it
+/// keeps (under 2 KB), and its rows are [`rows`]' rows, bit for bit.
+pub struct Painter {
+    b: Backdrop,
+    gy: usize,
+    above: [[i32; 3]; GW],
+    grain: Grain,
+}
+
+impl Painter {
+    /// `b`, nothing painted yet.
+    #[must_use]
+    pub fn new(b: Backdrop) -> Self {
+        let mut above = [[0i32; 3]; GW];
+        for (gx, n) in above.iter_mut().enumerate() {
+            *n = node(gx, 0, b);
         }
-        band(&above, &below, gy, &mut grain, emit);
-        above = below;
+        Self {
+            b,
+            gy: 0,
+            above,
+            grain: Grain::new(b),
+        }
+    }
+
+    /// What it paints.
+    #[must_use]
+    pub const fn backdrop(&self) -> Backdrop {
+        self.b
+    }
+
+    /// Whether every row has been given.
+    #[must_use]
+    pub const fn done(&self) -> bool {
+        self.gy >= BANDS
+    }
+
+    /// The next `n` bands (fewer at the end), each row given to `emit`
+    /// with its number.
+    pub fn bands(&mut self, n: usize, emit: &mut dyn FnMut(usize, &[u16; W])) {
+        let mut below = [[0i32; 3]; GW];
+        for _ in 0..n {
+            if self.done() {
+                return;
+            }
+            for (gx, node_below) in below.iter_mut().enumerate() {
+                *node_below = node(gx, self.gy + 1, self.b);
+            }
+            band(&self.above, &below, self.gy, &mut self.grain, emit);
+            self.above = below;
+            self.gy += 1;
+        }
     }
 }
 
@@ -775,6 +825,45 @@ mod tests {
     use super::*;
     use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn painted_in_slices_it_is_the_same_picture_row_for_row() {
+        // R522: the image paints a backdrop a few bands at a time before
+        // the window opens. Every style (the grained ones keep rows from
+        // band to band), both looks, slices of 1, 7 and 10 bands.
+        for style in Style::ALL {
+            for light in [false, true] {
+                let b = Backdrop {
+                    tint: crate::kit::tint::NOTES,
+                    light,
+                    style,
+                    contrast: 70,
+                };
+                let mut whole = vec![0u16; W * H];
+                paint(&mut whole, b);
+                for step in [1, 7, 10] {
+                    let mut got = vec![0u16; W * H];
+                    let mut rows = 0;
+                    let mut p = Painter::new(b);
+                    assert_eq!(p.backdrop(), b);
+                    while !p.done() {
+                        p.bands(step, &mut |y, row| {
+                            assert_eq!(y, rows, "rows in order");
+                            got[y * W..(y + 1) * W].copy_from_slice(row);
+                            rows += 1;
+                        });
+                    }
+                    assert_eq!(rows, H);
+                    assert!(
+                        got == whole,
+                        "{style:?}, light {light}, {step} bands a slice"
+                    );
+                    // Done: nothing more is given.
+                    p.bands(step, &mut |_, _| panic!("a row after the last"));
+                }
+            }
+        }
+    }
 
     const TINTS: [Argb; 6] = [
         crate::kit::tint::CALENDAR,

@@ -1,4 +1,4 @@
-# The 2700G clock self-test (draft for the owner's vote, 2026-10-22)
+# The 2700G clock self-test (voted by the owner 2026-10-22: 1A, 2A, 3A, 4A)
 
 **Status: the four questions voted by the owner (2026-10-22): 1A, 2A,
 3A, 4A** (all as recommended; recorded in

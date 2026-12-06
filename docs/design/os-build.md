@@ -303,8 +303,8 @@ far together").
   `rp-xash/` on the card; `emu-xash` under the OS. Then the X51v (R270:
   the frame time against the bare image; the owner's 45 fps floor holds).
   Found building O4b, for O4c: the runner's file is read straight into
-  kernel frames (the shell's 192 KiB program buffer holds the probe, not
-  the runner); the card log stays off the SD controller while the runner
+  kernel frames (the shell's own game buffer, 64 KiB since R523, holds the
+  probe, not the runner); the card log stays off the SD controller while the runner
   drives it (the shell's check-ins write it today); the shell's resume
   sets the 2700G up again and re-sends its pictures when the game drew.
 

@@ -23,7 +23,7 @@ rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render" }
-rp-ring = { path = "../../shell/ring" }
+rp-ring = { path = "../../drivers/ring" }
 rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
@@ -36,7 +36,7 @@ rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render", features = ["model"] }
 rp-vram-map = { path = "../../drivers/vram-map" }
-rp-ring = { path = "../../shell/ring" }
+rp-ring = { path = "../../drivers/ring" }
 # Run WG's layouts through the scan-out model (src/wg_tests.rs).
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }

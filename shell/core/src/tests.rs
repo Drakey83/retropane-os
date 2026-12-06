@@ -6987,3 +6987,68 @@ fn the_orb_is_on_modern_today_and_the_ring_pages_only() {
     assert!(!s.orb_shown(), "an app's bar keeps its own middle");
     assert!(!s.targets().any(|t| t == Target::Orb));
 }
+
+#[test]
+fn the_backdrop_a_press_would_open_is_named_ahead_and_is_the_one_the_window_reads() {
+    // R522: the host paints it while the stylus is still down.
+    use rp_app::kit::tint;
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.use_backdrops(true);
+    assert_eq!(s.backdrop_ahead(), None, "nothing pressed or focused");
+    struct Cal;
+    impl rp_app::Program for Cal {
+        fn title(&self) -> &'static str {
+            "Calendar"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("Back", "")
+        }
+        fn accent(&self) -> Option<rp_app::Argb> {
+            Some(tint::CALENDAR)
+        }
+        fn draw(&mut self, _: &mut rp_app::Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Redraw
+        }
+    }
+    for (t, want) in [
+        (Target::Agenda, tint::CALENDAR),
+        (Target::SoftLeft, tint::CALENDAR),
+        (Target::TasksLine, tint::TASKS),
+        (Target::Quick(0), tint::NOTES),
+        (Target::Hero, tint::WEATHER),
+        (Target::Day(2), tint::WEATHER),
+    ] {
+        s.pressed = Some(t);
+        assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(want), "{t:?}");
+        // By the D-pad's focus too.
+        s.pressed = None;
+        s.focus = Some(t);
+        assert_eq!(s.backdrop_ahead().map(|b| b.tint), Some(want), "{t:?}");
+        s.focus = None;
+    }
+    // Something that opens no window: no guess.
+    s.pressed = Some(Target::Start);
+    assert_eq!(s.backdrop_ahead(), None);
+    // The guess for Calendar is the picture its window then reads; with
+    // the window up there is no guess (the window reads the picture).
+    s.pressed = Some(Target::Agenda);
+    let ahead = s.backdrop_ahead();
+    s.pressed = None;
+    s.open_program(Box::leak(Box::new(Cal)));
+    s.settle();
+    assert_eq!(s.backdrop_key(), ahead);
+    assert!(ahead.is_some());
+    s.pressed = Some(Target::Start);
+    assert_eq!(s.backdrop_ahead(), None);
+    // One colour for every window (Settings): the same guess whatever
+    // is pressed.
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.system.backdrop.per_app = false;
+    s.pressed = Some(Target::Agenda);
+    let a = s.backdrop_ahead();
+    s.pressed = Some(Target::Hero);
+    assert_eq!(s.backdrop_ahead(), a);
+}
