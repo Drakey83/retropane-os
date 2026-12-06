@@ -309,7 +309,7 @@ static CUT_ROWS: [Argb; 64] = {
     let mut r = [0; 64];
     let mut i = 0;
     while i < 64 {
-        r[i] = 0x6000_0000 | (i as u32) * 0x0004_0302;
+        r[i] = 0x6000_0000 | ((i as u32) * 0x0004_0302);
         i += 1;
     }
     r

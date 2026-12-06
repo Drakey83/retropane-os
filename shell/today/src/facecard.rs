@@ -171,7 +171,7 @@ pub fn write_piece<D: BlockDevice>(
         if !take((piece * PIECE + i * 4 * STEP) as u32, &mut words[..n]) {
             return Err("the face could not be read");
         }
-        for (o, w) in out.chunks_exact_mut(4).zip(&words[..n]) {
+        for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(&words[..n]) {
             o.copy_from_slice(&w.to_le_bytes());
         }
     }
@@ -203,8 +203,8 @@ pub fn read_piece<D: BlockDevice>(
     let mut words = [0u32; STEP];
     for (i, from) in scratch[..len].chunks(4 * STEP).enumerate() {
         let n = from.len() / 4;
-        for (w, b) in words.iter_mut().zip(from.chunks_exact(4)) {
-            *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        for (w, b) in words.iter_mut().zip(from.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*b);
         }
         if !put((piece * PIECE + i * 4 * STEP) as u32, &words[..n]) {
             return Err("the face could not be written");

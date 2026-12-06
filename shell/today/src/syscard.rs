@@ -83,9 +83,13 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b
 }
 
+/// What a whole sector holds: its sequence number, the settings record,
+/// the desktop, and the apps' background with the light look's level.
+type Sector<'a> = (u32, &'a [u8], Desk, (AppBackground, u8));
+
 /// A sector's sequence number, record and desktop bytes, if it is whole.
 #[optimize(size)]
-fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk, (AppBackground, u8))> {
+fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
     let crc = u32::from_le_bytes(b[SECTOR - 4..].try_into().ok()?);
     if &b[..4] != MAGIC || rp_pim::store::crc32(&b[..SECTOR - 4]) != crc {
         return None;
