@@ -1907,3 +1907,24 @@ pub fn boot_loader_cf(root: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// `cargo xtask img-get <card.img> <path> <out>`: a file copied out of an
+/// emulator card image (a run's log in `rplog/`, a recording), as
+/// `cargo xtask get` copies one off the X51v's card.
+pub fn img_get(img: &Path, path: &str, out: &Path) -> Result<(), String> {
+    let data = std::fs::read(img).map_err(|e| format!("{}: {e}", img.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("{}: {}", img.display(), e.name()))?;
+    let mut bytes = Vec::new();
+    vol.read_range(path, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
+        bytes.extend_from_slice(b);
+    })
+    .map_err(|e| format!("{path}: {}", e.name()))?;
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    eprintln!(
+        "    {path}: {} bytes, saved as {}",
+        bytes.len(),
+        out.display()
+    );
+    Ok(())
+}

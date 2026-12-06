@@ -28,6 +28,7 @@ mod measure;
 mod menu_fit_mockups;
 mod menu_mockups;
 mod module;
+mod motion;
 mod motion_cost;
 mod mutants;
 mod osbuild;
@@ -224,7 +225,13 @@ commands:
             which run each holds in rplog/index.txt; every run the loader
             starts; the SD card's part and the CF card's joined): the
             newest, or the one numbered; it survives hangs, watchdog and
-            soft resets; saved under local/cardlog/
+            soft resets; saved under local/cardlog/; ends with its motion
+            verdict (R562)
+  img-get   `img-get <card.img> <path> <out>`: a file copied out of an
+            emulator card image (a run's rplog/ log, a recording)
+  motion    `motion <log>`: a saved run log's movements graded against
+            interaction.md's targets (60 fps under the finger, 30 the
+            floor); fails when any missed
   cpld      the CPLD's registers as the loader found them at start-up
             (read-only diagnostics)
   handoff   which DMA channels the loader's start found running, how long
@@ -830,6 +837,28 @@ fn main() -> ExitCode {
         "log" => {
             eprintln!("==> log");
             usb::last_log(&workspace_root())
+        }
+        "img-get" => {
+            let a: Vec<String> = args().skip(2).collect();
+            match a.as_slice() {
+                [img, path, out] => emu::img_get(Path::new(img), path, Path::new(out)),
+                _ => Err("usage: cargo xtask img-get <card.img> <path> <out>".into()),
+            }
+        }
+        "motion" => {
+            // R562: a saved run log graded against the motion targets.
+            eprintln!("==> motion {flag}");
+            std::fs::read_to_string(&flag)
+                .map_err(|e| format!("usage: cargo xtask motion <log>: {flag}: {e}"))
+                .and_then(|log| {
+                    let (text, fails) = motion::verdict(&log);
+                    eprint!("{text}");
+                    if fails == 0 {
+                        Ok(())
+                    } else {
+                        Err(format!("{fails} movements under their target"))
+                    }
+                })
         }
         "cardlog" => {
             let image = (!flag.is_empty()).then_some(flag.as_str());

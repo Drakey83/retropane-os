@@ -458,7 +458,7 @@ mod image {
         };
         let start = *start;
         let mut w = |at: u32, d: &[u8]| {
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             rp_today::rec::piece(&mut *c, start, &st, at, d)
         };
         let mut sink = rp_today::rec::ToCard {
@@ -486,7 +486,7 @@ mod image {
             let t0 = rt::ticks();
             let _ = r.ring.flush(
                 &mut |at, d| {
-                    rp_hal_x51v::cardsink::settle();
+                    rp_hal_x51v::cardsink::settle_sd();
                     rp_today::rec::piece(&mut *c, start, &st, at, d)
                 },
                 most,
@@ -522,7 +522,7 @@ mod image {
         let (year, t) = shell.rec_clock();
         let mut s = (now_ms / 1000 % 60) as u8;
         let mut name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         for _ in 0..60 {
             if !rp_today::rec::taken(&mut *c, start, rp_today::rec::path(&name)) {
                 break;
@@ -597,7 +597,7 @@ mod image {
         let t_end = rt::ticks();
         let ok = card.as_mut().is_some_and(|(c, start)| {
             let start = *start;
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d))
                 && rp_today::rec::commit(
                     &mut *c,
@@ -650,7 +650,7 @@ mod image {
             return;
         };
         let gone = card.as_mut().is_some_and(|(c, start)| {
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             rp_today::rec::remove(&mut *c, *start, rp_today::rec::path(&name))
         });
         let _ = writeln!(
@@ -828,6 +828,28 @@ mod image {
                 }
             );
             rec_stop(r, card, shell, now_ms, scratch);
+        }
+    }
+
+    /// A movement's frames driven by the pen.
+    const BURST_FINGER: u8 = 1;
+    /// A movement's frames an app's window opening or closing.
+    const BURST_OPENING: u8 = 2;
+    /// A movement's frames a fling, rebound or entrance.
+    const BURST_ANIM: u8 = 4;
+
+    /// A movement's kind as the log names it, and its frame period's
+    /// target (us): 60 fps under the finger, 30 the floor for the rest
+    /// (interaction.md, Motion). Unattended: the sky, a notice.
+    const fn burst_kind_name(bits: u8) -> (&'static str, u32) {
+        if bits & BURST_FINGER != 0 {
+            ("finger", 16_667)
+        } else if bits & BURST_OPENING != 0 {
+            ("opening", 33_333)
+        } else if bits & BURST_ANIM != 0 {
+            ("animation", 33_333)
+        } else {
+            ("unattended", 33_333)
         }
     }
 
@@ -2410,7 +2432,7 @@ mod image {
     /// logged while it reads.
     #[optimize(size)]
     fn read_span(card: &mut Card, start: u32, stem: [u8; 5], off: u64, out: &mut [u8]) -> bool {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         // FAT or exFAT alike (audit C98).
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
             return false;
@@ -2670,7 +2692,7 @@ mod image {
     /// `WPF01`, ...: the first gap ends it; at most ten).
     #[optimize(size)]
     fn count_walls(card: &mut Card, start: u32) -> u8 {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
             return 0;
         };
@@ -2803,7 +2825,7 @@ mod image {
     /// log's sector mid-read).
     #[optimize(size)]
     fn read_pack(card: &mut Card, start: u32, stem: [u8; 5], out: &mut [u8]) -> Option<usize> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         // FAT or exFAT alike (audit C98).
         let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
         rp_today::cardread::with(|scratch| {
@@ -2860,7 +2882,7 @@ mod image {
         off: u64,
         out: &mut [u8],
     ) -> Option<usize> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         // FAT or exFAT alike (audit C98).
         let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
         let name = [
@@ -2906,7 +2928,7 @@ mod image {
         key: rp_weather::mapcard::Key,
         out: &mut [u8],
     ) -> Result<(rp_weather::mapcard::Head, Option<rp_fat::Reserved>), &'static str> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::head(&mut *card, start, key, out)
     }
 
@@ -2918,7 +2940,7 @@ mod image {
         off: u64,
         out: &mut [u8],
     ) -> Option<usize> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::piece(&mut *card, start, key, off, out)
     }
 
@@ -2936,7 +2958,7 @@ mod image {
         let t0 = rt::ticks();
         let got = match card.as_mut() {
             Some((c, start)) => {
-                rp_hal_x51v::cardsink::settle();
+                rp_hal_x51v::cardsink::settle_sd();
                 rp_today::fcard::read(&mut *c, *start, buf)
             }
             None => Err("no SD card"),
@@ -3029,7 +3051,7 @@ mod image {
         let t0 = rt::ticks();
         let r = match card.as_mut() {
             Some((c, start)) => {
-                rp_hal_x51v::cardsink::settle();
+                rp_hal_x51v::cardsink::settle_sd();
                 rp_today::fcard::write(&mut *c, *start, &buf[..n], scratch).map_err(|e| e.name())
             }
             None => Err("no SD card"),
@@ -3049,7 +3071,7 @@ mod image {
         bytes: usize,
         scratch: &mut [u8],
     ) -> Result<rp_fat::Staged, rp_fat::Error> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::stage(&mut *card, start, key, bytes, scratch)
     }
 
@@ -3061,7 +3083,7 @@ mod image {
         at: u32,
         data: &[u8],
     ) -> Result<(), rp_fat::Error> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::stage_piece(&mut *card, start, st, at, data)
     }
 
@@ -3075,7 +3097,7 @@ mod image {
         keep: &dyn Fn(rp_weather::mapcard::Key) -> bool,
         scratch: &mut [u8],
     ) -> Result<Option<rp_weather::mapcard::Key>, rp_fat::Error> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::commit(&mut *card, start, key, st, keep, scratch)
     }
 
@@ -3087,7 +3109,7 @@ mod image {
         at: u32,
         out: &mut [u8],
     ) -> Option<usize> {
-        rp_hal_x51v::cardsink::settle();
+        rp_hal_x51v::cardsink::settle_sd();
         rp_today::kept::sectors(&mut *card, run, at, out)
     }
 
@@ -3710,7 +3732,7 @@ mod image {
         if let (Some(a), Some((c, start))) = (fresh, card.as_mut()) {
             // A PC load's time: kept with the count, for a later start
             // from the card.
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             let kept = AnyVolume::mount(&mut *c, *start)
                 .ok()
                 .is_some_and(|mut vol| {
@@ -3794,7 +3816,7 @@ mod image {
         rt::check_in();
         let org_t0 = rt::ticks();
         let org: Option<rp_today::organiser::Files> = match card.as_mut().map(|(c, start)| {
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             rp_today::organiser::find(&mut *c, *start, map_scratch).map(|(files, made)| {
                 let picked = shell
                     .pim()
@@ -3884,7 +3906,7 @@ mod image {
             ..rp_app::system::System::DEFAULT
         };
         if let Some((c, start)) = card.as_mut() {
-            rp_hal_x51v::cardsink::settle();
+            rp_hal_x51v::cardsink::settle_sd();
             match rp_today::syscard::open(
                 &mut *c,
                 *start,
@@ -4262,6 +4284,10 @@ mod image {
         // The movement in progress: when its first and last frames were
         // queued (ms), and its background pixels and rows written.
         let mut burst: Option<(u64, u64)> = None;
+        // What drove the movement's frames (interaction.md's motion
+        // targets differ by it: 60 fps under the finger, 30 the floor):
+        // `BURST_FINGER`, `BURST_OPENING`, `BURST_ANIM` bits.
+        let mut burst_kind = 0u8;
         // What is under the Weather app's page: the wallpaper (None) or the
         // radar map (Some(ink)).
         let mut backdrop_shown: Option<rp_weather::maplayers::Look> = None;
@@ -5077,7 +5103,7 @@ mod image {
                     if swap_place.is_none()
                         && let Some((c, start)) = card.as_mut()
                     {
-                        rp_hal_x51v::cardsink::settle();
+                        rp_hal_x51v::cardsink::settle_sd();
                         let t0 = rt::ticks();
                         match rp_today::swapfile::open(&mut *c, *start, game_file) {
                             Ok(p) => {
@@ -5099,6 +5125,9 @@ mod image {
                             }
                         }
                     }
+                    // A recording still running saved before the game
+                    // takes the machine (R561: every way out finishes it).
+                    rec_stop(&mut *recording, card, shell, now_ms, map_scratch);
                     let t0 = rt::ticks();
                     // Into the megabytes the kernel keeps for games when
                     // it has them (the runner's PE is past the shell's own
@@ -5339,6 +5368,10 @@ mod image {
                 a.idle();
             }
             if back {
+                // A recording still running saved first (R561: the owner's
+                // run os-0009 left by Start > Back to loader with one
+                // running, and it was lost): every way out finishes it.
+                rec_stop(&mut *recording, card, shell, now_ms, map_scratch);
                 // Sound down, the board's two bits as they were found.
                 if let Some((mut a, _)) = audio.take() {
                     let _ = a.down();
@@ -5439,7 +5472,7 @@ mod image {
                 if let (Some(files), Some((c, _))) = (org.as_ref(), card.as_mut())
                     && let Some(s) = shell.pim()
                 {
-                    rp_hal_x51v::cardsink::settle();
+                    rp_hal_x51v::cardsink::settle_sd();
                     let (n, _) = rp_today::organiser::save(&mut *c, files, s, 4096);
                     org_saved.0 += n as u32;
                 }
@@ -5482,7 +5515,7 @@ mod image {
                 && let Some(s) = shell.pim()
             {
                 if !s.loaded() {
-                    rp_hal_x51v::cardsink::settle();
+                    rp_hal_x51v::cardsink::settle_sd();
                     let t0 = rt::ticks();
                     org_load.0 += rp_today::organiser::load(&mut *c, files, s, org_buf);
                     org_load.1 += rt::ticks().wrapping_sub(t0) / 13 * 4;
@@ -5496,7 +5529,7 @@ mod image {
                         );
                     }
                 } else if s.dirty() && !s.stalled() {
-                    rp_hal_x51v::cardsink::settle();
+                    rp_hal_x51v::cardsink::settle_sd();
                     let t0 = rt::ticks();
                     let (n, failed) = rp_today::organiser::save(&mut *c, files, s, 1);
                     org_saved.0 += n as u32;
@@ -5576,7 +5609,7 @@ mod image {
                     let answer: Result<usize, &str> = match (card.as_mut(), what, number) {
                         (None, ..) => Err("no card"),
                         (Some((c, start)), b"CARDFILES", _) => {
-                            rp_hal_x51v::cardsink::settle();
+                            rp_hal_x51v::cardsink::settle_sd();
                             rp_today::cardfiles::list(&mut *c, *start, words, net_buf)
                         }
                         (Some((c, start)), b"CARDFILE", Some(k)) => {
@@ -5587,7 +5620,7 @@ mod image {
                                 .next()
                                 .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
                                 .unwrap_or(0);
-                            rp_hal_x51v::cardsink::settle();
+                            rp_hal_x51v::cardsink::settle_sd();
                             rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
                         }
                         (Some((c, start)), b"CARDPACK", _) => {
@@ -5614,7 +5647,7 @@ mod image {
                             // (cardfiles::put_from): no file need fit the pool.
                             let (scratch, piece) =
                                 net_buf.split_at_mut(rp_today::cardfiles::SCRATCH);
-                            rp_hal_x51v::cardsink::settle();
+                            rp_hal_x51v::cardsink::settle_sd();
                             rp_today::cardfiles::put_from(
                                 &mut *c,
                                 *start,
@@ -5719,7 +5752,7 @@ mod image {
                     let t0 = rt::ticks();
                     let made = match card.as_mut() {
                         Some((c, start)) => {
-                            rp_hal_x51v::cardsink::settle();
+                            rp_hal_x51v::cardsink::settle_sd();
                             rp_today::ownwall::make(
                                 &mut *c,
                                 *start,
@@ -5815,7 +5848,7 @@ mod image {
                 if sys.save {
                     sys.save = false;
                     if let (Some(k), Some((c, _))) = (sys.kept.as_mut(), card.as_mut()) {
-                        rp_hal_x51v::cardsink::settle();
+                        rp_hal_x51v::cardsink::settle_sd();
                         let s = shell.system();
                         if let Err(e) = rp_today::syscard::save(&mut *c, k, &s, &sys.desk) {
                             let _ = writeln!(RunLog, "system: not kept: {e}");
@@ -7319,7 +7352,7 @@ mod image {
                             *card = take_card();
                         }
                         if let Some((c, start)) = card.as_mut() {
-                            rp_hal_x51v::cardsink::settle();
+                            rp_hal_x51v::cardsink::settle_sd();
                             let fc = face_card.get_or_insert_with(|| {
                                 rp_today::cardread::with(|s| rp_today::facecard::open(c, *start, s))
                                     .map_err(|e| {
@@ -8005,6 +8038,7 @@ mod image {
                         Some((first, now_ms))
                     }
                     _ => {
+                        burst_kind = 0;
                         *burst_cpu = Latency::new();
                         *burst_engine = Latency::new();
                         *burst_period = Latency::new();
@@ -8013,6 +8047,13 @@ mod image {
                     }
                 };
                 burst_cpu.add(us);
+                burst_kind |= if filter.down() { BURST_FINGER } else { 0 }
+                    | if shell.opening_app() || shell.closing_app() {
+                        BURST_OPENING
+                    } else {
+                        0
+                    }
+                    | if shell.animating() { BURST_ANIM } else { 0 };
                 burst_bg_px += u64::from(s.background_px);
                 burst_rows += s.rows_written;
                 burst_reused += s.rows_reused;
@@ -8135,11 +8176,15 @@ mod image {
                 burst = None;
                 let (n, cpu_med, cpu_worst) = burst_cpu.summary();
                 let (_, per_med, _) = burst_period.summary();
-                // Only the movements worth reading: slower than 30 fps over
-                // five frames or more. A line each filled the 64 KiB run log
-                // (138 lines, 31 KB, the owner's run of 2026-10-31); the
-                // rest are counted, one line at the end.
-                let slow = n >= 5 && per_med > 33_333;
+                // Only the movements worth reading: under their target
+                // (interaction.md, Motion: 60 fps when the finger drives it,
+                // 30 the floor for the rest; the owner 2026-12-06: "60 fps,
+                // 30 at the slowest") over five frames or more. A line each
+                // filled the 64 KiB run log (138 lines, 31 KB, the owner's
+                // run of 2026-10-31); the rest are counted, one line at the
+                // end. `cargo xtask cardlog` grades every line (R562).
+                let (kind, target) = burst_kind_name(burst_kind);
+                let slow = n >= 5 && per_med > target;
                 if n > 1 && !slow {
                     movements_quiet += 1;
                 }
@@ -8149,7 +8194,7 @@ mod image {
                     let fps10 = if per_med > 0 { 10_000_000 / per_med } else { 0 };
                     let _ = writeln!(
                         RunLog,
-                        "movement at {first} ms: {n} frames in {} ms, period median {per_med} us (~{}.{} fps), worst {per_worst} us; CPU median {cpu_med} us, worst {cpu_worst} us; queue to flip median {eng_med} us, worst {eng_worst} us; background rebuilt {burst_bg_px} px, rows written {burst_rows}, reused {burst_reused}",
+                        "movement at {first} ms ({kind}): {n} frames in {} ms, period median {per_med} us (~{}.{} fps), worst {per_worst} us; CPU median {cpu_med} us, worst {cpu_worst} us; queue to flip median {eng_med} us, worst {eng_worst} us; background rebuilt {burst_bg_px} px, rows written {burst_rows}, reused {burst_reused}",
                         last - first,
                         fps10 / 10,
                         fps10 % 10

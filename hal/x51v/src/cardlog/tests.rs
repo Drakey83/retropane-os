@@ -719,3 +719,167 @@ fn the_index_says_which_run_each_slot_holds() {
     assert!(index_entry(&index, s).unwrap().name == b"gpubench");
     assert_eq!(find(&index, Some(b"nothing"), None), None);
 }
+
+/// A run whose stream past its run log (`text` bytes at most) is kept in
+/// a ring of `ring` bytes, as `cardsink` keeps it (R563).
+struct RingRun {
+    text: Vec<u8>,
+    text_max: usize,
+    ring: Vec<u8>,
+    more: usize,
+    dropped: usize,
+    /// Every byte offered, for the comparison.
+    all: Vec<u8>,
+    card: Vec<u8>,
+    taken: bool,
+    synced: usize,
+}
+
+impl RingRun {
+    fn new(text_max: usize, ring: usize) -> Self {
+        Self {
+            text: Vec::new(),
+            text_max,
+            ring: vec![0; ring],
+            more: 0,
+            dropped: 0,
+            all: Vec::new(),
+            card: vec![0; 4096 * SECTOR],
+            taken: false,
+            synced: 0,
+        }
+    }
+
+    fn put(&mut self, data: &[u8]) {
+        self.all.extend_from_slice(data);
+        let t = data.len().min(self.text_max - self.text.len());
+        self.text.extend_from_slice(&data[..t]);
+        let data = &data[t..];
+        let room = ring_room(self.text.len(), self.synced, self.more, self.ring.len());
+        let n = data.len().min(room);
+        for (off, from, k) in ring_pieces(self.more, n, self.ring.len()) {
+            self.ring[off..off + k].copy_from_slice(&data[from..from + k]);
+        }
+        self.more += n;
+        self.dropped += data.len() - n;
+    }
+
+    fn log(&mut self, state: &mut State, line: &[u8]) {
+        self.put(line);
+        if due(state, line, self.logged()) {
+            sync(state, self, &mut [0; SECTOR]);
+            self.synced = state.synced as usize;
+        }
+    }
+}
+
+impl Io for RingRun {
+    fn logged(&self) -> usize {
+        self.text.len() + self.more
+    }
+    fn copy(&self, at: usize, out: &mut [u8]) {
+        let mut i = 0;
+        if at < self.text.len() {
+            let n = (self.text.len() - at).min(out.len());
+            out[..n].copy_from_slice(&self.text[at..at + n]);
+            i = n;
+        }
+        if i < out.len() {
+            let from = at + i - self.text.len();
+            // Never a byte the ring has already written over.
+            assert!(
+                from + self.ring.len() >= self.more,
+                "copied from over-written ring"
+            );
+            for (off, to, k) in ring_pieces(from, out.len() - i, self.ring.len()) {
+                out[i + to..i + to + k].copy_from_slice(&self.ring[off..off + k]);
+            }
+        }
+    }
+    fn note(&mut self, text: &[u8]) {
+        self.put(text);
+    }
+    fn free(&mut self, _unit: usize) -> bool {
+        !self.taken
+    }
+    fn write(&mut self, _unit: usize, lba: u32, sector: &[u8; SECTOR]) -> bool {
+        let at = lba as usize * SECTOR;
+        self.card[at..at + SECTOR].copy_from_slice(sector);
+        true
+    }
+    fn ticks(&self) -> u32 {
+        0
+    }
+}
+
+fn ring_state() -> State {
+    let file = |sectors, lba| File { lba, sectors };
+    State::new(7, [file(3000, 10), file(0, 0)], SdCard::default(), 0)
+}
+
+#[test]
+fn a_run_logs_far_past_its_ram_and_the_card_has_every_line() {
+    // R563: the owner's run os-0009 stopped at the RAM's 256 KiB though
+    // its file held 4 MiB. Here 1 KiB of run log and a 2 KiB ring carry
+    // 60 KiB to the card, every byte, none dropped.
+    let mut run = RingRun::new(1024, 2048);
+    let mut state = ring_state();
+    for i in 0..2000 {
+        run.log(
+            &mut state,
+            format!("line {i}: something the run said\n").as_bytes(),
+        );
+    }
+    assert!(run.all.len() > 60 * 1024);
+    assert_eq!(run.dropped, 0);
+    let at = 10 * SECTOR;
+    assert_eq!(&run.card[at..at + run.all.len()], &run.all[..]);
+}
+
+#[test]
+fn a_pause_longer_than_the_ring_drops_and_counts_never_overwrites() {
+    let mut run = RingRun::new(1024, 2048);
+    let mut state = ring_state();
+    for i in 0..50 {
+        run.log(&mut state, format!("before {i}\n").as_bytes());
+    }
+    run.taken = true;
+    for i in 0..400 {
+        run.log(&mut state, format!("while paused {i}\n").as_bytes());
+    }
+    assert!(run.dropped > 0, "the ring must drop, not write over");
+    // What the card gets once free is exactly the stream as kept: the
+    // start of everything offered, up to where the ring filled.
+    run.taken = false;
+    state.off = 0;
+    sync(&mut state, &mut run, &mut [0; SECTOR]);
+    let kept = run.logged();
+    let at = 10 * SECTOR;
+    let card = &run.card[at..at + kept];
+    assert_eq!(&card[..kept - 200], &run.all[..kept - 200]);
+}
+
+#[test]
+fn the_sd_cards_wait_never_waits_for_the_cf_card() {
+    // R562: the owner's run os-0009 logged on the CF card (the SD card
+    // the shell's) and the shell waited for the CF card's last log sector
+    // before every read of the SD card, every pass: the pen read every
+    // 140 ms instead of every 7.
+    let mut run = Run::new();
+    let mut s = Run::state([true, true]);
+    run.taken[SD] = true;
+    run.log(&mut s, b"a line on the CF card\n");
+    assert!(s.noted & (PENDING << CF) != 0, "the CF card still programs");
+    run.prog.busy_left[CF] = u32::MAX;
+    run.prog.busy_ticks = 3;
+    let t0 = run.clock;
+    settle_unit(&mut s, &mut run, SD);
+    assert_eq!(run.clock, t0, "waited for the CF card");
+    assert!(
+        s.noted & (PENDING << CF) != 0,
+        "the CF card's sector still pending"
+    );
+    // The CF card's own wait does wait (and gives a stuck card up).
+    settle_unit(&mut s, &mut run, CF);
+    assert!(run.clock.wrapping_sub(t0) > 0);
+}

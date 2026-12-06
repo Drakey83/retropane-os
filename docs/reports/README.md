@@ -32,3 +32,14 @@ linked from CLAUDE.md so every session reads it.
    or GitHub's workflow run (Linux), with the run's link and conclusion.
    A run still in progress is reported as in progress, with its link,
    never as passed.
+
+## Device runs: the motion verdict
+
+Every report of a device run quotes the motion verdict that `cargo xtask
+cardlog` prints after the run's log (or `cargo xtask motion <log>` on a
+saved one): each kind of movement against its target in
+[interaction.md](../design/interaction.md) (Motion: 60 fps under the
+finger, 30 the floor for the rest). A run with any FAIL line is not
+called smooth, good or passed on motion, whatever the screen looked like,
+and the emulator's timing is never quoted in its place (R562, the owner
+2026-12-06: "if i was the one making this i would count that as a fail").

@@ -1,0 +1,168 @@
+//! The motion verdict (R562): every device run's movements graded against
+//! the decided targets (docs/design/interaction.md, Motion: 60 fps when
+//! the finger drives it, 30 the floor for everything else; the owner
+//! 2026-12-06: "animations are supposed to be 60 fps, 30 at the
+//! slowest"). `cargo xtask cardlog` prints it after every log it reads,
+//! so a run's frame rates are read against the targets every time, not
+//! only when someone thinks to look; `cargo xtask motion <log>` grades a
+//! saved log again.
+//!
+//! The image logs a movement only when it misses its target (the log's
+//! room), as `movement at <ms> ms (<kind>): <n> frames in <ms> ms, period
+//! median <us> us ...`; logs before the kind was written are graded at
+//! the 30 fps floor as `untagged`.
+
+use std::fmt::Write as _;
+
+/// One movement as the log gave it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Movement {
+    pub at_ms: u64,
+    pub kind: String,
+    pub frames: u32,
+    pub period_us: u32,
+}
+
+/// The target frame period (us) for a movement of `kind`.
+#[must_use]
+pub fn target_us(kind: &str) -> u32 {
+    if kind == "finger" { 16_667 } else { 33_333 }
+}
+
+/// The movements in a run's log.
+#[must_use]
+pub fn movements(log: &str) -> Vec<Movement> {
+    log.lines()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("movement at ")?;
+            let (at, rest) = rest.split_once(" ms")?;
+            let (kind, rest) = match rest.strip_prefix(" (") {
+                Some(r) => {
+                    let (k, r) = r.split_once(')')?;
+                    (k.to_owned(), r)
+                }
+                None => ("untagged".to_owned(), rest),
+            };
+            let frames = rest
+                .trim_start_matches(':')
+                .trim_start()
+                .split(' ')
+                .next()?;
+            let period = rest.split_once("period median ")?.1.split(' ').next()?;
+            Some(Movement {
+                at_ms: at.trim().parse().ok()?,
+                kind,
+                frames: frames.parse().ok()?,
+                period_us: period.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// The verdict as printed, and how many movements missed their target.
+#[must_use]
+pub fn verdict(log: &str) -> (String, usize) {
+    let all = movements(log);
+    let mut out =
+        String::from("motion verdict (interaction.md: 60 fps under the finger, 30 the floor):\n");
+    let mut kinds: Vec<&str> = all.iter().map(|m| m.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let mut fails = 0;
+    for k in kinds {
+        let target = target_us(k);
+        let mut p: Vec<u32> = all
+            .iter()
+            .filter(|m| m.kind == k)
+            .map(|m| m.period_us)
+            .collect();
+        p.sort_unstable();
+        let miss = p.iter().filter(|&&x| x > target).count();
+        fails += miss;
+        let fps = |us: u32| 1_000_000.0 / f64::from(us.max(1));
+        let _ = writeln!(
+            out,
+            "  {} {k}: {miss} of {} movements under {:.0} fps; median {:.1} fps, slowest {:.1} fps",
+            if miss > 0 { "FAIL" } else { "ok  " },
+            p.len(),
+            fps(target),
+            fps(p[p.len() / 2]),
+            fps(*p.last().unwrap_or(&1)),
+        );
+    }
+    if all.is_empty() {
+        out.push_str("  no movement under its target was logged\n");
+    }
+    let full = log.len() >= 262_000;
+    let quiet = log
+        .lines()
+        .any(|l| l.starts_with("movement: ") && l.contains("more at"));
+    if full || !quiet {
+        let _ = writeln!(
+            out,
+            "  NOTE: the run's closing count of movements at their target is missing{} (R563): the verdict covers only what was logged",
+            if full { " (the log is full)" } else { "" }
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  {}",
+        if fails == 0 {
+            "PASS: no logged movement under its target".to_owned()
+        } else {
+            format!("FAIL: {fails} movements under their target; the run does not pass on motion")
+        }
+    );
+    (out, fails)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &str = "movement at 479662 ms: 7 frames in 1169 ms, period median 199000 us (~5.0 fps), worst 213000 us; CPU median 26944 us";
+    const NEW: &str = "movement at 5000 ms (finger): 30 frames in 600 ms, period median 20000 us (~50.0 fps), worst 21000 us; CPU median 9000 us";
+    const OK: &str = "movement at 9000 ms (opening): 12 frames in 360 ms, period median 30000 us (~33.3 fps), worst 31000 us";
+
+    #[test]
+    fn both_line_forms_are_read() {
+        let m = movements(&format!("x\n{OLD}\n{NEW}\n"));
+        assert_eq!(
+            m,
+            [
+                Movement {
+                    at_ms: 479_662,
+                    kind: "untagged".into(),
+                    frames: 7,
+                    period_us: 199_000
+                },
+                Movement {
+                    at_ms: 5000,
+                    kind: "finger".into(),
+                    frames: 30,
+                    period_us: 20_000
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_finger_is_held_to_60_and_the_rest_to_30() {
+        // 50 fps under the finger fails; 33.3 fps for an opening passes.
+        let (text, fails) = verdict(&format!("{NEW}\n{OK}\nmovement: 9 more at 30 fps\n"));
+        assert_eq!(fails, 1, "{text}");
+        assert!(text.contains("FAIL finger: 1 of 1"), "{text}");
+        assert!(text.contains("ok   opening: 0 of 1"), "{text}");
+        assert!(!text.contains("NOTE"), "{text}");
+    }
+
+    #[test]
+    fn a_log_without_its_closing_count_says_so() {
+        let (text, fails) = verdict(OLD);
+        assert_eq!(fails, 1);
+        assert!(text.contains("NOTE: the run's closing count"), "{text}");
+        let (text, fails) = verdict("nothing moved\nmovement: 0 more at 30 fps");
+        assert_eq!(fails, 0);
+        assert!(text.contains("PASS"), "{text}");
+    }
+}

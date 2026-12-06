@@ -1014,8 +1014,30 @@ impl<D: BlockDevice> Volume<D> {
         };
         for (lo, hi) in [(from, end), (2, wrap_end)] {
             let mut run = 0;
-            for c in lo..hi {
+            let mut c = lo;
+            while c < hi {
                 let s = c / per;
+                // A whole FAT sector of zero bytes is `per` free clusters
+                // at once (R561: the recorder's 64 MiB search took 10.1 s
+                // on the owner's card, 2 million entries one by one); any
+                // other sector goes entry by entry, as before.
+                if max > 0
+                    && c % per == 0
+                    && c + per <= hi
+                    && (first..first + len).contains(&s)
+                    // (The cached sector may hold changes not yet written.)
+                    && self.fat_cached != Some(s)
+                {
+                    let i = ((s - first) * per) as usize * self.kind.width() as usize;
+                    if scratch[i..i + SECTOR].iter().all(|&b| b == 0) {
+                        run += per;
+                        c += per;
+                        if run >= need {
+                            return Ok(Some(c - run));
+                        }
+                        continue;
+                    }
+                }
                 let v = if max == 0 || self.fat_cached == Some(s) {
                     self.fat_get(c)?
                 } else {
@@ -1030,13 +1052,14 @@ impl<D: BlockDevice> Volume<D> {
                     let o = (i * self.kind.width()) as usize;
                     entry_get(self.kind, scratch, o, c)
                 };
+                c += 1;
                 if v != 0 {
                     run = 0;
                     continue;
                 }
                 run += 1;
                 if run == need {
-                    return Ok(Some(c + 1 - need));
+                    return Ok(Some(c - need));
                 }
             }
         }

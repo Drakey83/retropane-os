@@ -20,10 +20,19 @@ pub const CARDLOG_BASE: usize = 0xA851_1000;
 /// the state, which has the page's first 0x200 bytes).
 const SECTOR_AT: usize = CARDLOG_BASE + 0x200;
 /// The stream past the run log: what a long run logs after the 64 KiB run
-/// log is full still reaches the card (the file holds 256 KiB).
+/// log is full still reaches the card. A ring (R563): it holds only what
+/// the cards haven't taken yet (from the sector the next write starts
+/// at), so a run fills its whole file (4 MiB, a few hours) instead of
+/// stopping at the run log and this area together (256 KiB, 22 minutes
+/// of the owner's run os-0009, its end lost). What a long pause (the
+/// program holding both cards) would push past the ring is dropped and
+/// counted, never written over what the cards still need.
 pub const CARDLOG_MORE: usize = 0xA852_0000;
-/// Size of [`CARDLOG_MORE`]'s reservation.
-pub const MORE_SIZE: usize = 192 * 1024;
+/// Size of the ring: 128 KiB of [`CARDLOG_MORE`]'s 192 KiB reservation,
+/// a power of two ([`crate::cardlog::ring_pieces`]); it holds only what
+/// the cards haven't taken, seconds of logging at most between syncs.
+pub const MORE_SIZE: usize = 128 * 1024;
+const _: () = assert!(MORE_SIZE.is_power_of_two());
 
 /// The state in SDRAM.
 #[allow(clippy::mut_from_ref)]
@@ -102,19 +111,32 @@ fn len() -> usize {
     devices::log_len() + more_len()
 }
 
-/// What didn't fit in the run log: kept for the card past it, up to
-/// [`MORE_SIZE`]; the rest is counted as dropped.
+/// What didn't fit in the run log: kept in the ring past it for the
+/// card ([`crate::cardlog::ring_room`]); what the ring has no room for is
+/// counted as dropped.
 pub(crate) fn more(data: &[u8]) {
-    if current().is_none() {
+    let Some(s) = current() else {
         return;
-    }
+    };
     let at = more_len();
-    let n = data.len().min(MORE_SIZE - at);
-    // SAFETY: CARDLOG_MORE..+MORE_SIZE is SDRAM reserved for the card log
-    // (boot/link.x); `at + n <= MORE_SIZE`. The two words are the page's
-    // (see `state`).
+    let room =
+        crate::cardlog::ring_room(devices::log_text().len(), s.synced as usize, at, MORE_SIZE);
+    let n = data.len().min(room);
+    for (off, from, k) in crate::cardlog::ring_pieces(at, n, MORE_SIZE) {
+        // SAFETY: CARDLOG_MORE..+MORE_SIZE is SDRAM reserved for the card
+        // log (boot/link.x); `off + k <= MORE_SIZE` and `from + k <= n <=
+        // data.len()` (`ring_pieces`). Raw copies: no bounds checks and
+        // their panics in every image (ADR-0005 rule 8).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data.as_ptr().add(from),
+                (CARDLOG_MORE + off) as *mut u8,
+                k,
+            );
+        }
+    }
+    // SAFETY: the two words are the page's (see `state`).
     unsafe {
-        core::ptr::copy_nonoverlapping(data.as_ptr(), (CARDLOG_MORE + at) as *mut u8, n);
         extra(0).write_volatile((at + n) as u32);
         extra(1).write_volatile(dropped().saturating_add((data.len() - n) as u32));
     }
@@ -137,12 +159,19 @@ pub fn copy(at: usize, out: &mut [u8]) {
     }
     if i < out.len() {
         let from = at + i - text.len();
-        // SAFETY: stream bytes past the run log are in CARDLOG_MORE, below
-        // `more` (callers copy only below the stream's length).
-        let src = unsafe {
-            core::slice::from_raw_parts((CARDLOG_MORE + from) as *const u8, out.len() - i)
-        };
-        out[i..].copy_from_slice(src);
+        for (off, to, k) in crate::cardlog::ring_pieces(from, out.len() - i, MORE_SIZE) {
+            // SAFETY: stream bytes past the run log are in CARDLOG_MORE's
+            // ring, still held there (callers copy only from the sector the
+            // cards' next write starts at, below the stream's length);
+            // `off + k <= MORE_SIZE`, `i + to + k <= out.len()`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (CARDLOG_MORE + off) as *const u8,
+                    out.as_mut_ptr().add(i + to),
+                    k,
+                );
+            }
+        }
     }
 }
 
@@ -200,7 +229,7 @@ pub fn arm() {
 /// The SD controller's take hook: [`taken`], then [`settle`].
 fn sd_taken() {
     taken(crate::cardlog::SD);
-    settle();
+    settle_sd();
 }
 
 /// Waits for a sector the card log sent and the card is still
@@ -208,16 +237,37 @@ fn sd_taken() {
 /// itself (`rt::take_mmc`, `devices::take_cf`) and before it returns to
 /// the loader. The loader, whose own drivers wait after every write, has
 /// nothing to do.
+#[inline]
+pub fn settle() {
+    settle_units(1 << crate::cardlog::SD | 1 << crate::cardlog::CF);
+}
+
+/// [`settle`] for the units in the mask (bit per unit).
 // One copy for every caller (ADR-0005 rule 8: size).
 #[inline(never)]
-pub fn settle() {
+fn settle_units(units: u32) {
     if in_loader() {
         return;
     }
     let Some(s) = current() else { return };
     if s.busy == 0 {
-        crate::cardlog::settle(s, &mut Program::of(s));
+        crate::cardlog::settle_units(s, &mut Program::of(s), units);
     }
+}
+
+/// [`settle`] for the SD card alone: before a program reads or writes
+/// the SD card. A sector the log sent to the CF card is another bus's and
+/// is never waited for here (R562: that wait, on every pass of the
+/// shell's loop, read the pen every 140 ms instead of every 7).
+#[inline]
+pub fn settle_sd() {
+    settle_units(1 << crate::cardlog::SD);
+}
+
+/// [`settle`] for the CF card alone: before a program drives the socket.
+#[inline]
+pub fn settle_cf() {
+    settle_units(1 << crate::cardlog::CF);
 }
 
 /// Everything logged so far onto the cards, programmed, before the

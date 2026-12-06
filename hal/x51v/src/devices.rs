@@ -246,7 +246,7 @@ pub fn take_cf() -> Option<(Mmio, Mmio)> {
     // and the card is marked the program's (R22: the PC re-reads it after).
     if cf_if_untaken().is_some() {
         crate::cardsink::taken(crate::cardlog::CF);
-        crate::cardsink::settle();
+        crate::cardsink::settle_cf();
     }
     // SAFETY: single core, IRQs masked by `_start` and not re-enabled yet.
     let taken = unsafe { core::ptr::addr_of_mut!(CF_TAKEN).replace(true) };

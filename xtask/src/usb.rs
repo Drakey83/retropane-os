@@ -677,6 +677,8 @@ fn show_card_log(
     let dest = dir.join(name);
     std::fs::write(&dest, text.as_bytes()).map_err(|e| format!("{}: {e}", dest.display()))?;
     println!("{text}");
+    // R562: every run read is graded on motion, every time.
+    eprint!("{}", crate::motion::verdict(&text).0);
     eprintln!(
         "    {folder}/{name}: {} bytes of log ({}), saved as {}",
         text.len(),

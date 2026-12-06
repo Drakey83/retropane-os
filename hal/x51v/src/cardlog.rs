@@ -233,6 +233,30 @@ impl State {
     }
 }
 
+/// The room left in the ring that holds the stream past the run log
+/// (`ring` bytes; the run log's text is `text` bytes, the stream bytes on
+/// the cards `synced`, the ring's bytes so far `more`): the ring keeps
+/// everything from the sector the cards' next write starts at, since a
+/// sync rewrites that sector whole (R563).
+#[must_use]
+pub const fn ring_room(text: usize, synced: usize, more: usize, ring: usize) -> usize {
+    let keep_from = (synced / SECTOR * SECTOR).saturating_sub(text);
+    let held = more.saturating_sub(keep_from);
+    ring.saturating_sub(held)
+}
+
+/// Stream-past-the-run-log bytes `at..at + n` as two pieces of a ring
+/// of `ring` bytes (a power of two), the second empty unless it wraps: (offset in the
+/// ring, offset in the data, length).
+#[must_use]
+pub const fn ring_pieces(at: usize, n: usize, ring: usize) -> [(usize, usize, usize); 2] {
+    // A power of two: a mask, no division (none on the PXA270, and its
+    // helper in every image).
+    let off = at & (ring - 1);
+    let first = if n < ring - off { n } else { ring - off };
+    [(off, 0, first), (0, first, n - first)]
+}
+
 /// What a sync works with: the stream and the cards.
 pub trait Io {
     /// Stream bytes logged so far.
@@ -294,16 +318,33 @@ fn why(state: &State, unit: usize) -> &'static [u8] {
 /// that sector's start, so the next sync puts it on the other card. A
 /// unit's last write is always the sector holding the last byte synced.
 // One copy for every caller (ADR-0005 rule 8: size).
-#[inline(never)]
+#[inline]
 pub fn settle(state: &mut State, io: &mut dyn Io) {
+    settle_units(state, io, 1 << SD | 1 << CF);
+}
+
+/// [`settle`] for one unit only: before a program drives that card. The
+/// other card is another bus and is never waited for (R562: the owner's
+/// run os-0009 logged on the CF card while the shell waited, every pass,
+/// for the CF card's last log sector before reading the SD card: 140 ms
+/// a pass, the pen read every 140 ms instead of every 7).
+#[inline]
+pub fn settle_unit(state: &mut State, io: &mut dyn Io, unit: usize) {
+    settle_units(state, io, 1 << unit);
+}
+
+/// [`settle`] for the units in the mask `units` (bit per unit).
+// One copy for every caller (ADR-0005 rule 8: size).
+#[inline(never)]
+pub fn settle_units(state: &mut State, io: &mut dyn Io, units: u32) {
     let t0 = io.ticks();
     let mut tries = SETTLE_POLLS;
-    while !poll(state, io) {
+    while !poll_units(state, io, units) {
         tries -= 1;
         if tries == 0 || io.ticks().wrapping_sub(t0) > SETTLE_TICKS {
             // A card that never finishes: given up on, as a failure.
             for unit in [SD, CF] {
-                if state.noted & (PENDING << unit) != 0 {
+                if units & 1 << unit != 0 && state.noted & (PENDING << unit) != 0 {
                     finished(state, unit, false);
                 }
             }
@@ -329,9 +370,17 @@ pub const SETTLE_POLLS: u32 = 20_000_000;
 
 /// [`settle`] without waiting: whether no unit is still programming (a
 /// unit that finished is settled as there).
+#[inline]
 fn poll(state: &mut State, io: &mut dyn Io) -> bool {
+    poll_units(state, io, 1 << SD | 1 << CF)
+}
+
+/// [`poll`] for the units in the mask `units` (bit per unit).
+// One copy for `sync` and the waits (ADR-0005 rule 8: size).
+#[inline(never)]
+fn poll_units(state: &mut State, io: &mut dyn Io, units: u32) -> bool {
     for unit in [SD, CF] {
-        if state.noted & (PENDING << unit) != 0 {
+        if units & 1 << unit != 0 && state.noted & (PENDING << unit) != 0 {
             match io.poll(unit) {
                 None => return false,
                 Some(ok) => finished(state, unit, ok),
