@@ -413,7 +413,7 @@ static AERO: rp_draw::PanelArt = rp_draw::PanelArt {
 };
 
 fn lit(c: Argb, x: u32, y: u32) -> Argb {
-    let k = u32::from(rp_draw::frost::streak_at(x as usize, y as usize));
+    let k = u32::from(rp_draw::frost::Streaks::DARK.at(x as usize, y as usize));
     let ch = |s: u32| {
         let v = (c >> s) & 0xFF;
         v + ((255 - v) * k + 127) / 255

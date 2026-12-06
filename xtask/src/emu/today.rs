@@ -87,7 +87,8 @@ pub(crate) fn today_screens(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     rp_today::keep_graph(&mut shell, preview_pics(), &mut None);
     shell.set_dials(today_dials());
@@ -152,6 +153,7 @@ pub(crate) fn today_screens(
                 .unwrap_or(0);
             GLASS.lock().unwrap().push(ps[..n].to_vec());
         }
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -192,7 +194,7 @@ pub(crate) fn window_backdrop(
         let mut m = mem.borrow_mut();
         rp_app::aurora::rows(b, |y, row| {
             let mut lit = *row;
-            rp_draw::frost::light(y, &mut lit);
+            rp_draw::frost::light(y, &mut lit, rp_draw::frost::Streaks::of(b.light));
             for (at, row) in [(AT, row), (AT + rp_mbx_render::SCREEN_BYTES, &lit)] {
                 for (x, p) in row.iter().enumerate() {
                     let i = at + y * rp_mbx_render::STRIDE16 + x * 2;
@@ -273,7 +275,8 @@ pub(crate) fn today_page_on_planes(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     // The caller's set, else the image's (the previews' store holds one
     // set at a time: making the image's would give the caller's back).
     let icons = icons.unwrap_or_else(today_icons);
@@ -306,6 +309,7 @@ pub(crate) fn today_page_on_planes(
     let mut frame = Frame::new();
     shell.frame(&mut frame);
     window_backdrop(&mut gpu, &mem, &shell, &frame, &mut None);
+    rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
     gpu.draw(&frame);
     while !gpu.poll() {}
     let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -461,7 +465,8 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     shell.set_dials(today_dials());
     shell.set_time(rp_shell::Time {
@@ -481,6 +486,7 @@ pub(crate) fn today_light(wall: &[u8], style: rp_shell::LightStyle, hour: u8) ->
     let mut frame = Frame::new();
     let mut shot = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>| {
         shell.frame(&mut frame);
+        rp_today::frost_look(gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -534,7 +540,9 @@ pub(crate) fn panel_mock_layers(wall: &[u8], light: bool) -> (Vec<u8>, [Vec<u8>;
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
+    rp_today::frost_look(&mut gpu, &mut scratch, light);
     let mut frame = Frame::new();
     frame.damage(rp_draw::Rect::new(0, 0, 480, 640));
     gpu.draw(&frame);
@@ -611,7 +619,8 @@ pub(crate) fn today_sky(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     shell.set_time(rp_shell::Time {
         hour,
@@ -632,6 +641,7 @@ pub(crate) fn today_sky(
     for k in 0..n {
         shell.tick(10_000 + k * every_ms);
         shell.frame(&mut frame);
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -672,7 +682,8 @@ pub(crate) fn today_live(
         1,
     );
     gpu.set_pics(preview_pics());
-    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut rp_today::WallScratch::new());
+    let mut scratch = rp_today::WallScratch::new();
+    rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     rp_today::keep_graph(&mut shell, preview_pics(), &mut None);
     shell.set_dials(today_dials());
@@ -688,6 +699,7 @@ pub(crate) fn today_live(
     let mut show = |shell: &mut rp_shell::Shell| {
         backdrop(&mut gpu, shell, wall, map, &mut shown);
         shell.frame(&mut frame);
+        rp_today::frost_look(&mut gpu, &mut scratch, shell.light());
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -1065,7 +1077,11 @@ pub(crate) fn backdrop(
             wall,
             coloured.as_deref(),
             want.and(shell.radar_window()),
-            &mut rp_today::WallScratch::new(),
+            &mut {
+                let mut s = rp_today::WallScratch::new();
+                s.set_light(shell.light());
+                s
+            },
             rp_today::WALL_BASE,
         );
         if let (Some(look), Some(view)) = (want, coloured.as_deref()) {

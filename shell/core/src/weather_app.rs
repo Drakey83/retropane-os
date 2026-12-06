@@ -649,6 +649,7 @@ impl Shell {
     pub fn page_band(&mut self, tab: u8, f: &mut Frame, top: u16, rows: u16) {
         f.clear();
         f.damage(Rect::new(0, top, W, rows));
+        f.set_streak_look(rp_draw::frost::Streaks::of(self.light()));
         let saved = (self.tab, self.band);
         self.tab = tab;
         self.band = Some((i32::from(top), i32::from(top) + i32::from(rows)));

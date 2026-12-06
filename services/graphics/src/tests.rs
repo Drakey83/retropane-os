@@ -3408,7 +3408,7 @@ mod moving {
             let mut m = r.mem.borrow_mut();
             for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
                 let mut l = *row;
-                rp_draw::frost::light(y, &mut l);
+                rp_draw::frost::light(y, &mut l, rp_draw::frost::Streaks::DARK);
                 for (k, row) in [row, &l].into_iter().enumerate() {
                     for (x, p) in row.iter().enumerate() {
                         let i = at + k * 480 * 640 * 2 + 2 * (y * 480 + x);

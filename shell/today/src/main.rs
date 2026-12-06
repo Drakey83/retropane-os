@@ -456,7 +456,11 @@ mod image {
             let off = (y * rp_app::aurora::W * 2) as u32;
             ok &= gfx.write_picture(pc, h, off, &row_px).is_ok();
             if lit {
-                rp_draw::frost::light_packed(y, &mut row_px);
+                rp_draw::frost::light_packed(
+                    y,
+                    &mut row_px,
+                    rp_draw::frost::Streaks::of(backdrop.light),
+                );
                 ok &= gfx.write_picture(pc, h, second + off, &row_px).is_ok();
             }
         });
@@ -5891,6 +5895,13 @@ mod image {
                         if shell.light() { "light" } else { "dark" }
                     );
                 }
+            }
+            // The wallpaper's frost lit at the look's strength (R542): at
+            // start and at every change of look, the engine idle.
+            if !wall.lit_for(shell.light()) {
+                while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                rp_today::frost_look(gfx.two_d(), wall, shell.light());
+                shell.wallpaper_changed();
             }
             if shell.light() != last_light {
                 last_light = shell.light();

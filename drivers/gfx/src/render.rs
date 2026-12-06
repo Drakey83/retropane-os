@@ -136,6 +136,8 @@ pub struct CpuRenderer<'a> {
     /// While an Aero panel is drawn on a floor: the backdrop under its
     /// fills lit by the streaks.
     streak_floor: bool,
+    /// The look's streaks, the frame's (R542).
+    streak_look: rp_draw::frost::Streaks,
 }
 
 impl<'a> CpuRenderer<'a> {
@@ -162,6 +164,7 @@ impl<'a> CpuRenderer<'a> {
             floor_is_pic: false,
             streaks: None,
             streak_floor: false,
+            streak_look: rp_draw::frost::Streaks::DARK,
         }
     }
 
@@ -243,7 +246,7 @@ impl<'a> CpuRenderer<'a> {
                                 | ((g << 2) | (g >> 4)) << 8
                                 | ((b << 3) | (b >> 2));
                             let under = if self.streak_floor {
-                                rp_draw::frost::lit(under, x as usize, y as usize)
+                                rp_draw::frost::lit(under, x as usize, y as usize, self.streak_look)
                             } else {
                                 under
                             };
@@ -270,7 +273,12 @@ impl<'a> CpuRenderer<'a> {
                         let k = k0 + i;
                         let x = to.x + k as u32;
                         *c = if x >= fr.x && x < fr.right() {
-                            let under = rp_draw::frost::lit(g.step(), x as usize, y as usize);
+                            let under = rp_draw::frost::lit(
+                                g.step(),
+                                x as usize,
+                                y as usize,
+                                self.streak_look,
+                            );
                             layer::over(cols[k], under)
                         } else {
                             cols[k]
@@ -402,7 +410,9 @@ impl<'a> CpuRenderer<'a> {
                     // (`streak_argb`, exact), its clear pixels left clear.
                     rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
                     self.layer
-                        .streak(rect(r).intersect(&clip), dy, |_, _, p| p >> 24 != 0);
+                        .streak(rect(r).intersect(&clip), dy, self.streak_look, |_, _, p| {
+                            p >> 24 != 0
+                        });
                 } else if let Some((win, ..)) = self.floor {
                     // On a floor: the backdrop under the glass lit as the
                     // fills compose over it ([`Self::set_columns`]), and
@@ -417,7 +427,8 @@ impl<'a> CpuRenderer<'a> {
                                 u32::from(img.w),
                                 u32::from(img.h),
                             );
-                            self.layer.light(at.intersect(&within), |px, py| {
+                            let look = self.streak_look;
+                            self.layer.light(at.intersect(&within), look, |px, py| {
                                 let i = (py - u32::from(y)) as usize * usize::from(img.w)
                                     + (px - u32::from(x)) as usize;
                                 img.px.get(i).is_some_and(|&c| c >> 24 != 0)
@@ -585,6 +596,7 @@ impl Renderer for CpuRenderer<'_> {
         let mut n = 0;
         self.set_floor(frame.floor());
         self.floor_is_pic = frame.floor_picture() && self.floor_px.is_some();
+        self.streak_look = frame.streak_look();
         for d in frame.dirty() {
             let clip = rect(*d).intersect(&self.layer.bounds());
             if clip.is_empty() {

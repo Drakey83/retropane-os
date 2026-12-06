@@ -4749,6 +4749,7 @@ impl Shell {
         self.floor_was = floor;
         f.set_floor(floor);
         f.set_floor_picture(self.backdrops && floor.is_some());
+        f.set_streak_look(rp_draw::frost::Streaks::of(self.light()));
         let keys = self.softkeys();
         self.left_app = false;
         self.scene(f);

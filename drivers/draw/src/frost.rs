@@ -74,6 +74,70 @@ pub const STREAKS: [u8; 833] = [
     69, 71, 72, 73, 75, 76, 77, 78, 79, 79, 80, 81, 81,
 ];
 
+/// The streaks as the light look draws them: a quarter of [`STREAKS`]
+/// (R542, the owner's pick 2026-12-05, "C: quarter", from four strengths
+/// on Settings and Calendar). Rendered through the image's own paths
+/// (2026-12-06), a light screen with none, a quarter and the full streaks
+/// is 39.2 / 39.5 / 40.3% of white's light (Settings) and 37.0 / 37.3 /
+/// 38.0% (Calendar's agenda): inside R234's band for low vision (34-49%)
+/// at every strength, the streaks a small part of the light. Computed
+/// when the image is built: no multiply a pixel, the same code path as
+/// the dark look's.
+pub const STREAKS_LIGHT: [u8; 833] = quarter(STREAKS);
+
+/// `t` at a quarter of its strength, rounded.
+const fn quarter(t: [u8; 833]) -> [u8; 833] {
+    let mut o = [0; 833];
+    let mut i = 0;
+    while i < o.len() {
+        o[i] = ((t[i] as u16 + 2) / 4) as u8;
+        i += 1;
+    }
+    o
+}
+
+/// Which strength the streaks are lit at: the dark look's ([`STREAKS`])
+/// or the light look's ([`STREAKS_LIGHT`]). The frame carries it
+/// (`Frame::streak_look`), so every renderer lights the same glass alike.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Streaks(&'static [u8; 833]);
+
+impl Streaks {
+    /// The dark look's streaks.
+    pub const DARK: Self = Self(&STREAKS);
+    /// The light look's streaks.
+    pub const LIGHT: Self = Self(&STREAKS_LIGHT);
+
+    /// The streaks of the light look when `light`, else the dark look's.
+    #[must_use]
+    pub const fn of(light: bool) -> Self {
+        if light { Self::LIGHT } else { Self::DARK }
+    }
+
+    /// The share of white at screen pixel (`x`, `y`), 0-255.
+    #[inline]
+    #[must_use]
+    pub fn at(self, x: usize, y: usize) -> u8 {
+        self.share(x + y * 11 / 20)
+    }
+
+    /// The share at `at` (`x + y * 11 / 20`).
+    #[inline]
+    fn share(self, at: usize) -> u8 {
+        self.0[at.min(STREAKS.len() - 1)]
+    }
+}
+
+impl core::fmt::Debug for Streaks {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if *self == Self::LIGHT {
+            "Streaks::LIGHT"
+        } else {
+            "Streaks::DARK"
+        })
+    }
+}
+
 /// The 4 x 4 ordered dither's thresholds (Bayer's), 0-15.
 const BAYER: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
@@ -140,8 +204,8 @@ fn blur_line(c: &mut [u32; WORDS], n: usize, step: usize, lines: usize, next: us
 
 /// Row `y` of the frost at the screen's size, RGB565: the small copy read
 /// by bilinear steps (cell centres at `CELL / 2`), lit by Vista's streaks
-/// ([`STREAKS`]) when `streaks`, then dithered.
-pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
+/// (`streaks`, the look's) when some, then dithered.
+pub fn row(small: &[u32; WORDS], y: usize, streaks: Option<Streaks>, out: &mut [u16; W]) {
     // Positions in 1/256 of a cell, the cell's centre at its middle pixel.
     let pos = |p: usize, n: usize| -> (usize, usize, u32) {
         let v = (p * 256 + 128) / CELL;
@@ -164,11 +228,7 @@ pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
         let t = b[x & 3] * 2 + 1; // in 1/32 of a step
         let q = |v: u32, max: u32| ((v / 255 * max + (t << 11)) >> 16).min(max);
         // The streak's light: toward white by its share, at 8 + 16 bits.
-        let k = if streaks {
-            u32::from(STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)])
-        } else {
-            0
-        };
+        let k = streaks.map_or(0, |s| u32::from(s.at(x, y)));
         let lit = |v: u32| v + ((255 << 16) - v) / 255 * k;
         let r = q(lit(mix(16)), 31);
         let g = q(lit(mix(8)), 63);
@@ -183,18 +243,11 @@ pub fn row(small: &[u32; WORDS], y: usize, streaks: bool, out: &mut [u16; W]) {
 /// owner's run of 2026-12-05: "the streaked glass look ... doesnt persist
 /// across all applications").
 #[must_use]
-pub fn streaked(p: u16, x: usize, y: usize) -> u16 {
-    let k = u32::from(STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)]);
+pub fn streaked(p: u16, x: usize, y: usize, s: Streaks) -> u16 {
+    let k = u32::from(s.at(x, y));
     let lit = |v: u32, max: u32| v + ((max - v) * k + 127) / 255;
     let p = u32::from(p);
     (lit(p >> 11, 31) << 11 | lit((p >> 5) & 63, 63) << 5 | lit(p & 31, 31)) as u16
-}
-
-/// The streaks' share of white at screen pixel (`x`, `y`), 0-255 (what
-/// [`streaked`] and [`row`] light by).
-#[must_use]
-pub fn streak_at(x: usize, y: usize) -> u8 {
-    STREAKS[(x + y * 11 / 20).min(STREAKS.len() - 1)]
 }
 
 /// A straight-alpha ARGB pixel `p` of a layer drawn over a picture (the
@@ -207,8 +260,8 @@ pub fn streak_at(x: usize, y: usize) -> u8 {
 /// `s`. An opaque pixel hides the picture, so it stays as it is; clear
 /// becomes white at alpha `k`. (A pixel that *is* the picture: [`lit`].)
 #[must_use]
-pub fn streak_argb(p: u32, x: usize, y: usize) -> u32 {
-    let k = u32::from(streak_at(x, y));
+pub fn streak_argb(p: u32, x: usize, y: usize, s: Streaks) -> u32 {
+    let k = u32::from(s.at(x, y));
     if k == 0 {
         return p;
     }
@@ -232,8 +285,8 @@ pub fn streak_argb(p: u32, x: usize, y: usize) -> u32 {
 /// `y`), its alpha kept: [`streaked`] at 8 bits a channel, for a picture
 /// under the glass held at 32 bits (the CPU's floor, R509).
 #[must_use]
-pub fn lit(p: u32, x: usize, y: usize) -> u32 {
-    let k = u32::from(streak_at(x, y));
+pub fn lit(p: u32, x: usize, y: usize, s: Streaks) -> u32 {
+    let k = u32::from(s.at(x, y));
     let ch = |s: u32| {
         let v = (p >> s) & 0xFF;
         (v + ((255 - v) * k + 127) / 255) << s
@@ -248,10 +301,10 @@ pub fn lit(p: u32, x: usize, y: usize) -> u32 {
 /// backdrop: the owner, 2026-12-05, "the glass planes should be universal
 /// ... universal means universal"): the same light, at the same place on
 /// the screen, under every glass panel.
-pub fn light(y: usize, px: &mut [u16]) {
+pub fn light(y: usize, px: &mut [u16], s: Streaks) {
     let (base, b) = (y * 11 / 20, BAYER[y & 3]);
     for (x, o) in px.iter_mut().enumerate().take(W) {
-        *o = lit_at(base + x, b[x & 3], *o);
+        *o = lit_at(s.share(base + x), b[x & 3], *o);
     }
 }
 
@@ -259,25 +312,25 @@ pub fn light(y: usize, px: &mut [u16]) {
 /// place: the image paints an app's backdrop a pair of rows at a time into
 /// the 2700G's memory and lights the same words for its second copy
 /// (nothing more on its stack).
-pub fn light_packed(y: usize, words: &mut [u32]) {
+pub fn light_packed(y: usize, words: &mut [u32], s: Streaks) {
     let (base, b) = (y * 11 / 20, BAYER[y & 3]);
     for (i, w) in words.iter_mut().enumerate().take(W / 2) {
         let x = 2 * i;
-        let lo = lit_at(base + x, b[x & 3], *w as u16);
-        let hi = lit_at(base + x + 1, b[(x + 1) & 3], (*w >> 16) as u16);
+        let lo = lit_at(s.share(base + x), b[x & 3], *w as u16);
+        let hi = lit_at(s.share(base + x + 1), b[(x + 1) & 3], (*w >> 16) as u16);
         *w = u32::from(lo) | u32::from(hi) << 16;
     }
 }
 
-/// A pixel under the streak at `at` (`x + y * 11 / 20`), `t` its dither
+/// A pixel under a streak of share `k` (0-255), `t` its dither
 /// threshold (0 ..= 15): each channel toward its full value by the
 /// streak's share. In the channel's own bits (three multiplies a pixel, no
 /// divide: the X51v paints 307,200 of these as an app opens; the first
 /// version widened to 24 bits and divided, 175 ms in the emulator's
 /// count).
 #[inline]
-fn lit_at(at: usize, t: u32, p: u16) -> u16 {
-    let k = u32::from(STREAKS[at.min(STREAKS.len() - 1)]);
+fn lit_at(k: u8, t: u32, p: u16) -> u16 {
+    let k = u32::from(k);
     if k == 0 {
         return p;
     }
@@ -308,7 +361,7 @@ mod tests {
         // opaque, pictures from black to white: within a step of 8 bits'
         // rounding twice.
         for (x, y) in [(0usize, 0usize), (37, 5), (120, 40), (300, 300), (479, 639)] {
-            let k = u32::from(streak_at(x, y));
+            let k = u32::from(Streaks::DARK.at(x, y));
             for a in [0u32, 1, 40, 128, 200, 254, 255] {
                 for c in [0x00_0000u32, 0x20_4060, 0x80_8080, 0xFF_FFFF] {
                     let p = a << 24 | c;
@@ -317,7 +370,7 @@ mod tests {
                         let st =
                             lit(s >> 16 & 0xFF) << 16 | lit(s >> 8 & 0xFF) << 8 | lit(s & 0xFF);
                         let want = over(p, st);
-                        let got = over(streak_argb(p, x, y), s);
+                        let got = over(streak_argb(p, x, y, Streaks::DARK), s);
                         for sh in [0, 8, 16] {
                             let d = ((want >> sh) & 0xFF).abs_diff((got >> sh) & 0xFF);
                             assert!(
@@ -335,20 +388,20 @@ mod tests {
     fn no_streak_changes_nothing_and_clear_becomes_the_streak_s_white() {
         let (x, y) = (0..480)
             .map(|x| (x, 0))
-            .find(|&(x, y)| streak_at(x, y) > 0)
+            .find(|&(x, y)| Streaks::DARK.at(x, y) > 0)
             .expect("a streak on the top row");
-        let k = u32::from(streak_at(x, y));
-        assert_eq!(streak_argb(0, x, y), k << 24 | 0xFF_FFFF);
+        let k = u32::from(Streaks::DARK.at(x, y));
+        assert_eq!(streak_argb(0, x, y, Streaks::DARK), k << 24 | 0xFF_FFFF);
         assert_eq!(
-            streak_argb(0xFF12_3456, x, y) >> 24,
+            streak_argb(0xFF12_3456, x, y, Streaks::DARK) >> 24,
             0xFF,
             "opaque stays opaque"
         );
         if let Some((x0, y0)) = (0..480)
             .map(|x| (x, 0))
-            .find(|&(x, y)| streak_at(x, y) == 0)
+            .find(|&(x, y)| Streaks::DARK.at(x, y) == 0)
         {
-            assert_eq!(streak_argb(0x8012_3456, x0, y0), 0x8012_3456);
+            assert_eq!(streak_argb(0x8012_3456, x0, y0, Streaks::DARK), 0x8012_3456);
         }
     }
 
@@ -356,13 +409,13 @@ mod tests {
     fn a_streaked_pixel_only_ever_lightens_and_keeps_white() {
         for (x, y) in [(0, 0), (100, 300), (479, 639)] {
             for p in [0u16, 0x1234, 0x8410, 0xFFFF] {
-                let s = streaked(p, x, y);
+                let s = streaked(p, x, y, Streaks::DARK);
                 assert!(s >> 11 >= p >> 11 && (s >> 5) & 63 >= (p >> 5) & 63 && s & 31 >= p & 31);
             }
         }
-        assert_eq!(streaked(0xFFFF, 200, 200), 0xFFFF);
+        assert_eq!(streaked(0xFFFF, 200, 200, Streaks::DARK), 0xFFFF);
         // Somewhere on the screen a streak lights black.
-        assert!((0..480).any(|x| streaked(0, x, 0) != 0));
+        assert!((0..480).any(|x| streaked(0, x, 0, Streaks::DARK) != 0));
     }
 
     #[test]
@@ -376,8 +429,8 @@ mod tests {
             for (w, p) in words.iter_mut().zip(row.chunks_exact(2)) {
                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
             }
-            light(y, &mut row);
-            light_packed(y, &mut words);
+            light(y, &mut row, Streaks::DARK);
+            light_packed(y, &mut words, Streaks::DARK);
             for (w, p) in words.iter().zip(row.chunks_exact(2)) {
                 assert_eq!(*w, u32::from(p[0]) | u32::from(p[1]) << 16, "row {y}");
             }
@@ -394,10 +447,10 @@ mod tests {
         let (mut plain, mut frost, mut lit) = ([0; W], [0; W], [0; W]);
         let mut changed = 0;
         for y in [0, 37, 300, 639] {
-            row(&small, y, false, &mut plain);
-            row(&small, y, true, &mut frost);
+            row(&small, y, None, &mut plain);
+            row(&small, y, Some(Streaks::DARK), &mut frost);
             lit = plain;
-            light(y, &mut lit);
+            light(y, &mut lit, Streaks::DARK);
             for x in 0..W {
                 let (a, b) = (rgb(frost[x]), rgb(lit[x]));
                 assert!(
@@ -434,7 +487,7 @@ mod tests {
         let mut sum = (0, 0, 0);
         let mut out = [0; W];
         for y in 0..4 {
-            row(&small, y, false, &mut out);
+            row(&small, y, None, &mut out);
             for &p in &out {
                 let (r, g, b) = rgb(p);
                 sum = (sum.0 + r, sum.1 + g, sum.2 + b);
@@ -454,7 +507,7 @@ mod tests {
         let mut small = [0; WORDS];
         make(&mut small, |x, _| if x < W / 2 { 0 } else { 0x00FF_FFFF });
         let mut out = [0; W];
-        row(&small, 320, false, &mut out);
+        row(&small, 320, None, &mut out);
         let g: std::vec::Vec<u32> = out.iter().map(|&p| rgb(p).1).collect();
         // Far from the edge: the halves' own colours.
         assert!(g[0] < 8 && g[W - 1] > 247);
@@ -482,8 +535,37 @@ mod tests {
             }
         });
         let mut out = [0; W];
-        row(&small, H - 1, false, &mut out);
+        row(&small, H - 1, None, &mut out);
         assert!(rgb(out[W - 1]).2 > 240);
+    }
+
+    #[test]
+    fn the_light_look_s_streaks_are_a_quarter_of_the_dark_look_s_in_the_same_place() {
+        // R542 (the owner's pick, "C: quarter"): every share a quarter,
+        // rounded; a streak's peak on the light glass (170 of 255) kept
+        // under R234's 55% for keys.
+        for (d, l) in STREAKS.iter().zip(STREAKS_LIGHT.iter()) {
+            assert_eq!(u16::from(*l), (u16::from(*d) + 2) / 4);
+        }
+        let peak = u32::from(*STREAKS_LIGHT.iter().max().unwrap());
+        assert!(
+            170 + (255 - 170) * peak / 255 < 255 * 55 / 100 + 50,
+            "{peak}"
+        );
+        assert!(peak > 0, "the light look keeps its streaks");
+        assert_eq!(Streaks::of(true), Streaks::LIGHT);
+        assert_eq!(Streaks::of(false), Streaks::DARK);
+        // The light look's frost: lit where the dark look's is, less.
+        let mut small = [0; WORDS];
+        make(&mut small, |_, _| 0x0080_8080);
+        let (mut d, mut l) = ([0; W], [0; W]);
+        row(&small, 100, Some(Streaks::DARK), &mut d);
+        row(&small, 100, Some(Streaks::LIGHT), &mut l);
+        let sum = |v: &[u16; W]| v.iter().map(|&p| rgb(p).1).sum::<u32>();
+        let mut plain = [0; W];
+        row(&small, 100, None, &mut plain);
+        assert!(sum(&plain) < sum(&l) && sum(&l) < sum(&d));
+        assert_eq!(format!("{:?}", Streaks::LIGHT), "Streaks::LIGHT");
     }
 
     #[test]
@@ -493,8 +575,8 @@ mod tests {
         let (mut a, mut b) = ([0; W], [0; W]);
         let mut lifted = 0;
         for y in [0, 100, 400] {
-            row(&small, y, false, &mut a);
-            row(&small, y, true, &mut b);
+            row(&small, y, None, &mut a);
+            row(&small, y, Some(Streaks::DARK), &mut b);
             for x in 0..W {
                 let (p, q) = (rgb(a[x]).1, rgb(b[x]).1);
                 assert!(q + 8 >= p, "darker at {x}, {y}");
@@ -506,8 +588,8 @@ mod tests {
         }
         assert!(lifted > 100, "no streaks: {lifted}");
         // Along the streak (x + 0.55 y the same) the light is the same.
-        row(&small, 0, true, &mut a);
-        row(&small, 200, true, &mut b);
+        row(&small, 0, Some(Streaks::DARK), &mut a);
+        row(&small, 200, Some(Streaks::DARK), &mut b);
         let g = |v: &[u16; W], x: usize| rgb(v[x]).1;
         for x in 120..300 {
             assert!(g(&a, x + 110).abs_diff(g(&b, x)) <= 12, "at {x}");

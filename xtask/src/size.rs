@@ -827,8 +827,12 @@ pub const BUDGETS: &[Budget] = &[
         // light look's level (R235, R542: the backlight dimmed while the
         // light look is up, the backlight driver in the image) and its
         // record beside the settings; 1,275,692 B measured before two dead
-        // stores were taken out.
-        max_load: 1247 * 1024,
+        // stores were taken out. 1248 KiB the same day (Claude's call, the
+        // owner's delegation 2026-11-30): the light look's glass streaks at
+        // a quarter (R542, the owner's pick), an 833-byte table made when
+        // the image is built rather than a shift a pixel (~2 ms an app's
+        // opening); 1,277,232 B measured.
+        max_load: 1248 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -973,8 +977,10 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-scene",
         // 210 KiB on 2026-12-05: `rp_draw::panel_cmds` draws a panel cut
-        // by the screen's top (R540); 214,496 B measured.
-        max_load: 210 * 1024,
+        // by the screen's top (R540); 214,496 B measured. 211 KiB the same
+        // day: the light look's streak table (R542, `rp_draw::frost::
+        // STREAKS_LIGHT`, 833 B) the frame names; 215,424 B measured.
+        max_load: 211 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

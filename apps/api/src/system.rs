@@ -456,7 +456,7 @@ impl System {
             Change::BackdropColor(v) => s.backdrop.color = v,
             Change::BackdropContrast(v) if v > 100 => return None,
             Change::BackdropContrast(v) => s.backdrop.contrast = v,
-            Change::LightLevel(v) if !(LIGHT_LEVEL_MIN <= v && v <= 100) => return None,
+            Change::LightLevel(v) if !(LIGHT_LEVEL_MIN..=100).contains(&v) => return None,
             Change::LightLevel(v) => s.light_level = v,
         }
         Some(s)

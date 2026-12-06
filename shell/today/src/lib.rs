@@ -920,6 +920,9 @@ pub struct WallScratch {
     /// The wallpaper's leading hue (`rp_app::system::leading_hue`), from
     /// the small copy before its blur.
     hue: u8,
+    /// The look's streaks lit into the frost (R542: the light look's at a
+    /// quarter of the dark look's).
+    look: rp_draw::frost::Streaks,
 }
 
 impl Default for WallScratch {
@@ -938,7 +941,23 @@ impl WallScratch {
             small: [0; rp_draw::frost::WORDS],
             acc: [[0; 3]; rp_draw::frost::FW],
             hue: rp_app::system::NO_HUE,
+            look: rp_draw::frost::Streaks::DARK,
         }
+    }
+
+    /// Whether the frost's streaks are the look's (`light`).
+    #[must_use]
+    pub fn lit_for(&self, light: bool) -> bool {
+        self.look == rp_draw::frost::Streaks::of(light)
+    }
+
+    /// The frost's streaks made the look's (`light`); whether they changed,
+    /// and so the frost is to be written again ([`write_frost`]).
+    pub fn set_light(&mut self, light: bool) -> bool {
+        let look = rp_draw::frost::Streaks::of(light);
+        let changed = look != self.look;
+        self.look = look;
+        changed
     }
 
     /// The leading hue of the wallpaper loaded last
@@ -970,6 +989,7 @@ pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
 ) {
     wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
     s.hue = rp_app::system::leading_hue(&s.small);
+    rp_draw::frost::blur(&mut s.small);
     write_frost(r, s);
 }
 
@@ -1041,20 +1061,38 @@ pub fn wallpaper_rows(
 }
 
 /// The frost (SPB-7b, `rp_draw::frost`) from the small copy the last
-/// [`wallpaper_rows`] summed: blurred, lit by Vista's streaks (SPB-7c),
-/// then written into the renderer row
+/// [`load_wallpaper`] summed and blurred, lit by Vista's streaks (SPB-7c)
+/// at the look's strength ([`WallScratch::set_light`]; written again when
+/// the look changes), then written into the renderer row
 /// by row after the wallpaper (a wallpaper row written forgets the last
 /// frost); Aero glass reads it from the last row on.
 pub fn write_frost<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     s: &mut WallScratch,
 ) {
-    rp_draw::frost::blur(&mut s.small);
     let mut row = [0u16; W];
     for y in 0..H {
-        rp_draw::frost::row(&s.small, y, true, &mut row);
+        rp_draw::frost::row(&s.small, y, Some(s.look), &mut row);
         r.frost_row(y as u16, &row);
     }
+}
+
+/// The frost lit at the look's strength (R542: `light` the light look's,
+/// a quarter of the dark look's), written again when it was the other
+/// look's and the whole screen drawn afresh; whether it was. The image
+/// asks every pass, the engine idle; the emulator check's reference as it
+/// draws each step.
+pub fn frost_look<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    s: &mut WallScratch,
+    light: bool,
+) -> bool {
+    if !s.set_light(light) {
+        return false;
+    }
+    write_frost(r, s);
+    r.wallpaper_changed();
+    true
 }
 
 /// The probe's test pixels: every red and blue level, and every green one.

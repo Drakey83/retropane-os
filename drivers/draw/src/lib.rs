@@ -670,6 +670,8 @@ pub struct Frame {
     floor: Option<(Rect, Argb, Argb)>,
     /// The floor is the renderer's backdrop picture ([`Self::set_floor_picture`]).
     floor_picture: bool,
+    /// The glass streaks' strength, the look's ([`Self::set_streak_look`]).
+    streak_look: frost::Streaks,
 }
 
 impl Default for Frame {
@@ -692,6 +694,7 @@ impl Frame {
             overflowed: false,
             floor: None,
             floor_picture: false,
+            streak_look: frost::Streaks::DARK,
         }
     }
 
@@ -710,6 +713,7 @@ impl Frame {
             overflowed: false,
             floor: None,
             floor_picture: false,
+            streak_look: frost::Streaks::DARK,
         })
     }
 
@@ -768,6 +772,19 @@ impl Frame {
         self.overflowed = false;
         self.floor = None;
         self.floor_picture = false;
+        self.streak_look = frost::Streaks::DARK;
+    }
+
+    /// The glass streaks drawn at the light look's strength or the dark
+    /// look's (R542): the shell says which with the floor.
+    pub fn set_streak_look(&mut self, s: frost::Streaks) {
+        self.streak_look = s;
+    }
+
+    /// The glass streaks' strength ([`Self::set_streak_look`]).
+    #[must_use]
+    pub const fn streak_look(&self) -> frost::Streaks {
+        self.streak_look
     }
 
     /// The floor is the window's backdrop picture (the one the renderer

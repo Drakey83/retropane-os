@@ -293,14 +293,20 @@ impl<'a> Layer<'a> {
     /// ([`rp_draw::frost::streak_argb`]), the streaks read at screen pixel
     /// (`x`, `y + dy`): an app window's glass on the CPU (R509).
     #[inline(never)]
-    pub fn streak(&mut self, r: Rect, dy: i32, under: impl Fn(u32, u32, Argb) -> bool) {
+    pub fn streak(
+        &mut self,
+        r: Rect,
+        dy: i32,
+        look: rp_draw::frost::Streaks,
+        under: impl Fn(u32, u32, Argb) -> bool,
+    ) {
         let r = r.intersect(&self.bounds());
         for y in r.y..r.bottom() {
             let sy = (y as i32 + dy).max(0) as usize;
             let row = self.span(r.x, y, r.w);
             for (x, p) in (r.x..).zip(row.iter_mut()) {
                 if under(x, y, *p) {
-                    *p = rp_draw::frost::streak_argb(*p, x as usize, sy);
+                    *p = rp_draw::frost::streak_argb(*p, x as usize, sy, look);
                 }
             }
         }
@@ -312,13 +318,18 @@ impl<'a> Layer<'a> {
     /// an app window's glass on the CPU, before the corner is drawn over
     /// them (R509).
     #[inline(never)]
-    pub fn light(&mut self, r: Rect, under: impl Fn(u32, u32) -> bool) {
+    pub fn light(
+        &mut self,
+        r: Rect,
+        look: rp_draw::frost::Streaks,
+        under: impl Fn(u32, u32) -> bool,
+    ) {
         let r = r.intersect(&self.bounds());
         for y in r.y..r.bottom() {
             let row = self.span(r.x, y, r.w);
             for (x, p) in (r.x..).zip(row.iter_mut()) {
                 if under(x, y) {
-                    *p = rp_draw::frost::lit(*p, x as usize, y as usize);
+                    *p = rp_draw::frost::lit(*p, x as usize, y as usize, look);
                 }
             }
         }
