@@ -26,7 +26,8 @@ gate line.
 | Read in full, claims checked against code or measurements | `os-build.md`, `compositor.md`, `spb-pages.md`, `list-3d-compose.md`, `app-opening.md`, `principles.md`, `backlog.md`, the gate section of `ROADMAP.md`; the opening's code (`shell/core/src/lib.rs` `OpenStep`, `prog_window`); the app backdrop's painter (`apps/api/src/aurora.rs`), run and measured; `docs/hw/2700g.md` on the scaler, the harness table and the ring runs |
 | Read in part (headers, decisions, the rule 0 sections, searched for named topics) | `design/README.md`, `ui.md`, `interaction.md`, `design-language.md`, `perf-ratchet.md`, `display-calibration.md`, `game-mode*.md`, the two full-potential ledgers, `imitation-audit.md`, `quality-audit.md`, ADRs 0010, 0021, 0023, 0026, 0030, 0034, the Phase 6 list |
 | Second pass, 2026-12-05 (section H): the rule 0 tables, status rows, open points and "what would overturn" read; three sheets in full | `calculator-rule0.md`, `tasks-rule0.md`, `notes-rule0.md` in full; `calendar-rule0.md`, `contacts-rule0.md`, `weather-rule0.md` by their build lists and targets; ADR-0032 (audio) by its votes, steps and as-built notes; the storage ADRs (0005, 0014, 0036, 0037) by their rules, status notes and open points; `ref-rp.md` by its budget, step table and kits 113-120; `apps-and-packs.md`, `display-calibration.md`, `radar-maps.md`, `weather-flows.md` by headings and every line marked estimate, unmeasured or from memory |
-| Still scanned only | the ADRs not named above; `ref-rp.md`'s rows between kits 40 and 112 (each has its vendor / ours / why column and a run number; none was re-derived) |
+| Third pass, 2026-12-05 (section I): each page's survey, measurements and "what would overturn" found by search, then the ones without them read | the 27 design pages and 30 ADRs in no row above |
+| Still scanned only | `ref-rp.md`'s rows between kits 40 and 112 (each has its vendor / ours / why column and a run number; none was re-derived) |
 
 A finding on a "scanned" area is a lead, marked so.
 
@@ -595,6 +596,83 @@ decision promised in a page and carried by no reminder**, so the rule
 | Half-Life (`ref-rp.md`) | sound in method | 120 kits, each change with its vendor / ours / why row and a run on the X51v; a refuted idea is taken out and said so (the corner-code sort). The 45 fps budget's lines are being worked in order. The open causes are named with proof (R336: the soldiers' planning asks dozens of traces in one frame). Nothing to add without a run |
 | The display's calibration | sound | measured with a colorimeter; what the panel cannot do is stated from the measurement |
 | `apps-and-packs.md`, `radar-maps.md`, `weather-flows.md` | plans | every unmeasured figure is labelled an estimate where it stands; the ports are the owner's |
+
+## I. The third pass, and the owner's asks checked one by one (2026-12-05)
+
+The owner, 2026-12-05: "you skip stuff and get destracted alot so i want
+to make sure youve done everything i asked". Checked against his words,
+not from memory. Two things had been skipped; both are said first.
+
+### What had been skipped
+
+1. **The light look of the motions.** His rule (2026-12-05): every screen
+   and motion drawn light and dark together; and he asked "you made light
+   mode version of these all too, right?". The as-built frames of the app
+   opening, the closing and Calendar's Unfold existed in the dark look
+   only. Drawn now by the same renderer (`RP_MOTION_LIGHT=1 cargo xtask
+   motion-cost`, new; frames in `target/motion-cost-light`):
+   `mockups/app-opening/depth-built-light.jpg`,
+   `depth-close-built-light.jpg`, `calendar-unfold-built-light.jpg`.
+   Priced in the light look: within 0.4 ms of the dark look's on every
+   scene. **For his eye (a look, his to rule):** in the light look the
+   home screen still dims toward black as it sinks, so the opening's
+   first frames show a dark surround on a light screen.
+2. **Design pages and ADRs never listed in "How deep each area was
+   read".** 27 design pages and 30 ADRs were in neither pass. Scanned and
+   read now (below).
+
+### His asks, each with where it stands
+
+| Ask (his words) | Stands |
+|---|---|
+| "I don't really dig the entry app animation ... research on how some different modern OS handle that and rule 0 that" | Researched (section A's table, sources fetched), drawn, his pick "4" (Depth), **built** for opening and closing, both looks drawn. Not run on the X51v (R503); behind `open_in_depth` until that run |
+| "do a deep dive into everything we have designed so far, rule 0 it" | Three passes: this report. Every design page and ADR is now read or scanned with its verdict; what was only scanned is named below |
+| "make sure it is as optimized and as well designed as it can be" | Findings 1-4 built. **Findings 5-8 are not built:** each waits on one X51v run or on RAM figures from the OS kit (R506 lists at 60 fps, R507 programs kept compressed, R508 sub-pixel text, R509 the sixth bit). Nothing in them can be settled on the PC that has not been |
+| the app background "looks very pixelated ... mockups of some different ideas" | Cause proven and fixed; ten styles, Soft ribbons the default, the color page, a Contrast slider: built, both looks. His eye on the X51v owed (R504, R505) |
+| Calendar's Month to Week: "not a huge fan", "location based", "did you rule 0 this" | Researched after his third correction, "Unfold" built, both looks drawn now. Not run on the X51v (R514) |
+| "the glass planes should be universal ... universal means universal" | In every app's glass, in a scrolling list (R518), and under see-through fills on glass (R520). Emulator-checked; his eye owed (R519) |
+| "fix R517 and R518", "fix R520", "Yes, fix R521" | Done: 75f55405, 8f39eb23, 1fbcb791, 7200fee1. `emu-apps` and `cargo test -p xtask` green |
+| "don't forget about your general goals too after you are done with this" | Not started. The roadmap's next steps are the OS kit's (the main session's); from this branch the unblocked ones are R515 (`emu-today`'s 875 pixels, the carousel's button the PC picture lacks) and R511's third part. Said plainly: this branch has not been merged or pushed, and no X51v run has seen any of it |
+
+### The pages not read before
+
+| Pages | Verdict | What was found |
+|---|---|---|
+| `pim-store.md`, `notifications.md`, `classic-desktop.md`, `wm-compat.md`, `sync-plan.md`, `p4-ta-speed.md`, `divide1-texel-margin.md`, `c71-screen-place.md`, `station-everywhere.md`, `weather-settings-build.md` | sound | each has its survey table (who does what, with what cost), ours, and what would overturn it. `pim-store.md` rejects SQLite on counted writes and code size and quotes the card's measured write times; `notifications.md` compares WM5, Android and a lean Linux daemon and wakes once, not each minute |
+| `half-life-readiness.md`, `porting-guide.md`, `porting-lessons.md`, `option-c-device-run.md`, `compositor-harness.md`, `workload-brief.md`, `ui-workbench.md`, `build-ui-foundation.md`, `app-scope.md`, `core-apps-list.md`, `directions.md` | plans, methods and lists | not designs of a part; their figures carry run numbers. Nothing to rule 0 |
+| `today-screen-plan.md`, `weather.md` | **stale** | first plans of 2026-10, no survey and no measurement, both overtaken (`spb-pages.md`, `weather-rule0.md`); neither says so at its head. A reader could take them for the design. Fold into R511 |
+| `clock-selftest.md` | a draft awaiting a vote | surveyed (12 vendor rows); no reminder carried the vote. Added to R511's row so it is not lost |
+| `icon-brief.md`, `icons.md`, `peripherals.md` | the owner's look, or backed by an ADR (0033) | nothing to add |
+| ADRs 0001-0020 (the kernel, memory, loader, USB link) | covered by `imitation-audit.md` (2026-10-13) and the two full-potential ledgers, recounted below | these predate rule 0's wording (2026-10-25); their imitation was audited once and worked through the gate |
+| ADRs 0022-0031, 0033, 0038-0040 | sound | each holds its vendor rows and X51v runs (0026: 49 vendor mentions, 22 measurements; 0031: 33 and 14); 0040 is the measured case for leaving the vendor engine |
+| ADR-0028 (LegacySync) | a plan, **nothing measured** | accepted 2026-10-15, its speed and battery claims are unmeasured because nothing is built; `sync-plan.md` (R417) carries it. A lead only |
+
+### The 2026-10-13 imitation audit, recounted (R511's second item)
+
+Its ranked list against what the ledgers and pages now record. "Ledger"
+is `cpu-full-potential.md` or `2700g-full-potential.md`, whose rows the
+gate counts.
+
+| Item | Then | Now |
+|---|---|---|
+| 69 the MBX core understood | not started | done: 2D and 3D proven on the X51v (ROADMAP line 161), our own renderer (ADR-0026) |
+| 80 the CPU's unused features | not started | measured row by row (CPU ledger C1-C12): ticked, used or declined by a named ruling |
+| 67 own the clocks and power states | proposed | clocks done (ADR-0031, ADR-0035, 624 MHz closed by the owner 2026-11-16); **open:** WM's seven speeds measured by us, the power manager's bit names, clocks against battery (CPU ledger V3, V11, T7: phase 9's lines) |
+| 70 DMA flush, double buffering, hardware scroll | not started | done (ADR-0023, ADR-0034) |
+| 68 memory and bus timings | investigated | closed by the owner's ruling: Dell's RAM timing kept for every X51v; the 2700G bus measured (2700G ledger V1) |
+| 73 interrupts and DMA in every OS driver | keypad, pen, power only | **open** (CPU ledger C10, phase 9): wake latency and idle work per driver not measured |
+| 74 USB double buffering and DMA | not started | done for the drive (2026-10-16); **MTP still moves by CPU packets** (audit C86) |
+| 76 touch quality, backlight low steps | not started | built 2026-10-15; pen latency under the OS is R378 |
+| 71 iWMMXt pixel paths | not started | measured (CPU ledger C6) |
+| 72 own the display set-up | WM's kept | the 500 ms settle gone (2026-10-15) |
+| 75 CF timings, multi-sector, interrupts | measured | DMA writes built and left off (+52% measured, the audit's line 223 says why) |
+| 77 the CPLD shadow | from WM's | still seeded from WM's values at hand-over; the flash-boot path (bare metal) will need our own. **Open, on no reminder until now** (added to R511) |
+| 78 ADR-0006's measured wins | unbuilt | ticked and used by the owner's rulings (CPU ledger C3, C4) |
+| 79 the documents that disagreed | open | done 2026-10-13 |
+
+Ten of fourteen closed with a measurement or a ruling; four still open
+(67's battery lines, 73, 74's MTP half, 77), all of them phase 9 or
+flash-boot work, none blocking the UI.
 
 ## What was audited and found sound
 
