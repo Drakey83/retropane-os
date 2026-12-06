@@ -60,6 +60,11 @@ pub(crate) fn today_output(release: &Path, name: &str) -> Result<Vec<u8>, String
 /// Texts drawn past what holds them, one a screen drawn
 /// ([`rp_app::kit::clipped_text`], R469): ui-preview reports them.
 pub(crate) static CLIPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// For each screen [`today_screens`] drew since this was last emptied: the
+/// lit backdrop's pieces of its moving list, were the 3D core to compose
+/// it (R518; none without a list it would).
+pub(crate) static GLASS: std::sync::Mutex<Vec<Vec<rp_graphics::compose::Piece>>> =
+    std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn today_screens(
     wall: &[u8],
@@ -135,6 +140,18 @@ pub(crate) fn today_screens(
             ));
         }
         window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
+        // The lit backdrop's pieces under the Aero panels of a list the
+        // image's 3D core composes (R518): where its screen may be a step
+        // from this 2D picture (`Piece::slack`).
+        {
+            use rp_graphics::compose::{LITS, Piece, eligible, lit_pieces};
+            let mut ps = [Piece::default(); LITS];
+            let n = eligible(&frame)
+                .ok()
+                .and_then(|(_, _, area)| lit_pieces(&frame, area, &mut ps).ok())
+                .unwrap_or(0);
+            GLASS.lock().unwrap().push(ps[..n].to_vec());
+        }
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);

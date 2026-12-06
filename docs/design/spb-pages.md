@@ -658,6 +658,11 @@ ms): R495 holds the two leads.
     looks, all ten backgrounds: `mockups/app-backdrop/app-background-built-dark.jpg`
     and `-light.jpg`, by the X51v renderer's model. Open: a list while it
     moves on the 3D core (R518).
+    **A moving list too (R518, 2026-12-05):** a list the 3D core composes
+    had no streaks in its glass (`emu-apps`: Calendar's calendars, 40,785
+    pixels); the lit copy is now a second backdrop texture drawn under
+    each Aero panel of the list (`docs/design/list-3d-compose.md`, "The
+    glass streaks"). Built and model-tested, not run on the X51v.
   - [x] SPB-7f. The seven new pages as one program, `apps/home`
     (rp-app-home, the card's `APHOM`), Claude's call (the owner's
     delegation 2026-11-30), so the owner can walk every page tonight

@@ -86,6 +86,11 @@ struct Kinds {
     still: u32,
     /// No rows here, some last frame: the backdrop texture alone.
     bare: u32,
+    /// Listed tiles under a lit piece (R518: the backdrop's copy lit by
+    /// the glass streaks, an opaque quad over the backdrop under an Aero
+    /// panel). The core textures only the nearer of two opaque layers, so
+    /// the low price adds nothing and the high one a textured layer.
+    lit: u32,
     /// Damage outside the list's window (px): the 2D frame's.
     outside_px: u32,
     /// Frames the built compose would leave to the 2D path
@@ -102,6 +107,7 @@ impl Kinds {
         self.content += o.content;
         self.still += o.still;
         self.bare += o.bare;
+        self.lit += o.lit;
         self.outside_px += o.outside_px;
         self.by_2d += o.by_2d;
         self.why = o.why.or(self.why);
@@ -128,7 +134,7 @@ impl Kinds {
             + self.outside_px * 30 / 16;
         (
             (base + self.content * (one + 52)) / 10,
-            (base + self.content * (one + 52 + 56)) / 10,
+            (base + self.content * (one + 52 + 56) + self.lit * 56) / 10,
         )
     }
 }
@@ -165,7 +171,13 @@ impl Sorter {
         let rows = cpu.layer();
         let last = &self.last;
         let mut k = Kinds::default();
-        if let Err(why) = rp_graphics::compose::eligible(frame) {
+        // The list's Aero panels: the lit backdrop's pieces under them
+        // (R518), or the 2D path where they can't be had.
+        let mut pieces = [rp_graphics::compose::Piece::default(); rp_graphics::compose::LITS];
+        let lit = rp_graphics::compose::eligible(frame)
+            .and_then(|(_, _, area)| rp_graphics::compose::lit_pieces(frame, area, &mut pieces));
+        let pieces = &pieces[..*lit.as_ref().unwrap_or(&0)];
+        if let Err(why) = lit {
             k.by_2d = 1;
             k.why = Some(why);
         }
@@ -195,15 +207,26 @@ impl Sorter {
                     was_bare &= last[(y * 480 + x) as usize] >> 24 == 0;
                 }
             }
+            // (A band object is a pair of columns wide, R518: one colour
+            // a row over the pair.)
+            let pair = R::new(t.x & !15, t.y, 16, t.h).intersect(&win);
+            let under_lit = pieces
+                .iter()
+                .any(|p| p.covers(t.x as i32 + 4, t.y as i32 + 8));
             match alphas {
                 (true, _) => k.opaque += 1,
                 (_, true) if was_bare => k.still += 1,
                 (_, true) => k.bare += 1,
                 _ if linear(&t, &px) => k.flat += 1,
-                _ if (t.y..t.y + t.h).all(|y| (t.x..t.x + t.w).all(|x| px(x, y) == px(t.x, y))) => {
+                _ if (pair.y..pair.y + pair.h)
+                    .all(|y| (pair.x..pair.x + pair.w).all(|x| px(x, y) == px(pair.x, y))) =>
+                {
                     k.banded += 1;
                 }
                 _ => k.content += 1,
+            }
+            if !alphas.0 && !(alphas.1 && was_bare) && under_lit {
+                k.lit += 1;
             }
         }
         Some(k)
@@ -866,13 +889,14 @@ fn print_3d(frames: &[Priced]) {
     lo.sort_unstable();
     hi.sort_unstable();
     println!(
-        "    tiles a frame (mean of {n}): opaque {}, flat glass {}, banded glass {}, content {}, bare {}, still (not listed) {}; outside the window {} px",
+        "    tiles a frame (mean of {n}): opaque {}, flat glass {}, banded glass {}, content {}, bare {}, still (not listed) {}, under the glass's lit backdrop {}; outside the window {} px",
         sum.opaque / n,
         sum.flat / n,
         sum.banded / n,
         sum.content / n,
         sum.bare / n,
         sum.still / n,
+        sum.lit / n,
         sum.outside_px / n,
     );
     println!(

@@ -1415,6 +1415,19 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.floor_pic.map(|at| (at, self.floor_gen))
     }
 
+    /// The backdrop picture's copy lit by the glass streaks
+    /// ([`Self::set_floor_frost`]), where Aero glass inside the window
+    /// reads it now (the frost whole, as [`Self::frost_under`] asks):
+    /// its place. For a renderer composing part of the window another way
+    /// (the 3D core's moving list, R518) to put the same pixels under its
+    /// glass.
+    #[must_use]
+    pub fn floor_lit(&self) -> Option<usize> {
+        self.floor_pic
+            .filter(|_| self.floor_frost && self.frost_rows == H)
+            .map(|at| at + SCREEN_BYTES)
+    }
+
     /// The register window and memory (the image's own use).
     pub fn parts(&mut self) -> (&mut Engine<R>, &mut M) {
         (&mut self.e, &mut self.mem)

@@ -88,12 +88,34 @@ fn card(release: &Path) -> Result<(Disk, u32), String> {
 /// Pixels of an app's screen that differ, the title bar's clock left out
 /// (the image's minutes pass).
 fn app_differ(got: &[u8], want: &[u8]) -> usize {
+    glass_differ(got, want, &[])
+}
+
+/// [`app_differ`] for a screen whose list the image's 3D core composes
+/// with Aero glass in it (R518): under the lit backdrop's `pieces` the
+/// image's pixel may be a step of RGB565 from the model's (the model
+/// draws the list by the 2D engine; the same lit backdrop under the same
+/// glass, blended and dithered by the other engine: the host test of the
+/// two finds a pixel in ten a step apart, never more), and anything at a
+/// corner's cut (`Piece::slack`, quality audit C110). Every other pixel
+/// exactly, as before.
+fn glass_differ(got: &[u8], want: &[u8], pieces: &[rp_graphics::compose::Piece]) -> usize {
     got.chunks(3)
         .zip(want.chunks(3))
         .enumerate()
         .filter(|(i, (a, b))| {
             let (x, y) = ((i % rp_today::W) as u16, (i / rp_today::W) as u16);
-            a != b && !rp_shell::TITLE_CLOCK.contains_point(x, y)
+            if a == b || rp_shell::TITLE_CLOCK.contains_point(x, y) {
+                return false;
+            }
+            let slack = pieces
+                .iter()
+                .map(|p| p.slack(i32::from(x), i32::from(y)))
+                .max()
+                .unwrap_or(0);
+            let step =
+                a[0].abs_diff(b[0]) <= 8 && a[1].abs_diff(b[1]) <= 4 && a[2].abs_diff(b[2]) <= 8;
+            !(slack == 2 || slack == 1 && step)
         })
         .count()
 }
@@ -431,7 +453,9 @@ pub fn apps(root: &Path) -> Result<(), String> {
         s.use_programs(true);
         empty_organiser(s);
     };
+    super::today::GLASS.lock().unwrap().clear();
     let all = today_screens(&wall, map.as_deref(), &steps, true, None, &prepare);
+    let glass = std::mem::take(&mut *super::today::GLASS.lock().unwrap());
     // `RP_APPS_SHOTS=1`: each checked screen as a PNG (the model's, which
     // the emulator's must equal), to read a walk by eye (R400).
     if std::env::var("RP_APPS_SHOTS").is_ok_and(|v| v == "1") {
@@ -454,10 +478,14 @@ pub fn apps(root: &Path) -> Result<(), String> {
         let mut from = 0;
         for (name, k) in &at {
             hands.walk(&mut qmp, &steps, from, *k)?;
+            let pieces = glass.get(*k).map_or(&[][..], |p| &p[..]);
+            let with_glass = |g: &[u8], w: &[u8]| glass_differ(g, w, pieces);
             let differ: &dyn Fn(&[u8], &[u8]) -> usize = if name == "notes-ink" {
                 &ink_differ
-            } else {
+            } else if pieces.is_empty() {
                 &app_differ
+            } else {
+                &with_glass
             };
             if let Err(e) = hands.until(name, &all[*k], differ) {
                 *failed.borrow_mut() = Some(format!(
