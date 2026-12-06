@@ -379,3 +379,14 @@ emulator" on emu-apps' Pages screen (855 pixels from its model, on a
 runner with no art); today passed there, so R556's own cause is fixed.
 The Pages difference is being reproduced in a worktree with no local/.
 Nothing in this push has run on the X51v.
+
+**Merge record, 2026-12-06 (tenth push)**: the branch and
+`backup/main-2026-12-06` pushed from af70fb7c to 8f762028, a
+fast-forward, never forced; `main` untouched. In it: the ninth push's
+record, and the cause of GitHub's emu-apps failure fixed (a ring page's
+orb drawn once its opening lands, with a guard test; emu-apps' ending no
+longer lifts the carousel on Today). `cargo xtask emu-apps` passed here
+on that code, and `cargo xtask ci` passed clean on exactly 8f762028;
+checked with `git ls-remote origin` after the push. GitHub's run
+47680774956 (af70fb7c) was in progress when this was written. Nothing in
+this push has run on the X51v.
