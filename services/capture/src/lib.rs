@@ -24,6 +24,7 @@
 //! exact, not a real-time encode's approximation.
 
 #![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
 
 #[cfg(any(feature = "alloc", test))]
 extern crate alloc;
