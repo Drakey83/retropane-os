@@ -431,28 +431,24 @@ mod image {
         #[inline(never)]
         fn new(gfx: &mut Graphics<'static, Mmio, Vram>) -> Option<Self> {
             let c = gfx.client(RING_QUOTA)?;
-            let mut glow = [0u16; 64 * 64];
-            for (k, t) in glow.iter_mut().enumerate() {
-                *t = rp_ring::glow_over_stage((k % 64) as u32, (k / 64) as u32);
-            }
+            // Each texel asked for as it is uploaded: no array of them
+            // here (R517: two 8 KB arrays made this a 16,720-byte frame
+            // under `main`'s 17,696, 84% of the stack at start-up, where
+            // an overflow freezes the image).
             let glow = gfx
-                .upload_texture(
+                .upload_texture_from(
                     c,
                     rp_ring::GLOW_CODE,
                     rp_mbx3d_render::format::RGB565,
-                    &glow,
+                    &rp_ring::glow_over_stage,
                 )
                 .ok();
-            let mut halo = [0u16; 64 * 64];
-            for (k, t) in halo.iter_mut().enumerate() {
-                *t = rp_ring::halo_texel((k % 64) as u32, (k / 64) as u32);
-            }
             let halo = gfx
-                .upload_texture(
+                .upload_texture_from(
                     c,
                     rp_ring::HALO_CODE,
                     rp_mbx3d_render::format::ARGB4444,
-                    &halo,
+                    &rp_ring::halo_texel,
                 )
                 .ok();
             let mut plain = [None; rp_ring::PAGES];
