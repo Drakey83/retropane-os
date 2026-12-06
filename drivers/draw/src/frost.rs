@@ -176,7 +176,7 @@ impl Streaks {
         if self.gain == 256 {
             v
         } else {
-            (u32::from(v) * u32::from(self.gain) >> 8).min(255) as u8
+            ((u32::from(v) * u32::from(self.gain)) >> 8).min(255) as u8
         }
     }
 }
