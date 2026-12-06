@@ -347,3 +347,17 @@ PC's half in LegacySync), and its controls drawn for the owner's pick
 checked with `git ls-remote origin` after the push. GitHub's runs
 47650914986 (8f79977c) and 47663166431 (d055807e) were in progress when
 this was written. Nothing in this push has run on the X51v.
+
+**Merge record, 2026-12-06 (seventh and eighth pushes)**: the branch
+and `backup/main-2026-12-06` pushed from d055807e to 4560ceeb (the
+sixth push's record 22e8f0b2, the shade's D-pad way in ca3ba704 for
+R555, R555 closed 4560ceeb), then to fe5cfa6e (GitHub's emulator job
+given the card it lacked without the art, R556), each a fast-forward,
+never forced; `main` untouched. `cargo xtask ci` passed clean on exactly
+4560ceeb and exactly fe5cfa6e; checked with `git ls-remote origin` after
+each push. GitHub's run 47650914986 on 8f79977c failed in "boot in x51v
+emulator" (`today: the run had no SD card`, R556's cause); 47664074467
+(4560ceeb) and 47666256815 (fe5cfa6e) were running when this was
+written. fe5cfa6e's fix was checked first in a worktree with no local/
+(today OK, every screen pixel-exact). Nothing in these pushes has run on
+the X51v.
