@@ -1484,7 +1484,19 @@ impl Contacts {
                 k
             })
         };
-        idx[..n].sort_unstable_by_key(key);
+        // An insertion sort: 48 people at most, kept in order from one
+        // painting to the next, so it is a pass over them; the library's
+        // sort for this one call was 5,060 bytes of the program (R552).
+        // Equal names stay in the store's order.
+        for i in 1..n {
+            let (who, k) = (idx[i], key(&idx[i]));
+            let mut j = i;
+            while j > 0 && key(&idx[j - 1]) > k {
+                idx[j] = idx[j - 1];
+                j -= 1;
+            }
+            idx[j] = who;
+        }
         (idx, n)
     }
 

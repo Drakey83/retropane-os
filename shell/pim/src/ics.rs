@@ -21,6 +21,7 @@
 
 use crate::date::{self, Date};
 use crate::keep::{self, Kept};
+use crate::left_out::LeftOut;
 use crate::net::Short;
 use crate::repeat::{Every, Rule};
 use crate::zone::{self, Edge};
@@ -55,6 +56,8 @@ pub struct Event {
     /// attendees and organizer, the instances moved or taken out, a repeat
     /// rule the store can't hold), kept whole ([`crate::keep`]).
     pub keep: Kept,
+    /// The days its repeat leaves out, as its own wall days (R525).
+    pub left_out: LeftOut,
 }
 
 impl Event {
@@ -72,6 +75,7 @@ impl Event {
             uid: Short::new(),
             categories: Short::new(),
             keep: Kept::new(),
+            left_out: LeftOut::new(),
         }
     }
 }
@@ -713,6 +717,19 @@ fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
                     keep::categories_read(value, &mut e.categories);
                 }
             }
+            // The days left out (R525), each as the event's own wall day (a
+            // UTC one or one in another zone moved into the start's: its
+            // day there can be the one before or after); a value that
+            // isn't a time is dropped.
+            b"EXDATE" => {
+                if let Some(e) = inside.then_some(&mut *ev) {
+                    for v in value.split(|&c| c == b',') {
+                        if let Some((t, _, _)) = wall_in(name, v, rule_of_zone, &files) {
+                            e.left_out.leave_out(date::day_of(t));
+                        }
+                    }
+                }
+            }
             // Made again on the way out.
             b"DTSTAMP" => {}
             // Everything else of the event (Outlook's busy status and
@@ -760,6 +777,8 @@ pub struct Out<'a> {
     /// The lines it came with that the store doesn't map, written back
     /// as they came ([`crate::keep::each_line`]).
     pub keep: &'a [u8],
+    /// The days its repeat leaves out ([`crate::left_out`]).
+    pub left_out: &'a [u8],
 }
 
 type Folder<'f> = crate::vcard::Folder<'f>;
@@ -1018,6 +1037,33 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
             None
         };
         put_rule(&mut f, r, e.start, e.all_day, rule);
+    }
+    // The days left out (R525), written as the start is (the standard
+    // wants the same kind of value): each day at the start's time of day,
+    // in one line.
+    let mut first = true;
+    for day in crate::left_out::days(e.left_out) {
+        let t = i64::from(day) * 1440 + i64::from(e.start % date::DAY_MIN);
+        if first {
+            f.put(b"EXDATE");
+            if e.all_day {
+                f.put(b";VALUE=DATE");
+            } else if known && !utc {
+                f.put(b";TZID=");
+                f.put(e.zone);
+            }
+            f.put(b":");
+        } else {
+            f.put(b",");
+        }
+        first = false;
+        put_time(&mut f, t, !e.all_day);
+        if utc && !e.all_day {
+            f.put(b"Z");
+        }
+    }
+    if !first {
+        f.end();
     }
     if let Some(a) = e.alarm {
         for l in [

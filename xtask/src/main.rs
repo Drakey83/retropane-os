@@ -23,6 +23,7 @@ mod games_mockups;
 mod gate;
 mod hl_mockups;
 mod hlprep;
+mod localart;
 mod lookcheck;
 mod measure;
 mod menu_fit_mockups;
@@ -503,6 +504,10 @@ fn ci_scope(backup: bool) -> Result {
 }
 
 fn main() -> ExitCode {
+    // A worktree has no `local/` of its own: the art folders the build
+    // reads are linked to the main checkout's before anything is built or
+    // measured (R528).
+    localart::link(&workspace_root(), local_input::DIRS);
     let cmd = args().nth(1).unwrap_or_default();
     let flag = args().nth(2).unwrap_or_default();
     let result = match cmd.as_str() {

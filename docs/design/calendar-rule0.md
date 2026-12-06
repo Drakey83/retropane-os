@@ -215,13 +215,19 @@ measured arithmetic, `tools/mockups/zoom_scaled.py`), and D as built by the real
   instead of doubling it).
 - **Kept whole:** every other line of the VEVENT (busy status
   `X-MICROSOFT-CDO-BUSYSTATUS` and `TRANSP`, private `CLASS`, organizer,
-  attendees, `EXDATE` and `RECURRENCE-ID`, `SEQUENCE`, and an `RRULE` the
+  attendees, `RECURRENCE-ID`, `SEQUENCE`, and an `RRULE` the
   store can't hold) in `KEEP`, written back on export. An edit changes
   only its own fields (`Store::change`), so the kept lines stay.
-- **Proof:** `an_outlook_meeting_keeps_every_line_through_a_written_file`.
-- **Not yet:** the views honouring what is kept (an `EXDATE`'s day still
-  shows the event; a moved instance shows as its own event; busy status
-  and private aren't drawn). Each becomes a field of ours when a screen
+- **Kept as days:** a repeat's days left out (`EXDATE`), as its own wall
+  days in `tag::LEFT_OUT` (`rp_pim::left_out`, R550, 2026-12-06): the
+  views, Today and the reminders skip them; the file gets them back as one
+  `EXDATE` line of the start's kind.
+- **Proof:** `an_outlook_meeting_keeps_every_line_through_a_written_file`,
+  `a_day_left_out_is_the_events_own_day_whatever_zone_the_file_names_it_in`,
+  `a_repeat_shows_on_none_of_the_days_it_leaves_out`.
+- **Not yet:** a moved instance shows as its own event; busy status and
+  private aren't drawn; one day of a repeat can't be deleted on the
+  device (R566, a look question). Each becomes a field of ours when a screen
   needs it; until then nothing is lost.
 
 ## What would overturn it

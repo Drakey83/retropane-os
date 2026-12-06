@@ -79,7 +79,9 @@ pub fn each(
         let tz = r.text(tag::ZONE);
         for occ in today - 1..today + 2 {
             let on = match rule {
-                Some(x) => x.occurs(first, occ),
+                Some(x) => {
+                    x.occurs(first, occ) && !crate::left_out::left_out(r.text(tag::LEFT_OUT), occ)
+                }
                 None => first == occ,
             };
             if !on {
@@ -167,6 +169,41 @@ mod tests {
             &[(tag::TITLE, title), (tag::START, &st), (tag::MINUTES, &ln)],
         )
         .unwrap();
+    }
+
+    /// R525: a repeat's day left out is no occurrence.
+    #[test]
+    fn a_repeat_s_day_left_out_is_not_on_the_agenda() {
+        use crate::repeat::{Every, Rule};
+        let mut s = store();
+        let st = (date::start_of(TODAY - 3) + 630).to_le_bytes();
+        let rule = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(TODAY - 3)
+        .to_le_bytes();
+        let mut wm = crate::left_out::LeftOut::new();
+        assert!(wm.leave_out(TODAY));
+        s.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Standup"),
+                (tag::START, &st),
+                (tag::MINUTES, &30u32.to_le_bytes()),
+                (tag::REPEAT, &rule),
+                (tag::LEFT_OUT, wm.bytes()),
+            ],
+        )
+        .unwrap();
+        let mut got = Vec::new();
+        each(&s, TODAY, 0, 0, |o| got.push(o.off));
+        // Tomorrow's only: today's is left out.
+        assert_eq!(got, [1]);
     }
 
     #[test]

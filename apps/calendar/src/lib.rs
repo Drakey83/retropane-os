@@ -508,7 +508,7 @@ impl<'a> EventFields<'a> {
             (tag::UID, e.uid.get()),
             (tag::CATEGORIES, e.categories.get()),
             (tag::KEEP, e.keep.get()),
-            (0, &[]),
+            (tag::LEFT_OUT, e.left_out.bytes()),
         ]
     }
 }
@@ -974,7 +974,13 @@ impl Calendar {
                     // A day either side: a zone's day can be the device's
                     // day before or after.
                     for day in (from - 1).max(first)..from + WINDOW + 1 {
-                        if k < MAX && rule.occurs(first, day) && inside(day) {
+                        // (A day the appointment leaves out is no
+                        // occurrence: R525.)
+                        if k < MAX
+                            && rule.occurs(first, day)
+                            && !rp_pim::left_out::left_out(r.text(tag::LEFT_OUT), day)
+                            && inside(day)
+                        {
                             self.appts[k] = Some(make(day));
                             k += 1;
                         }

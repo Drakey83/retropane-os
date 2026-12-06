@@ -89,6 +89,9 @@ four apps' sheets point at this page. Follows
   field maps, each whole and ended by CR LF, written back on export), 43
   `UID`, 44 `ADDRESS_KIND`, 26 `START_DAY`, 55-59 a contact's prefix,
   middle name, suffix, nickname and department.
+- **A repeat's days left out** (R550, 2026-12-06): tag 45 `LEFT_OUT`, an
+  appointment's own wall days, two bytes each (days from 1970,
+  little-endian), 64 at most (`rp_pim::left_out`).
 
 ## On the device (rp-today, `shell/today/src/organiser.rs`)
 

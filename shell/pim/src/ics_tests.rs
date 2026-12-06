@@ -98,7 +98,12 @@ fn out<'a>(e: &'a Event, id: u32) -> Out<'a> {
         uid: e.uid.get(),
         categories: e.categories.get(),
         keep: e.keep.get(),
+        left_out: e.left_out.bytes(),
     }
+}
+
+fn event_file(e: &Event) -> Vec<u8> {
+    write_all(core::slice::from_ref(e))
 }
 
 fn write_all(ev: &[Event]) -> Vec<u8> {
@@ -248,6 +253,8 @@ fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
     assert_eq!(e.categories.get(), b"Business\nRed Category");
     assert_eq!(e.alarm, Some(15));
     assert_eq!(e.rule, None, "BYSETPOS isn't the store's");
+    // Its instance taken out: a day of its own (R525), not a kept line.
+    assert_eq!(e.left_out.days().collect::<Vec<_>>(), [day(2027, 1, 4)]);
     let mut kept = Vec::new();
     crate::keep::each_line(e.keep.get(), |l| kept.push(l.to_vec()));
     for want in [
@@ -257,7 +264,6 @@ fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
         b"ORGANIZER;CN=Pat Lee:mailto:pat@contoso.example",
         b"ATTENDEE;CN=Ada Lovelace;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mai\r\n lto:ada@contoso.example",
         b"RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1",
-        b"EXDATE:20270104T170000Z",
         b"SEQUENCE:3",
     ] {
         assert!(kept.iter().any(|k| k == want), "{:?}", std::string::String::from_utf8_lossy(want));
@@ -272,8 +278,59 @@ fn an_outlook_meeting_keeps_every_line_through_a_written_file() {
     assert_eq!(again, ev, "{}", std::string::String::from_utf8_lossy(&file));
     let text = std::string::String::from_utf8_lossy(&file);
     assert_eq!(text.matches("UID:").count(), 1, "{text}");
+    assert!(text.contains("EXDATE:20270104T170000Z\r\n"), "{text}");
     assert!(
         text.contains("CATEGORIES:Business,Red Category\r\n"),
         "{text}"
     );
+}
+
+#[test]
+fn a_day_left_out_is_the_events_own_day_whatever_zone_the_file_names_it_in() {
+    // A weekly 9 pm New York meeting; the file leaves one out in UTC,
+    // where it is already the next day (02:00 the 15th), one by its zone
+    // and one as a bare date.
+    let text = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20261207T210000\r\nDTEND;TZID=America/New_York:20261207T220000\r\nSUMMARY:Late call\r\nRRULE:FREQ=WEEKLY\r\nEXDATE:20261215T020000Z\r\nEXDATE;TZID=America/New_York:20261221T210000\r\nEXDATE;VALUE=DATE:20261228\r\nEXDATE:junk,20261214T210000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let e = all(text)[0];
+    assert_eq!(e.zone.get(), b"America/New_York");
+    assert!(e.keep.is_empty(), "no EXDATE kept twice");
+    let days: Vec<i32> = e.left_out.days().collect();
+    // The 14th twice (UTC's 15th, and the floating one): kept once.
+    assert_eq!(
+        days,
+        [day(2026, 12, 14), day(2026, 12, 21), day(2026, 12, 28)]
+    );
+    // Written in the start's zone, and read back the same.
+    let file = event_file(&e);
+    // (Unfolded: the line is longer than a file's 75 columns.)
+    let s = std::string::String::from_utf8_lossy(&file).replace("\r\n ", "");
+    assert!(
+        s.contains(
+            "EXDATE;TZID=America/New_York:20261214T210000,20261221T210000,20261228T210000\r\n"
+        ),
+        "{s}"
+    );
+    // The same event back (its UID now the one the file gave it).
+    let back = |file: &[u8], e: &Event| {
+        let mut b = all(file)[0];
+        b.uid = e.uid;
+        b
+    };
+    assert_eq!(back(&file, &e), e);
+    // An all-day repeat writes dates.
+    let text = b"BEGIN:VEVENT\nDTSTART;VALUE=DATE:20261207\nRRULE:FREQ=DAILY\nSUMMARY:x\nEXDATE;VALUE=DATE:20261209,20261210\nEND:VEVENT\n";
+    let e = all(text)[0];
+    let file = event_file(&e);
+    assert!(
+        std::string::String::from_utf8_lossy(&file)
+            .contains("EXDATE;VALUE=DATE:20261209,20261210\r\n")
+    );
+    assert_eq!(back(&file, &e), e);
+    // More days than a field holds: the first kept, none half-written.
+    let mut w = crate::left_out::LeftOut::new();
+    for d in 0..200 {
+        w.leave_out(20_000 + d);
+    }
+    assert_eq!(w.days().count(), crate::left_out::MAX);
+    assert!(!w.leave_out(-1) && !w.leave_out(70_000));
 }

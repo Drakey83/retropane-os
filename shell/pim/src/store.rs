@@ -222,6 +222,9 @@ pub mod tag {
     /// Appointment, contact, task: the UID it came with (Outlook and a
     /// sync partner match records by it); absent: made from the id.
     pub const UID: u8 = 43;
+    /// Appointment: the days its repeat leaves out (a file's EXDATE, R525),
+    /// two bytes each ([`crate::left_out`]).
+    pub const LEFT_OUT: u8 = 45;
     /// Contact: what its address is (vCard's TYPE: "home", "work",
     /// "postal"); absent: home.
     pub const ADDRESS_KIND: u8 = 44;

@@ -132,7 +132,9 @@ pub fn alerts(r: &Rec<'_>, from: u32, to: u32, f: &mut impl FnMut(Alert)) {
                         let d0 = date::day_of(lo).max(first_day);
                         let d1 = date::day_of(hi).min(d0 + 366);
                         for day in d0..=d1 {
-                            if rule.occurs(first_day, day) {
+                            if rule.occurs(first_day, day)
+                                && !crate::left_out::left_out(r.text(tag::LEFT_OUT), day)
+                            {
                                 emit(date::start_of(day) + minute);
                             }
                         }
@@ -382,6 +384,29 @@ mod tests {
             next(&s.get(id).unwrap(), start - DAY_MIN, start),
             Some(start - 15)
         );
+    }
+
+    /// R525: no reminder for an occurrence the appointment leaves out.
+    #[test]
+    fn a_day_left_out_of_a_repeat_does_not_remind() {
+        let mut s = store();
+        let start = date::start_of(DAY) + 10 * 60;
+        let daily = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(DAY);
+        let id = appt(&mut s, start, &[15], Some(daily));
+        let mut wm = crate::left_out::LeftOut::new();
+        assert!(wm.leave_out(DAY + 2));
+        s.change(id, &[(tag::LEFT_OUT, wm.bytes())]).unwrap();
+        let at = |k: u32| start + k * DAY_MIN;
+        assert_eq!(all(&s, id, at(1) - DAY_MIN, at(1)).len(), 1);
+        assert!(all(&s, id, at(2) - DAY_MIN + 1, at(2)).is_empty());
+        assert_eq!(all(&s, id, at(3) - DAY_MIN + 1, at(3)).len(), 1);
     }
 
     #[test]

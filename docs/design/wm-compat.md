@@ -158,9 +158,17 @@ again, i want you to look into it now". Built the same day:
 - **Contacts' form** keeps what it doesn't show when it saves.
 - **Tasks:** `rp_pim::todo` reads and writes iCal to-dos with every WM
   Tasks field; the app's Import and Export are R506.
-- **Still open:** Notes' `.pwi` (W3), the screens for the new fields, the
-  calendar views honouring kept exceptions, the wire (W5), and checking
-  the `X-MS-` names against a real Outlook export (R508).
+- **A repeat's days left out** (2026-12-06, R550): a file's `EXDATE`
+  values are read as the appointment's own wall days (a UTC one or one in
+  another zone moved into the start's first) and kept two bytes a day in
+  their own field (`tag::LEFT_OUT`, 45; `rp_pim::left_out`); the views,
+  Today's agenda and the reminders skip them, and the file gets them back
+  as one `EXDATE` line of the start's kind.
+- **Still open:** Notes' `.pwi` (W3), the screens for the new fields, a
+  moved instance (`RECURRENCE-ID`, kept whole) shown in its place,
+  deleting one day of a repeat on the device (R566, a look question), the
+  wire (W5), and checking the `X-MS-` names against a real Outlook export
+  (R508).
 
 ## Steps (ROADMAP, the "WM compatibility" line)
 
