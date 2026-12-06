@@ -404,3 +404,21 @@ run 47688394772 on 8f762028 failed in `cardlog sdtime` ("the CF card
 wasn't vouched for after a run that left it alone"), not in emu-apps
 (R556); run 47711019160 on 9b18ee72 was queued when this was written.
 Nothing in this push has run on the X51v.
+
+**Merge record, 2026-12-06 (twelfth push)**: the branch and
+`backup/main-2026-12-06` pushed from 9b18ee72 to 09b83ae5, a
+fast-forward, never forced; `main` untouched. In it: the eleventh push's
+record; the glass's three sliders, Shade, Transparency and Streaks, on
+System and in Settings (R560: one shade both looks keep, each look's band
+kept to 7:1 for its words; any setting drawn exactly by a transform on
+the approved art, 205 KB of the RAM pool freed); Agenda's clock card and
+every title band made glass (R509); the carousel's faces taken under a
+moving sky (R504); the PC's time staged with a kit (R564); and R545's
+cause proven: kits os-0008 and os-0009 packed a Half-Life runner built
+before both of its fixes, so os-build now rebuilds the runner whenever
+what it was built from differs from the checkout. `cargo xtask ci` passed
+clean on exactly 09b83ae5 (an earlier pass on 0c2789db was dirty: a test
+file left out of 2349a546, committed in 09b83ae5); checked with `git
+ls-remote origin` after the push. GitHub's runs 47711019160 (9b18ee72)
+and 47716739807 (09b83ae5) were in progress when this was written.
+Nothing in this push has run on the X51v.
