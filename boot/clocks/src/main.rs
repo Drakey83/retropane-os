@@ -65,7 +65,7 @@ mod image {
     use rp_drv_pxa_gpio::{Gpio, GpioPin};
     use rp_drv_pxa_ssp::Ssp;
     use rp_drv_pxa_uart::PxaUart;
-    use rp_drv_tsc2046::{Tsc2046, channel, single};
+    use rp_drv_tsc2046::Tsc2046;
     use rp_hal_pxa27x::Mmio;
     use rp_hal_pxa27x::clocks::{self, POINTS, POWER_REGS, Point, Raw};
     use rp_hal_pxa27x::{diag, rt};

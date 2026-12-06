@@ -836,12 +836,14 @@ pub(crate) fn today_icons() -> rp_shell::Icons {
 }
 
 /// An SD card image holding the default icon pack in its parts
-/// (`RPIC0A.PAK`, ...) as `cargo xtask load` puts it there, if the build
-/// made the pack (none without the art in local/: no card, no pictures).
+/// (`RPIC0A.PAK`, ...) as `cargo xtask load` puts it there, and the PC's
+/// time. A build without the art in local/ (GitHub's runners, a fresh
+/// worktree) makes no pack: the card then holds the time and an empty
+/// first part, a card with no pictures, so the run starts as the X51v's
+/// does with an empty pack (R556: no card at all left the image's clock
+/// and its kept-forecast path unlike the references').
 pub(crate) fn today_card(root: &Path, release: &Path) -> Result<Option<PathBuf>, String> {
-    let Ok(pack) = today_output(release, "rp-icons0.pak") else {
-        return Ok(None);
-    };
+    let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     let mut parts: Vec<(String, &[u8])> = pack
         .chunks(rp_today::PACK_PART)
         .enumerate()
@@ -1655,13 +1657,6 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     // The kept forecast's start path ran on the card (R155): this card
     // holds none (a kept one would change the hero the references draw).
     if !log.contains("forecast: the card's not used (none kept)") {
-        // R553: a worktree has no `local/` of its own, so the build makes
-        // no icon pack and the run gets no card.
-        if sd.is_none() {
-            return Err(
-                "today: the run had no SD card: this checkout built no icon pack (no art under local/icons). In a git worktree, link the main checkout's local/concept, local/icons, local/maps and local/wallpapers folders in (directory junctions), then run again".into(),
-            );
-        }
         return Err(format!("today: no kept-forecast line at start:{log}"));
     }
     let stack =
