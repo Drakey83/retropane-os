@@ -30,8 +30,10 @@ use crate::Argb;
 /// eighth, its miniatures, a program's map: 2026-11-23). The desktop's
 /// icons (Classic, O3) brought the image's to 191: 200, 800 bytes more;
 /// the ring's Pictures page's sixteen thumbnails (spb-pages.md SPB-7f) to
-/// 207: 216, 320 bytes more (the previews' 241 of 248).
-pub const SLOTS: usize = if cfg!(target_os = "none") { 216 } else { 248 };
+/// 207: 216, 320 bytes more (the previews' 241 of 248); Settings' ten App
+/// background style tiles to 217: 224, 160 bytes more (the previews' 251
+/// of 256).
+pub const SLOTS: usize = if cfg!(target_os = "none") { 224 } else { 256 };
 
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.

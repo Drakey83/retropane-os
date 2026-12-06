@@ -172,6 +172,116 @@ fn tap_at(s: &mut rp_shell::Shell, r: rp_app::Rect) {
     s.input(rp_shell::Input::PenUp { x, y });
 }
 
+/// Settings on its App background page, every style tile made (the X51v
+/// makes one a frame: ten frames drawn here before the one shown).
+struct AppBackgroundPage(rp_app_settings::Settings);
+
+impl rp_app::Program for AppBackgroundPage {
+    fn title(&self) -> &'static str {
+        self.0.title()
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        self.0.softkeys()
+    }
+    fn accent(&self) -> Option<rp_app::Argb> {
+        self.0.accent()
+    }
+    fn draw(&mut self, f: &mut rp_app::Frame, cx: &rp_app::Ctx) {
+        for _ in 0..10 {
+            let mut scratch = Box::new(rp_app::Frame::new());
+            self.0.draw(&mut scratch, cx);
+        }
+        self.0.draw(f, cx);
+    }
+    fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+        self.0.event(e, cx)
+    }
+    fn system(&mut self, s: &rp_app::system::System) -> rp_app::Reply {
+        self.0.system(s)
+    }
+}
+
+/// Settings > App background as built, `changes` made first (each through
+/// the shell, as a tap's is).
+fn app_background(s: &mut rp_shell::Shell, changes: &[rp_app::system::Change]) {
+    let page = rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Background);
+    open(s, AppBackgroundPage(page));
+    for c in changes {
+        s.change_system(*c);
+    }
+}
+
+/// The App background styles, each behind Calendar's agenda (the owner's
+/// ten, 2026-12-05) and the Settings page that picks them.
+fn backdrop_mocks() -> Vec<Mock> {
+    use rp_app::aurora::Style;
+    use rp_app::system::{Change, Color};
+    let mut all: Vec<Mock> = Style::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(n, style)| Mock {
+            name: Box::leak(format!("backdrop-style-{:02}", n + 1).into_boxed_str()),
+            what: Box::leak(
+                format!(
+                    "App background style {}, {}: Calendar's agenda over it",
+                    n + 1,
+                    Style::NAMES[n]
+                )
+                .into_boxed_str(),
+            ),
+            prepare: Box::new(move |s| {
+                sample_week(s);
+                open(s, calendar(View::Agenda, b""));
+                s.change_system(Change::BackdropStyle(style));
+            }),
+        })
+        .collect();
+    all.push(Mock {
+        name: "settings-app-background",
+        what: "Settings > App background as built: the ten styles as tiles (Soft ribbons the default), each app in its own color",
+        prepare: Box::new(|s| app_background(s, &[])),
+    });
+    all.push(Mock {
+        name: "settings-app-background-one-color",
+        what: "Settings > App background with one color for every app: the wallpaper's, a swatch (Clay here), or any hue on the strip",
+        prepare: Box::new(|s| {
+            app_background(
+                s,
+                &[
+                    Change::BackdropPerApp(false),
+                    Change::BackdropColor(Color::Hue(6)),
+                ],
+            );
+        }),
+    });
+    for (name, what, v) in [
+        (
+            "backdrop-contrast-low",
+            "App background, Soft ribbons with Contrast at its lowest: nearly one flat color",
+            0,
+        ),
+        (
+            "backdrop-contrast-high",
+            "App background, Soft ribbons with Contrast at its highest: deeper darks, brighter lights",
+            100,
+        ),
+    ] {
+        all.push(Mock {
+            name,
+            what,
+            prepare: Box::new(move |s| {
+                app_background(s, &[Change::BackdropContrast(v)]);
+            }),
+        });
+    }
+    all.push(Mock {
+        name: "settings-app-background-linen",
+        what: "Settings > App background with Linen picked: the page's own backdrop changes at once",
+        prepare: Box::new(|s| app_background(s, &[Change::BackdropStyle(Style::Linen)])),
+    });
+    all
+}
+
 fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
@@ -903,6 +1013,12 @@ fn banner(s: &mut rp_shell::Shell, task: bool) {
 }
 
 fn base() -> Vec<Mock> {
+    let mut all = base_apps();
+    all.extend(backdrop_mocks());
+    all
+}
+
+fn base_apps() -> Vec<Mock> {
     vec![
         // The owner's look sheet of 2026-12-01, items 8 and 9: each option
         // drawn by the shell's own code (`Shell::preview_look`, host only).

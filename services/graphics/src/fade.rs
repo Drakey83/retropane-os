@@ -94,7 +94,11 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if self.fade.is_some() {
             return Err(NoFade::Fading);
         }
-        if self.job != Job::None || self.aside_held() || self.commit_pending() {
+        if self.job != Job::None
+            || self.aside_held()
+            || self.commit_pending()
+            || self.two_d.depth_busy()
+        {
             return Err(NoFade::Busy);
         }
         if self.layer().is_some() {
@@ -193,6 +197,12 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub(crate) fn fade_frame(&mut self, first: bool) {
+        // The video plane is this path's from here: an app opening in
+        // depth on it ends first (a scene, a page commit). A 2D frame
+        // decides for itself (its own op goes on; any other ends it).
+        if !first {
+            self.two_d.depth_end();
+        }
         match self.fade {
             Some(Fade::Armed) if first => self.fade = Some(Fade::Drawn),
             Some(_) => self.fade_end(),
@@ -210,6 +220,29 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// The fade's frame must flip, never be copied into the old picture.
     pub(crate) const fn fade_wants_flip(&self) -> bool {
         matches!(self.fade, Some(Fade::Drawn))
+    }
+
+    /// An app opening in depth's alphas for this refresh, between its
+    /// frames (`rp_draw::depth`: the fade and the dimming are every
+    /// refresh's, register writes in the blanking as the fade's; the sizes
+    /// change with its frames). `Some(t)`: poll again at `t`; `None`: no
+    /// opening is on the planes.
+    // Control code, once a pass: held to size (R427's class).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn depth_poll<C: Clock>(&mut self, clock: &mut C) -> Option<u32> {
+        if !self.two_d.depth_shown() {
+            return None;
+        }
+        let start = *rp_drv_mbx_display::BLANK_LINES.start();
+        let end = *rp_drv_mbx_display::BLANK_LINES.end();
+        if self.scan().is_some()
+            && let Some(Step::Wait(t)) = self.reach_line(start, end, clock)
+        {
+            return Some(t);
+        }
+        self.two_d.depth_tick();
+        Some(self.when_line(start, clock))
     }
 
     /// The next frame is the fade's (drawn whole by 2D, no scene).

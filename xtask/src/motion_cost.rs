@@ -86,6 +86,11 @@ struct Kinds {
     still: u32,
     /// No rows here, some last frame: the backdrop texture alone.
     bare: u32,
+    /// Listed tiles under a lit piece (R536: the backdrop's copy lit by
+    /// the glass streaks, an opaque quad over the backdrop under an Aero
+    /// panel). The core textures only the nearer of two opaque layers, so
+    /// the low price adds nothing and the high one a textured layer.
+    lit: u32,
     /// Damage outside the list's window (px): the 2D frame's.
     outside_px: u32,
     /// Frames the built compose would leave to the 2D path
@@ -102,6 +107,7 @@ impl Kinds {
         self.content += o.content;
         self.still += o.still;
         self.bare += o.bare;
+        self.lit += o.lit;
         self.outside_px += o.outside_px;
         self.by_2d += o.by_2d;
         self.why = o.why.or(self.why);
@@ -128,7 +134,7 @@ impl Kinds {
             + self.outside_px * 30 / 16;
         (
             (base + self.content * (one + 52)) / 10,
-            (base + self.content * (one + 52 + 56)) / 10,
+            (base + self.content * (one + 52 + 56) + self.lit * 56) / 10,
         )
     }
 }
@@ -165,7 +171,13 @@ impl Sorter {
         let rows = cpu.layer();
         let last = &self.last;
         let mut k = Kinds::default();
-        if let Err(why) = rp_graphics::compose::eligible(frame) {
+        // The list's Aero panels: the lit backdrop's pieces under them
+        // (R536), or the 2D path where they can't be had.
+        let mut pieces = [rp_graphics::compose::Piece::default(); rp_graphics::compose::LITS];
+        let lit = rp_graphics::compose::eligible(frame)
+            .and_then(|(_, _, area)| rp_graphics::compose::lit_pieces(frame, area, &mut pieces));
+        let pieces = &pieces[..*lit.as_ref().unwrap_or(&0)];
+        if let Err(why) = lit {
             k.by_2d = 1;
             k.why = Some(why);
         }
@@ -195,15 +207,26 @@ impl Sorter {
                     was_bare &= last[(y * 480 + x) as usize] >> 24 == 0;
                 }
             }
+            // (A band object is a pair of columns wide, R536: one colour
+            // a row over the pair.)
+            let pair = R::new(t.x & !15, t.y, 16, t.h).intersect(&win);
+            let under_lit = pieces
+                .iter()
+                .any(|p| p.covers(t.x as i32 + 4, t.y as i32 + 8));
             match alphas {
                 (true, _) => k.opaque += 1,
                 (_, true) if was_bare => k.still += 1,
                 (_, true) => k.bare += 1,
                 _ if linear(&t, &px) => k.flat += 1,
-                _ if (t.y..t.y + t.h).all(|y| (t.x..t.x + t.w).all(|x| px(x, y) == px(t.x, y))) => {
+                _ if (pair.y..pair.y + pair.h)
+                    .all(|y| (pair.x..pair.x + pair.w).all(|x| px(x, y) == px(pair.x, y))) =>
+                {
                     k.banded += 1;
                 }
                 _ => k.content += 1,
+            }
+            if !alphas.0 && !(alphas.1 && was_bare) && under_lit {
+                k.lit += 1;
             }
         }
         Some(k)
@@ -301,6 +324,18 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
             view: View::Week,
             start: tap(150, 140),
         },
+        Scene {
+            name: "unfold: Month into Week (the Week tab; R532)",
+            file: "month-week",
+            view: View::Month,
+            start: tap(327, 578),
+        },
+        Scene {
+            name: "unfold: Week back to Month (the Month tab; R532)",
+            file: "week-month",
+            view: View::Week,
+            start: tap(416, 578),
+        },
     ];
     let out = root.join("target").join("motion-cost");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -349,6 +384,7 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
                 crate::ui_preview::png_rgb(480, 640, &rgb),
             );
             shot += 1;
+            detail(&gpu.last, &frame);
             (price(&gpu.last), gpu.last.blits)
         };
         // Settled first (the whole screen once: not the motion's).
@@ -423,12 +459,15 @@ pub fn run(root: &std::path::Path) -> Result<(), String> {
 /// window growing (or coming over from the right edge) priced as drawn,
 /// planes on as on the device. The worst frame priced.
 fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
+    // The renderer's clock, ms: the opening in depth's place is by it
+    // (`rp_draw::depth`), so it runs with the shell's here.
+    static CLOCK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
     let mem = model::memory();
     let mut gpu = Mbx2dRenderer::new(
         Bus::new(mem.clone()),
         Mem(mem.clone()),
         Layout::X51V,
-        || 0,
+        || CLOCK.load(std::sync::atomic::Ordering::Relaxed),
         1,
     );
     gpu.set_pics(crate::emu::preview_pics());
@@ -438,23 +477,54 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     shell.use_planes(true);
     shell.use_layers(true);
     shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+    // Today's list and picture kept as it is left, as the image keeps
+    // them: the way back starts from them (R191; an app closing in depth
+    // captures Today from them, R521).
+    shell.keep_today_list(vec![0u32; rp_shell::LIST_WORDS].leak());
     crate::app_mockups::sample_week(&mut shell);
     crate::app_mockups::sample_tasks(&mut shell);
     shell.give_pics(crate::emu::preview_pics());
     let mut frame = Frame::new();
     let mut shown = None;
+    let mut window = None;
     let mut now = 1000u32;
     let mut shot = 0;
     let mut draw = |shell: &mut rp_shell::Shell, gpu: &mut Mbx2dRenderer<Bus, Mem>, file: &str| {
         crate::emu::backdrop(gpu, shell, wall, None, &mut shown);
         shell.frame(&mut frame);
+        // The window's backdrop as the image paints it (and its copy lit
+        // for the glass).
+        crate::emu::window_backdrop(gpu, &mem, shell, &frame, &mut window);
+        if shell.take_left_today() {
+            gpu.keep_shown();
+        }
+        if shell.take_from_kept() && !gpu.seed() {
+            frame.damage(rp_draw::Rect::new(0, 0, 480, 640));
+        }
         gpu.draw(&frame);
         while !gpu.poll() {}
-        let _ = file;
+        // The glass as the display mixes its planes (the opening in
+        // depth is two of them: `rp_drv_mbx_display::scanout`, the model
+        // the emulator matches), kept: the frames the owner is shown.
+        let _ = gpu.depth_tick();
+        let mut rgb = vec![0u8; 480 * 640 * 3];
+        {
+            let regs = &gpu.parts().0.regs;
+            // (This rig never starts the panel's sync, which the model
+            // takes for a dark screen.)
+            let read = |o| {
+                let on = u32::from(o == rp_drv_mbx_display::reg::DSCTRL) << 31;
+                regs.reg(o) | on
+            };
+            rp_drv_mbx_display::scanout::compose(read, &mem.borrow(), &mut rgb);
+        }
+        let _ = std::fs::write(
+            out.join(format!("{file}-{shot:02}.png")),
+            crate::ui_preview::png_rgb(480, 640, &rgb),
+        );
         shot += 1;
         (price(&gpu.last), gpu.last.blits)
     };
-    let _ = out;
     for _ in 0..3 {
         shell.settle();
         draw(&mut shell, &mut gpu, "today");
@@ -488,6 +558,7 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
     for (k, name) in [
         "app open: Calendar out of Today",
         "app switch: Tasks over Calendar",
+        "app close: Tasks back to Today",
     ]
     .into_iter()
     .enumerate()
@@ -495,20 +566,27 @@ fn app_opens(wall: &[u8], out: &std::path::Path) -> Result<u32, String> {
         if k == 0 {
             let c = rp_app_calendar::Calendar::new(&crate::app_mockups::CALS, 19_723);
             shell.open_program(Box::leak(Box::new(c)));
-        } else {
+        } else if k == 1 {
             let mut t = rp_app_tasks::Tasks::new(&crate::app_mockups::LISTS);
             t.show(rp_app_tasks::View::Home);
             shell.open_program(Box::leak(Box::new(t)));
+        } else {
+            let _ = shell.input(Input::Key(rp_shell::Key::Home));
         }
         // A tick every 16 ms (the image's pace while something moves)
         // until the window is whole.
         let mut frames = Vec::new();
         for _ in 0..60 {
             now += 16;
+            CLOCK.store(now, std::sync::atomic::Ordering::Relaxed);
             let _ = shell.tick(now);
-            // (Its capture, steps and landing: R395.)
+            // (Its capture, steps and landing: R395, R521.)
             let open = shell.opening_app();
-            frames.push(draw(&mut shell, &mut gpu, name));
+            frames.push(draw(
+                &mut shell,
+                &mut gpu,
+                ["open-depth", "switch-depth", "close-depth"][k],
+            ));
             if !open {
                 break;
             }
@@ -811,13 +889,14 @@ fn print_3d(frames: &[Priced]) {
     lo.sort_unstable();
     hi.sort_unstable();
     println!(
-        "    tiles a frame (mean of {n}): opaque {}, flat glass {}, banded glass {}, content {}, bare {}, still (not listed) {}; outside the window {} px",
+        "    tiles a frame (mean of {n}): opaque {}, flat glass {}, banded glass {}, content {}, bare {}, still (not listed) {}, under the glass's lit backdrop {}; outside the window {} px",
         sum.opaque / n,
         sum.flat / n,
         sum.banded / n,
         sum.content / n,
         sum.bare / n,
         sum.still / n,
+        sum.lit / n,
         sum.outside_px / n,
     );
     println!(

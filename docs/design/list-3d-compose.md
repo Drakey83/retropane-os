@@ -246,6 +246,63 @@ last for `Covered`.
   the list keeps the 2D path (`Covered`). Precomposing fills over the
   floor's rows was exact but cost ~3.5 KB of rp-today's full image area.
 
+### The glass streaks (R536, 2026-12-05)
+
+The owner, 2026-12-05: "the glass planes should be universal ... universal
+means universal". Since that day Aero glass in an app's window reads the
+backdrop's copy lit by the streaks (`Mbx2dRenderer::set_floor_frost`), on
+every frame the 2D engine draws. A composed list laid its rows over the
+plain backdrop: `cargo xtask emu-apps` found Calendar's list of calendars
+without streaks in its two panels (40,785 pixels off the 2D path's
+picture), at rest too, since the last composed frame stays on screen.
+
+- **Vendor / textbook:** Vista's compositor gives each window's glass a
+  pixel shader pass (blur and a streak texture, two textures on one
+  polygon); a phone compositor would mask a light layer by the panel's
+  shape in a second texture stage or in the target's alpha. The X51v's
+  target is RGB565 (no alpha kept) and this driver gives a polygon one
+  texture.
+- **What can't hold them:** the streaks stay where they are on the screen
+  while the glass moves (so not the ring's texels, which move with the
+  rows), and they are lit only under glass (so not the one backdrop).
+- **Ours:** the lit copy is a second backdrop texture (512 KiB, made only
+  while a list has Aero glass), and each Aero panel of the list is three
+  opaque quads of it between the backdrop and the rows
+  (`compose::lit_pieces`): its top rows, its body, its bottom rows, the
+  corners cut by a 45-degree line fitted to the panel art (half the
+  radius: against the art's corner rows, which start 6, 4, 3, 2, 1, 1, 0
+  pixels in, two pixels a corner off, the best any straight cut does; the
+  circle's tangent, tried first, left four). Under
+  the glass these are the 2D path's very pixels (the same lit copy), and
+  the core's hidden-surface removal textures only the nearer of the two
+  opaque layers, so a lit tile is priced between nothing more and one
+  textured layer more.
+- **Where the slots came from:** the scene's 64 slots were all taken (60
+  band objects, one an 8-pixel column). A band object is now a pair of
+  columns wide (16 pixels, 30 objects; a tile is banded when its pair is
+  one colour a row), which freed 30 slots for the pieces: ten panels in
+  the area. A list with more, or a panel crossing the area's sides, goes
+  by the 2D path (`Why::Glass`), streaks and all.
+- **Measured (the model, `a_moving_lists_aero_glass_has_the_streaks_as_the_2d_paths`):**
+  every pixel of the area within a step of RGB565 of the 2D path's but
+  16-25 of 192,000 a frame, all in a corner's cut (two a corner at most:
+  the 2D path lights each corner row from its first pixel that isn't
+  clear, the curve itself). The device check (`check_compose`) reads the
+  lit copy under the pieces.
+- **The emulator's check (`cargo xtask emu-apps`):** it holds each screen
+  to the 2D model's picture pixel for pixel. Under this glass (82% opaque
+  over a bright backdrop) the two engines round a step of RGB565 apart in
+  about a pixel in three (Calendar's calendars: 15,433 pixels, none past
+  a step but 16 in the corners' cuts; the host test of the two paths
+  finds the same with or without the streaks), so under the lit pieces of
+  a list the image composes the check allows one step, and anything in a
+  corner's cut (`Piece::slack`); every other pixel exactly, as before.
+- **Priced (`cargo xtask motion-cost`, 2026-12-05):** the low end as before (median 21.3, 22.7, 18.8 ms for Contacts, Tasks, Calendar: the core textures only the nearer opaque layer), the high end one textured layer more a lit tile (29.9, 31.7, 26.3 ms; worst 30.7, 32.0, 27.8), all 23 frames of each drag still by the 3D core; Notes' sheets have no Aero glass (22.7-25.8). Banded tiles fell 4-7% to content with the bands a pair of columns wide. The X51v decides between the ends (R537)
+- **Not proven on the X51v:** an opaque textured quad with a slanted edge
+  (the pieces' corner cuts; every quad of the compose before was a
+  rectangle), two opaque layers costing as one (the price's low end), and
+  the look itself (R537).
+
 ## Checked against each rule
 
 **ADR-0030 (graphics service).**

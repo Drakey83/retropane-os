@@ -2412,62 +2412,60 @@ fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
     );
 }
 
-/// The owner's run, 2026-12-05 ("the streaked glass look ... doesnt persist
-/// across all applications"): inside an app's window an Aero panel reads
-/// the backdrop's streaked twin, the bare window the backdrop itself.
+/// The glass streaks in every glass panel (the owner, 2026-12-05: "the
+/// glass planes should be universal ... universal means universal"): with
+/// a backdrop picture of two screens, Aero glass inside the window reads
+/// the second (the first lit by the streaks); the window's bare backdrop,
+/// and glass that is not Aero, read the first.
 #[test]
-fn aero_glass_in_an_app_window_reads_the_backdrops_streaked_twin() {
+fn aero_glass_in_an_app_window_reads_the_backdrops_lit_copy() {
     let (mut r, mem) = gpu();
+    let frost = [0x07E0u16; W as usize];
     for y in 0..H {
-        r.frost_row(y, &[0x07E0u16; W as usize]);
+        r.frost_row(y, &frost);
     }
-    let (plain, lit) = (0xF0_0000usize, 0xD0_0000usize);
+    // The backdrop: a screen of dark blue, and under it a screen of red
+    // (standing for its lit copy: unmistakable).
+    let at = rp_vram_map::POOL.at as usize;
+    let (plain, lit) = (0x0010u16, 0xF800u16);
     {
         let mut m = mem.borrow_mut();
-        for (at, p) in [(plain, 0x001Fu16), (lit, 0xF800u16)] {
-            for y in 0..usize::from(H) {
-                for x in 0..usize::from(W) {
-                    let i = at + y * STRIDE16 + x * 2;
-                    m[i..i + 2].copy_from_slice(&p.to_le_bytes());
-                }
+        for (k, px) in [plain, lit].into_iter().enumerate() {
+            for i in 0..usize::from(W) * usize::from(H) {
+                let o = at + k * crate::SCREEN_BYTES + i * 2;
+                m[o..o + 2].copy_from_slice(&px.to_le_bytes());
             }
         }
     }
-    r.set_floor_picture(Some(plain));
-    r.set_floor_frost_picture(Some(lit));
-    let mut f = Frame::new();
-    f.set_floor(Some((Rect::new(0, 36, W, 564), 0xFF20_4060, 0xFF20_4060)));
-    f.set_floor_picture(true);
-    f.push(Cmd::Panel {
-        r: Rect::new(100, 200, 300, 200),
-        art: &FROSTED_CURVE,
-    });
-    f.damage(Rect::new(0, 0, W, H));
-    r.draw(&f);
-    assert!(r.poll());
-    let v = shown(&mut r, &mem);
-    let red = model::widen(0xF800) & 0xFF_FFFF;
-    let blue = model::widen(0x001F) & 0xFF_FFFF;
-    let near = |a: u32, b: u32| {
-        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 4)
+    let draw = |r: &mut Mbx2dRenderer<Bus, Mem>, art: &'static PanelArt| {
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, W, H), 0xFF00_0000, 0xFF00_0000)));
+        f.set_floor_picture(true);
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 200, 300, 300),
+            art,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
     };
-    assert!(
-        near(v[300 * 480 + 250], red),
-        "under the glass: {:08X}",
-        v[300 * 480 + 250]
-    );
-    assert!(
-        near(v[500 * 480 + 250], blue),
-        "the bare window: {:08X}",
-        v[500 * 480 + 250]
-    );
-    // Given back: the plain backdrop under the glass again.
-    r.set_floor_frost_picture(None);
-    f.damage(Rect::new(0, 0, W, H));
-    r.draw(&f);
-    assert!(r.poll());
+    let near = |a: u32, b: u16| {
+        let b = model::widen(b);
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 8)
+    };
+    let (body, bare) = (350 * 480 + 250, 50 * 480 + 250);
+    // One screen only: glass reads the backdrop as it is (as before).
+    r.set_floor_picture(Some(at));
+    draw(&mut r, &FROSTED);
     let v = shown(&mut r, &mem);
-    assert!(near(v[300 * 480 + 250], blue), "{:08X}", v[300 * 480 + 250]);
+    assert!(near(v[body], plain) && near(v[bare], plain));
+    // Two: Aero glass reads the lit copy, the bare backdrop the plain one.
+    r.set_floor_picture(Some(at));
+    r.set_floor_frost(true);
+    draw(&mut r, &FROSTED);
+    let v = shown(&mut r, &mem);
+    assert!(near(v[body], lit), "under Aero glass: {:08X}", v[body]);
+    assert!(near(v[bare], plain), "the bare backdrop: {:08X}", v[bare]);
 }
 
 /// SPB-7b: under an Aero panel (clear glass here, so what is under it shows
@@ -2522,4 +2520,266 @@ fn aero_glass_reads_the_frost_once_it_is_whole() {
         draw(&mut r, &mut f);
     }
     assert_eq!(at(&shown(&mut r, &mem)), model::widen(0x001F) & 0xFF_FFFF);
+}
+
+/// The screen as the display mixes it (the reference the emulator matches:
+/// `rp_drv_mbx_display::scanout`), RGB888 a pixel.
+fn mixed(r: &mut Mbx2dRenderer<Bus, Mem>, mem: &model::Shared) -> Vec<[u8; 3]> {
+    let mut out = vec![0u8; usize::from(W) * usize::from(H) * 3];
+    let regs = &r.parts().0.regs;
+    // (The rig never starts the panel's sync, which the model takes for a
+    // dark screen: every picture would compare equal, black.)
+    let read = |o| regs.reg(o) | u32::from(o == rp_drv_mbx_display::reg::DSCTRL) << 31;
+    rp_drv_mbx_display::scanout::compose(read, &mem.borrow(), &mut out);
+    out.as_chunks::<3>().0.to_vec()
+}
+
+/// An app closing in depth captures Today in one frame: the kept picture
+/// of Today is layer B's base (`seed`), so only what the frame marks is
+/// drawn, never Today whole, and never the app's pixels under it. The
+/// motion then runs backwards from the app whole and ends on Today.
+#[test]
+fn an_app_closing_in_depth_starts_todays_picture_from_the_kept_one() {
+    use rp_draw::LayerOp;
+    let frame = |k: u32, op: Option<LayerOp>, mark: Rect| {
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(mark);
+        f
+    };
+    let whole = Rect::new(0, 0, W, H);
+    let show = |r: &mut Mbx2dRenderer<Bus, Mem>, f: &Frame| {
+        r.draw(f);
+        assert!(r.poll());
+        r.flip();
+    };
+    let (mut r, mem) = gpu();
+    show(&mut r, &frame(1, None, whole));
+    let home = mixed(&mut r, &mem);
+    // Today left: kept by the next draw, the app's.
+    r.keep_shown();
+    show(&mut r, &frame(2, None, whole));
+    let app = mixed(&mut r, &mem);
+    assert_ne!(home, app);
+    // Back: Today's frame differs from the kept picture nowhere but a
+    // corner it marks; one captured frame.
+    assert!(r.seed());
+    let blits0 = r.last.blits;
+    let _ = blits0;
+    show(
+        &mut r,
+        &frame(
+            1,
+            Some(LayerOp::Capture { part: 0, of: 1 }),
+            Rect::new(0, 0, 40, 40),
+        ),
+    );
+    assert!(r.last.seeded, "from the kept picture");
+    assert_eq!(mixed(&mut r, &mem), app, "captured, not shown");
+    let back = LayerOp::Depth { p: 0, back: true };
+    show(&mut r, &frame(1, Some(back), Rect::default()));
+    assert!(r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), app, "nothing changes as it starts");
+    for _ in 0..20 {
+        NOW.with(|n| n.set(n.get().wrapping_add(18)));
+        show(&mut r, &frame(1, Some(back), Rect::default()));
+    }
+    assert!(r.depth_tick());
+    assert_eq!(mixed(&mut r, &mem), home, "Today whole as the motion ends");
+    show(&mut r, &frame(1, Some(LayerOp::Land), Rect::default()));
+    assert!(!r.depth_shown());
+    assert_eq!(mixed(&mut r, &mem), home, "landed on Today, every pixel");
+}
+
+/// An app opening in depth (`LayerOp::Depth`, the owner's pick of
+/// 2026-12-05): from its first frame the display mixes the two layers (the
+/// leaving one on the video plane over black, the arriving one on the
+/// graphics plane over it); nothing changes on the glass as it starts, the
+/// mix on the way is the two layers at their size steps and alphas, and it
+/// ends on the arriving layer with the planes as they always are. Closing
+/// runs it backwards; left mid-way, or with the video plane taken, the
+/// screen is simply right.
+#[test]
+fn an_opening_in_depth_mixes_the_two_layers_on_the_planes() {
+    use rp_draw::{LayerOp, depth};
+    use rp_drv_mbx_display::layers::reg as lreg;
+    let scene = |f: &mut Frame, k: u32| {
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF00_0000 | (k * 0x30_2010),
+        });
+        for i in 0..8u16 {
+            f.push(Cmd::Fill {
+                r: Rect::new(20 + i * 50, 60 + i * 60, 30 + i * 3, 45),
+                color: 0xFF00_0000 | (u32::from(i) * 0x1F_0B07 + k * 0x55_0000),
+            });
+        }
+    };
+    let frame = |k: u32, op: Option<LayerOp>| {
+        let mut f = Frame::new();
+        scene(&mut f, k);
+        if let Some(op) = op {
+            f.push(Cmd::Layers { op });
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    let plain = |k: u32| {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(k, None));
+        assert!(r.poll());
+        mixed(&mut r, &mem)
+    };
+    let (home, app) = (plain(1), plain(2));
+    assert!(
+        home != app && home.iter().any(|p| *p != [0; 3]),
+        "pictures read"
+    );
+    let solo = |r: &mut Mbx2dRenderer<Bus, Mem>| {
+        let regs = &r.parts().0.regs;
+        let g = regs.reg(rp_drv_mbx_display::reg::GSCADR);
+        (
+            g & (3 << 27 | 3 << 24),
+            regs.reg(lreg::VSCADR) >> 31,
+            regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24,
+        )
+    };
+    let captured = || {
+        let (mut r, mem) = gpu();
+        r.draw(&frame(1, None));
+        assert!(r.poll());
+        for part in 0..2 {
+            r.draw(&frame(2, Some(LayerOp::Capture { part, of: 2 })));
+            assert!(r.poll());
+        }
+        assert_eq!(mixed(&mut r, &mem), home);
+        (r, mem)
+    };
+    let later = |ms: u32| NOW.with(|n| n.set(n.get().wrapping_add(ms)));
+    let at = |pic: &[[u8; 3]], x: u32, y: u32| pic[(y * u32::from(W) + x) as usize];
+    for back in [false, true] {
+        let (mut r, mem) = captured();
+        // Opening: A (home) leaves, B (the app) arrives. Closing: B rises
+        // under A leaving, so it starts on A whole as well.
+        let (far, near) = if back { (&app, &home) } else { (&home, &app) };
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+        assert!(r.poll());
+        r.flip();
+        assert!(r.depth_shown());
+        if !back {
+            assert_eq!(mixed(&mut r, &mem), home, "nothing changes as it starts");
+        }
+        let mut seen_steps = std::collections::BTreeSet::new();
+        for _ in 0..12 {
+            later(18);
+            r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back })));
+            assert!(r.poll());
+            r.flip();
+            let regs = &r.parts().0.regs;
+            let a = regs.reg(rp_drv_mbx_display::reg::GBBASE) >> 24;
+            let d = regs.reg(lreg::VBBASE) >> 24;
+            // The alphas are one place of the motion's.
+            let q = a as u8;
+            assert_eq!(d, u32::from(depth::dim(q)), "the dimming with the fade");
+            // The mix is the two layers at the size steps drawn (a frame
+            // ahead of the alphas' place at most), every pixel.
+            let dp = r.depth.expect("under way");
+            let (fs, ns) = (
+                u32::from(dp.far.unwrap()),
+                u32::from(dp.near[r.front].unwrap()),
+            );
+            let (sunk, crop) = (
+                Rect::new(
+                    (W - (u32::from(W) * 32 / fs) as u16) / 2,
+                    (H - (u32::from(H) * 32 / fs) as u16) / 2,
+                    (u32::from(W) * 32 / fs) as u16,
+                    (u32::from(H) * 32 / fs) as u16,
+                ),
+                (
+                    (W - (u32::from(W) * ns / 32) as u16) / 2,
+                    (H - (u32::from(H) * ns / 32) as u16) / 2,
+                ),
+            );
+            let got = mixed(&mut r, &mem);
+            for y in 0..u32::from(H) {
+                for x in 0..u32::from(W) {
+                    let n = at(
+                        near,
+                        u32::from(crop.0) + ((x * ns) >> 5),
+                        u32::from(crop.1) + ((y * ns) >> 5),
+                    );
+                    let f = if sunk.contains_point(x as u16, y as u16) {
+                        at(
+                            far,
+                            ((x - u32::from(sunk.x)) * fs) >> 5,
+                            ((y - u32::from(sunk.y)) * fs) >> 5,
+                        )
+                    } else {
+                        [0; 3]
+                    };
+                    for ch in 0..3 {
+                        let v = (u32::from(f[ch]) * d + 127) / 255;
+                        let want = (u32::from(n[ch]) * a + v * (255 - a) + 127) / 255;
+                        assert_eq!(
+                            u32::from(at(&got, x, y)[ch]),
+                            want,
+                            "({x}, {y}) at alpha {a}, dim {d}, steps {fs} {ns}, closing {back}"
+                        );
+                    }
+                }
+            }
+            seen_steps.insert((fs, ns));
+        }
+        assert!(seen_steps.len() >= 3, "the sizes stepped: {seen_steps:?}");
+        // Past its length: the arriving layer whole and opaque; landed,
+        // the planes are the graphics plane alone and the picture B.
+        later(300);
+        assert!(r.depth_tick());
+        let end = mixed(&mut r, &mem);
+        r.draw(&frame(2, Some(LayerOp::Land)));
+        assert!(r.poll());
+        r.flip();
+        assert_eq!(solo(&mut r), (0, 0, 0xFF), "the planes as they always are");
+        assert!(!r.depth_shown());
+        assert_eq!(mixed(&mut r, &mem), app, "landed on layer B");
+        if !back {
+            assert_eq!(end, app, "nothing pops as it lands");
+        }
+    }
+    // Left mid-way by an ordinary frame: the planes put back, the screen
+    // drawn whole, right.
+    let (mut r, mem) = captured();
+    for _ in 0..3 {
+        later(30);
+        r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+        assert!(r.poll());
+        r.flip();
+    }
+    assert!(r.depth_shown());
+    r.draw(&frame(2, None));
+    assert_eq!(solo(&mut r), (0, 0, 0xFF), "put back before it draws");
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(mixed(&mut r, &mem), app);
+    // The video plane taken (the page layer, the look's fade): the frame
+    // lands at once, the planes untouched.
+    let (mut r, mem) = captured();
+    r.allow_depth(false);
+    r.draw(&frame(2, Some(LayerOp::Depth { p: 0, back: false })));
+    assert!(r.poll());
+    r.flip();
+    assert_eq!(solo(&mut r), (0, 0, 0xFF));
+    assert_eq!(mixed(&mut r, &mem), app);
 }

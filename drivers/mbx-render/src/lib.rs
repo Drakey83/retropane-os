@@ -767,6 +767,16 @@ pub struct Mbx2dRenderer<R, M> {
     /// and band alone, not the whole layer again. Cleared by every frame
     /// that is not a show (an ordinary frame draws over the layers' rooms).
     layer_held: [Option<(bool, Rect, Rect)>; 2],
+    /// An opening in depth (`LayerOp::Depth`, [`rp_draw::depth`]) under
+    /// way on the display's planes ([`Depth`]); `None`: the graphics plane
+    /// alone, as ever.
+    depth: Option<Depth>,
+    /// The frame queued is the opening's: what its flip shows.
+    depth_next: bool,
+    /// The video plane is free for an opening in depth (the caller's word:
+    /// the page layer and the look's fade hold it otherwise). Without it a
+    /// `LayerOp::Depth` frame lands at once.
+    depth_ok: bool,
     /// Cached areas: (key, rectangle, address).
     cached: [(u32, Rect, usize); CACHED],
     cached_n: usize,
@@ -787,10 +797,11 @@ pub struct Mbx2dRenderer<R, M> {
     /// The window's backdrop picture (RGB565, laid out as the screen), and
     /// whether this frame's floor is it ([`Self::set_floor_picture`]).
     floor_pic: Option<usize>,
+    /// The backdrop picture holds a second screen under its first, itself
+    /// lit by the glass streaks ([`Self::set_floor_frost`]): what Aero
+    /// glass inside the window reads.
+    floor_frost: bool,
     floor_is_pic: bool,
-    /// The same backdrop lit by the glass's streaks, read under Aero glass
-    /// inside the window ([`Self::set_floor_frost_picture`]).
-    floor_frost: Option<usize>,
     /// Counts [`Self::set_floor_picture`] calls: new pixels, maybe at the
     /// same place (R414: the 3D compose's backdrop copy follows it).
     floor_gen: u32,
@@ -909,6 +920,9 @@ macro_rules! renderer_start {
             pending_hidden: false,
             capture_damage: Rect::new(0, 0, 0, 0),
             layer_held: [None; 2],
+            depth: None,
+            depth_next: false,
+            depth_ok: true,
             cached: [(0, Rect::new(0, 0, 0, 0), 0); CACHED],
             cached_n: 0,
             cache_top: 0,
@@ -920,8 +934,8 @@ macro_rules! renderer_start {
             wall_box: ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0),
             floor: None,
             floor_pic: None,
+            floor_frost: false,
             floor_is_pic: false,
-            floor_frost: None,
             floor_gen: 0,
             floor_box: None,
             kept: None,
@@ -1079,6 +1093,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// (another app's backdrop painted into it); `None` gives it back.
     pub fn set_floor_picture(&mut self, at: Option<usize>) {
         self.floor_pic = at;
+        self.floor_frost = false;
         self.floor_gen = self.floor_gen.wrapping_add(1);
         // What was drawn over the old picture is stale.
         if let Some((r, _, _)) = self.floor {
@@ -1091,15 +1106,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         }
     }
 
-    /// The window's backdrop lit by the glass's streaks
-    /// (`rp_draw::frost::streaked`), as the frost is the wallpaper lit by
-    /// them: inside the window an Aero panel's clear reads it in place of
-    /// the backdrop, so the glass is the same glass in every app (the
-    /// owner's run, 2026-12-05). Laid out as [`Self::set_floor_picture`]'s;
-    /// `None`: the plain backdrop under the glass.
-    pub fn set_floor_frost_picture(&mut self, at: Option<usize>) {
-        self.floor_frost = at;
-        self.set_floor_picture(self.floor_pic);
+    /// The backdrop picture just set holds a second screen right under its
+    /// first (`STRIDE16 x H` bytes on): the same picture lit by the glass
+    /// streaks (`rp_draw::frost::light`). Aero glass inside the window
+    /// reads that one, as glass over the wallpaper reads the frost, so the
+    /// streaks are in every glass panel, an app's too (the owner,
+    /// 2026-12-05: "the glass planes should be universal"). Call after
+    /// each [`Self::set_floor_picture`]; without it glass in a window
+    /// reads the backdrop as it is.
+    pub fn set_floor_frost(&mut self, on: bool) {
+        self.floor_frost = on && self.floor_pic.is_some();
     }
 
     /// The wallpaper changed under `c`: its background made again there,
@@ -1399,6 +1415,19 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.floor_pic.map(|at| (at, self.floor_gen))
     }
 
+    /// The backdrop picture's copy lit by the glass streaks
+    /// ([`Self::set_floor_frost`]), where Aero glass inside the window
+    /// reads it now (the frost whole, as [`Self::frost_under`] asks):
+    /// its place. For a renderer composing part of the window another way
+    /// (the 3D core's moving list, R536) to put the same pixels under its
+    /// glass.
+    #[must_use]
+    pub fn floor_lit(&self) -> Option<usize> {
+        self.floor_pic
+            .filter(|_| self.floor_frost && self.frost_rows == H)
+            .map(|at| at + SCREEN_BYTES)
+    }
+
     /// The register window and memory (the image's own use).
     pub fn parts(&mut self) -> (&mut Engine<R>, &mut M) {
         (&mut self.e, &mut self.mem)
@@ -1511,8 +1540,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         self.wall_box = ([Rect::new(0, 0, 0, 0); WALL_BOXES], 0);
         self.floor = None;
         self.floor_pic = None;
+        self.floor_frost = false;
         self.floor_is_pic = false;
-        self.floor_frost = None;
         self.floor_gen = self.floor_gen.wrapping_add(1);
         self.floor_box = None;
         self.kept = None;
@@ -1563,10 +1592,155 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             }
         }
         let scadr = (1 << 31) | (self.l.screens[k] / 16) as u32;
-        self.e
-            .regs
-            .write32(rp_drv_mbx_display::reg::GSCADR, Self::solo(scadr));
+        let scadr = if core::mem::take(&mut self.depth_next) {
+            self.depth_planes(scadr)
+        } else {
+            self.depth_off();
+            Self::solo(scadr)
+        };
+        self.e.regs.write32(rp_drv_mbx_display::reg::GSCADR, scadr);
         self.front = k;
+    }
+
+    /// The planes for an opening in depth's frame, written in the blanking
+    /// its flip waits for (all of it inside one: the graphics plane's new
+    /// picture, its place over the video plane and both alphas show from
+    /// the same refresh): the leaving screen's picture on the video plane
+    /// in the bottom slot, its alpha its brightness over the black
+    /// background colour; the graphics plane in the middle slot, its alpha
+    /// the arriving screen's opacity (P9c's arrangement, proven on the X51v
+    /// 2026-10-24 with the graphics plane at alpha 0: `docs/hw/2700g.md`).
+    /// Returns the graphics plane's `GSCADR` for `scadr`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_planes(&mut self, scadr: u32) -> u32 {
+        use rp_drv_mbx_display::layers::{
+            Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg,
+        };
+        let Some(d) = self.depth else {
+            return Self::solo(scadr);
+        };
+        let q = d.at(self.us_since(d.since));
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(rp_draw::depth::alpha(q)),
+        };
+        let under = Layer {
+            slot: Slot::Bottom,
+            blend: Blend::Global(rp_draw::depth::dim(q)),
+        };
+        if d.shown {
+            self.depth_alphas(q);
+        } else {
+            // The video plane on, as the look's fade puts it on (the
+            // stream off, the overlay clock, its registers, the stream
+            // last), over black.
+            let plane = VideoPlane::new(VideoFormat::Rgb565, W, H, self.l.work + SCREEN_BYTES);
+            let regs = &mut self.e.regs;
+            let gamma = regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
+            let v = regs.read32(lreg::VSCADR);
+            regs.write32(lreg::VSCADR, v & !(1 << 31));
+            let c = regs.read32(lreg::VOVRCLK);
+            regs.write32(lreg::VOVRCLK, c | 1);
+            regs.write32(lreg::BGCOLOR, 0);
+            let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+            regs.write32(rp_drv_mbx_display::reg::GBBASE, over.bbase(g));
+            for (offset, value) in plane.registers(under, gamma) {
+                regs.write32(offset, value);
+            }
+            // The motion's clock starts as it first shows.
+            self.depth = Some(Depth {
+                shown: true,
+                since: (self.now)(),
+                ..d
+            });
+        }
+        over.scadr(scadr)
+    }
+
+    /// Both planes' alphas for `q` of the way (register writes only; the
+    /// caller is in the blanking).
+    fn depth_alphas(&mut self, q: u8) {
+        use rp_drv_mbx_display::layers::reg as lreg;
+        let regs = &mut self.e.regs;
+        let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+        regs.write32(
+            rp_drv_mbx_display::reg::GBBASE,
+            (g & 0x00FF_FFFF) | u32::from(rp_draw::depth::alpha(q)) << 24,
+        );
+        let v = regs.read32(lreg::VBBASE);
+        regs.write32(
+            lreg::VBBASE,
+            (v & 0x00FF_FFFF) | u32::from(rp_draw::depth::dim(q)) << 24,
+        );
+    }
+
+    /// The opening in depth's alphas for this refresh, between its frames
+    /// (the fade and the dimming run at every refresh; the sizes change
+    /// with its frames). The caller is in the blanking. `false`: no opening
+    /// is on the planes.
+    pub fn depth_tick(&mut self) -> bool {
+        match self.depth {
+            Some(d) if d.shown => {
+                self.depth_alphas(d.at(self.us_since(d.since)));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an opening in depth is on the planes.
+    #[must_use]
+    pub const fn depth_shown(&self) -> bool {
+        matches!(self.depth, Some(d) if d.shown)
+    }
+
+    /// Whether an opening in depth holds the planes or has a frame queued
+    /// (its frames and its landing are flipped, never copied into the
+    /// screen shown: the planes change with the flip).
+    #[must_use]
+    pub const fn depth_busy(&self) -> bool {
+        self.depth.is_some()
+    }
+
+    /// Ends an opening in depth now (something else needs the video
+    /// plane): the planes put back in the blanking; the screen is then the
+    /// near layer as last drawn until the caller's frame, drawn whole.
+    pub fn depth_end(&mut self) {
+        if self.depth.is_some() {
+            let t = (self.now)();
+            while !rp_drv_mbx_display::in_blanking(&mut self.e.regs)
+                && self.us_since(t) < FLIP_WAIT_US
+            {}
+            self.depth_off();
+            self.depth_next = false;
+        }
+    }
+
+    /// Whether the video plane is free for an opening in depth (the page
+    /// layer and the look's fade hold it otherwise): without it a
+    /// `LayerOp::Depth` frame lands at once.
+    pub fn allow_depth(&mut self, on: bool) {
+        self.depth_ok = on;
+    }
+
+    /// The planes back to the graphics plane alone (opaque, bottom slot;
+    /// the video plane off and parked), if an opening in depth had them.
+    /// The caller is in the blanking, or about to draw the screen whole.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn depth_off(&mut self) {
+        if self.depth.take().is_some_and(|d| d.shown) {
+            let regs = &mut self.e.regs;
+            let g = regs.read32(rp_drv_mbx_display::reg::GBBASE);
+            regs.write32(
+                rp_drv_mbx_display::reg::GBBASE,
+                rp_drv_mbx_display::layers::Layer::SOLO.bbase(g),
+            );
+            let s = regs.read32(rp_drv_mbx_display::reg::GSCADR);
+            regs.write32(rp_drv_mbx_display::reg::GSCADR, Self::solo(s));
+            rp_drv_mbx_display::video_hide(regs);
+        }
     }
 
     fn submit(&mut self, w: &[u32]) {
@@ -1614,16 +1788,17 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             if !inside.is_empty() {
                 // The window's row inside it, the wallpaper around it
                 // (above, below, left, right: disjoint).
-                let pic = self.floor_pic.filter(|_| self.floor_is_pic);
-                // Under the glass, the backdrop with the glass's streaks.
-                let pic = if frost {
-                    self.floor_frost.filter(|_| pic.is_some()).or(pic)
-                } else {
-                    pic
-                };
-                match pic {
-                    // The backdrop picture: a copy, as the wallpaper's.
-                    Some(at) => self.copy_as(wide(dst), narrow(at), inside),
+                match self.floor_pic.filter(|_| self.floor_is_pic) {
+                    // The backdrop picture: a copy, as the wallpaper's
+                    // (under Aero glass its lit copy, as the frost).
+                    Some(at) => {
+                        let at = if frost && self.floor_frost {
+                            at + SCREEN_BYTES
+                        } else {
+                            at
+                        };
+                        self.copy_as(wide(dst), narrow(at), inside);
+                    }
                     None => {
                         let key = RowKey {
                             a,
@@ -2632,7 +2807,174 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     }
 }
 
+/// An opening in depth on the planes ([`Mbx2dRenderer::depth_layers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Depth {
+    /// Closing: layer B rises under layer A leaving.
+    back: bool,
+    /// The planes show it (its first frame flipped); its clock runs.
+    shown: bool,
+    /// When it first showed (the renderer's ticks).
+    since: u32,
+    /// The size step the video plane's picture holds
+    /// ([`rp_draw::depth::steps`]), and each screen picture's.
+    far: Option<u8>,
+    near: [Option<u8>; 2],
+}
+
+impl Depth {
+    /// How far it is `us` after it first showed, as [`rp_draw::depth`]
+    /// counts an opening (255 the arriving screen whole): a closing runs
+    /// the same numbers backwards.
+    fn at(&self, us: u32) -> u8 {
+        let p = if self.shown {
+            rp_draw::depth::progress(us)
+        } else {
+            0
+        };
+        if self.back { 255 - p } else { p }
+    }
+}
+
 impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
+    /// An opening in depth's frame (`LayerOp::Depth`, [`rp_draw::depth`]):
+    /// the far screen (layer A; closing, B) at its size step into the
+    /// video plane's picture (the work picture's second half, free while
+    /// nothing is composed: layer A is its first), black round it; the
+    /// near screen's middle (B; closing, A) scaled over the whole of the
+    /// picture drawn into. Each only when its step changed: a frame
+    /// between steps queues nothing, and its flip is the planes' alphas
+    /// alone. Both copies 16-bit by the engine's scale word (nearest
+    /// pixel, B9). The motion's place is the renderer's clock's, started
+    /// when its first frame shows, a frame ahead for what is drawn now.
+    #[inline(never)]
+    fn depth_layers(&mut self, back_way: bool, t0: u32) -> Drawn {
+        let (a, b) = (self.l.work, self.l.cache.0);
+        let d = match self.depth {
+            Some(d) if d.back == back_way => d,
+            _ => {
+                // (A change of direction mid-way starts from the ends: the
+                // shell lands or redraws on any input; it never turns.)
+                self.depth_off();
+                Depth {
+                    back: back_way,
+                    shown: false,
+                    since: 0,
+                    far: None,
+                    near: [None; 2],
+                }
+            }
+        };
+        let q = d.at(self.us_since(d.since).saturating_add(16_000));
+        let (far, near) = if back_way { (b, a) } else { (a, b) };
+        let held = self.l.work + SCREEN_BYTES;
+        let mut d = d;
+        let ((sunk, fs), (crop, ns)) = (rp_draw::depth::sunk(q), rp_draw::depth::near(q));
+        // The near screen is drawn into the other picture and flipped to
+        // only when its own step changes: a frame that moves the far
+        // screen alone keeps the picture shown (one scaled copy a frame,
+        // and each near size copied once, not once a picture).
+        let back = if d.shown && d.near[self.front] == Some(ns as u8) {
+            self.front
+        } else {
+            1 - self.front
+        };
+        let dst = self.l.screens[back];
+        if d.far != Some(fs as u8) {
+            d.far = Some(fs as u8);
+            // Black round it (its old size, or nothing known, is under):
+            // the border alone, a twentieth of the picture at its
+            // smallest, by the fill proven on the X51v, a 32-bit one. The
+            // picture's bytes are 320 rows of the work picture's layout,
+            // each two of its own: a 32-bit column under 240 is two
+            // pixels of the even row, one from 240 on of the odd one.
+            // Edges go out to even rows and pixels: the copy after them
+            // draws over what they take of its room. Zero is black in
+            // either format.
+            if sunk != SCREEN {
+                let (top, foot) = (sunk.y.div_ceil(2), sunk.bottom() / 2);
+                let (left, right) = (sunk.x.div_ceil(2), sunk.right() / 2);
+                for (x0, y0, x1, y1) in [
+                    (0, 0, W, top),
+                    (0, foot, W, H / 2),
+                    (0, top, left, foot),
+                    (W / 2, top, W / 2 + left, foot),
+                    (right, top, W / 2, foot),
+                    (W / 2 + right, top, W, foot),
+                ] {
+                    self.last.px_copy += u32::from(x1 - x0) * u32::from(y1 - y0);
+                    self.last.blits += 1;
+                    match cmd::fill(Format::BPP32, held, STRIDE, (x0, y0, x1, y1), 0) {
+                        Some(w) => self.submit(&w),
+                        None => self.refused += 1,
+                    }
+                }
+            }
+            self.scaled(narrow(held), narrow(far), SCREEN, sunk, fs);
+        }
+        if d.near[back] != Some(ns as u8) {
+            d.near[back] = Some(ns as u8);
+            self.scaled(narrow(dst), narrow(near), crop, SCREEN, ns);
+        }
+        self.depth = Some(d);
+        self.depth_next = true;
+        self.layer_held = [None; 2];
+        let n = self.e.next_fence();
+        let fence = cmd::fence(self.l.fence, n);
+        if self.e.submit(&fence).is_err() && !self.dropping {
+            self.drop_frame();
+        }
+        self.pending = Some((back, n, (self.now)()));
+        self.pending_whole = false;
+        self.pending_dropped = self.dropping;
+        // Left before it lands: the screens drawn whole.
+        self.fresh = 3;
+        self.cached_n = 0;
+        self.prev_n = 0;
+        self.drawn[0] = SCREEN;
+        self.drawn_n = 1;
+        self.last.queue_us = self.us_since(t0);
+        Drawn {
+            cmds: 1,
+            pixels: u64::from(W) * u64::from(H),
+        }
+    }
+
+    /// `from` of `src` copied into `to` of `dst` by the scale word `s`
+    /// (32: as it is, no scale word).
+    fn scaled(
+        &mut self,
+        dst: (Format, usize, i32),
+        src: (Format, usize, i32),
+        from: Rect,
+        to: Rect,
+        s: u32,
+    ) {
+        let px = u32::from(to.w) * u32::from(to.h);
+        if s != 32 {
+            self.submit(&[cmd::scale(s, s)]);
+            // (At half a copy's speed a pixel: B9.)
+            self.last.px_copy += px;
+        }
+        self.last.px_copy += px;
+        self.last.blits += 1;
+        match cmd::blit(
+            dst,
+            src,
+            (from.x, from.y),
+            Self::coords(to),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            Some((w, n)) => self.submit(&w[..n]),
+            None => self.refused += 1,
+        }
+        if s != 32 {
+            self.submit(&[cmd::SCALE_1_TO_1]);
+        }
+    }
+
     /// A zoom's frame (`LayerOp::Show`): one layer copied whole into the
     /// picture drawn into, the other's `from` scaled into `card` by the
     /// engine's scale word (nearest pixel, `s = 32 x source / destination`
@@ -2799,10 +3141,22 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             let band = LayerOp::band_rect(band, W);
             return self.show_layers(Some((card, from, arriving_in_card, band)), t0);
         }
+        if let Some(LayerOp::Depth { back, .. }) = op
+            && self.depth_ok
+        {
+            return self.depth_layers(back, t0);
+        }
+        // Any other frame ends an opening in depth: a landing at its flip
+        // (the planes and the picture change in one blanking), anything
+        // else now, before it draws (the screen is then drawn whole).
+        if op != Some(LayerOp::Land) {
+            self.depth_end();
+        }
         // Any other frame draws over the layers' rooms, or into a screen:
         // what a show left in the screens is no longer known.
         self.layer_held = [None; 2];
-        if op == Some(LayerOp::Land) {
+        if matches!(op, Some(LayerOp::Land | LayerOp::Depth { .. })) {
+            // (A depth frame with the video plane taken lands at once.)
             return self.show_layers(None, t0);
         }
         let part = match op {
@@ -2986,8 +3340,11 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // the list differs from the kept screen's) is drawn. Asked for but
         // unusable now, or the pictures' contents unknown (a reset, a new
         // wallpaper): drawn whole, as the caller's damage assumed the base.
+        // (A captured frame too: an app closing in depth captures Today,
+        // and Today's kept picture is its base in layer B, whatever the
+        // screens hold: one copy, not Today drawn again.)
         let asked = core::mem::take(&mut self.seed_next);
-        let seeded = asked && self.kept_ok() && self.fresh <= 1 && !capture;
+        let seeded = asked && self.kept_ok() && (self.fresh <= 1 || capture);
         if asked && !seeded {
             self.fresh = 2;
         }
@@ -3001,7 +3358,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // shell's difference), as a seeded frame starts from the kept
         // picture; whole while the screens' contents are unknown.
         let unknown = self.fresh > 1 || (self.fresh == 1 && !self.front_whole);
-        let capture_seeded = capture && !unknown;
+        let capture_seeded = capture && (!unknown || seeded);
         if let Some(part) = part {
             // Part 0's damage (the whole screen while the screens' contents
             // are unknown) kept for the parts after; each part its own band
@@ -3133,7 +3490,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // The screen shown under the capture, where its damage won't draw
         // (none of it when the whole screen is damaged: an app opening out
         // of Today, R395, where the copy was 9.6 ms for nothing).
-        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN {
+        if part.is_some_and(|(k, _)| k == 0) && self.capture_damage != SCREEN && !seeded {
             self.copy_as(narrow(dst), narrow(shown), SCREEN);
             drawn.pixels += u64::from(W) * u64::from(H);
         }
@@ -3246,7 +3603,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.pending_hidden = true;
             self.prev_n = prev_n;
         }
-        if seeded {
+        if seeded && !capture {
             // The other picture differs from this one everywhere: the next
             // frame brings the whole screen forward (as after a whole one).
             self.fresh = self.fresh.max(2);

@@ -430,39 +430,36 @@ mod image {
     const WARM_CAP_MS: u64 = 4000;
 
     /// The window's backdrop painted straight into the renderer's picture
-    /// `h` (and `frost`, its twin lit by the glass's streaks), a row a
-    /// write (no 600 KB in RAM, and under the stack rule's 4 KiB: two
-    /// rows a write held 7 KB in this frame), with the engine idle; the
-    /// renderer pointed at them. Whether every write landed.
+    /// `h` (and, when `lit`, the same rows lit by the glass streaks into its
+    /// second screen, `rp_draw::frost::light_packed`), a row a write (no
+    /// 600 KB in RAM, and under the stack rule's 4 KiB: two rows a write
+    /// held 7 KB in this frame), with the engine idle; the renderer pointed
+    /// at them. Whether every write landed.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     fn paint_backdrop(
         gfx: &mut Graphics<'static, Mmio, Vram>,
         gclock: &mut TickClock,
         pc: ClientId,
-        (h, frost): (Handle, Option<Handle>),
-        (tint, light): (u32, bool),
+        (h, lit): (Handle, bool),
+        backdrop: rp_app::aurora::Backdrop,
     ) -> bool {
         while matches!(gfx.poll(gclock), Step::Wait(_)) {}
         let mut row_px = [0u32; rp_app::aurora::W / 2];
-        let mut lit = [0u32; rp_app::aurora::W / 2];
         let mut ok = true;
-        rp_app::aurora::rows(tint, light, |y, row| {
-            for (i, (w, p)) in row_px.iter_mut().zip(row.chunks_exact(2)).enumerate() {
+        let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
+        rp_app::aurora::rows(backdrop, |y, row| {
+            for (w, p) in row_px.iter_mut().zip(row.chunks_exact(2)) {
                 *w = u32::from(p[0]) | u32::from(p[1]) << 16;
-                let s = |k: usize| u32::from(rp_draw::frost::streaked(p[k], 2 * i + k, y));
-                lit[i] = s(0) | s(1) << 16;
             }
             let off = (y * rp_app::aurora::W * 2) as u32;
             ok &= gfx.write_picture(pc, h, off, &row_px).is_ok();
-            if let Some(hf) = frost {
-                ok &= gfx.write_picture(pc, hf, off, &lit).is_ok();
+            if lit {
+                rp_draw::frost::light_packed(y, &mut row_px);
+                ok &= gfx.write_picture(pc, h, second + off, &row_px).is_ok();
             }
         });
         ok &= gfx.floor_picture(pc, Some(h)).is_ok();
-        if frost.is_some() {
-            ok &= gfx.floor_frost_picture(pc, frost).is_ok();
-        }
         ok
     }
 
@@ -558,28 +555,26 @@ mod image {
             self.epoch = gfx.memory_epoch();
             // Each texel made as it is written (the stack rule: the two
             // 64 x 64 pictures were 16 KB of this frame).
+            type Texel = fn(u32, u32) -> u16;
+            let (glow, halo): (Texel, Texel) = if self.light {
+                (rp_ring::glow_over_light_stage, rp_ring::halo_light_texel)
+            } else {
+                (rp_ring::glow_over_stage, rp_ring::halo_texel)
+            };
             let glow = gfx
-                .upload_texture_by(
+                .upload_texture_from(
                     c,
                     rp_ring::GLOW_CODE,
                     rp_mbx3d_render::format::RGB565,
-                    if self.light {
-                        rp_ring::glow_over_light_stage
-                    } else {
-                        rp_ring::glow_over_stage
-                    },
+                    &glow,
                 )
                 .ok();
             let halo = gfx
-                .upload_texture_by(
+                .upload_texture_from(
                     c,
                     rp_ring::HALO_CODE,
                     rp_mbx3d_render::format::ARGB4444,
-                    if self.light {
-                        rp_ring::halo_light_texel
-                    } else {
-                        rp_ring::halo_texel
-                    },
+                    &halo,
                 )
                 .ok();
             for (i, p) in self.plain.iter_mut().enumerate() {
@@ -3214,6 +3209,8 @@ mod image {
             }
         }
         shell.set_system(system);
+        // The built-in wallpaper's hue (loaded at start: `show_gpu`).
+        shell.set_wall_hue(wall.hue());
         log_system("kept", &system);
         let _ = writeln!(RunLog, "system: {walls} wallpapers on the card");
         if system.wallpaper != rp_app::system::Wallpaper::BuiltIn || system.dim_at_night {
@@ -3234,6 +3231,7 @@ mod image {
             }
             while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+            shell.set_wall_hue(wall.hue());
             gfx.two_d().wallpaper_changed();
             wall_id += 1;
             gfx.two_d().wallpaper_is(wall_id);
@@ -3568,6 +3566,10 @@ mod image {
         // began (ms), its frames and the worst wait for the frame before
         // it (the engine's time; a slow frame's CPU has its own line).
         let mut app_open: Option<(u64, u32, u32)> = None;
+        // Whether the opening under way was seen on the display's planes
+        // (in depth: R521), for its log line.
+        let mut open_planes = false;
+        let mut closing = false;
         // When the worst frame was drawn and on what (R171: the budget's
         // failures name their frame).
         let mut draw_worst_at = (0u64, rp_shell::Screen::Today, 0u8, false);
@@ -3591,26 +3593,24 @@ mod image {
         // The window's backdrop (design-language.md version 3): a screen of
         // RGB565 in the 2700G's pool, painted when the screen up wants
         // another (an app opened, the look changed), and the one painted.
-        let window_pic = pc.and_then(|pc| gfx.picture_rgb565(pc).ok());
-        // Its twin lit by the glass's streaks, read under the window's glass
-        // (the owner's run, 2026-12-05: the streaked glass in every app);
-        // without room for it the glass is plain over the backdrop.
-        let window_frost = window_pic
-            .and(pc)
-            .and_then(|pc| gfx.picture_rgb565(pc).ok());
-        if window_pic.is_some() && window_frost.is_none() {
-            let _ = writeln!(RunLog, "backdrop: no room for its streaked twin");
+        // Two screens where the pool has room: the second is the first
+        // lit by the glass streaks, for the glass in the window (the
+        // owner, 2026-12-05: "the glass planes should be universal").
+        let window_lit = pc.and_then(|pc| gfx.picture_rgb565_rows(pc, 1280).ok());
+        let window_pic = window_lit.or_else(|| pc.and_then(|pc| gfx.picture_rgb565(pc).ok()));
+        if window_pic.is_some() && window_lit.is_none() {
+            let _ = writeln!(RunLog, "backdrop: no room for its copy lit for the glass");
         }
         // The Weather pages' window glass, drawn by the CPU onto the page
         // layer, lit by the same streaks as every app's (R509: Weather full
         // screen an app like the others). Its picture's row 0 is this
         // screen row at rest (the page below its clear margin).
         cpu.set_streaks(
-            window_frost.map(|_| {
+            window_lit.map(|_| {
                 i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN)
             }),
         );
-        let mut window_key: Option<(u32, bool)> = None;
+        let mut window_key: Option<rp_app::aurora::Backdrop> = None;
         shell.use_backdrops(window_pic.is_some());
         if window_pic.is_none() {
             let _ = writeln!(
@@ -4184,6 +4184,7 @@ mod image {
                     let t0 = rt::ticks();
                     let depth = if dithered { Depth::Rgb565 } else { Depth::Full };
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, depth, wall);
+                    shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();
                     let _ = writeln!(
                         RunLog,
@@ -4276,8 +4277,15 @@ mod image {
                         Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
                         Change::OwnWallpaper(n) => sys.own = Some(n),
                         Change::Desktop(Desktop::Classic) => sys.load_desk = true,
-                        Change::Desktop(Desktop::Modern) | Change::Motion(_) | Change::Light(_) => {
-                        }
+                        // The apps' background: the next frame paints the
+                        // one wanted (its key differs from the one up).
+                        Change::Desktop(Desktop::Modern)
+                        | Change::Motion(_)
+                        | Change::Light(_)
+                        | Change::BackdropStyle(_)
+                        | Change::BackdropPerApp(_)
+                        | Change::BackdropColor(_)
+                        | Change::BackdropContrast(_) => {}
                     }
                     sys.save = true;
                     log_system("changed", &shell.system());
@@ -4437,6 +4445,7 @@ mod image {
                             let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
                             px.fill(0);
                             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                            shell.set_wall_hue(wall.hue());
                             gfx.two_d().wallpaper_changed();
                             wall_id += 1;
                             gfx.two_d().wallpaper_is(wall_id);
@@ -4886,6 +4895,7 @@ mod image {
                     sys.dimmed = dim;
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
+                    shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();
                     wall_id += 1;
                     gfx.two_d().wallpaper_is(wall_id);
@@ -6448,7 +6458,13 @@ mod image {
                                 && let (Some(h), Some(key)) =
                                     (window_pic, shell.behind_backdrop_key())
                             {
-                                ok &= paint_backdrop(gfx, &mut gclock, pc, (h, window_frost), key);
+                                ok &= paint_backdrop(
+                                    gfx,
+                                    &mut gclock,
+                                    pc,
+                                    (h, window_lit.is_some()),
+                                    key,
+                                );
                                 window_key = shell.behind_backdrop_key();
                             }
                             let composed = ok
@@ -6683,19 +6699,32 @@ mod image {
                     // rows a write (no 600 KB in RAM), with the engine idle.
                     if frame.floor_picture()
                         && shell.backdrop_key() != window_key
-                        && let (Some(pc), Some(h), Some((tint, light))) =
+                        && let (Some(pc), Some(h), Some(backdrop)) =
                             (pc, window_pic, shell.backdrop_key())
                     {
                         let t0 = rt::ticks();
-                        let ok =
-                            paint_backdrop(gfx, &mut gclock, pc, (h, window_frost), (tint, light));
+                        let ok = paint_backdrop(
+                            gfx,
+                            &mut gclock,
+                            pc,
+                            (h, window_lit.is_some()),
+                            backdrop,
+                        );
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
-                            "backdrop: tint {tint:08X}, {} look, painted in {} us{}",
-                            if light { "light" } else { "dark" },
+                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us{}{}",
+                            rp_app::aurora::Style::NAMES[backdrop.style as usize],
+                            backdrop.tint,
+                            backdrop.contrast,
+                            if backdrop.light { "light" } else { "dark" },
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
-                            if ok { "" } else { " (a write was refused)" }
+                            if ok { "" } else { " (a write was refused)" },
+                            if window_lit.is_some() {
+                                ", with its copy lit for the glass"
+                            } else {
+                                ", no room for its copy lit for the glass (app glass has no streaks)"
+                            }
                         );
                     }
                     // Today left: its picture kept by the next draw (one
@@ -6832,6 +6861,7 @@ mod image {
                         )
                     });
                     if shell.opening_app() || landed {
+                        closing |= shell.closing_app();
                         let o = app_open.get_or_insert((now_ms, 0, 0));
                         o.1 += 1;
                         o.2 = o.2.max(wait);
@@ -6841,13 +6871,23 @@ mod image {
                     {
                         let _ = writeln!(
                             RunLog,
-                            "open: {now_ms} ms, the app's window {}: {n} frames (the capture's four among them) in {} ms, the worst wait for the engine {wait} us",
+                            "{}: {now_ms} ms, the app's window {}: {n} frames (the capture's among them) in {} ms, the worst wait for the engine {wait} us; in depth on the planes: {}",
+                            if core::mem::take(&mut closing) {
+                                "close"
+                            } else {
+                                "open"
+                            },
                             if landed {
                                 "landed"
                             } else {
                                 "ended early, drawn whole"
                             },
-                            now_ms - t0
+                            now_ms - t0,
+                            if core::mem::take(&mut open_planes) {
+                                "yes"
+                            } else {
+                                "no"
+                            }
                         );
                     }
                 }
@@ -7024,7 +7064,11 @@ mod image {
 
             // The look's fade: its next alpha, in the blanking (woken each
             // millisecond meanwhile, its last 2.2 ms waited on the CPU).
-            let fading = gfx.fade_poll(&mut gclock).is_some();
+            // An app opening in depth: its fade and dimming, each
+            // refresh, between its frames (rp_draw::depth).
+            let in_depth = gfx.depth_poll(&mut gclock).is_some();
+            open_planes |= in_depth;
+            let fading = gfx.fade_poll(&mut gclock).is_some() | in_depth;
             // Sleep until the next reason to wake.
             // Never a loop without a pause (2026-10-13: sampling back to
             // back while the pen-detect line read "down" hung touch on the

@@ -387,6 +387,18 @@ pub enum LayerOp {
     /// Layer B shown whole: the frame captured becomes the screen's (the
     /// zoom's end), and drawing goes on from it with nothing drawn again.
     Land,
+    /// An app opening or closing in depth ([`depth`], the owner's pick of
+    /// 2026-12-05): the arriving layer B comes forward from 106% as it
+    /// fades in over layer A sinking back to 94% and dimming; `p` of 255
+    /// of the way ([`depth::progress`]). `back`: the same backwards (A
+    /// goes forward to 106% and fades out over B rising from 94%). Nothing
+    /// else of the frame is drawn; [`Self::Land`] ends it.
+    Depth {
+        /// How far, 0 ..= 255.
+        p: u8,
+        /// Closing: B rises under A leaving.
+        back: bool,
+    },
 }
 
 impl LayerOp {
@@ -543,6 +555,7 @@ impl Cmd {
             // the whole screen again when it left the list).
             Cmd::Layers { op } => match op {
                 LayerOp::Capture { .. } | LayerOp::Land => Rect::new(0, 0, 0, 0),
+                LayerOp::Depth { .. } => depth::SCREEN,
                 LayerOp::Show { card, band, .. } => {
                     if band == 0 {
                         card
@@ -1039,6 +1052,7 @@ pub trait Renderer {
 }
 
 pub mod changes;
+pub mod depth;
 pub mod frost;
 pub mod pics;
 pub mod shrink;
@@ -1082,6 +1096,16 @@ pub fn add_damage(list: &mut [Rect], n: &mut usize, r: Rect) {
         .min_by_key(|&i| area(&list[i].union(&r)) - area(&list[i]))
         .unwrap_or(0);
     list[best] = list[best].union(&r);
+    // A full list merged this way overlaps itself: once the rectangles
+    // listed add up to more than the one rectangle round them all, that
+    // one is fewer pixels and drawn once (R532, 2026-12-05: Calendar's
+    // unfolding listed eight overlapping pieces of its window, and the
+    // engine copied 486,000 pixels for a 229,000-pixel change).
+    let round = list[1..*n].iter().fold(list[0], |a, d| a.union(d));
+    if area(&round) <= list[..*n].iter().map(area).sum() {
+        list[0] = round;
+        *n = 1;
+    }
 }
 
 #[cfg(test)]

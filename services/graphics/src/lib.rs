@@ -732,9 +732,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let window = if px > COPY_MAX_PX {
             self.starts.flips_large += 1;
             None
-        } else if self.fade_wants_flip() {
+        } else if self.fade_wants_flip() || self.two_d.depth_busy() {
             // The fade's frame: the old picture stays whole under the video
-            // plane, so the new one is flipped, never copied into it.
+            // plane, so the new one is flipped, never copied into it. An
+            // opening in depth's frames and its landing: the planes change
+            // with the flip.
             None
         } else if at == self.two_d.front() {
             // Drawn into the picture shown (never, as the 2D renderer draws
@@ -1074,18 +1076,17 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         })
     }
 
-    /// [`Self::upload_texture`] with each texel made by `texel(x, y)` as it
-    /// is written (`rp_mbx3d_render::upload_by`): a texture made by a
-    /// formula needs no picture in RAM.
-    pub fn upload_texture_by(
+    /// [`Self::upload_texture`] with each texel asked for by its place
+    /// (`rp_mbx3d_render::upload_from`): no array of the texels first.
+    pub fn upload_texture_from(
         &mut self,
         c: ClientId,
         code: u8,
         format: u32,
-        texel: impl Fn(u32, u32) -> u16,
+        texel: &dyn Fn(u32, u32) -> u16,
     ) -> Result<Handle, Error> {
         self.upload_with(c, code, format, 1, |pool, mem| {
-            r3d::upload_by(pool, mem, code, format, texel)
+            r3d::upload_from(pool, mem, code, format, texel)
         })
     }
 
@@ -1649,6 +1650,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if seed && !self.two_d.seed() {
             self.two_d.invalidate_all();
         }
+        // An app opening in depth needs the video plane: free unless the
+        // page layer, a scene or the look's fade has it (then its frames
+        // land at once).
+        let free = self.layer().is_none() && self.open().is_none() && self.fade.is_none();
+        self.two_d.allow_depth(free);
         self.two_d.draw(frame);
         // A commit held by a drop (E6): this frame is its 2D part, its
         // layer flipped with it (no scene: one waits for the layer).

@@ -667,6 +667,26 @@ ms): R495 holds the two leads.
     gradient again, opaque; their glass panels keep the frost, streaks and
     rims, and read the window's floor, never the wallpaper. The wallpaper
     backdrop was Claude's over-reading of "use this look ... on the apps".
+    **Corrected 2026-12-05** (the owner, on frames of Tasks: "I said the
+    glass planes should be universal, why are the first 4 or 5 frames of
+    the Task frames not showing the glass streaks ... universal means
+    universal!"). The line above was wrong about the streaks: they are lit
+    into the frost (SPB-7c), and since the take-back glass in an app reads
+    the window's backdrop, which had none, so every app's glass lost them
+    (not Tasks alone, and not the opening's doing). Fixed the same day:
+    the backdrop picture is two screens, the second the first lit by the
+    same streaks at the same place on the screen (`rp_draw::frost::light`,
+    painted with it as an app opens: 10 ms more, 35 against 25 in the
+    emulator's count); Aero glass inside a window reads the second
+    (`Mbx2dRenderer::set_floor_frost`), the bare backdrop the first. Both
+    looks, all ten backgrounds: `mockups/app-backdrop/app-background-built-dark.jpg`
+    and `-light.jpg`, by the X51v renderer's model. Open: a list while it
+    moves on the 3D core (R536).
+    **A moving list too (R536, 2026-12-05):** a list the 3D core composes
+    had no streaks in its glass (`emu-apps`: Calendar's calendars, 40,785
+    pixels); the lit copy is now a second backdrop texture drawn under
+    each Aero panel of the list (`docs/design/list-3d-compose.md`, "The
+    glass streaks"). Built and model-tested, not run on the X51v.
   - [x] SPB-7f. The seven new pages as one program, `apps/home`
     (rp-app-home, the card's `APHOM`), Claude's call (the owner's
     delegation 2026-11-30), so the owner can walk every page tonight

@@ -530,6 +530,10 @@ enum Motion {
         cell: Rect,
         k: u8,
     },
+    /// Month and Week unfolding into one another (R532, the owner
+    /// 2026-12-05): `deeper` the month's row becoming the week, else the
+    /// week folding back into its row; frame `k` ([`Calendar::unfold_view`]).
+    Unfold { deeper: bool, k: u8 },
 }
 
 /// Where the tab views start under the band: the frame's content (R469).
@@ -541,6 +545,57 @@ const MONTH_CH: u16 = 46;
 /// The week view: the hours' column's right edge, a slim day's width.
 const WEEK_X0: u16 = MARGIN + 36;
 const WEEK_SLIM: u16 = 40;
+/// The week view's hours: the first shown and the one after the last.
+const WEEK_HOURS: (u16, u16) = (8, 21);
+
+/// The week view's column `i` with the wide one on `lens`: its left edge
+/// and width.
+const fn week_col(lens: u16, i: u16) -> (u16, u16) {
+    let wide = WIDE - 36 - 6 * WEEK_SLIM;
+    let x = WEEK_X0 + i * WEEK_SLIM + if i > lens { wide - WEEK_SLIM } else { 0 };
+    (x, if i == lens { wide } else { WEEK_SLIM })
+}
+
+/// The week view's rows under `top`: where the hours start, and an hour's
+/// height.
+const fn week_rows(top: u16) -> (u16, u16) {
+    let y0 = top + 46;
+    (y0, (BOTTOM - y0) / (WEEK_HOURS.1 - WEEK_HOURS.0))
+}
+
+/// Where the week view draws appointment `k` of a day's `timed` list in
+/// column `i`; `None` when it shows none (no length, or outside its hours).
+fn week_block(timed: &[Appt], k: usize, lens: u16, i: u16, top: u16) -> Option<Rect> {
+    let a = &timed[k];
+    let (h0, h1) = WEEK_HOURS;
+    if a.len == 0 || a.start < h0 * 60 || a.start >= h1 * 60 {
+        return None;
+    }
+    let (cx0, cw) = week_col(lens, i);
+    let (y0, per) = week_rows(top);
+    let over = |b: &Appt| b.len != 0 && b.start < a.start + a.len && a.start < b.start + b.len;
+    let lanes = timed.iter().filter(|b| over(b)).count().max(1) as u16;
+    let lane = timed[..k].iter().filter(|b| over(b)).count() as u16;
+    let lw = (cw - 4) / lanes;
+    let by = y0 + (a.start - h0 * 60) * per / 60;
+    // (The glass needs its two corners' height: 24.)
+    let bh = (a.len * per / 60).max(if i == lens { 30 } else { 8 });
+    Some(Rect::new(cx0 + 2 + lane * lw, by + 1, lw - 2, bh - 2))
+}
+
+/// `a` to `b`, `p` 256ths of the way.
+#[inline(never)]
+fn mix(a: u16, b: u16, p: i32) -> u16 {
+    (i32::from(a) + (i32::from(b) - i32::from(a)) * p / 256).clamp(0, i32::from(u16::MAX)) as u16
+}
+
+/// Rectangle `a` to `b`, `p` 256ths of the way (each edge on its own).
+#[inline(never)]
+fn mix_rect(a: Rect, b: Rect, p: i32) -> Rect {
+    let (x, y) = (mix(a.x, b.x, p), mix(a.y, b.y, p));
+    let (r, bt) = (mix(a.right(), b.right(), p), mix(a.bottom(), b.bottom(), p));
+    Rect::new(x, y, r.saturating_sub(x), bt.saturating_sub(y))
+}
 
 /// The views along the foot, and their words.
 /// Calendar's settings (R412's one page; R411's ring and sound are the
@@ -2207,6 +2262,12 @@ impl Calendar {
         }
     }
 
+    /// The previews' frame `k` of Month unfolding into Week (`deeper`) or
+    /// Week folding back (drawn by this code).
+    pub fn mock_unfold(&mut self, deeper: bool, k: u8) {
+        self.motion = Some(Motion::Unfold { deeper, k });
+    }
+
     /// Chooses `day`.
     pub fn choose(&mut self, day: i32) {
         self.day = day;
@@ -2446,31 +2507,19 @@ impl Calendar {
     /// week's row in the month, or its column in the week (the same
     /// geometry `month_view` and `week_view` draw, checked by a test).
     fn zoom_cell(&self, a: View, b: View, us: bool) -> Rect {
-        let pair = |x: View, y: View| (a == x && b == y) || (a == y && b == x);
-        if pair(View::Week, View::Day) {
+        if a != View::Month && b != View::Month {
             let lens = in_week(self.day, us) as u16;
-            let wide = WIDE - 36 - 6 * WEEK_SLIM;
-            return Rect::new(
-                WEEK_X0 + lens * WEEK_SLIM,
-                VIEW_TOP,
-                wide,
-                BOTTOM - VIEW_TOP,
-            );
+            let (x, w) = week_col(lens, lens);
+            return Rect::new(x, VIEW_TOP, w, BOTTOM - VIEW_TOP);
         }
-        let d = date::date_of(self.day);
-        let start = date::days_from(date::Date {
-            year: d.year,
-            month: d.month,
-            day: 1,
-        });
-        let at = (self.day - start + in_week(start, us)) as u16;
-        let (row, col) = (at / 7, at % 7);
-        let y = MONTH_GRID + row * MONTH_CH;
-        if pair(View::Month, View::Week) {
-            Rect::new(MARGIN, y, WIDE, MONTH_CH)
-        } else {
-            Rect::new(MARGIN + col * 64, y, 64, MONTH_CH)
-        }
+        let (_, start, lead, _) = self.month_shape(us);
+        let at = (self.day - start + lead) as u16;
+        Rect::new(
+            MARGIN + at % 7 * 64,
+            MONTH_GRID + at / 7 * MONTH_CH,
+            64,
+            MONTH_CH,
+        )
     }
 
     /// The day before or after (the D-pad): into another week, the strip
@@ -2503,6 +2552,17 @@ impl Calendar {
         self.view = to;
         self.focus.clear();
         match (motion::level(from), motion::level(to)) {
+            // Month and Week unfold into one another, from the first
+            // frame (R532: no capture, nothing scaled).
+            (Some(a), Some(b)) if a + b == 1 => {
+                self.drag = None;
+                self.slide = 0;
+                self.motion = Some(Motion::Unfold {
+                    deeper: b > a,
+                    k: 1,
+                });
+                Reply::Animate
+            }
             (Some(a), Some(b)) if a != b => {
                 self.drag = None;
                 self.slide = 0;
@@ -2570,6 +2630,10 @@ impl Calendar {
                     cell,
                     k: k + 1,
                 });
+                Reply::Animate
+            }
+            Some(Motion::Unfold { deeper, k }) if k < motion::FRAMES => {
+                self.motion = Some(Motion::Unfold { deeper, k: k + 1 });
                 Reply::Animate
             }
             Some(_) => {
@@ -2662,8 +2726,14 @@ impl Calendar {
                     self.strip(f, cx, y);
                     self.day_view(f, cx, y + 70);
                 }
-                View::Week => self.week_view(f, cx, y),
-                View::Month => self.month_view(f, cx, y),
+                View::Week | View::Month => match self.motion {
+                    Some(Motion::Unfold { deeper, k }) => {
+                        let e = i32::from(motion::ease(k));
+                        self.unfold_view(f, cx, y, if deeper { e } else { 256 - e }, deeper);
+                    }
+                    _ if shown == View::Week => self.week_view(f, cx, y),
+                    _ => self.month_view(f, cx, y),
+                },
                 _ => {
                     self.strip(f, cx, y);
                     // The way into the search: a field over the agenda.
@@ -3227,74 +3297,18 @@ impl Calendar {
     /// one, opens its day.
     #[inline(never)]
     fn week_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
-        const SLIM: u16 = 40;
         let first = self.day - in_week(self.day, cx.us);
-        let x0 = MARGIN + 36;
         let lens = (self.day - first) as u16;
-        let wide = WIDE - 36 - 6 * SLIM;
         // Column `i`: its left edge and width.
-        let col = |i: u16| {
-            let x = x0 + i * SLIM + if i > lens { wide - SLIM } else { 0 };
-            (x, if i == lens { wide } else { SLIM })
-        };
-        let (h0, h1) = (8u16, 21u16);
-        let y0 = top + 46;
-        let per = (BOTTOM - y0) / (h1 - h0);
+        let col = |i: u16| week_col(lens, i);
+        let (h0, h1) = WEEK_HOURS;
+        let (y0, per) = week_rows(top);
+        self.unfold_hits(cx, top, true);
         // The lens's column is a pane of the window's glass.
         let (lx, lw) = col(lens);
         kit::panel(f, cx, Rect::new(lx, top, lw, y0 + per * (h1 - h0) - top));
-        for i in 0..7u16 {
-            let d = first + i32::from(i);
-            let (x, w) = col(i);
-            let c = Rect::new(x, top, w, 40);
-            // A slim column moves the lens to its day; the wide one opens
-            // its day (its blocks, added later, open themselves).
-            self.hits.add(
-                Rect::new(x, top, w, BOTTOM - top),
-                if i == lens {
-                    Hit::OpenDay(d)
-                } else {
-                    Hit::Day(d)
-                },
-            );
-            let ink = if d == cx.now.day { tint::CALENDAR } else { DIM };
-            let name = column_name(i, cx.us);
-            // The slim columns: the day's first letter.
-            kit::centred(
-                f,
-                c,
-                top + 14,
-                cx.fonts.label,
-                ink,
-                if i == lens { name } else { &name[..1] },
-            );
-            let mut b = Buf::<4>::new();
-            b.num(u32::from(date::date_of(d).day));
-            kit::centred(
-                f,
-                c,
-                top + 36,
-                cx.fonts.ui,
-                if d == cx.now.day {
-                    tint::CALENDAR
-                } else {
-                    TEXT
-                },
-                b.get(),
-            );
-        }
-        for h in 0..(h1 - h0) {
-            let hy = y0 + h * per;
-            let mut b = Buf::<4>::new();
-            // The hour as the clock chosen counts it (R383): 3, or 15.
-            let hh = h0 + h;
-            b.num(u32::from(if cx.clock12 { (hh + 11) % 12 + 1 } else { hh }));
-            kit::right(f, x0 - 4, hy + 6, cx.fonts.label, DIM, b.get());
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(x0, hy, WIDE - 36, 1),
-                color: kit::alpha(TEXT, 0x28),
-            });
-        }
+        self.week_head(f, cx, (top, 0), 256);
+        Self::week_hours(f, cx, top, 255);
         for i in 0..7u16 {
             let d = first + i32::from(i);
             let (cx0, cw) = col(i);
@@ -3304,56 +3318,8 @@ impl Calendar {
                     color: kit::alpha(tint::CALENDAR, 0xA0),
                 });
             }
-            let (list, n) = self.on(d);
-            let timed = &list[..n];
-            for (k, a) in timed.iter().enumerate().filter(|(_, a)| a.len != 0) {
-                if a.start < h0 * 60 || a.start >= h1 * 60 {
-                    continue;
-                }
-                let over =
-                    |b: &Appt| b.len != 0 && b.start < a.start + a.len && a.start < b.start + b.len;
-                let lanes = timed.iter().filter(|b| over(b)).count().max(1) as u16;
-                let lane = timed[..k].iter().filter(|b| over(b)).count() as u16;
-                let lw = (cw - 4) / lanes;
-                let by = y0 + (a.start - h0 * 60) * per / 60;
-                // (The glass needs its two corners' height: 24.)
-                let bh = (a.len * per / 60).max(if i == lens { 30 } else { 8 });
-                let r = Rect::new(cx0 + 2 + lane * lw, by + 1, lw - 2, bh - 2);
-                if i != lens {
-                    // A bar of its calendar's colour.
-                    f.push(rp_app::Cmd::Fill {
-                        r,
-                        color: self.colour(a) | 0xFF00_0000,
-                    });
-                    continue;
-                }
-                if !a.task {
-                    self.hits.add(r, Hit::Appt(a.id));
-                }
-                kit::tinted(f, cx, r, self.colour(a), 0x40);
-                // Its title, and its time where the block has the room
-                // (and no neighbour beside it).
-                kit::fitted(
-                    f,
-                    r.x + 14,
-                    r.y + 17,
-                    cx.fonts.ui,
-                    TEXT,
-                    a.title.get(),
-                    r.w.saturating_sub(18),
-                );
-                if r.h >= 40 {
-                    kit::fitted(
-                        f,
-                        r.x + 14,
-                        r.y + 35,
-                        cx.fonts.label,
-                        DIM,
-                        clock(a.start, cx.clock12).get(),
-                        r.w.saturating_sub(18),
-                    );
-                }
-            }
+            // Its blocks: the unfolding's, at its end.
+            self.unfold_day(f, cx, d, (i, lens), (0, 0, top), 256);
         }
     }
 
@@ -3361,31 +3327,26 @@ impl Calendar {
     /// own function: with the day's list in the month view's frame beside
     /// the chosen day's, the frame was 5,016 bytes, past the stack rule).
     #[inline(never)]
-    fn day_bars(&self, f: &mut Frame, day: i32, x: u16, cy: u16) {
+    fn day_bars(&self, f: &mut Frame, day: i32, x: u16, cy: u16, a: u8) {
         let (list, n) = self.on(day);
-        for (k, a) in list[..n.min(3)].iter().enumerate() {
+        for (k, ap) in list[..n.min(3)].iter().enumerate() {
             f.push(rp_app::Cmd::Fill {
                 r: Rect::new(x + 8, cy + 25 + k as u16 * 6, 46, 4),
-                color: self.colour(a),
+                color: if a == 255 {
+                    self.colour(ap)
+                } else {
+                    kit::alpha(self.colour(ap), a)
+                },
             });
         }
     }
 
     #[inline(never)]
     fn month_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
-        let d = date::date_of(self.day);
-        let start = date::days_from(date::Date {
-            year: d.year,
-            month: d.month,
-            day: 1,
-        });
-        let lead = in_week(start, cx.us);
+        let (d, start, lead, rows) = self.month_shape(cx.us);
+        self.unfold_hits(cx, top, false);
         let mut y = top;
-        let mut name = Buf::<24>::new();
-        name.s(MONTHS[usize::from(d.month - 1)])
-            .s(b" ")
-            .num(d.year as u32);
-        kit::text(f, MARGIN + 4, y + 20, cx.fonts.ui, TEXT, name.get());
+        Self::month_name(f, cx, d, top, TEXT);
         y += 28;
         for (i, w) in (0..7u16).map(|i| column_name(i, cx.us)).enumerate() {
             kit::centred(
@@ -3398,15 +3359,14 @@ impl Calendar {
             );
         }
         y += 20;
-        let rows = ((lead + i32::from(date::days_in_month(d.year, d.month)) + 6) / 7) as u16;
         let ch = 46u16;
         for r in 0..rows {
             for c in 0..7u16 {
                 let day = start - lead + i32::from(r * 7 + c);
                 let x = MARGIN + c * 64;
                 let cy = y + r * ch;
-                let inside = date::date_of(day).month == d.month;
-                self.hits.add(Rect::new(x, cy, 64, ch), Hit::Day(day));
+                let dd = date::date_of(day);
+                let inside = dd.month == d.month;
                 if day == self.day {
                     kit::key(
                         f,
@@ -3421,10 +3381,10 @@ impl Calendar {
                     });
                 }
                 let mut b = Buf::<4>::new();
-                b.num(u32::from(date::date_of(day).day));
+                b.num(u32::from(dd.day));
                 let col = if inside { TEXT } else { kit::alpha(DIM, 0x70) };
                 kit::text(f, x + 8, cy + 19, cx.fonts.ui, col, b.get());
-                self.day_bars(f, day, x, cy);
+                self.day_bars(f, day, x, cy, 255);
             }
         }
         y += rows * ch + 6;
@@ -3433,14 +3393,7 @@ impl Calendar {
         // (R475, the owner 2026-12-03: every screen by D-pad and stylus;
         // past the bottom they were dropped, out of reach). A tap only
         // inside it; the D-pad walks it a row at a time.
-        let view = Rect::new(0, y, W, BOTTOM.saturating_sub(y));
-        self.month_view = view;
-        self.month_n = n;
-        if self.month_day != self.day {
-            self.month_day = self.day;
-            self.month_scroll = rp_app::scroll::List::new();
-        }
-        self.month_scroll.fit((n * 42) as u16, view.h);
+        let view = self.month_list(y, n);
         let base = i32::from(y) - self.month_scroll.offset();
         let outer = self.month_scroll.window(f, view);
         for (k, a) in list[..n].iter().enumerate() {
@@ -3454,32 +3407,370 @@ impl Calendar {
             if !a.task && !seen.is_empty() {
                 self.hits.add(seen, Hit::Appt(a.id));
             }
-            kit::panel(f, cx, r);
-            kit::colour_bar(f, r, self.colour(a));
-            let t = if a.len == 0 {
-                rp_app::Text::EMPTY
-            } else {
-                clock(a.start, cx.clock12)
-            };
-            kit::text(
-                f,
-                MARGIN + 20,
-                y + 26,
-                cx.fonts.ui,
-                DIM,
-                if a.len == 0 { b"All day" } else { t.get() },
-            );
-            kit::fitted(
-                f,
-                MARGIN + 122,
-                y + 26,
-                cx.fonts.ui,
-                TEXT,
-                a.title.get(),
-                WIDE - 130,
-            );
+            self.month_row(f, cx, a, y);
         }
         f.push(rp_app::Cmd::Clip { r: outer });
+    }
+
+    /// The chosen day's month: its date, its first day, the cells before
+    /// that in the first row, and its rows.
+    fn month_shape(&self, us: bool) -> (date::Date, i32, i32, u16) {
+        let d = date::date_of(self.day);
+        let start = date::days_from(date::Date {
+            year: d.year,
+            month: d.month,
+            day: 1,
+        });
+        let lead = in_week(start, us);
+        let rows = ((lead + i32::from(date::days_in_month(d.year, d.month)) + 6) / 7) as u16;
+        (d, start, lead, rows)
+    }
+
+    /// The chosen week's seven weekday names and dates, `p` 256ths of the
+    /// way from over the month's grid and in its row at `row_y` to the
+    /// week's header (256: Week's own header; the slim columns keep the
+    /// name's first letter).
+    #[inline(never)]
+    fn week_head(&self, f: &mut Frame, cx: &Ctx, (top, row_y): (u16, u16), p: i32) {
+        let lens = in_week(self.day, cx.us) as u16;
+        for i in 0..7u16 {
+            let day = self.day - i32::from(lens) + i32::from(i);
+            let (wx, ww) = week_col(lens, i);
+            let mx = MARGIN + i * 64;
+            let name = column_name(i, cx.us);
+            let name = if i == lens || p < 128 {
+                name
+            } else {
+                &name[..1]
+            };
+            let today = day == cx.now.day;
+            let nw = cx.fonts.label.width(name);
+            kit::text(
+                f,
+                mix(
+                    mx + 64u16.saturating_sub(nw) / 2,
+                    wx + ww.saturating_sub(nw) / 2,
+                    p,
+                ),
+                mix(top + 42, top + 14, p),
+                cx.fonts.label,
+                if today { tint::CALENDAR } else { DIM },
+                name,
+            );
+            let mut b = Buf::<4>::new();
+            b.num(u32::from(date::date_of(day).day));
+            let dw = cx.fonts.ui.width(b.get());
+            kit::text(
+                f,
+                mix(mx + 8, wx + ww.saturating_sub(dw) / 2, p),
+                mix(row_y + 19, top + 36, p),
+                cx.fonts.ui,
+                if today { tint::CALENDAR } else { TEXT },
+                b.get(),
+            );
+        }
+    }
+
+    /// The month's name and year over its grid.
+    #[inline(never)]
+    fn month_name(f: &mut Frame, cx: &Ctx, d: date::Date, top: u16, ink: u32) {
+        let mut name = Buf::<24>::new();
+        name.s(MONTHS[usize::from(d.month - 1)])
+            .s(b" ")
+            .num(d.year as u32);
+        kit::text(f, MARGIN + 4, top + 20, cx.fonts.ui, ink, name.get());
+    }
+
+    /// The week view's hour lines and their numbers at strength `a`.
+    fn week_hours(f: &mut Frame, cx: &Ctx, top: u16, a: u8) {
+        let (h0, h1) = WEEK_HOURS;
+        let (y0, per) = week_rows(top);
+        for h in 0..(h1 - h0) {
+            let hy = y0 + h * per;
+            let mut b = Buf::<4>::new();
+            // The hour as the clock chosen counts it (R383): 3, or 15.
+            let hh = h0 + h;
+            b.num(u32::from(if cx.clock12 { (hh + 11) % 12 + 1 } else { hh }));
+            let dim = if a == 255 { DIM } else { kit::alpha(DIM, a) };
+            kit::right(f, WEEK_X0 - 4, hy + 6, cx.fonts.label, dim, b.get());
+            f.push(rp_app::Cmd::Fill {
+                r: Rect::new(WEEK_X0, hy, WIDE - 36, 1),
+                color: kit::alpha(TEXT, (u16::from(a) * 0x28 / 255) as u8),
+            });
+        }
+    }
+
+    /// Month's list of the day: its window from `y` down, for `n` rows.
+    fn month_list(&mut self, y: u16, n: usize) -> Rect {
+        let view = Rect::new(0, y, W, BOTTOM.saturating_sub(y));
+        self.month_view = view;
+        self.month_n = n;
+        if self.month_day != self.day {
+            self.month_day = self.day;
+            self.month_scroll = rp_app::scroll::List::new();
+        }
+        self.month_scroll.fit((n * 42) as u16, view.h);
+        view
+    }
+
+    /// What the arriving view answers to while it unfolds (a key or a tap
+    /// mid-motion lands it and is answered by the view it lands on, so its
+    /// targets are those of that view from the first frame): Week's
+    /// columns, or Month's days and its list.
+    #[inline(never)]
+    fn unfold_hits(&mut self, cx: &Ctx, top: u16, week: bool) {
+        if week {
+            let first = self.day - in_week(self.day, cx.us);
+            let lens = (self.day - first) as u16;
+            for i in 0..7u16 {
+                let d = first + i32::from(i);
+                let (x, w) = week_col(lens, i);
+                // A slim column moves the lens to its day; the wide one
+                // opens its day (its blocks, added later, open themselves).
+                self.hits.add(
+                    Rect::new(x, top, w, BOTTOM - top),
+                    if i == lens {
+                        Hit::OpenDay(d)
+                    } else {
+                        Hit::Day(d)
+                    },
+                );
+            }
+            return;
+        }
+        let (_, start, lead, rows) = self.month_shape(cx.us);
+        for r in 0..rows {
+            for c in 0..7u16 {
+                self.hits.add(
+                    Rect::new(MARGIN + c * 64, top + 48 + r * MONTH_CH, 64, MONTH_CH),
+                    Hit::Day(start - lead + i32::from(r * 7 + c)),
+                );
+            }
+        }
+    }
+
+    /// A row of Month's list of the day at `y`.
+    fn month_row(&self, f: &mut Frame, cx: &Ctx, a: &Appt, y: u16) {
+        let r = Rect::new(MARGIN, y, WIDE, 38);
+        kit::panel(f, cx, r);
+        kit::colour_bar(f, r, self.colour(a));
+        let t = if a.len == 0 {
+            rp_app::Text::EMPTY
+        } else {
+            clock(a.start, cx.clock12)
+        };
+        kit::text(
+            f,
+            MARGIN + 20,
+            y + 26,
+            cx.fonts.ui,
+            DIM,
+            if a.len == 0 { b"All day" } else { t.get() },
+        );
+        kit::fitted(
+            f,
+            MARGIN + 122,
+            y + 26,
+            cx.fonts.ui,
+            TEXT,
+            a.title.get(),
+            WIDE - 130,
+        );
+    }
+
+    /// Month and Week unfolding into one another, `p` 256ths of the way
+    /// from the month to the week (R532; the owner, 2026-12-05: "these
+    /// should be location based transition animations", then "did you rule
+    /// 0 this and research how others handled this").
+    ///
+    /// Iterate, don't imitate (rule 0):
+    /// - **Theirs.** Microsoft's calendar (patent EP3008557A2): the chosen
+    ///   week "smoothly expand[s] while the view of the other weeks ...
+    ///   decrease[s] in size", each day showing more as it grows; iOS 18's
+    ///   month pinches through densities the same way. Both lay the whole
+    ///   page out again every frame on a GPU. Our first take (pick D)
+    ///   scaled a captured picture of the arriving view out of the row:
+    ///   two frames' wait, then text stretched.
+    /// - **Ours.** The week stays one object with no layout pass: both
+    ///   views' geometry is closed-form ([`week_col`], [`week_block`], the
+    ///   month's 64 x 46 cells), so a frame is each part drawn once between
+    ///   its two places: the week's dates glide from their cells to the
+    ///   header, each day's bar grows into its block at its hour, the
+    ///   chosen day's glass grows into the wide column, the other rows part
+    ///   and fade, the hours come in. Numbers moved and rectangles resized:
+    ///   every frame is sharp, and it starts on the tap (no capture).
+    /// - **Why it wins.** The same continuity as theirs for a few dozen
+    ///   fills and glyph runs a frame, the 2D engine's cheapest work; the
+    ///   ends are the views' own pictures (`p` 0 and 256 draw them), so
+    ///   nothing pops when it lands.
+    #[inline(never)]
+    fn unfold_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16, p: i32, week: bool) {
+        if p <= 0 {
+            return self.month_view(f, cx, top);
+        }
+        if p >= 256 {
+            return self.week_view(f, cx, top);
+        }
+        self.unfold_hits(cx, top, week);
+        let out = (256 - p).clamp(0, 255) as u8; // the month's parts' strength
+        let into = p.clamp(0, 255) as u8; // the week's
+        let (d, start, lead, rows) = self.month_shape(cx.us);
+        let at = (self.day - start + lead) as u16;
+        let (row, lens) = (at / 7, at % 7);
+        let grid = top + 48;
+        let row_y = grid + row * MONTH_CH;
+        let first = self.day - i32::from(lens);
+        let (y0, per) = week_rows(top);
+        let (h0, h1) = WEEK_HOURS;
+        // The chosen day's glass grows into the week's wide column.
+        let (lx, lw) = week_col(lens, lens);
+        kit::panel(
+            f,
+            cx,
+            mix_rect(
+                Rect::new(MARGIN + lens * 64 + 2, row_y + 1, 60, MONTH_CH - 2),
+                Rect::new(lx, top, lw, y0 + per * (h1 - h0) - top),
+                p,
+            ),
+        );
+        // The hours come in where the rows below were.
+        if into >= 48 {
+            Self::week_hours(f, cx, top, into);
+        }
+        // The month's name fades where it stands.
+        Self::month_name(f, cx, d, top, kit::alpha(TEXT, out));
+        self.week_head(f, cx, (top, row_y), p);
+        for i in 0..7u16 {
+            let day = first + i32::from(i);
+            let mx = MARGIN + i * 64;
+            self.unfold_day(f, cx, day, (i, lens), (mx, row_y, top), p);
+        }
+        // The other weeks part: those above lift away, those below drop,
+        // each fading as it goes.
+        for r in (0..rows).filter(|&r| r != row) {
+            let cy = i32::from(grid + r * MONTH_CH);
+            let cy = if r < row {
+                cy - i32::from(row_y - top) * p / 256
+            } else {
+                cy + i32::from(BOTTOM - row_y - MONTH_CH) * p / 256
+            };
+            if cy < i32::from(top) || cy + i32::from(MONTH_CH) > i32::from(BOTTOM) {
+                continue;
+            }
+            let cy = cy as u16;
+            for c in 0..7u16 {
+                let day = start - lead + i32::from(r * 7 + c);
+                let x = MARGIN + c * 64;
+                let dd = date::date_of(day);
+                let mut b = Buf::<4>::new();
+                b.num(u32::from(dd.day));
+                let inside = dd.month == d.month;
+                let a = if inside { out } else { out / 2 };
+                kit::text(f, x + 8, cy + 19, cx.fonts.ui, kit::alpha(TEXT, a), b.get());
+                if out >= 128 {
+                    self.day_bars(f, day, x, cy, out);
+                }
+            }
+        }
+        // The day's list drops away with them (whole rows only: a glass
+        // row has no half).
+        let list_y =
+            i32::from(grid + rows * MONTH_CH + 6) + i32::from(BOTTOM - row_y - MONTH_CH) * p / 256;
+        let (list, n) = self.on(self.day);
+        let at = grid + rows * MONTH_CH + 6;
+        let view = self.month_list(at, n);
+        for (k, a) in list[..n].iter().enumerate() {
+            let y = list_y + k as i32 * 42;
+            if y + 38 <= i32::from(BOTTOM) {
+                self.month_row(f, cx, a, y as u16);
+            }
+            let r = Rect::new(MARGIN, at + k as u16 * 42, WIDE, 38).intersect(&view);
+            if !week && !a.task && !r.is_empty() {
+                self.hits.add(r, Hit::Appt(a.id));
+            }
+        }
+    }
+
+    /// One day of the unfolding week: each appointment between its bar in
+    /// the month's cell (at `mx`, `row_y`) and its block in the week's
+    /// column `i` (the wide one `lens`), `p` 256ths of the way. One the
+    /// week does not show fades with the cell; one the month has no bar
+    /// for (its fourth on) grows from the cell's foot.
+    #[inline(never)]
+    fn unfold_day(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        day: i32,
+        (i, lens): (u16, u16),
+        (mx, row_y, top): (u16, u16, u16),
+        p: i32,
+    ) {
+        let (list, n) = self.on(day);
+        let timed = &list[..n];
+        for (k, a) in timed.iter().enumerate() {
+            let colour = self.colour(a) | 0xFF00_0000;
+            let bar = if k < 3 {
+                Rect::new(mx + 8, row_y + 25 + k as u16 * 6, 46, 4)
+            } else {
+                Rect::new(mx + 8, row_y + MONTH_CH - 3, 46, 1)
+            };
+            let Some(block) = week_block(timed, k, lens, i, top) else {
+                if k < 3 && p < 192 {
+                    f.push(rp_app::Cmd::Fill {
+                        r: bar,
+                        color: kit::alpha(colour, (255 - p * 255 / 192) as u8),
+                    });
+                }
+                continue;
+            };
+            let r = mix_rect(bar, block, p);
+            if r.w == 0 || r.h == 0 {
+                continue;
+            }
+            // The wide column's blocks are glass with their words: the
+            // glass from the size its corners need, the colour thinning
+            // over it, the title once it has its room.
+            let landed = p >= 256;
+            if i == lens && (landed || (r.h >= 24 && r.w >= 48)) {
+                kit::tinted(f, cx, r, colour, 0x40);
+                if !landed {
+                    f.push(rp_app::Cmd::Fill {
+                        r,
+                        color: kit::alpha(colour, ((256 - p) * 3 / 4).clamp(0, 255) as u8),
+                    });
+                }
+                if p >= 208 {
+                    kit::fitted(
+                        f,
+                        r.x + 14,
+                        r.y + 17,
+                        cx.fonts.ui,
+                        kit::alpha(TEXT, ((p - 208) * 6).clamp(0, 255) as u8),
+                        a.title.get(),
+                        r.w.saturating_sub(18),
+                    );
+                }
+                // Landed, it is Week's own block: it answers a tap, and
+                // shows its time where it has the room.
+                if landed && !a.task {
+                    self.hits.add(r, Hit::Appt(a.id));
+                }
+                if landed && r.h >= 40 {
+                    kit::fitted(
+                        f,
+                        r.x + 14,
+                        r.y + 35,
+                        cx.fonts.label,
+                        DIM,
+                        clock(a.start, cx.clock12).get(),
+                        r.w.saturating_sub(18),
+                    );
+                }
+            } else {
+                f.push(rp_app::Cmd::Fill { r, color: colour });
+            }
+        }
     }
 
     /// The quick-add sheet: the line with the understood words in the

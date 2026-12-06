@@ -1097,9 +1097,18 @@ pub struct Shell {
     /// The opening's use of the renderer's two layers (R395): which frame
     /// comes next ([`OpenStep`]); `None` when nothing opens.
     prog_step: Option<OpenStep>,
+    /// The motion under way is an app closing back to Today (the opening
+    /// in depth backwards: Today captured, then rising under the app
+    /// leaving), not one opening.
+    prog_back: bool,
     /// The renderer keeps two layers (`rp_draw::LayerOp`): an app opens on
     /// them, else at once.
     layers: bool,
+    /// An app opens in depth ([`rp_draw::depth`], the owner's pick of
+    /// 2026-12-05: one motion, the same from the Start menu, a button, an
+    /// icon or a card); off, its window grows from what was touched as
+    /// before (R395).
+    depth: bool,
     /// The Start menu's sheet an app was picked from (what its window
     /// opens out of), and whether an app was left with no frame drawn
     /// since (it is still on the screen): another opened now comes over
@@ -1448,8 +1457,10 @@ macro_rules! shell_start {
             prog_open: None,
             prog_step: None,
             layers: false,
+            depth: true,
             tap: None,
             prog_fresh: false,
+            prog_back: false,
             open_from: None,
             left_app: false,
             prog_field: None,
@@ -1637,11 +1648,25 @@ impl Shell {
         self.layers = on;
     }
 
+    /// Whether an app opens in depth (the default) or as a window growing
+    /// from what was touched (R395's look, kept for a renderer or a fault
+    /// that needs it).
+    pub fn open_in_depth(&mut self, on: bool) {
+        self.depth = on;
+    }
+
     /// An app's window is opening (its capture, its steps or its landing
     /// still to come).
     #[must_use]
     pub fn opening_app(&self) -> bool {
         self.prog_open.is_some() || self.prog_step.is_some()
+    }
+
+    /// Whether that motion is an app closing back to Today (in depth,
+    /// backwards), not one opening.
+    #[must_use]
+    pub fn closing_app(&self) -> bool {
+        self.prog_back && self.opening_app()
     }
 
     /// The opening's next frame ([`OpenStep`]).
@@ -1656,6 +1681,7 @@ impl Shell {
         if self.prog_open.take().is_some() | self.prog_step.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
+        self.prog_back = false;
     }
 
     /// The ring page shown now (0 ..= 6, `rp_app::system::RING_PAGES`), if
@@ -2659,7 +2685,14 @@ impl Shell {
         self.alarm_tick();
         // An app's window opening: its next step, then the whole screen
         // once it is open.
-        if self.prog_step.is_some() && self.screen != Screen::Program {
+        // (Opening, the app's screen; closing, Today's: anywhere else it
+        // was left mid-way.)
+        let its_screen = if self.prog_back {
+            Screen::Today
+        } else {
+            Screen::Program
+        };
+        if self.prog_step.is_some() && self.screen != its_screen {
             self.end_opening();
             return Action::Redraw;
         }
@@ -3053,7 +3086,20 @@ impl Shell {
 
     /// Back to the Today screen (from anywhere).
     fn go_today(&mut self) {
+        // Left mid-way, an opening or a closing ends here.
+        self.end_opening();
         if self.screen == Screen::Program {
+            // The app closes as it opened, backwards (the owner's pick
+            // "4", 2026-12-05: "closing is the same backwards"): Today is
+            // captured (from its kept picture where there is one: one
+            // frame), then rises from 94% and brightens under the app's
+            // last picture going forward to 106% and fading out.
+            if self.depth && self.layers && self.shown.is_some() && self.motion_allowed() {
+                self.prog_open = Some((self.now, Rect::default(), rp_draw::depth::MS + 34));
+                self.prog_step = Some(OpenStep::Capture(0));
+                self.prog_fresh = true;
+                self.prog_back = true;
+            }
             self.left_app = true;
             *self.program.borrow_mut() = None;
             self.prog_held = None;
@@ -3423,12 +3469,22 @@ impl Shell {
         self.focus = None;
         self.prog_open = None;
         self.prog_step = None;
+        self.prog_back = false;
         if opening {
             // Captured into layer B over four frames, then the window grows
             // over the screen as it was (layer A) to the whole window, then
             // B lands ([`OpenStep`]). (Over another app in half the time:
             // a switch, not an entrance.)
-            let ms = if from_app { SWITCH_MS } else { ENTRANCE_MS };
+            // In depth: the motion's own length, and a frame more for its
+            // last alpha to be on the glass before it lands (the motion's
+            // clock is the renderer's, started at its first flip).
+            let ms = if self.depth {
+                rp_draw::depth::MS + 34
+            } else if from_app {
+                SWITCH_MS
+            } else {
+                ENTRANCE_MS
+            };
             self.prog_open = Some((self.now, from, ms));
             self.prog_step = Some(OpenStep::Capture(0));
             self.prog_fresh = true;
@@ -4819,11 +4875,26 @@ impl Shell {
                         (Some(m), Some(n)) => last[..m * k] == now[..n * k],
                         _ => false,
                     };
+            // (Closing: Today in one frame, its kept picture under it.)
+            let parts = if self.prog_back { 1 } else { CAPTURE_PARTS };
             let op = match step {
-                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture {
-                    part,
-                    of: CAPTURE_PARTS,
-                }),
+                OpenStep::Capture(part) => Some(rp_draw::LayerOp::Capture { part, of: parts }),
+                OpenStep::Show if self.depth => {
+                    // Its place by the shell's clock (the frame's key: each
+                    // step is a new frame; the renderer keeps its own
+                    // clock for what it shows).
+                    let us = self.prog_open.map_or(u32::MAX, |(start, _, _)| {
+                        if self.prog_fresh {
+                            0
+                        } else {
+                            self.now.wrapping_sub(start).saturating_mul(1000)
+                        }
+                    });
+                    Some(rp_draw::LayerOp::Depth {
+                        p: rp_draw::depth::progress(us),
+                        back: self.prog_back,
+                    })
+                }
                 OpenStep::Show => card.map(|card| rp_draw::LayerOp::Show {
                     card,
                     // The whole window, scaled into the card: the app
@@ -4841,16 +4912,18 @@ impl Shell {
                 Some(op) => {
                     f.push(Cmd::Layers { op });
                     self.prog_step = match step {
-                        OpenStep::Capture(k) if k + 1 < CAPTURE_PARTS => {
-                            Some(OpenStep::Capture(k + 1))
-                        }
+                        OpenStep::Capture(k) if k + 1 < parts => Some(OpenStep::Capture(k + 1)),
                         OpenStep::Capture(_) | OpenStep::Show => Some(OpenStep::Show),
-                        OpenStep::Land => None,
+                        OpenStep::Land => {
+                            self.prog_back = false;
+                            None
+                        }
                     };
                 }
                 None => {
                     self.prog_open = None;
                     self.prog_step = None;
+                    self.prog_back = false;
                     f.damage(Rect::new(0, 0, W, H));
                 }
             }
@@ -5006,12 +5079,25 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
-    /// The backdrop the screen up wants: its tint and whether the look is
-    /// light; `None` where there is no window (Today, the radar).
+    /// The backdrop the screen up wants (its colour, look and style, as
+    /// Settings > App background has them); `None` where there is no
+    /// window (Today, the radar).
     #[must_use]
-    pub fn backdrop_key(&self) -> Option<(Argb, bool)> {
+    pub fn backdrop_key(&self) -> Option<rp_app::aurora::Backdrop> {
         self.floor()?;
-        Some((self.window_tint()?, self.light()))
+        Some(self.system.backdrop_for(self.window_tint()?, self.light()))
+    }
+
+    /// The wallpaper's leading hue (`rp_app::system::leading_hue`), told
+    /// by the host whenever it loads a wallpaper: the apps' backgrounds
+    /// follow it where they match the wallpaper, and the open program is
+    /// told.
+    pub fn set_wall_hue(&mut self, hue: u8) {
+        if self.system.wall_hue != hue {
+            self.system.wall_hue = hue;
+            self.tell_program_system();
+            self.dirty(Rect::new(0, 0, W, H));
+        }
     }
 
     /// The tint of the window up: the app's accent, Weather's sky.

@@ -810,8 +810,14 @@ pub const BUDGETS: &[Budget] = &[
         // aurora's rows out of line); 1,249,028 B measured. 1221 KiB the
         // same day: the owner's pick of the light stage, L2 pearl (its
         // shading quad from the view's top to the floor); 1,249,936 B
-        // measured.
-        max_load: 1221 * 1024,
+        // measured. 1234 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the rule 0 deep dive's branch merged in
+        // (the app opening in depth and its closing, R521; the app
+        // background's ten styles and its Settings page, R523; the lit
+        // backdrop copy for the glass in every app and under a moving list,
+        // R536; the formula textures, R535), both branches' work in one
+        // kit; 1,263,216 B measured.
+        max_load: 1234 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -854,8 +860,13 @@ pub const BUDGETS: &[Budget] = &[
         // frost's small copy (SPB-7b: the wallpaper's 8 x 8 blocks, 60 x 80
         // words, 19,200 B, summed as the wallpaper's rows are made, so no
         // second pass over the wallpaper; the full-size blur would be 600
-        // KB) and a row of block sums (720 B); 268,300 B measured.
-        max_zero: 263 * 1024,
+        // KB) and a row of block sums (720 B); 268,300 B measured. 264 KiB
+        // on 2026-12-05 (Claude's call, the owner's delegation 2026-11-30):
+        // the picture store's 8 more slots for Settings' ten App background
+        // style tiles (160 B; their pixels, 152 KB at 16 bits, are in the
+        // RAM pool) and the wallpaper's leading hue (1 B); 269,388 B
+        // measured.
+        max_zero: 264 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
@@ -942,10 +953,15 @@ pub const BUDGETS: &[Budget] = &[
     // frost rows and its clear under Aero glass (SPB-7b); 204,804 B
     // measured, 4 B over. 202 KiB on 2026-12-05 (test image): the
     // service's `Fill::Projected` (the carousel's perspective quads, SPB-3d)
-    // in its quad path; 206,304 B measured.
+    // in its quad path; 206,304 B measured. 203 KiB the same day (test
+    // image): the damage list folding to the one rectangle round it once
+    // its pieces add up to more (`rp_draw::add_damage`, R532); 207,212 B
+    // measured. 209 KiB the same day (test image): the 2D renderer's
+    // opening in depth (`LayerOp::Depth`, R521: its two scaled copies, the
+    // border's fills and the planes' switch); 213,036 B measured.
     Budget {
         image: "rp-scene",
-        max_load: 202 * 1024,
+        max_load: 209 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

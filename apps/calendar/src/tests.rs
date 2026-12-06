@@ -1426,8 +1426,6 @@ fn a_zoom_grows_out_of_the_very_cell_drawn() {
         draw(&mut c, &cx);
         let cell = c.hits.find(Hit::Day(day)).expect("the day drawn");
         assert_eq!(c.zoom_cell(View::Month, View::Day, true), cell, "{day}");
-        let row = c.zoom_cell(View::Week, View::Month, true);
-        assert_eq!((row.y, row.h, row.w), (cell.y, cell.h, WIDE));
         c.view = View::Week;
         draw(&mut c, &cx);
         let lens = c.hits.find(Hit::OpenDay(day)).expect("the lens");
@@ -2207,4 +2205,81 @@ fn the_zones_scroll_with_the_stylus_and_the_d_pad_walks_them_all() {
     draw(&mut c, &cx);
     assert!(c.zone_row(0).is_none(), "the first row scrolled away");
     assert_eq!(c.view, View::Zones);
+}
+
+#[test]
+fn month_and_week_unfold_into_one_another() {
+    // R532 (the owner, 2026-12-05: "these should be location based
+    // transition animations"): Month to Week and back is drawn part by
+    // part between the two views' own places, from the first frame: no
+    // capture, no layers, nothing scaled; every frame fits the frame,
+    // differs from the last, and answers as the arriving view does.
+    let cx = ctx(store());
+    let mut c = opened(19_723);
+    c.view = View::Month;
+    let frame = |c: &mut Calendar| {
+        let mut f = Box::new(Frame::new());
+        f.clip(Some(rp_app::CONTENT));
+        c.draw(&mut f, &cx);
+        assert!(!f.overflowed(), "an unfolding frame fits the frame");
+        assert_eq!(f.clip_now(), rp_app::CONTENT, "the window's clip kept");
+        assert!(
+            !f.cmds().any(|m| matches!(m, rp_app::Cmd::Layers { .. })),
+            "no layers: drawn, not captured"
+        );
+        f.cmds()
+            .map(|m| std::format!("{m:?}"))
+            .collect::<std::vec::Vec<_>>()
+    };
+    let month = frame(&mut c);
+    let r = c.hits.find(Hit::View(View::Week)).unwrap();
+    assert_eq!(tap(&mut c, &cx, r), Reply::Animate);
+    assert_eq!(c.view, View::Week);
+    assert_eq!(c.motion, Some(Motion::Unfold { deeper: true, k: 1 }));
+    let mut last = month.clone();
+    for k in 1..=motion::FRAMES {
+        let now = frame(&mut c);
+        assert_ne!(now, last, "frame {k} moved");
+        assert!(
+            c.hits.find(Hit::OpenDay(19_723)).is_some(),
+            "frame {k}: the week's targets"
+        );
+        last = now;
+        let more = c.event(Event::Tick, &cx);
+        if k < motion::FRAMES {
+            assert_eq!(more, Reply::Animate, "frame {k}");
+        } else {
+            assert_eq!(more, Reply::Redraw, "the landing");
+        }
+    }
+    assert_eq!(c.motion, None);
+    let week = frame(&mut c);
+    assert_eq!(last, week, "the last frame is Week's own");
+    // And back: the week folds into its row, Month's targets from the
+    // first frame.
+    let r = c.hits.find(Hit::View(View::Month)).unwrap();
+    assert_eq!(tap(&mut c, &cx, r), Reply::Animate);
+    assert_eq!(
+        c.motion,
+        Some(Motion::Unfold {
+            deeper: false,
+            k: 1
+        })
+    );
+    let first = frame(&mut c);
+    assert_ne!(first, week);
+    assert_ne!(first, month);
+    assert!(c.hits.find(Hit::Day(19_724)).is_some(), "Month's targets");
+    // A tap mid-motion lands it and is answered by Month (the pen never
+    // waits): the day tapped is chosen.
+    let cell = c.hits.find(Hit::Day(19_724)).unwrap();
+    let _ = tap(&mut c, &cx, cell);
+    assert!(!matches!(c.motion, Some(Motion::Unfold { .. })));
+    assert_eq!(c.day, 19_724);
+    // The ends are the views themselves: nothing pops on landing.
+    c.motion = None;
+    c.view = View::Month;
+    c.day = 19_723;
+    c.mock_unfold(false, motion::FRAMES);
+    assert_eq!(frame(&mut c), month, "the last frame back is Month's own");
 }

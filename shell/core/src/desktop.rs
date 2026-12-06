@@ -41,7 +41,12 @@ impl Shell {
     /// `wallpapers` the card's pack count): the look follows at once; the
     /// desktop's program is the caller's to load ([`Self::set_desktop`]).
     pub fn set_system(&mut self, s: System) {
-        self.system = s;
+        // The wallpaper's hue is the shell's own finding
+        // ([`Self::set_wall_hue`]), never a setting's to change.
+        self.system = System {
+            wall_hue: self.system.wall_hue,
+            ..s
+        };
         // The glass at its darkness (the caller drops the renderer's
         // pictures after a change: Action::Changed(Change::Glass)).
         self.glass = crate::glass::Glass::at(self.glass_sets, s.glass);

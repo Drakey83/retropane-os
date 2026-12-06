@@ -97,6 +97,41 @@ fn dirty_rectangles_merge_when_full() {
     assert_eq!(all, Rect::new(0, 0, 362, 10));
 }
 
+/// R532: a full list whose merged pieces add up to more than the one
+/// rectangle round them all becomes that rectangle (Calendar's unfolding:
+/// eight overlapping pieces of one window, 486,000 pixels copied for a
+/// 229,000-pixel change); one whose pieces lie apart is left alone.
+#[test]
+fn a_full_dirty_list_that_overlaps_itself_folds_to_one() {
+    let mut f = Frame::new();
+    // Eight tall strips side by side with gaps, then wide bands across
+    // them: each band merges into a strip and overlaps the rest.
+    for i in 0..MAX_DIRTY as u16 {
+        f.damage(Rect::new(i * 60, 100, 40, 400));
+    }
+    assert_eq!(f.dirty().len(), MAX_DIRTY);
+    f.damage(Rect::new(0, 60, 460, 30));
+    f.damage(Rect::new(0, 510, 460, 30));
+    let listed: u32 = f
+        .dirty()
+        .iter()
+        .map(|r| u32::from(r.w) * u32::from(r.h))
+        .sum();
+    let round = f.dirty().iter().fold(Rect::default(), |a, r| a.union(r));
+    assert_eq!(round, Rect::new(0, 60, 460, 480), "all of it still covered");
+    assert!(
+        listed <= u32::from(round.w) * u32::from(round.h),
+        "never more listed than the rectangle round it: {listed}"
+    );
+    // Pieces apart stay apart: nothing is gained by joining them.
+    let mut f = Frame::new();
+    for i in 0..MAX_DIRTY as u16 {
+        f.damage(Rect::new(i * 50, 0, 10, 10));
+    }
+    f.damage(Rect::new(352, 0, 10, 10));
+    assert_eq!(f.dirty().len(), MAX_DIRTY);
+}
+
 /// R172: a rectangle that covers ones already listed replaces them, and
 /// overlapping ones merge when the union is no bigger than the two: the
 /// look switch's row, panel and whole screen are one whole screen, not

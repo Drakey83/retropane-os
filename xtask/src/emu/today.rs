@@ -60,6 +60,11 @@ pub(crate) fn today_output(release: &Path, name: &str) -> Result<Vec<u8>, String
 /// Texts drawn past what holds them, one a screen drawn
 /// ([`rp_app::kit::clipped_text`], R469): ui-preview reports them.
 pub(crate) static CLIPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// For each screen [`today_screens`] drew since this was last emptied: the
+/// lit backdrop's pieces of its moving list, were the 3D core to compose
+/// it (R536; none without a list it would).
+pub(crate) static GLASS: std::sync::Mutex<Vec<Vec<rp_graphics::compose::Piece>>> =
+    std::sync::Mutex::new(Vec::new());
 
 pub(crate) fn today_screens(
     wall: &[u8],
@@ -108,7 +113,7 @@ pub(crate) fn today_screens(
     let mut painted = None;
     let mut chart_painted = None;
     // The window backdrop painted last.
-    let mut window: Option<(u32, bool)> = None;
+    let mut window: Option<rp_app::aurora::Backdrop> = None;
     for step in std::iter::once(None).chain(steps.iter().map(Some)) {
         if let Some(&e) = step
             && let rp_shell::Action::OpenProgram(n) = shell.input(e)
@@ -135,6 +140,18 @@ pub(crate) fn today_screens(
             ));
         }
         window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
+        // The lit backdrop's pieces under the Aero panels of a list the
+        // image's 3D core composes (R536): where its screen may be a step
+        // from this 2D picture (`Piece::slack`).
+        {
+            use rp_graphics::compose::{LITS, Piece, eligible, lit_pieces};
+            let mut ps = [Piece::default(); LITS];
+            let n = eligible(&frame)
+                .ok()
+                .and_then(|(_, _, area)| lit_pieces(&frame, area, &mut ps).ok())
+                .unwrap_or(0);
+            GLASS.lock().unwrap().push(ps[..n].to_vec());
+        }
         gpu.draw(&frame);
         while !gpu.poll() {}
         let scadr = gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
@@ -161,24 +178,31 @@ pub(crate) fn window_backdrop(
     mem: &rp_mbx_render::model::Shared,
     shell: &rp_shell::Shell,
     frame: &rp_draw::Frame,
-    painted: &mut Option<(u32, bool)>,
+    painted: &mut Option<rp_app::aurora::Backdrop>,
 ) {
-    /// Its place in the model's 16 MB (the pool's far end).
-    const AT: usize = 0xF0_0000;
+    /// Its place in the model's 16 MB (the pool's far end): two screens,
+    /// the second the first lit by the glass streaks, as the image paints
+    /// them.
+    const AT: usize = 0xE6_0000;
     if !frame.floor_picture() || shell.backdrop_key() == *painted {
         return;
     }
     *painted = shell.backdrop_key();
-    if let Some((tint, light)) = *painted {
+    if let Some(b) = *painted {
         let mut m = mem.borrow_mut();
-        rp_app::aurora::rows(tint, light, |y, row| {
-            for (x, p) in row.iter().enumerate() {
-                let i = AT + y * rp_mbx_render::STRIDE16 + x * 2;
-                m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+        rp_app::aurora::rows(b, |y, row| {
+            let mut lit = *row;
+            rp_draw::frost::light(y, &mut lit);
+            for (at, row) in [(AT, row), (AT + rp_mbx_render::SCREEN_BYTES, &lit)] {
+                for (x, p) in row.iter().enumerate() {
+                    let i = at + y * rp_mbx_render::STRIDE16 + x * 2;
+                    m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+                }
             }
         });
         drop(m);
         gpu.set_floor_picture(Some(AT));
+        gpu.set_floor_frost(true);
     }
 }
 

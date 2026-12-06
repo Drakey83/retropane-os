@@ -240,6 +240,9 @@ fn hash(f: &Frame, c: &Cmd, clip: Option<Rect>, dy: i32) -> Option<u64> {
                 if let crate::LayerOp::Capture { part, of } = op {
                     h.u32(u32::from(part) | u32::from(of) << 8);
                 }
+                if let crate::LayerOp::Depth { p, back } = op {
+                    h.u32(0x4400 | u32::from(p) | u32::from(back) << 16);
+                }
                 if let crate::LayerOp::Show {
                     card,
                     from,

@@ -373,6 +373,32 @@ kit.
 - [ ] O8. **Modern's SPB 3D carousel** (the owner, 2026-12-04: "remember we are working on a SPB 3d carousel view when swiping left and right to switch views in modern theme"; designed in ui.md "The home carousel" and its SPB study, 2026-10-19, never built): swiping left and right between Modern's views turns them on a 3D ring (each view a textured quad on the 3D core, the pull-back and turn, the glossy floor reflection), following the finger and the D-pad. First: buildable mock-ups of its look and motion for the owner's pick (ui-preview stills of the turn's frames), with the rule 0 sheet; then built straight after O7's kit (R491).
 - [ ] O9. **SPB's pages and the Games page** (the owner, 2026-12-04: "research how SPB pages are laid out and its design language, and I want there to be a game page started to store the game Icon for HL like how the mobile shell would have. I also want you to start building out the looks and functionality of both modern and classic view"): [design/spb-pages.md](design/spb-pages.md) SPB-1 to SPB-4 (the research and Rule 0 written; the Games page's looks G1-G3 for his pick; then `apps/games`, Modern's Games button, Classic's Games icon and Start → Programs → Games; the launcher) (R493)
 - [ ] O10. **Every app keeps all its WM counterpart's data** (the owner, 2026-12-04, through ActiveSync and later LegacySync; repeated 2026-12-05: to start now, beside the happy path): [design/wm-compat.md](design/wm-compat.md) W1-W5, the store's missing fields first (R492). **W1 and W4 built 2026-12-05 for Contacts, Calendar and Tasks (every field WM kept, the rest of each file kept whole, round-trip tests), W2's data too; next: Tasks' Import and Export (R506), then W2's screens, W3.**
+- [ ] O11. **The app opening rebuilt: Depth** (the owner's pick "4", 2026-12-05; the same from the
+  Start menu, a button, an icon or a card; R521;
+  [research/rule0-deep-dive-2026-12.md](research/rule0-deep-dive-2026-12.md) section A, "Built
+  (2026-12-05)": the first steps here named the video plane's scaler and a 3D scene under the
+  plane; the scaler gets RGB wrong on the X51v and ADR-0034 rule 4 bars the scene, so the steps
+  are these).
+  - [x] O11a. `rp_draw::depth` (the motion's numbers: 250 ms, the spring, the alphas, the size
+    steps) and `LayerOp::Depth`; `rp-mbx-render`: the leaving screen on the video plane over
+    black, the arriving one on the graphics plane, sizes by the 2D engine's scale word, alphas
+    each blanking; every pixel of the mix checked both directions (built 2026-12-05).
+  - [x] O11b. `services/graphics`: the opening's frames flipped (never copied into the shown
+    screen), `depth_poll` writing the alphas in the blanking between frames, given up at once
+    where the video plane is taken (the page layer, a scene, the look's fade) (built 2026-12-05).
+  - [x] O11c. `shell/core`: an app opening asks for Depth from anywhere (`open_in_depth`, the
+    window look kept behind it); `rp-today`'s loop polls it; `motion-cost` prices it by the
+    renderer's clock and keeps the mixed frames (worst 28.8 ms) (built 2026-12-05).
+  - [x] O11d. Closing: the same backwards (`Shell::closing_app`; Today captured in one frame from
+    its kept picture, `seed` under a capture; priced worst 28.8 ms; the emulator: seven of seven
+    on the planes, 288-301 ms) (built 2026-12-05).
+  - [ ] O11e. Weather's Reveal: his ruling whether it joins this motion; its eight rules in
+    `design/app-opening.md` kept or retired one by one with their proof.
+  - [ ] O11f. On the X51v, at the first kit: the graphics plane at a part alpha over the video
+    plane, the video plane's alpha over the background colour, the three size steps for his
+    eye, a tear at a size change (C109), the times; then the switch and the window look go.
+  - [ ] O11g. The look-check's eyes (`layers::shown_parts_at`) read a video plane under the
+    graphics plane (R534).
 
 ## The showcase: Half-Life in the OS (owner, 2026-11-15)
 

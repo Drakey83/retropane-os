@@ -111,7 +111,7 @@ impl Shell {
     }
 
     /// The window backdrop the page behind wants ([`Self::backdrop_key`]).
-    pub fn behind_backdrop_key(&mut self) -> Option<(rp_draw::Argb, bool)> {
+    pub fn behind_backdrop_key(&mut self) -> Option<rp_app::aurora::Backdrop> {
         self.with_behind(|s| s.backdrop_key()).flatten()
     }
 

@@ -3587,7 +3587,7 @@ fn a_projected_quads_corner_colours_fade_its_reflection() {
     assert!(red(65) <= 31 * 0x60 / 0xFF + 1);
 }
 
-/// A texture made texel by texel as it is written (`upload_by`, the
+/// A texture made texel by texel as it is written (`upload_from`, the
 /// carousel's glow) draws exactly as the same picture held whole.
 #[test]
 fn a_texture_made_by_a_formula_draws_as_the_same_picture_held_whole() {
@@ -3598,7 +3598,7 @@ fn a_texture_made_by_a_formula_draws_as_the_same_picture_held_whole() {
         *t = f((i % 64) as u32, (i / 64) as u32);
     }
     let held = upload(&mut g.pool, &mut g.mem, 3, format::RGB565, &texels).unwrap();
-    let made = upload_by(&mut g.pool, &mut g.mem, 3, format::RGB565, f).unwrap();
+    let made = upload_from(&mut g.pool, &mut g.mem, 3, format::RGB565, &f).unwrap();
     assert_ne!(held.at, made.at);
     g.set(0, Some(square(0, 0, 64, Paint::texture(held))));
     g.set(1, Some(square(100, 0, 64, Paint::texture(made))));
@@ -3609,5 +3609,5 @@ fn a_texture_made_by_a_formula_draws_as_the_same_picture_held_whole() {
         }
     }
     // A code past the largest, or a 32-bit format: refused as `upload`.
-    assert!(upload_by(&mut g.pool, &mut g.mem, 8, format::RGB565, f).is_none());
+    assert!(upload_from(&mut g.pool, &mut g.mem, 8, format::RGB565, &f).is_none());
 }

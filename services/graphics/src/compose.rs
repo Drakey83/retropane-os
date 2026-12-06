@@ -25,6 +25,18 @@
 //! alone, empty glass the backdrop alone. The kinds come from per-row
 //! class bits worked out as the rows are drawn.
 //!
+//! **The glass streaks** (R536; the owner, 2026-12-05: "the glass planes
+//! should be universal ... universal means universal"): Aero glass in a
+//! window reads the backdrop's copy lit by the streaks
+//! (`Mbx2dRenderer::set_floor_frost`), and the streaks stay where they are
+//! on the screen while the glass moves, so they can be in neither the
+//! ring's texels (they move) nor one backdrop (lit only under glass). The
+//! lit copy is a second backdrop texture, and each Aero panel of the list
+//! is three opaque quads of it between the backdrop and the rows
+//! ([`lit_pieces`]): the 2D path's very pixels under the same glass, for
+//! three small objects a panel and no texel blended twice (the core's
+//! hidden-surface removal textures only the lit copy there).
+//!
 //! **The window's edge** (the second blocker): the core writes whole
 //! tiles and dithers from the target's first pixel, so the area composed
 //! starts on the screen's 4-pixel grid inside the window and is whole
@@ -66,31 +78,43 @@ const CLASSES: usize = NOW + 2 * RING_ROWS;
 /// SDRAM the program lends (its RAM pool), not its zeroed RAM.
 pub const WORDS: usize = CLASSES + 6 * RING_ROWS;
 
-/// The scene's slots: the backdrop, the ring translucent and opaque, and
-/// the band objects from [`BAND`] on, one an 8-pixel column.
+/// The scene's slots, in drawing order: the backdrop, the lit backdrop's
+/// pieces under the list's Aero panels ([`LIT`] on, R536), the ring
+/// translucent and opaque, and the band objects from [`BAND`] on, one a
+/// pair of 8-pixel columns (16 pixels: the 30 slots the lit pieces took
+/// were the bands' second halves, R536).
 const BACK: usize = 0;
-const ROWS: usize = 1;
-const SOLID: usize = 2;
-const BAND: usize = 3;
+const LIT: usize = 1;
+/// Lit pieces a frame may hold (three a panel: ten panels in the area;
+/// more goes by the 2D path, [`Why::Glass`]).
+pub const LITS: usize = 30;
+const ROWS: usize = LIT + LITS;
+const SOLID: usize = ROWS + 1;
+const BAND: usize = SOLID + 1;
+/// Band objects: one a pair of columns.
+const BANDS: usize = COLS / 2;
 /// The overlay (R420): what lies over the list in its area (Contacts'
 /// letter strip), one quad over its box of tiles, drawn last. Every kind
 /// allows it; the selection lists it only in the tiles it touches.
-const OVER: usize = BAND + COLS;
+const OVER: usize = BAND + BANDS;
 const _: () = assert!(OVER < r3d::MAX_SLOTS);
+/// The lit pieces' slots.
+const LIT_MASK: u64 = ((1 << LITS) - 1) << LIT;
 /// Tile kinds and the objects each lists (drawn in slot order).
 const CONTENT: u8 = 0;
 const BANDED: u8 = 1;
 const OPAQUE: u8 = 2;
 const BARE: u8 = 3;
 const ALLOW: [u64; KINDS] = [
-    1 << BACK | 1 << ROWS | 1 << OVER,
-    1 << BACK | ((1 << COLS) - 1) << BAND | 1 << OVER,
+    1 << BACK | LIT_MASK | 1 << ROWS | 1 << OVER,
+    1 << BACK | LIT_MASK | ((1 << BANDS) - 1) << BAND | 1 << OVER,
     1 << SOLID | 1 << OVER,
-    1 << BACK | 1 << OVER,
+    1 << BACK | LIT_MASK | 1 << OVER,
 ];
-/// The ring, the backdrop and the overlay (1 MiB, 512 KiB and 1 MiB of
-/// the 2700G's pool; the overlay only while a list has one).
-const QUOTA: u32 = 5 << 19;
+/// The ring, the backdrop, its lit copy and the overlay (1 MiB, 512 KiB,
+/// 512 KiB and 1 MiB of the 2700G's pool; the lit copy only while a list
+/// has Aero glass, the overlay only while it has one).
+const QUOTA: u32 = 6 << 19;
 /// The backdrop texture's side code (512).
 const BACK_CODE: u8 = 6;
 
@@ -116,6 +140,10 @@ pub enum Why {
     Memory,
     /// Nothing inside the area changed and no scene of ours is open.
     Still,
+    /// The list's Aero glass can't have the streaks under it here (R536):
+    /// a panel crosses the area's sides, or more panels than the lit
+    /// pieces' slots hold.
+    Glass,
 }
 
 /// What the compose has done, for the run's log.
@@ -140,6 +168,9 @@ pub(crate) struct State {
     /// The backdrop's block, and the floor picture (place, generation)
     /// and area it was copied from.
     back: Option<(Handle, (usize, u32), Rect)>,
+    /// The lit backdrop's (R536), as [`Self::back`], while a list has had
+    /// Aero glass.
+    lit: Option<(Handle, (usize, u32), Rect)>,
     /// The overlay's block (R420), and the key and box (tiles, in the
     /// area's co-ordinates) it holds drawn.
     over: Option<(Handle, Option<(u64, Rect)>)>,
@@ -158,6 +189,7 @@ impl State {
         client: None,
         ring: None,
         back: None,
+        lit: None,
         over: None,
         last: None,
         kinds: [[0; 3]; TILE_ROWS],
@@ -357,24 +389,196 @@ struct Over {
     redo: Option<Rect>,
 }
 
-/// A row's 8-pixel columns: all opaque, all clear, all one colour (a bit
-/// a column each).
+/// A row's 8-pixel columns: all opaque, all clear, and one colour with
+/// the other column of its pair (the band objects are 16 pixels wide; an
+/// odd last column alone), a bit a column each.
 #[inline(never)]
 fn classes(px: &[u32]) -> [u64; 3] {
     let mut m = [0u64; 3];
     for (c, p) in px.as_chunks::<8>().0.iter().enumerate() {
-        let (mut and, mut or, mut same) = (!0u32, 0u32, true);
+        let (mut and, mut or) = (!0u32, 0u32);
         for &v in p {
             and &= v;
             or |= v;
-            same &= v == p[0];
         }
         let bit = 1 << c;
         m[0] |= if and >> 24 == 0xFF { bit } else { 0 };
         m[1] |= if or >> 24 == 0 { bit } else { 0 };
-        m[2] |= if same { bit } else { 0 };
+    }
+    for (c, p) in px.chunks(16).enumerate() {
+        if p.iter().all(|&v| v == p[0]) {
+            m[2] |= (if p.len() > 8 { 3 } else { 1 }) << (2 * c);
+        }
     }
     m
+}
+
+/// One piece of the lit backdrop under an Aero panel of the list
+/// ([`lit_pieces`]): screen rows `y0..y1`, its left and right edges at row
+/// `y0`'s top, and how far each moves in a row (the left by `slope`, the
+/// right by its opposite: a corner's cut). A cut's edges lie half a pixel
+/// further out, so they pass between pixel centres (no pixel on an edge,
+/// whatever the core does with one) and both sides are cut alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Piece {
+    y0: i16,
+    y1: i16,
+    left: i16,
+    right: i16,
+    slope: i16,
+}
+
+impl Piece {
+    /// Whether the piece covers pixel `(x, y)` of the screen, as the core
+    /// fills it (the pixel's centre inside).
+    #[must_use]
+    pub const fn covers(&self, x: i32, y: i32) -> bool {
+        let (y0, slope) = (self.y0 as i32, self.slope as i32);
+        if y < y0 || y >= self.y1 as i32 {
+            return false;
+        }
+        // Twice the edges at the row's centre (a cut's half a pixel out).
+        let d = slope * (2 * (y - y0) + 1) - (slope != 0) as i32;
+        2 * x + 1 >= 2 * self.left as i32 + d && 2 * x + 1 < 2 * self.right as i32 - d
+    }
+
+    /// How far pixel `(x, y)` of a composed frame may be from the 2D
+    /// path's own frame because of this piece: 0 not at all (the piece
+    /// isn't there), 1 a step of RGB565 (under the piece: the same lit
+    /// texel under the same glass, blended and dithered by the 3D core,
+    /// not the 2D engine), 2 anything (in a cut's rows, as far in from the
+    /// panel's side as the cut goes: the curve's few pixels the line
+    /// lights or leaves, C110). For a check that holds a composed frame
+    /// to the 2D model's picture (`cargo xtask emu-apps`).
+    #[must_use]
+    pub const fn slack(&self, x: i32, y: i32) -> u8 {
+        if y < self.y0 as i32 || y >= self.y1 as i32 {
+            return 0;
+        }
+        let d = self.slope as i32 * (self.y1 as i32 - self.y0 as i32);
+        let (l, r) = (self.left as i32, self.right as i32);
+        // The panel's sides: the cut's wide end.
+        let (l, r) = (if d < 0 { l + d } else { l }, if d < 0 { r - d } else { r });
+        let cut = if d < 0 { -d } else { d };
+        if x < l || x >= r {
+            0
+        } else if x < l + cut || x >= r - cut {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Its quad of `tex` (the lit backdrop: a texel a pixel of `area`).
+    fn draw(&self, area: Rect, tex: Texture) -> Draw {
+        let texel = UV_ONE / RING as i32;
+        let (ax, ay) = (i32::from(area.x), i32::from(area.y));
+        let d = self.slope * (self.y1 - self.y0);
+        let at = [
+            (self.left, self.y0),
+            (self.right, self.y0),
+            (self.right - d, self.y1),
+            (self.left + d, self.y1),
+        ]
+        .map(|(x, y)| (i32::from(x) - ax, i32::from(y) - ay));
+        // In sub-pixels: a cut's edges half a pixel out (left, right,
+        // right, left).
+        let out = if self.slope == 0 { 0 } else { r3d::SUB / 2 };
+        let xs = [-out, out, out, -out];
+        let mut k = 0;
+        let at = at.map(|(x, y)| {
+            k += 1;
+            (x * r3d::SUB + xs[k - 1], y * r3d::SUB)
+        });
+        let mut q = Draw::rect(
+            0,
+            0,
+            0,
+            0,
+            Paint::Texture {
+                tex,
+                uv: at.map(|(x, y)| (x * texel / r3d::SUB, y * texel / r3d::SUB)),
+                tint: 0xFFFF_FFFF,
+            },
+        );
+        for (c, (x, y)) in q.corners.iter_mut().zip(at) {
+            (c.x, c.y) = (x, y);
+        }
+        q
+    }
+}
+
+/// A corner's cut for a panel of corner radius `k`: the rows (and the
+/// pixels of the first of them) a 45-degree line takes off a lit piece's
+/// corner. The 2D path lights each corner row from its first pixel that
+/// isn't clear (`Mbx2dRenderer::frost_corner`); three quads a panel can
+/// only cut the corner straight (the curve followed pixel by pixel would
+/// be a quad a row). Fitted to the panel art, not taken from the circle
+/// (0.586 k, the tangent, left 4 pixels a corner wrong on `emu-apps`'
+/// Calendar screen, 2026-12-05): against every Aero art's corner
+/// (`shell/core/src/panel_art.rs`, radius 12: its rows start 6, 4, 3, 2,
+/// 1, 1, 0 pixels in) half the radius is 2 pixels a corner off, the best
+/// of any cut; radius 8's (3, 2, 1, 0) it follows exactly.
+#[must_use]
+pub const fn cut(k: u16) -> i32 {
+    k as i32 / 2
+}
+
+/// The lit backdrop's pieces for `frame`'s list in `area` (R536): for
+/// each Aero panel of the list (`PanelArt::frost`) the panel's shape as
+/// three quads (its top rows cut at the corners, its body, its bottom
+/// rows), clipped to the area's rows, into `out`. `Err(Why::Glass)` if a
+/// panel crosses the area's sides (the 2D path draws the rest of the
+/// window, and a quad cut by a side isn't one) or the pieces outnumber
+/// `out`.
+pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<usize, Why> {
+    let (top, bottom) = (i32::from(area.y), i32::from(area.bottom()));
+    let (mut n, mut inside) = (0, false);
+    for c in frame.cmds() {
+        match *c {
+            Cmd::Moving { .. } if !inside => inside = true,
+            Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
+            Cmd::Panel { r, art }
+                if inside
+                    && art.frost
+                    && r.w >= 2 * art.radius + 2
+                    && r.h >= 2 * art.radius + 2
+                    && !r.intersect(&area).is_empty() =>
+            {
+                if r.x < area.x || r.right() > area.right() {
+                    return Err(Why::Glass);
+                }
+                let a = cut(art.radius);
+                let (x0, x1) = (i32::from(r.x), i32::from(r.right()));
+                let (y0, y1) = (i32::from(r.y), i32::from(r.bottom()));
+                for (from, to, left, slope) in [
+                    (y0, y0 + a, x0 + a, -1),
+                    (y0 + a, y1 - a, x0, 0),
+                    (y1 - a, y1, x0, 1),
+                ] {
+                    let (f, t) = (from.max(top), to.min(bottom));
+                    if f >= t {
+                        continue;
+                    }
+                    let Some(p) = out.get_mut(n) else {
+                        return Err(Why::Glass);
+                    };
+                    // Its edges where the area cuts it.
+                    let moved = slope * (f - from);
+                    *p = Piece {
+                        y0: f as i16,
+                        y1: t as i16,
+                        left: (left + moved) as i16,
+                        right: (x0 + x1 - left - moved) as i16,
+                        slope: slope as i16,
+                    };
+                    n += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(n)
 }
 
 /// `v` into `w[at]` (low) and `w[at + 1]` (high).
@@ -481,6 +685,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return None;
         }
         let floor = self.two_d.floor_picture()?.0;
+        // Under the list's Aero panels the lit backdrop, as composed
+        // (R536).
+        let mut pieces = [Piece::default(); LITS];
+        let lit = self.two_d.floor_lit();
+        let n = match lit {
+            Some(_) => lit_pieces(frame, area, &mut pieces).ok()?,
+            None => 0,
+        };
+        let pieces = &pieces[..n];
         let front = self.two_d.front();
         let pics = self.two_d.pics();
         let rows_n = area.h / 16;
@@ -531,7 +744,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     let y = y0 as usize + j;
                     for i in 0..8usize {
                         let x = ax + 8 * tx + i;
-                        let mut want = over_px(w[j * MAX_W + x], px565(mem, floor, x, y));
+                        let under = match lit {
+                            Some(l) if pieces.iter().any(|p| p.covers(x as i32, y as i32)) => l,
+                            _ => floor,
+                        };
+                        let mut want = over_px(w[j * MAX_W + x], px565(mem, under, x, y));
                         let (rx, ry) = ((8 * tx + i) as u16, (y - usize::from(area.y)) as u16);
                         if let Some((tex, b)) = over
                             && b.contains_point(rx, ry)
@@ -613,6 +830,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let st = &mut t.compose;
             st.last = None;
             st.back = st.back.map(|(h, _, a)| (h, (usize::MAX, 0), a));
+            st.lit = st.lit.map(|(h, _, a)| (h, (usize::MAX, 0), a));
             st.over = st.over.map(|(h, _)| (h, None));
         }
         if let Some(words) = self.rows.as_deref_mut() {
@@ -672,6 +890,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             let blocks = [
                 st.ring.take(),
                 st.back.take().map(|b| b.0),
+                st.lit.take().map(|b| b.0),
                 st.over.take().map(|o| o.0),
             ];
             for h in blocks.into_iter().flatten() {
@@ -729,12 +948,25 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 s.r.set_select(Some(ALLOW));
             }
         }
+        // The list's Aero glass: the lit backdrop under it (R536), where
+        // glass in the window reads one.
+        let mut pieces = [Piece::default(); LITS];
+        let lit_at = self.two_d.floor_lit();
+        let n = match lit_at {
+            Some(_) => lit_pieces(frame, area, &mut pieces)?,
+            None => 0,
+        };
         let ring = self.ring_texture(c)?;
-        let back = self.back_texture(c, floor, area)?;
+        let back = self.back_texture(c, false, floor, area)?;
+        let lit = match lit_at {
+            Some(at) if n > 0 => Some(self.back_texture(c, true, (at, floor.1), area)?),
+            _ => None,
+        };
         let c0 = i32::from(area.y) - i32::from(win.y) + offset;
         let kinds = self.draw_rows(frame, ring, area, c0)?;
         let over = self.overlay(frame, c, area)?;
         self.place(frame, area, c0, (ring, back), &kinds, over)?;
+        self.place_lit(area, lit, &pieces[..n])?;
         Ok(Some(area))
     }
 
@@ -767,15 +999,38 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.texture(c, h).map_err(|_| Why::Memory)
     }
 
-    /// The backdrop's texture, copied again from the floor picture when it
-    /// or the area changed.
+    /// The lit backdrop's pieces set in their slots (the rest emptied),
+    /// marking nothing: the frame's damage marks the tiles (a list that
+    /// moved is damaged whole).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn place_lit(&mut self, area: Rect, lit: Option<Texture>, pieces: &[Piece]) -> Result<(), Why> {
+        let (_, mem) = self.two_d.parts();
+        let Some(t) = self.three_d.as_deref_mut() else {
+            return Err(Why::No3d);
+        };
+        let s = t.scene.as_mut().filter(|s| s.live).ok_or(Why::Scene)?;
+        for k in 0..LITS {
+            let d = lit.and_then(|tex| pieces.get(k).map(|p| p.draw(area, tex)));
+            s.r.set_quiet(mem, LIT + k, d.as_ref())
+                .map_err(|_| Why::Memory)?;
+        }
+        Ok(())
+    }
+
+    /// The backdrop's texture (`lit`: its lit copy's, R536), copied again
+    /// from the floor picture when it or the area changed.
     fn back_texture(
         &mut self,
         c: ClientId,
+        lit: bool,
         floor: (usize, u32),
         area: Rect,
     ) -> Result<Texture, Why> {
-        let held = self.three_d.as_deref().and_then(|t| t.compose.back);
+        let held = self
+            .three_d
+            .as_deref()
+            .and_then(|t| if lit { t.compose.lit } else { t.compose.back });
         let h = match held {
             Some((h, f, a)) if f == floor && a == area => h,
             old => {
@@ -790,7 +1045,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     })
                     .map_err(|_| Why::Memory)?;
                 if let Some(t) = self.three_d.as_deref_mut() {
-                    t.compose.back = Some((h, floor, area));
+                    let st = &mut t.compose;
+                    *(if lit { &mut st.lit } else { &mut st.back }) = Some((h, floor, area));
                 }
                 h
             }
@@ -981,11 +1237,18 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     let u = (x0 * texel, (x0 + i32::from(b.w)) * texel);
                     moved(layer(b.w, b.h, tex, u, y0 * texel).over(), x0, y0)
                 }),
-                _ if c < cols => {
-                    // The column's texel centre: every pixel of a row
-                    // reads it.
-                    let u = (16 * c as i32 + 1) * (texel / 2);
-                    Some(moved(layer(8, h, ring, (u, u), v0).over(), 8 * c as i32, 0))
+                // The lit pieces: `place_lit`'s.
+                _ if (LIT..LIT + LITS).contains(&slot) => continue,
+                _ if 2 * c < cols => {
+                    // The pair's first texel's centre: every pixel of a
+                    // row reads it (an odd last column alone).
+                    let u = (32 * c as i32 + 1) * (texel / 2);
+                    let bw = (w - 16 * c as u16).min(16);
+                    Some(moved(
+                        layer(bw, h, ring, (u, u), v0).over(),
+                        16 * c as i32,
+                        0,
+                    ))
                 }
                 _ => None,
             };

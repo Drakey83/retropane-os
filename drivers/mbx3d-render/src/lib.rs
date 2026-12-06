@@ -1146,20 +1146,21 @@ pub fn upload<M: LocalMem>(
     if texels.len() != (side * side) as usize {
         return None;
     }
-    upload_by(pool, mem, code, format, |x, y| {
+    upload_from(pool, mem, code, format, &|x, y| {
         texels[(y * side + x) as usize]
     })
 }
 
-/// [`upload`] with each texel made by `texel(x, y)` as it is written: no
-/// picture held anywhere (a texture made by a formula, the carousel's glow:
-/// 8 KB off the caller's stack).
-pub fn upload_by<M: LocalMem>(
+/// [`upload`] with each texel asked for by its place (`texel(x, y)`), so a
+/// texture that is a formula needs no array of its texels first (R535:
+/// rp-today's carousel made two 8 KB arrays on its stack for its glow and
+/// halo, 84% of the stack at start-up).
+pub fn upload_from<M: LocalMem>(
     pool: &mut Pool,
     mem: &mut M,
     code: u8,
     format: u32,
-    texel: impl Fn(u32, u32) -> u16,
+    texel: &dyn Fn(u32, u32) -> u16,
 ) -> Option<Texture> {
     if code > 7
         || !matches!(

@@ -3328,6 +3328,251 @@ mod moving {
         assert!(r.g.check_compose(&g).is_none());
     }
 
+    /// An Aero panel's art (radius 12, its corners cut as the shell's
+    /// are), made once.
+    fn aero() -> &'static rp_draw::PanelArt {
+        use std::boxed::Box;
+        let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
+            let mut px = std::vec![0u32; 144];
+            for j in 0..12i32 {
+                for i in 0..12i32 {
+                    let (x, y) = (if fx { 11 - i } else { i }, if fy { 11 - j } else { j });
+                    // The shell's Aero corners' shape (`panel_art.rs`): each
+                    // row's first pixels clear, a soft pixel, then glass.
+                    let lead = [6, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0][y as usize];
+                    let cov = if x < lead {
+                        0.0
+                    } else if x == lead {
+                        0.4
+                    } else {
+                        1.0
+                    };
+                    px[(j * 12 + i) as usize] = ((96.0 * cov) as u32) << 24 | 0x0040_5060;
+                }
+            }
+            Box::leak(Box::new(rp_draw::Image {
+                w: 12,
+                h: 12,
+                px: Box::leak(px.into_boxed_slice()),
+            }))
+        };
+        Box::leak(Box::new(rp_draw::PanelArt {
+            radius: 12,
+            rows: Box::leak(Box::new([0x6040_5060; 64])),
+            top: [0x90FF_FFFF, 0x6040_5060],
+            bottom: [0x6040_5060, 0x9000_0000],
+            side: 0x6040_5060,
+            corners: [
+                corner(false, false),
+                corner(true, false),
+                corner(false, true),
+                corner(true, true),
+            ],
+            frost: true,
+        }))
+    }
+
+    /// A list of Aero glass panels `h` tall every `pitch` rows, words on
+    /// every other one; the panels' rectangles with it.
+    fn glass_list(offset: i32, h: i32, pitch: i32) -> (Frame, Vec<Rect>) {
+        let art = aero();
+        let mut f = Frame::new();
+        f.set_floor(Some((Rect::new(0, 0, 480, 640), 0xFF10_2030, 0xFF30_2010)));
+        f.set_floor_picture(true);
+        f.damage(Rect::new(0, 0, 480, 640));
+        f.push(Cmd::Moving { r: WIN, offset });
+        let mut panels = Vec::new();
+        for k in 0..40 {
+            let y = 102 + pitch * k - offset;
+            if y + h <= 102 || !(0..505).contains(&y) {
+                continue;
+            }
+            let r = Rect::new(16, y as u16, 448, h as u16);
+            f.push(Cmd::Panel { r, art });
+            panels.push(r);
+            if k % 2 == 0 {
+                f.text(40, (y + 20) as u16, &FONT, 0xFF10_1010, b"ABCAB");
+            }
+        }
+        f.push(Cmd::Clip { r: NO_CLIP });
+        (f, panels)
+    }
+
+    /// [`rig_moving`], the backdrop's copy lit by the glass streaks under
+    /// it (`lit`), read by Aero glass: the frost whole.
+    fn rig_glass(back: &[u16], lit: bool) -> Rig {
+        let mut r = rig();
+        r.g.two_d().dither = true;
+        let at = r.g.pool.alloc(480 * 640 * 4, 128).unwrap() as usize;
+        {
+            let mut m = r.mem.borrow_mut();
+            for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
+                let mut l = *row;
+                rp_draw::frost::light(y, &mut l);
+                for (k, row) in [row, &l].into_iter().enumerate() {
+                    for (x, p) in row.iter().enumerate() {
+                        let i = at + k * 480 * 640 * 2 + 2 * (y * 480 + x);
+                        m[i..i + 2].copy_from_slice(&p.to_le_bytes());
+                    }
+                }
+            }
+        }
+        for y in 0..640 {
+            r.g.two_d().frost_row(y, &[0x07E0; 480]);
+        }
+        r.g.two_d().set_floor_picture(Some(at));
+        r.g.two_d().set_floor_frost(lit);
+        let words =
+            std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+        assert!(r.g.lend_rows(words));
+        r
+    }
+
+    #[test]
+    fn a_moving_lists_aero_glass_has_the_streaks_as_the_2d_paths() {
+        // R536 (the owner, 2026-12-05: "the glass planes should be
+        // universal ... universal means universal"; `emu-apps` 2026-12-05:
+        // Calendar's list of calendars composed with no streaks in its two
+        // panels, 40,785 pixels off the 2D path's). A dim backdrop, so
+        // the streaks' light is far from it.
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let mut r = rig_glass(&back, true);
+        let mut two = rig_glass(&back, true);
+        let mut plain = rig_glass(&back, false);
+        for (n, offset) in [0, 13, 61, -9, 300].into_iter().enumerate() {
+            let (mut f, panels) = glass_list(offset, 58, 66);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            two.frame(&glass_list(offset, 58, 66).0);
+            plain.frame(&glass_list(offset, 58, 66).0);
+            let (mut off, mut streaks) = (0, 0);
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    let inside = AREA.contains_point(x as u16, y as u16);
+                    if !inside {
+                        assert_eq!(a, b, "frame {n} ({x}, {y})");
+                        continue;
+                    }
+                    streaks += u32::from(!near(b, plain.on_screen(x, y), 24));
+                    if near565(a, b) {
+                        continue;
+                    }
+                    // Off only where a corner's curve is cut by a line: in
+                    // a panel's corner square, at its soft edge.
+                    let (px, py) = (x as u16, y as u16);
+                    let corner = panels.iter().any(|p| {
+                        p.contains_point(px, py)
+                            && (px < p.x + 12 || px >= p.right() - 12)
+                            && (py < p.y + 12 || py >= p.bottom() - 12)
+                    });
+                    assert!(corner, "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}");
+                    off += 1;
+                }
+            }
+            // The 2D path's glass has the streaks (the test sees them),
+            // and the composed one is its pixels but a few a corner.
+            assert!(streaks > 20_000, "frame {n}: no streaks to see ({streaks})");
+            assert!(
+                off <= 2 * 4 * panels.len(),
+                "frame {n}: {off} pixels off at {} panels' corners",
+                panels.len()
+            );
+            std::println!("frame {n}: {off} corner pixels off, {streaks} lit");
+            // The device's check reads the lit backdrop under the glass.
+            for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                let c = r.g.check_compose(&f).expect("checked");
+                assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
+            }
+        }
+        // More panels than the lit pieces' slots hold: the 2D path, the
+        // streaks in it.
+        let (mut f, panels) = glass_list(0, 28, 30);
+        assert!(3 * panels.len() > compose::LITS);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown);
+        let st = r.g.compose_stats().unwrap();
+        assert_eq!((st.skipped, st.why), (1, Some(compose::Why::Glass)));
+        two.frame(&glass_list(0, 28, 30).0);
+        for y in 0..640 {
+            for x in 0..480 {
+                assert_eq!(r.on_screen(x, y), two.on_screen(x, y), "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lit_piece_is_its_panels_shape_cut_to_the_area() {
+        let art = aero();
+        let mut f = Frame::new();
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 300, 448, 58),
+            art,
+        });
+        f.push(Cmd::Moving { r: WIN, offset: 0 });
+        // Above the area's first row by 20, and one whole.
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 84, 448, 58),
+            art,
+        });
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 200, 448, 58),
+            art,
+        });
+        f.push(Cmd::Clip { r: NO_CLIP });
+        f.push(Cmd::Panel {
+            r: Rect::new(16, 400, 448, 58),
+            art,
+        });
+        let mut out = [compose::Piece::default(); compose::LITS];
+        // Only the list's panels: the cut one's body and bottom, the whole
+        // one's three.
+        assert_eq!(compose::lit_pieces(&f, AREA, &mut out), Ok(5));
+        let lit = |x, y| out[..5].iter().filter(|p| p.covers(x, y)).count();
+        assert_eq!(compose::cut(12), 6);
+        // The body: the panel's whole width, no pixel twice.
+        assert_eq!(
+            (lit(16, 104), lit(463, 104), lit(15, 104), lit(464, 104)),
+            (1, 1, 0, 0)
+        );
+        assert_eq!((lit(16, 103), lit(240, 142)), (0, 0));
+        // A corner: row 0 from the 6th pixel, a pixel more a row.
+        assert_eq!(
+            (lit(20, 200), lit(21, 200), lit(458, 200), lit(459, 200)),
+            (0, 1, 1, 0)
+        );
+        assert_eq!((lit(16, 204), lit(16, 205), lit(16, 206)), (0, 1, 1));
+        assert_eq!(
+            (lit(21, 257), lit(20, 257), lit(16, 252), lit(240, 258)),
+            (1, 0, 1, 0)
+        );
+        // Against the 2D path's rule (each corner row lit from its first
+        // pixel that isn't clear): within two pixels a row.
+        for (j, row) in art.corners[0].px.as_chunks::<12>().0.iter().enumerate() {
+            let lead = row.iter().position(|&p| p >> 24 != 0).unwrap_or(12) as i32;
+            let ours = (0..12)
+                .position(|i| lit(16 + i, 200 + j as i32) == 1)
+                .unwrap_or(12) as i32;
+            assert!((lead - ours).abs() <= 2, "row {j}: {lead} vs {ours}");
+        }
+        // A panel across the area's side: not composed.
+        let mut g = Frame::new();
+        g.push(Cmd::Moving { r: WIN, offset: 0 });
+        g.push(Cmd::Panel {
+            r: Rect::new(16, 200, 448, 58),
+            art,
+        });
+        let narrow = Rect::new(24, 104, 440, 400);
+        assert_eq!(
+            compose::lit_pieces(&g, narrow, &mut out),
+            Err(compose::Why::Glass)
+        );
+    }
+
     /// The device's check reads an overlay's tiles right (run today-0016:
     /// its reference had left the overlay out, and named Contacts' strip
     /// letters as wrong tiles, the screen right). The strip here bold (each
@@ -3465,6 +3710,32 @@ impl Rig {
         rp_drv_mbx_display::layers::shown_at(regs, load, vram, x, y).expect("the glass read")
     }
 
+    /// The glass at (`x`, `y`) by the display's whole mixing model
+    /// (`rp_drv_mbx_display::scanout`: any plane order, the background
+    /// colour under them), 0xRRGGBB. [`Self::glass`] reads a video plane
+    /// only over the graphics plane.
+    fn mixed(&mut self, x: usize, y: usize) -> u32 {
+        let mut out = std::vec![0u8; 480 * 640 * 3];
+        let mem = self.mem.clone();
+        let regs = std::cell::RefCell::new(&mut self.g.two_d().parts().0.regs);
+        rp_drv_mbx_display::scanout::compose(
+            // (The rig never starts the panel's sync, which the model
+            // takes for a dark screen.)
+            |o| {
+                let v = regs.borrow_mut().read32(o);
+                if o == rp_drv_mbx_display::reg::DSCTRL {
+                    v | 1 << 31
+                } else {
+                    v
+                }
+            },
+            &mem.borrow(),
+            &mut out,
+        );
+        let p = &out[(y * 480 + x) * 3..][..3];
+        u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2])
+    }
+
     /// The video plane's stream bit and global alpha.
     fn video(&mut self) -> (bool, u32) {
         let regs = &mut self.g.two_d().parts().0.regs;
@@ -3558,6 +3829,95 @@ fn a_frame_during_the_fade_ends_it_before_drawing_into_the_old_picture() {
     assert_eq!(r.glass(10, 10), GREY & 0xFF_FFFF);
     assert_eq!(r.glass(10, 100), WHITE & 0xFF_FFFF);
     assert_eq!(r.g.fade_poll(&mut r.clock), None);
+}
+
+/// A whole-screen frame of one colour with a layers step.
+fn layered(c: u32, op: rp_draw::LayerOp) -> Frame {
+    let mut f = fill(Rect::new(0, 0, 480, 640), c);
+    f.push(Cmd::Layers { op });
+    f
+}
+
+#[test]
+fn an_opening_in_depth_is_two_planes_with_alphas_written_in_the_blanking() {
+    // R521 (the owner's pick "4", 2026-12-05): the leaving screen on the
+    // video plane, the arriving one on the graphics plane over it; their
+    // alphas written once a refresh in the blanking, between the frames;
+    // the landing back to one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    assert_eq!(r.glass(10, 10), BLUE & 0xFF_FFFF, "captured, not shown");
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    let depth = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+    assert_eq!(r.frame(&depth), Step::Shown);
+    assert!(r.video().0, "the leaving screen is on the video plane");
+    assert_eq!(r.g.fade_begin(), Err(NoFade::Busy));
+    let galpha = |r: &mut Rig| {
+        r.g.two_d()
+            .parts()
+            .0
+            .regs
+            .read32(rp_drv_mbx_display::reg::GBBASE)
+            >> 24
+    };
+    let (mut last, mut writes) = (galpha(&mut r), 0);
+    for _ in 0..40 {
+        NOW.with(|n| n.set(n.get().wrapping_add(16)));
+        let t = r.g.depth_poll(&mut r.clock).expect("an opening is shown");
+        let a = galpha(&mut r);
+        if a != last {
+            let line = r.g.scan_line();
+            assert!(
+                rp_drv_mbx_display::BLANK_LINES.contains(&line),
+                "alpha {a} written at line {line}"
+            );
+            assert!(a > last, "{a} after {last}");
+            // Blue's red 0 under white's 255: the glass's red follows the
+            // arriving screen's alpha (through the panel's gamma table).
+            let red = r.mixed(240, 320) >> 16;
+            assert!(red.abs_diff(a) <= 2 + a / 24, "red {red} at alpha {a}");
+            (last, writes) = (a, writes + 1);
+        }
+        assert!(t.wrapping_sub(r.clock.0.get()) as i32 >= 0);
+        r.clock.set(t);
+    }
+    assert!(writes >= 8, "{writes} alphas in the motion");
+    assert_eq!(last, 255, "the arriving screen ends opaque");
+    // The landing: one plane again, the app whole.
+    assert_eq!(r.frame(&layered(WHITE, LayerOp::Land)), Step::Shown);
+    assert!(!r.video().0);
+    assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
+    assert_eq!(r.g.depth_poll(&mut r.clock), None);
+    assert!(r.g.fade_begin().is_ok(), "the video plane is free again");
+}
+
+#[test]
+fn an_opening_in_depth_gives_way_where_the_video_plane_is_taken() {
+    // A scene's frames copy into the shown screen (and the page layer
+    // owns the video plane): there the opening shows the arriving screen
+    // at once, on the one plane.
+    use rp_draw::LayerOp;
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    let (_c, _tex) = scene(&mut r);
+    for part in 0..2 {
+        let _ = r.frame(&layered(WHITE, LayerOp::Capture { part, of: 2 }));
+    }
+    let _ = r.frame(&layered(WHITE, LayerOp::Depth { p: 0, back: false }));
+    assert_eq!(
+        r.g.depth_poll(&mut r.clock),
+        None,
+        "no opening on the planes"
+    );
+    assert!(!r.video().0);
+    let _ = r.frame(&layered(WHITE, LayerOp::Land));
+    assert_eq!(r.on_screen(10, 10), WHITE & 0xFF_FFFF);
 }
 
 #[test]
