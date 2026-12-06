@@ -176,6 +176,10 @@ mod image {
     static BURST: rt::Slot<[Latency; 3]> = rt::Slot::new();
     /// The wallpaper's conversion rows (the 16-bit comparison's dither).
     static WALL: rt::Slot<WallScratch> = rt::Slot::new();
+    /// R115's windowless frames kept for the summary (704 B: out of
+    /// `main`'s frame, the stack rule).
+    type Windowless = [(u32, [(u16, u16, u32); 3], usize, Option<(u32, u32)>); 16];
+    static WINDOWLESS: rt::Slot<Windowless> = rt::Slot::new();
     static DIAL_IMGS: rt::Slot<[rp_draw::Image; rp_shell::station::DIALS.len()]> = rt::Slot::new();
     /// The SD card and the CF card: in `.bss`, not `main`'s frame.
     static CF: rt::Slot<Option<(CfDisk, u32)>> = rt::Slot::new();
@@ -3854,7 +3858,9 @@ mod image {
         // 7"): each 2D frame flipped for want of a copy window, kept for
         // the summary (no card write mid-run, C59): the scan line, its
         // rectangles (top, rows, pixels), the copies' band.
-        let mut windowless = [(0u32, [(0u16, 0u16, 0u32); 3], 0usize, None::<(u32, u32)>); 16];
+        let Some(windowless) = WINDOWLESS.put_with(|| [(0, [(0, 0, 0); 3], 0, None); 16]) else {
+            crash(format_args!("started twice"))
+        };
         let mut windowless_n = 0usize;
         let mut no_window_seen = 0u32;
         // R185's look check: passes judged right per look (dark, light) and
