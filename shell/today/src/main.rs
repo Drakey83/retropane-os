@@ -191,6 +191,8 @@ mod image {
     static PICS: rt::Slot<rp_draw::pics::Pics<'static>> = rt::Slot::new();
 
     static CARD: rt::Slot<Option<(Card, u32)>> = rt::Slot::new();
+    /// The screen recorder (R554).
+    static RECORDING: rt::Slot<Recording> = rt::Slot::new();
     // The radar's rain cells' descriptions (their pixels are in the RAM pool).
     static RADAR_IMGS: rt::Slot<[rp_draw::Image; 3]> = rt::Slot::new();
     /// Every glass darkness's corner pictures and panels (O3b,
@@ -3425,11 +3427,14 @@ mod image {
         let Some(rec) = rp_capture::Recorder::idle(rec_room) else {
             crash(format_args!("the recorder's room"))
         };
-        let mut recording = Recording {
+        // In its slot, not main's frame (the stack rule: ~1 KB).
+        let Some(recording) = RECORDING.put_with(|| Recording {
             rec,
             ring: rp_today::rec::Ring::new(rec_ring, 0),
             live: None,
             saved: None,
+        }) else {
+            crash(format_args!("the recorder's slot"))
         };
         let mut kept = KeptMap {
             key: None,
@@ -5004,7 +5009,7 @@ mod image {
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
                     match r {
                         RecAct::Start => {
-                            rec_start(&mut recording, card, shell, now_ms, map_scratch, wallpaper);
+                            rec_start(&mut *recording, card, shell, now_ms, map_scratch, wallpaper);
                             // Every page drawn again into the recording
                             // (its pictures were made before it began),
                             // and no frame started from a screen kept
@@ -5016,8 +5021,8 @@ mod image {
                                 pages_check = true;
                             }
                         }
-                        RecAct::Stop => rec_stop(&mut recording, card, shell, now_ms, map_scratch),
-                        RecAct::Delete => rec_delete(&mut recording, card),
+                        RecAct::Stop => rec_stop(&mut *recording, card, shell, now_ms, map_scratch),
+                        RecAct::Delete => rec_delete(&mut *recording, card),
                     }
                     pending.get_or_insert(since);
                 }
@@ -6837,7 +6842,7 @@ mod image {
                             frame,
                             t,
                             &mut RecTap {
-                                r: &mut recording,
+                                r: &mut *recording,
                                 card: &mut *card,
                                 pics,
                                 now: now_ms,
@@ -6929,7 +6934,7 @@ mod image {
                         frame,
                         v.tab,
                         &mut RecTap {
-                            r: &mut recording,
+                            r: &mut *recording,
                             card: &mut *card,
                             pics,
                             now: now_ms,
@@ -7017,7 +7022,7 @@ mod image {
                                         frame,
                                         v.tab,
                                         &mut RecTap {
-                                            r: &mut recording,
+                                            r: &mut *recording,
                                             card: &mut *card,
                                             pics,
                                             now: now_ms,
@@ -7066,7 +7071,7 @@ mod image {
                                 frame,
                                 v.tab,
                                 &mut RecTap {
-                                    r: &mut recording,
+                                    r: &mut *recording,
                                     card: &mut *card,
                                     pics,
                                     now: now_ms,
@@ -7164,7 +7169,7 @@ mod image {
                                 frame,
                                 t,
                                 &mut RecTap {
-                                    r: &mut recording,
+                                    r: &mut *recording,
                                     card: &mut *card,
                                     pics,
                                     now: now_ms,
@@ -7205,7 +7210,7 @@ mod image {
                                 frame,
                                 t,
                                 &mut RecTap {
-                                    r: &mut recording,
+                                    r: &mut *recording,
                                     card: &mut *card,
                                     pics,
                                     now: now_ms,
@@ -7259,7 +7264,7 @@ mod image {
                         match gfx.compose_kept(pc, frame, &mut gclock) {
                             Ok(_) => {
                                 rec_frame_to(
-                                    &mut recording,
+                                    &mut *recording,
                                     card,
                                     frame,
                                     pics,
@@ -7709,7 +7714,7 @@ mod image {
             if recording.live.is_some() {
                 let still = !shell.animating() && !gfx.busy() && !filter.down();
                 rec_pass(
-                    &mut recording,
+                    &mut *recording,
                     card,
                     shell,
                     gfx.layer(),
@@ -7904,7 +7909,15 @@ mod image {
                 }
                 // The screen recorder (R554): the frame drawn, recorded.
                 if drew.is_ok() && draw {
-                    rec_frame(&mut recording, card, shell, frame, pics, window_key, now_ms);
+                    rec_frame(
+                        &mut *recording,
+                        card,
+                        shell,
+                        frame,
+                        pics,
+                        window_key,
+                        now_ms,
+                    );
                 }
                 let t1 = rt::ticks();
                 let us = t1.wrapping_sub(t0) / 13 * 4;

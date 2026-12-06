@@ -901,8 +901,13 @@ pub const BUDGETS: &[Budget] = &[
         // between passes (R547: two rows of nodes and the grain's rows,
         // ~1.7 KB, so the background is painted ahead of its window in
         // slices and not inside the frame that opens it); 271,068 B
-        // measured.
-        max_zero: 266 * 1024,
+        // measured. 267 KiB on 2026-12-06 (Claude's call, the owner's
+        // delegation 2026-11-30): the screen recorder's state (R554: its
+        // tables of what it defined, the ring's place, the live
+        // recording's name and stores, ~0.9 KB) in a slot rather than the
+        // main loop's frame, which the stack rule refused at 76% (74%
+        // after); 272,724 B measured.
+        max_zero: 267 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
