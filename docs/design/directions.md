@@ -38,6 +38,11 @@ what is parked; ADRs keep the votes on architecture.
   trigger, in the same reply.
 - **No hour-long gates** (2026-11-13): targeted emulator checks for what
   changed; the full suite in the background.
+- **Fix it right, rule 0 what keeps failing** (2026-12-05, run os-0008:
+  "Please make sure you are actually fixing things correctly and that you
+  are doing it the most clever and modern way, rule 0 everything that you
+  keep struggling with!"): a fault that comes back from a device run is
+  redesigned from its proven cause, not patched again.
 - **Results are not decisions**: a test result is recorded with its
   options; the owner decides what is his (look, ports).
 - **Plain results**: after every test, what it means first, the
@@ -125,6 +130,18 @@ what is parked; ADRs keep the votes on architecture.
 - **Settings shown live** (2026-12-05): the wallpaper picker shows the
   wallpaper and the glass as each option is chosen; every look setting
   (glass level, streaks) is the same in every app.
+- **Both looks designed together** (2026-12-05: "we are supposed to be
+  designing the light mode and dark mode simultaneously!!"): every screen,
+  mock-up and 3D surface in light and dark at once ([ui.md](ui.md) "Light
+  and dark, from the start"), R511.
+- **The light look for people with eye problems** (2026-11-15, R234,
+  repeated 2026-12-05 "light mode is back to basically being unusable"):
+  set by the W3C's low-vision guidance, every light screen 34-49% of
+  white's light with black words at 7:1; held by a test so it never drifts
+  (R542).
+- **A glass transparency slider** (2026-12-05), once the glass is the same
+  in every app (R543).
+- **Starts on Home** (2026-12-05: "i want home when it started"), R539.
 - **A game's icon is its own** (2026-12-05): Half-Life's icon only for
   Half-Life; the generic Games icon for games in general.
 - **No sloppy hand-offs** (2026-12-05): from one screen to the next (an app
