@@ -241,6 +241,14 @@ const NO_BLOCK: Block = Block {
     held: 0,
 };
 
+/// Words to or from a texture ([`Graphics::texture_words`]).
+pub enum Words<'a> {
+    /// Read the texture's words into these.
+    Read(&'a mut [u32]),
+    /// Write these into the texture.
+    Write(&'a [u32]),
+}
+
 /// The 3D scene: its owner, its renderer, its area of the screen.
 struct Scene {
     owner: u8,
@@ -1272,6 +1280,47 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         } else {
             Err(Error::Busy)
         }
+    }
+
+    /// Client `c`'s texture `h` ([`Self::picture_texture`], a carousel
+    /// face) read into `out` from byte `offset` on (`Words::Read`), or
+    /// written from it (`Words::Write`): the face kept on the card and
+    /// brought back (R504). Owner and bounds checked as
+    /// [`Self::write_picture`]: refused past the bytes the block holds, or
+    /// while the 3D core is busy (it may be writing the block).
+    pub fn texture_words(
+        &mut self,
+        c: ClientId,
+        h: Handle,
+        offset: u32,
+        words: Words<'_>,
+    ) -> Result<(), Error> {
+        let t = self.texture(c, h)?;
+        if self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        let n = match &words {
+            Words::Read(o) => o.len(),
+            Words::Write(i) => i.len(),
+        };
+        let end = u64::from(offset) + 4 * n as u64;
+        if !offset.is_multiple_of(4) || end > u64::from(self.held(h)) {
+            return Err(Error::BadWindow);
+        }
+        let at = (t.at + offset) as usize;
+        let (_, mem) = self.two_d.parts();
+        match words {
+            Words::Read(out) => {
+                for (k, w) in out.iter_mut().enumerate() {
+                    *w = mem.load(at + 4 * k).ok_or(Error::BadWindow)?;
+                }
+            }
+            Words::Write(words) => {
+                mem.store(at, words);
+                mem.sync();
+            }
+        }
+        Ok(())
     }
 
     /// Bytes block `h` holds.

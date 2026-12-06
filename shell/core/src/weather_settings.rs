@@ -202,6 +202,7 @@ impl Shell {
             f.push(Cmd::Panel {
                 r,
                 art: &super::panel_art::ON,
+                cut: 0,
             });
         } else if self.light() {
             super::panel::draw_pressed(f, r, self.glass, true);
@@ -209,6 +210,7 @@ impl Shell {
             f.push(Cmd::Panel {
                 r,
                 art: &super::panel_art::KEY,
+                cut: 0,
             });
         }
     }

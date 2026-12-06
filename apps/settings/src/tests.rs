@@ -608,3 +608,48 @@ fn the_style_tiles_are_made_one_a_frame_in_the_color_chosen() {
     assert_ne!(s.styles, first);
     assert_eq!(s.event(Event::Tick, &cx), Reply::Nothing);
 }
+
+/// R540 (the owner's photo, run os-0008: "half of the setting page
+/// disappeared when i was scrolling up and down"): at every scroll offset,
+/// every applet's row wholly inside the list's window has its name drawn,
+/// its group card with it (a tall group whose top went above the screen's
+/// was left out whole).
+#[test]
+fn every_row_in_the_window_is_drawn_at_every_scroll() {
+    let mut s = app();
+    let cx = ctx();
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &cx);
+    let max = s.list.scroll.max();
+    assert!(max > 0, "the home page scrolls");
+    let mut cut_seen = false;
+    for off in (0..=max).step_by(3) {
+        s.list.scroll.set(off);
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+        let texts: Vec<Vec<u8>> = f
+            .cmds()
+            .filter_map(|c| match *c {
+                Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+                _ => None,
+            })
+            .collect();
+        cut_seen |= f
+            .cmds()
+            .any(|c| matches!(*c, Cmd::Panel { cut, .. } if cut > 0));
+        for (k, a) in APPLETS.iter().enumerate() {
+            let Some(r) = s.hits.find(Hit::Applet(k as u8)) else {
+                continue;
+            };
+            if r.y >= s.view.y && r.y + r.h <= s.view.y + s.view.h {
+                assert!(
+                    texts.iter().any(|t| t.as_slice() == a.name),
+                    "scrolled {off}: {:?}'s row at {} not drawn",
+                    core::str::from_utf8(a.name),
+                    r.y
+                );
+            }
+        }
+    }
+    assert!(cut_seen, "a group was scrolled past the screen's top");
+}

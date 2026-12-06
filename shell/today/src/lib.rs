@@ -112,6 +112,7 @@ const _: () = assert!({
     n <= rp_draw::pics::SLOTS
 });
 
+pub mod askcache;
 pub mod cardfiles;
 pub mod cardread;
 pub mod clock;
@@ -135,6 +136,7 @@ const _: () = {
         k += 1;
     }
 };
+pub mod facecard;
 pub mod fcard;
 pub mod gameicon;
 pub mod kept;
@@ -1301,8 +1303,8 @@ pub fn frame_key(f: &rp_draw::Frame, mut h: u32) -> u32 {
                     mix(u32::from(b));
                 }
             }
-            Cmd::Panel { r, art } => {
-                mix(8);
+            Cmd::Panel { r, art, cut } => {
+                mix(8 | u32::from(cut) << 8);
                 mix(rect(r));
                 mix(size(r));
                 // Its art is fixed: the same art, the same pixels.

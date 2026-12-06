@@ -237,6 +237,7 @@ pub fn panel(f: &mut Frame, cx: &Ctx, r: Rect) {
     f.push(Cmd::Panel {
         r,
         art: cx.look.panel,
+        cut: 0,
     });
 }
 
@@ -245,6 +246,7 @@ pub fn pressed(f: &mut Frame, cx: &Ctx, r: Rect) {
     f.push(Cmd::Panel {
         r,
         art: cx.look.pressed,
+        cut: 0,
     });
 }
 
@@ -330,7 +332,7 @@ pub fn key(f: &mut Frame, cx: &Ctx, r: Rect, state: KeyState) {
         KeyState::Down => cx.look.key_down,
         KeyState::On => cx.look.on,
     };
-    f.push(Cmd::Panel { r, art });
+    f.push(Cmd::Panel { r, art, cut: 0 });
 }
 
 /// How a key is drawn.
@@ -521,6 +523,66 @@ pub fn group(f: &mut Frame, cx: &Ctx, x: u16, y: u16, w: u16, rows: u16, lead: u
         });
     }
     r
+}
+
+/// A glass panel `h` rows tall whose top is at `y` on the screen, which
+/// may be above its top (a tall card of a scrolled list, R540: drawn cut,
+/// its shading and rims where the whole panel's would be, never left out
+/// because its top is off the screen). The part on the screen, `None` if
+/// none of it is.
+pub fn panel_at(f: &mut Frame, cx: &Ctx, x: u16, y: i32, w: u16, h: u16) -> Option<Rect> {
+    let cut = u16::try_from(-y.min(0)).ok()?;
+    let shown = h.checked_sub(cut).filter(|&n| n > 0)?;
+    let r = Rect::new(x, u16::try_from(y.max(0)).ok()?, w, shown);
+    f.push(Cmd::Panel {
+        r,
+        art: cx.look.panel,
+        cut,
+    });
+    Some(r)
+}
+
+/// A grouped card at `y`, which may be above the screen's top (a scrolled
+/// list, R540): [`group`]'s card cut there ([`panel_at`]), its hairlines
+/// on the screen drawn. `None` if none of it is on the screen.
+#[allow(clippy::too_many_arguments)]
+pub fn group_at(
+    f: &mut Frame,
+    cx: &Ctx,
+    x: u16,
+    y: i32,
+    w: u16,
+    rows: u16,
+    lead: u16,
+) -> Option<Group> {
+    panel_at(f, cx, x, y, w, rows * ROW + 8)?;
+    for k in 1..rows {
+        if let Ok(ly) = u16::try_from(y + 4 + i32::from(k * ROW)) {
+            f.push(Cmd::Fill {
+                r: Rect::new(x + 12 + lead, ly, w.saturating_sub(24 + lead), 1),
+                color: alpha(TEXT, 0x28),
+            });
+        }
+    }
+    Some(Group { x, y, w })
+}
+
+/// A grouped card placed by [`group_at`].
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    x: u16,
+    y: i32,
+    w: u16,
+}
+
+impl Group {
+    /// Row `k`, if its top is on the screen (a row whose top is above it
+    /// lies above a scrolled list's window, under its top edge).
+    #[must_use]
+    pub fn row(&self, k: u16) -> Option<Rect> {
+        let y = u16::try_from(self.y + 4 + i32::from(k * ROW)).ok()?;
+        Some(Rect::new(self.x, y, self.w, ROW))
+    }
 }
 
 /// Row `k` of a grouped card `g` ([`group`]).

@@ -538,7 +538,7 @@ pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<
         match *c {
             Cmd::Moving { .. } if !inside => inside = true,
             Cmd::Moving { .. } | Cmd::Clip { .. } if inside => break,
-            Cmd::Panel { r, art }
+            Cmd::Panel { r, art, cut: above }
                 if inside
                     && art.frost
                     && r.w >= 2 * art.radius + 2
@@ -550,7 +550,9 @@ pub fn lit_pieces(frame: &Frame, area: Rect, out: &mut [Piece; LITS]) -> Result<
                 }
                 let a = cut(art.radius);
                 let (x0, x1) = (i32::from(r.x), i32::from(r.right()));
-                let (y0, y1) = (i32::from(r.y), i32::from(r.bottom()));
+                // A panel cut by the screen's top (R540): its pieces where
+                // the whole panel's would be, the area cutting the rest.
+                let (y0, y1) = (i32::from(r.y) - i32::from(above), i32::from(r.bottom()));
                 for (from, to, left, slope) in [
                     (y0, y0 + a, x0 + a, -1),
                     (y0 + a, y1 - a, x0, 0),

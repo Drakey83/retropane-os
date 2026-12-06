@@ -299,3 +299,84 @@ fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
         })
     ));
 }
+
+static CUT_CORNER: Image = Image {
+    w: 6,
+    h: 6,
+    px: &[0x8011_2233; 36],
+};
+static CUT_ROWS: [Argb; 64] = {
+    let mut r = [0; 64];
+    let mut i = 0;
+    while i < 64 {
+        r[i] = 0x6000_0000 | (i as u32) * 0x0004_0302;
+        i += 1;
+    }
+    r
+};
+static CUT_ART: PanelArt = PanelArt {
+    radius: 6,
+    rows: &CUT_ROWS,
+    top: [0xFFAA_0000, 0xFF00_AA00],
+    bottom: [0xFF00_00AA, 0xFF55_5555],
+    side: 0xFF12_3456,
+    corners: [&CUT_CORNER, &CUT_CORNER, &CUT_CORNER, &CUT_CORNER],
+    frost: true,
+};
+
+/// Each screen row's pixels across a panel's width, as its fills paint
+/// them (the last fill over a pixel wins), from `y0` for `h` rows.
+fn painted(r: Rect, cut: u16, y0: u16, h: u16) -> std::vec::Vec<std::vec::Vec<Argb>> {
+    let mut px = std::vec![std::vec![1u32; usize::from(r.w)]; usize::from(h)];
+    panel_cmds(r, &CUT_ART, cut, |c| {
+        if let Cmd::Fill { r: f, color } = c {
+            for y in f.y..f.y + f.h {
+                for x in f.x..f.x + f.w {
+                    if y >= y0 && y < y0 + h && x >= r.x && x < r.x + r.w {
+                        px[usize::from(y - y0)][usize::from(x - r.x)] = color;
+                    }
+                }
+            }
+        }
+    });
+    px
+}
+
+/// R540 (the owner's photo: half of Settings gone while scrolled): a tall
+/// card scrolled up past the screen's top is drawn cut, each row it shows
+/// exactly the whole card's row there (its shading stretched over the
+/// whole card, its side rims and bottom), never left out; its top corners,
+/// off the screen, not drawn.
+#[test]
+fn a_panel_cut_by_the_screen_s_top_shows_the_whole_panel_s_rows() {
+    // The whole card 300 rows tall at row 200; the same card scrolled 320
+    // up: its top 120 rows above the screen, 180 on it.
+    let whole = Rect::new(20, 200, 400, 300);
+    let cut = Rect::new(20, 0, 400, 180);
+    assert_eq!(painted(cut, 120, 0, 180), painted(whole, 0, 320, 180));
+    // Every cut from none to all but the bottom band.
+    for c in [1u16, 5, 6, 7, 150, 287] {
+        let shown = Rect::new(20, 0, 400, 300 - c);
+        assert_eq!(
+            painted(shown, c, 0, 300 - c),
+            painted(whole, 0, 200 + c, 300 - c),
+            "cut {c}"
+        );
+    }
+    // The corners: all four whole, the bottom two cut.
+    let corners = |r: Rect, cut: u16| {
+        let mut n = 0;
+        panel_cmds(r, &CUT_ART, cut, |c| {
+            n += usize::from(matches!(c, Cmd::Image { .. }))
+        });
+        n
+    };
+    assert_eq!(corners(whole, 0), 4);
+    assert_eq!(corners(cut, 120), 2);
+    // Nothing above the screen's row 0 asked for, none past its bottom.
+    panel_cmds(cut, &CUT_ART, 120, |c| {
+        if let Cmd::Fill { r, .. } = c {
+            assert!(r.y + r.h <= 180, "{r:?}");
+        }
+    });
+}

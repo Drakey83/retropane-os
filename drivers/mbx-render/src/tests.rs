@@ -354,14 +354,17 @@ fn scene(f: &mut Frame, shift: u16) {
     f.push(Cmd::Panel {
         r: Rect::new(330, 60 + shift, 140, 200),
         art: &PANEL,
+        cut: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(330, 300, 90, 30),
         art: &PANEL,
+        cut: 0,
     });
     f.push(Cmd::Panel {
         r: Rect::new(430, 300, 8, 8),
         art: &PANEL,
+        cut: 0,
     });
     f.text(340, 100 + shift, &FONT, 0xFF10_1010, b"AB");
     // A label's pill over the tall panel and the text on it (R487): the
@@ -882,6 +885,7 @@ fn a_panel_opened_over_the_screen_draws_nothing_under_its_body() {
         f.push(Cmd::Panel {
             r: menu,
             art: &PANEL,
+            cut: 0,
         });
         f.text(16, 70, &FONT, 0xFFFF_FFFF, b"AB");
     };
@@ -2338,6 +2342,7 @@ fn an_aero_corner_has_the_frost_inside_its_curve_and_the_wallpaper_outside() {
     f.push(Cmd::Panel {
         r: Rect::new(100, 100, 300, 200),
         art: &FROSTED_CURVE,
+        cut: 0,
     });
     f.damage(Rect::new(0, 0, W, H));
     r.draw(&f);
@@ -2381,6 +2386,7 @@ fn aero_glass_in_an_app_window_reads_its_floor_not_the_wallpaper() {
     f.push(Cmd::Panel {
         r: Rect::new(100, 200, 300, 300),
         art: &FROSTED_CURVE,
+        cut: 0,
     });
     f.damage(Rect::new(0, 0, W, H));
     r.draw(&f);
@@ -2444,6 +2450,7 @@ fn aero_glass_in_an_app_window_reads_the_backdrops_lit_copy() {
         f.push(Cmd::Panel {
             r: Rect::new(100, 200, 300, 300),
             art,
+            cut: 0,
         });
         f.damage(Rect::new(0, 0, W, H));
         r.draw(&f);
@@ -2481,6 +2488,7 @@ fn aero_glass_reads_the_frost_once_it_is_whole() {
         f.push(Cmd::Panel {
             r: Rect::new(100, 100, 300, 200),
             art: &FROSTED,
+            cut: 0,
         });
         f.damage(Rect::new(0, 0, W, H));
         r.draw(f);

@@ -95,5 +95,5 @@ fn draw_art(f: &mut Frame, r: Rect, art: &'static PanelArt, flat: Argb) {
         f.push(Cmd::Fill { r, color: flat });
         return;
     }
-    f.push(Cmd::Panel { r, art });
+    f.push(Cmd::Panel { r, art, cut: 0 });
 }

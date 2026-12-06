@@ -549,17 +549,19 @@ impl Settings {
                     n += 1;
                 }
             }
-            let shows = self.list.shows(view, y, h);
-            let card = match u16::try_from(y) {
-                Ok(gy) if shows => Some(kit::group(f, cx, MARGIN, gy, WIDE, rows as u16, 0)),
-                _ => None,
+            // Drawn cut where its top is above the screen's (R540: a tall
+            // group scrolled up was left out whole, its rows on the screen
+            // with it).
+            let card = if self.list.shows(view, y, h) {
+                kit::group_at(f, cx, MARGIN, y, WIDE, rows as u16, 0)
+            } else {
+                None
             };
             for (row, &k) in ks[..n].iter().enumerate() {
                 let a = &APPLETS[k];
                 let ry = y + 4 + row as i32 * i32::from(kit::ROW);
-                if let Some(card) = card {
+                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
                     let value: &[u8] = if a.page.is_some() { b">" } else { b"NOT YET" };
-                    let r = kit::group_row(card, row as u16);
                     kit::row_words(f, cx, r, 0, a.name, a.note, value, DIM);
                 }
                 self.target(
@@ -871,12 +873,13 @@ impl Settings {
         } else {
             let rows = u16::from(self.own_n);
             let h = rows * kit::ROW + 8;
-            if let Ok(gy) = u16::try_from(y)
-                && self.list.shows(view, y, i32::from(h))
+            if self.list.shows(view, y, i32::from(h))
+                && let Some(card) = kit::group_at(f, cx, MARGIN, y, WIDE, rows, 0)
             {
-                let card = kit::group(f, cx, MARGIN, gy, WIDE, rows, 0);
                 for k in 0..usize::from(self.own_n) {
-                    let r = kit::group_row(card, k as u16);
+                    let Some(r) = card.row(k as u16) else {
+                        continue;
+                    };
                     let on = self.draft_own == Some(self.own[k].0);
                     kit::row_words(
                         f,

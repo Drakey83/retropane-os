@@ -410,9 +410,6 @@ mod image {
     /// halved from it; the program let go. One step a pass.
     #[derive(Default)]
     struct Warm {
-        /// The pages program's file in `prog_file` (its length): read once
-        /// for every page, forgotten when anything else reads into it.
-        file: Option<usize>,
         /// The card held behind Today (1 ..= 7) and since when (ms).
         card: Option<(usize, u64)>,
         /// Passes with the card free and nothing asked, since the last ask.
@@ -428,6 +425,10 @@ mod image {
     /// A page held this long is drawn as it is (its questions unanswered:
     /// a card slow or gone), never held for ever.
     const WARM_CAP_MS: u64 = 4000;
+
+    /// The card's answers kept in RAM (R541, `rp_today::askcache`): a
+    /// page's icon pack (~110 KB), its folders' lists and its pictures.
+    const ASK_CACHE: usize = 512 * 1024;
 
     /// The window's backdrop painted straight into the renderer's picture
     /// `h` (and, when `lit`, the same rows lit by the glass streaks into its
@@ -484,6 +485,17 @@ mod image {
         light: bool,
         /// The focus glow round the card in focus (`rp_ring::halo`).
         halo: Option<Handle>,
+        /// Faces kept on the card (R504, `rp_today::facecard`): the next
+        /// card to bring back (`None`: all brought back), the face coming
+        /// in (its card, its next piece, its picture), the faces brought
+        /// back and not yet drawn again this start (a bit a card), the faces
+        /// taken and not yet written, the face going out (its card, its
+        /// next piece).
+        load_from: Option<usize>,
+        loading: Option<(usize, usize, Handle)>,
+        stale: u8,
+        dirty: u8,
+        saving: Option<(usize, usize)>,
         open: bool,
         /// The scene refused this opening: logged once, the 2D stage
         /// shown until the carousel closes (never tried every pass).
@@ -522,6 +534,11 @@ mod image {
                 halo: None,
                 wash: None,
                 light: false,
+                load_from: None,
+                loading: None,
+                stale: 0,
+                dirty: 0,
+                saving: None,
                 open: false,
                 refused: false,
                 drawn: None,
@@ -543,6 +560,12 @@ mod image {
         #[inline(never)]
         fn make(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
             let c = self.c;
+            if let Some((_, _, h)) = self.loading.take() {
+                let _ = gfx.free(c, h);
+            }
+            // The faces brought back from the card (in the look now), then
+            // drawn again behind Today; any half written is not kept.
+            (self.load_from, self.stale, self.dirty, self.saving) = (Some(0), 0, 0, None);
             for h in self.faces.iter_mut().chain(self.plain.iter_mut()).chain([
                 &mut self.glow,
                 &mut self.halo,
@@ -691,8 +714,125 @@ mod image {
                 if let Some(h) = self.faces[card].take() {
                     let _ = gfx.free(self.c, h);
                 }
+            } else {
+                // Drawn now: written to the card when the loop is quiet.
+                self.dirty |= 1 << card;
+                self.stale &= !(1 << card);
             }
             r.is_ok()
+        }
+
+        /// One piece of the faces' card work (R504, `rp_today::facecard`):
+        /// a face coming back from the card first, else (`may_save`: Today
+        /// still, the ring closed) a face taken and not yet written going
+        /// out. 32 KiB a pass, a few milliseconds; called with the engines
+        /// idle. Whether anything was done.
+        #[cfg_attr(target_os = "none", optimize(size))]
+        #[inline(never)]
+        fn card_work(
+            &mut self,
+            gfx: &mut Graphics<'static, Mmio, Vram>,
+            card: &mut Card,
+            kept: &mut rp_today::facecard::Kept,
+            may_save: bool,
+        ) -> bool {
+            use rp_graphics::Words;
+            use rp_today::facecard as fc;
+            let (c, light) = (self.c, self.light);
+            if self.loading.is_none()
+                && let Some(from) = self.load_from
+            {
+                let next =
+                    (from..rp_ring::PAGES).find(|&k| self.faces[k].is_none() && kept.has(light, k));
+                self.load_from = None;
+                if let Some(k) = next {
+                    match gfx.picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS) {
+                        Ok(h) => self.loading = Some((k, 0, h)),
+                        Err(e) => {
+                            let _ = writeln!(
+                                RunLog,
+                                "carousel: card {k}'s face from the card: no room ({e:?})"
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some((k, piece, h)) = self.loading.take() {
+                let t0 = rt::ticks();
+                let r = rp_today::cardread::with(|scratch| {
+                    fc::read_piece(card, kept, (light, k, piece), scratch, &mut |off, w| {
+                        gfx.texture_words(c, h, off, Words::Write(w)).is_ok()
+                    })
+                });
+                match r {
+                    Ok(()) if piece + 1 < fc::PIECES => self.loading = Some((k, piece + 1, h)),
+                    Ok(()) => {
+                        self.faces[k] = Some(h);
+                        self.stale |= 1 << k;
+                        self.drawn = None;
+                        self.load_from = Some(k + 1);
+                        let _ = writeln!(
+                            RunLog,
+                            "carousel: card {k}'s face from the card ({} look), its last piece in {} us",
+                            if light { "light" } else { "dark" },
+                            rt::ticks().wrapping_sub(t0) / 13 * 4
+                        );
+                    }
+                    Err(e) => {
+                        let _ = gfx.free(c, h);
+                        self.load_from = Some(k + 1);
+                        let _ = writeln!(RunLog, "carousel: card {k}'s face from the card: {e}");
+                    }
+                }
+                return true;
+            }
+            if !may_save || self.open || self.load_from.is_some() {
+                return false;
+            }
+            if self.saving.is_none() {
+                let Some(k) = (0..rp_ring::PAGES).find(|&k| self.dirty & 1 << k != 0) else {
+                    return false;
+                };
+                self.dirty &= !(1 << k);
+                if self.faces[k].is_none() {
+                    return true;
+                }
+                if let Err(e) = fc::mark(card, kept, light, k, false) {
+                    let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                    return true;
+                }
+                self.saving = Some((k, 0));
+            }
+            let Some((k, piece)) = self.saving.take() else {
+                return false;
+            };
+            // Drawn again while going out: written again from its start.
+            let Some(h) = self.faces[k].filter(|_| self.dirty & 1 << k == 0) else {
+                return true;
+            };
+            let t0 = rt::ticks();
+            let r = rp_today::cardread::with(|scratch| {
+                fc::write_piece(card, kept, (light, k, piece), scratch, &mut |off, w| {
+                    gfx.texture_words(c, h, off, Words::Read(w)).is_ok()
+                })
+            });
+            match r {
+                Ok(()) if piece + 1 < fc::PIECES => self.saving = Some((k, piece + 1)),
+                Ok(()) => {
+                    let r = fc::mark(card, kept, light, k, true);
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: card {k}'s face to the card ({} look){}, its last piece in {} us",
+                        if light { "light" } else { "dark" },
+                        if r.is_ok() { "" } else { " (its mark refused)" },
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                Err(e) => {
+                    let _ = writeln!(RunLog, "carousel: card {k}'s face to the card: {e}");
+                }
+            }
+            true
         }
 
         /// The carousel's state on this pass: the scene opened (Today's face
@@ -2742,6 +2882,11 @@ mod image {
         let prog_file: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(file_words);
         let (scratch_words, rest) = rest.split_at_mut(rp_today::program::SCRATCH / 4);
         let prog_scratch: &'static mut [u8] = rp_hal_mem::words_as_bytes_mut(scratch_words);
+        // The card's answers kept (R541): 512 KiB of the pool, a page's icon
+        // pack, its folders' lists and pictures, answered again at once.
+        let (cache_words, rest) = rest.split_at_mut(ASK_CACHE / 4);
+        let mut ask_cache =
+            rp_today::askcache::AskCache::new(rp_hal_mem::words_as_bytes_mut(cache_words));
         let mut kept = KeptMap {
             key: None,
             len: 0,
@@ -3274,6 +3419,17 @@ mod image {
         // The carousel (SPB-3e): its own client, its faces and the scene.
         let mut ring3d = if pc.is_some() { Ring::new(gfx) } else { None };
         let mut warm = Warm::default();
+        // Which program's file `prog_file` holds (its stem and length):
+        // read from the card only when it holds another (R541: a program
+        // opened again, a page behind Today, read once). Every writer of
+        // the buffer sets or clears it (the swap file's setup used it as
+        // scratch and the pages' file was then loaded from what it left).
+        let mut file_of: Option<([u8; 5], usize)> = None;
+        // A program opened this pass: its kept card answers served now.
+        let mut serve_now = false;
+        // The carousel's faces on the card (R504): not opened yet (`None`),
+        // or opened (`Some(None)`: the card has no room for them).
+        let mut face_card: Option<Option<rp_today::facecard::Kept>> = None;
         let Some(cpu_layer) = Layer::new(layer_px, W as u32, PIC_ROWS as u32, W) else {
             crash(format_args!("page layer"))
         };
@@ -4215,13 +4371,21 @@ mod image {
                             "carousel: the page behind Today let go for a program"
                         );
                     }
-                    (warm.card, warm.file) = (None, None);
+                    warm.card = None;
                     let programs = rp_today::program::PROGRAMS;
                     let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
                     let t0 = rt::ticks();
-                    let read = card
-                        .as_mut()
-                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                    let read = file_of
+                        .filter(|&(s, _)| s == stem)
+                        .map(|(_, n)| n)
+                        .or_else(|| {
+                            file_of = None;
+                            let r = card
+                                .as_mut()
+                                .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                            file_of = r.map(|n| (stem, n));
+                            r
+                        });
                     let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
                     let at = prog_slot.as_ptr() as u32;
                     let loaded = read.map(|len| {
@@ -4242,6 +4406,7 @@ mod image {
                                         rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us
                                     );
                                     shell.open_program(p);
+                                    serve_now = true;
                                 }
                                 None => {
                                     let _ = writeln!(
@@ -4316,6 +4481,7 @@ mod image {
                     {
                         rp_hal_x51v::cardsink::settle();
                         let t0 = rt::ticks();
+                        file_of = None;
                         match rp_today::swapfile::open(&mut *c, *start, prog_file) {
                             Ok(p) => {
                                 let _ = writeln!(
@@ -4343,7 +4509,10 @@ mod image {
                     let read = card.as_mut().and_then(|(c, start)| {
                         match rp_kernel_os::with_game_file(|buf| read_pack(c, *start, stem, buf)) {
                             Some(r) => r.map(|n| (n, true)),
-                            None => read_pack(c, *start, stem, prog_file).map(|n| (n, false)),
+                            None => {
+                                file_of = None;
+                                read_pack(c, *start, stem, prog_file).map(|n| (n, false))
+                            }
                         }
                     });
                     match read {
@@ -4765,97 +4934,131 @@ mod image {
                             && !shell.program_asking())
                         || (n.ping && n.hn == 0)
                 });
-            let asked = if card_free { shell.card_ask() } else { None };
-            // A page held behind Today (R504) settles once its questions
-            // stop: passes with the card free and nothing asked.
-            if shell.holds_behind() {
-                match (card_free, asked.is_some()) {
-                    (true, false) => warm.quiet = warm.quiet.saturating_add(1),
-                    (_, true) => warm.quiet = 0,
-                    _ => {}
-                }
-            }
-            if let Some((what, arg, len)) = asked {
-                if !card_tried {
-                    card_tried = true;
-                    *card = take_card();
-                }
-                let words = arg.get();
-                let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
-                let rest = words.get(first.len() + 1..).unwrap_or(&[]);
-                let number = core::str::from_utf8(first)
-                    .ok()
-                    .and_then(|w| w.parse::<usize>().ok());
-                let answer: Result<usize, &str> = match (card.as_mut(), what, number) {
-                    (None, ..) => Err("no card"),
-                    (Some((c, start)), b"CARDFILES", _) => {
-                        rp_hal_x51v::cardsink::settle();
-                        rp_today::cardfiles::list(&mut *c, *start, words, net_buf)
-                    }
-                    (Some((c, start)), b"CARDFILE", Some(k)) => {
-                        // "n kind [offset]".
-                        let mut w = rest.split(|&c| c == b' ');
-                        let kind = w.next().unwrap_or(&[]);
-                        let offset = w
-                            .next()
-                            .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
-                            .unwrap_or(0);
-                        rp_hal_x51v::cardsink::settle();
-                        rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
-                    }
-                    (Some((c, start)), b"CARDPACK", _) => {
-                        // One of the system's own picture files (O3b:
-                        // Settings' wallpaper tiles, a desktop's icons),
-                        // by stem; any other stem refused, so no app reads
-                        // another's file this way (security.md).
-                        match <[u8; 5]>::try_from(words) {
-                            Ok(stem) if rp_today::system_pack(&stem) => {
-                                match read_pack(c, *start, stem, net_buf) {
-                                    Some(n) => {
-                                        game_icons(c, *start, stem, net_buf, n, map_scratch);
-                                        Ok(n)
-                                    }
-                                    None => Err("not on the card"),
-                                }
-                            }
-                            _ => Err("not a system picture"),
-                        }
-                    }
-                    (Some((c, start)), b"CARDPUT", _) => {
-                        // The body a piece at a time from the app, each
-                        // staged on the card and linked whole at the end
-                        // (cardfiles::put_from): no file need fit the pool.
-                        let (scratch, piece) = net_buf.split_at_mut(rp_today::cardfiles::SCRATCH);
-                        rp_hal_x51v::cardsink::settle();
-                        rp_today::cardfiles::put_from(
-                            &mut *c,
-                            *start,
-                            rest,
-                            len,
-                            scratch,
-                            piece,
-                            &mut |at, out| shell.program_body(at, out),
-                        )
-                        .map(|()| 0)
-                    }
-                    _ => Err("not a card question"),
+            // A program just opened has its kept answers before its first
+            // frame (R541: a page's icons never pop in again); one not
+            // kept is read from the card then, once.
+            let mut serve = 16u8;
+            loop {
+                let asked = if card_free || serve_now {
+                    shell.card_ask()
+                } else {
+                    None
                 };
-                let _ = writeln!(
-                    RunLog,
-                    "card files: {} {} -> {}",
-                    core::str::from_utf8(what).unwrap_or("?"),
-                    core::str::from_utf8(words).unwrap_or("?"),
-                    match answer {
-                        Ok(_) => "done",
-                        Err(e) => e,
+                // A page held behind Today (R504) settles once its questions
+                // stop: passes with the card free and nothing asked.
+                if shell.holds_behind() {
+                    match (card_free, asked.is_some()) {
+                        (true, false) => warm.quiet = warm.quiet.saturating_add(1),
+                        (_, true) => warm.quiet = 0,
+                        _ => {}
                     }
-                );
-                // A refusal's reason as its body (an app may say it).
-                match answer {
-                    Ok(n) => shell.card_answer(true, &net_buf[..n]),
-                    Err(e) => shell.card_answer(false, e.as_bytes()),
                 }
+                let Some((what, arg, len)) = asked else {
+                    break;
+                };
+                if rp_today::askcache::AskCache::keeps(what)
+                    && let Some(kept) = ask_cache.get(what, arg.get())
+                {
+                    shell.card_answer(true, kept);
+                    serve -= 1;
+                    if serve == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                {
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let words = arg.get();
+                    let first = words.split(|&c| c == b' ').next().unwrap_or(&[]);
+                    let rest = words.get(first.len() + 1..).unwrap_or(&[]);
+                    let number = core::str::from_utf8(first)
+                        .ok()
+                        .and_then(|w| w.parse::<usize>().ok());
+                    let answer: Result<usize, &str> = match (card.as_mut(), what, number) {
+                        (None, ..) => Err("no card"),
+                        (Some((c, start)), b"CARDFILES", _) => {
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::list(&mut *c, *start, words, net_buf)
+                        }
+                        (Some((c, start)), b"CARDFILE", Some(k)) => {
+                            // "n kind [offset]".
+                            let mut w = rest.split(|&c| c == b' ');
+                            let kind = w.next().unwrap_or(&[]);
+                            let offset = w
+                                .next()
+                                .and_then(|o| core::str::from_utf8(o).ok()?.parse::<u64>().ok())
+                                .unwrap_or(0);
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::read(&mut *c, *start, kind, k, offset, net_buf)
+                        }
+                        (Some((c, start)), b"CARDPACK", _) => {
+                            // One of the system's own picture files (O3b:
+                            // Settings' wallpaper tiles, a desktop's icons),
+                            // by stem; any other stem refused, so no app reads
+                            // another's file this way (security.md).
+                            match <[u8; 5]>::try_from(words) {
+                                Ok(stem) if rp_today::system_pack(&stem) => {
+                                    match read_pack(c, *start, stem, net_buf) {
+                                        Some(n) => {
+                                            game_icons(c, *start, stem, net_buf, n, map_scratch);
+                                            Ok(n)
+                                        }
+                                        None => Err("not on the card"),
+                                    }
+                                }
+                                _ => Err("not a system picture"),
+                            }
+                        }
+                        (Some((c, start)), b"CARDPUT", _) => {
+                            // The body a piece at a time from the app, each
+                            // staged on the card and linked whole at the end
+                            // (cardfiles::put_from): no file need fit the pool.
+                            let (scratch, piece) =
+                                net_buf.split_at_mut(rp_today::cardfiles::SCRATCH);
+                            rp_hal_x51v::cardsink::settle();
+                            rp_today::cardfiles::put_from(
+                                &mut *c,
+                                *start,
+                                rest,
+                                len,
+                                scratch,
+                                piece,
+                                &mut |at, out| shell.program_body(at, out),
+                            )
+                            .map(|()| 0)
+                        }
+                        _ => Err("not a card question"),
+                    };
+                    let _ = writeln!(
+                        RunLog,
+                        "card files: {} {} -> {}",
+                        core::str::from_utf8(what).unwrap_or("?"),
+                        core::str::from_utf8(words).unwrap_or("?"),
+                        match answer {
+                            Ok(_) => "done",
+                            Err(e) => e,
+                        }
+                    );
+                    // Kept for the next time it is asked (a write forgets all).
+                    match (answer, what) {
+                        (Ok(n), _) if rp_today::askcache::AskCache::keeps(what) => {
+                            ask_cache.put(what, words, &net_buf[..n]);
+                        }
+                        (Ok(_), b"CARDPUT") => ask_cache.clear(),
+                        _ => {}
+                    }
+                    // A refusal's reason as its body (an app may say it).
+                    match answer {
+                        Ok(n) => shell.card_answer(true, &net_buf[..n]),
+                        Err(e) => shell.card_answer(false, e.as_bytes()),
+                    }
+                }
+                break;
             }
+            serve_now = false;
             // The system's changes (O3), while nothing moves and the answer
             // buffer holds nothing of a network answer (the card asks'
             // rule): the wallpaper read and shown, Classic loaded, the
@@ -4957,12 +5160,20 @@ mod image {
                     // Classic has no ring: no page behind it; the file
                     // buffer is the desktop's now.
                     shell.drop_behind();
-                    (warm.card, warm.file) = (None, None);
+                    warm.card = None;
                     let (name, stem) = rp_today::program::CLASSIC;
                     let t0 = rt::ticks();
-                    let read = card
-                        .as_mut()
-                        .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                    let read = file_of
+                        .filter(|&(s, _)| s == stem)
+                        .map(|(_, n)| n)
+                        .or_else(|| {
+                            file_of = None;
+                            let r = card
+                                .as_mut()
+                                .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
+                            file_of = r.map(|n| (stem, n));
+                            r
+                        });
                     let at = desk_slot.as_ptr() as u32;
                     let loaded = read.map(|len| {
                         rp_today::program::load(&prog_file[..len], desk_slot, at, prog_scratch)
@@ -6390,25 +6601,62 @@ mod image {
                     }
                     let idle = !gfx.busy() && !gfx.commit_pending() && !gfx.aside_held();
                     let quiet = now_ms.saturating_sub(warm.still_since) >= 1000;
+                    // The faces kept on the card brought back first (at the
+                    // start, after a game, at a look switch), those drawn
+                    // since written out while Today is still (R504).
+                    let mut carded = false;
+                    if idle && warm.card.is_none() {
+                        if !card_tried {
+                            card_tried = true;
+                            *card = take_card();
+                        }
+                        if let Some((c, start)) = card.as_mut() {
+                            rp_hal_x51v::cardsink::settle();
+                            let fc = face_card.get_or_insert_with(|| {
+                                rp_today::cardread::with(|s| rp_today::facecard::open(c, *start, s))
+                                    .map_err(|e| {
+                                        let _ = writeln!(
+                                            RunLog,
+                                            "carousel: no faces on the card ({e})"
+                                        );
+                                    })
+                                    .ok()
+                            });
+                            if let Some(kept) = fc.as_mut() {
+                                carded = r.card_work(gfx, c, kept, today_still && quiet);
+                            }
+                        }
+                    }
+                    let loading = r.load_from.is_some() || r.loading.is_some();
                     match warm.card {
-                        None if today_still && idle && quiet && shell.can_hold_behind() => {
-                            if let Some(k) = (1..rp_ring::PAGES)
-                                .find(|&k| r.faces[k].is_none() && warm.failed & 1 << k == 0)
-                            {
+                        None if today_still
+                            && idle
+                            && quiet
+                            && !carded
+                            && !loading
+                            && shell.can_hold_behind() =>
+                        {
+                            if let Some(k) = (1..rp_ring::PAGES).find(|&k| {
+                                (r.faces[k].is_none() || r.stale & 1 << k != 0)
+                                    && warm.failed & 1 << k == 0
+                            }) {
                                 let t0 = rt::ticks();
                                 let (_, stem) =
                                     rp_today::program::PROGRAMS[usize::from(rp_app::system::PAGES)];
-                                if warm.file.is_none() {
+                                if file_of.is_none_or(|(s, _)| s != stem) {
                                     if !card_tried {
                                         card_tried = true;
                                         *card = take_card();
                                     }
-                                    warm.file = card.as_mut().and_then(|(c, start)| {
-                                        read_pack(c, *start, stem, prog_file)
-                                    });
+                                    file_of = card
+                                        .as_mut()
+                                        .and_then(|(c, start)| {
+                                            read_pack(c, *start, stem, prog_file)
+                                        })
+                                        .map(|n| (stem, n));
                                 }
                                 let at = prog_slot.as_ptr() as u32;
-                                let loaded = warm.file.map(|len| {
+                                let loaded = file_of.map(|(_, len)| {
                                     rp_today::program::load(
                                         &prog_file[..len],
                                         prog_slot,

@@ -4046,7 +4046,7 @@ fn the_pressed_weather_card_keeps_its_words_and_picture() {
     let mut after = false;
     for c in f.cmds() {
         match *c {
-            Cmd::Panel { r, art } if r == HERO => {
+            Cmd::Panel { r, art, .. } if r == HERO => {
                 assert!(
                     core::ptr::eq(art, panel::pressed(s.glass, s.light())),
                     "pressed glass"
@@ -4079,9 +4079,9 @@ fn engine_commands_per_screen() {
         for c in f.cmds() {
             cmds += 1;
             match *c {
-                rp_draw::Cmd::Panel { r, art } => {
+                rp_draw::Cmd::Panel { r, art, cut } => {
                     panel += 1;
-                    rp_draw::panel_cmds(r, art, |p| {
+                    rp_draw::panel_cmds(r, art, cut, |p| {
                         ops += 1;
                         if let rp_draw::Cmd::Fill { color, .. } = p {
                             old += if color == rp_draw::CLEAR { 0 } else { 2 };

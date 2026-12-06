@@ -3388,7 +3388,7 @@ mod moving {
                 continue;
             }
             let r = Rect::new(16, y as u16, 448, h as u16);
-            f.push(Cmd::Panel { r, art });
+            f.push(Cmd::Panel { r, art, cut: 0 });
             panels.push(r);
             if k % 2 == 0 {
                 f.text(40, (y + 20) as u16, &FONT, 0xFF10_1010, b"ABCAB");
@@ -3512,21 +3512,25 @@ mod moving {
         f.push(Cmd::Panel {
             r: Rect::new(16, 300, 448, 58),
             art,
+            cut: 0,
         });
         f.push(Cmd::Moving { r: WIN, offset: 0 });
         // Above the area's first row by 20, and one whole.
         f.push(Cmd::Panel {
             r: Rect::new(16, 84, 448, 58),
             art,
+            cut: 0,
         });
         f.push(Cmd::Panel {
             r: Rect::new(16, 200, 448, 58),
             art,
+            cut: 0,
         });
         f.push(Cmd::Clip { r: NO_CLIP });
         f.push(Cmd::Panel {
             r: Rect::new(16, 400, 448, 58),
             art,
+            cut: 0,
         });
         let mut out = [compose::Piece::default(); compose::LITS];
         // Only the list's panels: the cut one's body and bottom, the whole
@@ -3565,6 +3569,7 @@ mod moving {
         g.push(Cmd::Panel {
             r: Rect::new(16, 200, 448, 58),
             art,
+            cut: 0,
         });
         let narrow = Rect::new(24, 104, 440, 400);
         assert_eq!(
@@ -4133,4 +4138,48 @@ fn a_page_picture_is_copied_from_the_screen_and_halved_by_the_3d_core() {
     r.g.free(c, half).unwrap();
     assert_eq!(r.g.used(c), 0);
     assert_eq!(free(&r), before);
+}
+
+/// R504: a carousel face kept on the card comes back word for word: its
+/// words read out, written into a new face, read again the same; another
+/// client's face, a word past the rows held, or an offset off a word are
+/// refused.
+#[test]
+fn a_face_s_words_read_out_and_written_back_are_the_same_face() {
+    let mut r = rig();
+    let c = r.g.client(2 << 20).unwrap();
+    let other = r.g.client(1 << 20).unwrap();
+    let a = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    let b = r.g.picture_texture(c, 5, 1, 288).unwrap();
+    let held = 256 * 2 * 288u32;
+    let made: Vec<u32> = (0..held / 4).map(|k| k.wrapping_mul(0x9E37_79B9)).collect();
+    r.g.texture_words(c, a, 0, Words::Write(&made)).unwrap();
+    // Out in chunks, as the card's scratch takes them, then into `b`.
+    let mut out = vec![0u32; made.len()];
+    for (k, chunk) in out.chunks_mut(8192).enumerate() {
+        r.g.texture_words(c, a, (k * 8192 * 4) as u32, Words::Read(chunk))
+            .unwrap();
+    }
+    assert_eq!(out, made);
+    r.g.texture_words(c, b, 0, Words::Write(&out)).unwrap();
+    let mut again = vec![0u32; made.len()];
+    r.g.texture_words(c, b, 0, Words::Read(&mut again)).unwrap();
+    assert_eq!(again, made);
+    // Refused: the last word past the rows held, an odd offset, another
+    // client's handle.
+    let mut one = [0u32; 1];
+    assert!(
+        r.g.texture_words(c, a, held, Words::Read(&mut one))
+            .is_err()
+    );
+    assert!(
+        r.g.texture_words(c, a, held - 4, Words::Read(&mut one))
+            .is_ok()
+    );
+    assert!(r.g.texture_words(c, a, 2, Words::Read(&mut one)).is_err());
+    assert!(
+        r.g.texture_words(other, a, 0, Words::Read(&mut one))
+            .is_err()
+    );
+    assert!(r.g.texture_words(other, a, 0, Words::Write(&one)).is_err());
 }

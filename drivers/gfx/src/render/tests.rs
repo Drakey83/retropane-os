@@ -443,6 +443,7 @@ fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
     f.push(Cmd::Panel {
         r: panel,
         art: &AERO,
+        cut: 0,
     });
     let draw = |streaks: Option<i32>| {
         let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
@@ -492,6 +493,7 @@ fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
     f2.push(Cmd::Panel {
         r: panel,
         art: &AERO,
+        cut: 0,
     });
     let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
     let mut r = renderer(&mut px, &mut plane);

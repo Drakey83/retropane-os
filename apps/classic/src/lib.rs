@@ -789,10 +789,14 @@ impl Classic {
     fn widget_draw(&mut self, f: &mut Frame, cx: &Ctx, top: i32) {
         let Some(c) = self.widget_rect() else { return };
         let y = top + i32::from(c.y);
-        let Ok(ry) = u16::try_from(y) else { return };
-        let r = Rect::new(c.x, ry, c.w, c.h);
-        kit::panel(f, cx, r);
+        // Cut where its top is above the screen's (R540), never left out.
+        let Some(r) = kit::panel_at(f, cx, c.x, y, c.w, c.h) else {
+            return;
+        };
         self.hits.add(r.intersect(&VIEW), HomeHit::Widget);
+        // A row `d` px under the widget's top, if on the screen (its top may
+        // be above it, R540: what lies there is under the bar).
+        let at = |d: i32| u16::try_from(y + d).ok();
         let w = &self.wx;
         let mut deg = Text::<12>::EMPTY;
         let temp = |out: &mut Text<12>, t: i16| {
@@ -817,8 +821,12 @@ impl Classic {
             _ => {}
         };
         if !w.known {
-            kit::text(f, r.x + 16, r.y + 28, cx.fonts.label, DIM, b"WEATHER");
-            kit::text(f, r.x + 16, r.y + 56, cx.fonts.ui, TEXT, b"No forecast yet");
+            if let Some(ty) = at(28) {
+                kit::text(f, r.x + 16, ty, cx.fonts.label, DIM, b"WEATHER");
+            }
+            if let Some(ty) = at(56) {
+                kit::text(f, r.x + 16, ty, cx.fonts.ui, TEXT, b"No forecast yet");
+            }
             return;
         }
         temp(&mut deg, w.temp);
@@ -841,9 +849,15 @@ impl Classic {
                 let _ = core::fmt::Write::write_fmt(&mut o, format_args!(" {} ", d.day));
                 o.push(MONTHS[usize::from(d.month.clamp(1, 12) - 1)]);
                 let n = o.len();
-                kit::text(f, r.x + 16, r.y + 26, cx.fonts.label, DIM, &head[..n]);
-                f.text(r.x + 14, r.y + 96, cx.fonts.big, TEXT, deg.get());
-                kit::text(f, r.x + 18, r.y + 124, cx.fonts.ui, TEXT, w.sky.get());
+                if let Some(ty) = at(26) {
+                    kit::text(f, r.x + 16, ty, cx.fonts.label, DIM, &head[..n]);
+                }
+                if let Some(ty) = at(96) {
+                    f.text(r.x + 14, ty, cx.fonts.big, TEXT, deg.get());
+                }
+                if let Some(ty) = at(124) {
+                    kit::text(f, r.x + 18, ty, cx.fonts.ui, TEXT, w.sky.get());
+                }
                 let mut hl = [0u8; 32];
                 let mut o = rp_app::Bytes::new(&mut hl);
                 let _ = core::fmt::Write::write_fmt(&mut o, format_args!("High {}", w.high));
@@ -851,8 +865,12 @@ impl Classic {
                 let _ = core::fmt::Write::write_fmt(&mut o, format_args!("  Low {}", w.low));
                 o.push(&[DEG]);
                 let n = o.len();
-                kit::text(f, r.x + 18, r.y + 148, cx.fonts.ui, DIM, &hl[..n]);
-                draw_pic(f, WX_SIDE, r.right() - 92, r.y + 26);
+                if let Some(ty) = at(148) {
+                    kit::text(f, r.x + 18, ty, cx.fonts.ui, DIM, &hl[..n]);
+                }
+                if let Some(ty) = at(26) {
+                    draw_pic(f, WX_SIDE, r.right() - 92, ty);
+                }
                 // The next five days, from the forecast the shell holds.
                 let step = (r.w - 24) / 5;
                 for (k, d) in
@@ -874,9 +892,15 @@ impl Classic {
                 );
             }
             Widget::Small => {
-                draw_pic(f, WX_SIDE, r.x + 6, r.y + 4);
-                f.text(r.x + 76, r.y + 46, cx.fonts.title, TEXT, deg.get());
-                kit::text(f, r.x + 170, r.y + 30, cx.fonts.ui, TEXT, w.sky.get());
+                if let Some(ty) = at(4) {
+                    draw_pic(f, WX_SIDE, r.x + 6, ty);
+                }
+                if let Some(ty) = at(46) {
+                    f.text(r.x + 76, ty, cx.fonts.title, TEXT, deg.get());
+                }
+                if let Some(ty) = at(30) {
+                    kit::text(f, r.x + 170, ty, cx.fonts.ui, TEXT, w.sky.get());
+                }
                 let mut hl = [0u8; 40];
                 let mut o = rp_app::Bytes::new(&mut hl);
                 for &b in w.place.get() {
@@ -887,7 +911,9 @@ impl Classic {
                     format_args!("  H {}  L {}", w.high, w.low),
                 );
                 let n = o.len();
-                kit::text(f, r.x + 170, r.y + 54, cx.fonts.label, DIM, &hl[..n]);
+                if let Some(ty) = at(54) {
+                    kit::text(f, r.x + 170, ty, cx.fonts.label, DIM, &hl[..n]);
+                }
             }
             Widget::Off => {}
         }

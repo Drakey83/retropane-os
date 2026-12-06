@@ -816,8 +816,14 @@ pub const BUDGETS: &[Budget] = &[
         // background's ten styles and its Settings page, R523; the lit
         // backdrop copy for the glass in every app and under a moving list,
         // R536; the formula textures, R535), both branches' work in one
-        // kit; 1,263,216 B measured.
-        max_load: 1234 * 1024,
+        // kit; 1,263,216 B measured. 1245 KiB the same day (Claude's call,
+        // the owner's delegation 2026-11-30; his run os-0008): the
+        // carousel's faces kept on the card and brought back at start,
+        // after a game and at a look switch (R504, `facecard`), the card's
+        // answers kept in RAM (R541, `askcache`), a program's file read
+        // only when the buffer holds another, and a panel cut by the
+        // screen's top drawn (R540); 1,274,256 B measured.
+        max_load: 1245 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -961,7 +967,9 @@ pub const BUDGETS: &[Budget] = &[
     // border's fills and the planes' switch); 213,036 B measured.
     Budget {
         image: "rp-scene",
-        max_load: 209 * 1024,
+        // 210 KiB on 2026-12-05: `rp_draw::panel_cmds` draws a panel cut
+        // by the screen's top (R540); 214,496 B measured.
+        max_load: 210 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },

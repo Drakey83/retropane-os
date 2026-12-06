@@ -389,16 +389,22 @@ impl Pieces {
 
 /// `panel_cmds`' clears of panel `r` in `art`, inside `within` (`None`:
 /// a panel smaller than its corners, drawn without them).
-fn clears(r: Rect, art: &rp_draw::PanelArt, within: Rect) -> Option<[Rect; 3]> {
-    let k = art.radius;
-    (r.w >= 2 * k + 2 && r.h >= 2 * k + 2).then(|| {
-        [
-            Rect::new(r.x + k, r.y, r.w - 2 * k, k),
-            Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
-            Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
-        ]
-        .map(|q| q.intersect(&within))
-    })
+fn clears(r: Rect, art: &rp_draw::PanelArt, cut: u16, within: Rect) -> Option<[Rect; 3]> {
+    let mut out = [Rect::default(); 3];
+    let mut n = 0;
+    // As `rp_draw::panel_cmds` clears them (a cut panel's too, R540).
+    rp_draw::panel_cmds(r, art, cut, |c| {
+        if let Cmd::Fill {
+            r: q,
+            color: rp_draw::CLEAR,
+        } = c
+            && let Some(o) = out.get_mut(n)
+        {
+            *o = q.intersect(&within);
+            n += 1;
+        }
+    });
+    (n > 0).then_some(out)
 }
 
 /// The panel that hides the most of `clip`, and the pieces of `clip`
@@ -438,8 +444,8 @@ fn under_panel(
     for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
         let within = own.intersect(&clip);
         let holes = match *c {
-            Cmd::Panel { r, art } => {
-                let Some(clears) = clears(r, art, within) else {
+            Cmd::Panel { r, art, cut } => {
+                let Some(clears) = clears(r, art, cut, within) else {
                     continue;
                 };
                 // (The three don't overlap.)
@@ -2466,9 +2472,15 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     u32::from(pic.w) << 16 | u32::from(pic.h),
                     color,
                 ],
-                Cmd::Panel { r, art } => {
+                Cmd::Panel { r, art, cut } => {
                     let [a, b] = rect(r);
-                    [8, a, b, core::ptr::from_ref(art) as usize as u32, 0]
+                    [
+                        8,
+                        a,
+                        b,
+                        core::ptr::from_ref(art) as usize as u32,
+                        u32::from(cut),
+                    ]
                 }
                 Cmd::Text {
                     x,
@@ -2612,8 +2624,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             // once under its body (the clears), then its rows and rim only
             // blended over it, not each a copy and a blend (R176); the
             // corners as images.
-            Cmd::Panel { r, art } => {
-                rp_draw::panel_cmds(r, art, |p| match p {
+            Cmd::Panel { r, art, cut } => {
+                rp_draw::panel_cmds(r, art, cut, |p| match p {
                     Cmd::Fill { r: f, color } => {
                         let t = f.intersect(&clip);
                         if t.is_empty() {

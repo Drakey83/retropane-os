@@ -339,10 +339,15 @@ pub enum Cmd {
     /// glass box of any size with rounded corners and a shaded body, no
     /// pixel computed per frame).
     Panel {
-        /// Where.
+        /// Where: the part on the screen.
         r: Rect,
         /// Its art.
         art: &'static PanelArt,
+        /// Rows of the panel above `r`, off the screen's top (a tall card
+        /// of a scrolled list, R540): the panel is `r.h + cut` rows tall,
+        /// its shading, rims and glass where they would be, only `r` drawn.
+        /// 0 for a whole panel.
+        cut: u16,
     },
 }
 
@@ -448,18 +453,27 @@ pub const CLEAR: Argb = 0;
 /// after them as blends over it: the 2D engine copies the wallpaper once
 /// for the panel, not under every row (R176: a row's fill was a copy and a
 /// blend, ~120 engine operations a panel). The pixels are the same.
-pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
+pub fn panel_cmds(r: Rect, art: &PanelArt, cut: u16, mut emit: impl FnMut(Cmd)) {
     let k = art.radius;
-    if r.w < 2 * k + 2 || r.h < 2 * k + 2 {
+    // The whole panel's height; its rows `cut..` are `r`'s.
+    let vh = r.h.saturating_add(cut);
+    if r.w < 2 * k + 2 || vh < 2 * k + 2 {
         return;
     }
-    for c in [
-        Rect::new(r.x + k, r.y, r.w - 2 * k, k),
-        Rect::new(r.x, r.y + k, r.w, r.h - 2 * k),
-        Rect::new(r.x + k, r.y + r.h - k, r.w - 2 * k, k),
-    ] {
-        emit(Cmd::Fill { r: c, color: CLEAR });
-    }
+    // A piece at the panel's row `vy`, `h` rows, cut where it lies above
+    // `r` (nothing if all of it does).
+    let mut put = |x: u16, vy: u16, w: u16, h: u16, color: Argb| {
+        let (from, to) = (vy.max(cut), vy + h);
+        if to > from {
+            emit(Cmd::Fill {
+                r: Rect::new(x, r.y + (from - cut), w, to - from),
+                color,
+            });
+        }
+    };
+    put(r.x + k, 0, r.w - 2 * k, k, CLEAR);
+    put(r.x, k, r.w, vh - 2 * k, CLEAR);
+    put(r.x + k, vh - k, r.w - 2 * k, k, CLEAR);
     // The corners' bands take the art's first and last `radius` rows as
     // they are (the corner pictures are painted with those very rows, so
     // a corner never differs from the body beside it: 2026-11-14, a
@@ -468,10 +482,10 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
     let row = |y: u16| {
         let i = if y < k {
             u32::from(y)
-        } else if y >= r.h - k {
-            63 - u32::from(r.h - 1 - y)
+        } else if y >= vh - k {
+            63 - u32::from(vh - 1 - y)
         } else {
-            let span = u32::from(r.h - 2 * k).saturating_sub(1).max(1);
+            let span = u32::from(vh - 2 * k).saturating_sub(1).max(1);
             let rows = 63 - 2 * u32::from(k);
             u32::from(k) + (u32::from(y - k) * rows * 2 / span).div_ceil(2)
         };
@@ -479,21 +493,21 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
     };
     // The body: between the corners across the top and bottom bands, the
     // whole width (less the side rims) between them; a fill for each run
-    // of rows of one colour.
-    let mut y = 0;
-    while y < r.h {
-        let band = y < k || y >= r.h - k;
+    // of rows of one colour (from the first row on the screen).
+    let mut y = cut;
+    while y < vh {
+        let band = y < k || y >= vh - k;
         let rim = match y {
             0 | 1 => Some(art.top[usize::from(y)]),
-            _ if y >= r.h - 2 => Some(art.bottom[usize::from(y - (r.h - 2))]),
+            _ if y >= vh - 2 => Some(art.bottom[usize::from(y - (vh - 2))]),
             _ => None,
         };
         let color = rim.unwrap_or_else(|| row(y));
         let mut n = 1;
         while rim.is_none()
-            && y + n < r.h
-            && (y + n < k || y + n >= r.h - k) == band
-            && y + n < r.h - 2
+            && y + n < vh
+            && (y + n < k || y + n >= vh - k) == band
+            && y + n < vh - 2
             && row(y + n) == color
         {
             n += 1;
@@ -503,28 +517,28 @@ pub fn panel_cmds(r: Rect, art: &PanelArt, mut emit: impl FnMut(Cmd)) {
         } else {
             (r.x + 1, r.w - 2)
         };
-        emit(Cmd::Fill {
-            r: Rect::new(x, r.y + y, w, n),
-            color,
-        });
+        put(x, y, w, n, color);
         y += n;
     }
     // The side rims, between the corners.
     for x in [r.x, r.x + r.w - 1] {
-        emit(Cmd::Fill {
-            r: Rect::new(x, r.y + k, 1, r.h - 2 * k),
-            color: art.side,
-        });
+        put(x, k, 1, vh - 2 * k, art.side);
     }
+    // The corners; a cut panel's top two are off the screen's top (in a
+    // list, under the window's top edge) and not drawn.
+    let bottom = r.y + r.h - k;
     for (i, &(x, y)) in [
         (r.x, r.y),
         (r.x + r.w - k, r.y),
-        (r.x, r.y + r.h - k),
-        (r.x + r.w - k, r.y + r.h - k),
+        (r.x, bottom),
+        (r.x + r.w - k, bottom),
     ]
     .iter()
     .enumerate()
     {
+        if i < 2 && cut > 0 {
+            continue;
+        }
         emit(Cmd::Image {
             x,
             y,

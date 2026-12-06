@@ -878,7 +878,11 @@ impl Shell {
             } else {
                 look.key
             };
-            f.push(Cmd::Panel { r: *rr, art });
+            f.push(Cmd::Panel {
+                r: *rr,
+                art,
+                cut: 0,
+            });
             if k == 3 && down {
                 f.push(Cmd::Outline {
                     r: *rr,
@@ -1006,7 +1010,11 @@ impl Shell {
             } else {
                 look.key
             };
-            f.push(Cmd::Panel { r: *rr, art });
+            f.push(Cmd::Panel {
+                r: *rr,
+                art,
+                cut: 0,
+            });
             if k == 0 && down {
                 f.push(Cmd::Outline {
                     r: *rr,

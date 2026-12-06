@@ -391,16 +391,16 @@ impl<'a> CpuRenderer<'a> {
     fn command(&mut self, frame: &Frame, cmd: &Cmd, clip: Rect) {
         match *cmd {
             // Its fills and images, each drawn as such.
-            Cmd::Panel { r, art } => {
+            Cmd::Panel { r, art, cut } => {
                 // Aero glass in a window shows the backdrop lit by the
                 // streaks under it, as the GPU's twin does (R509).
                 if !art.frost {
-                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
                 } else if let Some(dy) = self.streaks {
                     // On the page layer: each glass pixel made to show over
                     // the plain backdrop as it would over the lit one
                     // (`streak_argb`, exact), its clear pixels left clear.
-                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
                     self.layer
                         .streak(rect(r).intersect(&clip), dy, |_, _, p| p >> 24 != 0);
                 } else if let Some((win, ..)) = self.floor {
@@ -409,7 +409,7 @@ impl<'a> CpuRenderer<'a> {
                     // under each corner's curve before it is drawn over.
                     self.streak_floor = true;
                     let within = clip.intersect(&win);
-                    rp_draw::panel_cmds(r, art, |p| {
+                    rp_draw::panel_cmds(r, art, cut, |p| {
                         if let Cmd::Image { x, y, img } = p {
                             let at = Rect::new(
                                 u32::from(x),
@@ -427,7 +427,7 @@ impl<'a> CpuRenderer<'a> {
                     });
                     self.streak_floor = false;
                 } else {
-                    rp_draw::panel_cmds(r, art, |p| self.command(frame, &p, clip));
+                    rp_draw::panel_cmds(r, art, cut, |p| self.command(frame, &p, clip));
                 }
             }
             Cmd::Fill { r, color } if self.floor.is_some() => {
