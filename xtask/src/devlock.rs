@@ -508,17 +508,42 @@ mod tests {
                     spawns, 2,
                     "usb.rs: PowerShell only from fn powershell (and the parser check)"
                 );
-                let body = text.split("fn powershell(").nth(1).unwrap();
-                let body = &body[..body.find("\n}").unwrap()];
+                let whole = |name: &str| {
+                    let body = text.split(name).nth(1).unwrap();
+                    // (A whole line: `home`'s script has lines that start
+                    // with a brace.)
+                    &body[..body.find("\n}\n").unwrap()]
+                };
+                // The lock, then the one launcher, nothing between.
+                let body = whole("fn powershell(");
+                let (lock, start) = (
+                    body.find("crate::devlock::ensure_held()?"),
+                    body.find("powershell_beside(script)"),
+                );
                 assert!(
-                    body.contains("crate::devlock::ensure_held()?"),
+                    lock.is_some() && lock < start,
                     "fn powershell must take the Axim lock before anything else"
                 );
                 // Every device command without a window over the owner's
-                // work (2026-10-26).
+                // work (2026-10-26). The launcher both ways share since
+                // `home` runs beside a load (05fbc3a1; R521: this test
+                // still read fn powershell's own text for the flag).
+                let beside = whole("fn powershell_beside(");
                 assert!(
-                    body.contains("creation_flags(CREATE_NO_WINDOW)"),
-                    "fn powershell must start PowerShell without a window"
+                    beside.contains("Command::new(\"powershell")
+                        && beside.contains("creation_flags(CREATE_NO_WINDOW)"),
+                    "fn powershell_beside must start PowerShell without a window"
+                );
+                // Past the lock only from `home` (three calls: is the
+                // loader up, twice, and its own word to the OS's port).
+                let home = whole("pub fn home(");
+                assert_eq!(
+                    (
+                        text.matches("powershell_beside(").count(),
+                        home.matches("powershell_beside(").count()
+                    ),
+                    (5, 3),
+                    "usb.rs: powershell_beside only from fn powershell and fn home"
                 );
             } else if name == "spot.rs" {
                 // The colorimeter's pseudo-console host: once, after the lock.
