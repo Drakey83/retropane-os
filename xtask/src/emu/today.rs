@@ -332,6 +332,11 @@ pub(crate) fn today_page_on_planes(
             PlaneFormat::Argb8888,
         );
         cpu.set_pics(preview_pics());
+        // The window glass lit by the streaks, as the image draws it when
+        // its lit backdrop copy has room (R509; shell/today main.rs).
+        cpu.set_streaks(Some(
+            i32::from(rp_shell::weather_app::PAGE.y) - i32::from(rp_shell::LAYER_MARGIN),
+        ));
         let mut f = Frame::new();
         let mut top = 0u16;
         while u32::from(top) < rows {
@@ -1275,7 +1280,13 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         ],
         false,
         None,
-        &empty_organiser,
+        // The apps as programs, as the image starts them (its bar then has
+        // the carousel's orb, 773a8102: without it the reference had none
+        // and every run since was 905 pixels off, GitHub's CI red).
+        &|s: &mut rp_shell::Shell| {
+            empty_organiser(s);
+            s.use_programs(true);
+        },
     );
     let bare = compare_screens(&wall);
     // The Weather app's pages as the plane path shows them (screen 0's
