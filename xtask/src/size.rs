@@ -906,7 +906,7 @@ pub const BUDGETS: &[Budget] = &[
         // tables of what it defined, the ring's place, the live
         // recording's name and stores, ~0.9 KB) in a slot rather than the
         // main loop's frame, which the stack rule refused at 76% (74%
-        // after); 272,724 B measured.
+        // after); 272,732 B measured.
         max_zero: 267 * 1024,
         device: OnDevice::Returns,
     },
