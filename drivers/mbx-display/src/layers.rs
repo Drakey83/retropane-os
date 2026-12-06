@@ -657,13 +657,17 @@ pub fn shown_at<B: RegisterBus>(
 
 /// What [`shown_parts_at`] found: the graphics plane's pixel, the video
 /// plane's over it (its colour and alpha, `None` where it doesn't cover the
-/// point or sits under), and the pixel shown.
+/// point or sits under), the video plane's under it (`below`: an app
+/// opening in depth, R516), and the pixel shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     /// The graphics plane's pixel, 0xRRGGBB.
     pub under: u32,
     /// The video plane's colour and alpha (0-255) at the point.
     pub over: Option<(u32, u32)>,
+    /// The video plane's colour and alpha at the point where it sits under
+    /// the graphics plane.
+    pub below: Option<(u32, u32)>,
     /// The pixel shown, 0xRRGGBB.
     pub out: u32,
 }
@@ -679,6 +683,7 @@ pub fn shown_parts_at<B: RegisterBus>(
     let only = |under: u32| Shown {
         under,
         over: None,
+        below: None,
         out: under,
     };
     let half = |at: usize| -> Option<u32> {
@@ -738,18 +743,43 @@ pub fn shown_parts_at<B: RegisterBus>(
         2 => BBASE_GLALPHA.extract(regs.read32(reg::VBBASE)),
         _ => alpha,
     };
-    // The video plane under an opaque graphics plane doesn't show.
-    if !over_graphics {
-        return Some(only(under));
-    }
-    let mix = |s: u32| {
-        let (t, b) = ((rgb >> s) & 0xFF, (under >> s) & 0xFF);
-        ((t * a + b * (0xFF - a) + 127) / 0xFF) << s
+    let mix = |top: u32, bottom: u32, a: u32| {
+        let m = |s: u32| {
+            let (t, b) = ((top >> s) & 0xFF, (bottom >> s) & 0xFF);
+            ((t * a + b * (0xFF - a) + 127) / 0xFF) << s
+        };
+        m(16) | m(8) | m(0)
     };
+    // The video plane under the graphics plane (an app opening in depth:
+    // the home screen sinking on the video plane, the app's window over it
+    // at a part alpha): mixed from the bottom up as the chip does and
+    // `scanout::compose` models, the background colour, the video plane by
+    // its mode, the graphics plane by its own. R516: this returned the
+    // graphics plane's pixel alone, right only while that plane is opaque.
+    if !over_graphics {
+        let ga = match SCADR_BLEND_M.extract(gscadr) {
+            // RGB565 has no alpha of its own: opaque by its pixels, and
+            // clear by their inverse.
+            0 | 3 => 0xFF,
+            1 => 0,
+            _ => BBASE_GLALPHA.extract(regs.read32(crate::reg::GBBASE)),
+        };
+        if ga == 0xFF {
+            return Some(only(under));
+        }
+        let floor = mix(rgb, regs.read32(reg::BGCOLOR) & 0xFF_FFFF, a);
+        return Some(Shown {
+            under,
+            over: None,
+            below: Some((rgb, a)),
+            out: mix(under, floor, ga),
+        });
+    }
     Some(Shown {
         under,
         over: Some((rgb, a)),
-        out: mix(16) | mix(8) | mix(0),
+        below: None,
+        out: mix(rgb, under, a),
     })
 }
 
@@ -825,6 +855,48 @@ mod tests {
             Some(0),
             "left of the window"
         );
+        // The same plane under the graphics plane (R516: an app opening
+        // in depth). The graphics plane opaque: its pixel alone.
+        let floor = Layer {
+            slot: Slot::Bottom,
+            blend: Blend::PixelAlpha,
+        };
+        for (o, val) in v.registers_scaled(floor, false, v.scale_to(16, 16, 8, 16)) {
+            bus.preset(o, val);
+        }
+        let over = |a: u8| Layer {
+            slot: Slot::Middle,
+            blend: Blend::Global(a),
+        };
+        let gscadr = g
+            .registers()
+            .iter()
+            .find(|r| r.0 == crate::reg::GSCADR)
+            .unwrap()
+            .1;
+        let mut lift = |bus: &mut MockBus, a: u8| {
+            bus.preset(crate::reg::GSCADR, over(a).scadr(gscadr));
+            bus.preset(crate::reg::GBBASE, over(a).bbase(0));
+        };
+        lift(&mut bus, 0xFF);
+        let s = shown_parts_at(&mut bus, load(&mem), 0x10_0000, 10, 20).unwrap();
+        assert_eq!((s.out, s.over, s.below), (0xFF_0000, None, None));
+        // At a part alpha over it, from the bottom up: the background
+        // colour (a dark blue), the half-white plane, the red at 0x40.
+        bus.preset(reg::BGCOLOR, 0x00_0040);
+        lift(&mut bus, 0x40);
+        let m = |t: u32, b: u32, a: u32| (t * a + b * (0xFF - a) + 127) / 0xFF;
+        let (fr, fb) = (m(0xFF, 0, 0x88), m(0xFF, 0x40, 0x88));
+        let want = (m(0xFF, fr, 0x40) << 16) | (m(0, fr, 0x40) << 8) | m(0, fb, 0x40);
+        let s = shown_parts_at(&mut bus, load(&mem), 0x10_0000, 10, 20).unwrap();
+        assert_eq!(
+            (s.out, s.over, s.below),
+            (want, None, Some((0xFF_FFFF, 0x88))),
+            "red at 0x40 over white half over the background"
+        );
+        // Left of the video plane's window: the graphics plane's pixel, as
+        // before (the background under a part-alpha plane isn't read here).
+        assert_eq!(shown_at(&mut bus, load(&mem), 0x10_0000, 7, 20), Some(0));
         // Scaled: unknown.
         bus.preset(reg::SSSIZE, (31 << 16) | 31);
         assert_eq!(shown_at(&mut bus, load(&mem), 0x10_0000, 10, 20), None);

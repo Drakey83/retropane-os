@@ -1285,7 +1285,14 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         ],
         false,
         None,
-        &empty_organiser,
+        // As the image (R515): its organiser's entries open the programs
+        // on the card (`use_programs`), which is also what puts the
+        // carousel's orb in the bar (773a8102). Without it the reference
+        // had no orb: 875 pixels at the foot's middle.
+        &|s| {
+            s.use_programs(true);
+            empty_organiser(s);
+        },
     );
     let bare = compare_screens(&wall);
     // The Weather app's pages as the plane path shows them (screen 0's
