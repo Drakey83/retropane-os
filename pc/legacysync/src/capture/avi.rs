@@ -1,0 +1,156 @@
+//! A Motion-JPEG `.avi` (RIFF AVI 1.0, one video stream, an `idx1`
+//! index): what Windows' own players open with nothing installed. Under
+//! 1 GB a file (AVI 1.0's limit: about an hour of a busy screen at 30 fps).
+
+/// A video being written in memory.
+pub struct Avi {
+    w: u32,
+    h: u32,
+    fps: u32,
+    /// The `movi` list's chunks.
+    movi: Vec<u8>,
+    /// Each frame's offset (from `movi`'s fourcc) and size.
+    index: Vec<(u32, u32)>,
+    biggest: u32,
+}
+
+fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
+    out.extend(id);
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+fn list(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
+    out.extend(b"LIST");
+    out.extend(((body.len() + 4) as u32).to_le_bytes());
+    out.extend(kind);
+    out.extend(body);
+}
+
+fn le(v: &mut Vec<u8>, words: &[u32]) {
+    for w in words {
+        v.extend(w.to_le_bytes());
+    }
+}
+
+impl Avi {
+    /// An empty video `w` x `h` at `fps`.
+    #[must_use]
+    pub fn new(w: u32, h: u32, fps: u32) -> Self {
+        Self {
+            w,
+            h,
+            fps,
+            movi: Vec::new(),
+            index: Vec::new(),
+            biggest: 0,
+        }
+    }
+
+    /// The next frame, a JPEG.
+    pub fn frame(&mut self, jpeg: &[u8]) {
+        // Offsets count from the `movi` fourcc (4 bytes before the chunks).
+        self.index
+            .push(((self.movi.len() + 4) as u32, jpeg.len() as u32));
+        self.biggest = self.biggest.max(jpeg.len() as u32);
+        chunk(&mut self.movi, b"00dc", jpeg);
+    }
+
+    /// The frames written.
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        self.index.len()
+    }
+
+    /// The file.
+    #[must_use]
+    pub fn finish(self) -> Vec<u8> {
+        let n = self.index.len() as u32;
+        let us = 1_000_000 / self.fps.max(1);
+        let mut avih = Vec::new();
+        le(
+            &mut avih,
+            &[
+                us,
+                self.biggest * self.fps,
+                0,
+                0x10, // AVIF_HASINDEX
+                n,
+                0,
+                1,
+                self.biggest,
+                self.w,
+                self.h,
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        let mut strh = Vec::new();
+        strh.extend(b"vidsMJPG");
+        le(
+            &mut strh,
+            &[0, 0, 0, 1, self.fps, 0, n, self.biggest, u32::MAX, 0],
+        );
+        for v in [0u16, 0, self.w as u16, self.h as u16] {
+            strh.extend(v.to_le_bytes());
+        }
+        let mut strf = Vec::new();
+        le(&mut strf, &[40, self.w, self.h]);
+        strf.extend(1u16.to_le_bytes());
+        strf.extend(24u16.to_le_bytes());
+        strf.extend(b"MJPG");
+        le(&mut strf, &[self.w * self.h * 3, 0, 0, 0, 0]);
+        let mut strl = Vec::new();
+        chunk(&mut strl, b"strh", &strh);
+        chunk(&mut strl, b"strf", &strf);
+        let mut hdrl = Vec::new();
+        chunk(&mut hdrl, b"avih", &avih);
+        list(&mut hdrl, b"strl", &strl);
+        let mut idx = Vec::new();
+        for (at, size) in &self.index {
+            idx.extend(b"00dc");
+            le(&mut idx, &[0x10, *at, *size]);
+        }
+        let mut body = b"AVI ".to_vec();
+        list(&mut body, b"hdrl", &hdrl);
+        list(&mut body, b"movi", &self.movi);
+        chunk(&mut body, b"idx1", &idx);
+        let mut out = b"RIFF".to_vec();
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_index_points_at_each_frame() {
+        let mut a = Avi::new(4, 2, 30);
+        a.frame(b"abc");
+        a.frame(b"wxyz");
+        let f = a.finish();
+        assert_eq!(&f[..4], b"RIFF");
+        assert_eq!(&f[8..12], b"AVI ");
+        let riff = u32::from_le_bytes(f[4..8].try_into().unwrap()) as usize;
+        assert_eq!(riff, f.len() - 8);
+        let movi = f.windows(4).position(|w| w == b"movi").unwrap();
+        let idx = f.windows(4).position(|w| w == b"idx1").unwrap();
+        for k in 0..2 {
+            let e = idx + 8 + k * 16;
+            let at = u32::from_le_bytes(f[e + 8..e + 12].try_into().unwrap()) as usize;
+            let size = u32::from_le_bytes(f[e + 12..e + 16].try_into().unwrap()) as usize;
+            let c = movi + at;
+            assert_eq!(&f[c..c + 4], b"00dc");
+            let data = &f[c + 8..c + 8 + size];
+            assert_eq!(data, if k == 0 { &b"abc"[..] } else { b"wxyz" });
+        }
+    }
+}

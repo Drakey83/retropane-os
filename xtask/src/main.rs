@@ -8,6 +8,7 @@ mod app_frame_mockups;
 mod app_mockups;
 mod appskit;
 mod calib;
+mod capture;
 mod cc;
 mod classic_mockups;
 mod design_v3;
@@ -558,6 +559,7 @@ fn main() -> ExitCode {
         | "emu-heap-ratio"
         | "emu-today-radar-card"
         | "look-replay"
+        | "capture-check"
         | "look-judge"
         | "emu-today-look"
         | "ui-preview"
@@ -1149,6 +1151,7 @@ fn run_step(step: &str) -> Result {
             .and_then(|()| emu::today_look(&workspace_root())),
         "emu-today-radar-card" => cross().and_then(|()| emu::today_radar_card(&workspace_root())),
         "look-replay" => lookcheck::make(&workspace_root()),
+        "capture-check" => capture::check(&workspace_root()),
         "look-judge" => lookcheck::judge_file(&args().nth(2).unwrap_or_default()),
         "emu-today-look" => cross().and_then(|()| emu::today_look(&workspace_root())),
         "emu-crash" => cross().and_then(|()| emu::boot_loader_crash(&workspace_root())),

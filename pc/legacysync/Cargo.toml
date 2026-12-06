@@ -12,9 +12,23 @@ publish.workspace = true
 name = "ceappmgr"
 path = "src/bin/ceappmgr.rs"
 
+[[bin]]
+# LegacySync's own commands: its jobs run by hand (`legacysync capture`).
+name = "legacysync"
+path = "src/bin/legacysync.rs"
+
 [dependencies]
 rp-cab = { path = "../../personality/ce/cab" }
 rp-ce-setup = { path = "../../personality/ce/setup" }
+# The screen recorder's job (R554): the recording read, replayed through
+# the X51v's own renderers (the 2D engine's model, the image's set-up
+# code), made a video.
+rp-capture = { path = "../../services/capture", features = ["alloc"] }
+rp-draw = { path = "../../drivers/draw" }
+rp-app = { path = "../../apps/api" }
+rp-today = { path = "../../shell/today" }
+rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 
 [lints]
 workspace = true

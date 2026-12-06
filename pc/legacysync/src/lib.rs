@@ -7,12 +7,16 @@
 //! with a readable install plan. Sending it to the device waits for the
 //! LegacySync session on the USB link (docs/legacysync/device-link.md).
 //!
+//! Its second job is the screen recorder's (R554, `capture`): a recording
+//! made on the X51v replayed through the same renderers and made a video.
+//!
 //! Interfaces it presents are documented in
 //! docs/legacysync/activesync-interfaces.md (facts from the owner's discs
 //! and PC; no Microsoft code).
 
 #![forbid(unsafe_code)]
 
+pub mod capture;
 pub mod ini;
 pub mod registration;
 pub mod select;

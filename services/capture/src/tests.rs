@@ -1,0 +1,233 @@
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use rp_draw::pics::{Pic, Pics};
+use rp_draw::{Cmd, Font, Frame, Glyph, Image, LayerOp, PanelArt, Rect};
+
+use super::player::{Item, Player};
+use super::*;
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, b: &[u8]) {
+        self.extend_from_slice(b);
+    }
+}
+
+fn font() -> &'static Font {
+    let glyphs: Vec<Glyph> = (0..95u8)
+        .map(|i| Glyph {
+            w: 3,
+            h: 4,
+            left: -1,
+            top: 4,
+            advance: 4,
+            cover: Box::leak(Box::new([i; 12])),
+        })
+        .collect();
+    Box::leak(Box::new(Font {
+        line: 12,
+        ascent: 9,
+        first: 32,
+        glyphs: Box::leak(glyphs.into_boxed_slice()),
+    }))
+}
+
+fn image(seed: u32) -> &'static Image {
+    let px: Vec<u32> = (0..16).map(|i| (i * 0x0101_0101) ^ seed).collect();
+    Box::leak(Box::new(Image {
+        w: 4,
+        h: 4,
+        px: Box::leak(px.into_boxed_slice()),
+    }))
+}
+
+fn art() -> &'static PanelArt {
+    let mut rows = [0u32; 64];
+    for (i, r) in rows.iter_mut().enumerate() {
+        *r = 0x8000_0000 | i as u32;
+    }
+    Box::leak(Box::new(PanelArt {
+        radius: 6,
+        rows: Box::leak(Box::new(rows)),
+        top: [1, 2],
+        bottom: [3, 4],
+        side: 5,
+        corners: [image(1), image(2), image(3), image(4)],
+        frost: true,
+    }))
+}
+
+/// A frame with every command.
+fn every(
+    f: &mut Frame,
+    font: &'static Font,
+    art: &'static PanelArt,
+    img: &'static Image,
+    pic: Pic,
+    n: u16,
+) {
+    f.clear();
+    f.set_floor(Some((Rect::new(0, 36, 480, 560), 0xFF10_2030, 0xFF30_2010)));
+    f.set_floor_picture(true);
+    f.set_streak_look(rp_draw::frost::Streaks::LIGHT);
+    f.damage(Rect::new(0, 0, 480, 36));
+    f.damage(Rect::new(10, 300, 100, 20));
+    f.push(Cmd::Fill {
+        r: Rect::new(0, 0, 480, 640),
+        color: 0x8020_4060,
+    });
+    f.push(Cmd::HGradient {
+        r: Rect::new(1, 2, 3, 4),
+        left: 1,
+        right: 2,
+    });
+    f.push(Cmd::Tint {
+        r: Rect::new(5, 6, 7, 8),
+        color: 3,
+    });
+    f.push(Cmd::Outline {
+        r: Rect::new(9, 10, 11, 12),
+        color: 4,
+    });
+    f.push(Cmd::Image { x: 13, y: 14, img });
+    f.push(Cmd::Pic { x: 15, y: -16, pic });
+    f.push(Cmd::Cover {
+        x: 17,
+        y: 18,
+        pic,
+        color: 5,
+    });
+    f.push(Cmd::Pic16 { x: 19, y: 20, pic });
+    for op in [
+        LayerOp::Capture { part: 1, of: 4 },
+        LayerOp::Show {
+            card: Rect::new(1, 1, 2, 2),
+            from: Rect::new(3, 3, 4, 4),
+            arriving_in_card: true,
+            band: 36,
+        },
+        LayerOp::Land,
+        LayerOp::Depth { p: 200, back: true },
+    ] {
+        f.push(Cmd::Layers { op });
+    }
+    f.text(20, 40 + n, font, 0xFFFF_FFFF, b"12:00 PM");
+    f.push(Cmd::Clip {
+        r: Rect::new(0, 36, 480, 500),
+    });
+    f.push(Cmd::Moving {
+        r: Rect::new(0, 36, 480, 500),
+        offset: -(i32::from(n)),
+    });
+    f.push(Cmd::Panel {
+        r: Rect::new(16, 80, 448, 120),
+        art,
+        cut: n,
+    });
+}
+
+/// Re-encodes `f` to compare: the body bytes are the frame.
+#[allow(dead_code)]
+fn body_of(f: &Frame, r: &Recorder) -> Vec<u8> {
+    let ids = Ids {
+        fonts: &r.fonts,
+        images: &r.images,
+        arts: &r.arts,
+    };
+    let mut space = alloc::vec![0u8; BODY];
+    let mut w = wire::Writer::new(&mut space);
+    body::put(f, &ids, &mut w);
+    w.written().to_vec()
+}
+
+#[test]
+fn every_command_comes_back_as_it_was_drawn() {
+    let (font, art, img) = (font(), art(), image(9));
+    let mut block = alloc::vec![0u32; Pics::words(&[(8, 8, 2)])];
+    let pics = Pics::new(&mut block, &[(8, 8, 2)]);
+    let pic = pics.alloc(8, 8).unwrap();
+    pics.write(pic, |w| {
+        for (i, x) in w.iter_mut().enumerate() {
+            *x = i as u32 * 7;
+        }
+    });
+    let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut rec = Recorder::new(b"test-build", 1000, &mut file);
+    let mut frames = Vec::new();
+    for n in 0..5u16 {
+        let mut f = Frame::new();
+        every(&mut f, font, art, img, pic, n / 2);
+        rec.frame(1000 + 33 * u64::from(n), &f, &words, &mut file);
+        frames.push(body_of(&f, &rec));
+    }
+    assert_eq!(rec.stopped(), None);
+    // Frames 1 and 3 drew as 0 and 2 did: not recorded.
+    assert_eq!((rec.frames, rec.same), (3, 2));
+    let rec_ids = (rec.fonts.n, rec.images.n, rec.arts.n);
+    rec.end(1200, &mut file);
+    assert_eq!(rec_ids, (1, 5, 1));
+
+    // Played back: the pictures handed out, then frames 0, 2 and 4.
+    let mut p = Player::new(&file).unwrap();
+    let mut got = Vec::new();
+    let mut header = None;
+    let mut end = None;
+    let mut store_block = alloc::vec![0u32; Pics::words(&[(8, 8, 2)])];
+    let store = Pics::new(&mut store_block, &[(8, 8, 2)]);
+    let mut map = alloc::collections::BTreeMap::new();
+    while let Some(item) = p.read().unwrap() {
+        match item {
+            Item::Header { build, w, h } => header = Some((build.to_vec(), w, h)),
+            Item::Pic { key } => {
+                let d = p.pic(key).unwrap();
+                let words = d.words.clone();
+                let h = store.alloc(d.w, d.h).unwrap();
+                store.write(h, |w| w.copy_from_slice(&words));
+                map.insert(key, h);
+            }
+            Item::Frame { t } => {
+                let mut f = Frame::new();
+                p.frame(&mut f, &|k| map.get(&k).copied()).unwrap();
+                got.push((t, f));
+            }
+            Item::End { t } => end = Some(t),
+            Item::Event { .. } => unreachable!(),
+        }
+    }
+    assert_eq!(header, Some((b"test-build".to_vec(), 480, 640)));
+    assert_eq!(end, Some(200));
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [0, 66, 132]);
+    // The pictures came back word for word.
+    let back = map.values().next().copied().unwrap();
+    assert_eq!(
+        store.read(back, <[u32]>::to_vec),
+        pics.read(pic, <[u32]>::to_vec)
+    );
+    // Each frame as it was drawn: every command, its text, its floor and
+    // dirty rectangles (the statics are new copies: compared by content,
+    // which their Debug prints whole).
+    for (k, (_, f)) in got.iter().enumerate() {
+        let mut want = Frame::new();
+        every(&mut want, font, art, img, pic, k as u16);
+        let show = |f: &Frame| {
+            let mut v: Vec<alloc::string::String> = f
+                .cmds()
+                .map(|c| match c {
+                    Cmd::Text { text, .. } => alloc::format!("{c:?} {:?}", f.text_of(*text)),
+                    _ => alloc::format!("{c:?}"),
+                })
+                .collect();
+            v.push(alloc::format!(
+                "{:?} {} {:?} {:?}",
+                f.floor(),
+                f.floor_picture(),
+                f.streak_look(),
+                f.dirty()
+            ));
+            v
+        };
+        assert_eq!(show(f), show(&want), "frame {k}");
+    }
+    let _ = frames;
+}

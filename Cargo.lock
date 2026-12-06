@@ -258,6 +258,13 @@ name = "rp-cab"
 version = "0.0.0"
 
 [[package]]
+name = "rp-capture"
+version = "0.0.0"
+dependencies = [
+ "rp-draw",
+]
+
+[[package]]
 name = "rp-ce-setup"
 version = "0.0.0"
 dependencies = [
@@ -792,8 +799,14 @@ version = "0.0.0"
 name = "rp-legacysync"
 version = "0.0.0"
 dependencies = [
+ "rp-app",
  "rp-cab",
+ "rp-capture",
  "rp-ce-setup",
+ "rp-draw",
+ "rp-drv-mbx-display",
+ "rp-mbx-render",
+ "rp-today",
 ]
 
 [[package]]
@@ -1463,6 +1476,7 @@ dependencies = [
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",
+ "rp-capture",
  "rp-crypto",
  "rp-display-cal",
  "rp-draw",
@@ -1478,6 +1492,7 @@ dependencies = [
  "rp-kernel-mm",
  "rp-kernel-pe",
  "rp-kernel-trace",
+ "rp-legacysync",
  "rp-loadproto",
  "rp-looks",
  "rp-lz4",

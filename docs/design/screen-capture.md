@@ -136,7 +136,53 @@ compressed, said so in the file. Never the default.
 - `rp_mbx_render`'s model and the 3D core's, the renderers the replay
   needs, already held to the device by the emulator checks.
 
-## Controls: the workflow (the owner, 2026-12-06: "think of a workflow")
+## Built and measured (2026-12-06, the owner: "work on building this out")
+
+**The recording** (`services/capture`, `rp-capture`, no_std, the same
+code on the X51v and the PC): a file of records; fonts, images, panel
+art and pictures defined once, the first time a frame uses them, by
+their whole content (a recording needs nothing of the build but its
+renderers); each frame its draw list as bytes, squeezed by a small LZ77
+against the last frame's list (`lz.rs`: LZ4's shape, a 4096-entry hash,
+the last list as its dictionary, so a command that moved still repeats);
+a frame drawn the same as the last is not recorded. Events for what is
+not in a frame: the wallpaper, the look, the windows' backdrop.
+
+**Rule 0 on the delta:** a delta that compares command *i* with command
+*i* breaks at the first inserted command (a row added to a list shifts
+every command after it); the dictionary finds a repeat wherever it
+moved, like zstd's dictionaries and VNC ZRLE's kept stream. Measured on
+the tour below: 176 bytes a recorded frame for 2-6 KB lists.
+
+**`cargo xtask capture-check`** drives the shell through a tour (Today,
+the Weather app's four pages and a scroll, Calendar, the shade by the
+D-pad, the look changed and back) at 30 frames a second as the image
+draws them, records it, plays the recording alone into a fresh renderer
+(LegacySync's own replay) and compares every screen: **all 55 different
+screens pixel-exact.** Measured:
+
+| | Bytes | |
+|---|---|---|
+| Frames (75 recorded of 137 drawn, 62 the same as the last) | 13,223 | 176 B a recorded frame, 97 B a drawn one, **2.9 KB/s** |
+| Definitions (once: 4 fonts 60 KB, 12 pictures 227 KB, images, art) | 306,757 | |
+| Events (the wallpaper 460 KB, the look, the backdrop) | 460,844 | |
+
+2.9 KB/s is 0.2% of the card's measured 1.7 MB/s write speed. The
+one-time part is the next to cut (R557): pictures and the wallpaper the
+X51v read from its card can be named by file and checked by hash
+(LegacySync reads them from the card when docked) instead of carried.
+
+**LegacySync's job** (`pc/legacysync/src/capture`, `legacysync capture
+<file>`): the recording replayed through the 2D engine's model and the
+image's own set-up code (`rp_today`), then a Motion-JPEG `.avi` at 30 fps
+(`jpeg.rs`, `avi.rs`; Windows' own players open it). The JPEG encoder
+counts each frame's symbols and writes its own Huffman tables (Annex
+K.2, as `cjpeg -optimize`) instead of the 1992 photographic examples.
+The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. Motion-JPEG
+is the plain first step: Windows' H.264 encoder (Media Foundation) for
+MP4s a tenth the size is the next (R557).
+
+ (the owner, 2026-12-06: "think of a workflow")
 
 **How others do it (surveyed first).** iOS: a key in Control Center, a
 3-2-1 count on it, the clock in the status bar turned into a red pill;

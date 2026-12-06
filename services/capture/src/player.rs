@@ -1,0 +1,432 @@
+//! A recording read back (the PC's side, LegacySync's capture job): each
+//! frame's draw list made again as an [`rp_draw::Frame`] for the same
+//! renderers, the fonts, images and arts it names made from their
+//! definitions, its pictures handed over to be put in the renderer's
+//! store.
+//!
+//! Definitions are leaked into `'static` (a [`Frame`] holds `&'static`
+//! fonts and art): a recording defines each once, so a player leaks what
+//! one recording holds, once.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use rp_draw::pics::Pic;
+use rp_draw::{Cmd, Font, Frame, Glyph, Image, LayerOp, PanelArt, Rect, frost::Streaks};
+
+use crate::body::op;
+use crate::wire::Reader;
+use crate::{BODY, MAGIC, lz, tag};
+
+/// What is wrong with a recording.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bad {
+    /// Not a recording, or another version.
+    Magic,
+    /// A record cut short or not what its tag says, at this byte.
+    At(usize),
+    /// A name (font, image, art, picture) used before it was defined.
+    Undefined(usize),
+}
+
+/// One thing a recording says, in order.
+#[derive(Debug)]
+pub enum Item<'a> {
+    /// The header: the OS build that made it, the screen's size.
+    Header {
+        /// The build's name.
+        build: &'a [u8],
+        /// Width.
+        w: u16,
+        /// Height.
+        h: u16,
+    },
+    /// A picture's words are all here ([`Player::pic`]): put it in the
+    /// renderer's store and tell [`Player::frame`] its handle there.
+    Pic {
+        /// Its key in the recording.
+        key: u32,
+    },
+    /// A frame at `t` ms: [`Player::frame`] makes it.
+    Frame {
+        /// Since the start.
+        t: u64,
+    },
+    /// Something not in a frame ([`crate::event`]).
+    Event {
+        /// Since the start.
+        t: u64,
+        /// Its kind.
+        kind: u8,
+        /// Its bytes.
+        data: &'a [u8],
+    },
+    /// The end.
+    End {
+        /// Since the start.
+        t: u64,
+    },
+}
+
+/// A picture of the recording.
+pub struct PicData {
+    /// Its width in words and its rows (as its handle had them).
+    pub w: u16,
+    /// See [`Self::w`].
+    pub h: u16,
+    /// Its words.
+    pub words: Vec<u32>,
+    want: usize,
+}
+
+/// Reads one recording.
+pub struct Player<'a> {
+    src: &'a [u8],
+    at: usize,
+    t: u64,
+    fonts: Vec<Option<&'static Font>>,
+    images: Vec<Option<&'static Image>>,
+    arts: Vec<Option<&'static PanelArt>>,
+    pics: BTreeMap<u32, PicData>,
+    /// The last frame's body, then the one just read.
+    buf: Vec<u8>,
+    last: usize,
+    body: usize,
+}
+
+fn set<T>(v: &mut Vec<Option<T>>, id: usize, t: T) {
+    if v.len() <= id {
+        v.resize_with(id + 1, || None);
+    }
+    v[id] = Some(t);
+}
+
+impl<'a> Player<'a> {
+    /// The recording `src`.
+    pub fn new(src: &'a [u8]) -> Result<Self, Bad> {
+        if src.get(..8) != Some(&MAGIC[..]) {
+            return Err(Bad::Magic);
+        }
+        Ok(Self {
+            src,
+            at: 8,
+            t: 0,
+            fonts: Vec::new(),
+            images: Vec::new(),
+            arts: Vec::new(),
+            pics: BTreeMap::new(),
+            buf: vec![0; 2 * BODY],
+            last: 0,
+            body: 0,
+        })
+    }
+
+    /// The picture `key`'s size and words.
+    #[must_use]
+    pub fn pic(&self, key: u32) -> Option<&PicData> {
+        self.pics.get(&key)
+    }
+
+    /// The next thing the recording says; `None` at its end.
+    pub fn read(&mut self) -> Result<Option<Item<'a>>, Bad> {
+        // The frame read last (made or not) is the next one's dictionary.
+        if self.body > 0 {
+            self.buf.copy_within(self.last..self.last + self.body, 0);
+            self.last = self.body;
+            self.body = 0;
+        }
+        loop {
+            if self.at >= self.src.len() {
+                return Ok(None);
+            }
+            let start = self.at;
+            let bad = Bad::At(start);
+            let mut r = Reader::new(&self.src[self.at..]);
+            let t = r.u8().ok_or(bad)?;
+            let len = r.var().ok_or(bad)? as usize;
+            let p = r.bytes(len).ok_or(bad)?;
+            self.at += r.at();
+            let mut r = Reader::new(p);
+            if let Some(item) = self.one(t, &mut r).ok_or(bad)? {
+                return Ok(Some(item));
+            }
+        }
+    }
+
+    /// One record; `Some(None)` for a definition (nothing to hand out).
+    fn one(&mut self, t: u8, r: &mut Reader<'a>) -> Option<Option<Item<'a>>> {
+        Some(match t {
+            tag::HEADER => {
+                let n = r.var()? as usize;
+                let build = r.bytes(n)?;
+                let w = r.var16()?;
+                let h = r.var16()?;
+                Some(Item::Header { build, w, h })
+            }
+            tag::FONT => {
+                let id = r.var()? as usize;
+                let (line, ascent, first) = (r.u8()?, r.u8()?, r.u8()?);
+                let n = r.var()? as usize;
+                let mut glyphs = Vec::with_capacity(n.min(256));
+                for _ in 0..n {
+                    let (w, h, left, top, advance) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+                    let len = r.var()? as usize;
+                    let cover: &'static [u8] = Box::leak(r.bytes(len)?.into());
+                    glyphs.push(Glyph {
+                        w,
+                        h,
+                        left: left as i8,
+                        top: top as i8,
+                        advance,
+                        cover,
+                    });
+                }
+                let glyphs: &'static [Glyph] = Box::leak(glyphs.into_boxed_slice());
+                set(
+                    &mut self.fonts,
+                    id,
+                    &*Box::leak(Box::new(Font {
+                        line,
+                        ascent,
+                        first,
+                        glyphs,
+                    })),
+                );
+                None
+            }
+            tag::IMAGE => {
+                let id = r.var()? as usize;
+                let img = image(r)?;
+                set(&mut self.images, id, img);
+                None
+            }
+            tag::ART => {
+                let id = r.var()? as usize;
+                let radius = r.var16()?;
+                let mut rows = [0u32; 64];
+                for c in &mut rows {
+                    *c = r.u32()?;
+                }
+                let top = [r.u32()?, r.u32()?];
+                let bottom = [r.u32()?, r.u32()?];
+                let side = r.u32()?;
+                let mut corners = [self.images.first().copied().flatten()?; 4];
+                for c in &mut corners {
+                    *c = self.images.get(r.var()? as usize).copied().flatten()?;
+                }
+                let frost = r.u8()? != 0;
+                set(
+                    &mut self.arts,
+                    id,
+                    &*Box::leak(Box::new(PanelArt {
+                        radius,
+                        rows: Box::leak(Box::new(rows)),
+                        top,
+                        bottom,
+                        side,
+                        corners,
+                        frost,
+                    })),
+                );
+                None
+            }
+            tag::PIC => {
+                let key = r.u32()?;
+                let (w, h) = (r.var16()?, r.var16()?);
+                let want = r.var()? as usize;
+                self.pics.insert(
+                    key,
+                    PicData {
+                        w,
+                        h,
+                        words: Vec::with_capacity(want),
+                        want,
+                    },
+                );
+                (want == 0).then_some(Item::Pic { key })
+            }
+            tag::PIC_DATA => {
+                let key = r.u32()?;
+                let n = r.var()? as usize;
+                let p = self.pics.get_mut(&key)?;
+                if p.words.len() + n > p.want {
+                    return None;
+                }
+                let mut raw = vec![0u8; n * 4];
+                let rest = r.bytes(p_len(r))?;
+                lz::decompress(rest, &mut raw, 0, n * 4)?;
+                p.words.extend(
+                    raw.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| u32::from_le_bytes(*b)),
+                );
+                (p.words.len() == p.want).then_some(Item::Pic { key })
+            }
+            tag::FRAME => {
+                self.t += u64::from(r.var()?);
+                let n = r.var()? as usize;
+                if n > BODY {
+                    return None;
+                }
+                let rest = r.bytes(p_len(r))?;
+                lz::decompress(rest, &mut self.buf, self.last, self.last + n)?;
+                self.body = n;
+                Some(Item::Frame { t: self.t })
+            }
+            tag::EVENT => {
+                self.t += u64::from(r.var()?);
+                let kind = r.u8()?;
+                let data = r.bytes(p_len(r))?;
+                Some(Item::Event {
+                    t: self.t,
+                    kind,
+                    data,
+                })
+            }
+            tag::END => {
+                self.t += u64::from(r.var()?);
+                Some(Item::End { t: self.t })
+            }
+            // A record of a later version: skipped.
+            _ => None,
+        })
+    }
+
+    /// The frame just read ([`Item::Frame`]) made into `f`, each picture
+    /// key given its handle in the renderer's store by `pic`.
+    pub fn frame(&self, f: &mut Frame, pic: &dyn Fn(u32) -> Option<Pic>) -> Result<(), Bad> {
+        let body = &self.buf[self.last..self.last + self.body];
+        self.build(body, f, pic).ok_or(Bad::Undefined(self.at))
+    }
+
+    fn build(&self, body: &[u8], f: &mut Frame, pic: &dyn Fn(u32) -> Option<Pic>) -> Option<()> {
+        let mut r = Reader::new(body);
+        f.clear();
+        let flags = r.u8()?;
+        f.set_floor_picture(flags & 1 != 0);
+        f.set_floor(if flags & 2 != 0 {
+            Some((rect(&mut r)?, r.u32()?, r.u32()?))
+        } else {
+            None
+        });
+        f.set_streak_look(Streaks::of(flags & 4 != 0));
+        let nd = r.var()?;
+        let mut dirty = Vec::new();
+        for _ in 0..nd {
+            dirty.push(rect(&mut r)?);
+        }
+        let n = r.var()?;
+        for _ in 0..n {
+            let c = match r.u8()? {
+                op::FILL => Cmd::Fill {
+                    r: rect(&mut r)?,
+                    color: r.u32()?,
+                },
+                op::HGRADIENT => Cmd::HGradient {
+                    r: rect(&mut r)?,
+                    left: r.u32()?,
+                    right: r.u32()?,
+                },
+                op::TINT => Cmd::Tint {
+                    r: rect(&mut r)?,
+                    color: r.u32()?,
+                },
+                op::OUTLINE => Cmd::Outline {
+                    r: rect(&mut r)?,
+                    color: r.u32()?,
+                },
+                op::IMAGE => Cmd::Image {
+                    x: r.var16()?,
+                    y: r.var16()?,
+                    img: self.images.get(r.var()? as usize).copied().flatten()?,
+                },
+                op::PIC => Cmd::Pic {
+                    x: r.var16()?,
+                    y: i16::try_from(r.svar()?).ok()?,
+                    pic: pic(r.u32()?)?,
+                },
+                op::COVER => Cmd::Cover {
+                    x: r.var16()?,
+                    y: i16::try_from(r.svar()?).ok()?,
+                    pic: pic(r.u32()?)?,
+                    color: r.u32()?,
+                },
+                op::PIC16 => Cmd::Pic16 {
+                    x: r.var16()?,
+                    y: i16::try_from(r.svar()?).ok()?,
+                    pic: pic(r.u32()?)?,
+                },
+                op::LAYERS => Cmd::Layers {
+                    op: match r.u8()? {
+                        0 => LayerOp::Capture {
+                            part: r.u8()?,
+                            of: r.u8()?,
+                        },
+                        1 => LayerOp::Show {
+                            card: rect(&mut r)?,
+                            from: rect(&mut r)?,
+                            arriving_in_card: r.u8()? != 0,
+                            band: r.u8()?,
+                        },
+                        2 => LayerOp::Land,
+                        3 => LayerOp::Depth {
+                            p: r.u8()?,
+                            back: r.u8()? != 0,
+                        },
+                        _ => return None,
+                    },
+                },
+                op::TEXT => {
+                    let (x, baseline) = (r.var16()?, r.var16()?);
+                    let font = self.fonts.get(r.var()? as usize).copied().flatten()?;
+                    let color = r.u32()?;
+                    let len = r.var()? as usize;
+                    f.text(x, baseline, font, color, r.bytes(len)?);
+                    continue;
+                }
+                op::CLIP => Cmd::Clip { r: rect(&mut r)? },
+                op::MOVING => Cmd::Moving {
+                    r: rect(&mut r)?,
+                    offset: r.svar()?,
+                },
+                op::PANEL => Cmd::Panel {
+                    r: rect(&mut r)?,
+                    art: self.arts.get(r.var()? as usize).copied().flatten()?,
+                    cut: r.var16()?,
+                },
+                _ => return None,
+            };
+            f.push(c);
+        }
+        for d in dirty {
+            f.damage(d);
+        }
+        Some(())
+    }
+}
+
+/// What is left of the record `r` reads.
+fn p_len(r: &Reader<'_>) -> usize {
+    r.left()
+}
+
+fn rect(r: &mut Reader<'_>) -> Option<Rect> {
+    Some(Rect::new(r.var16()?, r.var16()?, r.var16()?, r.var16()?))
+}
+
+fn image(r: &mut Reader<'_>) -> Option<&'static Image> {
+    let (w, h) = (r.var16()?, r.var16()?);
+    let n = r.var()? as usize;
+    let mut px = Vec::with_capacity(n.min(1 << 20));
+    for _ in 0..n {
+        px.push(r.u32()?);
+    }
+    Some(Box::leak(Box::new(Image {
+        w,
+        h,
+        px: Box::leak(px.into_boxed_slice()),
+    })))
+}

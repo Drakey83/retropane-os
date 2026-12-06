@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 rp-app = { path = "../apps/api" }
+rp-capture = { path = "../services/capture", features = ["alloc"] }
+rp-legacysync = { path = "../pc/legacysync" }
 rp-app-calendar = { path = "../apps/calendar" }
 rp-app-contacts = { path = "../apps/contacts" }
 rp-app-tasks = { path = "../apps/tasks" }

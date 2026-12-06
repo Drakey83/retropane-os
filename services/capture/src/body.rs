@@ -1,0 +1,221 @@
+//! A frame's draw list as bytes (a [`tag::FRAME`](crate::tag::FRAME)'s
+//! body before it is squeezed), and the definitions of what it names.
+//!
+//! The body: a flags byte (bit 0 the floor is the backdrop picture, bit 1
+//! a floor follows, bit 2 the light look's streaks), the floor (a
+//! rectangle, two colours), the dirty rectangles (a count, each four
+//! varints), the commands (a count, each a [`op`] byte and its fields).
+//! Fonts, images and arts are named by the ids their definitions gave
+//! them; pictures by their handle's key.
+
+use rp_draw::{Cmd, Font, Frame, Image, LayerOp, PanelArt, Rect, frost::Streaks};
+
+use crate::Ids;
+use crate::wire::Out;
+
+/// The screen recorded.
+pub const W: u16 = 480;
+/// See [`W`].
+pub const H: u16 = 640;
+
+/// The commands' op bytes, one a [`Cmd`] kind of the same name.
+#[allow(missing_docs)]
+pub mod op {
+    pub const FILL: u8 = 0;
+    pub const HGRADIENT: u8 = 1;
+    pub const TINT: u8 = 2;
+    pub const OUTLINE: u8 = 3;
+    pub const IMAGE: u8 = 4;
+    pub const PIC: u8 = 5;
+    pub const COVER: u8 = 6;
+    pub const PIC16: u8 = 7;
+    pub const LAYERS: u8 = 8;
+    pub const TEXT: u8 = 9;
+    pub const CLIP: u8 = 10;
+    pub const MOVING: u8 = 11;
+    pub const PANEL: u8 = 12;
+}
+
+/// [`LayerOp`]s' bytes.
+mod layer {
+    pub const CAPTURE: u8 = 0;
+    pub const SHOW: u8 = 1;
+    pub const LAND: u8 = 2;
+    pub const DEPTH: u8 = 3;
+}
+
+pub(crate) fn rect(o: &mut dyn Out, r: Rect) {
+    o.var(u32::from(r.x));
+    o.var(u32::from(r.y));
+    o.var(u32::from(r.w));
+    o.var(u32::from(r.h));
+}
+
+/// `f`'s body into `o`.
+pub fn put(f: &Frame, ids: &Ids<'_>, o: &mut dyn Out) {
+    let floor = f.floor();
+    o.u8(u8::from(f.floor_picture())
+        | u8::from(floor.is_some()) << 1
+        | u8::from(f.streak_look() == Streaks::LIGHT) << 2);
+    if let Some((r, a, b)) = floor {
+        rect(o, r);
+        o.u32(a);
+        o.u32(b);
+    }
+    let d = f.dirty();
+    o.var(d.len() as u32);
+    for &r in d {
+        rect(o, r);
+    }
+    o.var(f.cmds().count() as u32);
+    for c in f.cmds() {
+        match *c {
+            Cmd::Fill { r, color } => {
+                o.u8(op::FILL);
+                rect(o, r);
+                o.u32(color);
+            }
+            Cmd::HGradient { r, left, right } => {
+                o.u8(op::HGRADIENT);
+                rect(o, r);
+                o.u32(left);
+                o.u32(right);
+            }
+            Cmd::Tint { r, color } => {
+                o.u8(op::TINT);
+                rect(o, r);
+                o.u32(color);
+            }
+            Cmd::Outline { r, color } => {
+                o.u8(op::OUTLINE);
+                rect(o, r);
+                o.u32(color);
+            }
+            Cmd::Image { x, y, img } => {
+                o.u8(op::IMAGE);
+                o.var(u32::from(x));
+                o.var(u32::from(y));
+                o.var(u32::from(ids.image(img)));
+            }
+            Cmd::Pic { x, y, pic } => {
+                o.u8(op::PIC);
+                o.var(u32::from(x));
+                o.svar(i32::from(y));
+                o.u32(pic.key());
+            }
+            Cmd::Cover { x, y, pic, color } => {
+                o.u8(op::COVER);
+                o.var(u32::from(x));
+                o.svar(i32::from(y));
+                o.u32(pic.key());
+                o.u32(color);
+            }
+            Cmd::Pic16 { x, y, pic } => {
+                o.u8(op::PIC16);
+                o.var(u32::from(x));
+                o.svar(i32::from(y));
+                o.u32(pic.key());
+            }
+            Cmd::Layers { op: l } => {
+                o.u8(op::LAYERS);
+                match l {
+                    LayerOp::Capture { part, of } => {
+                        o.u8(layer::CAPTURE);
+                        o.u8(part);
+                        o.u8(of);
+                    }
+                    LayerOp::Show {
+                        card,
+                        from,
+                        arriving_in_card,
+                        band,
+                    } => {
+                        o.u8(layer::SHOW);
+                        rect(o, card);
+                        rect(o, from);
+                        o.u8(u8::from(arriving_in_card));
+                        o.u8(band);
+                    }
+                    LayerOp::Land => o.u8(layer::LAND),
+                    LayerOp::Depth { p, back } => {
+                        o.u8(layer::DEPTH);
+                        o.u8(p);
+                        o.u8(u8::from(back));
+                    }
+                }
+            }
+            Cmd::Text {
+                x,
+                baseline,
+                font,
+                color,
+                text,
+            } => {
+                o.u8(op::TEXT);
+                o.var(u32::from(x));
+                o.var(u32::from(baseline));
+                o.var(u32::from(ids.font(font)));
+                o.u32(color);
+                let t = f.text_of(text);
+                o.var(t.len() as u32);
+                o.put(t);
+            }
+            Cmd::Clip { r } => {
+                o.u8(op::CLIP);
+                rect(o, r);
+            }
+            Cmd::Moving { r, offset } => {
+                o.u8(op::MOVING);
+                rect(o, r);
+                o.svar(offset);
+            }
+            Cmd::Panel { r, art, cut } => {
+                o.u8(op::PANEL);
+                rect(o, r);
+                o.var(u32::from(ids.art(art)));
+                o.var(u32::from(cut));
+            }
+        }
+    }
+}
+
+/// A font whole: its line, ascent, first character, then each glyph's
+/// box, advance and coverage.
+pub fn put_font(f: &Font, o: &mut dyn Out) {
+    o.u8(f.line);
+    o.u8(f.ascent);
+    o.u8(f.first);
+    o.var(f.glyphs.len() as u32);
+    for g in f.glyphs {
+        o.u8(g.w);
+        o.u8(g.h);
+        o.u8(g.left as u8);
+        o.u8(g.top as u8);
+        o.u8(g.advance);
+        o.var(g.cover.len() as u32);
+        o.put(g.cover);
+    }
+}
+
+/// An image whole: its size and pixels.
+pub fn put_image(i: &Image, o: &mut dyn Out) {
+    o.var(u32::from(i.w));
+    o.var(u32::from(i.h));
+    o.var(i.px.len() as u32);
+    for &p in i.px {
+        o.u32(p);
+    }
+}
+
+/// A panel's art whole, its corners by their image ids.
+pub fn put_art(a: &PanelArt, corners: &[u16; 4], o: &mut dyn Out) {
+    o.var(u32::from(a.radius));
+    for &c in a.rows.iter().chain(&a.top).chain(&a.bottom) {
+        o.u32(c);
+    }
+    o.u32(a.side);
+    for &c in corners {
+        o.var(u32::from(c));
+    }
+    o.u8(u8::from(a.frost));
+}

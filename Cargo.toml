@@ -93,6 +93,7 @@ members = [
     "ports/game-probe",
     "kernel/mode",
     "services/graphics",
+    "services/capture",
     "services/audio",
     "services/audio-s1",
     "services/audio-s2",

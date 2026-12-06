@@ -1,0 +1,18 @@
+[package]
+name = "rp-capture"
+description = "The screen recorder's recording (R554, docs/design/screen-capture.md): each frame's draw list kept as its difference from the last, pictures, fonts and panel art once, written on the X51v and replayed on the PC by LegacySync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The player (the PC's side): decoding into frames needs an allocator.
+alloc = []
+
+[dependencies]
+rp-draw = { path = "../../drivers/draw" }
