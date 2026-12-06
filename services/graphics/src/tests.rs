@@ -3369,6 +3369,7 @@ mod moving {
                 corner(true, true),
             ],
             frost: true,
+            xf: rp_draw::Xf::NONE,
         }))
     }
 
@@ -3520,6 +3521,7 @@ mod moving {
         let plain: &'static rp_draw::PanelArt =
             std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
                 frost: false,
+                xf: rp_draw::Xf::NONE,
                 ..*art
             }));
         let list = |over: &dyn Fn(&mut Frame, Rect)| {

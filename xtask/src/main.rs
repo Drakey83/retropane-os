@@ -1903,8 +1903,11 @@ fn build_runner_os(libs: &Path) -> Result<PathBuf> {
 /// `cargo xtask xash-os`: Half-Life under the OS (os-build.md O4c-6): the
 /// modules linked for Game Mode's pool against the runner's user build,
 /// and the runner packaged as the PE the shell starts.
-fn xash_os() -> Result<xash::Set> {
+pub(crate) fn xash_os() -> Result<xash::Set> {
     let root = workspace_root();
+    // What it is built from, read before the build (R545's class: os-build
+    // packs this runner only while it matches the checkout).
+    let inputs = osbuild::runner_inputs(&root)?;
     // The kit's engine build, the one played on the X51v.
     let mut set = xash::modules_as(
         &root,
@@ -1919,6 +1922,8 @@ fn xash_os() -> Result<xash::Set> {
     let dir = root.join("target").join("xash-modules-os");
     let path = dir.join(xash::OS_RUNNER_PE);
     std::fs::write(&path, &pe).map_err(|e| format!("{}: {e}", path.display()))?;
+    let stamp = dir.join(osbuild::RUNNER_STAMP);
+    std::fs::write(&stamp, &inputs).map_err(|e| format!("{}: {e}", stamp.display()))?;
     set.lines.push(format!(
         "{}: {} KiB, the runner as Game Mode's game",
         xash::OS_RUNNER_PE,

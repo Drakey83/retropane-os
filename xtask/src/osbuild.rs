@@ -130,6 +130,86 @@ fn tree(dir: &Path, under: &str, out: &mut Vec<(String, PathBuf)>) -> Result<(),
     Ok(())
 }
 
+/// Beside the runner's PE: what it was built from ([`runner_inputs`]).
+pub const RUNNER_STAMP: &str = "rp-runner.pe.inputs";
+
+/// What the Game Mode runner is built from, as one text (R545's class:
+/// kits os-0008 and os-0009 packed a runner built on 2026-12-04, before
+/// both fixes for the desktop shown before a game, because os-build packs
+/// whatever `xash-os` last made): each workspace crate the runner uses
+/// (cargo's own list, every target), `ports/` (the engine's sources and
+/// patches) and the build's recipe, by git's tree of each, and a hash of
+/// anything uncommitted in them.
+pub fn runner_inputs(root: &Path) -> Result<String, String> {
+    let run = |cmd: &str, args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new(cmd)
+            .args(args)
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "{cmd} {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let tree = run(
+        "cargo",
+        &[
+            "tree",
+            "-q",
+            "-p",
+            "rp-port-runner",
+            "--features",
+            "c,os",
+            "-e",
+            "normal",
+            "--prefix",
+            "none",
+            "--target",
+            "all",
+        ],
+    )?;
+    let mut paths: Vec<String> = tree
+        .lines()
+        .filter_map(|l| {
+            let p = l.rsplit_once('(')?.1.strip_suffix(')')?;
+            let rel = Path::new(p).strip_prefix(root).ok()?;
+            Some(rel.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    if paths.is_empty() {
+        return Err("cargo tree named none of the runner's crates".into());
+    }
+    paths.extend(
+        [
+            "ports",
+            "Cargo.lock",
+            "xtask/src/xash.rs",
+            "xtask/src/xashkit.rs",
+            "xtask/src/module.rs",
+        ]
+        .map(String::from),
+    );
+    paths.sort();
+    paths.dedup();
+    let mut key = String::new();
+    for p in &paths {
+        let id = run("git", &["rev-parse", &format!("HEAD:{p}")])?;
+        key.push_str(&format!("{p} {}\n", id.trim()));
+    }
+    let mut args = vec!["diff", "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let diff = run("git", &args)?;
+    let h = diff.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    key.push_str(&format!("uncommitted {h:016x}\n"));
+    Ok(key)
+}
+
 /// Builds the OS into [`dir`].
 pub fn build(root: &Path) -> Result<(), String> {
     crate::appskit::quiet_cross()?;
@@ -168,6 +248,21 @@ pub fn build(root: &Path) -> Result<(), String> {
         .join("target")
         .join(crate::xash::OS_MODULES)
         .join(crate::xash::OS_RUNNER_PE);
+    // A runner built from other code than this checkout's is made again
+    // with its modules first (R545's class: never a stale game in a kit).
+    if xash.join(crate::xashkit::FOLDER).is_dir() && pe.is_file() {
+        let stamp = pe.with_file_name(RUNNER_STAMP);
+        let now = runner_inputs(root)?;
+        if std::fs::read_to_string(&stamp).ok().as_deref() != Some(now.as_str()) {
+            eprintln!(
+                "    Half-Life's runner was built from other code than this checkout's: building it and its modules again (xash-os)"
+            );
+            crate::xash_os().map_err(|e| format!("xash-os: {e}"))?;
+            if std::fs::read_to_string(&stamp).ok().as_deref() != Some(now.as_str()) {
+                return Err("xash-os ran but the runner's inputs still differ".into());
+            }
+        }
+    }
     let mut hl = Vec::new();
     if xash.join(crate::xashkit::FOLDER).is_dir() && pe.is_file() {
         tree(&xash, "", &mut hl)?;
@@ -424,6 +519,29 @@ fn boot_files(kit: &Path, card: &Path, files: &[(&str, &str)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R545's class: the runner's fingerprint names its crates (cargo's
+    /// list), `ports/` and the recipe, and is the same read twice.
+    #[test]
+    fn the_runner_s_inputs_name_its_crates_and_are_stable() {
+        let root = crate::workspace_root();
+        let a = runner_inputs(&root).expect("cargo and git");
+        for p in [
+            "drivers/draw ",
+            "hal/x51v ",
+            "ports/runner ",
+            "ports ",
+            "xtask/src/xash.rs ",
+        ] {
+            assert!(a.lines().any(|l| l.starts_with(p)), "{p}: {a}");
+        }
+        assert!(
+            a.lines()
+                .last()
+                .is_some_and(|l| l.starts_with("uncommitted "))
+        );
+        assert_eq!(runner_inputs(&root).unwrap(), a);
+    }
 
     /// The owner's steps walk what the build holds: every page of the
     /// ring, every app of Start's, and the controls they name are the
