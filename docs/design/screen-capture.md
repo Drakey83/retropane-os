@@ -1,0 +1,108 @@
+# Screen capture: record what is drawn, not the pixels
+
+The owner, 2026-12-06: "would a lightweight modern screen capture app be
+possible built into this OS? I would want it to capture everything that
+happens on the screen as a video file and not hardly negatively impact
+performance ... try to find a modern clever way for it to work."
+
+Status: research and design only (reminder R554). Nothing built.
+
+## Why the usual way can't work here
+
+Every modern recorder is a pixel pipeline feeding a **hardware video
+encoder**: Android's MediaProjection hands a virtual display to MediaCodec,
+iOS's ReplayKit and Windows' Game Bar the same through their H.264/HEVC
+blocks. The X51v has no encoder: the 2700G's MVED1 only decodes
+(docs/hw/2700g.md). Measured on this device:
+
+| Path | Speed | One 480 x 640 RGB565 frame (600 KB) |
+|---|---|---|
+| CPU reads of 2700G memory | ~12 MB/s (docs/hw/2700g.md, rp-cs3bus) | ~50 ms |
+| SD card writes, single-block FIFO | ~1.7 MB/s (docs/hw/sd.md) | ~350 ms |
+| SD card reads by DMA | 8.2 MB/s | (for comparison) |
+
+Raw frames would reach about 3 fps and take the bus the GPU and the screen
+need. A software encoder (MJPEG, let alone H.264) on the PXA270 would take
+most of the CPU at 480 x 640. So **real-time pixel recording is wishful
+thinking on this hardware**; recording at the screen's full rate is not.
+
+## Ours: a draw recording, made into video on the PC (or later on the X51v)
+
+Everything RetroPane shows passes one point: the graphics service
+(`services/graphics`). Apps and the shell hand it small command lists
+(`rp_draw::Frame`, at most 256 commands and 1 KB of text, ~6 KB at its
+fullest), the carousel hands it 3D scene jobs, and it moves the display's
+planes. The same lists already render on the PC, bit-checked against the
+X51v (the emulator checks and `ui-preview` draw through `rp_mbx_render`'s
+model). So the recorder keeps **what was asked to be drawn**, not what
+was drawn:
+
+1. **On the X51v (the cheap part).** At the graphics service's door, each
+   frame's command list, the 3D jobs, the planes' moves and a time stamp
+   go into a RAM ring, each list stored as its difference from the last
+   (most frames repeat most commands), then compressed. A picture is
+   recorded once, by content hash, or by file name when it came from the
+   card (icons, wallpapers). Audio as the mixer's events (which sound,
+   when, how loud), not samples. The ring goes to the card in 32 KB
+   writes when the loop is idle. Estimate before any measurement: ~1 KB a
+   changed frame after the difference, tens of KB/s at 30-60 fps, a few %
+   of the card's bandwidth and under ~1-3% of the CPU (the card's writes
+   are the CPU's own until SD DMA writes land; then ~0). A screen that
+   doesn't change records nothing.
+2. **On the PC: `cargo xtask capture <file>`.** The recording replays
+   through the same renderers at its time stamps, frame for frame, into
+   an MP4 (H.264 or AV1 by ffmpeg) at the panel's exact pixels: lossless
+   to the eye, 60 fps, no encoder artifacts a device encoder would add.
+   Upscaled cleanly for sharing.
+3. **Later, on the X51v itself.** While charging or overnight, the same
+   replay renders off-screen on the 2700G and is encoded slowly into a
+   Motion-JPEG `.avi` that plays on the device and on any PC: the cost
+   moved to a time it costs nothing.
+
+**Why it wins:** the recording costs bytes per frame instead of 600 KB,
+so it runs at the screen's full rate with almost no load, and the video
+it becomes is better than a phone's real-time encode. Others who capture
+this way: Skia's `.skp` picture recordings (Chrome, Android), browser
+session replay (rrweb records page changes, not pixels), apitrace and
+RenderDoc (graphics calls), and games' replay files (Doom's `.lmp`,
+Quake's `.dem`).
+
+## Games
+
+A port drawing 3D every frame sends far more to its driver than the
+shell does, and texture uploads besides: recording its command stream
+would be megabytes a second. Two better ways, both to measure:
+
+- **The engine's own demo.** GoldSrc records `.dem` files (`record`,
+  `playdemo`), the game state a frame, a few KB/s. Xash3D is likely to
+  keep it (to check). Rendered on the PC by the same engine at the
+  device's settings: the same play, not pixel-identical to the 2700G's
+  look.
+- **Pixel-identical:** the same demo replayed on the X51v image in the
+  emulator, rendered offline frame by frame (slow, exact).
+
+## The fallback
+
+Anything that draws outside the service (a future Windows CE program
+through a compatibility layer, a playing video): only the rectangles that
+changed, read back by DMA at a low, capped rate and compressed, said so
+in the file. Never the default.
+
+## What it builds on
+
+- The input trail (`shell/today/src/trail.rs`) and `cargo xtask
+  emu-today-watch`, which already replays a device run's taps on the image
+  in the emulator and saves the screen every second: the input-only form
+  of this idea, and its first test bed.
+- `rp_mbx_render`'s model and the 3D core's, the renderers the replay
+  needs, already held to the device by the emulator checks.
+
+## Open
+
+- How recording is started and stopped and how it shows while running
+  (a red dot in the bar? from the Start menu? from Settings?): a look
+  question for the owner, mock-ups first, both looks, D-pad and stylus.
+- Privacy: a recording holds everything typed or shown; it is kept on the
+  card only, named as such, never sent anywhere without the owner.
+- Measure first (rule 0): the bytes a frame and the CPU cost on a real
+  session, the replay identical to the device's screendumps.
