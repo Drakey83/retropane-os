@@ -42,6 +42,9 @@ pub struct WeatherNow {
     pub low: i16,
     /// The weather's picture at the hero's size, if the store holds one.
     pub icon: Option<Pic>,
+    /// The same picture at Hourly's size (160 px wide), for the large
+    /// widget (R544, the owner's run os-0008: the sky icon "too small").
+    pub big: Option<Pic>,
     /// Whether any forecast is in yet (none: the widget says so).
     pub known: bool,
 }
@@ -55,6 +58,7 @@ impl WeatherNow {
         high: 0,
         low: 0,
         icon: None,
+        big: None,
         known: false,
     };
 }

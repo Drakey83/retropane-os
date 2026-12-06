@@ -2061,8 +2061,8 @@ mod image {
         let b = s.encode();
         let _ = writeln!(
             RunLog,
-            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {}",
-            b[1], b[2], b[3], b[4], b[5], b[6], b[7]
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {}",
+            b[1], b[2], b[3], b[4], b[5], b[6], b[7], s.light_level
         );
     }
 
@@ -2743,6 +2743,9 @@ mod image {
         let mut d = Display::new(regs);
         let _ = d.adopt(MBX_VRAM_SIZE as usize);
         let before = Snapshot::take(d.regs());
+        // The backlight (R235, R542): its found light is 100% of the light
+        // look's level; a channel never lit (the emulator) is left alone.
+        let mut pwm0 = rt::take_pwm0();
         // R105: the state the picture is shown through, for the owner's
         // look check against the decided one (display-calibration.md,
         // 2026-10-22: the S-curve 1.75, saturation 1.2x): the build's
@@ -2756,7 +2759,9 @@ mod image {
             for (k, g) in gam.iter_mut().enumerate() {
                 *g = r.read32(reg::GFXGAM0 + 4 * k);
             }
-            let pwm = rt::take_pwm0().map(|mut p| (p.read32(0), p.read32(4), p.read32(8)));
+            let pwm = pwm0
+                .as_mut()
+                .map(|p| (p.read32(0), p.read32(4), p.read32(8)));
             let _ = writeln!(
                 RunLog,
                 "look: {} (curve 1.75, saturation {}/{}); GSCTRL {gsctrl:08X}, gamma table {}; GFXGAM {}; backlight PWM0 (CR, DCR, PCR) {pwm:X?}",
@@ -3467,6 +3472,20 @@ mod image {
         // and a look change asked no page to be rebuilt ahead).
         let mut page_light: [Option<bool>; 3] = [None; 3];
         let mut last_light = shell.light();
+        // The light look's level (R235, R542; the owner, run os-0008: "light
+        // mode is back to basically being unusable again"). Iterate, don't
+        // imitate (rule 0): Windows Mobile has one brightness for every
+        // screen; iOS's Reduce White Point and Android's Extra Dim scale
+        // the picture through the display's gamma table, which on this
+        // 6-bit panel would merge neighbouring levels of every gradient.
+        // Ours dims the backlight itself while the light look is up: the
+        // same picture, every level kept, less power, at once with the
+        // look; the dark look keeps the light the user set.
+        let mut backlight = pwm0.map(rp_drv_pxa_pwm::Backlight::new).and_then(|mut b| {
+            let (on, _) = b.duty();
+            (on > 0).then_some((b, on))
+        });
+        let mut backlight_on = 0u32;
         // The look of the last frame drawn (R442 L4's fade starts at the
         // first frame of a new look); none before the first frame, which
         // never fades (the screen held something else before it: the
@@ -4379,7 +4398,6 @@ mod image {
                         .filter(|&(s, _)| s == stem)
                         .map(|(_, n)| n)
                         .or_else(|| {
-                            file_of = None;
                             let r = card
                                 .as_mut()
                                 .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
@@ -4450,7 +4468,8 @@ mod image {
                         | Change::BackdropStyle(_)
                         | Change::BackdropPerApp(_)
                         | Change::BackdropColor(_)
-                        | Change::BackdropContrast(_) => {}
+                        | Change::BackdropContrast(_)
+                        | Change::LightLevel(_) => {}
                     }
                     sys.save = true;
                     log_system("changed", &shell.system());
@@ -4606,6 +4625,8 @@ mod image {
                             }
                             // Whatever was pressed meanwhile was the game's.
                             let _ = pen_irq.take();
+                            // The light look's backlight written again.
+                            backlight_on = 0;
                             // The 2700G back: the last screen shown at once,
                             // the display's registers put back, every copy
                             // in its memory made again when next needed.
@@ -5167,7 +5188,6 @@ mod image {
                         .filter(|&(s, _)| s == stem)
                         .map(|(_, n)| n)
                         .or_else(|| {
-                            file_of = None;
                             let r = card
                                 .as_mut()
                                 .and_then(|(c, start)| read_pack(c, *start, stem, prog_file));
@@ -5855,6 +5875,23 @@ mod image {
             // ahead, while still, as for any change of their draw lists (run
             // r184s3c: none was asked, and the light page showed after the
             // switch to dark).
+            if let Some((b, found)) = backlight.as_mut() {
+                let level = if shell.light() {
+                    u32::from(shell.system().light_level)
+                } else {
+                    100
+                };
+                let want = (*found * level / 100).max(1);
+                if want != backlight_on {
+                    b.set_on(want);
+                    backlight_on = want;
+                    let _ = writeln!(
+                        RunLog,
+                        "look: the backlight {want} of {found} counts on (the {} look, level {level}%)",
+                        if shell.light() { "light" } else { "dark" }
+                    );
+                }
+            }
             if shell.light() != last_light {
                 last_light = shell.light();
                 pages_check = true;

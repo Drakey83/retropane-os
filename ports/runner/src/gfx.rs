@@ -2525,6 +2525,14 @@ impl Chip {
 
     /// The counts as one line every five seconds, then counted again.
     fn report(&mut self) {
+        if self.frame == 1 {
+            // R545: the game's first frame drawn into the screen, beside
+            // the time the game took it ("the game takes the screen").
+            (self.log)(format_args!(
+                "rp-gfx: R545: the game's first frame done at {} ms",
+                rt::ticks() / 3250
+            ));
+        }
         if us_since(self.since) < self.report_us {
             return;
         }
@@ -3636,20 +3644,29 @@ impl Screen for Chip {
         // 2026-12-05: "it goes back to the desktop for a second": 0x0 still
         // held the shell's last screen, shown until the game's first frame).
         let screen = H as usize * STRIDE;
+        // R545 (run os-0008, "still going back to the desktop between the
+        // loader and launching the game"): what was on the screen when the
+        // game took it, in the log, so the next run names the cause.
+        (self.log)(format_args!(
+            "rp-gfx: R545: the game takes the screen at {} ms: the plane at 0x{offset:x}, GSCADR 0x{:x}, VSCADR 0x{:x}",
+            rt::ticks() / 3250,
+            regs.read32(rp_drv_mbx_display::reg::GSCADR),
+            regs.read32(rp_drv_mbx_display::layers::reg::VSCADR)
+        ));
         if offset != 0 && offset + screen <= vram.len() {
             vram.copy_within(offset..offset + screen, 0);
         }
-        let moved = (offset != 0).then(|| {
-            let at = |o: usize| Plane {
-                format: PlaneFormat::Rgb565,
-                width: W as u16,
-                height: H as u16,
-                offset: o,
-                stride: STRIDE,
-            };
-            graphics_set(regs, &at(0), Layer::SOLO, false);
-            at(offset)
-        });
+        let at = |o: usize| Plane {
+            format: PlaneFormat::Rgb565,
+            width: W as u16,
+            height: H as u16,
+            offset: o,
+            stride: STRIDE,
+        };
+        // The panel's plane at 0, alone, whether it moved or not (a plane
+        // already at 0 kept any layer the shell left over it).
+        graphics_set(regs, &at(0), Layer::SOLO, false);
+        let moved = (offset != 0).then(|| at(offset));
         // R340: the bus time-out on before anything else (a wedged chip
         // then ends its cycle instead of holding the device).
         let syscfg0 = regs.read32(SYSCFG);

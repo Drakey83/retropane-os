@@ -132,6 +132,13 @@ impl<B: RegisterBus> Backlight<B> {
         self.bus.write32(reg::DCR, v);
     }
 
+    /// Sets `on` counts of the cycle on at once (a share of a found duty:
+    /// light scales linearly with it).
+    pub fn set_on(&mut self, on: u32) {
+        let counts = self.counts();
+        self.set_duty(on, counts);
+    }
+
     /// Sets `level` percent at once.
     pub fn set(&mut self, level: u32) {
         let counts = self.counts();

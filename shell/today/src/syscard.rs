@@ -26,7 +26,10 @@ const MAGIC: &[u8; 4] = b"RPSY";
 /// Where the apps' background is kept in a sector (eight bytes, past the
 /// desktop's 18 + [`KEEP`]).
 const BACKDROP: usize = SECTOR - 12;
-const _: () = assert!(18 + KEEP <= BACKDROP);
+/// Where the light look's level is kept (four bytes, R235: a record from
+/// before it has zeros there, so 100 stands).
+const LEVEL: usize = BACKDROP - 4;
+const _: () = assert!(18 + KEEP <= LEVEL);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +77,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     // The apps' background, in the sector's last bytes before its check
     // (a record from before the setting has zeros there: the default).
     b[BACKDROP..SECTOR - 4].copy_from_slice(&s.backdrop.encode());
+    b[LEVEL..BACKDROP].copy_from_slice(&rp_app::system::light_level_record(s.light_level));
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -81,7 +85,7 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
 
 /// A sector's sequence number, record and desktop bytes, if it is whole.
 #[optimize(size)]
-fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk, AppBackground)> {
+fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk, (AppBackground, u8))> {
     let crc = u32::from_le_bytes(b[SECTOR - 4..].try_into().ok()?);
     if &b[..4] != MAGIC || rp_pim::store::crc32(&b[..SECTOR - 4]) != crc {
         return None;
@@ -94,7 +98,10 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<(u32, &[u8], Desk, AppBackground)> {
         u32::from_le_bytes(b[4..8].try_into().ok()?),
         &b[8..16],
         desk,
-        AppBackground::decode(&b[BACKDROP..SECTOR - 4]).unwrap_or(AppBackground::DEFAULT),
+        (
+            AppBackground::decode(&b[BACKDROP..SECTOR - 4]).unwrap_or(AppBackground::DEFAULT),
+            rp_app::system::light_level_of(&b[LEVEL..BACKDROP]).unwrap_or(100),
+        ),
     ))
 }
 
@@ -134,8 +141,12 @@ pub fn open<D: BlockDevice>(
         if card.read_blocks(lba + u32::from(k), &mut b).is_err() {
             continue;
         }
-        if let Some((seq, rec, desk, backdrop)) = read_sector(&b)
-            && let Some(s) = System::decode(rec, wallpapers).map(|s| System { backdrop, ..s })
+        if let Some((seq, rec, desk, (backdrop, light_level))) = read_sector(&b)
+            && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
+                backdrop,
+                light_level,
+                ..s
+            })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
         {
             best = Some((seq, k, s, desk));
@@ -233,6 +244,8 @@ mod tests {
         };
         for n in 0..5u8 {
             s.wallpaper = Wallpaper::Pack(n);
+            // The light look's level kept beside them (R235).
+            s.light_level = 100 - 10 * n;
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;

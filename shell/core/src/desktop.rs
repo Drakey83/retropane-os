@@ -181,6 +181,7 @@ impl Shell {
             high: rg.degrees(d.high) as i16,
             low: rg.degrees(d.low) as i16,
             icon: self.icons.card[usize::from(icon.id() - 1)],
+            big: self.icons.mid[usize::from(icon.id() - 1)],
             known: true,
         }
     }

@@ -32,7 +32,8 @@ use rp_app::aurora::{self, Style};
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{
-    AppBackground, Change, Color, Desktop, Motion, Name, Place, SWATCHES, System, Wallpaper,
+    AppBackground, Change, Color, Desktop, LIGHT_LEVEL_MIN, Motion, Name, Place, SWATCHES, System,
+    Wallpaper,
 };
 use rp_app::{
     Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
@@ -215,6 +216,8 @@ pub enum Hit {
     Hue,
     /// The App background's contrast slider.
     Contrast,
+    /// The light look's level slider (Themes & desktop).
+    LightLevel,
 }
 
 /// The style tiles' size, and the room between them.
@@ -287,6 +290,8 @@ pub struct Settings {
     hue_sliding: bool,
     /// The contrast slider under the pen.
     contrast_sliding: bool,
+    /// The light level's slider under the pen.
+    level_sliding: bool,
     /// The scratch a tile's planes are unpacked into.
     thumb_buf: [u8; THUMB_BYTES],
 }
@@ -330,6 +335,7 @@ macro_rules! settings_start {
             styles_wait: false,
             hue_sliding: false,
             contrast_sliding: false,
+            level_sliding: false,
             thumb_buf: @each 0,
         })
     };
@@ -412,6 +418,7 @@ impl Settings {
         }
         self.hue_sliding = false;
         self.contrast_sliding = false;
+        self.level_sliding = false;
         self.page = p;
         self.list = List::new();
         self.view = if p == Page::Home {
@@ -690,6 +697,32 @@ impl Settings {
                 Motion::None => b"NONE: EVERYTHING APPEARS AT ONCE",
             };
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
+        }
+        y += 30;
+        // The light look's level (R235, R542): how bright it shines, the
+        // backlight dimmed only while it is up.
+        if let Ok(sy) = u16::try_from(y) {
+            kit::section(f, cx, sy, b"LIGHT LOOK", DIM);
+        }
+        y += 24;
+        let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
+        if let Some(r) = at(g, y, view) {
+            let card = kit::group(f, cx, r.x, r.y, r.w, 1, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Light level");
+            slider(f, cx, slider_track(r0), self.sys.light_level);
+        }
+        self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        y += i32::from(g.h) + 10;
+        if let Ok(sy) = u16::try_from(y) {
+            kit::text(
+                f,
+                MARGIN + 4,
+                sy,
+                cx.fonts.label,
+                DIM,
+                b"DIMS THE SCREEN'S LIGHT IN THE LIGHT LOOK ONLY",
+            );
         }
         y += 24;
         f.push(Cmd::Clip { r: outer });
@@ -1146,6 +1179,22 @@ impl Settings {
         Reply::Redraw
     }
 
+    /// The light level under the pen at `x`, asked for (to the nearest
+    /// tenth, as the D-pad steps it; never under [`LIGHT_LEVEL_MIN`]).
+    fn level_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::LightLevel) else {
+            return Reply::Nothing;
+        };
+        let t = slider_track(r);
+        let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
+        let v = (((v + 5) / 10 * 10) as u8).max(LIGHT_LEVEL_MIN);
+        if v == self.sys.light_level {
+            return Reply::Nothing;
+        }
+        self.queue(Change::LightLevel(v));
+        Reply::Redraw
+    }
+
     /// Leaving App background without Done: what it opened with, back.
     fn cancel_backdrop(&mut self) {
         let (now, was) = (self.sys.backdrop, self.was_backdrop);
@@ -1247,7 +1296,7 @@ impl Settings {
                 }
                 Reply::Redraw
             }
-            Hit::Glass | Hit::Hue | Hit::Contrast => Reply::Nothing,
+            Hit::Glass | Hit::Hue | Hit::Contrast | Hit::LightLevel => Reply::Nothing,
             Hit::Dim => {
                 self.draft_dim = !self.draft_dim;
                 self.queue(Change::DimAtNight(self.draft_dim));
@@ -1436,6 +1485,18 @@ impl Settings {
             }
             Key::Left | Key::Right
                 if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::LightLevel) =>
+            {
+                let step: i16 = if k == Key::Left { -10 } else { 10 };
+                let v = (i16::from(self.sys.light_level) + step)
+                    .clamp(i16::from(LIGHT_LEVEL_MIN), 100) as u8;
+                if v != self.sys.light_level {
+                    self.queue(Change::LightLevel(v));
+                }
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
                     && self.focus.rect() == self.nav.find(Hit::Contrast) =>
             {
                 let step: i16 = if k == Key::Left { -10 } else { 10 };
@@ -1526,6 +1587,19 @@ impl Settings {
             Event::PenUp { x, .. } if self.sliding => {
                 self.sliding = false;
                 return self.slide_to(x);
+            }
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::LightLevel)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.level_sliding = true;
+                self.focus.clear();
+                return self.level_to(x);
+            }
+            Event::PenMove { x, .. } if self.level_sliding => return self.level_to(x),
+            Event::PenUp { x, .. } if self.level_sliding => {
+                self.level_sliding = false;
+                return self.level_to(x);
             }
             Event::PenDown { x, y }
                 if self.hits.at(x, y) == Some(Hit::Contrast)

@@ -710,6 +710,7 @@ fn the_home_and_start_fit_one_frame_with_room_for_the_keyboard() {
         high: 75,
         low: 52,
         icon: None,
+        big: None,
         known: true,
     };
     d.weather(&w);

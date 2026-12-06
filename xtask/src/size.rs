@@ -822,8 +822,13 @@ pub const BUDGETS: &[Budget] = &[
         // after a game and at a look switch (R504, `facecard`), the card's
         // answers kept in RAM (R541, `askcache`), a program's file read
         // only when the buffer holds another, and a panel cut by the
-        // screen's top drawn (R540); 1,274,256 B measured.
-        max_load: 1245 * 1024,
+        // screen's top drawn (R540); 1,274,256 B measured. 1247 KiB the
+        // same day (Claude's call, the owner's delegation 2026-11-30): the
+        // light look's level (R235, R542: the backlight dimmed while the
+        // light look is up, the backlight driver in the image) and its
+        // record beside the settings; 1,275,692 B measured before two dead
+        // stores were taken out.
+        max_load: 1247 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

@@ -62,6 +62,8 @@ rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-cf = { path = "../../drivers/cf" }
 rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-pxa-i2s = { path = "../../drivers/pxa-i2s" }
+# The backlight: the light look's level (R235, R542).
+rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
 rp-audio = { path = "../../services/audio" }
 rp-audio-x51v = { path = "../../services/audio-x51v" }
 

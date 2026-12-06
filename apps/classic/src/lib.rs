@@ -868,8 +868,25 @@ impl Classic {
                 if let Some(ty) = at(148) {
                     kit::text(f, r.x + 18, ty, cx.fonts.ui, DIM, &hl[..n]);
                 }
-                if let Some(ty) = at(26) {
-                    draw_pic(f, WX_SIDE, r.right() - 92, ty);
+                // The sky's picture at Hourly's 160 px in the top right,
+                // over the rows above the five days (R544: the 66 px one
+                // was "too small"); the 66 px one until it is decoded.
+                match w.big {
+                    Some(p) if p.w <= 176 && p.h <= 150 => {
+                        let room = 150 - p.h;
+                        if let Ok(ty) = i16::try_from(y + i32::from(room / 2)) {
+                            f.push(Cmd::Pic {
+                                x: r.right() - 12 - p.w,
+                                y: ty,
+                                pic: p,
+                            });
+                        }
+                    }
+                    _ => {
+                        if let Some(ty) = at(26) {
+                            draw_pic(f, WX_SIDE, r.right() - 92, ty);
+                        }
+                    }
                 }
                 // The next five days, from the forecast the shell holds.
                 let step = (r.w - 24) / 5;

@@ -653,3 +653,46 @@ fn every_row_in_the_window_is_drawn_at_every_scroll() {
     }
     assert!(cut_seen, "a group was scrolled past the screen's top");
 }
+
+#[test]
+fn the_light_level_follows_the_d_pad_and_the_pen_and_never_goes_under_its_least() {
+    let mut s = app();
+    s.go(Page::Themes);
+    draw(&mut s);
+    let cx = ctx();
+    // The D-pad down to it (the page scrolls to show it), then ten a
+    // press, stopping at 100 and at the least.
+    for _ in 0..60 {
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::LightLevel) {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &cx);
+        draw(&mut s);
+    }
+    assert_eq!(
+        s.focus.rect(),
+        s.nav.find(Hit::LightLevel),
+        "reached by the D-pad"
+    );
+    assert_eq!(s.sys.light_level, 100);
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), []);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [Change::LightLevel(90)]);
+    let mut sys = s.sys;
+    sys.light_level = LIGHT_LEVEL_MIN;
+    s.system(&sys);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [], "not under the least");
+    // The pen: down at the track's start asks for the least, not 0; at
+    // its end, 100.
+    draw(&mut s);
+    let row = s.hits.find(Hit::LightLevel).expect("drawn");
+    let t = slider_track(row);
+    let y = row.y + row.h / 2;
+    s.event(Event::PenDown { x: t.x, y }, &cx);
+    assert_eq!(settle(&mut s), []);
+    s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
+    s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
+    assert_eq!(settle(&mut s), [Change::LightLevel(100)]);
+}

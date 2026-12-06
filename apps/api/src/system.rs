@@ -192,6 +192,31 @@ pub struct System {
     /// one), worked out by the shell whenever the wallpaper changes, never
     /// kept.
     pub wall_hue: u8,
+    /// How bright the light look shines, in percent of the screen's light
+    /// as the user left it ([`LIGHT_LEVEL_MIN`] to 100; R235, R542): the
+    /// backlight in the light look, the dark look's untouched.
+    pub light_level: u8,
+}
+
+/// The dimmest the light look's level goes (percent): below it black
+/// words lose their 7:1 against the glass on the X51v's panel.
+pub const LIGHT_LEVEL_MIN: u8 = 40;
+
+/// The light look's level as kept beside the settings (its own four
+/// bytes: a mark, the level, two spare); `None` for anything else (a
+/// record from before the setting: 100 stands).
+#[must_use]
+pub const fn light_level_record(level: u8) -> [u8; 4] {
+    [0xD1, level, 0, 0]
+}
+
+/// The level [`light_level_record`] kept, if whole and in range.
+#[must_use]
+pub fn light_level_of(b: &[u8]) -> Option<u8> {
+    match *b.get(..4)? {
+        [0xD1, l, 0, 0] if (LIGHT_LEVEL_MIN..=100).contains(&l) => Some(l),
+        _ => None,
+    }
 }
 
 /// No hue: a grey picture ([`leading_hue`]).
@@ -391,6 +416,7 @@ impl System {
         wallpapers: 0,
         backdrop: AppBackground::DEFAULT,
         wall_hue: NO_HUE,
+        light_level: 100,
     };
 
     /// The backdrop behind an app whose own color is `app`, in the `light`
@@ -430,6 +456,8 @@ impl System {
             Change::BackdropColor(v) => s.backdrop.color = v,
             Change::BackdropContrast(v) if v > 100 => return None,
             Change::BackdropContrast(v) => s.backdrop.contrast = v,
+            Change::LightLevel(v) if !(LIGHT_LEVEL_MIN <= v && v <= 100) => return None,
+            Change::LightLevel(v) => s.light_level = v,
         }
         Some(s)
     }
@@ -492,6 +520,7 @@ impl System {
             wallpapers,
             backdrop: AppBackground::DEFAULT,
             wall_hue: NO_HUE,
+            light_level: 100,
         })
     }
 }
@@ -528,11 +557,35 @@ pub enum Change {
     BackdropColor(Color),
     /// How far the apps' background's darks and lights stand apart, 0-100.
     BackdropContrast(u8),
+    /// How bright the light look shines, [`LIGHT_LEVEL_MIN`]-100 percent.
+    LightLevel(u8),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_light_level_is_checked_and_kept_in_its_own_record() {
+        let s = System::DEFAULT;
+        assert_eq!(s.light_level, 100);
+        assert_eq!(s.with(Change::LightLevel(LIGHT_LEVEL_MIN - 1)), None);
+        assert_eq!(s.with(Change::LightLevel(101)), None);
+        assert_eq!(
+            s.with(Change::LightLevel(LIGHT_LEVEL_MIN))
+                .map(|s| s.light_level),
+            Some(LIGHT_LEVEL_MIN)
+        );
+        for l in LIGHT_LEVEL_MIN..=100 {
+            assert_eq!(light_level_of(&light_level_record(l)), Some(l));
+        }
+        // A record from before the setting (zeros), damage, a short one.
+        assert_eq!(light_level_of(&[0; 4]), None);
+        assert_eq!(light_level_of(&[0xD1, 39, 0, 0]), None);
+        assert_eq!(light_level_of(&[0xD1, 101, 0, 0]), None);
+        assert_eq!(light_level_of(&[0xD1, 80, 1, 0]), None);
+        assert_eq!(light_level_of(&[0xD1, 80]), None);
+    }
 
     #[test]
     fn a_change_is_checked_before_it_is_taken() {
