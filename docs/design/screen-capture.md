@@ -136,11 +136,65 @@ compressed, said so in the file. Never the default.
 - `rp_mbx_render`'s model and the 3D core's, the renderers the replay
   needs, already held to the device by the emulator checks.
 
+## Controls: the workflow (the owner, 2026-12-06: "think of a workflow")
+
+**How others do it (surveyed first).** iOS: a key in Control Center, a
+3-2-1 count on it, the clock in the status bar turned into a red pill;
+a tap on the pill asks "Stop recording?"; saved to Photos with a banner.
+Android 11 and later: a Quick Settings tile opens a sheet (sound: none,
+media, mic or both; show touches), Start, a 3-2-1 count, then a red chip
+and a notification with Stop. Windows' Game Bar: Win+Alt+R, a small
+floating timer with a stop key, "Game clip recorded". macOS: Shift+Cmd+5's
+toolbar, a stop key in the menu bar. Windows Mobile 5 had none.
+
+**Why theirs count down.** A pixel recorder films whatever is on the
+screen, so the count gives a moment for Control Center or the sheet to
+close, and the first seconds of every video still show it closing and the
+red pill sitting in the corner. **Ours records the draw lists,** so the
+shade and the recorder's own marks are simply left out of the recording:
+
+1. **Start.** The shade (a tap on the status bar) holds one new key under
+   the look switch: RECORD SCREEN (`rec1-shade-record`). A tap starts it
+   and closes the shade; the video's first frame is the screen under the
+   shade. No count, no options sheet: the touches and the sound are
+   chosen when LegacySync makes the video (show the taps or not, the
+   sound or not, the size), since the recording keeps the input trail and
+   the mixer's events either way.
+2. **While it runs.** A red dot in the status bar, left of the battery:
+   with the time so far (A, `rec2a-bar-dot-time`) or alone (B,
+   `rec2b-bar-dot`): **the owner's pick.** Neither is in the video.
+3. **Stop.** A tap on the bar opens the shade with STOP RECORDING in the
+   key's place, the time and size so far beside it
+   (`rec3-shade-stop`). The recording ends at the frame before the shade
+   opened, so its end is clean too.
+4. **Saved.** The reminder banner's card (look A): SCREEN RECORDING
+   SAVED, its length and size, that LegacySync makes the video when
+   docked; DELETE and OK (`rec4-saved`). Nothing leaves the card without
+   the owner.
+5. **Docked.** LegacySync finds the recording, makes the MP4 in the
+   PC's Videos folder and says so.
+
+**D-pad and stylus (the HARD rule).** Every step works by both. The
+D-pad's way into the shade: the status bar becomes a focus stop after
+Start, Enter opens the shade (the shade has no D-pad way in today: a gap
+in R448 this fixes for the switch too). In the shade, Down from the switch
+reaches the key (drawn focused in `rec1`), Enter presses it. The banner's
+keys take Left/Right and Enter as the reminder banner's do. **No new
+button job:** the Record button stays Windows Mobile's voice recorder.
+
+**Why ours wins:** one tap to start and one to stop, as iOS, but no count
+to wait through and nothing of the recorder in the video; and the choices
+others ask before the start (sound, touches) are made afterward, when
+they can be seen, and changed again without recording again.
+
+Drawn with the shell's own code (`shell/core/src/recorder.rs`, the
+previews' `LOOK_REC*` options; nothing in a device image), both looks:
+`docs/design/mockups/recorder/` and its `recorder-sheet.jpg`.
+
 ## Open
 
-- How recording is started and stopped and how it shows while running
-  (a red dot in the bar? from the Start menu? from Settings?): a look
-  question for the owner, mock-ups first, both looks, D-pad and stylus.
+- The bar's mark: A (dot and time) or B (dot alone): the owner's pick
+  (R554).
 - Privacy: a recording holds everything typed or shown; it is kept on the
   card only, named as such, never sent anywhere without the owner.
 - Measure first (rule 0): the bytes a frame and the CPU cost on a real

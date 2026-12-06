@@ -39,6 +39,7 @@ mod orb_art;
 pub mod panel;
 mod panel_art;
 pub mod prog_map;
+mod recorder;
 pub mod shade;
 pub mod sky;
 pub mod station;
@@ -306,6 +307,15 @@ pub const LOOK_SHADE: u8 = 8;
 pub const LOOK_TIMES_PICKER: u8 = 16;
 /// Every option that puts Weather settings up with Auto lit.
 pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER;
+/// The screen recorder's controls for the owner's pick (R554, not built:
+/// `recorder.rs`): with [`LOOK_SHADE`], the shade's RECORD SCREEN key; with
+/// [`LOOK_REC_ON`] and the shade shut, the bar's mark as the dot alone (B).
+pub const LOOK_REC: u8 = 32;
+/// A recording running: the bar's dot and time (A), or with [`LOOK_SHADE`]
+/// the shade's STOP RECORDING.
+pub const LOOK_REC_ON: u8 = 64;
+/// The banner after a stop: saved, DELETE and OK.
+pub const LOOK_REC_SAVED: u8 = 128;
 
 /// The washed wallpaper's veil (C), drawn first, kept by the look.
 pub(crate) const WASH: Argb = 0x9CF4_F2F6;
@@ -5437,7 +5447,9 @@ impl Shell {
             color: DIM,
         });
         // Online through the dock: a ring with a dot (only when it is).
+        let mut lx = bx;
         if self.dock {
+            lx = bx - 26;
             let c = Rect::new(bx - 26, 11, 15, 15);
             f.push(Cmd::Outline { r: c, color: TEXT });
             f.push(Cmd::Fill {
@@ -5445,6 +5457,8 @@ impl Shell {
                 color: TEXT,
             });
         }
+        // A recording running (R554's previews only).
+        self.rec_bar(f, lx - 10);
 
         // On the planes too (R470): screen 0 draws the app's part inside
         // the window, Today kept round it.
@@ -5530,6 +5544,7 @@ impl Shell {
     fn overlays(&self, f: &mut Frame) {
         let ui = self.fonts.ui;
         self.banner_scene(f);
+        self.rec_banner(f);
         // The shade over the banner (R448).
         self.shade_scene(f);
         if self.menu_open {

@@ -152,7 +152,13 @@ impl Shell {
         }
         let (ui, label, big) = (self.fonts.ui, self.fonts.label, self.fonts.big);
         let light = self.light();
-        let s = SHEET;
+        // The screen recorder's row in the previews (R554, recorder.rs).
+        let rec = self.rec_shown();
+        let s = if rec {
+            Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + super::recorder::ROW_H)
+        } else {
+            SHEET
+        };
         // Solid under the glass (it reads over any screen), as the banner.
         f.push(Cmd::Fill {
             r: s,
@@ -195,8 +201,11 @@ impl Shell {
                 .push(at(dark_at).as_bytes())
         };
         f.text(s.x + 22, ROW_Y + 76, label, DIM, auto.as_bytes());
+        if rec {
+            self.rec_row(f);
+        }
         // The reminders waiting.
-        let y = s.y + 232;
+        let y = s.y + 232 + if rec { super::recorder::ROW_H } else { 0 };
         f.push(Cmd::Fill {
             r: Rect::new(s.x + 20, y, s.w - 40, 1),
             color: DIM,

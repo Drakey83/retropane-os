@@ -1043,6 +1043,33 @@ fn base_apps() -> Vec<Mock> {
             what: "Look sheet item 10, A (picked, built): the shade under the status bar, the look as a Light | Dark switch, Auto's next change under it, the reminders",
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE)),
         },
+        // The screen recorder's controls for the owner's pick (R554,
+        // docs/design/screen-capture.md "Controls"; shell/core/src/recorder.rs).
+        Mock {
+            name: "rec1-shade-record",
+            what: "Screen recorder 1: the shade with RECORD SCREEN under the switch, the D-pad's focus on it",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE | rp_shell::LOOK_REC)),
+        },
+        Mock {
+            name: "rec2a-bar-dot-time",
+            what: "Screen recorder 2, A: recording; the status bar's mark a red dot with the time so far",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_REC_ON)),
+        },
+        Mock {
+            name: "rec2b-bar-dot",
+            what: "Screen recorder 2, B: recording; the status bar's mark a red dot alone",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_REC_ON | rp_shell::LOOK_REC)),
+        },
+        Mock {
+            name: "rec3-shade-stop",
+            what: "Screen recorder 3: a tap on the bar while it records; the shade's key is STOP RECORDING with the time and size so far",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_SHADE | rp_shell::LOOK_REC_ON)),
+        },
+        Mock {
+            name: "rec4-saved",
+            what: "Screen recorder 4: the banner after a stop: saved, its length and size, DELETE and OK",
+            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_REC_SAVED)),
+        },
         // The next look sheet, item 11 (R447): changing Auto's set times.
         // (B, steps of 15 minutes, was not picked: its pictures stay in
         // docs/reports/look-sheet-2026-12-01.)
