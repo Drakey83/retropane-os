@@ -613,8 +613,9 @@ not from memory. Two things had been skipped; both are said first.
    motion-cost`, new; frames in `target/motion-cost-light`):
    `mockups/app-opening/depth-built-light.jpg`,
    `depth-close-built-light.jpg`, `calendar-unfold-built-light.jpg`.
-   Priced in the light look: within 0.4 ms of the dark look's on every
-   scene. **For his eye (a look, his to rule):** in the light look the
+   Priced in the light look: the worst frames of the seven scenes read
+   and Contacts' median are 0 to 0.6 ms under the dark look's (36.2 ms
+   against 36.8 at most). **For his eye (a look, his to rule):** in the light look the
    home screen still dims toward black as it sinks, so the opening's
    first frames show a dark surround on a light screen.
 2. **Design pages and ADRs never listed in "How deep each area was
