@@ -1052,13 +1052,8 @@ fn base_apps() -> Vec<Mock> {
         },
         Mock {
             name: "rec2a-bar-dot-time",
-            what: "Screen recorder 2, A: recording; the status bar's mark a red dot with the time so far",
+            what: "Screen recorder 2, A (the owner's pick, 2026-12-06): recording; the status bar's mark a red dot with the time so far",
             prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_REC_ON)),
-        },
-        Mock {
-            name: "rec2b-bar-dot",
-            what: "Screen recorder 2, B: recording; the status bar's mark a red dot alone",
-            prepare: Box::new(|s| s.preview_look(rp_shell::LOOK_REC_ON | rp_shell::LOOK_REC)),
         },
         Mock {
             name: "rec3-shade-stop",

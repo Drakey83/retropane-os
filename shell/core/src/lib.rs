@@ -308,10 +308,10 @@ pub const LOOK_TIMES_PICKER: u8 = 16;
 /// Every option that puts Weather settings up with Auto lit.
 pub(crate) const LOOK_TIMES_ANY: u8 = LOOK_TIMES_SHEET | LOOK_TIMES_PICKER;
 /// The screen recorder's controls for the owner's pick (R554, not built:
-/// `recorder.rs`): with [`LOOK_SHADE`], the shade's RECORD SCREEN key; with
-/// [`LOOK_REC_ON`] and the shade shut, the bar's mark as the dot alone (B).
+/// `recorder.rs`): with [`LOOK_SHADE`], the shade's RECORD SCREEN key.
 pub const LOOK_REC: u8 = 32;
-/// A recording running: the bar's dot and time (A), or with [`LOOK_SHADE`]
+/// A recording running: the bar's dot and time (A, the owner's pick
+/// 2026-12-06), or with [`LOOK_SHADE`]
 /// the shade's STOP RECORDING.
 pub const LOOK_REC_ON: u8 = 64;
 /// The banner after a stop: saved, DELETE and OK.

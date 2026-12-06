@@ -109,18 +109,13 @@ impl Shell {
     }
 
     /// The status bar's mark while it records, its right edge at `right`:
-    /// the dot and the time so far (A), or the dot alone (B, with
-    /// `LOOK_REC` beside `LOOK_REC_ON` and the shade shut). Returns its
-    /// left edge.
+    /// the dot and the time so far (A, the owner's pick 2026-12-06; B, the
+    /// dot alone, was not picked). Returns its left edge.
     pub(crate) fn rec_bar(&self, f: &mut Frame, right: u16) -> u16 {
         if !self.rec_on() || self.shade_open() {
             return right;
         }
         let ui = self.fonts.ui;
-        if self.look_options() & super::LOOK_REC != 0 {
-            dot(f, right - 8, 18, 6, RED);
-            return right - 16;
-        }
         let w = ui.width(ELAPSED);
         let pill = Rect::new(right - w - 30, 6, w + 30, 25);
         f.push(Cmd::Panel {

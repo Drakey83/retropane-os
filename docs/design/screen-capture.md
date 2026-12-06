@@ -161,8 +161,10 @@ shade and the recorder's own marks are simply left out of the recording:
    sound or not, the size), since the recording keeps the input trail and
    the mixer's events either way.
 2. **While it runs.** A red dot in the status bar, left of the battery:
-   with the time so far (A, `rec2a-bar-dot-time`) or alone (B,
-   `rec2b-bar-dot`): **the owner's pick.** Neither is in the video.
+   with the time so far (A, `rec2a-bar-dot-time`): **the owner's pick,
+   2026-12-06, "A: dot + time"** (B, the dot alone, `rec2b-bar-dot`, was
+   not picked; its pictures stay in `docs/design/mockups/recorder/`).
+   Not in the video.
 3. **Stop.** A tap on the bar opens the shade with STOP RECORDING in the
    key's place, the time and size so far beside it
    (`rec3-shade-stop`). The recording ends at the frame before the shade
@@ -193,8 +195,8 @@ previews' `LOOK_REC*` options; nothing in a device image), both looks:
 
 ## Open
 
-- The bar's mark: A (dot and time) or B (dot alone): the owner's pick
-  (R554).
+- Decided: the bar's mark is A, the dot and the time so far (the owner,
+  2026-12-06).
 - Privacy: a recording holds everything typed or shown; it is kept on the
   card only, named as such, never sent anywhere without the owner.
 - Measure first (rule 0): the bytes a frame and the CPU cost on a real
