@@ -4388,6 +4388,51 @@ fn touch_near(output: &str, x: u16, y: u16) -> bool {
     })
 }
 
+/// A FAT32 card image for rp-noise's checks holding `files` (paths inside
+/// folders allowed: rp-noise keeps everything in `rpnoise/`, the card
+/// being shared).
+fn noise_card(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+    let img = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: 64 * 1024,
+        sectors_per_cluster: 8,
+        files: &[],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    struct Mem(Vec<u8>);
+    impl rp_hal_api::BlockDevice for Mem {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
+            let o = lba as usize * 512;
+            let src = self
+                .0
+                .get(o..o + buf.len())
+                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
+            buf.copy_from_slice(src);
+            Ok(())
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
+            let o = lba as usize * 512;
+            let dst = self
+                .0
+                .get_mut(o..o + buf.len())
+                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
+            dst.copy_from_slice(buf);
+            Ok(())
+        }
+    }
+    let mut disk = Mem(img);
+    {
+        let mut vol = rp_fat::Volume::mount(&mut disk, rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("noise card: mount: {}", e.name()))?;
+        let mut scratch = vec![0u8; 64 * 1024];
+        for (name, data) in files {
+            vol.put(name, data, &mut scratch)
+                .map_err(|e| format!("noise card: {name}: {}", e.name()))?;
+        }
+    }
+    Ok(disk.0)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -5261,49 +5306,4 @@ mod tests",
         assert_eq!(to_wsl_path(Path::new(r"\\?\D:\r")), "/mnt/d/r");
         assert_eq!(to_wsl_path(Path::new("/already/unix")), "/already/unix");
     }
-}
-
-/// A FAT32 card image for rp-noise's checks holding `files` (paths inside
-/// folders allowed: rp-noise keeps everything in `rpnoise/`, the card
-/// being shared).
-fn noise_card(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
-    let img = rp_fat::format::build(&rp_fat::format::Image {
-        total_sectors: 64 * 1024,
-        sectors_per_cluster: 8,
-        files: &[],
-        blocked_clusters: &[],
-        ballast: 0,
-    });
-    struct Mem(Vec<u8>);
-    impl rp_hal_api::BlockDevice for Mem {
-        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), rp_hal_api::BlockError> {
-            let o = lba as usize * 512;
-            let src = self
-                .0
-                .get(o..o + buf.len())
-                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
-            buf.copy_from_slice(src);
-            Ok(())
-        }
-        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), rp_hal_api::BlockError> {
-            let o = lba as usize * 512;
-            let dst = self
-                .0
-                .get_mut(o..o + buf.len())
-                .ok_or(rp_hal_api::BlockError::OutOfRange)?;
-            dst.copy_from_slice(buf);
-            Ok(())
-        }
-    }
-    let mut disk = Mem(img);
-    {
-        let mut vol = rp_fat::Volume::mount(&mut disk, rp_fat::format::PARTITION_START)
-            .map_err(|e| format!("noise card: mount: {}", e.name()))?;
-        let mut scratch = vec![0u8; 64 * 1024];
-        for (name, data) in files {
-            vol.put(name, data, &mut scratch)
-                .map_err(|e| format!("noise card: {name}: {}", e.name()))?;
-        }
-    }
-    Ok(disk.0)
 }
