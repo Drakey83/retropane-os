@@ -2404,3 +2404,12 @@ fn a_repeats_delete_leaves_out_only_the_day_it_was_opened_on() {
         [19_725]
     );
 }
+
+#[test]
+fn opened_for_settings_it_starts_on_its_settings_page() {
+    // Settings' YOUR APPS (One Settings, R586): Calendar's own settings.
+    let mut c = Box::new(opened(19_723));
+    c.show_settings();
+    assert_eq!(c.view, View::Settings);
+    assert_eq!(c.softkeys(), ("Back", ""));
+}

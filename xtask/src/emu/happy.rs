@@ -19,7 +19,8 @@
 //! 1. Modern's home at rest; the six apps opened from Start one by one
 //!    (`program: <name> read in`), Home after each but Settings.
 //! 2. Settings' Wallpaper, the fourth tile, Done (`wallpaper:`).
-//! 3. Settings' Themes & desktop, Classic (`system: changed: desktop 1`,
+//! 3. Settings' home (one Settings, the owner's pick A 2026-12-07: the
+//!    heroes on it), Classic (`system: changed: desktop 1`,
 //!    `desktop: Classic loaded`).
 //! 4. Classic's Half-Life icon: Game Mode in and out (`game: Game Mode
 //!    out`), the desktop after it the desktop before it, pixel for pixel
@@ -29,7 +30,7 @@
 //!    can't finish Half-Life's 2700G frames, R490; 45 s in, past the
 //!    loader's 30 s run limit, then Power held 3 s), else the G7a probe
 //!    stands in, said so.
-//! 5. Classic's Settings icon, Themes & desktop, Modern (`system: changed:
+//! 5. Classic's Settings icon, its home's Modern hero (`system: changed:
 //!    desktop 0`), Home: Modern's home again.
 //!
 //! Settings' controls are tapped where its PC model (the same program,
@@ -552,7 +553,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         };
         let mut m = Model::new(sys);
         let walls = count(&seen.borrow(), "wallpaper: ");
-        hands.play(&mut qmp, &m.tap(Hit::Applet(1))?)?;
+        hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
         at_rest(&hands, "happy-wallpapers")?;
         hands.play(&mut qmp, &m.tap(Hit::Tile(TILE))?)?;
         hands.dump("happy-tile")?;
@@ -576,9 +577,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         // pack's picture takes ~0.2 s to put up; the stand-in took none,
         // and a tap before then landed on the Wallpaper page).
         at_rest(&hands, "happy-wallpaper-shown")?;
-        // 3. Classic, from Themes & desktop.
-        hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
-        at_rest(&hands, "happy-themes")?;
+        // 3. Classic, from Settings' home (Done left it there).
         hands.play(&mut qmp, &m.tap(Hit::Desktop(1))?)?;
         *seen.borrow_mut() = until(&hands, 60, "Classic", &|l| {
             l.contains("system: changed: desktop 1") && l.contains("desktop: Classic loaded")
@@ -635,7 +634,6 @@ pub fn happy(root: &Path) -> Result<(), String> {
         })?;
         sys.desktop = rp_app::system::Desktop::Classic;
         let mut m = Model::new(sys);
-        hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
         hands.play(&mut qmp, &m.tap(Hit::Desktop(0))?)?;
         *seen.borrow_mut() = until(&hands, 60, "Modern", &|l| {
             l.contains("system: changed: desktop 0")

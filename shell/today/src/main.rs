@@ -6620,6 +6620,10 @@ mod image {
                     sys.desk.n = n.min(rp_app::desktop::KEEP) as u16;
                     sys.save = true;
                 }
+                // The look set from the shade or Weather settings: kept
+                // with the system's settings (read after Weather settings'
+                // at start).
+                sys.save |= shell.system_owed();
                 if sys.save {
                     sys.save = false;
                     if let (Some(k), Some((c, _))) = (sys.kept.as_mut(), card.as_mut()) {

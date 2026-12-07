@@ -32,8 +32,8 @@ use rp_app::aurora::{self, Style};
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{
-    AppBackground, Change, Color, Desktop, LIGHT_LEVEL_MIN, Motion, Name, Place, SWATCHES, System,
-    Wallpaper,
+    AppBackground, Change, Color, Desktop, LIGHT_LEVEL_MIN, Light, Motion, Name, Place, SWATCHES,
+    System, Wallpaper,
 };
 use rp_app::{
     Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
@@ -43,10 +43,10 @@ use rp_app::{
 /// The pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
-    /// Every applet, grouped, with the find line.
+    /// Everything in one place (R586, the owner's pick A, 2026-12-07):
+    /// the find line, the desktop's heroes, the look and the glass live,
+    /// motion and the light look's level, then every applet, grouped.
     Home,
-    /// Themes & desktop (S0).
-    Themes,
     /// Wallpaper (board P).
     Wallpaper,
     /// The card's pictures, to make one the wallpaper.
@@ -56,90 +56,118 @@ pub enum Page {
 }
 
 /// One applet: its name, the line under it, its group, and its page if
-/// it is built.
+/// it is built (or, for an app's own settings, the place it opens).
 struct Applet {
     name: &'static [u8],
     note: &'static [u8],
     group: u8,
     page: Option<Page>,
+    opens: Option<Place>,
 }
 
-/// The groups' headings (Windows Mobile's tabs).
-const GROUPS: [&[u8]; 3] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS"];
+/// The groups' headings (Windows Mobile's tabs; YOUR APPS: every app's
+/// own settings, One Settings, the owner's pick A for R586).
+const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 12] = [
-    Applet {
-        name: b"Themes & desktop",
-        note: b"Modern or Classic, motion",
-        group: 0,
-        page: Some(Page::Themes),
-    },
+const APPLETS: [Applet; 14] = [
     Applet {
         name: b"Wallpaper",
-        note: b"Pictures, glass darkness",
+        note: b"Your picture under the glass",
         group: 0,
         page: Some(Page::Wallpaper),
+        opens: None,
     },
     Applet {
         name: b"App background",
-        note: b"Style and color behind every app",
+        note: b"Behind every app",
         group: 0,
         page: Some(Page::Background),
+        opens: None,
     },
     Applet {
         name: b"Buttons & input",
         note: b"The buttons' jobs, the keyboard",
         group: 0,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Owner & lock",
         note: b"Who it belongs to, a PIN",
         group: 0,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Sounds & notifications",
         note: b"Event sounds and volumes",
         group: 0,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Brightness & power",
         note: b"The light, the battery",
         group: 1,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Screen & region",
-        note: b"Alignment, units, dates",
+        note: b"Align screen, units, dates",
         group: 1,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Memory & programs",
         note: b"Storage and RAM in use",
         group: 1,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"About",
         note: b"RetroPane's version",
         group: 1,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Wi-Fi & connections",
         note: b"Networks, the dock",
         group: 2,
         page: None,
+        opens: None,
     },
     Applet {
         name: b"Bluetooth",
         note: b"Pairing, services",
         group: 2,
         page: None,
+        opens: None,
+    },
+    Applet {
+        name: b"Weather",
+        note: b"Places, units, the radar",
+        group: 3,
+        page: None,
+        opens: Some(Place::WeatherSettings),
+    },
+    Applet {
+        name: b"Calendar",
+        note: b"Alerts for new appointments",
+        group: 3,
+        page: None,
+        opens: Some(Place::AppSettings(0)),
+    },
+    Applet {
+        name: b"Contacts",
+        note: b"Birthday reminders, vCard",
+        group: 3,
+        page: None,
+        opens: Some(Place::AppSettings(1)),
     },
 ];
 
@@ -196,6 +224,8 @@ pub enum Hit {
     Desktop(u8),
     /// A motion chip.
     Motion(u8),
+    /// A look chip (0 Auto, 1 Light, 2 Dark).
+    Look(u8),
     /// A wallpaper tile.
     Tile(u8),
     /// The glass's sliders (R560): 0 the shade, 1 the transparency, 2 the
@@ -424,6 +454,9 @@ impl Settings {
         self.hue_sliding = false;
         self.lightness_sliding = false;
         self.level_sliding = false;
+        if p == Page::Home {
+            self.draft_glass = glass_shown(&self.sys);
+        }
         self.page = p;
         self.list = List::new();
         self.view = if p == Page::Home {
@@ -510,7 +543,7 @@ impl Settings {
             cx,
             36,
             b"Settings",
-            b"Your device, your way",
+            b"Everything, in one place",
             tint::WEATHER,
         );
         let view = self.view;
@@ -540,6 +573,13 @@ impl Settings {
         }
         self.target(Hit::Find, find, y);
         y += 52;
+        // The look's own controls first (R586, A); a search shows only
+        // the applets it finds.
+        if self.find.is_empty() {
+            y = self.desktop_part(f, cx, y);
+            y = self.look_part(f, cx, y);
+            y = self.motion_part(f, cx, y);
+        }
         for (g, head) in GROUPS.iter().enumerate() {
             let rows: usize = (0..APPLETS.len())
                 .filter(|&k| APPLETS[k].group as usize == g && self.shown(k))
@@ -590,21 +630,13 @@ impl Settings {
         self.list.fit(content, view.h);
     }
 
-    fn themes(&mut self, f: &mut Frame, cx: &Ctx) {
-        kit::large_title(
-            f,
-            cx,
-            36,
-            b"Themes & desktop",
-            b"How your desktop looks and moves",
-            tint::WEATHER,
-        );
+    /// DESKTOP: the Modern and Classic heroes (the owner liked them,
+    /// os-0011); the next row's top.
+    fn desktop_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
         let view = self.view;
-        let outer = self.list.window(f, view);
-        let top = i32::from(view.y) - self.list.offset();
-        self.top = top;
-        let mut y = top + 6;
-        if let Ok(sy) = u16::try_from(y) {
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
             kit::section(f, cx, sy, b"DESKTOP", DIM);
         }
         y += 24;
@@ -633,55 +665,66 @@ impl Settings {
             }
             self.target(Hit::Desktop(k as u8), r, y);
         }
-        y += 138;
-        let classic = self.sys.desktop == Desktop::Classic;
-        if let Ok(sy) = u16::try_from(y) {
-            kit::section(
-                f,
-                cx,
-                sy,
-                if classic {
-                    b"CLASSIC CHANGES"
-                } else {
-                    b"MODERN SHOWS"
-                },
-                DIM,
-            );
+        y + 138
+    }
+
+    /// LOOK AND GLASS: the look's three chips and the glass's three
+    /// sliders in one card, each taken at once (the System page and the
+    /// shade are its shortcuts); the next row's top.
+    fn look_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
+        let view = self.view;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
+            kit::section(f, cx, sy, b"LOOK AND GLASS", DIM);
         }
         y += 24;
-        // The motion line says what is picked below (R585: it said "full"
-        // with Calm picked).
-        let motion: &[u8] = match self.sys.motion {
-            Motion::Full => b"Motion: full (below)",
-            Motion::Calm => b"Motion: calm (below)",
-            Motion::None => b"Motion: none (below)",
+        let g = Rect::new(MARGIN, 0, WIDE, 4 * kit::ROW + 8);
+        let chosen = match self.sys.light {
+            Light::Auto => 0,
+            Light::Light => 1,
+            Light::Dark => 2,
         };
-        let lines: [&[u8]; 5] = if classic {
-            [
-                b"Home: icons on your wallpaper",
-                b"Start menu and bars: Classic's",
-                b"Weather widget: still, no sky",
-                motion,
-                b"Apps: the same in both",
-            ]
-        } else {
-            [
-                b"Home: the weather over the living sky",
-                b"Start menu and bars: smoked glass",
-                b"The next five days, Today's list",
-                motion,
-                b"Apps: the same in both",
-            ]
-        };
-        let p = Rect::new(MARGIN, 0, WIDE, 5 * 32 + 14);
-        if let Some(r) = at(p, y, view) {
-            kit::panel(f, cx, r);
-            for (k, l) in lines.iter().enumerate() {
-                kit::text(f, r.x + 14, r.y + 30 + k as u16 * 32, cx.fonts.ui, TEXT, l);
+        if let Some(r) = at(g, y, view) {
+            let card = kit::group(f, cx, r.x, r.y, r.w, 4, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Look");
+            kit::chips(
+                f,
+                cx,
+                look_chips(r0),
+                &[b"Auto", b"Light", b"Dark"],
+                chosen,
+                tint::WEATHER,
+            );
+            for (k, name) in GLASS_ROWS.iter().enumerate() {
+                let rk = kit::group_row(card, k as u16 + 1);
+                kit::text(f, rk.x + 12, rk.y + 32, cx.fonts.ui, TEXT, name);
+                slider(f, cx, slider_track(rk), self.draft_glass[k]);
             }
         }
-        y += i32::from(p.h) + 12;
-        if let Ok(sy) = u16::try_from(y) {
+        let row0 = Rect::new(MARGIN, 0, WIDE, kit::ROW);
+        let chips = look_chips(row0);
+        for i in 0..3 {
+            self.target(Hit::Look(i as u8), kit::chip(chips, 3, i), y + 4);
+        }
+        for k in 0..3u8 {
+            self.target(
+                Hit::Glass(k),
+                row0,
+                y + 4 + (i32::from(k) + 1) * i32::from(kit::ROW),
+            );
+        }
+        y + i32::from(g.h) + 16
+    }
+
+    /// MOTION's chips and LIGHT LOOK's level, each with its caption
+    /// CAPTION below the glass it explains (R585); the next row's top.
+    fn motion_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
+        let view = self.view;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
             kit::section(f, cx, sy, b"MOTION", DIM);
         }
         y += 24;
@@ -704,10 +747,10 @@ impl Settings {
         for i in 0..3 {
             self.target(Hit::Motion(i as u8), kit::chip(chips, 3, i), y);
         }
-        // A caption's baseline CAPTION below the glass it explains (R585:
-        // 12 px left its capitals 2 px under the chips).
         y += i32::from(chips.h) + CAPTION;
-        if let Ok(sy) = u16::try_from(y) {
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y - 16, 20)
+        {
             let note: &[u8] = match self.sys.motion {
                 Motion::Full => b"FULL: THE SKY, MENUS AND WINDOWS",
                 Motion::Calm => b"CALM: MENUS AND WINDOWS, NEVER THE SKY",
@@ -718,7 +761,9 @@ impl Settings {
         y += 24;
         // The light look's level (R235, R542): how bright it shines, the
         // backlight dimmed only while it is up.
-        if let Ok(sy) = u16::try_from(y) {
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y, 22)
+        {
             kit::section(f, cx, sy, b"LIGHT LOOK", DIM);
         }
         y += 24;
@@ -731,7 +776,9 @@ impl Settings {
         }
         self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
         y += i32::from(g.h) + CAPTION;
-        if let Ok(sy) = u16::try_from(y) {
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y - 16, 20)
+        {
             kit::text(
                 f,
                 MARGIN + 4,
@@ -741,9 +788,7 @@ impl Settings {
                 b"DIMS THE SCREEN'S LIGHT IN THE LIGHT LOOK ONLY",
             );
         }
-        y += 24;
-        f.push(Cmd::Clip { r: outer });
-        self.list.fit((y - top) as u16, view.h);
+        y + 24
     }
 
     /// The tile `n`'s rectangle in content rows from the grid's top.
@@ -862,29 +907,17 @@ impl Settings {
                 t.w,
             );
         }
-        // The glass's three sliders (R560) and dim at night.
+        // Dim at night (the glass is Settings' home's: R586, one place).
         let mut y = py + i32::from(panel.h) + 12;
-        let g = Rect::new(MARGIN, 0, WIDE, 4 * kit::ROW + 8);
+        let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
         if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 4, 0);
-            for (k, name) in GLASS_ROWS.iter().enumerate() {
-                let rk = kit::group_row(card, k as u16);
-                kit::text(f, rk.x + 12, rk.y + 32, cx.fonts.ui, TEXT, name);
-                slider(f, cx, slider_track(rk), self.draft_glass[k]);
-            }
-            let r3 = kit::group_row(card, 3);
-            kit::row_words(f, cx, r3, 0, b"Dim wallpaper at night", b"", b"", DIM);
-            switch(f, cx, switch_rect(r3), self.draft_dim);
+            let card = kit::group(f, cx, r.x, r.y, r.w, 1, 0);
+            let r0 = kit::group_row(card, 0);
+            kit::row_words(f, cx, r0, 0, b"Dim wallpaper at night", b"", b"", DIM);
+            switch(f, cx, switch_rect(r0), self.draft_dim);
         }
         let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
-        for k in 0..3u8 {
-            self.target(
-                Hit::Glass(k),
-                row,
-                y + 4 + i32::from(k) * i32::from(kit::ROW),
-            );
-        }
-        self.target(Hit::Dim, row, y + 4 + 3 * i32::from(kit::ROW));
+        self.target(Hit::Dim, row, y + 4);
         y += i32::from(g.h) + 16;
         f.push(Cmd::Clip { r: outer });
         self.list.fit((y - top) as u16, view.h);
@@ -1240,12 +1273,13 @@ impl Settings {
             }
             Hit::Applet(k) => {
                 let a = &APPLETS[usize::from(k)];
-                match a.page {
-                    Some(p) => {
+                match (a.page, a.opens) {
+                    (Some(p), _) => {
                         self.go(p);
                         Reply::Redraw
                     }
-                    None => Reply::Open(Place::NotYet(Name::of(a.name))),
+                    (None, Some(place)) => Reply::Open(place),
+                    (None, None) => Reply::Open(Place::NotYet(Name::of(a.name))),
                 }
             }
             Hit::Desktop(k) => {
@@ -1262,6 +1296,14 @@ impl Settings {
                         self.queue(Change::Motion(m));
                     }
                 }
+                Reply::Redraw
+            }
+            Hit::Look(i) => {
+                self.queue(Change::Light(match i {
+                    0 => Light::Auto,
+                    1 => Light::Light,
+                    _ => Light::Dark,
+                }));
                 Reply::Redraw
             }
             Hit::Motion(i) => {
@@ -1773,6 +1815,12 @@ fn folder(f: &mut Frame, r: Rect) {
     });
 }
 
+/// The look's chips in their row: right of the word "Look", as the
+/// sliders' tracks.
+fn look_chips(row: Rect) -> Rect {
+    Rect::new(row.x + 150, row.y + (row.h - 36) / 2, row.w - 150 - 12, 36)
+}
+
 /// The slider's track in a row.
 fn slider_track(row: Rect) -> Rect {
     Rect::new(row.x + 190, row.y + row.h / 2 - 2, row.w - 190 - 24, 4)
@@ -1845,7 +1893,6 @@ impl Program for Settings {
         self.nav.clear();
         match self.page {
             Page::Home => self.home(f, cx),
-            Page::Themes => self.themes(f, cx),
             Page::Wallpaper => self.wallpaper(f, cx),
             Page::Own => self.own_page(f, cx),
             Page::Background => self.background(f, cx),
@@ -1875,6 +1922,9 @@ impl Program for Settings {
     fn system(&mut self, s: &System) -> Reply {
         let pack_came = s.wallpapers != self.sys.wallpapers;
         self.sys = *s;
+        if self.page == Page::Home && !self.sliding {
+            self.draft_glass = glass_shown(s);
+        }
         if pack_came {
             self.thumb_next = 0;
         }

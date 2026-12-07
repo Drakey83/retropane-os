@@ -918,8 +918,13 @@ pub const BUDGETS: &[Budget] = &[
         // same day (Claude's call): the fps-60 session's steady-scene
         // plan merged (the ring's frames planned at 5/4 of their render,
         // its copy put off, the outran count in its closing line; R571);
-        // 1,345,104 B measured with the owner's art.
-        max_load: 1314 * 1024,
+        // 1,345,104 B measured with the owner's art. 1315 KiB on
+        // 2026-12-07 (Claude's call, the owner's delegation 2026-11-30): One
+        // Settings (R586, his pick A): the shade's All settings key, the
+        // look made one setting (the shade's and Weather settings' look
+        // kept with the system's and told to the open program), the apps'
+        // settings places; 1,346,376 B measured.
+        max_load: 1315 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

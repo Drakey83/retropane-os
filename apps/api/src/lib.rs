@@ -442,6 +442,9 @@ pub const INTENT_NEW: u8 = 1;
 /// [`Opening::intent`]: Settings opened on its Wallpaper page (a
 /// desktop's "Change wallpaper...", [`system::Place::Wallpaper`]).
 pub const INTENT_WALLPAPER: u8 = 2;
+/// [`Opening::intent`]: an app opened on its own settings page (Settings'
+/// YOUR APPS, [`system::Place::AppSettings`]; One Settings, R586).
+pub const INTENT_SETTINGS: u8 = 3;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games ..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

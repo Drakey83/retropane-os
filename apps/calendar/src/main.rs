@@ -17,9 +17,16 @@ mod program {
             return;
         }
         static SLOT: AppSlot<rp_app_calendar::Calendar> = AppSlot::new();
-        let today = o.today;
+        let (today, intent) = (o.today, o.intent);
         o.program = SLOT
-            .put_in(|slot| rp_app_calendar::opened_in(slot, today))
+            .put_in(|slot| {
+                let a = rp_app_calendar::opened_in(slot, today);
+                // Settings' YOUR APPS: straight to its settings page.
+                if intent == rp_app::INTENT_SETTINGS {
+                    a.show_settings();
+                }
+                a
+            })
             .map(|p| p as &mut dyn rp_app::Program);
     }
 

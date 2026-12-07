@@ -2378,6 +2378,15 @@ impl Contacts {
     }
 }
 
+impl Contacts {
+    /// Straight to the settings page (Settings' YOUR APPS opened it:
+    /// [`rp_app::INTENT_SETTINGS`]); Back leaves it for the list.
+    pub fn show_settings(&mut self) {
+        self.set_focus = None;
+        self.go(View::Settings);
+    }
+}
+
 /// Contacts as it first opens (the program's entry and the PC's model).
 #[must_use]
 pub fn opened(_today: i32) -> Contacts {

@@ -27,6 +27,15 @@ use crate::{Action, H, Input, Key, SOFTKEYS, Screen, Shell, TITLE, Target};
 /// `PROGRAM_PICS`).
 pub(crate) const DESKTOP_PICS: u8 = 2;
 
+/// The system's look for Weather settings' appearance (the same three).
+const fn light_of(a: rp_weather::settings::Appearance) -> Light {
+    match a {
+        rp_weather::settings::Appearance::Auto => Light::Auto,
+        rp_weather::settings::Appearance::Light => Light::Light,
+        rp_weather::settings::Appearance::Dark => Light::Dark,
+    }
+}
+
 /// The home's area for pen input: between the bars.
 const AREA: Rect = Rect::new(0, TITLE.h, crate::W, H - TITLE.h - SOFTKEYS.h);
 
@@ -37,8 +46,30 @@ impl Shell {
     pub fn system(&self) -> System {
         System {
             lit: self.light(),
+            // The look as set (the shade and Weather settings set it too):
+            // one answer wherever it is read or kept.
+            light: light_of(self.wset.appearance),
             ..self.system
         }
+    }
+
+    /// The look set from anywhere (the shade's switch, Weather settings'
+    /// Appearance): the one setting, kept with the system's settings and
+    /// told to the open program, so Settings' Look and the screen never
+    /// disagree and a restart keeps it (the system's file is read after
+    /// Weather settings' at start).
+    pub(crate) fn set_look(&mut self, a: rp_weather::settings::Appearance) {
+        self.wset.appearance = a;
+        self.system.light = light_of(a);
+        self.system_owed = true;
+        self.tell_program_system();
+        self.dirty(Rect::new(0, 0, crate::W, H));
+    }
+
+    /// Whether the system's settings changed outside a program's ask (the
+    /// look set from the shade or Weather settings) and are to be kept.
+    pub fn system_owed(&mut self) -> bool {
+        core::mem::take(&mut self.system_owed)
     }
 
     /// The glass streaks as the look and the user's strength light them
@@ -530,6 +561,29 @@ impl Shell {
             }
             Place::Wallpaper => {
                 self.tell_not_yet(b"Settings");
+                Action::Redraw
+            }
+            Place::AppSettings(n)
+                if usize::from(n) < rp_app::system::APPS.len() && self.programs =>
+            {
+                self.intent = rp_app::INTENT_SETTINGS;
+                Action::OpenProgram(n)
+            }
+            Place::AppSettings(n) => {
+                let name = rp_app::system::APPS
+                    .get(usize::from(n))
+                    .map_or(&b"that"[..], |a| a.as_bytes());
+                self.tell_not_yet(name);
+                Action::Redraw
+            }
+            // Over the Weather app, so Back goes to it (as its own menu's
+            // Settings does).
+            Place::WeatherSettings => {
+                if self.screen == Screen::Program {
+                    self.go_today();
+                }
+                self.open_weather();
+                self.open(Screen::WeatherSettings);
                 Action::Redraw
             }
             Place::Game(n) if usize::from(n) < rp_app::system::GAMES.len() => Action::Game(n),

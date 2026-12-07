@@ -236,26 +236,27 @@ fn backdrop_mocks() -> Vec<Mock> {
             }),
         })
         .collect();
-    // Settings > Themes & desktop (the owner's photo, run os-0011: the
-    // section heads and the captions over the cards when scrolled, the
-    // summary's motion line not the setting): at the top, then Calm
-    // picked and the page dragged up 230 pixels, as he had it.
+    // Settings' home, One Settings as built (the owner's pick A,
+    // 2026-12-07; Themes & desktop merged into it): at the top, then Calm
+    // picked and the page dragged up 230 pixels (the os-0011 photo's
+    // section heads and captions when scrolled).
+    // (Each in both looks: [`mocks`] makes the `-dark` one.)
     all.push(Mock {
-        name: "settings-themes",
-        what: "Settings > Themes & desktop at its top",
+        name: "settings-home",
+        what: "Settings' home (One Settings, built) at its top",
         prepare: Box::new(|s| {
             let page =
-                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Themes);
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Home);
             open(s, page);
         }),
     });
     all.push(Mock {
-        name: "settings-themes-calm-scrolled",
-        what: "Settings > Themes & desktop with Calm picked, dragged up 230 pixels",
+        name: "settings-home-calm-scrolled",
+        what: "Settings' home (One Settings, built) with Calm picked, dragged up 230 pixels",
         prepare: Box::new(|s| {
             s.change_system(Change::Motion(rp_app::system::Motion::Calm));
             let page =
-                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Themes);
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Home);
             open(s, page);
             for i in [
                 rp_shell::Input::PenDown { x: 240, y: 520 },
@@ -265,6 +266,17 @@ fn backdrop_mocks() -> Vec<Mock> {
             ] {
                 s.input(i);
             }
+        }),
+    });
+    // The shade's All settings key (One Settings' shortcut), both looks.
+    all.push(Mock {
+        name: "shade-all-settings",
+        what: "The shade with its All settings key focused (Up from the switch)",
+        prepare: Box::new(|s| {
+            s.use_programs(true);
+            s.input(rp_shell::Input::PenDown { x: 300, y: 18 });
+            s.input(rp_shell::Input::PenUp { x: 300, y: 18 });
+            s.input(rp_shell::Input::Key(rp_shell::Key::Up));
         }),
     });
     // R586: every setting in one place, three choices, each two screens.
@@ -2191,4 +2203,53 @@ fn base_apps() -> Vec<Mock> {
         },
     ])
     .collect()
+}
+
+#[cfg(test)]
+mod settings_glass {
+    /// R571 (run os-0011: Settings' list went by the 2D path 18 frames for
+    /// "glass", the old Themes page dragged): One Settings' home and the
+    /// Wallpaper page keep every Aero panel's lit pieces in the 3D
+    /// compose's slots at every D-pad scroll. App background's 14 style
+    /// cards outnumber the 10 panels the slots hold: the known refusal
+    /// (R592), asserted so the fix shows here.
+    #[test]
+    fn settings_pages_compose_with_their_glass_at_every_scroll() {
+        use rp_app::Program;
+        use rp_draw::Frame;
+        use rp_graphics::compose::{LITS, Piece, Why, area_of, lit_pieces};
+        let cx = super::mock_ctx();
+        let sys = rp_app::system::System {
+            wallpapers: 10,
+            ..rp_app::system::System::DEFAULT
+        };
+        for (page, want) in [
+            (rp_app_settings::Page::Home, Ok(())),
+            (rp_app_settings::Page::Wallpaper, Ok(())),
+            (rp_app_settings::Page::Background, Err(Why::Glass)),
+        ] {
+            let mut s = Box::new(rp_app_settings::Settings::at(19_723, sys, page));
+            let mut f = Box::new(Frame::new());
+            let mut last = None;
+            for k in 0..40 {
+                f.clear();
+                s.draw(&mut f, &cx);
+                let (win, offset) = f.moving().expect("a list");
+                let area = area_of(win).expect("an area");
+                let mut out = [Piece::default(); LITS];
+                let got = lit_pieces(&f, area, &mut out).map(drop);
+                if want.is_ok() {
+                    assert_eq!(got, want, "{page:?} at scroll {offset} (step {k})");
+                } else if got.is_err() {
+                    return assert_eq!(got, want);
+                }
+                if last == Some(offset) && k > 10 {
+                    break;
+                }
+                last = Some(offset);
+                s.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
+            }
+            assert!(want.is_ok(), "{page:?}: the known refusal went away");
+        }
+    }
 }

@@ -1091,6 +1091,8 @@ pub struct Shell {
     desk: core::cell::RefCell<Option<&'static mut dyn rp_app::desktop::Home>>,
     /// The desktop's Start menu is open (over whatever is up).
     desk_start: bool,
+    /// The system's settings changed outside a program ([`Self::system_owed`]).
+    system_owed: bool,
     /// The weather last told the desktop (its widget is redrawn only when
     /// it changes).
     desk_wx: core::cell::Cell<Option<rp_app::desktop::WeatherNow>>,
@@ -1408,6 +1410,8 @@ pub struct Shell {
     shade: bool,
     /// What the touch on the shade, or on the bar under it, went down on.
     shade_down: Option<shade::Part>,
+    /// The D-pad's focus on the shade's All settings key.
+    shade_settings_focus: bool,
     /// The screen recorder's controls (R554).
     rec: recorder::Rec,
     good_until: Option<u32>,
@@ -1480,6 +1484,7 @@ macro_rules! shell_start {
             behind_asking: false,
             desk: core::cell::RefCell::new(None),
             desk_start: false,
+            system_owed: false,
             desk_wx: core::cell::Cell::new(None),
             desk_bars_drawn: core::cell::Cell::new(false),
             notice_not_yet: false,
@@ -1630,6 +1635,7 @@ macro_rules! shell_start {
             time_pick: None,
             shade: false,
             shade_down: None,
+            shade_settings_focus: false,
             rec: recorder::Rec::off(),
             good_until: None,
             modified: None,

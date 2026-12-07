@@ -1999,3 +1999,12 @@ fn an_edit_keeps_the_windows_mobile_fields_the_form_does_not_show() {
         assert_eq!(r.text(*t), *v, "tag {t}");
     }
 }
+
+#[test]
+fn opened_for_settings_it_starts_on_its_settings_page() {
+    // Settings' YOUR APPS (One Settings, R586): Contacts' own settings.
+    let mut c = Box::new(opened(0));
+    c.show_settings();
+    assert_eq!(c.view, View::Settings);
+    assert_eq!(c.softkeys(), ("Back", ""));
+}

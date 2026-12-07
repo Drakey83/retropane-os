@@ -360,7 +360,7 @@ impl Shell {
                     .iter()
                     .position(|x| *x == self.wset.appearance)
                     .unwrap_or(0);
-                self.wset.appearance = a[(i + 1) % a.len()];
+                self.set_look(a[(i + 1) % a.len()]);
                 self.settings_changed(false);
                 self.dirty(Rect::new(0, 0, W, H));
             }
@@ -886,7 +886,7 @@ impl Shell {
             self.look_sheet = !self.look_sheet;
         } else {
             self.look_sheet = false;
-            self.wset.appearance = a;
+            self.set_look(a);
             self.settings_changed(false);
         }
         self.dirty(Rect::new(0, 0, W, H));

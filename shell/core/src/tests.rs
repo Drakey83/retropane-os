@@ -7556,3 +7556,85 @@ fn a_ring_page_opened_in_depth_gets_its_orb_once_it_lands() {
         Cmd::Image { x, y, .. } if ORB.contains_point(*x, *y)
     )));
 }
+
+#[test]
+fn the_shade_s_all_settings_key_opens_settings_by_the_pen_and_the_d_pad() {
+    // One Settings (the owner's pick A for R586, 2026-12-07): the shade's
+    // shortcut to Settings' home, only where programs are opened.
+    let mut s = weather(0);
+    tap(&mut s, shade::BAR);
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    assert!(
+        !has(&texts(&drawn(&mut s)).concat(), b"ALL SETTINGS"),
+        "no programs: no key"
+    );
+    s.input(Input::Key(Key::Up));
+    assert!(!s.shade_open(), "no key: Up closes as before");
+    s.use_programs(true);
+    tap(&mut s, shade::BAR);
+    assert!(has(&texts(&drawn(&mut s)).concat(), b"ALL SETTINGS"));
+    assert_eq!(
+        tap(&mut s, shade::SETTINGS_KEY),
+        Action::OpenProgram(shade::SETTINGS_APP)
+    );
+    assert!(!s.shade_open(), "the shade closed as Settings opens");
+    assert_eq!(
+        rp_app::system::APPS[usize::from(shade::SETTINGS_APP)],
+        "Settings"
+    );
+    // The D-pad: Up from the switch to the key, Down back (Left and Right
+    // there pick no look), Up and Enter open it.
+    tap(&mut s, shade::BAR);
+    let look = s.wset.appearance;
+    s.input(Input::Key(Key::Up));
+    assert!(s.shade_open());
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.wset.appearance, look, "Right on the key picks no look");
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Up));
+    assert_eq!(
+        s.input(Input::Key(Key::Enter)),
+        Action::OpenProgram(shade::SETTINGS_APP)
+    );
+    // Up twice: the key, then closed.
+    tap(&mut s, shade::BAR);
+    s.input(Input::Key(Key::Up));
+    s.input(Input::Key(Key::Up));
+    assert!(!s.shade_open());
+}
+
+#[test]
+fn the_look_is_one_setting_wherever_it_is_set() {
+    use rp_app::system::{Change, Light, Motion};
+    use rp_weather::settings::Appearance;
+    // The shade's DARK is the system's look (Settings' Look shows it, the
+    // system's file keeps it), and a later change elsewhere doesn't put
+    // the old look back.
+    let mut s = weather(0);
+    tap(&mut s, shade::BAR);
+    tap(&mut s, shade::segment(1));
+    assert_eq!(s.system().light, Light::Dark);
+    assert!(s.system_owed(), "kept with the system's settings");
+    assert!(!s.system_owed(), "once");
+    s.input(Input::Key(Key::Enter));
+    s.change_system(Change::Motion(Motion::Calm));
+    assert_eq!(s.wset.appearance, Appearance::Dark, "not put back");
+    assert!(!s.light());
+    // And Settings' ask sets the shade's look.
+    s.change_system(Change::Light(Light::Light));
+    assert_eq!(s.wset.appearance, Appearance::Light);
+    assert_eq!(s.system().light, Light::Light);
+}
+
+#[test]
+fn an_app_s_settings_place_opens_the_app_on_its_settings_page() {
+    use rp_app::system::Place;
+    let mut s = weather(0);
+    s.use_programs(true);
+    assert_eq!(s.open_place(Place::AppSettings(1)), Action::OpenProgram(1));
+    assert_eq!(s.take_intent(), rp_app::INTENT_SETTINGS);
+    s.open_place(Place::WeatherSettings);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    tap(&mut s, SOFT_LEFT);
+    assert_eq!(s.screen(), Screen::Weather, "Back to the Weather app");
+}

@@ -3958,6 +3958,15 @@ pub static FIRST_CALS: [Cal; 1] = [Cal {
     colour: kit::IDENTITY[0],
 }];
 
+impl Calendar {
+    /// Straight to the settings page (Settings' YOUR APPS opened it:
+    /// [`rp_app::INTENT_SETTINGS`]); Back leaves it for the calendar.
+    pub fn show_settings(&mut self) {
+        self.set_focus = None;
+        self.view = View::Settings;
+    }
+}
+
 /// Calendar as it first opens on `today`: the program's entry and the PC's
 /// model both make it here, so the two agree.
 #[must_use]

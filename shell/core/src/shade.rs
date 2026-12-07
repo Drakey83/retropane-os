@@ -15,6 +15,12 @@
 //! Enter or Up close; Home and the program buttons close it and go on. While it is open the touch
 //! is the shade's alone, before the banner or an app.
 //!
+//! **All settings** (One Settings, the owner's pick A for R586,
+//! 2026-12-07): a key beside the time opens Settings' home, the shade
+//! closed. The D-pad reaches it by Up from the switch (it sits above it);
+//! Up again closes, Down goes back to the switch, Enter opens Settings.
+//! Shown only where the shell opens programs.
+//!
 //! **Rule 0:** Android's and iOS's shades are pulled down by a gesture and
 //! hold a grid of tiles; Windows Mobile 5 had none (its bubbles took the
 //! keys). A grid of tiles for one control promises controls that don't
@@ -28,6 +34,9 @@ use rp_weather::settings::Appearance;
 
 use super::{Action, DIM, FOCUS, Input, Key, ON_TEXT, START, Shell, TEXT, W, panel};
 
+/// Settings in [`rp_app::system::APPS`] (checked by the shell's tests).
+pub(crate) const SETTINGS_APP: u8 = 5;
+
 /// The shade's sheet: from under the title bar down, the screen's width.
 pub const SHEET: Rect = Rect::new(0, 36, W, 348);
 /// The status bar a tap opens it from (Start keeps its own).
@@ -38,6 +47,9 @@ const ROW_Y: u16 = SHEET.y + 124;
 /// The grip at the sheet's foot (taller to tap than it looks).
 pub const GRIP: Rect = Rect::new((W - 120) / 2, SHEET.y + SHEET.h - 28, 120, 28);
 
+/// The All settings key, right of the time (the time keeps the left half).
+pub const SETTINGS_KEY: Rect = Rect::new(W - 20 - 160, SHEET.y + 40, 160, 48);
+
 /// What a touch on the open shade went down on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Part {
@@ -45,6 +57,8 @@ pub(crate) enum Part {
     Look(u8),
     /// The screen recorder's key (R554).
     Rec,
+    /// All settings.
+    Settings,
     /// The grip, the bar, or outside the sheet: closes.
     Close,
     /// The sheet elsewhere: nothing.
@@ -62,10 +76,12 @@ const fn lowered(r: Rect, extra: u16) -> Rect {
     Rect::new(r.x, r.y + extra, r.w, r.h)
 }
 
-fn part_at(x: u16, y: u16, rec: bool) -> Part {
+fn part_at(x: u16, y: u16, rec: bool, settings: bool) -> Part {
     let extra = if rec { super::recorder::ROW_H } else { 0 };
     let sheet = Rect::new(SHEET.x, SHEET.y, SHEET.w, SHEET.h + extra);
-    if segment(0).contains_point(x, y) {
+    if settings && SETTINGS_KEY.contains_point(x, y) {
+        Part::Settings
+    } else if segment(0).contains_point(x, y) {
         Part::Look(0)
     } else if segment(1).contains_point(x, y) {
         Part::Look(1)
@@ -89,6 +105,7 @@ impl Shell {
         if open != self.shade {
             self.shade = open;
             self.shade_down = None;
+            self.shade_settings_focus = false;
             self.rec_key_focus(false);
             if open {
                 self.set_menu(false);
@@ -112,10 +129,28 @@ impl Shell {
             Appearance::Light
         };
         if a != self.wset.appearance {
-            self.wset.appearance = a;
+            self.set_look(a);
             self.settings_changed(false);
         }
         self.dirty(Rect::new(0, 0, W, super::H));
+    }
+
+    /// The All settings key pressed (a tap or Enter): the shade closed,
+    /// Settings opened on its home.
+    fn shade_settings(&mut self) -> Action {
+        self.set_shade(false);
+        Action::OpenProgram(SETTINGS_APP)
+    }
+
+    /// The D-pad's focus on the All settings key.
+    fn shade_settings_focus(&mut self, on: bool) {
+        if on != self.shade_settings_focus {
+            self.shade_settings_focus = on;
+            self.dirty(SETTINGS_KEY);
+            for i in 0..2 {
+                self.dirty(segment(i));
+            }
+        }
     }
 
     /// A touch or key for the shade: all of them while it is open, a tap on
@@ -138,17 +173,31 @@ impl Shell {
             };
         }
         let rec = self.rec_shown();
+        let keyed = self.programs;
         let on_key = self.rec_key_focused();
+        let on_settings = self.shade_settings_focus;
+        let at = |x, y| part_at(x, y, rec, keyed);
         match e {
-            Input::PenDown { x, y } => self.shade_down = Some(part_at(x, y, rec)),
+            Input::PenDown { x, y } => self.shade_down = Some(at(x, y)),
             Input::PenUp { x, y } => match self.shade_down.take() {
-                Some(Part::Look(i)) if part_at(x, y, rec) == Part::Look(i) => {
+                Some(Part::Look(i)) if at(x, y) == Part::Look(i) => {
                     self.shade_look(i == 1);
                 }
-                Some(Part::Rec) if part_at(x, y, rec) == Part::Rec => return Some(self.rec_key()),
-                Some(Part::Close) if part_at(x, y, rec) == Part::Close => self.set_shade(false),
+                Some(Part::Rec) if at(x, y) == Part::Rec => return Some(self.rec_key()),
+                Some(Part::Settings) if at(x, y) == Part::Settings => {
+                    return Some(self.shade_settings());
+                }
+                Some(Part::Close) if at(x, y) == Part::Close => self.set_shade(false),
                 _ => {}
             },
+            // All settings (above the switch): Up to it, Enter opens,
+            // Down back to the switch, Up again closes.
+            Input::Key(Key::Enter) if on_settings => return Some(self.shade_settings()),
+            Input::Key(Key::Down) if on_settings => self.shade_settings_focus(false),
+            Input::Key(Key::Left | Key::Right) if on_settings => {}
+            Input::Key(Key::Up) if keyed && !on_key && !on_settings => {
+                self.shade_settings_focus(true);
+            }
             // The record key (R554): Down from the switch, Up back to it.
             Input::Key(Key::Down) => self.rec_key_focus(true),
             Input::Key(Key::Up) if on_key => self.rec_key_focus(false),
@@ -208,6 +257,18 @@ impl Shell {
                 if lit { ON_TEXT } else { DIM },
                 name,
             );
+        }
+        // All settings, right of the time.
+        if self.programs {
+            let k = SETTINGS_KEY;
+            // The switch's unlit half: one key look on the sheet.
+            self.segment(f, k, false);
+            if self.shade_settings_focus {
+                f.push(Cmd::Outline { r: k, color: FOCUS });
+            }
+            let name = b"ALL SETTINGS";
+            let w = label.width(name);
+            f.text(k.x + (k.w - w) / 2, k.y + 30, label, TEXT, name);
         }
         // What Auto does, in words.
         let at = |m: u16| self.region.time((m / 60) as u8, (m % 60) as u8, true);

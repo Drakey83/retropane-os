@@ -31,6 +31,11 @@ pub enum Place {
     /// Settings on its Wallpaper page (a desktop's "Change
     /// wallpaper...").
     Wallpaper,
+    /// App program `n` of [`APPS`] on its own settings page (Settings'
+    /// YOUR APPS: One Settings, the owner's pick A for R586).
+    AppSettings(u8),
+    /// The Weather app's settings (Settings' YOUR APPS).
+    WeatherSettings,
     /// The game port `n` of [`GAMES`], in Game Mode
     /// (docs/design/game-mode.md).
     Game(u8),

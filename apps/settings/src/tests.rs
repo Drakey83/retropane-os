@@ -106,10 +106,6 @@ fn changes(s: &mut Settings) -> Vec<Change> {
 fn every_built_page_is_reached_by_the_stylus_and_back() {
     let mut s = app();
     assert_eq!(tap_hit(&mut s, Hit::Applet(0)), Reply::Redraw);
-    assert_eq!(s.page(), Page::Themes);
-    assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
-    assert_eq!(s.page(), Page::Home);
-    tap_hit(&mut s, Hit::Applet(1));
     assert_eq!(s.page(), Page::Wallpaper);
     tap_hit(&mut s, Hit::Tile(11));
     assert_eq!(s.page(), Page::Own, "the own-picture tile lists the card's");
@@ -128,7 +124,7 @@ fn every_built_page_is_reached_by_the_stylus_and_back() {
 #[test]
 fn a_not_yet_applet_says_so_through_the_shell() {
     let mut s = app();
-    match tap_hit(&mut s, Hit::Applet(6)) {
+    match tap_hit(&mut s, Hit::Applet(5)) {
         Reply::Open(Place::NotYet(n)) => assert_eq!(n.get(), b"Brightness & power"),
         r => panic!("{r:?}"),
     }
@@ -136,8 +132,10 @@ fn a_not_yet_applet_says_so_through_the_shell() {
 
 #[test]
 fn the_desktop_switch_asks_at_once_with_its_motion() {
+    // One Settings (the owner's pick A, 2026-12-07): the heroes are on the
+    // home page itself, no Themes page between.
     let mut s = app();
-    tap_hit(&mut s, Hit::Applet(0));
+    assert_eq!(s.page(), Page::Home);
     tap_hit(&mut s, Hit::Desktop(1));
     assert_eq!(
         changes(&mut s),
@@ -163,7 +161,7 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
     // The owner on the kit, 2026-12-05: "clicking on a wallpaper thumbnail
     // doesnt switch the wallpaper in real time".
     let mut s = app();
-    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Applet(0));
     tap_hit(&mut s, Hit::Tile(4));
     assert_eq!(
         changes(&mut s),
@@ -192,7 +190,7 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
         ],
         "Cancel: the old ones back"
     );
-    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Applet(0));
     tap_hit(&mut s, Hit::Tile(4));
     tap_hit(&mut s, Hit::Dim);
     assert_eq!(
@@ -207,11 +205,11 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
 }
 
 #[test]
-fn the_glass_sliders_follow_the_pen_and_the_d_pad() {
+fn the_glass_sliders_on_home_follow_the_pen_and_the_d_pad_at_once() {
+    // One Settings (the owner's pick A, 2026-12-07): the look and glass
+    // are on the home page, and every step is asked for as it is made.
     let mut s = app();
-    tap_hit(&mut s, Hit::Applet(1));
-    // Down to the first slider by the D-pad (they lie under the grid: the
-    // list scrolls to them).
+    // Down to the first slider by the D-pad.
     draw(&mut s);
     for _ in 0..12 {
         s.event(Event::Key(Key::Down), &ctx());
@@ -226,7 +224,6 @@ fn the_glass_sliders_follow_the_pen_and_the_d_pad() {
         "the D-pad reaches the shade first"
     );
     assert!(s.hits.find(Hit::Glass(0)).is_some(), "and it shows");
-    assert!(s.list.offset() > 0, "the list scrolled to show it");
     // The shade: 50, the approved glass, one step lighter.
     s.event(Event::Key(Key::Right), &ctx());
     assert_eq!(s.draft_glass, [60, 50, 50]);
@@ -271,7 +268,6 @@ fn the_glass_sliders_follow_the_pen_and_the_d_pad() {
     assert_eq!(s.draft_glass, [60, 40, 100]);
     s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
     assert_eq!(s.draft_glass, [60, 100, 100]);
-    s.event(Event::Key(Key::SoftLeft), &ctx());
     // The transparency is the darkness turned round: 100 see-through is
     // darkness 0.
     let mut got = changes(&mut s);
@@ -284,7 +280,7 @@ fn the_glass_sliders_follow_the_pen_and_the_d_pad() {
 
 #[test]
 fn every_target_on_every_page_is_reached_by_the_d_pad() {
-    for page in [Page::Home, Page::Themes, Page::Wallpaper] {
+    for page in [Page::Home, Page::Wallpaper] {
         let mut s = app();
         s.go(page);
         draw(&mut s);
@@ -310,17 +306,13 @@ fn every_target_on_every_page_is_reached_by_the_d_pad() {
         let all: Vec<Hit> = match page {
             Page::Home => (0..APPLETS.len() as u8)
                 .map(Hit::Applet)
-                .chain([Hit::Find])
-                .collect(),
-            Page::Themes => [Hit::Desktop(0), Hit::Desktop(1)]
-                .into_iter()
-                .chain((0..3).map(Hit::Motion))
-                .collect(),
-            _ => (0..TILES as u8)
-                .map(Hit::Tile)
+                .chain([Hit::Find, Hit::Desktop(0), Hit::Desktop(1)])
+                .chain((0..3).map(Hit::Look))
                 .chain((0..3).map(Hit::Glass))
-                .chain([Hit::Dim])
+                .chain((0..3).map(Hit::Motion))
+                .chain([Hit::LightLevel])
                 .collect(),
+            _ => (0..TILES as u8).map(Hit::Tile).chain([Hit::Dim]).collect(),
         };
         for h in all {
             assert!(
@@ -340,8 +332,12 @@ fn the_find_line_leaves_the_applets_named() {
         s.event(Event::Char(c), &ctx());
     }
     draw(&mut s);
-    assert!(s.hits.find(Hit::Applet(1)).is_some());
-    assert!(s.hits.find(Hit::Applet(0)).is_none());
+    assert!(s.hits.find(Hit::Applet(0)).is_some());
+    assert!(s.hits.find(Hit::Applet(1)).is_none());
+    assert!(
+        s.hits.find(Hit::Glass(0)).is_none(),
+        "a search shows only the applets it leaves"
+    );
 }
 
 #[test]
@@ -350,7 +346,7 @@ fn a_tile_s_picture_is_asked_for_by_its_card_file() {
     assert_eq!(&thumb_stem(1), b"WPT00");
     assert_eq!(&thumb_stem(10), b"WPT09");
     let mut s = app();
-    tap_hit(&mut s, Hit::Applet(1));
+    tap_hit(&mut s, Hit::Applet(0));
     draw(&mut s);
     let a = s.card_ask().expect("the first tile's picture asked for");
     assert_eq!(a.what, b"CARDPACK");
@@ -394,8 +390,8 @@ fn settle(s: &mut Settings) -> Vec<Change> {
 #[test]
 fn app_background_is_reached_and_each_choice_is_asked_at_once() {
     let mut s = app();
-    assert_eq!(APPLETS[2].name, b"App background");
-    tap_hit(&mut s, Hit::Applet(2));
+    assert_eq!(APPLETS[1].name, b"App background");
+    tap_hit(&mut s, Hit::Applet(1));
     assert_eq!(s.page(), Page::Background);
     assert_eq!(s.softkeys(), ("Done", "Cancel"));
     // Each app has its own color: no color choices on the page.
@@ -428,7 +424,7 @@ fn app_background_is_reached_and_each_choice_is_asked_at_once() {
 #[test]
 fn cancel_on_app_background_puts_back_what_it_opened_with() {
     let mut s = app();
-    tap_hit(&mut s, Hit::Applet(2));
+    tap_hit(&mut s, Hit::Applet(1));
     tap_hit(&mut s, Hit::Style(0));
     settle(&mut s);
     tap_hit(&mut s, Hit::PerApp);
@@ -676,7 +672,6 @@ fn every_row_in_the_window_is_drawn_at_every_scroll() {
 #[test]
 fn the_light_level_follows_the_d_pad_and_the_pen_and_never_goes_under_its_least() {
     let mut s = app();
-    s.go(Page::Themes);
     draw(&mut s);
     let cx = ctx();
     // The D-pad down to it (the page scrolls to show it), then ten a
@@ -714,4 +709,61 @@ fn the_light_level_follows_the_d_pad_and_the_pen_and_never_goes_under_its_least(
     s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
     s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
     assert_eq!(settle(&mut s), [Change::LightLevel(100)]);
+}
+
+#[test]
+fn the_look_chips_on_home_ask_for_the_look_at_once() {
+    let mut s = app();
+    draw(&mut s);
+    tap_hit(&mut s, Hit::Look(2));
+    assert_eq!(changes(&mut s), [Change::Light(Light::Dark)]);
+    tap_hit(&mut s, Hit::Look(0));
+    assert_eq!(changes(&mut s), [Change::Light(Light::Auto)]);
+}
+
+#[test]
+fn the_home_glass_follows_the_shell_unless_a_slider_is_held() {
+    let mut s = app();
+    let mut sys = s.sys;
+    sys.glass = 0;
+    s.system(&sys);
+    assert_eq!(s.draft_glass, glass_shown(&sys), "the shell's answer shown");
+    // Held: the pen's value stays under the finger until it lets go.
+    draw(&mut s);
+    for _ in 0..12 {
+        if s.hits.find(Hit::Glass(0)).is_some() {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &ctx());
+        draw(&mut s);
+    }
+    let r = s.hits.find(Hit::Glass(0)).expect("shown");
+    let t = slider_track(Rect::new(r.x, r.y, r.w, kit::ROW));
+    let y = r.y + r.h / 2;
+    s.event(Event::PenDown { x: t.x + t.w, y }, &ctx());
+    let held = s.draft_glass;
+    let now = s.sys;
+    s.system(&now);
+    assert_eq!(s.draft_glass, held, "not pulled back mid-drag");
+    s.event(Event::PenUp { x: t.x + t.w, y }, &ctx());
+}
+
+#[test]
+fn your_apps_open_each_app_s_own_settings() {
+    // One Settings (the owner's pick A for R586): every app's settings
+    // from the one list.
+    let mut s = app();
+    let at = |name: &[u8]| APPLETS.iter().position(|a| a.name == name).unwrap() as u8;
+    for (name, place) in [
+        (&b"Weather"[..], Place::WeatherSettings),
+        (b"Calendar", Place::AppSettings(0)),
+        (b"Contacts", Place::AppSettings(1)),
+    ] {
+        assert_eq!(
+            tap_hit(&mut s, Hit::Applet(at(name))),
+            Reply::Open(place),
+            "{}",
+            std::string::String::from_utf8_lossy(name)
+        );
+    }
 }
