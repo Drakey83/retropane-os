@@ -346,6 +346,53 @@ needs OpenGL ES 2.0).
 never had, with motion that never makes the user wait, drawn from pictures
 the pages already keep.
 
+### R577: the ring follows the finger every way (researched 2026-12-06)
+
+The owner, 2026-12-06: "you should be able to move your finger or stylus
+all around and it moves the cards around, up should move the cards closer
+and down further away and so on". How others turn one finger into two 3D
+motions:
+
+| Who | How | What it lacks here |
+|---|---|---|
+| SPB Mobile Shell 3.x | Sideways drag spins; up and down do nothing; the overview and the level view are two fixed cameras, a 1 s move between them | Nearer or further only by a tap |
+| HTC Sense 3.0's home carousel | A swipe spins the seven screens, hard and fast; dropped in Sense 4 after users asked how to turn it off | One axis; a spin with no hold under the finger |
+| three.js OrbitControls (the web's 3D default) | One finger orbits (both angles), two fingers dolly; optional damping, a fixed gain per pixel | A gain, not "under the finger"; dolly needs two fingers, which the X51v's resistive screen can't sense |
+| Browsers, SwiftUI, Firefox | A drag "rails" to its first axis (a dead zone, then the other axis ignored), `scroll-axis-lock: none` / `.disabled` to move freely | Railing is the opposite of "all around" |
+
+**Ours (rule 0):**
+
+- **Both axes at once, no railing** (the owner's "all around"): after a
+  dead zone of 8 px (use-gesture's own pen threshold; a stylus is precise),
+  sideways spins and up and down brings the ring nearer or further, in the
+  same drag.
+- **Under the finger, not a gain:** the spin is the angle that keeps the
+  page point first touched under the stylus's x (the ring's radius as
+  projected now, so it is 1:1 near and far alike); the nearness is the
+  `pull` that keeps that point at the stylus's y, solved from the camera
+  (`rp_ring::level`) each frame (two or three steps of Newton's method, a
+  few hundred cycles). OrbitControls' fixed gain feels fast near and slow
+  far; ours never slips.
+- **Up = nearer, down = further** as the owner said, clamped between the
+  level view (the page full face) and the overview.
+- **Let go:** the spin runs on and lands on a page, critically damped as
+  now (no bounce); the nearness keeps its own speed and stops, damped, at
+  the clamp or where it slows. Where it may rest (anywhere, or only at the
+  level view and the overview) is a look choice for the owner, shown in
+  the motion mock-ups.
+- **D-pad equal:** left and right one page as now; up and down step the
+  nearness (held: continuous, the same easing), Enter swoops in.
+- **Cost:** the ring's quads as now; the drag is one solve a frame on the
+  CPU, so the 60 fps aim is untouched.
+
+Sources: [three.js OrbitControls](https://threejs.org/docs/pages/OrbitControls.html);
+[PhoneArena, Sense on the Flyer](https://www.phonearena.com/news/HTC-Sense-UI-for-tablets-Walkthrough_id19559);
+[PhoneArena, Sense 4.0 hands-on](https://www.phonearena.com/news/HTC-Sense-4.0-hands-on_id27408);
+[Chrome, two-dimensional panning](https://developer.chrome.com/docs/modern-web-guidance/guides/ui-behaviors/2d-panning);
+[SwiftUI scrollGestureAxisLock](https://developer.apple.com/documentation/swiftui/view/scrollgestureaxislock(_:).md);
+[use-gesture's axis threshold](https://redirect.github.com/pmndrs/use-gesture/commit/670e6e2db).
+Next: the motion mock-ups (both looks, the two resting choices), then build.
+
 **What would overturn it:** a 2700G measurement under 30 fps for 17 quads
 with eight 512 x 512 textures (then the 256 level only, or six pages), or
 the owner preferring SPB's slower 1 s moves.
