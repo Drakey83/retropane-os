@@ -617,7 +617,9 @@ impl Settings {
         .enumerate()
         {
             let on = (k == 1) == (self.sys.desktop == Desktop::Classic);
-            let r = Rect::new(MARGIN + k as u16 * (half + 12), 0, half, 120);
+            // 126 high: the capitals line clears the key's lip by 14 px
+            // (R585: 120 left it 8 px from the glass's edge).
+            let r = Rect::new(MARGIN + k as u16 * (half + 12), 0, half, 126);
             if let Some(r) = at(r, y, view) {
                 kit::key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
                 desktop_mark(
@@ -631,7 +633,7 @@ impl Settings {
             }
             self.target(Hit::Desktop(k as u8), r, y);
         }
-        y += 132;
+        y += 138;
         let classic = self.sys.desktop == Desktop::Classic;
         if let Ok(sy) = u16::try_from(y) {
             kit::section(
@@ -647,12 +649,19 @@ impl Settings {
             );
         }
         y += 24;
+        // The motion line says what is picked below (R585: it said "full"
+        // with Calm picked).
+        let motion: &[u8] = match self.sys.motion {
+            Motion::Full => b"Motion: full (below)",
+            Motion::Calm => b"Motion: calm (below)",
+            Motion::None => b"Motion: none (below)",
+        };
         let lines: [&[u8]; 5] = if classic {
             [
                 b"Home: icons on your wallpaper",
                 b"Start menu and bars: Classic's",
                 b"Weather widget: still, no sky",
-                b"Motion: calm (below)",
+                motion,
                 b"Apps: the same in both",
             ]
         } else {
@@ -660,7 +669,7 @@ impl Settings {
                 b"Home: the weather over the living sky",
                 b"Start menu and bars: smoked glass",
                 b"The next five days, Today's list",
-                b"Motion: full (below)",
+                motion,
                 b"Apps: the same in both",
             ]
         };
@@ -695,7 +704,9 @@ impl Settings {
         for i in 0..3 {
             self.target(Hit::Motion(i as u8), kit::chip(chips, 3, i), y);
         }
-        y += 56;
+        // A caption's baseline CAPTION below the glass it explains (R585:
+        // 12 px left its capitals 2 px under the chips).
+        y += i32::from(chips.h) + CAPTION;
         if let Ok(sy) = u16::try_from(y) {
             let note: &[u8] = match self.sys.motion {
                 Motion::Full => b"FULL: THE SKY, MENUS AND WINDOWS",
@@ -704,7 +715,7 @@ impl Settings {
             };
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
         }
-        y += 30;
+        y += 24;
         // The light look's level (R235, R542): how bright it shines, the
         // backlight dimmed only while it is up.
         if let Ok(sy) = u16::try_from(y) {
@@ -719,7 +730,7 @@ impl Settings {
             slider(f, cx, slider_track(r0), self.sys.light_level);
         }
         self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
-        y += i32::from(g.h) + 10;
+        y += i32::from(g.h) + CAPTION;
         if let Ok(sy) = u16::try_from(y) {
             kit::text(
                 f,
@@ -1695,6 +1706,12 @@ impl Settings {
 
 /// `r` (its rows' `y` ignored) placed at content row `y` on the screen,
 /// if any of it shows in `view`.
+/// A caption's baseline below the bottom of the glass it explains: the
+/// label font's capitals (11 px) then clear the glass by 10 px, as the
+/// section heads clear what is above them (R585, the owner on the X51v
+/// 2026-12-06: "the text is almost clipping into the glass bars").
+const CAPTION: i32 = 22;
+
 fn at(r: Rect, y: i32, view: Rect) -> Option<Rect> {
     let bottom = i32::from(view.y) + i32::from(view.h);
     if y + i32::from(r.h) <= i32::from(view.y) || y >= bottom || y < 0 {
@@ -1710,7 +1727,7 @@ fn clip(r: Rect, view: Rect) -> Rect {
 
 /// A small picture of a desktop on its key: Modern's sky and sun, or
 /// Classic's icons in a grid.
-fn desktop_mark(f: &mut Frame, cx: &Ctx, classic: bool, r: Rect) {
+pub fn desktop_mark(f: &mut Frame, cx: &Ctx, classic: bool, r: Rect) {
     if classic {
         for k in 0..8u16 {
             let c = Rect::new(r.x + 2 + (k % 4) * 16, r.y + 6 + (k / 4) * 22, 12, 12);
