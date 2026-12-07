@@ -530,3 +530,15 @@ exactly. `cargo xtask ci` passed on ef8046a1 (a push refused by the gate
 while the pin edit was uncommitted) and passed clean on exactly 447948ac;
 checked with `git ls-remote origin` after the push. Nothing in this push
 has run on the X51v.
+
+**Push record (2026-12-07, the art lost and guarded; rp-today's budget).**
+Both branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+447948ac -> 7590f4d2 (ddfc10a7, the last record; 4bdd799a, 7590f4d2). In
+it: `cargo xtask worktree-remove` and the gate's refusal of git's plain
+worktree removal (R591: the owner's art emptied through a worktree's
+links, restored, 227 files); the size check refusing a checkout without
+the art; rp-today 1314 KiB measured with it (the merged steady-scene
+plan). emu-happy passed whole on rp-v0.37.0 (published 21:08 UTC).
+`cargo xtask ci` passed clean on exactly 7590f4d2; checked with `git
+ls-remote origin` after the push. Nothing in this push has run on the
+X51v.
