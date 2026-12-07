@@ -4267,8 +4267,11 @@ mod image {
         let mut auto_back_ms: Option<u64> = None;
         // When a picture was last kept under a moving sky (below).
         let mut kept_moving_ms = 0u64;
-        let start_min = card_min.unwrap_or_else(start_minutes);
+        // The local time at `now_ms` 0, in ms: set at the start, and again
+        // from the PC's whenever the dock link's ping brings it (R564).
+        let mut clock_ms = card_min.unwrap_or_else(start_minutes) * 60_000;
         let mut minute_shown = -1i64;
+        let mut pc_time: Option<(i64, i32)> = None;
 
         // Touch to flush, and the parts of a tap's answer, for their medians.
         let Some([latency, settle, queueing, to_flip, period]) = LATENCY.put_with(|| {
@@ -4643,7 +4646,27 @@ mod image {
             });
 
             // The clock: once a minute.
-            let minute = start_min + (now_ms / 60_000) as i64;
+            // The PC's time over the dock link (R564): taken when ours is
+            // 2 s or more off (a start from the card a day short, os-0009;
+            // the crystal's drift), said when a minute or more.
+            if let Some((utc, off)) = pc_time.take() {
+                let want = (utc + i64::from(off) * 60) * 1000 - now_ms as i64;
+                let off_by = want - clock_ms;
+                if off_by.abs() >= 2_000 {
+                    clock_ms = want;
+                    minute_shown = -1;
+                    shell.set_utc_offset(off);
+                    shell.set_clock_utc(utc - (now_ms / 1000) as i64);
+                    if off_by.abs() >= 60_000 {
+                        let _ = writeln!(
+                            RunLog,
+                            "clock: the PC's time over the dock link at {now_ms} ms: ours was {} s off",
+                            -off_by / 1000
+                        );
+                    }
+                }
+            }
+            let minute = (clock_ms + now_ms as i64).div_euclid(60_000);
             if minute != minute_shown {
                 minute_shown = minute;
                 let time: Time = clock::time_at(minute);
@@ -6234,6 +6257,9 @@ mod image {
                                     // whatever it said (an older relay
                                     // refuses the word, and is there too).
                                     if n.ping {
+                                        // With the PC's time (R564).
+                                        pc_time = pc_time
+                                            .or(rp_today::clock::from_ping(&n.header[..n.hn]));
                                         n.reset();
                                         continue;
                                     }

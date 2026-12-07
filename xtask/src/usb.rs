@@ -2909,7 +2909,14 @@ while ($true) {{
     if ($w[0] -ne 'RPNET') {{ continue }}
     # The device's link check (R406): answered at once and not logged
     # (it comes every 1.5 s while nothing else is asked).
-    if ($w[1] -eq 'PING') {{ Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 200 0`n")); continue }}
+    # It carries the PC's time (R564): UTC seconds and the local offset,
+    # taken by the device whenever its clock is off.
+    if ($w[1] -eq 'PING') {{
+        $utc = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $off = [int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalMinutes
+        Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 200 0 $utc $off`n"))
+        continue
+    }}
     "ASKED $($w[1])"
     try {{
         switch ($w[1]) {{

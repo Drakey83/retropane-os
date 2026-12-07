@@ -55,6 +55,44 @@ pub fn offset_of(f: &[u8]) -> Option<i32> {
     Some(off)
 }
 
+/// The PC's time in the relay's answer to the link's ping (R564, the
+/// owner's run os-0009: the clock a day behind after a start from the
+/// card, the dock link up and the PC's time unused): `RPNET 200 0 <UTC
+/// seconds> <minutes from UTC>`. Checked as hostile input as the card's
+/// file is: the UTC seconds and the local offset, or `None` (an older
+/// relay's bare `RPNET 200 0`, damage, out of range).
+#[must_use]
+pub fn from_ping(line: &[u8]) -> Option<(i64, i32)> {
+    let rest = line.strip_prefix(b"RPNET 200 0 ")?;
+    let mut f = rest.split(|&b| b == b' ');
+    let (utc, off) = (number(f.next()?)?, number(f.next()?)?);
+    let off = i32::try_from(off).ok()?;
+    if f.next().is_some() || !SANE.contains(&utc.div_euclid(60)) || !OFFSET.contains(&off) {
+        return None;
+    }
+    Some((utc, off))
+}
+
+/// A decimal with an optional `-`, at most 12 digits (the image carries
+/// no general number parser for one line).
+fn number(b: &[u8]) -> Option<i64> {
+    let (neg, d) = match b.split_first()? {
+        (b'-', d) => (true, d),
+        _ => (false, b),
+    };
+    if d.is_empty() || d.len() > 12 {
+        return None;
+    }
+    let mut v = 0i64;
+    for &c in d {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        v = v * 10 + i64::from(c - b'0');
+    }
+    Some(if neg { -v } else { v })
+}
+
 /// The anchor's magic (docs/hw/rtc.md, os-build.md O2): the PC's last time
 /// file kept with the real-time clock's count when it came.
 pub const ANCHOR_MAGIC: &[u8; 4] = b"RPCK";
@@ -254,5 +292,27 @@ mod tests {
         let mut btf = tf;
         btf[5] ^= 1;
         assert_eq!(resolve(Some(&btf), Some(&a), 5_000).1, How::None);
+    }
+
+    #[test]
+    fn the_pcs_time_in_the_pings_answer_is_taken_only_whole_and_in_range() {
+        // 2026-12-06 17:30 UTC, Central (UTC-6).
+        let t = 1_796_578_200i64;
+        let line = format!("RPNET 200 0 {t} -360");
+        assert_eq!(from_ping(line.as_bytes()), Some((t, -360)));
+        // An older relay's answer: no time, the link up all the same.
+        assert_eq!(from_ping(b"RPNET 200 0"), None);
+        for bad in [
+            format!("RPNET 404 0 {t} -360"),
+            format!("RPNET 200 5 {t} -360"),
+            format!("RPNET 200 0 {t}"),
+            format!("RPNET 200 0 {t} -360 9"),
+            format!("RPNET 200 0 {t} -900"),
+            "RPNET 200 0 100 0".to_string(),
+            format!("RPNET 200 0 {t}x -360"),
+        ] {
+            assert_eq!(from_ping(bad.as_bytes()), None, "{bad}");
+        }
+        assert_eq!(from_ping(&[0xFF, b' ']), None);
     }
 }
