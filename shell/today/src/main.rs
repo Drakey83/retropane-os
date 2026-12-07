@@ -5007,6 +5007,31 @@ mod image {
                             "carousel: the page behind Today let go for a program"
                         );
                     }
+                    // Room for the app's moving lists before its first
+                    // frame (R559: lent only on a refusal, each opening's
+                    // first drag frame went by the 2D path, emu-apps).
+                    // Android trims what isn't on screen as an app comes to
+                    // the front; ours lends Hourly's picture (not the page
+                    // shown) when the pool can't hold the compose's 3 MiB.
+                    let (free, largest) = gfx.pool_room();
+                    if let Some(pc) = pc
+                        && (free < 3 << 20 || largest < 1 << 20)
+                        && shown_tab != Some(1)
+                        && let Some((h, k)) = pages[1].take()
+                    {
+                        while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                        if gfx.free_picture(pc, h).is_ok() {
+                            pages_lent |= 1 << 1;
+                            pages_check = true;
+                            list_rounds = 1;
+                            let _ = writeln!(
+                                RunLog,
+                                "list: room made as an app opens at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
+                            );
+                        } else {
+                            pages[1] = Some((h, k));
+                        }
+                    }
                     warm.card = None;
                     let programs = rp_today::program::PROGRAMS;
                     let (name, stem) = programs[usize::from(n).min(programs.len() - 1)];
@@ -7216,7 +7241,10 @@ mod image {
                         let lent = pages_lent & 1 << t != 0
                             && pages[i].is_none()
                             && !radar_open
-                            && shell.screen() != rp_shell::Screen::Program;
+                            && matches!(
+                                shell.screen(),
+                                rp_shell::Screen::Today | rp_shell::Screen::Weather
+                            );
                         (!shown_now || (layer_on && retire.is_none()))
                             && (lent
                                 || pages[i].is_some_and(|(_, k)| {
@@ -7988,9 +8016,13 @@ mod image {
                 // while an app is open, Hourly (2.3 MB, seldom the page
                 // returned to) first, then Now and 10 Day, and are made
                 // again once Today is back and still.
-                if shell.screen() != rp_shell::Screen::Program {
+                if matches!(
+                    shell.screen(),
+                    rp_shell::Screen::Today | rp_shell::Screen::Weather
+                ) {
                     list_rounds = 0;
-                } else if let Some(st) = gfx.compose_stats()
+                } else if shell.screen() == rp_shell::Screen::Program
+                    && let Some(st) = gfx.compose_stats()
                     && st.why == Some(rp_graphics::compose::Why::Memory)
                     && st.skipped != list_room_seen
                     && list_rounds < 2
