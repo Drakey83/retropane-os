@@ -641,7 +641,7 @@ watching.
 
 The bits and lines marked unknown or guess above; the BRF6150's power
 lines and whether its PCM port reaches the codec; VBUS on the USB connector; GPIO11, 86/87 and 96's jobs on the X51v (on the X50v, 2026-11-13: GPIO11 = external power, 0 with power in; GPIO14, 86 and 87 follow the cradle, 0 when in; udc.md "The X50v");
-the 2700G's TA vertex formats for fog and a second texture unit. Each is
+the 2700G's TA vertex formats for fog (`rp-glesfeat` test F built 2026-12-06, not run: R580) and a second texture unit. Each is
 listed with its next step on its own page and in
 [../quality-audit.md](../quality-audit.md).
 
