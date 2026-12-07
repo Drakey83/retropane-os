@@ -6863,6 +6863,26 @@ fn home_in_the_carousel_swoops_back_into_today_and_a_program_button_still_works(
 }
 
 #[test]
+fn start_is_tapped_over_the_carousel() {
+    // Run os-0012 (the owner: "there is no selecting Start in carousel
+    // navigation view"): the carousel took every touch, Start's too.
+    let mut s = shell(true);
+    s.use_programs(true);
+    let t = 10_000;
+    s.tick(t);
+    s.input(Input::PenDown { x: 400, y: 300 });
+    s.input(Input::PenMove { x: 380, y: 300 });
+    s.input(Input::PenMove { x: 150, y: 300 });
+    s.input(Input::PenUp { x: 150, y: 300 });
+    assert!(s.carousel_view().is_some());
+    let (x, y) = (START.x + START.w / 2, START.y + START.h / 2);
+    s.input(Input::PenDown { x, y });
+    s.input(Input::PenUp { x, y });
+    assert!(s.carousel_view().is_none(), "the carousel closed");
+    assert!(s.menu_open, "and Start opened");
+}
+
+#[test]
 fn the_d_pad_past_todays_last_target_opens_the_carousel_both_ways() {
     // D-pad and stylus everywhere (the owner, 2026-12-03): the swipe's
     // carousel by the keys too, Right toward Games, Left toward System.
@@ -7636,4 +7656,46 @@ fn start_s_tools_leave_start_where_settings_has_them() {
     assert_eq!(n, Shell::menu_entries(true, false));
     assert!((0..n).all(|i| s.menu_label(i) != "Sky test" && s.menu_label(i) != "Align screen"));
     assert_eq!(s.menu_label(n - 1), BACK_TO_LOADER);
+}
+
+#[test]
+fn the_band_s_station_key_opens_your_station_by_pen_and_d_pad() {
+    // Run os-0012 (the owner: "There is no \"Station\" button to press to
+    // enter that screen"): R469 had moved R138's STATION button into the
+    // band's menu. Back on the band once the station answers.
+    let mut s = weather(0);
+    s.open_weather();
+    s.settle();
+    assert!(s.station_key().is_none(), "no station yet: no key");
+    s.set_station_from_tempest(br#"{"current_conditions":{"air_temperature":18.0}}"#);
+    s.settle();
+    let k = s.station_key().expect("the key");
+    assert!(texts(&drawn(&mut s)).contains(&b"STATION".to_vec()));
+    // Never over the dots or the alert's chip.
+    assert!(k.right() <= rp_app::menu::MORE.x);
+    if let Some((a, _)) = s.alert_chip() {
+        assert!(a.right() <= k.x);
+    }
+    tap(&mut s, k);
+    assert_eq!(s.screen(), Screen::Station);
+    tap(&mut s, SOFT_LEFT);
+    assert_eq!(s.screen(), Screen::Weather);
+    // The D-pad reaches it too: Right along the band from the place,
+    // Left from the dots, Right back.
+    s.settle();
+    s.set_focus(Some(Target::PlaceMenu));
+    s.input(Input::Key(Key::Right));
+    if s.focus == Some(Target::Alert) {
+        s.input(Input::Key(Key::Right));
+    }
+    assert_eq!(s.focus, Some(Target::StationKey), "Right from the place");
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus, Some(Target::More), "then the dots");
+    s.input(Input::Key(Key::Left));
+    assert_eq!(s.focus, Some(Target::StationKey), "Left from the dots");
+    s.input(Input::Key(Key::Right));
+    assert_eq!(s.focus, Some(Target::More), "and Right back");
+    s.input(Input::Key(Key::Left));
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(s.screen(), Screen::Station);
 }

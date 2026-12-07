@@ -3459,8 +3459,19 @@ mod moving {
         let mut r = rig_glass(&back, true);
         let mut two = rig_glass(&back, true);
         let mut plain = rig_glass(&back, false);
-        for (n, offset) in [0, 13, 61, -9, 300].into_iter().enumerate() {
-            let (mut f, panels) = glass_list(offset, 58, 66);
+        // Five frames of the narrow layout, then two of fourteen panels
+        // (R592: App background's style cards, the wide layout).
+        let lists = [
+            (0, 58, 66),
+            (13, 58, 66),
+            (61, 58, 66),
+            (-9, 58, 66),
+            (300, 58, 66),
+            (0, 28, 30),
+            (17, 28, 30),
+        ];
+        for (n, (offset, ph, pitch)) in lists.into_iter().enumerate() {
+            let (mut f, panels) = glass_list(offset, ph, pitch);
             assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
             let st = r.g.compose_stats().unwrap();
             assert_eq!(
@@ -3468,8 +3479,11 @@ mod moving {
                 (n as u32 + 1, 0),
                 "frame {n}: {st:?}"
             );
-            two.frame(&glass_list(offset, 58, 66).0);
-            plain.frame(&glass_list(offset, 58, 66).0);
+            if ph == 28 {
+                assert!(3 * panels.len() > 30, "frame {n}: the wide layout's");
+            }
+            two.frame(&glass_list(offset, ph, pitch).0);
+            plain.frame(&glass_list(offset, ph, pitch).0);
             let (mut off, mut streaks) = (0, 0);
             for y in 0..640 {
                 for x in 0..480 {
@@ -3510,14 +3524,14 @@ mod moving {
                 assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
             }
         }
-        // More panels than the lit pieces' slots hold: the 2D path, the
+        // More panels than the wide layout's slots hold: the 2D path, the
         // streaks in it.
-        let (mut f, panels) = glass_list(0, 28, 30);
+        let (mut f, panels) = glass_list(0, 26, 26);
         assert!(3 * panels.len() > compose::LITS);
         assert_eq!(r.frame_moving(&mut f), Step::Shown);
         let st = r.g.compose_stats().unwrap();
         assert_eq!((st.skipped, st.why), (1, Some(compose::Why::Glass)));
-        two.frame(&glass_list(0, 28, 30).0);
+        two.frame(&glass_list(0, 26, 26).0);
         for y in 0..640 {
             for x in 0..480 {
                 assert_eq!(r.on_screen(x, y), two.on_screen(x, y), "({x}, {y})");

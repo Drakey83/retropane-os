@@ -74,9 +74,11 @@ const STRIP: usize = MAX_W * STRIP_ROWS;
 const KEYS: usize = STRIP;
 const NOW: usize = KEYS + 2 * RING_ROWS;
 const CLASSES: usize = NOW + 2 * RING_ROWS;
-/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~50 KB,
-/// SDRAM the program lends (its RAM pool), not its zeroed RAM.
-pub const WORDS: usize = CLASSES + 6 * RING_ROWS;
+/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~54 KB,
+/// SDRAM the program lends (its RAM pool), not its zeroed RAM. Four
+/// masks a row (R592: the fourth, a 32-pixel band's one colour, for the
+/// wide layout).
+pub const WORDS: usize = CLASSES + 8 * RING_ROWS;
 
 /// The scene's slots, in drawing order: the backdrop, the lit backdrop's
 /// pieces under the list's Aero panels ([`LIT`] on, R536), the ring
@@ -85,32 +87,85 @@ pub const WORDS: usize = CLASSES + 6 * RING_ROWS;
 /// were the bands' second halves, R536).
 const BACK: usize = 0;
 const LIT: usize = 1;
-/// Lit pieces a frame may hold (three a panel: ten panels in the area;
-/// more goes by the 2D path, [`Why::Glass`]).
-pub const LITS: usize = 30;
-const ROWS: usize = LIT + LITS;
-const SOLID: usize = ROWS + 1;
-const BAND: usize = SOLID + 1;
-/// Band objects: one a pair of columns.
-const BANDS: usize = COLS / 2;
+/// Lit pieces a frame may hold (three a panel: fifteen panels in the
+/// area, in the wide layout; more goes by the 2D path, [`Why::Glass`]).
+pub const LITS: usize = 45;
 /// The overlay (R420): what lies over the list in its area (Contacts'
 /// letter strip), one quad over its box of tiles, drawn last. Every kind
 /// allows it; the selection lists it only in the tiles it touches.
-const OVER: usize = BAND + BANDS;
-const _: () = assert!(OVER < r3d::MAX_SLOTS);
-/// The lit pieces' slots.
-const LIT_MASK: u64 = ((1 << LITS) - 1) << LIT;
+const OVER: usize = r3d::MAX_SLOTS - 1;
 /// Tile kinds and the objects each lists (drawn in slot order).
 const CONTENT: u8 = 0;
 const BANDED: u8 = 1;
 const OPAQUE: u8 = 2;
 const BARE: u8 = 3;
-const ALLOW: [u64; KINDS] = [
-    1 << BACK | LIT_MASK | 1 << ROWS | 1 << OVER,
-    1 << BACK | LIT_MASK | ((1 << BANDS) - 1) << BAND | 1 << OVER,
-    1 << SOLID | 1 << OVER,
-    1 << BACK | LIT_MASK | 1 << OVER,
-];
+
+/// Where the scene's objects sit (R592). The narrow layout (every list
+/// with up to ten Aero panels in its area): thirty lit pieces, then the
+/// ring, then thirty band objects of 16 pixels. The wide (eleven to
+/// fifteen panels, App background's fourteen style cards; before, the 2D
+/// path, 15-40 ms of CPU and 12-17 ms of the engine a frame against
+/// 0.5 ms composed, run os-0012: 183 frames): forty-five lit pieces and
+/// fifteen band objects of 32 pixels. Rule 0: a compositor with no slot
+/// limit (Windows' DWM, Android's SurfaceFlinger) gives each surface a
+/// layer; the 2700G's 64 slots can't, so ours trades band width for lit
+/// pieces only in the frames that need the room, and a frame of the
+/// narrow layout is the same scene as before to the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    /// Lit pieces.
+    lits: usize,
+    /// The band objects' width in pixels (16 or 32).
+    band_px: u16,
+}
+
+impl Layout {
+    const NARROW: Self = Self {
+        lits: 30,
+        band_px: 16,
+    };
+    const WIDE: Self = Self {
+        lits: LITS,
+        band_px: 32,
+    };
+    /// The layout for `n` lit pieces.
+    const fn of(n: usize) -> Self {
+        if n <= Self::NARROW.lits {
+            Self::NARROW
+        } else {
+            Self::WIDE
+        }
+    }
+    const fn rows(self) -> usize {
+        LIT + self.lits
+    }
+    const fn solid(self) -> usize {
+        self.rows() + 1
+    }
+    const fn band(self) -> usize {
+        self.solid() + 1
+    }
+    /// Band objects: one a band's columns.
+    const fn bands(self) -> usize {
+        COLS / (self.band_px as usize / 8)
+    }
+    /// The class mask a banded tile reads (`classes`' third or fourth).
+    const fn band_mask(self) -> usize {
+        if self.band_px == 16 { 2 } else { 3 }
+    }
+    const fn allow(self) -> [u64; KINDS] {
+        let lit = ((1u64 << self.lits) - 1) << LIT;
+        [
+            1 << BACK | lit | 1 << self.rows() | 1 << OVER,
+            1 << BACK | lit | ((1 << self.bands()) - 1) << self.band() | 1 << OVER,
+            1 << self.solid() | 1 << OVER,
+            1 << BACK | lit | 1 << OVER,
+        ]
+    }
+}
+// Both layouts end at the overlay's slot, the last.
+const _: () = assert!(Layout::NARROW.band() + Layout::NARROW.bands() == OVER);
+const _: () = assert!(Layout::WIDE.band() + Layout::WIDE.bands() == OVER);
 /// The ring, the backdrop, its lit copy and the overlay (1 MiB, 512 KiB,
 /// 512 KiB and 1 MiB of the 2700G's pool; the lit copy only while a list
 /// has Aero glass, the overlay only while it has one).
@@ -204,6 +259,8 @@ pub(crate) struct State {
     kinds: Kinds,
     /// The tile row the next check starts at.
     check_row: u16,
+    /// The scene's slot layout (R592), the selection set for it.
+    layout: Layout,
     stats: Stats,
 }
 
@@ -217,6 +274,7 @@ impl State {
         last: None,
         kinds: [[0; 3]; TILE_ROWS],
         check_row: 0,
+        layout: Layout::NARROW,
         stats: Stats {
             frames: 0,
             rows: 0,
@@ -417,8 +475,8 @@ struct Over {
 /// the other column of its pair (the band objects are 16 pixels wide; an
 /// odd last column alone), a bit a column each.
 #[inline(never)]
-fn classes(px: &[u32]) -> [u64; 3] {
-    let mut m = [0u64; 3];
+fn classes(px: &[u32]) -> [u64; 4] {
+    let mut m = [0u64; 4];
     for (c, p) in px.as_chunks::<8>().0.iter().enumerate() {
         let (mut and, mut or) = (!0u32, 0u32);
         for &v in p {
@@ -429,9 +487,14 @@ fn classes(px: &[u32]) -> [u64; 3] {
         m[0] |= if and >> 24 == 0xFF { bit } else { 0 };
         m[1] |= if or >> 24 == 0 { bit } else { 0 };
     }
-    for (c, p) in px.chunks(16).enumerate() {
-        if p.iter().all(|&v| v == p[0]) {
-            m[2] |= (if p.len() > 8 { 3 } else { 1 }) << (2 * c);
+    // One colour a band (16 pixels, and 32 for the wide layout, R592),
+    // its columns' bits set; a short last band alone.
+    for (s, px_band) in [(2, 16), (3, 32)] {
+        let per = px_band / 8;
+        for (c, p) in px.chunks(px_band).enumerate() {
+            if p.iter().all(|&v| v == p[0]) {
+                m[s] |= ((1u64 << p.len().div_ceil(8)) - 1) << (per * c);
+            }
         }
     }
     m
@@ -1028,6 +1091,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 c
             }
         };
+        // The list's Aero glass: the lit backdrop under it (R536), where
+        // glass in the window reads one; its pieces pick the layout (R592).
+        let mut pieces = [Piece::default(); LITS];
+        let lit_at = self.two_d.floor_lit();
+        let n = match lit_at {
+            Some(_) => lit_pieces(frame, area, &mut pieces)?,
+            None => 0,
+        };
+        let layout = Layout::of(n);
         if !ours_same {
             if self.open().is_some() {
                 self.quit(frame, Why::Still);
@@ -1041,17 +1113,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             // place here, no renderer on this deep stack.
             self.reopen(c, area, params).map_err(|_| Why::Memory)?;
             if let Some(s) = self.open_mut() {
-                s.r.set_select(Some(ALLOW));
+                s.r.set_select(Some(layout.allow()));
+            }
+            if let Some(t) = self.three_d.as_deref_mut() {
+                t.compose.layout = layout;
+            }
+        } else if self.three_d.as_deref().map(|t| t.compose.layout) != Some(layout) {
+            // Another layout in the same scene: every object moves slot,
+            // so every tile is drawn again.
+            if let Some(s) = self.open_mut() {
+                s.r.set_select(Some(layout.allow()));
+                s.r.invalidate(0, 0, i32::from(area.w), i32::from(area.h));
+            }
+            if let Some(t) = self.three_d.as_deref_mut() {
+                t.compose.layout = layout;
             }
         }
-        // The list's Aero glass: the lit backdrop under it (R536), where
-        // glass in the window reads one.
-        let mut pieces = [Piece::default(); LITS];
-        let lit_at = self.two_d.floor_lit();
-        let n = match lit_at {
-            Some(_) => lit_pieces(frame, area, &mut pieces)?,
-            None => 0,
-        };
         let ring = self.ring_texture(c)?;
         let back = self.back_texture(c, false, floor, area)?;
         let lit = match lit_at {
@@ -1059,10 +1136,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             _ => None,
         };
         let c0 = i32::from(area.y) - i32::from(win.y) + offset;
-        let kinds = self.draw_rows(frame, ring, area, c0)?;
+        let kinds = self.draw_rows(frame, ring, area, c0, layout)?;
         let over = self.overlay(frame, c, area)?;
-        self.place(frame, area, c0, (ring, back), &kinds, over)?;
-        self.place_lit(area, lit, &pieces[..n])?;
+        self.place(frame, area, c0, (ring, back), &kinds, over, layout)?;
+        self.place_lit(area, lit, &pieces[..n], layout)?;
         Ok(Some(area))
     }
 
@@ -1100,13 +1177,19 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// moved is damaged whole).
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
-    fn place_lit(&mut self, area: Rect, lit: Option<Texture>, pieces: &[Piece]) -> Result<(), Why> {
+    fn place_lit(
+        &mut self,
+        area: Rect,
+        lit: Option<Texture>,
+        pieces: &[Piece],
+        layout: Layout,
+    ) -> Result<(), Why> {
         let (_, mem) = self.two_d.parts();
         let Some(t) = self.three_d.as_deref_mut() else {
             return Err(Why::No3d);
         };
         let s = t.scene.as_mut().filter(|s| s.live).ok_or(Why::Scene)?;
-        for k in 0..LITS {
+        for k in 0..layout.lits {
             let d = lit.and_then(|tex| pieces.get(k).map(|p| p.draw(area, tex)));
             s.r.set_quiet(mem, LIT + k, d.as_ref())
                 .map_err(|_| Why::Memory)?;
@@ -1224,6 +1307,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         ring: Texture,
         area: Rect,
         c0: i32,
+        layout: Layout,
     ) -> Result<Kinds, Why> {
         let pics = self.two_d.pics();
         let (_, mem) = self.two_d.parts();
@@ -1254,7 +1338,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let t = ring_row(start + j);
                 let k = fresh(w, start + j);
                 for (s, v) in m.into_iter().enumerate() {
-                    put64(w, CLASSES + 6 * t + 2 * s, v);
+                    put64(w, CLASSES + 8 * t + 2 * s, v);
                 }
                 put64(w, KEYS + 2 * t, k);
             }
@@ -1271,12 +1355,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             drawn += rows as u32;
         }
         // Each tile's kind from its 16 rows' class bits.
-        let class = |w: &[u32], t: usize, s: usize| key_at(&w[CLASSES + 6 * t..], s);
+        let class = |w: &[u32], t: usize, s: usize| key_at(&w[CLASSES + 8 * t..], s);
+        // Opaque, clear, and the layout's band (R592).
+        let masks = [0, 1, layout.band_mask()];
         let mut kinds = [[0u64; 3]; TILE_ROWS];
         for (ty, k) in kinds.iter_mut().enumerate().take(n / 16) {
             *k = [!0; 3];
             for i in ty * 16..ty * 16 + 16 {
-                for (s, m) in k.iter_mut().enumerate() {
+                for (m, &s) in k.iter_mut().zip(&masks) {
                     *m &= class(w, ring_row(i), s);
                 }
             }
@@ -1310,6 +1396,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         (ring, back): (Texture, Texture),
         kinds: &Kinds,
         over: Over,
+        layout: Layout,
     ) -> Result<(), Why> {
         let (_, mem) = self.two_d.parts();
         let Some(t) = self.three_d.as_deref_mut() else {
@@ -1321,12 +1408,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let v0 = c0.rem_euclid(RING as i32) * texel;
         let wide = (0, i32::from(w) * texel);
         let cols = u32::from(w) / 8;
+        let (rows, solid, band) = (layout.rows(), layout.solid(), layout.band());
+        let bp = u32::from(layout.band_px);
         for slot in 0..=OVER {
-            let c = slot.wrapping_sub(BAND) as u32;
+            let c = slot.wrapping_sub(band) as u32;
             let d = match slot {
                 BACK => Some(layer(w, h, back, wide, 0)),
-                ROWS => Some(layer(w, h, ring, wide, v0).over()),
-                SOLID => Some(layer(w, h, ring, wide, v0)),
+                _ if slot == rows => Some(layer(w, h, ring, wide, v0).over()),
+                _ if slot == solid => Some(layer(w, h, ring, wide, v0)),
                 // The overlay over its box, texel for pixel (R420).
                 OVER => over.tex.map(|(tex, b)| {
                     let (x0, y0) = (i32::from(b.x), i32::from(b.y));
@@ -1334,17 +1423,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     moved(layer(b.w, b.h, tex, u, y0 * texel).over(), x0, y0)
                 }),
                 // The lit pieces: `place_lit`'s.
-                _ if (LIT..LIT + LITS).contains(&slot) => continue,
-                _ if 2 * c < cols => {
-                    // The pair's first texel's centre: every pixel of a
-                    // row reads it (an odd last column alone).
-                    let u = (32 * c as i32 + 1) * (texel / 2);
-                    let bw = (w - 16 * c as u16).min(16);
-                    Some(moved(
-                        layer(bw, h, ring, (u, u), v0).over(),
-                        16 * c as i32,
-                        0,
-                    ))
+                _ if (LIT..LIT + layout.lits).contains(&slot) => continue,
+                _ if slot > solid && c * bp < 8 * cols => {
+                    // The band's first texel's centre: every pixel of a
+                    // row reads it (a short last band alone).
+                    let x0 = (bp * c) as i32;
+                    let u = (2 * x0 + 1) * (texel / 2);
+                    let bw = (w - x0 as u16).min(layout.band_px);
+                    Some(moved(layer(bw, h, ring, (u, u), v0).over(), x0, 0))
                 }
                 _ => None,
             };

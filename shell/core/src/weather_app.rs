@@ -893,6 +893,19 @@ impl Shell {
             line.as_bytes(),
             (rp_app::MARGIN + 448).saturating_sub(at),
         );
+        // Your station's key (R138, back on the band: run os-0012), a
+        // glass key beside the dots, lit while pressed.
+        if let Some(k) = self.station_key() {
+            let k = Rect::new(k.x, k.y - lift, k.w, k.h);
+            let state = if self.pressed == Some(Target::StationKey) {
+                kit::KeyState::On
+            } else {
+                kit::KeyState::Rest
+            };
+            kit::key(f, &cx, k, state);
+            kit::centred(f, k, k.y + 26, label, TEXT, b"STATION");
+            self.decorate(f, Target::StationKey);
+        }
         // The dots: lit while the menu is up or pressed.
         let m = rp_app::menu::MORE;
         let m = Rect::new(m.x, m.y - lift, m.w, m.h);

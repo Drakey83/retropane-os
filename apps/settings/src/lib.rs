@@ -508,6 +508,19 @@ impl Settings {
                 .any(|w| w.eq_ignore_ascii_case(f))
     }
 
+    /// A grouped card of `rows` at `y` in the list, cut at the screen's top
+    /// where it is above it (R540's class, run os-0012: Settings' look and
+    /// glass card left out whole while its rows still showed); `None` if
+    /// none of it is in the window.
+    fn card_at(&self, f: &mut Frame, cx: &Ctx, y: i32, rows: u16) -> Option<kit::Group> {
+        let h = rows * kit::ROW + 8;
+        if self.list.shows(self.view, y, i32::from(h)) {
+            kit::group_at(f, cx, MARGIN, y, WIDE, rows, 0)
+        } else {
+            None
+        }
+    }
+
     /// Target `h` at `r` (its `y` ignored) drawn at screen row `y`: in the
     /// D-pad's rows always, in the stylus's where it shows.
     fn target(&mut self, h: Hit, r: Rect, y: i32) {
@@ -661,16 +674,30 @@ impl Settings {
             // 126 high: the capitals line clears the key's lip by 14 px
             // (R585: 120 left it 8 px from the glass's edge).
             let r = Rect::new(MARGIN + k as u16 * (half + 12), 0, half, 126);
-            if let Some(r) = at(r, y, view) {
-                kit::key(f, cx, r, if on { KeyState::On } else { KeyState::Rest });
-                desktop_mark(
+            // Cut at the screen's top, never left out whole (R540's class).
+            if self.list.shows(view, y, i32::from(r.h))
+                && kit::key_at(
                     f,
                     cx,
-                    k == 1,
-                    Rect::new(r.x + (r.w - 64) / 2, r.y + 10, 64, 48),
-                );
-                kit::centred(f, r, r.y + 90, cx.fonts.title, TEXT, name);
-                kit::centred(f, r, r.y + 112, cx.fonts.label, DIM, what);
+                    r.x,
+                    y,
+                    r.w,
+                    r.h,
+                    if on { KeyState::On } else { KeyState::Rest },
+                )
+                .is_some()
+            {
+                if let Ok(my) = u16::try_from(y + 10) {
+                    desktop_mark(f, cx, k == 1, Rect::new(r.x + (r.w - 64) / 2, my, 64, 48));
+                }
+                for (dy, font, c, words) in [
+                    (90, cx.fonts.title, TEXT, *name),
+                    (112, cx.fonts.label, DIM, *what),
+                ] {
+                    if let Ok(ty) = u16::try_from(y + dy) {
+                        kit::centred(f, r, ty, font, c, words);
+                    }
+                }
             }
             self.target(Hit::Desktop(k as u8), r, y);
         }
@@ -694,22 +721,26 @@ impl Settings {
             Light::Light => 1,
             Light::Dark => 2,
         };
-        if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 4, 0);
-            let r0 = kit::group_row(card, 0);
-            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Look");
-            kit::chips(
-                f,
-                cx,
-                look_chips(r0),
-                &[b"Auto", b"Light", b"Dark"],
-                chosen,
-                tint::WEATHER,
-            );
+        // Cut at the screen's top, its rows drawn where they show (run
+        // os-0012, the owner's photo: the whole card gone while scrolled,
+        // R540's class).
+        if let Some(card) = self.card_at(f, cx, y, 4) {
+            if let Some(r0) = card.row(0) {
+                kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Look");
+                kit::chips(
+                    f,
+                    cx,
+                    look_chips(r0),
+                    &[b"Auto", b"Light", b"Dark"],
+                    chosen,
+                    tint::WEATHER,
+                );
+            }
             for (k, name) in GLASS_ROWS.iter().enumerate() {
-                let rk = kit::group_row(card, k as u16 + 1);
-                kit::text(f, rk.x + 12, rk.y + 32, cx.fonts.ui, TEXT, name);
-                slider(f, cx, slider_track(rk), self.draft_glass[k]);
+                if let Some(rk) = card.row(k as u16 + 1) {
+                    kit::text(f, rk.x + 12, rk.y + 32, cx.fonts.ui, TEXT, name);
+                    slider(f, cx, slider_track(rk), self.draft_glass[k]);
+                }
             }
         }
         let row0 = Rect::new(MARGIN, 0, WIDE, kit::ROW);
@@ -777,9 +808,7 @@ impl Settings {
         }
         y += 24;
         let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
-        if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 1, 0);
-            let r0 = kit::group_row(card, 0);
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
             kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Light level");
             slider(f, cx, slider_track(r0), self.sys.light_level);
         }
@@ -845,8 +874,8 @@ impl Settings {
         let grid_h = rows * (TILE_H + TILE_GAP);
         let panel = Rect::new(MARGIN, 0, WIDE, grid_h + 52);
         let py = top + 4;
-        if let Some(r) = at(panel, py, view) {
-            kit::panel(f, cx, r);
+        if self.list.shows(view, py, i32::from(panel.h)) {
+            kit::panel_at(f, cx, panel.x, py, panel.w, panel.h);
         }
         if let Ok(hy) = u16::try_from(py + 30) {
             kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Wallpaper");
@@ -893,7 +922,12 @@ impl Settings {
                 // The one in use, ringed in white (board P).
                 for g in [1u16, 2, 3] {
                     f.push(Cmd::Outline {
-                        r: Rect::new(pic.x - g, pic.y - g, pic.w + 2 * g, pic.h + 2 * g),
+                        r: Rect::new(
+                            pic.x.saturating_sub(g),
+                            pic.y.saturating_sub(g),
+                            pic.w + 2 * g,
+                            pic.h + 2 * g,
+                        ),
                         color: kit::keep(0xFFFF_FFFF),
                     });
                 }
@@ -919,9 +953,7 @@ impl Settings {
         // Dim at night (the glass is Settings' home's: R586, one place).
         let mut y = py + i32::from(panel.h) + 12;
         let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
-        if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 1, 0);
-            let r0 = kit::group_row(card, 0);
+        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
             kit::row_words(f, cx, r0, 0, b"Dim wallpaper at night", b"", b"", DIM);
             switch(f, cx, switch_rect(r0), self.draft_dim);
         }
@@ -1140,7 +1172,12 @@ impl Settings {
             // The one in use, ringed in white (as the wallpaper's tile).
             for g in [1u16, 2, 3] {
                 f.push(Cmd::Outline {
-                    r: Rect::new(r.x - g, r.y - g, r.w + 2 * g, r.h + 2 * g),
+                    r: Rect::new(
+                        r.x.saturating_sub(g),
+                        r.y.saturating_sub(g),
+                        r.w + 2 * g,
+                        r.h + 2 * g,
+                    ),
                     color: kit::keep(0xFFFF_FFFF),
                 });
             }
@@ -1149,8 +1186,8 @@ impl Settings {
         let grid_h = 2 * (STYLE.1 + STYLE_GAP);
         let panel = Rect::new(MARGIN, 0, WIDE, grid_h + 50);
         let py = top + 4;
-        if let Some(r) = at(panel, py, view) {
-            kit::panel(f, cx, r);
+        if self.list.shows(view, py, i32::from(panel.h)) {
+            kit::panel_at(f, cx, panel.x, py, panel.w, panel.h);
         }
         if let Ok(hy) = u16::try_from(py + 30) {
             kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Style");
@@ -1188,14 +1225,15 @@ impl Settings {
         // The lightness; then each app its own color, or all in one.
         let mut y = py + i32::from(panel.h) + 12;
         let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
-        if let Some(r) = at(g, y, view) {
-            let card = kit::group(f, cx, r.x, r.y, r.w, 2, 0);
-            let r0 = kit::group_row(card, 0);
-            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Lightness");
-            slider(f, cx, slider_track(r0), b.lightness);
-            let r1 = kit::group_row(card, 1);
-            kit::row_words(f, cx, r1, 0, b"A color for each app", b"", b"", DIM);
-            switch(f, cx, switch_rect(r1), b.per_app);
+        if let Some(card) = self.card_at(f, cx, y, 2) {
+            if let Some(r0) = card.row(0) {
+                kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Lightness");
+                slider(f, cx, slider_track(r0), b.lightness);
+            }
+            if let Some(r1) = card.row(1) {
+                kit::row_words(f, cx, r1, 0, b"A color for each app", b"", b"", DIM);
+                switch(f, cx, switch_rect(r1), b.per_app);
+            }
         }
         let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
         self.target(Hit::Lightness, row, y + 4);
@@ -1218,8 +1256,8 @@ impl Settings {
         } else {
             // The one color: the wallpaper's, a swatch, or any hue.
             let panel = Rect::new(MARGIN, 0, WIDE, 46 + 88 + 14 + 40 + 8);
-            if let Some(r) = at(panel, y, view) {
-                kit::panel(f, cx, r);
+            if self.list.shows(view, y, i32::from(panel.h)) {
+                kit::panel_at(f, cx, panel.x, y, panel.w, panel.h);
             }
             if let Ok(hy) = u16::try_from(y + 30) {
                 kit::text(f, MARGIN + 14, hy, cx.fonts.ui, TEXT, b"Color");
@@ -1844,6 +1882,11 @@ fn at(r: Rect, y: i32, view: Rect) -> Option<Rect> {
     Some(Rect::new(r.x, y as u16, r.w, r.h))
 }
 
+/// (A card taller than the 112 px over the window is drawn by
+/// [`Settings::card_at`], `kit::panel_at` or `kit::key_at`, cut at the
+/// screen's top: `at` is for parts that are wholly out of the window once
+/// their top is above the screen.)
+///
 /// `r` cut to `view` (what a tap there can reach).
 fn clip(r: Rect, view: Rect) -> Rect {
     r.intersect(&view)

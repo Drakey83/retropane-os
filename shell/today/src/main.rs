@@ -99,6 +99,13 @@ mod image {
     /// The longest a 32 KiB half may take (it takes ~1 ms at the bus's
     /// 30 MB/s): past it the channel is stopped and the CPU stores it.
     const UPLOAD_TIMEOUT_TICKS: u32 = 3_250 * 50;
+    /// How long after the last key or pen event a page is rebuilt ahead
+    /// (run os-0012: the rebuild landing between two steps of a slider's
+    /// drag). Rule 0: Android's and iOS's idle work waits for the input to
+    /// settle (an idle handler, a run-loop mode a drag leaves); ours keys
+    /// off the last event itself, and 600 ms is past the 0.2-0.5 s gap
+    /// between a drag's taps in the log (514 682 - 519 083 ms).
+    const HANDS_OFF_MS: u64 = 600;
 
     impl rp_vram_map::Sender for Upload {
         #[optimize(size)]
@@ -4782,6 +4789,13 @@ mod image {
         // The pages' draw lists to check against their pictures (a new
         // minute), rebuilt ahead while the screen is still.
         let mut pages_check = pages_lent != 0;
+        // The last key or pen event (run os-0012, the owner: "the system
+        // seemed ALOT more sluggish"): each of 20 glass-slider steps set
+        // off Today's three pages' rebuild ahead (117-290 ms of CPU each,
+        // 10.4 s over the run) between two steps of the same drag, so the
+        // next step waited for it; touch to screen median 73.8 ms against
+        // os-0011's 62.9. The pages wait for the hands to be off.
+        let mut input_ms: u64 = 0;
 
         // Input: the keypad and the touch screen, interrupt-driven.
         let (Some(kp), Some(gpio), Some(ssp)) =
@@ -5407,6 +5421,7 @@ mod image {
                 match key_of(e.vk) {
                     Some(k) if matches!(e.kind, Kind::Down | Kind::Repeat) => {
                         trail.push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
+                        input_ms = now_ms;
                         match shell.input(Input::Key(k)) {
                             Action::BackToLoader => back = true,
                             a @ (Action::OpenProgram(_)
@@ -5574,6 +5589,9 @@ mod image {
                     trail.push(now_ms as u32, rp_today::trail::What::Up(x, y), screen);
                 }
                 _ => {}
+            }
+            if !matches!(ev, Pen::Nothing) {
+                input_ms = now_ms;
             }
             let act = if shell.wants_raw() {
                 match ev {
@@ -7998,6 +8016,7 @@ mod image {
                 // when the app first hands over to it, above.)
                 if pages_check
                     && commit.is_none()
+                    && now_ms.saturating_sub(input_ms) >= HANDS_OFF_MS
                     && !shell.animating()
                     && !filter.down()
                     && !shell.needs_frame()
@@ -8513,6 +8532,29 @@ mod image {
             // screen still shows it), the scene opened, set or closed.
             let mut ring_due = false;
             if let Some(r) = ring3d.as_mut() {
+                // A look switch while recording (run os-0012: dark, light,
+                // dark at ~500 s with the recorder on; "card 4's face from
+                // the card: no room (Quota)", the carousel opened with 4 of
+                // its 8 faces, the rest plain colored cards): the faces the
+                // recording still read out were kept as well as the new
+                // look's, twice the ring's room. Every owed face is read
+                // out now, so the switch frees them before the new look's
+                // come back. Rule 0: a screen recorder that copies a
+                // surface before letting it go (Android's MediaProjection
+                // holds a buffer until consumed) still bounds what it
+                // holds; ours pays the one read-out at the switch instead.
+                if r.light != shell.light() && !r.open && recording.live.is_some() {
+                    rec_carousel(
+                        &mut *recording,
+                        card,
+                        r,
+                        gfx,
+                        true,
+                        true,
+                        now_ms,
+                        map_scratch,
+                    );
+                }
                 r.set_look(gfx, shell.light());
                 r.set_glass(&shell.system());
                 r.watch(gfx, shell.ring_page_shown(), &mut gclock);

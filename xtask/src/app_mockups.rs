@@ -2218,11 +2218,11 @@ fn base_apps() -> Vec<Mock> {
 #[cfg(test)]
 mod settings_glass {
     /// R571 (run os-0011: Settings' list went by the 2D path 18 frames for
-    /// "glass", the old Themes page dragged): One Settings' home and the
-    /// Wallpaper page keep every Aero panel's lit pieces in the 3D
-    /// compose's slots at every D-pad scroll. App background's 14 style
-    /// cards outnumber the 10 panels the slots hold: the known refusal
-    /// (R592), asserted so the fix shows here.
+    /// "glass", the old Themes page dragged): One Settings' home, the
+    /// Wallpaper page and App background keep every Aero panel's lit
+    /// pieces in the 3D compose's slots at every D-pad scroll, sliders
+    /// moved on the way. App background's 14 style cards took the 2D path
+    /// 183 frames in run os-0012 (R592): the wide layout holds them.
     #[test]
     fn settings_pages_compose_with_their_glass_at_every_scroll() {
         use rp_app::Program;
@@ -2236,7 +2236,7 @@ mod settings_glass {
         for (page, want) in [
             (rp_app_settings::Page::Home, Ok(())),
             (rp_app_settings::Page::Wallpaper, Ok(())),
-            (rp_app_settings::Page::Background, Err(Why::Glass)),
+            (rp_app_settings::Page::Background, Ok(())),
         ] {
             let mut s = Box::new(rp_app_settings::Settings::at(19_723, sys, page));
             let mut f = Box::new(Frame::new());

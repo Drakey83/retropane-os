@@ -788,3 +788,42 @@ fn screen_and_region_holds_start_s_three_tools() {
     assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
     assert_eq!(s.page(), Page::Home, "Back");
 }
+
+#[test]
+fn every_card_showing_in_the_window_is_drawn_at_every_scroll() {
+    // Run os-0012 (the owner's photo, "entire fields disappearing"): a
+    // card whose top was above the screen's was left out whole while its
+    // lower rows still showed in the window (R540's class: Settings' look
+    // and glass card, its desktop keys, the wallpaper and style grids).
+    // Every target showing in the window has glass drawn under it.
+    let cx = ctx();
+    for page in [Page::Home, Page::Wallpaper, Page::Background] {
+        let mut s = Box::new(Settings::at(19_723, sys(), page));
+        let mut f = Box::new(Frame::new());
+        s.draw(&mut f, &cx);
+        let max = s.list.scroll.max();
+        assert!(max > 0 || page == Page::Background, "{page:?} scrolls");
+        for off in (0..=max).step_by(2) {
+            s.list.scroll.set(off);
+            let mut f = Box::new(Frame::new());
+            s.draw(&mut f, &cx);
+            let panels: Vec<Rect> = f
+                .cmds()
+                .filter_map(|c| match *c {
+                    Cmd::Panel { r, .. } => Some(r),
+                    _ => None,
+                })
+                .collect();
+            for (r, h) in s.hits.each() {
+                if r.h < 8 || r.y < s.view.y {
+                    continue;
+                }
+                let (mx, my) = (r.x + r.w / 2, r.y + r.h / 2);
+                assert!(
+                    panels.iter().any(|p| p.contains_point(mx, my)),
+                    "{page:?} scrolled {off}: {h:?} at {r:?} shows with no glass under it"
+                );
+            }
+        }
+    }
+}

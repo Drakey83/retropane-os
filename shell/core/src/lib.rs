@@ -720,6 +720,10 @@ pub enum Target {
     Ok,
     /// The Weather header's place: its menu of places.
     PlaceMenu,
+    /// The Weather band's STATION key: your station's screen (R138's
+    /// button, back on the band; run os-0012, the owner: "There is no
+    /// \"Station\" button to press to enter that screen").
+    StationKey,
     /// A place in that menu.
     PlaceItem(u8),
     /// A segment of Weather settings' Appearance switch (Auto, Light,
@@ -2121,13 +2125,23 @@ impl Shell {
     /// The band's alert chip and the part of the alert's name that fits
     /// it: it ends before the dots, a long name cut with ".." (the owner's
     /// run, 2026-10-31).
+    pub(crate) fn station_key(&self) -> Option<Rect> {
+        self.station?;
+        let m = rp_app::menu::MORE;
+        let w = self.fonts.label.width(b"STATION") + 28;
+        Some(Rect::new(m.x - 8 - w, m.y, w, m.h))
+    }
+
+    /// The alert's chip on the band, and its words fitted (none if no
+    /// alert is in force).
     pub(crate) fn alert_chip(&self) -> Option<(Rect, Line)> {
         let label = self.fonts.label;
         let name = self.alert_name()?;
         // On the band's title row, after "Weather", before the dots (R469:
         // the live line under it holds the place and the sky's summary).
         let x = rp_app::MARGIN + 14 + self.fonts.title.width(b"Weather") + 14;
-        let end = rp_app::menu::MORE.x - 8;
+        // Before the STATION key, as R147 had it.
+        let end = self.station_key().map_or(rp_app::menu::MORE.x, |k| k.x) - 8;
         let room = end.saturating_sub(x + 34);
         let mut n = name.len();
         while n > 0 && label.width(&name[..n]) > room {
@@ -2643,6 +2657,7 @@ impl Shell {
             Target::MoreItem(k) => rp_app::menu::Menu::row(self.weather_actions().1, k),
             Target::Ok => OK_BOX,
             Target::PlaceMenu => self.place_rect(),
+            Target::StationKey => self.station_key().unwrap_or(Rect::new(0, 0, 0, 0)),
             Target::PlaceItem(i) => Self::place_item(i),
             Target::Look(i) => self.look_segment(i),
             Target::LookSheet(i) => self.look_choice(i),
@@ -2691,6 +2706,10 @@ impl Shell {
                     .map(Target::MoreItem),
             )
             .chain((self.screen == Screen::Weather).then_some(Target::More))
+            .chain(
+                (self.screen == Screen::Weather && self.station.is_some())
+                    .then_some(Target::StationKey),
+            )
             .chain((self.screen == Screen::Weather).then_some(Target::PlaceMenu))
             .chain(
                 (self.screen == Screen::Weather && self.alert_name().is_some())
@@ -3094,6 +3113,7 @@ impl Shell {
                 }
             }
             Target::Ok => self.go_back(),
+            Target::StationKey => self.open(Screen::Station),
             Target::PlaceMenu => {
                 self.place_menu = !self.place_menu;
                 self.dirty(Rect::new(0, 0, W, H));
@@ -4414,6 +4434,16 @@ impl Shell {
                 _ => Action::Nothing,
             };
         }
+        // The title bar's Start over the carousel (run os-0012, the owner:
+        // "there is no selecting Start in carousel navigation view"): a
+        // stroke down on it closes the carousel and is Start's, as on every
+        // other screen (the carousel took every touch, Start's too).
+        if self.carousel.is_some()
+            && let Input::PenDown { x, y } = e
+            && START.contains_point(x, y)
+        {
+            self.close_carousel();
+        }
         // The carousel over Today: every touch and the D-pad are its; a
         // key it doesn't take (the program buttons) closes it and goes on.
         if let Some(c) = self.carousel.as_mut() {
@@ -4679,11 +4709,18 @@ impl Shell {
             // what is shown).
             // (But Right from Start, and the status bar's own keys, reach
             // the shade's bar: R555.)
+            // On the band (the place, the alert, STATION, the dots) left
+            // and right walk along it instead (run os-0012: the band's
+            // right side, the STATION key with it, had no D-pad way in).
             Input::Key(k @ (Key::Left | Key::Right))
                 if self.screen == Screen::Weather
                     && !self.menu_open
                     && !(self.focus == Some(Target::Start) && k == Key::Right)
-                    && self.focus != Some(Target::Bar) =>
+                    && self.focus != Some(Target::Bar)
+                    && !matches!(
+                        self.focus,
+                        Some(Target::PlaceMenu | Target::Alert | Target::StationKey | Target::More)
+                    ) =>
             {
                 let t = if k == Key::Left {
                     self.tab.saturating_sub(1)

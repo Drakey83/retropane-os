@@ -335,6 +335,27 @@ pub fn key(f: &mut Frame, cx: &Ctx, r: Rect, state: KeyState) {
     f.push(Cmd::Panel { r, art, cut: 0 });
 }
 
+/// [`key`] at `y`, which may be above the screen's top (a scrolled list,
+/// R540's class: Settings' desktop keys vanished whole while their lower
+/// part still showed); cut there. `None` if none of it is on the screen.
+#[allow(clippy::too_many_arguments)]
+pub fn key_at(
+    f: &mut Frame,
+    cx: &Ctx,
+    x: u16,
+    y: i32,
+    w: u16,
+    h: u16,
+    state: KeyState,
+) -> Option<Rect> {
+    let art = match state {
+        KeyState::Rest => cx.look.key,
+        KeyState::Down => cx.look.key_down,
+        KeyState::On => cx.look.on,
+    };
+    art_at(f, art, x, y, w, h)
+}
+
 /// How a key is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyState {
@@ -1093,6 +1114,11 @@ impl<T: Copy, const N: usize> Hits<T, N> {
             .rev()
             .find(|(_, h)| *h == Some(t))
             .map(|(r, _)| *r)
+    }
+
+    /// Every target with its rectangle, as drawn.
+    pub fn each(&self) -> impl Iterator<Item = (Rect, T)> + '_ {
+        self.at[..self.n].iter().filter_map(|&(r, t)| Some((r, t?)))
     }
 
     /// Every target's rectangle, as drawn (what [`Focus`] walks).
