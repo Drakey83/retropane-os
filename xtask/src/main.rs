@@ -640,8 +640,13 @@ fn main() -> ExitCode {
                 match args().nth(3) {
                     // The SD kit built fresh: its boot files are what the
                     // card's are checked against.
+                    // The OS built again from this checkout first (run
+                    // os-0010, 2026-12-06: `--stage` copied a build from
+                    // 16:39, three hours of fixes missing, and `--check`
+                    // compared the card with that same stale build).
                     Some(card) => cross()
                         .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| osbuild::build(&workspace_root()))
                         .and_then(|()| {
                             osbuild::check(&workspace_root(), Path::new(&format!("{card}/")))
                         }),
@@ -649,8 +654,11 @@ fn main() -> ExitCode {
                 }
             } else if flag == "--stage" {
                 match args().nth(3) {
+                    // Built again first: a stage is always this checkout's
+                    // OS (run os-0010 ran a stale one).
                     Some(card) => cross()
                         .and_then(|()| sdkit::build(&workspace_root()))
+                        .and_then(|()| osbuild::build(&workspace_root()))
                         .and_then(|()| {
                             osbuild::stage(&workspace_root(), Path::new(&format!("{card}/")))
                         }),
