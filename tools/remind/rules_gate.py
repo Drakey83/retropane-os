@@ -66,6 +66,23 @@ MIN_TEXT = 60
 CODE = re.compile(r"\.(rs|py|c|h|s|S|ld|toml|sh|ps1|json)$")
 COMMIT = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+commit\b")
 PUSH = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+push\b")
+# `git worktree remove`: a worktree's local/ art folders are junctions to
+# the main checkout's (xtask/src/localart.rs, R553), and a forced remove on
+# Windows deletes through them: the owner's wallpapers, icons, maps and
+# concept art were emptied this way on 2026-12-06 and again on 2026-12-07
+# (R591). `cargo xtask worktree-remove` unlinks them first.
+WORKTREE_REMOVE = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+worktree\s+remove\b")
+
+
+def worktree_verdict(command):
+    """A refusal for a plain `git worktree remove`, else None."""
+    if WORKTREE_REMOVE.search(command):
+        return (
+            "Worktree art: `git worktree remove` deletes through the worktree's local/ "
+            "junctions into the main checkout's art (R591, twice). Use "
+            "`cargo xtask worktree-remove <path>`: it unlinks them, then removes the worktree"
+        )
+    return None
 ADD = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+(?:add|mv|rm)\s+([^;&|]*)")
 LINE = re.compile(r"Iterate:\s*(.*)", re.S)
 ATTRIBUTION = re.compile(r"co-authored-by|generated with", re.I)
@@ -613,6 +630,10 @@ def hook(mode):
             deny(reason)
         return
     command = (data.get("tool_input") or {}).get("command") or ""
+    reason = worktree_verdict(command)
+    if reason:
+        deny(reason)
+        return
     if not (COMMIT.search(command) or PUSH.search(command)):
         return
     global REPO
@@ -861,6 +882,16 @@ def self_test():
         if not nums <= have or not os.path.exists(os.path.join(ROOT, prefix)):
             bad += 1
             print("WRONG areas.md row:", prefix, sorted(nums - have))
+    for cmd, refused in [
+        ("git worktree remove --force ../side", True),
+        ("cd x && git -C /c/repo worktree remove ../side", True),
+        ("git worktree list", False),
+        ("git worktree add ../side HEAD", False),
+        ("cargo xtask worktree-remove ../side", False),
+    ]:
+        if (worktree_verdict(cmd) is not None) != refused:
+            bad += 1
+            print("WRONG worktree verdict:", cmd)
     bad += scope_self_test()
     print("rules_gate self-test:", "ok" if not bad else f"{bad} wrong")
     return 1 if bad else 0

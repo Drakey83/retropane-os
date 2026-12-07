@@ -364,6 +364,8 @@ commands:
             started by the loader with no PC, the six apps, a wallpaper,
             Classic, Half-Life in Game Mode and back, Modern again; a glass
             slider moved on System and every card's face taken again (R560)
+  worktree-remove <path>  a git worktree removed with its local/ art
+            links unlinked first, so the main checkout's art survives (R591)
   rec-replay <file.rpcap>  a kept recording replayed on the PC, every
             screen it shows written with its time to target/emulator/rec-dump
   emu-rec   the screen recorder on the image (R554): RECORD SCREEN, a walk
@@ -553,6 +555,7 @@ fn main() -> ExitCode {
         | "emu"
         | "emu-apps"
         | "rec-replay"
+        | "worktree-remove"
         | "emu-game"
         | "emu-happy"
         | "emu-rec"
@@ -1157,6 +1160,10 @@ fn run_step(step: &str) -> Result {
         "stacks" => stack_check(),
         "scope" => scope_check(),
         "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
+        "worktree-remove" => args()
+            .nth(2)
+            .ok_or_else(|| "worktree-remove: the worktree's folder".to_string())
+            .and_then(|w| localart::remove_worktree(std::path::Path::new(&w), local_input::DIRS)),
         "rec-replay" => args()
             .nth(2)
             .ok_or_else(|| "rec-replay: the .rpcap file".to_string())
