@@ -284,3 +284,55 @@ fn a_hidden_mark_is_left_out_and_a_band_never_skips_a_screen() {
         "the mark left out of the screen frames only"
     );
 }
+
+/// R561: a picture bigger than a frame's share is defined over several
+/// frames, resumed where it stopped; the screen's frames wait until it is
+/// whole and are recorded from then on; the player gets it word for word.
+#[test]
+fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
+    let (w, h) = (128u16, 96u16); // 12,288 words: three frames' shares
+    let mut block = alloc::vec![0u32; Pics::words(&[(w, h, 1)])];
+    let pics = Pics::new(&mut block, &[(w, h, 1)]);
+    let pic = pics.alloc(w, h).unwrap();
+    pics.write(pic, |px| {
+        for (i, x) in px.iter_mut().enumerate() {
+            *x = (i as u32).wrapping_mul(2_654_435_761);
+        }
+    });
+    let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+    let need = (usize::from(w) * usize::from(h)).div_ceil(crate::PIC_WORDS_A_FRAME);
+    for n in 0..need as u64 + 2 {
+        let mut f = Frame::new();
+        f.push(Cmd::Pic { x: 0, y: 0, pic });
+        f.push(Cmd::Fill {
+            r: rp_draw::Rect::new(0, 0, 4, 4),
+            color: 0xFF00_0000 | n as u32,
+        });
+        rec.frame(33 * n, &f, 0..0, &words, &mut file);
+    }
+    assert_eq!(
+        rec.waited as usize,
+        need - 1,
+        "frames waited while defining"
+    );
+    assert_eq!(rec.frames, 3, "recorded once the picture was whole");
+    rec.end(1000, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut whole = None;
+    let mut frames = 0;
+    while let Some(item) = p.read().unwrap() {
+        match item {
+            Item::Pic { key } => whole = Some(p.pic(key).unwrap().words.clone()),
+            Item::Frame { .. } => {
+                assert!(whole.is_some(), "a frame before its picture");
+                frames += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(frames, 3);
+    assert_eq!(Some(whole.unwrap()), pics.read(pic, <[u32]>::to_vec));
+}

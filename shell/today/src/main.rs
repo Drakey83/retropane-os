@@ -620,11 +620,12 @@ mod image {
         }
         let _ = writeln!(
             RunLog,
-            "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
+            "recorder: {} at {now_ms} ms: {} ({len} bytes, {} frames recorded, {} the same skipped, {} waited for their pictures (R561), {} bytes of definitions; CPU {} us a frame recording, {} ms writing the card in all{})",
             if ok { "saved" } else { "NOT saved" },
             rp_today::rec::path(&live.name),
             r.rec.frames,
             r.rec.same,
+            r.rec.waited,
             r.rec.def_bytes,
             live.rec_us / r.rec.frames.max(1),
             card_us / 1000,

@@ -117,6 +117,15 @@ pub const ARTS: usize = 64;
 /// The picture store's slots ([`rp_draw::pics::SLOTS`] at most).
 pub const PIC_SLOTS: usize = 256;
 
+/// The picture words a screen frame defines at most (R561: os-0009's
+/// first recorded frame defined every picture the screen held, Today's
+/// 2.3 MB page pictures among them, and took 6.7 s; the UI stood still).
+/// Past it, the rest waits for the next frames, a picture resumed where it
+/// stopped, and the screen's frames are recorded again once all they use
+/// is defined: the recording starts a moment later, the screen never
+/// stalls. 4 parts (16 KB) a frame.
+pub const PIC_WORDS_A_FRAME: usize = 4 * PIC_PART / 4;
+
 /// Why a recording stopped taking frames.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stop {
@@ -258,6 +267,13 @@ pub struct Recorder<'a> {
     pub frame_bytes: u64,
     /// Bytes of definitions (fonts, images, arts, pictures).
     pub def_bytes: u64,
+    /// Screen frames not recorded while what they use was still being
+    /// defined ([`PIC_WORDS_A_FRAME`]).
+    pub waited: u32,
+    /// The picture partly defined (its key, the words sent so far).
+    part: Option<(u32, usize)>,
+    /// Picture words this frame may still define (`usize::MAX`: no limit).
+    budget: usize,
 }
 
 /// A picture's words, for the recorder: `f` is given them (the store's
@@ -293,6 +309,9 @@ impl<'a> Recorder<'a> {
             same: 0,
             frame_bytes: 0,
             def_bytes: 0,
+            waited: 0,
+            part: None,
+            budget: usize::MAX,
         })
     }
 
@@ -312,6 +331,8 @@ impl<'a> Recorder<'a> {
         self.same = 0;
         self.frame_bytes = 0;
         self.def_bytes = 0;
+        self.waited = 0;
+        self.part = None;
         sink.put(MAGIC);
         record(sink, tag::HEADER, &|o| {
             o.var(build.len() as u32);
@@ -359,9 +380,23 @@ impl<'a> Recorder<'a> {
         if self.stopped.is_some() {
             return;
         }
-        if let Err(s) = self.define(f, &hide, pics, sink) {
-            self.stopped = Some(s);
-            return;
+        // A screen frame defines a share of its pictures; a frame drawn
+        // elsewhere (named by the event just before it) all of them.
+        self.budget = if screen {
+            PIC_WORDS_A_FRAME
+        } else {
+            usize::MAX
+        };
+        match self.define(f, &hide, pics, sink) {
+            Err(s) => {
+                self.stopped = Some(s);
+                return;
+            }
+            Ok(false) => {
+                self.waited += 1;
+                return;
+            }
+            Ok(true) => {}
         }
         let ids = Ids {
             fonts: &self.fonts,
@@ -423,14 +458,16 @@ impl<'a> Recorder<'a> {
     }
 
     /// Every font, image, art and picture `f` uses that the recording
-    /// hasn't defined yet, defined.
+    /// hasn't defined yet, defined; `Ok(false)` when this frame's share of
+    /// picture words ran out first (the rest next frame).
     fn define(
         &mut self,
         f: &Frame,
         hide: &core::ops::Range<usize>,
         pics: PicWords<'_>,
         sink: &mut dyn Sink,
-    ) -> Result<(), Stop> {
+    ) -> Result<bool, Stop> {
+        let mut whole = true;
         for (_, c) in f.cmds().enumerate().filter(|(i, _)| !hide.contains(i)) {
             match *c {
                 Cmd::Text { font, .. } => self.font(font, sink)?,
@@ -439,12 +476,12 @@ impl<'a> Recorder<'a> {
                 }
                 Cmd::Panel { art, .. } => self.art(art, sink)?,
                 Cmd::Pic { pic, .. } | Cmd::Cover { pic, .. } | Cmd::Pic16 { pic, .. } => {
-                    self.pic(pic, pics, sink);
+                    whole &= self.pic(pic, pics, sink);
                 }
                 _ => {}
             }
         }
-        Ok(())
+        Ok(whole)
     }
 
     fn font(&mut self, font: &'static Font, sink: &mut dyn Sink) -> Result<(), Stop> {
@@ -495,28 +532,50 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    /// A picture by its key, its words in parts squeezed.
-    fn pic(&mut self, pic: Pic, pics: PicWords<'_>, sink: &mut dyn Sink) {
+    /// A picture by its key, its words in parts squeezed, as far as the
+    /// frame's share goes; true once it is wholly defined.
+    fn pic(&mut self, pic: Pic, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
         let key = pic.key();
         let slot = (key >> 16) as usize % PIC_SLOTS;
         let era = (key & 0xFFFF) + 1;
         if self.pics[slot] == era {
-            return;
+            return true;
         }
+        if self.budget == 0 {
+            return false;
+        }
+        // Resumed where it stopped (a picture gone since is begun again
+        // under its new key: the player keeps parts by key).
+        let from = match self.part {
+            Some((k, done)) if k == key => done,
+            _ => 0,
+        };
         // The frame body's half of the buffer is free while defining.
         let (table, out) = (&mut *self.table, &mut *self.out);
         let raw = &mut self.buf[BODY..BODY + PIC_PART];
+        let budget = &mut self.budget;
         let mut bytes = 0usize;
-        let mut sent_head = false;
+        let mut sent_head = from > 0;
+        let mut upto = from;
+        let mut total = 0usize;
         let ok = pics(pic, &mut |words: &[u32]| {
-            bytes += record(sink, tag::PIC, &|o| {
-                o.u32(key);
-                o.var(u32::from(pic.w));
-                o.var(u32::from(pic.h));
-                o.var(words.len() as u32);
-            });
-            sent_head = true;
-            for part in words.chunks(PIC_PART / 4) {
+            total = words.len();
+            if from == 0 {
+                bytes += record(sink, tag::PIC, &|o| {
+                    o.u32(key);
+                    o.var(u32::from(pic.w));
+                    o.var(u32::from(pic.h));
+                    o.var(words.len() as u32);
+                });
+                sent_head = true;
+            }
+            let rest = words.get(from..).unwrap_or(&[]);
+            for part in rest.chunks(PIC_PART / 4) {
+                if *budget == 0 {
+                    break;
+                }
+                *budget = budget.saturating_sub(part.len());
+                upto += part.len();
                 for (b, w) in raw.as_chunks_mut::<4>().0.iter_mut().zip(part) {
                     *b = w.to_le_bytes();
                 }
@@ -533,9 +592,18 @@ impl<'a> Recorder<'a> {
             }
         });
         self.def_bytes += bytes as u64;
-        if ok && sent_head {
+        if ok && sent_head && upto >= total {
             self.pics[slot] = era;
+            self.part = None;
+            return true;
         }
+        if ok && sent_head {
+            self.part = Some((key, upto));
+            return false;
+        }
+        // A stale handle: nothing to wait for.
+        self.part = None;
+        true
     }
 }
 
