@@ -1,0 +1,375 @@
+//! AES-128 (FIPS 197), CCM as WPA2's CCMP uses it (RFC 3610 with an 8-byte
+//! tag and a 2-byte length; IEEE 802.11 §12.5.3), and AES key unwrap (RFC
+//! 3394, the group key in the 4-way handshake's third message) (R569).
+//!
+//! Rule 0: the textbook fast AES is four 1 KiB T-tables (4 KiB, read at
+//! key- and data-dependent places: a cache-timing leak, and 4 KiB of the
+//! 64 MB device's memory for one cipher); the textbook small AES computes
+//! the S-box's inverse in GF(2^8) per byte (slow, and branchy). Ours: the
+//! S-box and its inverse built at compile time (`const fn`, 512 bytes, no
+//! table in the source to mistype), the column mix by doubling: 512 bytes
+//! that sit in the XScale's 32 KiB data cache for the whole of a frame, so
+//! their reads cost the same wherever they fall. Plenty for 802.11b's
+//! 11 Mbit/s (CCMP's two AES blocks per 16 bytes).
+
+/// Multiplication by x in GF(2^8) (FIPS 197 §4.2.1).
+const fn xtime(b: u8) -> u8 {
+    (b << 1) ^ (((b >> 7) & 1) * 0x1B)
+}
+
+/// a x b in GF(2^8).
+const fn gmul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    while b != 0 {
+        if b & 1 != 0 {
+            p ^= a;
+        }
+        a = xtime(a);
+        b >>= 1;
+    }
+    p
+}
+
+/// The S-box (FIPS 197 §5.1.1): the inverse in GF(2^8), then the affine map.
+const SBOX: [u8; 256] = {
+    let mut s = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        // The inverse: a^254.
+        let a = i as u8;
+        let mut inv = 1u8;
+        let mut k = 0;
+        while k < 254 {
+            inv = gmul(inv, a);
+            k += 1;
+        }
+        if a == 0 {
+            inv = 0;
+        }
+        let x = inv;
+        s[i] = x ^ x.rotate_left(1) ^ x.rotate_left(2) ^ x.rotate_left(3) ^ x.rotate_left(4) ^ 0x63;
+        i += 1;
+    }
+    s
+};
+
+/// The inverse S-box.
+const INV_SBOX: [u8; 256] = {
+    let mut s = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        s[SBOX[i] as usize] = i as u8;
+        i += 1;
+    }
+    s
+};
+
+/// AES-128 with its round keys.
+#[derive(Clone)]
+pub struct Aes128 {
+    rk: [[u8; 16]; 11],
+}
+
+impl Aes128 {
+    /// The cipher under `key` (FIPS 197 §5.2's expansion).
+    #[must_use]
+    pub fn new(key: &[u8; 16]) -> Self {
+        let mut rk = [[0u8; 16]; 11];
+        rk[0] = *key;
+        let mut rcon = 1u8;
+        for r in 1..11 {
+            let p = rk[r - 1];
+            let mut t = [p[13], p[14], p[15], p[12]];
+            for b in &mut t {
+                *b = SBOX[usize::from(*b)];
+            }
+            t[0] ^= rcon;
+            rcon = xtime(rcon);
+            for c in 0..4 {
+                for i in 0..4 {
+                    let prev = if c == 0 { t[i] } else { rk[r][4 * (c - 1) + i] };
+                    rk[r][4 * c + i] = p[4 * c + i] ^ prev;
+                }
+            }
+        }
+        Self { rk }
+    }
+
+    /// One block encrypted in place.
+    pub fn encrypt(&self, b: &mut [u8; 16]) {
+        xor(b, &self.rk[0]);
+        for (r, k) in self.rk.iter().enumerate().skip(1) {
+            for x in b.iter_mut() {
+                *x = SBOX[usize::from(*x)];
+            }
+            shift_rows(b);
+            if r < 10 {
+                mix_columns(b);
+            }
+            xor(b, k);
+        }
+    }
+
+    /// One block decrypted in place.
+    pub fn decrypt(&self, b: &mut [u8; 16]) {
+        xor(b, &self.rk[10]);
+        for r in (0..10).rev() {
+            inv_shift_rows(b);
+            for x in b.iter_mut() {
+                *x = INV_SBOX[usize::from(*x)];
+            }
+            xor(b, &self.rk[r]);
+            if r > 0 {
+                inv_mix_columns(b);
+            }
+        }
+    }
+}
+
+impl Drop for Aes128 {
+    fn drop(&mut self) {
+        // The round keys don't outlive the cipher.
+        for k in &mut self.rk {
+            *k = core::hint::black_box([0; 16]);
+        }
+    }
+}
+
+fn xor(b: &mut [u8; 16], k: &[u8; 16]) {
+    for (x, y) in b.iter_mut().zip(k) {
+        *x ^= y;
+    }
+}
+
+fn shift_rows(b: &mut [u8; 16]) {
+    let s = *b;
+    for c in 0..4 {
+        for r in 0..4 {
+            b[4 * c + r] = s[4 * ((c + r) % 4) + r];
+        }
+    }
+}
+
+fn inv_shift_rows(b: &mut [u8; 16]) {
+    let s = *b;
+    for c in 0..4 {
+        for r in 0..4 {
+            b[4 * ((c + r) % 4) + r] = s[4 * c + r];
+        }
+    }
+}
+
+fn mix_columns(b: &mut [u8; 16]) {
+    for c in b.as_chunks_mut::<4>().0 {
+        let [a0, a1, a2, a3] = [c[0], c[1], c[2], c[3]];
+        let all = a0 ^ a1 ^ a2 ^ a3;
+        c[0] ^= all ^ xtime(a0 ^ a1);
+        c[1] ^= all ^ xtime(a1 ^ a2);
+        c[2] ^= all ^ xtime(a2 ^ a3);
+        c[3] ^= all ^ xtime(a3 ^ a0);
+    }
+}
+
+fn inv_mix_columns(b: &mut [u8; 16]) {
+    for c in b.as_chunks_mut::<4>().0 {
+        let [a0, a1, a2, a3] = [c[0], c[1], c[2], c[3]];
+        c[0] = gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9);
+        c[1] = gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13);
+        c[2] = gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11);
+        c[3] = gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14);
+    }
+}
+
+/// CCM's tag length in CCMP (8 bytes).
+pub const CCM_TAG: usize = 8;
+
+/// CBC-MAC over CCM's first block, the associated data and the message.
+fn ccm_mac(aes: &Aes128, nonce: &[u8; 13], aad: &[u8], msg: &[u8]) -> [u8; 16] {
+    // B0: flags (Adata, M' = 3, L' = 1), the nonce, the length.
+    let mut x = [0u8; 16];
+    x[0] = 0x40 | (((CCM_TAG as u8 - 2) / 2) << 3) | 1;
+    x[1..14].copy_from_slice(nonce);
+    x[14..].copy_from_slice(&(msg.len() as u16).to_be_bytes());
+    aes.encrypt(&mut x);
+    // The associated data, its 2-byte length first, zero-padded.
+    let mut first = true;
+    let mut rest = aad;
+    while first || !rest.is_empty() {
+        let mut b = [0u8; 16];
+        let off = if first {
+            b[..2].copy_from_slice(&(aad.len() as u16).to_be_bytes());
+            2
+        } else {
+            0
+        };
+        let k = rest.len().min(16 - off);
+        b[off..off + k].copy_from_slice(&rest[..k]);
+        rest = &rest[k..];
+        first = false;
+        xor(&mut x, &b);
+        aes.encrypt(&mut x);
+    }
+    for c in msg.chunks(16) {
+        let mut b = [0u8; 16];
+        b[..c.len()].copy_from_slice(c);
+        xor(&mut x, &b);
+        aes.encrypt(&mut x);
+    }
+    x
+}
+
+/// The counter stream (block `i`) XORed into `data`.
+fn ccm_ctr(aes: &Aes128, nonce: &[u8; 13], data: &mut [u8], first: u16) {
+    for (i, c) in data.chunks_mut(16).enumerate() {
+        let mut a = [0u8; 16];
+        a[0] = 1;
+        a[1..14].copy_from_slice(nonce);
+        a[14..].copy_from_slice(&(first + i as u16).to_be_bytes());
+        aes.encrypt(&mut a);
+        for (d, s) in c.iter_mut().zip(a) {
+            *d ^= s;
+        }
+    }
+}
+
+/// CCM-encrypts `msg` in place (at most 65,535 bytes) under `aes` and
+/// `nonce`, authenticating `aad` too; the 8-byte tag returned.
+#[must_use]
+pub fn ccm_seal(aes: &Aes128, nonce: &[u8; 13], aad: &[u8], msg: &mut [u8]) -> [u8; CCM_TAG] {
+    let mac = ccm_mac(aes, nonce, aad, msg);
+    ccm_ctr(aes, nonce, msg, 1);
+    let mut s0 = mac;
+    let mut a0 = [0u8; 16];
+    a0[0] = 1;
+    a0[1..14].copy_from_slice(nonce);
+    aes.encrypt(&mut a0);
+    xor(&mut s0, &a0);
+    let mut tag = [0u8; CCM_TAG];
+    tag.copy_from_slice(&s0[..CCM_TAG]);
+    tag
+}
+
+/// CCM-decrypts `msg` in place and checks `tag` (in constant time); on a
+/// wrong tag the message is wiped and `false` returned (nothing of a
+/// forged frame is ever handed on).
+#[must_use]
+pub fn ccm_open(
+    aes: &Aes128,
+    nonce: &[u8; 13],
+    aad: &[u8],
+    msg: &mut [u8],
+    tag: &[u8; CCM_TAG],
+) -> bool {
+    ccm_ctr(aes, nonce, msg, 1);
+    let mut s0 = ccm_mac(aes, nonce, aad, msg);
+    let mut a0 = [0u8; 16];
+    a0[0] = 1;
+    a0[1..14].copy_from_slice(nonce);
+    aes.encrypt(&mut a0);
+    xor(&mut s0, &a0);
+    if crate::ct_eq(&s0[..CCM_TAG], tag) {
+        true
+    } else {
+        msg.fill(0);
+        false
+    }
+}
+
+/// AES key unwrap (RFC 3394) of `wrapped` (8n + 8 bytes, n at least 2)
+/// under `kek` into `out` (8n bytes); `false` if the integrity check
+/// fails or the lengths don't fit (then `out` is wiped).
+#[must_use]
+pub fn unwrap(kek: &[u8; 16], wrapped: &[u8], out: &mut [u8]) -> bool {
+    if !wrapped.len().is_multiple_of(8) || wrapped.len() < 24 || out.len() != wrapped.len() - 8 {
+        out.fill(0);
+        return false;
+    }
+    let n = out.len() / 8;
+    let aes = Aes128::new(kek);
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&wrapped[..8]);
+    out.copy_from_slice(&wrapped[8..]);
+    for j in (0..6).rev() {
+        for i in (1..=n).rev() {
+            let t = (n * j + i) as u64;
+            let mut b = [0u8; 16];
+            for (x, y) in a.iter_mut().zip(t.to_be_bytes()) {
+                *x ^= y;
+            }
+            b[..8].copy_from_slice(&a);
+            b[8..].copy_from_slice(&out[8 * (i - 1)..8 * i]);
+            aes.decrypt(&mut b);
+            a.copy_from_slice(&b[..8]);
+            out[8 * (i - 1)..8 * i].copy_from_slice(&b[8..]);
+        }
+    }
+    if crate::ct_eq(&a, &[0xA6; 8]) {
+        true
+    } else {
+        out.fill(0);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unhex(s: &str) -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn a16(v: &[u8]) -> [u8; 16] {
+        v.try_into().unwrap()
+    }
+
+    #[test]
+    fn aes_matches_fips_197() {
+        let aes = Aes128::new(&a16(&unhex("000102030405060708090a0b0c0d0e0f")));
+        let mut b = a16(&unhex("00112233445566778899aabbccddeeff"));
+        aes.encrypt(&mut b);
+        assert_eq!(b.to_vec(), unhex("69c4e0d86a7b0430d8cdb78070b4c55a"));
+        aes.decrypt(&mut b);
+        assert_eq!(b.to_vec(), unhex("00112233445566778899aabbccddeeff"));
+        // Appendix B's.
+        let aes = Aes128::new(&a16(&unhex("2b7e151628aed2a6abf7158809cf4f3c")));
+        let mut b = a16(&unhex("3243f6a8885a308d313198a2e0370734"));
+        aes.encrypt(&mut b);
+        assert_eq!(b.to_vec(), unhex("3925841d02dc09fbdc118597196a0b32"));
+    }
+
+    #[test]
+    fn ccm_matches_rfc_3610_packet_vector_1() {
+        let aes = Aes128::new(&a16(&unhex("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf")));
+        let nonce: [u8; 13] = unhex("00000003020100a0a1a2a3a4a5").try_into().unwrap();
+        let aad = unhex("0001020304050607");
+        let mut msg = unhex("08090a0b0c0d0e0f101112131415161718191a1b1c1d1e");
+        let tag = ccm_seal(&aes, &nonce, &aad, &mut msg);
+        assert_eq!(msg, unhex("588c979a61c663d2f066d0c2c0f989806d5f6b61dac384"));
+        assert_eq!(tag.to_vec(), unhex("17e8d12cfdf926e0"));
+        assert!(ccm_open(&aes, &nonce, &aad, &mut msg, &tag));
+        assert_eq!(msg, unhex("08090a0b0c0d0e0f101112131415161718191a1b1c1d1e"));
+        // A flipped bit anywhere: refused, and nothing handed on.
+        let mut forged = unhex("588c979a61c663d2f066d0c2c0f989806d5f6b61dac385");
+        assert!(!ccm_open(&aes, &nonce, &aad, &mut forged, &tag));
+        assert!(forged.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn key_unwrap_matches_rfc_3394() {
+        let kek = a16(&unhex("000102030405060708090a0b0c0d0e0f"));
+        let wrapped = unhex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5");
+        let mut out = [0u8; 16];
+        assert!(unwrap(&kek, &wrapped, &mut out));
+        assert_eq!(out.to_vec(), unhex("00112233445566778899aabbccddeeff"));
+        let mut bad = wrapped.clone();
+        bad[3] ^= 1;
+        assert!(!unwrap(&kek, &bad, &mut out));
+        assert!(out.iter().all(|&b| b == 0));
+        assert!(!unwrap(&kek, &wrapped[..16], &mut [0u8; 8]));
+    }
+}

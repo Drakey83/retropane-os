@@ -10,6 +10,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod aes;
 pub mod chacha;
 pub mod sha1;
 pub mod wpa;
