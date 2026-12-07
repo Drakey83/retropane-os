@@ -1791,6 +1791,18 @@ impl Shell {
                 // the softkeys it answers to (Today, Open).
                 if !self.carousel_staged {
                     self.carousel_staged = true;
+                    // The ring's lift is the way out of what was shown: no
+                    // window closing (or opening) in depth under it,
+                    // however the ring was lifted (a page's orb, a swipe
+                    // or Home while an app still closes). Left running,
+                    // its clock stood still (the ring's tick comes first)
+                    // and every ring frame carried its step: 2D work under
+                    // the scene each frame, three refreshes a frame where
+                    // the ring alone takes two (run os-0010, R571: 80
+                    // frames 45.5 ms apart with 5.1 ms of the engine each,
+                    // against 120 at 34.5 ms from Today; "close: ... 86
+                    // frames ... in 7509 ms").
+                    self.end_opening();
                     self.dirty(Rect::new(
                         0,
                         rp_ring::TOP as u16,
