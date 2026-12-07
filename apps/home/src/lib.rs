@@ -697,7 +697,7 @@ impl Pages {
                 put(b" ");
                 put(num(usize::from(dt.day), &mut d));
             }
-            _ => put(b"Look, motion, glass, desktop"),
+            _ => put(b"Status, and all of Settings"),
         }
         *out = Text::of(&b[..n]);
     }

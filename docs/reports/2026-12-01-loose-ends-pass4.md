@@ -542,3 +542,21 @@ plan). emu-happy passed whole on rp-v0.37.0 (published 21:08 UTC).
 `cargo xtask ci` passed clean on exactly 7590f4d2; checked with `git
 ls-remote origin` after the push. Nothing in this push has run on the
 X51v.
+
+**Push record (2026-12-07, One Settings: the owner's pick A for R586;
+the rpnoise port).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, 7590f4d2 -> c7de9a83 (with 2e4b1910, the last
+record; 0194a37b, 86a0352f, 9d64bfef, e5c5376d, 29f76d04, c7de9a83). In
+it: the gate refusing a foreground wait on a run; rp-noise's files in
+`rpnoise/` (01136bb8 ported; emu-noise passed); One Settings (Settings'
+home with the heroes, look and glass live, every applet and YOUR APPS;
+Screen & region with Start's three tools; the shade's ALL SETTINGS key;
+the ring's System page slimmed to its status keys and All settings); the
+look made one setting (the shade's and Weather settings' look kept with
+the system's and told to the open program); guards that Settings' home,
+Wallpaper and every ring page compose their glass in 3D (App background
+the known refusal, R592); rp-today 1316 KiB. `cargo xtask ci` failed once
+on 9d64bfef (clippy: a helper after the test module, from the rpnoise
+port), then passed clean on exactly c7de9a83; emu-happy passed on the
+rows emulator; checked with `git ls-remote origin` after the push. None
+of it has run on the X51v yet (kit os-0012).
