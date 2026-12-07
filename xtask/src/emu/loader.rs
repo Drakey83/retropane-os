@@ -249,6 +249,134 @@ pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Wi-Fi's second device step (`rp-wifistart`, R569) under the loader, on
+/// the fork's ACX100 model (rp-v0.36.0): a FAT card holding a MAC firmware
+/// file made here (the real one is the user's, never in the repository:
+/// its size, 43,532 B, with a true checksum and length over seeded
+/// bytes). Three runs:
+///
+/// - Wi-Fi handed over off: the chip is not touched.
+/// - On, the file true: the ID, then the start: the download read back the
+///   same and the firmware "up".
+/// - On, one byte of the file flipped: refused whole before a byte reaches
+///   the chip (the ID never asked).
+pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
+        return Err(format!(
+            "wifistart: the emulator has no ACX100 (the CPLD's `wifi-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-wifistart.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-wifistart"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    // A firmware file as the ROM holds one: checksum, length, image.
+    let body: Vec<u8> = (0..43_524u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+        .collect();
+    let mut file = vec![0u8; 4];
+    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    file.extend_from_slice(&body);
+    let sum = file[4..]
+        .iter()
+        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+    file[..4].copy_from_slice(&sum.to_le_bytes());
+    let mut torn = file.clone();
+    torn[20_000] ^= 0x10;
+    let runs: [(&str, bool, &[u8], &[&str]); 3] = [
+        (
+            "off",
+            false,
+            &file,
+            &[
+                "power bits not all set",
+                "Wi-Fi is off: the chip is not touched",
+            ],
+        ),
+        (
+            "on",
+            true,
+            &file,
+            &[
+                "power bits all set, GPIO89 (reset) 1",
+                "RetroPane/wifi/acx100_dl.bin: 43532 bytes, image 43524 bytes, checksum and length true",
+                "  the ACX100's ID",
+                "  firmware up: reset, 43524 bytes downloaded and read back the same",
+            ],
+        ),
+        (
+            "on, the file damaged",
+            true,
+            &torn,
+            &["RetroPane/wifi/acx100_dl.bin: refused whole (BadImage), nothing sent"],
+        ),
+    ];
+    for (name, wifi, firmware, wants) in runs {
+        let blank = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+            sectors_per_cluster: 8,
+            files: &[],
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("wifistart card: {}", e.name()))?;
+        vol.put(
+            "RetroPane/wifi/acx100_dl.bin",
+            firmware,
+            &mut vec![0u8; 64 * 1024],
+        )
+        .map_err(|e| format!("wifistart card: {}", e.name()))?;
+        let sd = scratch(root, "wifistart-card.img")?;
+        std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+        let mut args = wm_cpld_table_args_wifi(wifi);
+        if wifi {
+            args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
+        }
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                timeout: BOOT_TIMEOUT + Duration::from_secs(30),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("wifistart: no run log after the image returned")?;
+        for want in wants.iter().chain(&["RETROPANE-WIFISTART-OK"]) {
+            if !log.contains(want) {
+                return Err(format!(
+                    "wifistart (Wi-Fi {name}): no {want:?} in the run log:{log}"
+                ));
+            }
+        }
+        if name != "on" && log.contains("the ACX100's ID") {
+            return Err(format!(
+                "wifistart (Wi-Fi {name}): the chip was asked:{log}"
+            ));
+        }
+    }
+    eprintln!(
+        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID and the MAC firmware started (downloaded, read back the same, \"up\"); a damaged file refused whole before the chip; back at the loader each time"
+    );
+    Ok(())
+}
+
 /// The night-light experiment (item 76) under the loader: every step runs
 /// and the channel is put back. The emulator's 2700G applies the graphics
 /// gamma table at scan-out (Windows Mobile's grey ramp at reset, gamma off

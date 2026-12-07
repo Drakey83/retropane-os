@@ -1,0 +1,25 @@
+[package]
+name = "rp-wifistart"
+description = "Wi-Fi's second device step (R569, docs/hw/acx100.md plan step 6): the ACX100's MAC firmware started by RetroPane's own driver: the ID, the reset, the download read back word for word, and the firmware's \"up\"; only on a chip found powered"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-fat = { path = "../../kernel/fat" }
+
+[lints]
+workspace = true

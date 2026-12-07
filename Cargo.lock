@@ -1420,6 +1420,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-wifistart"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-acx100",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-mmc",
+ "rp-drv-sdcard",
+ "rp-fat",
+ "rp-hal-api",
+ "rp-hal-mem",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
 name = "rp-wlan"
 version = "0.0.0"
 dependencies = [

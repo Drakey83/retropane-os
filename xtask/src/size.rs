@@ -1483,6 +1483,14 @@ pub const BUDGETS: &[Budget] = &[
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
+    // Test image: Wi-Fi's second device step (R569, the MAC firmware
+    // started by our driver). Set at its first build: measured, +~10%.
+    Budget {
+        image: "rp-wifistart",
+        max_load: 62 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-cfdetect",
         // Ratcheted 26 -> 29 KiB on 2026-10-21 (test image): quality
