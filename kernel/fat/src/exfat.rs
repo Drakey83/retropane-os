@@ -1296,6 +1296,183 @@ impl<D: BlockDevice> ExVolume<D> {
         Ok((None, free))
     }
 
+    /// The first run of `n` free clusters in clusters `[lo, hi)`, counting
+    /// `run` free clusters just before `lo` as its start (a search resumed:
+    /// [`crate::RunSearch`]): `Ok(first)`, or `Err(run)`, the free clusters
+    /// ending at `hi`. The bitmap read through `scratch` as [`Self::scan`].
+    #[optimize(size)]
+    fn scan_in(
+        &mut self,
+        lo: u32,
+        hi: u32,
+        n: u32,
+        mut run: u32,
+        scratch: &mut [u8],
+    ) -> Result<Result<u32, u32>, Error> {
+        let (lba0, bytes) = self.bitmap()?;
+        let total = hi.saturating_sub(2).min(self.clusters);
+        let per = (scratch.len() / SECTOR) as u32;
+        let sectors = bytes.div_ceil(SECTOR as u32);
+        let bits_per = SECTOR as u32 * 8;
+        let mut bit = lo.saturating_sub(2);
+        let mut start = bit.wrapping_sub(run);
+        while bit < total {
+            let sector = bit / bits_per;
+            let secs = (sectors - sector).min(per).max(1);
+            let chunk = &mut scratch[..secs as usize * SECTOR];
+            self.dev.read_blocks(lba0 + sector, chunk)?;
+            let end = ((sector + secs) * bits_per).min(total);
+            while bit < end {
+                let byte = chunk[(bit / 8 - sector * SECTOR as u32) as usize];
+                let step = if bit.is_multiple_of(8) && bit + 8 <= end && (byte == 0 || byte == 0xFF)
+                {
+                    8
+                } else {
+                    1
+                };
+                if (byte >> (bit % 8)) & ((1u16 << step) - 1) as u8 == 0 {
+                    if run == 0 {
+                        start = bit;
+                    }
+                    run += step;
+                    if run >= n {
+                        return Ok(Ok(start + 2));
+                    }
+                } else {
+                    run = 0;
+                }
+                bit += step;
+            }
+        }
+        Ok(Err(run))
+    }
+
+    /// One step of `search`, at most `sectors` of the bitmap's sectors
+    /// looked at: as FAT's [`crate::Volume::search_step`] (from the card's
+    /// middle, wrapping once).
+    ///
+    /// # Errors
+    /// [`Error::Fragmented`] when the card has no run that long, or the
+    /// device's.
+    #[optimize(size)]
+    pub fn search_step(
+        &mut self,
+        search: &mut crate::RunSearch,
+        sectors: u32,
+        scratch: &mut [u8],
+    ) -> Result<Option<crate::Staged>, Error> {
+        let end = 2 + self.clusters;
+        let cb = self.cluster_bytes();
+        let need = u32::try_from(search.bytes.div_ceil(cb)).map_err(|_| Error::NoRoom)?;
+        if need == 0 {
+            return Err(Error::NoRoom);
+        }
+        if !search.started {
+            search.started = true;
+            search.from = 2 + self.clusters / 2;
+            search.at = search.from;
+            search.run = 0;
+        }
+        let hi = if search.wrapped {
+            (search.from + need - 1).min(end)
+        } else {
+            end
+        };
+        let bits_per = SECTOR as u32 * 8;
+        let stop = search
+            .at
+            .saturating_add(sectors.max(1).saturating_mul(bits_per))
+            .min(hi);
+        match self.scan_in(search.at, stop, need, search.run, scratch)? {
+            Ok(first) => Ok(Some(crate::Staged {
+                lba: self.cluster_lba(first),
+                sectors: u32::try_from(search.bytes.div_ceil(SECTOR)).map_err(|_| Error::NoRoom)?,
+                first_cluster: first,
+                clusters: need,
+                len: search.bytes,
+                cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+            })),
+            Err(run) if stop < hi => {
+                (search.at, search.run) = (stop, run);
+                Ok(None)
+            }
+            Err(_) if !search.wrapped => {
+                (search.wrapped, search.at, search.run) = (true, 2, 0);
+                Ok(None)
+            }
+            Err(_) => Err(Error::Fragmented),
+        }
+    }
+
+    /// Cuts the file `path` to `len` bytes (a no-op if it is no longer):
+    /// its set's sizes first (the checksum with them), then the clusters
+    /// past `len` freed in the bitmap (a cut between leaks space only), as
+    /// FAT's [`crate::Volume::truncate`].
+    ///
+    /// # Errors
+    /// [`Error::NotFound`] (a folder too), or the device's.
+    #[optimize(size)]
+    pub fn truncate(&mut self, path: &str, len: u64) -> Result<(), Error> {
+        let (dir, leaf) = self.parent_of(path)?;
+        let (file, at) = self.find_set(dir, leaf)?;
+        if file.is_dir {
+            return Err(Error::NotFound);
+        }
+        if len >= file.size {
+            return Ok(());
+        }
+        let cb = self.cluster_bytes() as u64;
+        let had = file.size.div_ceil(cb) as u32;
+        let keep = len.div_ceil(cb) as u32;
+        self.set_dirty(true)?;
+        let mut set = at.set;
+        let first = if keep == 0 { 0 } else { file.first_cluster };
+        set_stream(&mut set[..at.count], first, len, file.contiguous);
+        // The stream entry's sector first when it is the next one, then
+        // the file entry's (its checksum covers both).
+        if at.slot + 1 >= SLOTS {
+            let next = self.dir_sector(dir, at.nth + 1)?.ok_or(Error::Corrupt)?;
+            self.write_entries(next, 0, &set[1..2])?;
+            self.write_entries(at.lba, at.slot, &set[..1])?;
+        } else {
+            self.write_entries(at.lba, at.slot, &set[..2])?;
+        }
+        if self.valid_cluster(file.first_cluster) && keep < had {
+            if file.contiguous {
+                self.mark(file.first_cluster + keep, had - keep, false)?;
+            } else {
+                let mut c = file.first_cluster;
+                for _ in 1..keep.max(1) {
+                    match self.fat_next(c)? {
+                        Some(n) => c = n,
+                        None => break,
+                    }
+                }
+                let mut next = if keep == 0 {
+                    Some(c)
+                } else {
+                    self.fat_next(c)?
+                };
+                if keep > 0 {
+                    self.fat_set(c, 0xFFFF_FFFF)?;
+                }
+                let mut freed = 0;
+                while let Some(n) = next {
+                    if freed >= had {
+                        break;
+                    }
+                    next = self.fat_next(n)?;
+                    self.mark(n, 1, false)?;
+                    freed += 1;
+                }
+            }
+        }
+        if !self.was_dirty {
+            self.set_dirty(false)?;
+        }
+        Ok(())
+    }
+
     /// Marks clusters `first..first + n` used or free in the bitmap.
     #[optimize(size)]
     pub(crate) fn mark(&mut self, first: u32, n: u32, used: bool) -> Result<(), Error> {

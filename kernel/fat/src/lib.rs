@@ -304,6 +304,51 @@ pub struct Reserved {
     pub sectors: u32,
 }
 
+/// A free run looked for a few sectors at a time (the screen recorder's,
+/// R573: found ahead of time while the screen is idle, so starting a
+/// recording costs no search; [`Volume::search_step`]). Made with
+/// [`RunSearch::new`]; a volume's own state, so it is started again when
+/// the card may have changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunSearch {
+    bytes: usize,
+    started: bool,
+    wrapped: bool,
+    from: u32,
+    at: u32,
+    run: u32,
+}
+
+impl RunSearch {
+    /// A search for a run of `bytes`.
+    #[must_use]
+    pub const fn new(bytes: usize) -> Self {
+        Self {
+            bytes,
+            started: false,
+            wrapped: false,
+            from: 0,
+            at: 0,
+            run: 0,
+        }
+    }
+
+    /// The bytes it looks for.
+    #[must_use]
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// The FAT sectors a search holds in its scratch: the first, how many,
+/// how many the next read takes (doubling from one).
+#[derive(Clone, Copy, Debug, Default)]
+struct Held {
+    first: u32,
+    len: u32,
+    grow: u32,
+}
+
 /// A file's free run found by [`Volume::stage`] and written a piece at a
 /// time with [`Volume::stage_write`] (each piece in its own pass of a
 /// program's loop, the volume mounted again each time), then linked by
@@ -994,6 +1039,37 @@ impl<D: BlockDevice> Volume<D> {
         debug_assert!(need > 0);
         let end = 2 + self.clusters;
         let from = if self.valid_cluster(from) { from } else { 2 };
+        // Second pass: from the start up to where a run reaching `from`
+        // would end (nothing when the first pass began at the start).
+        let wrap_end = if from == 2 {
+            2
+        } else {
+            (from + need - 1).min(end)
+        };
+        let mut held = Held::default();
+        for (lo, hi) in [(from, end), (2, wrap_end)] {
+            if let Ok(c) = self.free_run_in(lo, hi, need, 0, &mut held, scratch)? {
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The first run of `need` free clusters in `[lo, hi)`, counting `run`
+    /// free clusters just before `lo` as its start (a search resumed:
+    /// [`RunSearch`]): `Ok(first)`, or `Err(run)` with the free clusters
+    /// ending at `hi`. The FAT read through `scratch` as
+    /// [`Self::find_free_run`] says, `held` the sectors it holds.
+    #[optimize(size)]
+    fn free_run_in(
+        &mut self,
+        lo: u32,
+        hi: u32,
+        need: u32,
+        mut run: u32,
+        held: &mut Held,
+        scratch: &mut [u8],
+    ) -> Result<Result<u32, u32>, Error> {
         // FAT12's entries straddle sectors and its whole FAT is at most 12
         // sectors: the cache alone reads it.
         let max = if self.kind == FatKind::Fat12 {
@@ -1002,68 +1078,177 @@ impl<D: BlockDevice> Volume<D> {
             (scratch.len() / SECTOR) as u32
         };
         let per = SECTOR as u32 / self.kind.width();
-        // Sectors held in `scratch`: [first, first + len).
-        let (mut first, mut len) = (0u32, 0u32);
-        let mut grow = 1u32;
-        // Second pass: from the start up to where a run reaching `from`
-        // would end (nothing when the first pass began at the start).
-        let wrap_end = if from == 2 {
-            2
-        } else {
-            (from + need - 1).min(end)
-        };
-        for (lo, hi) in [(from, end), (2, wrap_end)] {
-            let mut run = 0;
-            let mut c = lo;
-            while c < hi {
-                let s = c / per;
-                // A whole FAT sector of zero bytes is `per` free clusters
-                // at once (R561: the recorder's 64 MiB search took 10.1 s
-                // on the owner's card, 2 million entries one by one); any
-                // other sector goes entry by entry, as before.
-                if max > 0
-                    && c % per == 0
-                    && c + per <= hi
-                    && (first..first + len).contains(&s)
-                    // (The cached sector may hold changes not yet written.)
-                    && self.fat_cached != Some(s)
-                {
-                    let i = ((s - first) * per) as usize * self.kind.width() as usize;
-                    if scratch[i..i + SECTOR].iter().all(|&b| b == 0) {
-                        run += per;
-                        c += per;
-                        if run >= need {
-                            return Ok(Some(c - run));
-                        }
-                        continue;
+        let Held { first, len, grow } = held;
+        let mut c = lo;
+        while c < hi {
+            let s = c / per;
+            // A whole FAT sector of zero bytes is `per` free clusters at
+            // once (R561: the recorder's 64 MiB search took 10.1 s on the
+            // owner's card, 2 million entries one by one); any other sector
+            // goes entry by entry, as before.
+            if max > 0
+                && c % per == 0
+                && c + per <= hi
+                && (*first..*first + *len).contains(&s)
+                // (The cached sector may hold changes not yet written.)
+                && self.fat_cached != Some(s)
+            {
+                let i = ((s - *first) * per) as usize * self.kind.width() as usize;
+                if scratch[i..i + SECTOR].iter().all(|&b| b == 0) {
+                    run += per;
+                    c += per;
+                    if run >= need {
+                        return Ok(Ok(c - run));
                     }
-                }
-                let v = if max == 0 || self.fat_cached == Some(s) {
-                    self.fat_get(c)?
-                } else {
-                    if !(first..first + len).contains(&s) {
-                        let n = grow.min(max).min((hi - 1) / per - s + 1);
-                        self.dev
-                            .read_blocks(self.fat_start + s, &mut scratch[..n as usize * SECTOR])?;
-                        (first, len) = (s, n);
-                        grow = grow.saturating_mul(2);
-                    }
-                    let i = (s - first) * per + c % per;
-                    let o = (i * self.kind.width()) as usize;
-                    entry_get(self.kind, scratch, o, c)
-                };
-                c += 1;
-                if v != 0 {
-                    run = 0;
                     continue;
                 }
-                run += 1;
-                if run == need {
-                    return Ok(Some(c - need));
+            }
+            let v = if max == 0 || self.fat_cached == Some(s) {
+                self.fat_get(c)?
+            } else {
+                if !(*first..*first + *len).contains(&s) {
+                    let n = (*grow).clamp(1, max).min((hi - 1) / per - s + 1);
+                    self.dev
+                        .read_blocks(self.fat_start + s, &mut scratch[..n as usize * SECTOR])?;
+                    (*first, *len) = (s, n);
+                    *grow = (*grow).max(1).saturating_mul(2);
                 }
+                let i = (s - *first) * per + c % per;
+                let o = (i * self.kind.width()) as usize;
+                entry_get(self.kind, scratch, o, c)
+            };
+            c += 1;
+            if v != 0 {
+                run = 0;
+                continue;
+            }
+            run += 1;
+            if run == need {
+                return Ok(Ok(c - need));
             }
         }
-        Ok(None)
+        Ok(Err(run))
+    }
+
+    /// One step of `search` ([`RunSearch`]): at most `sectors` of the FAT's
+    /// sectors looked at. `Some` when it ended: the run found, staged for
+    /// `path` (its folders made, as [`Self::stage`]), or
+    /// [`Error::Fragmented`] when the card has none that long.
+    ///
+    /// # Errors
+    /// The device's, or a folder's.
+    #[optimize(size)]
+    pub fn search_step(
+        &mut self,
+        search: &mut RunSearch,
+        sectors: u32,
+        scratch: &mut [u8],
+    ) -> Result<Option<Staged>, Error> {
+        let end = 2 + self.clusters;
+        let cb = self.cluster_bytes();
+        let need = u32::try_from(search.bytes.div_ceil(cb)).map_err(|_| Error::NoRoom)?;
+        if need == 0 {
+            return Err(Error::NoRoom);
+        }
+        if !search.started {
+            // From the card's middle: new files go from the free-space hint
+            // (FSInfo) upward, so a run found far from it stays free.
+            search.started = true;
+            search.from = 2 + self.clusters / 2;
+            search.at = search.from;
+            search.run = 0;
+        }
+        let per = SECTOR as u32 / self.kind.width();
+        let hi = if search.wrapped {
+            (search.from + need - 1).min(end)
+        } else {
+            end
+        };
+        let stop = search
+            .at
+            .saturating_add(sectors.max(1).saturating_mul(per))
+            .min(hi);
+        // The step's sectors in one read (a search covers the whole FAT:
+        // no short first read to save).
+        let mut held = Held {
+            grow: sectors.max(1),
+            ..Held::default()
+        };
+        let r = self.free_run_in(search.at, stop, need, search.run, &mut held, scratch)?;
+        match r {
+            Ok(first) => Ok(Some(self.staged_at(first, need, search.bytes)?)),
+            Err(run) if stop < hi => {
+                (search.at, search.run) = (stop, run);
+                Ok(None)
+            }
+            Err(_) if !search.wrapped => {
+                (search.wrapped, search.at, search.run) = (true, 2, 0);
+                Ok(None)
+            }
+            Err(_) => Err(Error::Fragmented),
+        }
+    }
+
+    /// The run of `need` clusters from `first` staged for `bytes`.
+    #[optimize(size)]
+    fn staged_at(&self, first: u32, need: u32, bytes: usize) -> Result<Staged, Error> {
+        Ok(Staged {
+            lba: self.cluster_lba(first),
+            sectors: u32::try_from(bytes.div_ceil(SECTOR)).map_err(|_| Error::NoRoom)?,
+            first_cluster: first,
+            clusters: need,
+            len: bytes,
+            cluster_bytes: u32::try_from(self.cluster_bytes()).map_err(|_| Error::Corrupt)?,
+        })
+    }
+
+    /// Cuts the file `path` to `len` bytes (a no-op if it is no longer):
+    /// its entry's size first (one sector write), then the clusters past
+    /// `len` freed, so a power cut between leaves only clusters allocated
+    /// to nothing, which a disk check frees. The screen recorder's file
+    /// (R573, R578): claimed whole as it starts, cut to what it wrote at
+    /// the end.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`], or the device's.
+    #[optimize(size)]
+    pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        let f = self.find(path)?;
+        if len >= f.size {
+            return Ok(());
+        }
+        let cb = self.cluster_bytes() as u32;
+        let keep = len.div_ceil(cb);
+        self.dev.read_blocks(f.entry_lba, &mut self.buf)?;
+        let o = usize::from(f.entry_index) * 32;
+        if keep == 0 {
+            self.buf[o + 20..o + 22].fill(0);
+            self.buf[o + 26..o + 28].fill(0);
+        }
+        self.buf[o + 28..o + 32].copy_from_slice(&len.to_le_bytes());
+        self.buf[o + 11] |= 0x20; // archive: changed since the last backup
+        self.dev.write_blocks(f.entry_lba, &self.buf)?;
+        if !self.valid_cluster(f.first_cluster) {
+            return Ok(());
+        }
+        if keep == 0 {
+            return self.free_chain(f.first_cluster);
+        }
+        let mut c = f.first_cluster;
+        for _ in 1..keep {
+            let next = self.fat_get(c)?;
+            if !self.valid_cluster(next) {
+                return Ok(()); // shorter than its size said: nothing past
+            }
+            c = next;
+        }
+        let next = self.fat_get(c)?;
+        self.fat_set(c, EOC)?;
+        self.fat_flush()?;
+        if self.valid_cluster(next) {
+            self.free_chain(next)?;
+        }
+        Ok(())
     }
 
     // --- FSInfo ------------------------------------------------------------
@@ -2195,6 +2380,35 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.stage(path, bytes, scratch),
             Self::ExFat(v) => v.stage(path, bytes, scratch),
+        }
+    }
+
+    /// One step of a free-run search ([`Volume::search_step`]).
+    ///
+    /// # Errors
+    /// As [`Volume::search_step`].
+    #[optimize(size)]
+    pub fn search_step(
+        &mut self,
+        search: &mut RunSearch,
+        sectors: u32,
+        scratch: &mut [u8],
+    ) -> Result<Option<Staged>, Error> {
+        match self {
+            Self::Fat(v) => v.search_step(search, sectors, scratch),
+            Self::ExFat(v) => v.search_step(search, sectors, scratch),
+        }
+    }
+
+    /// A file cut to `len` bytes ([`Volume::truncate`]).
+    ///
+    /// # Errors
+    /// As [`Volume::truncate`].
+    #[optimize(size)]
+    pub fn truncate(&mut self, path: &str, len: u32) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.truncate(path, len),
+            Self::ExFat(v) => v.truncate(path, u64::from(len)),
         }
     }
 

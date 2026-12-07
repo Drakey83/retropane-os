@@ -1872,3 +1872,180 @@ fn a_shortened_staged_file_links_only_what_was_written() {
         assert_eq!(next.lba, first + used as u32, "{fs:?}: the rest free");
     }
 }
+
+/// The clusters a card holds (the check's `seen` needs a bit each).
+fn any_clusters(v: &AnyVolume<MemDisk>) -> u32 {
+    match v {
+        AnyVolume::Fat(f) => f.clusters,
+        AnyVolume::ExFat(e) => e.clusters(),
+    }
+}
+
+/// The card checked: clean, and the clusters in use.
+fn any_health(v: &mut AnyVolume<MemDisk>) -> Health {
+    let mut seen = vec![0u8; (any_clusters(v) as usize + 2).div_ceil(8)];
+    let h = v.check(&mut seen, &mut vec![0u8; 4096]).unwrap();
+    assert!(h.clean(), "{h:?}");
+    h
+}
+
+fn read_any(v: &mut AnyVolume<MemDisk>, p: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    v.read_range(p, 0, u64::MAX, &mut [0u8; 512], &mut |c| {
+        out.extend_from_slice(c)
+    })
+    .unwrap();
+    out
+}
+
+/// R573 and R578 (the screen recorder's card file): a run found ahead of
+/// time a sector of the FAT (or bitmap) at a time, from the card's middle
+/// (new files go from the free-space hint, at its start), staged, claimed
+/// at once by the commit, so a file written while it records can't take
+/// its clusters; then cut to what was written, the rest free again and
+/// the card clean; on FAT16, FAT32 and exFAT alike.
+#[test]
+fn a_run_found_a_step_at_a_time_is_claimed_whole_then_cut_to_its_length() {
+    // Every format (ADR-0036 rule 1): FAT12 on a floppy-sized card, its
+    // FAT read entry by entry through the cache.
+    for (fs, sectors, cluster) in [
+        (crate::mkfs::Fs::Fat12, 4096, 512),
+        (crate::mkfs::Fs::Fat16, 64 * 1024 * 1024 / 512, 4096),
+        (crate::mkfs::Fs::Fat32, 64 * 1024 * 1024 / 512, 512),
+        (crate::mkfs::Fs::ExFat, 64 * 1024 * 1024 / 512, 4096),
+    ] {
+        let (d, base) = small_fat(fs, sectors, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        v.put("Recordings/old.rpcap", &pattern(9000, 2), &mut scratch)
+            .unwrap();
+        let before = any_health(&mut v).used;
+        let bytes = if fs == crate::mkfs::Fs::Fat12 {
+            512 << 10
+        } else {
+            8 << 20
+        };
+        let mut search = crate::RunSearch::new(bytes);
+        let mut steps = 0;
+        let s = loop {
+            steps += 1;
+            assert!(steps < 100_000, "{fs:?}: never ended");
+            if let Some(s) = v.search_step(&mut search, 1, &mut scratch).unwrap() {
+                break s;
+            }
+        };
+        // A FAT sector covers 128 (FAT32) or 256 (FAT16) clusters, an
+        // exFAT bitmap sector 4,096 (16 MiB here: one step).
+        if fs != crate::mkfs::Fs::ExFat {
+            assert!(steps > 2, "{fs:?}: found in pieces ({steps} steps)");
+        }
+        assert_eq!(s.len(), bytes);
+        let lba_mid = match &v {
+            AnyVolume::Fat(f) => f.cluster_lba(2 + f.clusters / 2),
+            AnyVolume::ExFat(e) => e.cluster_lba(2 + e.clusters() / 2),
+        };
+        assert!(s.lba >= lba_mid, "{fs:?}: from the card's middle");
+        // Claimed whole at the start: the file is there at its full size.
+        let st = s;
+        v.commit("Recordings/new.rpcap", s, &mut scratch).unwrap();
+        // A file written while it records lands elsewhere.
+        v.put("Forecast/kept.bin", &pattern(40_000, 5), &mut scratch)
+            .unwrap();
+        let data = pattern(6000, 9);
+        let mut padded = data.clone();
+        padded.resize(6144, 0);
+        v.stage_write(&st, 0, &padded).unwrap();
+        v.truncate("Recordings/new.rpcap", data.len() as u32)
+            .unwrap();
+        assert_eq!(read_any(&mut v, "Recordings/new.rpcap"), data, "{fs:?}");
+        assert_eq!(
+            read_any(&mut v, "Forecast/kept.bin"),
+            pattern(40_000, 5),
+            "{fs:?}: the file written meanwhile whole"
+        );
+        let h = any_health(&mut v);
+        let cb = cluster as usize;
+        let want = data.len().div_ceil(cb) + 40_000usize.div_ceil(cb);
+        assert!(h.used as usize >= before as usize + want, "{fs:?}: {h:?}");
+        assert!(
+            (h.used as usize) < before as usize + want + 4,
+            "{fs:?}: the run's rest free again: {h:?}"
+        );
+    }
+}
+
+/// `truncate`'s edges: no longer is a no-op, a cluster boundary keeps
+/// exactly those clusters, zero empties the file (no first cluster), a
+/// missing file or a folder is refused; the card clean after each.
+#[test]
+fn truncate_keeps_whole_clusters_and_empties_at_zero() {
+    // Every format (ADR-0036 rule 1): FAT12 on a floppy-sized card, its
+    // FAT read entry by entry through the cache.
+    for (fs, sectors, cluster) in [
+        (crate::mkfs::Fs::Fat12, 4096, 512),
+        (crate::mkfs::Fs::Fat16, 64 * 1024 * 1024 / 512, 4096),
+        (crate::mkfs::Fs::Fat32, 64 * 1024 * 1024 / 512, 512),
+        (crate::mkfs::Fs::ExFat, 64 * 1024 * 1024 / 512, 4096),
+    ] {
+        let (d, base) = small_fat(fs, sectors, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        let data = pattern(5 * cluster as usize + 100, 3);
+        v.put("d/f.bin", &data, &mut scratch).unwrap();
+        let used = any_health(&mut v).used;
+        v.truncate("d/f.bin", 1 << 30).unwrap();
+        assert_eq!(read_any(&mut v, "d/f.bin"), data, "{fs:?}: longer: no-op");
+        let c = cluster as usize;
+        v.truncate("d/f.bin", 2 * cluster).unwrap();
+        assert_eq!(read_any(&mut v, "d/f.bin"), data[..2 * c], "{fs:?}");
+        assert_eq!(any_health(&mut v).used, used - 4, "{fs:?}: 4 freed");
+        v.truncate("d/f.bin", 1).unwrap();
+        assert_eq!(read_any(&mut v, "d/f.bin"), data[..1], "{fs:?}");
+        v.truncate("d/f.bin", 0).unwrap();
+        assert_eq!(read_any(&mut v, "d/f.bin"), b"", "{fs:?}");
+        assert_eq!(any_health(&mut v).used, used - 6, "{fs:?}: all freed");
+        assert_eq!(v.truncate("d/none.bin", 0), Err(Error::NotFound));
+        assert!(v.truncate("d", 0).is_err(), "{fs:?}: a folder");
+        // Written again after: the card still takes files.
+        v.put("d/f.bin", &data, &mut scratch).unwrap();
+        assert_eq!(read_any(&mut v, "d/f.bin"), data);
+        any_health(&mut v);
+    }
+}
+
+/// A search wraps once: with the card's second half full, the run is found
+/// in its first half; with no run that long anywhere, `Fragmented`.
+#[test]
+fn a_run_search_wraps_once_then_says_fragmented() {
+    for (fs, cluster) in [
+        (crate::mkfs::Fs::Fat32, 512),
+        (crate::mkfs::Fs::ExFat, 4096),
+    ] {
+        let (d, base) = small_fat(fs, 64 * 1024 * 1024 / 512, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 4096];
+        // Most of the card taken from its middle on: a file claimed there.
+        let mut first = crate::RunSearch::new(28 << 20);
+        let s = loop {
+            if let Some(s) = v.search_step(&mut first, 64, &mut scratch).unwrap() {
+                break s;
+            }
+        };
+        v.commit("big.bin", s, &mut scratch).unwrap();
+        let mut again = crate::RunSearch::new(8 << 20);
+        let s = loop {
+            if let Some(s) = v.search_step(&mut again, 64, &mut scratch).unwrap() {
+                break s;
+            }
+        };
+        assert!(s.lba < v.extent("big.bin").unwrap().lba, "{fs:?}: wrapped");
+        let mut none = crate::RunSearch::new(40 << 20);
+        let r = loop {
+            match v.search_step(&mut none, 64, &mut scratch) {
+                Ok(None) => {}
+                r => break r,
+            }
+        };
+        assert_eq!(r, Err(Error::Fragmented), "{fs:?}");
+    }
+}
