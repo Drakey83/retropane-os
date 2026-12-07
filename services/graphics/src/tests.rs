@@ -857,7 +857,9 @@ fn the_service_stays_small() {
     // C92), eight half-words in each of the two. 1,096 since 2026-12-05:
     // the memory epoch (a game's return heard by every client).
     let size = core::mem::size_of::<Graphics<'static, Both, m2::Mem>>();
-    assert!(size <= 1096, "{size} bytes");
+    // 1,112 since 2026-12-06: a steady scene's plan and its put-off carry
+    // (R571), 16 bytes.
+    assert!(size <= 1112, "{size} bytes");
 }
 
 #[test]
@@ -1075,6 +1077,101 @@ fn the_divide_1_cures_follow_the_clock_for_screen_1_renders() {
         }
         assert!(aside >= 1 && behind >= 9, "{aside} {behind}");
     }
+}
+
+/// R571: a scene whose frames are alike (the carousel's ring) starts each
+/// behind the scan from the steady band, tear-free for every time in it,
+/// and puts off the carry into screen 1; the next thing that needs screen
+/// 1 (2D's frame, with or without the scene's own change) finds it level.
+#[test]
+fn a_steady_scene_s_frames_put_their_carry_off_until_screen_1_is_needed() {
+    for with_scene in [false, true] {
+        let mut r = rig();
+        let (c, tex) = scene(&mut r);
+        copies_timed(&mut r);
+        r.g.scene_steady(c, true);
+        let mut put_off = 0;
+        for k in 0..14 {
+            let f = if k == 0 {
+                moved(&mut r, c, tex, 4, WHITE)
+            } else {
+                scene_only(&mut r, c, tex, 4 + 2 * k)
+            };
+            let before = r.g.starts();
+            let times = r.g.sched.band_steady();
+            assert_eq!(r.frame(&f), Step::Shown, "frame {k}");
+            let after = r.g.starts();
+            assert_eq!(r.shown().at, SCREENS[0].at, "frame {k}");
+            let x = u32::from(AREA.0) + (4 + 2 * k) as u32 + 16;
+            assert_eq!(r.on_screen(x, 336), 0xFF_0000, "frame {k}: on screen");
+            if after.carries_put_off > before.carries_put_off {
+                assert_eq!(after.behind, before.behind + 1, "frame {k}");
+                let line = after.last_line.unwrap();
+                let (fast, slow) = times.unwrap();
+                for t in [fast, slow] {
+                    assert!(
+                        scan::tear_free_rows(&scan::X51V_60HZ, band(), line, t),
+                        "frame {k}: a {t} us render from line {line}"
+                    );
+                }
+                put_off += 1;
+            }
+        }
+        assert!(put_off >= 8, "{put_off}");
+        assert_eq!(r.g.starts().outran, 0);
+        // 2D changes (and the scene with it, or not): both screens whole.
+        let green = 0xFF00_FF00;
+        let qx = if with_scene {
+            let f = moved(&mut r, c, tex, 6, green);
+            assert_eq!(r.frame(&f), Step::Shown);
+            6
+        } else {
+            let bar = Rect::new(0, 0, 480, 32);
+            let mut f = Frame::new();
+            f.damage(bar);
+            f.push(Cmd::Fill {
+                r: bar,
+                color: green,
+            });
+            assert_eq!(r.frame(&f), Step::Shown);
+            4 + 2 * 13
+        };
+        both_hold(&r, qx, green, "after the steady frames");
+    }
+}
+
+/// R571: the steady band's slow side is 5/4 of the last frame once four
+/// are known (never under the slowest x 11/10), where the spike rule's is
+/// twice it; a 14.5 ms render then has a window on the ring's rows.
+#[test]
+fn the_steady_band_gives_a_render_near_a_refresh_long_a_window() {
+    let mut s = scan::Schedule::new();
+    for _ in 0..3 {
+        s.record(14_500);
+    }
+    assert_eq!(s.band_steady(), s.band(), "three frames: the spike rule");
+    s.record(14_500);
+    assert_eq!(s.band(), Some((11_600, 29_000)));
+    assert_eq!(s.band_steady(), Some((11_600, 18_125)));
+    let rows = (40, 560);
+    assert_eq!(
+        scan::window_for(&scan::X51V_60HZ, s.band().unwrap(), rows),
+        None
+    );
+    let (from, to) =
+        scan::window_for(&scan::X51V_60HZ, s.band_steady().unwrap(), rows).expect("a window");
+    for line in [from, to] {
+        for t in [11_600, 14_500, 18_125] {
+            assert!(
+                scan::tear_free_rows(&scan::X51V_60HZ, rows, line, t),
+                "{line} {t}"
+            );
+        }
+    }
+    // One slow frame among them: never under it x 11/10.
+    s.record(20_000);
+    s.record(14_500);
+    assert_eq!(s.band_steady(), Some((11_600, 22_000)));
 }
 
 #[test]

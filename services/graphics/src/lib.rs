@@ -339,6 +339,12 @@ pub struct Starts {
     pub screen1: u32,
     /// Of those, with the divide-1 cures (R119/R121).
     pub screen1_cured: u32,
+    /// Frames of a steady scene that outran the band they were planned
+    /// for (seen still rendering past its slow side): each may have torn
+    /// for a refresh, and puts the spike rule back for eight frames.
+    pub outran: u32,
+    /// Frames on screen 0 whose carry into screen 1 was put off.
+    pub carries_put_off: u32,
     /// The scan line the last frame on screen 0 started on.
     pub last_line: Option<u32>,
     /// The scan line the last fallback copy started on.
@@ -494,6 +500,16 @@ pub struct Graphics<'a, R, M> {
     sched: Schedule,
     /// R20: recent copy times between the screens, per whole screen.
     copies: Schedule,
+    /// R571: the open scene's frames are alike ([`Self::scene_steady`]).
+    steady: bool,
+    /// Frames still planned by the spike rule after one outran its band.
+    spike_guard: u8,
+    /// The slow side of the band the frame in flight on screen 0 was
+    /// planned for, us (0: none, or not a steady plan).
+    planned_slow: u32,
+    /// Screen 1's copy of the scene's area is behind screen 0's (a steady
+    /// scene's frame on screen 0, its carry put off).
+    carry_due: bool,
     /// R20's fallback into screen 1 allowed (screen 1's soak passed).
     screen1_3d: bool,
     /// R116: the next scene's parameter memory on die (spilling to SDRAM
@@ -548,6 +564,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             copy_stalls: 0,
             sched: Schedule::new(),
             copies: Schedule::new(),
+            steady: false,
+            spike_guard: 0,
+            planned_slow: 0,
+            carry_due: false,
             screen1_3d: true,
             lists_on_die: true,
             sdram_cures: Cures::ByClock,
@@ -559,6 +579,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 held: 0,
                 screen1: 0,
                 screen1_cured: 0,
+                outran: 0,
+                carries_put_off: 0,
                 last_line: None,
                 last_copy_line: None,
                 last_window: None,
@@ -598,6 +620,44 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// hasn't passed), such frames are held.
     pub fn allow_screen1_3d(&mut self, on: bool) {
         self.screen1_3d = on;
+    }
+
+    /// Client `c`'s open scene draws frames that are alike from here
+    /// (`on`: the same quads, moved a little, over an opaque background;
+    /// the carousel's ring), or no longer. Rule 0 (R571; Dell flips two
+    /// pictures, R20 planned every frame for one twice as long as the
+    /// last and copied each into screen 1 as it landed): alike, a frame is
+    /// planned from [`Schedule::band_steady`], so a render near a refresh
+    /// long starts behind the scan every refresh, watched against its
+    /// plan ([`Starts::outran`]); and its area is carried into screen 1
+    /// only when something next needs it there (the copy, 2.3-5.7 ms of
+    /// the 2D engine a frame on the X51v, was the difference between one
+    /// refresh a frame and two).
+    pub fn scene_steady(&mut self, c: ClientId, on: bool) {
+        if self.open().is_some_and(|s| s.owner == c.0) {
+            self.steady = on;
+        }
+    }
+
+    /// Screen 1's copy of the scene's area brought level with screen 0's
+    /// (the carry a steady scene's frames put off), with the 3D core and
+    /// the 2D engine idle; `false` if the copy stalled (the scene is then
+    /// drawn whole by its next frame).
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn settle_carry<C: Clock>(&mut self, clock: &mut C) -> bool {
+        if !core::mem::take(&mut self.carry_due) {
+            return true;
+        }
+        let Some(area) = self.open().map(|s| Rect::new(s.x, s.y, s.w, s.h)) else {
+            return true;
+        };
+        let [safe, other] = self.two_d.screens();
+        let ok = self.copy_screens(other, safe, &[area], clock);
+        if !ok && let Some(s) = self.open_mut() {
+            s.r.invalidate_all();
+        }
+        ok
     }
 
     /// Where the next scene keeps its 3D lists (R116, the owner's pick C
@@ -858,13 +918,25 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// 1 (`aside_ok`: screen 1 holds the frame, and the fallback into it is
     /// allowed) when the copy of the area and of `held` (2D's changes held
     /// in screen 1) has a window; else held.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
     fn plan_3d(&mut self, aside_ok: bool, held: &[Rect]) -> Option<Start> {
         let scan = self.scan();
         let s = self.open()?;
         let band = (u32::from(s.y), u32::from(s.h));
         let area = Rect::new(s.x, s.y, s.w, s.h);
         let top_down = s.r.tile_order().top_down();
-        if let Some((from, to)) = scan.and_then(|sc| self.sched.window(&sc, top_down, band)) {
+        let opaque = s.r.background().is_some();
+        self.planned_slow = 0;
+        if self.steady && opaque && self.spike_guard == 0 && top_down {
+            if let Some(times) = self.sched.band_steady()
+                && let Some((from, to)) = scan.and_then(|sc| scan::window_for(&sc, times, band))
+            {
+                self.planned_slow = times.1;
+                return Some(Start::Screen0 { from, to });
+            }
+        } else if let Some((from, to)) = scan.and_then(|sc| self.sched.window(&sc, top_down, band))
+        {
             return Some(Start::Screen0 { from, to });
         }
         if aside_ok && self.screen1_3d {
@@ -1005,6 +1077,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             s.live = false;
         }
         self.job = Job::None;
+        (self.steady, self.carry_due, self.spike_guard) = (false, false, 0);
         self.kept_owner = None;
         self.seed = false;
         self.fade = None;
@@ -1589,6 +1662,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             debug_assert!(freed, "the scene's regions not in the pool");
             s.live = false;
         }
+        (self.steady, self.carry_due, self.spike_guard) = (false, false, 0);
         self.two_d.invalidate_all();
         Ok(())
     }
@@ -1723,6 +1797,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // The look's fade draws its one frame under the old picture; any
         // later frame ends it first (it would draw into that picture).
         self.fade_frame(true);
+        // A carry put off, and the scene has no frame of its own coming:
+        // screen 1 level before 2D draws into it.
+        if self.carry_due && !self.open().is_some_and(|s| s.r.dirty() != 0) {
+            self.settle_carry(clock);
+        }
         // No copy's time known (the service just started, or the clock
         // changed): one copy timed first, so no frame waits for one (audit
         // C94); 2D frames with no scene go by the copy too (R115 part 2).
@@ -1832,6 +1911,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         clock: &mut C,
     ) -> Step {
         let on = self.screen1_cures();
+        let stale = core::mem::take(&mut self.carry_due);
         let Some(s) = self
             .three_d
             .as_deref_mut()
@@ -1839,6 +1919,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         else {
             return Step::Idle;
         };
+        if stale {
+            // Screen 1's area is behind (a carry put off): drawn whole.
+            s.r.invalidate_all();
+        }
         Self::cures(s, on);
         let target = Self::target(s, other);
         let (e, mem) = self.two_d.parts();
@@ -1938,6 +2022,12 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 // that saw the core running (C92).
                 self.sched.record_bounds(st.running_us, st.done_us);
                 self.starts.last_render_us = Some(st.done_us);
+                self.spike_guard = self.spike_guard.saturating_sub(1);
+                let planned = core::mem::take(&mut self.planned_slow);
+                if planned != 0 && st.running_us > planned {
+                    self.starts.outran += 1;
+                    self.spike_guard = 8;
+                }
             }
             Poll::Recovered => self.sched.reset(),
             Poll::Wait(_) | Poll::Idle => {}
@@ -1982,6 +2072,10 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 let n = self.two_d.drawn().len();
                 drawn[..n].copy_from_slice(self.two_d.drawn());
                 self.job = Job::None;
+                // A carry put off: screen 1's area level with screen 0's
+                // before 2D's frame there is used (the scene is opaque, so
+                // 2D's layer under it never shows).
+                self.settle_carry(clock);
                 let Some((area, opaque)) = self
                     .open()
                     .map(|s| (Rect::new(s.x, s.y, s.w, s.h), s.r.background().is_some()))
@@ -2269,7 +2363,17 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 // frame on screen is still whole, but screen 1's area is
                 // old: the stall draws the next frame whole, which renders
                 // the scene again before anything is shown from screen 1.
-                if let Some(area) = area {
+                let put_off = self.steady
+                    && shown == Step::Shown
+                    && self.open().is_some_and(|s| s.r.background().is_some());
+                if put_off {
+                    // Alike frames over an opaque background: the next one
+                    // draws the area whole on screen 0 again; screen 1
+                    // gets it when something needs it there.
+                    self.carry_due = true;
+                    self.starts.carries_put_off += 1;
+                } else if let Some(area) = area {
+                    self.carry_due = false;
                     let [safe, other] = self.two_d.screens();
                     if !self.copy_screens(other, safe, &[area], clock) {
                         shown = Step::Recovered;

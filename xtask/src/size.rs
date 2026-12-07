@@ -1088,8 +1088,11 @@ pub const BUDGETS: &[Budget] = &[
         // 216,236 B measured. 214 KiB on 2026-12-06 (Claude's call, the
         // owner's delegation 2026-11-30): the glass's transform on every
         // panel's fills and corners and the streaks' strength (R560);
-        // 218,292 B measured.
-        max_load: 214 * 1024,
+        // 218,292 B measured. 216 KiB the same day (test image; Claude's
+        // call): a steady scene's plan and its put-off carry in the
+        // graphics service, and the 3D list's 2D frames counted by reason
+        // (R571); 220,472 B measured.
+        max_load: 216 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
