@@ -498,3 +498,16 @@ page's picture refusal logged once a streak (R582); emu-happy reads the
 RAM ring past its 64 KiB run log (R583) and passes whole. `cargo xtask
 ci` passed clean on exactly 3be1dd2f; checked with `git ls-remote
 origin` after the push. Nothing in this push has run on the X51v.
+
+**Push record (2026-12-07, Wi-Fi: the emulator's ACX100 and rp-wifistart;
+R444's first X51v run).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, 3be1dd2f -> fd7640f7 (with 9e256d61, the last
+record; bc49947f, 815d6ec9, fd7640f7). In it: emulator rp-v0.36.0 pinned
+(the fork's ACX100 in socket 0, released the same day from fork commit
+9295c26953), emu-wifiprobe both hand-overs, rp-wifistart and
+emu-wifistart, R444's X51v reading (Wi-Fi powered down), the CF drive's
+event trail on a first-question failure (R584). `cargo xtask ci` failed
+once on 815d6ec9 (a pipe in R444's note split its table row), then passed
+clean on exactly fd7640f7; checked with `git ls-remote origin` after the
+push. Of this push only rp-wifiprobe and the loader have run on the X51v
+(kit os-0011, its loader installed from this branch's 3be1dd2f build).
