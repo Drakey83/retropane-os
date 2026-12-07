@@ -183,7 +183,7 @@ fn the_editor_changes_start_repeat_and_alert_then_deletes_on_the_second_tap() {
     let mut c = opened(19_723);
     c.show(View::Agenda);
     draw(&mut c, &cx);
-    let (r, _, _) = c.rows_at[0];
+    let (r, ..) = c.rows_at[0];
     c.event(
         Event::PenUp {
             x: r.x + 100,
@@ -230,7 +230,7 @@ fn the_editor_changes_start_repeat_and_alert_then_deletes_on_the_second_tap() {
     }
     // Delete asks in place: the first tap only asks.
     draw(&mut c, &cx);
-    let (r, _, _) = c.rows_at[0];
+    let (r, ..) = c.rows_at[0];
     c.event(
         Event::PenUp {
             x: r.x + 100,
@@ -377,7 +377,7 @@ fn the_board_shows_what_is_next_and_everything_on_it_opens() {
     };
     let r = c
         .hits
-        .find(Hit::Appt(id))
+        .find_by(|h| matches!(h, Hit::Appt(i, _) if i == id))
         .expect("the next appointment is a target");
     c.event(
         Event::PenUp {
@@ -463,7 +463,7 @@ fn the_board_shows_what_is_next_and_everything_on_it_opens() {
         c.event(Event::Key(Key::Down), &cx);
         draw(&mut c, &cx);
         let on = c.focus.point().and_then(|(x, y)| c.hits.at(x, y));
-        if matches!(on, Some(Hit::Appt(_))) {
+        if matches!(on, Some(Hit::Appt(..))) {
             break;
         }
     }
@@ -723,7 +723,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
     let mut c = opened(19_723);
     c.show(View::Agenda);
     draw(&mut c, &cx);
-    let (r, _, _) = c.rows_at[0];
+    let (r, ..) = c.rows_at[0];
     c.event(
         Event::PenUp {
             x: r.x + 100,
@@ -798,7 +798,7 @@ fn a_start_and_an_alert_are_set_to_the_minute() {
         assert_eq!(r.num(tag::START).unwrap() % 60, 7);
     }
     draw(&mut c, &cx);
-    let (r, _, _) = c.rows_at[0];
+    let (r, ..) = c.rows_at[0];
     c.event(
         Event::PenUp {
             x: r.x + 100,
@@ -845,7 +845,7 @@ fn several_alerts_are_chips_turned_on_and_off_and_kept() {
     c.show(View::Agenda);
     draw(&mut c, &cx);
     let open = |c: &mut Calendar| {
-        let (r, _, _) = c.rows_at[0];
+        let (r, ..) = c.rows_at[0];
         c.event(
             Event::PenUp {
                 x: r.x + 100,
@@ -2074,7 +2074,7 @@ fn month_s_day_list_scrolls_with_the_stylus_and_the_d_pad_walks_it_all() {
     assert!(v.h > 0 && (v.h as usize) < 10 * 42, "more than fit: {v:?}");
     let shown = |c: &Calendar, id: u32| {
         c.hits
-            .find(Hit::Appt(id))
+            .find_by(|h| matches!(h, Hit::Appt(i, _) if i == id))
             .is_some_and(|r| r.intersect(&c.month_view) == r)
     };
     let (list, n) = c.on(c.day);
@@ -2082,14 +2082,20 @@ fn month_s_day_list_scrolls_with_the_stylus_and_the_d_pad_walks_it_all() {
     let (one, ten) = (list[0].id, list[9].id);
     assert!(shown(&c, one) && !shown(&c, ten));
     // The D-pad: onto the first row, then down every one to the last.
-    let first = c.hits.find(Hit::Appt(one)).unwrap();
+    let first = c
+        .hits
+        .find_by(|h| matches!(h, Hit::Appt(i, _) if i == one))
+        .unwrap();
     c.focus.set(first);
     for _ in 0..9 {
         c.event(Event::Key(Key::Down), &cx);
         draw(&mut c, &cx);
     }
     assert!(shown(&c, ten), "the D-pad reached the last, in sight");
-    assert_eq!(c.focus.rect(), c.hits.find(Hit::Appt(ten)));
+    assert_eq!(
+        c.focus.rect(),
+        c.hits.find_by(|h| matches!(h, Hit::Appt(i, _) if i == ten))
+    );
     // The stylus drags it back to the first; a tap is still a tap.
     for _ in 0..4 {
         c.event(Event::PenDown { x: 200, y: v.y + 4 }, &cx);
@@ -2330,4 +2336,71 @@ fn month_and_week_unfold_into_one_another() {
     c.day = 19_723;
     c.mock_unfold(false, motion::FRAMES);
     assert_eq!(frame(&mut c), month, "the last frame back is Month's own");
+}
+
+/// R566: a repeat's Delete asks "This day" or "All of them" in Delete's own
+/// second tap, the kit's two keys of its last row; This day leaves out only
+/// the day the editor was opened on, the repeat and its other days kept.
+/// Opened from the search (no day), it asks as before.
+#[test]
+fn a_repeats_delete_leaves_out_only_the_day_it_was_opened_on() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    let id = {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let rule = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(19_723)
+        .to_le_bytes();
+        let start = (date::start_of(19_723) + 9 * 60).to_le_bytes();
+        s.put(
+            Kind::Appointment,
+            None,
+            &[
+                (tag::TITLE, b"Standup"),
+                (tag::START, &start),
+                (tag::MINUTES, &30u32.to_le_bytes()),
+                (tag::REPEAT, &rule),
+            ],
+        )
+        .unwrap()
+    };
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    let tap = |c: &mut Calendar, x: u16| {
+        c.event(
+            Event::PenUp {
+                x,
+                y: E_DELETE + 20,
+            },
+            &cx,
+        );
+    };
+    c.open_edit(&cx, Some(id));
+    tap(&mut c, 360);
+    assert!(c.edit.unwrap().confirm_delete && !c.edit.unwrap().asks_day());
+    c.open_on(&cx, id, 19_725);
+    draw(&mut c, &cx);
+    tap(&mut c, 360);
+    assert!(c.edit.unwrap().confirm_delete && c.edit.unwrap().asks_day());
+    tap(&mut c, 100);
+    assert!(c.edit.is_none(), "This day closes the editor");
+    draw(&mut c, &cx);
+    let shown = |c: &Calendar, day| {
+        let (list, n) = c.on(day);
+        list[..n].iter().filter(|a| !a.task).count()
+    };
+    assert_eq!([19_724, 19_725, 19_726].map(|d| shown(&c, d)), [1, 0, 1]);
+    let g = pim.borrow();
+    let r = g.as_ref().unwrap().get(id).expect("the repeat kept");
+    assert_eq!(
+        rp_pim::left_out::days(r.text(tag::LEFT_OUT)).collect::<std::vec::Vec<_>>(),
+        [19_725]
+    );
 }

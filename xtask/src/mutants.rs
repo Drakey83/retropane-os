@@ -1148,8 +1148,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "R22: a card the run took vouched for (the PC keeps a stale view: the noise-ri.bin loss)",
         file: "boot/loader/src/main.rs",
-        from: "                if (state.taken | state.changed) & (1 << unit) == 0",
-        to: "                if state.changed & (1 << unit) == 0",
+        from: "                let why = if state.taken & (1 << unit) != 0 {",
+        to: "                let why = if false {",
         check: Check::Emu(crate::emu::boot_loader_cardlog),
     },
     Mutant {

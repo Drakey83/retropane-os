@@ -234,6 +234,22 @@ pub const fn light_twin(c: Argb) -> Argb {
         | ((255 - b) * 196 / 255)
 }
 
+/// How a notice shows (R558, found 2026-12-06: since the bar's orb, the
+/// slot between the soft keys holds the orb on Today and the pages, and a
+/// longer notice runs over the soft keys' words and the orb). The owner's
+/// pick of the drawn ways; [`Self::Slot`] is the way as built.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoticeStyle {
+    /// In the slot between the soft keys, one line (as built).
+    Slot,
+    /// A glass plate the width of its words just above the bar, the bar,
+    /// its soft keys and the orb untouched (a toast).
+    Toast,
+    /// The whole bar a glass plate for the notice's two seconds, the soft
+    /// keys and the orb under it.
+    Bar,
+}
+
 /// How the light look keeps text readable over the photo (the owner's run,
 /// 2026-11-01: grey glass was "still too bright" and "nothing is super easy
 /// to see"): three approaches drawn for his pick.
@@ -1343,6 +1359,8 @@ pub struct Shell {
     sky_was: Option<(u8, bool, bool, u8)>,
     /// The light look's style, and its panels' ([`soft`]).
     light_style: LightStyle,
+    /// How a notice shows ([`NoticeStyle`], R558: the owner's pick).
+    notice_style: NoticeStyle,
     /// What fills an app's window behind it ([`WindowBody`]).
     window_body: WindowBody,
     /// The floor of the last frame made ([`Self::floor`]).
@@ -1594,6 +1612,7 @@ macro_rules! shell_start {
             sky_moved: 0,
             sky_forced: false,
             light_style: LightStyle::Frosted,
+            notice_style: NoticeStyle::Slot,
             window_body: WindowBody::Tinted,
             floor_was: None,
             backdrops: false,
@@ -2808,7 +2827,7 @@ impl Shell {
         match self.notice {
             Some((_, until)) if now_ms.wrapping_sub(until) < 1 << 31 => {
                 self.notice = None;
-                self.dirty(NOTICE);
+                self.dirty(self.notice_rect());
                 Action::Redraw
             }
             _ => Action::Nothing,
@@ -2901,7 +2920,7 @@ impl Shell {
     fn show_notice(&mut self, what: &'static str) {
         self.notice_not_yet = false;
         self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
-        self.dirty(NOTICE);
+        self.dirty(self.notice_rect());
     }
 
     fn set_menu(&mut self, open: bool) {
@@ -5146,6 +5165,28 @@ impl Shell {
         self.dirty(Rect::new(0, 0, W, H));
     }
 
+    /// How a notice shows (R558; the previews draw each for the owner's
+    /// pick).
+    pub fn set_notice_style(&mut self, style: NoticeStyle) {
+        self.notice_style = style;
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// Where the notice up now is drawn ([`NoticeStyle`]).
+    fn notice_rect(&self) -> Rect {
+        match self.notice_style {
+            NoticeStyle::Slot => NOTICE,
+            NoticeStyle::Toast => {
+                let n = self.notice.map_or("", |(n, _)| n);
+                let mut words = [0u8; 40];
+                let k = self.notice_words(n, &mut words);
+                let w = (self.fonts.ui.width(&words[..k]) + 40).min(W - 16);
+                Rect::new((W - w) / 2, H - 40 - 48, w, 40)
+            }
+            NoticeStyle::Bar => Rect::new(0, H - 40, W, 40),
+        }
+    }
+
     /// The light look's style (the owner's pick of the three drawn,
     /// 2026-11-01; the previews draw each).
     pub fn set_light_style(&mut self, style: LightStyle) {
@@ -5606,7 +5647,23 @@ impl Shell {
         if let Some(n) = self.notice() {
             let mut words = [0u8; 40];
             let k = self.notice_words(n, &mut words);
-            self.centred(f, NOTICE, H - 14, ui, FOCUS, &words[..k]);
+            let words = &words[..k];
+            match self.notice_style {
+                NoticeStyle::Slot => self.centred(f, NOTICE, H - 14, ui, FOCUS, words),
+                // A glass plate the width of its words over the bar's top
+                // edge, the bar under it untouched.
+                NoticeStyle::Toast => {
+                    let r = self.notice_rect();
+                    self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+                    self.centred(f, r, r.y + 27, ui, TEXT, words);
+                }
+                // The whole bar a glass plate for its two seconds.
+                NoticeStyle::Bar => {
+                    let r = self.notice_rect();
+                    self.glass(f, r, GLASS_LEFT, GLASS_RIGHT);
+                    self.centred(f, r, H - 14, ui, TEXT, words);
+                }
+            }
         }
 
         // Over an app the overlays are drawn after its content

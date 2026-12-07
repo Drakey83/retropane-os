@@ -1591,6 +1591,76 @@ fn base_apps() -> Vec<Mock> {
             }),
         },
         Mock {
+            name: "r558-notice-a-slot",
+            what: "R558, how a notice shows: As built: in the slot between the soft keys, over the orb and the soft keys' words (\"That picture can't be made a wallpaper\", on Today)",
+            prepare: Box::new(|s| {
+                s.set_notice_style(rp_shell::NoticeStyle::Slot);
+                s.tell("That picture can't be made a wallpaper");
+            }),
+        },
+        Mock {
+            name: "r558-notice-b-toast",
+            what: "R558, how a notice shows: A glass plate the width of its words just above the bar; the bar, its soft keys and the orb untouched (\"That picture can't be made a wallpaper\", on Today)",
+            prepare: Box::new(|s| {
+                s.set_notice_style(rp_shell::NoticeStyle::Toast);
+                s.tell("That picture can't be made a wallpaper");
+            }),
+        },
+        Mock {
+            name: "r558-notice-c-bar",
+            what: "R558, how a notice shows: The whole bar a glass plate for the notice's two seconds; the soft keys and the orb under it (\"That picture can't be made a wallpaper\", on Today)",
+            prepare: Box::new(|s| {
+                s.set_notice_style(rp_shell::NoticeStyle::Bar);
+                s.tell("That picture can't be made a wallpaper");
+            }),
+        },
+        Mock {
+            name: "r566-calendar-delete-repeat",
+            what: "R566: a repeat's Delete asked: Delete's own second tap, the row's two keys This day (leaves out only the day opened on) and All of them",
+            prepare: Box::new(|s| {
+                use rp_pim::repeat::{Every, Rule};
+                use rp_pim::store::{Kind, tag};
+                sample_week(s);
+                if let Some(store) = s.pim() {
+                    let at = rp_pim::date::start_of(TODAY) + 8 * 60 + 30;
+                    let rule = Rule {
+                        every: Every::Day,
+                        n: 1,
+                        days: 0,
+                        until: None,
+                        after: false,
+                    };
+                    store
+                        .put(
+                            Kind::Appointment,
+                            None,
+                            &[
+                                (tag::TITLE, b"Team standup"),
+                                (tag::START, &at.to_le_bytes()),
+                                (tag::MINUTES, &15u32.to_le_bytes()),
+                                (tag::REPEAT, &rule.pack(TODAY).to_le_bytes()),
+                            ],
+                        )
+                        .expect("the standup fits");
+                }
+                open(s, calendar(View::Agenda, b""));
+                s.frame(&mut Box::new(rp_draw::Frame::new()));
+                s.input(rp_shell::Input::PenDown {
+                    x: 240,
+                    y: EDIT_TAP_Y,
+                });
+                s.input(rp_shell::Input::PenUp {
+                    x: 240,
+                    y: EDIT_TAP_Y,
+                });
+                // Down to the last row, then Delete (its first press asks).
+                for _ in 0..9 {
+                    s.input(rp_shell::Input::Key(rp_shell::Key::Down));
+                }
+                s.input(rp_shell::Input::Key(rp_shell::Key::Right));
+            }),
+        },
+        Mock {
             name: "v2-calendar-calendars",
             what: "Calendar: the calendars, a Google one got through its private link and synced",
             prepare: Box::new(|s| calendar_synced(s, View::Calendars)),

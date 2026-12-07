@@ -1072,6 +1072,16 @@ impl<T: Copy, const N: usize> Hits<T, N> {
             .and_then(|(_, t)| *t)
     }
 
+    /// Where a target `f` accepts was drawn (the last added), if one was.
+    #[must_use]
+    pub fn find_by(&self, f: impl Fn(T) -> bool) -> Option<Rect> {
+        self.at[..self.n]
+            .iter()
+            .rev()
+            .find(|(_, h)| h.is_some_and(&f))
+            .map(|(r, _)| *r)
+    }
+
     /// Where `t` was drawn (the last added), if it was.
     #[must_use]
     pub fn find(&self, t: T) -> Option<Rect>

@@ -192,6 +192,10 @@ struct Edit {
     read_only: bool,
     typing: Option<EditText>,
     confirm_delete: bool,
+    /// The day it was opened on, shown in the device's zone (a view's
+    /// row; `None` from the search): a repeat's Delete asks "This day" or
+    /// "All of them" only with one (R566).
+    shown: Option<i32>,
     /// "Make a task" was pressed: the task is in Tasks (the key says so
     /// and makes no second one).
     task_made: bool,
@@ -207,6 +211,12 @@ const ALERTS: [Option<u32>; 5] = [None, Some(0), Some(15), Some(60), Some(1440)]
 const ALERT_NAMES: [&[u8]; 5] = [b"NONE", b"AT START", b"15 MIN", b"1 HOUR", b"1 DAY"];
 
 impl Edit {
+    /// Whether its Delete asks "This day" or "All of them" (R566): a kept
+    /// repeat opened on a day.
+    fn asks_day(&self) -> bool {
+        self.id.is_some() && self.kept_rule.is_some() && self.repeat > 0 && self.shown.is_some()
+    }
+
     /// The alerts' leads in minutes (none: no alert), latest first.
     fn leads(&self) -> ([u32; 5], usize) {
         let mut v = [0u32; 5];
@@ -342,8 +352,9 @@ enum Hit {
     Day(i32),
     /// A day opened in Day (the week's columns).
     OpenDay(i32),
-    /// An appointment opened.
-    Appt(u32),
+    /// An appointment opened, on the day shown (a repeat's occurrence:
+    /// the day its Delete can leave out, R566).
+    Appt(u32, i32),
     /// The quick-add sheet opened.
     New,
     /// The search opened (Agenda's search field).
@@ -368,7 +379,7 @@ pub struct Calendar {
     places: [(Text, Text); 3],
     n_places: usize,
     place_asked: Text,
-    rows_at: [(Rect, u32, bool); 12],
+    rows_at: [(Rect, u32, bool, i32); 12],
     n_rows: usize,
     /// What a tap hits, as last drawn.
     hits: kit::Hits<Hit, 96>,
@@ -769,7 +780,7 @@ macro_rules! calendar_start {
             places: [(Text::EMPTY, Text::EMPTY); 3],
             n_places: 0,
             place_asked: Text::EMPTY,
-            rows_at: [(Rect::new(0, 0, 0, 0), 0, false); 12],
+            rows_at: [(Rect::new(0, 0, 0, 0), 0, false, 0); 12],
             n_rows: 0,
             hits: kit::Hits::new(),
             focus: kit::Focus::default(),
@@ -1108,6 +1119,57 @@ impl Calendar {
 
     /// Opens appointment `id` (or a new one from the quick-add line) in the
     /// editor.
+    /// A kept appointment opened from a view's row on `day` (shown in the
+    /// device's zone): its editor, knowing the day a repeat's Delete can
+    /// leave out (R566).
+    fn open_on(&mut self, cx: &Ctx, id: u32, day: i32) {
+        self.open_edit(cx, Some(id));
+        if let Some(e) = self.edit.as_mut() {
+            e.shown = Some(day);
+        }
+    }
+
+    /// The repeat `id`'s occurrence shown on `shown` left out (R566): its
+    /// own wall day found (a zone's day can be the device's day before or
+    /// after, as the views place it) and added to its days left out, the
+    /// rest of the repeat kept. Nothing changes if none falls there.
+    fn leave_out(cx: &Ctx, device: Option<rp_pim::zone::Zone>, id: u32, shown: i32) {
+        let Some(cell) = cx.pim else { return };
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(store) = guard.as_mut() else { return };
+        let Some(r) = store.get(id) else { return };
+        let start = r.num(tag::START).unwrap_or(0);
+        let first = date::day_of(start);
+        let minute = start % date::DAY_MIN;
+        let all_day = r.num(tag::ALL_DAY) == Some(1);
+        let Some(rule) = r
+            .num(tag::REPEAT)
+            .and_then(|v| rp_pim::repeat::Rule::unpack(v, first))
+        else {
+            return;
+        };
+        let zone = r.text(tag::ZONE);
+        let own = (shown - 1..=shown + 1).find(|&d| {
+            let s = date::start_of(d) + minute;
+            let on = if all_day {
+                d
+            } else {
+                date::day_of(files::shown(device, zone, s))
+            };
+            on == shown && rule.occurs(first, d)
+        });
+        let Some(own) = own else { return };
+        let mut out = rp_pim::left_out::LeftOut::new();
+        for d in rp_pim::left_out::days(r.text(tag::LEFT_OUT)) {
+            out.leave_out(d);
+        }
+        if out.leave_out(own) {
+            let _ = store.change(id, &[(tag::LEFT_OUT, out.bytes())]);
+        }
+    }
+
     fn open_edit(&mut self, cx: &Ctx, id: Option<u32>) {
         let mut e = Edit {
             id,
@@ -1137,6 +1199,7 @@ impl Calendar {
             read_only: false,
             typing: None,
             confirm_delete: false,
+            shown: None,
             task_made: false,
             row: None,
             zone: rp_pim::net::Short::new(),
@@ -1604,12 +1667,19 @@ impl Calendar {
                     r.y + 27,
                     cx.fonts.ui,
                     kit::LATE,
-                    if e.confirm_delete {
-                        b"Tap again"
-                    } else {
-                        b"Delete"
+                    match (e.confirm_delete, e.asks_day()) {
+                        (false, _) => b"Delete",
+                        (true, false) => b"Tap again",
+                        (true, true) => b"All of them",
                     },
                 );
+            }
+            // A repeat's delete asked (R566): the key beside it leaves out
+            // only the day it was opened on, as Delete's own "Tap again"
+            // asks once (the kit's keys, nothing new to learn).
+            if e.confirm_delete && e.asks_day() {
+                kit::key(f, cx, made, kit::KeyState::Down);
+                kit::centred(f, made, made.y + 27, cx.fonts.ui, kit::LATE, b"This day");
             }
         }
         if e.read_only {
@@ -1738,6 +1808,17 @@ impl Calendar {
         let (made, delete) = edit_keys(e.read_only);
         if !e.read_only && RING_LINE.contains_point(x, y) {
             self.alert_pick = true;
+            return Reply::Redraw;
+        }
+        if e.id.is_some() && made.contains_point(x, y) && e.confirm_delete && e.asks_day() {
+            // This day only (R566): left out of the repeat, the rest kept.
+            let (id, day) = (e.id, e.shown);
+            self.edit = None;
+            self.view = View::Agenda;
+            if let (Some(id), Some(day)) = (id, day) {
+                Self::leave_out(cx, self.io.device, id, day);
+            }
+            self.seen = None;
             return Reply::Redraw;
         }
         if e.id.is_some() && made.contains_point(x, y) {
@@ -2900,9 +2981,11 @@ impl Calendar {
                 kit::fitted(f, tx, card.y + 72, label, DIM, when.get(), room);
                 let open = Rect::new(tx, card.y + 80, 84, 26);
                 kit::gel(f, cx, open, b"OPEN", true);
-                self.hits
-                    .add(Rect::new(card.x, card.y, card.w, 76), Hit::Appt(a.id));
-                self.hits.add(open, Hit::Appt(a.id));
+                self.hits.add(
+                    Rect::new(card.x, card.y, card.w, 76),
+                    Hit::Appt(a.id, a.day),
+                );
+                self.hits.add(open, Hit::Appt(a.id, a.day));
                 let day = Rect::new(tx + 92, card.y + 80, 108, 26);
                 kit::gel(f, cx, day, b"DAY VIEW", false);
                 self.hits.add(day, Hit::View(View::Day));
@@ -3034,7 +3117,7 @@ impl Calendar {
             }
             kit::row_words(f, cx, r, 14, a.title.get(), when.get(), plus.get(), t);
             if !a.task {
-                self.hits.add(r, Hit::Appt(a.id));
+                self.hits.add(r, Hit::Appt(a.id, a.day));
             }
         }
     }
@@ -3108,11 +3191,11 @@ impl Calendar {
                     // Its target: the part inside the window.
                     let hit = r.intersect(&view);
                     if self.n_rows < self.rows_at.len() {
-                        self.rows_at[self.n_rows] = (hit, a.id, a.task);
+                        self.rows_at[self.n_rows] = (hit, a.id, a.task, a.day);
                         self.n_rows += 1;
                     }
                     if !a.task {
-                        self.hits.add(hit, Hit::Appt(a.id));
+                        self.hits.add(hit, Hit::Appt(a.id, a.day));
                     }
                     kit::panel(f, cx, r);
                     kit::colour_bar(f, r, self.colour(a));
@@ -3178,7 +3261,7 @@ impl Calendar {
         for a in list[..n].iter().filter(|a| a.len == 0) {
             let r = Rect::new(MARGIN + 52, y, WIDE - 52, 30);
             if !a.task {
-                self.hits.add(r, Hit::Appt(a.id));
+                self.hits.add(r, Hit::Appt(a.id, a.day));
             }
             kit::tinted(f, cx, r, self.colour(a), 0x70);
             kit::fitted(
@@ -3254,7 +3337,7 @@ impl Calendar {
             let bh = (a.len * per / 60).max(28).min(BOTTOM - by);
             let r = Rect::new(x0 + lane * wide, by + 1, wide - 4, bh - 2);
             if !a.task {
-                self.hits.add(r, Hit::Appt(a.id));
+                self.hits.add(r, Hit::Appt(a.id, a.day));
             }
             kit::tinted(f, cx, r, self.colour(a), 0x80);
             kit::colour_bar(f, r, self.colour(a));
@@ -3411,7 +3494,7 @@ impl Calendar {
             let r = Rect::new(MARGIN, y, WIDE, 38);
             let seen = r.intersect(&view);
             if !a.task && !seen.is_empty() {
-                self.hits.add(seen, Hit::Appt(a.id));
+                self.hits.add(seen, Hit::Appt(a.id, a.day));
             }
             self.month_row(f, cx, a, y);
         }
@@ -3692,7 +3775,7 @@ impl Calendar {
             }
             let r = Rect::new(MARGIN, at + k as u16 * 42, WIDE, 38).intersect(&view);
             if !week && !a.task && !r.is_empty() {
-                self.hits.add(r, Hit::Appt(a.id));
+                self.hits.add(r, Hit::Appt(a.id, a.day));
             }
         }
     }
@@ -3760,7 +3843,7 @@ impl Calendar {
                 // Landed, it is Week's own block: it answers a tap, and
                 // shows its time where it has the room.
                 if landed && !a.task {
-                    self.hits.add(r, Hit::Appt(a.id));
+                    self.hits.add(r, Hit::Appt(a.id, a.day));
                 }
                 if landed && r.h >= 40 {
                     kit::fitted(
@@ -4224,7 +4307,7 @@ impl Program for Calendar {
                     self.day = d;
                     return self.go(View::Day, cx);
                 }
-                Hit::Appt(id) => self.open_edit(cx, Some(id)),
+                Hit::Appt(id, day) => self.open_on(cx, id, day),
                 Hit::New => {
                     self.under = self.view;
                     self.view = View::New;
@@ -4461,18 +4544,18 @@ impl Program for Calendar {
                 !a.task && a.len != 0 && (self.day != cx.now.day || a.start + a.len > cx.now.minute)
             });
             if let Some(a) = next {
-                self.open_edit(cx, Some(a.id));
+                self.open_on(cx, a.id, a.day);
                 return Reply::Redraw;
             }
         }
         if let Event::PenUp { x, y } = e
             && matches!(self.view, View::Agenda)
-            && let Some(&(_, id, task)) = self.rows_at[..self.n_rows]
+            && let Some(&(_, id, task, day)) = self.rows_at[..self.n_rows]
                 .iter()
-                .find(|(r, _, _)| r.contains_point(x, y))
+                .find(|(r, ..)| r.contains_point(x, y))
             && !task
         {
-            self.open_edit(cx, Some(id));
+            self.open_on(cx, id, day);
             return Reply::Redraw;
         }
         match e {
