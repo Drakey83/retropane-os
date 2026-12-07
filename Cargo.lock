@@ -813,6 +813,8 @@ dependencies = [
  "rp-draw",
  "rp-drv-mbx-display",
  "rp-gfx",
+ "rp-graphics",
+ "rp-hal-api",
  "rp-mbx-render",
  "rp-mbx3d-render",
  "rp-ring",

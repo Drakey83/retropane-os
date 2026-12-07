@@ -87,6 +87,9 @@ struct Made {
     plain: [Texture; rp_ring::PAGES],
 }
 
+/// A texture's texel at (x, y), RGB565 or ARGB4444.
+type Texel = fn(u32, u32) -> u16;
+
 /// The carousel as the replay has it.
 pub struct Ring3d {
     mem: Mem,
@@ -143,7 +146,7 @@ impl Ring3d {
         if let Some(m) = self.made.filter(|m| m.light == light) {
             return m;
         }
-        let (glow, halo): (fn(u32, u32) -> u16, fn(u32, u32) -> u16) = if light {
+        let (glow, halo): (Texel, Texel) = if light {
             (rp_ring::glow_over_light_stage, rp_ring::halo_light_texel)
         } else {
             (rp_ring::glow_over_stage, rp_ring::halo_texel)
@@ -209,23 +212,33 @@ impl Ring3d {
     }
 
     /// Card `k`'s face made from the screen picture at `screen` (RGB565,
-    /// the panel's stride) as the image makes it (`take_face`): two bands
+    /// the panel's stride; in `from`, the replay's memory) as the image makes it (`take_face`): two bands
     /// of [`BAND_ROWS`] rows from the ring's top copied into the band
     /// picture, each halved by the 3D core's write-out into its half of
     /// the face.
-    pub fn take(&mut self, k: usize, screen: usize) {
+    pub fn take(&mut self, k: usize, from: &Shared, screen: usize) {
         let Some(face) = self.faces.get(k).copied() else {
             return;
         };
         let stride = (self.band.side() * 2) as usize;
         for half in 0..2u32 {
+            // The rows read out first: the screen is in the replay's
+            // memory, the ring's pictures in its own.
+            let rows: Vec<u8> = {
+                let m = from.borrow();
+                (0..BAND_ROWS as usize)
+                    .flat_map(|y| {
+                        let sy = rp_ring::TOP as usize + half as usize * BAND_ROWS as usize + y;
+                        let at = screen + sy * 480 * 2;
+                        m[at..at + 480 * 2].to_vec()
+                    })
+                    .collect()
+            };
             {
                 let mut m = self.mem.0.borrow_mut();
-                for y in 0..BAND_ROWS as usize {
-                    let sy = rp_ring::TOP as usize + half as usize * BAND_ROWS as usize + y;
-                    let from = screen + sy * 480 * 2;
+                for (y, row) in rows.as_chunks::<{ 480 * 2 }>().0.iter().enumerate() {
                     let to = self.band.at as usize + y * stride;
-                    m.copy_within(from..from + 480 * 2, to);
+                    m[to..to + 480 * 2].copy_from_slice(row);
                 }
             }
             let Some(mut r) =

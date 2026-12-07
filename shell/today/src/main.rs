@@ -8239,7 +8239,7 @@ mod image {
                     card,
                     shell,
                     gfx.layer(),
-                    gfx.scene_area(),
+                    gfx.client_scene_area(),
                     &pages,
                     still,
                     now_ms,
@@ -8376,6 +8376,18 @@ mod image {
                         now_ms,
                     );
                 }
+                // A moving list's area changed in this frame, while a
+                // recording runs: the 3D compose cuts it from the frame's
+                // damage as it draws, and the recording must keep it, or
+                // the replay never composes the list and keeps its old
+                // pixels there (audit C112, 2026-12-06).
+                let list_damage = recording
+                    .live
+                    .is_some()
+                    .then(|| rp_graphics::compose::eligible(frame).ok())
+                    .flatten()
+                    .map(|(_, _, area)| area)
+                    .filter(|a| frame.dirty().iter().any(|d| !d.intersect(a).is_empty()));
                 let drew = z_compositor.run(|| match (commit, pc) {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);
@@ -8479,6 +8491,9 @@ mod image {
                 }
                 // The screen recorder (R554): the frame drawn, recorded.
                 if drew.is_ok() && draw {
+                    if let Some(a) = list_damage {
+                        frame.damage(a);
+                    }
                     rec_frame(
                         &mut *recording,
                         card,

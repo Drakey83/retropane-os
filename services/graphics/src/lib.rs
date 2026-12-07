@@ -62,6 +62,8 @@ use rp_vram_map::Pool;
 
 pub mod compose;
 mod fade;
+#[cfg(any(test, feature = "host"))]
+pub mod host;
 mod layer;
 pub mod route;
 pub use fade::{FADE_US, NoFade, alpha_at};
@@ -700,6 +702,16 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let back = if front == s0 { s1 } else { s0 };
         let all = [Rect::new(0, 0, 480, 640)];
         self.copy_screens(back, front, &all, clock)
+    }
+
+    /// A host replay's service (LegacySync, audit C112) given the X51v's
+    /// measured times: its models take none, so its schedules would stay
+    /// empty and every 3D render be held. Where a render starts changes
+    /// only its timing, never its pixels.
+    #[cfg(feature = "host")]
+    pub fn host_times(&mut self, render: (u32, u32), copy_us: u32) {
+        self.sched.record_bounds(render.0, render.1);
+        self.copies.record(copy_us);
     }
 
     /// The clock changed (a rung of ADR-0035's ladder): render and copy

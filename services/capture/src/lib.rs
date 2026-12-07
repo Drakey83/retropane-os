@@ -95,7 +95,9 @@ pub mod event {
     /// little-endian); none (empty) when the layer is down.
     pub const LAYER: u8 = 8;
     /// The 3D area (the carousel's scene): its rectangle (x, y, w, h: 2
-    /// bytes each); none (empty) when it closes. What it draws is
+    /// bytes each); none (empty) when it closes. A client's scene only
+    /// since 2026-12-06 (the lists' compose is the replay's own: audit
+    /// C112); a file before named the compose's scenes too. What it draws is
     /// [`RING`]'s frames over the faces [`FACE`] and [`FACE_HELD`] name.
     pub const SCENE: u8 = 9;
     /// The look's cross-fade began (1 light, 0 dark): the replay cuts.
@@ -406,8 +408,15 @@ impl<'a> Recorder<'a> {
             return;
         }
         // A screen frame defines a share of its pictures; a frame drawn
-        // elsewhere (named by the event just before it) all of them.
-        self.budget = if screen {
+        // elsewhere (named by the event just before it) all of them, and so
+        // does a frame using the renderer's layers: its op is state (a
+        // capture's part fills layer B, a land makes it the screen), so
+        // one dropped while waiting left every frame after it wrong (an
+        // app's opening replayed as the last app's window, 2026-12-06).
+        // A capture's frames show nothing, so defining them whole costs no
+        // visible stutter.
+        let layers = f.cmds().any(|c| matches!(c, Cmd::Layers { .. }));
+        self.budget = if screen && !layers {
             PIC_WORDS_A_FRAME
         } else {
             usize::MAX

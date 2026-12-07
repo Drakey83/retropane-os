@@ -21,11 +21,32 @@ use rp_capture::player::{Item, Player};
 use rp_draw::{Frame, Renderer, pics::Pic, pics::Pics};
 use rp_gfx::layer::{Layer, PlaneFormat};
 use rp_gfx::render::CpuRenderer;
-use rp_mbx_render::model::{self, Bus, Mem, Shared};
+use rp_graphics::host::{Both, both};
+use rp_graphics::{Graphics, Step, ThreeD};
+use rp_mbx_render::model::{self, Mem, Shared};
 use rp_mbx_render::{Layout, Mbx2dRenderer, SCREEN_BYTES, STRIDE16};
+use rp_mbx3d_render::model::SimClock;
+use rp_vram_map::{POOL, Pool, Region};
 
-/// The 2D engine's model, as the X51v's renderer drives it.
-pub type Gpu = Mbx2dRenderer<Bus, Mem>;
+/// The 2D engine's model, as the X51v's renderer drives it, on the
+/// register window it shares with the 3D core's model (audit C112: the
+/// graphics service composes a moving list by the 3D core, as on the X51v).
+pub type Gpu = Mbx2dRenderer<Both, Mem>;
+
+/// The renderer's time source: a count that moves on every read (as the
+/// graphics service's host tests give it), so a wait the renderer bounds
+/// by time ends on the models, which never take any.
+fn ticks() -> u32 {
+    static T: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    T.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A refresh of the X51v's panel at 60 Hz, microseconds.
+const REFRESH_US: u32 = 16_667;
+
+/// The app windows' backdrop's place in the model's 16 MB (the pool's far
+/// end): the replay's graphics service gives out the pool below it.
+pub const WINDOW_BACKDROP_AT: usize = 0xE6_0000;
 
 /// The replay's picture store's classes (width in words, rows, slots):
 /// roomy enough for any picture of the X51v's store (its largest a
@@ -78,14 +99,13 @@ pub fn backdrop_of(d: &[u8]) -> Option<Backdrop> {
 /// The app windows' backdrop `want` painted into the model's pool and
 /// given to the renderer, unless it is `painted` already: as the image
 /// paints it (two screens, the second lit by the glass streaks).
-pub fn paint_window_backdrop(
-    gpu: &mut Gpu,
+pub fn paint_window_backdrop<R: rp_hal_api::RegisterBus>(
+    gpu: &mut Mbx2dRenderer<R, Mem>,
     mem: &Shared,
     want: Option<Backdrop>,
     painted: &mut Option<Backdrop>,
 ) {
-    /// Its place in the model's 16 MB (the pool's far end).
-    const AT: usize = 0xE6_0000;
+    const AT: usize = WINDOW_BACKDROP_AT;
     if want == *painted {
         return;
     }
@@ -149,8 +169,11 @@ fn pic_rows() -> usize {
 /// The renderer a recording plays into, and what it was given outside
 /// the frames.
 pub struct Replay {
-    /// The renderer.
-    pub gpu: Gpu,
+    /// The graphics service, as rp-today drives it (its 2D renderer and 3D
+    /// core; a moving list composed by the 3D core: audit C112).
+    g: Graphics<'static, Both, Mem>,
+    /// The service's clock (the models run in no time; waits jump it).
+    clock: SimClock,
     /// Its memory (the 2700G's 16 MB, modelled).
     pub mem: Shared,
     scratch: rp_today::WallScratch,
@@ -172,16 +195,30 @@ impl Replay {
     #[must_use]
     pub fn new(wall: &[u8], pics: &'static Pics<'static>) -> Self {
         let mem = model::memory();
-        let mut gpu = Mbx2dRenderer::new(
-            Bus::new(mem.clone()),
-            Mem(mem.clone()),
-            Layout::X51V,
-            || 0,
-            1,
-        );
+        let clock = SimClock::default();
+        let mut gpu =
+            Mbx2dRenderer::new(both(&mem, &clock), Mem(mem.clone()), Layout::X51V, ticks, 1);
         gpu.set_pics(pics);
         let mut scratch = rp_today::WallScratch::new();
         rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
+        // The service's parts live as long as the program (a replay's
+        // renderer, 3D state and the compose's rows: ~3 MB a recording
+        // played, as the image holds them for good).
+        let pool = Region {
+            size: WINDOW_BACKDROP_AT as u32 - POOL.at,
+            ..POOL
+        };
+        let mut g = Graphics::new(
+            Box::leak(Box::new(gpu)),
+            Pool::new(pool),
+            Some(Box::leak(Box::new(ThreeD::new()))),
+        );
+        let rows = Box::leak(vec![0u32; rp_graphics::compose::WORDS].into_boxed_slice());
+        assert!(g.lend_rows(rows), "the compose's rows");
+        // The X51v's measured times (docs/hw/2700g.md: the whole screen's
+        // copy 3,149 us; a scene's render 6,900-8,400 us, rp-mbx3d-render's
+        // scan tests): the models take none.
+        g.host_times((6_900, 8_400), 3_149);
         let rows = pic_rows();
         let px = Box::leak(vec![0u32; W * rows].into_boxed_slice());
         let plane = Box::leak(vec![0u8; W * 4 * rows].into_boxed_slice());
@@ -189,7 +226,8 @@ impl Replay {
         let mut cpu = CpuRenderer::new(layer, plane, W * 4, PlaneFormat::Argb8888);
         cpu.set_pics(pics);
         Self {
-            gpu,
+            g,
+            clock,
             mem: mem.clone(),
             scratch,
             window: None,
@@ -197,7 +235,9 @@ impl Replay {
             pages: [None, None, None],
             layer: None,
             scene: None,
-            ring: ring::Ring3d::new(&mem),
+            // Its own memory: the ring's textures and scene would share the
+            // pool and 3D regions with the service's.
+            ring: ring::Ring3d::new(&model::memory()),
             screen: vec![0; W * H * 3],
         }
     }
@@ -206,24 +246,24 @@ impl Replay {
     /// recording from before it): the wallpaper's frost made again.
     pub fn look(&mut self, light: bool, streaks: u8) {
         let look = rp_draw::frost::Streaks::of(light).at_strength(streaks);
-        rp_today::frost_look(&mut self.gpu, &mut self.scratch, look);
+        rp_today::frost_look(self.g.two_d(), &mut self.scratch, look);
     }
 
     /// The app windows' backdrop.
     pub fn backdrop(&mut self, want: Option<Backdrop>) {
-        paint_window_backdrop(&mut self.gpu, &self.mem, want, &mut self.window);
+        paint_window_backdrop(self.g.two_d(), &self.mem, want, &mut self.window);
     }
 
     /// The screen as shown kept (the compositor's `keep_screen`).
     pub fn keep(&mut self) {
-        self.gpu.keep_shown();
+        self.g.two_d().keep_shown();
     }
 
     /// The next frame starts from the kept screen (drawn whole if it
     /// can't, as the compositor does).
     pub fn seed(&mut self) {
-        if !self.gpu.seed() {
-            self.gpu.invalidate_all();
+        if !self.g.two_d().seed() {
+            self.g.two_d().invalidate_all();
         }
     }
 
@@ -231,25 +271,27 @@ impl Replay {
     /// `compose_kept` and its landing): drawn, copied out to the kept
     /// picture, the screen on show copied back over the back picture.
     pub fn compose_kept(&mut self, f: &Frame) {
-        self.gpu.kept_composed(None);
+        let gpu = self.g.two_d();
+        gpu.kept_composed(None);
         // Held, as the graphics service holds every frame (`hold`): the
         // composed screen lands without being shown.
-        self.gpu.hold = true;
-        self.gpu.draw(f);
-        while self.gpu.landed().is_none() && !self.gpu.poll() {}
-        self.gpu.hold = false;
-        let Some(src) = self.gpu.landed() else {
-            self.gpu.kept_composed(Some(false));
+        gpu.hold = true;
+        gpu.draw(f);
+        while gpu.landed().is_none() && !gpu.poll() {}
+        gpu.hold = false;
+        let Some(src) = gpu.landed() else {
+            gpu.kept_composed(Some(false));
             return;
         };
-        let (kept, front) = (self.gpu.kept_at(), self.gpu.front());
+        let (kept, front) = (gpu.kept_at(), gpu.front());
         {
             let mut m = self.mem.borrow_mut();
             m.copy_within(src..src + SCREEN_BYTES, kept);
             m.copy_within(front..front + SCREEN_BYTES, src);
         }
-        self.gpu.keep_front();
-        self.gpu.kept_composed(Some(true));
+        let gpu = self.g.two_d();
+        gpu.keep_front();
+        gpu.kept_composed(Some(true));
     }
 
     /// A page's band drawn by the CPU (`d`: [`event::PAGE_BAND`]'s bytes);
@@ -317,21 +359,71 @@ impl Replay {
         // Closed: its area goes back to 2D, drawn whole on the next frame
         // (the graphics service's `close_scene`).
         if was.is_some() && self.scene.is_none() {
-            self.gpu.invalidate_all();
+            self.g.two_d().invalidate_all();
         }
     }
 
     /// The screen shown now: its first byte in the 2700G's memory.
     #[must_use]
     pub fn front(&mut self) -> usize {
-        let scadr = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+        let scadr = self
+            .g
+            .two_d()
+            .parts()
+            .0
+            .regs
+            .two
+            .reg(rp_drv_mbx_display::reg::GSCADR);
         ((scadr & 0x7F_FFFF) * 16) as usize
     }
 
     /// `f` drawn; the screen as RGB, the layer and the 3D area over it.
-    pub fn draw(&mut self, f: &Frame) -> Vec<u8> {
-        self.gpu.draw(f);
-        while !self.gpu.poll() {}
+    ///
+    /// Drawn by the graphics service as rp-today draws it
+    /// (`frame_moving`): a moving list composed by the 3D core where the
+    /// X51v's is, so its pixels are the device's (audit C112); `f`'s
+    /// damage is cut where the scene draws.
+    ///
+    /// `t_ms`: the frame's time in the recording, the service's clock (the
+    /// scan's place decides when a 3D render may start, as on the X51v).
+    /// A list frame whose render the service put off (held for the scan,
+    /// or screen 0 not caught up) is given the refreshes the device gave
+    /// it: its passes with nothing new aren't recorded (the same frame
+    /// again), so empty frames a refresh apart stand in for them.
+    pub fn draw(&mut self, f: &mut Frame, t_ms: u64) -> Vec<u8> {
+        let now = u32::try_from(t_ms.saturating_mul(1000)).unwrap_or(u32::MAX);
+        if now > self.clock.0.get() {
+            self.clock.set(now);
+        }
+        let listed = f.moving().is_some();
+        // A client's scene open (the carousel's): the compose yields to
+        // it, as the service does.
+        let mut step = if self.scene.is_some() {
+            self.g.frame(f, &mut self.clock)
+        } else {
+            self.g.frame_moving(f, &mut self.clock)
+        };
+        self.settle(&mut step);
+        let mut empty = Frame::new();
+        for _ in 0..8 {
+            if !listed || self.scene.is_some() || !matches!(step, Ok(Step::Idle)) {
+                break;
+            }
+            if self.g.scene_area().is_none() {
+                break;
+            }
+            self.clock.set(self.clock.0.get().wrapping_add(REFRESH_US));
+            empty.clear();
+            step = self.g.frame(&empty, &mut self.clock);
+            self.settle(&mut step);
+        }
+        if step.is_err() {
+            // Refused (the service busy, which a replay's one frame at a
+            // time never leaves it): drawn by the 2D engine.
+            let gpu = self.g.two_d();
+            gpu.draw(f);
+            while !gpu.poll() {}
+        }
         let base = self.front();
         self.screen = {
             let m = self.mem.borrow();
@@ -343,6 +435,20 @@ impl Replay {
                 .collect()
         };
         self.shown()
+    }
+
+    /// `step` run to its end: the models take no time, so each wait is
+    /// the clock jumped to it.
+    fn settle(&mut self, step: &mut Result<Step, rp_graphics::Error>) {
+        for _ in 0..100_000 {
+            match *step {
+                Ok(Step::Wait(t)) => {
+                    self.clock.set(t);
+                    *step = Ok(self.g.poll(&mut self.clock));
+                }
+                _ => break,
+            }
+        }
     }
 
     /// The last screen with the page layer blended over it (each pixel by
@@ -501,9 +607,11 @@ pub fn play(
                     .gone(usize::from(data.first().copied().unwrap_or(u8::MAX))),
                 event::FACE => {
                     let at = screen.front();
-                    screen
-                        .ring
-                        .take(usize::from(data.first().copied().unwrap_or(u8::MAX)), at);
+                    screen.ring.take(
+                        usize::from(data.first().copied().unwrap_or(u8::MAX)),
+                        &screen.mem,
+                        at,
+                    );
                 }
                 event::FACE_HELD => {
                     if let Some(d) = data.get(..3) {
@@ -539,7 +647,7 @@ pub fn play(
                 match target.take() {
                     Some((event::KEPT_NEXT, _)) => screen.compose_kept(&frame),
                     Some((_, d)) => screen.page_band(&d, &frame),
-                    None => each(t, screen.draw(&frame)),
+                    None => each(t, screen.draw(&mut frame, t)),
                 }
                 end = t;
             }

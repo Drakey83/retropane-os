@@ -109,6 +109,18 @@ owner's delegation 2026-11-30), worked in this order:
    work in Game Mode: one file at a time, in a room given up front) on the
    X51v at the kit's settings: its bytes a second and its frame cost, against
    R293's HL budget (22.2 ms). The 3D jobs' stream measured beside it.
+   Found reading the engine (2026-12-06): `record` refuses unless the
+   level spooled its header (`CL_StartupDemoHeader`: `demoheader.tmp`,
+   opened read-write at every level's connection) and the client is
+   active; the demo itself is a second file written at once. The port's
+   files (`ports/sys/src/files.rs`) keep several written files at once
+   in one room and read a `"w+"` file back (fixed 2026-11-15; an earlier
+   note here said one at a time, wrong: corrected 2026-12-06 reading the
+   code), so the header works as it is. What does not: a written file
+   stays whole in the room until it is closed, and a demo grows for the
+   whole game. Ours: the header as it is (a few KB, in the room), the
+   demo written straight into a run claimed whole up front as the
+   recorder's (R573), a sector at a time, cut at the end.
 2. **The hand-over:** a recording running when Game Mode starts asks the
    port (the runner's arguments, as `-rpvol`) to record a demo beside the
    recording (`Recordings/<name>.dem`) from the map's first frame; the

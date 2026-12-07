@@ -28,6 +28,8 @@ rp-draw = { path = "../../drivers/draw" }
 rp-app = { path = "../../apps/api" }
 rp-today = { path = "../../shell/today" }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
+rp-graphics = { path = "../../services/graphics", features = ["host"] }
+rp-hal-api = { path = "../../hal/api" }
 rp-mbx3d-render = { path = "../../drivers/mbx3d-render", features = ["model"] }
 rp-ring = { path = "../../drivers/ring" }
 rp-vram-map = { path = "../../drivers/vram-map" }

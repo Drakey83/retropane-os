@@ -737,6 +737,22 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         true
     }
 
+    /// The open scene's area when it is a client's (the carousel's), not
+    /// the compose's own: what the screen recorder names (R576), since a
+    /// replay composes the lists itself and must only know when a client
+    /// holds the 3D core (the compose then yields, as here).
+    #[must_use]
+    pub fn client_scene_area(&self) -> Option<(u16, u16, u16, u16)> {
+        let mine = self
+            .three_d
+            .as_deref()
+            .and_then(|t| t.compose.client)
+            .map(|c| c.0);
+        self.open()
+            .filter(|s| Some(s.owner) != mine)
+            .map(|s| (s.x, s.y, s.w, s.h))
+    }
+
     /// What the 3D compose has done (`None`: no 3D state lent).
     #[must_use]
     pub fn compose_stats(&self) -> Option<Stats> {

@@ -881,8 +881,11 @@ pub const BUDGETS: &[Budget] = &[
         // recording's card run found ahead while the screen is still and
         // claimed whole at RECORD, cut to its length at the save (R573,
         // R578: `RunSearch`, `truncate` for FAT and exFAT, built for size);
-        // 1,332,436 B measured.
-        max_load: 1302 * 1024,
+        // 1,332,436 B measured. 1304 KiB the same day (Claude's call, the
+        // owner's delegation 2026-11-30): the fps-60 session's R571 merge
+        // (the ring's first frame ends an opening or closing under it; each
+        // slow frame's cause counted and logged); 1,334,032 B measured.
+        max_load: 1304 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

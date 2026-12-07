@@ -1087,7 +1087,7 @@ impl<D: BlockDevice> Volume<D> {
             // owner's card, 2 million entries one by one); any other sector
             // goes entry by entry, as before.
             if max > 0
-                && c % per == 0
+                && c.is_multiple_of(per)
                 && c + per <= hi
                 && (*first..*first + *len).contains(&s)
                 // (The cached sector may hold changes not yet written.)

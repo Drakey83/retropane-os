@@ -49,67 +49,6 @@ fn below_bar_differ(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-/// The moving lists' 3D scenes in `file` (R414: a scene the carousel
-/// never drew in): from, to (ms) and the area (x, y, w, h).
-fn list_scenes(file: &[u8]) -> Vec<(u64, u64, [usize; 4])> {
-    use rp_capture::player::{Item, Player};
-    let mut out = Vec::new();
-    let Ok(mut p) = Player::new(file) else {
-        return out;
-    };
-    // The scene open: since, its area, whether the ring drew in it.
-    let mut open: Option<(u64, [usize; 4], bool)> = None;
-    while let Ok(Some(i)) = p.read() {
-        let t = match i {
-            Item::Event { t, kind, data } if kind == rp_capture::event::SCENE => {
-                if let Some((t0, a, false)) = open.take() {
-                    out.push((t0, t, a));
-                }
-                open = data.get(..8).map(|d| {
-                    let u = |k: usize| usize::from(u16::from_le_bytes([d[2 * k], d[2 * k + 1]]));
-                    (t, [u(0), u(1), u(2), u(3)], false)
-                });
-                continue;
-            }
-            Item::Event { kind, .. } if kind == rp_capture::event::RING => {
-                if let Some(o) = open.as_mut() {
-                    o.2 = true;
-                }
-                continue;
-            }
-            Item::End { t } => t,
-            _ => continue,
-        };
-        if let Some((t0, a, false)) = open.take() {
-            out.push((t0, t, a));
-        }
-    }
-    out
-}
-
-/// Pixels of `a` against `b` below the bar past the slack: a pixel in
-/// `slack` (a moving list's 3D area) may be one step of RGB565 off in
-/// each channel (the 3D core and the 2D engine round a step apart under
-/// lit Aero glass: `docs/design/list-3d-compose.md`, "The glass
-/// streaks"; emu-apps allows the same), any other must be exact.
-fn past_slack(a: &[u8], b: &[u8], slack: &[[usize; 4]]) -> usize {
-    let w = rp_today::W;
-    (BAR_ROWS * w..a.len() / 3)
-        .filter(|&i| {
-            let (x, y) = (i % w, i / w);
-            let (p, q) = (&a[3 * i..3 * i + 3], &b[3 * i..3 * i + 3]);
-            if p == q {
-                return false;
-            }
-            let inside = slack
-                .iter()
-                .any(|s| x >= s[0] && x < s[0] + s[2] && y >= s[1] && y < s[1] + s[3]);
-            let step = [8, 4, 8];
-            !inside || (0..3).any(|k| i32::from(p[k]).abs_diff(i32::from(q[k])) > step[k])
-        })
-        .count()
-}
-
 /// The recordings on the card image: each file's name and bytes.
 fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
@@ -328,25 +267,28 @@ fn compare(
     file: &[u8],
     shots: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
-    // Each different screen with the moving lists' 3D areas open as it
-    // was shown.
-    let lists = list_scenes(file);
+    // `RP_REC_DUMP=1`: every screen the replay shows written with its time
+    // (target/emulator/rec-dump/<ms>-<n>.ppm), to see what it drew.
+    let dump = std::env::var_os("RP_REC_DUMP").map(|_| {
+        let d = root.join("target/emulator/rec-dump");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::create_dir_all(&d);
+        d
+    });
     let mut played: Vec<Vec<u8>> = Vec::new();
-    let mut slack: Vec<Vec<[usize; 4]>> = Vec::new();
     let end = rp_legacysync::capture::play(
         file,
         None,
         rp_legacysync::capture::new_pics(),
         &mut |t, s| {
+            if let Some(dir) = &dump {
+                let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
+                ppm.extend_from_slice(&s);
+                let _ = std::fs::write(dir.join(format!("{t:06}-{:03}.ppm", played.len())), ppm);
+            }
+            // Each different screen once.
             if played.last() != Some(&s) {
                 played.push(s);
-                slack.push(
-                    lists
-                        .iter()
-                        .filter(|l| l.0 <= t && t <= l.1)
-                        .map(|l| l.2)
-                        .collect(),
-                );
             }
         },
     )
@@ -362,14 +304,11 @@ fn compare(
         let best = played
             .iter()
             .enumerate()
-            .map(|(i, p)| (past_slack(got, p, &slack[i]), below_bar_differ(got, p), i))
+            .map(|(i, p)| (below_bar_differ(got, p), i))
             .min();
         match best {
-            Some((0, 0, i)) => eprintln!("    rec: {shot}: replayed exactly (screen {i})"),
-            Some((0, n, i)) => eprintln!(
-                "    rec: {shot}: replayed (screen {i}), {n} pixels a step of RGB565 off in a moving list's 3D area (the compose's own rounding), every other exact"
-            ),
-            Some((_, n, i)) => {
+            Some((0, i)) => eprintln!("    rec: {shot}: replayed exactly (screen {i})"),
+            Some((n, i)) => {
                 let p = scratch(root, &format!("rec-{shot}-replayed.ppm"))?;
                 let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
                 ppm.extend_from_slice(&played[i]);

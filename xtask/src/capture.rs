@@ -142,7 +142,7 @@ fn record(wall: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>, u32) {
                 &words,
                 &mut file,
             );
-            screens.push(screen.draw(&frame));
+            screens.push(screen.draw(&mut frame, u64::from(now)));
             drawn += 1;
             if !shell.animating() && k >= 2 {
                 break;
