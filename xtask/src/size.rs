@@ -923,8 +923,11 @@ pub const BUDGETS: &[Budget] = &[
         // Settings (R586, his pick A): the shade's All settings key, the
         // look made one setting (the shade's and Weather settings' look
         // kept with the system's and told to the open program), the apps'
-        // settings places; 1,346,376 B measured.
-        max_load: 1315 * 1024,
+        // settings places; 1,346,376 B measured. 1316 KiB the same day
+        // (Claude's call): the rest of A, Start's three tools opened as
+        // Settings' places and the start's check for Settings on the card;
+        // 1,347,332 B measured.
+        max_load: 1316 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

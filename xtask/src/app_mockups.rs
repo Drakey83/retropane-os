@@ -268,6 +268,16 @@ fn backdrop_mocks() -> Vec<Mock> {
             }
         }),
     });
+    // Screen & region with Start's three tools (One Settings, R586).
+    all.push(Mock {
+        name: "settings-screen",
+        what: "Settings > Screen & region: Align screen and the test tools",
+        prepare: Box::new(|s| {
+            let page =
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Screen);
+            open(s, page);
+        }),
+    });
     // The shade's All settings key (One Settings' shortcut), both looks.
     all.push(Mock {
         name: "shade-all-settings",
