@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 
 pub mod chacha;
+pub mod sha1;
+pub mod wpa;
 
 /// SHA-256 round constants (FIPS 180-4 §4.2.2).
 const K: [u32; 64] = [

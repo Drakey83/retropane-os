@@ -299,7 +299,7 @@ tested on the host.
 
 - [ ] **RE:** ACX100 trace analysis written up as `docs/hw/acx100.md`
 - [ ] Native ACX100 driver; firmware extracted by `romdump` *(the core built 2026-12-06, `drivers/acx100`: window, firmware check and download with read-back, start, command mailbox, radio upload; tested on a chip model; R569)*
-- [ ] 802.11 MAC, scanning, WPA2-PSK in software
+- [ ] 802.11 MAC, scanning, WPA2-PSK in software *(WPA2-Personal's keys built 2026-12-06 in `rp-crypto`: SHA-1, HMAC-SHA1, the passphrase's PBKDF2 at two compressions a round, the PRF, the pairwise keys, the EAPOL-Key MIC; the IEEE's Annex J vectors pass; AES-CCMP and the 4-way handshake next)*
 - [ ] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames
 - [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3
 - [ ] Winsock in the CE Personality
