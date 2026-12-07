@@ -422,3 +422,31 @@ file left out of 2349a546, committed in 09b83ae5); checked with `git
 ls-remote origin` after the push. GitHub's runs 47711019160 (9b18ee72)
 and 47716739807 (09b83ae5) were in progress when this was written.
 Nothing in this push has run on the X51v.
+
+**Merge record, 2026-12-06 (thirteenth push)**: the branch and
+`backup/main-2026-12-06` pushed from 09b83ae5 to 50580a54, a
+fast-forward, never forced; `main` untouched. In it: the deep dive's
+branch merged (0108df7c: a repeat's days left out, `EXDATE`, honoured by
+every view, the agenda and the reminders; R550, R552, R553) and each look
+keeping its own glass shade (R560, the owner's "actually, do this").
+`cargo xtask ci` passed clean on exactly 50580a54; checked with `git
+ls-remote origin` after the push. GitHub's run 47719757445 was in
+progress when this was written. Nothing in this push has run on the
+X51v.
+
+**Merge record, 2026-12-06 (fourteenth push)**: the branch and
+`backup/main-2026-12-06` pushed from 50580a54 to 382289ef, a
+fast-forward, never forced; `main` untouched. In it: the sky's clouds
+moving every frame by quarter pixels (R565); the recorder defining 16 KB
+of pictures a frame, so its start never stalls the screen (R561); the
+loader vouching again for a card a run left alone, and saying why not
+(R556); a moving app list refused for room borrowing Today's pages'
+pictures, so it composes on the 3D core again, with emu-apps failing on
+any refusal for room (R559, beside R562's pen fix); the PC's time taken
+from the dock link's ping (R564); a repeat's Delete asking This day or
+All of them (R566); and three notice ways drawn for the owner's pick
+(R558). `cargo xtask ci` passed clean on exactly 382289ef (runs on
+0af74e23 and cbb4b91e failed on two mutants left pointing at code this
+push changed, both fixed); checked with `git ls-remote origin` after the
+push. GitHub's run 47726781734 was queued when this was written. Nothing
+in this push has run on the X51v.
