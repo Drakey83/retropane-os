@@ -169,6 +169,8 @@ mod image {
     static LATENCY: rt::Slot<[Latency; 5]> = rt::Slot::new();
     /// A window's backdrop being painted ahead of its open (R547).
     static AHEAD: rt::Slot<Option<rp_app::aurora::Painter>> = rt::Slot::new();
+    /// What was pressed and whether it was answered (`main`'s trail).
+    static TRAIL: rt::Slot<rp_today::trail::Trail> = rt::Slot::new();
     /// One movement's frames (an entrance, a drag, a fling: frames less
     /// than [`BURST_GAP_MS`] apart): CPU, queue to flip, and the period
     /// between frames, summed up in one run-log line when it ends (the
@@ -682,6 +684,19 @@ mod image {
             rp_today::rec::path(&name),
             if gone { "deleted" } else { "NOT deleted" }
         );
+    }
+
+    /// A moving list's area when `frame` changed inside it (the 3D
+    /// compose cuts it from the damage as it draws; the recorder keeps
+    /// it: audit C112). Out of `main`'s frame (the stack rule).
+    #[inline(never)]
+    fn list_damaged(frame: &rp_draw::Frame) -> Option<rp_draw::Rect> {
+        let (_, _, area) = rp_graphics::compose::eligible(frame).ok()?;
+        frame
+            .dirty()
+            .iter()
+            .any(|d| !d.intersect(&area).is_empty())
+            .then_some(area)
     }
 
     /// What the screen frame about to be recorded needs first (the look,
@@ -4674,7 +4689,10 @@ mod image {
         let mut showing: Option<u32> = None;
         // What was pressed and whether it was answered (the owner,
         // 2026-11-14: a press with no answer left no line).
-        let mut trail = rp_today::trail::Trail::new();
+        // In its slot (1,808 bytes: out of `main`'s frame, the stack rule).
+        let Some(trail) = TRAIL.put_with(rp_today::trail::Trail::new) else {
+            crash(format_args!("started twice"))
+        };
         // The window's backdrop (design-language.md version 3): a screen of
         // RGB565 in the 2700G's pool, painted when the screen up wants
         // another (an app opened, the look changed), and the one painted.
@@ -8381,13 +8399,11 @@ mod image {
                 // damage as it draws, and the recording must keep it, or
                 // the replay never composes the list and keeps its old
                 // pixels there (audit C112, 2026-12-06).
-                let list_damage = recording
-                    .live
-                    .is_some()
-                    .then(|| rp_graphics::compose::eligible(frame).ok())
-                    .flatten()
-                    .map(|(_, _, area)| area)
-                    .filter(|a| frame.dirty().iter().any(|d| !d.intersect(a).is_empty()));
+                let list_damage = if recording.live.is_some() {
+                    list_damaged(frame)
+                } else {
+                    None
+                };
                 let drew = z_compositor.run(|| match (commit, pc) {
                     (Some((layer, aside, _)), Some(pc)) => {
                         let r = gfx.frame_commit(pc, frame, layer, aside, &mut gclock);

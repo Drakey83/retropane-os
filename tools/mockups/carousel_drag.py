@@ -63,9 +63,11 @@ def page_px(near):
 def path():
     """The stylus: (x, y) a frame while held, from the middle down and to
     the right (further, spinning), then up and to the left (nearer,
-    spinning back past the start), then let go moving."""
+    spinning back past the start), then let go moving gently down and to
+    the right (so A rests part way and B settles to the overview)."""
     pts = []
-    keys = [(240, 330), (330, 400), (400, 470), (300, 380), (170, 270), (120, 220)]
+    keys = [(240, 300), (320, 385), (400, 470), (280, 360), (150, 250), (175, 290),
+            (200, 330)]
     for (x0, y0), (x1, y1) in zip(keys, keys[1:]):
         for k in range(8):
             s = k / 8
@@ -132,8 +134,7 @@ def main():
             imgs[0].save(out_dir / name, save_all=True, append_images=imgs[1:],
                          duration=1000 // FPS, loop=0)
             print('wrote', out_dir / name)
-            picks = [imgs[i] for i in (0, len(path()) // 3, 2 * len(path()) // 3,
-                                        len(path()) - 2, len(imgs) - 1)]
+            picks = [imgs[i] for i in (0, 15, 31, len(path()) - 2, len(imgs) - 1)]
             sheet_rows.append([cl.label(p.copy(), f'{title}, {"dark" if dark else "light"}')
                                for p in picks])
     gap = 10
