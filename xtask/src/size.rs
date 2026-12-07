@@ -344,7 +344,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 25 -> 34 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 30.2 KiB measured, +~10%.
-        max_load: 34 * 1024,
+        // 34 -> 36 KiB on 2026-12-07 (test image): it presents itself by
+        // the host controller's SE0 unplug, as the loader does (R572; GPIO2
+        // does nothing on the X51v), 34,860 B measured.
+        max_load: 36 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::NeverReturns,
     },

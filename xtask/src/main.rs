@@ -362,6 +362,9 @@ commands:
   emu-rec   the screen recorder on the image (R554): RECORD SCREEN, a walk
             through Today, Weather's pages, Start and Calendar, STOP; the
             card's recording replayed by LegacySync, every screen shown
+  emu-dock-clock  the dock link from the PC's side (R572): rp-today over the
+            emulated cable, every RPNET PING answered with the PC's time
+            as relay-start does; the image must take it (its clock line)
   emu-today-look  R185's look check unattended: the image taps its way
             through Appearance three times round, every page judged light or
             dark from the pixels the display shows (also part of emu-today)
@@ -572,6 +575,7 @@ fn main() -> ExitCode {
         | "emu-today"
         | "emu-today-watch"
         | "emu-today-steps"
+        | "emu-dock-clock"
         | "emu-heap-ratio"
         | "emu-today-radar-card"
         | "look-replay"
@@ -1194,6 +1198,7 @@ fn run_step(step: &str) -> Result {
         "ui-preview" => cross().and_then(|()| ui_preview::run(&workspace_root())),
         "motion-cost" => cross().and_then(|()| motion_cost::run(&workspace_root())),
         "emu-today-steps" => cross().and_then(|()| emu::today_steps(&workspace_root())),
+        "emu-dock-clock" => cross().and_then(|()| emu::boot_loader_dock_clock(&workspace_root())),
         "emu-heap-ratio" => cross().and_then(|()| emu::heap_ratio(&workspace_root())),
         "emu-today-watch" => cross()
             .and_then(|()| emu::today_watch(&workspace_root(), &args().nth(2).unwrap_or_default())),
@@ -1329,6 +1334,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_full_size", emu::boot_loader_full_size),
                 ("boot_loader_keeps_feeding", emu::boot_loader_keeps_feeding),
                 ("boot_loader_cardlog", emu::boot_loader_cardlog),
+                ("boot_loader_dock_clock", emu::boot_loader_dock_clock),
             ];
             let from = std::env::var("RETROPANE_EMU_FROM").ok();
             let start = match from.as_deref() {

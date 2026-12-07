@@ -99,6 +99,43 @@ pub fn name(year: i64, month: u8, day: u8, h: u8, m: u8, s: u8) -> [u8; 64] {
     out
 }
 
+/// The game's hand-over (R570): a recording running when a game starts
+/// writes this file in the port's folder (`ports/runner`: its `FOLDER`
+/// and `DEMO_FILE`), and the runner, at its start, adds its words to the
+/// game's command line and removes it: `-rpdemo <name>`, the engine's own
+/// demo recorded beside the screen recording.
+pub const GAME_DEMO_FILE: &str = "rp-xash/demo.txt";
+
+/// The game's demo's name for recording `name` ([`name`]):
+/// `rec-YYYYMMDD-HHMMSS`, one word (the engine's console splits a
+/// command at spaces), the same time as the recording's so the two are
+/// found together. Its length is the second value; `None` if `name` has
+/// not its fourteen digits.
+#[must_use]
+#[optimize(size)]
+pub fn demo_name(name: &[u8; 64]) -> Option<([u8; 24], usize)> {
+    let mut digits = [0u8; 14];
+    let mut n = 0;
+    for &b in name.iter().skip(FOLDER.len()) {
+        if b.is_ascii_digit() {
+            if n == digits.len() {
+                return None;
+            }
+            digits[n] = b;
+            n += 1;
+        }
+    }
+    if n != digits.len() {
+        return None;
+    }
+    let mut out = [0u8; 24];
+    out[..4].copy_from_slice(b"rec-");
+    out[4..12].copy_from_slice(&digits[..8]);
+    out[12] = b'-';
+    out[13..19].copy_from_slice(&digits[8..]);
+    Some((out, 19))
+}
+
 /// [`name`]'s bytes as the path (its zeros left off).
 #[must_use]
 #[inline(never)]
@@ -431,6 +468,29 @@ impl<'a> Ring<'a> {
         true
     }
 
+    /// Everything written so far on the card for a recording that goes
+    /// on (R570: a game is about to take the machine and may not give it
+    /// back): the whole sectors flushed, the last part-sector written
+    /// padded with zeros but kept, so the bytes after it complete it and
+    /// it is written again whole. False if a write was refused.
+    #[optimize(size)]
+    pub fn sync(&mut self, w: Write<'_>) -> bool {
+        if !self.flush(w, usize::MAX) {
+            return false;
+        }
+        let n = (self.head - self.done) as usize;
+        if n > 0 {
+            let at = (self.done % self.buf.len() as u64) as usize;
+            let mut last = [0u8; SECTOR];
+            last[..n].copy_from_slice(&self.buf[at..at + n]);
+            if !w((self.done / SECTOR as u64) as u32, &last) {
+                self.failed = true;
+                return false;
+            }
+        }
+        true
+    }
+
     /// Everything written, the last sector padded with zeros. False if a
     /// write was refused.
     #[optimize(size)]
@@ -496,6 +556,65 @@ mod tests {
         let end = want.len().div_ceil(512) * 512;
         assert!(card[want.len()..end].iter().all(|&b| b == 0), "padded");
         assert!(card[end..].iter().all(|&b| b == 0xEE), "nothing past it");
+    }
+
+    #[test]
+    fn a_recording_s_demo_is_named_by_its_time_in_one_word() {
+        let n = name(2026, 12, 7, 1, 5, 9);
+        let (d, len) = demo_name(&n).unwrap();
+        assert_eq!(&d[..len], b"rec-20261207-010509");
+        // Not one of ours: no name.
+        let mut odd = [0u8; 64];
+        odd[..20].copy_from_slice(b"Recordings/odd.rpcap");
+        assert_eq!(demo_name(&odd), None);
+    }
+
+    /// R570: a recording synced as a game takes the machine holds every
+    /// byte so far on the card (its last part-sector padded), and one that
+    /// goes on after the game completes that sector: the card is the
+    /// whole recording, the sync's padding nowhere in it.
+    #[test]
+    fn a_ring_synced_for_a_game_and_written_on_after_holds_every_byte() {
+        let card = core::cell::RefCell::new(vec![0xEEu8; 64 * 1024]);
+        let mut w = |at: u32, d: &[u8]| {
+            assert_eq!(d.len() % 512, 0, "whole sectors");
+            let a = at as usize * 512;
+            card.borrow_mut()[a..a + d.len()].copy_from_slice(d);
+            true
+        };
+        let mut buf = vec![0u8; 2048];
+        let mut ring = Ring::new(&mut buf, 64 * 1024);
+        let before: Vec<u8> = (0..1_700u32).map(|i| (i * 7) as u8).collect();
+        ToCard {
+            ring: &mut ring,
+            write: &mut w,
+        }
+        .put(&before);
+        assert!(ring.sync(&mut w));
+        assert_eq!(
+            &card.borrow()[..1_700],
+            &before[..],
+            "all of it before the game"
+        );
+        assert!(
+            card.borrow()[1_700..2_048].iter().all(|&b| b == 0),
+            "the sync's padding"
+        );
+        let after: Vec<u8> = (0..900u32).map(|i| (i * 13 + 5) as u8).collect();
+        ToCard {
+            ring: &mut ring,
+            write: &mut w,
+        }
+        .put(&after);
+        assert!(ring.finish(&mut w));
+        let mut want = before.clone();
+        want.extend_from_slice(&after);
+        assert_eq!(
+            &card.borrow()[..want.len()],
+            &want[..],
+            "the sector completed"
+        );
+        assert_eq!(ring.len() as usize, want.len());
     }
 
     #[test]

@@ -33,8 +33,7 @@ mod image {
 
     rp_image::entry!(main);
 
-    /// D+ pull-up and cable detect (docs/hw/udc.md).
-    const USB_PULLUP: u8 = 2;
+    /// Cable detect (docs/hw/udc.md).
     const USB_DETECT: u8 = 14;
     /// OS timer ticks (3.25 MHz) between status redraws: 0.5 s.
     const REDRAW: u32 = 1_625_000;
@@ -72,11 +71,6 @@ mod image {
         };
         let mut gpio = Gpio::new(gpio_bus);
         gpio.make_input(USB_DETECT);
-        // Disconnect first, so the host sees a fresh device (Windows Mobile
-        // left the pull-up on), then enable and connect.
-        gpio.make_output(USB_PULLUP, false);
-        rt::delay_us(200_000);
-
         let Some(udc_bus) = rt::take_udc() else {
             rp_image::fail("no UDC")
         };
@@ -85,6 +79,16 @@ mod image {
         // internal D+ pull-up, UP2OCR says so (docs/hw/udc.md open question).
         let (up2, up3) = (udc.read_reg(UP2OCR), udc.read_reg(UP3OCR));
         let _ = writeln!(log, "WM left UP2OCR {up2:08X} UP3OCR {up3:08X}");
+        // The host must see a fresh device: the pull-up is hard-wired, so
+        // GPIO2 low (this image's first way) changes nothing on the X51v;
+        // the host controller drives SE0 and the PC sees an unplug
+        // (docs/hw/udc.md T4, the loader's way).
+        match rt::take_uhc() {
+            Some(mut uhc) => {
+                udc.unplug(&mut uhc, &mut rt::delay_us);
+            }
+            None => udc.disable(),
+        }
         match udc.enable() {
             Ok(()) => {
                 let _ = writeln!(log, "UDC enabled, connecting");
@@ -96,8 +100,6 @@ mod image {
                 rp_image::fail("UDC enable")
             }
         }
-        // Connect: GPIO2 high (confirmed on the device, docs/hw/udc.md).
-        gpio.write(USB_PULLUP, true);
         let _ = writeln!(uart, "{}", super::MARKER);
 
         let mut last_draw = rt::ticks().wrapping_sub(REDRAW);

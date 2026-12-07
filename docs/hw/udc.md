@@ -463,6 +463,8 @@ minutes and the loader saw 0 resets. The unplug also writes `UP2OCR`
 whole (`HXOE` only), so the transceiver state a watchdog reboot can leave
 (the 0-setup case) no longer survives either.
 
+**The images too (2026-12-07, R572):** rp-today (the OS's dock link) and rp-usb still presented themselves by driving GPIO2 low for 200 ms, which does nothing here; after the loader's hand-over the PC kept the loader's device, and the OS's port came up only when Windows gave up on it by itself (the emulator, which models the hard-wired pull-up, never configured it: `cargo xtask emu-dock-clock`, 0 pings). Both now use the loader's SE0 unplug (`Udc::unplug`); rp-reconnect keeps GPIO2 as the experiment that ruled it out.
+
 **Ranked hypotheses** (as first written, before T1: hypothesis 2 is now
 the observed mechanism; hypothesis 1 is demoted, as nothing on the PC even
 tried the loader).

@@ -194,6 +194,14 @@ impl Reservation {
         }
     }
 
+    /// The reservation cut to `clusters` holding `size` bytes (its
+    /// clusters past them already freed by the volume).
+    pub(crate) fn cut_to(&mut self, clusters: u32, size: u64) {
+        self.clusters = clusters;
+        self.size = size;
+        self.at = (self.first, 0);
+    }
+
     /// Where to start following the chain for cluster `index`: the last
     /// one reached when it is at or before `index`, else the first.
     pub(crate) fn last_reached(&self, index: u32) -> (u32, u32) {
@@ -1196,6 +1204,46 @@ impl<D: BlockDevice> Volume<D> {
             self.buf[o] = 0xE5;
             self.dev.write_blocks(lba, &self.buf)?;
         }
+        Ok(())
+    }
+
+    /// Cuts a reservation to `len` bytes before it is committed (a file
+    /// whose length is known only at its end, claimed whole up front: the
+    /// port's game demo, R570): the clusters past `len` (all but one when
+    /// `len` is 0) freed, the chain ended there. A longer `len` changes
+    /// nothing. Its temporary entry keeps the claimed size: a power cut
+    /// before the commit frees the clusters it names, which a cut chain
+    /// still are.
+    ///
+    /// # Errors
+    /// The card failed, or the chain is shorter than the reservation.
+    #[optimize(size)]
+    pub fn node_cut(&mut self, r: &mut Reservation, len: u64) -> Result<(), Error> {
+        if len >= r.size {
+            return Ok(());
+        }
+        let cb = self.cluster_bytes() as u64;
+        let keep = u32::try_from(len.div_ceil(cb))
+            .map_err(|_| Error::NoRoom)?
+            .max(1);
+        if keep < r.clusters {
+            let last = if r.contiguous {
+                r.first + keep - 1
+            } else {
+                let mut c = r.first;
+                for _ in 1..keep {
+                    c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+                }
+                c
+            };
+            let next = self.fat_get(last)?;
+            self.fat_set(last, EOC)?;
+            self.fat_flush()?;
+            if self.valid_cluster(next) {
+                self.free_chain(next)?;
+            }
+        }
+        r.cut_to(keep.min(r.clusters), len);
         Ok(())
     }
 

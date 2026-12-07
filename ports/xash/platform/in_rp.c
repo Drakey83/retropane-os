@@ -1260,12 +1260,50 @@ static void RP_End( void )
 	state = 4;
 }
 
+/* R570: the game recorded beside the OS's screen recording. With
+   `-rpdemo <name>` (the OS's recorder was running when the game started)
+   the engine's own demo, a few KB a second of the server's messages, is
+   recorded from each map's first live frame: `record <name>` the first
+   time the client turns active, `record <name>-<n>` after a level change
+   that stopped it. One ask per active span, so a refusal (no level header
+   spooled yet, a demo playing) is said once in the console, not every
+   frame. The file goes to the card as it grows (the port's streamed
+   `.dem` files, ports/sys/src/files.rs), never whole in RAM. */
+static void RP_DemoKeep( void )
+{
+	static int looked, asked, part;
+	static char name[64];
+
+	if( !looked )
+	{
+		looked = 1;
+		if( !Sys_GetParmFromCmdLine( "-rpdemo", name ))
+			name[0] = 0;
+	}
+	if( !name[0] )
+		return;
+	if( cls.state != ca_active )
+	{
+		asked = 0;
+		return;
+	}
+	if( asked || cls.demorecording || cls.demoplayback )
+		return;
+	asked = 1;
+	if( part == 0 )
+		Cbuf_AddText( va( "record %s\n", name ));
+	else
+		Cbuf_AddText( va( "record %s-%d\n", name, part ));
+	part++;
+}
+
 void Platform_RunEvents( void )
 {
 	struct rp_event ev;
 
 	RP_MemoryLog();
 	RP_End();
+	RP_DemoKeep();
 
 	/* the touch keys while a game is played (not the menu or console)
 	   and the player has the HEV suit (the owner, 2026-11-17: only once

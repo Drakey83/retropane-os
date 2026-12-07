@@ -336,6 +336,80 @@ fn an_abandoned_reservation_gives_its_space_back() {
     });
 }
 
+/// R570: a file whose length is known only at its end (the port's game
+/// demo) is claimed whole, written as it grows and cut before its name
+/// goes on: what was written reads back, the rest of the claim is free
+/// again, the volume is clean; in one run and across a fragmented card.
+#[test]
+fn a_reservation_cut_before_its_commit_keeps_what_was_written_and_frees_the_rest() {
+    let cluster = |fs: &str| match fs {
+        "FAT32" => 512u64,
+        "FAT16" => 2048,
+        _ => 4096,
+    };
+    each(|mut v, fs| {
+        let cb = cluster(fs);
+        let s = &mut vec![0u8; 8192];
+        let (_, free0) = v.node_space(s).unwrap();
+        // In one run: claimed 40 clusters, 3.5 written in sector pieces.
+        let data = pattern((cb * 7 / 2) as usize, 5);
+        let mut r = v.node_reserve(ROOT, cb * 40, s).unwrap();
+        assert!(r.contiguous, "{fs}");
+        for (i, chunk) in data.chunks(512).enumerate() {
+            v.node_write(&mut r, i as u64 * 512, chunk, s).unwrap();
+        }
+        v.node_cut(&mut r, data.len() as u64).unwrap();
+        assert_eq!(r.clusters, 4, "{fs}");
+        v.node_commit(&r, ROOT, &u("Run.dem"), false, (None, None), s)
+            .unwrap();
+        let n = find(&mut v, ROOT, "Run.dem");
+        assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        let (_, free1) = v.node_space(s).unwrap();
+        assert_eq!(free0 - free1, 4 * cb, "{fs}: only the kept clusters used");
+        assert!(health(&mut v).clean(), "{fs}");
+        // Across holes: one-cluster files, every other one removed, the
+        // free space after them claimed, so the next claim is a chain.
+        let mut locs = Vec::new();
+        for k in 0..24 {
+            locs.push(put(
+                &mut v,
+                ROOT,
+                &format!("f{k}"),
+                &pattern(cb as usize, k as u8),
+            ));
+        }
+        for (k, loc) in locs.iter().enumerate() {
+            if k % 2 == 0 {
+                v.node_delete(*loc).unwrap();
+            }
+        }
+        let (_, free) = v.node_space(s).unwrap();
+        let tail = v.node_reserve(ROOT, free - 12 * cb, s).unwrap();
+        let data = pattern((cb * 5 / 2) as usize, 9);
+        let mut r = v.node_reserve(ROOT, cb * 10, s).unwrap();
+        assert!(!r.contiguous, "{fs}: a chain");
+        for (i, chunk) in data.chunks(512).enumerate() {
+            v.node_write(&mut r, i as u64 * 512, chunk, s).unwrap();
+        }
+        v.node_cut(&mut r, data.len() as u64).unwrap();
+        v.node_abandon(&tail).unwrap();
+        v.node_commit(&r, ROOT, &u("Chain.dem"), false, (None, None), s)
+            .unwrap();
+        let n = find(&mut v, ROOT, "Chain.dem");
+        assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        assert!(
+            health(&mut v).clean(),
+            "{fs}: the cut chain's clusters free"
+        );
+        // Cut to nothing: one cluster kept, an empty file.
+        let mut r = v.node_reserve(ROOT, cb * 3, s).unwrap();
+        v.node_cut(&mut r, 0).unwrap();
+        assert_eq!((r.clusters, r.size), (1, 0), "{fs}");
+        v.node_abandon(&r).unwrap();
+        assert!(health(&mut v).clean(), "{fs}");
+    });
+}
+
 #[test]
 fn no_room_is_refused_before_anything_changes() {
     each(|mut v, fs| {

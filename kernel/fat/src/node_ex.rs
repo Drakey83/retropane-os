@@ -915,6 +915,38 @@ impl<D: BlockDevice> ExVolume<D> {
         ))
     }
 
+    /// Cuts a reservation to `len` bytes before it is committed (see the
+    /// FAT volume's `node_cut`): the clusters past `len` (all but one when
+    /// `len` is 0) marked free in the bitmap, a chain ended there.
+    ///
+    /// # Errors
+    /// The card failed, or the chain is shorter than the reservation.
+    #[optimize(size)]
+    pub fn node_cut(&mut self, r: &mut Reservation, len: u64) -> Result<(), Error> {
+        if len >= r.size {
+            return Ok(());
+        }
+        let cb = self.cluster_bytes() as u64;
+        let keep = u32::try_from(len.div_ceil(cb))
+            .map_err(|_| Error::NoRoom)?
+            .max(1);
+        if keep < r.clusters {
+            if r.contiguous {
+                self.mark(r.first + keep, r.clusters - keep, false)?;
+            } else {
+                let mut c = r.first;
+                for _ in 1..keep {
+                    c = self.fat_next(c)?.ok_or(Error::Corrupt)?;
+                }
+                let rest = self.fat_next(c)?.ok_or(Error::Corrupt)?;
+                self.fat_set(c, 0xFFFF_FFFF)?;
+                self.release_run(rest, r.clusters - keep, false)?;
+            }
+        }
+        r.cut_to(keep.min(r.clusters), len);
+        Ok(())
+    }
+
     #[optimize(size)]
     fn release_run(&mut self, first: u32, n: u32, contiguous: bool) -> Result<(), Error> {
         if contiguous {

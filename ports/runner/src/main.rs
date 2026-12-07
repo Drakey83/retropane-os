@@ -145,6 +145,9 @@ mod image {
     /// to 5%". Test kits pass 22, 5% of full amplitude on the taper
     /// (`xashkit::TEST_LEVEL`); a play kit leaves [`LEVEL`].
     const VOL_WORD: &[u8] = b"-rpvol";
+    /// A streamed demo's piece on its way to the card (R570): 8 sectors,
+    /// one write-behind run (a demo of ~5 KB/s sends one a second or so).
+    const STREAM_PIECE: usize = 4096;
     /// The samples' file: `RPSAMP1\0`, then little-endian words: samples
     /// a second, samples, ticks that found the room full, the sample at
     /// each of the run's steps 1 to 5 (`u32::MAX`: not reached), then each
@@ -215,6 +218,13 @@ mod image {
     /// The most of that file that is read.
     const ARGS_ROOM: usize = 1024; // R360: room for A/B switches (ARGS 64 words)
     static ARGS_TEXT: rt::Slot<[u8; ARGS_ROOM]> = rt::Slot::new();
+    /// The OS's hand-over (R570, `rp_today::rec::GAME_DEMO_FILE`): written
+    /// when the screen recorder was running as the game started, its
+    /// words (`-rpdemo <name>`) added to the command line and the file
+    /// removed, so only that start records the game's demo.
+    const DEMO_FILE: &str = "demo.txt";
+    const DEMO_ROOM: usize = 64;
+    static DEMO_TEXT: rt::Slot<[u8; DEMO_ROOM]> = rt::Slot::new();
 
     /// A test run's two words for ending by itself, which the program's
     /// platform layer acts on (ports/xash/platform/in_rp.c): seconds of
@@ -2018,6 +2028,9 @@ mod image {
         super::gfx::REG_PROBE.with(|p| *p = super::gfx::RegProbe::new(pr_mem));
         // R431: the ring of writes held back while the game plays.
         let (ring_mem, room) = room.split_at_mut(RING * rp_drv_sdcard::BLOCK);
+        // R570: a demo (`.dem`) streams to the card as it grows, a piece
+        // at a time through that ring, never whole in the room.
+        let (stream_mem, room) = room.split_at_mut(rp_port::files::STREAM_HEAD + STREAM_PIECE);
         let _ = writeln!(
             uart,
             "behind: R431: a ring of {RING} sectors for writes held back in play; the written files' room is {} KiB",
@@ -2028,6 +2041,7 @@ mod image {
             let _ = files.device().device().give(lbas, ring_mem);
         }
         files.remember(Names::new(names));
+        files.stream(stream_mem);
 
         // The modules' memory and this runner's identity.
         let Some(pool) = devices::take_port_pool() else {
@@ -2149,6 +2163,52 @@ mod image {
                 let _ = write!(uart, " {}", a.to_str().unwrap_or("?"));
             }
             let _ = writeln!(uart, " from {ARGS_FILE}");
+        }
+        // The OS's hand-over, read once and removed (R570).
+        let dlen = FOLDER.len() + 1 + DEMO_FILE.len();
+        let mut dpath = [0u8; 64];
+        dpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
+        dpath[FOLDER.len()] = b'/';
+        dpath[FOLDER.len() + 1..dlen].copy_from_slice(DEMO_FILE.as_bytes());
+        if let Ok(dfd) = files.open(&dpath[..dlen])
+            && let Some(text) = DEMO_TEXT.put_with(|| [0; DEMO_ROOM])
+        {
+            let n = files.read(dfd, &mut text[..DEMO_ROOM - 1]).unwrap_or(0);
+            let _ = files.close(dfd);
+            let removed = files.remove(&dpath[..dlen]).is_ok();
+            for b in &mut text[..n] {
+                if b.is_ascii_whitespace() {
+                    *b = 0;
+                }
+            }
+            let text: &'static [u8] = text;
+            match add_words(&text[..=n], &mut args, arg_count) {
+                Some(count) => {
+                    let _ = write!(
+                        uart,
+                        "runner: {DEMO_FILE}: the game recorded beside the screen recording:"
+                    );
+                    for a in &args[arg_count..count] {
+                        let _ = write!(uart, " {}", a.to_str().unwrap_or("?"));
+                    }
+                    let _ = writeln!(
+                        uart,
+                        "{}",
+                        if removed {
+                            ""
+                        } else {
+                            " (the file NOT removed)"
+                        }
+                    );
+                    arg_count = count;
+                }
+                None => {
+                    let _ = writeln!(
+                        uart,
+                        "runner: {DEMO_FILE}: no room on the command line, the game not recorded"
+                    );
+                }
+            }
         }
         panel::foot(|c| {
             let _ = write!(c, "Asked:");

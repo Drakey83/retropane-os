@@ -2707,6 +2707,19 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// Cuts a reservation to `len` bytes before its commit (the clusters
+    /// past it freed).
+    ///
+    /// # Errors
+    /// The card failed or is damaged.
+    #[optimize(size)]
+    pub fn node_cut(&mut self, r: &mut node::Reservation, len: u64) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.node_cut(r, len),
+            Self::ExFat(v) => v.node_cut(r, len),
+        }
+    }
+
     /// Drops a reservation.
     ///
     /// # Errors

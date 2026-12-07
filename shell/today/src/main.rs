@@ -607,6 +607,96 @@ mod image {
         );
     }
 
+    /// R570 (the owner, run os-0010: "I want it to capture game play
+    /// too"): a recording running as a game starts goes on through it.
+    /// The game records itself: its engine's own demo (a few KB a second
+    /// of the server's messages, streamed to the card by the port), asked
+    /// of the port by the hand-over file ([`rp_today::rec::GAME_DEMO_FILE`]);
+    /// a `GAME` event names it; and everything recorded so far goes to the
+    /// card (a game that never gives the machine back leaves a recording
+    /// that replays to here). False, and nothing recorded, if the
+    /// hand-over could not be written: the recording is then finished as
+    /// before the game ([`rec_stop`]).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_into_game(r: &mut Recording, card: &mut Option<(Card, u32)>, now_ms: u64) -> bool {
+        let Some((name, st)) = r.live.as_ref().map(|l| (l.name, l.staged)) else {
+            return false;
+        };
+        let Some((demo, len)) = rp_today::rec::demo_name(&name) else {
+            return false;
+        };
+        let mut words = [0u8; 40];
+        words[..8].copy_from_slice(b"-rpdemo ");
+        words[8..8 + len].copy_from_slice(&demo[..len]);
+        words[8 + len] = b'\n';
+        let put = card.as_mut().is_some_and(|(c, start)| {
+            rp_hal_x51v::cardsink::settle_sd();
+            AnyVolume::mount(&mut *c, *start).is_ok_and(|mut vol| {
+                rp_today::cardread::with(|scratch| {
+                    vol.put(rp_today::rec::GAME_DEMO_FILE, &words[..9 + len], scratch)
+                        .is_ok()
+                })
+            })
+        });
+        if !put {
+            let _ = writeln!(
+                RunLog,
+                "recorder: the game's hand-over ({}) could not be written: the recording finished before the game",
+                rp_today::rec::GAME_DEMO_FILE
+            );
+            return false;
+        }
+        rec_with(r, card, |rec, sink| {
+            rec.event(now_ms, rp_capture::event::GAME, &demo[..len], sink);
+        });
+        let t0 = rt::ticks();
+        let synced = card.as_mut().is_some_and(|(c, start)| {
+            let start = *start;
+            r.ring.sync(&mut |at, d| {
+                rp_hal_x51v::cardsink::settle_sd();
+                rp_today::rec::piece(&mut *c, start, &st, at, d)
+            })
+        });
+        let _ = writeln!(
+            RunLog,
+            "recorder: through the game at {now_ms} ms (R570): its demo {}.dem asked of the port, {} bytes recorded so far {} in {} us",
+            core::str::from_utf8(&demo[..len]).unwrap_or("?"),
+            r.ring.len(),
+            if synced {
+                "on the card"
+            } else {
+                "NOT on the card"
+            },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+        true
+    }
+
+    /// The recording on after the game (R570, [`rec_into_game`]): the
+    /// 2700G's picture memory was the game's, so every picture is defined
+    /// again when next used, and what was last recorded outside the frames
+    /// (the look, the window, the layers, the 3D area, a kept screen) is
+    /// recorded again with the next frame.
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_after_game(r: &mut Recording, now_ms: u64) {
+        let Some(l) = r.live.as_mut() else {
+            return;
+        };
+        r.rec.lent_back();
+        l.light = None;
+        l.window = None;
+        l.layer = None;
+        l.scene = None;
+        l.kept = false;
+        let _ = writeln!(
+            RunLog,
+            "recorder: on after the game at {now_ms} ms ({} bytes so far)",
+            r.ring.len()
+        );
+    }
+
     /// The recording stopped (STOP RECORDING, a full run or a refused
     /// write): what was made written out and linked, the banner up.
     #[inline(never)]
@@ -3504,8 +3594,6 @@ mod image {
         write: (u32, u32, u32),
     }
 
-    /// The USB D+ pull-up's GPIO (docs/hw/udc.md).
-    const USB_PULLUP: u8 = 2;
     /// The largest answer kept (a `better_forecast` is ~30-60 KB).
     const NET_BUF: usize = 256 * 1024;
     /// The scratch a kept radar map's write searches the FAT with (R184
@@ -4531,17 +4619,28 @@ mod image {
         let mut link_down_since: Option<u64> = None;
         let mut link_configured = false;
         let mut link_said_down = false;
-        // The dock's dev relay: USB up as a serial port (unplugged first,
-        // so the PC sees a fresh device), asked once the PC opens it.
+        // The dock's dev relay: USB up as a serial port, asked once the PC
+        // opens it. The PC must see a fresh device: the X51v's D+ pull-up
+        // is hard-wired, so the controller off and on (and GPIO2, which
+        // this once drove low for 200 ms) is invisible to it and it keeps
+        // the loader's device, never configuring ours until it gives up on
+        // the old one by itself (R572: the emulator, which models the
+        // hard-wired pull-up, never saw a ping). The host controller drives
+        // SE0 on the connector instead, the PC takes it as an unplug, and
+        // the enable is a fresh plug-in: the loader's way (docs/hw/udc.md
+        // T4, proven on the X51v 2026-10-16), ~155 ms.
         if NET {
-            gpio.borrow_mut().make_output(USB_PULLUP, false);
-            rt::delay_us(200_000);
             if let Some(bus) = rt::take_udc() {
                 let mut udc = Udc::new(bus);
                 udc.set_layout(UsbLayout::Serial);
+                match rt::take_uhc() {
+                    Some(mut uhc) => {
+                        udc.unplug(&mut uhc, &mut rt::delay_us);
+                    }
+                    None => udc.disable(),
+                }
                 match udc.enable() {
                     Ok(()) => {
-                        gpio.borrow_mut().write(USB_PULLUP, true);
                         let _ = writeln!(
                             RunLog,
                             "net: USB serial up, waiting for the PC's relay (cargo xtask net)"
@@ -5546,9 +5645,10 @@ mod image {
                             }
                         }
                     }
-                    // A recording still running saved before the game
-                    // takes the machine (R561: every way out finishes it),
-                    // the carousel's owed faces read out whole first.
+                    // A recording still running goes on through the game
+                    // (R570), or, if the hand-over can't be made, is saved
+                    // before the game takes the machine (R561), the
+                    // carousel's owed faces read out whole first either way.
                     if let Some(rr) = ring3d.as_mut() {
                         rec_carousel(
                             &mut *recording,
@@ -5561,7 +5661,9 @@ mod image {
                             map_scratch,
                         );
                     }
-                    rec_stop(&mut *recording, card, shell, now_ms);
+                    if !rec_into_game(&mut *recording, card, now_ms) {
+                        rec_stop(&mut *recording, card, shell, now_ms);
+                    }
                     let t0 = rt::ticks();
                     // Into the megabytes the kernel keeps for games when
                     // it has them (the runner's PE is past the shell's own
@@ -5650,6 +5752,7 @@ mod image {
                                     swap,
                                 });
                             log_game(name, &outcome, &costs);
+                            rec_after_game(&mut *recording, now_ms);
                             if AUTO_GAME_S > 0 {
                                 auto_back_ms = Some(now_ms + 15_000);
                             }
@@ -5958,7 +6061,6 @@ mod image {
                 );
                 if let Some(n) = net.as_mut() {
                     n.udc.disable();
-                    gpio.borrow_mut().write(USB_PULLUP, false);
                 }
                 before.restore(&mut gfx.two_d().parts().0.regs);
                 rp_image::finish()

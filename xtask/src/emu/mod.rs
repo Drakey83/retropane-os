@@ -155,6 +155,8 @@ mod happy;
 pub use happy::happy;
 mod rec;
 pub use rec::rec;
+mod dock;
+pub use dock::boot_loader_dock_clock;
 mod perf;
 #[allow(unused_imports)]
 pub(crate) use perf::*;

@@ -133,6 +133,35 @@ owner's delegation 2026-11-30), worked in this order:
 4. **The check:** an emulator tour that records, starts the engine demo
    map, returns, and finds the game's span and both OS parts in the video.
 
+### R570's build, piece by piece (Claude's call, the owner's delegation 2026-11-30)
+
+Worked out reading the engine and the port (2026-12-07):
+
+- **Starting the demo needs no engine patch.** The port's platform layer
+  (`ports/xash/platform/in_rp.c`, `Platform_RunEvents`, called every
+  frame) already reads `cls.state`; with `-rpdemo <name>` it queues
+  `record <name>` once each time the client turns active (the map's first
+  live frame), and `record <name>-<n>` after a level change if the engine
+  stopped the last one. One ask per active span, so a refusal never
+  repeats every frame.
+- **The demo's file is streamed, not kept.** The engine writes a demo in
+  order and seeks back once, at `stop`, to rewrite its 544-byte header
+  (`cl_demo.c`, `CL_StopRecord`). The port's file layer gets a streamed
+  kind for `.dem` files, given only with `-rpdemo`: the file's clusters
+  claimed up front (`node_reserve`, one run where the card has one; 64 MiB,
+  then less if the card is short), its first 1 KiB kept in RAM until the
+  close, everything after it sent in 4 KiB sector pieces through the
+  game's write-behind ring (R431's `Behind`, so the card's ~10 ms a write
+  never stops a frame), and at the close the head written, the claim cut
+  to what was written (`node_cut`, new in rp-fat for FAT and exFAT: the
+  clusters past the end freed before the name goes on), then the name
+  committed. A power cut mid-game leaves a pending reservation, which the
+  node layer's start-up check frees (no half file under a name).
+- **What this beats:** a PC game recorder (Xbox Game Bar, ShadowPlay)
+  encodes the frames on a GPU block the X51v doesn't have; Windows
+  Mobile had none. The engine's demo is a few KB/s of the server's
+  messages, so the game's frame budget pays only the copy into a buffer.
+
 ## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
 
 Old programs reach the screen three ways (apps-and-packs.md section 4);

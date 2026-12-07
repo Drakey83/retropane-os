@@ -1,7 +1,7 @@
 //! Files as a C program uses them: open by path, read, seek, write, list a
 //! folder, over the card's volume.
 
-use rp_fat::node::{self, Node, ROOT, Stamp};
+use rp_fat::node::{self, Node, ROOT, Reservation, Stamp};
 use rp_fat::{AnyVolume, Error as FatError};
 use rp_hal_api::BlockDevice;
 
@@ -97,6 +97,27 @@ pub fn unix_seconds(s: &Stamp) -> i64 {
 /// A name's most UTF-16 units kept for the file being written.
 const NAME: usize = 64;
 
+/// A streamed file's first bytes, kept in RAM until it is closed (R570:
+/// a game demo rewrites its 216-byte header at the end); whole sectors.
+pub const STREAM_HEAD: usize = 1024;
+/// What a streamed file claims on the card when it starts, largest first
+/// (the card short of the first, the next): about 3 1/2 hours of
+/// Half-Life's demo at ~5 KB/s, 50 minutes, 13.
+const STREAM_CLAIMS: [u64; 3] = [64 << 20, 16 << 20, 4 << 20];
+
+/// The streamed file (R570): its claim on the card, where it goes, how
+/// far it is written, and how much of it has gone to the card (from
+/// [`STREAM_HEAD`], a whole number of sectors).
+struct Stream {
+    r: Reservation,
+    dir: u64,
+    name: [u16; NAME],
+    name_len: usize,
+    at: u64,
+    len: u64,
+    sent: u64,
+}
+
 // (No heap to box the larger ones into: a slot is the size of its
 // largest, a file's node with its name, about 600 bytes.)
 #[allow(clippy::large_enum_variant)]
@@ -126,6 +147,8 @@ enum Slot {
         at: usize,
         len: usize,
     },
+    /// The streamed file (one at a time: [`Files::stream`]).
+    Stream,
 }
 
 /// The table of open files over one volume: `N` handles, `scratch` for the
@@ -146,6 +169,10 @@ pub struct Files<'a, D: BlockDevice, const N: usize> {
     /// The names of the folders looked into, where the image gave room
     /// for them ([`Files::remember`]): a look-up then costs no card read.
     names: Option<Names<'a>>,
+    /// The streamed file's buffer ([`Files::stream`]): its head, then the
+    /// piece on its way to the card.
+    stream_buf: Option<&'a mut [u8]>,
+    stream: Option<Stream>,
 }
 
 /// Whether `path` starts at the card's root whatever the current folder.
@@ -198,7 +225,27 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
             },
             #[cfg(not(test))]
             names: None,
+            stream_buf: None,
+            stream: None,
         }
+    }
+
+    /// Streams the `.dem` files a program writes (R570: a game's demo
+    /// grows for the whole game, where every other written file is kept
+    /// whole in the room until it closes): one at a time, its clusters
+    /// claimed up front, its first [`STREAM_HEAD`] bytes kept in `buf`
+    /// and the rest sent to the card a piece of `buf.len() - STREAM_HEAD`
+    /// bytes at a time as it is written (through the image's write-behind,
+    /// so the card's time never stops a frame), the claim cut to what was
+    /// written and named at its close. Bytes already sent are not written
+    /// again (a seek back past the head and a write there is refused).
+    ///
+    /// # Panics
+    /// If `buf` is not [`STREAM_HEAD`] and at least one sector more, in
+    /// whole sectors.
+    pub fn stream(&mut self, buf: &'a mut [u8]) {
+        assert!(buf.len() > STREAM_HEAD && buf.len().is_multiple_of(512));
+        self.stream_buf = Some(buf);
     }
 
     /// Keeps the names of every folder looked into in `names`, so that
@@ -436,12 +483,42 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
     /// No such folder, a name too long, a file already being written, no
     /// handle left, or the card.
     pub fn create(&mut self, path: &[u8]) -> Result<Fd, Error> {
+        self.create_as(path, true)
+    }
+
+    /// [`Self::create`], streamed when `stream_ok` and the name ends in
+    /// `.dem` ([`Self::stream`]).
+    fn create_as(&mut self, path: &[u8], stream_ok: bool) -> Result<Fd, Error> {
         let k = self.free_slot()?;
         let (dir, last) = self.parent(path)?;
         let mut name = [0u16; NAME];
         let name_len = units(last, &mut name).ok_or(Error::BadPath)?;
         if !node::valid_name(&name[..name_len]) {
             return Err(Error::BadPath);
+        }
+        if stream_ok
+            && self.stream.is_none()
+            && self.stream_buf.is_some()
+            && last.len() > 4
+            && last[last.len() - 4..].eq_ignore_ascii_case(b".dem")
+        {
+            // The claim, largest first; none at all: kept in the room as
+            // any written file (as far as it fits).
+            for claim in STREAM_CLAIMS {
+                if let Ok(r) = self.vol.node_reserve(dir, claim, self.scratch) {
+                    self.stream = Some(Stream {
+                        r,
+                        dir,
+                        name,
+                        name_len,
+                        at: 0,
+                        len: 0,
+                        sent: STREAM_HEAD as u64,
+                    });
+                    self.slots[k] = Slot::Stream;
+                    return Ok(k as Fd);
+                }
+            }
         }
         self.slots[k] = Slot::Out {
             dir,
@@ -465,7 +542,7 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
     /// No such file (and not `make`), a folder, a file already being
     /// written, a file bigger than the room, no handle left, or the card.
     pub fn reopen(&mut self, path: &[u8], at_end: bool, make: bool) -> Result<Fd, Error> {
-        let fd = self.create(path)?;
+        let fd = self.create_as(path, false)?;
         let (dir, last) = match self.parent(path) {
             Ok(p) => p,
             Err(e) => {
@@ -759,6 +836,9 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
     /// Not the written file's handle, or its room is full (nothing taken).
     pub fn write(&mut self, fd: Fd, data: &[u8]) -> Result<usize, Error> {
         let k = usize::from(fd);
+        if matches!(self.slots.get(k), Some(Slot::Stream)) {
+            return self.stream_write(data);
+        }
         let Some(Slot::Out { at, len, .. }) = self.slots.get(k) else {
             return Err(Error::BadHandle);
         };
@@ -784,6 +864,10 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
         let (at, size) = match self.slots.get(usize::from(fd)) {
             Some(Slot::File { node, at }) => (*at, node.size),
             Some(Slot::Out { at, len, .. }) => (*at as u64, *len as u64),
+            Some(Slot::Stream) => match &self.stream {
+                Some(st) => (st.at, st.len),
+                None => return Err(Error::BadHandle),
+            },
             _ => return Err(Error::BadHandle),
         };
         let from = match whence {
@@ -804,6 +888,14 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
                 }
                 *at = to as usize;
             }
+            Slot::Stream => {
+                if let Some(st) = self.stream.as_mut() {
+                    if to > st.len {
+                        return Err(Error::BadPath);
+                    }
+                    st.at = to;
+                }
+            }
             _ => {}
         }
         Ok(to)
@@ -812,7 +904,10 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
     /// Whether `fd` is the file being written.
     #[must_use]
     pub fn writing(&self, fd: Fd) -> bool {
-        matches!(self.slots.get(usize::from(fd)), Some(Slot::Out { .. }))
+        matches!(
+            self.slots.get(usize::from(fd)),
+            Some(Slot::Out { .. } | Slot::Stream)
+        )
     }
 
     /// The file's size (a written file's: what was written so far).
@@ -823,6 +918,7 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
         match self.slots.get(usize::from(fd)) {
             Some(Slot::File { node, .. }) => Ok(node.size),
             Some(Slot::Out { len, .. }) => Ok(*len as u64),
+            Some(Slot::Stream) => self.stream.as_ref().map(|s| s.len).ok_or(Error::BadHandle),
             _ => Err(Error::BadHandle),
         }
     }
@@ -850,6 +946,7 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
         match core::mem::replace(slot, Slot::Free) {
             Slot::Free => Err(Error::BadHandle),
             Slot::File { .. } | Slot::Dir { .. } => Ok(()),
+            Slot::Stream => self.stream_close(),
             Slot::Out {
                 dir,
                 name,
@@ -872,6 +969,100 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
                 put
             }
         }
+    }
+
+    /// Writes into the streamed file where it is ([`Self::stream`]).
+    fn stream_write(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let (Some(mut st), Some(buf)) = (self.stream.take(), self.stream_buf.take()) else {
+            return Err(Error::BadHandle);
+        };
+        let r = self.stream_put(&mut st, buf, data);
+        self.stream = Some(st);
+        self.stream_buf = Some(buf);
+        r
+    }
+
+    fn stream_put(&mut self, st: &mut Stream, buf: &mut [u8], data: &[u8]) -> Result<usize, Error> {
+        let end = st.at.checked_add(data.len() as u64).ok_or(Error::NoRoom)?;
+        if end > st.r.size {
+            return Err(Error::NoRoom);
+        }
+        let mut k = 0;
+        while k < data.len() {
+            let pos = st.at;
+            let n = if pos < STREAM_HEAD as u64 {
+                let p = pos as usize;
+                let n = (STREAM_HEAD - p).min(data.len() - k);
+                buf[p..p + n].copy_from_slice(&data[k..k + n]);
+                n
+            } else if pos >= st.sent {
+                let mut i = STREAM_HEAD + (pos - st.sent) as usize;
+                if i == buf.len() {
+                    // The piece is whole: to the card, and the buffer
+                    // takes the next.
+                    self.vol
+                        .node_write(&mut st.r, st.sent, &buf[STREAM_HEAD..], self.scratch)?;
+                    st.sent += (buf.len() - STREAM_HEAD) as u64;
+                    i = STREAM_HEAD;
+                }
+                let n = (buf.len() - i).min(data.len() - k);
+                buf[i..i + n].copy_from_slice(&data[k..k + n]);
+                n
+            } else {
+                // Already on the card.
+                return Err(Error::BadPath);
+            };
+            k += n;
+            st.at = pos + n as u64;
+            st.len = st.len.max(st.at);
+        }
+        Ok(data.len())
+    }
+
+    /// The streamed file closed: its last piece and its head to the card,
+    /// its claim cut to its length, then its name (the old file of that
+    /// name taken away just before), as [`Self::close`] does for the
+    /// others; a failure gives its claim back.
+    fn stream_close(&mut self) -> Result<(), Error> {
+        let (Some(mut st), Some(buf)) = (self.stream.take(), self.stream_buf.take()) else {
+            return Err(Error::BadHandle);
+        };
+        let r = self.stream_finish(&mut st, buf);
+        self.stream_buf = Some(buf);
+        if r.is_err() {
+            let _ = self.vol.node_abandon(&st.r);
+        }
+        r
+    }
+
+    fn stream_finish(&mut self, st: &mut Stream, buf: &mut [u8]) -> Result<(), Error> {
+        let name = &st.name[..st.name_len];
+        if st.len == 0 {
+            // An empty file takes no cluster (`put_out`'s way).
+            self.vol.node_abandon(&st.r)?;
+            return self.put_out(st.dir, name, 0, 0);
+        }
+        if st.len > st.sent {
+            let n = (st.len - st.sent) as usize;
+            self.vol.node_write(
+                &mut st.r,
+                st.sent,
+                &buf[STREAM_HEAD..STREAM_HEAD + n],
+                self.scratch,
+            )?;
+        }
+        let head = usize::try_from(st.len).map_or(STREAM_HEAD, |l| l.min(STREAM_HEAD));
+        self.vol
+            .node_write(&mut st.r, 0, &buf[..head], self.scratch)?;
+        self.vol.node_cut(&mut st.r, st.len)?;
+        self.forget(st.dir);
+        self.forget(ROOT);
+        if let Some(loc) = self.entry_named(st.dir, name)? {
+            self.vol.node_delete(loc)?;
+        }
+        self.vol
+            .node_commit(&st.r, st.dir, name, false, (None, None), self.scratch)?;
+        Ok(())
     }
 
     /// Where the entry of `dir`'s child named `name` (any case) is, if
@@ -1370,6 +1561,65 @@ pub(crate) mod tests {
                 Err(Error::BadPath),
                 "a folder is not opened as a file"
             );
+        });
+    }
+
+    /// R570: a game's demo grows for the whole game, so a `.dem` file is
+    /// streamed: four times the written files' room goes onto the card in
+    /// pieces while a save is written beside it in the room, the header
+    /// rewritten at the end lands at the start, a write over bytes already
+    /// sent is refused, and the claim is cut to the file at its close (the
+    /// card clean, nothing claimed left over). Each card falls back to the
+    /// claim it has room for (64 MiB on none of these: 16 MiB, then 4 MiB on
+    /// the 8 MiB FAT12).
+    #[test]
+    fn a_demo_streams_to_the_card_as_it_grows_and_its_claim_is_cut_at_its_close() {
+        each(|vol, kind| {
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 10_000][..];
+            let stream = &mut vec![0u8; STREAM_HEAD + 4096][..];
+            let mut f: Files<'_, Disk, 4> = Files::new(vol, scratch, room);
+            f.stream(stream);
+            let mut demo = pattern(40_000, 4);
+            let d = f.create(b"run.dem").unwrap();
+            let save = f.create(b"save.sav").unwrap();
+            for (k, piece) in demo.chunks(333).enumerate() {
+                assert_eq!(f.write(d, piece), Ok(piece.len()), "{kind} piece {k}");
+                if k % 20 == 0 {
+                    f.write(save, &[k as u8; 50]).unwrap();
+                }
+            }
+            assert_eq!(f.size(d), Ok(40_000));
+            assert!(f.writing(d));
+            // Bytes already on the card are not written again.
+            f.seek(d, 2_000, Whence::Start).unwrap();
+            assert_eq!(f.write(d, b"x"), Err(Error::BadPath), "{kind}");
+            // The header, rewritten at the end as the engine's `stop` does.
+            let header = pattern(216, 9);
+            f.seek(d, 0, Whence::Start).unwrap();
+            assert_eq!(f.write(d, &header), Ok(216));
+            demo[..216].copy_from_slice(&header);
+            f.close(d).unwrap();
+            f.close(save).unwrap();
+            let r = f.open(b"run.dem").unwrap();
+            let mut back = vec![0u8; f.size(r).unwrap() as usize];
+            let mut n = 0;
+            while n < back.len() {
+                n += f.read(r, &mut back[n..]).unwrap();
+            }
+            f.close(r).unwrap();
+            assert_eq!(back, demo, "{kind}");
+            assert_eq!(f.stat(b"save.sav").unwrap().size, 50 * 7, "{kind}");
+            // A second demo streams too (the buffer was given back), and an
+            // empty one is an empty file.
+            let e = f.create(b"empty.dem").unwrap();
+            f.close(e).unwrap();
+            assert_eq!(f.stat(b"empty.dem").unwrap().size, 0);
+            let mut vol = f.into_volume();
+            let health = vol
+                .check(&mut vec![0u8; 16_384], &mut vec![0u8; 8192])
+                .unwrap();
+            assert!(health.clean(), "{kind}: {health:?}");
         });
     }
 

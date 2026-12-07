@@ -127,6 +127,11 @@ pub mod event {
     pub const FACE_PART: u8 = 15;
     /// A card's face freed (the card, 1 byte): the plain card.
     pub const FACE_GONE: u8 = 16;
+    /// A game took the machine (R570): the recording goes on through it,
+    /// the game's span recorded by the game itself, its demo's path on
+    /// the card (bytes) given; the next frame is the OS's again, after
+    /// the game. The replay (LegacySync) puts the demo's span between.
+    pub const GAME: u8 = 17;
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20
@@ -367,6 +372,15 @@ impl<'a> Recorder<'a> {
             o.var(u32::from(body::W));
             o.var(u32::from(body::H));
         });
+    }
+
+    /// The 2700G is back from a game that had it (R570): what the
+    /// recording defined of its picture memory may have been overwritten,
+    /// so every picture is defined again when next used (fonts, images
+    /// and arts are the CPU's and stay; the file goes on).
+    pub fn lent_back(&mut self) {
+        self.pics.fill(0);
+        self.last_screen = false;
     }
 
     /// Why it stopped taking frames, if it did.
