@@ -871,7 +871,11 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-11-30): the PC's time taken from the dock link's ping
         // (R564: `clock::from_ping`, a 12-digit reader instead of the
         // library's parser, 1.4 KB less); 1,323,560 B measured.
-        max_load: 1294 * 1024,
+        // 1296 KiB on 2026-12-06 (Claude's call, the owner's delegation
+        // 2026-11-30): an app's lists given their room as it opens (R559)
+        // and the notice ways for the owner's pick (R558); the replay
+        // variant 1,325,132 B measured.
+        max_load: 1296 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

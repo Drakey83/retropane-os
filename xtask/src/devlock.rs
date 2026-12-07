@@ -206,6 +206,30 @@ pub fn describe_note(text: &str, now: u64) -> String {
     s
 }
 
+/// The dock relay's own lock, `relay.lock` beside the Axim's: one relay
+/// on the machine at a time, taken without waiting (`None`: a relay runs
+/// already, and it serves the image's port). Apart from the Axim's lock on
+/// purpose (the owner, 2026-12-06, run os-0010: a session relay held the
+/// Axim's lock, a loader check waited on it, the relay was stopped to free
+/// it and "From PC" had nothing to answer): the relay opens only the
+/// image's own port, never the loader's, so no device command waits on it
+/// and nothing has a reason to stop it.
+pub fn relay_lock(dir: &Path) -> Result<Option<File>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join("relay.lock");
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// `cargo xtask axim`: who holds the Axim, if anyone.
 pub fn status(dir: &Path) -> Result<String, String> {
     let path = dir.join("axim.lock");
@@ -542,8 +566,8 @@ mod tests {
                         text.matches("powershell_beside(").count(),
                         home.matches("powershell_beside(").count()
                     ),
-                    (5, 3),
-                    "usb.rs: powershell_beside only from fn powershell and fn home"
+                    (6, 3),
+                    "usb.rs: powershell_beside only from fn powershell, fn home and the relay's open"
                 );
             } else if name == "spot.rs" {
                 // The colorimeter's pseudo-console host: once, after the lock.

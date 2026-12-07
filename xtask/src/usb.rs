@@ -1109,7 +1109,25 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     let relay_flag = root.join("target").join("load").join("relay-up");
     let _ = std::fs::remove_file(&relay_flag);
     let _ = std::fs::remove_file(image_sent_flag(root));
-    let relay = shell.then(|| {
+    // A relay already running (`cargo xtask net --always`, its own lock)
+    // serves the image's port: none is started beside it, and the wait for
+    // the run's log leaves the port to it all the same.
+    let mut always = false;
+    let relay_lock = if shell {
+        let l = crate::devlock::relay_lock(&crate::devlock::dir())?;
+        if l.is_none() {
+            always = true;
+            eprintln!(
+                "    the dock's relay already runs (cargo xtask net --always): it serves the image"
+            );
+            let _ = std::fs::create_dir_all(root.join("target").join("load"));
+            let _ = std::fs::write(&relay_flag, b"the dock's relay has the image's port\n");
+        }
+        l
+    } else {
+        None
+    };
+    let relay = relay_lock.map(|lock| {
         let root = root.to_path_buf();
         let flag = relay_flag.clone();
         eprintln!("    the dock's relay runs alongside (cargo xtask net)");
@@ -1120,10 +1138,11 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
             let sent = image_sent_flag(&root);
             let r = net_for(&root, false, wait, Some(&sent));
             let _ = std::fs::remove_file(&flag);
+            drop(lock);
             r
         })
     });
-    let hold = relay.is_some().then_some(relay_flag.as_path());
+    let hold = (relay.is_some() || always).then_some(relay_flag.as_path());
     let mut out = powershell(&load_script_opts(&frame, true, frames, hold))?;
     if String::from_utf8_lossy(&out.stdout).contains("NOPORT") {
         // Windows still holds a stale entry for the port (Windows Mobile's
@@ -2545,6 +2564,87 @@ pub fn net(root: &std::path::Path, canned: bool) -> Result<(), String> {
     net_for(root, canned, 60, None)
 }
 
+/// `cargo xtask net --always`: the dock's relay with no end (the owner,
+/// 2026-12-06: the dock's internet must be there whenever he tests; a
+/// session relay ran out, or was stopped, mid-run more than once). It
+/// waits for the image's port, serves it, and waits again when it goes
+/// (Game Mode, a reset, the loader), for as long as it runs. One on the
+/// PC ([`crate::devlock::relay_lock`]); a load beside it leaves the image
+/// to it. The Tempest key and settings are read again at each port.
+pub fn net_always(root: &std::path::Path) -> Result<(), String> {
+    let Some(_lock) = crate::devlock::relay_lock(&crate::devlock::dir())? else {
+        eprintln!("    net: a relay already runs on this PC; it serves the image's port");
+        return Ok(());
+    };
+    eprintln!("    net: always on: waiting for the image's port");
+    let mut served = 0u32;
+    loop {
+        match net_for(root, false, 3600, None) {
+            Ok(()) => {
+                served += 1;
+                eprintln!("    net: the port went ({served} times served); waiting for it again");
+            }
+            Err(e) if e.contains("no RetroPane port") => {}
+            Err(e) => {
+                eprintln!("    net: {e}; trying again in 5 s");
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+/// `cargo xtask relay-start`: [`net_always`] started on its own, hidden
+/// (no window over the owner's work), outliving the command and the
+/// session that ran it. It runs from a copy of this xtask
+/// (`%LOCALAPPDATA%\RetroPane\relay`), so building xtask again is never
+/// blocked by the running relay. Nothing is started if one runs.
+pub fn relay_start(root: &std::path::Path) -> Result<(), String> {
+    let dir = crate::devlock::dir();
+    if crate::devlock::relay_lock(&dir)?.is_none() {
+        eprintln!("    the dock's relay already runs");
+        return Ok(());
+    }
+    let home = dir.join("relay");
+    std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    // A name per start: the copy a running relay uses is never overwritten.
+    let exe = home.join(format!("xtask-relay-{}.exe", std::process::id()));
+    std::fs::copy(&me, &exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let log = home.join("relay.log");
+    let out = std::fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(&exe);
+    cmd.args(["net", "--always"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No window, and apart from this console (a closed terminal or an
+        // ended session doesn't end it).
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    let child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+    eprintln!(
+        "    the dock's relay runs on its own (pid {}), its log in {}",
+        child.id(),
+        log.display()
+    );
+    // Old copies no relay uses any more (a running one can't be removed).
+    if let Ok(rd) = std::fs::read_dir(&home) {
+        for e in rd.flatten() {
+            if e.path() != exe && e.file_name().to_string_lossy().starts_with("xtask-relay-") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `cargo xtask net --wait <secs>`: the relay for a whole session with no
 /// load (the OS build started from the card, the owner's kit 2026-12-05
 /// had no internet: nothing on the PC answered). It waits for the OS's
@@ -2552,6 +2652,10 @@ pub fn net(root: &std::path::Path, canned: bool) -> Result<(), String> {
 /// start's countdown hears nothing), serves it, and when the port goes
 /// (Game Mode, back to the loader) waits again, until `secs` run out.
 pub fn net_session(root: &std::path::Path, secs: u64) -> Result<(), String> {
+    let Some(_lock) = crate::devlock::relay_lock(&crate::devlock::dir())? else {
+        eprintln!("    net: a relay already runs on this PC; it serves the image's port");
+        return Ok(());
+    };
     let start = std::time::Instant::now();
     let mut served = 0u32;
     loop {
@@ -3520,7 +3624,11 @@ fn relay_wait(script: &str, wait_secs: u64, sent: Option<&Path>) -> Result<(), S
             let _ = powershell(&kick_task());
             kicked_at = Some(std::time::Instant::now());
         }
-        let out = powershell(script)?;
+        // Past the Axim's lock: the script opens only the image's own port
+        // (no `MI_` interface), never the loader's, so a loader command
+        // never waits on the relay (the owner, 2026-12-06: a check waited,
+        // the relay was stopped, "From PC" went dead).
+        let out = powershell_beside(script)?;
         let text = String::from_utf8_lossy(&out.stdout);
         let err = String::from_utf8_lossy(&out.stderr);
         // The port held past the script's own 5 s of retries (Windows
