@@ -1027,6 +1027,13 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             .ok_or(Error::NoClient)
     }
 
+    /// The pool's free bytes and its largest free block: the run log's
+    /// line when a moving list is refused for room (R559).
+    #[must_use]
+    pub fn pool_room(&self) -> (u32, u32) {
+        (self.pool.free_bytes(), self.pool.largest())
+    }
+
     /// Bytes of 2700G memory the client holds.
     pub fn used(&self, c: ClientId) -> u32 {
         self.rec(c).map_or(0, |r| r.used)

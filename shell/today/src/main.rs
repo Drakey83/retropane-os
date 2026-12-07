@@ -3553,6 +3553,11 @@ mod image {
         let mut sky_log_pace = 0u32;
         let mut no_band_room = false;
         let mut pages_lent = 0u8;
+        // A moving app list refused for room (R559): the refusals seen and
+        // the rounds of the pages' pictures lent to it while this app is
+        // open (Hourly, then Now and 10 Day).
+        let mut list_room_seen = 0u32;
+        let mut list_rounds = 0u8;
         let mut spans_shown = [None; rp_today::rain::BANDS];
         let mut filling: Option<usize> = None;
         let mut scratch = RainScratch { view: rain_view };
@@ -7180,7 +7185,12 @@ mod image {
                     let stale = (0..3u8).find(|&t| {
                         let i = usize::from(t);
                         let shown_now = Some(t) == shown_tab;
-                        let lent = pages_lent & 1 << t != 0 && pages[i].is_none() && !radar_open;
+                        // Lent to the radar or to an open app's list
+                        // (R559): made again only once neither needs it.
+                        let lent = pages_lent & 1 << t != 0
+                            && pages[i].is_none()
+                            && !radar_open
+                            && shell.screen() != rp_shell::Screen::Program;
                         (!shown_now || (layer_on && retire.is_none()))
                             && (lent
                                 || pages[i].is_some_and(|(_, k)| {
@@ -7937,6 +7947,47 @@ mod image {
                         st.rows,
                         st.skipped,
                         st.why.map(|w| w as u8)
+                    );
+                }
+                // A moving list refused for room (R559, the owner's run
+                // os-0009: "scrolling ... very slow and choppy"; Contacts'
+                // list went by the 2D path 183 times, ~15 fps, the last
+                // reason room: the compose gives its 3 MiB back each time a
+                // list rests, and the pages' rebuild took it meanwhile).
+                // Rule 0: Windows Mobile had no compositor to feed; Android
+                // and iOS trim what isn't on screen when the app in front
+                // needs memory (onTrimMemory, purgeable caches). Ours, as
+                // the radar's (ADR-0027: the client gives back, the
+                // service never evicts): Today's pages lend their pictures
+                // while an app is open, Hourly (2.3 MB, seldom the page
+                // returned to) first, then Now and 10 Day, and are made
+                // again once Today is back and still.
+                if shell.screen() != rp_shell::Screen::Program {
+                    list_rounds = 0;
+                } else if let Some(st) = gfx.compose_stats()
+                    && st.why == Some(rp_graphics::compose::Why::Memory)
+                    && st.skipped != list_room_seen
+                    && list_rounds < 2
+                    && let Some(pc) = pc
+                {
+                    list_room_seen = st.skipped;
+                    let (free, largest) = gfx.pool_room();
+                    while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    let round: &[usize] = if list_rounds == 0 { &[1] } else { &[0, 2] };
+                    list_rounds += 1;
+                    for &i in round {
+                        if let Some((h, k)) = pages[i].take() {
+                            if gfx.free_picture(pc, h).is_ok() {
+                                pages_lent |= 1 << i;
+                            } else {
+                                pages[i] = Some((h, k));
+                            }
+                        }
+                    }
+                    pages_check |= pages_lent != 0;
+                    let _ = writeln!(
+                        RunLog,
+                        "list: refused for room at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
                     );
                 }
                 // A frame refused draws nothing, yet the shell keeps its list

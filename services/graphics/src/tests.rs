@@ -3787,6 +3787,48 @@ mod moving {
         assert_eq!(r.g.used(c), 0);
     }
 
+    /// R559 (the owner's run os-0009: "scrolling ... very slow and
+    /// choppy"; Contacts' list composed 46 frames and went by the 2D path
+    /// 183 times, the last reason room): the compose gives its textures
+    /// back each time a list rests, so the next drag asks again. A list
+    /// refused for room composes again as soon as another client gives
+    /// some back (the shell's pages lend theirs, as to the radar), and the
+    /// pool's room is there to be logged.
+    #[test]
+    fn a_list_refused_for_room_composes_once_a_client_gives_some_back() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let other = r.g.client(u32::MAX).unwrap();
+        let mut held = Vec::new();
+        // Large pictures first (the pages' 32-bit Hourly is 2.3 MB), then
+        // smaller, until the pool has no block a list's ring fits.
+        for rows in [1024, 512, 128, 32] {
+            while let Ok(h) = r.g.picture_argb8888(other, 480, rows) {
+                held.push(h);
+            }
+        }
+        let (free, largest) = r.g.pool_room();
+        assert!(largest <= free && largest < 1 << 20, "{free} {largest}");
+        let mut f = list(7, None);
+        assert_eq!(r.frame_moving(&mut f), Step::Shown, "drawn by 2D");
+        let st = r.g.compose_stats().unwrap();
+        assert_eq!((st.frames, st.why), (0, Some(compose::Why::Memory)));
+        // The other client gives back, a picture at a time, until the list
+        // composes: it does before everything is given back.
+        let mut composed = false;
+        while let Some(h) = held.pop() {
+            r.g.free_picture(other, h).unwrap();
+            let mut f = list(14, None);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown);
+            if r.g.compose_stats().unwrap().frames == 1 {
+                composed = true;
+                break;
+            }
+        }
+        assert!(composed && !held.is_empty(), "{} still held", held.len());
+        assert!(r.g.open().is_some(), "the list's scene open");
+    }
+
     #[test]
     fn without_its_state_or_with_chrome_over_it_the_list_goes_by_the_2d_path() {
         let back = backdrop();

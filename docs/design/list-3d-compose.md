@@ -405,3 +405,19 @@ designed when the check answers.
 4. rp-today lends `ThreeD`; budgets; emu-apps.
 5. A device run (owner's go): the 32-bit alpha check, the per-tile rates,
    the frame times (R381).
+
+## Room in the pool (R559, 2026-12-06)
+
+The owner's run os-0009 found Contacts' list composed 46 frames and refused
+183, the last reason room (`Why::Memory`): the compose gives its ring,
+backdrop, lit copy and overlay (3 MiB) back each time a list rests, and
+Today's pages' rebuild ahead took the pool meanwhile, so the next drag found
+no 1 MiB block. Windows Mobile had no compositor to feed; Android and iOS
+trim what isn't on screen when the app in front needs memory. Ours keeps
+ADR-0027 (a client gives back, the service never evicts), as the radar
+does: a list refused for room has the pages lend their pictures (Hourly's
+2.3 MB first, then Now and 10 Day), not made again while the app is open,
+made again once Today is back and still. The log names the pool's free
+bytes and largest block at each refusal; emu-apps fails on any refusal for
+room; `a_list_refused_for_room_composes_once_a_client_gives_some_back`
+holds the service's half.

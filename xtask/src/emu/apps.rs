@@ -582,6 +582,18 @@ pub fn apps(root: &Path) -> Result<(), String> {
                 "apps: no list frame was composed by the 3D core (no `3d list:` line with frames):{log}"
             ));
         }
+        // Never for room (R559, run os-0009: Contacts' list went by the 2D
+        // path for room, ~15 fps, and this check passed on one composed
+        // frame): a refusal for room (`Why::Memory`, 7) fails the run.
+        if let Some(l) = log
+            .lines()
+            .find(|l| l.contains("3d list:") && l.contains("(last Some(7))"))
+        {
+            return Err(format!(
+                "apps: a moving list went by the 2D path for want of room: {}{log}",
+                l.trim()
+            ));
+        }
     }
     // (With the image's log: why it refused a file is said there.)
     notes_exported(&sd).map_err(|e| format!("{e}:{log}"))?;
