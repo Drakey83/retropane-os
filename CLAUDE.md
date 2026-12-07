@@ -17,7 +17,10 @@
    (`docs/adr-areas.md`) without naming one of its ADRs; a `git push` unless
    `cargo xtask ci` passed on exactly that commit (`target/ci-pass.txt`);
    another session or agent unless the owner's latest message asks for one
-   (a message he sends mid-task counts; at most 5 per go, then a fresh yes).
+   (a message he sends mid-task counts; at most 5 per go, then a fresh yes);
+   a wait on a run in the foreground (a sleep loop or a long sleep: waits go
+   in the background while the work goes on, the owner 2026-12-07); git's
+   plain worktree removal (`cargo xtask worktree-remove`, R591).
    Git's own hooks (`tools/githooks`, `core.hooksPath`) run the commit and
    push checks again as git acts, on Claude's commands only (`CLAUDECODE`
    set), so a file changed in the same command can't slip past. The printed

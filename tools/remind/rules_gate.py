@@ -74,6 +74,30 @@ PUSH = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?
 WORKTREE_REMOVE = re.compile(r"(?:^|[;&|(]\s*|\s)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+worktree\s+remove\b")
 
 
+# Never idle on runs (the owner, 2026-12-06, and again 2026-12-07: "youve
+# wasted almost 4 hours, i have told you to work on other things when you
+# are running these long tests"): a wait in the foreground (a loop that
+# sleeps until a run ends, or a long sleep) holds the session while the
+# emulator, CI or a build runs. Waits go in the background
+# (run_in_background), and the work goes on beside them.
+IDLE_LOOP = re.compile(r"\b(?:until|while)\b[^\n]*\bsleep\b", re.S)
+LONG_SLEEP = re.compile(r"(?:^|[;&|(]\s*|\s)sleep\s+(\d+)")
+
+
+def idle_verdict(command, background):
+    """A refusal for a foreground wait on a run, else None."""
+    if background:
+        return None
+    long_sleep = any(int(n) >= 20 for n in LONG_SLEEP.findall(command))
+    if IDLE_LOOP.search(command) or long_sleep:
+        return (
+            "Never idle on runs (the owner, 2026-12-06 and 2026-12-07): this waits in the "
+            "foreground. Run the wait with run_in_background and keep working on the next "
+            "task until its notification comes"
+        )
+    return None
+
+
 def worktree_verdict(command):
     """A refusal for a plain `git worktree remove`, else None."""
     if WORKTREE_REMOVE.search(command):
@@ -630,6 +654,10 @@ def hook(mode):
             deny(reason)
         return
     command = (data.get("tool_input") or {}).get("command") or ""
+    reason = idle_verdict(command, bool((data.get("tool_input") or {}).get("run_in_background")))
+    if reason:
+        deny(reason)
+        return
     reason = worktree_verdict(command)
     if reason:
         deny(reason)
@@ -882,6 +910,18 @@ def self_test():
         if not nums <= have or not os.path.exists(os.path.join(ROOT, prefix)):
             bad += 1
             print("WRONG areas.md row:", prefix, sorted(nums - have))
+    for cmd, bg, refused in [
+        ('until grep -q "^EXIT" log.txt; do sleep 10; done; tail log.txt', False, True),
+        ('until grep -q "^EXIT" log.txt; do sleep 10; done', True, False),
+        ("while ! test -f x; do sleep 5; done", False, True),
+        ("sleep 240; wc -l log.txt", False, True),
+        ("sleep 2", False, False),
+        ("cargo xtask emu-rec > log.txt 2>&1", False, False),
+        ("grep -c until notes.md", False, False),
+    ]:
+        if (idle_verdict(cmd, bg) is not None) != refused:
+            bad += 1
+            print("WRONG idle verdict:", cmd, bg)
     for cmd, refused in [
         ("git worktree remove --force ../side", True),
         ("cd x && git -C /c/repo worktree remove ../side", True),
