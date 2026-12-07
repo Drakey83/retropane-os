@@ -1154,7 +1154,10 @@ pub(crate) fn compare_screens(wall: &[u8]) -> [Vec<u8>; 2] {
     step(&mut shell, &mut gpu);
     tap(&mut shell, rp_shell::START);
     step(&mut shell, &mut gpu);
-    tap(&mut shell, Shell::menu_entry(Shell::menu_entries(true) - 4));
+    tap(
+        &mut shell,
+        Shell::menu_entry(Shell::menu_entries(true, true) - 4),
+    );
     assert!(
         shell.wallpaper_only(),
         "the compare entry is fourth from the end (then Sky test, Align, Back)"
@@ -1436,7 +1439,7 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         until("menu", &want[2])?;
         // The align screen (the test image's second-to-last entry): hold
         // each target, then the check dot, as the owner would.
-        let entries = rp_shell::Shell::menu_entries(true);
+        let entries = rp_shell::Shell::menu_entries(true, true);
         let align = rp_shell::Shell::menu_entry(entries - 2);
         let held = press(
             &mut qmp,

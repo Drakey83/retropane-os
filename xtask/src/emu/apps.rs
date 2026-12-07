@@ -528,7 +528,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
             hands.press_key(&mut qmp, "f4").ok();
             hands.hold(1000)?;
         }
-        let entries = Shell::menu_entries(true);
+        let entries = Shell::menu_entries(true, false);
         hands.play(&mut qmp, &tap(rp_shell::START))?;
         hands.hold(1000)?;
         hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;

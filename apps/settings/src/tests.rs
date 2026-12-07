@@ -767,3 +767,24 @@ fn your_apps_open_each_app_s_own_settings() {
         );
     }
 }
+
+#[test]
+fn screen_and_region_holds_start_s_three_tools() {
+    // One Settings (the owner's pick A for R586): Start's tools moved here.
+    let mut s = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Screen & region")
+        .unwrap() as u8;
+    tap_hit(&mut s, Hit::Applet(at));
+    assert_eq!(s.page(), Page::Screen);
+    for t in [
+        rp_app::system::TOOL_ALIGN,
+        rp_app::system::TOOL_COMPARE,
+        rp_app::system::TOOL_SKY,
+    ] {
+        assert_eq!(tap_hit(&mut s, Hit::Tool(t)), Reply::Open(Place::Tool(t)));
+    }
+    assert_eq!(s.event(Event::Key(Key::SoftLeft), &ctx()), Reply::Redraw);
+    assert_eq!(s.page(), Page::Home, "Back");
+}

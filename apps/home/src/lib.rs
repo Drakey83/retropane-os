@@ -36,7 +36,7 @@
 
 use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, KeyState, TEXT};
 use rp_app::scroll::{Answer, List};
-use rp_app::system::{Change, Desktop, Light, Motion, Name, Place, System};
+use rp_app::system::{Change, Name, Place, System};
 use rp_app::{
     Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Pic, Program, Rect, Reply, Text, W, clock,
 };
@@ -178,17 +178,6 @@ pub enum Hit {
     Task(u8),
     /// System: a status key with no driver yet (its name).
     Status(u8),
-    /// System: the look (Auto, Light, Dark).
-    Look(u8),
-    /// System: the motion (Full, Calm, None).
-    Motion(u8),
-    /// System: a glass slider (R560): 0 the shade, 1 the transparency,
-    /// 2 the streaks ([`GLASS_ROWS`]).
-    Glass(u8),
-    /// System: the desktop (Modern, Classic).
-    Desk(u8),
-    /// System: Settings on its Wallpaper page.
-    Wallpaper,
     /// System: all of Settings.
     Settings,
     /// Page dot `n` (0: Today).
@@ -197,34 +186,6 @@ pub enum Hit {
 
 /// System's status keys: the parts with no driver yet.
 const STATUS: [&[u8]; 4] = [b"Battery", b"Wi-Fi", b"Bluetooth", b"Sound"];
-/// System's glass sliders' names (R560), as [`Hit::Glass`] numbers them:
-/// the shade of the look shown (each look keeps its own), the
-/// transparency (the darkness the shell keeps, turned round), the
-/// streaks' strength.
-const GLASS_ROWS: [&[u8]; 3] = [b"Shade", b"Transparency", b"Streaks"];
-/// A glass slider's row.
-const SLIDER_ROW: u16 = 48;
-
-/// The glass's sliders as shown (R560): the shade, the transparency, the
-/// streaks.
-fn glass_shown(s: &System) -> [u8; 3] {
-    [s.shade(), 100 - s.glass.min(100), s.streaks]
-}
-
-/// The change glass slider `k` shown at `v` asks for.
-fn glass_change(k: u8, v: u8) -> Change {
-    match k {
-        0 => Change::Tint(v),
-        1 => Change::Glass(100 - v.min(100)),
-        _ => Change::Streaks(v),
-    }
-}
-
-/// A glass slider's track in its row (content or screen).
-fn glass_track(row: Rect) -> Rect {
-    Rect::new(row.x + 170, row.y + row.h / 2 - 2, row.w - 170 - 24, 4)
-}
-
 /// A card list's state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Got {
@@ -299,7 +260,6 @@ macro_rules! pages_start {
             fsel: None,
             tall: 0,
             stroke: None,
-            sliding: None,
             down: None,
             icons: @each None,
             icons_got: Got::No,
@@ -332,8 +292,6 @@ pub struct Pages {
     /// The page's height (content px).
     tall: u16,
     stroke: Option<Stroke>,
-    /// The glass slider the pen holds, and its track on the screen.
-    sliding: Option<(u8, Rect)>,
     /// The softkey or tile under the pen.
     down: Option<Hit>,
     icons: [Option<Pic>; ICONS],
@@ -519,25 +477,6 @@ impl Pages {
             Hit::Status(n) => open(Place::NotYet(Name::of(
                 STATUS.get(usize::from(n)).copied().unwrap_or(b"That"),
             ))),
-            Hit::Look(n) => self.ask(Change::Light(match n {
-                1 => Light::Light,
-                2 => Light::Dark,
-                _ => Light::Auto,
-            })),
-            Hit::Motion(n) => self.ask(Change::Motion(match n {
-                1 => Motion::Calm,
-                2 => Motion::None,
-                _ => Motion::Full,
-            })),
-            // A slider's row: its value by the pen on its track or the
-            // D-pad's Left and Right, not a tap.
-            Hit::Glass(_) => Reply::Nothing,
-            Hit::Desk(n) => self.ask(Change::Desktop(if n == 1 {
-                Desktop::Classic
-            } else {
-                Desktop::Modern
-            })),
-            Hit::Wallpaper => open(Place::Wallpaper),
             Hit::Settings => open(Place::App(5)),
             Hit::Dot(0) => Reply::Close,
             Hit::Dot(n) => {
@@ -545,11 +484,6 @@ impl Pages {
                 Reply::Redraw
             }
         }
-    }
-
-    fn ask(&mut self, c: Change) -> Reply {
-        self.change = Some(c);
-        Reply::Redraw
     }
 
     // ---- input ----
@@ -584,18 +518,6 @@ impl Pages {
             Key::SoftLeft => self.turn(-1),
             Key::SoftRight => self.turn(1),
             Key::Enter => self.fsel.map_or(Reply::Nothing, |h| self.act(h)),
-            Key::Left | Key::Right if matches!(self.fsel, Some(Hit::Glass(_))) => {
-                let Some(Hit::Glass(g)) = self.fsel else {
-                    return Reply::Nothing;
-                };
-                let now = glass_shown(&self.sys)[usize::from(g.min(2))];
-                let v = if k == Key::Left {
-                    now.saturating_sub(10)
-                } else {
-                    (now + 10).min(100)
-                };
-                self.slide(g, v)
-            }
             Key::Up | Key::Down | Key::Left | Key::Right => {
                 let mut f = Focus::default();
                 if let Some(r) = self.fsel.and_then(|h| self.spots.find(h)) {
@@ -619,57 +541,8 @@ impl Pages {
         }
     }
 
-    /// Glass slider `g` at `v` as shown: asked for at once (the glass is
-    /// seen as it will be), and shown so until the shell's word comes.
-    fn slide(&mut self, g: u8, v: u8) -> Reply {
-        let c = glass_change(g, v);
-        match self.sys.with(c) {
-            Some(s) if s != self.sys => {
-                self.sys = s;
-                self.ask(c)
-            }
-            _ => Reply::Nothing,
-        }
-    }
-
-    /// The glass slider's track under screen point (`x`, `y`), if one.
-    fn glass_track_at(&self, x: u16, y: u16) -> Option<(u8, Rect)> {
-        let Some(Hit::Glass(g)) = self.hit_at(x, y) else {
-            return None;
-        };
-        let r = self.spots.find(Hit::Glass(g))?;
-        let t = self.screen(glass_track(r)).map(|_| {
-            let s = i32::from(VIEW.y) + i32::from(r.y) - self.list.offset();
-            glass_track(Rect::new(r.x, s.max(0) as u16, r.w, r.h))
-        })?;
-        (x + 12 >= t.x).then_some((g, t))
-    }
-
     fn pen(&mut self, e: Event, cx: &Ctx) -> Reply {
         let ms = cx.ms;
-        // A slider follows the pen once it is held on its track (no page
-        // turn, no scroll).
-        match e {
-            Event::PenDown { x, y } => {
-                if let Some((g, t)) = self.glass_track_at(x, y) {
-                    self.sliding = Some((g, t));
-                    self.fsel = Some(Hit::Glass(g));
-                    let _ = self.slide(g, kit::slider_at(t, x));
-                    return Reply::Redraw;
-                }
-            }
-            Event::PenMove { x, .. } | Event::PenUp { x, .. } if self.sliding.is_some() => {
-                let Some((g, t)) = self.sliding else {
-                    return Reply::Nothing;
-                };
-                if matches!(e, Event::PenUp { .. }) {
-                    self.sliding = None;
-                }
-                let _ = self.slide(g, kit::slider_at(t, x));
-                return Reply::Redraw;
-            }
-            _ => {}
-        }
         match e {
             Event::PenDown { x, y } => {
                 self.stroke = Some(Stroke {
@@ -886,38 +759,6 @@ impl Pages {
             && sy > 20
         {
             kit::fitted(f, x, sy, font, c, s, max);
-        }
-    }
-
-    /// A row of chips at content row `y`: `labels`, `chosen` glowing,
-    /// target `h(i)` each.
-    fn chips(
-        &mut self,
-        f: &mut Frame,
-        cx: &Ctx,
-        y: u16,
-        labels: &[&[u8]],
-        chosen: usize,
-        h: fn(u8) -> Hit,
-    ) {
-        let r = Rect::new(MARGIN, y, WIDE, 44);
-        for (i, l) in labels.iter().enumerate() {
-            let c = kit::chip(r, labels.len(), i);
-            let hit = h(i as u8);
-            self.spot_at(c, hit);
-            if let Some(s) = self.screen(c) {
-                let st = if self.down == Some(hit) {
-                    KeyState::Down
-                } else if i == chosen {
-                    KeyState::On
-                } else {
-                    KeyState::Rest
-                };
-                kit::key(f, cx, s, st);
-                if s.h == c.h {
-                    kit::centred(f, s, s.y + s.h / 2 + 6, cx.fonts.label, TEXT, l);
-                }
-            }
         }
     }
 
@@ -1432,7 +1273,7 @@ impl Pages {
         g.bottom() + 8
     }
 
-    /// S: what a PDA changes daily, each the system's own change.
+    /// S: the status keys and the key into Settings (One Settings, R586).
     fn system_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         Self::section(f, cx, top, 0, b"STATUS");
         let w = (WIDE - 3 * 8) / 4;
@@ -1464,90 +1305,19 @@ impl Pages {
                 b"NOT YET",
             );
         }
-        let s = self.sys;
-        let mut y = 108;
-        Self::section(f, cx, top, y, b"LOOK");
-        self.chips(
-            f,
-            cx,
-            y + 24,
-            &[b"Auto", b"Light", b"Dark"],
-            match s.light {
-                Light::Auto => 0,
-                Light::Light => 1,
-                Light::Dark => 2,
-            },
-            Hit::Look,
-        );
-        y += 80;
-        Self::section(f, cx, top, y, b"MOTION");
-        self.chips(
-            f,
-            cx,
-            y + 24,
-            &[b"Full", b"Calm", b"None"],
-            match s.motion {
-                Motion::Full => 0,
-                Motion::Calm => 1,
-                Motion::None => 2,
-            },
-            Hit::Motion,
-        );
-        y += 80;
-        // The glass's three sliders (R560): in one glass card, as
-        // Settings' are; a row glows under the D-pad's focus.
-        Self::section(f, cx, top, y, b"GLASS");
-        let card = Rect::new(MARGIN, y + 24, WIDE, 3 * SLIDER_ROW + 8);
-        self.panel(f, cx, card);
-        let shown = glass_shown(&s);
-        for (k, name) in GLASS_ROWS.iter().enumerate() {
-            let h = Hit::Glass(k as u8);
-            let row = Rect::new(
-                card.x,
-                card.y + 4 + k as u16 * SLIDER_ROW,
-                card.w,
-                SLIDER_ROW,
-            );
-            self.spot_at(row, h);
-            if let Some(sr) = self.screen(row)
-                && (self.fsel == Some(h) || self.down == Some(h))
-            {
-                kit::key(f, cx, sr, self.state(h));
-            }
-            Self::text(f, top, row.x + 16, row.y + 30, cx.fonts.ui, TEXT, name);
-            if let Some(t) = self.screen(glass_track(row))
-                && t.h == 4
-            {
-                kit::slider(f, cx, t, shown[k]);
-            }
-        }
-        y = card.bottom() + 16;
-        Self::section(f, cx, top, y, b"DESKTOP");
-        self.chips(
-            f,
-            cx,
-            y + 24,
-            &[b"Modern", b"Classic"],
-            usize::from(s.desktop == Desktop::Classic),
-            Hit::Desk,
-        );
-        y += 80;
-        let half = (WIDE - 8) / 2;
+        // One Settings (the owner's pick A for R586, 2026-12-07): the look,
+        // motion, glass and desktop live in Settings' home; this page keeps
+        // its status keys and the one key into Settings.
+        let y = 108;
+        Self::section(f, cx, top, y, b"SETTINGS");
         self.word_key(
             f,
             cx,
-            Rect::new(MARGIN, y, half, 48),
-            b"Wallpaper...",
-            Hit::Wallpaper,
-        );
-        self.word_key(
-            f,
-            cx,
-            Rect::new(MARGIN + half + 8, y, half, 48),
+            Rect::new(MARGIN, y + 24, WIDE, 48),
             b"All settings",
             Hit::Settings,
         );
-        y + 56
+        y + 24 + 56
     }
 
     /// The page dots: Today first, this page lit.

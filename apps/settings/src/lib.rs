@@ -53,6 +53,9 @@ pub enum Page {
     Own,
     /// App background: its style and color.
     Background,
+    /// Screen & region: the screen's alignment and the test tools (Start's
+    /// three moved here, One Settings).
+    Screen,
 }
 
 /// One applet: its name, the line under it, its group, and its page if
@@ -117,7 +120,7 @@ const APPLETS: [Applet; 14] = [
         name: b"Screen & region",
         note: b"Align screen, units, dates",
         group: 1,
-        page: None,
+        page: Some(Page::Screen),
         opens: None,
     },
     Applet {
@@ -218,6 +221,8 @@ const OWN_MAX: usize = 16;
 pub enum Hit {
     /// An applet row.
     Applet(u8),
+    /// Screen & region's tool `n` ([`rp_app::system::TOOL_ALIGN`] ...).
+    Tool(u8),
     /// The find line.
     Find,
     /// A desktop's key (0 Modern, 1 Classic).
@@ -614,7 +619,11 @@ impl Settings {
                 let a = &APPLETS[k];
                 let ry = y + 4 + row as i32 * i32::from(kit::ROW);
                 if let Some(r) = card.and_then(|c| c.row(row as u16)) {
-                    let value: &[u8] = if a.page.is_some() { b">" } else { b"NOT YET" };
+                    let value: &[u8] = if a.page.is_some() || a.opens.is_some() {
+                        b">"
+                    } else {
+                        b"NOT YET"
+                    };
                     kit::row_words(f, cx, r, 0, a.name, a.note, value, DIM);
                 }
                 self.target(
@@ -1040,6 +1049,78 @@ impl Settings {
         self.styles_wait = self.styles.iter().any(Option::is_none);
     }
 
+    /// Screen & region: the screen's alignment, then the test tools
+    /// (One Settings, R586: Start's three moved here; the units and dates
+    /// are Weather settings' until a region page of its own).
+    fn screen_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Screen & region",
+            b"The pen lined up, the test tools",
+            tint::WEATHER,
+        );
+        let view = self.view;
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 4;
+        for (head, tools) in [
+            (
+                &b"SCREEN"[..],
+                &[(
+                    rp_app::system::TOOL_ALIGN,
+                    &b"Align screen"[..],
+                    &b"Tap the targets to line up the pen"[..],
+                )][..],
+            ),
+            (
+                b"TESTS",
+                &[
+                    (
+                        rp_app::system::TOOL_COMPARE,
+                        &b"Wallpaper compare"[..],
+                        &b"Dithered or plain 16 bits, a tap each"[..],
+                    ),
+                    (
+                        rp_app::system::TOOL_SKY,
+                        b"Sky test",
+                        b"Today's sky, the next weather a tap",
+                    ),
+                ][..],
+            ),
+        ] {
+            if let Ok(sy) = u16::try_from(y)
+                && self.list.shows(view, y, 22)
+            {
+                kit::section(f, cx, sy, head, DIM);
+            }
+            y += 24;
+            let rows = tools.len() as u16;
+            let h = i32::from(rows) * i32::from(kit::ROW) + 8;
+            let card = if self.list.shows(view, y, h) {
+                kit::group_at(f, cx, MARGIN, y, WIDE, rows, 0)
+            } else {
+                None
+            };
+            for (row, &(n, name, note)) in tools.iter().enumerate() {
+                if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                    kit::row_words(f, cx, r, 0, name, note, b">", DIM);
+                }
+                self.target(
+                    Hit::Tool(n),
+                    Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                    y + 4 + row as i32 * i32::from(kit::ROW),
+                );
+            }
+            y += h + 10;
+        }
+        let content = (y - top) as u16;
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit(content, view.h);
+    }
+
     fn background(&mut self, f: &mut Frame, cx: &Ctx) {
         self.next_style(cx);
         kit::large_title(
@@ -1271,6 +1352,7 @@ impl Settings {
                 self.typing = true;
                 Reply::Redraw
             }
+            Hit::Tool(n) => Reply::Open(Place::Tool(n)),
             Hit::Applet(k) => {
                 let a = &APPLETS[usize::from(k)];
                 match (a.page, a.opens) {
@@ -1896,6 +1978,7 @@ impl Program for Settings {
             Page::Wallpaper => self.wallpaper(f, cx),
             Page::Own => self.own_page(f, cx),
             Page::Background => self.background(f, cx),
+            Page::Screen => self.screen_page(f, cx),
         }
         self.ring(f);
         self.next_thumb();

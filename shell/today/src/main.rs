@@ -3421,6 +3421,22 @@ mod image {
         })
     }
 
+    /// Whether program `stem`'s first part is on the card (its first
+    /// byte read: nothing kept).
+    fn has_pack(card: &mut Card, start: u32, stem: [u8; 5]) -> bool {
+        rp_hal_x51v::cardsink::settle_sd();
+        let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+            return false;
+        };
+        let name = [
+            stem[0], stem[1], stem[2], stem[3], stem[4], b'A', b'.', b'P', b'A', b'K',
+        ];
+        let Ok(file) = core::str::from_utf8(&name) else {
+            return false;
+        };
+        rp_today::cardread::with(|scratch| vol.read_range(file, 0, 1, scratch, &mut |_| {}).is_ok())
+    }
+
     /// The wallpaper into a recording as the X51v keeps it (R573): the
     /// built-in packed from the image, a pack's packed file from the card
     /// a piece at a time, the user's own (kept as the screen's planes)
@@ -4547,6 +4563,22 @@ mod image {
             }
         }
         shell.set_system(system);
+        // Start's tools stay in a test image's menu only where Settings
+        // isn't on the card (One Settings, R586: Screen & region has them).
+        let settings_here = card
+            .as_mut()
+            .is_some_and(|(c, start)| has_pack(c, *start, rp_today::program::PROGRAMS[5].1));
+        shell.start_tools(!settings_here);
+        let _ = writeln!(
+            RunLog,
+            "start: Settings {} the card: Start's tools {}",
+            if settings_here { "on" } else { "not on" },
+            if settings_here {
+                "in Settings' Screen & region"
+            } else {
+                "in Start"
+            }
+        );
         // The built-in wallpaper's hue (loaded at start: `show_gpu`).
         shell.set_wall_hue(wall.hue());
         log_system("kept", &system);

@@ -589,10 +589,8 @@ fn hold(s: &mut Shell, x: u16, y: u16, n: usize, bend: bool) -> Action {
 }
 
 fn open_align(s: &mut Shell) {
-    tap(s, START);
-    let entries = Shell::menu_entries(true);
-    // "Align screen" is the second-to-last test-image entry.
-    tap(s, Shell::menu_entry(entries - 2));
+    // Settings' Screen & region (One Settings, R586: Start's tools moved).
+    s.open_place(rp_app::system::Place::Tool(rp_app::system::TOOL_ALIGN));
     assert!(s.aligning() && s.wants_raw());
 }
 
@@ -1786,21 +1784,17 @@ fn pictures_replace_the_outlines_and_still_fit_a_frame() {
 
 #[test]
 fn the_wallpaper_comparison_switches_depth_and_shows_the_wallpaper_alone() {
-    // Only in test images, and the test image's menu stays above the
-    // softkeys.
-    let s = shell(false);
-    assert!((0..s.menu_len()).all(|i| s.menu_label(i) != WALLPAPER_COMPARE));
+    // Settings' Screen & region's tool (One Settings, R586); the test
+    // image's menu stays above the softkeys.
     let mut s = shell(true);
     assert!(s.menu_rect().bottom() <= SOFTKEYS.y, "{:?}", s.menu_rect());
-    let entry = (0..s.menu_len())
-        .find(|&i| s.menu_label(i) == WALLPAPER_COMPARE)
-        .map(Shell::menu_entry)
-        .expect("entry in the test image's menu");
     drawn(&mut s);
 
     // The wallpaper alone: nothing over it once the depth's notice has gone.
-    tap(&mut s, START);
-    assert_eq!(tap(&mut s, entry), Action::Redraw);
+    assert_eq!(
+        s.open_place(rp_app::system::Place::Tool(rp_app::system::TOOL_COMPARE)),
+        Action::Redraw
+    );
     assert!(s.wallpaper_only());
     assert_eq!(s.notice(), Some(SHOWING_DITHERED));
     let f = drawn(&mut s);
@@ -3519,12 +3513,8 @@ fn the_sky_test_cycles_through_the_weathers_and_back() {
     let mut s = shell(true);
     drawn(&mut s);
     assert!(!s.sky_live(), "the sample forecast: still");
-    let entry = (0..s.menu_len())
-        .find(|&i| s.menu_label(i) == "Sky test")
-        .expect("the test image's menu has it");
     let pick = |s: &mut Shell| {
-        tap(s, START);
-        tap(s, Shell::menu_entry(entry));
+        s.open_place(rp_app::system::Place::Tool(rp_app::system::TOOL_SKY));
         s.notice()
     };
     assert_eq!(pick(&mut s), Some("Sky test: rain"));
@@ -3567,11 +3557,7 @@ fn the_heros_words_name_the_sky_drawn() {
     s.set_forecast(wx);
     let t = texts(&drawn(&mut s));
     assert!(t.contains(&b"Cloudy".to_vec()), "{t:?}");
-    let entry = (0..s.menu_len())
-        .find(|&i| s.menu_label(i) == "Sky test")
-        .expect("the test image's menu has it");
-    tap(&mut s, START);
-    tap(&mut s, Shell::menu_entry(entry));
+    s.open_place(rp_app::system::Place::Tool(rp_app::system::TOOL_SKY));
     assert_eq!(weather_of_test(&s), 63, "the sky test's rain");
     let t = texts(&drawn(&mut s));
     let words = rp_weather::Icon::of(s.sky_now())
@@ -7637,4 +7623,17 @@ fn an_app_s_settings_place_opens_the_app_on_its_settings_page() {
     assert_eq!(s.screen(), Screen::WeatherSettings);
     tap(&mut s, SOFT_LEFT);
     assert_eq!(s.screen(), Screen::Weather, "Back to the Weather app");
+}
+
+#[test]
+fn start_s_tools_leave_start_where_settings_has_them() {
+    let mut s = shell(true);
+    let n = s.menu_len();
+    assert_eq!(n, Shell::menu_entries(true, true));
+    assert!((0..n).any(|i| s.menu_label(i) == "Sky test"));
+    s.start_tools(false);
+    let n = s.menu_len();
+    assert_eq!(n, Shell::menu_entries(true, false));
+    assert!((0..n).all(|i| s.menu_label(i) != "Sky test" && s.menu_label(i) != "Align screen"));
+    assert_eq!(s.menu_label(n - 1), BACK_TO_LOADER);
 }

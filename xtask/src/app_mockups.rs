@@ -2253,3 +2253,40 @@ mod settings_glass {
         }
     }
 }
+
+#[cfg(test)]
+mod pages_glass {
+    /// R571 (emu-happy 2026-12-07: the ring's System page went by the 2D
+    /// path for "glass", its 14 Aero panels past the 10 the 3D compose's
+    /// lit slots hold): every ring page keeps its glass in the compose at
+    /// every D-pad scroll (System slimmed to its status keys and All
+    /// settings by One Settings, R586).
+    #[test]
+    fn every_ring_page_composes_with_its_glass_at_every_scroll() {
+        use rp_app::Program;
+        use rp_draw::Frame;
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
+        let cx = super::mock_ctx();
+        for page in 0..7u8 {
+            let mut p = Box::new(rp_app_home::Pages::opened(
+                rp_app::system::System::DEFAULT,
+                rp_app::INTENT_PAGE + page,
+            ));
+            let mut f = Box::new(Frame::new());
+            for k in 0..30 {
+                f.clear();
+                p.draw(&mut f, &cx);
+                let Some((win, off)) = f.moving() else {
+                    break;
+                };
+                let area = area_of(win).expect("an area");
+                let mut out = [Piece::default(); LITS];
+                assert!(
+                    lit_pieces(&f, area, &mut out).is_ok(),
+                    "page {page} at scroll {off} (step {k})"
+                );
+                p.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
+            }
+        }
+    }
+}

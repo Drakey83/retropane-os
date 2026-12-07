@@ -36,6 +36,10 @@ pub enum Place {
     AppSettings(u8),
     /// The Weather app's settings (Settings' YOUR APPS).
     WeatherSettings,
+    /// One of Screen & region's tools (One Settings: Start's three tools
+    /// moved into Settings, R586): [`TOOL_ALIGN`], [`TOOL_COMPARE`],
+    /// [`TOOL_SKY`].
+    Tool(u8),
     /// The game port `n` of [`GAMES`], in Game Mode
     /// (docs/design/game-mode.md).
     Game(u8),
@@ -47,6 +51,13 @@ pub enum Place {
     /// started).
     NotYet(Name),
 }
+
+/// [`Place::Tool`]: the screen's alignment (the pen lined up).
+pub const TOOL_ALIGN: u8 = 0;
+/// [`Place::Tool`]: the wallpaper alone, dithered against plain 16 bits.
+pub const TOOL_COMPARE: u8 = 1;
+/// [`Place::Tool`]: Today's sky, the next test weather each time.
+pub const TOOL_SKY: u8 = 2;
 
 /// A short name carried by value (a program's own strings live in its
 /// image, which the next program loaded replaces: nothing it hands the

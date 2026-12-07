@@ -97,7 +97,20 @@ impl Model {
     }
 
     /// `h`'s tap, played on the model too.
-    fn tap(&mut self, h: Hit) -> Result<[Input; 2], String> {
+    fn tap(&mut self, h: Hit) -> Result<Vec<Input>, String> {
+        // Below the fold (One Settings' home is longer than the screen):
+        // the D-pad down until it is drawn whole, as a user would, the same
+        // keys to the emulator.
+        let mut ins = Vec::new();
+        for _ in 0..40 {
+            if self.app.spot(h).is_some_and(|r| r.h >= 24) {
+                break;
+            }
+            self.app
+                .event(rp_app::Event::Key(rp_app::Key::Down), &self.cx);
+            self.draw();
+            ins.push(Input::Key(Key::Down));
+        }
         let r = self
             .app
             .spot(h)
@@ -106,7 +119,8 @@ impl Model {
         self.app.event(rp_app::Event::PenDown { x, y }, &self.cx);
         self.app.event(rp_app::Event::PenUp { x, y }, &self.cx);
         self.draw();
-        Ok(tap(r))
+        ins.extend(tap(r));
+        Ok(ins)
     }
 
     /// The left soft key ("Done" on a picker), on the model.
@@ -459,7 +473,8 @@ fn ring(
 /// The glass sliders reach every card (R560; run os-0011, the owner: "the
 /// glass panes on the today screen still arent universally changing": the
 /// faces kept the glass they were taken with). From Today, Start >
-/// Programs to Applications, the right softkey on to System, its
+/// Programs to Applications, the right softkey on to System, its All
+/// settings key (One Settings' shortcut, R586) to Settings' home, its
 /// Transparency slider tapped near its right end; the carousel marks its
 /// faces stale (`carousel: the glass changed`) and, back on Today, takes
 /// them again behind it.
@@ -488,9 +503,23 @@ fn glass(
         rp_app::INTENT_PAGE + SYSTEM,
     );
     m.draw(&mut rp_draw::Frame::new(), &cx);
-    let row = m
-        .spot(rp_app_home::Hit::Glass(1))
-        .ok_or("happy: System drew no Transparency slider in its window")?;
+    let key = m
+        .spot(rp_app_home::Hit::Settings)
+        .ok_or("happy: System drew no All settings key in its window")?;
+    let opened = count(&seen.borrow(), "program: Settings read in");
+    hands.play(qmp, &tap(key))?;
+    *seen.borrow_mut() = until(hands, 60, "Settings from System", &|l| {
+        count(l, "program: Settings read in") > opened
+    })?;
+    at_rest(hands, "happy-system-settings")?;
+    let s = Model::new(rp_app::system::System {
+        wallpapers: 10,
+        ..rp_app::system::System::DEFAULT
+    });
+    let row = s
+        .app
+        .spot(Hit::Glass(1))
+        .ok_or("happy: Settings' home drew no Transparency slider")?;
     let changed = "carousel: the glass changed";
     let c0 = count(&seen.borrow(), changed);
     let taken = |l: &str| count(l, "face drawn behind Today");

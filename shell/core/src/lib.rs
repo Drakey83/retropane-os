@@ -867,25 +867,30 @@ const MENU: [&str; 12] = [
     "Settings",
 ];
 const BACK_TO_LOADER: &str = "Back to loader";
-/// The test image's way to the align screen (the OS's is Settings).
-const ALIGN_SCREEN: &str = "Align screen";
-/// The test image's wallpaper comparison (the owner's side-by-side check
-/// of a 16-bit wallpaper, 2026-10-17): the wallpaper with nothing over it,
-/// where a tap switches between dithered and plain 16 bits (32 and 16 bits
-/// before ADR-0023's L1; quality audit C48) and Home goes back to the
-/// Today screen with the one chosen. One entry: 13 rows is all the menu
-/// has between the title bar and the softkeys.
-const WALLPAPER_COMPARE: &str = "Wallpaper compare";
 /// The notice naming the wallpaper after a switch (it goes after
 /// NOTICE_MS).
 const SHOWING_DITHERED: &str = "16-bit dithered";
 const SHOWING_PLAIN: &str = "16-bit plain";
 /// The notice's backing in the wallpaper-only view (readable on any picture).
 const NOTICE_BACK: Argb = rp_draw::look::theme(0xD000_0000);
-/// The test image's extra Start menu entries, after the OS's.
-/// The test image's sky test ([`sky`]): each tap the next weather.
-const SKY_TEST: &str = "Sky test";
-const DEV_MENU: [&str; 4] = [WALLPAPER_COMPARE, SKY_TEST, ALIGN_SCREEN, BACK_TO_LOADER];
+/// The test image's extra Start menu entries, after the OS's: the align
+/// screen, the wallpaper comparison and the sky test only where Settings
+/// isn't on the card (the emulator's test cards; [`Shell::start_tools`]):
+/// with it they are Settings' Screen & region's (One Settings, the owner's
+/// pick A for R586: [`rp_app::system::Place::Tool`]), Start keeping Back
+/// to loader alone.
+const DEV_MENU: [&str; 4] = [
+    "Wallpaper compare",
+    "Sky test",
+    "Align screen",
+    BACK_TO_LOADER,
+];
+/// [`DEV_MENU`]'s tools, as [`rp_app::system::Place::Tool`] numbers them.
+const DEV_TOOLS: [u8; 3] = [
+    rp_app::system::TOOL_COMPARE,
+    rp_app::system::TOOL_SKY,
+    rp_app::system::TOOL_ALIGN,
+];
 const MENU_X: u16 = 0;
 const MENU_Y: u16 = 36;
 const MENU_W: u16 = 280;
@@ -1093,6 +1098,8 @@ pub struct Shell {
     desk_start: bool,
     /// The system's settings changed outside a program ([`Self::system_owed`]).
     system_owed: bool,
+    /// Start's tools in a test image's menu ([`Self::start_tools`]).
+    start_tools: bool,
     /// The weather last told the desktop (its widget is redrawn only when
     /// it changes).
     desk_wx: core::cell::Cell<Option<rp_app::desktop::WeatherNow>>,
@@ -1485,6 +1492,7 @@ macro_rules! shell_start {
             desk: core::cell::RefCell::new(None),
             desk_start: false,
             system_owed: false,
+            start_tools: true,
             desk_wx: core::cell::Cell::new(None),
             desk_bars_drawn: core::cell::Cell::new(false),
             notice_not_yet: false,
@@ -2538,13 +2546,27 @@ impl Shell {
     }
 
     fn menu_len(&self) -> u8 {
-        Self::menu_entries(self.dev_exit)
+        Self::menu_entries(self.dev_exit, self.start_tools)
     }
 
-    /// How many entries the Start menu has (`dev`: a test image's).
+    /// How many entries the Start menu has (`dev`: a test image's; `tools`:
+    /// with Start's tools, Settings not on the card).
     #[must_use]
-    pub const fn menu_entries(dev: bool) -> u8 {
-        MENU.len() as u8 + if dev { DEV_MENU.len() as u8 } else { 0 }
+    pub const fn menu_entries(dev: bool, tools: bool) -> u8 {
+        MENU.len() as u8
+            + match (dev, tools) {
+                (false, _) => 0,
+                (true, true) => DEV_MENU.len() as u8,
+                (true, false) => 1,
+            }
+    }
+
+    /// Start's tools (the align screen, the wallpaper comparison, the sky
+    /// test) in a test image's menu: on where Settings isn't on the card
+    /// (the emulator's test cards), off where Settings' Screen & region
+    /// has them (One Settings, R586). On until told.
+    pub fn start_tools(&mut self, on: bool) {
+        self.start_tools = on;
     }
 
     fn menu_rect(&self) -> Rect {
@@ -2570,7 +2592,7 @@ impl Shell {
     fn menu_label(&self, i: u8) -> &'static str {
         let i = usize::from(i);
         MENU.get(i)
-            .or_else(|| DEV_MENU.get(i - MENU.len()))
+            .or_else(|| DEV_MENU.get(i - MENU.len()).filter(|_| self.start_tools))
             .copied()
             .unwrap_or(BACK_TO_LOADER)
     }
@@ -3110,23 +3132,11 @@ impl Shell {
                 if label == BACK_TO_LOADER {
                     return Action::BackToLoader;
                 }
-                if label == ALIGN_SCREEN {
-                    self.start_align();
-                    return Action::Redraw;
-                }
-                if label == SKY_TEST {
+                if let Some(k) = DEV_MENU.iter().position(|&d| d == label)
+                    && let Some(&t) = DEV_TOOLS.get(k)
+                {
                     self.set_menu(false);
-                    self.next_sky_test();
-                    return Action::Redraw;
-                }
-                if label == WALLPAPER_COMPARE {
-                    self.set_menu(false);
-                    self.set_focus(None);
-                    self.pressed = None;
-                    self.bare = true;
-                    self.show_depth();
-                    self.dirty(Rect::new(0, 0, W, H));
-                    return Action::Redraw;
+                    return self.open_place(rp_app::system::Place::Tool(t));
                 }
                 let sheet = self.menu_rect();
                 self.set_menu(false);

@@ -157,7 +157,7 @@ pub fn recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<(u32, Vec
     s.tap(Target::Back, 3_000);
     s.expect(Screen::Today, "back to Today")?;
     s.tap(Target::Start, 2_500);
-    let last = Shell::menu_entries(true) - 1;
+    let last = Shell::menu_entries(true, true) - 1;
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
         return Err("look-replay: the Start menu's last entry isn't Back to loader".into());
     }

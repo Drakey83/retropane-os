@@ -147,7 +147,7 @@ pub(crate) fn today_radar_card_on(root: &Path, exfat: bool) -> Result<(), String
         qmp.key("f4", false)?;
         hold(2500)?;
         let start = rp_shell::START;
-        let back = rp_shell::Shell::menu_entry(rp_shell::Shell::menu_entries(true) - 1);
+        let back = rp_shell::Shell::menu_entry(rp_shell::Shell::menu_entries(true, true) - 1);
         for (x, y) in [
             (start.x + start.w / 2, start.y + start.h / 2),
             (back.x + back.w / 2, back.y + back.h / 2),

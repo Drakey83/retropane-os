@@ -523,7 +523,7 @@ impl Shell {
     /// Goes to `p` (a program's [`rp_app::Reply::Open`], a desktop's icon,
     /// its Start menu's row), checked: an app the caller has no programs
     /// for, or a game it can't start, says so rather than doing nothing.
-    pub(crate) fn open_place(&mut self, p: Place) -> Action {
+    pub fn open_place(&mut self, p: Place) -> Action {
         match p {
             Place::Home => {
                 self.go_today();
@@ -578,6 +578,30 @@ impl Shell {
             }
             // Over the Weather app, so Back goes to it (as its own menu's
             // Settings does).
+            // Screen & region's tools (Start's three until R586), each on
+            // the Today screen it works over.
+            Place::Tool(n) => {
+                if self.screen == Screen::Program {
+                    self.go_today();
+                }
+                match n {
+                    rp_app::system::TOOL_ALIGN => self.start_align(),
+                    rp_app::system::TOOL_COMPARE => {
+                        // The owner's side-by-side check of a 16-bit
+                        // wallpaper (2026-10-17): the wallpaper with
+                        // nothing over it, a tap switching dithered and
+                        // plain 16 bits (quality audit C48), Home back.
+                        self.set_focus(None);
+                        self.pressed = None;
+                        self.bare = true;
+                        self.show_depth();
+                        self.dirty(Rect::new(0, 0, crate::W, H));
+                    }
+                    rp_app::system::TOOL_SKY => self.next_sky_test(),
+                    _ => self.show_notice("No such tool"),
+                }
+                Action::Redraw
+            }
             Place::WeatherSettings => {
                 if self.screen == Screen::Program {
                     self.go_today();
