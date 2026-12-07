@@ -95,11 +95,36 @@ pub mod event {
     /// little-endian); none (empty) when the layer is down.
     pub const LAYER: u8 = 8;
     /// The 3D area (the carousel's scene): its rectangle (x, y, w, h: 2
-    /// bytes each); none (empty) when it closes. Its drawing is not
-    /// recorded yet (R557): the replay shows the area plainly.
+    /// bytes each); none (empty) when it closes. What it draws is
+    /// [`RING`]'s frames over the faces [`FACE`] and [`FACE_HELD`] name.
     pub const SCENE: u8 = 9;
     /// The look's cross-fade began (1 light, 0 dark): the replay cuts.
     pub const FADE: u8 = 10;
+    /// The carousel's ring as set for the 3D core (R576): the look (1
+    /// light), its pull, swoop (NaN: none) and spin (`f32`, little-endian),
+    /// the card in focus, its focus glow drawn (1) or not. The replay
+    /// makes the same quads from it (`rp_ring::scene_each`, `rp_ring::halo`)
+    /// and renders them on the 3D core's model: 15 bytes a frame where its
+    /// pixels would be 538 KB.
+    pub const RING: u8 = 11;
+    /// A card's face taken from the screen shown now (the card, 1 byte):
+    /// the replay halves its own screen's rows as the 3D core did.
+    pub const FACE: u8 = 12;
+    /// Every face dropped (the ring made again: a look switch, the 2700G
+    /// back from a game): the plain cards until faces come again.
+    pub const FACES_DROPPED: u8 = 13;
+    /// A card's face the replay can't make from its screens (brought back
+    /// from the card, taken from a kept screen it doesn't have, or there
+    /// before the recording began): the card (1 byte) and an id (2 bytes);
+    /// its pixels come in [`FACE_PART`]s with that id, possibly later in
+    /// the recording (the replay reads them ahead).
+    pub const FACE_HELD: u8 = 14;
+    /// A part of a held face's pixels: its id (2 bytes), the part's first
+    /// byte (4), its length (2), the part squeezed ([`crate::lz`], no
+    /// dictionary).
+    pub const FACE_PART: u8 = 15;
+    /// A card's face freed (the card, 1 byte): the plain card.
+    pub const FACE_GONE: u8 = 16;
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20
@@ -447,6 +472,32 @@ impl<'a> Recorder<'a> {
             o.u8(kind);
             o.put(data);
         });
+    }
+
+    /// An event whose bytes are `head` then `raw` squeezed ([`lz`], no
+    /// dictionary; `raw` at most [`PIC_PART`] bytes, more is cut): a held
+    /// face's part ([`event::FACE_PART`]).
+    pub fn event_squeezed(
+        &mut self,
+        t: u64,
+        kind: u8,
+        head: &[u8],
+        raw: &[u8],
+        sink: &mut dyn Sink,
+    ) {
+        let raw = &raw[..raw.len().min(PIC_PART)];
+        let mut o = Writer::new(&mut self.out[..]);
+        lz::compress(raw, 0, self.table, &mut o);
+        let n = o.len();
+        let dt = t.saturating_sub(self.t);
+        self.t = t;
+        let squeezed = &self.out[..n];
+        self.def_bytes += record(sink, tag::EVENT, &|o| {
+            o.var(dt.min(u64::from(u32::MAX)) as u32);
+            o.u8(kind);
+            o.put(head);
+            o.put(squeezed);
+        }) as u64;
     }
 
     /// The end, at `t` ms.

@@ -391,6 +391,9 @@ mod image {
         live: Option<RecLive>,
         /// The last recording saved, for the banner's DELETE.
         saved: Option<[u8; 64]>,
+        /// The next recording's card run, looked for while the screen is
+        /// still (R573).
+        ahead: rp_today::rec::Ahead,
     }
 
     /// A recording running: its file and what it last recorded outside
@@ -416,7 +419,28 @@ mod image {
         /// stop.
         rec_us: u32,
         card_us: u32,
+        /// The carousel's faces the replay can't make itself, read out a
+        /// part at a time (R576), and the next one's id.
+        owes: [Option<Owe>; 2 * rp_ring::PAGES],
+        face_id: u16,
+        /// The faces there before the recording began named (held).
+        faces_named: bool,
     }
+
+    /// A carousel face being read out into the recording (R576): its id
+    /// there, the next byte, its picture, its card, the ring's memory
+    /// epoch it was made in.
+    #[derive(Clone, Copy)]
+    struct Owe {
+        id: u16,
+        at: u32,
+        h: Handle,
+        card: u8,
+        epoch: u32,
+    }
+
+    /// A carousel face's bytes (`Ring::take_face`'s picture).
+    const FACE_BYTES: u32 = (8u32 << rp_ring::HALF_CODE) * 2 * FACE_ROWS as u32;
 
     /// The build a recording names.
     const REC_BUILD: &[u8] = concat!("RetroPane rp-today ", env!("CARGO_PKG_VERSION")).as_bytes();
@@ -526,8 +550,17 @@ mod image {
             name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
         }
         let t0 = rt::ticks();
-        let staged = match rp_today::rec::stage(&mut *c, start, rp_today::rec::path(&name), scratch)
-        {
+        // The run found ahead while the screen was still (R573), claimed
+        // whole now (R578); one looked for now only if it has none.
+        let ahead = r.ahead.take();
+        let found_ahead = ahead.is_some();
+        let staged = match rp_today::rec::claim(
+            &mut *c,
+            start,
+            rp_today::rec::path(&name),
+            ahead,
+            scratch,
+        ) {
             Ok(st) => st,
             Err(e) => {
                 let _ = writeln!(
@@ -553,6 +586,9 @@ mod image {
             seed: false,
             rec_us: 0,
             card_us: 0,
+            owes: [None; 2 * rp_ring::PAGES],
+            face_id: 0,
+            faces_named: false,
         });
         rec_with(r, card, |rec, sink| {
             rec.restart(REC_BUILD, now_ms, sink);
@@ -561,9 +597,10 @@ mod image {
         shell.set_recording(Some(rp_shell::recorder::Run::default()));
         let _ = writeln!(
             RunLog,
-            "recorder: started at {now_ms} ms into {} ({} KiB reserved, {} us)",
+            "recorder: started at {now_ms} ms into {} ({} KiB claimed, its run found {}, {} us)",
             rp_today::rec::path(&name),
             staged.len() >> 10,
+            if found_ahead { "ahead" } else { "now" },
             rt::ticks().wrapping_sub(t0) / 13 * 4
         );
     }
@@ -572,13 +609,7 @@ mod image {
     /// write): what was made written out and linked, the banner up.
     #[inline(never)]
     #[optimize(size)]
-    fn rec_stop(
-        r: &mut Recording,
-        card: &mut Option<(Card, u32)>,
-        shell: &mut Shell,
-        now_ms: u64,
-        scratch: &mut [u8],
-    ) {
+    fn rec_stop(r: &mut Recording, card: &mut Option<(Card, u32)>, shell: &mut Shell, now_ms: u64) {
         if r.live.is_none() {
             return;
         }
@@ -593,16 +624,12 @@ mod image {
         let ok = card.as_mut().is_some_and(|(c, start)| {
             let start = *start;
             rp_hal_x51v::cardsink::settle_sd();
-            ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d))
-                && rp_today::rec::commit(
-                    &mut *c,
-                    start,
-                    rp_today::rec::path(&live.name),
-                    st,
-                    len,
-                    scratch,
-                )
-                .is_ok()
+            let flushed =
+                ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d));
+            // Cut to what it wrote either way (the run's rest freed).
+            let cut =
+                rp_today::rec::finish(&mut *c, start, rp_today::rec::path(&live.name), len).is_ok();
+            flushed && cut
         });
         let card_us = live
             .card_us
@@ -735,6 +762,197 @@ mod image {
         });
     }
 
+    /// The carousel's changes recorded (R576, before this pass's frame, so
+    /// a face taken from the shown screen is made by the replay from the
+    /// screen it has now): every face dropped, a face freed, taken from
+    /// the screen, held (pixels owed), the ring as set. Then owed faces
+    /// read out, a part ([`rp_capture::PIC_PART`]) at a time: four while
+    /// the screen is still, one while the ring is up, none otherwise
+    /// (`all`: every part, as the recording stops). Nothing while no
+    /// recording runs (and nothing kept for one).
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_carousel(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        ring: &mut Ring,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        still: bool,
+        all: bool,
+        now_ms: u64,
+        scratch: &mut [u8],
+    ) {
+        use rp_capture::event;
+        let notes = core::mem::take(&mut ring.notes);
+        let Some(live) = r.live.as_mut() else {
+            ring.rec_owed = 0;
+            for h in ring.retired.iter_mut().filter_map(Option::take) {
+                let _ = gfx.free(ring.c, h);
+            }
+            return;
+        };
+        // The events, in order: at most 1 + 3 x 8 + 1.
+        let mut evs = [(0u8, [0u8; 15], 0u8); 2 + 3 * rp_ring::PAGES];
+        let mut n = 0;
+        let mut push = |kind: u8, d: &[u8]| {
+            let mut b = [0u8; 15];
+            b[..d.len()].copy_from_slice(d);
+            evs[n] = (kind, b, d.len() as u8);
+            n += 1;
+        };
+        let mut held = notes.held | notes.kept;
+        if !live.faces_named {
+            live.faces_named = true;
+            for (k, f) in ring.faces.iter().enumerate() {
+                if f.is_some() {
+                    held |= 1 << k;
+                }
+            }
+        }
+        if notes.dropped {
+            push(event::FACES_DROPPED, &[]);
+        }
+        for k in 0..rp_ring::PAGES {
+            let b = 1u8 << k;
+            if notes.gone & b != 0 {
+                push(event::FACE_GONE, &[k as u8]);
+            }
+            if notes.shown & b != 0 {
+                push(event::FACE, &[k as u8]);
+            }
+            if held & b != 0
+                && let Some(h) = ring.faces[k]
+            {
+                let id = live.face_id;
+                live.face_id = live.face_id.wrapping_add(1);
+                let [i0, i1] = id.to_le_bytes();
+                push(event::FACE_HELD, &[k as u8, i0, i1]);
+                // The same picture owed twice is read once, as the newer.
+                for o in &mut live.owes {
+                    if o.is_some_and(|o| o.h == h) {
+                        *o = None;
+                    }
+                }
+                if let Some(o) = live.owes.iter_mut().find(|o| o.is_none()) {
+                    *o = Some(Owe {
+                        id,
+                        at: 0,
+                        h,
+                        card: k as u8,
+                        epoch: ring.epoch,
+                    });
+                }
+            }
+        }
+        if let Some((v, light, halo)) = notes.frame {
+            let mut d = [0u8; 15];
+            d[0] = u8::from(light);
+            d[1..5].copy_from_slice(&v.pull.to_le_bytes());
+            d[5..9].copy_from_slice(&v.swoop.unwrap_or(f32::NAN).to_le_bytes());
+            d[9..13].copy_from_slice(&v.spin.to_le_bytes());
+            d[13] = v.focus as u8;
+            d[14] = u8::from(halo);
+            push(event::RING, &d);
+        }
+        // A game took the 2700G: what was owed went with it.
+        for o in &mut live.owes {
+            if o.is_some_and(|o| o.epoch != ring.epoch) {
+                *o = None;
+            }
+        }
+        if n > 0 {
+            rec_with(r, card, |rec, sink| {
+                for (kind, b, len) in &evs[..n] {
+                    rec.event(now_ms, *kind, &b[..usize::from(*len)], sink);
+                }
+            });
+        }
+        let parts = if all {
+            usize::MAX
+        } else if still {
+            4
+        } else if gfx.scene_area().is_some() {
+            1
+        } else {
+            0
+        };
+        let part = rp_capture::PIC_PART;
+        let Some(scratch) = scratch.get_mut(..part) else {
+            return;
+        };
+        let c = ring.c;
+        let mut done = 0;
+        while done < parts && !gfx.busy() {
+            let Some(o) = r
+                .live
+                .as_ref()
+                .and_then(|l| l.owes.iter().flatten().next().copied())
+            else {
+                break;
+            };
+            let slot = r
+                .live
+                .as_ref()
+                .and_then(|l| l.owes.iter().position(|x| x.is_some_and(|x| x.id == o.id)))
+                .unwrap_or(0);
+            let len = (FACE_BYTES - o.at).min(part as u32);
+            // Read 1 KB at a time (the stack rule), into the scratch.
+            let mut ok = true;
+            let mut words = [0u32; 256];
+            let mut off = 0;
+            while ok && off < len {
+                let k = (len - off).min(1024);
+                let w = &mut words[..(k / 4) as usize];
+                ok = gfx
+                    .texture_words(c, o.h, o.at + off, rp_graphics::Words::Read(w))
+                    .is_ok();
+                for (i, w) in w.iter().enumerate() {
+                    let at = off as usize + 4 * i;
+                    scratch[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                off += k;
+            }
+            let Some(l) = r.live.as_mut() else { return };
+            if !ok {
+                // Refused (freed, or the core went busy): dropped; the
+                // replay draws the plain card where it has no face.
+                l.owes[slot] = None;
+                continue;
+            }
+            let mut head = [0u8; 8];
+            head[..2].copy_from_slice(&o.id.to_le_bytes());
+            head[2..6].copy_from_slice(&o.at.to_le_bytes());
+            head[6..8].copy_from_slice(&(len as u16).to_le_bytes());
+            let raw = &scratch[..len as usize];
+            rec_with(r, card, |rec, sink| {
+                rec.event_squeezed(now_ms, event::FACE_PART, &head, raw, sink);
+            });
+            let Some(l) = r.live.as_mut() else { return };
+            let read_whole = l.owes[slot].as_mut().is_some_and(|x| {
+                x.at += len;
+                x.at >= FACE_BYTES
+            });
+            if read_whole {
+                l.owes[slot] = None;
+                let k = usize::from(o.card);
+                if ring.retired[k] == Some(o.h) {
+                    ring.retired[k] = None;
+                    let _ = gfx.free(c, o.h);
+                }
+            }
+            done += 1;
+        }
+        if let Some(l) = r.live.as_ref() {
+            ring.rec_owed = 0;
+            for o in l.owes.iter().flatten() {
+                if ring.faces[usize::from(o.card)] == Some(o.h) {
+                    ring.rec_owed |= 1 << o.card;
+                }
+            }
+        }
+    }
+
     /// The page layer and the 3D area as shown now, recorded when they
     /// change; the shell told how long and how big so far; the ring
     /// written out while the screen is still (or half full); stopped when
@@ -751,7 +969,6 @@ mod image {
         pages: &[Page; 3],
         still: bool,
         now_ms: u64,
-        scratch: &mut [u8],
     ) {
         let Some(live) = r.live.as_mut() else {
             return;
@@ -825,7 +1042,7 @@ mod image {
                     "the run reserved is nearly full"
                 }
             );
-            rec_stop(r, card, shell, now_ms, scratch);
+            rec_stop(r, card, shell, now_ms);
         }
     }
 
@@ -999,6 +1216,44 @@ mod image {
         gaps: u32,
         worst: u32,
         last: Option<u32>,
+        /// What changed since the screen recorder last looked (R576).
+        notes: RingNotes,
+        /// The cards whose face the recorder still reads out (a bit a
+        /// card): taking a new face then puts it in a new picture and
+        /// keeps the old in [`Self::retired`] until read.
+        rec_owed: u8,
+        /// Faces replaced or dropped while the recorder still read them.
+        retired: [Option<Handle>; rp_ring::PAGES],
+    }
+
+    /// The carousel's changes the screen recorder records (R576): every
+    /// face dropped, the faces freed, taken from the shown screen, taken
+    /// from a kept one, brought back from the card (a bit a card each),
+    /// the ring last set (its view, look, focus glow drawn).
+    #[derive(Clone, Copy, Default)]
+    struct RingNotes {
+        dropped: bool,
+        gone: u8,
+        shown: u8,
+        kept: u8,
+        held: u8,
+        frame: Option<(rp_shell::carousel::View, bool, bool)>,
+    }
+
+    impl RingNotes {
+        /// Card `k`'s face changed to `how` (one of the bit sets).
+        fn face(&mut self, k: usize, how: fn(&mut Self) -> &mut u8) {
+            let b = 1u8 << k;
+            for m in [
+                &mut self.gone,
+                &mut self.shown,
+                &mut self.kept,
+                &mut self.held,
+            ] {
+                *m &= !b;
+            }
+            *how(self) |= b;
+        }
     }
 
     impl Ring {
@@ -1034,6 +1289,9 @@ mod image {
                 gaps: 0,
                 worst: 0,
                 last: None,
+                notes: RingNotes::default(),
+                rec_owed: 0,
+                retired: [None; rp_ring::PAGES],
             };
             r.make(gfx);
             Some(r)
@@ -1052,6 +1310,16 @@ mod image {
             // The faces brought back from the card (in the look now), then
             // drawn again behind Today; any half written is not kept.
             (self.load_from, self.stale, self.dirty, self.saving) = (Some(0), 0, 0, None);
+            // A face the recorder still reads out is kept until read.
+            for k in 0..rp_ring::PAGES {
+                if self.rec_owed & 1 << k != 0 && self.retired[k].is_none() {
+                    self.retired[k] = self.faces[k].take();
+                }
+            }
+            self.notes = RingNotes {
+                dropped: true,
+                ..RingNotes::default()
+            };
             for h in self.faces.iter_mut().chain(self.plain.iter_mut()).chain([
                 &mut self.glow,
                 &mut self.halo,
@@ -1143,6 +1411,16 @@ mod image {
             clock: &mut impl Clock,
         ) -> bool {
             let t0 = rt::ticks();
+            // The face the recorder still reads out kept (retired) and the
+            // new one put in a picture of its own; drawn over if no room.
+            if self.rec_owed & 1 << card != 0
+                && self.retired[card].is_none()
+                && let Ok(h) =
+                    gfx.picture_texture(self.c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
+            {
+                self.retired[card] = self.faces[card].replace(h);
+                self.rec_owed &= !(1 << card);
+            }
             let face = match self.faces[card] {
                 Some(h) => Some(h),
                 None => gfx
@@ -1200,7 +1478,16 @@ mod image {
                 if let Some(h) = self.faces[card].take() {
                     let _ = gfx.free(self.c, h);
                 }
+                self.notes.face(card, |n| &mut n.gone);
             } else {
+                self.notes.face(
+                    card,
+                    if matches!(from, rp_graphics::Shot::Shown) {
+                        |n| &mut n.shown
+                    } else {
+                        |n| &mut n.kept
+                    },
+                );
                 // Drawn now: written to the card when the loop is quiet.
                 self.dirty |= 1 << card;
                 self.stale &= !(1 << card);
@@ -1254,6 +1541,7 @@ mod image {
                     Ok(()) if piece + 1 < fc::PIECES => self.loading = Some((k, piece + 1, h)),
                     Ok(()) => {
                         self.faces[k] = Some(h);
+                        self.notes.face(k, |n| &mut n.held);
                         self.stale |= 1 << k;
                         self.drawn = None;
                         self.load_from = Some(k + 1);
@@ -1487,6 +1775,7 @@ mod image {
                     })
                 });
             let _ = gfx.set(self.c, rp_ring::LOOK_SLOTS, halo.as_ref());
+            self.notes.frame = Some((v, self.light, halo.is_some()));
             self.drawn = Some(v);
             // A frame while it moves: the time since the last one (a pause
             // at rest, over 100 ms, isn't a frame's time).
@@ -3462,6 +3751,7 @@ mod image {
             ring: rp_today::rec::Ring::new(rec_ring, 0),
             live: None,
             saved: None,
+            ahead: rp_today::rec::Ahead::new(),
         }) else {
             crash(format_args!("the recorder's slot"))
         };
@@ -5101,7 +5391,22 @@ mod image {
                                 pages_check = true;
                             }
                         }
-                        RecAct::Stop => rec_stop(&mut *recording, card, shell, now_ms, map_scratch),
+                        RecAct::Stop => {
+                            // The faces still owed read out whole first.
+                            if let Some(rr) = ring3d.as_mut() {
+                                rec_carousel(
+                                    &mut *recording,
+                                    card,
+                                    rr,
+                                    gfx,
+                                    true,
+                                    true,
+                                    now_ms,
+                                    map_scratch,
+                                );
+                            }
+                            rec_stop(&mut *recording, card, shell, now_ms);
+                        }
                         RecAct::Delete => rec_delete(&mut *recording, card),
                     }
                     pending.get_or_insert(since);
@@ -5120,7 +5425,7 @@ mod image {
                         | Change::BackdropStyle(_)
                         | Change::BackdropPerApp(_)
                         | Change::BackdropColor(_)
-                        | Change::BackdropContrast(_)
+                        | Change::BackdropLightness(_)
                         | Change::LightLevel(_)
                         // The glass: each setting has art records of its
                         // own (the renderer keeps their corners by them),
@@ -5180,8 +5485,21 @@ mod image {
                         }
                     }
                     // A recording still running saved before the game
-                    // takes the machine (R561: every way out finishes it).
-                    rec_stop(&mut *recording, card, shell, now_ms, map_scratch);
+                    // takes the machine (R561: every way out finishes it),
+                    // the carousel's owed faces read out whole first.
+                    if let Some(rr) = ring3d.as_mut() {
+                        rec_carousel(
+                            &mut *recording,
+                            card,
+                            rr,
+                            gfx,
+                            true,
+                            true,
+                            now_ms,
+                            map_scratch,
+                        );
+                    }
+                    rec_stop(&mut *recording, card, shell, now_ms);
                     let t0 = rt::ticks();
                     // Into the megabytes the kernel keeps for games when
                     // it has them (the runner's PE is past the shell's own
@@ -5424,8 +5742,21 @@ mod image {
             if back {
                 // A recording still running saved first (R561: the owner's
                 // run os-0009 left by Start > Back to loader with one
-                // running, and it was lost): every way out finishes it.
-                rec_stop(&mut *recording, card, shell, now_ms, map_scratch);
+                // running, and it was lost): every way out finishes it,
+                // the carousel's owed faces read out whole first.
+                if let Some(rr) = ring3d.as_mut() {
+                    rec_carousel(
+                        &mut *recording,
+                        card,
+                        rr,
+                        gfx,
+                        true,
+                        true,
+                        now_ms,
+                        map_scratch,
+                    );
+                }
+                rec_stop(&mut *recording, card, shell, now_ms);
                 // Sound down, the board's two bits as they were found.
                 if let Some((mut a, _)) = audio.take() {
                     let _ = a.down();
@@ -7812,10 +8143,34 @@ mod image {
                     }
                 }
             }
-            // The screen recorder (R554): the layer and the 3D area as
-            // shown, the time so far, the ring written out while still.
+            // The screen recorder (R554): the carousel's changes and faces
+            // (R576; its notes dropped while none runs), the layer and the
+            // 3D area as shown, the time so far, the ring written out while
+            // still.
+            let still = !shell.animating() && !gfx.busy() && !filter.down();
+            // The next recording's card run looked for while still and none
+            // runs (R573): 64 FAT sectors a pass, one read.
+            if still
+                && recording.live.is_none()
+                && !recording.ahead.settled()
+                && let Some((c, start)) = card.as_mut()
+            {
+                rp_hal_x51v::cardsink::settle_sd();
+                recording.ahead.step(&mut *c, *start, 64, map_scratch);
+            }
+            if let Some(rr) = ring3d.as_mut() {
+                rec_carousel(
+                    &mut *recording,
+                    card,
+                    rr,
+                    gfx,
+                    still,
+                    false,
+                    now_ms,
+                    map_scratch,
+                );
+            }
             if recording.live.is_some() {
-                let still = !shell.animating() && !gfx.busy() && !filter.down();
                 rec_pass(
                     &mut *recording,
                     card,
@@ -7825,7 +8180,6 @@ mod image {
                     &pages,
                     still,
                     now_ms,
-                    map_scratch,
                 );
             }
             if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
@@ -7878,10 +8232,10 @@ mod image {
                         window_key = shell.backdrop_key();
                         let _ = writeln!(
                             RunLog,
-                            "backdrop: {}, tint {:08X}, contrast {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
+                            "backdrop: {}, tint {:08X}, lightness {}, {} look, painted in {} us in this frame ({} us ahead of it in {} passes){}{}",
                             rp_app::aurora::Style::NAMES[backdrop.style as usize],
                             backdrop.tint,
-                            backdrop.contrast,
+                            backdrop.lightness,
                             if backdrop.light { "light" } else { "dark" },
                             rt::ticks().wrapping_sub(t0) / 13 * 4,
                             ahead_us,

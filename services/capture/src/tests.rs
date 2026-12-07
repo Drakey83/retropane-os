@@ -336,3 +336,48 @@ fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
     assert_eq!(frames, 3);
     assert_eq!(Some(whole.unwrap()), pics.read(pic, <[u32]>::to_vec));
 }
+
+/// R576: a held face's part comes back byte for byte after its head; a
+/// part longer than [`PIC_PART`] is cut there, and a damaged squeeze is
+/// refused, never made up.
+#[test]
+fn a_squeezed_event_comes_back_byte_for_byte_after_its_head() {
+    // Half a screen's row pattern (squeezes well) then noise (barely).
+    let mut raw: Vec<u8> = (0..PIC_PART / 2).map(|i| (i % 96) as u8).collect();
+    let mut x = 0x2545_F491_u32;
+    raw.extend((0..PIC_PART / 2 + 300).map(|_| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    }));
+    let head = [7u8, 1, 2, 3, 4, 5, 6, 7];
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+    rec.event_squeezed(15, event::FACE_PART, &head, &raw, &mut file);
+    rec.event_squeezed(16, event::FACE_PART, &head, &[], &mut file);
+    rec.end(20, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut got = Vec::new();
+    while let Some(i) = p.read().unwrap() {
+        if let Item::Event { t, kind, data } = i {
+            assert_eq!(kind, event::FACE_PART);
+            assert_eq!(data[..head.len()], head, "the head as it was");
+            got.push((t, data[head.len()..].to_vec()));
+        }
+    }
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].0, 15);
+    assert_eq!(
+        player::unsqueeze(&got[0].1, PIC_PART).as_deref(),
+        Some(&raw[..PIC_PART]),
+        "cut at a part, every byte back"
+    );
+    assert!(got[0].1.len() < PIC_PART, "squeezed");
+    assert_eq!(player::unsqueeze(&got[1].1, 0).as_deref(), Some(&[][..]));
+    // Damaged: cut short, or asked for more than it holds.
+    let short = &got[0].1[..got[0].1.len() / 2];
+    assert_eq!(player::unsqueeze(short, PIC_PART), None);
+    assert_eq!(player::unsqueeze(&got[0].1, PIC_PART + 1), None);
+}

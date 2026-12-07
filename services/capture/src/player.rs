@@ -70,6 +70,15 @@ pub enum Item<'a> {
     },
 }
 
+/// `src` (a [`crate::lz`] stream, no dictionary) made again into `n`
+/// bytes; `None` if damaged.
+#[must_use]
+pub fn unsqueeze(src: &[u8], n: usize) -> Option<Vec<u8>> {
+    let mut out = vec![0u8; n];
+    lz::decompress(src, &mut out, 0, n)?;
+    Some(out)
+}
+
 /// A picture of the recording.
 pub struct PicData {
     /// Its width in words and its rows (as its handle had them).

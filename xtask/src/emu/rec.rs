@@ -1,7 +1,8 @@
 //! `cargo xtask emu-rec` (R554, docs/design/screen-capture.md): the screen
 //! recorder on the image in the emulator, end to end. The shade's RECORD
 //! SCREEN key is tapped, the image is walked through Today, Weather's
-//! pages (on the page layer), the Start menu and Calendar, then STOP and
+//! pages (on the page layer), the Start menu and Calendar, the carousel
+//! (R576: lifted, turned, a page opened from it), then STOP and
 //! the banner's OK. The recording is read off the card image afterwards
 //! and played by LegacySync's capture job (`rp_legacysync::capture`):
 //! every screen the emulator showed at rest while recording must be one
@@ -19,6 +20,17 @@ use rp_shell::{Input, Key, Shell};
 /// 16 MiB that left 1.3 MiB free, too little for a recording.
 const CARD_BYTES: usize = 64 * 1024 * 1024;
 
+/// A stroke across the screen at row `y`, from `x0` to `x1`.
+fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
+    let mid = (x0 + x1) / 2;
+    [
+        Input::PenDown { x: x0, y },
+        Input::PenMove { x: mid, y },
+        Input::PenMove { x: x1, y },
+        Input::PenUp { x: x1, y },
+    ]
+}
+
 fn tap(r: rp_draw::Rect) -> [Input; 2] {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     [Input::PenDown { x, y }, Input::PenUp { x, y }]
@@ -34,6 +46,67 @@ fn below_bar_differ(a: &[u8], b: &[u8]) -> usize {
         .chunks(3)
         .zip(b[skip..].chunks(3))
         .filter(|(x, y)| x != y)
+        .count()
+}
+
+/// The moving lists' 3D scenes in `file` (R414: a scene the carousel
+/// never drew in): from, to (ms) and the area (x, y, w, h).
+fn list_scenes(file: &[u8]) -> Vec<(u64, u64, [usize; 4])> {
+    use rp_capture::player::{Item, Player};
+    let mut out = Vec::new();
+    let Ok(mut p) = Player::new(file) else {
+        return out;
+    };
+    // The scene open: since, its area, whether the ring drew in it.
+    let mut open: Option<(u64, [usize; 4], bool)> = None;
+    while let Ok(Some(i)) = p.read() {
+        let t = match i {
+            Item::Event { t, kind, data } if kind == rp_capture::event::SCENE => {
+                if let Some((t0, a, false)) = open.take() {
+                    out.push((t0, t, a));
+                }
+                open = data.get(..8).map(|d| {
+                    let u = |k: usize| usize::from(u16::from_le_bytes([d[2 * k], d[2 * k + 1]]));
+                    (t, [u(0), u(1), u(2), u(3)], false)
+                });
+                continue;
+            }
+            Item::Event { kind, .. } if kind == rp_capture::event::RING => {
+                if let Some(o) = open.as_mut() {
+                    o.2 = true;
+                }
+                continue;
+            }
+            Item::End { t } => t,
+            _ => continue,
+        };
+        if let Some((t0, a, false)) = open.take() {
+            out.push((t0, t, a));
+        }
+    }
+    out
+}
+
+/// Pixels of `a` against `b` below the bar past the slack: a pixel in
+/// `slack` (a moving list's 3D area) may be one step of RGB565 off in
+/// each channel (the 3D core and the 2D engine round a step apart under
+/// lit Aero glass: `docs/design/list-3d-compose.md`, "The glass
+/// streaks"; emu-apps allows the same), any other must be exact.
+fn past_slack(a: &[u8], b: &[u8], slack: &[[usize; 4]]) -> usize {
+    let w = rp_today::W;
+    (BAR_ROWS * w..a.len() / 3)
+        .filter(|&i| {
+            let (x, y) = (i % w, i / w);
+            let (p, q) = (&a[3 * i..3 * i + 3], &b[3 * i..3 * i + 3]);
+            if p == q {
+                return false;
+            }
+            let inside = slack
+                .iter()
+                .any(|s| x >= s[0] && x < s[0] + s[2] && y >= s[1] && y < s[1] + s[3]);
+            let step = [8, 4, 8];
+            !inside || (0..3).any(|k| i32::from(p[k]).abs_diff(i32::from(q[k])) > step[k])
+        })
         .count()
 }
 
@@ -68,7 +141,39 @@ fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
+/// The screens the tour takes, in order (the banner's left out: it is
+/// the recorder's own, after the stop).
+const SHOTS: [&str; 13] = [
+    "today",
+    "weather-now",
+    "weather-hourly",
+    "weather-days",
+    "today-again",
+    "start",
+    "calendar",
+    "today-last",
+    "carousel",
+    "carousel-turned",
+    "carousel-page",
+    "today-after-carousel",
+    "banner",
+];
+
 pub fn rec(root: &Path) -> Result<(), String> {
+    // The last run's recording replayed again against its kept screens,
+    // no emulator (`RP_REC_REPLAY=1`): a replay change checked in
+    // seconds, not a 15-minute tour (the owner's no-hour-long-gates rule).
+    if std::env::var_os("RP_REC_REPLAY").is_some() {
+        let file = std::fs::read(root.join("target/capture/emu-rec.rpcap"))
+            .map_err(|e| format!("rec: the last run's recording: {e}"))?;
+        let mut shots = Vec::new();
+        for n in SHOTS {
+            let p = scratch(root, &format!("apps-rec-{n}.ppm"))?;
+            let b = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            shots.push((n.to_owned(), crate::screen::parse_ppm(&b)?.rgb));
+        }
+        return compare(root, "emu-rec.rpcap", &file, &shots);
+    }
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -132,6 +237,32 @@ pub fn rec(root: &Path) -> Result<(), String> {
         }
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         shot("today-last")?;
+        // The carousel (R576: the 3D core's drawing recorded): the pages'
+        // faces drawn behind Today while it is still (each a face the
+        // replay gets as pixels), then a swipe lifts the ring (Today's
+        // face taken from the shown screen, made by the replay itself),
+        // the D-pad turns it, Enter swoops into the page in front, Home.
+        let behind = |l: &str| l.matches("face drawn behind Today").count();
+        let mut faces = 0;
+        for _ in 0..120 {
+            faces = behind(&super::game::ram_log(root, hands.wsl)?);
+            if faces >= rp_app_home::PAGES.len() {
+                break;
+            }
+            hands.hold(1000)?;
+        }
+        if faces == 0 {
+            return Err("rec: no page's face was drawn behind Today in 120 s".into());
+        }
+        eprintln!("    rec: {faces} pages' faces drawn behind Today before the carousel");
+        hands.play(&mut qmp, &swipe(470, 400, 140))?;
+        shot("carousel")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Right)])?;
+        shot("carousel-turned")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Enter)])?;
+        shot("carousel-page")?;
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        shot("today-after-carousel")?;
         // STOP from the shade, the banner, OK.
         hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
         hands.hold(1000)?;
@@ -185,14 +316,37 @@ pub fn rec(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let copy = kept.join("emu-rec.rpcap");
     std::fs::write(&copy, file).map_err(|e| format!("{}: {e}", copy.display()))?;
+    compare(root, name, file, &shots.borrow())
+}
+
+/// `file` (the recording `name`) replayed, each of `shots` matched to the
+/// replayed screen nearest it: every one exact below the bar, or the
+/// nearest written beside it.
+fn compare(
+    root: &Path,
+    name: &str,
+    file: &[u8],
+    shots: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    // Each different screen with the moving lists' 3D areas open as it
+    // was shown.
+    let lists = list_scenes(file);
     let mut played: Vec<Vec<u8>> = Vec::new();
+    let mut slack: Vec<Vec<[usize; 4]>> = Vec::new();
     let end = rp_legacysync::capture::play(
         file,
         None,
         rp_legacysync::capture::new_pics(),
-        &mut |_, s| {
+        &mut |t, s| {
             if played.last() != Some(&s) {
                 played.push(s);
+                slack.push(
+                    lists
+                        .iter()
+                        .filter(|l| l.0 <= t && t <= l.1)
+                        .map(|l| l.2)
+                        .collect(),
+                );
             }
         },
     )
@@ -204,15 +358,18 @@ pub fn rec(root: &Path) -> Result<(), String> {
         played.len()
     );
     let mut bad = Vec::new();
-    for (shot, got) in shots.borrow().iter().filter(|(n, _)| n != "banner") {
+    for (shot, got) in shots.iter().filter(|(n, _)| n != "banner") {
         let best = played
             .iter()
             .enumerate()
-            .map(|(i, p)| (below_bar_differ(got, p), i))
+            .map(|(i, p)| (past_slack(got, p, &slack[i]), below_bar_differ(got, p), i))
             .min();
         match best {
-            Some((0, i)) => eprintln!("    rec: {shot}: replayed exactly (screen {i})"),
-            Some((n, i)) => {
+            Some((0, 0, i)) => eprintln!("    rec: {shot}: replayed exactly (screen {i})"),
+            Some((0, n, i)) => eprintln!(
+                "    rec: {shot}: replayed (screen {i}), {n} pixels a step of RGB565 off in a moving list's 3D area (the compose's own rounding), every other exact"
+            ),
+            Some((_, n, i)) => {
                 let p = scratch(root, &format!("rec-{shot}-replayed.ppm"))?;
                 let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
                 ppm.extend_from_slice(&played[i]);

@@ -254,15 +254,32 @@ fn backdrop_mocks() -> Vec<Mock> {
             );
         }),
     });
+    // R567: the Lightness slider (the Contrast slider it replaced): the
+    // whole picture darker or lighter, its own light and shade kept.
     for (name, what, v) in [
         (
-            "backdrop-contrast-low",
-            "App background, Soft ribbons with Contrast at its lowest: nearly one flat color",
+            "backdrop-lightness-0",
+            "App background, Soft ribbons with Lightness at its lowest: the whole picture darker, its light and shade kept",
             0,
         ),
         (
-            "backdrop-contrast-high",
-            "App background, Soft ribbons with Contrast at its highest: deeper darks, brighter lights",
+            "backdrop-lightness-25",
+            "App background, Soft ribbons with Lightness at 25: a little darker",
+            25,
+        ),
+        (
+            "backdrop-lightness-50",
+            "App background, Soft ribbons with Lightness at 50: the style as drawn",
+            50,
+        ),
+        (
+            "backdrop-lightness-75",
+            "App background, Soft ribbons with Lightness at 75: a little lighter",
+            75,
+        ),
+        (
+            "backdrop-lightness-100",
+            "App background, Soft ribbons with Lightness at its highest: the whole picture lighter, never washed out",
             100,
         ),
     ] {
@@ -270,7 +287,7 @@ fn backdrop_mocks() -> Vec<Mock> {
             name,
             what,
             prepare: Box::new(move |s| {
-                app_background(s, &[Change::BackdropContrast(v)]);
+                app_background(s, &[Change::BackdropLightness(v)]);
             }),
         });
     }

@@ -28,6 +28,9 @@ rp-draw = { path = "../../drivers/draw" }
 rp-app = { path = "../../apps/api" }
 rp-today = { path = "../../shell/today" }
 rp-mbx-render = { path = "../../drivers/mbx-render", features = ["model"] }
+rp-mbx3d-render = { path = "../../drivers/mbx3d-render", features = ["model"] }
+rp-ring = { path = "../../drivers/ring" }
+rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-shell = { path = "../../shell/core" }

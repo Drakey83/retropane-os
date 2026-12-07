@@ -1131,9 +1131,11 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// One step of `search` ([`RunSearch`]): at most `sectors` of the FAT's
-    /// sectors looked at. `Some` when it ended: the run found, staged for
-    /// `path` (its folders made, as [`Self::stage`]), or
-    /// [`Error::Fragmented`] when the card has none that long.
+    /// sectors looked at. `Some` when it ended: the run found, for
+    /// [`Self::commit`] (which makes the file's missing folders, and
+    /// refuses with [`Error::Fragmented`] if anything took part of the run
+    /// since), or [`Error::Fragmented`] when the card has none that long.
+    /// Nothing is written.
     ///
     /// # Errors
     /// The device's, or a folder's.

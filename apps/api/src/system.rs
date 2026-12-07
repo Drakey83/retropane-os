@@ -398,9 +398,10 @@ pub struct AppBackground {
     pub per_app: bool,
     /// The one color when they don't.
     pub color: Color,
-    /// How far the darks and lights stand apart, 0 to 100
-    /// (`aurora::Backdrop::contrast`).
-    pub contrast: u8,
+    /// How light the whole picture is, 0 to 100
+    /// (`aurora::Backdrop::lightness`; R567: the byte the Contrast slider
+    /// kept, 50 the style as drawn either way).
+    pub lightness: u8,
 }
 
 impl AppBackground {
@@ -410,7 +411,7 @@ impl AppBackground {
         style: Style::SoftRibbons,
         per_app: true,
         color: Color::Wallpaper,
-        contrast: crate::aurora::CONTRAST,
+        lightness: crate::aurora::LIGHTNESS,
     };
 
     /// The bytes [`AppBackground::decode`] reads (the last three spare).
@@ -421,7 +422,7 @@ impl AppBackground {
             self.style as u8,
             self.per_app as u8,
             self.color.byte(),
-            self.contrast,
+            self.lightness,
             0,
             0,
             0,
@@ -440,7 +441,7 @@ impl AppBackground {
             style: Style::of(b[1])?,
             per_app: b[2] == 1,
             color: Color::of(b[3])?,
-            contrast: b[4],
+            lightness: b[4],
         })
     }
 }
@@ -481,7 +482,7 @@ impl System {
             },
             light,
             style: self.backdrop.style,
-            contrast: self.backdrop.contrast,
+            lightness: self.backdrop.lightness,
             streaks: self.streaks,
         }
     }
@@ -505,8 +506,8 @@ impl System {
             Change::BackdropPerApp(v) => s.backdrop.per_app = v,
             Change::BackdropColor(Color::Hue(h)) if h >= 180 => return None,
             Change::BackdropColor(v) => s.backdrop.color = v,
-            Change::BackdropContrast(v) if v > 100 => return None,
-            Change::BackdropContrast(v) => s.backdrop.contrast = v,
+            Change::BackdropLightness(v) if v > 100 => return None,
+            Change::BackdropLightness(v) => s.backdrop.lightness = v,
             Change::LightLevel(v) if !(LIGHT_LEVEL_MIN..=100).contains(&v) => return None,
             Change::LightLevel(v) => s.light_level = v,
             Change::Tint(v) | Change::Streaks(v) if v > 100 => return None,
@@ -613,7 +614,7 @@ pub enum Change {
     /// The one color.
     BackdropColor(Color),
     /// How far the apps' background's darks and lights stand apart, 0-100.
-    BackdropContrast(u8),
+    BackdropLightness(u8),
     /// How bright the light look shines, [`LIGHT_LEVEL_MIN`]-100 percent.
     LightLevel(u8),
     /// The glass's shade in the look shown now ([`System::lit`]), 0
@@ -740,12 +741,12 @@ mod tests {
                     Color::Hue(0),
                     Color::Hue(179),
                 ] {
-                    for contrast in [0, 50, 100] {
+                    for lightness in [0, 50, 100] {
                         let b = AppBackground {
                             style,
                             per_app,
                             color,
-                            contrast,
+                            lightness,
                         };
                         assert_eq!(AppBackground::decode(&b.encode()), Some(b));
                     }
@@ -762,10 +763,10 @@ mod tests {
         }
         let s = System::DEFAULT;
         assert_eq!(s.with(Change::BackdropColor(Color::Hue(180))), None);
-        assert_eq!(s.with(Change::BackdropContrast(101)), None);
+        assert_eq!(s.with(Change::BackdropLightness(101)), None);
         assert_eq!(
-            s.with(Change::BackdropContrast(100))
-                .map(|s| s.backdrop_for(1, false).contrast),
+            s.with(Change::BackdropLightness(100))
+                .map(|s| s.backdrop_for(1, false).lightness),
             Some(100)
         );
         assert_eq!(

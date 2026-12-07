@@ -874,8 +874,15 @@ pub const BUDGETS: &[Budget] = &[
         // 1296 KiB on 2026-12-06 (Claude's call, the owner's delegation
         // 2026-11-30): an app's lists given their room as it opens (R559)
         // and the notice ways for the owner's pick (R558); the replay
-        // variant 1,325,132 B measured.
-        max_load: 1296 * 1024,
+        // variant 1,325,132 B measured. 1300 KiB the same day (Claude's
+        // call, the owner's delegation 2026-11-30): the carousel recorded
+        // (R576: its notes, the faces read out of the chip's memory a part
+        // a pass); 1,329,196 B measured. 1302 KiB the same day: the
+        // recording's card run found ahead while the screen is still and
+        // claimed whole at RECORD, cut to its length at the save (R573,
+        // R578: `RunSearch`, `truncate` for FAT and exFAT, built for size);
+        // 1,332,436 B measured.
+        max_load: 1302 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

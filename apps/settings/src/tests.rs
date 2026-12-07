@@ -420,7 +420,7 @@ fn app_background_is_reached_and_each_choice_is_asked_at_once() {
             style: Style::Linen,
             per_app: false,
             color: Color::Wallpaper,
-            contrast: 50,
+            lightness: 50,
         }
     );
 }
@@ -442,18 +442,18 @@ fn cancel_on_app_background_puts_back_what_it_opened_with() {
 }
 
 #[test]
-fn the_contrast_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() {
+fn the_lightness_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() {
     let mut s = app();
     s.go(Page::Background);
     draw(&mut s);
-    let row = s.hits.find(Hit::Contrast).expect("drawn");
+    let row = s.hits.find(Hit::Lightness).expect("drawn");
     let t = slider_track(row);
     let cx = ctx();
     let y = row.y + row.h / 2;
     // Down at the track's start, dragged to its end: each tenth asked as
     // the pen passes it, the newest replacing one still waiting.
     s.event(Event::PenDown { x: t.x, y }, &cx);
-    assert_eq!(settle(&mut s), [Change::BackdropContrast(0)]);
+    assert_eq!(settle(&mut s), [Change::BackdropLightness(0)]);
     s.event(
         Event::PenMove {
             x: t.x + t.w / 4,
@@ -462,29 +462,29 @@ fn the_contrast_slider_follows_the_pen_and_the_d_pad_and_cancel_puts_it_back() {
         &cx,
     );
     s.event(Event::PenMove { x: t.x + t.w, y }, &cx);
-    assert_eq!(changes(&mut s), [Change::BackdropContrast(100)]);
+    assert_eq!(changes(&mut s), [Change::BackdropLightness(100)]);
     let mut sys = s.sys;
-    sys.backdrop.contrast = 100;
+    sys.backdrop.lightness = 100;
     s.system(&sys);
     s.event(Event::PenUp { x: t.x + t.w, y }, &cx);
     assert_eq!(changes(&mut s), []);
     // The D-pad: ten a press, stopping at the ends.
     draw(&mut s);
     for _ in 0..40 {
-        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Contrast) {
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Lightness) {
             break;
         }
         s.event(Event::Key(Key::Down), &cx);
         draw(&mut s);
     }
-    assert_eq!(s.focus.rect(), s.nav.find(Hit::Contrast));
+    assert_eq!(s.focus.rect(), s.nav.find(Hit::Lightness));
     s.event(Event::Key(Key::Right), &cx);
     assert_eq!(settle(&mut s), []);
     s.event(Event::Key(Key::Left), &cx);
-    assert_eq!(settle(&mut s), [Change::BackdropContrast(90)]);
+    assert_eq!(settle(&mut s), [Change::BackdropLightness(90)]);
     // Cancel: as the page opened.
     s.event(Event::Key(Key::SoftRight), &cx);
-    assert_eq!(settle(&mut s), [Change::BackdropContrast(50)]);
+    assert_eq!(settle(&mut s), [Change::BackdropLightness(50)]);
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn every_target_on_app_background_is_reached_by_the_d_pad_and_the_stylus() {
     draw(&mut s);
     let all: Vec<Hit> = (0..10)
         .map(Hit::Style)
-        .chain([Hit::Contrast, Hit::PerApp, Hit::Match, Hit::Hue])
+        .chain([Hit::Lightness, Hit::PerApp, Hit::Match, Hit::Hue])
         .chain((0..8).map(Hit::Swatch))
         .collect();
     // Steered to each one as a user steers: down or up to its row, then
@@ -581,7 +581,7 @@ fn every_target_on_app_background_is_reached_by_the_d_pad_and_the_stylus() {
     let mut s = one_color();
     s.go(Page::Background);
     for h in all {
-        if h != Hit::Hue && h != Hit::Contrast {
+        if h != Hit::Hue && h != Hit::Lightness {
             assert_eq!(tap_hit(&mut s, h), Reply::Redraw, "{h:?}");
         }
     }

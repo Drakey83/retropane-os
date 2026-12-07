@@ -1,9 +1,12 @@
 //! The screen recorder's ring and card file (R554, docs/design/screen-capture.md
 //! "On the X51v"): the recording (`rp_capture`) goes into a ring in the
 //! RAM pool and out to a card file in whole sectors as it goes, into one
-//! free run reserved at the start (`rp_fat`'s stage) and linked with its
-//! real length at the stop (`Staged::shorten`, then the commit): a reset
-//! part way leaves nothing allocated and no half file.
+//! free run found ahead of time while the screen is still ([`Ahead`],
+//! R573: starting costs no search), claimed whole as the recording starts
+//! ([`claim`], R578: nothing written meanwhile can take its clusters) and
+//! cut to its real length at the stop ([`finish`]): a reset part way
+//! leaves the file with what was recorded (LegacySync plays it to its last
+//! whole record) and the rest of its run allocated until it is deleted.
 //!
 //! **Rule 0:** Windows Mobile had no recorder; Android's and iOS's encode
 //! video on a hardware encoder and write MP4 through the file system's
@@ -105,6 +108,125 @@ pub fn path(name: &[u8; 64]) -> &str {
     core::str::from_utf8(&name[..n]).unwrap_or(FOLDER)
 }
 
+/// The run for the next recording looked for ahead of time (R573), a few
+/// FAT sectors a still pass: the search, the size it is on (its place in
+/// [`RESERVE`]), the run found, or the card has none even 1 MiB long.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ahead {
+    search: Option<rp_fat::RunSearch>,
+    size: usize,
+    found: Option<Staged>,
+    none: bool,
+}
+
+impl Ahead {
+    /// None looked for yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            search: None,
+            size: 0,
+            found: None,
+            none: false,
+        }
+    }
+
+    /// Whether a run is ready (or none can be).
+    #[must_use]
+    pub const fn settled(&self) -> bool {
+        self.found.is_some() || self.none
+    }
+
+    /// One step: at most `sectors` of the FAT (or bitmap) looked at.
+    /// Whether the card was read.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn step<D: BlockDevice>(
+        &mut self,
+        card: D,
+        start: u32,
+        sectors: u32,
+        scratch: &mut [u8],
+    ) -> bool {
+        if self.settled() {
+            return false;
+        }
+        let Ok(mut vol) = AnyVolume::mount(card, start) else {
+            self.none = true;
+            return false;
+        };
+        let size = RESERVE[self.size.min(RESERVE.len() - 1)];
+        let s = self.search.get_or_insert(rp_fat::RunSearch::new(size));
+        match vol.search_step(s, sectors, scratch) {
+            Ok(Some(st)) => self.found = Some(st),
+            Ok(None) => {}
+            Err(Error::Fragmented | Error::NoRoom) if self.size + 1 < RESERVE.len() => {
+                self.size += 1;
+                self.search = None;
+            }
+            Err(_) => self.none = true,
+        }
+        true
+    }
+
+    /// The run found (if any), the search started again for the next.
+    pub fn take(&mut self) -> Option<Staged> {
+        let f = self.found.take();
+        *self = Self::new();
+        f
+    }
+}
+
+/// The recording's file at `path` claimed whole at its start: the run
+/// found ahead ([`Ahead`]) if it is still free (the commit checks), else
+/// one found now ([`stage`]'s sizes); linked at once at the run's full
+/// length, so a file written while it records goes elsewhere (R578).
+///
+/// # Errors
+/// The card's, or [`Error::Fragmented`]: no free run even 1 MiB long.
+#[inline(never)]
+#[optimize(size)]
+pub fn claim<D: BlockDevice>(
+    card: D,
+    start: u32,
+    path: &str,
+    ahead: Option<Staged>,
+    scratch: &mut [u8],
+) -> Result<Staged, Error> {
+    let mut vol = AnyVolume::mount(card, start)?;
+    if let Some(st) = ahead {
+        match vol.commit(path, st, scratch) {
+            Ok(_) => return Ok(st),
+            // Taken since it was found: one looked for now.
+            Err(Error::Fragmented) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut last = Error::Fragmented;
+    for bytes in RESERVE {
+        match vol.stage(path, bytes, scratch) {
+            Ok(st) => {
+                vol.commit(path, st, scratch)?;
+                return Ok(st);
+            }
+            Err(e @ (Error::Fragmented | Error::NoRoom)) => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+/// A claimed recording cut to the `len` bytes it wrote (the rest of its
+/// run freed).
+///
+/// # Errors
+/// The card's.
+#[inline(never)]
+#[optimize(size)]
+pub fn finish<D: BlockDevice>(card: D, start: u32, path: &str, len: usize) -> Result<(), Error> {
+    AnyVolume::mount(card, start)?.truncate(path, u32::try_from(len).unwrap_or(u32::MAX))
+}
+
 /// A free run reserved for a recording at `path` (its folder made if
 /// missing), the largest of [`RESERVE`] the card has.
 ///
@@ -144,25 +266,6 @@ pub fn piece<D: BlockDevice>(card: D, start: u32, s: &Staged, at: u32, data: &[u
     AnyVolume::mount(card, start).is_ok_and(|mut v| v.stage_write(s, at, data).is_ok())
 }
 
-/// A staged recording linked as `path` with its real length `len`.
-///
-/// # Errors
-/// The card's or the volume's.
-#[inline(never)]
-#[optimize(size)]
-pub fn commit<D: BlockDevice>(
-    card: D,
-    start: u32,
-    path: &str,
-    mut s: Staged,
-    len: usize,
-    scratch: &mut [u8],
-) -> Result<(), Error> {
-    s.shorten(len)?;
-    AnyVolume::mount(card, start)?.commit(path, s, scratch)?;
-    Ok(())
-}
-
 /// A saved recording deleted (the banner's DELETE).
 #[inline(never)]
 #[optimize(size)]
@@ -185,7 +288,7 @@ pub fn backdrop_bytes(b: Option<rp_app::aurora::Backdrop>) -> ([u8; 8], usize) {
     d[..4].copy_from_slice(&b.tint.to_le_bytes());
     d[4] = u8::from(b.light);
     d[5] = style;
-    d[6] = b.contrast;
+    d[6] = b.lightness;
     // The streaks' strength (R560; seven bytes before it: 50).
     d[7] = b.streaks;
     (d, 8)
@@ -467,8 +570,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_recording_is_staged_written_and_linked_on_a_fresh_card() {
+    fn fresh_card() -> (Card, u32) {
         let pack = std::vec![7u8; 1_408_989];
         let img = rp_fat::format::build(&rp_fat::format::Image {
             total_sectors: 16 * 1024 * 1024 / 512,
@@ -481,30 +583,90 @@ mod tests {
             ballast: 0,
         });
         let start = u32::from_le_bytes([img[454], img[455], img[456], img[457]]);
-        let mut c = Card(img);
-        let name = name(2024, 1, 1, 12, 0, 7);
-        let p = path(&name);
-        assert!(!taken(&mut c, start, p));
-        let mut scratch = std::vec![0u8; 32 * 1024];
-        let s = match stage(&mut c, start, p, &mut scratch) {
-            Ok(s) => s,
-            Err(e) => panic!("staged: {}", e.name()),
-        };
-        let data: std::vec::Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
-        let mut whole = data.clone();
-        whole.resize(data.len().div_ceil(512) * 512, 0);
-        assert!(piece(&mut c, start, &s, 0, &whole));
-        if let Err(e) = commit(&mut c, start, p, s, data.len(), &mut scratch) {
-            panic!("linked: {}", e.name());
-        }
-        assert!(taken(&mut c, start, p));
+        (Card(img), start)
+    }
+
+    fn read(c: &mut Card, start: u32, p: &str) -> std::vec::Vec<u8> {
         let mut back = std::vec::Vec::new();
-        AnyVolume::mount(&mut c, start)
+        AnyVolume::mount(c, start)
             .unwrap()
             .read_range(p, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
                 back.extend_from_slice(b);
             })
             .unwrap();
-        assert_eq!(back, data);
+        back
+    }
+
+    /// R573 + R578 on a fresh card (no Recordings folder yet): the run
+    /// found ahead a few FAT sectors a pass (more than one pass), claimed
+    /// whole at RECORD with its folder made, a file written meanwhile
+    /// kept apart, the recording's pieces in, then cut to its length.
+    #[test]
+    fn a_recording_is_found_ahead_claimed_written_and_cut_on_a_fresh_card() {
+        let (mut c, start) = fresh_card();
+        let name = name(2024, 1, 1, 12, 0, 7);
+        let p = path(&name);
+        assert!(!taken(&mut c, start, p));
+        let mut scratch = std::vec![0u8; 32 * 1024];
+        let mut ahead = Ahead::new();
+        let mut passes = 0;
+        while !ahead.settled() {
+            assert!(ahead.step(&mut c, start, 4, &mut scratch));
+            passes += 1;
+            assert!(passes < 10_000, "never settled");
+        }
+        assert!(passes > 1, "a few sectors a pass: {passes}");
+        let s = match claim(&mut c, start, p, ahead.take(), &mut scratch) {
+            Ok(s) => s,
+            Err(e) => panic!("claimed: {}", e.name()),
+        };
+        assert!(!ahead.settled(), "taken: the next search starts afresh");
+        assert!(taken(&mut c, start, p), "linked at RECORD");
+        // A forecast written while it records goes elsewhere.
+        let other: std::vec::Vec<u8> = (0..70_000u32).map(|i| (i * 7) as u8).collect();
+        AnyVolume::mount(&mut c, start)
+            .unwrap()
+            .put("Forecast/f.bin", &other, &mut scratch)
+            .unwrap();
+        let data: std::vec::Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
+        let mut whole = data.clone();
+        whole.resize(data.len().div_ceil(512) * 512, 0);
+        assert!(piece(&mut c, start, &s, 0, &whole));
+        if let Err(e) = finish(&mut c, start, p, data.len()) {
+            panic!("cut: {}", e.name());
+        }
+        assert_eq!(read(&mut c, start, p), data);
+        assert_eq!(read(&mut c, start, "Forecast/f.bin"), other);
+    }
+
+    /// A run found ahead and taken by something else before RECORD: the
+    /// claim finds one now instead; none found ahead at all, the same.
+    #[test]
+    fn a_run_taken_since_it_was_found_is_looked_for_again() {
+        let (mut c, start) = fresh_card();
+        let mut scratch = std::vec![0u8; 32 * 1024];
+        let mut ahead = Ahead::new();
+        while !ahead.settled() {
+            ahead.step(&mut c, start, 64, &mut scratch);
+        }
+        let stale = ahead.take().expect("a run");
+        // Something claims that very run first.
+        AnyVolume::mount(&mut c, start)
+            .unwrap()
+            .commit("Other/big.bin", stale, &mut scratch)
+            .unwrap();
+        let first = name(2024, 1, 1, 12, 0, 8);
+        let p = path(&first);
+        let s = match claim(&mut c, start, p, Some(stale), &mut scratch) {
+            Ok(s) => s,
+            Err(e) => panic!("claimed: {}", e.name()),
+        };
+        assert_ne!(s.lba, stale.lba, "a run of its own");
+        let name2 = name(2024, 1, 1, 12, 0, 9);
+        let s2 = match claim(&mut c, start, path(&name2), None, &mut scratch) {
+            Ok(s) => s,
+            Err(e) => panic!("claimed now: {}", e.name()),
+        };
+        assert!(s2.lba != s.lba && s2.lba != stale.lba);
     }
 }

@@ -152,19 +152,46 @@ pub struct Backdrop {
     pub light: bool,
     /// Its style.
     pub style: Style,
-    /// How far its darks and lights stand apart, 0 to 100 ([`CONTRAST`]:
-    /// the style as drawn; under it, nearer one flat colour; over it,
-    /// deeper darks and brighter lights). The owner, 2026-12-05: "add a
-    /// dark to light contrast slider".
-    pub contrast: u8,
+    /// How light the whole picture is, 0 to 100 ([`LIGHTNESS`]: the style
+    /// as drawn; under it darker, over it lighter, its own light and shade
+    /// kept: [`Backdrop::exposure`]). The owner, 2026-12-06 (R567, the
+    /// Contrast slider it replaces): "make the whole image change darkness
+    /// and lightness while maintaining a proper contrast without
+    /// everything getting drowned or washed out".
+    pub lightness: u8,
     /// The glass streaks' strength lit into its copy under glass, 0-100
     /// (50 the approved; System's Streaks slider, R560): part of the
     /// backdrop's key, so a change paints it again.
     pub streaks: u8,
 }
 
-/// A style as it was drawn ([`Backdrop::contrast`]).
-pub const CONTRAST: u8 = 50;
+/// A style as it was drawn ([`Backdrop::lightness`]).
+pub const LIGHTNESS: u8 = 50;
+
+/// [`Backdrop::exposure`] at lightness 0, 10, ... 50, then 50 ... 100, of
+/// 256: 2^(stops / 2.2) in the display's gamma, -1.9 stops at 0 and +1.5
+/// at 100, made offline (the PXA270 has no FPU) and spread evenly in
+/// stops so each tenth of the slider is the same step to the eye.
+const DARKER: [i32; 6] = [141, 159, 179, 202, 227, 256];
+/// See [`DARKER`].
+const LIGHTER: [i32; 6] = [256, 281, 309, 339, 373, 410];
+
+/// The light look's palest patch at any lightness, x 16: black words keep
+/// 7:1 on glass over it.
+const LIGHT_CAP: i32 = 232 * 16;
+/// The light look's darkest patch, x 16: it stays a light look.
+const LIGHT_FLOOR: i32 = 84 * 16;
+/// The dark look's palest patch, x 16: a white title keeps 3:1 on the
+/// bare backdrop.
+const DARK_CAP: i32 = 147 * 16;
+/// Where each knee starts bending, x 16: past the palest (or under the
+/// darkest) any style draws on its own in that look, so the style as
+/// drawn is never bent.
+const LIGHT_KNEE_HI: i32 = 215 * 16;
+/// See [`LIGHT_KNEE_HI`].
+const LIGHT_KNEE_LO: i32 = 120 * 16;
+/// See [`LIGHT_KNEE_HI`].
+const DARK_KNEE_HI: i32 = 128 * 16;
 
 impl Backdrop {
     /// `tint`'s backdrop in the default style.
@@ -174,25 +201,43 @@ impl Backdrop {
             tint,
             light,
             style: Style::SoftRibbons,
-            contrast: CONTRAST,
+            lightness: LIGHTNESS,
             streaks: 50,
         }
     }
 
-    /// How much of a style's own light and dark is kept, of 256: a
-    /// quarter at 0, all at [`CONTRAST`], one and three quarters at 100.
-    const fn gain(self) -> i32 {
-        let c = if self.contrast > 100 {
+    /// The picture's light multiplied by this, of 256 (256 at
+    /// [`LIGHTNESS`]): between [`DARKER`]'s and [`LIGHTER`]'s tenths,
+    /// straight.
+    ///
+    /// Rule 0 (R567): the textbook's brightness adds one amount to every
+    /// pixel, which flattens the darks against the lights (washed out) and
+    /// clips; a plain multiply of linear light keeps contrast but crushes
+    /// the darks to black. Ours multiplies in the display's gamma: every
+    /// pixel's ratio to its neighbours is kept, so the picture has the
+    /// same contrast at every setting, and the two ends bend into soft
+    /// knees ([`knee`]) at each look's readability limits rather than
+    /// clip.
+    const fn exposure(self) -> i32 {
+        let c = if self.lightness > 100 {
             100
         } else {
-            self.contrast as i32
+            self.lightness as i32
         };
-        64 + c * 192 / 50
+        let (t, c) = if c < 50 {
+            (&DARKER, c)
+        } else {
+            (&LIGHTER, c - 50)
+        };
+        let (i, f) = ((c / 10) as usize, c % 10);
+        if i >= 5 {
+            return t[5];
+        }
+        t[i] + (t[i + 1] - t[i]) * f / 10
     }
 }
 
-/// The one flat colour of `t` (Solid's), x 16: what a backdrop's contrast
-/// is measured from.
+/// The one flat colour of `t` (Solid's), x 16.
 #[cfg_attr(target_os = "none", optimize(size))]
 fn flat(t: [i32; 3], light: bool) -> [i32; 3] {
     if light {
@@ -430,20 +475,60 @@ fn field(x: i32, y: i32, b: Backdrop) -> [i32; 3] {
             *ch = lerp(*ch, *ch * 5 / 10, fall);
         }
     }
-    if b.contrast != CONTRAST && style != Style::Solid {
-        // The style's light and dark, more or less of them, about the one
-        // flat colour. Past the brightest any style draws on its own (128
-        // of 255 in the dark look) the lights rise half as fast (a knee,
-        // not a wall: no plateau's edge behind the glass), so a large
-        // title keeps 3:1 on the bare backdrop at any setting.
-        let (from, gain) = (flat(t, light), b.gain());
-        let knee = if light { 215 * 16 } else { 128 * 16 };
-        for (k, ch) in c.iter_mut().enumerate() {
-            let v = from[k] + (*ch - from[k]) * gain / 256;
-            *ch = if v > knee { knee + (v - knee) / 2 } else { v }.max(0);
+    if b.lightness != LIGHTNESS {
+        // One factor for all three channels (hue and saturation kept),
+        // bent by the channel nearest the limit it moves toward: the
+        // brightest when lighter, the darkest when the light look darkens.
+        let m = b.exposure();
+        let v = if m > 256 {
+            c[0].max(c[1]).max(c[2])
+        } else {
+            c[0].min(c[1]).min(c[2])
+        };
+        if v > 0 {
+            let to = knee(v, v * m / 256, light);
+            for ch in &mut c {
+                *ch = (*ch * to / v).max(0);
+            }
+        } else {
+            for ch in &mut c {
+                *ch = (*ch * m / 256).max(0);
+            }
         }
     }
     c
+}
+
+/// `v` (a pixel's channel as drawn, x 16) moved to `to` by the
+/// lightness, bent where it passes a knee so it nears the look's limit
+/// and never reaches it: the part past `max(knee, v)` goes in as
+/// `d r / (d + r)` (slope 1 at the knee, `r` the room left), so the slider
+/// is smooth, nothing clips into a flat plateau behind the glass, and a
+/// pixel the style draws past a knee itself is never moved further out.
+fn knee(v: i32, to: i32, light: bool) -> i32 {
+    let soft = |d: i32, r: i32| if r <= 0 || d <= 0 { 0 } else { d * r / (d + r) };
+    let (hi, cap) = if light {
+        (LIGHT_KNEE_HI, LIGHT_CAP)
+    } else {
+        (DARK_KNEE_HI, DARK_CAP)
+    };
+    if to > v {
+        let base = if v > hi { v } else { hi };
+        return if to > base {
+            base + soft(to - base, cap - base)
+        } else {
+            to
+        };
+    }
+    if light {
+        let base = if v < LIGHT_KNEE_LO { v } else { LIGHT_KNEE_LO };
+        return if to < base {
+            base - soft(base - to, base - LIGHT_FLOOR)
+        } else {
+            to
+        };
+    }
+    if to < 0 { 0 } else { to }
 }
 
 /// The light at node (`gx`, `gy`).
@@ -479,7 +564,8 @@ fn noise(x: i32, y: i32, salt: u32) -> i32 {
 struct Grain {
     style: Style,
     light: bool,
-    /// How much of the grain is kept ([`Backdrop::gain`]).
+    /// The picture's exposure ([`Backdrop::exposure`]): the grain's lift
+    /// scaled with it (its multiply already is).
     gain: i32,
     /// The last rows blurred across (Frost: five; Linen's weft: three).
     ring: [[i8; TILE]; 5],
@@ -499,7 +585,7 @@ impl Grain {
         Self {
             style: b.style,
             light: b.light,
-            gain: b.gain(),
+            gain: b.exposure(),
             ring: [[0; TILE]; 5],
             cols: [0; TILE],
         }
@@ -626,9 +712,9 @@ impl Grain {
             }
         }
         if self.gain != 256 {
-            // The backdrop's contrast: the grain with it.
-            for (m, a) in mul.iter_mut().zip(add.iter_mut()) {
-                *m = i8of((i32::from(*m) * self.gain) >> 8);
+            // The backdrop's lightness: the grain's lift with it (its
+            // multiply scales with the light it multiplies).
+            for a in add.iter_mut() {
                 *a = i8of((i32::from(*a) * self.gain) >> 8);
             }
         }
@@ -844,7 +930,7 @@ mod tests {
                     tint: crate::kit::tint::NOTES,
                     light,
                     style,
-                    contrast: 70,
+                    lightness: 70,
                     streaks: 50,
                 };
                 let mut whole = vec![0u16; W * H];
@@ -899,7 +985,7 @@ mod tests {
                 tint,
                 light,
                 style,
-                contrast: CONTRAST,
+                lightness: LIGHTNESS,
                 streaks: 50,
             },
         );
@@ -1008,12 +1094,12 @@ mod tests {
         for style in Style::ALL {
             for light in [false, true] {
                 for tint in TINTS {
-                    for contrast in [0, CONTRAST, 100] {
+                    for lightness in [0, LIGHTNESS, 100] {
                         let b = Backdrop {
                             tint,
                             light,
                             style,
-                            contrast,
+                            lightness,
                             streaks: 50,
                         };
                         let mut worst = 0;
@@ -1030,8 +1116,8 @@ mod tests {
                             }
                         }
                         assert!(
-                            worst <= 3 * 16 * b.gain().max(256) / 256,
-                            "{style:?} {tint:08X} {light} at {contrast}: {worst}/16"
+                            worst <= 3 * 16 * b.exposure().max(256) / 256,
+                            "{style:?} {tint:08X} {light} at {lightness}: {worst}/16"
                         );
                     }
                 }
@@ -1085,62 +1171,107 @@ mod tests {
         }
     }
 
+    /// R567: the whole picture lighter or darker with its own light and
+    /// shade kept. Every style, look and colour: the mean rises with the
+    /// slider; away from the knees each 16-pixel patch is the drawn one
+    /// times the exposure (so their ratios, the contrast, are kept); at
+    /// both ends the looks' limits hold (a white title's 3:1 on the dark
+    /// look, the light look neither glaring nor murky); 50 is the style
+    /// exactly as drawn.
     #[test]
-    fn contrast_spreads_a_styles_darks_and_lights_and_words_stay_readable() {
+    fn lightness_moves_the_whole_picture_and_keeps_its_contrast() {
         let patches = |b: Backdrop| {
             let mut px = vec![0u16; W * H];
             paint(&mut px, b);
-            let (mut lo, mut hi) = (255, 0);
+            // Each patch's mean light, and its palest and darkest channel
+            // (where the knees act).
+            let mut out = Vec::new();
             for by in 0..H / 16 {
                 for bx in 0..W / 16 {
-                    let mut sum = 0;
+                    let (mut sum, mut hi, mut lo) = (0, 0, 255);
                     for y in by * 16..by * 16 + 16 {
                         for x in bx * 16..bx * 16 + 16 {
-                            sum += lum(px[y * W + x]);
+                            let p = px[y * W + x];
+                            sum += lum(p);
+                            let ch = [
+                                i32::from(p >> 11) << 3,
+                                i32::from((p >> 5) & 0x3F) << 2,
+                                i32::from(p & 0x1F) << 3,
+                            ];
+                            hi = ch.into_iter().fold(hi, i32::max);
+                            lo = ch.into_iter().fold(lo, i32::min);
                         }
                     }
-                    lo = lo.min(sum / 256);
-                    hi = hi.max(sum / 256);
+                    out.push((sum / 256, hi, lo));
                 }
             }
-            (lo, hi)
+            out
         };
+        let mean = |p: &[(i32, i32, i32)]| p.iter().map(|p| p.0).sum::<i32>() / p.len() as i32;
         for style in Style::ALL {
             for light in [false, true] {
                 for tint in TINTS {
-                    let at = |contrast: u8| {
-                        patches(Backdrop {
-                            tint,
-                            light,
-                            style,
-                            contrast,
-                            streaks: 50,
-                        })
+                    let b = |lightness: u8| Backdrop {
+                        tint,
+                        light,
+                        style,
+                        lightness,
+                        streaks: 50,
                     };
-                    let (low, mid, high) = (at(0), at(CONTRAST), at(100));
-                    let spread = |p: (i32, i32)| p.1 - p.0;
-                    if style == Style::Solid {
-                        // One flat colour has none to spread.
-                        assert_eq!((low, high), (mid, mid));
-                    } else if spread(mid) >= 8 {
-                        assert!(
-                            spread(low) < spread(mid) && spread(mid) < spread(high),
-                            "{style:?} {tint:08X} {light}: {low:?} {mid:?} {high:?}"
-                        );
+                    let at = |l: u8| patches(b(l));
+                    let mid = at(LIGHTNESS);
+                    let means: Vec<i32> = [0, 25, 50, 75, 100]
+                        .iter()
+                        .map(|&l| if l == 50 { mean(&mid) } else { mean(&at(l)) })
+                        .collect();
+                    assert!(
+                        means.windows(2).all(|w| w[0] < w[1]),
+                        "{style:?} {tint:08X} {light}: {means:?}"
+                    );
+                    // Ratios kept: a patch well inside the knees is the
+                    // drawn one times the exposure, within the dither's
+                    // and the grain's rounding.
+                    for l in [20u8, 80] {
+                        let m = b(l).exposure();
+                        let got = at(l);
+                        let (lo, hi) = if light {
+                            (LIGHT_KNEE_LO / 16, LIGHT_KNEE_HI / 16)
+                        } else {
+                            (0, DARK_KNEE_HI / 16)
+                        };
+                        for (k, (&(d, dh, dl), &(g, ..))) in mid.iter().zip(&got).enumerate() {
+                            let want = d * m / 256;
+                            let (top, bottom) = (dh.max(dh * m / 256), dl.min(dl * m / 256));
+                            if bottom > lo + 4 && top < hi - 4 {
+                                assert!(
+                                    (g - want).abs() <= 3,
+                                    "{style:?} {tint:08X} {light} at {l}, patch {k}: {d} -> {g}, not {want}"
+                                );
+                            }
+                        }
                     }
-                    // At the far end too: no patch too bright for a white title (3:1 on
-                    // the bare backdrop is 147 of 255; small words are on glass)
-                    // words in the dark look, none glaring or murky in the
-                    // light one.
+                    let (low, high) = (at(0), at(100));
                     if light {
                         assert!(
-                            high.0 > 80 && high.1 < 236,
-                            "{style:?} {tint:08X}: {high:?}"
+                            low.iter().all(|p| p.0 > 80) && high.iter().all(|p| p.0 < 236),
+                            "{style:?} {tint:08X}: {:?} .. {:?}",
+                            low.iter().map(|p| p.0).min(),
+                            high.iter().map(|p| p.0).max()
                         );
                     } else {
-                        assert!(high.1 <= 147, "{style:?} {tint:08X}: {high:?}");
+                        assert!(
+                            high.iter().all(|p| p.0 <= 147),
+                            "{style:?} {tint:08X}: {:?}",
+                            high.iter().map(|p| p.0).max()
+                        );
                     }
                 }
+            }
+        }
+        // 50 is no change at all: the knees bend only a change.
+        for v in (0..4096).step_by(7) {
+            for light in [false, true] {
+                assert_eq!(knee(v, v, light), v);
             }
         }
     }
@@ -1154,7 +1285,7 @@ mod tests {
                 tint: TINTS[2],
                 light: false,
                 style,
-                contrast: CONTRAST,
+                lightness: LIGHTNESS,
                 streaks: 50,
             };
             let big = painted(b.tint, b.light, style);

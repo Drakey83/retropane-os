@@ -814,8 +814,11 @@ dependencies = [
  "rp-drv-mbx-display",
  "rp-gfx",
  "rp-mbx-render",
+ "rp-mbx3d-render",
+ "rp-ring",
  "rp-shell",
  "rp-today",
+ "rp-vram-map",
 ]
 
 [[package]]

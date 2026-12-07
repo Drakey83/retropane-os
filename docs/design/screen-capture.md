@@ -98,6 +98,29 @@ would be megabytes a second. Two better ways, both to measure:
 - **Pixel-identical:** the same demo replayed on the X51v image in the
   emulator, rendered offline frame by frame (slow, exact).
 
+### R570: recording through a game (the owner, run os-0010, 2026-12-06)
+
+"I want it to capture game play too." Today a game's start ends the
+recording (R561's fix: nothing lost). The plan, Claude's call (the
+owner's delegation 2026-11-30), worked in this order:
+
+1. **Measured first (rule 0):** the port's demo (`record`, Xash3D's
+   `cl_demo.c`, built in) written through `ports/sys/src/files.rs` (writes
+   work in Game Mode: one file at a time, in a room given up front) on the
+   X51v at the kit's settings: its bytes a second and its frame cost, against
+   R293's HL budget (22.2 ms). The 3D jobs' stream measured beside it.
+2. **The hand-over:** a recording running when Game Mode starts asks the
+   port (the runner's arguments, as `-rpvol`) to record a demo beside the
+   recording (`Recordings/<name>.dem`) from the map's first frame; the
+   OS's part is flushed and marked (an event naming the demo), and on
+   the way back the OS's recording goes on in the same file.
+3. **LegacySync joins them:** the OS's frames, then the game's span made
+   from the demo (the PC's own Xash3D build at the X51v's settings,
+   `playdemo` with its frame capture; or the emulator's pixel-exact way),
+   then the OS's frames again: one video.
+4. **The check:** an emulator tour that records, starts the engine demo
+   map, returns, and finds the game's span and both OS parts in the video.
+
 ## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
 
 Old programs reach the screen three ways (apps-and-packs.md section 4);

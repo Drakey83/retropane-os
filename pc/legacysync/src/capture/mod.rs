@@ -11,6 +11,7 @@
 
 pub mod avi;
 pub mod jpeg;
+pub mod ring;
 
 use std::collections::BTreeMap;
 
@@ -69,7 +70,7 @@ pub fn backdrop_of(d: &[u8]) -> Option<Backdrop> {
         tint: u32::from_le_bytes([d[0], d[1], d[2], d[3]]),
         light: d[4] != 0,
         style: *Style::ALL.get(usize::from(d[5]))?,
-        contrast: d[6],
+        lightness: d[6],
         streaks: d.get(7).copied().unwrap_or(50),
     })
 }
@@ -159,6 +160,8 @@ pub struct Replay {
     pages: [Option<PagePic>; 3],
     layer: Option<Shown>,
     scene: Option<[u16; 4]>,
+    /// The carousel's 3D drawing (R576).
+    pub ring: ring::Ring3d,
     /// The last screen drawn, before the layer and the 3D area.
     screen: Vec<u8>,
 }
@@ -187,13 +190,14 @@ impl Replay {
         cpu.set_pics(pics);
         Self {
             gpu,
-            mem,
+            mem: mem.clone(),
             scratch,
             window: None,
             cpu,
             pages: [None, None, None],
             layer: None,
             scene: None,
+            ring: ring::Ring3d::new(&mem),
             screen: vec![0; W * H * 3],
         }
     }
@@ -304,18 +308,31 @@ impl Replay {
 
     /// The 3D area (`d`: [`event::SCENE`]'s bytes; empty: closed).
     pub fn scene(&mut self, d: &[u8]) {
+        let was = self.scene;
         self.scene = d.get(..8).map(|d| {
             let u = |i: usize| u16::from_le_bytes([d[2 * i], d[2 * i + 1]]);
             [u(0), u(1), u(2), u(3)]
         });
+        self.ring.area(self.scene);
+        // Closed: its area goes back to 2D, drawn whole on the next frame
+        // (the graphics service's `close_scene`).
+        if was.is_some() && self.scene.is_none() {
+            self.gpu.invalidate_all();
+        }
+    }
+
+    /// The screen shown now: its first byte in the 2700G's memory.
+    #[must_use]
+    pub fn front(&mut self) -> usize {
+        let scadr = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
+        ((scadr & 0x7F_FFFF) * 16) as usize
     }
 
     /// `f` drawn; the screen as RGB, the layer and the 3D area over it.
     pub fn draw(&mut self, f: &Frame) -> Vec<u8> {
         self.gpu.draw(f);
         while !self.gpu.poll() {}
-        let scadr = self.gpu.parts().0.regs.reg(rp_drv_mbx_display::reg::GSCADR);
-        let base = ((scadr & 0x7F_FFFF) * 16) as usize;
+        let base = self.front();
         self.screen = {
             let m = self.mem.borrow();
             m[base..base + SCREEN_BYTES]
@@ -330,8 +347,9 @@ impl Replay {
 
     /// The last screen with the page layer blended over it (each pixel by
     /// its alpha, rounded, as the display's video plane does; a page the
-    /// recording never drew shows its window plainly) and the 3D area
-    /// plainly (its drawing not recorded yet: R557).
+    /// recording never drew shows its window plainly) and the 3D area's
+    /// last ring (R576; the 2D screen there before its first, and under a
+    /// moving list's scene).
     #[must_use]
     pub fn shown(&self) -> Vec<u8> {
         let mut out = self.screen.clone();
@@ -367,10 +385,17 @@ impl Replay {
                 }
             }
         }
-        if let Some([x0, y0, w, h]) = self.scene.map(|a| a.map(usize::from)) {
+        // The carousel's frames over its area. A scene the ring never drew
+        // in (a moving list's, R414: the 2D frame drew the list) leaves
+        // the 2D screen there.
+        if let (Some([x0, y0, w, h]), Some(ring)) =
+            (self.scene.map(|a| a.map(usize::from)), self.ring.rgb())
+        {
             for y in y0..(y0 + h).min(H) {
                 for x in x0..(x0 + w).min(W) {
-                    out[(y * W + x) * 3..(y * W + x) * 3 + 3].copy_from_slice(&[0x40, 0x48, 0x58]);
+                    let o = (y * W + x) * 3;
+                    let i = ((y - y0) * w + x - x0) * 3;
+                    out[o..o + 3].copy_from_slice(&ring[i..i + 3]);
                 }
             }
         }
@@ -410,6 +435,22 @@ pub fn play(
         .as_deref()
         .or(wall)
         .ok_or("the recording holds no wallpaper and none was given")?;
+    // The carousel's held faces read ahead (R576): a face's pixels may
+    // come after the frames that show it.
+    let mut parts = Vec::new();
+    let mut ahead = Player::new(file).map_err(bad)?;
+    while let Some(i) = ahead.read().ok().flatten() {
+        if let Item::Event {
+            kind: event::FACE_PART,
+            data,
+            ..
+        } = i
+        {
+            parts.push(ring::face_part(data).ok_or("a face's part damaged")?);
+        }
+    }
+    let held = ring::held_faces(&parts);
+    drop(parts);
     pics.clear();
     let mut screen = Replay::new(wall, pics);
     let mut map: BTreeMap<u32, Pic> = BTreeMap::new();
@@ -419,7 +460,20 @@ pub fn play(
     // Where the next frame goes, if not the screen (its event's kind and
     // bytes).
     let mut target: Option<(u8, Vec<u8>)> = None;
-    while let Some(item) = p.read().map_err(bad)? {
+    // A recording cut short by a reset (R573: its file claimed whole as it
+    // started) holds what was recorded, then the rest of its run: it plays
+    // to its last whole record.
+    let mut frames = 0u32;
+    loop {
+        let item = match p.read() {
+            Ok(Some(i)) => i,
+            Ok(None) => break,
+            Err(_) if frames > 0 => break,
+            Err(e) => return Err(bad(e)),
+        };
+        if matches!(item, Item::Frame { .. }) {
+            frames += 1;
+        }
         match item {
             Item::Pic { key } => {
                 let d = p.pic(key).ok_or("a picture lost")?;
@@ -441,6 +495,27 @@ pub fn play(
                 event::KEEP => screen.keep(),
                 event::SEED => screen.seed(),
                 event::KEPT_NEXT | event::PAGE_BAND => target = Some((kind, data.to_vec())),
+                event::FACES_DROPPED => screen.ring.drop_faces(),
+                event::FACE_GONE => screen
+                    .ring
+                    .gone(usize::from(data.first().copied().unwrap_or(u8::MAX))),
+                event::FACE => {
+                    let at = screen.front();
+                    screen
+                        .ring
+                        .take(usize::from(data.first().copied().unwrap_or(u8::MAX)), at);
+                }
+                event::FACE_HELD => {
+                    if let Some(d) = data.get(..3) {
+                        let id = u16::from_le_bytes([d[1], d[2]]);
+                        screen.ring.held(usize::from(d[0]), held.get(&id));
+                    }
+                }
+                event::RING => {
+                    screen.ring.frame(data);
+                    each(t, screen.shown());
+                    end = t;
+                }
                 event::LAYER | event::SCENE => {
                     if kind == event::LAYER {
                         screen.layer(data);
@@ -455,8 +530,12 @@ pub fn play(
                 _ => {}
             },
             Item::Frame { t } => {
-                p.frame(&mut frame, &|k| map.get(&k).copied())
-                    .map_err(bad)?;
+                match p.frame(&mut frame, &|k| map.get(&k).copied()) {
+                    Ok(()) => {}
+                    // The run's old bytes past a cut-short recording.
+                    Err(_) if frames > 1 => break,
+                    Err(e) => return Err(bad(e)),
+                }
                 match target.take() {
                     Some((event::KEPT_NEXT, _)) => screen.compose_kept(&frame),
                     Some((_, d)) => screen.page_band(&d, &frame),

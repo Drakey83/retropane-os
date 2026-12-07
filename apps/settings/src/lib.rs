@@ -215,8 +215,8 @@ pub enum Hit {
     Swatch(u8),
     /// The one color: the hue strip.
     Hue,
-    /// The App background's contrast slider.
-    Contrast,
+    /// The App background's lightness slider (R567).
+    Lightness,
     /// The light look's level slider (Themes & desktop).
     LightLevel,
 }
@@ -292,8 +292,8 @@ pub struct Settings {
     styles_wait: bool,
     /// The hue strip under the pen.
     hue_sliding: bool,
-    /// The contrast slider under the pen.
-    contrast_sliding: bool,
+    /// The lightness slider under the pen.
+    lightness_sliding: bool,
     /// The light level's slider under the pen.
     level_sliding: bool,
     /// The scratch a tile's planes are unpacked into.
@@ -339,7 +339,7 @@ macro_rules! settings_start {
             styles_for: None,
             styles_wait: false,
             hue_sliding: false,
-            contrast_sliding: false,
+            lightness_sliding: false,
             level_sliding: false,
             thumb_buf: @each 0,
         })
@@ -422,7 +422,7 @@ impl Settings {
             self.styles_wait = true;
         }
         self.hue_sliding = false;
-        self.contrast_sliding = false;
+        self.lightness_sliding = false;
         self.level_sliding = false;
         self.page = p;
         self.list = List::new();
@@ -970,8 +970,8 @@ impl Settings {
         self.styles_wait = false;
         let Some(pics) = cx.pics else { return };
         let b = self.sys.backdrop_for(tint::WEATHER, cx.look.light);
-        let key = Some((b.tint, b.light, b.contrast));
-        if self.styles_for != key && !self.hue_sliding && !self.contrast_sliding {
+        let key = Some((b.tint, b.light, b.lightness));
+        if self.styles_for != key && !self.hue_sliding && !self.lightness_sliding {
             for p in &mut self.styles {
                 if let Some(p) = p.take() {
                     pics.free(p);
@@ -1060,20 +1060,20 @@ impl Settings {
                 ring(f, pic);
             }
         }
-        // The contrast; then each app its own color, or all in one.
+        // The lightness; then each app its own color, or all in one.
         let mut y = py + i32::from(panel.h) + 12;
         let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
         if let Some(r) = at(g, y, view) {
             let card = kit::group(f, cx, r.x, r.y, r.w, 2, 0);
             let r0 = kit::group_row(card, 0);
-            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Contrast");
-            slider(f, cx, slider_track(r0), b.contrast);
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Lightness");
+            slider(f, cx, slider_track(r0), b.lightness);
             let r1 = kit::group_row(card, 1);
             kit::row_words(f, cx, r1, 0, b"A color for each app", b"", b"", DIM);
             switch(f, cx, switch_rect(r1), b.per_app);
         }
         let row = Rect::new(MARGIN, 0, WIDE, kit::ROW);
-        self.target(Hit::Contrast, row, y + 4);
+        self.target(Hit::Lightness, row, y + 4);
         self.target(Hit::PerApp, row, y + 4 + i32::from(kit::ROW));
         y += i32::from(g.h) + 12;
         if b.per_app {
@@ -1170,19 +1170,19 @@ impl Settings {
         Reply::Redraw
     }
 
-    /// The contrast under the pen at `x`, asked for (to the nearest tenth,
+    /// The lightness under the pen at `x`, asked for (to the nearest tenth,
     /// as the D-pad steps it).
-    fn contrast_to(&mut self, x: u16) -> Reply {
-        let Some(r) = self.nav.find(Hit::Contrast) else {
+    fn lightness_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::Lightness) else {
             return Reply::Nothing;
         };
         let t = slider_track(r);
         let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
         let v = ((v + 5) / 10 * 10) as u8;
-        if v == self.sys.backdrop.contrast {
+        if v == self.sys.backdrop.lightness {
             return Reply::Nothing;
         }
-        self.queue(Change::BackdropContrast(v));
+        self.queue(Change::BackdropLightness(v));
         Reply::Redraw
     }
 
@@ -1205,8 +1205,8 @@ impl Settings {
     /// Leaving App background without Done: what it opened with, back.
     fn cancel_backdrop(&mut self) {
         let (now, was) = (self.sys.backdrop, self.was_backdrop);
-        if now.contrast != was.contrast {
-            self.queue(Change::BackdropContrast(was.contrast));
+        if now.lightness != was.lightness {
+            self.queue(Change::BackdropLightness(was.lightness));
         }
         if now.style != was.style {
             self.queue(Change::BackdropStyle(was.style));
@@ -1303,7 +1303,7 @@ impl Settings {
                 }
                 Reply::Redraw
             }
-            Hit::Glass(_) | Hit::Hue | Hit::Contrast | Hit::LightLevel => Reply::Nothing,
+            Hit::Glass(_) | Hit::Hue | Hit::Lightness | Hit::LightLevel => Reply::Nothing,
             Hit::Dim => {
                 self.draft_dim = !self.draft_dim;
                 self.queue(Change::DimAtNight(self.draft_dim));
@@ -1513,12 +1513,12 @@ impl Settings {
             }
             Key::Left | Key::Right
                 if self.focus.rect().is_some()
-                    && self.focus.rect() == self.nav.find(Hit::Contrast) =>
+                    && self.focus.rect() == self.nav.find(Hit::Lightness) =>
             {
                 let step: i16 = if k == Key::Left { -10 } else { 10 };
-                let v = (i16::from(self.sys.backdrop.contrast) + step).clamp(0, 100) as u8;
-                if v != self.sys.backdrop.contrast {
-                    self.queue(Change::BackdropContrast(v));
+                let v = (i16::from(self.sys.backdrop.lightness) + step).clamp(0, 100) as u8;
+                if v != self.sys.backdrop.lightness {
+                    self.queue(Change::BackdropLightness(v));
                 }
                 Reply::Redraw
             }
@@ -1620,18 +1620,18 @@ impl Settings {
                 return self.level_to(x);
             }
             Event::PenDown { x, y }
-                if self.hits.at(x, y) == Some(Hit::Contrast)
+                if self.hits.at(x, y) == Some(Hit::Lightness)
                     && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
             {
-                self.contrast_sliding = true;
+                self.lightness_sliding = true;
                 self.focus.clear();
-                return self.contrast_to(x);
+                return self.lightness_to(x);
             }
-            Event::PenMove { x, .. } if self.contrast_sliding => return self.contrast_to(x),
-            Event::PenUp { x, .. } if self.contrast_sliding => {
-                self.contrast_sliding = false;
+            Event::PenMove { x, .. } if self.lightness_sliding => return self.lightness_to(x),
+            Event::PenUp { x, .. } if self.lightness_sliding => {
+                self.lightness_sliding = false;
                 self.styles_wait = true;
-                self.contrast_to(x);
+                self.lightness_to(x);
                 return Reply::Redraw;
             }
             Event::PenDown { x, y } if self.hits.at(x, y) == Some(Hit::Hue) => {
