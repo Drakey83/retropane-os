@@ -146,6 +146,24 @@ pub enum Why {
     Glass,
 }
 
+impl Why {
+    /// How many reasons there are.
+    pub const COUNT: usize = Self::Glass as usize + 1;
+    /// Each reason in a few words, by `Why as usize`, for the run's log.
+    pub const NAMES: [&'static str; Self::COUNT] = [
+        "no list",
+        "no 3D state lent",
+        "the page layer up",
+        "too small",
+        "the floor not the backdrop",
+        "covered",
+        "another scene open",
+        "no room",
+        "still",
+        "glass",
+    ];
+}
+
 /// What the compose has done, for the run's log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -159,6 +177,11 @@ pub struct Stats {
     pub skipped: u32,
     /// The last reason one went by the 2D path.
     pub why: Option<Why>,
+    /// Those frames counted by reason (`Why as usize`; R571: a list frame
+    /// by the 2D path costs 15-40 ms of CPU and 12-17 ms of the engine on
+    /// the X51v where a composed one costs 0.5 ms, run os-0010, so the
+    /// run's log names which reasons cost how many).
+    pub by: [u16; Why::COUNT],
 }
 
 /// The compose's state, kept in the program's [`crate::ThreeD`].
@@ -200,6 +223,7 @@ impl State {
             tiles: [0; KINDS],
             skipped: 0,
             why: None,
+            by: [0; Why::COUNT],
         },
     };
 }
@@ -866,6 +890,8 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                     {
                         t.compose.stats.skipped += 1;
                         t.compose.stats.why = Some(why);
+                        let n = &mut t.compose.stats.by[why as usize];
+                        *n = n.saturating_add(1);
                     }
                 }
             }

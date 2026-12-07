@@ -553,6 +553,13 @@ pub fn apps(root: &Path) -> Result<(), String> {
         .rsplit_once("RPL LOG")
         .map(|(_, l)| l)
         .ok_or("apps: the image never came back to the loader")?;
+    // The run's log kept (target/emulator/apps-runlog.txt) and its
+    // movements graded (R562: every run read is graded on motion, every
+    // time; R571: the emulator's engines and CPU take no time, so a
+    // movement under its target here is a wait in the pacing, not work).
+    let kept = dir.join("apps-runlog.txt");
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    eprint!("{}", crate::motion::verdict(log).0);
     if crashed(log) || log.contains("did not return") {
         return Err(format!("apps: the image didn't return cleanly:{log}"));
     }

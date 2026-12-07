@@ -85,9 +85,79 @@ impl Compose {
     }
 }
 
+/// The timer's ticks (3.25 MHz) as microseconds.
+#[must_use]
+pub const fn ticks_us(ticks: u32) -> u32 {
+    ticks / 13 * 4
+}
+
+/// The time between two frames of a movement, us, from the timer's ticks
+/// when each was queued (`last`, `now`) and when the later one was first
+/// wanted (`asked`): `None` when it isn't a frame's period at all.
+///
+/// Iterate, don't imitate (rule 0): a frame-time counter divides frames by
+/// time, in the clock's own unit. Ours did (whole milliseconds), and it
+/// failed the movements it should pass and blamed the stylus's rests on
+/// the frames (R571): a frame every refresh (16,569 us) read 17,000 us
+/// more often than 16,000, a median of "58.8 fps" against a target of
+/// 16,667; and under the finger a frame comes only when the stylus moved,
+/// so a stroke of six positions held 150 ms each read "6.8 fps" with 0.26
+/// ms of CPU a frame (emu-apps, 2026-12-06). Ours measures what the rule
+/// is about, a frame that was wanted and came late: to the microsecond,
+/// and under the finger an interval in which no frame was wanted until
+/// more than a refresh after the last began is the stylus's, left out (and
+/// counted in the movement's line, so a pen read too seldom still shows).
+#[must_use]
+pub const fn period_us(finger: bool, last: u32, asked: u32, now: u32) -> Option<u32> {
+    if finger && ticks_us(asked.wrapping_sub(last)) > REFRESH_TARGET_US {
+        None
+    } else {
+        Some(ticks_us(now.wrapping_sub(last)))
+    }
+}
+
+/// A frame every refresh, as interaction.md's 60 fps (us).
+pub const REFRESH_TARGET_US: u32 = 16_667;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_every_refresh_passes_and_a_resting_stylus_is_not_a_slow_frame() {
+        // The timer's ticks a microsecond: 3.25.
+        let t = |us: u32| us / 4 * 13;
+        // A frame every refresh of the X51v's panel (16,569 us), wanted 7
+        // ms after the last (the next pen sample): its period to the
+        // microsecond, under the 60 fps target, where whole milliseconds
+        // read 17,000.
+        let mut periods = std::vec::Vec::new();
+        for k in 1..=20u32 {
+            let (last, now) = (t((k - 1) * 16_569), t(k * 16_569));
+            let p = period_us(true, last, last + t(7_000), now).expect("a period");
+            periods.push(p);
+        }
+        periods.sort_unstable();
+        let median = periods[periods.len() / 2];
+        assert!((16_560..=16_572).contains(&median), "{median}");
+        assert!(median <= REFRESH_TARGET_US);
+        // A frame wanted at once and held two refreshes is a slow frame.
+        assert_eq!(period_us(true, 0, t(7_000), t(33_138)), Some(33_136));
+        // The stylus rested 150 ms, then moved: its frame came at once;
+        // nothing was held, so no period.
+        assert_eq!(period_us(true, 0, t(150_000), t(150_300)), None);
+        // By itself (the sky, a fling) the cadence is the thing judged.
+        assert_eq!(period_us(false, 0, t(133_000), t(133_300)), Some(133_300));
+        // The timer wraps (every 22 minutes): still the difference.
+        let last = u32::MAX - t(5_000);
+        let p = period_us(
+            true,
+            last,
+            last.wrapping_add(t(7_000)),
+            last.wrapping_add(t(16_569)),
+        );
+        assert!(p.is_some_and(|p| (16_560..=16_572).contains(&p)), "{p:?}");
+    }
 
     #[test]
     fn a_list_skipped_for_one_opening_writes_one_line_not_one_a_frame() {
