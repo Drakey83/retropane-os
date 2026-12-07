@@ -511,3 +511,22 @@ once on 815d6ec9 (a pipe in R444's note split its table row), then passed
 clean on exactly fd7640f7; checked with `git ls-remote origin` after the
 push. Of this push only rp-wifiprobe and the loader have run on the X51v
 (kit os-0011, its loader installed from this branch's 3be1dd2f build).
+
+**Push record (2026-12-07, os-0011's asks; the fps-60 merge; emulator
+rp-v0.37.0).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, fd7640f7 -> 447948ac (with 5a629609, the last
+record; 6af2698c, 1acd0941, 2eca1e38, ef8046a1, 447948ac). In it: a long
+staged run linked in a few FAT writes (R573); Settings > Themes &
+desktop's captions clear of their glass (R585); power held in a game
+quits it gracefully, the demo closed (R570); the carousel's faces
+retaken when the glass sliders move (R560); the dock's time kept with the
+RTC count (R572); a recording's owed frames redrawn and its wallpaper
+recorded packed (R573, R587); the R586 sheet of settings-place choices;
+the fps-60 session's steady-scene plan for the ring merged (R571, R510;
+its rows renumbered R589, R590); emulator rp-v0.37.0 (rp-v0.36.0 with
+row-order textures, R501) published from fork tag 60151a5a49 and pinned,
+on which emu-rec replays the whole tour, the carousel included,
+exactly. `cargo xtask ci` passed on ef8046a1 (a push refused by the gate
+while the pin edit was uncommitted) and passed clean on exactly 447948ac;
+checked with `git ls-remote origin` after the push. Nothing in this push
+has run on the X51v.
