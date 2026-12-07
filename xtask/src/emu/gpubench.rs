@@ -1828,8 +1828,10 @@ pub(crate) fn variant_images_gpubench(
         ),
         // Run GC2CH: a self-addressing texture card read with TEX0 bit 0
         // beside every other texture and render-block bit, each read-back
-        // fitted to rows or twiddled order (no photos). The emulator reads
-        // every texture twiddled: bit 0 is unmodelled.
+        // fitted to rows or twiddled order (no photos). These lines are a
+        // wm-clocks fork's from before rp-v0.37.0 modelled rows (TEX0 bit 0
+        // with TEX1 bit 29, R501): a release refuses the run cleanly, and
+        // they change with that branch's next build (emulator.md).
         (
             "run GC2CH",
             &run_gc2ch,
@@ -1848,8 +1850,8 @@ pub(crate) fn variant_images_gpubench(
             (0, 0, 0),
         ),
         // Run GC2CI: GC2CH's row-order mode with TEX1 bit 29 at every size,
-        // level and LOD, each drawn 1:1 (no photos). The emulator reads
-        // every texture twiddled: bit 0 is unmodelled (emulator.md).
+        // level and LOD, each drawn 1:1 (no photos). Lines as GC2CH's: a
+        // wm-clocks fork's from before rp-v0.37.0's rows (emulator.md).
         (
             "run GC2CI",
             &run_gc2ci,
