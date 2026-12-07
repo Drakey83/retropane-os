@@ -913,6 +913,84 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// The run `first..first + n`, every entry checked free, linked as one
+    /// chain ([`Error::Fragmented`] if one is taken, nothing written).
+    ///
+    /// Rule 0: a FAT driver (Windows', Linux's `fatent`, ours before)
+    /// sets a chain's entries one at a time through a one-sector cache, so
+    /// a 64 MiB recording's run on a 32 KiB-cluster card is 16 FAT sectors
+    /// written one by one to each copy: 32 single-sector writes into the
+    /// card's FAT area, the SD card's slowest kind (each can wait on the
+    /// card's own read-modify-write of its erase block; os-0011's claim
+    /// took 10.5 s). Here the span is read in as few commands as `scratch`
+    /// holds, the entries set in RAM, and each FAT copy written with one
+    /// multi-block command a piece: 2 writes for that run. FAT12's entries
+    /// can straddle a sector, so a FAT12 run (cards of a few MiB) goes the
+    /// one-entry way.
+    #[optimize(size)]
+    fn link_run(&mut self, first: u32, n: u32, scratch: &mut [u8]) -> Result<(), Error> {
+        let end = first.checked_add(n).ok_or(Error::Corrupt)?;
+        let per = (scratch.len() / SECTOR) as u32;
+        if self.kind == FatKind::Fat12 || per == 0 {
+            for c in first..end {
+                if self.fat_get(c)? != 0 {
+                    return Err(Error::Fragmented);
+                }
+            }
+            for c in first..end {
+                self.fat_set(c, if c + 1 == end { EOC } else { c + 1 })?;
+            }
+            return self.fat_flush();
+        }
+        // The cache written out and let go: the span is written past it.
+        self.fat_flush()?;
+        self.fat_cached = None;
+        let (s0, _) = self.fat_at(first)?;
+        let (s1, _) = self.fat_at(end - 1)?;
+        let width = self.kind.width() as usize;
+        // Twice over the span: every entry checked free before anything is
+        // written, then linked.
+        for link in [false, true] {
+            let mut sec = s0;
+            while sec <= s1 {
+                let k = per.min(s1 + 1 - sec);
+                let buf = &mut scratch[..k as usize * SECTOR];
+                self.dev.read_blocks(self.fat_start + sec, buf)?;
+                let lo = first.max(self.kind.first_at(sec * SECTOR as u32));
+                let hi = end.min(self.kind.first_at((sec + k) * SECTOR as u32));
+                for c in lo..hi {
+                    let at = (self.kind.offset(c) - sec * SECTOR as u32) as usize;
+                    if link {
+                        entry_put(
+                            self.kind,
+                            buf,
+                            at,
+                            c,
+                            if c + 1 == end { EOC } else { c + 1 },
+                        );
+                    } else {
+                        let raw = if width == 4 {
+                            le32(buf, at) & FAT_MASK
+                        } else {
+                            u32::from(le16(buf, at))
+                        };
+                        if raw != 0 {
+                            return Err(Error::Fragmented);
+                        }
+                    }
+                }
+                if link {
+                    for copy in 0..self.fats {
+                        self.dev
+                            .write_blocks(self.fat_start + copy * self.fat_sectors + sec, buf)?;
+                    }
+                }
+                sec += k;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the cached FAT sector to every FAT copy.
     #[optimize(size)]
     fn fat_flush(&mut self) -> Result<(), Error> {
@@ -2218,15 +2296,7 @@ impl<D: BlockDevice> Volume<D> {
             if s.clusters == 0 || s.first_cluster < 2 || end > self.clusters() + 2 {
                 return Err(Error::Corrupt);
             }
-            for c in s.first_cluster..end {
-                if self.fat_get(c)? != 0 {
-                    return Err(Error::Fragmented);
-                }
-            }
-            for c in s.first_cluster..end {
-                self.fat_set(c, if c + 1 == end { EOC } else { c + 1 })?;
-            }
-            self.fat_flush()?;
+            self.link_run(s.first_cluster, s.clusters, scratch)?;
             return Ok(Written {
                 first_cluster: s.first_cluster,
                 clusters: s.clusters,

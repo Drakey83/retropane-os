@@ -1873,6 +1873,53 @@ fn a_shortened_staged_file_links_only_what_was_written() {
     }
 }
 
+/// A recording's long run is linked with a few multi-block writes, not an
+/// entry at a time (os-0011's claim: 10.5 s of single-sector FAT writes):
+/// 2048 clusters' entries (16 FAT32 sectors) in two 8-sector pieces, each
+/// to both FAT copies; the file whole and the card clean after. A run
+/// with a taken cluster in it is refused with nothing written.
+#[test]
+fn a_long_staged_run_is_linked_with_a_few_whole_span_writes() {
+    let (d, base) = small_fat(crate::mkfs::Fs::Fat32, 64 * 1024 * 1024 / 512, 512);
+    let mut v = Volume::mount(d, base).unwrap();
+    let mut scratch = vec![0u8; 4096];
+    // The folder first, so the commit's own writes are what is counted.
+    v.mkdir("Recordings", &mut scratch).unwrap();
+    let s = v
+        .stage("Recordings/a.rpcap", 1 << 20, &mut scratch)
+        .unwrap();
+    assert_eq!(s.clusters, 2048);
+    let data = pattern(1 << 20, 4);
+    v.stage_write(&s, 0, &data).unwrap();
+    let before = v.device().writes;
+    v.commit("Recordings/a.rpcap", s, &mut scratch).unwrap();
+    let writes = v.device().writes - before;
+    // 2 pieces x 2 FAT copies, then the name's and the FSInfo's sectors:
+    // 8 (the one-entry way took 36).
+    assert!(writes <= 8, "{writes} writes to link and name the run");
+    assert_eq!(read_all(&mut v, "Recordings/a.rpcap", 4096), data);
+    let h = health(&mut v);
+    assert!(h.clean() && h.lost == 0, "{h:?}");
+    // A cluster taken inside a run found earlier: refused, nothing linked.
+    let s = v
+        .stage("Recordings/b.rpcap", 1 << 20, &mut scratch)
+        .unwrap();
+    let mut thief = Volume::mount(v.into_inner(), base).unwrap();
+    let mid = s.first_cluster + 1500;
+    thief.fat_set(mid, EOC).unwrap();
+    thief.fat_flush().unwrap();
+    let mut v = Volume::mount(thief.into_inner(), base).unwrap();
+    let before = v.device().writes;
+    assert_eq!(
+        v.commit("Recordings/b.rpcap", s, &mut scratch),
+        Err(Error::Fragmented)
+    );
+    assert_eq!(v.device().writes, before, "nothing written");
+    for c in s.first_cluster..s.first_cluster + s.clusters {
+        assert_eq!(v.fat_get(c).unwrap(), if c == mid { EOC } else { 0 });
+    }
+}
+
 /// The clusters a card holds (the check's `seen` needs a bit each).
 fn any_clusters(v: &AnyVolume<MemDisk>) -> u32 {
     match v {
