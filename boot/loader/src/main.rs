@@ -1973,7 +1973,8 @@ mod image {
     }
 
     /// The first CF slot events since start-up, timestamped (ms): READY
-    /// rising or falling, the card attached, the card dropped as dead.
+    /// rising or falling, the card attached, the card dropped as dead, its
+    /// protection changed under the PC (a "medium changed" for it).
     struct CfEvents {
         /// 24: a pull, a re-insert and a quick swap all fit (12 filled up
         /// before the quick swap's, 2026-10-25).
@@ -1999,6 +2000,7 @@ mod image {
                     b'T' => "own timing",
                     b'K' => "timing kept",
                     b'O' => "power off",
+                    b'G' => "protection changed",
                     _ => "dead",
                 };
                 let _ = write!(out, " {ms}ms {what},");
@@ -3818,6 +3820,10 @@ mod image {
                     card_changed!(0);
                 }
                 if cf.refresh_guard() {
+                    // Named in `cf`'s events: a guard that changed after
+                    // start-up is a "medium changed" the PC meets (GitHub
+                    // run 47813576011's first question, 2026-12-07).
+                    cf.events.push(b'G');
                     card_changed!(1);
                 }
             }

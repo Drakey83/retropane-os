@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const WAV_VOICE: &str = ",out.buffer-length=250000";
 
 /// Emulator release this checkout is tested against. Bump deliberately.
-pub const QEMU_RELEASE: &str = "rp-v0.35.3";
+pub const QEMU_RELEASE: &str = "rp-v0.36.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -2930,11 +2930,27 @@ fn expected_picture(root: &Path) -> Result<Vec<u8>, String> {
 /// same the emulated CPLD's latches start with: backlight on, the SD and
 /// CF slots powered.
 fn wm_cpld_table_args() -> Vec<String> {
+    wm_cpld_table_args_wifi(false)
+}
+
+/// [`wm_cpld_table_args`] with Windows Mobile's Wi-Fi on or off. Off is the
+/// measured hand-over (the power-down's state: `0x02` bit 6 set, the other
+/// four power bits clear; the X51v's `rp-wifiprobe`, 2026-12-07). On sets
+/// the five power-sequence bits (cpld.md "Wi-Fi (ACX100) power-up"), as the
+/// emulated CPLD's `wifi-on` does: a Claim until a run with the radio on
+/// reads it (R444).
+fn wm_cpld_table_args_wifi(wifi: bool) -> Vec<String> {
     const TABLE: u32 = 0xA800_1320;
-    const SLOTS: [u32; 10] = [
+    let mut slots: [u32; 10] = [
         0x00FD, 0x1000, 0x000F, 0x0008, 0x0003, 0x0004, 0x0006, 0x000C, 0, 0,
     ];
-    SLOTS
+    if wifi {
+        slots[0] |= 0x0040; // 0x02
+        slots[1] |= 0x2008; // 0x10
+        slots[4] |= 0x0004; // 0x16
+        slots[7] |= 0x0001; // 0x1C
+    }
+    slots
         .iter()
         .enumerate()
         .filter(|(_, v)| **v != 0)

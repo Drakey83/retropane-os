@@ -1479,8 +1479,13 @@ pub fn boot_loader_cf(root: &Path) -> Result<(), String> {
         let first = bot.command(&[0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], 8, true, &[])?;
         if first.status != 0 {
             let sense = bot.sense()?;
+            // The slot's own trail says which change the PC met (GitHub
+            // run 47813576011 failed here once in four runs, 2026-12-07,
+            // with nothing to show why).
+            let _ = s.write_all(&rp_loadproto::control_frame("cf"));
+            let trail = usb_read_line(&mut s, "RPL ", 20).unwrap_or_default();
             return Err(format!(
-                "CF unit not ready at the PC's first question (sense {sense:?}): the card in the slot at start-up must be attached before the drive is offered"
+                "CF unit not ready at the PC's first question (sense {sense:?}): the card in the slot at start-up must be attached before the drive is offered; the slot: {trail}"
             ));
         }
         // `cf` reports the card the loader attached, without taking it again.

@@ -163,13 +163,22 @@ pub fn boot_loader_cfdetect(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Wi-Fi's first device step (`rp-wifiprobe`, R444) under the loader:
-/// read only, it logs the power bits as found, the socket-0 timings, and
-/// (the emulator's Wi-Fi being off, as Windows Mobile's is until the user
-/// switches it on) says it leaves the socket untouched, then returns. The
-/// emulator has no ACX100 yet (docs/hw/emulator.md), so the chip's read is
-/// the X51v's to give.
+/// Wi-Fi's first device step (`rp-wifiprobe`, R444) under the loader, both
+/// ways Windows Mobile can hand over (the CPLD's shadow and latches as
+/// `wm_cpld_table_args_wifi` puts them):
+///
+/// - Wi-Fi off (the X51v's measured hand-over, 2026-12-07): it logs the
+///   power bits as found (the power-down's state), the socket-0 timings,
+///   says it leaves the socket untouched, and returns.
+/// - Wi-Fi on (the emulated CPLD's `wifi-on`, the fork's ACX100 model in
+///   socket 0, R569 step 4): the window's first words, and the ID through
+///   the address/data pair at `0x900` is the ACX100's, `0x8400104C`.
 pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "wifi-on") {
+        return Err(format!(
+            "wifiprobe: the emulator has no ACX100 (the CPLD's `wifi-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -179,41 +188,63 @@ pub fn boot_loader_wifiprobe(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-wifiprobe"), &image)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    let output = boot(
-        root,
-        &Boot {
-            image: &loader,
-            marker: LOADER_MARKER,
-            screenshot: None,
-            sd_image: None,
-            steps: &[],
-            extra: &[],
-            input: Some((&frame, "RPL END")),
-            during: None,
-            then: None,
-            timeout: BOOT_TIMEOUT + Duration::from_secs(20),
-        },
-    )?;
-    let log = output
-        .rsplit_once("RPL LOG")
-        .map(|(_, l)| l)
-        .ok_or("wifiprobe: no run log after the image returned")?;
-    for want in [
-        "step 1 of 3: power as found",
-        "  power step 5: CPLD 0x10 bit 0x0008 ",
-        "  GPIO89 (reset) ",
-        "step 2 of 3: socket 0 as found",
-        "  MCMEM0 0x",
-        "step 3 of 3: the chip",
-        "Wi-Fi is off: the socket is not touched",
-        "WIFIPROBE-OK",
-    ] {
-        if !log.contains(want) {
-            return Err(format!("wifiprobe: no {want:?} in the run log:{log}"));
+    for wifi in [false, true] {
+        let mut args = wm_cpld_table_args_wifi(wifi);
+        if wifi {
+            args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
+        }
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: None,
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                timeout: BOOT_TIMEOUT + Duration::from_secs(20),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("wifiprobe: no run log after the image returned")?;
+        let common = [
+            "step 1 of 3: power as found",
+            "  GPIO89 (reset) ",
+            "step 2 of 3: socket 0 as found",
+            "  MCMEM0 0x",
+            "step 3 of 3: the chip",
+            "WIFIPROBE-OK",
+        ];
+        let off = [
+            "  power step 1: CPLD 0x02 bit 0x0040 set",
+            "  power step 5: CPLD 0x10 bit 0x0008 clear",
+            "Wi-Fi is off: the socket is not touched",
+        ];
+        let on = [
+            "  power step 2: CPLD 0x1C bit 0x0001 set",
+            "  power step 5: CPLD 0x10 bit 0x0008 set",
+            "  GPIO89 (reset) 1",
+            "  window +0x00: 0x",
+            "  register 0x900 through the pair: 0x8400104C (the ACX100's ID",
+        ];
+        let way: &[&str] = if wifi { &on } else { &off };
+        for want in common.iter().chain(way) {
+            if !log.contains(want) {
+                let name = if wifi { "on" } else { "off" };
+                return Err(format!(
+                    "wifiprobe (Wi-Fi {name}): no {want:?} in the run log:{log}"
+                ));
+            }
         }
     }
     eprintln!(
-        "    wifi probe OK: read only, every step logged, the socket untouched with Wi-Fi off, back at the loader"
+        "    wifi probe OK: read only, every step logged; Wi-Fi off: the power-down's bits, the socket untouched; Wi-Fi on: the ACX100's ID 0x8400104C through the pair; back at the loader both times"
     );
     Ok(())
 }
