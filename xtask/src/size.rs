@@ -914,8 +914,12 @@ pub const BUDGETS: &[Budget] = &[
         // same day (Claude's call): the wallpaper recorded packed, as the
         // X51v keeps it (R573: os-0011's raw planes were 460,802 B of the
         // 898 KB before its first frame), a pack's file streamed from the
-        // card a piece at a time; 1,343,228 B measured.
-        max_load: 1312 * 1024,
+        // card a piece at a time; 1,343,228 B measured. 1314 KiB the
+        // same day (Claude's call): the fps-60 session's steady-scene
+        // plan merged (the ring's frames planned at 5/4 of their render,
+        // its copy put off, the outran count in its closing line; R571);
+        // 1,345,104 B measured with the owner's art.
+        max_load: 1314 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1909,6 +1913,10 @@ pub fn float_helpers(elf: &[u8]) -> Result<Vec<String>, String> {
 /// Checks every budget against the built images.
 pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
     check_allotments(BUDGETS, ALLOTMENTS, DEVICE_RAM, APP_RAM_FLOOR)?;
+    art_present(
+        &crate::workspace_root(),
+        std::env::var_os("GITHUB_ACTIONS").is_some(),
+    )?;
     // Every image needs a budget: an unbudgeted image would grow unseen.
     if let Some(missing) = images
         .iter()
@@ -1974,6 +1982,24 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
 /// folder by the emulator checks) against the image's budget, as
 /// `cargo xtask load` would on the device day (quality audit C45: run FF
 /// passed the emulator 312 B over and was refused at the Axim).
+/// The owner's wallpaper the budgets are measured with (R591): `rp-today`
+/// carries it packed, ~97 KB, and builds with a generated sky of a few
+/// hundred bytes when it is missing, so a checkout whose art was lost
+/// passed this check ~95 KB small on 2026-12-07 (ci on 447948ac, after the
+/// art was deleted through a worktree's link at 14:22). GitHub's CI has no
+/// art and measures the sky by design (`github`).
+pub const MEASURED_ART: &str = "local/wallpapers/sunset/sunset.yuv";
+
+/// An error when this checkout should have the owner's art and hasn't.
+pub fn art_present(root: &Path, github: bool) -> Result<(), String> {
+    if github || root.join(MEASURED_ART).is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "{MEASURED_ART} is missing: rp-today would be measured with the generated sky, ~95 KB small (R591). Restore local/wallpapers, icons, maps and concept from the owner's copy before the size check"
+    ))
+}
+
 pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     let b = BUDGETS.iter().find(|b| b.image == image).ok_or_else(|| {
         format!("{image} has no size budget in xtask/src/size.rs (ADR-0005 rule 7)")
@@ -1996,6 +2022,20 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_size_check_refuses_a_checkout_without_the_owner_s_art() {
+        let base = std::env::temp_dir().join(format!("rp-art-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(super::art_present(&base, false).is_err());
+        // GitHub's CI measures the generated sky by design.
+        assert!(super::art_present(&base, true).is_ok());
+        let art = base.join(super::MEASURED_ART);
+        std::fs::create_dir_all(art.parent().unwrap()).unwrap();
+        std::fs::write(&art, b"yuv").unwrap();
+        assert!(super::art_present(&base, false).is_ok());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     use super::*;
 
     /// A minimal ELF32 with three sections: alloc PROGBITS, alloc NOBITS,
