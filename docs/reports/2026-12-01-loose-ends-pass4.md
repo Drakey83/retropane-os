@@ -483,3 +483,18 @@ the new `cargo xtask emu-dock-clock`, which now passes: the PC's time
 taken over the link); R574 traced to os-0010's stale build. `cargo xtask
 ci` passed clean on exactly cb79255a; checked with `git ls-remote origin`
 after the push. Nothing in this push has run on the X51v.
+
+**Push record (2026-12-07, the carousel's drag both ways; the kit's
+packs guarded).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, cb79255a -> 3be1dd2f (with this report's last
+record, 3a948f10 and 3be1dd2f). In it: the carousel follows the stylus
+every way, up nearer and down further, resting where it is let go (R577,
+the owner's ruling "A"), the D-pad's Up and Down stepping the nearness;
+a kit is staged only with the wallpaper and icon packs (this checkout's
+`local/wallpapers`, `icons`, `maps` and `concept` had been emptied on
+2026-12-06 at 22:53, restored from the owner's other copy; `photos` had
+none); rp-today's budget 1307 KiB measured with the real sunset; a
+page's picture refusal logged once a streak (R582); emu-happy reads the
+RAM ring past its 64 KiB run log (R583) and passes whole. `cargo xtask
+ci` passed clean on exactly 3be1dd2f; checked with `git ls-remote
+origin` after the push. Nothing in this push has run on the X51v.
