@@ -35,6 +35,7 @@ members = [
     "drivers/pxa-i2c",
     "drivers/pxa-i2s",
     "drivers/wm8750",
+    "drivers/acx100",
     "kernel/mm",
     "kernel/pe",
     "kernel/lz4",

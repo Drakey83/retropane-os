@@ -298,7 +298,7 @@ driver (REA), the firmware from the ROM dump, and the network stack and TLS
 tested on the host.
 
 - [ ] **RE:** ACX100 trace analysis written up as `docs/hw/acx100.md`
-- [ ] Native ACX100 driver; firmware extracted by `romdump`
+- [ ] Native ACX100 driver; firmware extracted by `romdump` *(the core built 2026-12-06, `drivers/acx100`: window, firmware check and download with read-back, start, command mailbox, radio upload; tested on a chip model; R569)*
 - [ ] 802.11 MAC, scanning, WPA2-PSK in software
 - [ ] WPA3-Personal in software: SAE (H2E, constant-time) and PMF; first, RE whether the firmware allows host-built management frames
 - [ ] TCP/IP (IPv4/IPv6), DHCP, DNS, mDNS; TLS 1.3
