@@ -450,3 +450,24 @@ All of them (R566); and three notice ways drawn for the owner's pick
 push changed, both fixed); checked with `git ls-remote origin` after the
 push. GitHub's run 47726781734 was queued when this was written. Nothing
 in this push has run on the X51v.
+
+**Push record (2026-12-07, the screen recorder replayed exactly).** Both
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06` moved 382289ef ->
+011d2e57, fast-forwards, never forced; `main` untouched. In it: the
+carousel recorded and replayed, a recording started in 8 ms from a card
+run found ahead and cut to its length at the end, and Lightness for the
+app background (R576, R573, R578, R567: 3754a9d1, f9a2b25c); the fps-60
+session's R571 work merged (2807826c); the replay drawing through the
+graphics service on both engines' models, so a composed list is the
+device's own pixels, and a frame using the layers never dropped while its
+pictures are defined (C112 fixed, R579 done: 01ba3555); R577's research
+and drag mock-ups (f5d40a83); rp-today's stack back under its rule
+(8d3a1d46, 011d2e57). `cargo xtask emu-rec` on the row-texture emulator:
+every one of its 12 screens replayed exactly, no pixel allowed off.
+`cargo xtask ci` passed clean on exactly 011d2e57 (runs on 350d53f8 and
+f5d40a83 failed on a reminder row's state column, a rustc crash while a
+mock-up rendered, and the stack rule, each fixed); checked with
+`git ls-remote origin` after the push. GitHub's runs on 382289ef and the
+two before it failed in emu-apps: a moving list went by the 2D path for
+want of room (75 frames, reason 7), being run locally on 011d2e57 now.
+Nothing in this push has run on the X51v.
