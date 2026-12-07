@@ -158,6 +158,13 @@ pub const BOARD_VA: usize = GRANT_VA + 12 * 4096;
 /// [`LARGE_SECTIONS`] (the kernel sizes it by the memory free at the
 /// game's start, O4c-6), after the CPLD's table.
 pub const BOARD_LARGE_WORD: usize = 16;
+/// The board page's word the kernel sets nonzero to ask the game to end
+/// (R570: Power held 3 s): the game's input says it as an event
+/// (`RP_EV_SYS`, `RP_SYS_QUIT`), so a game closes what it writes (the
+/// engine's demo, its settings) before the kernel's way back; one that
+/// doesn't is ended after the grace. A word the game reads each poll at no
+/// cost, where a system call would cost one a frame.
+pub const BOARD_QUIT_WORD: usize = 17;
 
 /// The top of a game's first thread's stack; thread `k`'s top is
 /// `STACKS_TOP - k * STACK_SPAN` (the kernel maps them; the user build of

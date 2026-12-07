@@ -1351,6 +1351,18 @@ void Platform_RunEvents( void )
 			if( ev.code < ARRAYSIZE( rp_keys ) && rp_keys[ev.code] )
 				Key_Event( rp_keys[ev.code], ev.down );
 		}
+		else if( ev.type == RP_EV_SYS && ev.code == RP_SYS_QUIT )
+		{
+			/* R570: Power held 3 s. The OS asks before it takes the way
+			   back (8 s later), so the demo recorded beside the screen
+			   recording is stopped here, its head and name written, and
+			   the engine quits as from its menu (settings saved) */
+			fprintf( stderr, "in_rp: the OS asks the game to end (Power held): %s, then quit\n",
+				cls.demorecording ? "the demo stopped" : "no demo recording" );
+			if( cls.demorecording )
+				Cbuf_AddText( "stop\n" );
+			Cbuf_AddText( "quit\n" );
+		}
 		else if( ev.type == RP_EV_PEN )
 		{
 			/* a touch key: its engine key down while the stylus stays,

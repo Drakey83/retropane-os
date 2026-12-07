@@ -236,6 +236,77 @@ fn backdrop_mocks() -> Vec<Mock> {
             }),
         })
         .collect();
+    // Settings > Themes & desktop (the owner's photo, run os-0011: the
+    // section heads and the captions over the cards when scrolled, the
+    // summary's motion line not the setting): at the top, then Calm
+    // picked and the page dragged up 230 pixels, as he had it.
+    all.push(Mock {
+        name: "settings-themes",
+        what: "Settings > Themes & desktop at its top",
+        prepare: Box::new(|s| {
+            let page =
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Themes);
+            open(s, page);
+        }),
+    });
+    all.push(Mock {
+        name: "settings-themes-calm-scrolled",
+        what: "Settings > Themes & desktop with Calm picked, dragged up 230 pixels",
+        prepare: Box::new(|s| {
+            s.change_system(Change::Motion(rp_app::system::Motion::Calm));
+            let page =
+                rp_app_settings::Settings::at(TODAY, s.system(), rp_app_settings::Page::Themes);
+            open(s, page);
+            for i in [
+                rp_shell::Input::PenDown { x: 240, y: 520 },
+                rp_shell::Input::PenMove { x: 240, y: 420 },
+                rp_shell::Input::PenMove { x: 240, y: 290 },
+                rp_shell::Input::PenUp { x: 240, y: 290 },
+            ] {
+                s.input(i);
+            }
+        }),
+    });
+    // R586: every setting in one place, three choices, each two screens.
+    for (choice, key, what) in [
+        (
+            crate::settings_place_mockups::Choice::One,
+            "a-one-settings",
+            "A, One Settings: the heroes, the look and glass live at the top, every applet and app below",
+        ),
+        (
+            crate::settings_place_mockups::Choice::System,
+            "b-system-is-settings",
+            "B, System is Settings: the ring's System page holds it all, Start > Settings turns there",
+        ),
+        (
+            crate::settings_place_mockups::Choice::Tiles,
+            "c-tiles",
+            "C, Tiles and a quick shade: the heroes over eight category tiles",
+        ),
+    ] {
+        for second in [false, true] {
+            all.push(Mock {
+                name: Box::leak(
+                    format!("r586-{key}-{}", if second { 2 } else { 1 }).into_boxed_str(),
+                ),
+                what: Box::leak(
+                    format!(
+                        "{what} ({})",
+                        if second {
+                            "its second screen"
+                        } else {
+                            "its first screen"
+                        }
+                    )
+                    .into_boxed_str(),
+                ),
+                prepare: Box::new(move |s| {
+                    open(s, crate::settings_place_mockups::Concept { choice, second });
+                }),
+            });
+        }
+    }
     all.push(Mock {
         name: "settings-app-background",
         what: "Settings > App background as built: the ten styles as tiles (Soft ribbons the default), each app in its own color",

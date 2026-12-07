@@ -44,6 +44,7 @@ mod sampled;
 mod screen;
 mod sdkit;
 mod serve;
+mod settings_place_mockups;
 mod size;
 mod spot;
 mod stacks;
@@ -356,9 +357,15 @@ commands:
             RAM frozen and thawed; the probe's checks and the screen after.
             --xash: the real game (O4c-8), built by xash-os, on a card with
             RETROPANE_HL_FILES' valve: its first map played, its clean end
+            --xash --rec: the recorder on through the game (R570): Power
+            held 3 s asks the game to end, its demo closed whole, the
+            recording replayed and matched with the screens around it
   emu-happy the OS's happy path (os-build.md O7): the OS build's card
             started by the loader with no PC, the six apps, a wallpaper,
-            Classic, Half-Life in Game Mode and back, Modern again
+            Classic, Half-Life in Game Mode and back, Modern again; a glass
+            slider moved on System and every card's face taken again (R560)
+  rec-replay <file.rpcap>  a kept recording replayed on the PC, every
+            screen it shows written with its time to target/emulator/rec-dump
   emu-rec   the screen recorder on the image (R554): RECORD SCREEN, a walk
             through Today, Weather's pages, Start and Calendar, STOP; the
             card's recording replayed by LegacySync, every screen shown
@@ -545,6 +552,7 @@ fn main() -> ExitCode {
         | "coverage"
         | "emu"
         | "emu-apps"
+        | "rec-replay"
         | "emu-game"
         | "emu-happy"
         | "emu-rec"
@@ -1149,9 +1157,19 @@ fn run_step(step: &str) -> Result {
         "stacks" => stack_check(),
         "scope" => scope_check(),
         "emu-apps" => cross().and_then(|()| emu::apps(&workspace_root())),
-        "emu-game" if args().nth(2).as_deref() == Some("--xash") => cross()
-            .and_then(|()| xash_os())
-            .and_then(|set| emu::game_xash(&workspace_root(), &set.files)),
+        "rec-replay" => args()
+            .nth(2)
+            .ok_or_else(|| "rec-replay: the .rpcap file".to_string())
+            .and_then(|f| emu::replay(&workspace_root(), std::path::Path::new(&f))),
+        "emu-game" if args().nth(2).as_deref() == Some("--xash") => {
+            cross().and_then(|()| xash_os()).and_then(|set| {
+                emu::game_xash(
+                    &workspace_root(),
+                    &set.files,
+                    args().nth(3).as_deref() == Some("--rec"),
+                )
+            })
+        }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),

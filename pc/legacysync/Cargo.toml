@@ -37,5 +37,9 @@ rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-shell = { path = "../../shell/core" }
 
+[dev-dependencies]
+# The wallpaper packed as the build packs it (R573's replay test).
+rp-inflate = { path = "../../kernel/inflate", features = ["pack"] }
+
 [lints]
 workspace = true

@@ -22,11 +22,11 @@ use rp_hal_pxa27x::rt::{self, Global};
 use rp_hal_pxa27x::user::{self, Frame};
 use rp_hal_pxa27x::{cpu, diag, dma_map, iwmmxt, thread};
 use rp_hal_user::{
-    BOARD_LARGE_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT, DMA_RING_START,
-    DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, ICACHE_LOCK_MOST, LOG_MOST,
-    PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK, SYS_DMA,
-    SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE,
-    SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
+    BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
+    DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, GAME_THREADS, ICACHE_LOCK_MOST,
+    LOG_MOST, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, SYS_CACHE, SYS_CLOCK,
+    SYS_DMA, SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG,
+    SYS_PROFILE, SYS_REPORT, SYS_SLEEP, SYS_THREAD, grants,
 };
 use rp_hal_x51v::devices;
 use rp_kernel_gamemode::dma::{self as gdma, CacheOp, Desc, GameMemory};
@@ -140,6 +140,17 @@ const _: () = assert!(SHELL_PRIORITY < GAME_PRIORITY - 1);
 const WATCH_TICKS: u32 = 325_000;
 /// Power held this many watches leaves the game (3 s, R366).
 const POWER_WATCHES: u32 = 30;
+/// Once Power has asked the game to end (R570), the watches it has to end
+/// itself before the way back is forced: 8 s, room for Half-Life's own
+/// shutdown (its demo's last piece, head and name to the card, its
+/// settings written) many times over. Rule 0: Windows Mobile's Power key
+/// suspends a game where it stands, and a PC's task kill takes a game's
+/// unsaved files with it; Android asks an app to stop (`onStop`) and kills
+/// it only if it doesn't. Ours asks the same way, through the game's own
+/// input (`RP_SYS_QUIT`), so a game that writes (the engine's demo beside
+/// the screen recording) closes its files; the 3 s hold stays the person's
+/// way back, and a game that ignores the ask still ends.
+const QUIT_GRACE_WATCHES: u32 = 80;
 
 /// What the game is and what it gets.
 pub struct Game<'a> {
@@ -258,8 +269,12 @@ pub enum Outcome {
         /// Where.
         pc: u32,
     },
-    /// Power held 3 s.
+    /// Power held 3 s, and the game didn't end itself in the grace after
+    /// it was asked (or had no board page to be asked through).
     Power,
+    /// Power held 3 s, and the game ended itself when asked (R570: its
+    /// files closed): what it reported or exited with, as [`Self::Ended`].
+    Asked([u32; 4]),
     /// It never started: why. The shell's RAM was never touched.
     Refused(&'static str),
 }
@@ -807,6 +822,8 @@ impl rp_mode::Steps for Steps<'_, '_> {
 fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
     let done = RUN.with(|r| r.done).unwrap_or_else(|| unreachable!());
     let mut held = 0;
+    // Watches since Power asked the game to end (R570).
+    let mut asked: Option<u32> = None;
     // The manager's milliseconds, from the OS timer's ticks (its counter
     // wraps every 22 minutes; these wrap every 49 days).
     let (mut ms, mut last, mut rest) = (0u32, rt::ticks(), 0u32);
@@ -846,18 +863,67 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
         if let Some(o) = RUN.with(|r| r.outcome)
             && s.outcome.is_none()
         {
+            // Ended itself after Power asked it to (R570).
+            let o = match o {
+                Outcome::Ended(r) if asked.is_some() => Outcome::Asked(r),
+                o => o,
+            };
             s.outcome = Some(o);
             m.ended(s, slot, matches!(o, Outcome::Fault { .. }));
             continue;
         }
         held = if (s.game.power_held)() { held + 1 } else { 0 };
-        if held >= POWER_WATCHES && matches!(m.mode(), Mode::Game { .. }) {
-            s.outcome = Some(Outcome::Power);
-            m.force_back(s);
-            continue;
+        if matches!(m.mode(), Mode::Game { .. }) {
+            let force = match asked.as_mut() {
+                // Asked already: the game's time to end itself.
+                Some(waited) => {
+                    *waited += 1;
+                    *waited >= QUIT_GRACE_WATCHES
+                }
+                None if held >= POWER_WATCHES => {
+                    if ask_to_end() {
+                        asked = Some(0);
+                        devices::log_append(
+                            b"\nGame Mode: Power held 3 s: the game asked to end (its files closed), the way back forced after 8 s if it hasn't\n",
+                        );
+                        false
+                    } else {
+                        // No board page to ask through.
+                        true
+                    }
+                }
+                None => false,
+            };
+            if force {
+                if asked.is_some() {
+                    devices::log_append(
+                        b"\nGame Mode: the game didn't end in 8 s of being asked: the way back forced\n",
+                    );
+                }
+                s.outcome = Some(Outcome::Power);
+                m.force_back(s);
+                continue;
+            }
         }
         m.tick(s, ms);
     }
+}
+
+/// Asks the game to end (R570): the board page's `BOARD_QUIT_WORD` set and
+/// written back from every cache (the page is the kernel's at one address
+/// and the game's at another, and the XScale's data cache is virtually
+/// indexed: the game's line for the word, read at its every input poll,
+/// must go). False for a game with no board page (not granted the CPLD).
+fn ask_to_end() -> bool {
+    let asked = RUN.with(|r| {
+        r.board.as_deref_mut().map(|page| {
+            page[BOARD_QUIT_WORD] = 1;
+        })
+    });
+    if asked.is_some() {
+        cpu::clean_invalidate_all();
+    }
+    asked.is_some()
 }
 
 /// The card's host: the controller with an engine that may be absent

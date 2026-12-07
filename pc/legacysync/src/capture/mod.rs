@@ -523,6 +523,8 @@ pub fn play(
     // The wallpaper first: the screen starts on it.
     let mut first = Player::new(file).map_err(bad)?;
     let mut recorded = None;
+    // The packed wallpaper's pieces (R573), joined, then unpacked.
+    let mut packed: Option<Vec<u8>> = None;
     while let Some(i) = first.read().map_err(bad)? {
         match i {
             Item::Event {
@@ -533,9 +535,24 @@ pub fn play(
                 recorded = Some(data.to_vec());
                 break;
             }
+            Item::Event {
+                kind: event::WALLPAPER_PACKED,
+                data,
+                ..
+            } => packed.get_or_insert_with(Vec::new).extend_from_slice(data),
             Item::Frame { .. } => break,
             _ => {}
         }
+    }
+    if let (None, Some(p)) = (&recorded, packed) {
+        let mut planes = vec![0u8; rp_today::WALLPAPER_BYTES];
+        rp_today::unpack_wallpaper(&p, &mut planes).map_err(|e| {
+            format!(
+                "the recording's packed wallpaper ({} bytes) doesn't unpack: {e:?}",
+                p.len()
+            )
+        })?;
+        recorded = Some(planes);
     }
     let wall = recorded
         .as_deref()
@@ -574,7 +591,17 @@ pub fn play(
         let item = match p.read() {
             Ok(Some(i)) => i,
             Ok(None) => break,
-            Err(_) if frames > 0 => break,
+            Err(e) if frames > 0 => {
+                // Said, never silent (the os-0011 video ended at the game
+                // with nothing to say why): a recording cut short ends
+                // here too, so it is a note, not a failure.
+                eprintln!(
+                    "legacysync: the recording read to frame {frames}, then {e:?} at byte {} of {}",
+                    p.at(),
+                    file.len()
+                );
+                break;
+            }
             Err(e) => return Err(bad(e)),
         };
         if matches!(item, Item::Frame { .. }) {
@@ -641,7 +668,29 @@ pub fn play(
                 match p.frame(&mut frame, &|k| map.get(&k).copied()) {
                     Ok(()) => {}
                     // The run's old bytes past a cut-short recording.
-                    Err(_) if frames > 1 => break,
+                    Err(e) if frames > 1 => {
+                        // Which picture it asked for and the recording
+                        // never defined, if that was it (else a font, an
+                        // image or the body itself).
+                        let missing = std::cell::Cell::new(None);
+                        let _ = p.frame(&mut frame, &|k| {
+                            let h = map.get(&k).copied();
+                            if h.is_none() {
+                                missing.set(Some(k));
+                            }
+                            h
+                        });
+                        eprintln!(
+                            "legacysync: frame {frames} unreadable ({e:?}) at byte {} of {}{}: played to the one before",
+                            p.at(),
+                            file.len(),
+                            missing.get().map_or_else(
+                                || " (every picture it named defined)".to_owned(),
+                                |k| format!(" (picture {k:#x} never defined)")
+                            )
+                        );
+                        break;
+                    }
                     Err(e) => return Err(bad(e)),
                 }
                 match target.take() {
@@ -691,4 +740,62 @@ pub fn video(
         avi.frame(&jpg);
     }
     Ok(avi.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use rp_capture::{Recorder, Sink, Space, event};
+
+    use super::*;
+
+    struct File(Vec<u8>);
+    impl Sink for File {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+
+    /// A recording with the wallpaper given by `wall` (its event's kind
+    /// and pieces), one empty frame, the end: every screen it replays.
+    fn replayed(wall: &[(u8, &[u8])]) -> Vec<Vec<u8>> {
+        let mut file = File(Vec::new());
+        let mut space = Space::new();
+        let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+        for &(kind, piece) in wall {
+            rec.event(0, kind, piece, &mut file);
+        }
+        let words = |_, _: &mut dyn FnMut(&[u32])| true;
+        rec.frame(1, &rp_draw::Frame::new(), 0..0, &words, &mut file);
+        rec.end(2, &mut file);
+        let mut shown = Vec::new();
+        play(&file.0, None, new_pics(), &mut |_, s| shown.push(s)).unwrap();
+        shown
+    }
+
+    /// R573: the wallpaper recorded packed, in pieces, replays exactly as
+    /// the same wallpaper recorded as its planes.
+    #[test]
+    fn a_packed_wallpaper_replays_as_its_planes() {
+        let (w, h) = (rp_today::W, rp_today::H);
+        let planes: Vec<u8> = (0..rp_today::WALLPAPER_BYTES)
+            .map(|i| ((i % w) * 3 + (i / w) * 5) as u8)
+            .collect();
+        let (y, uv) = planes.split_at(w * h);
+        let (u, v) = uv.split_at(w * h / 4);
+        let packed = rp_inflate::plane::pack::pack_planes(&[
+            (y, w, h),
+            (u, w / 2, h / 2),
+            (v, w / 2, h / 2),
+        ]);
+        assert!(packed.len() < planes.len() / 2, "packing pays");
+        // Pieces smaller than the image's 32 KiB, so several are joined.
+        let pieces: Vec<(u8, &[u8])> = packed
+            .chunks(packed.len().div_ceil(3))
+            .map(|p| (event::WALLPAPER_PACKED, p))
+            .collect();
+        assert!(pieces.len() > 1, "more than one piece");
+        let raw = replayed(&[(event::WALLPAPER, &planes)]);
+        assert!(!raw.is_empty());
+        assert_eq!(replayed(&pieces), raw);
+    }
 }

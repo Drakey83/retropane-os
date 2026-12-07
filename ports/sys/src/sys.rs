@@ -18,7 +18,7 @@ use core::fmt::Write as _;
 
 use rp_fat::Error as FatError;
 use rp_hal_api::BlockDevice;
-use rp_hal_cabi::{Break, Errno, Event, FileStat, Gfx, Module, Sys, flags};
+use rp_hal_cabi::{Break, Errno, Event, FileStat, Gfx, Module, Sys, event, flags};
 
 use crate::clock::Micros;
 use crate::files::{Error, Fd, Files, Whence, unix_seconds};
@@ -86,6 +86,11 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     upkeep: Option<fn(&mut D, bool)>,
     /// When the card last had its turn (the clock's microseconds).
     upkeep_at: u64,
+    /// Whether the OS asks the program to end (R570: Power held), where
+    /// the image can be asked ([`System::set_quit`]), and whether the
+    /// program was told.
+    quit: Option<fn() -> bool>,
+    quit_told: bool,
     /// The time the program's sound calls spent in the OS's mixer.
     meter: SoundMeter,
 }
@@ -221,6 +226,8 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             looks: None,
             upkeep: None,
             upkeep_at: 0,
+            quit: None,
+            quit_told: false,
             meter: SoundMeter::default(),
         }
     }
@@ -278,6 +285,14 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
     /// a turn, all that is left at the end).
     pub fn set_upkeep(&mut self, upkeep: fn(&mut D, bool)) {
         self.upkeep = Some(upkeep);
+    }
+
+    /// Has `asked` say whether the OS asks the program to end (R570: Game
+    /// Mode's board word, Power held): the program's next input poll gives
+    /// it [`event::SYS_QUIT`] once, ahead of any button or stylus event, so
+    /// it closes what it writes before the OS's way back.
+    pub fn set_quit(&mut self, asked: fn() -> bool) {
+        self.quit = Some(asked);
     }
 
     /// Has `looks` told of every path looked up from here on.
@@ -663,6 +678,10 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
 
     fn input_poll(&mut self) -> Result<Option<Event>, Errno> {
         let now = self.clock.at((self.ticks)());
+        if !self.quit_told && self.quit.is_some_and(|asked| asked()) {
+            self.quit_told = true;
+            return Ok(Some(Event::system(event::SYS_QUIT, now)));
+        }
         self.input.as_mut().ok_or(Errno::NoSys)?.poll(now)
     }
 
@@ -1277,6 +1296,27 @@ mod tests {
                 Ok(Some(Event::key(event::KEY_RIGHT, false, 30_000)))
             );
             assert_eq!(s.input_poll(), Ok(None));
+            // R570: the OS asks the game to end: said once, ahead of the
+            // buttons, then never again.
+            static ASKED: AtomicBool = AtomicBool::new(false);
+            ASKED.store(false, Ordering::Relaxed);
+            s.set_quit(|| ASKED.load(Ordering::Relaxed));
+            assert_eq!(s.input_poll(), Ok(None), "{kind}: not asked yet");
+            ASKED.store(true, Ordering::Relaxed);
+            UP.store(true, Ordering::Relaxed);
+            at(40);
+            assert_eq!(
+                s.input_poll(),
+                Ok(Some(Event::system(event::SYS_QUIT, 40_000))),
+                "{kind}: the ask first"
+            );
+            assert_eq!(
+                s.input_poll(),
+                Ok(Some(Event::key(event::KEY_RIGHT, true, 40_000))),
+                "{kind}: then the buttons"
+            );
+            assert_eq!(s.input_poll(), Ok(None), "{kind}: said once");
+            UP.store(false, Ordering::Relaxed);
         });
     }
 

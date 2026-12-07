@@ -104,6 +104,7 @@ int rp_snd_close(void);
 /* rp_event.type */
 #define RP_EV_KEY 1
 #define RP_EV_PEN 2
+#define RP_EV_SYS 3 /* the system: RP_SYS_* in code */
 
 /* rp_event.code of a key */
 #define RP_KEY_UP 1
@@ -118,13 +119,18 @@ int rp_snd_close(void);
 #define RP_KEY_RECORD 10 /* the side button */
 #define RP_KEY_WIFI 11   /* the wireless button */
 
+/* rp_event.code of the system */
+#define RP_SYS_QUIT 1 /* end now: Power is held. Close what is being written
+                         (a demo, saved settings) and exit; the OS ends a
+                         game that hasn't after a few seconds */
+
 /* rp_event.code of the stylus */
 #define RP_PEN_DOWN 1 /* it landed */
 #define RP_PEN_MOVE 2 /* it moved while down */
 #define RP_PEN_UP 3   /* it lifted; x, y where it last was */
 
 struct rp_event {
-    uint8_t type;     /* RP_EV_KEY or RP_EV_PEN */
+    uint8_t type;     /* RP_EV_KEY, RP_EV_PEN or RP_EV_SYS */
     uint8_t code;     /* RP_KEY_* or RP_PEN_* */
     uint8_t down;     /* a key: 1 pressed, 0 released; the stylus: 1 touching */
     uint8_t reserved; /* 0 */

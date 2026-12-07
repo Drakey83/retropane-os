@@ -137,7 +137,7 @@ pub struct Dirent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Event {
-    /// [`event::KEY`] or [`event::PEN`].
+    /// [`event::KEY`], [`event::PEN`] or [`event::SYS`].
     pub kind: u8,
     /// A key's code (`event::KEY_*`), or what the stylus did
     /// (`event::PEN_*`).
@@ -173,6 +173,20 @@ impl Event {
             kind: event::KEY,
             code,
             down: down as u8,
+            pad: 0,
+            x: 0,
+            y: 0,
+            time_us,
+        }
+    }
+
+    /// The system's word to the game ([`event::SYS_QUIT`]).
+    #[must_use]
+    pub const fn system(code: u8, time_us: u64) -> Self {
+        Self {
+            kind: event::SYS,
+            code,
+            down: 0,
             pad: 0,
             x: 0,
             y: 0,
@@ -235,6 +249,8 @@ pub mod event {
     pub const KEY: u8 = 1;
     /// The stylus.
     pub const PEN: u8 = 2;
+    /// The system (R570): [`SYS_QUIT`].
+    pub const SYS: u8 = 3;
 
     /// The D-pad, as the player holds the device.
     pub const KEY_UP: u8 = 1;
@@ -258,6 +274,10 @@ pub mod event {
     pub const KEY_RECORD: u8 = 10;
     /// The wireless button.
     pub const KEY_WIFI: u8 = 11;
+
+    /// The system asks the game to end (Power held): close what is being
+    /// written, then exit; the OS ends a game that hasn't after its grace.
+    pub const SYS_QUIT: u8 = 1;
 
     /// The stylus landed.
     pub const PEN_DOWN: u8 = 1;

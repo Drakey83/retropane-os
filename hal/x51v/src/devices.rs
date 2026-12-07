@@ -777,6 +777,13 @@ pub fn loader_present() -> bool {
         )
 }
 
+/// Whether the OS asks the program to end: never in a bare image (Game
+/// Mode's game hears it from the board page, `udevices`).
+#[must_use]
+pub fn quit_asked() -> bool {
+    false
+}
+
 /// Ends this run: back to the resident loader if it started it (which then
 /// sends the run log to the PC); otherwise returns, and the caller halts.
 #[inline(never)]

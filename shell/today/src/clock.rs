@@ -154,18 +154,52 @@ pub fn resolve(
                 .map(u32::from_le_bytes)
                 .is_ok_and(|c| c == rp_weather::store::crc32(&a[..8 + LEN]))
     });
+    let carried = |a: &[u8]| {
+        let then = u32::from_le_bytes(a[4 + LEN..8 + LEN].try_into().unwrap_or([0; 4]));
+        rtc_now.wrapping_sub(then)
+    };
     match kept {
         Some(a) if a[4..4 + LEN] == tf => {
-            let then = u32::from_le_bytes(a[4 + LEN..8 + LEN].try_into().unwrap_or([0; 4]));
-            let gone = rtc_now.wrapping_sub(then);
+            let gone = carried(a);
             if gone <= CARRY_MAX_S {
                 (Some(tf), How::Carried(gone), None)
             } else {
                 (Some(tf), How::Stale, None)
             }
         }
+        // A new time file, and an anchor carried by the clock to later than
+        // it (R587, run os-0011: the card staged at 05:50 and run hours
+        // later read 05:50; the dock's time, kept as the anchor, was the
+        // truer one). A time file is written before the start, never after
+        // it, so of two good times the later is the truer: the anchor's,
+        // kept as it is.
+        Some(a)
+            if carried(a) <= CARRY_MAX_S
+                && <[u8; LEN]>::try_from(&a[4..4 + LEN]).is_ok_and(|old| {
+                    from_card(&old).is_some_and(|m| {
+                        m + i64::from(carried(a) / 60) > from_card(&tf).unwrap_or(i64::MAX)
+                    })
+                }) =>
+        {
+            let old = <[u8; LEN]>::try_from(&a[4..4 + LEN]).unwrap_or(tf);
+            (Some(old), How::Carried(carried(a)), None)
+        }
         _ => (Some(tf), How::Pc, Some(anchor(&tf, rtc_now))),
     }
+}
+
+/// The anchor for the PC's time `utc` seconds (`offset` minutes from UTC)
+/// arriving over the dock link with the RTC at `rtc` (R587): the next
+/// start from the card carries the dock's time, not the card's older one.
+#[must_use]
+pub fn dock_anchor(utc: i64, offset: i32, rtc: u32) -> [u8; ANCHOR_LEN] {
+    // The time file holds whole minutes: the anchor's count is put back to
+    // that minute's start, so the carry adds the seconds already gone.
+    let secs = utc.rem_euclid(60) as u32;
+    anchor(
+        &card_time(utc.div_euclid(60), offset),
+        rtc.wrapping_sub(secs),
+    )
 }
 
 /// The local time `minutes` after 1970-01-01 00:00.
@@ -292,6 +326,31 @@ mod tests {
         let mut btf = tf;
         btf[5] ^= 1;
         assert_eq!(resolve(Some(&btf), Some(&a), 5_000).1, How::None);
+    }
+
+    #[test]
+    fn a_card_staged_before_the_dock_s_time_never_turns_the_clock_back() {
+        // R587, run os-0011: the card's time file written at 05:50 when the
+        // kit was staged, the run hours later.
+        let off = -6 * 60;
+        let staged = 29_000_000; // UTC minutes
+        let tf = card_time(staged, off);
+        // The last run's dock gave 06:30 (40 minutes past the staging), at
+        // RTC 10_000 and 25 s into its minute.
+        let dock = dock_anchor((staged + 40) * 60 + 25, off, 10_000);
+        // Started from the card 3 hours on: the dock's time carried wins.
+        let (f, how, w) = resolve(Some(&tf), Some(&dock), 10_000 + 3 * 3600);
+        assert_eq!(f, Some(card_time(staged + 40, off)));
+        assert_eq!(how, How::Carried(3 * 3600 + 25));
+        assert_eq!(w, None);
+        // A PC load newer than the carried time is the PC's.
+        let fresh = card_time(staged + 40 + 4 * 60, off);
+        let (f, how, w) = resolve(Some(&fresh), Some(&dock), 10_000 + 3 * 3600);
+        assert_eq!((f, how), (Some(fresh), How::Pc));
+        assert_eq!(w, Some(anchor(&fresh, 10_000 + 3 * 3600)));
+        // A dock anchor the clock can't carry (a reset clock) never wins.
+        let (f, how, _) = resolve(Some(&tf), Some(&dock), 9_000);
+        assert_eq!((f, how), (Some(tf), How::Pc));
     }
 
     #[test]

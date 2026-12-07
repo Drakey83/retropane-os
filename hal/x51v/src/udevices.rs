@@ -164,6 +164,16 @@ pub fn loader_present() -> bool {
     true
 }
 
+/// Whether the OS asks the game to end (R570: Power held 3 s): the board
+/// page's `BOARD_QUIT_WORD`, which the kernel sets (and writes back from
+/// every cache, this mapping's line included) before its grace starts.
+#[must_use]
+pub fn quit_asked() -> bool {
+    // SAFETY: the board page, mapped read and write by the kernel at
+    // `BOARD_VA` for a game granted the CPLD (the runner is); a word read.
+    unsafe { ((sys::BOARD_VA + 4 * sys::BOARD_QUIT_WORD) as *const u32).read_volatile() != 0 }
+}
+
 /// What's left of a line, then the game's clean end (`SYS_EXIT 0`).
 pub fn return_to_loader() {
     log_write(b"\n");

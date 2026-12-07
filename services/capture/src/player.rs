@@ -132,6 +132,12 @@ impl<'a> Player<'a> {
         })
     }
 
+    /// How far into the recording the next read starts (bytes).
+    #[must_use]
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
     /// The picture `key`'s size and words.
     #[must_use]
     pub fn pic(&self, key: u32) -> Option<&PicData> {
@@ -326,15 +332,18 @@ impl<'a> Player<'a> {
     fn build(&self, body: &[u8], f: &mut Frame, pic: &dyn Fn(u32) -> Option<Pic>) -> Option<()> {
         let mut r = Reader::new(body);
         f.clear();
+        // In the order `body::put` writes them: the flags, the streaks'
+        // strength, the floor (os-0011's recording stopped replaying at
+        // its first frame with both: the floor was read first).
         let flags = r.u8()?;
+        let strength = if flags & 8 != 0 { r.u8()? } else { 50 };
+        f.set_streak_look(Streaks::of(flags & 4 != 0).at_strength(strength));
         f.set_floor_picture(flags & 1 != 0);
         f.set_floor(if flags & 2 != 0 {
             Some((rect(&mut r)?, r.u32()?, r.u32()?))
         } else {
             None
         });
-        let strength = if flags & 8 != 0 { r.u8()? } else { 50 };
-        f.set_streak_look(Streaks::of(flags & 4 != 0).at_strength(strength));
         let nd = r.var()?;
         let mut dirty = Vec::new();
         for _ in 0..nd {

@@ -427,6 +427,16 @@ mod image {
         face_id: u16,
         /// The faces there before the recording began named (held).
         faces_named: bool,
+        /// The screen as shown is not in the recording yet: its last frame
+        /// waited for its pictures (R561's share) and was dropped, or the
+        /// shade closed over a screen it restored without drawing. The
+        /// screen is drawn whole again until a frame of it is recorded
+        /// (`rec_owed`; run emu-game-rec, 2026-12-07: Classic's desktop at
+        /// rest, the key let go before a game and the desktop after it
+        /// were never recorded, the replay showing the key pressed).
+        owed: bool,
+        /// The shade was open at the last pass.
+        shade: bool,
     }
 
     /// A carousel face being read out into the recording (R576): its id
@@ -543,7 +553,11 @@ mod image {
         let (year, t) = shell.rec_clock();
         let mut s = (now_ms / 1000 % 60) as u8;
         let mut name = rp_today::rec::name(i64::from(year), t.month, t.day, t.hour, t.minute, s);
+        // R573: each part of the start timed (os-0011's 10.5 s was one
+        // number for all of them).
+        let t_name = rt::ticks();
         rp_hal_x51v::cardsink::settle_sd();
+        let settled = rt::ticks();
         for _ in 0..60 {
             if !rp_today::rec::taken(&mut *c, start, rp_today::rec::path(&name)) {
                 break;
@@ -574,6 +588,7 @@ mod image {
                 return;
             }
         };
+        let claimed = rt::ticks();
         r.ring.reset(staged.len());
         r.live = Some(RecLive {
             staged,
@@ -591,19 +606,30 @@ mod image {
             owes: [None; 2 * rp_ring::PAGES],
             face_id: 0,
             faces_named: false,
+            owed: true,
+            shade: true,
         });
-        rec_with(r, card, |rec, sink| {
-            rec.restart(REC_BUILD, now_ms, sink);
-            rec.event(now_ms, rp_capture::event::WALLPAPER, wallpaper, sink);
-        });
+        rec_with(r, card, |rec, sink| rec.restart(REC_BUILD, now_ms, sink));
+        rec_wallpaper(
+            r,
+            card,
+            shell.system().wallpaper,
+            now_ms,
+            scratch,
+            wallpaper,
+        );
         shell.set_recording(Some(rp_shell::recorder::Run::default()));
         let _ = writeln!(
             RunLog,
-            "recorder: started at {now_ms} ms into {} ({} KiB claimed, its run found {}, {} us)",
+            "recorder: started at {now_ms} ms into {} ({} KiB claimed, its run found {}, {} us: the card settled in {} us, the name free in {} us, the run claimed in {} us, the header and wallpaper in {} us)",
             rp_today::rec::path(&name),
             staged.len() >> 10,
             if found_ahead { "ahead" } else { "now" },
-            rt::ticks().wrapping_sub(t0) / 13 * 4
+            rt::ticks().wrapping_sub(t_name) / 13 * 4,
+            settled.wrapping_sub(t_name) / 13 * 4,
+            t0.wrapping_sub(settled) / 13 * 4,
+            claimed.wrapping_sub(t0) / 13 * 4,
+            rt::ticks().wrapping_sub(claimed) / 13 * 4
         );
     }
 
@@ -823,6 +849,8 @@ mod image {
         let seed = core::mem::take(&mut live.seed);
         let shade = shell.shade_open();
         let hide = shell.rec_hidden();
+        let mut owed = live.owed;
+        let mut r_owed = Some(&mut owed);
         rec_with(r, card, |rec, sink| {
             use rp_capture::event;
             if let Some((l, s)) = look {
@@ -839,9 +867,34 @@ mod image {
             }
             if !shade {
                 let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+                let waited = rec.waited;
                 rec.frame(now_ms, frame, hide, &words, sink);
+                if let Some(o) = r_owed.as_mut() {
+                    **o = rec.waited != waited;
+                }
             }
         });
+        if let Some(live) = r.live.as_mut() {
+            live.owed = owed;
+        }
+    }
+
+    /// The screen drawn whole again while the recording lacks it
+    /// ([`RecLive::owed`]): after a frame that waited for its pictures, and
+    /// when the shade closes (it restores what it covered without a
+    /// frame). Called every pass; a whole frame only while owed.
+    fn rec_owed(r: &mut Recording, shell: &mut Shell) {
+        let Some(live) = r.live.as_mut() else {
+            return;
+        };
+        let shade = shell.shade_open();
+        if live.shade && !shade {
+            live.owed = true;
+        }
+        live.shade = shade;
+        if live.owed && !shade {
+            shell.redraw_all();
+        }
     }
 
     /// A frame drawn elsewhere than the screen (a page's band, the kept
@@ -1296,6 +1349,10 @@ mod image {
         /// The look its glow, focus glow and faces were made in (ui.md:
         /// both looks designed together, R511): a switch makes them again.
         light: bool,
+        /// The glass the faces were drawn with: the look's shade, the
+        /// transparency and the streaks (R560). A change leaves every face
+        /// to be drawn again behind Today ([`Ring::set_glass`]).
+        glass: [u8; 3],
         /// The focus glow round the card in focus (`rp_ring::halo`).
         halo: Option<Handle>,
         /// Faces kept on the card (R504, `rp_today::facecard`): the next
@@ -1389,6 +1446,7 @@ mod image {
                 halo: None,
                 wash: None,
                 light: false,
+                glass: [0; 3],
                 load_from: None,
                 loading: None,
                 stale: 0,
@@ -1498,6 +1556,34 @@ mod image {
                     "carousel: made for the {} look, the faces to be drawn again",
                     if light { "light" } else { "dark" }
                 );
+            }
+        }
+
+        /// The faces kept up with the glass sliders (R560). Run os-0011
+        /// (the owner, 2026-12-06: "the glass panes on the today screen
+        /// still arent universally changing"): 52 glass changes in the
+        /// log, and the faces dropped only at a look switch, so every
+        /// card but the System page kept the glass it was taken with.
+        /// Rule 0: Windows 7's Flip 3D took its thumbnails live, a window
+        /// a frame (a compositor the 2700G can't afford eight times over);
+        /// ours marks the faces stale, the old one shown until its page,
+        /// held behind Today, is taken again (`Warm`, one a pass while
+        /// still): never a plain card flashing in, no frame spent on it.
+        fn set_glass(&mut self, s: &rp_app::system::System) {
+            let g = [s.tints[usize::from(self.light)], s.glass, s.streaks];
+            if self.glass != g {
+                self.glass = g;
+                let held = (0..rp_ring::PAGES)
+                    .filter(|&k| self.faces[k].is_some())
+                    .fold(0u8, |m, k| m | 1 << k);
+                if held != 0 {
+                    self.stale |= held;
+                    let _ = writeln!(
+                        RunLog,
+                        "carousel: the glass changed (shade {} transparency {} streaks {}): the faces to be taken again",
+                        g[0], g[1], g[2]
+                    );
+                }
             }
         }
 
@@ -3088,6 +3174,11 @@ mod image {
                 )
             }
             Outcome::Power => writeln!(RunLog, "game: {name} ended by Power held 3 s"),
+            Outcome::Asked(r) => writeln!(
+                RunLog,
+                "game: {name} ended by Power held 3 s: it closed itself when asked, report {:#x} {:#x} {:#x} {:#x}",
+                r[0], r[1], r[2], r[3]
+            ),
             Outcome::Refused(why) => writeln!(RunLog, "game: {name} refused: {why}"),
         };
         let f = &c.frozen;
@@ -3318,6 +3409,75 @@ mod image {
             }
             (!over && at > 0).then_some(at)
         })
+    }
+
+    /// The wallpaper into a recording as the X51v keeps it (R573): the
+    /// built-in packed from the image, a pack's packed file from the card
+    /// a piece at a time, the user's own (kept as the screen's planes)
+    /// raw. Run os-0011 recorded the planes, 460,802 B of the 898 KB it
+    /// held before its first frame; the built-in packed is 97,794 B. Rule
+    /// 0: a screen recorder (Windows' Game Bar, Android's) records pixels
+    /// from the first frame; ours records what the screen is made of, and
+    /// the wallpaper as the file it came from.
+    #[optimize(size)]
+    fn rec_wallpaper(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        w: rp_app::system::Wallpaper,
+        now_ms: u64,
+        scratch: &mut [u8],
+        raw: &[u8],
+    ) {
+        use rp_app::system::Wallpaper;
+        use rp_capture::event;
+        let mut sent = 0usize;
+        match w {
+            Wallpaper::BuiltIn => {
+                for part in WALLPAPER_PACKED.chunks(PACK_CHUNK as usize) {
+                    rec_with(r, card, |rec, sink| {
+                        rec.event(now_ms, event::WALLPAPER_PACKED, part, sink);
+                    });
+                }
+                sent = WALLPAPER_PACKED.len();
+            }
+            Wallpaper::Pack(n) => {
+                let stem = [b'W', b'P', b'F', b'0', b'0' + n.min(9)];
+                let (mut part, mut off) = (0u8, 0u64);
+                while part < 26 {
+                    let got = card
+                        .as_mut()
+                        .and_then(|(c, start)| read_chunk(c, *start, stem, part, off, scratch));
+                    match got {
+                        Some(0) => (part, off) = (part + 1, 0),
+                        Some(k) => {
+                            let piece = &scratch[..k];
+                            rec_with(r, card, |rec, sink| {
+                                rec.event(now_ms, event::WALLPAPER_PACKED, piece, sink);
+                            });
+                            off += k as u64;
+                            sent += k;
+                        }
+                        None => break,
+                    }
+                }
+            }
+            Wallpaper::Own => {}
+        }
+        if sent == 0 {
+            rec_with(r, card, |rec, sink| {
+                rec.event(now_ms, event::WALLPAPER, raw, sink);
+            });
+        }
+        let _ = writeln!(
+            RunLog,
+            "recorder: the wallpaper recorded {} ({} bytes)",
+            if sent == 0 {
+                "as the screen's planes"
+            } else {
+                "packed"
+            },
+            if sent == 0 { raw.len() } else { sent }
+        );
     }
 
     /// The bytes one background read takes from the card (~30 ms on the
@@ -4728,6 +4888,11 @@ mod image {
         let mut clock_ms = card_min.unwrap_or_else(start_minutes) * 60_000;
         let mut minute_shown = -1i64;
         let mut pc_time: Option<(i64, i32)> = None;
+        // The dock's time kept on the card with the real-time clock's
+        // count (R587), owed until the screen is still; once a run, or
+        // again whenever the clock had to be moved.
+        let mut clock_owed: Option<[u8; clock::ANCHOR_LEN]> = None;
+        let mut clock_anchored = false;
 
         // Touch to flush, and the parts of a tap's answer, for their medians.
         let Some([latency, settle, queueing, to_flip, period]) = LATENCY.put_with(|| {
@@ -5131,6 +5296,10 @@ mod image {
             if let Some((utc, off)) = pc_time.take() {
                 let want = (utc + i64::from(off) * 60) * 1000 - now_ms as i64;
                 let off_by = want - clock_ms;
+                if !clock_anchored || off_by.abs() >= 2_000 {
+                    clock_anchored = true;
+                    clock_owed = Some(clock::dock_anchor(utc, off, rp_hal_pxa27x::rtc::seconds()));
+                }
                 if off_by.abs() >= 2_000 {
                     clock_ms = want;
                     minute_shown = -1;
@@ -6450,6 +6619,29 @@ mod image {
                             let _ = writeln!(RunLog, "system: not kept: {e}");
                         }
                     }
+                }
+                // The dock's time as the card's anchor (R587): the next
+                // start from the card carries it, not the staged file's.
+                if let Some(a) = clock_owed.take() {
+                    if !card_tried {
+                        card_tried = true;
+                        *card = take_card();
+                    }
+                    let kept = card.as_mut().is_some_and(|(c, start)| {
+                        rp_hal_x51v::cardsink::settle_sd();
+                        AnyVolume::mount(&mut *c, *start)
+                            .ok()
+                            .is_some_and(|mut vol| {
+                                rp_today::cardread::with(|scratch| {
+                                    vol.put("RPCLKA.PAK", &a, scratch).is_ok()
+                                })
+                            })
+                    });
+                    let _ = writeln!(
+                        RunLog,
+                        "clock: the dock's time kept with the real-time clock ({})",
+                        if kept { "on the card" } else { "not written" }
+                    );
                 }
             }
             if still && def_index.is_none() && !def_failed {
@@ -8276,6 +8468,7 @@ mod image {
             let mut ring_due = false;
             if let Some(r) = ring3d.as_mut() {
                 r.set_look(gfx, shell.light());
+                r.set_glass(&shell.system());
                 r.watch(gfx, shell.ring_page_shown(), &mut gclock);
                 ring_due = r.step(gfx, shell.carousel_view(), &mut gclock);
             }
@@ -8635,7 +8828,9 @@ mod image {
                 if drew.is_err() {
                     shell.redraw_all();
                 }
-                // The screen recorder (R554): the frame drawn, recorded.
+                // The screen recorder (R554): the frame drawn, recorded;
+                // the screen drawn whole again while the recording lacks it.
+                rec_owed(&mut *recording, shell);
                 if drew.is_ok() && draw {
                     if let Some(a) = list_damage {
                         frame.damage(a);

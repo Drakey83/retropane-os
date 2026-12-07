@@ -2377,6 +2377,9 @@ mod image {
                 let _ = writeln!(uart, "input: none (no keypad or SSP1)");
             }
         }
+        // R570: the OS's ask to end (Power held), said to the game as an
+        // input event so it closes its demo and settings itself
+        s.set_quit(devices::quit_asked);
         // `-rpwmclock`: Windows Mobile's 2700G clock kept (R343's picker
         // run, where the chip never wedged), whatever `-rpclock` says
         let rung = if args[..arg_count]

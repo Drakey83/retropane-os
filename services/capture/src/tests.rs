@@ -71,7 +71,10 @@ fn every(
     f.clear();
     f.set_floor(Some((Rect::new(0, 36, 480, 560), 0xFF10_2030, 0xFF30_2010)));
     f.set_floor_picture(true);
-    f.set_streak_look(rp_draw::frost::Streaks::LIGHT);
+    // A strength other than the approved 50 beside the floor (both in
+    // the body: os-0011's replay read them in the wrong order), varied
+    // with the frame.
+    f.set_streak_look(rp_draw::frost::Streaks::LIGHT.at_strength(20 + (n % 7) as u8));
     f.damage(Rect::new(0, 0, 480, 36));
     f.damage(Rect::new(10, 300, 100, 20));
     f.push(Cmd::Fill {

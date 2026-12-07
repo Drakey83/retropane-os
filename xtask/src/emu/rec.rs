@@ -50,7 +50,7 @@ fn below_bar_differ(a: &[u8], b: &[u8]) -> usize {
 }
 
 /// The recordings on the card image: each file's name and bytes.
-fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub(super) fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
     let mut vol = rp_fat::AnyVolume::mount(Disk(data), rp_fat::format::PARTITION_START)
         .map_err(|e| format!("rec: the card image: {}", e.name()))?;
@@ -261,7 +261,28 @@ pub fn rec(root: &Path) -> Result<(), String> {
 /// `file` (the recording `name`) replayed, each of `shots` matched to the
 /// replayed screen nearest it: every one exact below the bar, or the
 /// nearest written beside it.
-fn compare(
+/// `cargo xtask rec-replay <file.rpcap>`: a kept recording replayed on
+/// the PC, every screen it shows written with its time to
+/// `target/emulator/rec-dump/` (what an emulator check's replay saw,
+/// looked at without running it again).
+pub fn replay(root: &Path, file: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    // SAFETY-free: the dump is asked of `compare` by its own switch.
+    unsafe_free_dump();
+    compare(root, &file.display().to_string(), &bytes, &[])
+}
+
+/// Turns `compare`'s dump on for this process.
+fn unsafe_free_dump() {
+    // Edition 2024 makes `set_var` unsafe; the dump's switch is read once,
+    // so the replay asks for it by name instead.
+    DUMP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `compare`'s dump asked for by `replay` (else `RP_REC_DUMP`).
+static DUMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn compare(
     root: &Path,
     name: &str,
     file: &[u8],
@@ -269,7 +290,9 @@ fn compare(
 ) -> Result<(), String> {
     // `RP_REC_DUMP=1`: every screen the replay shows written with its time
     // (target/emulator/rec-dump/<ms>-<n>.ppm), to see what it drew.
-    let dump = std::env::var_os("RP_REC_DUMP").map(|_| {
+    let dump = (std::env::var_os("RP_REC_DUMP").is_some()
+        || DUMP.load(std::sync::atomic::Ordering::Relaxed))
+    .then(|| {
         let d = root.join("target/emulator/rec-dump");
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::create_dir_all(&d);

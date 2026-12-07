@@ -132,6 +132,11 @@ pub mod event {
     /// the card (bytes) given; the next frame is the OS's again, after
     /// the game. The replay (LegacySync) puts the demo's span between.
     pub const GAME: u8 = 17;
+    /// A piece of the wallpaper as the X51v keeps it packed (R573:
+    /// `rp_today::unpack_wallpaper`'s format, 97,794 B for the built-in
+    /// where [`WALLPAPER`]'s planes are 460,800): the pieces, in order and
+    /// all before the first frame, joined are the packed file.
+    pub const WALLPAPER_PACKED: u8 = 18;
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20

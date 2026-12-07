@@ -278,6 +278,12 @@ static int input_checks(void)
                 printf("  PEN up %d %d\n", ev.x, ev.y);
             else
                 printf("  TOUCH %d %d\n", ev.x, ev.y);
+        } else if (ev.type == RP_EV_SYS) {
+            /* the OS asks the program to end (Power held): a port closes
+               its files here and exits */
+            ok &= ev.code == RP_SYS_QUIT && ev.down == 0 && ev.x == 0 && ev.y == 0;
+            puts("  SYS quit: the OS asks the program to end");
+            done = 1;
         } else {
             ok = 0;
         }

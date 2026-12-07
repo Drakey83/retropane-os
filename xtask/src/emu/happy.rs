@@ -451,7 +451,60 @@ fn ring(
     at_rest(hands, "happy-ring-notes")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
     at_rest(hands, "happy-ring-home")?;
+    glass(hands, qmp, seen)?;
     Ok(glow)
+}
+
+/// The glass sliders reach every card (R560; run os-0011, the owner: "the
+/// glass panes on the today screen still arent universally changing": the
+/// faces kept the glass they were taken with). From Today, Start >
+/// Programs to Applications, the right softkey on to System, its
+/// Transparency slider tapped near its right end; the carousel marks its
+/// faces stale (`carousel: the glass changed`) and, back on Today, takes
+/// them again behind it.
+fn glass(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    seen: &std::cell::RefCell<String>,
+) -> Result<(), String> {
+    use rp_app_home::{APPLICATIONS, Pages, SYSTEM};
+    let count = |log: &str, s: &str| log.matches(s).count();
+    let line = ": on System";
+    let before = count(&seen.borrow(), line);
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(PROGRAMS_ROW)))?;
+    hands.hold(2000)?;
+    for _ in APPLICATIONS..SYSTEM {
+        hands.play(qmp, &tap(SOFT_RIGHT))?;
+        hands.hold(1500)?;
+    }
+    *seen.borrow_mut() = until(hands, 60, "System for the glass", &|l| {
+        count(l, line) > before
+    })?;
+    let cx = crate::app_mockups::mock_ctx();
+    let mut m = Pages::opened(
+        rp_app::system::System::DEFAULT,
+        rp_app::INTENT_PAGE + SYSTEM,
+    );
+    m.draw(&mut rp_draw::Frame::new(), &cx);
+    let row = m
+        .spot(rp_app_home::Hit::Glass(1))
+        .ok_or("happy: System drew no Transparency slider in its window")?;
+    let changed = "carousel: the glass changed";
+    let c0 = count(&seen.borrow(), changed);
+    let taken = |l: &str| count(l, "face drawn behind Today");
+    let t0 = taken(&seen.borrow());
+    hands.play(qmp, &tap_at((row.x + row.w - row.w / 8, row.y + row.h / 2)))?;
+    *seen.borrow_mut() = until(hands, 30, "the faces marked by the glass", &|l| {
+        count(l, changed) > c0
+    })?;
+    at_rest(hands, "happy-system-glass")?;
+    hands.play(qmp, &[Input::Key(Key::Home)])?;
+    *seen.borrow_mut() = until(hands, 120, "a face taken again in the new glass", &|l| {
+        taken(l) > t0
+    })?;
+    at_rest(hands, "happy-glass-home")?;
+    Ok(())
 }
 
 /// Modern's Start menu row of Programs (`shell/core` MENU).

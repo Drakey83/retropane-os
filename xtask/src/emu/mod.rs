@@ -154,7 +154,7 @@ pub use game::{game, game_xash};
 mod happy;
 pub use happy::happy;
 mod rec;
-pub use rec::rec;
+pub use rec::{rec, replay};
 mod dock;
 pub use dock::boot_loader_dock_clock;
 mod perf;

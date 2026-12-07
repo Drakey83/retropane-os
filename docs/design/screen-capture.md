@@ -145,8 +145,10 @@ Worked out reading the engine and the port (2026-12-07):
   stopped the last one. One ask per active span, so a refusal never
   repeats every frame.
 - **The demo's file is streamed, not kept.** The engine writes a demo in
-  order and seeks back once, at `stop`, to rewrite its 544-byte header
-  (`cl_demo.c`, `CL_StopRecord`). The port's file layer gets a streamed
+  order and seeks back once, at `stop`, to rewrite its header (Xash's
+  own, packed: "IDEM", protocol 3, the directory's offset at byte 212;
+  `cl_demo.c`, `CL_StopRecord`; GoldSrc's 544-byte "HLDEMO" header is not
+  what it writes: emu-game --rec read the wrong one first, 2026-12-07). The port's file layer gets a streamed
   kind for `.dem` files, given only with `-rpdemo`: the file's clusters
   claimed up front (`node_reserve`, one run where the card has one; 64 MiB,
   then less if the card is short), its first 1 KiB kept in RAM until the
@@ -157,6 +159,15 @@ Worked out reading the engine and the port (2026-12-07):
   clusters past the end freed before the name goes on), then the name
   committed. A power cut mid-game leaves a pending reservation, which the
   node layer's start-up check frees (no half file under a name).
+- **Power held ends the game gracefully** (built 2026-12-07): the
+  kernel's watch sets the board page's quit word (`BOARD_QUIT_WORD`,
+  the caches cleaned for the game's view of it) and the runner hands the
+  game one `RP_EV_SYS`/`RP_SYS_QUIT` event; Xash's platform layer stops
+  the demo (its header and directory written) and quits, the game's own
+  way back (ADR-0039 rule 9). A game that hasn't ended 8 s after the
+  ask is ended by force as before (the log says which). emu-game --xash
+  --rec holds Power mid-map and checks the demo whole (its directory the
+  file's last bytes) and the OS recording replayed around it.
 - **What this beats:** a PC game recorder (Xbox Game Bar, ShadowPlay)
   encodes the frames on a GPU block the X51v doesn't have; Windows
   Mobile had none. The engine's demo is a few KB/s of the server's

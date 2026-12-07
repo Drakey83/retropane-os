@@ -896,8 +896,26 @@ pub const BUDGETS: &[Budget] = &[
         // real built-in sunset (97,794 B packed). cb79255a's 1304 KiB pass
         // was measured in a checkout whose `local/wallpapers` had been
         // emptied (the 523-byte stand-in packed instead): a kit is staged
-        // only with the pack now (osbuild::stage).
-        max_load: 1307 * 1024,
+        // only with the pack now (osbuild::stage). 1308 KiB the same day
+        // (Claude's call, the owner's delegation 2026-11-30): a game that
+        // closed itself when Power asked (R570) named in the run log as
+        // such (`Outcome::Asked`: the line and its four report words);
+        // 1,339,252 B measured. 1310 KiB the same day (Claude's call):
+        // the recorder's start timed part by part in its line (R573:
+        // os-0011's 10.5 s was one number for the card's settling, the
+        // name, the claim and the header with the wallpaper); 1,340,340 B
+        // measured. 1311 KiB the same day (Claude's call, the owner's
+        // delegation 2026-11-30): the carousel's faces taken again when
+        // the glass sliders move (R560, os-0011: "the glass panes on the
+        // today screen still arent universally changing"), the dock's time
+        // kept as the clock's anchor (R587), and a screen the recording
+        // lacks drawn again until it is in (a frame that waited for its
+        // pictures, the shade's close); 1,342,028 B measured. 1312 KiB the
+        // same day (Claude's call): the wallpaper recorded packed, as the
+        // X51v keeps it (R573: os-0011's raw planes were 460,802 B of the
+        // 898 KB before its first frame), a pack's file streamed from the
+        // card a piece at a time; 1,343,228 B measured.
+        max_load: 1312 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

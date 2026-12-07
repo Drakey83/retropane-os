@@ -55,6 +55,9 @@ enum Which {
     Runner {
         folder: Vec<(String, Vec<u8>)>,
         valve: Vec<(String, std::path::PathBuf)>,
+        /// R570's check (`--rec`): the screen recorder on before the game,
+        /// the game left by Power held 3 s, the recording stopped after.
+        rec: bool,
     },
 }
 
@@ -66,7 +69,7 @@ impl Which {
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
             Self::Probe => (release.join("rp-game-probe.pe"), CARD_BYTES),
-            Self::Runner { folder, valve } => {
+            Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
                     .map(|f| std::fs::metadata(&f.1).map_or(0, |m| m.len()))
@@ -244,6 +247,25 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     Ok(log)
 }
 
+/// Polls the run log (from the guest's RAM) until `done` says so, for up
+/// to `secs`; the log.
+fn until_log(
+    hands: &Hands,
+    secs: u32,
+    what: &str,
+    done: &dyn Fn(&str) -> bool,
+) -> Result<String, String> {
+    for _ in 0..secs {
+        let log = ram_log(hands.root, hands.wsl)?;
+        if done(&log) {
+            return Ok(log);
+        }
+        hands.hold(1000)?;
+    }
+    let log = ram_log(hands.root, hands.wsl)?;
+    Err(format!("game: {what} never came ({secs} s):\n{log}"))
+}
+
 /// Pixels that differ below the top bar.
 pub(super) fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
     got.chunks(3)
@@ -269,7 +291,7 @@ pub fn game(root: &Path) -> Result<(), String> {
 /// everything `emu-game` checks of the shell's way back, and of the run:
 /// the runner's banner and clean end, frame rates while it played, and no
 /// error, memory refusal or full run log.
-pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<(), String> {
+pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Result<(), String> {
     let game = own_files().ok_or_else(|| {
         format!(
             "emu-game --xash: set {} to the folder that holds the game's `valve`, or copy it to {}",
@@ -281,10 +303,15 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<(), Strin
         root,
         modules,
         &game,
-        &format!(
-            "+map {} -rpend {XASH_PLAY} -rplimit {XASH_LIMIT}",
-            crate::xashkit::MAP
-        ),
+        &if rec {
+            // No end of its own: Power held ends it, as the owner does.
+            format!("+map {} -rplimit {XASH_LIMIT}", crate::xashkit::MAP)
+        } else {
+            format!(
+                "+map {} -rpend {XASH_PLAY} -rplimit {XASH_LIMIT}",
+                crate::xashkit::MAP
+            )
+        },
     )?;
     folder.sort();
     let mut valve = Vec::new();
@@ -297,7 +324,7 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)]) -> Result<(), Strin
     }
     let log = check(
         root,
-        &Which::Runner { folder, valve },
+        &Which::Runner { folder, valve, rec },
         1,
         XASH_LIMIT + 300,
         u64::from(XASH_LIMIT) + 900,
@@ -369,6 +396,9 @@ fn check(
         wsl: matches!(emulator(root)?, Emulator::Wsl),
     };
     let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let rec = matches!(which, Which::Runner { rec: true, .. });
+    // `--rec`: the screens taken while recording, for the replay.
+    let shots: std::cell::RefCell<Vec<(String, Vec<u8>)>> = std::cell::RefCell::new(Vec::new());
     let run = || -> Result<(), String> {
         // Up: the screen still for three looks a second apart (Classic's
         // desktop has no model here; its own checks are the host's).
@@ -391,6 +421,26 @@ fn check(
             return Err("game: the desktop never came to rest".into());
         }
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        let tap = |r: rp_draw::Rect| {
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            [
+                rp_shell::Input::PenDown { x, y },
+                rp_shell::Input::PenUp { x, y },
+            ]
+        };
+        if rec {
+            // The shade, RECORD SCREEN (as emu-rec), then the desktop as
+            // recorded.
+            hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
+            hands.hold(1000)?;
+            hands.play(&mut qmp, &tap(rp_shell::recorder::KEY))?;
+            *seen.borrow_mut() = until_log(&hands, 60, "the recorder's start", &|l| {
+                l.contains("recorder: started at")
+            })?;
+            hands.hold(2500)?;
+            before = hands.dump("game-rec-desktop")?;
+            shots.borrow_mut().push(("desktop".into(), before.clone()));
+        }
         let (x, y) = HALF_LIFE;
         // Twice: the second run reads its game and writes the swap through
         // the card as the kernel started it again after the first game, and
@@ -408,6 +458,24 @@ fn check(
                 shot?;
             }
             hands.play(&mut qmp, &[rp_shell::Input::PenUp { x, y }])?;
+            if rec {
+                // The map playing with its demo recording (R570: the
+                // port's `record` at the client's first live frame), a
+                // while of play, then Power held 3 s as the owner leaves.
+                *seen.borrow_mut() = until_log(&hands, XASH_LIMIT, "the map playing", &|l| {
+                    l.contains("rp-step: 4/5")
+                })?;
+                hands.hold(15_000)?;
+                hands.dump("game-rec-playing")?;
+                let power = |on: bool| {
+                    crate::screen::Monitor::connect(monitor_port())?
+                        .query(&format!("qom-set /machine/peripheral/power pressed {on}"))
+                        .map(drop)
+                };
+                power(true)?;
+                hands.hold(3500)?;
+                power(false)?;
+            }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
             for _ in 0..round_secs {
@@ -454,6 +522,21 @@ fn check(
                     "game: the screen after game {round} differs from the one before in {n} pixels below the bar (target/emulator/apps-game-up.ppm, apps-game-after.ppm)"
                 ));
             }
+            if rec {
+                shots.borrow_mut().push(("after-game".into(), after));
+            }
+        }
+        if rec {
+            // STOP from the shade, the banner, OK (as emu-rec).
+            hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
+            hands.hold(1000)?;
+            hands.play(&mut qmp, &tap(rp_shell::recorder::KEY))?;
+            hands.hold(3000)?;
+            hands.play(&mut qmp, &tap(rp_shell::recorder::banner_key(1)))?;
+            *seen.borrow_mut() = until_log(&hands, 120, "the recording's end", &|l| {
+                l.contains("recorder: saved at")
+            })?;
+            hands.hold(5000)?;
         }
         *seen.borrow_mut() = ram_log(root, hands.wsl)?;
         Ok(())
@@ -494,7 +577,14 @@ game: the run log so far:
     };
     let read = want("game: Half-Life read in")?;
     let kernel = want("kernel: map live")?;
-    let ended = want("game: Half-Life ended: report ")?;
+    // `--rec` leaves by Power held (R570): the game asked, and closing
+    // itself.
+    let end_line = if rec {
+        "game: Half-Life ended by Power held 3 s: it closed itself when asked, report "
+    } else {
+        "game: Half-Life ended: report "
+    };
+    let ended = want(end_line)?;
     let costs = want("game: Game Mode out")?;
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
@@ -569,7 +659,7 @@ game: the run log so far:
     }
     let report_lines = log
         .lines()
-        .filter(|l| l.contains("game: Half-Life ended: report 0x0 "))
+        .filter(|l| l.contains(&format!("{end_line}0x0 ")))
         .count();
     if report_lines != rounds {
         return Err(format!(
@@ -605,5 +695,115 @@ game: the run log so far:
             "game: a game thread's kernel stack had {margin} words never written (at least {STACK_MARGIN})"
         ));
     }
+    if rec {
+        rec_checks(root, &sd, &log, &shots.borrow())?;
+    }
     Ok(log)
+}
+
+/// R570's check after `--rec`'s run: the game was asked and stopped its
+/// demo; the demo on the card is finished (named, its header's directory
+/// written); the screen recording replays the desktop before the game and
+/// after it (the os-0011 recording broke at the game's hand-over).
+fn rec_checks(
+    root: &Path,
+    sd: &Path,
+    log: &str,
+    shots: &[(String, Vec<u8>)],
+) -> Result<(), String> {
+    for want in [
+        "Game Mode: Power held 3 s: the game asked to end",
+        "in_rp: the OS asks the game to end (Power held): the demo stopped",
+        "recorder: through the game at",
+        "recorder: on after the game at",
+    ] {
+        if !log.contains(want) {
+            return Err(format!("game --rec: no `{want}` in the run log:{log}"));
+        }
+    }
+    for l in log.lines().filter(|l| {
+        l.contains("recorder:") || l.contains("Game Mode: ") || l.contains("in_rp: the OS asks")
+    }) {
+        eprintln!("    {}", l.trim());
+    }
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("game --rec: the card image: {}", e.name()))?;
+    // Every `.dem` on the card, wherever the engine put it.
+    let mut dirs = vec![String::new()];
+    let mut dems = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let mut found = Vec::new();
+        vol.list(&dir, &mut |n, is_dir, _| {
+            found.push((String::from_utf8_lossy(n).into_owned(), is_dir));
+        })
+        .map_err(|e| format!("game --rec: listing `{dir}`: {}", e.name()))?;
+        for (n, is_dir) in found {
+            if n == "." || n == ".." {
+                continue;
+            }
+            let path = if dir.is_empty() {
+                n.clone()
+            } else {
+                format!("{dir}/{n}")
+            };
+            if is_dir {
+                dirs.push(path);
+            } else if n.to_ascii_lowercase().ends_with(".dem") {
+                dems.push(path);
+            }
+        }
+    }
+    let [dem] = &dems[..] else {
+        return Err(format!(
+            "game --rec: {} demos on the card, not one: {dems:?}",
+            dems.len()
+        ));
+    };
+    let mut bytes = Vec::new();
+    vol.read_range(dem, 0, u64::MAX, &mut [0u8; 4096], &mut |b| {
+        bytes.extend_from_slice(b)
+    })
+    .map_err(|e| format!("game --rec: {dem}: {}", e.name()))?;
+    let kept = root.join("target").join("capture");
+    std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    std::fs::write(kept.join("emu-game-rec.dem"), &bytes).map_err(|e| e.to_string())?;
+    // Xash's own demo (engine/client/cl_demo.c, packed): "IDEM", protocol
+    // 3, then at 212 the directory's offset (written only at `stop`): a
+    // count, then 88-byte entries, the directory the file's last bytes.
+    // (GoldSrc's "HLDEMO" is not what Xash writes: the first run of this
+    // check, 2026-12-07, read its offset at 540 and found garbage.)
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize)
+    };
+    let dir_at = word(212).unwrap_or(0);
+    let entries = word(dir_at).unwrap_or(0);
+    if !bytes.starts_with(b"IDEM")
+        || word(4) != Some(3)
+        || dir_at < 216
+        || entries == 0
+        || dir_at.checked_add(4 + entries.saturating_mul(88)) != Some(bytes.len())
+    {
+        return Err(format!(
+            "game --rec: {dem} ({} bytes) isn't a finished demo: header {:?}, directory at {dir_at} with {entries} entries",
+            bytes.len(),
+            String::from_utf8_lossy(&bytes[..bytes.len().min(6)])
+        ));
+    }
+    eprintln!(
+        "    game --rec: {dem}: {} bytes, finished (its directory at {dir_at}, {entries} entries)",
+        bytes.len()
+    );
+    drop(vol);
+    let files = super::rec::recordings(sd)?;
+    let [(name, file)] = &files[..] else {
+        return Err(format!(
+            "game --rec: {} recordings on the card, not one",
+            files.len()
+        ));
+    };
+    std::fs::write(kept.join("emu-game-rec.rpcap"), file).map_err(|e| e.to_string())?;
+    super::rec::compare(root, name, file, shots)
 }
