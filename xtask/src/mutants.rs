@@ -1011,7 +1011,7 @@ pub const MUTANTS: &[Mutant] = &[
         name: "shell: a notice shown without marking its area (never redrawn)",
         file: "shell/core/src/lib.rs",
         from: "        self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));
-        self.dirty(NOTICE);",
+        self.dirty(self.notice_rect());",
         to: "        self.notice = Some((what, self.now.wrapping_add(NOTICE_MS)));",
         check: Check::Host(&["-p", "rp-shell", "incremental_frames_match_full_redraws"]),
     },
