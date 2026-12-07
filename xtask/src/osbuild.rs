@@ -440,11 +440,18 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
     // built-in only (found 2026-12-07: this checkout's folder emptied, the
     // emulator's card with "0 wallpapers on the card"). A plain build (CI,
     // a fresh checkout) may lack it; a kit may not.
+    // The same for the icon packs (`local/icons`, emptied at the same time:
+    // the build's card then had no RPIC files and Today no weather icons).
     let (first, _) = crate::wallpacks::stems(0);
-    if !entries.iter().any(|e| e.path.starts_with(&first)) {
-        return Err(format!(
-            "the OS build has no wallpaper pack ({first}*): `local/wallpapers/c6` is missing or empty; restore it and run `cargo xtask os-build` again before staging a kit"
-        ));
+    for (stem, from) in [
+        (first.as_str(), "local/wallpapers/c6"),
+        ("RPIC0", "local/icons"),
+    ] {
+        if !entries.iter().any(|e| e.path.starts_with(stem)) {
+            return Err(format!(
+                "the OS build has no {stem}* files: `{from}` is missing or empty; restore it and run `cargo xtask os-build` again before staging a kit"
+            ));
+        }
     }
     let mut bytes = 0u64;
     for path in entries.iter().map(|e| e.path.as_str()).chain([MANIFEST]) {
