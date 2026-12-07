@@ -1056,8 +1056,13 @@ mod image {
     /// A movement's kind as the log names it, and its frame period's
     /// target (us): 60 fps under the finger, 30 the floor for the rest
     /// (interaction.md, Motion). Unattended: the sky, a notice.
-    const fn burst_kind_name(bits: u8) -> (&'static str, u32) {
-        if bits & BURST_FINGER != 0 {
+    ///
+    /// The finger's only when most of its frames had the stylus down
+    /// (`finger`): one tap's frame made a whole closing "finger" and
+    /// held its 30 fps floor to 60 (emu-happy 2026-12-06, the closing at
+    /// 135,453 ms; R571).
+    const fn burst_kind_name(bits: u8, finger: bool) -> (&'static str, u32) {
+        if finger {
             ("finger", 16_667)
         } else if bits & BURST_OPENING != 0 {
             ("opening", 33_333)
@@ -1224,6 +1229,10 @@ mod image {
         rec_owed: u8,
         /// Faces replaced or dropped while the recorder still read them.
         retired: [Option<Handle>; rp_ring::PAGES],
+        /// How the service had started its 3D frames when it opened
+        /// (`Starts`: behind the scan, into screen 1, held), so its close
+        /// says how its own started (R571).
+        started: (u32, u32, u32),
     }
 
     /// The carousel's changes the screen recorder records (R576): every
@@ -1292,6 +1301,7 @@ mod image {
                 notes: RingNotes::default(),
                 rec_owed: 0,
                 retired: [None; rp_ring::PAGES],
+                started: (0, 0, 0),
             };
             r.make(gfx);
             Some(r)
@@ -1635,12 +1645,24 @@ mod image {
                     }
                     let us = |t: u32| t / 13 * 4;
                     let n = self.frames.saturating_sub(1).max(1);
+                    // How its frames started and what the 3D core took
+                    // (R571: a frame is a whole number of refreshes; which
+                    // number is decided by the render's time against the
+                    // scan, so the log names both).
+                    let st = gfx.starts();
+                    let (b, s1, h) = self.started;
                     let _ = writeln!(
                         RunLog,
-                        "carousel: closed, {} frames, {} us apart on average, the longest {} us",
+                        "carousel: closed, {} frames, {} us apart on average, the longest {} us; started behind the scan {}, into screen 1 then copied {}, held {}; the last render {:?} us, the band planned for {:?} us, a whole-screen copy {:?} us",
                         self.frames,
                         us(self.gaps) / n,
-                        us(self.worst)
+                        us(self.worst),
+                        st.behind.wrapping_sub(b),
+                        st.screen1.wrapping_sub(s1),
+                        st.held.wrapping_sub(h),
+                        st.last_render_us,
+                        gfx.render_times(),
+                        gfx.copy_times()
                     );
                     (self.open, self.drawn) = (false, None);
                     (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
@@ -1665,6 +1687,8 @@ mod image {
                         let _ =
                             gfx.set_background(self.c, Some(rp_ring::Look::of(self.light).stage));
                         self.open = true;
+                        let st = gfx.starts();
+                        self.started = (st.behind, st.screen1, st.held);
                         let faces = self.faces.iter().filter(|f| f.is_some()).count();
                         let _ = writeln!(
                             RunLog,
@@ -4583,10 +4607,30 @@ mod image {
         // The movement in progress: when its first and last frames were
         // queued (ms), and its background pixels and rows written.
         let mut burst: Option<(u64, u64)> = None;
+        // When its last frame was queued, in the timer's ticks: the
+        // period between frames to the microsecond (R571: counted in whole
+        // milliseconds, a frame every refresh, 16,569 us, read 17,000 us
+        // more often than 16,000, so its median was 17,000, "58.8 fps",
+        // and the verdict failed a movement at the panel's full rate: run
+        // os-0010's one composed list, 20 frames at "17000 us").
+        let mut burst_ticks = 0u32;
+        // When the frame to come was first wanted (ticks), and the
+        // movement's intervals left out of its periods: under the finger a
+        // frame comes only when the stylus moved, so an interval in which
+        // none was wanted until more than a refresh after the last frame
+        // began is the stylus resting or moving slowly, not a frame held
+        // (emu-apps, 2026-12-06: Notes' ink, six pen positions held 150 ms
+        // each by the check, read "6.8 fps" with 0.26 ms of CPU a frame).
+        // Counted and said in the line, so a pen read too seldom (R562)
+        // still shows.
+        let mut want_ticks: Option<u32> = None;
+        let mut burst_idle = 0u32;
         // What drove the movement's frames (interaction.md's motion
         // targets differ by it: 60 fps under the finger, 30 the floor):
         // `BURST_FINGER`, `BURST_OPENING`, `BURST_ANIM` bits.
         let mut burst_kind = 0u8;
+        // Its frames drawn with the stylus down.
+        let mut burst_down = 0u32;
         // What is under the Weather app's page: the wallpaper (None) or the
         // radar map (Some(ink)).
         let mut backdrop_shown: Option<rp_weather::maplayers::Look> = None;
@@ -5797,6 +5841,25 @@ mod image {
                     RunLog,
                     "3d check: {checks} checks of the 3D-composed lists, {check_tiles} tiles read, {check_wrong} unlike the CPU's reference (R471)"
                 );
+                // The list frames that went by the 2D path, by reason
+                // (R571).
+                if let Some(st) = gfx.compose_stats() {
+                    let mut w = RunLog;
+                    let _ = write!(
+                        w,
+                        "3d list: {} frames composed, {} by the 2D path:",
+                        st.frames, st.skipped
+                    );
+                    for (name, n) in rp_graphics::compose::Why::NAMES.iter().zip(st.by) {
+                        if n > 0 {
+                            let _ = write!(w, " {name} {n},");
+                        }
+                    }
+                    let _ = w.write_str(
+                        "
+",
+                    );
+                }
                 let cm = gfx.commits();
                 let _ = writeln!(
                     RunLog,
@@ -8182,6 +8245,11 @@ mod image {
                     now_ms,
                 );
             }
+            if commit.is_some() || (shell.needs_frame() || ring_due) && !revealing {
+                want_ticks.get_or_insert_with(rt::ticks);
+            } else {
+                want_ticks = None;
+            }
             if (commit.is_some() || (shell.needs_frame() || ring_due) && !revealing)
                 && !gfx.busy()
                 && !gfx.aside_held()
@@ -8503,19 +8571,28 @@ mod image {
                 // The movement this frame belongs to (or starts).
                 burst = match burst {
                     Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
-                        burst_period.add(((now_ms - last) * 1000) as u32);
+                        let asked = want_ticks.unwrap_or(t0);
+                        match rp_today::logpace::period_us(filter.down(), burst_ticks, asked, t0) {
+                            Some(us) => burst_period.add(us),
+                            None => burst_idle += 1,
+                        }
                         Some((first, now_ms))
                     }
                     _ => {
                         burst_kind = 0;
+                        burst_down = 0;
                         *burst_cpu = Latency::new();
                         *burst_engine = Latency::new();
                         *burst_period = Latency::new();
+                        burst_idle = 0;
                         (burst_bg_px, burst_rows, burst_reused) = (0, 0, 0);
                         Some((now_ms, now_ms))
                     }
                 };
+                burst_ticks = t0;
+                want_ticks = None;
                 burst_cpu.add(us);
+                burst_down += u32::from(filter.down());
                 burst_kind |= if filter.down() { BURST_FINGER } else { 0 }
                     | if shell.opening_app() || shell.closing_app() {
                         BURST_OPENING
@@ -8644,7 +8721,7 @@ mod image {
             {
                 burst = None;
                 let (n, cpu_med, cpu_worst) = burst_cpu.summary();
-                let (_, per_med, _) = burst_period.summary();
+                let (periods, per_med, _) = burst_period.summary();
                 // Only the movements worth reading: under their target
                 // (interaction.md, Motion: 60 fps when the finger drives it,
                 // 30 the floor for the rest; the owner 2026-12-06: "60 fps,
@@ -8652,8 +8729,8 @@ mod image {
                 // filled the 64 KiB run log (138 lines, 31 KB, the owner's
                 // run of 2026-10-31); the rest are counted, one line at the
                 // end. `cargo xtask cardlog` grades every line (R562).
-                let (kind, target) = burst_kind_name(burst_kind);
-                let slow = n >= 5 && per_med > target;
+                let (kind, target) = burst_kind_name(burst_kind, burst_down * 2 > n);
+                let slow = periods >= 4 && per_med > target;
                 if n > 1 && !slow {
                     movements_quiet += 1;
                 }
@@ -8663,7 +8740,7 @@ mod image {
                     let fps10 = if per_med > 0 { 10_000_000 / per_med } else { 0 };
                     let _ = writeln!(
                         RunLog,
-                        "movement at {first} ms ({kind}): {n} frames in {} ms, period median {per_med} us (~{}.{} fps), worst {per_worst} us; CPU median {cpu_med} us, worst {cpu_worst} us; queue to flip median {eng_med} us, worst {eng_worst} us; background rebuilt {burst_bg_px} px, rows written {burst_rows}, reused {burst_reused}",
+                        "movement at {first} ms ({kind}): {n} frames in {} ms, period median {per_med} us (~{}.{} fps), worst {per_worst} us; CPU median {cpu_med} us, worst {cpu_worst} us; queue to flip median {eng_med} us, worst {eng_worst} us; background rebuilt {burst_bg_px} px, rows written {burst_rows}, reused {burst_reused}; {burst_idle} waits for the stylus left out",
                         last - first,
                         fps10 / 10,
                         fps10 % 10

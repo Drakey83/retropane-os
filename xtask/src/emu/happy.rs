@@ -579,6 +579,11 @@ pub fn happy(root: &Path) -> Result<(), String> {
     )
     .map_err(|e| format!("{e}\nhappy: the run log so far:\n{}", seen.borrow()))?;
     let log = seen.borrow().clone();
+    // The run's log kept (target/emulator/happy-runlog.txt) and its
+    // movements graded (R562, R571: as `emu-apps`).
+    let kept = emu_dir(root)?.join("happy-runlog.txt");
+    std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    eprint!("{}", crate::motion::verdict(&log).0);
     if crashed(&log) {
         return Err(format!("happy: the image crashed:{log}"));
     }

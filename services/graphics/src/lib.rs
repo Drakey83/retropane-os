@@ -668,6 +668,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.copies.band()
     }
 
+    /// The band of render times the next 3D frame is planned for, us
+    /// (`Schedule::band`: the fastest recent render x 4/5 to twice the
+    /// last; `None` with no history), for the device run's log (R571: a
+    /// frame starts behind the scan only while this band fits a refresh).
+    #[must_use]
+    pub fn render_times(&self) -> Option<(u32, u32)> {
+        self.sched.band()
+    }
+
     /// Times one whole-screen 2D copy from the picture on screen into the
     /// one not shown (the owner's go 2026-10-29 on its sheet,
     /// `docs/research/sheets/r20-startup-copy-timing.md`; audit C94), so the

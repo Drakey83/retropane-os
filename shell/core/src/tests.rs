@@ -7024,6 +7024,66 @@ fn the_orb_in_the_bars_middle_lifts_the_ring_by_tap_by_enter_and_by_a_drag_up() 
 }
 
 #[test]
+fn the_ring_lifted_from_a_page_carries_no_closing_window_under_it() {
+    use rp_draw::LayerOp;
+    // Run os-0010 on the X51v (2026-12-06, R571): the ring lifted from a
+    // page's orb ran three refreshes a frame (80 frames 45.5 ms apart, each
+    // with 5.1 ms of the 2D engine) where the ring lifted from Today ran
+    // two (120 frames 34.5 ms apart, the engine idle), and "close: ... the
+    // app's window ended early ...: 86 frames ... in 7509 ms": the page's
+    // closing in depth, begun as the page was left, stood still under the
+    // ring (the ring's tick comes first) and every ring frame carried its
+    // step. The ring's lift is the page's way out: no closing under it.
+    let (cx, cy) = (ORB.x + ORB.w / 2, ORB.y + ORB.h / 2);
+    let mut s = shell(true);
+    s.use_layers(true);
+    s.use_programs(true);
+    let mut t = 10_000;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[2]))));
+    s.settle();
+    let _ = drawn(&mut s);
+    assert_eq!(s.ring_page_shown(), Some(2));
+    s.input(Input::PenDown { x: cx, y: cy });
+    assert_eq!(s.input(Input::PenUp { x: cx, y: cy }), Action::Redraw);
+    assert!(s.carousel_view().is_some());
+    assert!(!s.opening_app() && !s.closing_app());
+    // Its first frame draws the stage; after it the ring's frames change
+    // nothing in 2D and carry no layer step.
+    let first = drawn(&mut s);
+    assert_eq!(layer_op(&first), None);
+    for _ in 0..40 {
+        t += 16;
+        s.tick(t);
+        assert!(!s.needs_frame(), "a ring frame with 2D work at {t} ms");
+        assert_eq!(layer_op(&drawn(&mut s)), None::<LayerOp>);
+    }
+    // Home from an app still closes in depth.
+    s.input(Input::Key(Key::Home));
+    run_frames(&mut s, &mut t, 60);
+    assert!(s.carousel_view().is_none());
+    s.open_program(Box::leak(Box::new(Plain)));
+    s.settle();
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Home));
+    assert!(s.closing_app());
+    // Home again while it closes lifts the ring: the closing ends there.
+    t += 32;
+    s.tick(t);
+    let _ = drawn(&mut s);
+    s.input(Input::Key(Key::Home));
+    assert!(s.carousel_view().is_some(), "Home at home lifts the ring");
+    assert!(!s.closing_app());
+    let _ = drawn(&mut s);
+    for _ in 0..20 {
+        t += 16;
+        s.tick(t);
+        assert_eq!(layer_op(&drawn(&mut s)), None::<LayerOp>);
+    }
+}
+
+#[test]
 fn the_orb_is_on_modern_today_and_the_ring_pages_only() {
     let mut s = shell(true);
     s.use_programs(true);
