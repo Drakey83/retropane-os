@@ -2368,7 +2368,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return Some(self.l.glyphs.0 + (usize::from(a.at[idx]) - 1) * 16);
         }
         let (w, h) = (usize::from(g.w), usize::from(g.h));
-        if w == 0 || h == 0 || g.cover.len() < w * h {
+        let cover_w = if g.sub == 0 { w } else { w.saturating_sub(1) };
+        if w == 0 || h == 0 || w > 256 || g.cover.len() < cover_w * h {
             return None;
         }
         let bytes = (w * h * 4).next_multiple_of(16);
@@ -2421,11 +2422,27 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         let (rgb, alpha) = (color & 0x00FF_FFFF, color >> 24);
         let at = self.l.glyphs.0 + off;
         let mut buf = [0u32; CHUNK];
-        for (i0, cover) in g.cover[..w * h].chunks(CHUNK).enumerate() {
-            for (p, &c) in buf.iter_mut().zip(cover) {
-                *p = div255(alpha * u32::from(c)) << 24 | rgb;
+        if g.sub == 0 {
+            for (i0, cover) in g.cover[..w * h].chunks(CHUNK).enumerate() {
+                for (p, &c) in buf.iter_mut().zip(cover) {
+                    *p = div255(alpha * u32::from(c)) << 24 | rgb;
+                }
+                self.mem.store(at + 4 * CHUNK * i0, &buf[..cover.len()]);
             }
-            self.mem.store(at + 4 * CHUNK * i0, &buf[..cover.len()]);
+        } else {
+            // Moved by quarter pixels (R565): each row mixed, then
+            // stored as any glyph's.
+            let mut row = [0u8; 256];
+            for y in 0..h {
+                g.row_into(y, &mut row);
+                for (x0, part) in row[..w].chunks(CHUNK).enumerate() {
+                    for (p, &c) in buf.iter_mut().zip(part) {
+                        *p = div255(alpha * u32::from(c)) << 24 | rgb;
+                    }
+                    self.mem
+                        .store(at + 4 * (y * w + x0 * CHUNK), &buf[..part.len()]);
+                }
+            }
         }
         self.mem.sync();
         self.last.glyphs += 1;

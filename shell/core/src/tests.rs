@@ -10,6 +10,7 @@ static G: Glyph = Glyph {
     top: 1,
     advance: 8,
     cover: &[255],
+    sub: 0,
 };
 static GLYPHS: [Glyph; 0xB1 - 0x20] = [G; 0xB1 - 0x20];
 static FONT: Font = Font {
@@ -4223,8 +4224,9 @@ fn the_sky_drawn_where_it_changes_matches_it_drawn_whole() {
             "step {step}: the sky drawn in parts differs"
         );
     }
-    // A dry sky's clouds move a pixel every 4 steps: most steps draw nothing.
-    assert!(drawn_steps < 1200 / 2, "{drawn_steps} of 1200 steps drawn");
+    // A dry sky's clouds move a quarter pixel every step (R565: 30 fps,
+    // the sky's floor), each step drawing only where they were and are.
+    assert_eq!(drawn_steps, 1200, "every step a frame");
     assert_eq!(whole, 0, "a dry sky never redraws the whole card");
 }
 

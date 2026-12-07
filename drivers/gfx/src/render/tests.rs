@@ -12,6 +12,7 @@ static DOT: Glyph = Glyph {
     top: 2,
     advance: 3,
     cover: &[255, 128, 64, 0],
+    sub: 0,
 };
 static FONT: Font = Font {
     line: 6,

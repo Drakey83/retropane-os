@@ -12,6 +12,7 @@ const fn g(w: u8, h: u8, left: i8, top: i8, advance: u8, cover: &'static [u8]) -
         top,
         advance,
         cover,
+        sub: 0,
     }
 }
 

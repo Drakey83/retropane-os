@@ -156,12 +156,14 @@ const fn space(advance: u8) -> Glyph {
         top: 0,
         advance,
         cover: &[],
+        sub: 0,
     }
 }
 
-const fn cloud_glyph(w: usize, h: usize, cover: &'static [u8]) -> Glyph {
+const fn cloud_glyph(w: usize, h: usize, cover: &'static [u8], sub: u8) -> Glyph {
     Glyph {
-        w: w as u8,
+        // A moved one a column wider (its cover mixed into it).
+        w: (w + (sub > 0) as usize) as u8,
         h: h as u8,
         // Its pen its right edge: entering from the left the pen is never
         // off the screen (a centred pen went below 0 and was held there, the
@@ -170,6 +172,7 @@ const fn cloud_glyph(w: usize, h: usize, cover: &'static [u8]) -> Glyph {
         top: (h / 2) as i8,
         advance: 0,
         cover,
+        sub,
     }
 }
 
@@ -191,6 +194,7 @@ static GLYPHS: [Glyph; 9] = [
         top: (DROP_H / 2) as i8,
         advance: 0,
         cover: &DROP,
+        sub: 0,
     },
     Glyph {
         w: FLAKE as u8,
@@ -199,21 +203,44 @@ static GLYPHS: [Glyph; 9] = [
         top: (FLAKE / 2) as i8,
         advance: 0,
         cover: &FLAKE_PX,
+        sub: 0,
     },
 ];
 
+/// A cloud's quarters of a pixel (R565): each shape four times, moved
+/// right by 0 to 3 quarters, so a cloud moves every 33 ms step at its
+/// same 7.5 px/s (30 fps, interaction.md's floor for the sky) where it
+/// moved a whole pixel every fourth (7.5 fps).
+const QUARTERS: usize = 4;
+
+/// Cloud glyph `k` (shape `k % SHAPES`, quarter `k / SHAPES`).
+const fn cloud_k(k: usize) -> Glyph {
+    let (shape, q) = (k % SHAPES, (k / SHAPES) as u8);
+    if shape < 4 {
+        cloud_glyph(BIG.0, BIG.1, &BIG_PX[shape], q)
+    } else {
+        cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[shape - 4], q)
+    }
+}
+
 /// The clouds, a font of their own: its atlas only in the clouds' colour
-/// (in the sky's font, the rain's colour made a second copy).
-static CLOUD_GLYPHS: [Glyph; SHAPES] = [
-    cloud_glyph(BIG.0, BIG.1, &BIG_PX[0]),
-    cloud_glyph(BIG.0, BIG.1, &BIG_PX[1]),
-    cloud_glyph(BIG.0, BIG.1, &BIG_PX[2]),
-    cloud_glyph(BIG.0, BIG.1, &BIG_PX[3]),
-    cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[0]),
-    cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[1]),
-    cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[2]),
-    cloud_glyph(SMALL.0, SMALL.1, &SMALL_PX[3]),
-];
+/// (in the sky's font, the rain's colour made a second copy). Iterate,
+/// don't imitate (rule 0, R565): a game moves a sprite by sub-pixels with
+/// a filtered texture each frame, a 2005 handheld by whole pixels (ours
+/// hopped at 7.5 fps). Ours keeps one cover per shape: the quarters are
+/// glyphs sharing it, each mixed once when the 2700G's renderer first
+/// uploads it into the chip's own memory (no flash, no system RAM, the
+/// same one blend a frame as before), and the recorder writes the mixed
+/// mask, so a recording plays alike.
+static CLOUD_GLYPHS: [Glyph; SHAPES * QUARTERS] = {
+    let mut g = [cloud_k(0); SHAPES * QUARTERS];
+    let mut k = 1;
+    while k < SHAPES * QUARTERS {
+        g[k] = cloud_k(k);
+        k += 1;
+    }
+    g
+};
 
 /// The sky's font: rain and snow (its line spans every glyph, for the
 /// renderers' bounds).
@@ -526,8 +553,9 @@ impl Shell {
     /// turns, so none seen together are alike, and its own height lane. A
     /// whole pixel every few steps, evenly (by the clock, under a pixel a
     /// step, a cloud hopped; a pixel every step it was "racing across the
-    /// screen"): one every 4 steps (7.5 px/s), every 2 in a wind of 20
-    /// km/h and over.
+    /// screen"): 7.5 px/s, 15 in a wind of 20 km/h and over, now in
+    /// quarter pixels (R565: a quarter every step, two in the wind), so
+    /// a cloud moves on every 33 ms step.
     fn cloud_places(&self, w: Weather, steps: i64) -> ([Cloud; 3], usize) {
         let kmh = i32::from(self.wx.now.sky.wind) / 10;
         let across = sin1024(i32::from(self.wx.now.wind_from) + 180);
@@ -545,18 +573,20 @@ impl Shell {
             let shape = ORDER[j.rem_euclid(SHAPES as i64) as usize];
             // The cloud's right edge (its pen): from the panel's left edge
             // (all of it hidden) to past its right edge by its width.
-            let along = u / pace;
-            let x = if dir > 0 {
+            // In quarters: `QUARTERS / pace` a step.
+            let along = u * QUARTERS as i64 / pace;
+            let q = if dir > 0 {
                 along
             } else {
-                i64::from(AREA.w) + BIG.0 as i64 - along
+                (i64::from(AREA.w) + BIG.0 as i64) * QUARTERS as i64 - along
             };
+            let (x, quarter) = (q.div_euclid(QUARTERS as i64), q.rem_euclid(QUARTERS as i64));
             let lane = 120 / clouds;
             let y = 44 + j.rem_euclid(clouds) * lane + i64::from(s >> 9) % (lane / 3 + 1);
             *c = Cloud {
                 x: (i64::from(AREA.x) + x).max(0) as u16,
                 y: (i64::from(AREA.y) + y) as u16,
-                glyph: b'A' + shape as u8,
+                glyph: b'A' + (shape + quarter as usize * SHAPES) as u8,
             };
         }
         (out, clouds as usize)

@@ -184,6 +184,7 @@ static GLYPHS: [Glyph; 2] = [
         top: 3,
         advance: 4,
         cover: &COVER_A,
+        sub: 0,
     },
     Glyph {
         w: 0,
@@ -192,6 +193,7 @@ static GLYPHS: [Glyph; 2] = [
         top: 0,
         advance: 3,
         cover: &[],
+        sub: 0,
     },
 ];
 static FONT: Font = Font {
@@ -1484,6 +1486,7 @@ fn big_font(n: usize, seed: u8) -> &'static Font {
                 top: 32,
                 advance: 34,
                 cover: std::boxed::Box::leak(cover.into_boxed_slice()),
+                sub: 0,
             }
         })
         .collect();

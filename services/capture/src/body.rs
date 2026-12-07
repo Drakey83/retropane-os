@@ -202,8 +202,19 @@ pub fn put_font(f: &Font, o: &mut dyn Out) {
         o.u8(g.left as u8);
         o.u8(g.top as u8);
         o.u8(g.advance);
-        o.var(g.cover.len() as u32);
-        o.put(g.cover);
+        if g.sub == 0 {
+            o.var(g.cover.len() as u32);
+            o.put(g.cover);
+        } else {
+            // Moved by quarter pixels (R565): its mixed rows.
+            let w = usize::from(g.w);
+            o.var((w * usize::from(g.h)) as u32);
+            let mut row = [0u8; 256];
+            for y in 0..usize::from(g.h) {
+                g.row_into(y, &mut row);
+                o.put(&row[..w.min(256)]);
+            }
+        }
     }
 }
 

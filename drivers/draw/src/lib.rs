@@ -128,8 +128,49 @@ pub struct Glyph {
     pub top: i8,
     /// How far the pen moves after this glyph.
     pub advance: u8,
-    /// Coverage, `w * h`.
+    /// Coverage, `w * h`; with [`Glyph::sub`], `(w - 1) * h`.
     pub cover: &'static [u8],
+    /// Quarter pixels (0-3) the cover is moved right by inside its box
+    /// (R565: a cloud that moves every frame by less than a pixel). With
+    /// one, the box is one column wider than the cover, and each column is
+    /// the cover's two neighbours mixed by the quarter
+    /// ([`Glyph::row_into`]). 0 for every ordinary glyph.
+    pub sub: u8,
+}
+
+impl Glyph {
+    /// Row `y` of the glyph's mask, `w` bytes, into `out` (a [`Self::sub`]
+    /// glyph's columns mixed from its cover's; any other's copied). The
+    /// renderers and the recorder all read a moved glyph through this, so
+    /// it draws alike everywhere. `false` if `out` is short or the cover
+    /// doesn't hold the row.
+    pub fn row_into(&self, y: usize, out: &mut [u8]) -> bool {
+        let w = usize::from(self.w);
+        if out.len() < w || y >= usize::from(self.h) {
+            return false;
+        }
+        if self.sub == 0 {
+            let Some(r) = self.cover.get(y * w..(y + 1) * w) else {
+                return false;
+            };
+            out[..w].copy_from_slice(r);
+            return true;
+        }
+        let cw = w - 1;
+        let Some(r) = self.cover.get(y * cw..(y + 1) * cw) else {
+            return false;
+        };
+        let s = u16::from(self.sub.min(3));
+        for (x, o) in out[..w].iter_mut().enumerate() {
+            let here = r.get(x).map_or(0, |&c| u16::from(c));
+            let left = x
+                .checked_sub(1)
+                .and_then(|k| r.get(k))
+                .map_or(0, |&c| u16::from(c));
+            *o = ((here * (4 - s) + left * s + 2) / 4) as u8;
+        }
+        true
+    }
 }
 
 /// A font at one size: printable ASCII from `first`, made on the PC.

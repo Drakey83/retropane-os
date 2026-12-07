@@ -595,15 +595,33 @@ impl<'a> CpuRenderer<'a> {
                     let Some(g) = font.glyph(c) else {
                         continue;
                     };
-                    let mask = Mask {
-                        cover: g.cover,
-                        w: u32::from(g.w),
-                        h: u32::from(g.h),
-                    };
                     let gx = pen + i32::from(g.left);
                     let gy = i32::from(baseline) - i32::from(g.top);
-                    self.layer.draw_mask_in(&mask, color, gx, gy, clip);
                     pen += i32::from(g.advance);
+                    if g.sub == 0 {
+                        let mask = Mask {
+                            cover: g.cover,
+                            w: u32::from(g.w),
+                            h: u32::from(g.h),
+                        };
+                        self.layer.draw_mask_in(&mask, color, gx, gy, clip);
+                        continue;
+                    }
+                    // A glyph moved by quarter pixels (R565): its rows
+                    // mixed one at a time (256 bytes on the stack).
+                    let mut row = [0u8; 256];
+                    for y in 0..usize::from(g.h) {
+                        if !g.row_into(y, &mut row) {
+                            break;
+                        }
+                        let mask = Mask {
+                            cover: &row[..usize::from(g.w)],
+                            w: u32::from(g.w),
+                            h: 1,
+                        };
+                        self.layer
+                            .draw_mask_in(&mask, color, gx, gy + y as i32, clip);
+                    }
                 }
             }
         }

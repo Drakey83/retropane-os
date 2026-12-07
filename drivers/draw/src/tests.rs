@@ -7,6 +7,7 @@ static A: Glyph = Glyph {
     top: 3,
     advance: 4,
     cover: &[255; 6],
+    sub: 0,
 };
 static FONT: Font = Font {
     line: 10,
@@ -210,6 +211,7 @@ fn text_bounds_hold_a_glyph_left_of_its_pen() {
         top: 0,
         advance: 0,
         cover: &COVER,
+        sub: 0,
     }];
     static CLOUD: Font = Font {
         line: 10,
@@ -380,4 +382,35 @@ fn a_panel_cut_by_the_screen_s_top_shows_the_whole_panel_s_rows() {
             assert!(r.y + r.h <= 180, "{r:?}");
         }
     });
+}
+
+/// R565: a glyph moved by quarter pixels is its cover's columns mixed,
+/// one column wider; quarter 0 is the cover itself.
+#[test]
+fn a_glyph_moved_by_quarters_mixes_its_neighbours() {
+    static COVER: [u8; 6] = [0, 200, 100, 40, 0, 255];
+    let g = |sub: u8| Glyph {
+        w: 3 + u8::from(sub > 0),
+        h: 2,
+        left: 0,
+        top: 0,
+        advance: 0,
+        cover: &COVER,
+        sub,
+    };
+    let row = |sub: u8, y: usize| {
+        let mut r = [9u8; 8];
+        assert!(g(sub).row_into(y, &mut r));
+        r
+    };
+    assert_eq!(row(0, 0)[..3], [0, 200, 100]);
+    assert_eq!(row(0, 1)[..3], [40, 0, 255]);
+    // A half: each column the mean of itself and the one on its left.
+    assert_eq!(row(2, 0)[..4], [0, 100, 150, 50]);
+    // A quarter and three quarters: weights 3:1 and 1:3, rounded.
+    assert_eq!(row(1, 1)[..4], [30, 10, 191, 64]);
+    assert_eq!(row(3, 1)[..4], [10, 30, 64, 191]);
+    // A short row or one past the glyph: refused, nothing read.
+    assert!(!g(1).row_into(0, &mut [0u8; 3]));
+    assert!(!g(1).row_into(2, &mut [0u8; 8]));
 }

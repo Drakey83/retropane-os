@@ -22,6 +22,7 @@ fn font() -> &'static Font {
             top: 4,
             advance: 4,
             cover: Box::leak(Box::new([i; 12])),
+            sub: 0,
         })
         .collect();
     Box::leak(Box::new(Font {

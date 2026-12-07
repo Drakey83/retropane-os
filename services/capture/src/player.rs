@@ -181,6 +181,7 @@ impl<'a> Player<'a> {
                         top: top as i8,
                         advance,
                         cover,
+                        sub: 0,
                     });
                 }
                 let glyphs: &'static [Glyph] = Box::leak(glyphs.into_boxed_slice());

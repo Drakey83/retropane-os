@@ -1546,6 +1546,7 @@ mod clip_tests {
         top: 12,
         advance: 10,
         cover: &[],
+        sub: 0,
     }; 95];
     static FONT: Font = Font {
         line: 16,

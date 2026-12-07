@@ -345,6 +345,7 @@ mod tests {
         top: 3,
         advance: 4,
         cover: &[255; 6],
+        sub: 0,
     };
     static FONT: Font = Font {
         line: 10,
