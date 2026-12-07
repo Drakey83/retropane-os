@@ -95,6 +95,7 @@ members = [
     "kernel/mode",
     "services/graphics",
     "services/capture",
+    "services/wlan",
     "services/audio",
     "services/audio-s1",
     "services/audio-s2",
