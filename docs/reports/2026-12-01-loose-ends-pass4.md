@@ -471,3 +471,15 @@ mock-up rendered, and the stack rule, each fixed); checked with
 two before it failed in emu-apps: a moving list went by the 2D path for
 want of room (75 frames, reason 7), being run locally on 011d2e57 now.
 Nothing in this push has run on the X51v.
+
+**Push record (2026-12-07, gameplay recorded through a game; the dock
+link's clock).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, 011d2e57 -> cb79255a (with 314c5c4e, the last
+record). In it: the screen recording goes on through a game, the engine's
+own demo streamed to the card beside it (R570's hand-over, streamed
+`.dem` files, rp-fat's `node_cut`); rp-today and rp-usb present
+themselves to the PC by the SE0 unplug instead of GPIO2 (R572, found by
+the new `cargo xtask emu-dock-clock`, which now passes: the PC's time
+taken over the link); R574 traced to os-0010's stale build. `cargo xtask
+ci` passed clean on exactly cb79255a; checked with `git ls-remote origin`
+after the push. Nothing in this push has run on the X51v.

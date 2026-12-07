@@ -435,6 +435,17 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
     let m = std::fs::read_to_string(built.join(MANIFEST))
         .map_err(|e| format!("no OS build ({e}): run `cargo xtask os-build`"))?;
     let entries = parse(&m)?;
+    // A kit carries the owner's wallpaper pack (O3b): a build made where
+    // `local/wallpapers` is missing has none, and Settings would offer the
+    // built-in only (found 2026-12-07: this checkout's folder emptied, the
+    // emulator's card with "0 wallpapers on the card"). A plain build (CI,
+    // a fresh checkout) may lack it; a kit may not.
+    let (first, _) = crate::wallpacks::stems(0);
+    if !entries.iter().any(|e| e.path.starts_with(&first)) {
+        return Err(format!(
+            "the OS build has no wallpaper pack ({first}*): `local/wallpapers/c6` is missing or empty; restore it and run `cargo xtask os-build` again before staging a kit"
+        ));
+    }
     let mut bytes = 0u64;
     for path in entries.iter().map(|e| e.path.as_str()).chain([MANIFEST]) {
         let (from, to) = (built.join(path), card.join(path));

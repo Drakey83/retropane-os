@@ -238,10 +238,88 @@ pub fn px_per_page(cam: &Cam) -> f32 {
     if d < 1.0 { 1.0 } else { d }
 }
 
+/// The camera `pull` of the way from the level view (0) to the overview
+/// (1), clamped (the carousel's one camera path).
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn lifted(pull: f32) -> Cam {
+    super::between(&super::level(0.0), &super::overview(), pull.clamp(0.0, 1.0))
+}
+
+/// The front card's height on the screen at `pull` (pixels): 564 at the
+/// level view to 160 at the overview, falling the whole way. The up-and-down
+/// drag (R577) holds it to the stylus: every pixel down takes a pixel off
+/// it. A point on the card can't be held instead: its height on the screen
+/// rises and then falls again between the two views (the card's top edge
+/// 36, 332, 317 at pulls 0, 0.7, 1), so no pull answers some strokes and
+/// a point below the middle would move against the stylus.
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn tall(pull: f32) -> f32 {
+    card(&lifted(pull), 0.0, 0).map_or(0.0, |(q, _, _)| (q[2].1 + q[3].1 - q[0].1 - q[1].1) / 2.0)
+}
+
+/// Pixels of [`tall`] per whole pull at `pull` (positive: the slope's
+/// size, at least 1), measured across 0.02 of pull.
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn tall_per_pull(pull: f32) -> f32 {
+    let (a, b) = ((pull - 0.01).max(0.0), (pull + 0.01).min(1.0));
+    let d = (tall(a) - tall(b)) / (b - a);
+    if d < 1.0 { 1.0 } else { d }
+}
+
+/// The pull at which the front card is `h` pixels tall, clamped to the two
+/// views: Newton's method from `guess` (the last frame's pull, so one or
+/// two steps a stylus sample; [`tall`] is smooth and falls the whole way).
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn pull_for(h: f32, guess: f32) -> f32 {
+    let mut p = guess.clamp(0.0, 1.0);
+    for _ in 0..4 {
+        let next = (p + (tall(p) - h) / tall_per_pull(p)).clamp(0.0, 1.0);
+        let done = (next - p).abs() < 1e-4;
+        p = next;
+        if done {
+            break;
+        }
+    }
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{level, overview};
+
+    #[test]
+    fn the_front_card_s_height_falls_the_whole_way_and_pull_for_inverts_it() {
+        let mut last = f32::MAX;
+        for k in 0..=50 {
+            let h = tall(k as f32 / 50.0);
+            assert!(h < last, "pull {}: {h} not below {last}", k as f32 / 50.0);
+            last = h;
+        }
+        assert!(tall(0.0) > 500.0 && tall(1.0) < 200.0);
+        // From any guess, within a hundredth of a pixel's worth.
+        for k in 0..=20 {
+            let want = k as f32 / 20.0;
+            for g in [0.0, 0.5, 1.0] {
+                let p = pull_for(tall(want), g);
+                assert!(
+                    (tall(p) - tall(want)).abs() < 0.5,
+                    "want {want} from {g}: {p}"
+                );
+            }
+        }
+        // Past either end: the clamp.
+        assert_eq!(pull_for(tall(0.0) + 50.0, 0.5), 0.0);
+        assert_eq!(pull_for(tall(1.0) - 50.0, 0.5), 1.0);
+    }
 
     #[test]
     fn exp_neg_matches_the_textbook_across_its_range() {

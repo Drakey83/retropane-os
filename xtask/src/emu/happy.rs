@@ -211,9 +211,12 @@ fn until(
         }
         // A full log never brings the line: said at once, not after the
         // wait (`ram_log`'s marker).
+        // A full log never brings the line: said at once, not after the
+        // wait (`ram_log`'s marker).
         if log.contains("[run log full") {
             return Err(format!(
-                "happy: {what}: the run log filled first (its 64 KiB):\n{log}"
+                "happy: {what}: the run log filled first (its 64 KiB):
+{log}"
             ));
         }
         hands.hold(1000)?;
@@ -377,7 +380,47 @@ fn ring(
     *seen.borrow_mut() = until(hands, 60, "the carousel from the orb", &|l| {
         carousels(l) > c2
     })?;
-    at_rest(hands, "happy-carousel-orb")?;
+    let over = at_rest(hands, "happy-carousel-orb")?;
+    // R577 (the owner, 2026-12-06: "up should move the cards closer"): a
+    // stroke up, held still and let go, brings the ring nearer and it rests
+    // there (his ruling 2026-12-07, "A"); the D-pad's Down steps it back to
+    // the overview, the same picture to the pixel.
+    hands.play(
+        qmp,
+        &[
+            Input::PenDown { x: 240, y: 500 },
+            Input::PenMove { x: 240, y: 470 },
+            Input::PenMove { x: 240, y: 440 },
+            Input::PenMove { x: 240, y: 410 },
+        ],
+    )?;
+    hands.hold(300)?;
+    hands.play(qmp, &[Input::PenUp { x: 240, y: 410 }])?;
+    let near = at_rest(hands, "happy-carousel-nearer")?;
+    let moved = below_bar_differ(&near, &over);
+    if moved < 5_000 {
+        return Err(format!(
+            "happy: a stroke up in the carousel changed {moved} pixels (not brought nearer)"
+        ));
+    }
+    // A press at the overview changes nothing (and the hands wait for the
+    // screen to answer every press): Down only until it is back, a quarter
+    // of the way a press, at most four.
+    let mut off = usize::MAX;
+    for _ in 0..4 {
+        hands.play(qmp, &[Input::Key(Key::Down)])?;
+        let back = at_rest(hands, "happy-carousel-further")?;
+        off = below_bar_differ(&back, &over);
+        if off == 0 {
+            break;
+        }
+    }
+    if off != 0 {
+        return Err(format!(
+            "happy: the D-pad's Down left the carousel {off} pixels off the overview"
+        ));
+    }
+    eprintln!("    carousel: a stroke up brought it nearer ({moved} pixels), Down sent it back");
     // (A page opened logs its read-in; ": on" lines are page turns.)
     let n4 = opened(&seen.borrow());
     hands.play(qmp, &tap(SOFT_RIGHT))?;
@@ -476,8 +519,13 @@ pub fn happy(root: &Path) -> Result<(), String> {
             count(l, "wallpaper: ") > walls
         })?;
         sys.wallpaper = rp_app::system::Wallpaper::Pack(TILE - 1);
+        // Settings back on its list once the wallpaper is shown (a real
+        // pack's picture takes ~0.2 s to put up; the stand-in took none,
+        // and a tap before then landed on the Wallpaper page).
+        at_rest(&hands, "happy-wallpaper-shown")?;
         // 3. Classic, from Themes & desktop.
         hands.play(&mut qmp, &m.tap(Hit::Applet(0))?)?;
+        at_rest(&hands, "happy-themes")?;
         hands.play(&mut qmp, &m.tap(Hit::Desktop(1))?)?;
         *seen.borrow_mut() = until(&hands, 60, "Classic", &|l| {
             l.contains("system: changed: desktop 1") && l.contains("desktop: Classic loaded")
@@ -544,11 +592,22 @@ pub fn happy(root: &Path) -> Result<(), String> {
         // Home on Today lifts the ring (the owner's run, 2026-12-05), and
         // after Half-Life and Classic its floor's glow is still there (his
         // run: "the carousel no longer has a background texture").
+        // The tour outgrows the RAM's 64 KiB log by here (the emulator's
+        // card log stops at the OS's taking of the card, R583): with the
+        // log full, the glow below is the proof the ring opened.
         let c = count(&seen.borrow(), "carousel: opened");
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
-        *seen.borrow_mut() = until(&hands, 60, "the carousel by Home", &|l| {
+        match until(&hands, 60, "the carousel by Home", &|l| {
             count(l, "carousel: opened") > c
-        })?;
+        }) {
+            Ok(log) => *seen.borrow_mut() = log,
+            Err(e) if e.contains("the run log filled first") => {
+                eprintln!(
+                    "    happy: the run log full before the carousel by Home: its glow checked"
+                );
+            }
+            Err(e) => return Err(e),
+        }
         let glow = blue_glow(&at_rest(&hands, "happy-carousel-after-classic")?);
         if glow * 2 < glow0 {
             return Err(format!(

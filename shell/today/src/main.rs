@@ -1997,6 +1997,19 @@ mod image {
         ok
     }
 
+    /// Each page's picture refusals in a row (R579's repeats logged once).
+    static PAGE_REFUSED: rt::Global<[u16; 8]> = rt::Global::new([0; 8]);
+
+    /// Page `tab`'s refusals in a row, `f` making the new count of the old.
+    fn page_refused(tab: u8, f: impl FnOnce(u16) -> u16) -> u16 {
+        PAGE_REFUSED.with(|r| {
+            let slot = &mut r[usize::from(tab) % 8];
+            let n = *slot;
+            *slot = f(n);
+            n
+        })
+    }
+
     fn build_page(
         gfx: &mut Graphics<'static, Mmio, Vram>,
         pc: ClientId,
@@ -2049,9 +2062,24 @@ mod image {
         } else {
             gfx.picture(pc, W as u16, rows)
         } {
-            Ok(h) => h,
+            Ok(h) => {
+                let n = page_refused(tab, |_| 0);
+                if n > 1 {
+                    let _ = writeln!(RunLog, "page {tab}: a picture again after {n} refusals");
+                }
+                h
+            }
             Err(e) => {
-                let _ = writeln!(RunLog, "page {tab}: no picture ({e:?})");
+                // Once a streak (the run log is 64 KiB in the emulator,
+                // 256 KiB on the card: R579's repeats filled it), the
+                // count when it ends.
+                let n = page_refused(tab, |n| n.saturating_add(1));
+                if n == 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "page {tab}: no picture ({e:?}), its repeats counted"
+                    );
+                }
                 return None;
             }
         };

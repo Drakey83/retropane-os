@@ -1,16 +1,24 @@
 //! The carousel (docs/design/spb-pages.md SPB-3e, the owner's ruling of
 //! 2026-12-05): a swipe across Modern's Today lifts the ring into the
 //! overview as the stylus moves, right to left with Games in the glow,
-//! left to right with System; in the overview a drag spins it with
-//! momentum and lands on a card, the D-pad moves the glow a card at a time,
-//! a tap on the glowing card (or Enter) swoops into it and opens it, a tap
-//! on another card turns the ring to it, Home swoops back into Today.
+//! left to right with System; in the overview a drag moves it every way
+//! at once (R577, the owner 2026-12-06: "move your finger or stylus all
+//! around ... up should move the cards closer and down further away"):
+//! sideways spins it with momentum and lands on a card, up brings it nearer
+//! and down sends it further, under the stylus, and it rests where it is
+//! let go (the owner's ruling 2026-12-07, "A"); the D-pad moves the glow a
+//! card at a time and Up and Down step the nearness, a tap on the glowing
+//! card (or Enter) swoops into it and opens it, a tap on another card turns
+//! the ring to it, Home swoops back into Today.
 //!
 //! All motion is `rp_ring::motion`'s one damped spring (rule 0 in the
 //! design: no decelerate-then-snap kink); the camera between the level
 //! view and the overview is a second spring on `pull`, 0 to 1.
 
-use rp_ring::motion::{Flick, Spring, card_at, front, land, px_per_page, round};
+use rp_ring::motion::{
+    Flick, PROJECT_S, Spring, card_at, front, land, pull_for, px_per_page, round, tall,
+    tall_per_pull,
+};
 use rp_ring::{Cam, PAGES};
 
 /// The stylus's travel across Today that lifts the ring all the way.
@@ -25,6 +33,8 @@ pub const OPEN_AT: f32 = 0.3;
 pub const TAP_PX: i32 = 8;
 /// The swoop into a card, eased (the design: 0.4 s, not SPB's 1 s).
 pub const SWOOP_MS: u32 = 400;
+/// The D-pad's Up and Down step the nearness this share of the way.
+pub const NEAR_STEP: f32 = 0.25;
 
 /// Where the carousel is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +58,11 @@ enum Phase {
 struct Press {
     x0: u16,
     y0: u16,
-    spin0: f32,
+    /// The stylus's x at the last move the ring followed.
+    lx: u16,
+    /// The front card's height on the screen as the pen went down
+    /// ([`tall`]): the drag takes a pixel off it for every pixel down.
+    tall0: f32,
     moved: bool,
 }
 
@@ -102,6 +116,8 @@ pub struct Carousel {
     spin: Spring,
     press: Option<Press>,
     flick: Flick,
+    /// The stylus's y, for the nearness's flick.
+    flick_y: Flick,
     last: u32,
 }
 
@@ -118,6 +134,7 @@ impl Carousel {
             spin: Spring::at(0.0),
             press: None,
             flick: Flick::default(),
+            flick_y: Flick::default(),
             last: now,
         };
         c.flick.add(now, f32::from(x0));
@@ -145,6 +162,7 @@ impl Carousel {
             },
             press: None,
             flick: Flick::default(),
+            flick_y: Flick::default(),
             last: now,
         }
     }
@@ -203,7 +221,8 @@ impl Carousel {
             _ => None,
         };
         View {
-            pull: self.pull.x,
+            // A flick's spring may carry a hair past the two views.
+            pull: self.pull.x.clamp(0.0, 1.0),
             swoop,
             spin: self.spin.x,
             focus: front(self.spin.target),
@@ -260,16 +279,20 @@ impl Carousel {
         if self.phase != Phase::Open {
             return Out::Still;
         }
-        // A touch catches the moving ring where it is.
+        // A touch catches the moving ring where it is, near and far too.
         self.spin = Spring::at(self.spin.x);
+        self.pull = Spring::at(self.pull.x.clamp(0.0, 1.0));
         self.press = Some(Press {
             x0: x,
             y0: y,
-            spin0: self.spin.x,
+            lx: x,
+            tall0: tall(self.pull.x),
             moved: false,
         });
         self.flick.clear();
         self.flick.add(now, f32::from(x));
+        self.flick_y.clear();
+        self.flick_y.add(now, f32::from(y));
         self.last = now;
         Out::Moved
     }
@@ -290,13 +313,23 @@ impl Carousel {
             i32::from(y) - i32::from(p.y0),
         );
         p.moved |= dx.abs() >= TAP_PX || dy.abs() >= TAP_PX;
-        self.press = Some(p);
         if !p.moved {
             return Out::Still;
         }
+        // Both ways at once, no railing (R577). Sideways: the ring turns by
+        // the stylus's step over a card's width as it is drawn now, so the
+        // card under it follows it 1:1 near and far alike. Up and down:
+        // the front card is as tall as when the pen went down less the
+        // stylus's travel down (up: nearer, down: further), clamped to the
+        // level view and the overview.
         let ppp = px_per_page(&self.view(now).cam());
-        self.spin = Spring::at(p.spin0 - dx as f32 / ppp);
+        let step = i32::from(x) - i32::from(p.lx);
+        self.spin = Spring::at(self.spin.x - step as f32 / ppp);
+        self.pull = Spring::at(pull_for(p.tall0 - dy as f32, self.pull.x));
+        p.lx = x;
+        self.press = Some(p);
         self.flick.add(now, f32::from(x));
+        self.flick_y.add(now, f32::from(y));
         Out::Moved
     }
 
@@ -348,6 +381,12 @@ impl Carousel {
             let v = -self.flick.speed(now) / ppp;
             self.spin.v = v;
             self.spin.target = land(self.spin.x, v);
+            // The nearness runs on at the stylus's speed and rests where
+            // it slows, at any nearness (the owner's ruling, "A"), or at
+            // the level view or the overview if it gets there first.
+            let v = self.flick_y.speed(now) / tall_per_pull(self.pull.x);
+            self.pull.v = v;
+            self.pull.target = (self.pull.x + v * PROJECT_S).clamp(0.0, 1.0);
             return Out::Moved;
         }
         match card_at(&cam, self.spin.x, f32::from(x), f32::from(y)) {
@@ -370,8 +409,10 @@ impl Carousel {
         self.spin.target = here + d as f32;
     }
 
-    /// A key: Left and Right move the glow a card, Enter swoops into it,
-    /// Home swoops back into Today. `None` for a key it doesn't take.
+    /// A key: Left and Right move the glow a card, Up and Down bring the
+    /// ring nearer and send it further (a quarter of the way at a time,
+    /// R577), Enter swoops into the card in the glow, Home swoops back into
+    /// Today. `None` for a key it doesn't take.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn key(&mut self, k: crate::Key, now: u32) -> Option<Out> {
@@ -386,6 +427,18 @@ impl Carousel {
             }
             crate::Key::Right => {
                 self.spin.target = round(self.spin.target) + 1.0;
+                Some(Out::Moved)
+            }
+            crate::Key::Up | crate::Key::Down => {
+                // To the next quarter mark that way, so a drag's rest
+                // anywhere steps onto the marks.
+                let q = self.pull.target / NEAR_STEP;
+                let m = if k == crate::Key::Up {
+                    (q - 1e-3) as i32
+                } else {
+                    (q + 1e-3) as i32 + 1
+                };
+                self.pull.target = (m as f32 * NEAR_STEP).clamp(0.0, 1.0);
                 Some(Out::Moved)
             }
             crate::Key::Enter => Some(self.swoop(front(self.spin.target), now)),
@@ -553,6 +606,144 @@ mod tests {
         // Moving when let go: it runs on past the third card.
         assert!(v.spin >= 3.0 && v.spin == round(v.spin), "{v:?}");
         assert!(!c.moving());
+    }
+
+    /// A stroke from `(x0, y0)` to `(x1, y1)` in 10 ms samples over `ms`,
+    /// held still for `hold` ms at its end, then let go.
+    fn stroke(
+        c: &mut Carousel,
+        t: u32,
+        from: (i32, i32),
+        to: (i32, i32),
+        ms: u32,
+        hold: u32,
+    ) -> u32 {
+        c.pen_down(from.0 as u16, from.1 as u16, t);
+        let steps = ms / 10;
+        for k in 1..=steps {
+            let x = from.0 + (to.0 - from.0) * k as i32 / steps as i32;
+            let y = from.1 + (to.1 - from.1) * k as i32 / steps as i32;
+            c.pen_move(x as u16, y as u16, t + k * 10);
+        }
+        let end = t + ms + hold;
+        c.pen_up(to.0 as u16, to.1 as u16, end);
+        end
+    }
+
+    #[test]
+    fn up_brings_the_ring_nearer_and_down_sends_it_further_under_the_stylus() {
+        // R577, the owner: "up should move the cards closer and down
+        // further away".
+        let (mut c, t) = open(true);
+        let h1 = tall(1.0);
+        c.pen_down(240, 500, t);
+        for k in 1..=20u32 {
+            c.pen_move(240, (500 - 10 * k) as u16, t + 10 * k);
+            // Every pixel up a pixel on the front card's height.
+            let h = tall(c.view(t + 10 * k).pull);
+            assert!(
+                (h - (h1 + 10.0 * k as f32)).abs() < 1.0,
+                "{k}: {h} want {}",
+                h1 + 10.0 * k as f32
+            );
+        }
+        let near = c.view(t + 200).pull;
+        assert!(near > 0.2 && near < 0.8, "{near}");
+        // Back down where it began: as far as it was.
+        for k in 1..=20u32 {
+            c.pen_move(240, (300 + 10 * k) as u16, t + 200 + 10 * k);
+        }
+        assert!(c.view(t + 400).pull > 0.999);
+        // Further down: held at the overview, nothing past it.
+        c.pen_move(240, 630, t + 410);
+        assert_eq!(c.view(t + 410).pull, 1.0);
+        // Up past the level view: held there.
+        c.pen_move(240, 0, t + 420);
+        c.pen_move(240, 0, t + 430);
+        assert!(c.view(t + 430).pull < 0.1, "{:?}", c.view(t + 430));
+    }
+
+    #[test]
+    fn one_stroke_moves_it_both_ways_at_once() {
+        let (mut c, t) = open(true);
+        let ppp = px_per_page(&c.view(t).cam());
+        // Up and to the left, slowly, then held still and let go.
+        let end = stroke(&mut c, t, (300, 500), (300 - ppp as i32 / 2, 380), 400, 100);
+        let v = c.view(end);
+        assert!(v.pull < 0.9, "no nearer: {v:?}");
+        assert!(v.spin > 0.2 + 1.0, "no turn: {v:?}");
+    }
+
+    #[test]
+    fn let_go_it_rests_where_it_is_and_lands_on_a_card() {
+        // The owner's ruling (2026-12-07): A, the ring rests where it is
+        // let go.
+        let (mut c, t) = open(true);
+        let end = stroke(&mut c, t, (240, 500), (260, 380), 300, 100);
+        let held = c.view(end).pull;
+        let (t, _) = run(&mut c, end, end + 800);
+        let v = c.view(t);
+        assert!((v.pull - held).abs() < 0.02, "{held} -> {v:?}");
+        assert!(v.pull > 0.1 && v.pull < 0.9, "{v:?}");
+        assert!(v.spin == round(v.spin), "{v:?}");
+        assert!(!c.moving());
+        // A tap now still swoops into the card in front.
+        c.pen_down(240, 450, t);
+        c.pen_up(240, 450, t + 40);
+        let (_, o) = run(&mut c, t + 40, t + 1000);
+        assert_eq!(o, Out::Page(1));
+    }
+
+    #[test]
+    fn a_flick_down_runs_on_further_and_stops_at_the_overview() {
+        let (mut c, t) = open(true);
+        // Slowly up to about halfway, then a fast flick down.
+        let t = stroke(&mut c, t, (240, 500), (240, 300), 400, 100);
+        let (t, _) = run(&mut c, t, t + 800);
+        let mid = c.view(t).pull;
+        let end = stroke(&mut c, t, (240, 300), (240, 360), 30, 0);
+        let let_go = c.view(end).pull;
+        let mut top = let_go;
+        let mut s = end;
+        while s < end + 800 {
+            s += 16;
+            c.tick(s);
+            let p = c.view(s).pull;
+            assert!(
+                p <= 1.0 && p + 1e-6 >= top,
+                "it turned back: {top} then {p}"
+            );
+            top = p;
+        }
+        assert!(top > let_go + 0.05, "{mid} {let_go} {top}");
+        assert!(!c.moving());
+    }
+
+    #[test]
+    fn the_d_pad_s_up_and_down_step_the_nearness() {
+        let (mut c, t) = open(true);
+        assert_eq!(c.key(crate::Key::Up, t), Some(Out::Moved));
+        let (t, _) = run(&mut c, t, t + 600);
+        assert_eq!(c.view(t).pull, 0.75);
+        c.key(crate::Key::Up, t);
+        c.key(crate::Key::Up, t);
+        c.key(crate::Key::Up, t);
+        c.key(crate::Key::Up, t);
+        let (t, _) = run(&mut c, t, t + 600);
+        assert_eq!(c.view(t).pull, 0.0);
+        // A drag's rest between marks: the keys step onto them.
+        let end = stroke(&mut c, t, (240, 200), (240, 300), 400, 100);
+        let (t, _) = run(&mut c, end, end + 800);
+        let p = c.view(t).pull;
+        assert!(p > 0.0 && p < 0.5 && p % 0.25 != 0.0, "{p}");
+        c.key(crate::Key::Down, t);
+        let (t, _) = run(&mut c, t, t + 600);
+        let q = c.view(t).pull;
+        assert!(q > p && q % 0.25 == 0.0 && q - p <= 0.25, "{p} -> {q}");
+        // Enter still opens the card in the glow, near or far.
+        c.key(crate::Key::Enter, t);
+        let (_, o) = run(&mut c, t, t + 1000);
+        assert_eq!(o, Out::Page(1));
     }
 
     #[test]

@@ -180,11 +180,10 @@ fn own_icon_files() -> Vec<(&'static str, std::path::PathBuf)> {
 /// guest's RAM (`rp_hal_x51v::devices::LOG_BASE`: a 16-byte header, its
 /// second word the bytes used): every line at once, where the card log
 /// holds a line back until its sector fills.
-pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
-    // `rp_hal_x51v::devices::LOG_BASE` and `LOG_SIZE` (target-only there).
-    const LOG_BASE: usize = 0xA850_0000;
-    const LOG_SIZE: usize = 64 * 1024;
-    let dump = scratch(root, "game-log.bin")?;
+/// `len` bytes of the guest's RAM at `at` (QEMU's `pmemsave`), through
+/// the scratch file `name`.
+fn guest_ram(root: &Path, wsl: bool, at: usize, len: usize, name: &str) -> Result<Vec<u8>, String> {
+    let dump = scratch(root, name)?;
     let _ = std::fs::remove_file(&dump);
     // QEMU's monitor reads a quoted path's backslashes as escapes.
     let guest = if wsl {
@@ -192,29 +191,55 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     } else {
         dump.display().to_string().replace('\\', "/")
     };
-    crate::screen::Monitor::connect(monitor_port())?.query(&format!(
-        "pmemsave 0x{LOG_BASE:08X} 0x{LOG_SIZE:X} \"{guest}\""
-    ))?;
+    crate::screen::Monitor::connect(monitor_port())?
+        .query(&format!("pmemsave 0x{at:08X} 0x{len:X} \"{guest}\""))?;
     let deadline = Instant::now() + Duration::from_secs(20);
-    let bytes = loop {
+    loop {
         match std::fs::read(&dump) {
-            Ok(b) if b.len() >= LOG_SIZE => break b,
+            Ok(b) if b.len() >= len => return Ok(b),
             _ if Instant::now() > deadline => {
                 return Err(format!("game: no RAM dump at {}", dump.display()));
             }
             _ => poll_pause(Duration::from_millis(100)),
         }
-    };
+    }
+}
+
+pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
+    // `rp_hal_x51v::devices::LOG_BASE` and `LOG_SIZE` (target-only there).
+    const LOG_BASE: usize = 0xA850_0000;
+    const LOG_SIZE: usize = 64 * 1024;
+    // `rp_hal_x51v::cardsink`'s stream past the run log (R563): its
+    // length and dropped count at `EXTRA`, the ring at `CARDLOG_MORE`.
+    const EXTRA: usize = 0xA851_1400;
+    const MORE: usize = 0xA852_0000;
+    const MORE_SIZE: usize = 128 * 1024;
+    let bytes = guest_ram(root, wsl, LOG_BASE, LOG_SIZE, "game-log.bin")?;
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let text = &bytes[16..(16 + used).min(LOG_SIZE)];
     let mut log = String::from_utf8_lossy(text).replace("\r\n", "\n");
     // The header's overflow flag (bit 0): past the 64 KiB the image's lines
-    // go to the card alone, so a wait for one timed out saying nothing
-    // (2026-12-05: emu-happy's "the map playing never came" was a full
-    // log). Said as the loader says it on the device.
+    // go to the stream past it for the card (2026-12-05: emu-happy's "the
+    // map playing never came" was a full log). The ring keeps the newest
+    // 128 KiB of it; what fitted in neither is said as the loader says it
+    // on the device.
     let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     if flags & 1 != 0 {
-        log.push_str("\n[run log full: later output dropped]\n");
+        let extra = guest_ram(root, wsl, EXTRA, 8, "game-log-extra.bin")?;
+        let more = u32::from_le_bytes([extra[0], extra[1], extra[2], extra[3]]) as usize;
+        let dropped = u32::from_le_bytes([extra[4], extra[5], extra[6], extra[7]]);
+        let ring = guest_ram(root, wsl, MORE, MORE_SIZE, "game-log-more.bin")?;
+        let from = more.saturating_sub(MORE_SIZE);
+        if from > 0 {
+            log.push_str(&format!(
+                "\n[{from} bytes past the run log no longer held]\n"
+            ));
+        }
+        let tail: Vec<u8> = (from..more).map(|k| ring[k & (MORE_SIZE - 1)]).collect();
+        log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+        if dropped > 0 {
+            log.push_str("\n[run log full: later output dropped]\n");
+        }
     }
     Ok(log)
 }

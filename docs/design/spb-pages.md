@@ -391,7 +391,26 @@ Sources: [three.js OrbitControls](https://threejs.org/docs/pages/OrbitControls.h
 [Chrome, two-dimensional panning](https://developer.chrome.com/docs/modern-web-guidance/guides/ui-behaviors/2d-panning);
 [SwiftUI scrollGestureAxisLock](https://developer.apple.com/documentation/swiftui/view/scrollgestureaxislock(_:).md);
 [use-gesture's axis threshold](https://redirect.github.com/pmndrs/use-gesture/commit/670e6e2db).
-Next: the motion mock-ups (both looks, the two resting choices), then build.
+Mock-ups: `tools/mockups/carousel_drag.py` (drag-a/b, dark and light, drag-sheet.jpg). **The owner's ruling (2026-12-07): A, the ring rests where it is let go** (any nearness between the level view and the overview; the spin still lands on a page).
+
+**As built (2026-12-07):** the plan's "hold the touched point at the
+stylus's y" turned out unsolvable: measured on the built cameras, a point's
+height on the screen rises and falls again between the two views (the
+front card's top edge at 36, 332, 317 pixels for pulls 0, 0.7, 1), so some
+strokes have no pull that answers them, and a point below the card's middle
+moves against the stylus (down would bring it nearer, against the owner's
+words). What falls the whole way is the front card's height (564 pixels
+level, 160 in the overview): the drag holds that to the stylus instead,
+every pixel down a pixel off the card's height (`rp_ring::motion::tall`,
+solved by `pull_for` in one or two Newton steps a sample), still 1:1 and
+never slipping, the gain three.js would fix by hand found from the camera.
+Sideways the spin follows each move's step over the card's width as drawn
+at that moment, so a stroke both ways at once stays under the stylus while
+the ring grows or shrinks. Let go, the nearness keeps the stylus's speed
+(its own 64 ms least-squares flick) into the one damped spring and rests
+where the projection stops, clamped to the two views. The D-pad's Up and
+Down step to the next quarter mark (a stroke's rest between marks steps
+onto them).
 
 **What would overturn it:** a 2700G measurement under 30 fps for 17 quads
 with eight 512 x 512 textures (then the 256 level only, or six pages), or
