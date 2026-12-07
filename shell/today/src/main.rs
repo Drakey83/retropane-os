@@ -1008,6 +1008,8 @@ mod image {
         /// (`Starts`: behind the scan, into screen 1, held), so its close
         /// says how its own started (R571).
         started: (u32, u32, u32),
+        /// [`rp_graphics::Starts::outran`] as the ring opened.
+        outran: u32,
     }
 
     impl Ring {
@@ -1044,6 +1046,7 @@ mod image {
                 worst: 0,
                 last: None,
                 started: (0, 0, 0),
+                outran: 0,
             };
             r.make(gfx);
             Some(r)
@@ -1365,13 +1368,15 @@ mod image {
                     let (b, s1, h) = self.started;
                     let _ = writeln!(
                         RunLog,
-                        "carousel: closed, {} frames, {} us apart on average, the longest {} us; started behind the scan {}, into screen 1 then copied {}, held {}; the last render {:?} us, the band planned for {:?} us, a whole-screen copy {:?} us",
+                        "carousel: closed ({} look), {} frames, {} us apart on average, the longest {} us; started behind the scan {}, into screen 1 then copied {}, held {}, outran their plan {}; the last render {:?} us, the band planned for {:?} us, a whole-screen copy {:?} us",
+                        if self.light { "light" } else { "dark" },
                         self.frames,
                         us(self.gaps) / n,
                         us(self.worst),
                         st.behind.wrapping_sub(b),
                         st.screen1.wrapping_sub(s1),
                         st.held.wrapping_sub(h),
+                        st.outran.wrapping_sub(self.outran),
                         st.last_render_us,
                         gfx.render_times(),
                         gfx.copy_times()
@@ -1398,9 +1403,14 @@ mod image {
                     Ok(()) => {
                         let _ =
                             gfx.set_background(self.c, Some(rp_ring::Look::of(self.light).stage));
+                        // The ring's frames are alike (the same pages,
+                        // turned a little): planned and carried as such
+                        // (R571).
+                        gfx.scene_steady(self.c, true);
                         self.open = true;
                         let st = gfx.starts();
                         self.started = (st.behind, st.screen1, st.held);
+                        self.outran = st.outran;
                         let faces = self.faces.iter().filter(|f| f.is_some()).count();
                         let _ = writeln!(
                             RunLog,

@@ -144,6 +144,34 @@ impl Schedule {
         Some((fast, slow))
     }
 
+    /// [`Self::band`] for a scene whose frames are alike (the same quads,
+    /// moved a little: the carousel's ring), once four of them are known:
+    /// the slow side 5/4 of the last frame instead of twice it, still
+    /// never under the slowest recent x 11/10. Rule 0 (R571): the spike
+    /// rule's "twice the last" is a guess at how far any frame may jump,
+    /// and it keeps a 14.5 ms render off the screen it could chase (its
+    /// band, 11.6-29 ms, has no window in a 16.6 ms refresh, so every
+    /// frame went into screen 1 and was copied: two refreshes a frame,
+    /// os-0010). The ring's spin moved its render 3% over 120 frames on
+    /// the X51v (CR4: 14.7 ms median, 15.2 slowest), so 25% covers it
+    /// eight times over; the caller watches each frame against the band
+    /// it was planned for and goes back to the spike rule for a while
+    /// after one that outran it.
+    #[must_use]
+    pub fn band_steady(&self) -> Option<(u32, u32)> {
+        let (fast, slow) = self.band()?;
+        if self.n < 4 {
+            return Some((fast, slow));
+        }
+        let hi = *self.us[..self.n].iter().max()?;
+        let last = self.us[(self.next + KEEP - 1) % KEEP];
+        Some((
+            fast,
+            last.saturating_add(last / 4)
+                .max(hi.saturating_add(hi / 10)),
+        ))
+    }
+
     /// The next frame's plan on `scan`, for a whole-screen render whose
     /// tiles land top down (`top_down`: rows, interleaved) or not
     /// (checkerboard, reversed).
