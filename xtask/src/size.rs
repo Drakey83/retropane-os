@@ -949,8 +949,12 @@ pub const BUDGETS: &[Budget] = &[
         // transparencies, eight panels each, ~50 KB, no pixels: each points
         // at the approved art with its transform) in a slot, where the ten
         // darkness levels' pixels took 205 KB of the RAM pool, now freed:
-        // 163 KB less RAM in all; 315,708 B measured.
-        max_zero: 309 * 1024,
+        // 163 KB less RAM in all; 315,708 B measured. 310 KiB on
+        // 2026-12-06 (Claude's call, the owner's delegation 2026-11-30):
+        // the input trail (1,808 B) in a slot rather than the main loop's
+        // frame, which the stack rule refused at 75.1% (72% after: the
+        // same bytes, moved); 317,308 B measured.
+        max_zero: 310 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (R110, the owner's go 2026-10-29 on its sheet): a 3D
