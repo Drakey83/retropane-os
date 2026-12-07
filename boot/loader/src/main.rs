@@ -3509,8 +3509,22 @@ mod image {
                     ranges: state.seen[unit],
                     len: state.seen_len[unit],
                 };
-                if (state.taken | state.changed) & (1 << unit) == 0
-                    && state.files[unit].sectors > 0
+                // Why a card is not vouched for, said (R556: a CF card the
+                // run left alone went unvouched with no word why).
+                let what = if unit == cardlog::SD { "SD" } else { "CF" };
+                let why = if state.taken & (1 << unit) != 0 {
+                    Some("the run took it")
+                } else if state.changed & (1 << unit) != 0 {
+                    Some("the run changed it")
+                } else if state.files[unit].sectors == 0 {
+                    Some("the run's log has no file on it")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    let _ = writeln!(uart, "{what} card: re-read by the PC ({why})");
+                }
+                if why.is_none()
                     && {
                         // C82: the PC may hold the run's file or the index
                         // as they were: then it re-reads the card.
@@ -3524,16 +3538,24 @@ mod image {
                         }
                         fresh
                     }
-                    && still_the_runs_card(
-                        &mut *lun,
-                        &mut *cf,
-                        unit,
-                        &state,
-                        &mut fat_scratch[..SCRATCH],
-                    )
+                    && {
+                        let same = still_the_runs_card(
+                            &mut *lun,
+                            &mut *cf,
+                            unit,
+                            &state,
+                            &mut fat_scratch[..SCRATCH],
+                        );
+                        if !same {
+                            let _ = writeln!(
+                                uart,
+                                "{what} card: re-read by the PC (not the run's card)"
+                            );
+                        }
+                        same
+                    }
                 {
                     msc.vouch(unit, seen);
-                    let what = if unit == cardlog::SD { "SD" } else { "CF" };
                     let _ = writeln!(
                         log,
                         "{what} card: unchanged by the run (the PC keeps its view)"
@@ -4889,17 +4911,26 @@ mod image {
             let (slot, newest, high) = cardlog::choose(index, name);
             let n = cardlog::slot_path(slot, &mut path);
             let p = core::str::from_utf8(&path[..n]).ok()?;
+            // The size this card's slots should have: a whole session's on a
+            // roomy card, else the old 256 KiB. A slot that already has it
+            // is used as it is (R556: a small card's 256 KiB slot counted
+            // as too small for 4 MiB and was "made" every run, so the card
+            // was never vouched for and the PC re-read it cold each time).
+            let roomy = vol.bytes() >= cardlog::GROW_CARD_BYTES;
+            let want = if roomy {
+                cardlog::RUN_BYTES
+            } else {
+                cardlog::FILE_BYTES
+            };
             let file = match vol.extent(p) {
-                Ok(r) if r.sectors as usize * 512 >= cardlog::RUN_BYTES => r,
+                Ok(r) if r.sectors as usize * 512 >= want => r,
                 // A slot from before whole sessions (256 KiB), or gone:
                 // made a whole session's size where the card has a free
                 // run that long, else the size it had (the owner,
                 // 2026-12-05: "we should be able to capture an entire
                 // session").
                 old => {
-                    made = true;
-                    let roomy = vol.bytes() >= cardlog::GROW_CARD_BYTES;
-                    match roomy.then(|| vol.reserve(p, cardlog::RUN_BYTES, work)) {
+                    let r = match roomy.then(|| vol.reserve(p, cardlog::RUN_BYTES, work)) {
                         Some(Ok(r)) => r,
                         _ => match old {
                             Ok(r) if r.sectors as usize * 512 >= cardlog::FILE_BYTES => {
@@ -4907,7 +4938,13 @@ mod image {
                             }
                             _ => vol.reserve(p, cardlog::FILE_BYTES, work).ok()?,
                         },
-                    }
+                    };
+                    // Changed only if the slot moved or grew (a roomy card
+                    // with no free 4 MiB run keeps its slot as it was).
+                    made |= old
+                        .as_ref()
+                        .map_or(true, |o| o.lba != r.lba || o.sectors != r.sectors);
+                    r
                 }
             };
             Some((

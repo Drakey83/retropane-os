@@ -439,7 +439,12 @@ pub const BUDGETS: &[Budget] = &[
     // 257,872 B measured.
     Budget {
         image: "rp-loader",
-        max_load: 254 * 1024,
+        // 255 KiB on 2026-12-06 (Claude's call, the owner's delegation
+        // 2026-11-30; a development tool, never shipped): the card log's
+        // vouching says why a card is left for the PC to re-read (R556:
+        // GitHub's emulator job failed on a refusal no line named);
+        // 260,236 B measured.
+        max_load: 255 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality
@@ -853,7 +858,12 @@ pub const BUDGETS: &[Budget] = &[
         // panel's art carries applied to its fills and, once a setting, to
         // its corners (`rp_draw::Xf`, both renderers' corner paths), the
         // streaks' strength, the sliders' records; 1,317,856 B measured.
-        max_load: 1288 * 1024,
+        // 1290 KiB on 2026-12-06 (Claude's call, the owner's delegation
+        // 2026-11-30): the sky's clouds at 30 fps (R565: 24 more cloud
+        // glyph entries sharing the 8 covers, `Glyph::row_into`, the
+        // renderers' moved-glyph paths) and the recorder's picture share a
+        // frame (R561); 1,320,728 B measured.
+        max_load: 1290 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
