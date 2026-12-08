@@ -860,6 +860,14 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
             }
             _ => {}
         }
+        // The log full: the frames' lines are dropped from here (Game
+        // Mode holds the log off the card), so no frame can be seen
+        // again; said at once, not after two minutes of presses.
+        if log.contains("[run log full") {
+            return Err(format!(
+                "demo: the run log filled after frame {n}: the frames' lines past it are dropped (the game's other lines took the room; `-rpquiet` is on)"
+            ));
+        }
         // A press the keypad missed (none in the checks' runs, but a
         // 2,000-frame demo never stalls on one): pressed again; the game
         // clears a late one before its next wait.
@@ -1143,11 +1151,17 @@ fn render_demo(
     // every chained frame ended "the TA never said done" and drew nothing
     // (the first renders, 2026-12-07: every frame one flat colour). The
     // pictures are the same either way; a frame's time doesn't matter here.
+    // `-rpquiet`: the 2700G's report a minute apart, not every 5 s. The
+    // harness sees each frame by its `rp-demoshot: N` line, and Game Mode
+    // holds the log off the card, so the 64 KiB log and the 128 KiB ring
+    // past it are all a render has: os-0012's second render (1,848 frames
+    // at 1/30 s) filled them at frame 1,845 with the report's ~70 bytes a
+    // frame, and the harness lost the frames' lines.
     let mut folder = crate::xashkit::os_card(
         root,
         modules,
         &game,
-        &format!("-rpnochain -rpdemoshots {name}"),
+        &format!("-rpnochain -rpquiet -rpdemoshots {name}"),
     )?;
     folder.extend(parts);
     folder.sort();
