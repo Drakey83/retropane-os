@@ -562,6 +562,9 @@ pub mod dreg {
     pub const OUT: usize = 0x10;
     /// Reference frame 1's address / 8.
     pub const REFERENCE: usize = 0x14;
+    /// Reference frame 2's address / 8: the frame a vector word with
+    /// [`super::mc::SECOND_REFERENCE`] reads (runs mved-0005, -0006).
+    pub const REFERENCE2: usize = 0x18;
     /// `width | height << 11`.
     pub const SIZE: usize = 0x20;
     /// The frames' stride / 8.
@@ -646,6 +649,58 @@ pub mod mc {
     /// vector a macroblock).
     pub const SELECT: u32 = 0x0800_0000;
 
+    /// Set-up bit 10: a second vector follows the first
+    /// (`0x1000F7F8` sets it when the decoder's two-vector flag is on;
+    /// `0x1000FE70` then sends the second word, the first's x + 2).
+    pub const TWO: u32 = 0x400;
+
+    /// The select word for one 8 x 8 quarter of a luma macroblock with
+    /// four vectors (`0x1000FC80`: `0x40` the right half, `0x10` the
+    /// lower).
+    #[must_use]
+    pub const fn select(right: bool, lower: bool) -> u32 {
+        SELECT | (right as u32) << 6 | (lower as u32) << 4
+    }
+
+    /// The set-up word of an 8 x 8 luma prediction (four vectors a
+    /// macroblock): width and height 8, plane 0.
+    #[must_use]
+    pub const fn setup_quarter(flags: u32) -> u32 {
+        0x14 | flags
+    }
+
+    /// Vector bit 28: **the vector reads reference 2** (register `0x18`)
+    /// instead of reference 1. Found on the X51v (run mved-0005: a sweep
+    /// of every free bit of the three prediction words; Dell's decoder
+    /// never uses a second reference, so no code shows it). In a first
+    /// or a second vector word, luma and chroma (run mved-0006: 256 of
+    /// 256 at whole, half and quarter positions). A B frame's block is
+    /// [`TWO`] with one vector on each reference: the mean, rounded up.
+    pub const SECOND_REFERENCE: u32 = 0x1000_0000;
+
+    /// The second vector of a two-vector prediction: the fields of
+    /// [`vector`] with bit 30 clear. `marked` adds bit 31, **which the
+    /// chip needs** (run mved-0003: without it the macroblock is not
+    /// drawn). The block is then the mean of the two predictions, rounded
+    /// up; each vector reads reference 1 unless its word has
+    /// [`SECOND_REFERENCE`]. The samples being averaged are rounded
+    /// **down** when they are VC-1's bicubic ([`QUARTER`]) or when set-up
+    /// bit 6 is on, and up otherwise (runs mved-0004, -0006).
+    #[must_use]
+    pub const fn vector2(x: i32, y: i32, marked: bool) -> u32 {
+        (marked as u32) << 31 | (y as u32 & 0x3FFF) << 14 | (x as u32 & 0x3FFF)
+    }
+
+    /// Two residuals in one word of the second window (the transform
+    /// off): signed 16-bit, the first in the low half, a block's 64 in
+    /// rows (run mved-0003). On a predicted block they are added to the
+    /// prediction; in an intra block (header bits 1 and 7) the pixel is
+    /// the residual + 128; both clamped to 0..=255.
+    #[must_use]
+    pub const fn residuals(first: i16, second: i16) -> u32 {
+        (second as u16 as u32) << 16 | first as u16 as u32
+    }
+
     /// The prediction set-up word: the plane (0 luma, 1 and 2 the two
     /// chroma components, in the frame's order), a 16 x 16 block for
     /// luma and 8 x 8 for chroma, and `flags`.
@@ -718,11 +773,16 @@ pub mod mc {
         0x8000 | (mode & 3) << 13
     }
 
-    /// One coefficient on the coefficient window: `run` zeros, then
-    /// `level`; `last` ends the block.
+    /// One coefficient on the coefficient window: its **place in the
+    /// scan order** (0 to 63) and its level; `last` ends the block.
+    /// Dell's library calls the field a run; on the X51v it is the place
+    /// itself (run mved-0003: five coefficients sent as runs 0, 0, 6, 9,
+    /// 44 decoded as those places, the second 0 replacing the first;
+    /// run mved-0004 sent the places and the block is the transform of
+    /// what was meant, 64 of 64 pixels). A place not sent is 0.
     #[must_use]
-    pub const fn coefficient(run: u32, level: i16, last: bool) -> u32 {
-        (level as u16 as u32) << 16 | (run & 0x7FFF) << 1 | last as u32
+    pub const fn coefficient(place: u32, level: i16, last: bool) -> u32 {
+        (level as u16 as u32) << 16 | (place & 0x7FFF) << 1 | last as u32
     }
 
     /// An intra macroblock's command words as the decoder orders them
@@ -769,10 +829,71 @@ pub mod model {
         ((a as u32 + b as u32 + c as u32 + d as u32 + 2) >> 2) as u8
     }
 
+    /// The whole prediction, as run mved-0002 on the X51v fitted it (every
+    /// pixel of 16 cases, 48 of 48 each): the luma sample for the pixel at
+    /// (`x`, `y`) with vector `v` under set-up `flags`, `at` giving the
+    /// reference (clamped to the picture by the caller).
+    ///
+    /// Without bits 9-8 the vector is in half pixels and the sample is
+    /// MPEG's: the two or four neighbours' mean, rounded up, or down with
+    /// bit 6. With bits 9-8 it is in quarter pixels and the sample is
+    /// **VC-1's bicubic exactly as the standard gives it** (SMPTE 421M
+    /// 8.3.6.5.2): taps (-4, 53, 18, -3) / 64 at a quarter, (-1, 9, 9,
+    /// -1) / 16 at a half, (-3, 18, 53, -4) / 64 at three quarters; down
+    /// first and then across when both, with the standard's shifts and
+    /// rounding; bit 6 is the standard's RND. (Bit 6 with bits 9-8 is
+    /// measured across only; down and both follow the standard unmeasured.)
+    #[must_use]
+    pub fn predict(at: impl Fn(i32, i32) -> u8, x: i32, y: i32, v: (i32, i32), flags: u32) -> u8 {
+        const TAPS: [[i32; 4]; 4] = [
+            [0, 64, 0, 0],
+            [-4, 53, 18, -3],
+            [-1, 9, 9, -1],
+            [-3, 18, 53, -4],
+        ];
+        const SHIFT: [u32; 4] = [0, 6, 4, 6];
+        let rnd = i32::from(flags & super::mc::FLAG6 != 0);
+        let p = |dx: i32, dy: i32| i32::from(at(dx, dy));
+        if flags & super::mc::QUARTER == 0 {
+            let (x, y, fx, fy) = (x + (v.0 >> 1), y + (v.1 >> 1), v.0 & 1, v.1 & 1);
+            let s = match (fx, fy) {
+                (0, 0) => p(x, y),
+                (_, 0) => (p(x, y) + p(x + 1, y) + 1 - rnd) >> 1,
+                (0, _) => (p(x, y) + p(x, y + 1) + 1 - rnd) >> 1,
+                _ => (p(x, y) + p(x + 1, y) + p(x, y + 1) + p(x + 1, y + 1) + 2 - rnd) >> 2,
+            };
+            return s as u8;
+        }
+        let (x, y) = (x + (v.0 >> 2), y + (v.1 >> 2));
+        let (fx, fy) = ((v.0 & 3) as usize, (v.1 & 3) as usize);
+        let across = |row: [i32; 4], f: usize| (0..4).map(|k| TAPS[f][k] * row[k]).sum::<i32>();
+        let s = match (fx, fy) {
+            (0, 0) => p(x, y),
+            (_, 0) => {
+                let row = core::array::from_fn(|k| p(x - 1 + k as i32, y));
+                (across(row, fx) + (1 << (SHIFT[fx] - 1)) - rnd) >> SHIFT[fx]
+            }
+            (0, _) => {
+                let col = core::array::from_fn(|k| p(x, y - 1 + k as i32));
+                (across(col, fy) + (1 << (SHIFT[fy] - 1)) - 1 + rnd) >> SHIFT[fy]
+            }
+            _ => {
+                let shift = SHIFT[fx] + SHIFT[fy] - 7;
+                let r = (1 << (shift - 1)) - 1 + rnd;
+                let cols: [i32; 4] = core::array::from_fn(|j| {
+                    let col = core::array::from_fn(|k| p(x - 1 + j as i32, y - 1 + k as i32));
+                    (across(col, fy) + r) >> shift
+                });
+                (across(cols, fx) + 64 - rnd) >> 7
+            }
+        };
+        s.clamp(0, 255) as u8
+    }
+
     /// With set-up bits 9-8 ([`super::mc::QUARTER`]) the sample a quarter
     /// pixel past `p[1]`: WMV9's bicubic taps (-4, 53, 18, -3) / 64,
-    /// clamped. (The rows fit with 32 or 31 added; the other quarter
-    /// positions and the down direction aren't measured.)
+    /// clamped. (The rows fit with 32 or 31 added; [`predict`] holds every
+    /// position.)
     #[must_use]
     pub const fn quarter(p: [u8; 4]) -> u8 {
         let v = (53 * p[1] as i32 + 18 * p[2] as i32 - 4 * p[0] as i32 - 3 * p[3] as i32 + 32) >> 6;

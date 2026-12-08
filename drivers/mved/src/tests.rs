@@ -509,6 +509,142 @@ fn shift_tally_and_noise() {
     assert_eq!(Fifo::from_reg(0).coefficient_room(), 62);
 }
 
+/// S5's words as Dell's decoder forms them (`0x1000FC80`, `0x1000F7F8`,
+/// `0x1000FE70`, `0x1000FAA0`).
+#[test]
+fn the_words_of_the_decoders_other_macroblocks() {
+    use crate::mc::{TWO, block, residuals, select, setup, setup_quarter, vector, vector2};
+    assert_eq!(setup(0, TWO), 0x428);
+    assert_eq!(setup_quarter(0), 0x14);
+    assert_eq!(select(false, false), 0x0800_0000);
+    assert_eq!(select(true, false), 0x0800_0040);
+    assert_eq!(select(true, true), 0x0800_0050);
+    assert_eq!(vector(34, 32) & 0x3FFF_FFFF, vector2(34, 32, false));
+    assert_eq!(vector2(34, 32, true), 0x8008_0022);
+    assert_eq!(vector2(-2, 0, false), 0x3FFE);
+    assert_eq!(residuals(1, -1), 0xFFFF_0001);
+    assert_eq!(block(8, 8, 0, false), 0x1000_0028);
+    // A B frame's two words as run mved-0006 sent them: the first on
+    // reference 1, the second (bit 31, bit 30 clear) on reference 2.
+    use crate::mc::SECOND_REFERENCE;
+    assert_eq!(vector(34, 32) >> 28, 0xC);
+    assert_eq!((vector2(30, 32, true) | SECOND_REFERENCE) >> 28, 0x9);
+    assert_eq!((vector(33, 33) | SECOND_REFERENCE) >> 28, 0xD);
+    assert_eq!(crate::dreg::REFERENCE2, 0x18);
+}
+
+/// The chip's transform against the textbook's (run mved-0004, S5 case
+/// l): five coefficients at raster places 0, 1, 8, 18 and 63 of an intra
+/// block; the X51v's 64 pixels are the ideal inverse DCT, rounded to
+/// nearest and clamped at 0, with no bias.
+#[test]
+fn the_transform_is_the_ideal_one_on_the_x51v() {
+    const GOT: [[u8; 8]; 8] = [
+        [11, 21, 40, 53, 65, 63, 61, 56],
+        [15, 25, 30, 49, 49, 63, 58, 62],
+        [23, 19, 30, 23, 45, 44, 64, 66],
+        [22, 24, 8, 24, 17, 47, 53, 70],
+        [19, 8, 15, 2, 26, 27, 56, 60],
+        [2, 8, 0, 18, 13, 37, 38, 50],
+        [0, 0, 9, 12, 30, 27, 35, 32],
+        [0, 0, 5, 23, 29, 33, 26, 24],
+    ];
+    let mut f = [[0.0f64; 8]; 8];
+    for (place, level) in [
+        (0usize, 240.0),
+        (1, -130.0),
+        (8, 95.0),
+        (18, -60.0),
+        (63, 33.0),
+    ] {
+        f[place / 8][place % 8] = level;
+    }
+    let c = |k: usize| if k == 0 { 0.5f64.sqrt() } else { 1.0 };
+    for (y, row) in GOT.iter().enumerate() {
+        for (x, &got) in row.iter().enumerate() {
+            let mut sum = 0.0;
+            for (v, line) in f.iter().enumerate() {
+                for (u, &level) in line.iter().enumerate() {
+                    let angle = |n: usize, k: usize| {
+                        ((2 * n + 1) as f64 * k as f64 * core::f64::consts::PI / 16.0).cos()
+                    };
+                    sum += c(u) * c(v) * level * angle(x, u) * angle(y, v);
+                }
+            }
+            let want = (sum / 4.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
+            assert_eq!(got, want, "pixel ({x}, {y})");
+        }
+    }
+}
+
+/// [`crate::model::predict`] against rows the X51v decoded in run
+/// mved-0002 (S3 cases j, r, l, o, q and t; the reference is
+/// [`crate::noise`], row 24 from x 16).
+#[test]
+fn the_whole_prediction_matches_the_x51v() {
+    use crate::model::predict;
+    let at = |x: i32, y: i32| crate::noise(x.clamp(0, 63) as u32, y.clamp(0, 63) as u32);
+    let cases: [(u32, (i32, i32), [u8; 16]); 6] = [
+        (
+            0,
+            (1, 1),
+            [
+                0x7d, 0x48, 0x5c, 0x7d, 0x53, 0x40, 0x68, 0x7c, 0x88, 0x9e, 0x8c, 0x5d, 0x58, 0x68,
+                0x7e, 0x6d,
+            ],
+        ),
+        (
+            0x40,
+            (1, 1),
+            [
+                0x7d, 0x48, 0x5c, 0x7c, 0x53, 0x3f, 0x68, 0x7c, 0x88, 0x9e, 0x8c, 0x5d, 0x57, 0x68,
+                0x7e, 0x6d,
+            ],
+        ),
+        (
+            0x300,
+            (3, 0),
+            [
+                0x63, 0x42, 0x48, 0x67, 0x22, 0x6a, 0xdb, 0x56, 0x96, 0x9f, 0x5a, 0x68, 0x7b, 0x7b,
+                0x55, 0x60,
+            ],
+        ),
+        (
+            0x300,
+            (0, 3),
+            [
+                0xa8, 0x5e, 0x2b, 0x99, 0x83, 0x3a, 0x28, 0x48, 0x9e, 0x88, 0xb7, 0x7e, 0x28, 0x59,
+                0x56, 0xbf,
+            ],
+        ),
+        (
+            0x300,
+            (2, 2),
+            [
+                0x86, 0x39, 0x54, 0x84, 0x51, 0x33, 0x64, 0x7b, 0x89, 0xa8, 0x8e, 0x4f, 0x4f, 0x5f,
+                0x80, 0x71,
+            ],
+        ),
+        (
+            0x340,
+            (2, 0),
+            [
+                0x7e, 0x41, 0x47, 0x5f, 0x39, 0x48, 0xc9, 0x84, 0x6f, 0xae, 0x68, 0x5f, 0x79, 0x7c,
+                0x60, 0x56,
+            ],
+        ),
+    ];
+    for (flags, v, row) in cases {
+        for (k, want) in row.into_iter().enumerate() {
+            let got = predict(at, 16 + k as i32, 24, v, flags);
+            assert_eq!(got, want, "flags {flags:#x}, vector {v:?}, x {}", 16 + k);
+        }
+    }
+    // A whole-pixel vector copies, in either mode.
+    assert_eq!(predict(at, 20, 20, (2, 0), 0), at(21, 20));
+    assert_eq!(predict(at, 20, 20, (4, -4), 0x300), at(21, 19));
+}
+
 /// The prediction model against the X51v's own rows (run mved-0001, S3
 /// cases f, g, h, i, j: reference rows 20 and 21 from x 15, the decoded
 /// row 20 from x 16).

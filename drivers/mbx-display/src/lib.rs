@@ -26,6 +26,7 @@ pub mod layers;
 pub mod palette;
 pub mod pattern;
 pub mod rebuild;
+pub mod reglist;
 pub mod scanout;
 pub mod sig;
 
