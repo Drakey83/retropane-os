@@ -505,6 +505,62 @@ pub const SIG_GEOS: [SigGeo; 14] = [
     (1 << 22, 0x400, 0x800, 1, 0, false),
     (1 << 22, 0x400, 0x400, 2, 0, false),
 ];
+/// P10o (`RP_BLEND_SIGS=9`, variant `rgbs7`; unattended): run blend-0027
+/// found the geometry: with the across scaler first, across `0x400`,
+/// down `0x400`, 4 taps and the declared width halved to 120, the card
+/// steps half a source pixel across and half a row down on all 16
+/// pixels, no underrun (the row rule's prediction held). One fault is
+/// left in every 2x-across setting: green reads `0xFF` on the odd
+/// columns, the output pixels that fall between two source pixels
+/// (`0x7F` at the quarter positions of across `0x600`, 0 on whole
+/// ones). A value that follows the filter's phase is the filter's:
+/// with the coefficients all 0 the picture was black. *Mbxfb's table*
+/// was written for YUV. *Ours:* the same geometry under 8 horizontal
+/// tables (mbxfb's, the centre alone, a box, a tent, a wide tent, the
+/// driver's fitted 2x, and a single weight one and two pixels out, which
+/// show where each channel reads the table), on two cards (green 0 and
+/// green half). *Stop rule:* one run. A table gives red, green and blue
+/// right on all 16 pixels with both cards: the driver takes the setting
+/// with that table for RGB planes. None: recorded with the eight
+/// tables' readings; 2x across for RGB is closed and the limit (exact
+/// at 1:1 across, scaled down) stands.
+pub const SIG_RGB7: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'9');
+/// P10o's horizontal half kernels (33 weights, 4 pixels out to the
+/// centre, 64 = one).
+pub const SIG_TABLES: [[i8; 33]; 8] = {
+    let mut t = [[0i8; 33]; 8];
+    // 0: mbxfb's.
+    t[0] = [
+        0, 1, 1, -1, 0, 0, 0, 0, 0, 0, 1, 2, 2, 3, 2, 1, 0, -2, -5, -7, -9, -10, -9, -5, 0, 7, 17,
+        28, 39, 49, 57, 62, 64,
+    ];
+    // 1: the centre alone.
+    t[1][32] = 64;
+    // 2: a box half a pixel each way.
+    t[2][28] = 32;
+    t[2][29] = 64;
+    t[2][30] = 64;
+    t[2][31] = 64;
+    t[2][32] = 64;
+    // 3: a tent one pixel each way; 4: a tent two pixels each way.
+    let mut k = 0;
+    while k < 33 {
+        if k >= 24 {
+            t[3][k] = ((k - 24) * 8) as i8;
+        }
+        if k >= 16 {
+            t[4][k] = ((k - 16) * 2) as i8;
+        }
+        k += 1;
+    }
+    // 5: the driver's fitted 2x (filled in the image from
+    // `Filter::from_2x`; left 0 here).
+    // 6: one weight, one pixel out; 7: one weight, two pixels out.
+    t[6][24] = 64;
+    t[7][16] = 64;
+    t
+};
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -2927,6 +2983,133 @@ mod image {
         }
     }
 
+    /// P10o ([`super::SIG_RGB7`]).
+    fn sig_rgb7<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::filter::{FIT_2X_H, FIT_2X_V, Filter};
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const SRC2_AT: usize = 0x44_0000;
+        const FULL_AT: usize = 0x48_0000;
+        const AT_Y: u16 = 128;
+        const SW: usize = 240;
+        const SH: usize = 320;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS7 (P10O)",
+                "STEP 1 OF 1: SCALED RGB, 8 FILTER TABLES",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        let cards = [
+            VideoPlane::new(VideoFormat::Rgb565, SW as u16, SH as u16, SRC_AT),
+            VideoPlane::new(VideoFormat::Rgb565, SW as u16, SH as u16, SRC2_AT),
+        ];
+        // The second card: the first with green half (32 of 63).
+        for y in 0..SH {
+            for x in 0..SW {
+                let c = super::sig_card(x, y);
+                let at = (y * SW + x) * 2;
+                vram[SRC_AT + at..SRC_AT + at + 2].copy_from_slice(&c.to_le_bytes());
+                vram[SRC2_AT + at..SRC2_AT + at + 2].copy_from_slice(&(c | 0x0400).to_le_bytes());
+            }
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10O key: per pixel x,y: b0 = the basis; c0 = the card (red = source column & 31, blue = source row & 31, green 0) under tables 0 to 7; c1 = the same with green 0x82; un = the under/overrun bits after each of the 16. Across first, co-sited, across 400 down 400, 4 taps, declared width 120"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..16 {
+            let (x, y) = (px0 + k % 4, py0 + k / 4);
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            let mut under = [0u32; 16];
+            for (c, card) in cards.iter().enumerate() {
+                let mut out = [0u32; 8];
+                for (n, table) in super::SIG_TABLES.iter().enumerate() {
+                    let filter = if n == 5 {
+                        Filter::from_2x(FIT_2X_H, FIT_2X_V)
+                    } else if n == 0 {
+                        Filter::MBXFB
+                    } else {
+                        Filter {
+                            vertical: Filter::MBXFB.vertical,
+                            horizontal: *table,
+                        }
+                    };
+                    let scale = layers::Scale {
+                        out_w: W as u16,
+                        out_h: H as u16,
+                        taps: 4,
+                        ur_c: true,
+                        ..layers::Scale::NONE
+                    };
+                    d.show_video(card, blendtest::VIDEO);
+                    for (off, v) in filter.words() {
+                        d.regs().write32(off, v);
+                    }
+                    for (off, v) in card.registers_scaled(blendtest::VIDEO, false, scale) {
+                        d.regs().write32(off, v);
+                    }
+                    let r = d.regs();
+                    let v = r.read32(layers::reg::VSCTRL) | 1 << 22;
+                    r.write32(layers::reg::VSCTRL, v & !(0x7FF << 11) | 119 << 11);
+                    let v = r.read32(layers::reg::SPOCTRL) | 1 << 29;
+                    r.write32(layers::reg::SPOCTRL, v & !0xFFFF | 0x400);
+                    let hc = r.read32(layers::reg::SHCTRL);
+                    r.write32(layers::reg::SHCTRL, hc & !0x7FFF | 0x400);
+                    let _ = snap(d);
+                    let _ = rp_drv_mbx_display::ack_events(
+                        d.regs(),
+                        rp_drv_mbx_display::event::UNDER_OVERRUN,
+                    );
+                    out[n] = snap(d);
+                    under[c * 8 + n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
+                        & rp_drv_mbx_display::event::UNDER_OVERRUN;
+                }
+                sig_raw(format_args!("{x},{y}c{c}"), &out);
+            }
+            sig_raw(format_args!("{x},{y}un"), &under);
+            vram[at..at + 2].copy_from_slice(&0xF000u16.to_le_bytes());
+            rt::check_in();
+        }
+        d.hide_video();
+    }
+
     /// P10n ([`super::SIG_RGB6`]).
     fn sig_rgb6<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -4450,7 +4633,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB6 {
+            if super::SIG_RGB7 {
+                sig_rgb7(&mut d, vram);
+            } else if super::SIG_RGB6 {
                 sig_rgb6(&mut d, vram);
             } else if super::SIG_RGB5 {
                 sig_rgb5(&mut d, vram);
@@ -4571,6 +4756,27 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10o: table 0 ends as mbxfb's does (the image takes the
+        // driver's own for table 0); the box and the tents weigh one at
+        // every phase (the centre twice a side's sum apart).
+        assert_eq!(super::SIG_TABLES[0][32], 64);
+        assert_eq!(super::SIG_TABLES[0][21], -10);
+        for n in [2usize, 3, 4] {
+            let t = &super::SIG_TABLES[n];
+            for phase in 0..8usize {
+                // Taps at distances phase/8 + j and j + 1 - phase/8.
+                let mut sum = 0i32;
+                for j in 0..4usize {
+                    sum += i32::from(t[32 - (phase + 8 * j)]);
+                    if phase != 0 {
+                        sum += i32::from(t[32 - (8 * (j + 1) - phase)]);
+                    } else if j > 0 {
+                        sum += i32::from(t[32 - 8 * j]);
+                    }
+                }
+                assert_eq!(sum, 64, "table {n} phase {phase}");
+            }
+        }
         // P10n: its settings touch only the bits and fields they name.
         for (vs, across, down, taps, declared, flat_v) in super::SIG_GEOS {
             assert!(vs & !(1 << 22) == 0 && (0x100..=0x7FFF).contains(&across));
