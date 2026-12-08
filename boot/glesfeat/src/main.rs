@@ -1142,6 +1142,15 @@ mod image {
     /// `RP_GLESFEAT_U4=1 cargo xtask codegen-variant rp-glesfeat u4`):
     /// R603's run, so the steps run glesfeat-0028 answered aren't run again.
     const TEST_U4: bool = option_env!("RP_GLESFEAT_U4").is_some();
+    /// Test V instead of G (`RP_GLESFEAT_V=1`; device build
+    /// `RP_GLESFEAT_V=1 cargo xtask codegen-variant rp-glesfeat v`): three
+    /// of the questions the hardware page still asked (R615): what MBX
+    /// status bit 3 is, what TSP bit 15 does, and why a textured render
+    /// is slower into another target address. Read back, unattended.
+    const TEST_V: bool = option_env!("RP_GLESFEAT_V").is_some();
+    /// Test V: microseconds from a render's first register write to the
+    /// first poll that saw status bit 3 (0: not seen).
+    static V_BIT3: rt::Global<u32> = rt::Global::new(0);
     /// Test G2 instead of G (`RP_GLESFEAT_G2=1`; device build
     /// `RP_GLESFEAT_G2=1 cargo xtask codegen-variant rp-glesfeat g2`).
     const TEST_G2: bool = option_env!("RP_GLESFEAT_G2").is_some();
@@ -1654,6 +1663,10 @@ mod image {
                 G16_DARKENED.with(|n| *n += 1);
             }
         }
+        if TEST_V {
+            e.regs.write32(CLEAR, 1 << 3);
+            V_BIT3.with(|v| *v = 0);
+        }
         let t0 = rt::ticks();
         for &(off, v) in pairs {
             e.regs.write32(MBX + off, v);
@@ -1662,7 +1675,15 @@ mod image {
         match WAIT.with(|w| *w) {
             super::Wait::Tight => {
                 while us_since(t0) < limit_us {
-                    if e.regs.read32(STATUS) & bit != 0 {
+                    let s = e.regs.read32(STATUS);
+                    if TEST_V && s & 1 << 3 != 0 {
+                        V_BIT3.with(|v| {
+                            if *v == 0 {
+                                *v = us_since(t0).max(1);
+                            }
+                        });
+                    }
+                    if s & bit != 0 {
                         set = true;
                         break;
                     }
@@ -2260,6 +2281,19 @@ mod image {
     /// [`through_ta`] (core reset, memory manager set up).
     #[inline(never)]
     fn m_draw(e: &mut Engine<Mmio>, vram: &mut [u8], units: usize, tsp: u32, tex2b: u32) -> TaOut {
+        m_draw_over(e, vram, units, tsp, tex2b, &[])
+    }
+
+    /// [`m_draw`] with start-table words `over` (test V: the target).
+    #[inline(never)]
+    fn m_draw_over(
+        e: &mut Engine<Mmio>,
+        vram: &mut [u8],
+        units: usize,
+        tsp: u32,
+        tex2b: u32,
+        over: &[(usize, u32)],
+    ) -> TaOut {
         let tex = |addr: usize, tex2: u32| {
             let mut w = m3::ta::dell_texture(addr as u32);
             w[0] = m3::tex::tex0(0, 10);
@@ -2318,7 +2352,266 @@ mod image {
                 put(v.to_bits());
             }
         }
-        through_ta(e, vram, &[&st[..n]], 0, &[])
+        through_ta(e, vram, &[&st[..n]], 0, over)
+    }
+
+    /// Test V (R615; measured, not judged).
+    ///
+    /// V1, status bit 3: it set about 20 us before render done in the
+    /// first triangle's run and nothing has named it. Flat rectangles of
+    /// four sizes: when bit 3 is first seen against render done, the raw
+    /// status after, and whether the clear register takes it alone. A gap
+    /// that grows with the picture says a stage's end (the visibility
+    /// pass); a fixed gap says a step before done (the last tile's
+    /// write-out).
+    ///
+    /// V2, TSP bit 15, unnamed beside bit 14 (the alpha-test kind): a red
+    /// rectangle near and a blue one far, as U2, with bit 15 on the red
+    /// one in each of U2's kinds, and a translucent red alone over grey.
+    ///
+    /// V3: run GC2DE found a textured frame 15% slower into the second
+    /// screen's address than into the first's, the texture in one place.
+    /// The same textured triangle, and a flat rectangle as the control,
+    /// into five target addresses, three times each.
+    #[inline(never)]
+    fn v_tests(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        let base = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
+        log!("V1: status bit 3 against render done");
+        for (name, rect) in [
+            ("8 x 8", (0.0f32, 0.0f32, 8.0f32, 8.0f32)),
+            ("480 x 16", (0.0, 0.0, 480.0, 16.0)),
+            ("480 x 320", (0.0, 0.0, 480.0, 320.0)),
+            ("480 x 640", (0.0, 0.0, 480.0, 640.0)),
+        ] {
+            for _ in 0..2 {
+                rt::check_in();
+                u_grey(e, vram);
+                let mut st = [0u32; 32];
+                let n = u_quad(&mut st, 0, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
+                let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 0, &FULL_TABLE);
+                let (us, b3) = (RENDER_US.with(|u| *u), V_BIT3.with(|v| *v));
+                let raw = e.regs.read32(STATUS);
+                e.regs.write32(CLEAR, 1 << 3);
+                let after = e.regs.read32(STATUS);
+                log!(
+                    "  V1 {name}: TA done {ta}, render done {done} at {us} us; bit 3 first seen at {b3} us; status after 0x{raw:08x}, after clearing bit 3 alone 0x{after:08x}"
+                );
+                if !(ta && done) {
+                    let ok = u_recover(e, vram);
+                    log!("    (recovered with the 3D clock cycled: {ok})");
+                }
+            }
+        }
+
+        log!("V2: TSP bit 15");
+        let rect = (100.0, 100.0, 380.0, 540.0);
+        let fails = alpha_word(4, 128);
+        let b15 = 1u32 << 15;
+        let cases: [(&str, u32, u32, bool); 8] = [
+            ("red passes", base, ISP_ALWAYS, true),
+            ("red passes, bit 15", base | b15, ISP_ALWAYS, true),
+            ("red fails the alpha test", base & !(1 << 8), fails, true),
+            ("red fails, bit 15", (base | b15) & !(1 << 8), fails, true),
+            (
+                "red fails, bits 14 and 15",
+                (base | b15 | TSP_ALPHA_TEST) & !(1 << 8),
+                fails,
+                true,
+            ),
+            (
+                "red fails, bit 14 (U2's)",
+                (base | TSP_ALPHA_TEST) & !(1 << 8),
+                fails,
+                true,
+            ),
+            ("red alone, alpha 64", base, ISP_ALWAYS, false),
+            ("red alone, alpha 64, bit 15", base | b15, ISP_ALWAYS, false),
+        ];
+        for (name, tsp, isp, blue) in cases {
+            rt::check_in();
+            u_grey(e, vram);
+            let mut st = [0u32; 64];
+            let first = u_quad(&mut st, 0, tsp, isp, rect, 0.3, 0x40FF_0000);
+            let n = if blue {
+                u_quad(&mut st, first, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF)
+            } else {
+                first
+            };
+            let both: [&[u32]; 2] = [&st[..first], &st[first..n]];
+            let draws = if blue { &both[..] } else { &both[..1] };
+            let TaOut { ta, done, .. } = through_ta(e, vram, draws, 0, &FULL_TABLE);
+            log!(
+                "  V2 {name} (TSP 0x{tsp:08x}): TA done {ta}, render done {done} at {} us; inside (240,320) 0x{:08x}, edge (100,100) 0x{:08x}, outside (440,600) 0x{:08x}",
+                RENDER_US.with(|u| *u),
+                px(vram, 240, 320),
+                px(vram, 100, 100),
+                px(vram, 440, 600)
+            );
+            if !(ta && done) {
+                let ok = u_recover(e, vram);
+                log!("    (recovered with the 3D clock cycled: {ok})");
+            }
+        }
+
+        log!("V3: render time against the target's address (texture at 0x{TEX:x})");
+        u_textures(vram);
+        let full = (0.0, 0.0, 480.0, 640.0);
+        for target in [
+            lay().target,
+            0x0034_0000usize,
+            0x0040_0000,
+            0x0080_0000,
+            0x00B0_0000,
+        ] {
+            let over = [(0x65Cusize, target as u32)];
+            let mut flat = [0u32; 3];
+            let mut tex = [0u32; 3];
+            let mut all = true;
+            for k in 0..3 {
+                rt::check_in();
+                let mut st = [0u32; 32];
+                let n = u_quad(&mut st, 0, base, ISP_ALWAYS, full, 0.5, 0xFF00_00FF);
+                let a = through_ta(e, vram, &[&st[..n]], 0, &over);
+                flat[k] = RENDER_US.with(|u| *u);
+                let b = m_draw_over(e, vram, 1, m3::ta::TSP_DELL_TEXTURED, 0x8608_4610, &over);
+                tex[k] = RENDER_US.with(|u| *u);
+                let fine = a.ta && a.done && b.ta && b.done;
+                all &= fine;
+                if !fine {
+                    let ok = u_recover(e, vram);
+                    log!("    (recovered with the 3D clock cycled: {ok})");
+                }
+            }
+            log!(
+                "  V3 target 0x{target:06x}: all done {all}; flat full screen {flat:?} us; textured triangle {tex:?} us"
+            );
+        }
+
+        // V4: the system block's interrupt words, by Intel's datasheet
+        // (4.4, a claim until shown here): `MINTENABLE` / `MINTSTAT`
+        // bit 0 the video decoder, 1 the display, 2 the 2D/3D core, 3
+        // the system block, 15 the master (`MINTSTAT` 15: the pin is
+        // low); `SINTENABLE` / `SINTSTAT` bits 0-3 four bus and memory
+        // errors under a master bit 15, cleared through `SINTCLR`
+        // (`0x28`); and `SINTSTAT` is writable so software can raise
+        // one. Run FI read `SINTSTAT` bit 4 set (not in the datasheet)
+        // and `MINTSTAT` 0, with nothing pending and enabled together.
+        // Here each source is left pending with its bits on and the
+        // words read; a system interrupt is raised by the write the
+        // datasheet allows, counted on GPIO85 and cleared. Everything
+        // is put back.
+        const MINTENABLE: usize = 0x018;
+        const MINTSTAT: usize = 0x01C;
+        const SINTENABLE: usize = 0x020;
+        const SINTSTAT: usize = 0x024;
+        const SINTCLR: usize = 0x028;
+        const DINTRS: usize = 0x2178;
+        const DINTRE: usize = 0x217C;
+        log!("V4: MINTSTAT and SINTSTAT with a source pending and enabled");
+        let found = [
+            e.regs.read32(MINTENABLE),
+            e.regs.read32(SINTENABLE),
+            e.regs.read32(DINTRE),
+            e.regs.read32(ENABLE),
+        ];
+        let words = |e: &mut Engine<Mmio>, what: &str| {
+            log!(
+                "  V4 {what}: MINTSTAT 0x{:08x} SINTSTAT 0x{:08x} (MINTENABLE 0x{:08x} SINTENABLE 0x{:08x} DINTRS 0x{:08x} MBX status 0x{:08x} enable 0x{:08x})",
+                e.regs.read32(MINTSTAT),
+                e.regs.read32(SINTSTAT),
+                e.regs.read32(MINTENABLE),
+                e.regs.read32(SINTENABLE),
+                e.regs.read32(DINTRS),
+                e.regs.read32(STATUS),
+                e.regs.read32(ENABLE)
+            );
+        };
+        e.regs.write32(DINTRE, 0);
+        e.regs.write32(ENABLE, 0);
+        rp_drv_mbx_display::ack_events(&mut e.regs, 0xF);
+        e.regs.write32(CLEAR, 0xFFFF_FFFF);
+        words(e, "as found, nothing enabled, all cleared");
+        // The display's frame event pending (it sets every frame).
+        e.regs.write32(MINTENABLE, 0x8002);
+        e.regs.write32(DINTRE, 1 << 2);
+        rt::delay_us(40_000);
+        words(e, "display event pending, DINTRE bit 2, MINTENABLE 0x8002");
+        e.regs.write32(MINTENABLE, 0x0002);
+        words(e, "the same without the master bit (0x0002)");
+        e.regs.write32(MINTENABLE, 0x8004);
+        words(e, "the same, MINTENABLE 0x8004 (not the display's bit)");
+        e.regs.write32(DINTRE, 0);
+        rp_drv_mbx_display::ack_events(&mut e.regs, 0xF);
+        // The 3D core: a render leaves status bits behind (the poll
+        // clears bit 2 only); they are enabled as they stand.
+        u_grey(e, vram);
+        let mut st = [0u32; 32];
+        let n = u_quad(&mut st, 0, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
+        let _ = through_ta(e, vram, &[&st[..n]], 0, &FULL_TABLE);
+        let left = e.regs.read32(STATUS);
+        e.regs.write32(ENABLE, 0x8000 | (left & 0xFFFF));
+        words(
+            e,
+            "after a render, 0x130 = 0x8000 with the status bits left",
+        );
+        e.regs.write32(ENABLE, 0);
+        e.regs.write32(CLEAR, 0xFFFF_FFFF);
+        words(e, "MBX enables 0, status cleared");
+        // The system block: bit 4 as found, then a software-raised bit 0.
+        e.regs.write32(SINTCLR, 1 << 4);
+        words(e, "after SINTCLR bit 4");
+        let gpio = rt::take_gpio();
+        let mut line = gpio
+            .map(|mut g| {
+                let d = g.read32(0x014);
+                g.write32(0x014, d & !(1 << 21));
+                rt::take_gpio_irq(85, rt::Edge::Both)
+            })
+            .flatten();
+        if line.is_none() {
+            log!("  V4 GPIO85's interrupt unavailable: edges not counted");
+        }
+        let mut edges = |us: u32| {
+            let Some(l) = line.as_mut() else {
+                return 0u32;
+            };
+            let (mut n, t0) = (0u32, rt::ticks());
+            while us_since(t0) < us {
+                if l.take() {
+                    n += 1;
+                    l.done();
+                }
+            }
+            n
+        };
+        e.regs.write32(MINTENABLE, 0x8008);
+        e.regs.write32(SINTENABLE, 0x8001);
+        let quiet = edges(2_000);
+        e.regs.write32(SINTSTAT, 1);
+        let raised = edges(2_000);
+        words(
+            e,
+            "SINTSTAT bit 0 written, SINTENABLE 0x8001, MINTENABLE 0x8008",
+        );
+        e.regs.write32(MINTENABLE, 0x8004);
+        words(e, "the same, MINTENABLE 0x8004 (not the system's bit)");
+        e.regs.write32(MINTENABLE, 0x8008);
+        e.regs.write32(SINTENABLE, 0x0001);
+        words(e, "SINTENABLE without its master bit (0x0001)");
+        e.regs.write32(SINTENABLE, 0x8001);
+        let _ = edges(500);
+        e.regs.write32(SINTCLR, 1);
+        let cleared = edges(2_000);
+        words(e, "after SINTCLR bit 0");
+        log!(
+            "  V4 GPIO85 edges: 2 ms quiet {quiet}; 2 ms after the system bit was raised {raised}; 2 ms after its clear {cleared}"
+        );
+        e.regs.write32(SINTENABLE, found[1]);
+        e.regs.write32(MINTENABLE, found[0]);
+        e.regs.write32(ENABLE, found[3]);
+        rp_drv_mbx_display::ack_events(&mut e.regs, 0xF);
+        e.regs.write32(DINTRE, found[2]);
+        words(e, "put back");
     }
 
     /// Test M2's forced hang: a two-unit draw (M's second case, which hung
@@ -6607,6 +6900,13 @@ mod image {
             test_g4(&mut e, vram);
         } else if ready && TEST_G3 {
             test_g3(&mut e, vram);
+        } else if ready && TEST_V {
+            say(
+                vram,
+                &["RP-GLESFEAT V", "STEP 1 OF 1", "V: BIT 3, BIT 15, TARGET"],
+            );
+            log!("V: status bit 3, TSP bit 15, render time by target address (R615)");
+            v_tests(&mut e, vram);
         } else if ready && TEST_U4 {
             say(vram, &["RP-GLESFEAT U4", "STEP 1 OF 1", "U4: DEPTH KEPT"]);
             log!(

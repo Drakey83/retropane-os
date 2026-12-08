@@ -193,6 +193,12 @@ pub const B13_ONLY: bool = option_env!("RP_MBX_BLEND_B13").is_some();
 /// format code 4 is. Read back, nothing shown, no button.
 pub const B14_ONLY: bool = option_env!("RP_MBX_BLEND_B14").is_some();
 
+/// B14's second run (`RP_MBX_BLEND_B14=2`, variant `b14c`): part (c)
+/// alone, a rectangle narrower than its mask and one that does not
+/// start at x 0 (what run mbx-blend-0052 left untried).
+pub const B14_SECOND: bool =
+    matches!(option_env!("RP_MBX_BLEND_B14"), Some(v) if v.as_bytes()[0] == b'2');
+
 /// B14a's mask rows (32 bits each, bit 31 = the leftmost pixel): no row
 /// is a rotation of another, no row repeats inside itself by bytes, and
 /// every row's rotations differ, so one drawn row names its offset.
@@ -541,10 +547,10 @@ mod image {
 
     use super::{
         ARGB_CODES, B7_ONLY, B8_ONLY, B9_ONLY, B10_ONLY, B11_ONLY, B12_ONLY, B13_ONLY, B14_ONLY,
-        B14_ROWS, FENCE, JOB_END, MARK16, MARKER, Narrow, ORIENTATIONS, RAMP, RampStats, SRC16,
-        SRC32, STATUS_JOB, SetStats, brush_index, brush_index_low_first, channels, coverage_row,
-        dither_tries, lerp565, low_brush, mask_bits, mask_reading, near, orientations, ramp_level,
-        rop3, rule_counts, sweep,
+        B14_ROWS, B14_SECOND, FENCE, JOB_END, MARK16, MARKER, Narrow, ORIENTATIONS, RAMP,
+        RampStats, SRC16, SRC32, STATUS_JOB, SetStats, brush_index, brush_index_low_first,
+        channels, coverage_row, dither_tries, lerp565, low_brush, mask_bits, mask_reading, near,
+        orientations, ramp_level, rop3, rule_counts, sweep,
     };
 
     use rp_image::crash;
@@ -3308,6 +3314,81 @@ mod image {
         // byte's high bit (B11b: the high bit is the leftmost pixel).
         let rows: [u32; 5] = core::array::from_fn(|y| B14_ROWS[y % 4].swap_bytes());
         set(vram, MASK, &rows);
+        if B14_SECOND {
+            // (c) The mask 32 wide; the rectangle (x0, x1) narrower than
+            // it, at x 0 and away from it, with and without an offset.
+            // Each row drawn is logged as 48 bits from x 0; the fits are
+            // "the rectangle's first pixel reads the mask's bit `off`"
+            // (the mask travels with the rectangle) and "pixel x reads
+            // bit `off + x`" (the mask is laid from x 0).
+            for (x0, x1, off) in [
+                (0u32, 12u32, 0u32),
+                (0, 12, 5),
+                (0, 20, 5),
+                (8, 20, 0),
+                (8, 20, 5),
+                (8, 40, 0),
+                (3, 35, 7),
+            ] {
+                fill_words(vram, B10_DST, 64 * 4, MARK);
+                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 256);
+                let w = [
+                    d,
+                    da,
+                    0x4000_0000 | off << 14,
+                    0x5000_0000 | 32 << 14 | 4,
+                    0xE400_0000 | 4,
+                    MASK as u32 & 0x03FF_FFFC,
+                    0x8000_0000 | 0xAAF0,
+                    INK,
+                    cmd::xy(x0 as u16, 0),
+                    cmd::xy(x1 as u16, 4),
+                    cmd::FLUSH,
+                ];
+                let ran = go(e, vram, &w, "B14c mask");
+                ok &= ran;
+                let got: [u32; 256] = words(vram, B10_DST);
+                let mut drawn = [0u64; 4];
+                let mut other = 0u32;
+                for (y, row) in drawn.iter_mut().enumerate() {
+                    for x in 0..64usize {
+                        let v = got[64 * y + x];
+                        if v == INK && x < 48 {
+                            *row |= 1 << (47 - x);
+                        } else if v != MARK {
+                            other += 1;
+                        }
+                    }
+                }
+                // Row y's 32 mask bits as the run showed them rotate.
+                let bit = |y: usize, b: u32| B14_ROWS[y % 4] >> (31 - b % 32) & 1 == 1;
+                let fits = |from_x0: bool| {
+                    (0..4).all(|y| {
+                        (0..48u32).all(|x| {
+                            let want =
+                                x >= x0 && x < x1 && bit(y, off + if from_x0 { x - x0 } else { x });
+                            (drawn[y] >> (47 - x) & 1 == 1) == want
+                        })
+                    })
+                };
+                log!(
+                    "B14c rectangle x {x0}..{x1} offset {off}: ran {ran}; rows {:012x} {:012x} {:012x} {:012x}; other {other}; the mask starts at the rectangle: {}; laid from x 0: {}",
+                    drawn[0],
+                    drawn[1],
+                    drawn[2],
+                    drawn[3],
+                    fits(true),
+                    fits(false)
+                );
+                rt::check_in();
+            }
+            let back = go(e, vram, &base, "B14 state back");
+            log!(
+                "B14 scale, key and blend put back: {}",
+                if back { "yes" } else { "NO" }
+            );
+            return ok && back;
+        }
         const NAMES: [&str; 6] = [
             "offset wraps at the width",
             "wraps at the 32-bit row",
