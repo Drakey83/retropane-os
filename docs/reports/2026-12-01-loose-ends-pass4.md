@@ -619,3 +619,18 @@ scenes and per-vertex fog as the bit-17 session measured them on the X51v
 clean on exactly 7cbbaae7 (and on 22cdf992 in that session); checked with
 `git ls-remote origin` after the push. The OS image's changes in it have
 not run on the X51v as an OS kit yet.
+
+**Push record (2026-12-08, the 2700G unknowns branch merged again).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+7cbbaae7 -> f995710c (1b26f16c, 7cbbaae7's record; three merges of
+`claude/strange-boyd-a3b13c`, made in this checkout by the bit-17 session:
+6398069b at 5daa367b, ab89aa6c at 17f8b54d, f995710c at c1de8ad5; the
+owner's word in this session: "Yes, keep and push"). In it: the display's
+register load list, the video decoder's coded macroblocks and second
+reference (runs mved-0002 to -0008), the keys, cursor, gamma tables and
+chains seen on the panel (runs blend-0011 to -0015, mbx-blend-0052),
+Dell's GPU code swept for unnamed registers (none; GPIO0 held low, now by
+our rebuild too), reminders R609-R614. `cargo xtask ci` passed clean on
+exactly 6398069b and on exactly f995710c; checked with `git ls-remote
+origin` after the push. The OS image's changes in it (the rebuild's GPIO0
+write) have not run on the X51v as an OS kit yet.
