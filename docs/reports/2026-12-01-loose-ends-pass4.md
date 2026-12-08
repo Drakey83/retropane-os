@@ -652,3 +652,13 @@ dd5f74ed; checked with `git ls-remote origin` after the push. No CI run
 overflowed a log, so R615's tail hasn't run in the emulator or on the
 X51v yet; nothing in this push has run on the X51v.
 
+**Push record (2026-12-08, R615 shown in the emulator).** Both branches,
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, dd5f74ed ->
+eacd9f5b (e5fd6561, dd5f74ed's record; b3fce451 and fb6c0f9b,
+`RETROPANE_REC_LOUD=1` for a render that overflows the log; eacd9f5b,
+R615's row: the tail ring kept all 13,967 bytes past the full ring and
+frames 1,763 to 1,850 reached the harness only through it). `cargo xtask
+ci` passed clean on exactly eacd9f5b; checked with `git ls-remote origin`
+after the push. The loader's spill at a run's close hasn't run yet;
+nothing in this push has run on the X51v.
+
