@@ -606,3 +606,16 @@ step apart, 7 at the card's corners). emu-happy passed whole; `cargo
 xtask ci` passed clean on exactly e24f161e; checked with `git ls-remote
 origin` after the push. Nothing in this push runs on the X51v (emulator
 checks only).
+
+**Push record (2026-12-07, the 2700G unknowns branch merged).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+e24f161e -> 7cbbaae7 (2d498133, e24f161e's record; the merge 7cbbaae7 of
+`claude/strange-boyd-a3b13c` at 22cdf992, on the owner's word in this
+session: "Yes, merge it"). In it: the strip header's bit 17 (the port's
+primitive check; a fixed-point emit path behind RP_TA17, off), the
+display's palette loader and the hidden cursor parked, depth kept between
+scenes and per-vertex fog as the bit-17 session measured them on the X51v
+(glesfeat runs to 0041), its reminders R598-R608. `cargo xtask ci` passed
+clean on exactly 7cbbaae7 (and on 22cdf992 in that session); checked with
+`git ls-remote origin` after the push. The OS image's changes in it have
+not run on the X51v as an OS kit yet.
