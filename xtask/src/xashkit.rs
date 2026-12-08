@@ -1600,8 +1600,8 @@ engine c
             .expect("RP_SkyFace");
         let body = &src[f..f + 4000];
         assert!(
-            body.contains("RP_Put( RP_Bits( zi ));")
-                && body.contains("RP_Put( RP_Bits( dist * zi ));"),
+            body.contains("RP_Put( RP_FZBits( zi ));")
+                && body.contains("RP_Put( RP_FZBits( dist * zi ));"),
             "the depth word and the texture's perspective word kept apart"
         );
     }
@@ -1631,11 +1631,11 @@ engine c
             .expect("option B");
         let body = &src[face..face + lm];
         assert!(
-            body.contains("rp_bview.still") && body.contains("zis[i] -= RP_COPLANAR_BIAS;"),
+            body.contains("rp_bview.still") && body.contains("zis[i] = RP_ZFarther( zis[i] );"),
             "a marked face of an unmoved entity pushed back before either path draws it"
         );
         assert!(
-            body.find("nearzi = zis[i];") < body.find("zis[i] -= RP_COPLANAR_BIAS;"),
+            body.find("nearzi = zis[i];") < body.find("zis[i] = RP_ZFarther( zis[i] );"),
             "the mip level taken from the face's own depth"
         );
     }
