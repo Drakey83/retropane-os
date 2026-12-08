@@ -4746,15 +4746,16 @@ mod image {
         // and a look change asked no page to be rebuilt ahead).
         let mut page_light: [Option<bool>; 3] = [None; 3];
         let mut last_light = shell.light();
-        // The light look's level (R235, R542; the owner, run os-0008: "light
-        // mode is back to basically being unusable again"). Iterate, don't
-        // imitate (rule 0): Windows Mobile has one brightness for every
-        // screen; iOS's Reduce White Point and Android's Extra Dim scale
-        // the picture through the display's gamma table, which on this
-        // 6-bit panel would merge neighbouring levels of every gradient.
-        // Ours dims the backlight itself while the light look is up: the
-        // same picture, every level kept, less power, at once with the
-        // look; the dark look keeps the light the user set.
+        // The screen's brightness (Settings > SCREEN; the owner, kit
+        // os-0013: "i thought it adjusted backlight, actually convert that
+        // to do that"). Iterate, don't imitate (rule 0): Windows Mobile's
+        // Backlight applet steps the PWM's duty in even counts, so its low
+        // steps jump and its high ones look alike; iOS and Android scale
+        // the picture for their dimmest levels, which on this 6-bit panel
+        // would merge neighbouring levels of every gradient. Ours sets the
+        // backlight itself on the driver's perceptual curve (level squared
+        // of full duty: 50% looks half as bright), every level of the
+        // picture kept, less power at every step down, in both looks.
         let mut backlight = pwm0.map(rp_drv_pxa_pwm::Backlight::new).and_then(|mut b| {
             let (on, _) = b.duty();
             (on > 0).then_some((b, on))
@@ -6080,7 +6081,7 @@ mod image {
                             keep_claims(card, "after the game");
                             // Whatever was pressed meanwhile was the game's.
                             let _ = pen_irq.take();
-                            // The light look's backlight written again.
+                            // The brightness's backlight written again.
                             backlight_on = 0;
                             // The 2700G back: the last screen shown at once,
                             // the display's registers put back, every copy
@@ -7389,19 +7390,16 @@ mod image {
             // r184s3c: none was asked, and the light page showed after the
             // switch to dark).
             if let Some((b, found)) = backlight.as_mut() {
-                let level = if shell.light() {
-                    u32::from(shell.system().light_level)
-                } else {
-                    100
-                };
-                let want = (*found * level / 100).max(1);
+                let _ = found;
+                let level = u32::from(shell.system().light_level);
+                let want = rp_drv_pxa_pwm::duty_for(level, rp_drv_pxa_pwm::COUNTS);
                 if want != backlight_on {
                     b.set_on(want);
                     backlight_on = want;
                     let _ = writeln!(
                         RunLog,
-                        "look: the backlight {want} of {found} counts on (the {} look, level {level}%)",
-                        if shell.light() { "light" } else { "dark" }
+                        "look: the backlight {want} of {} counts on (brightness {level}%; Windows Mobile's was {found})",
+                        rp_drv_pxa_pwm::COUNTS
                     );
                 }
             }

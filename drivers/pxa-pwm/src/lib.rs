@@ -103,11 +103,7 @@ impl<B: RegisterBus> Backlight<B> {
     /// The duty for `level` percent (0..=100) on a cycle of `counts`.
     #[must_use]
     pub fn duty_for(level: u32, counts: u32) -> u32 {
-        let level = level.min(100);
-        if level == 0 {
-            return 0;
-        }
-        (level * level * counts / 10_000).max(1)
+        duty_for(level, counts)
     }
 
     /// The level (percent) the current duty corresponds to (the inverse of
@@ -170,6 +166,17 @@ impl<B: RegisterBus> Backlight<B> {
     pub fn into_inner(self) -> B {
         self.bus
     }
+}
+
+/// The duty for `level` percent (0..=100, perceptual: `level²` of full)
+/// on a cycle of `counts`; any level above 0 keeps one count on.
+#[must_use]
+pub fn duty_for(level: u32, counts: u32) -> u32 {
+    let level = level.min(100);
+    if level == 0 {
+        return 0;
+    }
+    (level * level * counts / 10_000).max(1)
 }
 
 /// What a brightness asks of the light and of the picture.

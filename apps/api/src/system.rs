@@ -208,9 +208,11 @@ pub struct System {
     /// one), worked out by the shell whenever the wallpaper changes, never
     /// kept.
     pub wall_hue: u8,
-    /// How bright the light look shines, in percent of the screen's light
-    /// as the user left it ([`LIGHT_LEVEL_MIN`] to 100; R235, R542): the
-    /// backlight in the light look, the dark look's untouched.
+    /// The screen's brightness, the backlight itself in every look
+    /// ([`LIGHT_LEVEL_MIN`] to 100 percent, perceptual: 50 looks half as
+    /// bright; the owner, kit os-0013, 2026-12-08: "convert that to do
+    /// that"). Kept under its first name (R235, R542's light-look-only
+    /// dimming), so a card's kept level reads back unchanged.
     pub light_level: u8,
     /// The glass's shade in each look (dark, light), 0 (darkest) to 100
     /// (lightest), 50 the approved art, each mapped into its look's band
@@ -255,9 +257,10 @@ pub fn glass_of(b: &[u8]) -> Option<([u8; 2], u8)> {
     }
 }
 
-/// The dimmest the light look's level goes (percent): below it black
-/// words lose their 7:1 against the glass on the X51v's panel.
-pub const LIGHT_LEVEL_MIN: u8 = 40;
+/// The dimmest the brightness goes (percent, perceptual): 1% of full
+/// duty, 4 of the PWM's 432 counts, twice Windows Mobile's dimmest step
+/// (1 of 216), so the slider's whole travel is visible light, never off.
+pub const LIGHT_LEVEL_MIN: u8 = 10;
 
 /// The light look's level as kept beside the settings (its own four
 /// bytes: a mark, the level, two spare); `None` for anything else (a
@@ -631,7 +634,7 @@ pub enum Change {
     BackdropColor(Color),
     /// How far the apps' background's darks and lights stand apart, 0-100.
     BackdropLightness(u8),
-    /// How bright the light look shines, [`LIGHT_LEVEL_MIN`]-100 percent.
+    /// The screen's brightness, [`LIGHT_LEVEL_MIN`]-100 percent.
     LightLevel(u8),
     /// The glass's shade in the look shown now ([`System::lit`]), 0
     /// (darkest) to 100 (lightest).
@@ -660,7 +663,7 @@ mod tests {
         }
         // A record from before the setting (zeros), damage, a short one.
         assert_eq!(light_level_of(&[0; 4]), None);
-        assert_eq!(light_level_of(&[0xD1, 39, 0, 0]), None);
+        assert_eq!(light_level_of(&[0xD1, LIGHT_LEVEL_MIN - 1, 0, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 101, 0, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 80, 1, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 80]), None);

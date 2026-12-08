@@ -758,7 +758,7 @@ impl Settings {
         y + i32::from(g.h) + 16
     }
 
-    /// MOTION's chips and LIGHT LOOK's level, each with its caption
+    /// MOTION's chips and SCREEN's brightness, each with its caption
     /// CAPTION below the glass it explains (R585); the next row's top.
     fn motion_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
         let view = self.view;
@@ -799,17 +799,17 @@ impl Settings {
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
         }
         y += 24;
-        // The light look's level (R235, R542): how bright it shines, the
-        // backlight dimmed only while it is up.
+        // The screen's brightness: the backlight itself, in every look
+        // (the owner, kit os-0013; R542's light-look-only dimming gone).
         if let Ok(sy) = u16::try_from(y)
             && self.list.shows(view, y, 22)
         {
-            kit::section(f, cx, sy, b"LIGHT LOOK", DIM);
+            kit::section(f, cx, sy, b"SCREEN", DIM);
         }
         y += 24;
         let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
         if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
-            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Light level");
+            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
             slider(f, cx, slider_track(r0), self.sys.light_level);
         }
         self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
@@ -823,7 +823,7 @@ impl Settings {
                 sy,
                 cx.fonts.label,
                 DIM,
-                b"DIMS THE SCREEN'S LIGHT IN THE LIGHT LOOK ONLY",
+                b"THE SCREEN'S BACKLIGHT, IN EVERY LOOK",
             );
         }
         y + 24
@@ -1349,7 +1349,7 @@ impl Settings {
         Reply::Redraw
     }
 
-    /// The light level under the pen at `x`, asked for (to the nearest
+    /// The brightness under the pen at `x`, asked for (to the nearest
     /// tenth, as the D-pad steps it; never under [`LIGHT_LEVEL_MIN`]).
     fn level_to(&mut self, x: u16) -> Reply {
         let Some(r) = self.nav.find(Hit::LightLevel) else {
