@@ -927,8 +927,23 @@ pub const BUDGETS: &[Budget] = &[
         // (Claude's call): the rest of A, Start's three tools opened as
         // Settings' places and the start's check for Settings on the card;
         // 1,347,332 B measured, its replay-profile variant (emu-today)
-        // 1,348,760 B: 1318 KiB to hold the variant too.
-        max_load: 1318 * 1024,
+        // 1,348,760 B: 1318 KiB to hold the variant too. 1320 KiB the same
+        // day (Claude's call, the owner's delegation 2026-11-30; run
+        // os-0012's faults, his "fix everything"): Weather's STATION key,
+        // Settings' cards cut at the screen's top, Start over the
+        // carousel, the ahead page kept off the hands' frames, the
+        // compose's wide layout (R592) and the wallpaper as a floor
+        // (R594); 1,349,792 B measured, 1320 KiB with room for the
+        // replay-profile variant's ~1.4 KB. 1344 KiB the same day
+        // (Claude's call, the owner's delegation 2026-11-30): R588, a
+        // killed game's demo kept at the next start and every other
+        // cut-short claim freed: the card's claim recovery (FAT and exFAT)
+        // linked into the OS for the first time (nothing ever ran
+        // `node_recover`, so each killed game leaked its 64 MiB claim).
+        // It can only live here: after a power cut nothing else runs before
+        // the recording is read. 1,374,812 B measured (+25,020), with room
+        // for the variant.
+        max_load: 1344 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed

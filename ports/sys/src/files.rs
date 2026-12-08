@@ -100,6 +100,9 @@ const NAME: usize = 64;
 /// A streamed file's first bytes, kept in RAM until it is closed (R570:
 /// a game demo rewrites its 216-byte header at the end); whole sectors.
 pub const STREAM_HEAD: usize = 1024;
+/// The claim's last sector: its note (R588, `node::keep_note`).
+const KEEP_SECTOR: u64 = rp_fat::SECTOR as u64;
+
 /// What a streamed file claims on the card when it starts, largest first
 /// (the card short of the first, the next): about 3 1/2 hours of
 /// Half-Life's demo at ~5 KB/s, 50 minutes, 13.
@@ -984,7 +987,8 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
 
     fn stream_put(&mut self, st: &mut Stream, buf: &mut [u8], data: &[u8]) -> Result<usize, Error> {
         let end = st.at.checked_add(data.len() as u64).ok_or(Error::NoRoom)?;
-        if end > st.r.size {
+        // The claim's last sector is its note's (R588).
+        if end > st.r.size - KEEP_SECTOR {
             return Err(Error::NoRoom);
         }
         let mut k = 0;
@@ -1004,6 +1008,7 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
                         .node_write(&mut st.r, st.sent, &buf[STREAM_HEAD..], self.scratch)?;
                     st.sent += (buf.len() - STREAM_HEAD) as u64;
                     i = STREAM_HEAD;
+                    self.stream_note(st, buf)?;
                 }
                 let n = (buf.len() - i).min(data.len() - k);
                 buf[i..i + n].copy_from_slice(&data[k..k + n]);
@@ -1017,6 +1022,22 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
             st.len = st.len.max(st.at);
         }
         Ok(data.len())
+    }
+
+    /// R588: with each piece, the head as it is now at the file's start and
+    /// the claim's note in its last sector (its name, its folder, the
+    /// bytes on the card): a game killed before its close (a fault, the
+    /// hang watchdog, a power cut) leaves a claim the next start keeps as
+    /// the demo so far (`AnyVolume::node_keep_claims`), not one it frees.
+    /// Two sector writes a piece (a piece is the buffer's, seconds of a
+    /// game's demo).
+    fn stream_note(&mut self, st: &mut Stream, buf: &[u8]) -> Result<(), Error> {
+        self.vol
+            .node_write(&mut st.r, 0, &buf[..STREAM_HEAD], self.scratch)?;
+        let note = node::keep_note(st.sent, st.dir, &st.name[..st.name_len]);
+        let at = st.r.size - KEEP_SECTOR;
+        self.vol.node_write(&mut st.r, at, &note, self.scratch)?;
+        Ok(())
     }
 
     /// The streamed file closed: its last piece and its head to the card,
@@ -1615,6 +1636,47 @@ pub(crate) mod tests {
             let e = f.create(b"empty.dem").unwrap();
             f.close(e).unwrap();
             assert_eq!(f.stat(b"empty.dem").unwrap().size, 0);
+            let mut vol = f.into_volume();
+            let health = vol
+                .check(&mut vec![0u8; 16_384], &mut vec![0u8; 8192])
+                .unwrap();
+            assert!(health.clean(), "{kind}: {health:?}");
+        });
+    }
+
+    /// R588: a demo killed while it streams (the game never closes it)
+    /// is kept by the next start as the bytes its last piece put on the
+    /// card, its head as it was then, under its own name; nothing else
+    /// claimed is left over, on every card kind.
+    #[test]
+    fn a_demo_killed_while_it_streams_is_kept_at_the_next_start() {
+        each(|vol, kind| {
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 10_000][..];
+            let stream = &mut vec![0u8; STREAM_HEAD + 4096][..];
+            let mut f: Files<'_, Disk, 4> = Files::new(vol, scratch, room);
+            f.stream(stream);
+            let demo = pattern(30_000, 6);
+            let d = f.create(b"run.dem").unwrap();
+            for piece in demo.chunks(333) {
+                f.write(d, piece).unwrap();
+            }
+            // Killed: never closed. Seven whole pieces went to the card
+            // after the head (4,096 bytes each).
+            let mut vol = f.into_volume();
+            let s = &mut vec![0u8; 8192];
+            assert_eq!(vol.node_keep_claims(s), Ok(1), "{kind}");
+            assert_eq!(vol.node_recover(), Ok(0), "{kind}");
+            let sent = STREAM_HEAD + 7 * 4096;
+            let mut f: Files<'_, Disk, 4> = Files::new(vol, scratch, room);
+            let r = f.open(b"run.dem").unwrap();
+            let mut back = vec![0u8; f.size(r).unwrap() as usize];
+            let mut n = 0;
+            while n < back.len() {
+                n += f.read(r, &mut back[n..]).unwrap();
+            }
+            f.close(r).unwrap();
+            assert_eq!(back, demo[..sent], "{kind}");
             let mut vol = f.into_volume();
             let health = vol
                 .check(&mut vec![0u8; 16_384], &mut vec![0u8; 8192])

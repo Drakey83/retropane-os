@@ -274,6 +274,91 @@ fn join(lba: u32, slot: usize) -> u64 {
     u64::from(lba) << 4 | slot as u64
 }
 
+/// R588 (a game killed outright lost its demo: a fault, the hang watchdog
+/// or a power cut left its streamed claim pending, freed at the next
+/// start): a claim written as it grows keeps, in its last sector, a note
+/// of what it is (this), rewritten with each piece. At the next start
+/// [`Volume::node_keep_claims`] names a noted claim as its file, cut to
+/// the bytes the note says reached the card, instead of freeing it.
+/// Rule 0: Xash's own demo dies with the game (its directory written
+/// only at `stop`); a journal or a second file would cost writes the
+/// claim's own spare sector doesn't.
+pub const KEEP_NOTE: &[u8; 8] = b"RPKEEP01";
+
+/// Most name units a note holds.
+pub const KEEP_NAME: usize = 64;
+
+/// A claim's note read back ([`read_keep_note`]): its length on the card,
+/// its folder's location and its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Bytes on the card, from the file's start.
+    pub len: u64,
+    /// The folder it goes into.
+    pub dir: u64,
+    name: [u16; KEEP_NAME],
+    name_len: usize,
+}
+
+impl Kept {
+    /// Its name.
+    #[must_use]
+    pub fn name(&self) -> &[u16] {
+        &self.name[..self.name_len]
+    }
+}
+
+fn keep_sum(b: &[u8]) -> u32 {
+    b.iter().fold(0x811C_9DC5u32, |h, &x| {
+        (h ^ u32::from(x)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// The note for a claim of `len` bytes so far, going into `dir` as `name`
+/// (at most [`KEEP_NAME`] units): one sector, checked by its sum.
+#[must_use]
+pub fn keep_note(len: u64, dir: u64, name: &[u16]) -> [u8; SECTOR] {
+    let mut s = [0u8; SECTOR];
+    let n = name.len().min(KEEP_NAME);
+    s[..8].copy_from_slice(KEEP_NOTE);
+    s[8..16].copy_from_slice(&len.to_le_bytes());
+    s[16..24].copy_from_slice(&dir.to_le_bytes());
+    s[24..26].copy_from_slice(&(n as u16).to_le_bytes());
+    for (k, u) in name[..n].iter().enumerate() {
+        s[26 + 2 * k..28 + 2 * k].copy_from_slice(&u.to_le_bytes());
+    }
+    let sum = keep_sum(&s[..SECTOR - 4]);
+    s[SECTOR - 4..].copy_from_slice(&sum.to_le_bytes());
+    s
+}
+
+/// A sector read back as a note, if it is one (its mark, its sum and a
+/// name a file may have).
+#[must_use]
+pub fn read_keep_note(s: &[u8]) -> Option<Kept> {
+    if s.len() < SECTOR || &s[..8] != KEEP_NOTE {
+        return None;
+    }
+    if keep_sum(&s[..SECTOR - 4]) != le32(s, SECTOR - 4) {
+        return None;
+    }
+    let word = |at: usize| u64::from_le_bytes(s[at..at + 8].try_into().unwrap_or([0; 8]));
+    let n = usize::from(le16(s, 24));
+    if n == 0 || n > KEEP_NAME {
+        return None;
+    }
+    let mut name = [0u16; KEEP_NAME];
+    for (k, u) in name[..n].iter_mut().enumerate() {
+        *u = le16(s, 26 + 2 * k);
+    }
+    valid_name(&name[..n]).then_some(Kept {
+        len: word(8),
+        dir: word(16),
+        name,
+        name_len: n,
+    })
+}
+
 /// The temporary entries' short names: `~RPMTP` (pending) or `~RPMTC`
 /// (committing) and two digits, extension `TMP`.
 const TEMP_BASE: &[u8; 5] = b"~RPMT";
@@ -1255,6 +1340,78 @@ impl<D: BlockDevice> Volume<D> {
     pub fn node_abandon(&mut self, r: &Reservation) -> Result<(), Error> {
         self.kill_temp(r.temp)?;
         self.free_chain(r.first)
+    }
+
+    /// R588: each pending claim whose last sector holds a note
+    /// ([`keep_note`]) named as its file in the note's folder, cut to the
+    /// note's length; run before [`Self::node_recover`], which frees the
+    /// rest. Returns how many were kept.
+    ///
+    /// # Errors
+    /// The card failed.
+    #[optimize(size)]
+    pub fn node_keep_claims(
+        &mut self,
+        keep: &mut dyn FnMut(&[u8]) -> Option<Kept>,
+        scratch: &mut [u8],
+    ) -> Result<u32, Error> {
+        let mut kept = 0;
+        let mut passed = [0u64; 8];
+        let mut np = 0;
+        for _ in 0..200 {
+            let root = self.root_cluster;
+            let mut found = None;
+            let kind = self.kind;
+            self.walk_dir(root, &mut |lba, idx, e, _| {
+                let loc = join(lba, usize::from(idx));
+                if is_temp(&e[..11]) == Some(TEMP_PENDING) && !passed[..np].contains(&loc) {
+                    found = Some((loc, crate::entry_first(e, kind), le32(e, 14), le32(e, 28)));
+                    return true;
+                }
+                false
+            })?;
+            let Some((temp, first, dir_cluster, size)) = found else {
+                return Ok(kept);
+            };
+            let size = u64::from(size);
+            let cb = self.cluster_bytes() as u64;
+            let off = size.saturating_sub(SECTOR as u64) / SECTOR as u64 * SECTOR as u64;
+            let mut named = false;
+            if off >= SECTOR as u64 && self.valid_cluster(first) {
+                let mut c = Some(first);
+                for _ in 0..off / cb {
+                    c = match c {
+                        Some(c) => self.next_cluster(c)?,
+                        None => break,
+                    };
+                }
+                if let Some(c) = c.filter(|&c| self.valid_cluster(c)) {
+                    let mut s = [0u8; SECTOR];
+                    self.dev.read_blocks(
+                        self.cluster_lba(c) + ((off % cb) / SECTOR as u64) as u32,
+                        &mut s,
+                    )?;
+                    if let Some(k) = keep(&s).filter(|k| k.len > 0 && k.len <= off) {
+                        let clusters = u32::try_from(size.div_ceil(cb)).unwrap_or(u32::MAX);
+                        let mut r =
+                            Reservation::new(first, clusters, size, false, temp, dir_cluster);
+                        named = self.node_cut(&mut r, k.len).is_ok()
+                            && self
+                                .node_commit(&r, k.dir, k.name(), false, (None, None), scratch)
+                                .is_ok();
+                    }
+                }
+            }
+            if named {
+                kept += 1;
+            } else if np < passed.len() {
+                passed[np] = temp;
+                np += 1;
+            } else {
+                return Ok(kept);
+            }
+        }
+        Ok(kept)
     }
 
     /// Cleans up writes a power cut interrupted (the temporary entries in

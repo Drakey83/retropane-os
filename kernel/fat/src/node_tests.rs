@@ -439,6 +439,68 @@ fn a_power_cut_mid_write_is_cleaned_up_at_the_next_mount() {
     });
 }
 
+/// R588: a streamed claim killed before its close (a game's fault, the
+/// hang watchdog, a power cut) whose last sector holds its note is kept at
+/// the next start as its file, exactly the bytes the note says reached the
+/// card, in the note's folder; a claim without one is freed as before; the
+/// card is whole after both, on every card kind.
+#[test]
+fn a_killed_streams_noted_claim_is_kept_as_its_file_and_an_unnoted_one_freed() {
+    each(|mut v, fs| {
+        let s = &mut vec![0u8; 8192];
+        let (_, free0) = v.node_space(s).unwrap();
+        let dir = v
+            .node_create(ROOT, &u("valve"), true, false, (None, None), s)
+            .unwrap();
+        let claim = 64 * 1024;
+        let data = pattern(12 * 1024, 5);
+        let mut r = v.node_reserve(dir, claim, s).unwrap();
+        v.node_write(&mut r, 0, &data, s).unwrap();
+        let note = crate::node::keep_note(data.len() as u64, dir, &u("rec-1.dem"));
+        v.node_write(&mut r, claim - SECTOR as u64, &note, s)
+            .unwrap();
+        // And a second claim with no note, also killed.
+        let mut r2 = v.node_reserve(dir, 9000, s).unwrap();
+        v.node_write(&mut r2, 0, &pattern(4096, 2), s).unwrap();
+        // The game is killed: neither is ever closed. The next start:
+        assert_eq!(v.node_keep_claims(s).unwrap(), 1, "{fs}");
+        assert_eq!(v.node_recover().unwrap(), 1, "{fs}: the unnoted one freed");
+        let n = find(&mut v, dir, "rec-1.dem");
+        assert_eq!(read_all(&mut v, &n), data, "{fs}");
+        assert!(health(&mut v).clean(), "{fs}: {:?}", health(&mut v));
+        // Nothing left to keep or free; the claim's rest given back.
+        assert_eq!(v.node_keep_claims(s).unwrap(), 0, "{fs}");
+        assert_eq!(v.node_recover().unwrap(), 0, "{fs}");
+        let (_, free1) = v.node_space(s).unwrap();
+        let cb = free0 - free1;
+        assert!(cb < claim, "{fs}: the claim cut ({cb} bytes still used)");
+    });
+}
+
+/// A note is read only when it is whole: its mark, its sum and a name a
+/// file may have (a sector of the game's own bytes is never taken for one).
+#[test]
+fn a_claims_note_round_trips_and_a_damaged_one_is_refused() {
+    let note = crate::node::keep_note(4096, 77, &u("rec-20261207-170820.dem"));
+    let k = crate::node::read_keep_note(&note).unwrap();
+    assert_eq!(
+        (k.len, k.dir, k.name()),
+        (4096, 77, &u("rec-20261207-170820.dem")[..])
+    );
+    for at in [0, 9, 30, 300, SECTOR - 1] {
+        let mut bad = note;
+        bad[at] ^= 1;
+        assert_eq!(crate::node::read_keep_note(&bad), None, "byte {at}");
+    }
+    assert_eq!(crate::node::read_keep_note(&[0u8; SECTOR]), None);
+    let slash = crate::node::keep_note(1, 0, &u("a/b"));
+    assert_eq!(
+        crate::node::read_keep_note(&slash),
+        None,
+        "a name no file may have"
+    );
+}
+
 #[test]
 fn a_power_cut_mid_commit_keeps_a_named_file_or_frees_an_unnamed_one() {
     each(|mut v, fs| {

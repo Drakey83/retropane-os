@@ -2814,6 +2814,21 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// R588: the claims a cut-short stream left, named as their files where
+    /// their notes say (`node::keep_note`), before [`Self::node_recover`]
+    /// frees the rest. Returns how many were kept.
+    ///
+    /// # Errors
+    /// The card failed.
+    #[optimize(size)]
+    pub fn node_keep_claims(&mut self, scratch: &mut [u8]) -> Result<u32, Error> {
+        let mut keep = |s: &[u8]| node::read_keep_note(s);
+        match self {
+            Self::Fat(v) => v.node_keep_claims(&mut keep, scratch),
+            Self::ExFat(v) => v.node_keep_claims(&mut keep, scratch),
+        }
+    }
+
     /// Deletes a file or an empty folder.
     ///
     /// # Errors

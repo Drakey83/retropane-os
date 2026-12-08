@@ -1090,6 +1090,104 @@ impl<D: BlockDevice> ExVolume<D> {
         self.clean_up()
     }
 
+    /// R588 (the FAT volume's `node_keep_claims`): each temporary set
+    /// whose claim's last sector holds a note named as its file, cut to
+    /// the note's length; run before [`Self::node_recover`]. Returns how
+    /// many were kept.
+    ///
+    /// # Errors
+    /// The card failed.
+    #[optimize(size)]
+    pub fn node_keep_claims(
+        &mut self,
+        keep: &mut dyn FnMut(&[u8]) -> Option<crate::node::Kept>,
+        scratch: &mut [u8],
+    ) -> Result<u32, Error> {
+        let mut kept = 0;
+        let mut passed = [0u64; 8];
+        let mut np = 0;
+        for _ in 0..200 {
+            let mut found = None;
+            let root = self.node_dir(ROOT)?;
+            let mut set = Set {
+                e: [[0; ENTRY]; SET_MAX],
+                count: 0,
+            };
+            let mut candidates = [0u64; 8];
+            let mut k = 0;
+            self.walk_slots(Self::dir_for_exfat(&root), &mut |lba, _, slot, e| {
+                if e[0] == T_FILE && k < candidates.len() {
+                    candidates[k] = pos(lba, slot);
+                    k += 1;
+                }
+                false
+            })?;
+            for &c in &candidates[..k] {
+                if passed[..np].contains(&c) {
+                    continue;
+                }
+                if self.read_set16(c, &mut set).is_ok() {
+                    let mut node = Node::default();
+                    if self.node_of(&set, c, &mut node).is_ok() && is_temp(node.name()) {
+                        found = Some((
+                            c,
+                            node.first_cluster,
+                            node.size,
+                            le32(&set.e[0], 8),
+                            set.e[1][1] & NO_FAT_CHAIN != 0,
+                        ));
+                        break;
+                    }
+                }
+            }
+            let Some((temp, first, size, dir_first, contiguous)) = found else {
+                return Ok(kept);
+            };
+            let cb = self.cluster_bytes() as u64;
+            let off = size.saturating_sub(SECTOR as u64) / SECTOR as u64 * SECTOR as u64;
+            let mut named = false;
+            if off >= SECTOR as u64 && self.valid_cluster(first) {
+                let idx = off / cb;
+                let mut c = Some(first);
+                if contiguous {
+                    c = u32::try_from(idx).ok().and_then(|i| first.checked_add(i));
+                } else {
+                    for _ in 0..idx {
+                        c = match c {
+                            Some(c) => self.fat_next(c)?,
+                            None => break,
+                        };
+                    }
+                }
+                if let Some(c) = c.filter(|&c| self.valid_cluster(c)) {
+                    let mut s = [0u8; SECTOR];
+                    self.dev.read_blocks(
+                        self.cluster_lba(c) + ((off % cb) / SECTOR as u64) as u32,
+                        &mut s,
+                    )?;
+                    if let Some(k) = keep(&s).filter(|k| k.len > 0 && k.len <= off) {
+                        let clusters = u32::try_from(size.div_ceil(cb)).unwrap_or(u32::MAX);
+                        let mut r =
+                            Reservation::new(first, clusters, size, contiguous, temp, dir_first);
+                        named = self.node_cut(&mut r, k.len).is_ok()
+                            && self
+                                .node_commit(&r, k.dir, k.name(), false, (None, None), scratch)
+                                .is_ok();
+                    }
+                }
+            }
+            if named {
+                kept += 1;
+            } else if np < passed.len() {
+                passed[np] = temp;
+                np += 1;
+            } else {
+                return Ok(kept);
+            }
+        }
+        Ok(kept)
+    }
+
     /// Cleans up writes a power cut interrupted (temporary sets in the
     /// root): clusters kept when the target folder holds a file using them,
     /// else freed. Returns how many were found.

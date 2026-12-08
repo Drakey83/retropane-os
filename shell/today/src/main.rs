@@ -706,6 +706,34 @@ mod image {
         true
     }
 
+    /// R588: the card's cut-short writes settled, at the start and after
+    /// each game: a game's demo killed before its close (a fault, the hang
+    /// watchdog, Power's forced way back, a power cut) kept as the demo so
+    /// far where its claim's note says (`AnyVolume::node_keep_claims`),
+    /// every other claim freed (`node_recover`; before this nothing in the
+    /// OS freed one: each killed demo held its 64 MiB claim for good).
+    #[inline(never)]
+    #[optimize(size)]
+    fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
+        let Some((c, start)) = card.as_mut() else {
+            return;
+        };
+        rp_hal_x51v::cardsink::settle_sd();
+        let Ok(mut vol) = AnyVolume::mount(&mut *c, *start) else {
+            return;
+        };
+        let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
+        let freed = vol.node_recover().ok();
+        if kept != Some(0) || freed != Some(0) {
+            let _ = writeln!(
+                RunLog,
+                "card: {when}: {} claim(s) kept as their files (R588), {} cut-short write(s) freed",
+                kept.map_or(-1, i64::from),
+                freed.map_or(-1, i64::from)
+            );
+        }
+    }
+
     /// The recording on after the game (R570, [`rec_into_game`]): the
     /// 2700G's picture memory was the game's, so every picture is defined
     /// again when next used, and what was last recorded outside the frames
@@ -4459,6 +4487,7 @@ mod image {
         // the run, and the log says nothing is saved.
         rt::check_in();
         let org_t0 = rt::ticks();
+        keep_claims(card, "at the start");
         let org: Option<rp_today::organiser::Files> = match card.as_mut().map(|(c, start)| {
             rp_hal_x51v::cardsink::settle_sd();
             rp_today::organiser::find(&mut *c, *start, map_scratch).map(|(files, made)| {
@@ -6021,6 +6050,7 @@ mod image {
                             {
                                 *card = Some((SdCard::adopt(c.into_inner(), id), start));
                             }
+                            keep_claims(card, "after the game");
                             // Whatever was pressed meanwhile was the game's.
                             let _ = pen_irq.take();
                             // The light look's backlight written again.
