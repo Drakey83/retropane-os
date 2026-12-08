@@ -2869,28 +2869,43 @@ mod image {
                 })
         };
         let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
-        // Run glesfeat-0031: every render whose 0x610 is not the table's
-        // 0x00030001 read 0x00000000 where it drew, with bit 19 or without
-        // it, and B plain drew blue on both sides. Dell's `0x02261580`
-        // read again: with a depth buffer it also writes **0x650, the
-        // depth format's code** (1, 3 or 6 by the surface's depth kind;
-        // 0 without one) and 0x614/0x618 as 0x1E3CE508, which no run of
-        // ours has sent. So: A stores and B loads under each code, and B
-        // clearing under code 1 as the control. `fmt` is the 0x650 word.
+        // Run glesfeat-0032 changed 0x650, which is the colour target's
+        // pixel format (`rp_drv_mbx3d` sends 6 for this target; Dell's
+        // `0x02261580` picks 1, 3 or 6 by the colour surface's kind), so
+        // its cases under codes 1 and 3 read a target written in another
+        // format and said nothing of depth. Read again (`0x0225E5C4`):
+        // with a depth buffer the scene sets 0x85C bit 19 and 0x610 bit
+        // 1, and **bit 18 with 0x610 bit 0 when the depth is NOT kept**
+        // (no preserve attribute, or a clear asked for): the two bits a
+        // FRESH depth, their absence a KEPT one, the reverse of the names
+        // the earlier cases used. 0x610's field is `a * b - 1` of two
+        // target fields not identified: columns - 1 was run, the tiles'
+        // count less one was not. `fmt` stays this target's 6.
         const F: u32 = (COLS - 1) << 7;
+        const T: u32 = (COLS * ROWS - 1) << 7;
         type Scene = Option<((u32, u32), u32)>;
-        let store: Scene = Some(((1 << 19, 1 << 18), F | 2));
-        let load: Scene = Some(((3 << 18, 0), F | 3));
+        let fresh = |f: u32| -> Scene { Some(((3 << 18, 0), f | 3)) };
+        let keep = |f: u32| -> Scene { Some(((1 << 19, 1 << 18), f | 2)) };
         let cases: [(&str, Scene, Scene, u32); 5] = [
-            ("0x650 = 1: A stores, B loads", store, load, 1),
-            ("0x650 = 3: A stores, B loads", store, load, 3),
-            ("0x650 = 6: A stores, B loads", store, load, 6),
-            ("0x650 = 1: A stores, B clears (control)", store, store, 1),
+            ("field tiles - 1: A fresh, B keeps", fresh(T), keep(T), 6),
             (
-                "0x650 = 1, 0x610 without bits 1-0: A stores, B loads",
-                Some(((1 << 19, 1 << 18), F)),
-                Some(((3 << 18, 0), F)),
-                1,
+                "field tiles - 1: A fresh, B fresh (control)",
+                fresh(T),
+                fresh(T),
+                6,
+            ),
+            ("field columns - 1: A fresh, B keeps", fresh(F), keep(F), 6),
+            (
+                "field tiles - 1 over 0x30000: A fresh, B keeps",
+                fresh(T | 0x3_0000),
+                keep(T | 0x3_0000),
+                6,
+            ),
+            (
+                "no depth words (the table's 0x610), 0x614 as Dell's: A, B plain",
+                None,
+                None,
+                6,
             ),
         ];
         for (name, scene_a, scene_b, fmt) in cases {

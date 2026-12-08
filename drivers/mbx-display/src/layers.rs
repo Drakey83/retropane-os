@@ -30,6 +30,8 @@ pub mod reg {
     pub const VSADR: usize = 0x20C4;
     /// Hardware cursor control.
     pub const HCCTRL: usize = 0x2100;
+    /// Hardware cursor size, and its layer slot in bits 30-29.
+    pub const HCSIZE: usize = 0x2110;
     /// Background colour, `0x00RRGGBB`, behind every plane.
     pub const BGCOLOR: usize = 0x2174;
     /// Scaler: pitch and order control.
@@ -62,6 +64,7 @@ const VUBASE_UVHALFSTR: Field = Field::bit(31);
 const CBASE: Field = Field::new(0, 24);
 const VSADR_STRIDE: Field = Field::new(22, 10);
 const HCCTRL_CUR_EN: Field = Field::bit(31);
+const HCSIZE_SLOT: Field = Field::new(29, 2);
 const VOVRCLK_EN: Field = Field::bit(0);
 const SPOCTRL_H_BYPASS: u32 = 1 << 31;
 const SPOCTRL_V_BYPASS: u32 = 1 << 30;
@@ -547,21 +550,43 @@ pub(crate) fn solo<B: RegisterBus>(regs: &mut B) {
 /// to the bottom when the graphics plane holds the middle (unmeasured). A
 /// shown video plane, or a hidden one in another slot, is left alone. Every
 /// path that writes a plane's slot ends with it.
+///
+/// **The cursor plane likewise** (R601; runs blend-0009 and blend-0010 on
+/// the X51v: the cursor, switched off, left in the graphics plane's slot
+/// garbled that plane and then removed it from the screen). mbxfb lets
+/// planes share a slot; Windows Mobile never moves the cursor from the
+/// top. Here a hidden cursor that shares a slot with the graphics plane
+/// or the video plane moves to the slot neither holds, so the three
+/// planes' slots are apart whenever this has run; a shown cursor is the
+/// caller's and is left alone.
 pub fn park_hidden_video<B: RegisterBus>(regs: &mut B) {
-    let v = regs.read32(reg::VSCADR);
-    if SCADR_STR_EN.extract(v) != 0 {
-        return;
-    }
     let g = SCADR_BLEND_POS.extract(regs.read32(crate::reg::GSCADR));
-    if SCADR_BLEND_POS.extract(v) != g {
+    let mut v = regs.read32(reg::VSCADR);
+    if SCADR_STR_EN.extract(v) == 0 && SCADR_BLEND_POS.extract(v) == g {
+        let park = if g == Slot::Middle as u32 {
+            Slot::Bottom
+        } else {
+            Slot::Middle
+        };
+        v = SCADR_BLEND_POS.insert(v, park as u32);
+        regs.write32(reg::VSCADR, v);
+    }
+    if regs.read_field(reg::HCCTRL, HCCTRL_CUR_EN) != 0 {
         return;
     }
-    let park = if g == Slot::Middle as u32 {
-        Slot::Bottom
-    } else {
-        Slot::Middle
-    };
-    regs.write32(reg::VSCADR, SCADR_BLEND_POS.insert(v, park as u32));
+    let v = SCADR_BLEND_POS.extract(v);
+    let size = regs.read32(reg::HCSIZE);
+    let c = HCSIZE_SLOT.extract(size);
+    if c != g && c != v {
+        return;
+    }
+    // the slot neither holds, the top one first (Windows Mobile's place)
+    let free = [Slot::Top, Slot::Middle, Slot::Bottom]
+        .into_iter()
+        .map(|s| s as u32)
+        .find(|&s| s != g && s != v)
+        .unwrap_or(Slot::Top as u32);
+    regs.write32(reg::HCSIZE, HCSIZE_SLOT.insert(size, free));
 }
 
 /// Switches the video stream on (with its overlay clock) or off.
@@ -1188,6 +1213,7 @@ mod tests {
         bus.preset(crate::reg::GSCADR, 0x8000_0000); // WM's: already solo
         bus.preset(reg::VSCADR, 0x0100_0000); // WM's: stream off
         bus.preset(reg::HCCTRL, 0x0600_0000);
+        bus.preset(reg::HCSIZE, 0x4000_0000); // WM's: the cursor on top
         solo(&mut bus);
         assert!(bus.writes().is_empty(), "no flicker on WM's state");
 
@@ -1198,12 +1224,49 @@ mod tests {
         );
         bus.preset(reg::VSCADR, 0x8000_0000 | 0x5_0000);
         bus.preset(reg::HCCTRL, 0x8600_0000);
+        bus.preset(reg::HCSIZE, 0x4000_0000);
         solo(&mut bus);
         assert_eq!(bus.value(crate::reg::GSCADR), 0x8001_0000);
         // The hidden video plane parked out of the graphics plane's slot
         // (it sat in the bottom one: GC2DC run 2).
         assert_eq!(bus.value(reg::VSCADR), 0x0105_0000);
         assert_eq!(bus.value(reg::HCCTRL), 0x0600_0000);
+    }
+
+    /// R601's guard (runs blend-0009, blend-0010): whatever slots the
+    /// three planes start in, a hidden cursor ends in a slot of its own,
+    /// only its slot bits change, and a shown cursor is never moved.
+    #[test]
+    fn a_hidden_cursor_never_shares_a_slot() {
+        for gs in 0..3u32 {
+            for vs in 0..3u32 {
+                for cs in 0..3u32 {
+                    for (von, con) in [(false, false), (true, false), (false, true), (true, true)] {
+                        let mut bus = MockBus::new();
+                        let g = 0x8000_0000 | (gs << 24) | 0x1_0000;
+                        let size = (cs << 29) | 0x0007_0007;
+                        bus.preset(crate::reg::GSCADR, g);
+                        bus.preset(reg::VSCADR, (u32::from(von) << 31) | (vs << 24));
+                        bus.preset(reg::HCCTRL, u32::from(con) << 31 | 0x0E0E_8000);
+                        bus.preset(reg::HCSIZE, size);
+                        park_hidden_video(&mut bus);
+                        let got = bus.value(reg::HCSIZE);
+                        let v = SCADR_BLEND_POS.extract(bus.value(reg::VSCADR));
+                        let c = HCSIZE_SLOT.extract(got);
+                        assert_eq!(got & !(3 << 29), size & !(3 << 29), "only the slot");
+                        assert_eq!(bus.value(crate::reg::GSCADR), g);
+                        if con {
+                            assert_eq!(got, size, "a shown cursor is the caller's");
+                        } else {
+                            assert!(c != gs && c != v && c < 3, "{gs} {vs} {cs} {von}: {c}");
+                            if cs != gs && cs != v {
+                                assert_eq!(got, size, "apart already: not written");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1217,6 +1280,7 @@ mod tests {
                     let v = (u32::from(on) << 31) | (vs << 24) | (2 << 27) | 0x5_0000;
                     bus.preset(crate::reg::GSCADR, g);
                     bus.preset(reg::VSCADR, v);
+                    bus.preset(reg::HCCTRL, 0x8000_0000); // a shown cursor: left alone
                     park_hidden_video(&mut bus);
                     let got = bus.value(reg::VSCADR);
                     assert_eq!(bus.value(crate::reg::GSCADR), g, "graphics untouched");
