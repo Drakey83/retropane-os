@@ -468,6 +468,11 @@ pub fn apps(root: &Path) -> Result<(), String> {
         s.give_pics(preview_pics());
         s.use_programs(true);
         empty_organiser(s);
+        // The apps card holds Settings, so the image keeps Start's tools
+        // in its Screen & region (One Settings, R586:
+        // `rp_today`'s `start_tools(!settings_here)`): GitHub CI on
+        // c7de9a83, the model's Start still listing them, 58,079 pixels.
+        s.start_tools(false);
     };
     super::today::GLASS.lock().unwrap().clear();
     let all = today_screens(&wall, map.as_deref(), &steps, true, None, &prepare);
