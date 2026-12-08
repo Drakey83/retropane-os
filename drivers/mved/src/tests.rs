@@ -509,6 +509,74 @@ fn shift_tally_and_noise() {
     assert_eq!(Fifo::from_reg(0).coefficient_room(), 62);
 }
 
+/// [`crate::model::predict`] against rows the X51v decoded in run
+/// mved-0002 (S3 cases j, r, l, o, q and t; the reference is
+/// [`crate::noise`], row 24 from x 16).
+#[test]
+fn the_whole_prediction_matches_the_x51v() {
+    use crate::model::predict;
+    let at = |x: i32, y: i32| crate::noise(x.clamp(0, 63) as u32, y.clamp(0, 63) as u32);
+    let cases: [(u32, (i32, i32), [u8; 16]); 6] = [
+        (
+            0,
+            (1, 1),
+            [
+                0x7d, 0x48, 0x5c, 0x7d, 0x53, 0x40, 0x68, 0x7c, 0x88, 0x9e, 0x8c, 0x5d, 0x58, 0x68,
+                0x7e, 0x6d,
+            ],
+        ),
+        (
+            0x40,
+            (1, 1),
+            [
+                0x7d, 0x48, 0x5c, 0x7c, 0x53, 0x3f, 0x68, 0x7c, 0x88, 0x9e, 0x8c, 0x5d, 0x57, 0x68,
+                0x7e, 0x6d,
+            ],
+        ),
+        (
+            0x300,
+            (3, 0),
+            [
+                0x63, 0x42, 0x48, 0x67, 0x22, 0x6a, 0xdb, 0x56, 0x96, 0x9f, 0x5a, 0x68, 0x7b, 0x7b,
+                0x55, 0x60,
+            ],
+        ),
+        (
+            0x300,
+            (0, 3),
+            [
+                0xa8, 0x5e, 0x2b, 0x99, 0x83, 0x3a, 0x28, 0x48, 0x9e, 0x88, 0xb7, 0x7e, 0x28, 0x59,
+                0x56, 0xbf,
+            ],
+        ),
+        (
+            0x300,
+            (2, 2),
+            [
+                0x86, 0x39, 0x54, 0x84, 0x51, 0x33, 0x64, 0x7b, 0x89, 0xa8, 0x8e, 0x4f, 0x4f, 0x5f,
+                0x80, 0x71,
+            ],
+        ),
+        (
+            0x340,
+            (2, 0),
+            [
+                0x7e, 0x41, 0x47, 0x5f, 0x39, 0x48, 0xc9, 0x84, 0x6f, 0xae, 0x68, 0x5f, 0x79, 0x7c,
+                0x60, 0x56,
+            ],
+        ),
+    ];
+    for (flags, v, row) in cases {
+        for (k, want) in row.into_iter().enumerate() {
+            let got = predict(at, 16 + k as i32, 24, v, flags);
+            assert_eq!(got, want, "flags {flags:#x}, vector {v:?}, x {}", 16 + k);
+        }
+    }
+    // A whole-pixel vector copies, in either mode.
+    assert_eq!(predict(at, 20, 20, (2, 0), 0), at(21, 20));
+    assert_eq!(predict(at, 20, 20, (4, -4), 0x300), at(21, 19));
+}
+
 /// The prediction model against the X51v's own rows (run mved-0001, S3
 /// cases f, g, h, i, j: reference rows 20 and 21 from x 15, the decoded
 /// row 20 from x 16).

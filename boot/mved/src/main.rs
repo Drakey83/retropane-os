@@ -114,7 +114,7 @@ pub type S3Case = (&'static str, u32, (i32, i32), (i32, i32), bool);
 /// S3's cases: the name, the set-up flags, the luma and chroma offsets in
 /// the vector's units, and whether the reference's luma is the noise
 /// (the gradient otherwise).
-pub const S3_CASES: [S3Case; 10] = [
+pub const S3_CASES: [S3Case; 21] = [
     (
         "a: every block from its own place",
         0,
@@ -143,6 +143,34 @@ pub const S3_CASES: [S3Case; 10] = [
     ),
     ("i: +1 down, noise", 0, (0, 1), (0, 1), true),
     ("j: +1 across and down, noise", 0, (1, 1), (1, 1), true),
+    // What run mved-0001's fit left unmeasured (R605's "not measured"):
+    // the other quarter positions, the down direction with bits 9-8, and
+    // bit 6 with them and with two directions. Luma only moves; the
+    // reference is `noise`, known on the host, so the out rows are enough
+    // to fit.
+    ("k: bits 9-8, +2 across, noise", 0x300, (2, 0), (0, 0), true),
+    ("l: bits 9-8, +3 across, noise", 0x300, (3, 0), (0, 0), true),
+    ("m: bits 9-8, +1 down, noise", 0x300, (0, 1), (0, 0), true),
+    ("n: bits 9-8, +2 down, noise", 0x300, (0, 2), (0, 0), true),
+    ("o: bits 9-8, +3 down, noise", 0x300, (0, 3), (0, 0), true),
+    ("p: bits 9-8, +1 both, noise", 0x300, (1, 1), (0, 0), true),
+    ("q: bits 9-8, +2 both, noise", 0x300, (2, 2), (0, 0), true),
+    ("r: bit 6, +1 both, noise", 0x40, (1, 1), (0, 0), true),
+    (
+        "s: bits 9-8 and 6, +1 across, noise",
+        0x340,
+        (1, 0),
+        (0, 0),
+        true,
+    ),
+    (
+        "t: bits 9-8 and 6, +2 across, noise",
+        0x340,
+        (2, 0),
+        (0, 0),
+        true,
+    ),
+    ("u: bit 6, +1 down, noise", 0x40, (0, 1), (0, 0), true),
 ];
 
 /// S4's cases: the name, the scan mode, and the one coefficient of the
@@ -671,6 +699,8 @@ mod image {
                     log_bytes("reference", vram, REF, f, (15, y), 20);
                 }
                 log_bytes("out      ", vram, OUT, f, (16, 20), 16);
+                log_bytes("out row 24", vram, OUT, f, (16, 24), 16);
+                log_bytes("out row 25", vram, OUT, f, (16, 25), 16);
             } else {
                 log_bytes("out", vram, OUT, f, (0, 0), 12);
                 log_bytes("out", vram, OUT, f, (52, 63), 12);

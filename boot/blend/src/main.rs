@@ -166,6 +166,173 @@ pub const fn lut2_blend(i: usize) -> (u32, u32, u32) {
     }
 }
 
+/// Run P10d (`RP_BLEND_KEYS`; device build `RP_BLEND_KEYS=1 cargo xtask
+/// codegen-variant rp-blend keys`): the colour keys and the cursor by
+/// Intel's datasheet (4.12.1.4, 4.12.2.4, 4.12.4), where run blend-0008
+/// went by mbxfb's names and found no key. The datasheet's words, each a
+/// claim until the panel shows it: `GSCADR`/`VSCADR` bit 30 enables the
+/// key and **bit 29 picks the key's source: 0 compares the plane below
+/// and shows this plane on a match, 1 compares this plane and shows the
+/// one below on a match** (blend-0008 tried bit 29 once, with one key
+/// form); a mask bit of 0 leaves that bit out of the compare; the cursor's
+/// enable is `HCCTRL` bit 29 and **its source bit is 28** (blend-0008 set
+/// 29 alone); `HCSIZE` holds a width and a height in 8-pixel units;
+/// `HCPOS` bit 30 swaps two pictures as the cursor blinks and its
+/// position is signed; `GPLUT`'s data is "RGB666". Watched.
+pub const KEYS: bool = option_env!("RP_BLEND_KEYS").is_some();
+/// P10d's steps: (label, what to look for).
+pub const KEY_STEPS: [(&str, &str); 22] = [
+    ("CONTROL: 6 BLOCKS", "5 SEEN, BLUE ONE SEE-THROUGH?"),
+    ("OWN KEY F000F0 MASK F0F0F0", "TOP LEFT MAGENTA GONE?"),
+    ("OWN KEY FF00FF MASK FFFFFF", "TOP LEFT MAGENTA GONE?"),
+    ("OWN KEY F000F0 MASK FFFFFF", "TOP LEFT MAGENTA GONE?"),
+    ("OWN KEY, MASK 000000", "ALL GONE, THIS TEXT TOO?"),
+    ("OWN KEY 00F000 MASK 00F000", "WHITE, GREEN, TEXT GONE?"),
+    ("BELOW KEY F000F0 MASK F0F0F0", "YELLOW ON TOP LEFT BLOCK?"),
+    ("BELOW KEY, MASK 000000", "YELLOW EVERYWHERE?"),
+    ("BELOW KEY 123456 MASK FFFFFF", "NO YELLOW, 6 BLOCKS?"),
+    ("VIDEO OWN KEY F000F0", "TOP LEFT BLOCK DARK GREEN?"),
+    ("CURSOR OWN KEY YELLOW", "YELLOW X GONE?"),
+    ("CURSOR 64 WIDE 16 HIGH", "A WIDE STRIP, NOT A SQUARE?"),
+    ("CURSOR TWO PICTURES", "SWAPS YELLOW X AND CYAN X?"),
+    ("CURSOR AT X -32", "HALF A CURSOR AT LEFT EDGE?"),
+    ("PALETTE, CHECKED LOAD", "RED-GREEN GRID, WHITE TEXT?"),
+    ("PALETTE BY A REGISTER LIST", "GREEN-BLUE GRID, WHITE TEXT?"),
+    ("GAMMA HALF, GRAPHICS", "BLOCKS+TEXT DIM, WALLPAPER NOT?"),
+    ("GAMMA INVERTED, GRAPHICS", "BLOCK COLORS INVERTED?"),
+    ("GAMMA RED ONLY, GRAPHICS", "BLOCKS RED OR BLACK ONLY?"),
+    ("GAMMA HALF, VIDEO", "WALLPAPER DIM, BLOCKS NOT?"),
+    ("CHIP PLAYS: CURSOR GLIDES", "SMOOTH LEFT TO RIGHT, LOOPS?"),
+    ("CHIP PLAYS: FADE OUT AND IN", "SMOOTH FADE, NO FLICKER?"),
+];
+/// P10d's second palette (step 16 of 22, loaded by a register list):
+/// green by column, blue by row, so it cannot be taken for step 15's.
+#[must_use]
+pub const fn palette2(i: u32) -> u32 {
+    match i {
+        0 => 0x10_1020,
+        255 => 0xFF_FFFF,
+        _ => 0x80_0000 | (i % 16 * 17) << 8 | (i / 16 * 17),
+    }
+}
+/// P10d's gamma table for step `i` (17 points): half, inverted, red
+/// only; the video plane's half; otherwise none.
+#[must_use]
+pub const fn keys_gamma(i: usize) -> Option<[u32; 17]> {
+    let one = gamma_ramp(64);
+    match i {
+        16 | 19 => Some(gamma_ramp(32)),
+        17 => {
+            let mut t = [0u32; 17];
+            let mut k = 0;
+            while k < 17 {
+                t[k] = one[16 - k];
+                k += 1;
+            }
+            Some(t)
+        }
+        18 => {
+            let mut t = one;
+            let mut k = 0;
+            while k < 17 {
+                t[k] &= 0xFF_0000;
+                k += 1;
+            }
+            Some(t)
+        }
+        _ => None,
+    }
+}
+/// P10d's graphics-plane key for step `i` of [`KEY_STEPS`]: (key, mask,
+/// `GSCADR` bits), or none. Steps 1-5 compare the plane itself (bits 30
+/// and 29), 6-8 the plane below (bit 30).
+#[must_use]
+pub const fn keys_gfx(i: usize) -> Option<(u32, u32, u32)> {
+    match i {
+        1 => Some((0x00F0_00F0, 0x00F0_F0F0, 3 << 29)),
+        2 => Some((0x00FF_00FF, 0x00FF_FFFF, 3 << 29)),
+        3 => Some((0x00F0_00F0, 0x00FF_FFFF, 3 << 29)),
+        4 => Some((0x00F0_00F0, 0, 3 << 29)),
+        5 => Some((0x0000_F000, 0x0000_F000, 3 << 29)),
+        6 => Some((0x00F0_00F0, 0x00F0_F0F0, 1 << 30)),
+        7 => Some((0x00F0_00F0, 0, 1 << 30)),
+        8 => Some((0x0012_3456, 0x00FF_FFFF, 1 << 30)),
+        _ => None,
+    }
+}
+/// P10d's cursor for step `i`: `HCCTRL` without its address, `HCSIZE`,
+/// `HCPOS`, `HCBADR`, `HCCKMSK`; or none. The cursor sits in slot 2.
+#[must_use]
+pub const fn keys_cursor(i: usize) -> Option<[u32; 5]> {
+    // Enabled, pixel alpha, ARGB4444.
+    const ON: u32 = 1 << 31 | 3 << 26 | 4 << 23;
+    const SQUARE: u32 = 2 << 29 | 7 << 16 | 7;
+    const AT: u32 = 100 << 12 | 200;
+    const ALPHA: u32 = 0xFF << 24;
+    match i {
+        10 => Some([ON | 3 << 28, SQUARE, AT, ALPHA | 0x00F0_F000, 0x00F0_F0F0]),
+        11 => Some([ON, 2 << 29 | 7 << 16 | 1, AT, ALPHA, 0]),
+        12 => Some([ON, SQUARE, 1 << 30 | 16 << 24 | AT, ALPHA, 0]),
+        13 => Some([ON, SQUARE, 0xFE0 << 12 | 300, ALPHA, 0]),
+        _ => None,
+    }
+}
+/// P10d's second cursor picture (step 13 of 15): [`cursor`] with the X
+/// cyan and the inside half red.
+#[must_use]
+pub const fn cursor2(x: usize, y: usize) -> u16 {
+    match cursor(x, y) {
+        0xFFF0 => 0xF0FF,
+        0x8000 => 0x8F00,
+        c => c,
+    }
+}
+
+/// Run P10e (`RP_BLEND_RLD`; device build `RP_BLEND_RLD=1 cargo xtask
+/// codegen-variant rp-blend rld`), unattended, a few seconds: **the
+/// display's register load list** (Intel's datasheet 4.13.20-21: `DLSTS`
+/// `0x2300`, `DLLCTRL` `0x2304`), which neither Dell's driver nor mbxfb
+/// uses and no run has tried. The datasheet's words: a list of register
+/// address / data pairs (8 bytes each) held in the chip's memory, its
+/// place (bits 22-0, in 16 bytes) and its length in pairs (bits 31-24)
+/// given with a valid bit (23) that the chip clears at the start of
+/// VSYNC as it takes the list. Not said: what an "address" is (the
+/// register's offset or its whole address) and which word comes first.
+/// The run finds both with harmless registers (the background colour,
+/// the off cursor's blend word and key mask), then asks how long a list
+/// takes, whether its length is honoured, and whether the palette and
+/// the gamma tables (4.15, never tried either) load through it; and it
+/// logs the gamma tables as found.
+pub const RLD: bool = option_env!("RP_BLEND_RLD").is_some();
+/// One pair of a register load list in the form the run found: the
+/// address as the register's offset or as its whole address
+/// (`0x03FE_0000` on), the address first or second.
+#[must_use]
+pub const fn rld_pair(absolute: bool, addr_first: bool, off: u32, data: u32) -> [u32; 2] {
+    let a = if absolute { 0x03FE_0000 | off } else { off };
+    if addr_first { [a, data] } else { [data, a] }
+}
+/// `DLLCTRL` for a list of `pairs` pairs at byte `at` of the chip's
+/// memory, valid.
+#[must_use]
+pub const fn rld_post(at: usize, pairs: u32) -> u32 {
+    pairs << 24 | 1 << 23 | (at / 16) as u32
+}
+/// A gamma table that leaves colours as they are scaled by `num` / 64:
+/// 17 points, the last 255 at full scale (the datasheet's default).
+#[must_use]
+pub const fn gamma_ramp(num: u32) -> [u32; 17] {
+    let mut t = [0u32; 17];
+    let mut k = 0;
+    while k < 17 {
+        let full = if k == 16 { 255 } else { k as u32 * 16 };
+        let v = full * num / 64;
+        t[k] = v << 16 | v << 8 | v;
+        k += 1;
+    }
+    t
+}
+
 /// P10b's blend card (ARGB4444) under the label band: sixteen bars across,
 /// bar `k` with alpha `k`; white in the upper half, red in the lower.
 #[must_use]
@@ -1059,6 +1226,635 @@ mod image {
         d.hide_video();
     }
 
+    /// Run P10e: the register load list (see [`super::RLD`]).
+    fn rld_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        const AT: usize = 0xEA_0000;
+        const DLSTS: usize = 0x2300;
+        const DLLCTRL: usize = 0x2304;
+        const BG: usize = layers::reg::BGCOLOR;
+        const HCBADR: usize = 0x2130;
+        const HCCKMSK: usize = 0x2140;
+        const GFXGAM: usize = 0x2250;
+        const VIDGAM: usize = 0x2200;
+        let us = |t: u32| rt::ticks().wrapping_sub(t) / 13 * 4;
+        let saved = [
+            d.regs().read32(BG),
+            d.regs().read32(HCBADR),
+            d.regs().read32(HCCKMSK),
+        ];
+        let _ = writeln!(
+            RunLog,
+            "P10E found: DLSTS {:08X} DLLCTRL {:08X} GSCTRL {:08X} VSCTRL {:08X} DINTRCNT {:08X}",
+            d.regs().read32(DLSTS),
+            d.regs().read32(DLLCTRL),
+            d.regs().read32(reg::GSCTRL),
+            d.regs().read32(layers::reg::VSCTRL),
+            d.regs().read32(0x2180),
+        );
+        for (name, base) in [("GFXGAM", GFXGAM), ("VIDGAM", VIDGAM)] {
+            let _ = write!(RunLog, "P10E found {name}:");
+            for k in 0..17 {
+                let _ = write!(RunLog, " {:06X}", d.regs().read32(base + 4 * k));
+            }
+            let _ = writeln!(RunLog);
+        }
+        // Posts a list and watches for 50 ms: when the valid bit went,
+        // when the first of the three watched registers changed (time and
+        // scan line), and the status at the end.
+        let post = |d: &mut Display<B>,
+                    vram: &mut [u8],
+                    what: &str,
+                    list: &[[u32; 2]],
+                    len: u32|
+         -> [u32; 3] {
+            for (k, pair) in list.iter().enumerate() {
+                vram[AT + 8 * k..AT + 8 * k + 4].copy_from_slice(&pair[0].to_le_bytes());
+                vram[AT + 8 * k + 4..AT + 8 * k + 8].copy_from_slice(&pair[1].to_le_bytes());
+            }
+            let r = d.regs();
+            for off in [BG, HCBADR, HCCKMSK] {
+                r.write32(off, 0);
+            }
+            let before = r.read32(DLSTS);
+            let line0 = r.read32(reg::DVLNUM) & 0xFFF;
+            let t = rt::ticks();
+            r.write32(DLLCTRL, super::rld_post(AT, len));
+            let (mut gone, mut hit) = (None, None);
+            let (mut busy, mut polls) = (0u32, 0u32);
+            let mut busy_span: Option<(u32, u32)> = None;
+            while us(t) < 50_000 {
+                let c = r.read32(DLLCTRL);
+                let s = r.read32(DLSTS);
+                polls += 1;
+                if s & 1 << 23 == 0 {
+                    busy += 1;
+                    let now = us(t);
+                    busy_span = Some((busy_span.map_or(now, |b| b.0), now));
+                }
+                if gone.is_none() && c & 1 << 23 == 0 {
+                    gone = Some((us(t), r.read32(reg::DVLNUM) & 0xFFF));
+                }
+                if hit.is_none() && (r.read32(BG) | r.read32(HCBADR) | r.read32(HCCKMSK)) != 0 {
+                    hit = Some((us(t), r.read32(reg::DVLNUM) & 0xFFF));
+                }
+            }
+            let out = [r.read32(BG), r.read32(HCBADR), r.read32(HCCKMSK)];
+            let _ = writeln!(
+                RunLog,
+                "P10E {what}: {len} pairs posted at line {line0}; valid bit gone {gone:?} (us, line), a register changed {hit:?}; BGCOLOR {:08X} HCBADR {:08X} HCCKMSK {:08X}; DLSTS {before:08X} -> {:08X} (busy in {busy} of {polls} polls, first and last at {busy_span:?} us), DLLCTRL {:08X}",
+                out[0],
+                out[1],
+                out[2],
+                r.read32(DLSTS),
+                r.read32(DLLCTRL),
+            );
+            r.write32(DLLCTRL, 0);
+            rt::check_in();
+            out
+        };
+        // The form: both words the same, so the order cannot matter.
+        let a = post(
+            d,
+            vram,
+            "offset form, both words 0x2174",
+            &[[0x2174, 0x2174]],
+            1,
+        );
+        let b = post(
+            d,
+            vram,
+            "whole-address form, both words 0x03FE2174",
+            &[[0x03FE_2174, 0x03FE_2174]],
+            1,
+        );
+        let absolute = match (a[0] != 0, b[0] != 0) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => {
+                let _ = writeln!(
+                    RunLog,
+                    "P10E: neither form changed BGCOLOR: the list is not reached by the datasheet's words (stop rule)"
+                );
+                for (off, v) in [BG, HCBADR, HCCKMSK].into_iter().zip(saved) {
+                    d.regs().write32(off, v);
+                }
+                return;
+            }
+        };
+        // The order: the pair names BGCOLOR and the cursor's blend word,
+        // each a harmless register's address and a harmless value.
+        let pair = super::rld_pair(absolute, true, 0x2174, 0);
+        let other = super::rld_pair(absolute, true, 0x2130, 0);
+        let c = post(
+            d,
+            vram,
+            "order: BGCOLOR's address, then HCBADR's",
+            &[[pair[0], other[0]]],
+            1,
+        );
+        let addr_first = c[0] != 0;
+        let _ = writeln!(
+            RunLog,
+            "P10E form: address {}, {}",
+            if absolute {
+                "whole (0x03FE0000 on)"
+            } else {
+                "the register's offset"
+            },
+            if addr_first {
+                "address first, data second"
+            } else {
+                "data first, address second"
+            }
+        );
+        let p = |off: usize, data: u32| super::rld_pair(absolute, addr_first, off as u32, data);
+        let three = [
+            p(BG, 0x00AA_0001),
+            p(HCBADR, 0x00AA_0002),
+            p(HCCKMSK, 0x00AA_0003),
+        ];
+        post(d, vram, "three pairs", &three, 3);
+        post(d, vram, "three pairs in memory, length 2", &three, 2);
+        post(d, vram, "three pairs in memory, length 0", &three, 0);
+        // The same register three times: which write stays.
+        let same = [p(BG, 0x0011_1111), p(BG, 0x0022_2222), p(BG, 0x0033_3333)];
+        post(d, vram, "BGCOLOR three times", &same, 3);
+        // A long list: 255 pairs to BGCOLOR, the last its own mark.
+        let mut long = [[0u32; 2]; 255];
+        for (k, w) in long.iter_mut().enumerate() {
+            *w = p(BG, 0x0050_0000 | k as u32);
+        }
+        post(
+            d,
+            vram,
+            "255 pairs to BGCOLOR (the last 0x005000FE)",
+            &long,
+            255,
+        );
+
+        // Gamma by the CPU: does a write land anywhere in the frame (the
+        // palette's lands only in the vertical blank)? Each write is the
+        // found value with one bit turned, read back, and put back.
+        let r = d.regs();
+        let g0 = r.read32(GFXGAM + 4 * 8);
+        let (mut ok_shown, mut n_shown, mut ok_blank, mut n_blank) = (0u32, 0u32, 0u32, 0u32);
+        for _ in 0..4_000u32 {
+            let line = r.read32(reg::DVLNUM) & 0xFFF;
+            r.write32(GFXGAM + 4 * 8, g0 ^ 0x01_0101);
+            let ok = r.read32(GFXGAM + 4 * 8) == g0 ^ 0x01_0101;
+            r.write32(GFXGAM + 4 * 8, g0);
+            if line < 640 {
+                n_shown += 1;
+                ok_shown += u32::from(ok);
+            } else {
+                n_blank += 1;
+                ok_blank += u32::from(ok);
+            }
+            rt::delay_us(37);
+        }
+        let back = r.read32(GFXGAM + 4 * 8) == g0;
+        let _ = writeln!(
+            RunLog,
+            "P10E gamma by the CPU (GFXGAM8, found {g0:08X}): read back in {ok_shown} of {n_shown} writes on shown lines, {ok_blank} of {n_blank} in the blank; put back: {back}"
+        );
+        rt::check_in();
+        // Gamma by a list: the 17 points with one bit turned, then back.
+        let found: [u32; 17] = core::array::from_fn(|k| d.regs().read32(GFXGAM + 4 * k));
+        for (what, turn) in [("turned", 0x01_0101u32), ("put back", 0)] {
+            let list: [[u32; 2]; 17] = core::array::from_fn(|k| p(GFXGAM + 4 * k, found[k] ^ turn));
+            post(d, vram, "17 gamma points", &list, 17);
+            let n = (0..17)
+                .filter(|&k| d.regs().read32(GFXGAM + 4 * k) == found[k] ^ turn)
+                .count();
+            let _ = writeln!(
+                RunLog,
+                "P10E gamma by a list, {what}: {n} of 17 points read as sent"
+            );
+        }
+        // The palette by a list: 255 entries, each its own colour; what
+        // can be read is the register after it (the last entry's word).
+        let mut pal = [[0u32; 2]; 255];
+        for (k, w) in pal.iter_mut().enumerate() {
+            *w = p(GPLUT, (k as u32) << 24 | super::palette(k as u32));
+        }
+        post(d, vram, "255 palette entries", &pal, 255);
+        let _ = writeln!(
+            RunLog,
+            "P10E palette by a list: GPLUT reads {:08X} (the last entry sent {:08X})",
+            d.regs().read32(GPLUT),
+            pal[254][usize::from(addr_first)]
+        );
+        // What GPLUT reads by scan line (no write between): the first
+        // word seen on shown lines and in the blank.
+        let (mut shown, mut blank) = (None, None);
+        for _ in 0..3_000u32 {
+            let line = d.regs().read32(reg::DVLNUM) & 0xFFF;
+            let v = d.regs().read32(GPLUT);
+            if line < 640 {
+                shown.get_or_insert(v);
+            } else if line >= 644 {
+                blank.get_or_insert(v);
+            }
+            rt::delay_us(29);
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10E GPLUT read with no write: on shown lines {shown:08X?}, in the blank {blank:08X?}"
+        );
+        rt::check_in();
+        // A list that posts the next list: two lists, each setting the
+        // background colour and then DLLCTRL to the other. If the chip
+        // takes a list posted by a list, the colour swaps every frame
+        // with no CPU write.
+        const AT2: usize = AT + 0x100;
+        let a = [p(BG, 0x0011_1111), p(DLLCTRL, super::rld_post(AT2, 2))];
+        let b = [p(BG, 0x0022_2222), p(DLLCTRL, super::rld_post(AT, 2))];
+        for (at, list) in [(AT, a), (AT2, b)] {
+            for (k, pair) in list.iter().enumerate() {
+                vram[at + 8 * k..at + 8 * k + 4].copy_from_slice(&pair[0].to_le_bytes());
+                vram[at + 8 * k + 4..at + 8 * k + 8].copy_from_slice(&pair[1].to_le_bytes());
+            }
+        }
+        let r = d.regs();
+        r.write32(BG, 0);
+        let t = rt::ticks();
+        r.write32(DLLCTRL, super::rld_post(AT, 2));
+        let _ = write!(
+            RunLog,
+            "P10E a list posting a list, BGCOLOR's changes (us, value):"
+        );
+        let (mut last, mut changes) = (0u32, 0u32);
+        while us(t) < 200_000 {
+            let v = r.read32(BG);
+            if v != last && changes < 16 {
+                let _ = write!(RunLog, " ({}, {v:06X})", us(t));
+                last = v;
+                changes += 1;
+            }
+        }
+        // Stop: the lists no longer post, then nothing is posted.
+        for at in [AT, AT2] {
+            let stop = p(BG, 0);
+            vram[at + 8..at + 12].copy_from_slice(&stop[0].to_le_bytes());
+            vram[at + 12..at + 16].copy_from_slice(&stop[1].to_le_bytes());
+        }
+        r.write32(DLLCTRL, 0);
+        rt::delay_us(40_000);
+        r.write32(DLLCTRL, 0);
+        let _ = writeln!(
+            RunLog,
+            "; {changes} changes in 200 ms; stopped: DLLCTRL {:08X} DLSTS {:08X}",
+            r.read32(DLLCTRL),
+            r.read32(DLSTS)
+        );
+        rt::check_in();
+        // The bus's read prefetch (datasheet 4.3.1-4.3.3: `SYSCFG` bit 0,
+        // "acceleration of burst read transactions", between `PFBASE`
+        // and `PFCEIL`; Windows Mobile leaves it off): 256 KiB of the
+        // chip's memory read by the CPU a word at a time, off and on,
+        // twice each, the sums compared. Stop rule: one run; a sum that
+        // differs closes it as unsafe, a time within 2% as no gain.
+        const SYSCFG: usize = 0;
+        let r = d.regs();
+        let cfg = r.read32(SYSCFG);
+        let _ = writeln!(
+            RunLog,
+            "P10E bus: SYSCFG {cfg:08X} PFBASE {:08X} PFCEIL {:08X} POLLFLAG {:08X}; GPIOCGF {:08X} GPIOSTAT {:08X}; PWMCFG {:08X}",
+            r.read32(0x4),
+            r.read32(0x8),
+            r.read32(0xC),
+            r.read32(0x6C),
+            r.read32(0x78),
+            r.read32(0x204),
+        );
+        for k in 0..0x4_0000usize {
+            vram[AT + k] = (k as u32).wrapping_mul(0x9E37_79B1).to_le_bytes()[3];
+        }
+        for (what, bit) in [("off", 0u32), ("on", 1), ("off", 0), ("on", 1)] {
+            d.regs().write32(SYSCFG, cfg & !1 | bit);
+            let t = rt::ticks();
+            let mut sum = 0u32;
+            for w in vram[AT..AT + 0x4_0000].chunks_exact(4) {
+                let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+                sum = sum.rotate_left(1) ^ core::hint::black_box(v);
+            }
+            let took = us(t);
+            let _ = writeln!(
+                RunLog,
+                "P10E read prefetch {what} (SYSCFG reads {:08X}): 256 KiB in {took} us, sum {sum:08X}",
+                d.regs().read32(SYSCFG)
+            );
+            rt::check_in();
+        }
+        d.regs().write32(SYSCFG, cfg);
+        for (off, v) in [BG, HCBADR, HCCKMSK].into_iter().zip(saved) {
+            d.regs().write32(off, v);
+        }
+    }
+
+    /// The P10d steps ([`super::KEY_STEPS`]): the keys and the cursor by
+    /// the datasheet's fields.
+    fn key_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane, reglist};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        /// Clear yellow: unseen under pixel alpha, shown where a key
+        /// puts the plane's own pixel on screen.
+        const CLEAR_YELLOW: u16 = 0x0FF0;
+        let (_, wall) = Stage::A.planes();
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        let extra: [u32; 5] = core::array::from_fn(|k| d.regs().read32(PLANE_EXTRA[k].1));
+        let found = [
+            d.regs().read32(reg::GBBASE),
+            d.regs().read32(reg::GDRCTRL),
+            d.regs().read32(layers::reg::VBBASE),
+        ];
+        const GFXGAM: usize = 0x2250;
+        const VIDGAM: usize = 0x2200;
+        /// The lists' place in the chip's memory.
+        const LIST_AT: usize = 0xEA_0000;
+        let gamma_found: [[u32; 17]; 2] =
+            [GFXGAM, VIDGAM].map(|base| core::array::from_fn(|k| d.regs().read32(base + 4 * k)));
+        // The card as an opaque picture for the video plane, the indexed
+        // grid, the cursor's two pictures (the second 512 address units of
+        // 16 bytes on: the datasheet's "CBASE_ADR + 64*64/8").
+        for y in 0..H {
+            let mut row = [0u8; W * 2];
+            for x in 0..W {
+                let c = super::card(x, y).unwrap_or(0x0333) | 0xF000;
+                row[2 * x..2 * x + 2].copy_from_slice(&c.to_le_bytes());
+            }
+            vram[CARD2_AT + y * W * 2..][..W * 2].copy_from_slice(&row);
+        }
+        for y in LABEL_BAND..H {
+            let mut row = [0u8; W];
+            for (x, px) in row.iter_mut().enumerate() {
+                let cell = (y - LABEL_BAND) * 16 / (H - LABEL_BAND) * 16 + x * 16 / W;
+                *px = cell.clamp(1, 254) as u8;
+            }
+            vram[IDX_AT + y * W..][..W].copy_from_slice(&row);
+        }
+        for y in 0..64 {
+            for x in 0..64 {
+                let at = CUR_AT + (y * 64 + x) * 2;
+                vram[at..at + 2].copy_from_slice(&super::cursor(x, y).to_le_bytes());
+                vram[at + 8192..at + 8194].copy_from_slice(&super::cursor2(x, y).to_le_bytes());
+            }
+        }
+        let label_plane = Plane {
+            format: PixelFormat::Argb4444,
+            width: W as u16,
+            height: H as u16,
+            offset: LABEL_AT,
+            stride: W * 2,
+        };
+        let n = super::KEY_STEPS.len();
+        for (i, (name, expect)) in super::KEY_STEPS.iter().enumerate() {
+            let mut head = [0u8; 32];
+            let mut l = Buf(&mut head, 0);
+            let _ = write!(l, "STEP {} OF {n} (P10D)", i + 1);
+            let len = l.1;
+            let head = core::str::from_utf8(&head[..len]).unwrap_or("STEP");
+            label(vram, [head, name, expect]);
+            // Under the band: the six blocks; for the steps that key on
+            // the plane below, clear yellow all over; for the video
+            // plane's own key and the cursor steps, nothing.
+            for y in LABEL_BAND..H {
+                for x in 0..W {
+                    let c = match i {
+                        0..=5 | 16..=19 | 21 => super::card(x, y),
+                        6..=8 => Some(CLEAR_YELLOW),
+                        _ => None,
+                    };
+                    if let Some(c) = c {
+                        let at = LABEL_AT + (y * W + x) * 2;
+                        vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+                    }
+                }
+            }
+            if (6..=9).contains(&i) {
+                let card = VideoPlane::new(VideoFormat::Argb4444, W as u16, H as u16, CARD2_AT);
+                d.show_video(&card, blendtest::VIDEO);
+            } else {
+                d.show_video(&wall, blendtest::VIDEO);
+            }
+            d.set_graphics(&label_plane, blendtest::GRAPHICS);
+            let r = d.regs();
+            r.write32(0x2110, 2 << 29 | 7 << 16 | 7);
+            if let Some((key, mask, bits)) = super::keys_gfx(i) {
+                let b = r.read32(reg::GBBASE);
+                r.write32(reg::GBBASE, b & 0xFF00_0000 | key);
+                let m = r.read32(reg::GDRCTRL);
+                r.write32(reg::GDRCTRL, m & 0xFF00_0000 | mask);
+                let a = r.read32(reg::GSCADR);
+                r.write32(reg::GSCADR, a | bits);
+            }
+            if i == 9 {
+                let b = r.read32(layers::reg::VBBASE);
+                r.write32(layers::reg::VBBASE, b & 0xFF00_0000 | 0x00F0_00F0);
+                r.write32(0x2044, 0x00F0_F0F0);
+                let a = r.read32(layers::reg::VSCADR);
+                r.write32(layers::reg::VSCADR, a | 3 << 29);
+            }
+            if let Some([ctrl, size, pos, badr, mask]) = super::keys_cursor(i) {
+                r.write32(0x2110, size);
+                r.write32(0x2120, pos);
+                r.write32(0x2130, badr);
+                r.write32(0x2140, mask);
+                r.write32(layers::reg::HCCTRL, ctrl | (CUR_AT / 16) as u32);
+            }
+            let mut chain = None;
+            if let Some(table) = super::keys_gamma(i) {
+                // The table by the CPU (run blend-0011: a gamma write
+                // lands on any line), the plane's gamma bit on, and the
+                // cursor shown: is it dimmed with the graphics plane?
+                let (base, ctrl) = if i == 19 {
+                    (VIDGAM, layers::reg::VSCTRL)
+                } else {
+                    (GFXGAM, reg::GSCTRL)
+                };
+                for (k, v) in table.iter().enumerate() {
+                    r.write32(base + 4 * k, *v);
+                }
+                let c = r.read32(ctrl);
+                r.write32(ctrl, c | 1 << 26);
+                r.write32(0x2120, 300 << 12 | 500);
+                r.write32(0x2130, 0xFF << 24);
+                r.write32(
+                    layers::reg::HCCTRL,
+                    1 << 31 | 3 << 26 | 4 << 23 | (CUR_AT / 16) as u32,
+                );
+            }
+            if i == 20 {
+                // The chip moves the cursor itself: 120 lists, one a
+                // frame, each the cursor's place and the next list.
+                r.write32(0x2130, 0xFF << 24);
+                r.write32(0x2120, 300);
+                r.write32(
+                    layers::reg::HCCTRL,
+                    1 << 31 | 3 << 26 | 4 << 23 | (CUR_AT / 16) as u32,
+                );
+                let mut c = reglist::Chain::new(LIST_AT, 1);
+                for f in 0..120u32 {
+                    c.frame(vram, &[(0x2120, (f * 416 / 119) << 12 | 300)]);
+                }
+                let start = c.finish(vram, true);
+                d.regs().write32(reglist::DLLCTRL, start);
+                chain = Some(c);
+            } else if i == 21 {
+                // The chip fades both planes out and in: 128 lists of
+                // the two gamma tables.
+                let r = d.regs();
+                for ctrl in [reg::GSCTRL, layers::reg::VSCTRL] {
+                    let c = r.read32(ctrl);
+                    r.write32(ctrl, c | 1 << 26);
+                }
+                let mut c = reglist::Chain::new(LIST_AT, 34);
+                for f in 0..128u32 {
+                    let level = if f < 64 { 64 - f } else { f - 63 };
+                    let table = super::gamma_ramp(level);
+                    let pairs: [(usize, u32); 34] = core::array::from_fn(|k| {
+                        let base = if k < 17 { GFXGAM } else { VIDGAM };
+                        (base + 4 * (k % 17), table[k % 17])
+                    });
+                    c.frame(vram, &pairs);
+                }
+                let start = c.finish(vram, true);
+                d.regs().write32(reglist::DLLCTRL, start);
+                chain = Some(c);
+            }
+            if i == 15 {
+                // The palette by two register lists (255 entries, then
+                // the last), a frame apart; the plane as step 15's.
+                label8(vram, IDX_AT, [head, name, expect]);
+                d.hide_video();
+                d.set_graphics(
+                    &Plane {
+                        format: PixelFormat::Argb4444,
+                        width: W as u16,
+                        height: H as u16,
+                        offset: IDX_AT,
+                        stride: W,
+                    },
+                    Layer {
+                        slot: Slot::Bottom,
+                        blend: Blend::Opaque,
+                    },
+                );
+                let g = d.regs().read32(reg::GSCTRL) & !(0x1F << 27);
+                d.regs().write32(reg::GSCTRL, g | 1 << 31);
+                let pairs: [(usize, u32); 255] =
+                    core::array::from_fn(|k| (GPLUT, (k as u32) << 24 | super::palette2(k as u32)));
+                let word = reglist::write(vram, LIST_AT, &pairs);
+                d.regs().write32(reglist::DLLCTRL, word);
+                rt::delay_us(40_000);
+                let word =
+                    reglist::write(vram, LIST_AT, &[(GPLUT, 255 << 24 | super::palette2(255))]);
+                d.regs().write32(reglist::DLLCTRL, word);
+                rt::delay_us(40_000);
+                let _ = writeln!(
+                    RunLog,
+                    "P10D palette by a list: DLLCTRL {:08X} DLSTS {:08X}",
+                    d.regs().read32(reglist::DLLCTRL),
+                    d.regs().read32(reglist::DLSTS)
+                );
+            }
+            if i == 14 {
+                label8(vram, IDX_AT, [head, name, expect]);
+                d.hide_video();
+                d.set_graphics(
+                    &Plane {
+                        format: PixelFormat::Argb4444,
+                        width: W as u16,
+                        height: H as u16,
+                        offset: IDX_AT,
+                        stride: W,
+                    },
+                    Layer {
+                        slot: Slot::Bottom,
+                        blend: Blend::Opaque,
+                    },
+                );
+                let r = d.regs();
+                let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+                r.write32(reg::GSCTRL, g | 1 << 31);
+                // The load run blend-0010 measured: write, read back,
+                // retry (a write lands only in the vertical blank).
+                let (mut writes, mut lost) = (0u32, 0u32);
+                for k in 0..256u32 {
+                    let w = k << 24 | super::palette(k);
+                    let mut ok = false;
+                    for _ in 0..20_000 {
+                        r.write32(GPLUT, w);
+                        writes += 1;
+                        if r.read32(GPLUT) == w {
+                            ok = true;
+                            break;
+                        }
+                    }
+                    lost += u32::from(!ok);
+                    if k % 32 == 31 {
+                        rt::check_in();
+                    }
+                }
+                let _ = writeln!(
+                    RunLog,
+                    "P10D checked load: {writes} writes, {lost} never read back"
+                );
+            }
+            record(d.regs(), name);
+            let _ = write!(
+                RunLog,
+                "P10D read back: GSCADR {:08X} GBBASE {:08X} GDRCTRL {:08X} VBBASE {:08X} HCCTRL {:08X}",
+                d.regs().read32(reg::GSCADR),
+                d.regs().read32(reg::GBBASE),
+                d.regs().read32(reg::GDRCTRL),
+                d.regs().read32(layers::reg::VBBASE),
+                d.regs().read32(layers::reg::HCCTRL)
+            );
+            for (name, off) in PLANE_EXTRA {
+                let _ = write!(RunLog, " {name} {:08X}", d.regs().read32(off));
+            }
+            let _ = writeln!(RunLog);
+            hold(d, "P10D", i, n, name);
+            // Off again before the next step's start.
+            if let Some(c) = chain {
+                c.stop(d.regs(), vram);
+                rt::delay_us(40_000);
+                let _ = writeln!(
+                    RunLog,
+                    "P10D chain of {} lists stopped: DLLCTRL {:08X} DLSTS {:08X}",
+                    c.frames(),
+                    d.regs().read32(reglist::DLLCTRL),
+                    d.regs().read32(reglist::DLSTS)
+                );
+            }
+            let r = d.regs();
+            for (base, table) in [GFXGAM, VIDGAM].into_iter().zip(gamma_found) {
+                for (k, v) in table.iter().enumerate() {
+                    r.write32(base + 4 * k, *v);
+                }
+            }
+            r.write32(layers::reg::HCCTRL, 0);
+            let a = r.read32(reg::GSCADR);
+            r.write32(reg::GSCADR, a & !(3 << 29));
+            let a = r.read32(layers::reg::VSCADR);
+            r.write32(layers::reg::VSCADR, a & !(3 << 29));
+            let g = r.read32(reg::GSCTRL);
+            r.write32(reg::GSCTRL, g & !(1 << 31));
+        }
+        let r = d.regs();
+        r.write32(reg::GBBASE, found[0]);
+        r.write32(reg::GDRCTRL, found[1]);
+        r.write32(layers::reg::VBBASE, found[2]);
+        for ((_, off), v) in PLANE_EXTRA.iter().zip(extra) {
+            d.regs().write32(*off, v);
+        }
+        d.regs().write32(0x2110, 2 << 29 | 7 << 16 | 7);
+        d.hide_video();
+    }
+
     /// The P9 steps: the label plane over the scaled wallpaper, the
     /// background dark green so the uncovered screen shows.
     fn scale_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
@@ -1282,6 +2078,18 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::RLD {
+            rld_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
+        if super::KEYS {
+            key_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::LUT2 {
             lut2_steps(&mut d, vram);
             before.restore(d.regs());
@@ -1370,6 +2178,65 @@ mod tests {
         assert_eq!(lut2_blend(3), (0xFF, 1, 3));
         assert_eq!(lut2_blend(6), (0x80, 2, 2));
         assert_eq!(LUT2_STEPS.len(), 7);
+    }
+
+    /// P10d's words are the datasheet's: the plane's own key sets bits 30
+    /// and 29, the key on the plane below bit 30 alone; the cursor's own
+    /// key bits 29 and 28; a 64 x 16 cursor; the picture swap; x = -32.
+    #[test]
+    fn key_steps_follow_the_datasheet() {
+        use super::{KEY_STEPS, cursor, cursor2, keys_cursor, keys_gfx};
+        assert_eq!(KEY_STEPS.len(), 22);
+        use super::{gamma_ramp, keys_gamma, palette2};
+        assert_eq!(keys_gamma(16), Some(gamma_ramp(32)));
+        let inv = keys_gamma(17).unwrap();
+        assert_eq!((inv[0], inv[16]), (0xFF_FFFF, 0));
+        let red = keys_gamma(18).unwrap();
+        assert_eq!((red[8], red[16]), (0x80_0000, 0xFF_0000));
+        assert!(keys_gamma(15).is_none() && keys_gamma(20).is_none());
+        assert_eq!((palette2(0), palette2(255)), (0x10_1020, 0xFF_FFFF));
+        assert_eq!(palette2(0x2F), 0x80_FF22);
+        for (i, (name, expect)) in KEY_STEPS.iter().enumerate() {
+            let own = (1..=5).contains(&i);
+            let below = (6..=8).contains(&i);
+            assert_eq!(keys_gfx(i).is_some(), own || below, "step {i}");
+            if let Some((key, mask, bits)) = keys_gfx(i) {
+                assert_eq!(bits, if own { 3 << 29 } else { 1 << 30 });
+                assert_eq!((key | mask) >> 24, 0);
+            }
+            assert_eq!(keys_cursor(i).is_some(), (10..=13).contains(&i));
+            assert!(name.len() <= 39 && expect.len() <= 39);
+        }
+        assert_eq!(keys_gfx(1), Some((0xF000F0, 0xF0F0F0, 0x6000_0000)));
+        let [ctrl, size, pos, badr, mask] = keys_cursor(10).unwrap();
+        assert_eq!(ctrl, 0xBE00_0000);
+        assert_eq!((size, pos), (0x4007_0007, 0x0006_40C8));
+        assert_eq!((badr, mask), (0xFFF0_F000, 0x00F0_F0F0));
+        assert_eq!(keys_cursor(11).unwrap()[1], 0x4007_0001);
+        assert_eq!(keys_cursor(12).unwrap()[2], 0x5006_40C8);
+        assert_eq!(keys_cursor(13).unwrap()[2], 0x00FE_012C);
+        assert_eq!((cursor(30, 30), cursor2(30, 30)), (0xFFF0, 0xF0FF));
+        assert_eq!((cursor2(30, 10), cursor2(0, 0)), (0x8F00, 0xFF00));
+    }
+
+    /// P10e's words: the pair's two forms and orders, `DLLCTRL`'s
+    /// fields, and the gamma ramp's ends.
+    #[test]
+    fn register_list_words() {
+        use super::{gamma_ramp, rld_pair, rld_post};
+        assert_eq!(rld_pair(false, true, 0x2174, 7), [0x2174, 7]);
+        assert_eq!(rld_pair(false, false, 0x2174, 7), [7, 0x2174]);
+        assert_eq!(rld_pair(true, true, 0x2174, 7), [0x03FE_2174, 7]);
+        assert_eq!(rld_post(0xEA_0000, 255), 0xFF80_0000 | 0xEA000);
+        assert_eq!(rld_post(0x10, 1), 0x0180_0001);
+        let one = gamma_ramp(64);
+        assert_eq!(
+            (one[0], one[1], one[15], one[16]),
+            (0, 0x10_1010, 0xF0_F0F0, 0xFF_FFFF)
+        );
+        let half = gamma_ramp(32);
+        assert_eq!((half[2], half[16]), (0x10_1010, 0x7F_7F7F));
+        assert_eq!(gamma_ramp(0), [0; 17]);
     }
 
     /// P10b's card and the five ways of loading a table entry.

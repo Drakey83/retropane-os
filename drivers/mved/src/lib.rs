@@ -769,10 +769,71 @@ pub mod model {
         ((a as u32 + b as u32 + c as u32 + d as u32 + 2) >> 2) as u8
     }
 
+    /// The whole prediction, as run mved-0002 on the X51v fitted it (every
+    /// pixel of 16 cases, 48 of 48 each): the luma sample for the pixel at
+    /// (`x`, `y`) with vector `v` under set-up `flags`, `at` giving the
+    /// reference (clamped to the picture by the caller).
+    ///
+    /// Without bits 9-8 the vector is in half pixels and the sample is
+    /// MPEG's: the two or four neighbours' mean, rounded up, or down with
+    /// bit 6. With bits 9-8 it is in quarter pixels and the sample is
+    /// **VC-1's bicubic exactly as the standard gives it** (SMPTE 421M
+    /// 8.3.6.5.2): taps (-4, 53, 18, -3) / 64 at a quarter, (-1, 9, 9,
+    /// -1) / 16 at a half, (-3, 18, 53, -4) / 64 at three quarters; down
+    /// first and then across when both, with the standard's shifts and
+    /// rounding; bit 6 is the standard's RND. (Bit 6 with bits 9-8 is
+    /// measured across only; down and both follow the standard unmeasured.)
+    #[must_use]
+    pub fn predict(at: impl Fn(i32, i32) -> u8, x: i32, y: i32, v: (i32, i32), flags: u32) -> u8 {
+        const TAPS: [[i32; 4]; 4] = [
+            [0, 64, 0, 0],
+            [-4, 53, 18, -3],
+            [-1, 9, 9, -1],
+            [-3, 18, 53, -4],
+        ];
+        const SHIFT: [u32; 4] = [0, 6, 4, 6];
+        let rnd = i32::from(flags & super::mc::FLAG6 != 0);
+        let p = |dx: i32, dy: i32| i32::from(at(dx, dy));
+        if flags & super::mc::QUARTER == 0 {
+            let (x, y, fx, fy) = (x + (v.0 >> 1), y + (v.1 >> 1), v.0 & 1, v.1 & 1);
+            let s = match (fx, fy) {
+                (0, 0) => p(x, y),
+                (_, 0) => (p(x, y) + p(x + 1, y) + 1 - rnd) >> 1,
+                (0, _) => (p(x, y) + p(x, y + 1) + 1 - rnd) >> 1,
+                _ => (p(x, y) + p(x + 1, y) + p(x, y + 1) + p(x + 1, y + 1) + 2 - rnd) >> 2,
+            };
+            return s as u8;
+        }
+        let (x, y) = (x + (v.0 >> 2), y + (v.1 >> 2));
+        let (fx, fy) = ((v.0 & 3) as usize, (v.1 & 3) as usize);
+        let across = |row: [i32; 4], f: usize| (0..4).map(|k| TAPS[f][k] * row[k]).sum::<i32>();
+        let s = match (fx, fy) {
+            (0, 0) => p(x, y),
+            (_, 0) => {
+                let row = core::array::from_fn(|k| p(x - 1 + k as i32, y));
+                (across(row, fx) + (1 << (SHIFT[fx] - 1)) - rnd) >> SHIFT[fx]
+            }
+            (0, _) => {
+                let col = core::array::from_fn(|k| p(x, y - 1 + k as i32));
+                (across(col, fy) + (1 << (SHIFT[fy] - 1)) - 1 + rnd) >> SHIFT[fy]
+            }
+            _ => {
+                let shift = SHIFT[fx] + SHIFT[fy] - 7;
+                let r = (1 << (shift - 1)) - 1 + rnd;
+                let cols: [i32; 4] = core::array::from_fn(|j| {
+                    let col = core::array::from_fn(|k| p(x - 1 + j as i32, y - 1 + k as i32));
+                    (across(col, fy) + r) >> shift
+                });
+                (across(cols, fx) + 64 - rnd) >> 7
+            }
+        };
+        s.clamp(0, 255) as u8
+    }
+
     /// With set-up bits 9-8 ([`super::mc::QUARTER`]) the sample a quarter
     /// pixel past `p[1]`: WMV9's bicubic taps (-4, 53, 18, -3) / 64,
-    /// clamped. (The rows fit with 32 or 31 added; the other quarter
-    /// positions and the down direction aren't measured.)
+    /// clamped. (The rows fit with 32 or 31 added; [`predict`] holds every
+    /// position.)
     #[must_use]
     pub const fn quarter(p: [u8; 4]) -> u8 {
         let v = (53 * p[1] as i32 + 18 * p[2] as i32 - 4 * p[0] as i32 - 3 * p[3] as i32 + 32) >> 6;
