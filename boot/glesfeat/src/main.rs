@@ -2136,6 +2136,10 @@ mod image {
         through_ta_grid(e, vram, draws, words, over, (0, 0))
     }
 
+    /// Not a register: an `over` pair with this offset carries bits to OR
+    /// into every region header between the TA and the render (test U6).
+    const REGION_KEY: usize = usize::MAX;
+
     /// [`through_ta`] with bits of the TA's `0x85C` set and cleared for
     /// the scene (`grid`: test U's depth cases).
     #[inline(never)]
@@ -2186,6 +2190,19 @@ mod image {
         if !out.ta {
             log!("    the TA never said done: no render");
             return out;
+        }
+        // U6: Dell's services OR flag bits into every region header
+        // before a render (`ddi_2700g` `0x0211881C`: bit 30 on all of a
+        // target that has attached buffers, bit 29 on a flushed list's).
+        let or = over.iter().find(|p| p.0 == REGION_KEY).map_or(0, |p| p.1);
+        if or != 0 {
+            for k in 0..(COLS * ROWS) as usize {
+                let a = l.ta_regions + 8 * k;
+                if let Some(h) = load32_volatile(vram, a) {
+                    let _ = store32_volatile(vram, a, h | or);
+                }
+            }
+            cpu::drain_write_buffer();
         }
         // The first tile the TA put something in, its list, its objects.
         let tile = (0..(COLS * ROWS) as usize)
@@ -2846,18 +2863,18 @@ mod image {
     /// U4, depth kept across renders on the TA path (T11 and T11b found
     /// nothing stored on the direct path). The GLES driver's scene routine
     /// with a depth buffer (`0x0225E5C4`) sets the TA's `0x85C` bit 19
-    /// (and leaves bit 18 only when the depth is loaded), `0x610`'s store
-    /// and load bits, `0x674` the buffer, and sends its colourless
-    /// triangle with TSP bit 12 first (`0x0226DFEC`). Scene A stores: a
-    /// red rectangle on the left half at z 0.3. Scene B loads: a blue
-    /// rectangle over both halves at z 0.5, "less".
+    /// (and bit 18 when the depth is loaded: no clear pending), `0x610`'s
+    /// store and load bits, `0x674` the buffer. Answered by runs
+    /// glesfeat-0036 to -0038 (docs/hw/2700g.md "Depth kept: answered");
+    /// what stays here is the last run's three parts.
     ///
-    /// Reading the log: the buffer's words changed by scene A say whether
-    /// anything was stored (and how much: the buffer's size and layout).
-    /// After scene B, left (140,320) not blue and right (340,320) blue:
-    /// **the depth was kept** (red's 0.3 hid blue's 0.5 where red had
-    /// been). Blue on both sides: not kept. "B without A's store" is the
-    /// control: blue on both sides whatever the chip does.
+    /// Reading the log: "kept" lines: A stores a red quad at 0.3, B a
+    /// blue one at 0.2 over A's place (left) and beside it (right); with
+    /// the load "less" is blue on the left and "greater" is not, and the
+    /// store-only controls show neither. "format" lines: the buffer
+    /// filled with one word, then a load scene: which words let a pixel
+    /// draw and what is stored back. "store only" lines: the tests a
+    /// scene without the load passes (it starts at 0.0).
     #[inline(never)]
     fn u_depth(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         let tsp = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
@@ -2869,117 +2886,152 @@ mod image {
                 })
         };
         let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
-        // Run glesfeat-0032 changed 0x650, which is the colour target's
-        // pixel format (`rp_drv_mbx3d` sends 6 for this target; Dell's
-        // `0x02261580` picks 1, 3 or 6 by the colour surface's kind), so
-        // its cases under codes 1 and 3 read a target written in another
-        // format and said nothing of depth. Read again (`0x0225E5C4`):
-        // with a depth buffer the scene sets 0x85C bit 19 and 0x610 bit
-        // 1, and **bit 18 with 0x610 bit 0 when the depth is NOT kept**
-        // (no preserve attribute, or a clear asked for): the two bits a
-        // FRESH depth, their absence a KEPT one, the reverse of the names
-        // the earlier cases used. 0x610's field is `a * b - 1` of two
-        // target fields not identified: columns - 1 was run, the tiles'
-        // count less one was not. `fmt` stays this target's 6.
+        // Runs glesfeat-0036 and -0037, by what the chip did: bit 18 with
+        // `0x610` bit 0 is the **load** (Dell sets them when no depth
+        // clear is pending), bit 19 with `0x610` bit 1 the depth buffer
+        // itself (stored at the scene's end). A store-only scene starts
+        // at depth 0.0, so "less" draws nothing there and "always" does;
+        // a stored word is the depth's float less its low four bits, with
+        // bit 0 set (`0x3E999991` for 0.3, `0x00000001` where nothing
+        // wrote); a loaded word whose low bits are 0 (our old fill's)
+        // lets no pixel draw. Run -0037 kept A's 0.3 through B (the word
+        // stayed, and "greater" at 0.5 replaced it) but its B depths could
+        // not tell a compare against 0.3 from one against 0.0. This run:
+        // (1) B at 0.2, both directions, against controls that store only;
+        // (2) the word's format: the buffer filled with one word, one load
+        // scene over it; (3) the tests a store-only scene passes.
         const F: u32 = (COLS - 1) << 7;
-        const T: u32 = (COLS * ROWS - 1) << 7;
-        type Scene = Option<((u32, u32), u32)>;
-        let fresh = |f: u32| -> Scene { Some(((3 << 18, 0), f | 3)) };
-        let keep = |f: u32| -> Scene { Some(((1 << 19, 1 << 18), f | 2)) };
-        let cases: [(&str, Scene, Scene, u32); 5] = [
-            ("field tiles - 1: A fresh, B keeps", fresh(T), keep(T), 6),
-            (
-                "field tiles - 1: A fresh, B fresh (control)",
-                fresh(T),
-                fresh(T),
-                6,
-            ),
-            ("field columns - 1: A fresh, B keeps", fresh(F), keep(F), 6),
-            (
-                "field tiles - 1 over 0x30000: A fresh, B keeps",
-                fresh(T | 0x3_0000),
-                keep(T | 0x3_0000),
-                6,
-            ),
-            (
-                "no depth words (the table's 0x610), 0x614 as Dell's: A, B plain",
-                None,
-                None,
-                6,
-            ),
-        ];
-        for (name, scene_a, scene_b, fmt) in cases {
-            rt::check_in();
+        type Scene = ((u32, u32), u32);
+        let store: Scene = ((1 << 19, 1 << 18), F | 2);
+        let load: Scene = ((3 << 18, 0), F | 3);
+        let test = |mode: u32| m3::depth_test(TSP_SMOOTH, mode, true);
+        let aw = test(m3::depth::ALWAYS);
+        let gt = test(m3::depth::GREATER);
+        let dw = |vram: &[u8], x: usize, y: usize| {
+            load32_volatile(vram, U_DEPTH + 4 * (y * W as usize + x)).unwrap_or(0xDEAD_BEEF)
+        };
+        let fill = |vram: &mut [u8], word: u32| {
             for k in 0..U_DEPTH_BYTES / 4 {
-                let _ = store32_volatile(vram, U_DEPTH + 4 * k, U_DEPTH_FILL);
+                let _ = store32_volatile(vram, U_DEPTH + 4 * k, word);
             }
             cpu::drain_write_buffer();
-            u_grey(e, vram);
-            let mut st = [0u32; 64];
-            // Scene A.
-            let n = u_quad(
-                &mut st,
-                0,
-                tsp,
-                ISP_ALWAYS,
-                (100.0, 100.0, 240.0, 540.0),
-                0.3,
-                0xFFFF_0000,
-            );
-            e.regs.write32(MBX + 0x674, U_DEPTH as u32);
-            e.regs.write32(MBX + 0x6D0, w6d0);
-            let run = |e: &mut Engine<Mmio>, vram: &mut [u8], st: &[u32], scene: Scene| {
+        };
+        // One scene of one quad; (TA done, render done).
+        let scene =
+            |e: &mut Engine<Mmio>, vram: &mut [u8], quad: (u32, f32, f32, u32), mode: Scene| {
+                let mut st = [0u32; 64];
+                let (quad_tsp, z, x1, colour) = quad;
+                let n = u_quad(
+                    &mut st,
+                    0,
+                    quad_tsp,
+                    ISP_ALWAYS,
+                    (100.0, 100.0, x1, 540.0),
+                    z,
+                    colour,
+                );
+                e.regs.write32(MBX + 0x674, U_DEPTH as u32);
+                e.regs.write32(MBX + 0x6D0, w6d0);
                 let t = FULL_TABLE;
-                let mut over = [t[0], t[1], t[2], t[3], t[4], t[5], t[6], (0x650, fmt)];
+                let mut over = [t[0], t[1], t[2], t[3], t[4], t[5], t[6], (REGION_KEY, 0)];
+                over[0].1 = mode.1;
                 over[1].1 = 0x1E3C_E508;
                 over[2].1 = 0x1E3C_E508;
                 over[6].1 = b6dc;
-                let out = match scene {
-                    Some((bits, w610)) => {
-                        over[0].1 = w610;
-                        through_ta_grid(e, vram, &[st], 0, &over, bits)
-                    }
-                    None => through_ta(e, vram, &[st], 0, &over),
-                };
-                e.regs.write32(MBX + 0x650, 0);
-                out
+                let o = through_ta_grid(e, vram, &[&st[..n]], 0, &over, mode.0);
+                if !(o.ta && o.done) {
+                    let ok = u_recover(e, vram);
+                    log!("    (a scene failed; recovered with the 3D clock cycled: {ok})");
+                }
+                (o.ta, o.done)
             };
-            let a = run(e, vram, &st[..n], scene_a);
-            let (words, lo, hi) = changed(vram);
-            let red = px(vram, 140, 320);
-            if !(a.ta && a.done) {
-                let ok = u_recover(e, vram);
-                log!("    (scene A failed; recovered with the 3D clock cycled: {ok})");
+        // Pixels of `colour` in the quad's columns `x0..x1`.
+        let count = |vram: &[u8], x0: u32, x1: u32, colour: u32| {
+            let mut n = 0u32;
+            for y in 100..540 {
+                for x in x0..x1 {
+                    n += u32::from(px(vram, x, y) == colour);
+                }
             }
-            // Scene B.
-            let n = u_quad(
-                &mut st,
-                0,
-                tsp,
-                ISP_ALWAYS,
-                (100.0, 100.0, 380.0, 540.0),
-                0.5,
-                0xFF00_00FF,
-            );
-            e.regs.write32(MBX + 0x674, U_DEPTH as u32);
-            e.regs.write32(MBX + 0x6D0, w6d0);
-            let b = run(e, vram, &st[..n], scene_b);
+            n
+        };
+        const RED: u32 = 0xFFFF_0000;
+        const BLUE: u32 = 0xFF00_00FF;
+        let _ = changed;
+        // (1) Both directions against the kept 0.3.
+        let part1: [(&str, Scene, u32); 4] = [
+            ("B loads, less 0.2 (kept: blue on the left)", load, tsp),
+            ("B loads, greater 0.2 (kept: none on the left)", load, gt),
+            ("B stores only, less 0.2 (control: none)", store, tsp),
+            ("B stores only, greater 0.2 (control: blue)", store, gt),
+        ];
+        for (name, mode_b, tsp_b) in part1 {
+            rt::check_in();
+            fill(vram, 1);
+            u_grey(e, vram);
+            let a = scene(e, vram, (aw, 0.3, 240.0, RED), store);
+            let (ra, da) = (count(vram, 100, 240, RED), dw(vram, 140, 320));
+            let b = scene(e, vram, (tsp_b, 0.2, 380.0, BLUE), mode_b);
             log!(
-                "  U4 {name}: A TA {} render {}, red at (140,320) 0x{red:08x}, depth words changed {words} (first {:#x}, last {:#x}); B TA {} render {}: left (140,320) 0x{:08x}, right (340,320) 0x{:08x}, outside (440,600) 0x{:08x}",
-                a.ta,
-                a.done,
-                if words == 0 { 0 } else { 4 * lo },
-                4 * hi,
-                b.ta,
-                b.done,
-                px(vram, 140, 320),
-                px(vram, 340, 320),
-                px(vram, 440, 600)
+                "  U4 kept: A stores always 0.3 ({} {}, red {ra} of 61600, word 0x{da:08x}); {name}: {} {}, blue left {} of 61600, right {} of 61600; words after: left 0x{:08x}, right 0x{:08x}",
+                a.0,
+                a.1,
+                b.0,
+                b.1,
+                count(vram, 100, 240, BLUE),
+                count(vram, 240, 380, BLUE),
+                dw(vram, 140, 320),
+                dw(vram, 340, 320)
             );
-            if !(b.ta && b.done) {
-                let ok = u_recover(e, vram);
-                log!("    (scene B failed; recovered with the 3D clock cycled: {ok})");
-            }
+        }
+        // (2) The word's format: one load scene, "greater" at 0.7, over a
+        // buffer filled with one word.
+        for word in [
+            0x0000_0001u32,
+            0x0000_0000,
+            0x3F00_0001,
+            0x3F00_0000,
+            0x3F00_0002,
+            0x3F00_0004,
+            0x3F00_0008,
+            0x3F4C_CCC1,
+            0xBF00_0001,
+            0x7F00_0001,
+        ] {
+            rt::check_in();
+            fill(vram, word);
+            u_grey(e, vram);
+            let b = scene(e, vram, (gt, 0.7, 240.0, BLUE), load);
+            log!(
+                "  U4 format: filled 0x{word:08x}, a load scene, greater 0.7 with write: {} {}, blue {} of 61600; words after: at the quad 0x{:08x}, beside it (97,97) 0x{:08x}, far (440,600) 0x{:08x}",
+                b.0,
+                b.1,
+                count(vram, 100, 240, BLUE),
+                dw(vram, 140, 320),
+                dw(vram, 97, 97),
+                dw(vram, 440, 600)
+            );
+        }
+        // (3) The tests a store-only scene passes at 0.3 (it starts at 0.0).
+        for (name, mode) in [
+            ("less", m3::depth::LESS),
+            ("greater", m3::depth::GREATER),
+            ("greater or equal", m3::depth::GEQUAL),
+            ("not equal", m3::depth::NOT_EQUAL),
+            ("always", m3::depth::ALWAYS),
+        ] {
+            rt::check_in();
+            fill(vram, U_DEPTH_FILL);
+            u_grey(e, vram);
+            let a = scene(e, vram, (test(mode), 0.3, 240.0, RED), store);
+            log!(
+                "  U4 store only, {name} 0.3 with write: {} {}, red {} of 61600, (140,320) 0x{:08x}; word at the quad 0x{:08x}",
+                a.0,
+                a.1,
+                count(vram, 100, 240, RED),
+                px(vram, 140, 320),
+                dw(vram, 140, 320)
+            );
         }
         e.regs.write32(MBX + 0x674, 0);
         e.regs.write32(MBX + 0x6D0, 0);

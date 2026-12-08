@@ -225,8 +225,17 @@ fn a_textured_list_points_like_doomgles() {
 fn the_frame_state_matches_the_gles_drivers_values() {
     // DoomGLES's frame: 60 x 40 tiles, depth cleared to 1.0.
     assert_eq!(frame::clear_depth(1.0), 0x3F80_0001);
-    assert_eq!(frame::depth_setup(60 * 40, false), 2399 << 7 | 2);
-    assert_eq!(frame::depth_setup(60 * 40, true), 2399 << 7 | 3);
+    // The X51v's own answer (run glesfeat-0038): the field is the
+    // columns less one; a stored 0.3 and an untouched pixel as read back.
+    assert_eq!(frame::depth_setup(30, false), 29 << 7 | 2);
+    assert_eq!(frame::depth_setup(30, true), 29 << 7 | 3);
+    assert_eq!(frame::depth_setup(0, true), 3);
+    assert_eq!(frame::TA_DEPTH | frame::TA_DEPTH_LOAD, 3 << 18);
+    assert_eq!(frame::depth_word(0.3), 0x3E99_9991);
+    assert_eq!(frame::depth_word(0.0), 0x0000_0001);
+    assert_eq!(frame::depth_word(-0.5), 0x3F00_0001);
+    assert_eq!(frame::depth_of(0x3F33_3331), f32::from_bits(0x3F33_3330));
+    assert_eq!(frame::depth_of(0xBF00_0001), 0.5);
     assert_eq!(frame::tile_grid(60, 40), 0x0027_003B);
     // The game's last region header: tile (59, 39), bit 29, bit 31.
     let last = region_entry(59, 39, 0, true)[0] | frame::REGION_GAME;

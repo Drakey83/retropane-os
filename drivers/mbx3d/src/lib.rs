@@ -570,14 +570,47 @@ pub mod frame {
         z.to_bits() | 1
     }
 
-    /// `0x610` with a depth buffer (`0x674` its address) of `tiles` tiles:
-    /// `(tiles - 1) << 7`, bit 1 set (store, likely), bit 0 when the depth
-    /// is loaded rather than cleared (the scene routine clears it when the
-    /// frame clears depth). Without a depth buffer the GLES driver writes
-    /// `0x30001` and `0x674 = 0`.
+    /// `0x610` for a scene with a depth buffer (`0x674` its address,
+    /// `0x6D0` = 1) on a grid `cols` tiles wide: `(cols - 1) << 7`, bit 1
+    /// (the buffer is written at the scene's end), bit 0 when the scene
+    /// starts from the buffer's words rather than from depth 0.0. With
+    /// [`TA_DEPTH`] and [`TA_DEPTH_LOAD`] in the TA table's `0x85C`.
+    /// Without a depth buffer the GLES driver writes `0x30001` and
+    /// `0x674 = 0`.
+    ///
+    /// Measured on the X51v (runs glesfeat-0029 to -0038, docs/hw/2700g.md
+    /// "Depth kept: answered"): the field is the columns less one (the
+    /// tiles' count less one never finishes its render); Dell sets the
+    /// load whenever no depth clear is pending (`0x0225E5C4`).
     #[must_use]
-    pub fn depth_setup(tiles: u32, load: bool) -> u32 {
-        tiles.saturating_sub(1) << 7 | 2 | u32::from(load)
+    pub fn depth_setup(cols: u32, load: bool) -> u32 {
+        cols.saturating_sub(1) << 7 | 2 | u32::from(load)
+    }
+
+    /// The TA table's `0x85C` bit for a scene with a depth buffer.
+    pub const TA_DEPTH: u32 = 1 << 19;
+    /// With [`TA_DEPTH`]: the scene loads the buffer's words first.
+    pub const TA_DEPTH_LOAD: u32 = 1 << 18;
+
+    /// Bit 0 of a depth buffer's word: the pixel may be drawn. Every word
+    /// the chip stores has it; a loaded word without it lets nothing draw
+    /// there (run glesfeat-0038).
+    pub const DEPTH_LIVE: u32 = 1;
+
+    /// A depth buffer's word for depth `z` (0.0 the farthest, where a
+    /// scene without the load starts): the float's bits 30-4 and
+    /// [`DEPTH_LIVE`], as the chip stores them (0.3 is `0x3E999991`). For
+    /// a buffer the CPU fills before a scene that loads it; the chip
+    /// drops bit 31 and bits 3-1 of a loaded word itself.
+    #[must_use]
+    pub fn depth_word(z: f32) -> u32 {
+        z.to_bits() & 0x7FFF_FFF0 | DEPTH_LIVE
+    }
+
+    /// The depth a stored word holds (its bits 3-0 are not depth).
+    #[must_use]
+    pub fn depth_of(word: u32) -> f32 {
+        f32::from_bits(word & 0x7FFF_FFF0)
     }
 
     /// `0x860`: the tile grid, `(cols - 1) | (rows - 1) << 16` (from the
