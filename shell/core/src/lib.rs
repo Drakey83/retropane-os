@@ -3249,7 +3249,10 @@ impl Shell {
             });
         }
         let orb = self.orb_shown();
-        if app && !r.is_empty() && !orb {
+        // A notice in the middle slot takes the divider's place (the
+        // previews' "Key kept" had the line through its words).
+        let slot_notice = self.notice().is_some() && self.notice_style == NoticeStyle::Slot;
+        if app && !r.is_empty() && !orb && !slot_notice {
             f.push(Cmd::Fill {
                 r: Rect::new(W / 2, SOFTKEYS.y + 6, 1, SOFTKEYS.h - 12),
                 color: if solid {

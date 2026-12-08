@@ -7699,3 +7699,20 @@ fn the_band_s_station_key_opens_your_station_by_pen_and_d_pad() {
     s.input(Input::Key(Key::Enter));
     assert_eq!(s.screen(), Screen::Station);
 }
+
+#[test]
+fn a_notice_in_the_soft_bar_s_middle_is_not_crossed_by_its_divider() {
+    // The previews' "Key kept" (2026-12-07): an app's soft bar divider, a
+    // 1-pixel line at its middle, drawn through the notice's words.
+    let mut s = weather(0);
+    s.open_weather();
+    s.settle();
+    let divider = |s: &mut Shell| {
+        drawn(s).cmds().any(
+            |c| matches!(*c, Cmd::Fill { r, .. } if r.x == W / 2 && r.w == 1 && r.y >= SOFTKEYS.y),
+        )
+    };
+    assert!(divider(&mut s), "the divider between the soft keys");
+    s.show_notice("Key kept");
+    assert!(!divider(&mut s), "none through the notice");
+}
