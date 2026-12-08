@@ -524,6 +524,13 @@ fn the_words_of_the_decoders_other_macroblocks() {
     assert_eq!(vector2(-2, 0, false), 0x3FFE);
     assert_eq!(residuals(1, -1), 0xFFFF_0001);
     assert_eq!(block(8, 8, 0, false), 0x1000_0028);
+    // A B frame's two words as run mved-0006 sent them: the first on
+    // reference 1, the second (bit 31, bit 30 clear) on reference 2.
+    use crate::mc::SECOND_REFERENCE;
+    assert_eq!(vector(34, 32) >> 28, 0xC);
+    assert_eq!((vector2(30, 32, true) | SECOND_REFERENCE) >> 28, 0x9);
+    assert_eq!((vector(33, 33) | SECOND_REFERENCE) >> 28, 0xD);
+    assert_eq!(crate::dreg::REFERENCE2, 0x18);
 }
 
 /// The chip's transform against the textbook's (run mved-0004, S5 case

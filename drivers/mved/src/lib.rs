@@ -562,6 +562,9 @@ pub mod dreg {
     pub const OUT: usize = 0x10;
     /// Reference frame 1's address / 8.
     pub const REFERENCE: usize = 0x14;
+    /// Reference frame 2's address / 8: the frame a vector word with
+    /// [`super::mc::SECOND_REFERENCE`] reads (runs mved-0005, -0006).
+    pub const REFERENCE2: usize = 0x18;
     /// `width | height << 11`.
     pub const SIZE: usize = 0x20;
     /// The frames' stride / 8.
@@ -666,11 +669,23 @@ pub mod mc {
         0x14 | flags
     }
 
+    /// Vector bit 28: **the vector reads reference 2** (register `0x18`)
+    /// instead of reference 1. Found on the X51v (run mved-0005: a sweep
+    /// of every free bit of the three prediction words; Dell's decoder
+    /// never uses a second reference, so no code shows it). In a first
+    /// or a second vector word, luma and chroma (run mved-0006: 256 of
+    /// 256 at whole, half and quarter positions). A B frame's block is
+    /// [`TWO`] with one vector on each reference: the mean, rounded up.
+    pub const SECOND_REFERENCE: u32 = 0x1000_0000;
+
     /// The second vector of a two-vector prediction: the fields of
     /// [`vector`] with bit 30 clear. `marked` adds bit 31, **which the
     /// chip needs** (run mved-0003: without it the macroblock is not
     /// drawn). The block is then the mean of the two predictions, rounded
-    /// up, both read from reference 1 (register `0x18` changes nothing).
+    /// up; each vector reads reference 1 unless its word has
+    /// [`SECOND_REFERENCE`]. The samples being averaged are rounded
+    /// **down** when they are VC-1's bicubic ([`QUARTER`]) or when set-up
+    /// bit 6 is on, and up otherwise (runs mved-0004, -0006).
     #[must_use]
     pub const fn vector2(x: i32, y: i32, marked: bool) -> u32 {
         (marked as u32) << 31 | (y as u32 & 0x3FFF) << 14 | (x as u32 & 0x3FFF)

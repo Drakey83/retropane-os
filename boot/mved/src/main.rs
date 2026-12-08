@@ -117,6 +117,281 @@ pub const DECODE: bool = option_env!("RP_MVED_DECODE").is_some();
 /// transform with several coefficients at once. Unattended.
 pub const S5: bool = option_env!("RP_MVED_S5").is_some();
 
+/// Whether this build runs S6 alone after S0 and S1 (`RP_MVED_S6`; device
+/// build `RP_MVED_S6=1 cargo xtask codegen-variant rp-mved s6`): which
+/// command bit reads the **second reference** (register `0x18`,
+/// `M24VA_SetReferenceFrameAddress(2, ..)` in Dell's library; Dell's
+/// decoder never calls it, so no code shows the bit). Each case predicts
+/// macroblock (1, 1) from its own place with one unknown bit added to a
+/// word, the second reference a different picture. Unattended.
+pub const S6: bool = option_env!("RP_MVED_S6").is_some();
+
+/// S6's cases: (set-up word, select word, first vector's top nibble,
+/// second vector's top nibble or `NONE`). The vector fields are always
+/// the macroblock's own place.
+pub const S6_NONE: u32 = 0xFF;
+
+/// See [`S6`]: the cases and how many.
+#[must_use]
+pub fn s6_cases() -> ([(u32, u32, u32, u32); 48], usize) {
+    const SETUP: u32 = 0x28;
+    const SELECT: u32 = 0x0800_0000;
+    const TWO: u32 = 0x400;
+    let mut c = [(0, 0, 0, 0); 48];
+    let mut n = 0;
+    let mut put = |case| {
+        c[n] = case;
+        n += 1;
+    };
+    // The known form first, then the vector word's other top bits.
+    for top in [0xC, 0x8, 0x4, 0x0, 0xE, 0xD, 0xA, 0x9] {
+        put((SETUP, SELECT, top, S6_NONE));
+    }
+    // The set-up word's bits with no known job.
+    for bit in [7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] {
+        put((SETUP | 1 << bit, SELECT, 0xC, S6_NONE));
+    }
+    // The select word's (4 and 6 name the quarter).
+    for bit in [0, 1, 2, 3, 5, 7, 8, 9, 10, 11, 12] {
+        put((SETUP, SELECT | 1 << bit, 0xC, S6_NONE));
+    }
+    // Two vectors on the same place: a mean of the two references shows.
+    for (first, second) in [
+        (0xC, 0x8),
+        (0xC, 0xA),
+        (0xC, 0x9),
+        (0x8, 0xC),
+        (0x8, 0x8),
+        (0xC, 0xC),
+    ] {
+        put((SETUP | TWO, SELECT, first, second));
+    }
+    for bit in [7, 11, 12] {
+        put((SETUP | TWO | 1 << bit, SELECT, 0xC, 0x8));
+    }
+    for bit in [0, 1, 5, 7] {
+        put((SETUP | TWO, SELECT | 1 << bit, 0xC, 0x8));
+    }
+    (c, n)
+}
+
+/// S6's second run (`RP_MVED_S6=2`): what run mved-0005 found, asked
+/// whole. Vector bit 28 read the second reference there, so: the two
+/// references with different vectors (a B frame's mean), at half and
+/// quarter positions, with the rounding flag, in chroma; and the select
+/// word's bits 0, 1 and 3, which changed the picture.
+pub const S6_SECOND: bool = matches!(option_env!("RP_MVED_S6"), Some(v) if v.as_bytes()[0] == b'2');
+
+/// The second run's cases: the name, the set-up flags, the select bits,
+/// the first vector's top nibble and its offset from the macroblock's
+/// own place (in the set-up's units), the second's (nibble
+/// [`S6_NONE`] for none), and whether the chroma planes take the same
+/// nibbles (their offsets 0).
+pub type S6Second = (
+    &'static str,
+    u32,
+    u32,
+    (u32, i32, i32),
+    (u32, i32, i32),
+    bool,
+);
+
+/// See [`S6_SECOND`].
+pub const S6_SECOND_CASES: [S6Second; 13] = [
+    ("select bit 0", 0, 1, (0xC, 0, 0), (S6_NONE, 0, 0), false),
+    ("select bit 1", 0, 2, (0xC, 0, 0), (S6_NONE, 0, 0), false),
+    ("select bit 3", 0, 8, (0xC, 0, 0), (S6_NONE, 0, 0), false),
+    (
+        "select bits 0 and 1",
+        0,
+        3,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "ref 1 +1 pixel, ref 2 -1 pixel",
+        0x400,
+        0,
+        (0xC, 2, 0),
+        (0x9, -2, 0),
+        false,
+    ),
+    (
+        "ref 1 half across, ref 2 half down",
+        0x400,
+        0,
+        (0xC, 1, 0),
+        (0x9, 0, 1),
+        false,
+    ),
+    (
+        "ref 2 alone, half both ways",
+        0,
+        0,
+        (0xD, 1, 1),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "both vectors ref 2, 0 and +1 pixel",
+        0x400,
+        0,
+        (0xD, 0, 0),
+        (0x9, 2, 0),
+        false,
+    ),
+    (
+        "quarter units: ref 1 half across, ref 2 half down",
+        0x700,
+        0,
+        (0xC, 2, 0),
+        (0x9, 0, 2),
+        false,
+    ),
+    (
+        "bit 6: ref 1 half across, ref 2 whole",
+        0x440,
+        0,
+        (0xC, 1, 0),
+        (0x9, 0, 0),
+        false,
+    ),
+    (
+        "ref 2 first (d), ref 1 second (8)",
+        0x400,
+        0,
+        (0xD, 0, 0),
+        (0x8, 0, 0),
+        false,
+    ),
+    (
+        "chroma from ref 2 alone",
+        0,
+        0,
+        (0xD, 0, 0),
+        (S6_NONE, 0, 0),
+        true,
+    ),
+    (
+        "chroma the two references' mean",
+        0x400,
+        0,
+        (0xC, 0, 0),
+        (0x9, 0, 0),
+        true,
+    ),
+];
+
+/// S6's third run (`RP_MVED_S6=3`): the select word's bits 0 to 3, which
+/// run mved-0006 showed reading and writing every other line (most
+/// likely interlaced video's field predictions), with 16 x 8 blocks
+/// (set-up `0x18`) and vectors; and both chroma planes from reference 2.
+/// A flags value with size bits is the whole set-up word.
+pub const S6_THIRD: bool = matches!(option_env!("RP_MVED_S6"), Some(v) if v.as_bytes()[0] == b'3');
+
+/// See [`S6_THIRD`].
+pub const S6_THIRD_CASES: [S6Second; 14] = [
+    (
+        "chroma, both planes, ref 2",
+        0,
+        0,
+        (0xD, 0, 0),
+        (S6_NONE, 0, 0),
+        true,
+    ),
+    ("select 5", 0, 5, (0xC, 0, 0), (S6_NONE, 0, 0), false),
+    (
+        "select 1, vector 1 pixel down",
+        0,
+        1,
+        (0xC, 0, 2),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 1, 16 x 8",
+        0x18,
+        1,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 0, 16 x 8",
+        0x18,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 2, 16 x 8",
+        0x18,
+        2,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    ("select a", 0, 0xA, (0xC, 0, 0), (S6_NONE, 0, 0), false),
+    (
+        "select 8, 16 x 8",
+        0x18,
+        8,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 3, 16 x 8",
+        0x18,
+        3,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select f, 16 x 8",
+        0x18,
+        0xF,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 2, vector 1 pixel across",
+        0,
+        2,
+        (0xC, 2, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 2, vector 1 pixel down",
+        0,
+        2,
+        (0xC, 0, 2),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 7, 16 x 8",
+        0x18,
+        7,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 10 (lower half), 16 x 8",
+        0x18,
+        0x10,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+];
+
 /// S5's cases: the name, and whether the chip's transform is on.
 pub const S5_CASES: [(&str, bool); 13] = [
     ("a: prediction + one coefficient 400 in block 0", true),
@@ -992,6 +1267,297 @@ mod image {
         verdict
     }
 
+    /// S6 (see [`super::S6`]). As S5's frame; macroblock (1, 1) is the
+    /// case's, predicted from its own place. The log counts its 256 luma
+    /// pixels that are reference 1's, reference 2's, the two's mean
+    /// (rounded up) and 0. *Stop rule:* one run; no case showing
+    /// reference 2 closes the lead (R611).
+    fn s6(regs: &mut Mmio, vram: &mut [u8], f: &Frame420) -> Outcome {
+        use mv::mc::{SELECT, position, setup, vector};
+        draw_reference(vram, f, true);
+        for y in 0..f.height {
+            for x in (0..f.width).step_by(4) {
+                let w = u32::from_le_bytes(core::array::from_fn(|k| {
+                    (40 + 3 * (x + k as u32) + 2 * y) as u8
+                }));
+                let _ = store32_volatile(vram, REF2 + (y * f.stride + x) as usize, w);
+            }
+        }
+        cpu::drain_write_buffer();
+        let job = mv::Decode {
+            frame: *f,
+            out: OUT,
+            reference: REF,
+        };
+        let chroma: [u32; 8] = [
+            setup(1, 0),
+            SELECT,
+            vector(16, 16),
+            position(1, 1, true),
+            setup(2, 0),
+            SELECT,
+            vector(16, 16),
+            position(1, 1, true),
+        ];
+        let fields = vector(32, 32) & 0x0FFF_FFFF;
+        let (cases, n) = super::s6_cases();
+        let mut verdict = Outcome::Passed;
+        if super::S6_SECOND || super::S6_THIRD {
+            // The second reference whole, chroma too.
+            for off in (0..f.bytes()).step_by(4) {
+                let (row, col) = (
+                    (off / f.stride as usize) as u32,
+                    (off % f.stride as usize) as u32,
+                );
+                let w = u32::from_le_bytes(core::array::from_fn(|k| {
+                    (40 + 3 * (col + k as u32) + 2 * row) as u8
+                }));
+                let _ = store32_volatile(vram, REF2 + off, w);
+            }
+            cpu::drain_write_buffer();
+            let third = super::S6_THIRD_CASES;
+            let second = super::S6_SECOND_CASES;
+            let list: &[super::S6Second] = if super::S6_THIRD { &third } else { &second };
+            for &(name, flags, sel, a, b, in_chroma) in list {
+                rt::check_in();
+                let Ok(start) = mv::decode_start(&job, true, vram.len()) else {
+                    return Outcome::Failed;
+                };
+                clear_out(vram, f);
+                let mut win = decode_reset(regs);
+                for (off, v) in start {
+                    write(regs, off, v);
+                }
+                write(regs, 0x18, (REF2 / 8) as u32);
+                let per = if flags & mv::mc::QUARTER != 0 { 64 } else { 32 };
+                let set = if flags & 0x3C != 0 {
+                    flags
+                } else {
+                    setup(0, flags)
+                };
+                let word = |(top, dx, dy): (u32, i32, i32), at: i32| {
+                    top << 28 | (vector(at + dx, at + dy) & 0x0FFF_FFFF)
+                };
+                let mut sent = win.send(regs, 0, &[mv::mc::SESSION]);
+                for mb in 0..16u32 {
+                    if mb != 5 {
+                        sent = sent
+                            && win.send(
+                                regs,
+                                0,
+                                &mv::mc::predicted(mb % 4, mb / 4, 0, (0, 0), (0, 0)),
+                            );
+                        continue;
+                    }
+                    sent = sent && win.send(regs, 0, &[set, SELECT | sel, word(a, per)]);
+                    if b.0 != super::S6_NONE {
+                        sent = sent && win.send(regs, 0, &[word(b, per)]);
+                    }
+                    sent = sent && win.send(regs, 0, &[position(1, 1, false)]);
+                    if in_chroma {
+                        for plane in 1..3 {
+                            sent = sent
+                                && win.send(
+                                    regs,
+                                    0,
+                                    &[setup(plane, flags & 0x400), SELECT, word((a.0, 0, 0), 16)],
+                                );
+                            if b.0 != super::S6_NONE {
+                                sent = sent && win.send(regs, 0, &[word((b.0, 0, 0), 16)]);
+                            }
+                            sent = sent && win.send(regs, 0, &[position(1, 1, true)]);
+                        }
+                    } else {
+                        sent = sent && win.send(regs, 0, &chroma);
+                    }
+                }
+                let done = if sent {
+                    end_frame(regs, &mut win)
+                } else {
+                    None
+                };
+                let (intact, _) = guards(vram, OUT, f.bytes());
+                let mut leak = 0;
+                for y in 0..f.height {
+                    for x in 0..f.width {
+                        let inside = (16..32).contains(&x) && (16..32).contains(&y);
+                        let at = (y * f.stride + x) as usize;
+                        leak += u32::from(!inside && byte(vram, OUT + at) != byte(vram, REF + at));
+                    }
+                }
+                log!(
+                    "S6b {name}: sent {sent}; done {done:?} us; guards {intact}; {leak} luma pixels changed outside; status 0x{:08x}",
+                    read(regs, reg::STATUS)
+                );
+                for y in 16..32 {
+                    log_bytes("out", vram, OUT, f, (16, y), 16);
+                }
+                if leak != 0 {
+                    for y in 0..f.height {
+                        log_bytes("all", vram, OUT, f, (0, y), f.width);
+                    }
+                }
+                if in_chroma {
+                    // The chroma planes lie under the luma, side by side.
+                    for y in f.height + 8..f.height + 16 {
+                        log_bytes("chroma", vram, OUT, f, (0, y), f.width);
+                        log_bytes(
+                            "chroma plane 2",
+                            vram,
+                            OUT,
+                            f,
+                            (f.stride / 2, y),
+                            f.width / 2,
+                        );
+                        log_bytes(
+                            "chroma plane 2 reference 2",
+                            vram,
+                            REF2,
+                            f,
+                            (f.stride / 2, y),
+                            f.width / 2,
+                        );
+                    }
+                    for y in f.height + 8..f.height + 16 {
+                        log_bytes("chroma reference 1", vram, REF, f, (0, y), f.width);
+                    }
+                }
+                if done.is_none() || !intact {
+                    verdict = Outcome::Surprise;
+                }
+            }
+            return verdict;
+        }
+        for (i, &(set, sel, first, second)) in cases[..n].iter().enumerate() {
+            rt::check_in();
+            let Ok(start) = mv::decode_start(&job, true, vram.len()) else {
+                log!("S6: the frames were refused");
+                return Outcome::Failed;
+            };
+            clear_out(vram, f);
+            let mut win = decode_reset(regs);
+            for (off, v) in start {
+                write(regs, off, v);
+            }
+            write(regs, 0x18, (REF2 / 8) as u32);
+            let mut sent = win.send(regs, 0, &[mv::mc::SESSION]);
+            for mb in 0..16u32 {
+                if mb != 5 {
+                    sent = sent
+                        && win.send(
+                            regs,
+                            0,
+                            &mv::mc::predicted(mb % 4, mb / 4, 0, (0, 0), (0, 0)),
+                        );
+                    continue;
+                }
+                sent = sent && win.send(regs, 0, &[set, sel, first << 28 | fields]);
+                if second != super::S6_NONE {
+                    sent = sent && win.send(regs, 0, &[second << 28 | fields]);
+                }
+                sent = sent
+                    && win.send(regs, 0, &[position(1, 1, false)])
+                    && win.send(regs, 0, &chroma);
+            }
+            let done = if sent {
+                end_frame(regs, &mut win)
+            } else {
+                None
+            };
+            let (intact, _) = guards(vram, OUT, f.bytes());
+            let (mut leak, mut one, mut two, mut mean, mut zero) = (0, 0, 0, 0, 0);
+            for y in 0..f.height {
+                for x in 0..f.width {
+                    let at = (y * f.stride + x) as usize;
+                    let (o, a, b) = (
+                        u32::from(byte(vram, OUT + at)),
+                        u32::from(byte(vram, REF + at)),
+                        u32::from(byte(vram, REF2 + at)),
+                    );
+                    if (16..32).contains(&x) && (16..32).contains(&y) {
+                        one += u32::from(o == a);
+                        two += u32::from(o == b);
+                        mean += u32::from(o == (a + b + 1) >> 1);
+                        zero += u32::from(o == 0);
+                    } else {
+                        leak += u32::from(o != a);
+                    }
+                }
+            }
+            log!(
+                "S6 {i}: set-up 0x{set:08x} select 0x{sel:08x} vectors {first:x} {second:x}: sent {sent}; done {done:?} us; guards {intact}; of 256: reference-1 {one}, reference-2 {two}, mean {mean}, zero {zero}; {leak} changed outside; status 0x{:08x}",
+                read(regs, reg::STATUS)
+            );
+            log_bytes("out", vram, OUT, f, (16, 16), 16);
+            if done.is_none() || !intact {
+                verdict = Outcome::Surprise;
+            }
+        }
+        // WMV9's smaller blocks as Dell's decoder sends them
+        // (`0x1000FAA0`): the CPU's residuals with a size code in the
+        // header, code 2 an 8 x 4 block, 1 a 4 x 8, 3 a 4 x 4, each
+        // placed in 4-pixel steps; its residuals in rows of its own
+        // width. Here the second half (or the last quarter) of block 0.
+        for (code, x, y, count) in [(2u32, 0u32, 4u32, 32i16), (1, 4, 0, 32), (3, 4, 4, 16)] {
+            rt::check_in();
+            let Ok(start) = mv::decode_start(&job, false, vram.len()) else {
+                return Outcome::Failed;
+            };
+            clear_out(vram, f);
+            let mut win = decode_reset(regs);
+            for (off, v) in start {
+                write(regs, off, v);
+            }
+            let mut sent = win.send(regs, 0, &[mv::mc::SESSION]);
+            for mb in 0..16u32 {
+                if mb != 5 {
+                    sent = sent
+                        && win.send(
+                            regs,
+                            0,
+                            &mv::mc::predicted(mb % 4, mb / 4, 0, (0, 0), (0, 0)),
+                        );
+                    continue;
+                }
+                let mut data = [0u32; 16];
+                for (k, w) in data.iter_mut().enumerate().take(count as usize / 2) {
+                    let k = 2 * k as i16;
+                    *w = mv::mc::residuals(10 + k, 11 + k);
+                }
+                sent =
+                    sent && win.send(
+                        regs,
+                        0,
+                        &[
+                            setup(0, 0),
+                            SELECT,
+                            vector(32, 32),
+                            mv::mc::block(x, y, code, false),
+                            position(1, 1, false),
+                        ],
+                    ) && win.send(regs, 0, &chroma)
+                        && win.send(regs, 1, &data[..count as usize / 2]);
+            }
+            let done = if sent {
+                end_frame(regs, &mut win)
+            } else {
+                None
+            };
+            let (intact, _) = guards(vram, OUT, f.bytes());
+            log!(
+                "S6 size {code} at ({x}, {y}), {count} residuals 10..: sent {sent}; done {done:?} us; guards {intact}; status 0x{:08x}",
+                read(regs, reg::STATUS)
+            );
+            for row in 16..32 {
+                log_bytes("out", vram, OUT, f, (16, row), 16);
+            }
+            if done.is_none() || !intact {
+                verdict = Outcome::Surprise;
+            }
+        }
+        verdict
+    }
+
     /// S4 (ADR-0025): the chip's inverse scan and transform. Sixteen
     /// intra macroblocks a frame; every block gets one coefficient of
     /// level 0 except the first luma block of macroblock (1, 1), which
@@ -1255,7 +1821,32 @@ mod image {
             stages[1].name()
         );
 
-        if super::S5 {
+        if super::S6 {
+            let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
+                width: 64,
+                height: 64,
+                stride: 256,
+            });
+            let mut s6v = Outcome::NotRun;
+            if stages[1].go_on() {
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 1 OF 1: REFERENCE 2"],
+                );
+                log!("S6: which command bit reads the second reference");
+                s6v = s6(&mut e.regs, vram, &frame);
+            } else {
+                log!("S1 didn't leave the unit idle: no decode tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S6 {} (measured, not judged: the rows above)",
+                stages[0].name(),
+                stages[1].name(),
+                s6v.name()
+            );
+        } else if super::S5 {
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,
                 height: 64,
@@ -1483,6 +2074,23 @@ fn main() {}
 #[cfg(test)]
 mod tests {
     use super::{Outcome, conversion, idle};
+
+    #[test]
+    fn s6_asks_each_free_bit_once() {
+        let (cases, n) = super::s6_cases();
+        assert_eq!(n, 43);
+        assert_eq!(
+            cases[0],
+            (0x28, 0x0800_0000, 0xC, super::S6_NONE),
+            "the known form first"
+        );
+        for (i, a) in cases[..n].iter().enumerate() {
+            assert!(!cases[..i].contains(a), "case {i} is asked twice");
+            // Bits with a known job stay as the known form has them.
+            assert_eq!(a.0 & 0x37F, 0x28);
+            assert_eq!(a.1 & 0x50, 0);
+        }
+    }
 
     #[test]
     fn idle_needs_empty_fifos_and_no_status() {
