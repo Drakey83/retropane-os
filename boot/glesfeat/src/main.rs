@@ -2537,7 +2537,9 @@ mod image {
     /// primitive word don't change, so the TSP alone must tell the TA the
     /// vertex is a word longer. Not read: the word's encoding. The cases
     /// ask the chip: white untextured triangles over grey, fog colour red,
-    /// a plain draw (the control) after each.
+    /// a plain draw (the control) after each. **Answered by run
+    /// glesfeat-0040** (the cases as they stand, with TSP bit 23): fog
+    /// draws; the word's top byte 0 is all fog, 255 none.
     ///
     /// Reading the log: a case is drawn if TA and render are done and the
     /// control after it is white. "fog 00" and "fog FF" tell the word's
@@ -2551,29 +2553,64 @@ mod image {
     fn fog(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         const RED: u32 = 0xFFFF_0000;
         let clip = m3::ta::clip(W, H);
-        let fog_tsp = (TSP_SMOOTH & !(1 << 25)) | 1 << 24;
+        // Run glesfeat-0028: with bit 24 for 25 alone every six-word
+        // corner lost its triangle. Read after it (`0x02267D08`, the
+        // state's rebuild): **`GL_FOG` also sets TSP bit 23**, beside the
+        // shading bit 22 and the units' bits 19-16, the bits that tell
+        // the corner's words; the first run never set it. So: the same
+        // forms with bit 23, and bit 23 with bit 25 kept (which of 24
+        // and 25 is the fog itself).
+        let fog_tsp = (TSP_SMOOTH & !(1 << 25)) | 1 << 24 | 1 << 23;
+        let word_only = TSP_SMOOTH | 1 << 23;
         let corners = [(100.0f32, 100.0f32), (380.0, 100.0), (100.0, 540.0)];
         // (name, TSP, colour, the fog word a corner or none)
         let control = ("control", TSP_SMOOTH, 0xFFFF_FFFFu32, None);
-        let cases: [(&str, u32, u32, Option<[u32; 3]>); 11] = [
+        let cases: [(&str, u32, u32, Option<[u32; 3]>); 13] = [
             control,
-            ("fog 00", fog_tsp, 0xFFFF_FFFF, Some([0; 3])),
-            control,
-            ("fog FF", fog_tsp, 0xFFFF_FFFF, Some([0xFF00_0000; 3])),
+            ("bit 23, fog 00", fog_tsp, 0xFFFF_FFFF, Some([0; 3])),
             control,
             (
-                "ramp 00 FF 00",
+                "bit 23, fog FF",
+                fog_tsp,
+                0xFFFF_FFFF,
+                Some([0xFF00_0000; 3]),
+            ),
+            control,
+            (
+                "bit 23, ramp 00 FF 00",
                 fog_tsp,
                 0xFFFF_FFFF,
                 Some([0, 0xFF00_0000, 0]),
             ),
             control,
-            ("low bytes", fog_tsp, 0xFF40_4040, Some([0x00FF_FFFF; 3])),
+            (
+                "bit 23, low bytes",
+                fog_tsp,
+                0xFF40_4040,
+                Some([0x00FF_FFFF; 3]),
+            ),
             control,
-            ("five words", fog_tsp, 0xFFFF_FFFF, None),
+            (
+                "bit 23, bit 25 kept, fog FF",
+                word_only,
+                0xFFFF_FFFF,
+                Some([0xFF00_0000; 3]),
+            ),
+            control,
+            (
+                "bit 23, bit 25 kept, low bytes",
+                word_only,
+                0xFF40_4040,
+                Some([0x00FF_FFFF; 3]),
+            ),
             control,
         ];
-        for (name, tsp, colour, fog) in cases {
+        // Each form under this image's own 3D table, then under Dell's
+        // full one (the second texture unit needed the full one).
+        for (full, (name, tsp, colour, fog)) in [false, true]
+            .into_iter()
+            .flat_map(|t| cases.map(move |c| (t, c)))
+        {
             rt::check_in();
             let fill = rp_image::need(
                 cmd::fill(
@@ -2612,10 +2649,13 @@ mod image {
             // The fog colour: in the 3D stage's table if it is there, and
             // written before it either way.
             e.regs.write32(MBX + 0x63C, RED);
-            let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 32, &[(0x63C, RED)]);
+            let over: &[(usize, u32)] = if full { &FULL_TABLE } else { &[] };
+            let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 32, over);
+            let table = if full { "Dell's table" } else { "our table" };
             log!(
-                "  F {name} (TSP 0x{tsp:08x}, colour 0x{colour:08x}): {n} words, TA done {ta}, render done {done}; left (130,150) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}; 0x63C reads 0x{:08x}",
+                "  F {table}, {name} (TSP 0x{tsp:08x}, colour 0x{colour:08x}): {n} words, TA done {ta}, render done {done}; left (130,150) 0x{:08x}, mid (230,120) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}; 0x63C reads 0x{:08x}",
                 px(vram, 130, 150),
+                px(vram, 230, 120),
                 px(vram, 340, 120),
                 px(vram, 400, 600),
                 e.regs.read32(MBX + 0x63C)

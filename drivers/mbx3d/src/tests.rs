@@ -221,6 +221,19 @@ fn a_textured_list_points_like_doomgles() {
     assert_eq!(l[..3], [0x4100_0434, 0x4100_044E, END]);
 }
 
+/// The fog words as run glesfeat-0040 drew them on the X51v: Dell's flat
+/// and our Gouraud TSP fogged, and the corner word's sense.
+#[test]
+fn the_fog_words_are_the_ones_the_x51v_drew() {
+    assert_eq!(fogged(TSP_DELL | TSP_GOURAUD), 0x21E0_0E80);
+    assert_eq!(fogged(TSP_DELL), 0x21A0_0E80);
+    assert_eq!(fogged(fogged(TSP_DELL)), fogged(TSP_DELL));
+    assert_eq!(TSP_DELL & TSP_PLAIN, TSP_PLAIN);
+    assert_eq!(fog_word(0), 0);
+    assert_eq!(fog_word(255), 0xFF00_0000);
+    assert_eq!(fog_word(0x80), 0x8000_0000);
+}
+
 #[test]
 fn the_frame_state_matches_the_gles_drivers_values() {
     // DoomGLES's frame: 60 x 40 tiles, depth cleared to 1.0.

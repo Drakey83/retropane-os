@@ -53,6 +53,38 @@ pub const fn alpha_test(func: u32, reference: u32) -> u32 {
 /// vertex's colour (measured 2026-10-14; ISP bit 23, the PowerVR2's place
 /// for it, changed nothing).
 pub const TSP_GOURAUD: u32 = 1 << 22;
+/// TSP bit 23: each corner carries one more word after its colour (the
+/// offset colour's place). With [`TSP_PLAIN`] its low three bytes are
+/// added to the pixel; with [`TSP_FOG`] its top byte fogs it. Dell's
+/// driver sets it with `GL_FOG` (`0x02267D08`). Run glesfeat-0040 on the
+/// X51v; without it a six-word corner loses its triangle (run -0028).
+pub const TSP_CORNER_WORD: u32 = 1 << 23;
+/// TSP bit 24, in place of [`TSP_PLAIN`]: per-vertex fog. The pixel is
+/// the fog colour (register `0x63C`, `0x00RRGGBB`) where the corner
+/// word's top byte is 0 and its own colour where it is 255, the byte
+/// interpolated across the triangle ([`fog_word`]). Needs
+/// [`TSP_CORNER_WORD`]. Run glesfeat-0040.
+pub const TSP_FOG: u32 = 1 << 24;
+/// TSP bit 25, set in every unfogged word seen (Dell's `0x22200E80`):
+/// no fog.
+pub const TSP_PLAIN: u32 = 1 << 25;
+
+/// `tsp` with per-vertex fog: [`TSP_FOG`] for [`TSP_PLAIN`], and
+/// [`TSP_CORNER_WORD`]. Each corner then takes [`fog_word`] after its
+/// colour, and `0x63C` holds the fog colour.
+#[must_use]
+pub const fn fogged(tsp: u32) -> u32 {
+    (tsp & !TSP_PLAIN) | TSP_FOG | TSP_CORNER_WORD
+}
+
+/// A fogged corner's extra word: `clear` 255 leaves the corner's colour,
+/// 0 is all fog colour (the chip's sense, run glesfeat-0040: the word's
+/// top byte; its low bytes change nothing under [`TSP_FOG`]).
+#[must_use]
+pub const fn fog_word(clear: u8) -> u32 {
+    (clear as u32) << 24
+}
+
 /// TSP bit 13: blending on, with the factors of [`blend`] (`rp-mbx3d`
 /// version 23: vertex alpha and ARGB4444 texture alpha both blended
 /// exactly; without it the factors still apply but alpha acts as 1).
