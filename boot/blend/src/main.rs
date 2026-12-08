@@ -370,6 +370,64 @@ pub const SIG_PROBE_565: [u16; 32] = {
     t[31] = 0x45EF;
     t
 };
+/// P10l (`RP_BLEND_SIGS=6`, variant `rgbs4`; unattended): run blend-0024
+/// read the scaler's RGB output pixel by pixel: green and red change
+/// places, blue stays, 7 bits each, and on every odd column the red
+/// output is `0xFF` whatever goes in (with 2 taps `0x7F`, and every
+/// other line black). That is the shape of a 4:2:2 path: one channel
+/// carried at half rate across. Intel's `VSCTRL` has a bit for how the
+/// half-rate samples sit (22, co-sited) and the scaler has a bypass
+/// each way, an order bit and a start position. *Dell and Windows
+/// Mobile* never scale RGB. *Ours:* the same one-pixel probes on 4
+/// pixels, 8 colours, under 14 settings: which of them, if any, gives
+/// every pixel its own colour (after the green-red swap, which a source
+/// written swapped undoes). *Stop rule:* one run. A setting gives all
+/// four pixels the swapped colour: scaled RGB works at that setting,
+/// and the driver takes it with this run as proof. None: the half-rate
+/// channel is the scaler's own, recorded, and RGB through the scaler is
+/// closed as not usable (UYVY stays the scaled route).
+pub const SIG_RGB4: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'6');
+/// P10l's 8 RGB565 values.
+pub const SIG_FIX_565: [u16; 8] = [
+    0x0000, 0xFFFF, 0x8000, 0x0400, 0x0010, 0x45EF, 0x7BEF, 0x1863,
+];
+/// One of P10l's settings: the output's width and height from a 32 x 32
+/// source, the vertical taps, bits set in `VSCTRL`, bits set and bits
+/// cleared in `SPOCTRL`, the across pitch (0: as the driver writes it),
+/// the across start position (`None`: the driver's 4.0), and whether
+/// the filter's coefficients are all written 0.
+pub type SigFix = (u16, u16, u8, u32, u32, u32, u32, Option<u32>, bool);
+/// P10l's settings.
+pub const SIG_FIXES: [SigFix; 14] = [
+    // 0: run blend-0024's setting.
+    (64, 64, 4, 0, 0, 0, 0x800, None, false),
+    // 1: `VSCTRL` bit 22, co-sited.
+    (64, 64, 4, 1 << 22, 0, 0, 0x800, None, false),
+    // 2: across before down (`SPOCTRL` bit 29).
+    (64, 64, 4, 0, 1 << 29, 0, 0x800, None, false),
+    // 3: both.
+    (64, 64, 4, 1 << 22, 1 << 29, 0, 0x800, None, false),
+    // 4: the across scaler bypassed (the driver's 1:1), down 2x.
+    (32, 64, 4, 0, 0, 0, 0, None, false),
+    // 5: the down scaler bypassed, across 2x.
+    (64, 32, 4, 0, 0, 0, 0x800, None, false),
+    // 6: across 1:1 through the scaler (no bypass, pitch 0x1000).
+    (32, 64, 4, 0, 0, 1 << 31, 0x1000, None, false),
+    // 7: the coefficients all 0 (as Windows Mobile leaves them).
+    (64, 64, 4, 0, 0, 0, 0x800, None, true),
+    // 8, 9: `VSCTRL`'s reserved bits 23 and 24.
+    (64, 64, 4, 1 << 23, 0, 0, 0x800, None, false),
+    (64, 64, 4, 1 << 24, 0, 0, 0x800, None, false),
+    // 10: the across start position 0.
+    (64, 64, 4, 0, 0, 0, 0x800, Some(0), false),
+    // 11: one tap, co-sited.
+    (64, 64, 1, 1 << 22, 0, 0, 0x800, None, false),
+    // 12: across decimated first (`SHCTRL` bit 15), pitch 0x800.
+    (64, 64, 4, 0, 0, 0, 0x8800, None, false),
+    // 13: the colour conversion on (`VSCTRL` bit 25).
+    (64, 64, 4, 1 << 25, 0, 0, 0x800, None, false),
+];
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -2792,6 +2850,123 @@ mod image {
         }
     }
 
+    /// P10l ([`super::SIG_RGB4`]).
+    fn sig_rgb4<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x41_0000;
+        const AT_Y: u16 = 128;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS4 (P10L)",
+                "STEP 1 OF 1: THE SCALER'S SETTINGS",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        let src = VideoPlane::new(VideoFormat::Rgb565, 32, 32, SRC_AT);
+        let _ = writeln!(
+            RunLog,
+            "P10L key: per pixel x,y: b0 = the basis; cNN = setting NN's 8 values 0000 FFFF 8000 0400 0010 45EF 7BEF 1863 (RGB565)"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..4 {
+            let (x, y) = (px0 + k % 2, py0 + k / 2);
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            for (n, &(ow, oh, taps, vs, spo, spo_off, across, start, zero)) in
+                super::SIG_FIXES.iter().enumerate()
+            {
+                let scale = layers::Scale {
+                    out_w: ow,
+                    out_h: oh,
+                    y: AT_Y,
+                    taps,
+                    ..layers::Scale::NONE
+                };
+                d.show_video(&src, blendtest::VIDEO);
+                for (off, v) in layers::SCALER_FILTER {
+                    d.regs().write32(off, if zero { 0 } else { v });
+                }
+                for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                    d.regs().write32(off, v);
+                }
+                let r = d.regs();
+                let v = r.read32(layers::reg::VSCTRL);
+                r.write32(layers::reg::VSCTRL, v | vs);
+                let mut v = r.read32(layers::reg::SPOCTRL) & !spo_off | spo;
+                if oh != 32 {
+                    v = v & !0xFFFF | 0x400;
+                }
+                r.write32(layers::reg::SPOCTRL, v);
+                let mut hc = r.read32(layers::reg::SHCTRL);
+                if across != 0 {
+                    hc = hc & !0xFFFF | across;
+                }
+                if let Some(s) = start {
+                    hc = hc & 0xFFFF | s << 16;
+                }
+                r.write32(layers::reg::SHCTRL, hc);
+                if k == 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "P10L setting {n:02}: VSCTRL {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                        r.read32(layers::reg::VSCTRL),
+                        r.read32(layers::reg::SSSIZE),
+                        r.read32(layers::reg::SPOCTRL),
+                        r.read32(layers::reg::SHCTRL)
+                    );
+                }
+                let mut out = [0u32; 8];
+                for (i, o) in out.iter_mut().enumerate() {
+                    let c = super::SIG_FIX_565[i].to_le_bytes();
+                    for px in vram[SRC_AT..SRC_AT + 32 * 32 * 2].chunks_exact_mut(2) {
+                        px.copy_from_slice(&c);
+                    }
+                    *o = snap(d);
+                }
+                sig_raw(format_args!("{x},{y}c{n:02}"), &out);
+            }
+            vram[at..at + 2].copy_from_slice(&0xF000u16.to_le_bytes());
+            rt::check_in();
+        }
+        d.hide_video();
+    }
+
     /// P10k ([`super::SIG_RGB3`]).
     fn sig_rgb3<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -3904,7 +4079,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB3 {
+            if super::SIG_RGB4 {
+                sig_rgb4(&mut d, vram);
+            } else if super::SIG_RGB3 {
                 sig_rgb3(&mut d, vram);
             } else if super::SIG_RGB2 {
                 sig_rgb2(&mut d, vram);
@@ -4019,6 +4196,17 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10l: every setting keeps the probes inside the picture (32
+        // or 64 wide and high), with taps the scaler has, and touches
+        // only the bits it names.
+        for (ow, oh, taps, vs, spo, spo_off, across, start, _) in super::SIG_FIXES {
+            assert!((ow == 32 || ow == 64) && (oh == 32 || oh == 64));
+            assert!(matches!(taps, 1 | 2 | 4));
+            assert!(vs & !(1 << 22 | 1 << 23 | 1 << 24 | 1 << 25) == 0);
+            assert!(spo & !(1 << 29) == 0 && spo_off & !(1 << 31) == 0);
+            assert!(across <= 0xFFFF && start.is_none_or(|s| s <= 0xFFFF));
+        }
+        assert!(super::SIG_PROBE.0 + 2 <= 32 && super::SIG_PROBE.1 + 2 <= 128 + 32);
         // P10k: its 32 RGB565 values differ, and its 16 probes lie
         // inside P10j's hole (so inside the video plane).
         for (i, a) in super::SIG_PROBE_565.iter().enumerate() {

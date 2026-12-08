@@ -277,6 +277,13 @@ pub fn boot_loader_blend_p10g(root: &Path) -> Result<(), String> {
             4,
             ("RP_BLEND_SECONDS", "1"),
         ),
+        (
+            "RP_BLEND_SIGS",
+            "6",
+            "P10J 25,153c13 ",
+            1,
+            ("RP_BLEND_SECONDS", "1"),
+        ),
         ("RP_BLEND_STREAM", "3", "P10H", 2, ("RP_BLEND_SECONDS", "1")),
     ] {
         let bin = variant_image_with(root, "rp-blend", (flag, value), Some(with))?;
