@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(w.last(), Some(&(reg::DSCTRL, 0x8000_0020)));
         // The video plane read 0 (hidden, in the graphics plane's bottom
         // slot): parked in the middle, one write (GC2DC run 2); and the
-        // cursor, which read 0 too, to the top (R601).
+        // cursor, which read 0 too, to the top (R611).
         assert_eq!(w.len(), 2 + 9 + 5 + 1 + 1);
         assert!(w.contains(&(layers::reg::HCSIZE, 0x4000_0000)));
         assert!(w.contains(&(reg::GSCADR, 0x8000_6000)));

@@ -100,7 +100,7 @@ pub const PLANE_STEPS: [(&str, &str); 22] = [
 ];
 
 /// Run P10b (`RP_BLEND_LUT`; device build `RP_BLEND_LUT=1 cargo xtask
-/// codegen-variant rp-blend lut`; R601, gate V6, V16): what P10's photos
+/// codegen-variant rp-blend lut`; R611, gate V6, V16): what P10's photos
 /// (run blend-0008) left open. The look-up table behind `GSCTRL` bit 31
 /// is live (it blanked the indexed plane and darkened ARGB4444) but our
 /// `GPLUT` writes did not load it: five ways of loading it, each read
@@ -127,7 +127,7 @@ pub const LUT_STEPS: [(&str, &str); 12] = [
 ];
 
 /// Run P10c (`RP_BLEND_LUT2`; device build `RP_BLEND_LUT2=1 cargo xtask
-/// codegen-variant rp-blend lut2`), what run blend-0009 left (R601): the
+/// codegen-variant rp-blend lut2`), what run blend-0009 left (R611): the
 /// table loaded only for the chunks of the load that waited for a frame
 /// event (three of eight landed), and the blend steps were garbled with
 /// the plane alpha at 0x80 and the (off) cursor in the graphics plane's
@@ -896,7 +896,7 @@ mod image {
         d.hide_video();
     }
 
-    /// The P10c steps (R601, after run blend-0009).
+    /// The P10c steps (R611, after run blend-0009).
     fn lut2_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{Blend, Layer, Slot};
         use rp_drv_mbx_display::{PixelFormat, Plane};

@@ -68,7 +68,7 @@ extern unsigned rp_ln_counts[2]; /* kit 90: light nodes met, surfaces tried (ref
 #define RP_TA_END        0xF0000000u
 
 /*
-R602 (the owner, 2026-12-07: "build bit 17 for real and measure the fps"):
+R612 (the owner, 2026-12-07: "build bit 17 for real and measure the fps"):
 the corners' words as 16.16 fixed point, the form run port-runner-0002
 showed the 2700G draws as the floats' picture (strip header bit 17 with
 the state block's bit 6 word 0x80000010; form 3: the depth words carrying
@@ -356,7 +356,7 @@ void RP_EmitInit( void )
 	rp_shot = gEngfuncs.Cvar_Get( "rp_shot", "0", 0, "ref_rp: R352: 1 writes this frame's 2700G picture to the card (shot-N.565) and logs its decals" );
 	rp_picture = gEngfuncs.Cvar_Get( "rp_picture", "4", FCVAR_ARCHIVE, "ref_rp: R343: the picture's brightness, 0 (the game's own dark look) to 8 (daylight), 4 the default: the screen's curve and the light together" );
 #ifdef RP_TA17
-	rp_zup_var = gEngfuncs.Cvar_Get( "rp_zup", "4", 0, "ref_rp: R602: the fixed-point depth words carry 2^rp_zup / z, 0 to 12 (4: run port-runner-0002's form 3)" );
+	rp_zup_var = gEngfuncs.Cvar_Get( "rp_zup", "4", 0, "ref_rp: R612: the fixed-point depth words carry 2^rp_zup / z, 0 to 12 (4: run port-runner-0002's form 3)" );
 #endif
 	rp_near = gEngfuncs.Cvar_Get( "rp_near", "1", 0, "ref_rp: R347: the near plane in units, 1 to 8 (1 ref_rp's own, 4 Half-Life GL's); a ladder's look" );
 	rp_partsave = gEngfuncs.Cvar_Get( "rp_partsave", "0", 0, "ref_rp: R425: 1 writes each second's heaviest scene by kind to the card (in_rp.c at the run's end)" );
@@ -437,7 +437,7 @@ static void RP_EmitReport( void )
 #ifdef RP_TA17
 	if( rp_emit_on == 2 )
 	{
-		fprintf( stderr, "rp-emit: R602: corners sent as 16.16 (header bit 17, state word 0x80000010), depth words 2^%d / z; %u x or y held at +-32767 since the last report\n",
+		fprintf( stderr, "rp-emit: R612: corners sent as 16.16 (header bit 17, state word 0x80000010), depth words 2^%d / z; %u x or y held at +-32767 since the last report\n",
 			rp_zup, rp_clamped );
 		rp_clamped = 0;
 	}
@@ -3207,7 +3207,7 @@ depth is under a unit at 500 units (a rib stands 8 proud), and the chip
 keeps the decals' same step apart without speckle (runs 326-328).
 -rpcoplanar keeps the old way for a side by side.
 */
-/* RP_COPLANAR_BIAS: beside RP_FixBits (R602) */
+/* RP_COPLANAR_BIAS: beside RP_FixBits (R612) */
 #define RP_COPLANAR( fa ) ( rp_cop && ( rp_cop[( fa ) - rp_wmodel->surfaces >> 3] >> (( ( fa ) - rp_wmodel->surfaces ) & 7 ) & 1 ))
 
 static void RP_CoplanarMark( const model_t *mod )
@@ -8477,7 +8477,7 @@ by 2^-9 of itself: a polygon offset), since its corners are not the
 wall's and equal depths would speckle. The colour is the picture's own,
 unlit, as ref_soft's baked decals are.
 */
-/* RP_DECAL_BIAS: beside RP_FixBits (R602) */
+/* RP_DECAL_BIAS: beside RP_FixBits (R612) */
 
 /*
 A decal's polygon on its face: the face's own corners in the decal's
