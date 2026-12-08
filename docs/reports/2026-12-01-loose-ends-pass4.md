@@ -662,3 +662,14 @@ ci` passed clean on exactly eacd9f5b; checked with `git ls-remote origin`
 after the push. The loader's spill at a run's close hasn't run yet;
 nothing in this push has run on the X51v.
 
+
+**Push record (2026-12-08, the wallpaper split and the faster frost
+row).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, eacd9f5b -> e2549637 (b90613d8, eacd9f5b's
+record; 8ff74232, R616's `wallpaper load by part` line; bec8da1d, the
+frost row's vertical blend once per cell column, bit-exact by test, the
+emulator's frost written 94 -> 69.8 ms, the bytes from the two weather
+parsers built for size; e2549637, its test's clippy fix). `cargo xtask
+ci` passed clean on exactly e2549637; checked with `git ls-remote
+origin` after the push. GitHub CI was green on dd5f74ed. Nothing in this
+push has run on the X51v.
