@@ -170,16 +170,38 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
     /// once, never between scenes: audit C81).
     pub fn start(
         regs: &'r mut B,
+        ready: &super::ta_setup::Ready,
+        l: &Layout,
+        clock: Clock,
+        limit_us: u32,
+    ) -> Self {
+        Self::start_grid(regs, ready, l, clock, limit_us, 0, 0)
+    }
+
+    /// [`Self::start`] with bits of the table's `0x85C` set (`set`) and
+    /// cleared (`clear`) for this scene, its end included: a test's way to
+    /// ask the chip about that word's unmeasured bits (`rp-glesfeat` Z:
+    /// bits 19 and 18, which the GLES driver's scene routine `0x0225E5C4`
+    /// changes when the surface has a depth buffer). No driver sets any.
+    pub fn start_grid(
+        regs: &'r mut B,
         _ready: &super::ta_setup::Ready,
         l: &Layout,
         clock: Clock,
         limit_us: u32,
+        set: u32,
+        clear: u32,
     ) -> Self {
         let en = regs.read32(MBX + reg::ENABLE);
         regs.write32(MBX + reg::CLEAR, DONE);
         regs.write32(MBX + reg::ENABLE, en | DONE);
         let t0 = (clock.now)();
-        let table = l.start_table();
+        let mut table = l.start_table();
+        for p in &mut table {
+            if p.0 == GRID {
+                p.1 = (p.1 | set) & !clear;
+            }
+        }
         for &(off, v) in &table {
             regs.write32(MBX + off, v);
         }

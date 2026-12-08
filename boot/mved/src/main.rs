@@ -102,6 +102,67 @@ pub fn conversion(done: bool, guards_intact: bool, matched: bool) -> Outcome {
     }
 }
 
+/// Whether this build runs the decoder's own stages, S3 and S4
+/// (`RP_MVED_DECODE`; device build `RP_MVED_DECODE=1 cargo xtask
+/// codegen-variant rp-mved decode`), after S0 and S1 as their set-up; the
+/// conversions (S2) passed on 2026-10-25 and aren't run again.
+pub const DECODE: bool = option_env!("RP_MVED_DECODE").is_some();
+
+/// One of S3's cases ([`S3_CASES`]).
+pub type S3Case = (&'static str, u32, (i32, i32), (i32, i32), bool);
+
+/// S3's cases: the name, the set-up flags, the luma and chroma offsets in
+/// the vector's units, and whether the reference's luma is the noise
+/// (the gradient otherwise).
+pub const S3_CASES: [S3Case; 10] = [
+    (
+        "a: every block from its own place",
+        0,
+        (0, 0),
+        (0, 0),
+        false,
+    ),
+    ("b: luma and chroma +2 across", 0, (2, 0), (2, 0), false),
+    ("c: +1 across", 0, (1, 0), (1, 0), false),
+    ("d: +2 down", 0, (0, 2), (0, 2), false),
+    (
+        "e: bits 9-8 set, luma +4 across",
+        0x300,
+        (4, 0),
+        (2, 0),
+        false,
+    ),
+    ("f: +1 across, noise", 0, (1, 0), (1, 0), true),
+    ("g: +1 across, bit 6, noise", 0x40, (1, 0), (1, 0), true),
+    (
+        "h: bits 9-8 set, +1 across, noise",
+        0x300,
+        (1, 0),
+        (1, 0),
+        true,
+    ),
+    ("i: +1 down, noise", 0, (0, 1), (0, 1), true),
+    ("j: +1 across and down, noise", 0, (1, 1), (1, 1), true),
+];
+
+/// S4's cases: the name, the scan mode, and the one coefficient of the
+/// measured block (zeros before it, its level).
+pub const S4_CASES: [(&str, u32, u32, i16); 13] = [
+    ("a: every coefficient 0", 3, 0, 0),
+    ("b: the first coefficient 400", 3, 0, 400),
+    ("c: the first coefficient -400", 3, 0, -400),
+    ("d: scan 3, the 2nd", 3, 1, 400),
+    ("e: scan 3, the 3rd", 3, 2, 400),
+    ("f: scan 3, the 9th", 3, 8, 400),
+    ("g: scan 3, the 64th", 3, 63, 400),
+    ("h: scan 0, the 2nd", 0, 1, 400),
+    ("i: scan 0, the 3rd", 0, 2, 400),
+    ("j: scan 1, the 2nd", 1, 1, 400),
+    ("k: scan 1, the 3rd", 1, 2, 400),
+    ("l: scan 2, the 2nd", 2, 1, 400),
+    ("m: scan 2, the 3rd", 2, 2, 400),
+];
+
 #[cfg(target_os = "none")]
 mod image {
     use core::fmt::Write;
@@ -119,7 +180,7 @@ mod image {
     use rp_hal_pxa27x::{Mmio, cpu, rt};
     use rp_hal_x51v::devices::RunLog;
 
-    use super::{MARKER, Outcome, conversion, idle};
+    use super::{DECODE, MARKER, Outcome, S3_CASES, S4_CASES, conversion, idle};
 
     use rp_image::crash;
 
@@ -392,6 +453,320 @@ mod image {
     /// the chip's YUY2 read as U first (top right), its mode-3 output in
     /// the closest hypothesis' byte order (bottom left), the four stages'
     /// squares (bottom right).
+    // ---------------------------------------------------- S3 and S4
+
+    const REF: usize = 0x0044_0000;
+    const OUT: usize = 0x0045_0000;
+
+    /// The command windows' place in the register window, and each one's
+    /// next word (they wrap at 512 words, as Dell's library writes them).
+    struct Windows([usize; 2]);
+
+    impl Windows {
+        /// `words` into window `win` (0 commands, 1 coefficients), each
+        /// only when its FIFO has room; false if the room never came in
+        /// 20 ms.
+        fn send(&mut self, regs: &mut Mmio, win: usize, words: &[u32]) -> bool {
+            let mut room = 0;
+            for &w in words {
+                let t0 = rt::ticks();
+                while room == 0 {
+                    let f = mv::Fifo::from_reg(read(regs, reg::FIFO));
+                    room = if win == 0 {
+                        f.command_room()
+                    } else {
+                        f.coefficient_room()
+                    };
+                    if room == 0 && us_since(t0) > 20_000 {
+                        log!(
+                            "    window {win}: no room in 20 ms (FIFO 0x{:08x}, status 0x{:08x})",
+                            read(regs, reg::FIFO),
+                            read(regs, reg::STATUS)
+                        );
+                        return false;
+                    }
+                }
+                regs.write32(
+                    mv::WINDOWS.start + 0x1000 * win + 4 * (self.0[win] & 0x1FF),
+                    w,
+                );
+                self.0[win] += 1;
+                room -= 1;
+            }
+            true
+        }
+    }
+
+    /// The decoder reset and the windows back at their start.
+    fn decode_reset(regs: &mut Mmio) -> Windows {
+        for (off, v) in RESET_SEQUENCE {
+            write(regs, off, v);
+            rt::delay_us(10);
+        }
+        Windows([0; 2])
+    }
+
+    /// The frame's end word, then status bit 1 polled for 100 ms and
+    /// acknowledged; how long it took.
+    fn end_frame(regs: &mut Mmio, win: &mut Windows) -> Option<u32> {
+        let t0 = rt::ticks();
+        if !win.send(regs, 0, &[mv::mc::END_FRAME]) {
+            return None;
+        }
+        while us_since(t0) < LIMIT_US {
+            if read(regs, reg::STATUS) & mv::FRAME_DONE != 0 {
+                let us = us_since(t0);
+                write(regs, reg::ACK, mv::FRAME_DONE);
+                return Some(us);
+            }
+        }
+        log!(
+            "    the frame never said done (status 0x{:08x}, FIFO 0x{:08x})",
+            read(regs, reg::STATUS),
+            read(regs, reg::FIFO)
+        );
+        None
+    }
+
+    /// The reference frame: the gradient or the noise as luma, the two
+    /// chroma halves as S2's.
+    fn draw_reference(vram: &mut [u8], f: &Frame420, noisy: bool) {
+        for off in (0..f.bytes()).step_by(4) {
+            let (row, col) = (off / f.stride as usize, off % f.stride as usize);
+            let w = if noisy && row < f.height as usize && col < f.width as usize {
+                u32::from_le_bytes(core::array::from_fn(|k| {
+                    mv::noise((col + k) as u32, row as u32)
+                }))
+            } else {
+                mv::test_frame_word(f, off)
+            };
+            let _ = store32_volatile(vram, REF + off, w);
+        }
+        cpu::drain_write_buffer();
+    }
+
+    /// The output frame zeroed (no test value is 0) between its guards.
+    fn clear_out(vram: &mut [u8], f: &Frame420) {
+        arm_guards(vram, OUT, f.bytes());
+        for off in (0..f.bytes()).step_by(4) {
+            let _ = store32_volatile(vram, OUT + off, 0);
+        }
+        cpu::drain_write_buffer();
+    }
+
+    /// One plane of the output against the same place of the reference:
+    /// the tally over the inside (a border of `edge` left out), and how
+    /// many of all its pixels are still 0 (never written).
+    fn tally(vram: &[u8], f: &Frame420, plane: usize, edge: u32) -> (mv::Shift, u32) {
+        let (x0, y0, w, h) = match plane {
+            0 => (0, 0, f.width, f.height),
+            1 => (0, f.height, f.width / 2, f.height / 2),
+            _ => (f.stride / 2, f.height, f.width / 2, f.height / 2),
+        };
+        let at = |x: u32, y: u32| ((y0 + y) * f.stride + x0 + x) as usize;
+        let (mut s, mut unwritten) = (mv::Shift::default(), 0);
+        for y in 0..h {
+            for x in 0..w {
+                let got = byte(vram, OUT + at(x, y));
+                unwritten += u32::from(got == 0);
+                if x >= edge && x < w - edge && y >= edge && y < h - edge {
+                    s.add(got, byte(vram, REF + at(x, y)));
+                }
+            }
+        }
+        (s, unwritten)
+    }
+
+    fn log_tally(name: &str, (s, unwritten): &(mv::Shift, u32)) {
+        let (d, n) = s.commonest();
+        let _ = write!(
+            RunLog,
+            "    {name}: out - reference is {d:+} for {n} of {} inside pixels; by difference",
+            s.total()
+        );
+        for (k, &c) in s.by.iter().enumerate() {
+            if c != 0 {
+                let _ = write!(RunLog, " {:+}:{c}", k as i32 - 8);
+            }
+        }
+        log!("; beyond 8: {}; never written: {unwritten}", s.beyond);
+    }
+
+    /// `n` bytes of a frame from pixel (`x`, `y`) of its luma.
+    fn log_bytes(what: &str, vram: &[u8], base: usize, f: &Frame420, (x, y): (u32, u32), n: u32) {
+        let _ = write!(RunLog, "    {what} row {y} from x {x}:");
+        for k in 0..n {
+            let _ = write!(
+                RunLog,
+                " {:02x}",
+                byte(vram, base + (y * f.stride + x + k) as usize)
+            );
+        }
+        log!();
+    }
+
+    /// S3 (ADR-0025): motion compensation with no residual. Sixteen
+    /// macroblocks a frame, each predicted whole as the decoder sends a
+    /// skipped one, with the case's flags and offsets.
+    ///
+    /// Reading the log. The gradient's luma is `16 + 2x + y`, its chroma
+    /// rises (falls) 2 a pixel across, so the commonest "out - reference"
+    /// IS the shift: luma +2 = one pixel across, +1 = half a pixel
+    /// across or one down; chroma +2 (-2 in the second half) = one pixel.
+    /// Case a must be +0 everywhere with nothing unwritten: the words,
+    /// the planes' order and the vectors' zero are right. b-e then give
+    /// the vector's units with and without bits 9-8; the noise cases'
+    /// rows are for fitting the filter and its rounding offline (bit 6
+    /// against none).
+    fn s3(regs: &mut Mmio, vram: &mut [u8], f: &Frame420) -> Outcome {
+        let job = mv::Decode {
+            frame: *f,
+            out: OUT,
+            reference: REF,
+        };
+        let Ok(start) = mv::decode_start(&job, false, vram.len()) else {
+            log!("S3: the frames were refused");
+            return Outcome::Failed;
+        };
+        let (mut verdict, mut noisy_now) = (Outcome::Passed, None);
+        for (name, flags, luma, chroma, noisy) in S3_CASES {
+            rt::check_in();
+            if noisy_now != Some(noisy) {
+                draw_reference(vram, f, noisy);
+                noisy_now = Some(noisy);
+            }
+            clear_out(vram, f);
+            let mut win = decode_reset(regs);
+            for (off, v) in start {
+                write(regs, off, v);
+            }
+            let mut sent = win.send(regs, 0, &[mv::mc::SESSION]);
+            for mb in 0..16 {
+                sent = sent
+                    && win.send(
+                        regs,
+                        0,
+                        &mv::mc::predicted(mb % 4, mb / 4, flags, luma, chroma),
+                    );
+            }
+            let done = if sent {
+                end_frame(regs, &mut win)
+            } else {
+                None
+            };
+            let (intact, _) = guards(vram, OUT, f.bytes());
+            log!(
+                "S3 {name} (flags 0x{flags:x}, luma {luma:?}, chroma {chroma:?}): words sent {sent}; done {done:?} us; guards intact {intact}"
+            );
+            let planes = [
+                tally(vram, f, 0, 8),
+                tally(vram, f, 1, 4),
+                tally(vram, f, 2, 4),
+            ];
+            log_tally("luma", &planes[0]);
+            log_tally("chroma, first half", &planes[1]);
+            log_tally("chroma, second half", &planes[2]);
+            if noisy {
+                for y in [19, 20, 21] {
+                    log_bytes("reference", vram, REF, f, (15, y), 20);
+                }
+                log_bytes("out      ", vram, OUT, f, (16, 20), 16);
+            } else {
+                log_bytes("out", vram, OUT, f, (0, 0), 12);
+                log_bytes("out", vram, OUT, f, (52, 63), 12);
+            }
+            let exact = planes
+                .iter()
+                .all(|(s, u)| s.commonest() == (0, s.total()) && *u == 0);
+            if done.is_none() || !intact {
+                verdict = Outcome::Failed;
+                // Nothing after a frame that didn't finish says anything.
+                break;
+            }
+            if name.starts_with("a:") && !exact {
+                verdict = Outcome::Surprise;
+            }
+        }
+        verdict
+    }
+
+    /// S4 (ADR-0025): the chip's inverse scan and transform. Sixteen
+    /// intra macroblocks a frame; every block gets one coefficient of
+    /// level 0 except the first luma block of macroblock (1, 1), which
+    /// gets the case's (after `run` zeros).
+    ///
+    /// Reading the log. Case a gives the value an empty intra block
+    /// decodes to. b and c give the transform's gain: for a first
+    /// coefficient of 400, MPEG's transform (IEEE 1180) gives +50, WMV9's
+    /// integer one +56. The 8 x 8 blocks of d-m, fitted offline against
+    /// each basis picture of each transform, give the scan orders and
+    /// say which transform the chip has (so whether MPEG-4 and MPEG-2
+    /// can use it).
+    fn s4(regs: &mut Mmio, vram: &mut [u8], f: &Frame420) -> Outcome {
+        let job = mv::Decode {
+            frame: *f,
+            out: OUT,
+            reference: REF,
+        };
+        let Ok(start) = mv::decode_start(&job, true, vram.len()) else {
+            log!("S4: the frames were refused");
+            return Outcome::Failed;
+        };
+        let mut verdict = Outcome::Passed;
+        for (name, scan, run, level) in S4_CASES {
+            rt::check_in();
+            clear_out(vram, f);
+            let mut win = decode_reset(regs);
+            for (off, v) in start {
+                write(regs, off, v);
+            }
+            let mut sent =
+                win.send(regs, 0, &[mv::mc::SESSION]) && win.send(regs, 1, &[mv::mc::scan(scan)]);
+            for mb in 0..16u32 {
+                let mut coefficients = [mv::mc::coefficient(0, 0, true); 6];
+                if mb == 5 {
+                    coefficients[0] = mv::mc::coefficient(run, level, true);
+                }
+                sent = sent
+                    && win.send(regs, 0, &mv::mc::intra(mb % 4, mb / 4))
+                    && win.send(regs, 1, &coefficients);
+            }
+            let done = if sent {
+                end_frame(regs, &mut win)
+            } else {
+                None
+            };
+            let (intact, _) = guards(vram, OUT, f.bytes());
+            // The value most of the frame holds, and the pixels outside
+            // the measured block that differ from it.
+            let base = byte(vram, OUT + (40 * f.stride + 40) as usize);
+            let mut leak = 0;
+            for y in 0..f.height {
+                for x in 0..f.width {
+                    let inside = (16..24).contains(&x) && (16..24).contains(&y);
+                    leak +=
+                        u32::from(!inside && byte(vram, OUT + (y * f.stride + x) as usize) != base);
+                }
+            }
+            log!(
+                "S4 {name} (scan {scan}, {run} zeros then {level}): words sent {sent}; done {done:?} us; guards intact {intact}; luma elsewhere 0x{base:02x} ({leak} pixels outside the block differ); chroma 0x{:02x} and 0x{:02x}",
+                byte(vram, OUT + f.chroma() + (8 * f.stride + 8) as usize),
+                byte(
+                    vram,
+                    OUT + f.chroma() + (8 * f.stride + f.stride / 2 + 8) as usize
+                )
+            );
+            for y in 16..24 {
+                log_bytes("block", vram, OUT, f, (16, y), 8);
+            }
+            if done.is_none() || !intact {
+                verdict = Outcome::Failed;
+                break;
+            }
+        }
+        verdict
+    }
+
     /// The steps, for the label (the rule: every program shows it is
     /// running and its step from the first moment).
     const STEPS: u32 = 4;
@@ -577,6 +952,50 @@ mod image {
             "S1: reset; FIFO 0x{fifo:08x}; status 0x{status:08x}: {}",
             stages[1].name()
         );
+
+        if DECODE {
+            // S3 and S4, unattended: nothing to photograph, no button.
+            let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
+                width: 64,
+                height: 64,
+                stride: 256,
+            });
+            let (mut s3v, mut s4v) = (Outcome::NotRun, Outcome::NotRun);
+            if stages[1].go_on() {
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 1 OF 2: PREDICTION"],
+                );
+                log!("S3: motion compensation, no residual (64 x 64, 16 macroblocks a frame)");
+                s3v = s3(&mut e.regs, vram, &frame);
+                rt::check_in();
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 2 OF 2: TRANSFORM"],
+                );
+                log!("S4: the inverse scan and transform (intra blocks, one coefficient)");
+                s4v = s4(&mut e.regs, vram, &frame);
+            } else {
+                log!("S1 didn't leave the unit idle: no decode tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S3 {}, S4 {} (measured, not judged: the tallies and blocks above)",
+                stages[0].name(),
+                stages[1].name(),
+                s3v.name(),
+                s4v.name()
+            );
+            for (off, v) in RESET_SEQUENCE {
+                write(&mut e.regs, off, v);
+                rt::delay_us(10);
+            }
+            e.regs.write32(M24CLK, clk0);
+            log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+            rp_image::finish()
+        }
 
         // S2: the conversions, if the unit is idle after its reset.
         let mut rgb3 = None;

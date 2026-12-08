@@ -178,6 +178,55 @@ pub const B11_ONLY: bool = option_env!("RP_MBX_BLEND_B11").is_some();
 /// 23 and 24 (read from `ddi_2700g`, 2026-10-24).
 pub const B12_ONLY: bool = option_env!("RP_MBX_BLEND_B12").is_some();
 
+/// Whether this build runs B13 alone (`RP_MBX_BLEND_B13`; device build
+/// `RP_MBX_BLEND_B13=1 cargo xtask codegen-variant rp-mbx-blend b13`): the
+/// 2D engine's last unknowns (the gate's V17, P13): the word `0xF0000000`
+/// Dell's driver ends a queued 2D job with and status bit 10, header bit
+/// 21 with every kind of extra surface, and 4, 2 and 1 bpp brushes
+/// through the brush palette.
+pub const B13_ONLY: bool = option_env!("RP_MBX_BLEND_B13").is_some();
+
+/// The word Dell's display driver writes into the 2D window after a queued
+/// job's own words (`ddi_2700g` `0x02118C00`); its interrupt handler
+/// (`0x021192B4`) then takes status bit 10 as "that job is done"
+/// (`0x021191FC`) and clears it.
+pub const JOB_END: u32 = 0xF000_0000;
+
+/// Status (`0x12C`) bit 10.
+pub const STATUS_JOB: u32 = 1 << 10;
+
+/// An 8 x 8 brush of `bpp` bits a pixel (4, 2 or 1) in rows of four bytes,
+/// the first pixel in each byte's high bits (the engine's rule for 1 bpp
+/// masks and 4 and 2 bpp sources, B9 and B12): pixel (x, y) holds
+/// [`brush_index`].
+#[must_use]
+pub fn low_brush(bpp: u32) -> [u32; 8] {
+    core::array::from_fn(|y| {
+        let mut bytes = [0u8; 4];
+        for x in 0..8u32 {
+            let bit = x * bpp;
+            bytes[(bit / 8) as usize] |=
+                (brush_index(bpp, x, y as u32) as u8) << (8 - bpp - bit % 8);
+        }
+        u32::from_le_bytes(bytes)
+    })
+}
+
+/// The palette index [`low_brush`] gives pixel (x, y): every index of the
+/// depth, each row one further on.
+#[must_use]
+pub const fn brush_index(bpp: u32, x: u32, y: u32) -> u32 {
+    (x + y) % (1 << bpp)
+}
+
+/// The index pixel (x, y) would read if the engine took each byte's low
+/// bits first.
+#[must_use]
+pub const fn brush_index_low_first(bpp: u32, x: u32, y: u32) -> u32 {
+    let per = 8 / bpp;
+    brush_index(bpp, x / per * per + (per - 1 - x % per), y)
+}
+
 /// The eight ways a copy can lay a source down, as [`orientations`] names
 /// them (bit `k` of its result).
 pub const ORIENTATIONS: [&str; 8] = [
@@ -416,9 +465,10 @@ mod image {
     use rp_hal_x51v::devices::RunLog;
 
     use super::{
-        ARGB_CODES, B7_ONLY, B8_ONLY, B9_ONLY, B10_ONLY, B11_ONLY, B12_ONLY, FENCE, MARK16, MARKER,
-        Narrow, ORIENTATIONS, RAMP, RampStats, SRC16, SRC32, SetStats, channels, coverage_row,
-        dither_tries, lerp565, mask_bits, near, orientations, ramp_level, rop3, rule_counts, sweep,
+        ARGB_CODES, B7_ONLY, B8_ONLY, B9_ONLY, B10_ONLY, B11_ONLY, B12_ONLY, B13_ONLY, FENCE,
+        JOB_END, MARK16, MARKER, Narrow, ORIENTATIONS, RAMP, RampStats, SRC16, SRC32, STATUS_JOB,
+        SetStats, brush_index, brush_index_low_first, channels, coverage_row, dither_tries,
+        lerp565, low_brush, mask_bits, near, orientations, ramp_level, rop3, rule_counts, sweep,
     };
 
     use rp_image::crash;
@@ -472,7 +522,7 @@ mod image {
             crash(format_args!("no 2700G"))
         };
         let mut display = Display::new(regs);
-        if B7_ONLY || B8_ONLY || B9_ONLY || B10_ONLY || B11_ONLY || B12_ONLY {
+        if B7_ONLY || B8_ONLY || B9_ONLY || B10_ONLY || B11_ONLY || B12_ONLY || B13_ONLY {
             b7_only(display.into_inner(), vram);
         }
         let (plane, _) = display.adopt(vram.len());
@@ -1313,7 +1363,11 @@ mod image {
     /// B7 alone (`RP_MBX_BLEND_B7`): no events, no B1-B6, nothing shown,
     /// no button; back to the loader.
     fn b7_only(regs: Mmio, vram: &mut [u8]) -> ! {
-        if B12_ONLY {
+        if B13_ONLY {
+            log!(
+                "{MARKER}: B13 only (the gate's V17, P13: the job-end word and status bit 10, header bit 21, low-depth brushes)"
+            );
+        } else if B12_ONLY {
             log!(
                 "{MARKER}: B12 only (the gate's backlog 7-10: brushes, palettes, 2/4 bpp sources, bits 23/24)"
             );
@@ -1346,7 +1400,9 @@ mod image {
         e.reset(rt::delay_us);
         let _ = store32_volatile(vram, FENCE, 0);
         cpu::drain_write_buffer();
-        let ok = if B12_ONLY {
+        let ok = if B13_ONLY {
+            b13(&mut e, vram)
+        } else if B12_ONLY {
             b12(&mut e, vram)
         } else if B11_ONLY {
             b11(&mut e, vram)
@@ -1362,7 +1418,9 @@ mod image {
         let verdict = if ok { "PASS" } else { "FAIL (see the log)" };
         log!(
             "{MARKER}: {verdict} - {} done",
-            if B12_ONLY {
+            if B13_ONLY {
+                "B13"
+            } else if B12_ONLY {
                 "B12"
             } else if B11_ONLY {
                 "B11"
@@ -2266,6 +2324,360 @@ mod image {
     const B12_PAL: usize = 0x00D7_8000;
     const B12_SRC32: usize = 0x00D7_9000;
 
+    /// B13a's big destination: B7's 16-bit screens' memory (nothing of
+    /// B13 is shown), 480 x 640 at 32 bpp.
+    const B13_BIG: usize = 0x0060_0000;
+    const B13_BRUSH: usize = 0x00D7_4000;
+    const B13_PAL: usize = 0x00D7_8000;
+    const B13_MASK: usize = 0x00D7_6000;
+    const B13_SRC: usize = 0x00D7_9000;
+
+    /// Microseconds since `t0` (the OS timer: 3.25 ticks a microsecond).
+    fn b13_us(t0: u32) -> u32 {
+        rt::ticks().wrapping_sub(t0) / 13 * 4
+    }
+
+    /// Polls the status and, when `last` is given, that word of local
+    /// memory, for `limit_us`: when status bit 10 first read as set, when
+    /// the word first read as something other than `mark`, and the last
+    /// status.
+    fn b13_watch(
+        e: &mut Engine<Mmio>,
+        vram: &[u8],
+        last: Option<usize>,
+        mark: u32,
+        limit_us: u32,
+    ) -> (Option<u32>, Option<u32>, u32) {
+        let t0 = rt::ticks();
+        let (mut bit, mut done) = (None, None);
+        loop {
+            let s = e.status();
+            let us = b13_us(t0);
+            if bit.is_none() && s & STATUS_JOB != 0 {
+                bit = Some(us);
+            }
+            if let Some(at) = last
+                && done.is_none()
+                && load32_volatile(vram, at) != Some(mark)
+            {
+                done = Some(us);
+            }
+            if us > limit_us || (bit.is_some() && (last.is_none() || done.is_some())) {
+                return (bit, done, s);
+            }
+        }
+    }
+
+    /// B13 (measured, not judged; one run, each part's stop rule in
+    /// docs/hw/2700g.md "The 2D engine's last unknowns").
+    ///
+    /// (a) Status bit 10. Dell's driver ends each queued 2D job with the
+    /// word `0xF0000000` and its interrupt handler takes bit 10 as that
+    /// job's end: the reading tried is "the engine raises bit 10 when it
+    /// reaches that word". B10 and FI2 never sent the word, which is why
+    /// they never saw the bit.
+    ///
+    /// (b) Header bit 21, which made a copy and a fill write nothing (B7c,
+    /// B10d) and which Dell never sets: tried with each extra surface the
+    /// engine has (brush, mask, source with the colour key, the blend
+    /// state) and with operations that need none.
+    ///
+    /// (c) Brushes of 4, 2 and 1 bit a pixel through the brush palette
+    /// (B12 showed the 8-bit one).
+    fn b13(e: &mut Engine<Mmio>, vram: &mut [u8]) -> bool {
+        const MARK: u32 = 0x5A5A_5A5A;
+        let mut base = [0u32; 6];
+        base[0] = cmd::SCALE_1_TO_1;
+        base[1..4].copy_from_slice(&cmd::key(0, 0));
+        base[4..].copy_from_slice(&cmd::blend(0));
+        let mut ok = go(e, vram, &base, "B13 baseline");
+        let clear = |e: &mut Engine<Mmio>| {
+            e.regs.write32(cmd::MBX + cmd::reg::CLEAR, STATUS_JOB);
+            e.status()
+        };
+        let last = B13_BIG + 4 * (480 * 640 - 1);
+        let fill = rp_image::need(
+            cmd::fill(Format::BPP32, B13_BIG, 1920, (0, 0, 480, 640), 0xFF12_3456),
+            "a 2D rectangle",
+        );
+        let small = rp_image::need(
+            cmd::fill(
+                Format::BPP32,
+                B13_BIG,
+                1920,
+                (472, 639, 480, 640),
+                0xFF12_3456,
+            ),
+            "a 2D rectangle",
+        );
+        let s0 = clear(e);
+        log!("B13a status as found, bit 10 cleared: 0x{s0:08x}");
+        let mut seen = false;
+        // (name, words before the fill, the fill, words after it)
+        let cases: [(&str, &[u32], &[u32], &[u32]); 6] = [
+            ("the word alone", &[JOB_END], &[], &[]),
+            ("a full-screen fill, then the word", &[], &fill, &[JOB_END]),
+            ("an 8-pixel fill, then the word", &[], &small, &[JOB_END]),
+            ("the word, then a full-screen fill", &[JOB_END], &fill, &[]),
+            ("the word twice", &[JOB_END, JOB_END], &[], &[]),
+            ("a full-screen fill, no word (control)", &[], &fill, &[]),
+        ];
+        for (name, before, body, after) in cases {
+            rt::check_in();
+            let _ = store32_volatile(vram, last, MARK);
+            cpu::drain_write_buffer();
+            let sent = e
+                .submit(before)
+                .and_then(|()| e.submit(body))
+                .and_then(|()| e.submit(after))
+                .is_ok();
+            let watched = (!body.is_empty()).then_some(last);
+            let (bit, done, s) = b13_watch(e, vram, watched, MARK, 60_000);
+            seen |= bit.is_some();
+            let after_clear = clear(e);
+            let again = e.status();
+            let alive = go(e, vram, &[], "B13a the engine after the word");
+            ok &= alive;
+            let _ = write!(RunLog, "B13a {name}: sent {sent}; bit 10 ");
+            match bit {
+                Some(us) => {
+                    let _ = write!(RunLog, "set after {us} us");
+                }
+                None => {
+                    let _ = write!(RunLog, "never set in 60 ms");
+                }
+            }
+            if watched.is_some() {
+                match done {
+                    Some(us) => {
+                        let _ = write!(RunLog, "; the fill's last pixel written after {us} us");
+                    }
+                    None => {
+                        let _ = write!(RunLog, "; the fill's last pixel never written");
+                    }
+                }
+            }
+            log!(
+                "; status 0x{s:08x}, after writing bit 10 to the clear register 0x{after_clear:08x}, read again 0x{again:08x}; the engine finished a fence after: {alive}"
+            );
+        }
+        if !seen {
+            // The reading left: the bit only latches when its interrupt is
+            // enabled. The enable is put back at once; this image unmasks
+            // no interrupt on the CPU's side.
+            let en = e.regs.read32(cmd::MBX + cmd::reg::ENABLE);
+            e.regs.write32(cmd::MBX + cmd::reg::ENABLE, en | STATUS_JOB);
+            let sent = e.submit(&[JOB_END]).is_ok();
+            let (bit, _, s) = b13_watch(e, vram, None, MARK, 60_000);
+            e.regs.write32(cmd::MBX + cmd::reg::ENABLE, en);
+            let after_clear = clear(e);
+            let alive = go(e, vram, &[], "B13a the engine after the enabled word");
+            ok &= alive;
+            log!(
+                "B13a the word alone with bit 10 enabled (0x130 was 0x{en:08x}): sent {sent}; bit 10 {}; status 0x{s:08x}, cleared 0x{after_clear:08x}; enable put back; the engine alive: {alive}",
+                match bit {
+                    Some(_) => "SET",
+                    None => "never set in 60 ms",
+                }
+            );
+        }
+
+        // (b) Header bit 21 with each extra surface. The destination is
+        // 32 x 16 pixels in 128-byte rows; each try draws on (0,0)-(16,16).
+        let [d0, d1] = cmd::dest(Format::BPP32, B12_DST, 128);
+        let mut brush = [0u32; 64];
+        for (k, p) in brush.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | ((k / 8) as u32) << 8 | (k % 8) as u32;
+        }
+        set(vram, B13_BRUSH, &brush);
+        // A mask of alternate columns, 16 pixels a row in 4-byte rows.
+        set(vram, B13_MASK, &[0x0000_AAAA; 16]);
+        set(vram, B13_SRC, &[0xFF00_BEEF; 512]);
+        let bit21 = 1u32 << 21;
+        let [s0w, s1w] = cmd::source(Format::BPP32, B13_SRC, 128);
+        let key = cmd::key(0x00FF_FFFF, 0x00FF_FFFF);
+        let blend = cmd::blend(0x0200_0000);
+        let off = cmd::key(0, 0);
+        let unblend = cmd::blend(0);
+        let (r0, r1) = (cmd::xy(0, 0), cmd::xy(16, 16));
+        let tries: [(&str, &[u32]); 9] = [
+            (
+                "a fill (control: B10d wrote nothing)",
+                &[0x8000_0000 | bit21 | cmd::ROP_PATCOPY, 0xFF11_1111, r0, r1],
+            ),
+            (
+                "a fill without bit 21 (control: 256 pixels)",
+                &[0x8000_0000 | cmd::ROP_PATCOPY, 0xFF11_1111, r0, r1],
+            ),
+            (
+                "a brush surface and its origin",
+                &[
+                    0xB400_0000 | 0x6_0000 | 32,
+                    B13_BRUSH as u32 & 0x03FF_FFFC,
+                    0x1000_0000 | 8 << 6 | 8,
+                    0x8000_0000 | bit21 | cmd::OP_NO_COLOUR | cmd::ROP_PATCOPY,
+                    r0,
+                    r1,
+                ],
+            ),
+            (
+                "a 1 bpp mask (ROP4 0xAAF0)",
+                &[
+                    0x4000_0000,
+                    0x5000_0000 | 16 << 14 | 16,
+                    0xE400_0000 | 4,
+                    B13_MASK as u32 & 0x03FF_FFFC,
+                    0x8000_0000 | bit21 | 0xAAF0,
+                    0xFF22_2222,
+                    r0,
+                    r1,
+                ],
+            ),
+            (
+                "a source (copy)",
+                &[
+                    s0w,
+                    s1w,
+                    cmd::origin(0, 0),
+                    0x8000_0000 | bit21 | cmd::ROP_SRCCOPY,
+                    0,
+                    r0,
+                    r1,
+                ],
+            ),
+            (
+                "a source and the colour key on",
+                &[
+                    key[0],
+                    key[1],
+                    key[2],
+                    s0w,
+                    s1w,
+                    cmd::origin(0, 0),
+                    0x8000_0000 | bit21 | cmd::OP_KEY | cmd::ROP_SRCCOPY,
+                    0,
+                    r0,
+                    r1,
+                    off[0],
+                    off[1],
+                    off[2],
+                ],
+            ),
+            (
+                "a source and the blend state",
+                &[
+                    blend[0],
+                    blend[1],
+                    s0w,
+                    s1w,
+                    cmd::origin(0, 0),
+                    0x8000_0000 | bit21 | cmd::OP_BLEND | cmd::ROP_SRCCOPY,
+                    0,
+                    r0,
+                    r1,
+                    unblend[0],
+                    unblend[1],
+                ],
+            ),
+            (
+                "whiteness (ROP 0xFFFF: needs no source or pattern)",
+                &[0x8000_0000 | bit21 | 0xFFFF, 0, r0, r1],
+            ),
+            (
+                "invert (ROP 0x5555: the destination alone)",
+                &[0x8000_0000 | bit21 | 0x5555, 0, r0, r1],
+            ),
+        ];
+        for (name, body) in tries {
+            rt::check_in();
+            fill_words(vram, B12_DST, 512, MARK);
+            // One submission: a fence between the words would move the
+            // destination.
+            let mut w = [0u32; 20];
+            w[..2].copy_from_slice(&[d0, d1]);
+            w[2..2 + body.len()].copy_from_slice(body);
+            w[2 + body.len()] = cmd::FLUSH;
+            let ran = go(e, vram, &w[..body.len() + 3], "B13b bit 21");
+            ok &= ran;
+            let got: [u32; 512] = words(vram, B12_DST);
+            let inside = (0..16)
+                .flat_map(|y| (0..16).map(move |x| 32 * y + x))
+                .filter(|&k| got[k] != MARK)
+                .count();
+            let changed = got.iter().filter(|&&v| v != MARK).count();
+            // A plain fill after it: does bit 21 leave anything behind?
+            let after = rp_image::need(
+                cmd::fill(Format::BPP32, B12_DST, 128, (16, 0, 32, 4), 0xFF33_3333),
+                "a 2D rectangle",
+            );
+            let ran2 = go(e, vram, &after, "B13b the fill after");
+            ok &= ran2;
+            let got2: [u32; 512] = words(vram, B12_DST);
+            let later = (0..4)
+                .flat_map(|y| (16..32).map(move |x| 32 * y + x))
+                .filter(|&k| got2[k] == 0xFF33_3333)
+                .count();
+            log!(
+                "B13b bit 21 with {name}: ran {ran}; pixels changed inside the rectangle {inside} of 256, anywhere {changed} of 512; first words 0x{:08x} 0x{:08x}; a plain fill after it wrote {later} of 64 ({ran2})",
+                got[0],
+                got[1]
+            );
+        }
+
+        // (c) Brushes of 4, 2 and 1 bit a pixel through the brush palette:
+        // entry i is 0xFF_ii_00_AB.
+        let mut pal = [0u32; 256];
+        for (i, p) in pal.iter_mut().enumerate() {
+            *p = 0xFF00_00AB | (i as u32) << 16;
+        }
+        set(vram, B13_PAL, &pal);
+        for (bpp, fmt) in [(4u32, 0x1_0000u32), (2, 0x8000), (1, 0)] {
+            rt::check_in();
+            set(vram, B13_BRUSH, &low_brush(bpp));
+            fill_words(vram, B12_DST, 512, MARK);
+            let w = [
+                d0,
+                d1,
+                0xD000_0000,
+                B13_PAL as u32 & 0x03FF_FFFC,
+                0xB400_0000 | fmt | 4,
+                B13_BRUSH as u32 & 0x03FF_FFFC,
+                0x1000_0000 | 8 << 6 | 8,
+                0x8000_0000 | cmd::OP_NO_COLOUR | cmd::ROP_PATCOPY,
+                r0,
+                r1,
+                cmd::FLUSH,
+            ];
+            let ran = go(e, vram, &w, "B13c low-depth brush");
+            ok &= ran;
+            let got: [u32; 512] = words(vram, B12_DST);
+            let (mut hi, mut lo, mut other, mut kept) = (0u32, 0u32, 0u32, 0u32);
+            for y in 0..16u32 {
+                for x in 0..16u32 {
+                    let v = got[(32 * y + x) as usize];
+                    if v == MARK {
+                        kept += 1;
+                    } else if v & 0xFF00_FFFF != 0xFF00_00AB {
+                        other += 1;
+                    } else {
+                        let i = v >> 16 & 0xFF;
+                        hi += u32::from(i == brush_index(bpp, x % 8, y % 8));
+                        lo += u32::from(i == brush_index_low_first(bpp, x % 8, y % 8));
+                    }
+                }
+            }
+            let _ = write!(
+                RunLog,
+                "B13c brush {bpp} bpp through the brush palette: ran {ran}; of 256 pixels {hi} as high bits first, {lo} as low bits first, {other} not a palette entry, {kept} not written; row 0:"
+            );
+            for v in &got[..10] {
+                let _ = write!(RunLog, " {v:08x}");
+            }
+            log!("");
+        }
+        ok
+    }
+
     /// B12 (measured, not judged): Dell's words read from `ddi_2700g`
     /// (2700g.md "Dell's lines, brushes and low-depth sources"), each tried
     /// on the X51v: (a) a 32 bpp pattern brush as a surface (`0xB4000000`)
@@ -2907,6 +3319,26 @@ fn main() {}
 
 #[cfg(test)]
 mod tests {
+    /// B13c's brushes hold every index of their depth, the first pixel in
+    /// the byte's high bits; the low-bits-first reading differs.
+    #[test]
+    fn low_brushes_pack_high_bits_first() {
+        use super::{brush_index, brush_index_low_first, low_brush};
+        // 4 bpp, row 0: indices 0..8, two a byte: 0x01 0x23 0x45 0x67.
+        assert_eq!(
+            low_brush(4)[0],
+            u32::from_le_bytes([0x01, 0x23, 0x45, 0x67])
+        );
+        // 2 bpp, row 1: 1 2 3 0 1 2 3 0 = 0b01101100 twice.
+        assert_eq!(low_brush(2)[1], u32::from_le_bytes([0x6C, 0x6C, 0, 0]));
+        // 1 bpp, row 0: 0 1 0 1 ... = 0x55; row 1 the other columns.
+        assert_eq!(low_brush(1)[0], 0x55);
+        assert_eq!(low_brush(1)[1], 0xAA);
+        for bpp in [4, 2, 1] {
+            assert!((0..8).any(|x| brush_index(bpp, x, 0) != brush_index_low_first(bpp, x, 0)));
+        }
+    }
+
     use super::*;
 
     #[test]

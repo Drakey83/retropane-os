@@ -365,3 +365,146 @@ fn diffs_count_past_the_tolerance() {
     assert_eq!((d.bytes, d.wrong, d.max), (3, 2, 255));
     assert_eq!(d.first, Some((5, 2, 10, 13)));
 }
+
+/// The command words against the decoder's own, value by value: the
+/// session word is the chroma position of macroblock 0, 0; a skipped
+/// macroblock's twelve words as `0x10010914` sends them.
+#[test]
+fn the_command_words_are_the_decoders() {
+    assert_eq!(mc::position(0, 0, true), mc::SESSION);
+    assert_eq!(mc::position(0, 0, false), 0x1D00_0000);
+    assert_eq!(
+        mc::position(3, 2, false),
+        0x1D00_0000 | (2 * 16) << 11 | (3 * 16)
+    );
+    assert_eq!(
+        mc::position(3, 2, true),
+        0x1A80_0000 | (2 * 8) << 11 | (3 * 8)
+    );
+    assert_eq!(mc::setup(0, 0), 0x28);
+    assert_eq!(mc::setup(1, 0), 0x15);
+    assert_eq!(mc::setup(2, mc::FLAG6), 0x56);
+    assert_eq!(mc::setup(0, mc::QUARTER), 0x328);
+    // Bit 31 the word's kind, bit 30 "the first vector".
+    assert_eq!(mc::vector(0, 0), 0xC000_0000);
+    assert_eq!(mc::vector(-1, 2), 0xC000_0000 | 2 << 14 | 0x3FFF);
+    let w = mc::predicted(1, 2, 0, (0, 0), (0, 0));
+    assert_eq!(
+        w,
+        [
+            0x28,
+            0x0800_0000,
+            mc::vector(32, 64),
+            mc::position(1, 2, false),
+            0x15,
+            0x0800_0000,
+            mc::vector(16, 32),
+            mc::position(1, 2, true),
+            0x16,
+            0x0800_0000,
+            mc::vector(16, 32),
+            mc::position(1, 2, true),
+        ]
+    );
+    // Quarter units: 64 a macroblock for luma; chroma keeps its own.
+    let q = mc::predicted(1, 0, mc::QUARTER, (4, 0), (2, 0));
+    assert_eq!(
+        (q[0], q[2], q[4], q[6]),
+        (0x328, mc::vector(68, 0), 0x15, mc::vector(18, 0))
+    );
+}
+
+/// Block headers, the scan word and coefficients as `0x1000F8EC`,
+/// `M24VA_SetIZZMode` and `M24VA_WriteIZZData` build them.
+#[test]
+fn block_and_coefficient_words() {
+    assert_eq!(mc::block(0, 0, 0, true), 0x1000_0002);
+    assert_eq!(mc::block(8, 8, 0, true), 0x1000_002A);
+    assert_eq!(mc::block(4, 12, 3, false), 0x1000_0334);
+    assert_eq!(mc::scan(3), 0xE000);
+    assert_eq!(mc::scan(0), 0x8000);
+    assert_eq!(mc::coefficient(0, 400, true), 400 << 16 | 1);
+    assert_eq!(mc::coefficient(5, -1, false), 0xFFFF_0000 | 5 << 1);
+    let m = mc::intra(1, 1);
+    assert_eq!(m.iter().filter(|w| *w >> 27 == 2).count(), 6, "six blocks");
+    assert_eq!(m[0], 0x28);
+    assert_eq!(m[5], mc::position(1, 1, false));
+}
+
+/// A decode is refused unless both frames are whole macroblocks, aligned,
+/// apart and inside 2700G memory.
+#[test]
+fn decode_start_checks_its_frames() {
+    let f = frame();
+    let ok = Decode {
+        frame: f,
+        out: 0x45_0000,
+        reference: 0x44_0000,
+    };
+    assert_eq!(
+        decode_start(&ok, true, VRAM),
+        Ok([
+            (0x20, 64 | 64 << 11),
+            (0x90, 1),
+            (0x10, 0x45_0000 / 8),
+            (0x24, 32),
+            (0x14, 0x44_0000 / 8),
+        ])
+    );
+    assert_eq!(decode_start(&ok, false, VRAM).unwrap()[1], (0x90, 0));
+    let bad = |d: Decode| decode_start(&d, false, VRAM);
+    assert_eq!(
+        bad(Decode {
+            out: 0x45_0004,
+            ..ok
+        }),
+        Err(JobError::Unaligned)
+    );
+    assert_eq!(
+        bad(Decode {
+            out: 0x44_1000,
+            ..ok
+        }),
+        Err(JobError::Overlap)
+    );
+    assert_eq!(
+        bad(Decode {
+            out: VRAM - 8,
+            ..ok
+        }),
+        Err(JobError::OutOfMemory)
+    );
+    let odd = Frame420 { width: 72, ..f };
+    assert_eq!(bad(Decode { frame: odd, ..ok }), Err(JobError::Field));
+    let narrow = Frame420 { stride: 128, ..f };
+    assert_eq!(
+        bad(Decode {
+            frame: narrow,
+            ..ok
+        }),
+        Err(JobError::Stride)
+    );
+}
+
+/// The tally names the commonest difference; the noise stays in range
+/// and differs between neighbours.
+#[test]
+fn shift_tally_and_noise() {
+    let mut s = Shift::default();
+    for (g, w) in [(10u8, 8u8), (12, 10), (9, 9), (200, 10), (0, 8)] {
+        s.add(g, w);
+    }
+    assert_eq!(s.commonest(), (2, 2));
+    assert_eq!((s.beyond, s.total()), (1, 5));
+    assert_eq!(s.by[0], 1, "-8 is inside");
+    let mut same = 0;
+    for y in 0..64 {
+        for x in 0..63 {
+            assert!((16..=235).contains(&noise(x, y)));
+            same += u32::from(noise(x, y) == noise(x + 1, y));
+        }
+    }
+    assert!(same < 100, "{same} equal neighbours");
+    assert_eq!(Fifo::from_reg(31 << 21).coefficient_room(), 0);
+    assert_eq!(Fifo::from_reg(0).coefficient_room(), 62);
+}

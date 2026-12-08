@@ -778,6 +778,35 @@ mod feed {
         );
     }
 
+    /// A test's bits in `0x85C` (`rp-glesfeat` U: bits 19 and 18) are in
+    /// the table's write before the start, and kept at the scene's end and
+    /// after it; `Feed::start` writes the table's own word.
+    #[test]
+    fn start_grid_changes_only_0x85c_and_keeps_it_through_the_end() {
+        let grid = |set, clear| {
+            let mut bus = idle(0);
+            let f = ta::Feed::start_grid(&mut bus, &READY, &GLESFEAT, CLOCK, 200_000, set, clear);
+            assert!(f.finish().done);
+            let w = bus.writes();
+            let at: Vec<u32> = w
+                .iter()
+                .filter(|w| w.0 == MBX + 0x85C)
+                .map(|w| w.1)
+                .collect();
+            let rest: Vec<(usize, u32)> = w.into_iter().filter(|w| w.0 != MBX + 0x85C).collect();
+            (at, rest)
+        };
+        let (plain, plain_rest) = grid(0, 0);
+        let (depth, depth_rest) = grid(1 << 19, 1 << 18);
+        assert_eq!(plain_rest, depth_rest);
+        assert_eq!(plain.len(), depth.len());
+        assert_eq!(plain[0] & 0xC_0000, 1 << 18);
+        for (p, d) in plain.iter().zip(&depth) {
+            assert_eq!(*d, (p | 1 << 19) & !(1 << 18));
+        }
+        assert_eq!(depth[1], depth[0] | ta::SCENE_END);
+    }
+
     #[test]
     fn another_writer_takes_the_window_between_the_cpus_words() {
         // A DMA's way: room asked once, 1,000 words "moved" by it (the
