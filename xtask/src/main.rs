@@ -269,8 +269,11 @@ commands:
             the scaler registers read back as written, put back
   emu-blend-filter rp-blend's P9d filter steps (RP_BLEND_FILTER): the scaler
             and its computed filters read back as written, put back
-  emu-blend-p10g rp-blend's P10g (RP_BLEND_KEYS=3) and P10h (RP_BLEND_STREAM)
-            run to their ends without a crash, the display put back
+  emu-blend-p10g rp-blend's P10g (RP_BLEND_KEYS=3), P10h (RP_BLEND_STREAM)
+            and P10i (RP_BLEND_SIGS) run to their ends without a crash,
+            the display put back
+  emu-mved-r616 rp-mved's S6 fifth run (RP_MVED_S6=5) and S8 (RP_MVED_S8)
+            run to their ends without a crash, the unit put back
   emu-blend only the rp-blend check (plane blending, three stages
             pixel-exact): run it before `load rp-blend`
   cc        the C compiler and C library for the X51v, ready (the pinned
@@ -580,6 +583,7 @@ fn main() -> ExitCode {
         | "emu-blend-scale"
         | "emu-blend-filter"
         | "emu-blend-p10g"
+        | "emu-mved-r616"
         | "emu-mbx"
         | "emu-mbx-blend"
         | "emu-mbx3d"
@@ -1219,6 +1223,7 @@ fn run_step(step: &str) -> Result {
             cross().and_then(|()| emu::boot_loader_blend_filter(&workspace_root()))
         }
         "emu-blend-p10g" => cross().and_then(|()| emu::boot_loader_blend_p10g(&workspace_root())),
+        "emu-mved-r616" => cross().and_then(|()| emu::boot_loader_mved_r616(&workspace_root())),
         "emu-mbx" => cross().and_then(|()| emu::boot_loader_mbx(&workspace_root())),
         "emu-mbx-blend" => cross().and_then(|()| emu::boot_loader_mbx_blend(&workspace_root())),
         "emu-mbx3d" => cross().and_then(|()| emu::boot_loader_mbx3d(&workspace_root())),

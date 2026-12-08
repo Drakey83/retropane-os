@@ -232,11 +232,30 @@ pub const STREAM: bool = option_env!("RP_BLEND_STREAM").is_some();
 /// refreshes, and the scan line read back straight after the on-write.
 pub const STREAM2: bool =
     matches!(option_env!("RP_BLEND_STREAM"), Some(v) if v.as_bytes()[0] == b'2');
+/// P10h's third run (`RP_BLEND_STREAM=3`, variant `stream3`): runs
+/// blend-0016 and -0018 found on-writes on scan lines 643 to 1 mix no
+/// refresh and every other line one, and not why those lines (R616).
+/// Here the plane is 400 lines tall and starts on line 100: a window
+/// that moves with the picture is the plane's own fetch; one that stays
+/// is the frame's.
+pub const STREAM3: bool =
+    matches!(option_env!("RP_BLEND_STREAM"), Some(v) if v.as_bytes()[0] == b'3');
+/// See [`STREAM3`]: the plane's first line and its height.
+pub const STREAM3_PLACE: (usize, usize) = (100, 400);
 /// See [`STREAM`]: refreshes the plane stays off.
-pub const STREAM_OFF: &[u32] = if STREAM2 { &[2] } else { &[1, 2, 3, 5, 10, 60] };
+pub const STREAM_OFF: &[u32] = if STREAM2 || STREAM3 {
+    &[2]
+} else {
+    &[1, 2, 3, 5, 10, 60]
+};
 /// See [`STREAM`]: the scan line both writes are made on (640 to 644
 /// are the blanking).
-pub const STREAM_LINES: &[u32] = if STREAM2 {
+pub const STREAM_LINES: &[u32] = if STREAM3 {
+    &[
+        90, 96, 97, 98, 99, 100, 101, 102, 103, 104, 110, 300, 490, 496, 497, 498, 499, 500, 501,
+        502, 503, 504, 510, 600, 639, 640, 641, 642, 643, 644, 0, 1, 2, 3, 4,
+    ]
+} else if STREAM2 {
     &[
         620, 636, 638, 639, 640, 641, 642, 643, 644, 0, 1, 2, 3, 4, 8,
     ]
@@ -254,6 +273,58 @@ pub const fn stream_class(sig: Option<u32>, on: u32, off: u32) -> u8 {
         Some(_) => b'X',
     }
 }
+/// P10i (`RP_BLEND_SIGS=1`, variant `sigs`, and `=2`, variant `rows`;
+/// unattended, each ends by itself): what run blend-0017's photographs left
+/// measured and not understood (R616), asked of the display's own
+/// signature instead of an eye. A flat field of every value under each
+/// format code gives that code's 256 signatures; two fields are the same
+/// colour exactly when their signatures are equal, so each value under an
+/// unnamed code is looked up in the known codes' tables (the palette's
+/// 256 entries, the 256 greys, RGB565 at both ways of widening 3:3:2).
+/// Code 2's high byte is swept with the plane above another and set
+/// against ARGB4444's sixteen alphas. Then the scaler: how many source
+/// rows and columns reach the screen at each pair of pitches, found by
+/// halving on "does a change from row r down show", for RGB565 and UYVY,
+/// three widths, two heights and the three tap counts.
+pub const SIGS: bool = option_env!("RP_BLEND_SIGS").is_some();
+/// P10i's scaler part alone (`RP_BLEND_SIGS=2`, variant `rows`): the two
+/// parts are two images, each inside the image's size budget.
+pub const SIG_ROWS: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'2');
+/// RGB 3:3:2 as RGB565, the short fields widened by zeros (`false`) or by
+/// repeating their top bits (`true`).
+#[must_use]
+pub const fn rgb332_as_565(v: u32, repeat: bool) -> u16 {
+    let (r, g, b) = (v >> 5 & 7, v >> 2 & 7, v & 3);
+    if repeat {
+        ((r << 2 | r >> 1) << 11 | (g << 3 | g) << 5 | (b << 3 | b << 1 | b >> 1)) as u16
+    } else {
+        (r << 13 | g << 8 | b << 3) as u16
+    }
+}
+/// P10i's scaler settings: (format: 0 RGB565, 1 UYVY; source width;
+/// source height; vertical taps; whether the whole grid of pitches runs
+/// or the short one).
+pub const SIG_SCALES: [(u8, u16, u16, u8, bool); 9] = [
+    (0, 240, 320, 1, true),
+    (1, 240, 320, 1, true),
+    (0, 120, 320, 1, false),
+    (0, 400, 320, 1, false),
+    (0, 240, 160, 1, false),
+    (0, 240, 480, 1, false),
+    (0, 240, 320, 2, false),
+    (0, 240, 320, 4, false),
+    (1, 240, 320, 4, false),
+];
+/// See [`SIG_SCALES`]: the across and down pitches of the whole grid and
+/// of the short one.
+pub const SIG_PITCHES: [(&[u32], &[u32]); 2] = [
+    (
+        &[0x1000, 0xC00, 0x800, 0x600, 0x400, 0x300, 0x200],
+        &[0x1000, 0xC00, 0x800, 0x600, 0x400, 0x200],
+    ),
+    (&[0x1000, 0x800, 0x400], &[0x800, 0x400]),
+];
 /// P10g (`RP_BLEND_KEYS=3`, variant `keys3`; watched, 18 steps): three of
 /// the questions the hardware page still asked (R615). The planes'
 /// format codes 1, 2 and 3, which Intel's datasheet leaves out and run D
@@ -2087,12 +2158,40 @@ mod image {
                 blend: Blend::Opaque,
             },
         );
-        let card = VideoPlane::new(VideoFormat::Argb4444, W as u16, H as u16, CARD2_AT);
+        let (y0, tall) = if super::STREAM3 {
+            super::STREAM3_PLACE
+        } else {
+            (0, H)
+        };
+        let card = VideoPlane::new(
+            VideoFormat::Argb4444,
+            W as u16,
+            tall as u16,
+            CARD2_AT + y0 * W * 2,
+        );
         let over = Layer {
             slot: Slot::Middle,
             blend: Blend::Opaque,
         };
         d.show_video(&card, over);
+        if super::STREAM3 {
+            let place = layers::Scale {
+                y: y0 as u16,
+                ..layers::Scale::NONE
+            };
+            for (off, v) in card.registers_scaled(over, false, place) {
+                d.regs().write32(off, v);
+            }
+            let _ = write!(
+                RunLog,
+                "P10H the plane on lines {y0} to {}; timing words 0x2300..:",
+                y0 + tall - 1
+            );
+            for off in (0x2300..0x2324).step_by(4) {
+                let _ = write!(RunLog, " {:08X}", d.regs().read32(off));
+            }
+            let _ = writeln!(RunLog);
+        }
         let next = |d: &mut Display<B>| sig::next(d.regs(), rt::ticks, FRAME);
         let settled = |d: &mut Display<B>| {
             let _ = next(d);
@@ -2135,7 +2234,11 @@ mod image {
             RunLog,
             "P10H key: per trial four letters, the refresh the on-write fell in then the next three: n = on and whole, f = off and whole, X = neither (torn), ? = not read; - = a line not reached"
         );
-        for way in 0..if super::STREAM2 { 1 } else { 2 } {
+        for way in 0..if super::STREAM2 || super::STREAM3 {
+            1
+        } else {
+            2
+        } {
             let name = [
                 "the stream bit alone",
                 "the driver's hide and show (overlay clock off)",
@@ -2203,6 +2306,425 @@ mod image {
                         RunLog,
                         "P10H {name}, off {off_frames} refreshes, line {line}: {} | torn refreshes {torn}; first whole-on refresh 0/1/2/3/none: {first_on:?}; the line read after each on-write {after:?}",
                         core::str::from_utf8(&out).unwrap_or("?")
+                    );
+                }
+            }
+        }
+        d.hide_video();
+    }
+
+    /// P10i ([`super::SIGS`]): one whole refresh's signature after a
+    /// change (the refresh the change fell in is passed over); 0 = not
+    /// read.
+    fn snap<B: RegisterBus>(d: &mut Display<B>) -> u32 {
+        const FRAME: u32 = 16_600 * 13 / 4;
+        let _ = rp_drv_mbx_display::sig::next(d.regs(), rt::ticks, FRAME);
+        rp_drv_mbx_display::sig::next(d.regs(), rt::ticks, FRAME).unwrap_or(0)
+    }
+
+    /// P10i: 256 signatures, `put` writing value `v`'s picture.
+    fn sweep<B: RegisterBus>(
+        d: &mut Display<B>,
+        vram: &mut [u8],
+        put: impl Fn(&mut [u8], u32),
+    ) -> [u32; 256] {
+        let mut out = [0u32; 256];
+        for v in 0..256u32 {
+            put(vram, v);
+            out[v as usize] = snap(d);
+            if v % 16 == 15 {
+                rt::check_in();
+            }
+        }
+        out
+    }
+
+    /// P10i: a sweep's table. Each value as the first known table's
+    /// letter and entry with the same signature, else `~` and the first
+    /// value of this sweep with it (itself: a colour of its own).
+    fn sig_table(name: &str, s: &[u32; 256], known: &[(char, &[u32])]) {
+        let mut kinds = 0;
+        for v in 0..256 {
+            kinds += u32::from(!s[..v].contains(&s[v]));
+        }
+        let _ = writeln!(RunLog, "P10I {name}: {kinds} different signatures of 256");
+        for row in 0..16 {
+            let _ = write!(RunLog, "P10I   {:02X}:", row * 16);
+            for v in row * 16..row * 16 + 16 {
+                let hit = known.iter().find_map(|&(c, t)| {
+                    t.iter().position(|&k| k == s[v] && k != 0).map(|i| (c, i))
+                });
+                let (c, i) =
+                    hit.unwrap_or(('~', s[..=v].iter().position(|&k| k == s[v]).unwrap_or(v)));
+                let _ = write!(RunLog, " {c}{i:02X}");
+            }
+            let _ = writeln!(RunLog);
+        }
+    }
+
+    /// P10i, parts 1 and 2 ([`super::SIGS`]).
+    fn sig_formats<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        // The plane under test: the label's band and 32 lines of the
+        // value, the background below.
+        const ROWS: usize = LABEL_BAND + 32;
+        const P16_AT: usize = YUV2_AT;
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        label(
+            vram,
+            [
+                "RP-BLEND SIGS (P10I)",
+                "STEP 1 OF 2: FORMAT CODES",
+                "UNATTENDED, ABOUT 3 MINUTES",
+            ],
+        );
+        for y in 0..LABEL_BAND {
+            for x in 0..W {
+                let at = (y * W + x) * 2;
+                let c = u16::from_le_bytes([vram[LABEL_AT + at], vram[LABEL_AT + at + 1]]) | 0xF000;
+                vram[CARD2_AT + at..][..2].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+        vram[IDX_AT..IDX_AT + ROWS * W].fill(0);
+        vram[P16_AT..P16_AT + ROWS * W * 2].fill(0);
+        let strip = VideoPlane::new(VideoFormat::Argb4444, W as u16, LABEL_BAND as u16, CARD2_AT);
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Opaque,
+        };
+        let under = Layer {
+            slot: Slot::Bottom,
+            blend: Blend::Opaque,
+        };
+        let fill8 = |vram: &mut [u8], v: u32| {
+            vram[IDX_AT + LABEL_BAND * W..IDX_AT + ROWS * W].fill(v as u8);
+        };
+        let fill16 = |vram: &mut [u8], v: u16| {
+            for px in vram[P16_AT + LABEL_BAND * W * 2..P16_AT + ROWS * W * 2].chunks_exact_mut(2) {
+                px.copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        // The graphics plane 8 or 16 bits a pixel, then its code and the
+        // palette's bit written over the driver's.
+        let gfx = |d: &mut Display<B>, wide: bool, layer: Layer, code: u32, lut: u32| {
+            d.set_graphics(
+                &Plane {
+                    format: if wide {
+                        PixelFormat::Rgb565
+                    } else {
+                        PixelFormat::Argb4444
+                    },
+                    width: W as u16,
+                    height: ROWS as u16,
+                    offset: if wide { P16_AT } else { IDX_AT },
+                    stride: if wide { W * 2 } else { W },
+                },
+                layer,
+            );
+            let r = d.regs();
+            let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+            r.write32(reg::GSCTRL, g | lut << 31 | code << 27);
+        };
+        d.show_video(&strip, over);
+        gfx(d, false, under, 0, 1);
+        {
+            let r = d.regs();
+            let (mut writes, mut lost) = (0u32, 0u32);
+            for k in 0..256u32 {
+                let w = k << 24 | super::palette(k);
+                let mut ok = false;
+                for _ in 0..20_000 {
+                    r.write32(GPLUT, w);
+                    writes += 1;
+                    if r.read32(GPLUT) == w {
+                        ok = true;
+                        break;
+                    }
+                }
+                lost += u32::from(!ok);
+                if k % 32 == 31 {
+                    rt::check_in();
+                }
+            }
+            let _ = writeln!(
+                RunLog,
+                "P10I checked load: {writes} writes, {lost} never read back"
+            );
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10I key: each value as a known colour with the same signature: p = that palette entry (code 0, palette on), g = that grey (code 0, palette off), z / r = RGB 3:3:2 value as RGB565 widened by zeros / by repeating bits, a = ARGB4444 white at that alpha; ~ = no known colour, the first value of the same sweep with it"
+        );
+        let pal = sweep(d, vram, fill8);
+        sig_table("code 0, palette on (the palette's entries)", &pal, &[]);
+        gfx(d, false, under, 0, 0);
+        let grey = sweep(d, vram, fill8);
+        sig_table("code 0, palette off (the greys)", &grey, &[('p', &pal)]);
+        gfx(d, true, under, 7, 0);
+        let zero = sweep(d, vram, |m, v| fill16(m, super::rgb332_as_565(v, false)));
+        let rept = sweep(d, vram, |m, v| fill16(m, super::rgb332_as_565(v, true)));
+        let known: [(char, &[u32]); 4] = [('p', &pal), ('g', &grey), ('z', &zero), ('r', &rept)];
+        sig_table("code 7, RGB 3:3:2 widened by zeros", &zero, &known[..2]);
+        sig_table("code 7, RGB 3:3:2 widened by repeating", &rept, &known[..3]);
+        for (code, lut) in [(1u32, 0u32), (1, 1), (3, 0), (3, 1)] {
+            gfx(d, false, under, code, lut);
+            let s = sweep(d, vram, fill8);
+            let mut name = [0u8; 40];
+            let mut l = Buf(&mut name, 0);
+            let _ = write!(l, "code {code}, palette {}", ["off", "on"][lut as usize]);
+            let n = l.1;
+            sig_table(core::str::from_utf8(&name[..n]).unwrap_or("?"), &s, &known);
+        }
+        for lut in [0u32, 1] {
+            gfx(d, true, under, 2, lut);
+            let s = sweep(d, vram, |m, v| fill16(m, v as u16));
+            sig_table(
+                [
+                    "code 2, palette off, the low byte swept (high 0)",
+                    "code 2, palette on, the low byte swept (high 0)",
+                ][lut as usize],
+                &s,
+                &known,
+            );
+            let s = sweep(d, vram, |m, v| fill16(m, (v << 8 | 0x35) as u16));
+            sig_table(
+                [
+                    "code 2, palette off, the high byte swept (low 35)",
+                    "code 2, palette on, the high byte swept (low 35)",
+                ][lut as usize],
+                &s,
+                &known,
+            );
+        }
+        // Part 2: code 2's high byte with the plane above another. The
+        // video plane below carries the label and a flat green; the
+        // graphics plane above blends by each pixel's alpha, its band 0.
+        label(
+            vram,
+            [
+                "RP-BLEND SIGS (P10I)",
+                "STEP 2 OF 2: CODE 2 HIGH BYTE",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        for y in 0..ROWS {
+            for x in 0..W {
+                let at = (y * W + x) * 2;
+                let c = if y < LABEL_BAND {
+                    u16::from_le_bytes([vram[LABEL_AT + at], vram[LABEL_AT + at + 1]]) | 0xF000
+                } else {
+                    0xF0F0
+                };
+                vram[CARD2_AT + at..][..2].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+        let below = VideoPlane::new(VideoFormat::Argb4444, W as u16, ROWS as u16, CARD2_AT);
+        d.show_video(&below, under);
+        let above = Layer {
+            slot: Slot::Middle,
+            blend: Blend::PixelAlpha,
+        };
+        gfx(d, true, above, 4, 0);
+        let mut alpha = [0u32; 256];
+        for a in 0..16u32 {
+            fill16(vram, (a << 12 | 0xFFF) as u16);
+            alpha[a as usize] = snap(d);
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10I ARGB4444 white over green at alphas 0 to F: {:08X?}",
+            &alpha[..16]
+        );
+        let known: [(char, &[u32]); 1] = [('a', &alpha[..16])];
+        for (lut, low) in [(1u32, 0xFFu32), (0, 0xFF), (1, 0x35)] {
+            gfx(d, true, above, 2, lut);
+            let s = sweep(d, vram, |m, v| fill16(m, (v << 8 | low) as u16));
+            let mut name = [0u8; 80];
+            let mut l = Buf(&mut name, 0);
+            let _ = write!(
+                l,
+                "code 2 above green by pixel alpha, palette {}, low byte {low:02X}, the high byte swept",
+                ["off", "on"][lut as usize]
+            );
+            let n = l.1;
+            sig_table(core::str::from_utf8(&name[..n]).unwrap_or("?"), &s, &known);
+        }
+        d.hide_video();
+    }
+
+    /// P10i, part 3 ([`super::SIGS`]): the scaler's rows and columns.
+    fn sig_scaler<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        // The source's memory: rows of 2048 bytes (1024 pixels), so a
+        // row read past its width meets its own row, not the next.
+        const AT: usize = 0x40_0000;
+        const STRIDE: usize = 2048;
+        const ROWS: usize = 2048;
+        const COLS: usize = 1024;
+        label(
+            vram,
+            [
+                "RP-BLEND ROWS (P10I)",
+                "STEP 1 OF 1: SCALER ROWS",
+                "UNATTENDED, ABOUT 3 MINUTES",
+            ],
+        );
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let _ = writeln!(
+            RunLog,
+            "P10I scaler key: asked out at 480 x 640. rows = source rows that reach the screen (a change from that row down shows nowhere), cols = source pixels of a row that do; scale = 640 / rows, 480 / cols. steady = different signatures in 8 refreshes of a picture with an edge in it (1 = holds still)"
+        );
+        for (yuv, w, h, taps, whole) in super::SIG_SCALES {
+            let yuv = yuv == 1;
+            // Two pixels of the plain colour and of the other.
+            let px = |other: bool| -> [u8; 4] {
+                match (yuv, other) {
+                    (true, false) => [128, 16, 128, 16],
+                    (true, true) => [128, 235, 128, 235],
+                    (false, false) => [0; 4],
+                    (false, true) => [0xFF; 4],
+                }
+            };
+            for quad in vram[AT..AT + ROWS * STRIDE].chunks_exact_mut(4) {
+                quad.copy_from_slice(&px(false));
+            }
+            rt::check_in();
+            let src = VideoPlane {
+                stride: STRIDE,
+                ..VideoPlane::new(
+                    if yuv {
+                        VideoFormat::Uyvy
+                    } else {
+                        VideoFormat::Rgb565
+                    },
+                    w,
+                    h,
+                    AT,
+                )
+            };
+            let scale = layers::Scale {
+                out_w: W as u16,
+                out_h: H as u16,
+                taps,
+                ..layers::Scale::NONE
+            };
+            d.show_video(&src, blendtest::VIDEO);
+            for (off, v) in layers::SCALER_FILTER {
+                d.regs().write32(off, v);
+            }
+            for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                d.regs().write32(off, v);
+            }
+            let _ = writeln!(
+                RunLog,
+                "P10I scaler {} {w} x {h}, {taps} taps: VSCTRL {:08X} VSADR {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                ["RGB565", "UYVY"][usize::from(yuv)],
+                d.regs().read32(layers::reg::VSCTRL),
+                d.regs().read32(layers::reg::VSADR),
+                d.regs().read32(layers::reg::SSSIZE),
+                d.regs().read32(layers::reg::SPOCTRL),
+                d.regs().read32(layers::reg::SHCTRL)
+            );
+            let (acrosses, downs) = super::SIG_PITCHES[usize::from(!whole)];
+            for &down in downs {
+                for &across in acrosses {
+                    rt::check_in();
+                    let r = d.regs();
+                    let v = r.read32(layers::reg::SPOCTRL);
+                    r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down);
+                    let hc = r.read32(layers::reg::SHCTRL);
+                    r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
+                    let flat = [snap(d), snap(d), snap(d)];
+                    // Rows: from `edge` down, each row's first 16 pixels
+                    // are the other colour.
+                    let mut edge = ROWS;
+                    let mut rows_to = |vram: &mut [u8], to: usize| {
+                        let (a, b, other) = if to < edge {
+                            (to, edge, true)
+                        } else {
+                            (edge, to, false)
+                        };
+                        for y in a..b {
+                            for quad in vram[AT + y * STRIDE..][..32].chunks_exact_mut(4) {
+                                quad.copy_from_slice(&px(other));
+                            }
+                        }
+                        edge = to;
+                    };
+                    let (mut lo, mut hi) = (0usize, ROWS);
+                    rows_to(vram, 0);
+                    let top_shows = !flat.contains(&snap(d));
+                    while top_shows && hi - lo > 1 {
+                        let mid = (lo + hi) / 2;
+                        rows_to(vram, mid);
+                        if flat.contains(&snap(d)) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    let rows = if top_shows { hi } else { 0 };
+                    // A picture with an edge in it, eight refreshes.
+                    rows_to(vram, rows / 2);
+                    let mut seen = [0u32; 8];
+                    let mut steady = 0;
+                    for k in 0..8 {
+                        seen[k] = snap(d);
+                        steady += u32::from(!seen[..k].contains(&seen[k]));
+                    }
+                    rows_to(vram, ROWS);
+                    // Columns: on eight rows three quarters down what
+                    // shows, every pixel from `edge` across is the other
+                    // colour (in pairs: UYVY's unit).
+                    let y0 = (rows * 3 / 4).min(ROWS - 8);
+                    let mut edge = COLS;
+                    let mut cols_to = |vram: &mut [u8], to: usize| {
+                        let (a, b, other) = if to < edge {
+                            (to, edge, true)
+                        } else {
+                            (edge, to, false)
+                        };
+                        for y in y0..y0 + 8 {
+                            for quad in vram[AT + y * STRIDE + a * 2..AT + y * STRIDE + b * 2]
+                                .chunks_exact_mut(4)
+                            {
+                                quad.copy_from_slice(&px(other));
+                            }
+                        }
+                        edge = to;
+                    };
+                    let (mut lo, mut hi) = (0usize, COLS / 2);
+                    cols_to(vram, 0);
+                    let left_shows = !flat.contains(&snap(d));
+                    while left_shows && hi - lo > 1 {
+                        let mid = (lo + hi) / 2;
+                        cols_to(vram, mid * 2);
+                        if flat.contains(&snap(d)) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    let cols = if left_shows { hi * 2 } else { 0 };
+                    cols_to(vram, COLS);
+                    let _ = writeln!(
+                        RunLog,
+                        "P10I scaler across {across:04X} down {down:04X}: rows {rows} cols {cols} steady {steady} (flat {:08X} {:08X} {:08X})",
+                        flat[0], flat[1], flat[2]
                     );
                 }
             }
@@ -2898,6 +3420,16 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::SIGS {
+            if super::SIG_ROWS {
+                sig_scaler(&mut d, vram);
+            } else {
+                sig_formats(&mut d, vram);
+            }
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::STREAM {
             stream_on(&mut d, vram);
             before.restore(d.regs());
@@ -2992,6 +3524,16 @@ mod tests {
         // The key steps' answers: yellow (green F) left, magenta (green
         // 0) right.
         assert_eq!((halves(0) >> 4 & 0xF, halves(479) >> 4 & 0xF), (0xF, 0));
+        // 3:3:2 widened: white is white both ways' top bits, black black.
+        assert_eq!(super::rgb332_as_565(0xFF, true), 0xFFFF);
+        assert_eq!(super::rgb332_as_565(0xFF, false), 0xE718);
+        assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
+        assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
+        assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        for (_, w, h, taps, _) in super::SIG_SCALES {
+            assert!(w != 480 && h != 640 && [1, 2, 4].contains(&taps));
+        }
+        assert!(super::STREAM_LINES.iter().all(|&l| l < 645));
         use super::stream_class;
         assert_eq!(
             [Some(5), Some(9), Some(7), None].map(|s| stream_class(s, 5, 9)),

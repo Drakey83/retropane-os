@@ -544,6 +544,166 @@ pub const S6_FOURTH_CASES: [S6Second; 16] = [
     ),
 ];
 
+/// S6's fifth run (`RP_MVED_S6=5`, variant `s6e`): select bit 3 wrote
+/// four rows and bit 5 stalled the command window under 16- and 8-line
+/// set-ups (runs mved-0007, -0009; R616). The set-up word's two size
+/// fields have a code no decoder of Dell's sends (0, below 8's 1 and
+/// 16's 2): if that is a 4, bits 3 and 5 are its "4 lower" and "4 to
+/// the right", as bits 4 and 6 are 8's. Each case's vector is the
+/// block's own place, so a block that lands where its bits say is the
+/// reference there.
+pub const S6_FIFTH: bool = matches!(option_env!("RP_MVED_S6"), Some(v) if v.as_bytes()[0] == b'5');
+
+/// A set-up word's marker (not sent): the low 16 bits are the whole
+/// set-up word (size codes 0 would otherwise read as "the default").
+pub const S6_RAW: u32 = 1 << 30;
+
+/// See [`S6_FIFTH`]. Vector offsets are in half pixels (8 = 4 lines).
+/// The last three carry select bit 5, which stalled the window before:
+/// each case starts with the unit's reset.
+pub const S6_FIFTH_CASES: [S6Second; 16] = [
+    (
+        "set-up 04 (height code 0), select 0",
+        0x04 | S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 04, select 8, 4 lines down",
+        0x04 | S6_RAW,
+        8,
+        (0xC, 0, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 04, select 18, 12 lines down",
+        0x04 | S6_RAW,
+        0x18,
+        (0xC, 0, 24),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 04, select 48, 8 across 4 down",
+        0x04 | S6_RAW,
+        0x48,
+        (0xC, 16, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 08 (16 wide, height code 0), select 0",
+        0x08 | S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 08, select 8, 4 lines down",
+        0x08 | S6_RAW,
+        8,
+        (0xC, 0, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 08 twice: select 0, then a second group select 8, 4 lines down",
+        0x08 | S6_RAW | S6_GROUP2 | 8 << 16,
+        0,
+        (0xC, 0, 0),
+        (0xC, 0, 8),
+        false,
+    ),
+    (
+        "set-up 08 twice: select 10, then select 18 (rows 8-11, 12-15)",
+        0x08 | S6_RAW | S6_GROUP2 | 0x18 << 16,
+        0x10,
+        (0xC, 0, 16),
+        (0xC, 0, 24),
+        false,
+    ),
+    (
+        "set-up 10 (width code 0, 8 tall), select 0",
+        0x10 | S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 00 (both codes 0), select 0",
+        S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 00, select 8, 4 lines down",
+        S6_RAW,
+        8,
+        (0xC, 0, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 24 (8 wide, 16 tall), select 0",
+        0x24 | S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 30 (height code 3, width code 0), select 0",
+        0x30 | S6_RAW,
+        0,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 10, select 20 (bit 5), 4 across",
+        0x10 | S6_RAW,
+        0x20,
+        (0xC, 8, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 00, select 28 (bits 5 and 3), 4 across 4 down",
+        S6_RAW,
+        0x28,
+        (0xC, 8, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "set-up 00, select 78, 12 across 12 down",
+        S6_RAW,
+        0x78,
+        (0xC, 24, 24),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+];
+
+/// Whether this build runs S8 alone after S0 and S1 (`RP_MVED_S8`,
+/// variant `s8`; unattended): what sets `SINTSTAT`'s bits. Run
+/// glesfeat-0042 found bits 0 and 4 set at its start (bit 0 is Intel's
+/// "read timeout", bit 4 is in no datasheet; R616), and this page's
+/// oldest rule says a read of an address with no register froze Windows
+/// Mobile yet returned 0 under RetroPane. If such a read is what sets
+/// them, the freeze was the system interrupt nobody answered, not the
+/// bus. The words are read after each of a list of acts, mildest first;
+/// the one act not known to return (a read of the decoder with its clock
+/// off) runs last and only if nothing before it set bit 4.
+pub const S8: bool = option_env!("RP_MVED_S8").is_some();
+
 /// S5's cases: the name, and whether the chip's transform is on.
 pub const S5_CASES: [(&str, bool); 13] = [
     ("a: prediction + one coefficient 400 in block 0", true),
@@ -1553,6 +1713,156 @@ mod image {
         }
     }
 
+    /// S8 (see [`super::S8`]). *Stop rule:* one run; an act that sets
+    /// bit 4 names its source; none: the bit is not set by a bus access
+    /// this image can make, recorded with the list, and the lead closes.
+    fn s8(regs: &mut Mmio, clk_on: u32) -> Outcome {
+        const MINTENABLE: usize = 0x018;
+        const MINTSTAT: usize = 0x01C;
+        const SINTENABLE: usize = 0x020;
+        const SINTSTAT: usize = 0x024;
+        const SINTCLR: usize = 0x028;
+        // The system block's address with no register that run H1 read
+        // under RetroPane (it returned 0), and its neighbour: were the
+        // block to ignore the address's bit 8, a write of 0 there would
+        // land on `SINTCLR` and clear nothing.
+        const HOLE: usize = 0x12C;
+        const HOLE_W: usize = 0x128;
+        let found = (regs.read32(MINTENABLE), regs.read32(SINTENABLE));
+        log!(
+            "S8: found SINTSTAT 0x{:08x} MINTSTAT 0x{:08x} MINTENABLE 0x{:08x} SINTENABLE 0x{:08x}",
+            regs.read32(SINTSTAT),
+            regs.read32(MINTSTAT),
+            found.0,
+            found.1
+        );
+        regs.write32(MINTENABLE, 0);
+        regs.write32(SINTENABLE, 0);
+        // Which bits exist.
+        regs.write32(SINTCLR, 0xFFFF_FFFF);
+        let cleared = regs.read32(SINTSTAT);
+        regs.write32(SINTSTAT, 0xFFFF_FFFF);
+        let ones = regs.read32(SINTSTAT);
+        regs.write32(SINTCLR, 0xFFFF_FFFF);
+        let again = regs.read32(SINTSTAT);
+        regs.write32(SINTENABLE, 0xFFFF_FFFF);
+        let enables = regs.read32(SINTENABLE);
+        regs.write32(SINTENABLE, 0);
+        log!(
+            "S8 bits: SINTSTAT after SINTCLR of every bit 0x{cleared:08x}; after all ones written 0x{ones:08x}; cleared again 0x{again:08x}; SINTENABLE takes 0x{enables:08x}"
+        );
+        let bit4 = core::cell::Cell::new(false);
+        // Bit 4 counts as set by an act only if it read clear before it.
+        let was = core::cell::Cell::new(again);
+        let after = |regs: &mut Mmio, what: &str, us: u32, value: u32| {
+            let s = regs.read32(SINTSTAT);
+            bit4.set(bit4.get() || s & !was.get() & 0x10 != 0);
+            regs.write32(SINTCLR, 0xFFFF_FFFF);
+            was.set(regs.read32(SINTSTAT));
+            log!(
+                "S8 {what}: took {us} us, read 0x{value:08x}; SINTSTAT 0x{s:08x}, after its clear 0x{:08x}",
+                regs.read32(SINTSTAT)
+            );
+        };
+        rt::delay_us(50_000);
+        after(regs, "50 ms idle", 50_000, 0);
+        let t0 = rt::ticks();
+        let v = regs.read32(SINTENABLE);
+        after(
+            regs,
+            "a read of a register that exists (SINTENABLE)",
+            us_since(t0),
+            v,
+        );
+        log!("S8 next: a read of the system block's 0x12c (no register)");
+        let t0 = rt::ticks();
+        let v = regs.read32(HOLE);
+        after(regs, "a read of 0x12c", us_since(t0), v);
+        let t0 = rt::ticks();
+        let v = regs.read32(HOLE);
+        after(regs, "a second read of 0x12c", us_since(t0), v);
+        log!("S8 next: a write of 0 to the system block's 0x128 (no register)");
+        let t0 = rt::ticks();
+        regs.write32(HOLE_W, 0);
+        after(regs, "a write of 0 to 0x128", us_since(t0), 0);
+        // The decoder, its clock on: a register that exists, read and
+        // written.
+        let t0 = rt::ticks();
+        let v = read(regs, reg::STATUS);
+        after(
+            regs,
+            "a read of the decoder's status, clock on",
+            us_since(t0),
+            v,
+        );
+        let t0 = rt::ticks();
+        write(regs, mv::dreg::REFERENCE2, 0);
+        after(
+            regs,
+            "a write of the decoder's second reference, clock on",
+            us_since(t0),
+            0,
+        );
+        // The command window flooded: 1024 words with no look at its
+        // room (a skipped macroblock's words, over and over).
+        let _ = decode_reset(regs);
+        let words = mv::mc::predicted(0, 0, 0, (0, 0), (0, 0));
+        let t0 = rt::ticks();
+        for k in 0..1024usize {
+            regs.write32(mv::WINDOWS.start + 4 * (k & 0x1FF), words[k % words.len()]);
+        }
+        let us = us_since(t0);
+        let fifo = read(regs, reg::FIFO);
+        after(
+            regs,
+            "1024 command words sent with no look at the room (FIFO word read)",
+            us,
+            fifo,
+        );
+        let _ = decode_reset(regs);
+        after(regs, "the decoder's reset after it", 0, 0);
+        let verdict = if bit4.get() {
+            log!("S8: bit 4 was set by an act above: the clock-off read is not needed, not run");
+            Outcome::Passed
+        } else {
+            // Not known to return: last, its line in the log first.
+            log!(
+                "S8 next: the decoder's clock off, then a write and a read of its registers (if nothing follows this line, the read never returned)"
+            );
+            regs.write32(M24CLK, clk_on & !1);
+            rt::delay_us(1_000);
+            let t0 = rt::ticks();
+            write(regs, mv::dreg::REFERENCE2, 0);
+            after(
+                regs,
+                "a write of the decoder's second reference, clock off",
+                us_since(t0),
+                0,
+            );
+            let t0 = rt::ticks();
+            let v = read(regs, reg::STATUS);
+            after(
+                regs,
+                "a read of the decoder's status, clock off",
+                us_since(t0),
+                v,
+            );
+            regs.write32(M24CLK, clk_on);
+            rt::delay_us(1_000);
+            Outcome::Passed
+        };
+        regs.write32(SINTCLR, 0xFFFF_FFFF);
+        regs.write32(SINTENABLE, found.1);
+        regs.write32(MINTENABLE, found.0);
+        log!(
+            "S8 put back: SINTSTAT 0x{:08x} MINTENABLE 0x{:08x} SINTENABLE 0x{:08x}",
+            regs.read32(SINTSTAT),
+            regs.read32(MINTENABLE),
+            regs.read32(SINTENABLE)
+        );
+        verdict
+    }
+
     /// S6 (see [`super::S6`]). As S5's frame; macroblock (1, 1) is the
     /// case's, predicted from its own place. The log counts its 256 luma
     /// pixels that are reference 1's, reference 2's, the two's mean
@@ -1588,7 +1898,7 @@ mod image {
         let fields = vector(32, 32) & 0x0FFF_FFFF;
         let (cases, n) = super::s6_cases();
         let mut verdict = Outcome::Passed;
-        if super::S6_SECOND || super::S6_THIRD || super::S6_FOURTH {
+        if super::S6_SECOND || super::S6_THIRD || super::S6_FOURTH || super::S6_FIFTH {
             // The second reference whole, chroma too.
             for off in (0..f.bytes()).step_by(4) {
                 let (row, col) = (
@@ -1604,7 +1914,10 @@ mod image {
             let fourth = super::S6_FOURTH_CASES;
             let third = super::S6_THIRD_CASES;
             let second = super::S6_SECOND_CASES;
-            let list: &[super::S6Second] = if super::S6_FOURTH {
+            let fifth = super::S6_FIFTH_CASES;
+            let list: &[super::S6Second] = if super::S6_FIFTH {
+                &fifth
+            } else if super::S6_FOURTH {
                 &fourth
             } else if super::S6_THIRD {
                 &third
@@ -1613,6 +1926,7 @@ mod image {
             };
             for &(name, flags, sel, a, b, in_chroma) in list {
                 let group2 = (flags & super::S6_GROUP2 != 0).then_some(flags >> 16 & 0xFF);
+                let raw = flags & super::S6_RAW != 0;
                 let flags = flags & 0xFFFF;
                 rt::check_in();
                 let Ok(start) = mv::decode_start(&job, true, vram.len()) else {
@@ -1625,7 +1939,7 @@ mod image {
                 }
                 write(regs, 0x18, (REF2 / 8) as u32);
                 let per = if flags & mv::mc::QUARTER != 0 { 64 } else { 32 };
-                let set = if flags & 0x3C != 0 {
+                let set = if raw || flags & 0x3C != 0 {
                     flags
                 } else {
                     setup(0, flags)
@@ -1690,8 +2004,17 @@ mod image {
                     log_bytes("out", vram, OUT, f, (16, y), 16);
                 }
                 if leak != 0 {
+                    // The rows with a change outside the macroblock (the
+                    // run log holds 64 KB: whole frames would fill it).
                     for y in 0..f.height {
-                        log_bytes("all", vram, OUT, f, (0, y), f.width);
+                        let changed = (0..f.width).any(|x| {
+                            let inside = (16..32).contains(&x) && (16..32).contains(&y);
+                            let at = (y * f.stride + x) as usize;
+                            !inside && byte(vram, OUT + at) != byte(vram, REF + at)
+                        });
+                        if changed || !super::S6_FIFTH {
+                            log_bytes("all", vram, OUT, f, (0, y), f.width);
+                        }
                     }
                 }
                 if in_chroma {
@@ -2118,7 +2441,34 @@ mod image {
             stages[1].name()
         );
 
-        if super::S7 {
+        if super::S8 {
+            let mut s8v = Outcome::NotRun;
+            if stages[1].go_on() {
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 1 OF 1: SYSTEM STATUS BITS"],
+                );
+                log!("S8: what sets the system interrupt status bits");
+                s8v = s8(&mut e.regs, clk);
+            } else {
+                log!("S1 didn't leave the unit idle: nothing tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S8 {} (measured, not judged: the rows above)",
+                stages[0].name(),
+                stages[1].name(),
+                s8v.name()
+            );
+            for (off, v) in RESET_SEQUENCE {
+                write(&mut e.regs, off, v);
+                rt::delay_us(10);
+            }
+            e.regs.write32(M24CLK, clk0);
+            log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+            rp_image::finish()
+        } else if super::S7 {
             let mut s7v = Outcome::NotRun;
             if stages[1].go_on() {
                 label(
@@ -2172,7 +2522,11 @@ mod image {
                 stages[1].name(),
                 s6v.name()
             );
-            if super::S6_FOURTH {
+            if super::S6_FOURTH || super::S6_FIFTH {
+                log!(
+                    "S6: SINTSTAT 0x{:08x} at the run's end (read only)",
+                    e.regs.read32(0x024)
+                );
                 // Unattended: no conversions' picture, no button.
                 for (off, v) in RESET_SEQUENCE {
                     write(&mut e.regs, off, v);

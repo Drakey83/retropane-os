@@ -218,8 +218,9 @@ pub fn boot_loader_blend_filter(root: &Path) -> Result<(), String> {
     blend_filter_run(root, "RP_BLEND_FILTER2", &FILTER2_STEPS, "P9e")
 }
 
-/// `rp-blend`'s runs P10g (`RP_BLEND_KEYS=3`, watched on the X51v) and
-/// P10h (`RP_BLEND_STREAM`, unattended), before either goes to the device:
+/// `rp-blend`'s runs P10g (`RP_BLEND_KEYS=3`, watched on the X51v), P10h
+/// (`RP_BLEND_STREAM`, unattended) and P10i (`RP_BLEND_SIGS`, unattended,
+/// two images, and P10h's third run; each log kept as `blend-<flag>-<value>.log`), before any goes to the device:
 /// each comes up, holds every step or reaches its judging, does not
 /// crash and puts the display back. The emulator models neither the
 /// unnamed format codes, the key, the scaler's picture nor the display's
@@ -229,16 +230,35 @@ pub fn boot_loader_blend_p10g(root: &Path) -> Result<(), String> {
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    for (flag, value, want, count) in [
-        ("RP_BLEND_KEYS", "3", "P10G step ", 18),
-        ("RP_BLEND_STREAM", "1", "P10H", 1),
+    // P10i (`RP_BLEND_SIGS`): 15 sweeps' tables, then 126 scaler
+    // settings; P10h's third run comes up (the fork's signature is 0:
+    // nothing is judged).
+    for (flag, value, want, count, with) in [
+        (
+            "RP_BLEND_KEYS",
+            "3",
+            "P10G step ",
+            18,
+            ("RP_BLEND_SECONDS", "1"),
+        ),
+        ("RP_BLEND_STREAM", "1", "P10H", 1, ("RP_BLEND_SECONDS", "1")),
+        (
+            "RP_BLEND_SIGS",
+            "1",
+            "P10I code ",
+            15,
+            ("RP_BLEND_SECONDS", "1"),
+        ),
+        (
+            "RP_BLEND_SIGS",
+            "2",
+            "P10I scaler across",
+            126,
+            ("RP_BLEND_SECONDS", "1"),
+        ),
+        ("RP_BLEND_STREAM", "3", "P10H", 2, ("RP_BLEND_SECONDS", "1")),
     ] {
-        let bin = variant_image_with(
-            root,
-            "rp-blend",
-            (flag, value),
-            Some(("RP_BLEND_SECONDS", "1")),
-        )?;
+        let bin = variant_image_with(root, "rp-blend", (flag, value), Some(with))?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         let output = boot(
             root,
@@ -252,13 +272,14 @@ pub fn boot_loader_blend_p10g(root: &Path) -> Result<(), String> {
                 input: Some((&rp_loadproto::frame(&payload), "RPL OK")),
                 during: None,
                 then: Some("RPL END"),
-                timeout: Duration::from_secs(300),
+                timeout: Duration::from_secs(1200),
             },
         )?;
         let log = output
             .rsplit_once("RPL LOG")
             .map(|(_, l)| l)
             .ok_or_else(|| format!("blend {flag}: no run log after the image returned"))?;
+        let _ = std::fs::write(dir.join(format!("blend-{flag}-{value}.log")), log);
         if crashed(log) {
             return Err(format!("blend {flag}: crashed:{log}"));
         }

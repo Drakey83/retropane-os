@@ -2012,6 +2012,61 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `rp-mved`'s two unattended runs for R616, before either goes to the
+/// device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
+/// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
+/// bits). The fork models neither the decoder nor the system block's
+/// status bits: a check that each image runs to its end and comes back
+/// to the loader without a crash, no more.
+pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    for (flag, value, want, count) in [
+        ("RP_MVED_S6", "5", "S6b set-up ", 1),
+        ("RP_MVED_S8", "1", "S8 ", 12),
+    ] {
+        let bin = variant_image_with(root, "rp-mved", (flag, value), None)?;
+        let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: None,
+                steps: &[],
+                extra: &[],
+                input: Some((&rp_loadproto::frame(&payload), "RPL OK")),
+                during: None,
+                then: Some("RPL END"),
+                timeout: Duration::from_secs(300),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or_else(|| format!("mved {flag}: no run log after the image returned"))?;
+        let _ = std::fs::write(dir.join(format!("mved-{flag}-{value}.log")), log);
+        if crashed(log) {
+            return Err(format!("mved {flag}: crashed:{log}"));
+        }
+        let seen = log.lines().filter(|l| l.starts_with(want)).count();
+        // The fork's decoder draws nothing, so every case of S6 logs
+        // its whole frame as changed and the 64 KB run log fills: its
+        // "put back" line is then among what was dropped.
+        let full = log.contains("run log full");
+        if seen < count || !(full || log.contains("put back: the unit reset")) {
+            return Err(format!(
+                "mved {flag}: {seen} of {count} {want:?} lines, or the unit not put back:{log}"
+            ));
+        }
+        eprintln!("    mved {flag}={value} OK: {seen} {want:?} lines, no crash, put back");
+    }
+    Ok(())
+}
+
 /// The blend and display-event probe (rp-mbx-blend, renderer step 1): the
 /// loader starts it; it must run every stage to its verdict without a
 /// fault, put the blend state and the display registers back, and return
