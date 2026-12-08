@@ -2580,8 +2580,8 @@ mod image {
                 ],
             ),
             (
-                // R609: what does bit 21 change in the one try that wrote?
-                "a source and the blend state, bit 21 CLEAR (R609's control)",
+                // R604: what does bit 21 change in the one try that wrote?
+                "a source and the blend state, bit 21 CLEAR (R604's control)",
                 &[
                     blend[0],
                     blend[1],

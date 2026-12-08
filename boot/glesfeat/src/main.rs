@@ -95,7 +95,7 @@ pub const UNIT1_MODES: [(&str, u32); 5] = [
 /// (`0x02261580`), 0 for a plain surface; without a depth buffer the word
 /// is `0x00030001` instead. Run glesfeat-0028 sent the tile count there
 /// (1199, spilling into bits 17-15) and every such render came out white
-/// (R608). `(0x85C set, 0x85C clear, 0x610)` for a scene that clears the
+/// (R603). `(0x85C set, 0x85C clear, 0x610)` for a scene that clears the
 /// depth (`load` false) or loads it.
 #[must_use]
 pub const fn depth_scene(field: u32, load: bool) -> (u32, u32, u32) {
@@ -1140,7 +1140,7 @@ mod image {
     const TEST_U: bool = option_env!("RP_GLESFEAT_U").is_some();
     /// Test U's depth step alone (`RP_GLESFEAT_U4=1`; device build
     /// `RP_GLESFEAT_U4=1 cargo xtask codegen-variant rp-glesfeat u4`):
-    /// R608's run, so the steps run glesfeat-0028 answered aren't run again.
+    /// R603's run, so the steps run glesfeat-0028 answered aren't run again.
     const TEST_U4: bool = option_env!("RP_GLESFEAT_U4").is_some();
     /// Test G2 instead of G (`RP_GLESFEAT_G2=1`; device build
     /// `RP_GLESFEAT_G2=1 cargo xtask codegen-variant rp-glesfeat g2`).

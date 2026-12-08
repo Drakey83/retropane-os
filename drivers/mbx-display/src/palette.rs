@@ -1,5 +1,5 @@
 //! The display's 256-entry look-up table (`GPLUT`), loaded in the window
-//! the X51v measured and checked entry by entry (R611).
+//! the X51v measured and checked entry by entry (R606).
 //!
 //! **The hardware fact** (run blend-0010 on the X51v, docs/hw/2700g.md
 //! "Bit 17 answered, the table's window measured"): a write of `index <<

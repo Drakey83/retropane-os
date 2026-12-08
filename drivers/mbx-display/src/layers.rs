@@ -551,7 +551,7 @@ pub(crate) fn solo<B: RegisterBus>(regs: &mut B) {
 /// shown video plane, or a hidden one in another slot, is left alone. Every
 /// path that writes a plane's slot ends with it.
 ///
-/// **The cursor plane likewise** (R611; runs blend-0009 and blend-0010 on
+/// **The cursor plane likewise** (R606; runs blend-0009 and blend-0010 on
 /// the X51v: the cursor, switched off, left in the graphics plane's slot
 /// garbled that plane and then removed it from the screen). mbxfb lets
 /// planes share a slot; Windows Mobile never moves the cursor from the
@@ -1233,7 +1233,7 @@ mod tests {
         assert_eq!(bus.value(reg::HCCTRL), 0x0600_0000);
     }
 
-    /// R611's guard (runs blend-0009, blend-0010): whatever slots the
+    /// R606's guard (runs blend-0009, blend-0010): whatever slots the
     /// three planes start in, a hidden cursor ends in a slot of its own,
     /// only its slot bits change, and a shown cursor is never moved.
     #[test]

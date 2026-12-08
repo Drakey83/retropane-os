@@ -94,7 +94,7 @@ pub const fn corner_words_in(w: u32, two: bool) -> usize {
 /// X51v**, run port-runner-0002: docs/hw/2700g.md "Bit 17 answered"):
 /// with the state block's bit 6 word [`FIXED_STATE`] the corners' words
 /// are 16.16 fixed point, as Dell's GLES and D3D drivers send every such
-/// draw. A program may send it (R612: Half-Life's emitter built with
+/// draw. A program may send it (R607: Half-Life's emitter built with
 /// `RETROPANE_XASH_TA17=1`); without the state word the picture is wrong
 /// and nothing worse (the run's form 1: no TA left unfinished).
 pub const FIXED: u32 = 1 << 17;
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(form.header(STRIP | NO_Z), STRIP | NO_Z | FIXED);
         assert!(
             is_prim(form.header(STRIP)),
-            "R612: a program may send bit 17"
+            "R607: a program may send bit 17"
         );
         assert!(is_prim(FAN | FIXED | NO_Z | 3) && !is_prim(STRIP | FIXED | CULL));
         assert_eq!(corner_words(STRIP | FIXED | NO_Z), CORNER_WORDS_NO_Z);
