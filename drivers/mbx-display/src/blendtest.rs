@@ -376,7 +376,7 @@ pub fn draw(stage: Stage, vram: &mut [u8], work: &mut [u8]) {
             }
         }
         // No stage shows an ARGB video plane.
-        VideoFormat::Argb8888 | VideoFormat::Argb4444 => {}
+        VideoFormat::Argb8888 | VideoFormat::Grgb8888 | VideoFormat::Argb4444 => {}
         VideoFormat::Yuv420 => {
             for y in (0..H).step_by(2) {
                 let (luma, chroma) = row.split_at_mut(W * 2);

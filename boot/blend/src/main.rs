@@ -605,6 +605,36 @@ pub const SIG_DECIMS: [SigDecim; 14] = [
     (false, 0x400, 120, true, true, true),
     (true, 0x400, 120, true, true, false),
 ];
+/// P10q (`RP_BLEND_SIGS=B`, variant `rgbs9`; unattended): run blend-0029
+/// found the one setting that shows an RGB plane right at 2x both ways:
+/// ARGB8888 with green written in its top byte too, the across scaler
+/// first, co-sited, both pitches `0x400`, 4 taps, the declared width
+/// halved (16 of 16 pixels on both cards, no under/overrun); decimation
+/// doubled the step across and closed. The driver took the setting as a
+/// format of its own (`VideoFormat::Grgb8888`). What that run could not
+/// show: its cards' green was flat, so which pixel's top byte fills the
+/// column between two source pixels, and so what to write there for a
+/// green that changes, is a prediction (this pixel's, so the mean of
+/// this green and the next). *Dell and Windows Mobile* never scale an
+/// RGB plane; *the textbook way* would trust the flat-green pass. *Ours:*
+/// a green ramp across the card (16 a pixel) with four top bytes (this
+/// pixel's green, the mean with the next, the next's, the mean with the
+/// one before), each shown through the driver's own path, under mbxfb's
+/// table and the driver's 2x one; it wins because the driver's
+/// packing is then read off the hardware, not assumed, and the driver's
+/// own code path is the thing proven. *Stop rule:* one run. A top byte
+/// gives green on the line red and blue are on (source 12.0, 12.5, 13.0,
+/// 13.5 → `C0 C8 D0 D8`) under the driver's table: `grgb` keeps or takes
+/// that packing and 2x RGB is proven with it. None does: the format is
+/// right for flat green alone, recorded so, and the driver says it.
+pub const SIG_RGB9: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'B');
+/// P10q's green at source column `x`: 16 a pixel (`0xC0` at 12, `0xD0`
+/// at 13), wrapping every 16 columns.
+#[must_use]
+pub const fn sig_ramp(x: usize) -> u8 {
+    (x * 16 % 256) as u8
+}
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -3027,6 +3057,149 @@ mod image {
         }
     }
 
+    /// P10q ([`super::SIG_RGB9`]).
+    fn sig_rgb9<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::filter::{FIT_2X_H, FIT_2X_V, Filter};
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane, grgb};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const CARD_AT: [usize; 4] = [0x50_0000, 0x55_0000, 0x5A_0000, 0x5F_0000];
+        const FULL_AT: usize = 0x48_0000;
+        const AT_Y: u16 = 128;
+        const SW: usize = 240;
+        const SH: usize = 320;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS9 (P10Q)",
+                "STEP 1 OF 1: SCALED RGB, A GREEN RAMP",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        // The four cards: red the column, blue the row, green a ramp;
+        // the top byte this pixel's green, the mean with the next (the
+        // driver's packing), the next's, the mean with the one before.
+        for y in 0..SH {
+            for x in 0..SW {
+                let c = super::sig_card(x, y);
+                let (r5, b5) = (c >> 11, c & 31);
+                let (r, b) = ((r5 << 3 | r5 >> 2) as u8, (b5 << 3 | b5 >> 2) as u8);
+                let g = super::sig_ramp(x);
+                let next = super::sig_ramp(x + 1);
+                let before = super::sig_ramp(x + 255);
+                let own = grgb(r, g, b, g);
+                let rgb = own & 0x00FF_FFFF;
+                let words = [
+                    own,
+                    grgb(r, g, b, next),
+                    u32::from(next) << 24 | rgb,
+                    grgb(r, g, b, before) & 0xFF00_0000 | rgb,
+                ];
+                for (n, w) in words.into_iter().enumerate() {
+                    let at = CARD_AT[n] + (y * SW + x) * 4;
+                    vram[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10Q key: per pixel x,y: b0 = the basis; t0, t1 = the four cards (top byte own, mean next, next, mean before) under mbxfb's table and the driver's 2x one; un = the under/overrun bits after each of the 8; st = the last 8 times more"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..16 {
+            let (x, y) = (px0 + k % 4, py0 + k / 4);
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            let mut under = [0u32; 8];
+            for t in 0..2 {
+                let mut out = [0u32; 4];
+                for (n, &card_at) in CARD_AT.iter().enumerate() {
+                    let plane =
+                        VideoPlane::new(VideoFormat::Grgb8888, SW as u16, SH as u16, card_at);
+                    // The driver's registers for the plane, nothing written
+                    // after them; its table for an exact 2x given whole
+                    // (the driver's chooser would bring every other
+                    // table's code into the image).
+                    let scale = plane.scale_to(W as u16, H as u16, 0, 0);
+                    let filter = if t == 0 {
+                        Filter::MBXFB
+                    } else {
+                        Filter::from_2x(FIT_2X_H, FIT_2X_V)
+                    };
+                    d.show_video(&plane, blendtest::VIDEO);
+                    for (off, v) in filter.words() {
+                        d.regs().write32(off, v);
+                    }
+                    for (off, v) in plane.registers_scaled(blendtest::VIDEO, false, scale) {
+                        d.regs().write32(off, v);
+                    }
+                    if k == 0 && n == 0 {
+                        let r = d.regs();
+                        let _ = writeln!(
+                            RunLog,
+                            "P10Q table {t}: VSCTRL {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                            r.read32(layers::reg::VSCTRL),
+                            r.read32(layers::reg::SSSIZE),
+                            r.read32(layers::reg::SPOCTRL),
+                            r.read32(layers::reg::SHCTRL)
+                        );
+                    }
+                    let _ = snap(d);
+                    let _ = rp_drv_mbx_display::ack_events(
+                        d.regs(),
+                        rp_drv_mbx_display::event::UNDER_OVERRUN,
+                    );
+                    out[n] = snap(d);
+                    under[t * 4 + n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
+                        & rp_drv_mbx_display::event::UNDER_OVERRUN;
+                }
+                sig_raw(format_args!("{x},{y}t{t}"), &out);
+            }
+            // Steady: the last setting eight times more.
+            let mut steady = [0u32; 8];
+            for s in &mut steady {
+                *s = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}st"), &steady);
+            sig_raw(format_args!("{x},{y}un"), &under);
+            vram[at..at + 2].copy_from_slice(&0xF000u16.to_le_bytes());
+            rt::check_in();
+        }
+        d.hide_video();
+    }
+
     /// P10p ([`super::SIG_RGB8`]).
     fn sig_rgb8<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::filter::Filter;
@@ -4829,7 +5002,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB8 {
+            if super::SIG_RGB9 {
+                sig_rgb9(&mut d, vram);
+            } else if super::SIG_RGB8 {
                 sig_rgb8(&mut d, vram);
             } else if super::SIG_RGB7 {
                 sig_rgb7(&mut d, vram);
@@ -4954,6 +5129,18 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10q: the ramp steps 16 a column and is 0xC0 and 0xD0 under
+        // the probe (source columns 12 and 13), wrapping at 16.
+        assert_eq!(
+            (
+                super::sig_ramp(12),
+                super::sig_ramp(13),
+                super::sig_ramp(14)
+            ),
+            (0xC0, 0xD0, 0xE0)
+        );
+        assert_eq!((super::sig_ramp(15), super::sig_ramp(16)), (0xF0, 0));
+        assert_eq!(super::SIG_PROBE.0 / 2, 12);
         // P10p: its settings' pitches and widths fit their fields.
         for (_, across, declared, _, _, _) in super::SIG_DECIMS {
             assert!((0x100..=0x7FFF).contains(&across) && (2..=240).contains(&declared));

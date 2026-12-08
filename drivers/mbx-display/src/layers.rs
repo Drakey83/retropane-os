@@ -68,6 +68,14 @@ const HCSIZE_SLOT: Field = Field::new(29, 2);
 const VOVRCLK_EN: Field = Field::bit(0);
 const SPOCTRL_H_BYPASS: u32 = 1 << 31;
 const SPOCTRL_V_BYPASS: u32 = 1 << 30;
+/// `SPOCTRL` bit 29: the across scaler before the down scaler. An RGB
+/// plane keeps its own colours through the scaler only in this order
+/// (run blend-0025; down first, the reset order, exchanges red and green
+/// and sticks the odd columns at `0xFF`, run blend-0024).
+const SPOCTRL_H_FIRST: u32 = 1 << 29;
+/// `VSCTRL` bit 22, co-sited: with [`SPOCTRL_H_FIRST`] an RGB plane's
+/// colours are exact to the bit (run blend-0025, whole screen blend-0026).
+const VSCTRL_COSITED: u32 = 1 << 22;
 /// `SPOCTRL` bit 27, mbxfb's `SPOCTRL_VS_UR_C` (cleared by mbxfb, set by
 /// Windows Mobile: `0xC8030000`, probe 2026-10-11): meaning undocumented;
 /// the gate's P9 run 1 saw the video stream underrun (`DINTRS` bit 5)
@@ -269,6 +277,34 @@ pub enum VideoFormat {
     /// ARGB4444, 2 bytes a pixel (`VSCTRL` code 4, conversion off): read as
     /// ARGB4444 by run D; the page layer's half-memory depth (V3, open).
     Argb4444,
+    /// An RGB picture for the scaler's exact 2x, 4 bytes a pixel
+    /// (`VSCTRL` code 8, as [`Self::Argb8888`]): red, green and blue in
+    /// their ARGB8888 places and **green again in the top byte**
+    /// ([`grgb`] packs a pixel). The across scaler reads an RGB row as
+    /// two places a pixel, the pixel's green and its top byte, and shows
+    /// the top byte as the green of the output column between two source
+    /// pixels (runs blend-0028 and blend-0029: RGB565, whose top place
+    /// reads `0xFF`, shows `0xFF` green there; with green in the top byte
+    /// all 16 pixels read right on two cards with no under/overrun). Not
+    /// a blended layer: its top byte is not an alpha. Scaled, it is shown
+    /// only at exactly twice its width and height
+    /// ([`VideoPlane::registers_scaled`]).
+    Grgb8888,
+}
+
+/// One [`VideoFormat::Grgb8888`] pixel: `r`, `g`, `b` in their ARGB8888
+/// places and, in the top byte, the green of the output column the 2x
+/// scaler puts between this pixel and the next: the mean of `g` and
+/// `g_next` (the next pixel's green; the row's last pixel passes its
+/// own). Red and blue the scaler interpolates itself (run blend-0029:
+/// 12.0, 12.5, 13.0, 13.5 across four output columns); the mean gives
+/// green the same line. *Until run P10q:* that the between column takes
+/// this pixel's top byte and not the next one's is shown on flat green
+/// only; P10q's green ramp settles which pixel's byte it is.
+#[must_use]
+pub const fn grgb(r: u8, g: u8, b: u8, g_next: u8) -> u32 {
+    let between = (g as u32 + g_next as u32).div_ceil(2);
+    between << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
 /// The video plane: shown under (or over) the graphics plane, in YUV.
@@ -300,7 +336,9 @@ impl VideoPlane {
             VideoFormat::Uyvy | VideoFormat::Rgb565 | VideoFormat::Argb4444 => {
                 ((width as usize * 2).div_ceil(16) * 16, 0, 0)
             }
-            VideoFormat::Argb8888 => ((width as usize * 4).div_ceil(16) * 16, 0, 0),
+            VideoFormat::Argb8888 | VideoFormat::Grgb8888 => {
+                ((width as usize * 4).div_ceil(16) * 16, 0, 0)
+            }
             VideoFormat::Yuv420 => {
                 let stride = (width as usize).div_ceil(32) * 32;
                 let u = offset + stride * height as usize;
@@ -325,6 +363,7 @@ impl VideoPlane {
             VideoFormat::Uyvy
             | VideoFormat::Rgb565
             | VideoFormat::Argb8888
+            | VideoFormat::Grgb8888
             | VideoFormat::Argb4444 => self.stride * self.height as usize,
             VideoFormat::Yuv420 => {
                 self.v_offset + self.stride / 2 * (self.height as usize / 2) - self.offset
@@ -404,12 +443,22 @@ impl VideoPlane {
     /// 2700g.md): through the horizontal scaler its colours come out wrong
     /// with `SPOCTRL` bit 29 clear, and with it set the output stops at the
     /// source's width; only UYVY scales across right. RGB565's height
-    /// alone scales right (GC2CE test 6).
+    /// alone scales right (GC2CE test 6). Runs blend-0024 to blend-0029
+    /// (2026-12-08) found why and the one way through: the scaler reads an
+    /// RGB row as two places a pixel (green, then the top byte), so
+    /// RGB565 shows `0xFF` green between source pixels at 2x and no table
+    /// or decimation cures it; **[`VideoFormat::Grgb8888`] at exactly 2x
+    /// both ways is right** and takes its own set here: the across scaler
+    /// first (`SPOCTRL` bit 29), co-sited (`VSCTRL` bit 22), both pitches
+    /// `0x400`, 4 taps, and `VSCTRL`'s width half the source's (the fetch
+    /// counts an RGB row at two places a pixel; the full width overruns
+    /// the row, blend-0029 setting 11).
     ///
     /// # Panics
     /// As [`Self::registers`]; also if the output or place leaves the
-    /// 11-bit fields, the ratio is past 2:1 down or 8:1 up, or `taps` isn't
-    /// 1, 2 or 4.
+    /// 11-bit fields, the ratio is past 2:1 down or 8:1 up, `taps` isn't
+    /// 1, 2 or 4, or a [`VideoFormat::Grgb8888`] plane is scaled any way
+    /// but exactly 2x both ways with 4 taps (nothing else is measured).
     #[must_use]
     pub fn registers_scaled(&self, layer: Layer, gamma: bool, scale: Scale) -> [(usize, u32); 9] {
         let w = u32::from(self.width);
@@ -431,7 +480,7 @@ impl VideoPlane {
         let (fmt, ubase, vbase) = match self.format {
             VideoFormat::Uyvy => (0xC, 0, 0),
             VideoFormat::Rgb565 => (0x7, 0, 0),
-            VideoFormat::Argb8888 => (0x8, 0, 0),
+            VideoFormat::Argb8888 | VideoFormat::Grgb8888 => (0x8, 0, 0),
             VideoFormat::Argb4444 => (0x4, 0, 0),
             VideoFormat::Yuv420 => {
                 assert!(self.stride.is_multiple_of(32), "chroma stride unaligned");
@@ -476,6 +525,15 @@ impl VideoPlane {
         };
         let pitch = |src: u32, out: u32| (src << 11) / out;
         let mut spoctrl = SPOCTRL_VPITCH.insert(SPOCTRL_VORDER.insert(0, vorder), pitch(h, oh));
+        // The one scaled RGB set that is right on the X51v (blend-0029).
+        let rgb_2x = self.format == VideoFormat::Grgb8888 && (ow != w || oh != h);
+        if rgb_2x {
+            assert!(
+                ow == 2 * w && oh == 2 * h && scale.taps == 4 && w.is_multiple_of(4),
+                "a Grgb8888 plane scales only 2x both ways, 4 taps, its width a multiple of 4"
+            );
+            spoctrl |= SPOCTRL_H_FIRST;
+        }
         if ow == w {
             spoctrl |= SPOCTRL_H_BYPASS;
         }
@@ -495,7 +553,11 @@ impl VideoPlane {
         let yuv = matches!(self.format, VideoFormat::Uyvy | VideoFormat::Yuv420);
         let vsctrl = VSCTRL_CSC_EN.insert(vsctrl, u32::from(yuv));
         let vsctrl = VSCTRL_GAMMA_EN.insert(vsctrl, u32::from(gamma));
-        let vsctrl = VSCTRL_WIDTH.insert(vsctrl, w - 1);
+        let vsctrl = if rgb_2x {
+            VSCTRL_WIDTH.insert(vsctrl | VSCTRL_COSITED, w / 2 - 1)
+        } else {
+            VSCTRL_WIDTH.insert(vsctrl, w - 1)
+        };
         let vsctrl = VSCTRL_HEIGHT.insert(vsctrl, h - 1);
         let vscadr = SCADR_STR_EN.insert(
             layer.scadr(SCADR_BASE.insert(0, (self.offset / 16) as u32)),
@@ -1072,6 +1134,48 @@ mod tests {
         assert_eq!(r2[5], (reg::SPOCTRL, 0x1000 | (1 << 27)));
         assert_eq!(r2[..5], r[..5]);
         assert_eq!(r2[6..], r[6..]);
+        // An RGB picture at 2x (blend-0029's setting 10, its registers
+        // read back in the run's log): the across scaler first, co-sited,
+        // the declared width halved, both pitches 0x400, 4 taps.
+        let g = VideoPlane::new(VideoFormat::Grgb8888, 240, 320, 0x50_0000);
+        assert_eq!((g.stride, g.bytes()), (960, 960 * 320));
+        let r = g.registers_scaled(Layer::SOLO, false, g.scale_to(480, 640, 0, 0));
+        assert_eq!(r[2], (reg::VSCTRL, 0x4043_B93F));
+        assert_eq!(r[4], (reg::SSSIZE, 0x01DF_027F));
+        assert_eq!(r[5], (reg::SPOCTRL, 0x2803_0400));
+        assert_eq!(r[6], (reg::SHCTRL, 0x2000_0400));
+        // Unscaled it is ARGB8888's registers, the width whole.
+        let a = VideoPlane::new(VideoFormat::Argb8888, 240, 320, 0x50_0000);
+        assert_eq!(
+            g.registers_scaled(Layer::SOLO, false, Scale::NONE),
+            a.registers_scaled(Layer::SOLO, false, Scale::NONE)
+        );
+        // ARGB8888 itself keeps the registers it had (the page layer).
+        let r = a.registers_scaled(Layer::SOLO, false, a.scale_to(480, 640, 0, 0));
+        assert_eq!(r[2].1 & VSCTRL_COSITED, 0);
+        assert_eq!(VSCTRL_WIDTH.extract(r[2].1), 239);
+        assert_eq!(r[5].1 & SPOCTRL_H_FIRST, 0);
+        // Anything but 2x both ways, 4 taps, is refused.
+        for (ow, oh, taps) in [(480, 320, 4), (240, 640, 4), (360, 480, 4), (480, 640, 2)] {
+            let sc = Scale {
+                out_w: ow,
+                out_h: oh,
+                taps,
+                ..Scale::NONE
+            };
+            assert!(
+                std::panic::catch_unwind(move || g.registers_scaled(Layer::SOLO, false, sc))
+                    .is_err(),
+                "{ow} x {oh}, {taps} taps"
+            );
+        }
+        // The packed pixel: green twice when the next is the same, the
+        // mean (rounded up) between two greens, the ends exact.
+        assert_eq!(grgb(0x12, 0x82, 0x34, 0x82), 0x8212_8234);
+        assert_eq!(grgb(0, 0xC0, 0, 0xD0), 0xC800_C000);
+        assert_eq!(grgb(0xFF, 0xFF, 0xFF, 0xFF), 0xFFFF_FFFF);
+        assert_eq!(grgb(0, 0, 0, 1) >> 24, 1);
+        assert_eq!(grgb(0, 0, 0, 0), 0);
         // Horizontal only: the vertical bypassed, its pitch 1:1.
         let wide = Scale {
             out_w: 720,
