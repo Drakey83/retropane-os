@@ -2034,7 +2034,11 @@ pub(crate) fn xash_os() -> Result<xash::Set> {
     // The OS card's folder (O4c-8), when the owner's files are on this PC:
     // `os-build` puts it on the card beside the runner.
     if let Ok(game) = hl_files() {
-        let card = xashkit::os_card(&root, &set.files, &game, "")?;
+        // An experiment's words for the OS kit's game too (the same
+        // `RETROPANE_XASH_EXTRA` the Half-Life kit reads), e.g. R613's
+        // `-rprebuild S`: one forced reset and rebuild of the 2700G.
+        let more = std::env::var(xashkit::EXTRA).unwrap_or_default();
+        let card = xashkit::os_card(&root, &set.files, &game, &more)?;
         let out = root.join("target").join(xash::OS_CARD);
         let _ = std::fs::remove_dir_all(&out);
         for (name, bytes) in &card {
