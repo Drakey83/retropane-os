@@ -475,7 +475,7 @@ mod tests {
         let mut smalls: Vec<[u32; WORDS]> = vec![[0; WORDS], [0x00FF_FFFF; WORDS]];
         let mut checker = [0u32; WORDS];
         for (i, c) in checker.iter_mut().enumerate() {
-            *c = if (i % FW + i / FW) % 2 == 0 {
+            *c = if (i % FW + i / FW).is_multiple_of(2) {
                 0x00FF_FFFF
             } else {
                 0
