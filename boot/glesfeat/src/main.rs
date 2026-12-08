@@ -1148,6 +1148,10 @@ mod image {
     /// status bit 3 is, what TSP bit 15 does, and why a textured render
     /// is slower into another target address. Read back, unattended.
     const TEST_V: bool = option_env!("RP_GLESFEAT_V").is_some();
+    /// Test V5 instead of V's four (`RP_GLESFEAT_V=2`, variant `v5`): see
+    /// `v_sint`.
+    const TEST_V5: bool =
+        matches!(option_env!("RP_GLESFEAT_V"), Some(v) if v.as_bytes()[0] == b'2');
     /// Test V: microseconds from a render's first register write to the
     /// first poll that saw status bit 3 (0: not seen).
     static V_BIT3: rt::Global<u32> = rt::Global::new(0);
@@ -2374,6 +2378,70 @@ mod image {
     /// The same textured triangle, and a flat rectangle as the control,
     /// into five target addresses, three times each.
     #[inline(never)]
+    /// V5 (`RP_GLESFEAT_V=2`, variant `v5`; unattended): run mved-0011
+    /// found `SINTSTAT` bit 0 set by any read that times out and bit 4
+    /// by none of its bus acts, and bit 4 was not set at its start; runs
+    /// FI and glesfeat-0042 found it set, both in this image after 3D
+    /// work (R616). Here the word is read and cleared at the start and
+    /// after each kind of 3D act: a plain render, the render that hangs
+    /// (TSP bits 14 and 15), its recovery, a textured render. *Stop
+    /// rule:* one run; the act after which bit 4 reads set is its
+    /// source; none: not the 3D core's either, recorded and closed.
+    fn v_sint(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        const SINTSTAT: usize = 0x024;
+        const SINTCLR: usize = 0x028;
+        let sint = |e: &mut Engine<Mmio>, what: &str| {
+            let s = e.regs.read32(SINTSTAT);
+            e.regs.write32(SINTCLR, 0xFFFF_FFFF);
+            log!(
+                "  V5 {what}: SINTSTAT 0x{s:08x} (MBX status 0x{:08x}), after its clear 0x{:08x}",
+                e.regs.read32(STATUS),
+                e.regs.read32(SINTSTAT)
+            );
+        };
+        sint(
+            e,
+            "at the start (the loader, this image's start, the engine set up)",
+        );
+        rt::delay_us(50_000);
+        sint(e, "50 ms idle");
+        let base = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
+        let rect = (100.0, 100.0, 380.0, 540.0);
+        for round in 0..2 {
+            rt::check_in();
+            u_grey(e, vram);
+            sint(e, "the target filled grey (2D)");
+            let mut st = [0u32; 64];
+            let n = u_quad(&mut st, 0, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
+            let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 0, &FULL_TABLE);
+            log!("  V5 round {round}: a plain render: TA done {ta}, render done {done}");
+            sint(e, "a plain render");
+            // The render that hangs: a quad that fails the alpha test
+            // with TSP bits 14 and 15, a blue one behind it.
+            u_grey(e, vram);
+            let tsp = (base | 1 << 15 | TSP_ALPHA_TEST) & !(1 << 8);
+            let first = u_quad(&mut st, 0, tsp, alpha_word(4, 128), rect, 0.3, 0x40FF_0000);
+            let n = u_quad(&mut st, first, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
+            let TaOut { ta, done, .. } =
+                through_ta(e, vram, &[&st[..first], &st[first..n]], 0, &FULL_TABLE);
+            log!("  V5 round {round}: bits 14 and 15: TA done {ta}, render done {done}");
+            sint(e, "the render with bits 14 and 15 (hangs)");
+            if !(ta && done) {
+                let ok = u_recover(e, vram);
+                log!("    (recovered with the 3D clock cycled: {ok})");
+                sint(e, "its recovery (the 3D clock cycled)");
+            }
+        }
+        u_textures(vram);
+        sint(e, "textures written");
+        let full = (0.0, 0.0, 480.0, 640.0);
+        let mut st = [0u32; 64];
+        let n = u_quad(&mut st, 0, base, ISP_ALWAYS, full, 0.5, 0xFF00_00FF);
+        let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 0, &FULL_TABLE);
+        log!("  V5 a full-screen render: TA done {ta}, render done {done}");
+        sint(e, "a full-screen render");
+    }
+
     fn v_tests(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         let base = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
         log!("V1: status bit 3 against render done");
@@ -6905,8 +6973,13 @@ mod image {
                 vram,
                 &["RP-GLESFEAT V", "STEP 1 OF 1", "V: BIT 3, BIT 15, TARGET"],
             );
-            log!("V: status bit 3, TSP bit 15, render time by target address (R615)");
-            v_tests(&mut e, vram);
+            if TEST_V5 {
+                log!("V5: SINTSTAT after each kind of 3D act (R616)");
+                v_sint(&mut e, vram);
+            } else {
+                log!("V: status bit 3, TSP bit 15, render time by target address (R615)");
+                v_tests(&mut e, vram);
+            }
         } else if ready && TEST_U4 {
             say(vram, &["RP-GLESFEAT U4", "STEP 1 OF 1", "U4: DEPTH KEPT"]);
             log!(

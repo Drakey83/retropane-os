@@ -2012,8 +2012,8 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `rp-mved`'s two unattended runs for R616, before either goes to the
-/// device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
+/// `rp-mved`'s two unattended runs for R616 and `rp-glesfeat`'s V5
+/// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
 /// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
 /// bits). The fork models neither the decoder nor the system block's
 /// status bits: a check that each image runs to its end and comes back
@@ -2023,11 +2023,27 @@ pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    for (flag, value, want, count) in [
-        ("RP_MVED_S6", "5", "S6b set-up ", 1),
-        ("RP_MVED_S8", "1", "S8 ", 12),
+    for (image, flag, value, want, count, back) in [
+        (
+            "rp-mved",
+            "RP_MVED_S6",
+            "5",
+            "S6b set-up ",
+            1,
+            "put back: the unit reset",
+        ),
+        (
+            "rp-mved",
+            "RP_MVED_S8",
+            "1",
+            "S8 ",
+            12,
+            "put back: the unit reset",
+        ),
+        // The fork has no 3D core: V5 is checked to come up and return.
+        ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
     ] {
-        let bin = variant_image_with(root, "rp-mved", (flag, value), None)?;
+        let bin = variant_image_with(root, image, (flag, value), None)?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
         let output = boot(
             root,
@@ -2057,7 +2073,7 @@ pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
         // its whole frame as changed and the 64 KB run log fills: its
         // "put back" line is then among what was dropped.
         let full = log.contains("run log full");
-        if seen < count || !(full || log.contains("put back: the unit reset")) {
+        if seen < count || !(full || log.contains(back)) {
             return Err(format!(
                 "mved {flag}: {seen} of {count} {want:?} lines, or the unit not put back:{log}"
             ));

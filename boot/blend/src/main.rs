@@ -291,6 +291,33 @@ pub const SIGS: bool = option_env!("RP_BLEND_SIGS").is_some();
 /// parts are two images, each inside the image's size budget.
 pub const SIG_ROWS: bool =
     matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'2');
+/// P10i's third image (`RP_BLEND_SIGS=3`, variant `rgbs`; unattended):
+/// run blend-0020 found the scaler steps a source row only when the
+/// output line has used the source's whole declared width, and RGB565's
+/// across pitch counts `0x1000` a pixel, twice UYVY's: at the driver's
+/// pitch a line uses half the row and each row shows twice. Here RGB565
+/// 32 x 32 is scaled to 64 x 64 at the pitch that uses the whole row
+/// (and at the driver's), and 256 flat colours are each looked up among
+/// the same colours shown unscaled: whether RGB comes through the scaler
+/// with its colours right (run blend-0017's photographs showed black as
+/// maroon, at one tap and the driver's pitch).
+pub const SIG_RGB: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'3');
+/// P10i's third image: colour `i` of its 256: 32 reds, 64 greens, 32
+/// blues, 32 greys, then mixed ones.
+#[must_use]
+pub const fn sig_rgb_value(i: u32) -> u16 {
+    (match i {
+        0..=31 => i << 11,
+        32..=95 => (i - 32) << 5,
+        96..=127 => i - 96,
+        128..=159 => {
+            let v = i - 128;
+            v << 11 | (v << 1 | v >> 4) << 5 | v
+        }
+        _ => i.wrapping_mul(0x6C8F) & 0xFFFF,
+    }) as u16
+}
 /// RGB 3:3:2 as RGB565, the short fields widened by zeros (`false`) or by
 /// repeating their top bits (`true`).
 #[must_use]
@@ -2554,6 +2581,116 @@ mod image {
         d.hide_video();
     }
 
+    /// P10i's third image ([`super::SIG_RGB`]).
+    fn sig_rgb<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x41_0000;
+        const AT_Y: u16 = 128;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS (P10I)",
+                "STEP 1 OF 1: RGB THROUGH THE SCALER",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let fill = |vram: &mut [u8], at: usize, bytes: usize, v: u32| {
+            let c = super::sig_rgb_value(v).to_le_bytes();
+            for px in vram[at..at + bytes].chunks_exact_mut(2) {
+                px.copy_from_slice(&c);
+            }
+        };
+        // The same colours unscaled: 64 x 64 at the same place.
+        let full = VideoPlane::new(VideoFormat::Rgb565, 64, 64, FULL_AT);
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        d.show_video(&full, blendtest::VIDEO);
+        for (off, v) in full.registers_scaled(blendtest::VIDEO, false, place) {
+            d.regs().write32(off, v);
+        }
+        let plain = sweep(d, vram, |m, v| fill(m, FULL_AT, 64 * 64 * 2, v));
+        let _ = writeln!(
+            RunLog,
+            "P10I key: colours 00-1F red 0 to 31, 20-5F green 0 to 63, 60-7F blue 0 to 31, 80-9F grey 0 to 31, A0-FF mixed. u = the unscaled colour of that number with the same signature; ~ = none, the first value of the sweep with it"
+        );
+        sig_table("rgb unscaled, 64 x 64", &plain, &[]);
+        let src = VideoPlane::new(VideoFormat::Rgb565, 32, 32, SRC_AT);
+        for (name, across, down, taps) in [
+            (
+                "rgb scaled 2x, across 800 down 400, 4 taps",
+                0x800u32,
+                0x400u32,
+                4u8,
+            ),
+            (
+                "rgb scaled 2x, across 800 down 400, 2 taps",
+                0x800,
+                0x400,
+                2,
+            ),
+            (
+                "rgb scaled, the driver's across 400 down 400, 4 taps",
+                0x400,
+                0x400,
+                4,
+            ),
+            (
+                "rgb scaled, across 800 down 400, 1 tap (run blend-0017's kind)",
+                0x800,
+                0x400,
+                1,
+            ),
+        ] {
+            let scale = layers::Scale {
+                out_w: 64,
+                out_h: 64,
+                y: AT_Y,
+                taps,
+                ..layers::Scale::NONE
+            };
+            d.show_video(&src, blendtest::VIDEO);
+            for (off, v) in layers::SCALER_FILTER {
+                d.regs().write32(off, v);
+            }
+            for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                d.regs().write32(off, v);
+            }
+            let r = d.regs();
+            let v = r.read32(layers::reg::SPOCTRL);
+            r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down);
+            let hc = r.read32(layers::reg::SHCTRL);
+            r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
+            let _ = writeln!(
+                RunLog,
+                "P10I {name}: VSCTRL {:08X} VSADR {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                r.read32(layers::reg::VSCTRL),
+                r.read32(layers::reg::VSADR),
+                r.read32(layers::reg::SSSIZE),
+                r.read32(layers::reg::SPOCTRL),
+                r.read32(layers::reg::SHCTRL)
+            );
+            let s = sweep(d, vram, |m, v| fill(m, SRC_AT, 32 * 32 * 2, v));
+            sig_table(name, &s, &[('u', &plain)]);
+        }
+        d.hide_video();
+    }
+
     /// P10i, part 3 ([`super::SIGS`]): the scaler's rows and columns.
     fn sig_scaler<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -3421,7 +3558,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_ROWS {
+            if super::SIG_RGB {
+                sig_rgb(&mut d, vram);
+            } else if super::SIG_ROWS {
                 sig_scaler(&mut d, vram);
             } else {
                 sig_formats(&mut d, vram);
@@ -3530,6 +3669,17 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10i's third image: black four times (each ramp's 0), every
+        // other colour once.
+        let mut seen = [false; 65536];
+        let mut twice = 0;
+        for i in 0..256 {
+            let v = usize::from(super::sig_rgb_value(i));
+            twice += u32::from(seen[v]);
+            assert!(!seen[v] || v == 0, "colour {i} twice");
+            seen[v] = true;
+        }
+        assert_eq!(twice, 3);
         for (_, w, h, taps, _) in super::SIG_SCALES {
             assert!(w != 480 && h != 640 && [1, 2, 4].contains(&taps));
         }
