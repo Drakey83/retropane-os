@@ -2663,6 +2663,97 @@ mod image {
         }
     }
 
+    /// Fog on a textured corner (what the carousel's pages are): run
+    /// glesfeat-0040 showed fog on untextured corners. Dell's layout
+    /// (`0x02272C30`) puts the word after the colour and before the
+    /// texture's u, v: x, y, z, 1/w, colour, the word, u, v. One unit,
+    /// the grey 0x80 texture under a white corner colour, fog colour red.
+    ///
+    /// Reading the log: "fog FF" must read the texture's grey (about
+    /// `0x80`), "fog 00" red, the ramp between them left to right; a form
+    /// that reads the background lost its triangle (the word is not
+    /// there for a textured corner).
+    #[inline(never)]
+    fn fog_textured(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        const RED: u32 = 0xFFFF_0000;
+        u_textures(vram);
+        let mut tex = m3::ta::dell_texture(TEX as u32);
+        tex[0] = m3::tex::tex0(0, 10);
+        tex[2] = 0x8608_4610;
+        let plain = m3::ta::TSP_DELL_TEXTURED;
+        let cases: [(&str, u32, Option<[u32; 3]>); 5] = [
+            ("control, no word", plain, None),
+            ("fog FF", m3::fogged(plain), Some([0xFF00_0000; 3])),
+            ("fog 00", m3::fogged(plain), Some([0; 3])),
+            (
+                "ramp 00 FF 00",
+                m3::fogged(plain),
+                Some([0, 0xFF00_0000, 0]),
+            ),
+            ("control, no word", plain, None),
+        ];
+        for (full, (name, tsp, fog)) in [false, true]
+            .into_iter()
+            .flat_map(|t| cases.map(move |c| (t, c)))
+        {
+            rt::check_in();
+            u_grey(e, vram);
+            let mut st = [0u32; 48];
+            let mut n = 0;
+            let mut put = |v: u32| {
+                st[n] = v;
+                n += 1;
+            };
+            put(0x1000_0057);
+            put(tsp);
+            put(ISP_ALWAYS);
+            tex.iter().for_each(|&v| put(v));
+            put(m3::ta::clip(W, H));
+            put(0);
+            put(m3::ta::STRIP);
+            for (k, (x, y, u, v)) in [
+                (100.0f32, 100.0f32, 0.0f32, 0.0f32),
+                (380.0, 100.0, 1.0, 0.0),
+                (100.0, 540.0, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for word in [
+                    x.to_bits(),
+                    y.to_bits(),
+                    1.0f32.to_bits(),
+                    1.0f32.to_bits(),
+                    0xFFFF_FFFF,
+                ] {
+                    put(word);
+                }
+                if let Some(f) = fog {
+                    put(f[k]);
+                }
+                put(u.to_bits());
+                put(v.to_bits());
+            }
+            e.regs.write32(MBX + 0x63C, RED);
+            let over: &[(usize, u32)] = if full { &FULL_TABLE } else { &[] };
+            let out = through_ta(e, vram, &[&st[..n]], 0, over);
+            let table = if full { "Dell's table" } else { "our table" };
+            log!(
+                "  F textured, {table}, {name} (TSP 0x{tsp:08x}): {n} words, TA done {}, render done {}; left (130,150) 0x{:08x}, mid (230,120) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}",
+                out.ta,
+                out.done,
+                px(vram, 130, 150),
+                px(vram, 230, 120),
+                px(vram, 340, 120),
+                px(vram, 400, 600)
+            );
+            if !(out.ta && out.done) {
+                let ok = u_recover(e, vram);
+                log!("    (recovered with the 3D clock cycled: {ok})");
+            }
+        }
+    }
+
     /// Test U's recovery after a TA stall or a hung render: the 3D clock
     /// off 1 ms and on, the core reset, the manager set up (test M2's way
     /// B, 3 of 3 on the X51v; the reset alone leaves the TA path hung).
@@ -6551,6 +6642,8 @@ mod image {
             say(vram, &["RP-GLESFEAT F", "STEP 1 OF 1", "F: PER-VERTEX FOG"]);
             log!("F: per-vertex fog (TSP bit 24 for 25, 0x63C red), white triangles over grey");
             fog(&mut e, vram);
+            log!("F: the same on a textured corner (the word between the colour and u, v)");
+            fog_textured(&mut e, vram);
         } else if ready && TEST_G2 {
             test_g2(&mut e, vram);
         } else if ready && TEST_G {
