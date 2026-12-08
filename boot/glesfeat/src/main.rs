@@ -2869,43 +2869,31 @@ mod image {
                 })
         };
         let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
-        // Run glesfeat-0030: every render with 0x85C bit 19 set read
-        // 0x00000000 where it drew (scene B too, which always set it, so
-        // B never told loaded depth from cleared), while the depth words
-        // were written. So each case now names both scenes' 0x85C bits
-        // (set, clear) and 0x610 words, `None` for a plain render: B
-        // loads with bit 18 alone, B's own picture as the control, and
-        // which of bit 19 and 0x610 bit 1 takes the colour away.
+        // Run glesfeat-0031: every render whose 0x610 is not the table's
+        // 0x00030001 read 0x00000000 where it drew, with bit 19 or without
+        // it, and B plain drew blue on both sides. Dell's `0x02261580`
+        // read again: with a depth buffer it also writes **0x650, the
+        // depth format's code** (1, 3 or 6 by the surface's depth kind;
+        // 0 without one) and 0x614/0x618 as 0x1E3CE508, which no run of
+        // ours has sent. So: A stores and B loads under each code, and B
+        // clearing under code 1 as the control. `fmt` is the 0x650 word.
         const F: u32 = (COLS - 1) << 7;
         type Scene = Option<((u32, u32), u32)>;
-        let cases: [(&str, Scene, Scene); 5] = [
+        let store: Scene = Some(((1 << 19, 1 << 18), F | 2));
+        let load: Scene = Some(((3 << 18, 0), F | 3));
+        let cases: [(&str, Scene, Scene, u32); 5] = [
+            ("0x650 = 1: A stores, B loads", store, load, 1),
+            ("0x650 = 3: A stores, B loads", store, load, 3),
+            ("0x650 = 6: A stores, B loads", store, load, 6),
+            ("0x650 = 1: A stores, B clears (control)", store, store, 1),
             (
-                "A stores, B loads with bit 18 alone and 0x610 bit 0",
-                Some(((1 << 19, 1 << 18), F | 2)),
-                Some(((1 << 18, 1 << 19), F | 1)),
-            ),
-            (
-                "A stores, B loads with bit 18 alone, 0x610 bits clear",
-                Some(((1 << 19, 1 << 18), F | 2)),
-                Some(((1 << 18, 1 << 19), F)),
-            ),
-            (
-                "A stores, B plain (B's own picture)",
-                Some(((1 << 19, 1 << 18), F | 2)),
-                None,
-            ),
-            (
-                "A with 0x610 bit 1 and no bit 19, B plain",
-                Some(((0, 3 << 18), F | 2)),
-                None,
-            ),
-            (
-                "A with bit 19 and 0x610 bit 1 clear, B plain",
+                "0x650 = 1, 0x610 without bits 1-0: A stores, B loads",
                 Some(((1 << 19, 1 << 18), F)),
-                None,
+                Some(((3 << 18, 0), F)),
+                1,
             ),
         ];
-        for (name, scene_a, scene_b) in cases {
+        for (name, scene_a, scene_b, fmt) in cases {
             rt::check_in();
             for k in 0..U_DEPTH_BYTES / 4 {
                 let _ = store32_volatile(vram, U_DEPTH + 4 * k, U_DEPTH_FILL);
@@ -2926,15 +2914,20 @@ mod image {
             e.regs.write32(MBX + 0x674, U_DEPTH as u32);
             e.regs.write32(MBX + 0x6D0, w6d0);
             let run = |e: &mut Engine<Mmio>, vram: &mut [u8], st: &[u32], scene: Scene| {
-                let mut over = FULL_TABLE;
+                let t = FULL_TABLE;
+                let mut over = [t[0], t[1], t[2], t[3], t[4], t[5], t[6], (0x650, fmt)];
+                over[1].1 = 0x1E3C_E508;
+                over[2].1 = 0x1E3C_E508;
                 over[6].1 = b6dc;
-                match scene {
+                let out = match scene {
                     Some((bits, w610)) => {
                         over[0].1 = w610;
                         through_ta_grid(e, vram, &[st], 0, &over, bits)
                     }
                     None => through_ta(e, vram, &[st], 0, &over),
-                }
+                };
+                e.regs.write32(MBX + 0x650, 0);
+                out
             };
             let a = run(e, vram, &st[..n], scene_a);
             let (words, lo, hi) = changed(vram);
