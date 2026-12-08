@@ -1001,7 +1001,16 @@ pub fn rec_video(
             "    rec-video: the game at {t} ms: {} part(s) of {name}, played in the emulator frame by frame",
             parts.len()
         );
+        let play: f64 = parts
+            .iter()
+            .map(|(_, bytes)| demo_play_seconds(bytes))
+            .sum::<Option<f64>>()
+            .ok_or_else(|| format!("rec-video: {name}: a part is not an Xash demo"))?;
         let n = render_demo(root, modules, name, parts)?;
+        // every second of the demo's play is 30 frames (the port's clock
+        // steps 1/30 s a frame, sys_rp.c); os-0012's first render gave
+        // 685 for 61.6 s, the first map rushed through
+        check_span_frames(name, n, play)?;
         let kept = root
             .join("target")
             .join("capture")
@@ -1030,6 +1039,86 @@ pub fn rec_video(
         out.display(),
         video.len() / 1024,
         spans.len()
+    );
+    Ok(())
+}
+
+/// The game time an Xash demo (`IDEM`, protocol 3: `cl_demo.c`) holds:
+/// its normal entries' messages read in order, each section between
+/// level jumps (`dem_jumptime`) counted to its highest message stamp
+/// (the stamps after a level change but before its jump fall below
+/// zero: os-0012). The directory's own `playback_time` can't be used:
+/// the engine takes it from the server's clock at the stop minus the
+/// start, which a level change resets (os-0012's says 23.1 s for 61.6 s of play). `None` for
+/// a file that isn't a whole demo.
+pub(super) fn demo_play_seconds(d: &[u8]) -> Option<f64> {
+    let i32_at =
+        |p: usize| -> Option<i32> { Some(i32::from_le_bytes(d.get(p..p + 4)?.try_into().ok()?)) };
+    let f32_at =
+        |p: usize| -> Option<f32> { Some(f32::from_le_bytes(d.get(p..p + 4)?.try_into().ok()?)) };
+    // header: id, protocol, net protocol, host fps (a double), map,
+    // comment and game folder (64 each), then the directory's offset
+    if d.get(0..4)? != b"IDEM" || i32_at(4)? != 3 {
+        return None;
+    }
+    let dir = usize::try_from(i32_at(12 + 8 + 192)?).ok()?;
+    let entries = usize::try_from(i32_at(dir)?).ok()?;
+    let mut total = 0.0f64;
+    for e in 0..entries.min(64) {
+        // entry: type, playback time, frames, offset, length, flags, text
+        let at = dir + 4 + e * 88;
+        if i32_at(at)? != 1 {
+            continue; // the startup entry takes no time
+        }
+        let start = usize::try_from(i32_at(at + 12)?).ok()?;
+        let end = start.checked_add(usize::try_from(i32_at(at + 16)?).ok()?)?;
+        let (mut p, mut last) = (start, 0.0f64);
+        while p < end {
+            let cmd = *d.get(p)?;
+            p += 1;
+            if cmd == 0 {
+                continue; // a no-op the reader skips
+            }
+            let stamp = f64::from(f32_at(p)?);
+            p += 4;
+            match cmd {
+                // a network message: seven sequence words, its length, it
+                1 | 2 => {
+                    let len = usize::try_from(i32_at(p + 28)?).ok()?;
+                    p += 32 + len;
+                    last = last.max(stamp);
+                }
+                3 => {
+                    total += last;
+                    last = 0.0;
+                }
+                4 => p += 4 + usize::try_from(i32_at(p)?).ok()?,
+                5 => {
+                    let bytes = u16::from_le_bytes(d.get(p + 8..p + 10)?.try_into().ok()?);
+                    p += 10 + usize::from(bytes);
+                }
+                6 => break,
+                _ => return None,
+            }
+        }
+        total += last;
+    }
+    Some(total)
+}
+
+/// A game span's frames against its demo's play time at 30 frames a
+/// second: one second and 3% of slack (the frames before the first
+/// message, a level's load), never fewer.
+fn check_span_frames(name: &str, frames: usize, play: f64) -> Result<(), String> {
+    let want = play * 30.0;
+    let got = frames as f64;
+    if got < want * 0.97 - 30.0 || got > want * 1.03 + 30.0 {
+        return Err(format!(
+            "rec-video: {name}: {frames} frames for the demo's {play:.1} s of play (want about {want:.0} at 30 a second)"
+        ));
+    }
+    eprintln!(
+        "    rec-video: {name}: {frames} frames for the demo's {play:.1} s of play (30 a second)"
     );
     Ok(())
 }
@@ -1197,7 +1286,105 @@ fn rec_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR, pack_frame, same_screen_differ, unpack_frame};
+    use super::{
+        BAR, check_span_frames, demo_play_seconds, pack_frame, same_screen_differ, unpack_frame,
+    };
+
+    /// An Xash demo as `cl_demo.c` writes one: a startup entry, then a
+    /// normal entry whose messages are stamped by `stamps`, a level jump
+    /// (`dem_jumptime`) wherever a stamp is `None`, and a user command and
+    /// user data between them; the directory's own time `dir_time`.
+    fn demo(stamps: &[Option<f32>], dir_time: f32) -> Vec<u8> {
+        let mut d = Vec::new();
+        d.extend_from_slice(b"IDEM");
+        d.extend_from_slice(&3i32.to_le_bytes());
+        d.extend_from_slice(&49i32.to_le_bytes());
+        d.extend_from_slice(&100f64.to_le_bytes());
+        d.extend_from_slice(&[0u8; 192]);
+        d.extend_from_slice(&0i32.to_le_bytes()); // the directory, later
+        let msg = |d: &mut Vec<u8>, cmd: u8, t: f32| {
+            d.push(cmd);
+            d.extend_from_slice(&t.to_le_bytes());
+            d.extend_from_slice(&[7u8; 28]);
+            d.extend_from_slice(&3i32.to_le_bytes());
+            d.extend_from_slice(b"abc");
+        };
+        let s0 = d.len();
+        msg(&mut d, 1, 0.0);
+        d.push(6);
+        d.extend_from_slice(&0f32.to_le_bytes());
+        let s1 = d.len();
+        for s in stamps {
+            match s {
+                Some(t) => {
+                    msg(&mut d, 2, *t);
+                    d.push(0); // a no-op
+                    d.push(5); // a user command: sequence, number, 2 bytes
+                    d.extend_from_slice(&t.to_le_bytes());
+                    d.extend_from_slice(&[1u8; 8]);
+                    d.extend_from_slice(&2u16.to_le_bytes());
+                    d.extend_from_slice(&[9, 9]);
+                    d.push(4); // user data: 1 byte
+                    d.extend_from_slice(&t.to_le_bytes());
+                    d.extend_from_slice(&1i32.to_le_bytes());
+                    d.push(8);
+                }
+                None => {
+                    d.push(3);
+                    d.extend_from_slice(&0f32.to_le_bytes());
+                }
+            }
+        }
+        d.push(6);
+        d.extend_from_slice(&0f32.to_le_bytes());
+        let dir = d.len();
+        d.extend_from_slice(&2i32.to_le_bytes());
+        for (kind, t, start, end) in [(0i32, 0f32, s0, s1), (1, dir_time, s1, dir)] {
+            d.extend_from_slice(&kind.to_le_bytes());
+            d.extend_from_slice(&t.to_le_bytes());
+            d.extend_from_slice(&0i32.to_le_bytes());
+            d.extend_from_slice(&(start as i32).to_le_bytes());
+            d.extend_from_slice(&((end - start) as i32).to_le_bytes());
+            d.extend_from_slice(&0i32.to_le_bytes());
+            d.extend_from_slice(&[0u8; 64]);
+        }
+        d[212..216].copy_from_slice(&(dir as i32).to_le_bytes());
+        d
+    }
+
+    /// A demo's play time is its sections' last stamps summed across a
+    /// level jump (os-0012's shape: 38.4 s, a jump, 23.2 s; the stamps
+    /// after the change but before the jump are below the section's
+    /// start), never the directory's time (23.1 s there); a span of
+    /// frames must cover it at 30 a second: os-0012's first render (685
+    /// frames for 61.6 s) fails, 1,848 passes; something not a demo is
+    /// `None`.
+    #[test]
+    fn a_demo_s_play_is_its_maps_summed_and_the_span_must_cover_it() {
+        let os0012 = demo(
+            &[
+                Some(0.0),
+                Some(20.0),
+                Some(38.4),
+                Some(-0.1),
+                None,
+                Some(0.0),
+                Some(23.2),
+            ],
+            23.1,
+        );
+        let play = demo_play_seconds(&os0012).unwrap();
+        assert!((play - 61.6).abs() < 0.01, "{play}");
+        assert!(check_span_frames("os-0012", 685, play).is_err());
+        assert!(check_span_frames("os-0012", 1848, play).is_ok());
+        assert!(check_span_frames("os-0012", 1848 * 2, play).is_err());
+        let one = demo(&[Some(0.0), Some(10.0)], 10.0);
+        assert!((demo_play_seconds(&one).unwrap() - 10.0).abs() < 1e-6);
+        assert_eq!(demo_play_seconds(b"HLDEMO\0\0 not ours"), None);
+        let mut cut = os0012.clone();
+        cut.truncate(300);
+        assert_eq!(demo_play_seconds(&cut), None);
+    }
 
     /// The same screen by another path: one RGB565 step apart (red and
     /// blue 8 levels, green 4, as the screendump widens them) counts as
