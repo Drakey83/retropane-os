@@ -2168,6 +2168,26 @@ mod image {
         tab: u8,
         tap: &mut RecTap<'_>,
     ) -> Page {
+        build_page_into(gfx, pc, shell, cpu, f, tab, tap, None)
+    }
+
+    /// [`build_page`], or with `into` the page drawn again into its own
+    /// picture in place, no second one asked (the owner, kit os-0013: a
+    /// tap on Hourly's graph did nothing, its new 2.3 MB picture refused
+    /// for room while the old one was held, the old left on screen). The
+    /// rows are written top down over the shown picture: only what changed
+    /// (the graph's mark, the hour's card) differs while they are.
+    #[allow(clippy::too_many_arguments)]
+    fn build_page_into(
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        pc: ClientId,
+        shell: &mut Shell,
+        cpu: &mut CpuRenderer<'_>,
+        f: &mut Frame,
+        tab: u8,
+        tap: &mut RecTap<'_>,
+        into: Option<Handle>,
+    ) -> Page {
         let rows = rp_shell::picture_rows(tab);
         // The picture first: a refusal costs nothing (R582: Hourly's ~290
         // ms of CPU drawing was thrown away at each NoMemory).
@@ -2176,7 +2196,9 @@ mod image {
         // others at 16: nothing on them needs it, and Hourly's tall picture
         // (4.6 MB) leaves the pool no room for three at 32.
         let wide = tab == 1;
-        let h = match if wide {
+        let h = match if let Some(h) = into {
+            Ok(h)
+        } else if wide {
             gfx.picture_argb8888(pc, W as u16, rows)
         } else {
             gfx.picture(pc, W as u16, rows)
@@ -2269,7 +2291,9 @@ mod image {
                 .write_picture(pc, h, (y * W * bpp) as u32, &row[..words])
                 .is_err()
             {
-                let _ = gfx.free_picture(pc, h);
+                if into.is_none() {
+                    let _ = gfx.free_picture(pc, h);
+                }
                 return None;
             }
             if y % 64 == 0 {
@@ -8145,10 +8169,35 @@ mod image {
                                     pages[i] = old;
                                     page_light[i] = old_light;
                                 }
+                                // No room for a second picture: the page
+                                // drawn again into the shown one, in place.
                                 (None, _) => {
-                                    no_room[i] = Some((page_key(shell, frame, t), gfx.pool_room()));
-                                    pages[i] = old;
-                                    page_light[i] = old_light;
+                                    let again = old.and_then(|(h, _)| {
+                                        build_page_into(
+                                            gfx,
+                                            pc,
+                                            shell,
+                                            &mut cpu,
+                                            frame,
+                                            t,
+                                            &mut RecTap {
+                                                r: &mut *recording,
+                                                card: &mut *card,
+                                                pics,
+                                                now: now_ms,
+                                                streaks: window_lit.is_some(),
+                                            },
+                                            Some(h),
+                                        )
+                                    });
+                                    if again.is_some() {
+                                        pages[i] = again;
+                                    } else {
+                                        no_room[i] =
+                                            Some((page_key(shell, frame, t), gfx.pool_room()));
+                                        pages[i] = old;
+                                        page_light[i] = old_light;
+                                    }
                                 }
                             }
                         }
