@@ -64,7 +64,10 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 29 -> 38 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 34.4 KiB measured, +~10%.
-        max_load: 38 * 1024,
+        // Ratcheted 38 -> 40 KiB on 2026-12-08 (test image): R615, the
+        // card log's tail ring for what its ring can't take (every image
+        // logs through it); 39,008 B measured, +~5%.
+        max_load: 40 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::NeverReturns,
     },
@@ -447,7 +450,10 @@ pub const BUDGETS: &[Budget] = &[
         // vouching says why a card is left for the PC to re-read (R556:
         // GitHub's emulator job failed on a refusal no line named);
         // 260,236 B measured.
-        max_load: 255 * 1024,
+        // 255 -> 258 KiB on 2026-12-08 (the same call): R615, the card
+        // log's tail ring and its spill after a note at the run's close;
+        // 261,576 B measured, +~1%.
+        max_load: 258 * 1024,
         // Zeroed RAM 20 -> 36 KiB on 2026-10-25 (approved by the owner):
         // the loader's stack 16 -> 32 KiB, after the CF card's timing
         // searches at the attach overflowed 16 (17,376 B deepest; quality
