@@ -1685,6 +1685,58 @@ pub(crate) mod tests {
         });
     }
 
+    /// os-0012 (2026-12-07): the game's demo reached the card as its first
+    /// piece and 17 bytes (262,161 of ~6.2 MB) while the engine went on
+    /// writing it: a map change between (its saves written and read, other
+    /// files opened) must not stop the stream; the engine's last write, its
+    /// header again from the start, lands in the head; every byte reads
+    /// back, on every card kind.
+    #[test]
+    fn a_demo_streams_whole_through_a_map_change_s_saves() {
+        // Four of the X51v's pieces and some (its 256 KiB stream buffer).
+        const DEMO: usize = 1_100_000;
+        each(|vol, kind| {
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 20_000][..];
+            let stream = &mut vec![0u8; 262_144][..];
+            let mut f: Files<'_, Disk, 6> = Files::new(vol, scratch, room);
+            f.stream(stream);
+            let mut demo = pattern(DEMO, 7);
+            let d = f.create(b"run.dem").unwrap();
+            for (i, piece) in demo.chunks(2048).enumerate() {
+                assert_eq!(f.write(d, piece), Ok(piece.len()), "{kind} piece {i}");
+                if i == 200 {
+                    // The map change: the save written, then read back.
+                    let save = pattern(5_000, 8);
+                    let s = f.create(b"c0a0.HL1").unwrap();
+                    assert_eq!(f.write(s, &save), Ok(save.len()), "{kind}");
+                    f.close(s).unwrap();
+                    let r = f.open(b"c0a0.HL1").unwrap();
+                    let mut back = vec![0u8; save.len()];
+                    assert_eq!(f.read(r, &mut back), Ok(save.len()), "{kind}");
+                    assert_eq!(back, save, "{kind}");
+                    f.close(r).unwrap();
+                    assert!(f.open(b"c0a0b.HL1").is_err());
+                }
+            }
+            // The engine's stop: the header again from the start.
+            let head = pattern(600, 9);
+            f.seek(d, 0, Whence::Start).unwrap();
+            assert_eq!(f.write(d, &head), Ok(600), "{kind}");
+            demo[..600].copy_from_slice(&head);
+            f.close(d).unwrap();
+            let r = f.open(b"run.dem").unwrap();
+            assert_eq!(f.size(r), Ok(DEMO as u64), "{kind}");
+            let mut back = vec![0u8; DEMO];
+            let mut n = 0;
+            while n < back.len() {
+                n += f.read(r, &mut back[n..]).unwrap();
+            }
+            f.close(r).unwrap();
+            assert!(back == demo, "{kind}: the demo read back differs");
+        });
+    }
+
     #[test]
     fn several_files_are_written_at_once_and_each_reaches_the_card_whole() {
         each(|vol, kind| {
