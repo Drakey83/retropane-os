@@ -560,3 +560,22 @@ on 9d64bfef (clippy: a helper after the test module, from the rpnoise
 port), then passed clean on exactly c7de9a83; emu-happy passed on the
 rows emulator; checked with `git ls-remote origin` after the push. None
 of it has run on the X51v yet (kit os-0012).
+
+**Push record (2026-12-07, R570 (b): the game's frames in the video;
+R582, R588, R594-R596; LegacySync receive).** Both branches,
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, c7de9a83 ->
+68c318e8 (the One Settings record's push; 794be466 to 68c318e8). In it:
+the port's `-rpdemoshots` and `cargo xtask rec-video` render a recording's
+game span frame by frame in the emulator (the os-0012 demo's frames drawn,
+the tram ride at frame 40), on emulator rp-v0.38.0 (published 2026-12-07:
+TA bit 21, two-unit objects under our own table as os-0012 drew them, a
+mip past the 1-texel level no longer a host divide by 0; 2700g.md and the
+datasheet corrected); LegacySync's `receive`, its held frames as empty AVI
+chunks (19x smaller); R588's killed-demo keep (its scan split under the
+stack rule); R582, R594, R595, R596. `cargo xtask ci` failed on e138f931
+(an unused import) and 7674313f's first run (the stack rule; then a run
+with a test uncommitted, which the gate refused), then passed clean on
+exactly 68c318e8; checked with `git ls-remote origin` after the push. The
+full os-0012 video holds only 23 s of the game: its demo reached the card
+cut to 262,161 bytes (open, being traced). Nothing in this push has run on
+the X51v.
