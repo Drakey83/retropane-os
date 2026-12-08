@@ -1064,7 +1064,13 @@ pub fn wallpaper_rows(
     s.err = [[[0; 3]; W + 2]; 2];
     for y in 0..H {
         let (cur, next) = (y % 2, (y + 1) % 2);
-        s.err[next] = [[0; 3]; W + 2];
+        // Floyd-Steinberg with its errors carried (R616: the dither was
+        // ~150 of the pixel's ~236 instructions, four loads and four
+        // stores a channel): `right` the 7/16 for the next pixel, `q0`
+        // and `q1` the row below's sums still open; each of the row
+        // below's entries written once, final, so it needs no clearing.
+        // The same sums as adding into the rows, so the same output.
+        let (mut right, mut q0, mut q1) = ([0i16; 3], [0i16; 3], [0i16; 3]);
         for x in 0..W {
             let c = (y / 2) * (W / 2) + x / 2;
             let (r8, g8, b8) = yuv_to_rgb(
@@ -1083,14 +1089,15 @@ pub fn wallpaper_rows(
                 Depth::Rgb565 => {
                     let mut out = [0u8; 3];
                     for (k, (v8, bits)) in [(r8, 5), (g8, 6), (b8, 5)].into_iter().enumerate() {
-                        let (shown, e) = quantise(i16::from(v8) + s.err[cur][x + 1][k] / 16, bits);
+                        let above = s.err[cur][x + 1][k] + right[k];
+                        let (shown, e) = quantise(i16::from(v8) + above / 16, bits);
                         out[k] = shown;
                         // Floyd-Steinberg: 7 right, 3 below left, 5 below,
                         // 1 below right (sixteenths, divided on use).
-                        s.err[cur][x + 2][k] += e * 7;
-                        s.err[next][x][k] += e * 3;
-                        s.err[next][x + 1][k] += e * 5;
-                        s.err[next][x + 2][k] += e;
+                        right[k] = e * 7;
+                        s.err[next][x][k] = q0[k] + e * 3;
+                        q0[k] = q1[k] + e * 5;
+                        q1[k] = e;
                     }
                     out
                 }
@@ -1102,6 +1109,9 @@ pub fn wallpaper_rows(
             a[1] += u32::from(g8);
             a[2] += u32::from(b8);
         }
+        // The row below's last two: the last pixel's and the margin's.
+        s.err[next][W] = q0;
+        s.err[next][W + 1] = q1;
         f(y as u16, &s.row);
         // A row of blocks done: their means into the frost's small copy.
         let cell = rp_draw::frost::CELL;
@@ -1427,6 +1437,92 @@ pub const KEY_START: u32 = 0x811C_9DC5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dither as it was before its errors were carried (R616): every
+    /// error added into the two rows, the row below cleared each line.
+    fn dithered_in_rows(wall: &[u8]) -> Vec<u32> {
+        use rp_drv_mbx_display::scanout::yuv_to_rgb;
+        let (luma, chroma) = wall.split_at(W * H);
+        let (u, v) = chroma.split_at(W * H / 4);
+        let mut err = vec![[[0i16; 3]; W + 2]; 2];
+        let mut px = Vec::with_capacity(W * H);
+        for y in 0..H {
+            let (cur, next) = (y % 2, (y + 1) % 2);
+            err[next] = [[0; 3]; W + 2];
+            for x in 0..W {
+                let c = (y / 2) * (W / 2) + x / 2;
+                let (r8, g8, b8) = yuv_to_rgb(luma[y * W + x], u[c], v[c]);
+                let (r8, g8, b8) = if rp_draw::look::ON {
+                    rp_draw::look::apply(r8, g8, b8)
+                } else {
+                    (r8, g8, b8)
+                };
+                let mut out = [0u8; 3];
+                for (k, (v8, bits)) in [(r8, 5), (g8, 6), (b8, 5)].into_iter().enumerate() {
+                    let (shown, e) = quantise(i16::from(v8) + err[cur][x + 1][k] / 16, bits);
+                    out[k] = shown;
+                    err[cur][x + 2][k] += e * 7;
+                    err[next][x][k] += e * 3;
+                    err[next][x + 1][k] += e * 5;
+                    err[next][x + 2][k] += e;
+                }
+                px.push(
+                    0xFF00_0000
+                        | u32::from(out[0]) << 16
+                        | u32::from(out[1]) << 8
+                        | u32::from(out[2]),
+                );
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn the_carried_dither_is_the_dither_in_rows_exactly() {
+        // A smooth ramp (long error runs), flat extremes (errors at the
+        // clamps), and noise (every sign of error, every margin).
+        let mut seed = 0x2545_F491_u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        let n = W * H * 3 / 2;
+        let walls: [Vec<u8>; 5] = [
+            (0..n)
+                .map(|i| (16 + (i * 7 + i / W * 3) % 220) as u8)
+                .collect(),
+            vec![0; n],
+            vec![255; n],
+            (0..n).map(|_| noise()).collect(),
+            (0..n)
+                .map(|i| {
+                    if i < W * H {
+                        (i % W * 255 / W) as u8
+                    } else {
+                        128
+                    }
+                })
+                .collect(),
+        ];
+        for (w, wall) in walls.iter().enumerate() {
+            let mut ours = Vec::with_capacity(W * H);
+            wallpaper_rows(wall, Depth::Rgb565, &mut WallScratch::new(), |_, row| {
+                ours.extend_from_slice(row);
+            });
+            let theirs = dithered_in_rows(wall);
+            if let Some(i) = (0..W * H).find(|&i| ours[i] != theirs[i]) {
+                panic!(
+                    "wallpaper {w}: pixel ({}, {}) {:08x}, in rows {:08x}",
+                    i % W,
+                    i / W,
+                    ours[i],
+                    theirs[i]
+                );
+            }
+        }
+    }
 
     /// The Weather app `ms` into Reveal (R470), as the X51v shows it (its
     /// chrome drawn on screen 0 inside the window, its Now page's picture on
