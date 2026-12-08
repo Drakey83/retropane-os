@@ -224,11 +224,25 @@ pub const KEYS2: bool = matches!(option_env!("RP_BLEND_KEYS"), Some(v) if v.as_b
 /// hide and show (the overlay clock off between); the four refreshes
 /// after judged by the display's signature.
 pub const STREAM: bool = option_env!("RP_BLEND_STREAM").is_some();
+/// P10h's second run (`RP_BLEND_STREAM=2`, variant `stream2`): run
+/// blend-0016 found the write's line the only thing that matters (line
+/// 644 whole, lines 3 to 641 not, whatever the time off or the way), and
+/// its read of the write's own refresh could miss a wrap on line 644.
+/// Here every line around the frame's end, the stream bit alone, off 2
+/// refreshes, and the scan line read back straight after the on-write.
+pub const STREAM2: bool =
+    matches!(option_env!("RP_BLEND_STREAM"), Some(v) if v.as_bytes()[0] == b'2');
 /// See [`STREAM`]: refreshes the plane stays off.
-pub const STREAM_OFF: [u32; 6] = [1, 2, 3, 5, 10, 60];
+pub const STREAM_OFF: &[u32] = if STREAM2 { &[2] } else { &[1, 2, 3, 5, 10, 60] };
 /// See [`STREAM`]: the scan line both writes are made on (640 to 644
 /// are the blanking).
-pub const STREAM_LINES: [u32; 6] = [3, 100, 320, 600, 641, 644];
+pub const STREAM_LINES: &[u32] = if STREAM2 {
+    &[
+        620, 636, 638, 639, 640, 641, 642, 643, 644, 0, 1, 2, 3, 4, 8,
+    ]
+} else {
+    &[3, 100, 320, 600, 641, 644]
+};
 /// One refresh of P10h as a letter: `n` the plane on, whole; `f` off,
 /// whole; `X` neither (torn); `?` not read.
 #[must_use]
@@ -2121,13 +2135,14 @@ mod image {
             RunLog,
             "P10H key: per trial four letters, the refresh the on-write fell in then the next three: n = on and whole, f = off and whole, X = neither (torn), ? = not read; - = a line not reached"
         );
-        for way in 0..2 {
+        for way in 0..if super::STREAM2 { 1 } else { 2 } {
             let name = [
                 "the stream bit alone",
                 "the driver's hide and show (overlay clock off)",
             ][way];
-            for off_frames in super::STREAM_OFF {
-                for line in super::STREAM_LINES {
+            for &off_frames in super::STREAM_OFF {
+                for &line in super::STREAM_LINES {
+                    let mut after = [0u32; 4];
                     let mut out = [b' '; 20];
                     let (mut torn, mut first_on) = (0u32, [0u32; 5]);
                     for t in 0..4 {
@@ -2169,6 +2184,7 @@ mod image {
                         } else {
                             d.show_video(&card, over);
                         }
+                        after[t] = d.regs().read32(reg::DVLNUM) & 0xFFF;
                         if !reached {
                             o.copy_from_slice(b"----");
                             continue;
@@ -2185,7 +2201,7 @@ mod image {
                     }
                     let _ = writeln!(
                         RunLog,
-                        "P10H {name}, off {off_frames} refreshes, line {line}: {} | torn refreshes {torn}; first whole-on refresh 0/1/2/3/none: {first_on:?}",
+                        "P10H {name}, off {off_frames} refreshes, line {line}: {} | torn refreshes {torn}; first whole-on refresh 0/1/2/3/none: {first_on:?}; the line read after each on-write {after:?}",
                         core::str::from_utf8(&out).unwrap_or("?")
                     );
                 }
