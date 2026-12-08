@@ -66,6 +66,34 @@ extern unsigned rp_ln_counts[2]; /* kit 90: light nodes met, surfaces tried (ref
 #define RP_TA_STATE_MASK 0x10000057u
 #define RP_TA_STRIP      0x41000000u
 #define RP_TA_END        0xF0000000u
+
+/*
+R602 (the owner, 2026-12-07: "build bit 17 for real and measure the fps"):
+the corners' words as 16.16 fixed point, the form run port-runner-0002
+showed the 2700G draws as the floats' picture (strip header bit 17 with
+the state block's bit 6 word 0x80000010; form 3: the depth words carrying
+2^k times 1/z). Dell's GLES works in fixed point throughout and clips to
+the screen first; ours keeps the integers `ref_rp` already has and writes
+them with one shift where RP_FixBits built a float's bits (a count of
+leading zeros, two shifts, the exponent: about 13 instructions a word).
+A build's choice (`RETROPANE_XASH_TA17=1`), off by default: kept only if
+the X51v shows it faster with the same picture.
+*/
+#ifdef RP_TA17
+#undef RP_GFX_STRIP
+#undef RP_GFX_FAN
+#define RP_GFX_STRIP( n ) ( 0x40000000u | RP_GFX_FIXED | (uint32_t)( n ))
+#define RP_GFX_FAN( n )   ( 0x50000000u | RP_GFX_FIXED | (uint32_t)( n ))
+#define RP_W6 RP_GFX_FIXED_STATE
+/* x and y past +-32767 pixels do not fit 16.16: held there and counted
+   (the float words carried them; Dell clips to the screen first) */
+#define RP_XY_LIM ( 32767 << 4 )
+static cvar_t  *rp_zup_var;
+static int      rp_zup = 4;  /* the depth words are 2^rp_zup / z (`rp_zup`; 4 is run port-runner-0002's form 3) */
+static uint32_t rp_clamped;  /* corners' x or y held at the limit, since the last report */
+#else
+#define RP_W6 0u
+#endif
 #define RP_STATE_WORDS   8
 #define RP_VERTEX_WORDS  7
 /* ADR-0040 step 7g7 (shown on the X51v, run 144): strips and fans whose
@@ -327,6 +355,9 @@ void RP_EmitInit( void )
 	rp_decal = gEngfuncs.Cvar_Get( "rp_decal", "0", 0, "ref_rp: R352: 1 draws decals as polygons over their faces from now on" );
 	rp_shot = gEngfuncs.Cvar_Get( "rp_shot", "0", 0, "ref_rp: R352: 1 writes this frame's 2700G picture to the card (shot-N.565) and logs its decals" );
 	rp_picture = gEngfuncs.Cvar_Get( "rp_picture", "4", FCVAR_ARCHIVE, "ref_rp: R343: the picture's brightness, 0 (the game's own dark look) to 8 (daylight), 4 the default: the screen's curve and the light together" );
+#ifdef RP_TA17
+	rp_zup_var = gEngfuncs.Cvar_Get( "rp_zup", "4", 0, "ref_rp: R602: the fixed-point depth words carry 2^rp_zup / z, 0 to 12 (4: run port-runner-0002's form 3)" );
+#endif
 	rp_near = gEngfuncs.Cvar_Get( "rp_near", "1", 0, "ref_rp: R347: the near plane in units, 1 to 8 (1 ref_rp's own, 4 Half-Life GL's); a ladder's look" );
 	rp_partsave = gEngfuncs.Cvar_Get( "rp_partsave", "0", 0, "ref_rp: R425: 1 writes each second's heaviest scene by kind to the card (in_rp.c at the run's end)" );
 	rp_report = gEngfuncs.Cvar_Get( "rp_report", "0", 0, "ref_rp: 1 the counts reported at the next frame (a yardstick's window; kit 80)" );
@@ -403,6 +434,14 @@ static void RP_EmitReport( void )
 	if( rp_emit_on == 2 && rp_lit_on >= 2 )
 		fprintf( stderr, "rp-emit: rp_lit 2 (kit 61's check): %u normals and vertices made both ways (one call a mesh, one a normal), %u differed\n",
 			rp_b61_items, rp_b61_differ );
+#ifdef RP_TA17
+	if( rp_emit_on == 2 )
+	{
+		fprintf( stderr, "rp-emit: R602: corners sent as 16.16 (header bit 17, state word 0x80000010), depth words 2^%d / z; %u x or y held at +-32767 since the last report\n",
+			rp_zup, rp_clamped );
+		rp_clamped = 0;
+	}
+#endif
 	if( rp_emit_on == 2 )
 		fprintf( stderr, "rp-emit: integers (steps 4b, 4d, rp_fixed %d): %u world faces a frame by the tables (%u of them brush entities'), %u by floats; model vertices %u worked and %u used again a frame\n",
 			(int)rp_fixed->value, rp_count.fixed / f, rp_count.bfixed / f, ( rp_count.faces - rp_count.fixed ) / f,
@@ -813,6 +852,13 @@ void RP_EmitFrame( void )
 	/* the switches as integers once a frame: read a vertex at a time
 	   they were software-float compares (run 21's __aeabi_fcmpeq) */
 	rp_fixed_on = rp_fixed->value != 0.0f;
+#ifdef RP_TA17
+	{
+		int k = rp_zup_var ? (int)rp_zup_var->value : 4;
+
+		rp_zup = k < 0 ? 0 : k > 12 ? 12 : k;
+	}
+#endif
 	rp_fan_on = rp_fan->value != 0.0f;
 	rp_lit_on = (int)rp_lit->value;
 	rp_mip_force = (int)rp_mip->value;
@@ -922,6 +968,9 @@ static inline void RP_Whole( void )
 		rp_good = rp_n;
 }
 
+#define RP_DECAL_BIAS    0x4000u /* float bits: 2^14 of the mantissa's 2^23 steps */
+#define RP_COPLANAR_BIAS 0x4000u /* as RP_DECAL_BIAS */
+
 static inline uint32_t RP_Bits( float f )
 {
 	uint32_t u;
@@ -951,6 +1000,81 @@ static inline __attribute__(( always_inline )) uint32_t RP_FixBits( int v, int f
 	return s | (uint32_t)( e - frac + 127 ) << 23 | ( m & 0x007FFFFFu );
 }
 
+#ifdef RP_TA17
+/* A float's bits as a fixed-point word of `frac` fraction bits, by
+   integers (ports/sys `fixed_bits`, the probe's: nearest, held at
+   +-0x7FFFFFFF, never 0x80000000). The few corners still worked in
+   floats (the sky's box, the 2D quads, the float paths) come this way. */
+static __attribute__(( noinline )) uint32_t RP_FloatFix( uint32_t w, int frac )
+{
+	int      e = (int)( w >> 23 & 0xFFu ), sh;
+	uint32_t m = ( w & 0x007FFFFFu ) | 0x00800000u, mag;
+
+	if( !e )
+		return 0;
+	sh = e - 150 + frac;
+	mag = sh >= 8 ? 0x7FFFFFFFu : sh >= 0 ? m << sh : sh >= -24 ? ( m + ( 1u << ( -sh - 1 ))) >> -sh : 0;
+	return w >> 31 ? 0u - mag : mag;
+}
+
+/* x, y, u, v from a float; a depth word from a float */
+#define RP_FBits( f )  RP_FloatFix( RP_Bits( f ), 16 )
+#define RP_FZBits( f ) RP_FloatFix( RP_Bits( f ), 16 + rp_zup )
+#define RP_Z_ONE       ( 1u << ( 16 + rp_zup ))
+
+/* `v / 2^frac` as 16.16: one shift (`frac` is a constant at every call) */
+#undef RP_FixBits
+#define RP_FixBits( v, frac ) RP_Fix1616( v, frac )
+static inline __attribute__(( always_inline )) uint32_t RP_Fix1616( int v, int frac )
+{
+	return frac <= 16 ? (uint32_t)v << ( 16 - frac ) : (uint32_t)( v >> ( frac - 16 ));
+}
+
+/* a screen x or y in 28.4; the rare one past the limit out of line (inline
+   it added 40 bytes at each of some 30 sites, and the hot code no longer
+   fitted the SRAM's pages) */
+static __attribute__(( noinline, cold )) uint32_t RP_XYHeld( int32_t v )
+{
+	rp_clamped++;
+	return (uint32_t)( v < 0 ? -RP_XY_LIM : RP_XY_LIM ) << 12;
+}
+
+static inline __attribute__(( always_inline )) uint32_t RP_FixXY( int32_t v )
+{
+	if( __builtin_expect( (uint32_t)( v + RP_XY_LIM ) > 2u * RP_XY_LIM, 0 ))
+		return RP_XYHeld( v );
+	return (uint32_t)v << 12;
+}
+
+/* `v / 2^frac` (frac at least 16 + rp_zup) as a depth word */
+static inline uint32_t RP_FixZ( int v, int frac )
+{
+	return (uint32_t)( v >> ( frac - 16 - rp_zup ));
+}
+
+/* A depth word a 512th nearer or farther (the decals over their wall, the
+   coplanar faces): what 2^14 float steps were, and never less than 2 */
+static inline uint32_t RP_ZNearer( uint32_t w )
+{
+	return w + ( w >> 9 ) + 2;
+}
+
+static inline uint32_t RP_ZFarther( uint32_t w )
+{
+	uint32_t d = ( w >> 9 ) + 2;
+
+	return w > d ? w - d : 1;
+}
+#else
+#define RP_FBits( f )       RP_Bits( f )
+#define RP_FZBits( f )      RP_Bits( f )
+#define RP_Z_ONE            0x3F800000u
+#define RP_FixXY( v )       RP_FixBits( v, 4 )
+#define RP_FixZ( v, frac )  RP_FixBits( v, frac )
+#define RP_ZNearer( w )     (( w ) + RP_DECAL_BIAS )
+#define RP_ZFarther( w )    (( w ) - RP_COPLANAR_BIAS )
+#endif
+
 /* A state block, when `what` (a texture, a page) is not the last one's. */
 static void RP_State( const void *what, uint32_t tsp )
 {
@@ -966,7 +1090,7 @@ static void RP_State( const void *what, uint32_t tsp )
 	RP_Put( 0 );
 	RP_Put( 0 );
 	RP_Put( 0 );                                     /* clip */
-	RP_Put( 0 );                                     /* the bit 6 word */
+	RP_Put( RP_W6 );                                     /* the bit 6 word */
 }
 
 /*
@@ -1203,9 +1327,9 @@ static void RP_ViewFixed( void )
 	{
 		float t = d_scalemip[k] / scale_for_mip;
 
-		rp_view.mip[k] = RP_Bits( t );
-		rp_view.mip_in[k] = RP_Bits( t * 1.25f );
-		rp_view.mip_out[k] = RP_Bits( t * 0.8f );
+		rp_view.mip[k] = RP_FZBits( t );
+		rp_view.mip_in[k] = RP_FZBits( t * 1.25f );
+		rp_view.mip_out[k] = RP_FZBits( t * 0.8f );
 	}
 }
 
@@ -1265,15 +1389,24 @@ static inline void RP_ProjectS( const int32_t v[3], uint32_t w[3], int32_t *st )
 	int32_t  sx = ( rp_view.xc >> 12 ) + (int32_t)(( xz * rp_view.xs ) >> 28 );
 	int32_t  sy = ( rp_view.yc >> 12 ) - (int32_t)(( yz * rp_view.ys ) >> 28 );
 
-	w[0] = RP_FixBits( sy, 4 );
-	w[1] = RP_FixBits(( RP_GAME_W << 4 ) - sx, 4 );
+	w[0] = RP_FixXY( sy );
+	w[1] = RP_FixXY(( RP_GAME_W << 4 ) - sx );
 	if( st )
 	{
 		st[0] = sy;
 		st[1] = ( RP_GAME_W << 4 ) - sx;
 	}
+#ifdef RP_TA17
+	{
+		/* 2^rp_zup / z as 16.16 = r 2^(n - 31 + rp_zup): one shift */
+		int sh = 31 - rp_zup - n;
+
+		w[2] = sh > 0 ? r >> sh : 0x7FFFFFFFu;
+	}
+#else
 	/* 1/z = r 2^(n - 47): r has its top bit set, so its float is direct */
 	w[2] = (uint32_t)( n - 16 + 127 ) << 23 | ( r >> 8 & 0x007FFFFFu );
+#endif
 }
 
 
@@ -1870,7 +2003,7 @@ static void RP_PageState( int pg )
 	RP_Put( RP_TEX1( rp_g.tex_at + (uint32_t)pg * RP_PAGE_BYTES ));
 	RP_Put( RP_TEX2 );
 	RP_Put( RP_CLIP );
-	RP_Put( 0 );
+	RP_Put( RP_W6 );
 	RP_Whole();
 }
 
@@ -2790,7 +2923,7 @@ static __attribute__(( noinline )) int RP_ChipFaceLm1( int n, const uint32_t *zi
 		RP_Put( RP_TEX1_LINEAR( RP_PageAddr( pg )));
 		RP_Put( RP_TEX2_UNIT1 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Whole();
 	}
 	RP_Put( RP_GFX_STRIP( n ) | rp_noz );
@@ -2799,7 +2932,7 @@ static __attribute__(( noinline )) int RP_ChipFaceLm1( int n, const uint32_t *zi
 	for( int k = 0; k < n; k++ )
 	{
 		int      c = k == 0 ? 0 : ( k & 1 ) ? lo++ : hi--;
-		uint32_t fx = RP_FixBits( cxy[c][0], 4 ), fy = RP_FixBits( cxy[c][1], 4 );
+		uint32_t fx = RP_FixXY( cxy[c][0] ), fy = RP_FixXY( cxy[c][1] );
 		int32_t  u = (int32_t)(( (int64_t)( st[c][0] + ks ) * iw ) >> 16 );
 		int32_t  v = (int32_t)(( (int64_t)( st[c][1] + kt ) * ih ) >> 16 );
 		int32_t  lu = ( qx << 11 ) + ( st[c][0] >> 4 ) + 128;
@@ -2942,7 +3075,7 @@ static int RP_ChipFaceLmTry( msurface_t *fa, int n, const uint32_t *zis, const i
 		RP_Put( t->tex1 );
 		RP_Put( RP_TEX2 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Whole();
 	}
 	if( rp_lm_page != pg )
@@ -2955,7 +3088,7 @@ static int RP_ChipFaceLmTry( msurface_t *fa, int n, const uint32_t *zis, const i
 		RP_LmPut( RP_TEX1_LINEAR( RP_PageAddr( pg )));
 		RP_LmPut( RP_TEX2 );
 		RP_LmPut( RP_CLIP );
-		RP_LmPut( 0 );
+		RP_LmPut( RP_W6 );
 	}
 
 	RP_Put( RP_GFX_STRIP( n ) | rp_noz);
@@ -2970,7 +3103,7 @@ static int RP_ChipFaceLmTry( msurface_t *fa, int n, const uint32_t *zis, const i
 		   multiply its pixels in the second pass (the light twice: a dark
 		   seam); a T-junction's crack shows as GL's (ref_gl's sparkles,
 		   counted by rp_holes) */
-		uint32_t fx = RP_FixBits( cxy[c][0], 4 ), fy = RP_FixBits( cxy[c][1], 4 );
+		uint32_t fx = RP_FixXY( cxy[c][0] ), fy = RP_FixXY( cxy[c][1] );
 		/* the texture in repeats (16.16); the lightmap a sample a 16
 		   texels, at the samples' centres, in page texels (24.8) */
 		int32_t  u = (int32_t)(( (int64_t)( st[c][0] + ks ) * iw ) >> 16 );
@@ -3074,7 +3207,7 @@ depth is under a unit at 500 units (a rib stands 8 proud), and the chip
 keeps the decals' same step apart without speckle (runs 326-328).
 -rpcoplanar keeps the old way for a side by side.
 */
-#define RP_COPLANAR_BIAS 0x4000u /* float bits: 2^14 of the mantissa's 2^23 steps, as RP_DECAL_BIAS */
+/* RP_COPLANAR_BIAS: beside RP_FixBits (R602) */
 #define RP_COPLANAR( fa ) ( rp_cop && ( rp_cop[( fa ) - rp_wmodel->surfaces >> 3] >> (( ( fa ) - rp_wmodel->surfaces ) & 7 ) & 1 ))
 
 static void RP_CoplanarMark( const model_t *mod )
@@ -3904,7 +4037,7 @@ static int RP_ChipFaceFixed( msurface_t *fa, const int32_t m[3][3], const int32_
 	if( m == (const int32_t( * )[3])rp_bview.m && rp_bview.still && !rp_coplanar_off && RP_COPLANAR( fa ))
 	{
 		for( int i = 0; i < n; i++ )
-			zis[i] -= RP_COPLANAR_BIAS;
+			zis[i] = RP_ZFarther( zis[i] );
 		rp_count.coplanar++;
 	}
 	if( rp_lm_on && RP_ChipFaceLm( fa, n, zis, cxy, st ))
@@ -3999,8 +4132,8 @@ static int RP_ChipFaceFixed( msurface_t *fa, const int32_t m[3][3], const int32_
 		int32_t x = cxy[c][0] + ( cxy[c][0] > sx ? 8 : cxy[c][0] < sx ? -8 : 0 );
 		int32_t y = cxy[c][1] + ( cxy[c][1] > sy ? 8 : cxy[c][1] < sy ? -8 : 0 );
 
-		RP_Put( RP_FixBits( x, 4 ));
-		RP_Put( RP_FixBits( y, 4 ));
+		RP_Put( RP_FixXY( x ));
+		RP_Put( RP_FixXY( y ));
 		if( !rp_noz ) RP_Put( zis[c] );
 		RP_Put( zis[c] );
 		RP_Put( rp_face_colour );
@@ -4058,7 +4191,11 @@ s moved by the same speed (one multiply a face), the lightmap still.
 /* the box's half side: 4096 units (16.16), the depth word of its sides */
 #define RP_SKY_R    ( 1 << 28 )
 #define RP_SKY_NEAR ( RP_SKY_R >> 4 ) /* off the screen at any field of view up to 172 degrees */
+#ifdef RP_TA17
+#define RP_SKY_Z    ( rp_zup > 4 ? 1u << ( rp_zup - 4 ) : 1u ) /* 2^-20 (the least word below rp_zup 4) */
+#else
 #define RP_SKY_Z    ( 107u << 23 )    /* 2^-20: behind the farthest world point (2^-14) */
+#endif
 
 /* ref_gl's st_to_vec (gl_warp.c): a side's s, t, out to the world's axes */
 static const int rp_st_to_vec[6][3] =
@@ -4188,7 +4325,7 @@ static void RP_SkyBox( void )
 		RP_Put( t->tex1 );
 		RP_Put( RP_TEX2 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_PolyEmit( 4, (const int32_t( * )[3] )q, (const int32_t( * )[2] )uv, RP_SKY_NEAR, RP_SKY_Z, 0xFFFFFFFFu );
 		rp_count.sky_sides++;
 	}
@@ -4307,7 +4444,7 @@ static void RP_SkyFace( msurface_t *fa )
 		RP_Put( t->tex1 );
 		RP_Put( RP_TEX2 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Put( RP_GFX_STRIP( m )); /* with its depth word: the depth is not the texture's 1/w here */
 		{
 			int lo = 1, hi = m - 1;
@@ -4322,13 +4459,13 @@ static void RP_SkyFace( msurface_t *fa )
 				float u = 0.5f + 0.5f * ss * c->d[js] / dist;
 				float v = 0.5f - 0.5f * st * c->d[jt] / dist;
 
-				RP_Put( RP_Bits( sy ));
-				RP_Put( RP_Bits( (float)RP_GAME_W - sx ));
-				RP_Put( RP_Bits( zi ));        /* depth: the face's own */
-				RP_Put( RP_Bits( dist * zi )); /* the texture's perspective: the box's side */
+				RP_Put( RP_FBits( sy ));
+				RP_Put( RP_FBits( (float)RP_GAME_W - sx ));
+				RP_Put( RP_FZBits( zi ));        /* depth: the face's own */
+				RP_Put( RP_FZBits( dist * zi )); /* the texture's perspective: the box's side */
 				RP_Put( 0xFFFFFFFFu );
-				RP_Put( RP_Bits( u ));
-				RP_Put( RP_Bits( v ));
+				RP_Put( RP_FBits( u ));
+				RP_Put( RP_FBits( v ));
 			}
 		}
 		RP_Whole();
@@ -4750,7 +4887,7 @@ static void RP_ChipWater( msurface_t *fa )
 		RP_Put( t->tex1 );
 		RP_Put( RP_TEX2 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Whole();
 	}
 
@@ -4968,7 +5105,7 @@ static void RP_ChipFace( msurface_t *fa )
 	scale = nearzi * scale_for_mip;
 	miplevel = scale >= d_scalemip[0] ? 0 : scale >= d_scalemip[1] ? 1 : scale >= d_scalemip[2] ? 2 : 3;
 	RP_ViewFixed();
-	miplevel = RP_MipHold( fa, miplevel, RP_Bits( nearzi ));
+	miplevel = RP_MipHold( fa, miplevel, RP_FZBits( nearzi ));
 	if( miplevel < d_minmip )
 		miplevel = d_minmip;
 	if( rp_mip_force >= 0 && rp_mip_force <= 3 )
@@ -5041,13 +5178,13 @@ static void RP_ChipFace( msurface_t *fa )
 		float sx = xcenter + xscale * c->z * c->x;
 		float sy = ycenter - yscale * c->z * c->y;
 
-		RP_Put( RP_Bits( sy ));
-		RP_Put( RP_Bits( (float)RP_GAME_W - sx ));
-		if( !rp_noz ) RP_Put( RP_Bits( c->z ));
-		RP_Put( RP_Bits( c->z ));
+		RP_Put( RP_FBits( sy ));
+		RP_Put( RP_FBits( (float)RP_GAME_W - sx ));
+		if( !rp_noz ) RP_Put( RP_FZBits( c->z ));
+		RP_Put( RP_FZBits( c->z ));
 		RP_Put( rp_face_colour );
-		RP_Put( RP_Bits( u0 + c->s * ks ));
-		RP_Put( RP_Bits( v0 + c->t * kt ));
+		RP_Put( RP_FBits( u0 + c->s * ks ));
+		RP_Put( RP_FBits( v0 + c->t * kt ));
 	}
 	RP_Whole();
 	rp_count.faces++;
@@ -6158,7 +6295,7 @@ int RP_StudioSkin( void )
 		RP_Put( RP_TEX1( rp_g.tex_at + (uint32_t)e->pg * RP_PAGE_BYTES ));
 		RP_Put( RP_TEX2 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Whole();
 	}
 	rp_count.meshes++;
@@ -6697,10 +6834,10 @@ void RP_StudioCmd( int fan, int n, const rp_svert_t *v )
 			zi = 1.0f / t[2];
 			sx = xcenter + xscale * zi * t[0];
 			sy = ycenter - yscale * zi * t[1];
-			c[k][0] = RP_Bits( sy );
-			c[k][1] = RP_Bits( (float)RP_GAME_W - sx );
-			c[k][2] = RP_Bits( zi );
-			c[k][3] = RP_Bits( zi );
+			c[k][0] = RP_FBits( sy );
+			c[k][1] = RP_FBits( (float)RP_GAME_W - sx );
+			c[k][2] = RP_FZBits( zi );
+			c[k][3] = RP_FZBits( zi );
 			cxy[k][0] = RP_Fix16( sy ) >> 12;
 			cxy[k][1] = RP_Fix16( (float)RP_GAME_W - sx ) >> 12;
 		}
@@ -7707,7 +7844,7 @@ static void RP_2DState( int pg, int fmt )
 	RP_Put( rp_2d_linear ? RP_TEX1_LINEAR( rp_g.tex_at + (uint32_t)pg * RP_PAGE_BYTES ) : RP_TEX1( rp_g.tex_at + (uint32_t)pg * RP_PAGE_BYTES ));
 	RP_Put( fmt && !rp_tex2_plain ? 0x86084610u : RP_TEX2 ); /* 4444: the texel's alpha (rp-glesfeat L) */
 	RP_Put( RP_CLIP );
-	RP_Put( 0 );
+	RP_Put( RP_W6 );
 	RP_Whole();
 }
 
@@ -7720,13 +7857,13 @@ static void RP_2DQuad( float x0, float y0, float x1, float y1, float u0, float v
 	RP_Put( RP_GFX_STRIP( 4 ) | rp_noz);
 	for( int k = 0; k < 4; k++ )
 	{
-		RP_Put( RP_Bits( gy[k] ));                   /* the upright picture: x = the game's y */
-		RP_Put( RP_Bits( (float)RP_GAME_W - gx[k] )); /* y = 640 - the game's x */
-		if( !rp_noz ) RP_Put( 0x3F800000u );
-		RP_Put( 0x3F800000u );
+		RP_Put( RP_FBits( gy[k] ));                   /* the upright picture: x = the game's y */
+		RP_Put( RP_FBits( (float)RP_GAME_W - gx[k] )); /* y = 640 - the game's x */
+		if( !rp_noz ) RP_Put( RP_Z_ONE );
+		RP_Put( RP_Z_ONE );
 		RP_Put( rp_2d_colour );
-		RP_Put( RP_Bits( gu[k] * ( 1.0f / RP_PAGE_SIDE )));
-		RP_Put( RP_Bits( gv[k] * ( 1.0f / RP_PAGE_SIDE )));
+		RP_Put( RP_FBits( gu[k] * ( 1.0f / RP_PAGE_SIDE )));
+		RP_Put( RP_FBits( gv[k] * ( 1.0f / RP_PAGE_SIDE )));
 	}
 	RP_Whole();
 	rp_count.tris += 2;
@@ -8089,7 +8226,7 @@ static void RP_FxState( int pg, int fmt, int mode )
 	RP_Put( RP_TEX1( rp_g.tex_at + (uint32_t)pg * RP_PAGE_BYTES ));
 	RP_Put( fmt && !rp_tex2_plain ? 0x86084610u : RP_TEX2 ); /* 4444: the texel's alpha */
 	RP_Put( RP_CLIP );
-	RP_Put( 0 );
+	RP_Put( RP_W6 );
 	RP_Whole();
 }
 
@@ -8166,8 +8303,8 @@ static void RP_FxTriangle( void )
 		/* the upright picture: x = the game's y, y = 640 - the game's x */
 		RP_Put( RP_FixBits( v[i]->v, 0 ));
 		RP_Put( RP_FixBits( RP_GAME_W - v[i]->u, 0 ));
-		RP_Put( RP_FixBits( v[i]->zi, 31 )); /* 1/z, the world's own units */
-		if( !rp_noz ) RP_Put( RP_FixBits( v[i]->zi, 31 ));
+		RP_Put( RP_FixZ( v[i]->zi, 31 )); /* 1/z, the world's own units */
+		if( !rp_noz ) RP_Put( RP_FixZ( v[i]->zi, 31 ));
 		RP_Put( rp_2d_colour );
 		RP_FxTexel( &c, v[i]->s, v[i]->t );
 	}
@@ -8340,7 +8477,7 @@ by 2^-9 of itself: a polygon offset), since its corners are not the
 wall's and equal depths would speckle. The colour is the picture's own,
 unlit, as ref_soft's baked decals are.
 */
-#define RP_DECAL_BIAS 0x4000u /* float bits: 2^14 of the mantissa's 2^23 steps */
+/* RP_DECAL_BIAS: beside RP_FixBits (R602) */
 
 /*
 A decal's polygon on its face: the face's own corners in the decal's
@@ -8456,7 +8593,7 @@ static void RP_DecalLitStrip( const rp_skin_t *e, int lpg, int lqx, int lqy, int
 		RP_Put( RP_TEX1_LINEAR( RP_PageAddr( lpg )));
 		RP_Put( RP_TEX2_UNIT1 );
 		RP_Put( RP_CLIP );
-		RP_Put( 0 );
+		RP_Put( RP_W6 );
 		RP_Whole();
 	}
 	RP_Put( RP_GFX_STRIP( n ) | rp_noz );
@@ -8467,7 +8604,7 @@ static void RP_DecalLitStrip( const rp_skin_t *e, int lpg, int lqx, int lqy, int
 		int32_t  st[2], s = cs[c][0] << 16, t = cs[c][1] << 16;
 
 		RP_ProjectS( cq[c], w, st );
-		w[2] += RP_DECAL_BIAS;
+		w[2] = RP_ZNearer( w[2] );
 		s = s < ( 1 << 15 ) ? 1 << 15 : s > smax ? smax : s;
 		t = t < ( 1 << 15 ) ? 1 << 15 : t > tmax ? tmax : t;
 		RP_Put( w[0] );
@@ -8696,7 +8833,7 @@ static void RP_FaceDecals( msurface_t *fa, const int32_t m[3][3], const int32_t 
 			t->t = cs[i][1];
 			t->front = 1;
 			RP_ProjectS( cq[i], t->w, t->st );
-			t->w[2] += RP_DECAL_BIAS;
+			t->w[2] = RP_ZNearer( t->w[2] );
 			bx0 = t->st[0] < bx0 ? t->st[0] : bx0;
 			bx1 = t->st[0] > bx1 ? t->st[0] : bx1;
 			by0 = t->st[1] < by0 ? t->st[1] : by0;

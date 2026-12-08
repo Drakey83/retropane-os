@@ -218,6 +218,12 @@ struct rp_gfx {
  * the X51v, run 144): its corners have no z word, RP_GFX_CORNER_WORDS_NO_Z
  * words each (x, y, 1/w, colour, u, v), the depth taken from 1/w. */
 #define RP_GFX_NO_Z (1u << 21)
+/* A strip's or fan's header with RP_GFX_FIXED (shown on the X51v, run
+ * port-runner-0002): its corners' words but the colour are 16.16 fixed
+ * point, and the state block before it ends in RP_GFX_FIXED_STATE in
+ * place of 0. */
+#define RP_GFX_FIXED (1u << 17)
+#define RP_GFX_FIXED_STATE 0x80000010u
 #define RP_GFX_CORNER_WORDS_NO_Z 6
 
 /* Takes the screen: 0 with *g filled in, or -1 with errno. */

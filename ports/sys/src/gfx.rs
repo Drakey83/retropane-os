@@ -65,11 +65,11 @@ pub const CORNER_WORDS_NO_Z: usize = 6;
 /// with the header.
 pub const CULL: u32 = 3 << 18;
 
-/// Whether `w` is a strip's or a fan's header (either corner layout, a
-/// cull field of 0, 1 or 2).
+/// Whether `w` is a strip's or a fan's header (either corner layout,
+/// float or fixed-point corners, a cull field of 0, 1 or 2).
 #[must_use]
 pub const fn is_prim(w: u32) -> bool {
-    let k = w & !NO_Z & !CULL & 0xFFFF_FF00;
+    let k = w & !NO_Z & !CULL & !FIXED & 0xFFFF_FF00;
     (k == STRIP || k == FAN) && w & CULL != CULL
 }
 
@@ -90,11 +90,13 @@ pub const fn corner_words_in(w: u32, two: bool) -> usize {
     corner_words(w) + if two { UNIT1_WORDS } else { 0 }
 }
 
-/// A strip's or fan's header bit 17 (ADR-0040 step 7g6, **not shown on
-/// the X51v**: docs/hw/2700g.md "Bit 17 read again"): Dell's GLES and D3D
-/// drivers set it on every draw whose corners are 16.16 fixed-point words
-/// and clear it for their float draws. Only the runner's probe sends it
-/// (`-rpta17x`); [`is_prim`] refuses it in a program's frame.
+/// A strip's or fan's header bit 17 (ADR-0040 step 7g6; **shown on the
+/// X51v**, run port-runner-0002: docs/hw/2700g.md "Bit 17 answered"):
+/// with the state block's bit 6 word [`FIXED_STATE`] the corners' words
+/// are 16.16 fixed point, as Dell's GLES and D3D drivers send every such
+/// draw. A program may send it (R602: Half-Life's emitter built with
+/// `RETROPANE_XASH_TA17=1`); without the state word the picture is wrong
+/// and nothing worse (the run's form 1: no TA left unfinished).
 pub const FIXED: u32 = 1 << 17;
 /// The state block's bit 6 word as both of Dell's drivers send it with
 /// their fixed-point draws (GLES `0x225DF24`, D3D `0x20AEDE0`); their
@@ -592,7 +594,12 @@ mod tests {
         assert_eq!(got[4], colour);
         assert_eq!(got[5..], [0x1_0000; 4]);
         assert_eq!(form.header(STRIP | NO_Z), STRIP | NO_Z | FIXED);
-        assert!(!is_prim(form.header(STRIP)), "a program can't send bit 17");
+        assert!(
+            is_prim(form.header(STRIP)),
+            "R602: a program may send bit 17"
+        );
+        assert!(is_prim(FAN | FIXED | NO_Z | 3) && !is_prim(STRIP | FIXED | CULL));
+        assert_eq!(corner_words(STRIP | FIXED | NO_Z), CORNER_WORDS_NO_Z);
         let floats = FixedForm { frac: None, ..form };
         assert_eq!(floats.word(STRIP, false, 0, one), one);
     }

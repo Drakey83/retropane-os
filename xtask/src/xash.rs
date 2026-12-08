@@ -445,6 +445,11 @@ fn parts(root: &Path, low_memory: u8) -> Vec<Part> {
     // ref_rp's integer helpers (`rp_fixed.h`), for the walk in `r_bsp.c` too
     ref_soft.flags.extend(includes(&ours, &["ref_rp"]));
     ref_soft.flags.push("-DREF_DLL=1".into());
+    // R602: the emitter's corners as 16.16 words (strip header bit 17),
+    // an experiment's build until the X51v shows it faster.
+    if std::env::var(TA17_ENV).is_ok_and(|v| v.trim() == "1") {
+        ref_soft.flags.push("-DRP_TA17=1".into());
+    }
     ref_soft.flags.extend(common.iter().cloned());
     ref_soft
         .sources
@@ -732,6 +737,10 @@ fn hot_list(root: &Path, module: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
+/// `1`: Half-Life's emitter sends its corners as 16.16 fixed point (R602;
+/// the form run port-runner-0002 showed the 2700G draws).
+pub const TA17_ENV: &str = "RETROPANE_XASH_TA17";
 
 /// An experiment's optimisation flag for the game's parts in place of
 /// `-O2` (R324: the heavy frames are I-cache bound).
