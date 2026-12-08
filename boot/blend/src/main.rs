@@ -215,6 +215,112 @@ pub const KEY_STEPS: [(&str, &str); 22] = [
 /// the two other blends, bit 30 alone over the wallpaper, and the fade
 /// with fewer pairs a frame (the 34-pair fade flashed a little). Watched.
 pub const KEYS2: bool = matches!(option_env!("RP_BLEND_KEYS"), Some(v) if v.as_bytes()[0] == b'2');
+/// P10h (`RP_BLEND_STREAM=1`, variant `stream`; unattended, ends by
+/// itself): run GC2DC found the video plane's first refresh torn when its
+/// stream is turned on, yet whole when it had been off one refresh only,
+/// and left that not understood (R615). The plane turned off and on again
+/// from the same scan line, for each time off in [`STREAM_OFF`] and each
+/// line in [`STREAM_LINES`], by the stream bit alone and by the driver's
+/// hide and show (the overlay clock off between); the four refreshes
+/// after judged by the display's signature.
+pub const STREAM: bool = option_env!("RP_BLEND_STREAM").is_some();
+/// See [`STREAM`]: refreshes the plane stays off.
+pub const STREAM_OFF: [u32; 6] = [1, 2, 3, 5, 10, 60];
+/// See [`STREAM`]: the scan line both writes are made on (640 to 644
+/// are the blanking).
+pub const STREAM_LINES: [u32; 6] = [3, 100, 320, 600, 641, 644];
+/// One refresh of P10h as a letter: `n` the plane on, whole; `f` off,
+/// whole; `X` neither (torn); `?` not read.
+#[must_use]
+pub const fn stream_class(sig: Option<u32>, on: u32, off: u32) -> u8 {
+    match sig {
+        None => b'?',
+        Some(v) if v == on => b'n',
+        Some(v) if v == off => b'f',
+        Some(_) => b'X',
+    }
+}
+/// P10g (`RP_BLEND_KEYS=3`, variant `keys3`; watched, 18 steps): three of
+/// the questions the hardware page still asked (R615). The planes'
+/// format codes 1, 2 and 3, which Intel's datasheet leaves out and run D
+/// showed as 8, 16 and 8 bits a pixel: a picture whose bars are one bit
+/// each, so a photograph names every bit's colour, beside the same
+/// picture under a known code. And the destination key run blend-0015
+/// found (`VSCADR` bit 30 alone) with a second colour and other masks.
+/// And the scaler's two directions tied together for RGB (run GC2CD: the
+/// picture's height followed the down pitch times the across ratio): a
+/// picture of 16 bands through across pitches not tried before, where a
+/// coupling that multiplies and one that switches give different counts.
+pub const KEYS3: bool = matches!(option_env!("RP_BLEND_KEYS"), Some(v) if v.as_bytes()[0] == b'3');
+/// See [`KEYS3`]: each step's name and the question on the screen.
+pub const KEY3_STEPS: [(&str, &str); 18] = [
+    (
+        "8-BIT CONTROL: CODE 0, PALETTE ON",
+        "8 BARS AND A RAMP IN COLOR?",
+    ),
+    ("CODE 0, PALETTE OFF", "THE SAME IN GREYS?"),
+    ("CODE 1, PALETTE OFF", "WHAT COLOR IS EACH BAR?"),
+    ("CODE 1, PALETTE ON", "WHAT COLOR IS EACH BAR?"),
+    ("CODE 3, PALETTE OFF", "WHAT COLOR IS EACH BAR?"),
+    ("CODE 3, PALETTE ON", "WHAT COLOR IS EACH BAR?"),
+    (
+        "16-BIT CONTROL: CODE 7 (565)",
+        "5 BLUE, 6 GREEN, 5 RED BARS?",
+    ),
+    ("CODE 2, PALETTE OFF", "WHAT COLOR IS EACH BAR?"),
+    ("CODE 2, PALETTE ON", "WHAT COLOR IS EACH BAR?"),
+    ("VIDEO BIT 30, KEY YELLOW", "BLOCKS ON THE LEFT HALF ONLY?"),
+    (
+        "VIDEO BIT 30, GREEN MASK, KEY 0",
+        "BLOCKS ON THE RIGHT HALF ONLY?",
+    ),
+    ("VIDEO BIT 30, MASK 0", "BLOCKS EVERYWHERE, OR NOWHERE?"),
+    ("RGB ACROSS 800 DOWN 800", "16 BANDS IN THE TOP HALF?"),
+    ("RGB ACROSS 400 DOWN 800", "16 BANDS FILL THE SCREEN?"),
+    ("RGB ACROSS 1000 DOWN 800", "HOW MANY BANDS, HOW FAR DOWN?"),
+    ("RGB ACROSS 600 DOWN 800", "HOW MANY BANDS, HOW FAR DOWN?"),
+    ("RGB ACROSS 1000 DOWN 400", "HOW MANY BANDS, HOW FAR DOWN?"),
+    ("UYVY ACROSS 400 DOWN 800", "16 BANDS IN THE TOP HALF?"),
+];
+/// P10g's scaler picture, 240 x 640 (the source is its top 320 rows):
+/// sixteen bands of 20 rows, white and black in turn, each band's left
+/// 40 pixels the other shade so a band is told from a blank screen;
+/// under the source, mid grey. `0` black, `1` white, `2` grey.
+#[must_use]
+pub const fn bands(x: usize, y: usize) -> u8 {
+    if y >= 320 {
+        2
+    } else {
+        ((y / 20 + (x < 40) as usize) % 2 == 0) as u8
+    }
+}
+/// P10g's 8-bit picture below the label band: eight bars of one bit
+/// each (bit 0 at the left), a ramp of all 256 values, and the values
+/// 0 and 255 side by side.
+#[must_use]
+pub const fn bits8(x: usize, y: usize) -> u8 {
+    if y < 360 {
+        1 << (x / 60)
+    } else if y < 500 {
+        (x * 256 / 480) as u8
+    } else if x < 240 {
+        0
+    } else {
+        255
+    }
+}
+/// P10g's 16-bit picture: sixteen bars of one bit each (bit 0 at the
+/// left), then all bits set, then none.
+#[must_use]
+pub const fn bits16(x: usize, y: usize) -> u16 {
+    if y < 440 {
+        1 << (x / 30)
+    } else if y < 540 {
+        0xFFFF
+    } else {
+        0
+    }
+}
 /// P10f's steps: (label, what to look for).
 pub const KEY2_STEPS: [(&str, &str); 8] = [
     ("CONTROL: CARD OVER 2 HALVES", "6 SOLID BLOCKS ON GREY?"),
@@ -1916,6 +2022,455 @@ mod image {
 
     /// The P10f steps ([`super::KEY2_STEPS`]): the keys run blend-0014
     /// left, and two lighter fades.
+    /// P10h ([`super::STREAM`]).
+    fn stream_on<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane, sig};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        // One refresh in timer ticks (16.6 ms at 3.25 MHz).
+        const FRAME: u32 = 16_600 * 13 / 4;
+        const STR_EN: u32 = 1 << 31;
+        label(
+            vram,
+            [
+                "RP-BLEND STREAM (P10H)",
+                "STEP 1 OF 1: UNATTENDED",
+                "ABOUT 2 MINUTES, ENDS BY ITSELF",
+            ],
+        );
+        // The video plane: the card with the label's band on it. The
+        // graphics plane under it: the two halves with the same band.
+        for y in 0..H {
+            let mut row = [0u8; W * 2];
+            for x in 0..W {
+                let c = if y < LABEL_BAND {
+                    let at = LABEL_AT + (y * W + x) * 2;
+                    u16::from_le_bytes([vram[at], vram[at + 1]])
+                } else {
+                    super::card(x, y).unwrap_or(0x0333)
+                } | 0xF000;
+                row[2 * x..2 * x + 2].copy_from_slice(&c.to_le_bytes());
+            }
+            vram[CARD2_AT + y * W * 2..][..W * 2].copy_from_slice(&row);
+        }
+        for y in LABEL_BAND..H {
+            for x in 0..W {
+                let at = LABEL_AT + (y * W + x) * 2;
+                vram[at..at + 2].copy_from_slice(&super::halves(x).to_le_bytes());
+            }
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            Layer {
+                slot: Slot::Bottom,
+                blend: Blend::Opaque,
+            },
+        );
+        let card = VideoPlane::new(VideoFormat::Argb4444, W as u16, H as u16, CARD2_AT);
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Opaque,
+        };
+        d.show_video(&card, over);
+        let next = |d: &mut Display<B>| sig::next(d.regs(), rt::ticks, FRAME);
+        let settled = |d: &mut Display<B>| {
+            let _ = next(d);
+            let _ = next(d);
+            (next(d), next(d))
+        };
+        let at_line = |d: &mut Display<B>, line: u32| {
+            let t0 = rt::ticks();
+            loop {
+                if d.regs().read32(reg::DVLNUM) & 0xFFF == line {
+                    return true;
+                }
+                if rt::ticks().wrapping_sub(t0) > 2 * FRAME {
+                    return false;
+                }
+            }
+        };
+        let on = settled(d);
+        let v = d.regs().read32(layers::reg::VSCADR);
+        d.regs().write32(layers::reg::VSCADR, v & !STR_EN);
+        let off = settled(d);
+        d.regs().write32(layers::reg::VSCADR, v);
+        let back = settled(d);
+        let _ = writeln!(
+            RunLog,
+            "P10H signatures (two refreshes each): on {on:08X?}, stream bit off {off:08X?}, on again {back:08X?}; VSCADR {v:08X}"
+        );
+        let (Some(s_on), Some(s_off)) = (on.0, off.0) else {
+            let _ = writeln!(RunLog, "P10H: a signature not read: nothing judged");
+            return;
+        };
+        if s_on == s_off || on.0 != on.1 || off.0 != off.1 || back.0 != on.0 {
+            let _ = writeln!(
+                RunLog,
+                "P10H: the signatures do not tell on from off, or do not hold: nothing judged"
+            );
+            return;
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10H key: per trial four letters, the refresh the on-write fell in then the next three: n = on and whole, f = off and whole, X = neither (torn), ? = not read; - = a line not reached"
+        );
+        for way in 0..2 {
+            let name = [
+                "the stream bit alone",
+                "the driver's hide and show (overlay clock off)",
+            ][way];
+            for off_frames in super::STREAM_OFF {
+                for line in super::STREAM_LINES {
+                    let mut out = [b' '; 20];
+                    let (mut torn, mut first_on) = (0u32, [0u32; 5]);
+                    for t in 0..4 {
+                        rt::check_in();
+                        // On and whole before each trial.
+                        let mut ready = false;
+                        for _ in 0..8 {
+                            if next(d) == Some(s_on) {
+                                ready = true;
+                                break;
+                            }
+                        }
+                        let o = &mut out[t * 5..t * 5 + 4];
+                        if !(ready && at_line(d, line)) {
+                            o.copy_from_slice(b"----");
+                            continue;
+                        }
+                        if way == 0 {
+                            let v = d.regs().read32(layers::reg::VSCADR);
+                            d.regs().write32(layers::reg::VSCADR, v & !STR_EN);
+                        } else {
+                            d.hide_video();
+                        }
+                        // The same line, `off_frames` refreshes on.
+                        let mut reached = true;
+                        for _ in 0..off_frames {
+                            let t0 = rt::ticks();
+                            while d.regs().read32(reg::DVLNUM) & 0xFFF == line {
+                                if rt::ticks().wrapping_sub(t0) > FRAME {
+                                    break;
+                                }
+                            }
+                            reached &= at_line(d, line);
+                            rt::check_in();
+                        }
+                        if way == 0 {
+                            let v = d.regs().read32(layers::reg::VSCADR);
+                            d.regs().write32(layers::reg::VSCADR, v | STR_EN);
+                        } else {
+                            d.show_video(&card, over);
+                        }
+                        if !reached {
+                            o.copy_from_slice(b"----");
+                            continue;
+                        }
+                        let mut seen_on = None;
+                        for (k, c) in o.iter_mut().enumerate() {
+                            *c = super::stream_class(next(d), s_on, s_off);
+                            torn += u32::from(*c == b'X');
+                            if *c == b'n' && seen_on.is_none() {
+                                seen_on = Some(k);
+                            }
+                        }
+                        first_on[seen_on.unwrap_or(4)] += 1;
+                    }
+                    let _ = writeln!(
+                        RunLog,
+                        "P10H {name}, off {off_frames} refreshes, line {line}: {} | torn refreshes {torn}; first whole-on refresh 0/1/2/3/none: {first_on:?}",
+                        core::str::from_utf8(&out).unwrap_or("?")
+                    );
+                }
+            }
+        }
+        d.hide_video();
+    }
+
+    /// P10g ([`super::KEYS3`]).
+    fn key3_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        let extra: [u32; 5] = core::array::from_fn(|k| d.regs().read32(PLANE_EXTRA[k].1));
+        let found = [
+            d.regs().read32(reg::GBBASE),
+            d.regs().read32(reg::GDRCTRL),
+            d.regs().read32(layers::reg::VBBASE),
+        ];
+        // The label rides the video plane (ARGB4444, opaque, above), so
+        // it reads the same whatever the graphics plane's code makes of
+        // its own memory.
+        let strip = VideoPlane::new(VideoFormat::Argb4444, W as u16, LABEL_BAND as u16, CARD2_AT);
+        let over = Layer {
+            slot: Slot::Middle,
+            blend: Blend::Opaque,
+        };
+        let band = |vram: &mut [u8]| {
+            for y in 0..LABEL_BAND {
+                for x in 0..W {
+                    let at = (y * W + x) * 2;
+                    let c =
+                        u16::from_le_bytes([vram[LABEL_AT + at], vram[LABEL_AT + at + 1]]) | 0xF000;
+                    vram[CARD2_AT + at..][..2].copy_from_slice(&c.to_le_bytes());
+                }
+            }
+        };
+        let n = super::KEY3_STEPS.len();
+        for (i, (name, expect)) in super::KEY3_STEPS.iter().enumerate() {
+            let mut head = [0u8; 32];
+            let mut l = Buf(&mut head, 0);
+            let _ = write!(l, "STEP {} OF {n} (P10G)", i + 1);
+            let len = l.1;
+            let head = core::str::from_utf8(&head[..len]).unwrap_or("STEP");
+            match i {
+                // The 8-bit picture, the plane's code and the palette's
+                // bit set after the driver's own registers.
+                0..=5 => {
+                    label(vram, [head, name, expect]);
+                    band(vram);
+                    for y in LABEL_BAND..H {
+                        let row: [u8; W] = core::array::from_fn(|x| super::bits8(x, y));
+                        vram[IDX_AT + y * W..][..W].copy_from_slice(&row);
+                    }
+                    d.set_graphics(
+                        &Plane {
+                            format: PixelFormat::Argb4444,
+                            width: W as u16,
+                            height: H as u16,
+                            offset: IDX_AT,
+                            stride: W,
+                        },
+                        Layer {
+                            slot: Slot::Bottom,
+                            blend: Blend::Opaque,
+                        },
+                    );
+                    d.show_video(&strip, over);
+                    let (code, lut) = [(0u32, 1u32), (0, 0), (1, 0), (1, 1), (3, 0), (3, 1)][i];
+                    let r = d.regs();
+                    let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+                    r.write32(reg::GSCTRL, g | lut << 31 | code << 27);
+                    if i == 0 {
+                        // The checked load (run blend-0010's).
+                        let (mut writes, mut lost) = (0u32, 0u32);
+                        for k in 0..256u32 {
+                            let w = k << 24 | super::palette(k);
+                            let mut ok = false;
+                            for _ in 0..20_000 {
+                                r.write32(GPLUT, w);
+                                writes += 1;
+                                if r.read32(GPLUT) == w {
+                                    ok = true;
+                                    break;
+                                }
+                            }
+                            lost += u32::from(!ok);
+                            if k % 32 == 31 {
+                                rt::check_in();
+                            }
+                        }
+                        let _ = writeln!(
+                            RunLog,
+                            "P10G checked load: {writes} writes, {lost} never read back"
+                        );
+                    }
+                }
+                6..=8 => {
+                    label(vram, [head, name, expect]);
+                    band(vram);
+                    for y in LABEL_BAND..H {
+                        for x in 0..W {
+                            let at = LABEL_AT + (y * W + x) * 2;
+                            vram[at..at + 2].copy_from_slice(&super::bits16(x, y).to_le_bytes());
+                        }
+                    }
+                    d.set_graphics(
+                        &Plane {
+                            format: PixelFormat::Rgb565,
+                            width: W as u16,
+                            height: H as u16,
+                            offset: LABEL_AT,
+                            stride: W * 2,
+                        },
+                        Layer {
+                            slot: Slot::Bottom,
+                            blend: Blend::Opaque,
+                        },
+                    );
+                    d.show_video(&strip, over);
+                    let (code, lut) = [(7u32, 0u32), (2, 0), (2, 1)][i - 6];
+                    let r = d.regs();
+                    let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+                    r.write32(reg::GSCTRL, g | lut << 31 | code << 27);
+                }
+                // The scaler: the bands 240 x 320 asked out at 480 x 640
+                // (neither direction bypassed), then the two pitches
+                // written over the driver's.
+                12..=17 => {
+                    label(vram, [head, name, expect]);
+                    let yuv = i == 17;
+                    for y in 0..H {
+                        for x in 0..W / 2 {
+                            let v = super::bands(x, y);
+                            let at = CARD2_AT + (y * (W / 2) + x) * 2;
+                            let px: [u8; 2] = if yuv {
+                                [128, [16, 235, 128][usize::from(v)]]
+                            } else {
+                                [0u16, 0xFFFF, 0x8410][usize::from(v)].to_le_bytes()
+                            };
+                            vram[at..at + 2].copy_from_slice(&px);
+                        }
+                    }
+                    let format = if yuv {
+                        VideoFormat::Uyvy
+                    } else {
+                        VideoFormat::Rgb565
+                    };
+                    let src = VideoPlane::new(format, (W / 2) as u16, (H / 2) as u16, CARD2_AT);
+                    let scale = layers::Scale {
+                        out_w: W as u16,
+                        out_h: H as u16,
+                        ..layers::Scale::NONE
+                    };
+                    // The plane shown 1:1 first (its clock on), then
+                    // mbxfb's filter and the scaled registers written
+                    // here: the driver's scaled show would bring its
+                    // filter designer into this image.
+                    d.show_video(&src, blendtest::VIDEO);
+                    for (off, v) in layers::SCALER_FILTER {
+                        d.regs().write32(off, v);
+                    }
+                    for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                        d.regs().write32(off, v);
+                    }
+                    d.set_graphics(
+                        &Plane {
+                            format: PixelFormat::Argb4444,
+                            width: W as u16,
+                            height: H as u16,
+                            offset: LABEL_AT,
+                            stride: W * 2,
+                        },
+                        blendtest::GRAPHICS,
+                    );
+                    let (across, down) = [
+                        (0x800u32, 0x800u32),
+                        (0x400, 0x800),
+                        (0x1000, 0x800),
+                        (0x600, 0x800),
+                        (0x1000, 0x400),
+                        (0x400, 0x800),
+                    ][i - 12];
+                    let r = d.regs();
+                    let v = r.read32(layers::reg::SPOCTRL);
+                    r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down);
+                    let h = r.read32(layers::reg::SHCTRL);
+                    r.write32(layers::reg::SHCTRL, h & !0x7FFF | across);
+                    let _ = writeln!(
+                        RunLog,
+                        "P10G scaler: VSCTRL {:08X} VSADR {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                        r.read32(layers::reg::VSCTRL),
+                        r.read32(layers::reg::VSADR),
+                        r.read32(layers::reg::SSSIZE),
+                        r.read32(layers::reg::SPOCTRL),
+                        r.read32(layers::reg::SHCTRL)
+                    );
+                }
+                // The destination key: blend-0015's step 3 arrangement.
+                _ => {
+                    label(vram, [head, name, expect]);
+                    for y in 0..H {
+                        let mut row = [0u8; W * 2];
+                        for x in 0..W {
+                            let c = if y < LABEL_BAND {
+                                let at = LABEL_AT + (y * W + x) * 2;
+                                u16::from_le_bytes([vram[at], vram[at + 1]])
+                            } else {
+                                super::card(x, y).unwrap_or(0x0333)
+                            } | 0xF000;
+                            row[2 * x..2 * x + 2].copy_from_slice(&c.to_le_bytes());
+                        }
+                        vram[CARD2_AT + y * W * 2..][..W * 2].copy_from_slice(&row);
+                    }
+                    // The label stays in the graphics plane's band too,
+                    // so a step that hides the whole video plane still
+                    // says which step it is.
+                    for y in LABEL_BAND..H {
+                        for x in 0..W {
+                            let at = LABEL_AT + (y * W + x) * 2;
+                            vram[at..at + 2].copy_from_slice(&super::halves(x).to_le_bytes());
+                        }
+                    }
+                    d.set_graphics(
+                        &Plane {
+                            format: PixelFormat::Argb4444,
+                            width: W as u16,
+                            height: H as u16,
+                            offset: LABEL_AT,
+                            stride: W * 2,
+                        },
+                        Layer {
+                            slot: Slot::Bottom,
+                            blend: Blend::Opaque,
+                        },
+                    );
+                    let card = VideoPlane::new(VideoFormat::Argb4444, W as u16, H as u16, CARD2_AT);
+                    d.show_video(
+                        &card,
+                        Layer {
+                            slot: Slot::Middle,
+                            blend: Blend::Opaque,
+                        },
+                    );
+                    let (key, mask) = [
+                        (0x00F0_F000u32, 0x00F0_F0F0u32),
+                        (0x0000_0000, 0x0000_F000),
+                        (0x00F0_00F0, 0x0000_0000),
+                    ][i - 9];
+                    let r = d.regs();
+                    r.write32(0x2110, 2 << 29 | 7 << 16 | 7);
+                    let b = r.read32(layers::reg::VBBASE);
+                    r.write32(layers::reg::VBBASE, b & 0xFF00_0000 | key);
+                    r.write32(0x2044, mask);
+                    let a = r.read32(layers::reg::VSCADR);
+                    r.write32(layers::reg::VSCADR, a | 1 << 30);
+                }
+            }
+            record(d.regs(), name);
+            let _ = writeln!(
+                RunLog,
+                "P10G read back: GSCTRL {:08X} GSCADR {:08X} VSCADR {:08X} VBBASE {:08X} VCMSK {:08X}",
+                d.regs().read32(reg::GSCTRL),
+                d.regs().read32(reg::GSCADR),
+                d.regs().read32(layers::reg::VSCADR),
+                d.regs().read32(layers::reg::VBBASE),
+                d.regs().read32(0x2044)
+            );
+            hold(d, "P10G", i, n, name);
+            let r = d.regs();
+            let a = r.read32(layers::reg::VSCADR);
+            r.write32(layers::reg::VSCADR, a & !(3 << 29));
+            r.write32(reg::GBBASE, found[0]);
+            r.write32(reg::GDRCTRL, found[1]);
+            r.write32(layers::reg::VBBASE, found[2]);
+            r.write32(0x2044, extra[4]);
+        }
+        for ((_, off), v) in PLANE_EXTRA.iter().zip(extra) {
+            d.regs().write32(*off, v);
+        }
+        d.hide_video();
+    }
+
     fn key2_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
         use rp_drv_mbx_display::{PixelFormat, Plane, reglist};
@@ -2327,6 +2882,18 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::STREAM {
+            stream_on(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
+        if super::KEYS3 {
+            key3_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::KEYS2 {
             key2_steps(&mut d, vram);
             before.restore(d.regs());
@@ -2390,6 +2957,41 @@ fn main() {}
 
 #[cfg(test)]
 mod tests {
+    /// P10g's pictures name every bit once: each bar holds one set bit,
+    /// bit 0 at the left, and the steps' table has a line per step.
+    #[test]
+    fn p10g_bars_are_one_bit_each() {
+        use super::{KEY3_STEPS, bits8, bits16, halves};
+        for b in 0..8 {
+            assert_eq!(bits8(b * 60, 200), 1 << b);
+            assert_eq!(bits8(b * 60 + 59, 359), 1 << b);
+        }
+        for b in 0..16 {
+            assert_eq!(bits16(b * 30, 100), 1 << b);
+            assert_eq!(bits16(b * 30 + 29, 439), 1 << b);
+        }
+        assert_eq!((bits8(0, 400), bits8(479, 400)), (0, 255));
+        assert_eq!((bits8(0, 600), bits8(479, 600)), (0, 255));
+        assert_eq!((bits16(5, 500), bits16(5, 600)), (0xFFFF, 0));
+        // The key steps' answers: yellow (green F) left, magenta (green
+        // 0) right.
+        assert_eq!((halves(0) >> 4 & 0xF, halves(479) >> 4 & 0xF), (0xF, 0));
+        use super::stream_class;
+        assert_eq!(
+            [Some(5), Some(9), Some(7), None].map(|s| stream_class(s, 5, 9)),
+            *b"nfX?"
+        );
+        // The scaler's picture: 16 bands of 20 rows, grey under them.
+        use super::bands;
+        assert_eq!((bands(100, 0), bands(100, 20), bands(100, 319)), (1, 0, 0));
+        assert_eq!((bands(0, 0), bands(0, 20), bands(100, 320)), (0, 1, 2));
+        assert!(
+            KEY3_STEPS
+                .iter()
+                .all(|(a, b)| a.len() <= 38 && b.len() <= 38)
+        );
+    }
+
     /// P10's pictures: the card's six blocks and the clear plane around
     /// them, the palette's ends, each YUV order, the cursor's marks.
     #[test]

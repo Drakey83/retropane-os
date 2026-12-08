@@ -218,6 +218,61 @@ pub fn boot_loader_blend_filter(root: &Path) -> Result<(), String> {
     blend_filter_run(root, "RP_BLEND_FILTER2", &FILTER2_STEPS, "P9e")
 }
 
+/// `rp-blend`'s runs P10g (`RP_BLEND_KEYS=3`, watched on the X51v) and
+/// P10h (`RP_BLEND_STREAM`, unattended), before either goes to the device:
+/// each comes up, holds every step or reaches its judging, does not
+/// crash and puts the display back. The emulator models neither the
+/// unnamed format codes, the key, the scaler's picture nor the display's
+/// signature: this is a check that the image runs to its end, no more.
+pub fn boot_loader_blend_p10g(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    for (flag, value, want, count) in [
+        ("RP_BLEND_KEYS", "3", "P10G step ", 18),
+        ("RP_BLEND_STREAM", "1", "P10H", 1),
+    ] {
+        let bin = variant_image_with(
+            root,
+            "rp-blend",
+            (flag, value),
+            Some(("RP_BLEND_SECONDS", "1")),
+        )?;
+        let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: None,
+                steps: &[],
+                extra: &[],
+                input: Some((&rp_loadproto::frame(&payload), "RPL OK")),
+                during: None,
+                then: Some("RPL END"),
+                timeout: Duration::from_secs(300),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or_else(|| format!("blend {flag}: no run log after the image returned"))?;
+        if crashed(log) {
+            return Err(format!("blend {flag}: crashed:{log}"));
+        }
+        let seen = log.lines().filter(|l| l.starts_with(want)).count();
+        if seen < count || !log.contains("restored:") {
+            return Err(format!(
+                "blend {flag}: {seen} of {count} {want:?} lines, or nothing put back:{log}"
+            ));
+        }
+        eprintln!("    blend {flag}={value} OK: {seen} {want:?} lines, no crash, put back");
+    }
+    Ok(())
+}
+
 /// One of [`boot_loader_blend_filter`]'s runs: `flag`'s image, `steps`.
 pub(crate) fn blend_filter_run(
     root: &Path,

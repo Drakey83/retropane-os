@@ -269,6 +269,8 @@ commands:
             the scaler registers read back as written, put back
   emu-blend-filter rp-blend's P9d filter steps (RP_BLEND_FILTER): the scaler
             and its computed filters read back as written, put back
+  emu-blend-p10g rp-blend's P10g (RP_BLEND_KEYS=3) and P10h (RP_BLEND_STREAM)
+            run to their ends without a crash, the display put back
   emu-blend only the rp-blend check (plane blending, three stages
             pixel-exact): run it before `load rp-blend`
   cc        the C compiler and C library for the X51v, ready (the pinned
@@ -577,6 +579,7 @@ fn main() -> ExitCode {
         | "emu-blend"
         | "emu-blend-scale"
         | "emu-blend-filter"
+        | "emu-blend-p10g"
         | "emu-mbx"
         | "emu-mbx-blend"
         | "emu-mbx3d"
@@ -1215,6 +1218,7 @@ fn run_step(step: &str) -> Result {
         "emu-blend-filter" => {
             cross().and_then(|()| emu::boot_loader_blend_filter(&workspace_root()))
         }
+        "emu-blend-p10g" => cross().and_then(|()| emu::boot_loader_blend_p10g(&workspace_root())),
         "emu-mbx" => cross().and_then(|()| emu::boot_loader_mbx(&workspace_root())),
         "emu-mbx-blend" => cross().and_then(|()| emu::boot_loader_mbx_blend(&workspace_root())),
         "emu-mbx3d" => cross().and_then(|()| emu::boot_loader_mbx3d(&workspace_root())),
