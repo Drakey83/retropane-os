@@ -889,6 +889,18 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         if let Some(g) = self.screen.as_mut() {
             let _ = g.close();
         }
+        // R570: what became of the files written (os-0012's demo reached
+        // the card cut short and nothing said why).
+        let r = self.files.report();
+        let _ = writeln!(
+            Line(&mut self.console),
+            "files: {} demo(s) streamed to the card, {} kept in the room instead (the last: {:?}); {} write(s) refused, the first {:?} (streamed, where, why)",
+            r.streamed,
+            r.not_streamed,
+            r.why_not,
+            r.refused,
+            r.first_refused
+        );
         // What the folders' names took, for the run's log: whether the
         // room given was enough is read here, not guessed.
         if let Some(u) = self.files.remembered() {

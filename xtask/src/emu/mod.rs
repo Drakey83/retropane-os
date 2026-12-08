@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const WAV_VOICE: &str = ",out.buffer-length=250000";
 
 /// Emulator release this checkout is tested against. Bump deliberately.
-pub const QEMU_RELEASE: &str = "rp-v0.37.0";
+pub const QEMU_RELEASE: &str = "rp-v0.38.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -150,7 +150,7 @@ pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
 mod game;
-pub use game::{game, game_xash};
+pub use game::{game, game_xash, rec_video};
 mod happy;
 pub use happy::happy;
 mod rec;

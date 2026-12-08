@@ -1349,6 +1349,9 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// # Errors
     /// The card failed.
+    // Its own frame (R588): its entry set, name and sector, inlined into
+    // the caller for both volume kinds, made rp-today's start 7 KB deep.
+    #[inline(never)]
     #[optimize(size)]
     pub fn node_keep_claims(
         &mut self,
@@ -1374,34 +1377,7 @@ impl<D: BlockDevice> Volume<D> {
                 return Ok(kept);
             };
             let size = u64::from(size);
-            let cb = self.cluster_bytes() as u64;
-            let off = size.saturating_sub(SECTOR as u64) / SECTOR as u64 * SECTOR as u64;
-            let mut named = false;
-            if off >= SECTOR as u64 && self.valid_cluster(first) {
-                let mut c = Some(first);
-                for _ in 0..off / cb {
-                    c = match c {
-                        Some(c) => self.next_cluster(c)?,
-                        None => break,
-                    };
-                }
-                if let Some(c) = c.filter(|&c| self.valid_cluster(c)) {
-                    let mut s = [0u8; SECTOR];
-                    self.dev.read_blocks(
-                        self.cluster_lba(c) + ((off % cb) / SECTOR as u64) as u32,
-                        &mut s,
-                    )?;
-                    if let Some(k) = keep(&s).filter(|k| k.len > 0 && k.len <= off) {
-                        let clusters = u32::try_from(size.div_ceil(cb)).unwrap_or(u32::MAX);
-                        let mut r =
-                            Reservation::new(first, clusters, size, false, temp, dir_cluster);
-                        named = self.node_cut(&mut r, k.len).is_ok()
-                            && self
-                                .node_commit(&r, k.dir, k.name(), false, (None, None), scratch)
-                                .is_ok();
-                    }
-                }
-            }
+            let named = self.keep_claim(keep, scratch, temp, (first, size), dir_cluster)?;
             if named {
                 kept += 1;
             } else if np < passed.len() {
@@ -1412,6 +1388,51 @@ impl<D: BlockDevice> Volume<D> {
             }
         }
         Ok(kept)
+    }
+
+    /// [`Self::node_keep_claims`]' second half, in its own frame (R588):
+    /// the claim at `temp` named as its file when its last sector holds a
+    /// note `keep` reads. True when it was.
+    #[inline(never)]
+    #[optimize(size)]
+    fn keep_claim(
+        &mut self,
+        keep: &mut dyn FnMut(&[u8]) -> Option<Kept>,
+        scratch: &mut [u8],
+        temp: u64,
+        (first, size): (u32, u64),
+        dir_cluster: u32,
+    ) -> Result<bool, Error> {
+        let mut named = false;
+        let cb = self.cluster_bytes() as u64;
+        let off = size.saturating_sub(SECTOR as u64) / SECTOR as u64 * SECTOR as u64;
+        if off >= SECTOR as u64 && self.valid_cluster(first) {
+            let mut c = Some(first);
+            for _ in 0..off / cb {
+                c = match c {
+                    Some(c) => self.next_cluster(c)?,
+                    None => break,
+                };
+            }
+            if let Some(c) = c.filter(|&c| self.valid_cluster(c)) {
+                // The note read into the scratch (copied out by `keep` before
+                // the commit uses it again): no sector on this frame.
+                let Some(s) = scratch.get_mut(..SECTOR) else {
+                    return Ok(false);
+                };
+                self.dev
+                    .read_blocks(self.cluster_lba(c) + ((off % cb) / SECTOR as u64) as u32, s)?;
+                if let Some(k) = keep(s).filter(|k| k.len > 0 && k.len <= off) {
+                    let clusters = u32::try_from(size.div_ceil(cb)).unwrap_or(u32::MAX);
+                    let mut r = Reservation::new(first, clusters, size, false, temp, dir_cluster);
+                    named = self.node_cut(&mut r, k.len).is_ok()
+                        && self
+                            .node_commit(&r, k.dir, k.name(), false, (None, None), scratch)
+                            .is_ok();
+                }
+            }
+        }
+        Ok(named)
     }
 
     /// Cleans up writes a power cut interrupted (the temporary entries in

@@ -176,6 +176,28 @@ pub struct Files<'a, D: BlockDevice, const N: usize> {
     /// piece on its way to the card.
     stream_buf: Option<&'a mut [u8]>,
     stream: Option<Stream>,
+    /// What became of the files written ([`Files::report`]).
+    report: Report,
+}
+
+/// What became of the files a program wrote, for the run's log (R570:
+/// os-0012's demo reached the card as 262,161 of ~6.2 MB bytes and
+/// nothing said why: every refusal here was silent to the program's
+/// log, its C code ignoring a short write).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `.dem` files streamed to the card as they grew.
+    pub streamed: u32,
+    /// `.dem` files kept in the room instead, and why the last was (no
+    /// claim the card could give: its last refusal; or the stream busy).
+    pub not_streamed: u32,
+    /// The last reason a `.dem` file was not streamed.
+    pub why_not: Option<Error>,
+    /// Writes refused (a streamed or a written file).
+    pub refused: u32,
+    /// The first refused: whether it was the streamed file, where in the
+    /// file, and why.
+    pub first_refused: Option<(bool, u64, Error)>,
 }
 
 /// Whether `path` starts at the card's root whatever the current folder.
@@ -230,7 +252,14 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
             names: None,
             stream_buf: None,
             stream: None,
+            report: Report::default(),
         }
+    }
+
+    /// What became of the files written so far ([`Report`]).
+    #[must_use]
+    pub fn report(&self) -> Report {
+        self.report
     }
 
     /// Streams the `.dem` files a program writes (R570: a game's demo
@@ -506,22 +535,36 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
             && last[last.len() - 4..].eq_ignore_ascii_case(b".dem")
         {
             // The claim, largest first; none at all: kept in the room as
-            // any written file (as far as it fits).
+            // any written file (as far as it fits), and said in the report.
+            let mut why = Error::NoRoom;
             for claim in STREAM_CLAIMS {
-                if let Ok(r) = self.vol.node_reserve(dir, claim, self.scratch) {
-                    self.stream = Some(Stream {
-                        r,
-                        dir,
-                        name,
-                        name_len,
-                        at: 0,
-                        len: 0,
-                        sent: STREAM_HEAD as u64,
-                    });
-                    self.slots[k] = Slot::Stream;
-                    return Ok(k as Fd);
+                match self.vol.node_reserve(dir, claim, self.scratch) {
+                    Err(e) => why = e.into(),
+                    Ok(r) => {
+                        self.stream = Some(Stream {
+                            r,
+                            dir,
+                            name,
+                            name_len,
+                            at: 0,
+                            len: 0,
+                            sent: STREAM_HEAD as u64,
+                        });
+                        self.slots[k] = Slot::Stream;
+                        self.report.streamed += 1;
+                        return Ok(k as Fd);
+                    }
                 }
             }
+            self.report.not_streamed += 1;
+            self.report.why_not = Some(why);
+        } else if stream_ok
+            && self.stream.is_some()
+            && last.len() > 4
+            && last[last.len() - 4..].eq_ignore_ascii_case(b".dem")
+        {
+            self.report.not_streamed += 1;
+            self.report.why_not = Some(Error::NoHandle);
         }
         self.slots[k] = Slot::Out {
             dir,
@@ -838,6 +881,19 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
     /// # Errors
     /// Not the written file's handle, or its room is full (nothing taken).
     pub fn write(&mut self, fd: Fd, data: &[u8]) -> Result<usize, Error> {
+        let r = self.write_any(fd, data);
+        if let Err(e) = r {
+            self.report.refused = self.report.refused.saturating_add(1);
+            if self.report.first_refused.is_none() {
+                let streamed = matches!(self.slots.get(usize::from(fd)), Some(Slot::Stream));
+                let at = self.seek(fd, 0, Whence::Here).unwrap_or(u64::MAX);
+                self.report.first_refused = Some((streamed, at, e));
+            }
+        }
+        r
+    }
+
+    fn write_any(&mut self, fd: Fd, data: &[u8]) -> Result<usize, Error> {
         let k = usize::from(fd);
         if matches!(self.slots.get(k), Some(Slot::Stream)) {
             return self.stream_write(data);
@@ -1682,6 +1738,95 @@ pub(crate) mod tests {
                 .check(&mut vec![0u8; 16_384], &mut vec![0u8; 8192])
                 .unwrap();
             assert!(health.clean(), "{kind}: {health:?}");
+        });
+    }
+
+    /// R570: what became of the written files is reported, never silent:
+    /// a demo streamed; a second demo while the first streams kept in the
+    /// room, said with why; a written file outgrowing the room refused,
+    /// counted, the first refusal with its place and its error.
+    #[test]
+    fn what_became_of_the_written_files_is_reported() {
+        each(|vol, kind| {
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 3_000][..];
+            let stream = &mut vec![0u8; STREAM_HEAD + 4096][..];
+            let mut f: Files<'_, Disk, 6> = Files::new(vol, scratch, room);
+            f.stream(stream);
+            assert_eq!(f.report(), Report::default(), "{kind}");
+            let a = f.create(b"one.dem").unwrap();
+            let b = f.create(b"two.dem").unwrap();
+            let r = f.report();
+            assert_eq!(
+                (r.streamed, r.not_streamed, r.why_not),
+                (1, 1, Some(Error::NoHandle)),
+                "{kind}"
+            );
+            assert_eq!(f.write(b, &pattern(2_000, 1)), Ok(2_000));
+            assert_eq!(f.write(b, &pattern(1_500, 2)), Err(Error::NoRoom), "{kind}");
+            assert_eq!(f.write(b, &pattern(10, 3)), Ok(10), "{kind}");
+            assert_eq!(f.write(b, &pattern(1_500, 4)), Err(Error::NoRoom));
+            let r = f.report();
+            assert_eq!(r.refused, 2, "{kind}");
+            assert_eq!(
+                r.first_refused,
+                Some((false, 2_000, Error::NoRoom)),
+                "{kind}"
+            );
+            f.close(b).unwrap();
+            f.close(a).unwrap();
+        });
+    }
+
+    /// os-0012 (2026-12-07): the game's demo reached the card as its first
+    /// piece and 17 bytes (262,161 of ~6.2 MB) while the engine went on
+    /// writing it: a map change between (its saves written and read, other
+    /// files opened) must not stop the stream; the engine's last write, its
+    /// header again from the start, lands in the head; every byte reads
+    /// back, on every card kind.
+    #[test]
+    fn a_demo_streams_whole_through_a_map_change_s_saves() {
+        // Four of the X51v's pieces and some (its 256 KiB stream buffer).
+        const DEMO: usize = 1_100_000;
+        each(|vol, kind| {
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 20_000][..];
+            let stream = &mut vec![0u8; 262_144][..];
+            let mut f: Files<'_, Disk, 6> = Files::new(vol, scratch, room);
+            f.stream(stream);
+            let mut demo = pattern(DEMO, 7);
+            let d = f.create(b"run.dem").unwrap();
+            for (i, piece) in demo.chunks(2048).enumerate() {
+                assert_eq!(f.write(d, piece), Ok(piece.len()), "{kind} piece {i}");
+                if i == 200 {
+                    // The map change: the save written, then read back.
+                    let save = pattern(5_000, 8);
+                    let s = f.create(b"c0a0.HL1").unwrap();
+                    assert_eq!(f.write(s, &save), Ok(save.len()), "{kind}");
+                    f.close(s).unwrap();
+                    let r = f.open(b"c0a0.HL1").unwrap();
+                    let mut back = vec![0u8; save.len()];
+                    assert_eq!(f.read(r, &mut back), Ok(save.len()), "{kind}");
+                    assert_eq!(back, save, "{kind}");
+                    f.close(r).unwrap();
+                    assert!(f.open(b"c0a0b.HL1").is_err());
+                }
+            }
+            // The engine's stop: the header again from the start.
+            let head = pattern(600, 9);
+            f.seek(d, 0, Whence::Start).unwrap();
+            assert_eq!(f.write(d, &head), Ok(600), "{kind}");
+            demo[..600].copy_from_slice(&head);
+            f.close(d).unwrap();
+            let r = f.open(b"run.dem").unwrap();
+            assert_eq!(f.size(r), Ok(DEMO as u64), "{kind}");
+            let mut back = vec![0u8; DEMO];
+            let mut n = 0;
+            while n < back.len() {
+                n += f.read(r, &mut back[n..]).unwrap();
+            }
+            f.close(r).unwrap();
+            assert!(back == demo, "{kind}: the demo read back differs");
         });
     }
 

@@ -360,6 +360,10 @@ commands:
             --xash --rec: the recorder on through the game (R570): Power
             held 3 s asks the game to end, its demo closed whole, the
             recording replayed and matched with the screens around it
+  rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi>]
+            [--fps <n>]: the screen recording made a video with each
+            game's span played (R570 b): its demo run in the emulator
+            through the X51v image frame by frame, put in at its mark
   emu-happy the OS's happy path (os-build.md O7): the OS build's card
             started by the loader with no PC, the six apps, a wallpaper,
             Classic, Half-Life in Game Mode and back, Modern again; a glass
@@ -557,6 +561,7 @@ fn main() -> ExitCode {
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
+        | "rec-video"
         | "emu-happy"
         | "emu-rec"
         | "cc"
@@ -1178,6 +1183,7 @@ fn run_step(step: &str) -> Result {
             })
         }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
+        "rec-video" => rec_video(),
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
@@ -1952,6 +1958,35 @@ fn build_runner_os(libs: &Path) -> Result<PathBuf> {
     std::fs::copy(release.join("rp-port-runner"), &os)
         .map_err(|e| format!("{}: {e}", os.display()))?;
     Ok(os)
+}
+
+/// `cargo xtask rec-video` (R570 b): see [`emu::rec_video`].
+fn rec_video() -> Result {
+    let mut input = None;
+    let mut dems = None;
+    let mut out = None;
+    let mut fps = 30;
+    let rest: Vec<String> = args().skip(2).collect();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let mut val = || {
+            it.next()
+                .ok_or_else(|| format!("rec-video: {a} needs a value"))
+        };
+        match a.as_str() {
+            "--dems" => dems = Some(PathBuf::from(val()?)),
+            "--out" => out = Some(PathBuf::from(val()?)),
+            "--fps" => fps = val()?.parse().map_err(|_| "rec-video: --fps: a number")?,
+            _ if input.is_none() => input = Some(PathBuf::from(a)),
+            _ => return Err(format!("rec-video: what is {a}?")),
+        }
+    }
+    let input: PathBuf = input.ok_or("usage: cargo xtask rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi>] [--fps <n>]")?;
+    let dems = dems.unwrap_or_else(|| input.parent().map(PathBuf::from).unwrap_or_default());
+    let out = out.unwrap_or_else(|| input.with_extension("avi"));
+    cross()?;
+    let set = xash_os()?;
+    emu::rec_video(&workspace_root(), &set.files, &input, &dems, &out, fps)
 }
 
 /// `cargo xtask xash-os`: Half-Life under the OS (os-build.md O4c-6): the

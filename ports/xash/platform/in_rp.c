@@ -681,7 +681,9 @@ static void RP_End( void )
 			UI_SetActiveMenu( false );
 		}
 		if( state == 0 && CL_Active( ) && !warm && !RP_Parm( "-rpmenu" ) && !RP_Parm( "-rpnomenuwarm" )
-			&& !RP_Parm( "-rpwalk" ) && !RP_Parm( "-rpcascade" ) && !RP_Parm( "-rpfight" )) /* the scripted runs keep their frames */
+			&& !RP_Parm( "-rpwalk" ) && !RP_Parm( "-rpcascade" ) && !RP_Parm( "-rpfight" )
+			&& !RP_Parm( "-rpdemoshots" )) /* the scripted runs keep their frames (a demo's render
+			   too: the first, 2026-12-07, held the warmed menu over every frame) */
 		{
 			warm = 1;
 			UI_SetActiveMenu( true );
@@ -1297,6 +1299,90 @@ static void RP_DemoKeep( void )
 	part++;
 }
 
+/* R570 (b): the game's span in the recording's video. The owner's demo
+   (RP_DemoKeep's `.dem`, a few KB a second) played back through this same
+   X51v image in the emulator, frame by frame: `-rpdemoshots <name>` plays
+   `<name>.dem`, then `<name>-1.dem` and on while they are on the card (a
+   level change starts a new part), at a fixed 1/30 s of game time a frame
+   (the engine's `host_framerate`, as the walk: the video's 30 fps, every
+   frame the same whatever the PC's speed). After each frame is drawn
+   (the 2700G idle, the picture on the screen) the line `rp-demoshot: N`
+   is logged and the game waits for a key: the PC reads the screen (QEMU's
+   screendump, the pixels as the panel shows them) and presses one, so no
+   frame is missed or taken twice. `rp-demoshot: end N` and a quit after
+   the last part. Rule 0: the vendor way is a screen recorder on the device
+   (the frame cost the owner refused, R293); a PC replay engine would be
+   a second renderer that only looks like ours; this is our renderer's own
+   pixels, at no cost on the X51v. */
+#define RP_SHOT_STEP "0.0333333"
+
+static int RP_DemoShots( void )
+{
+	static int  on = -1, playing, part;
+	static uint n;
+	static char base[64];
+	struct rp_event ev;
+
+	if( on < 0 )
+	{
+		on = Sys_GetParmFromCmdLine( "-rpdemoshots", base ) && base[0];
+		if( on )
+		{
+			COM_SetRandomSeed( 0x5EED );
+			Cvar_Set( "host_framerate", RP_SHOT_STEP );
+			Cbuf_AddText( va( "playdemo %s\n", base ));
+			fprintf( stderr, "rp-demoshot: playing %s at %s s a frame\n", base, RP_SHOT_STEP );
+		}
+	}
+	if( !on )
+		return 0;
+	if( !cls.demoplayback )
+	{
+		if( playing )
+		{
+			char next[80], file[84];
+
+			Q_snprintf( next, sizeof( next ), "%s-%d", base, part + 1 );
+			Q_snprintf( file, sizeof( file ), "%s.dem", next );
+			playing = 0;
+			if( FS_FileExists( file, false ))
+			{
+				part++;
+				fprintf( stderr, "rp-demoshot: on to %s\n", next );
+				Cbuf_AddText( va( "playdemo %s\n", next ));
+			}
+			else
+			{
+				fprintf( stderr, "rp-demoshot: end %u\n", n );
+				Cbuf_AddText( "quit\n" );
+				on = 0;
+			}
+		}
+		return 1;
+	}
+	playing = 1;
+	if( cls.state != ca_active || !in_rp.open )
+		return 1;
+	// the last frame drawn whole and shown
+	rp_gfx_wait( );
+	fprintf( stderr, "rp-demoshot: %u\n", ++n );
+	/* a press left over from the frame before (the harness's second
+	   press, a first one seen late) never advances this one unread */
+	rp_time_us( );
+	while( rp_input_poll( &ev ) == 1 )
+		;
+	/* rp_time_us() reads the pad (an event comes only through it) and
+	   is the game's sign of life to the OS (the first try, 2026-12-07:
+	   polling alone never saw the key, "not responding") */
+	for( ;; )
+	{
+		rp_time_us( );
+		if( rp_input_poll( &ev ) == 1 && ev.type == RP_EV_KEY && ev.down )
+			break;
+	}
+	return 1;
+}
+
 void Platform_RunEvents( void )
 {
 	struct rp_event ev;
@@ -1333,6 +1419,14 @@ void Platform_RunEvents( void )
 		if( rp_input_open( RP_TURN_RIGHT ) != 0 )
 			return;
 		in_rp.open = true;
+	}
+	/* R570 (b): a demo played for the video's frames takes no input but
+	   the PC's key after each frame */
+	if( RP_DemoShots( ))
+	{
+		while( rp_input_poll( &ev ) == 1 )
+			;
+		return;
 	}
 
 	while( rp_input_poll( &ev ) == 1 )

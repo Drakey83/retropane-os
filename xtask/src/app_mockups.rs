@@ -2227,7 +2227,7 @@ mod settings_glass {
     fn settings_pages_compose_with_their_glass_at_every_scroll() {
         use rp_app::Program;
         use rp_draw::Frame;
-        use rp_graphics::compose::{LITS, Piece, Why, area_of, lit_pieces};
+        use rp_graphics::compose::{LITS, Piece, area_of, lit_pieces};
         let cx = super::mock_ctx();
         let sys = rp_app::system::System {
             wallpapers: 10,

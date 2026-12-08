@@ -19,8 +19,12 @@ use rp_shell::{Input, Key, Shell};
 use rp_today::organiser;
 
 /// The previews' clock in local minutes from 1970: 12:00 on Monday
-/// 1 January 2024 (19,723 days).
-const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
+/// 1 January 2024 (19,723 days). Every walk-through card's (apps, game,
+/// happy): a run started at the PC's or the build's time crossed Auto's
+/// night line mid-run in the evening and its look switch dropped the
+/// faces a check waited on (emu-happy 2026-12-07, built 6:02 PM, dark at
+/// 120,000 ms).
+pub(crate) const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
 /// How long a tap is held and the pause after it, in the image's time.
 const HOLD_MS: u32 = 150;
 const GAP_MS: u32 = 250;
@@ -468,6 +472,11 @@ pub fn apps(root: &Path) -> Result<(), String> {
         s.give_pics(preview_pics());
         s.use_programs(true);
         empty_organiser(s);
+        // The apps card holds Settings, so the image keeps Start's tools
+        // in its Screen & region (One Settings, R586:
+        // `rp_today`'s `start_tools(!settings_here)`): GitHub CI on
+        // c7de9a83, the model's Start still listing them, 58,079 pixels.
+        s.start_tools(false);
     };
     super::today::GLASS.lock().unwrap().clear();
     let all = today_screens(&wall, map.as_deref(), &steps, true, None, &prepare);
