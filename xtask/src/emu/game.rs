@@ -1176,7 +1176,17 @@ fn render_demo(
         root,
         modules,
         &game,
-        &format!("-rpnochain -rpquiet -rpdemoshots {name}"),
+        &format!(
+            "-rpnochain {}-rpdemoshots {name}",
+            // R615's check: `RETROPANE_REC_LOUD=1` leaves the reports at
+            // 5 s, so a render of a minute's play overflows the log and
+            // its frames are seen only through the card log's tail
+            if std::env::var_os("RETROPANE_REC_LOUD").is_some() {
+                ""
+            } else {
+                "-rpquiet "
+            }
+        ),
     )?;
     folder.extend(parts);
     folder.sort();
