@@ -23,6 +23,10 @@ use rp_hal_api::RegisterBus;
 use crate::reg::{DINTRS, DSCTRL};
 use crate::sig::DSIG;
 
+/// `GPIOLO` (Intel's datasheet 4.8.3, write-only): a 1 drives that GPIO
+/// pin low when it is an output.
+const GPIOLO: usize = 0x0074;
+
 /// A working X51v's 2700G (run S, `local/rp-gpubench-runS1-healthy.txt`,
 /// 2026-10-20, after a soft reset into Windows Mobile and the loader):
 /// name, offset, value.
@@ -324,6 +328,14 @@ pub fn run<B: RegisterBus>(bus: &mut B, mut delay_us: impl FnMut(u32)) -> Rebuil
     r.off_by += put_healthy(bus, &CHECKED, &mut delay_us);
     // Z4: the system block
     r.off_by += put_healthy(bus, &SYSTEM, &mut delay_us);
+    // Dell's `0x02120E24` (P19's read, 2026-12-08), which its driver
+    // calls at start and in every display power state: GPIO0 an output
+    // (`GPIOCGF` 1, in the block above) **driven low** through `GPIOLO`.
+    // The table's `GPIOLO` 0 is what a write-only register reads, not
+    // what Dell wrote, and after `SYSRST` nothing else says the pin's
+    // latch is low. Not yet run on the X51v (R613).
+    bus.write32(GPIOLO, 1);
+    delay_us(1_000);
     // Z5: the display (DHDET/DVDET among them: the enable window), the
     // sync generator last
     let mut display = [""; HEALTHY.len()];
@@ -399,6 +411,30 @@ mod tests {
         assert_eq!(memory, want);
         // well under a second: a stall costs about a second at most
         assert!((200_000..1_000_000).contains(&waited), "{waited}");
+    }
+
+    #[test]
+    fn gpio0_is_an_output_driven_low_as_dells_driver_leaves_it() {
+        // Dell's 0x02120E24: GPIOCGF 1, then GPIOLO 1; never GPIOHI.
+        let mut bus = MockBus::new();
+        let _ = run(&mut bus, |_| {});
+        let w: Vec<(usize, u32)> = bus
+            .log()
+            .iter()
+            .filter_map(|a| match *a {
+                Access::Write { offset, value } => Some((offset, value)),
+                Access::Read { .. } => None,
+            })
+            .collect();
+        let dir = w.iter().position(|&x| x == (0x006C, 1)).unwrap();
+        let low = w.iter().rposition(|&x| x == (GPIOLO, 1)).unwrap();
+        assert!(dir < low);
+        assert!(!w.iter().any(|&(o, v)| o == 0x0070 && v != 0));
+        assert!(
+            !w[low + 1..]
+                .iter()
+                .any(|&(o, _)| o == 0x006C || o == GPIOLO)
+        );
     }
 
     #[test]
