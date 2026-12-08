@@ -618,7 +618,8 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     window: Option<rp_app::aurora::Backdrop>,
     s: &mut WallScratch,
     id: u32,
-) {
+) -> Option<WallSplit> {
+    let mut split = None;
     match map {
         Some(m) => {
             for (y, row) in m.as_chunks::<W>().0.iter().enumerate().take(MAP_H) {
@@ -632,12 +633,13 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
             // whole, as it already did for the map's rows.
             show_window(r, window);
         }
-        None => load_wallpaper(r, wallpaper, Depth::Rgb565, s),
+        None => split = Some(load_wallpaper(r, wallpaper, Depth::Rgb565, s)),
     }
     r.wallpaper_changed();
     if map.is_none() {
         r.wallpaper_is(id);
     }
+    split
 }
 
 /// The radar's window round its map: the rows above and below the map
@@ -838,10 +840,11 @@ pub fn show_gpu<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     wallpaper: &[u8],
     delay_us: fn(u32),
     scratch: &mut WallScratch,
-) {
-    load_wallpaper(r, wallpaper, Depth::Rgb565, scratch);
+) -> WallSplit {
+    let split = load_wallpaper(r, wallpaper, Depth::Rgb565, scratch);
     r.wallpaper_is(WALL_BASE);
     r.show(delay_us);
+    split
 }
 
 /// Whether `stem` names one of the system's own picture files a program
@@ -924,6 +927,33 @@ pub struct WallScratch {
     /// The look's streaks lit into the frost (R542: the light look's at a
     /// quarter of the dark look's).
     look: rp_draw::frost::Streaks,
+    /// The clock [`load_wallpaper`] splits its time by (the image's
+    /// timer, any unit; none on the host): see [`WallSplit`]. The split
+    /// itself is returned, not kept: rp-today's zeroed RAM is at its
+    /// budget.
+    clock: fn() -> u32,
+}
+
+/// Where a wallpaper's load spends its time, in [`WallScratch`]'s clock's
+/// ticks (backlog rank 1, CPU C6: the X51v took 290 ms a load, os-0012,
+/// against ~40 ms for the bus to carry its 1.2 MB; which part to make
+/// faster is measured first, never guessed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WallSplit {
+    /// The conversion: YUV to RGB, the default picture, the dither, the
+    /// frost's sums (the whole row loop less the upload).
+    pub convert: u32,
+    /// The rows handed to the renderer (the bus to the 2700G).
+    pub upload: u32,
+    /// The frost's blur.
+    pub blur: u32,
+    /// The frost lit and written.
+    pub frost: u32,
+}
+
+/// No clock: every part 0.
+fn no_clock() -> u32 {
+    0
 }
 
 impl Default for WallScratch {
@@ -943,7 +973,14 @@ impl WallScratch {
             acc: [[0; 3]; rp_draw::frost::FW],
             hue: rp_app::system::NO_HUE,
             look: rp_draw::frost::Streaks::DARK,
+            clock: no_clock,
         }
+    }
+
+    /// The clock [`load_wallpaper`] splits its time by (the image's
+    /// timer).
+    pub fn set_clock(&mut self, clock: fn() -> u32) {
+        self.clock = clock;
     }
 
     /// Whether the frost is lit by `look` (the look's streaks at the
@@ -982,16 +1019,35 @@ fn quantise(v: i16, bits: u32) -> (u8, i16) {
 
 /// `wallpaper` (planar 4:2:0) into the renderer's wallpaper at `depth`.
 /// The caller then calls `wallpaper_changed` if a frame was drawn before.
+// One copy for every caller (ADR-0005 rule 8: size; rp-today calls it
+// from four places).
+#[inline(never)]
 pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     wallpaper: &[u8],
     depth: Depth,
     s: &mut WallScratch,
-) {
-    wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
+) -> WallSplit {
+    let clock = s.clock;
+    let mut upload = 0u32;
+    let t0 = clock();
+    wallpaper_rows(wallpaper, depth, s, |y, row| {
+        let a = clock();
+        r.wallpaper_row(y, row);
+        upload = upload.wrapping_add(clock().wrapping_sub(a));
+    });
+    let t1 = clock();
     s.hue = rp_app::system::leading_hue(&s.small);
     rp_draw::frost::blur(&mut s.small);
+    let t2 = clock();
     write_frost(r, s);
+    let t3 = clock();
+    WallSplit {
+        convert: t1.wrapping_sub(t0).wrapping_sub(upload),
+        upload,
+        blur: t2.wrapping_sub(t1),
+        frost: t3.wrapping_sub(t2),
+    }
 }
 
 /// `wallpaper` (planar 4:2:0) as XRGB8888 rows at `depth`, each handed to
