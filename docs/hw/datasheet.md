@@ -136,7 +136,7 @@ watching.
 ### Display (2700G)
 - The MBX core's register block read whole on the X51v (2026-11-18): six non-zero words (core ID `0x01020000`, revision `0x00010000`, four unknowns), no geometry unit's register file; undecoded words of the space (e.g. `0x0FFE2FFC`) hang the bus (2700g.md "The register space probed").
 
-- 3D core's TA (2700g.md "Dell's drivers read for unused features", 2026-11-18): **strip header bit 21 shown on the X51v** (kit 101, run 144): corners of six words without the z word (depth from 1/w) draw the identical picture; bit 17 with 16.16 vertex words drew nothing (run 143): open. From Dell's drivers, unproven: no geometry hardware in their use, points (type 0xE), partial state blocks, PVRTC 2/4 bpp.
+- 3D core's TA (2700g.md "Dell's drivers read for unused features", 2026-11-18): **strip header bit 21 shown on the X51v** (kit 101, run 144): corners of six words without the z word (depth from 1/w) draw the identical picture; bit 17 with 16.16 vertex words drew nothing (run 143): open; read again 2026-12-07 (likely, code): both of Dell's drivers pair bit 17 with the state block's bit 6 word `0x80000010` (0 with their float draws, and 0 in run 143), corners x, y, z, 1/w, u, v all 16.16; one run built to settle it (`-rpnochain -rpta17x`, R593, 2700g.md "Bit 17 read again"). From Dell's drivers, unproven: no geometry hardware in their use, points (type 0xE), partial state blocks, PVRTC 2/4 bpp.
 - The video plane in RGB565 (`VSCTRL` format 7, the colour-space
   conversion off), shown exactly (run D): the driver's
   `VideoFormat::Rgb565` (2026-10-27), a 16-bit 3D target shown through
