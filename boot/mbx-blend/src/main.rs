@@ -203,7 +203,8 @@ pub const B14_ROWS: [u32; 4] = [0xF0C8_A1E5, 0x8000_0001, 0x1234_5678, 0xFFFE_0D
 /// bit, bits running on into the row's next bits and wrapping at the
 /// mask's `width`; 1 the same, wrapping at the row's 32-bit stride; 2
 /// each byte rotated by itself (what an 8-wide mask cannot tell from 0);
-/// 3 the bits run on into the next row (a bit stream); 4 no effect.
+/// 3 the bits run on into the next row (a bit stream); 4 no effect; 5
+/// what the X51v showed (run mbx-blend-0052).
 #[must_use]
 pub fn mask_reading(reading: u32, y: usize, off: u32, width: u32) -> u32 {
     let row = |y: usize| B14_ROWS[y % 4];
@@ -224,6 +225,28 @@ pub fn mask_reading(reading: u32, y: usize, off: u32, width: u32) -> u32 {
             } else {
                 top(r << o | (r >> (width - o)))
             }
+        }
+        // What run mbx-blend-0052 showed: a bit counter that starts at
+        // the offset (less the width, once, if it is past it), steps a
+        // pixel at a time and goes back to 0 when it *equals* the
+        // width. An offset under the width is reading 0; one the single
+        // subtraction leaves past the width never meets it and reads on
+        // through the row's stored bits.
+        5 => {
+            let mut c = if off >= width { off - width } else { off };
+            let mut v = 0u32;
+            let mut x = 0;
+            while x < width {
+                if c < 32 && row(y) >> (31 - c) & 1 == 1 {
+                    v |= 1 << (31 - x);
+                }
+                c += 1;
+                if c == width {
+                    c = 0;
+                }
+                x += 1;
+            }
+            v
         }
         1 => top(row(y).rotate_left(off)),
         2 => {
@@ -3285,17 +3308,21 @@ mod image {
         // byte's high bit (B11b: the high bit is the leftmost pixel).
         let rows: [u32; 5] = core::array::from_fn(|y| B14_ROWS[y % 4].swap_bytes());
         set(vram, MASK, &rows);
-        const NAMES: [&str; 5] = [
+        const NAMES: [&str; 6] = [
             "offset wraps at the width",
             "wraps at the 32-bit row",
             "each byte rotated",
             "runs on into the next row",
             "no effect",
+            "a counter back to 0 at the width",
         ];
         for width in [32u32, 16, 12] {
             for off in [0u32, 1, 3, 8, 13, 31] {
+                // Rows of 64 words (run mbx-blend-0052 gave the stride as
+                // 64 bytes, B11b's, so its 32-wide rows overlapped and
+                // were read by hand from the log).
                 fill_words(vram, B10_DST, 64 * 4, MARK);
-                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 64);
+                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 256);
                 let w = [
                     d,
                     da,
@@ -3374,7 +3401,7 @@ mod image {
             ] {
                 set(vram, SRC, &src);
                 fill_words(vram, B10_DST, 128, 0xFF00_00FF);
-                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 64);
+                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 256);
                 let [s0, s1] = cmd::source(Format::code(code), SRC, 16);
                 let [b0, b1] = cmd::blend(blend);
                 let mut w = [0u32; 14];
@@ -3692,6 +3719,47 @@ mod tests {
         // Rotation by hand: 0x80000001 one bit left, wrapping at 32.
         assert_eq!(mask_reading(1, 1, 1, 32), 0x0000_0003);
         assert_eq!(mask_reading(3, 1, 1, 32), 0x0000_0002);
+        // Run mbx-blend-0052's rows (X51v), read from its log: rows 0
+        // and 1 of each case.
+        for (width, off, r0, r1) in [
+            (16u32, 0u32, 0xF0C8_0000u32, 0x8000_0000u32),
+            (16, 1, 0xE191_0000, 0x0001_0000),
+            (16, 3, 0x8647_0000, 0x0004_0000),
+            (16, 8, 0xC8F0_0000, 0x0080_0000),
+            (16, 13, 0x1E19_0000, 0x1000_0000),
+            (16, 31, 0x7864_0000, 0x4000_0000),
+            (12, 0, 0xF0C0_0000, 0x8000_0000),
+            (12, 1, 0xE190_0000, 0x0010_0000),
+            (12, 3, 0x8670_0000, 0x0040_0000),
+            (12, 8, 0xCF00_0000, 0x0800_0000),
+            (12, 13, 0xE190_0000, 0x0010_0000),
+            (12, 31, 0x0F20_0000, 0x0000_0000),
+        ] {
+            assert_eq!(
+                mask_reading(5, 0, off, width),
+                r0,
+                "width {width} offset {off}"
+            );
+            assert_eq!(
+                mask_reading(5, 1, off, width),
+                r1,
+                "width {width} offset {off}"
+            );
+        }
+        // Width 32: the first 16 pixels of rows 0 and 1 and the last 16
+        // of row 3 (what the overlapping rows left readable).
+        for (off, r0, r1, r3) in [
+            (0u32, 0xF0C8u32, 0x8000u32, 0x0D09u32),
+            (1, 0xE191, 0x0000, 0x1A13),
+            (3, 0x8645, 0x0000, 0x684F),
+            (8, 0xC8A1, 0x0000, 0x09FF),
+            (13, 0x143C, 0x0000, 0x3FFF),
+            (31, 0xF864, 0xC000, 0x0684),
+        ] {
+            assert_eq!(mask_reading(5, 0, off, 32) >> 16, r0, "offset {off}");
+            assert_eq!(mask_reading(5, 1, off, 32) >> 16, r1, "offset {off}");
+            assert_eq!(mask_reading(5, 3, off, 32) & 0xFFFF, r3, "offset {off}");
+        }
     }
 
     #[test]

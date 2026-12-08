@@ -1990,6 +1990,15 @@ mod image {
                 stages[1].name(),
                 s7v.name()
             );
+            // Unattended: no conversions' picture, no button (run
+            // mved-0008 went on into S2 and its button screen).
+            for (off, v) in RESET_SEQUENCE {
+                write(&mut e.regs, off, v);
+                rt::delay_us(10);
+            }
+            e.regs.write32(M24CLK, clk0);
+            log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+            rp_image::finish()
         } else if super::S6 {
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,
