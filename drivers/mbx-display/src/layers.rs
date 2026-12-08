@@ -288,7 +288,10 @@ pub enum VideoFormat {
     /// all 16 pixels read right on two cards with no under/overrun). Not
     /// a blended layer: its top byte is not an alpha. Scaled, it is shown
     /// only at exactly twice its width and height
-    /// ([`VideoPlane::registers_scaled`]).
+    /// ([`VideoPlane::registers_scaled`]), under mbxfb's table
+    /// ([`VideoPlane::scale_to`] picks it: run blend-0030 read all 16
+    /// pixels of a green ramp right under it, and the 2x table fitted for
+    /// video a quarter pixel and 3 of 255 off on every other line).
     Grgb8888,
 }
 
@@ -298,9 +301,11 @@ pub enum VideoFormat {
 /// `g_next` (the next pixel's green; the row's last pixel passes its
 /// own). Red and blue the scaler interpolates itself (run blend-0029:
 /// 12.0, 12.5, 13.0, 13.5 across four output columns); the mean gives
-/// green the same line. *Until run P10q:* that the between column takes
-/// this pixel's top byte and not the next one's is shown on flat green
-/// only; P10q's green ramp settles which pixel's byte it is.
+/// green the same line: run blend-0030 put a green ramp (`C0`, `D0`
+/// at source columns 12 and 13) through this packing and read `C0 C8 D0
+/// D8` on all 16 pixels; the pixel's own green there read `C0 C0 D0
+/// D0`, the next pixel's `C0 D0 D0 E0`, so the between column is this
+/// pixel's top byte.
 #[must_use]
 pub const fn grgb(r: u8, g: u8, b: u8, g_next: u8) -> u32 {
     let between = (g as u32 + g_next as u32).div_ceil(2);
@@ -431,7 +436,13 @@ impl VideoPlane {
             y,
             taps: 4,
             ur_c: out_h != 0 && out_h != self.height,
-            filter: ScalerFilter::Designed,
+            // The designed set's 2x table is fitted to video's rows; an
+            // RGB picture's row is right under mbxfb's (blend-0030).
+            filter: if matches!(self.format, VideoFormat::Grgb8888) {
+                ScalerFilter::Mbxfb
+            } else {
+                ScalerFilter::Designed
+            },
         }
     }
 
@@ -1140,6 +1151,16 @@ mod tests {
         let g = VideoPlane::new(VideoFormat::Grgb8888, 240, 320, 0x50_0000);
         assert_eq!((g.stride, g.bytes()), (960, 960 * 320));
         let r = g.registers_scaled(Layer::SOLO, false, g.scale_to(480, 640, 0, 0));
+        // Its table is mbxfb's (blend-0030; the run wrote
+        // `Filter::MBXFB`'s words, the same fifteen), video's the designed.
+        assert_eq!(g.scale_to(480, 640, 0, 0).filter, ScalerFilter::Mbxfb);
+        assert_eq!(g.filter_words(g.scale_to(480, 640, 0, 0)), SCALER_FILTER);
+        assert_eq!(crate::filter::Filter::MBXFB.words(), SCALER_FILTER);
+        let video = VideoPlane::new(VideoFormat::Uyvy, 240, 320, 0x50_0000);
+        assert_eq!(
+            video.scale_to(480, 640, 0, 0).filter,
+            ScalerFilter::Designed
+        );
         assert_eq!(r[2], (reg::VSCTRL, 0x4043_B93F));
         assert_eq!(r[4], (reg::SSSIZE, 0x01DF_027F));
         assert_eq!(r[5], (reg::SPOCTRL, 0x2803_0400));
