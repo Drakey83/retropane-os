@@ -463,6 +463,48 @@ pub const SIG_CARD_SETS: [(u32, u32, u8); 5] = [
     (0x800, 0x400, 1),
     (0x800, 0x400, 2),
 ];
+/// P10n (`RP_BLEND_SIGS=8`, variant `rgbs6`; unattended): run blend-0026
+/// showed the colours exact with the across scaler first (16 pixels, 32
+/// colours, black too), the card steady for 6 s, and the geometry not
+/// yet a 2x: at across `0x800` an output pixel steps one source pixel
+/// (1:1 across, 2x down, right); at `0x400` it steps half a pixel, but
+/// the rows then step at half their rate, the lines mix, and the odd
+/// columns' green reads `0xFF`. (Its underrun reading was this image's
+/// own mistake: `DINTRS` written with ones sets the bits.) The rows fit
+/// run blend-0020's rule if the fetch still counts RGB's row at
+/// `0x1000` a pixel while the filter steps at `0x800`: a line at
+/// `0x400` then uses half the declared width. *Ours:* the card on the
+/// same 16 pixels under 14 settings that follow from that reading: the
+/// declared width halved, the down pitch doubled, the co-sited bit off,
+/// the down scaler bypassed, 1 and 2 taps, a pitch between. *Stop
+/// rule:* one run. A setting shows the card stepping half a source
+/// pixel across and half a row down with no `0xFF` and no underrun: the
+/// driver takes it for RGB planes. None: 2x across is not to be had for
+/// RGB; the driver takes nothing, and what is proven (colours exact at
+/// 1:1 across with the across scaler first) is recorded as the limit.
+pub const SIG_RGB6: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'8');
+/// One of P10n's settings: `VSCTRL` bits set, the across pitch, the down
+/// pitch, the taps, the declared width (0: the source's 240), and
+/// whether the output is 320 lines (the down scaler bypassed).
+pub type SigGeo = (u32, u32, u32, u8, u32, bool);
+/// P10n's settings (all with the across scaler first).
+pub const SIG_GEOS: [SigGeo; 14] = [
+    (1 << 22, 0x400, 0x400, 4, 0, false),
+    (0, 0x400, 0x400, 4, 0, false),
+    (1 << 22, 0x400, 0x400, 4, 120, false),
+    (0, 0x400, 0x400, 4, 120, false),
+    (1 << 22, 0x400, 0x400, 1, 0, false),
+    (1 << 22, 0x400, 0x400, 1, 120, false),
+    (1 << 22, 0x400, 0, 4, 0, true),
+    (0, 0x400, 0, 4, 0, true),
+    (1 << 22, 0x600, 0x400, 4, 0, false),
+    (1 << 22, 0x800, 0x400, 4, 0, false),
+    (1 << 22, 0x400, 0x800, 4, 0, false),
+    (0, 0x400, 0x800, 4, 0, false),
+    (1 << 22, 0x400, 0x800, 1, 0, false),
+    (1 << 22, 0x400, 0x400, 2, 0, false),
+];
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -2885,6 +2927,131 @@ mod image {
         }
     }
 
+    /// P10n ([`super::SIG_RGB6`]).
+    fn sig_rgb6<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x48_0000;
+        const AT_Y: u16 = 128;
+        const SW: usize = 240;
+        const SH: usize = 320;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS6 (P10N)",
+                "STEP 1 OF 1: SCALED RGB, WHERE PIXELS LAND",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        let src = VideoPlane::new(VideoFormat::Rgb565, SW as u16, SH as u16, SRC_AT);
+        for y in 0..SH {
+            for x in 0..SW {
+                let at = SRC_AT + (y * SW + x) * 2;
+                vram[at..at + 2].copy_from_slice(&super::sig_card(x, y).to_le_bytes());
+            }
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10N key: per pixel x,y: b0 = the basis; cd = the card (red = source column & 31, blue = source row & 31) under the 14 settings; un = DINTRS's under/overrun bits after each (cleared before it)"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..16 {
+            let (x, y) = (px0 + k % 4, py0 + k / 4);
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            let mut out = [0u32; 14];
+            let mut under = [0u32; 14];
+            for (n, &(vs, across, down, taps, declared, flat_v)) in
+                super::SIG_GEOS.iter().enumerate()
+            {
+                let scale = layers::Scale {
+                    out_w: W as u16,
+                    out_h: if flat_v { SH as u16 } else { H as u16 },
+                    taps,
+                    ur_c: true,
+                    ..layers::Scale::NONE
+                };
+                d.show_video(&src, blendtest::VIDEO);
+                for (off, v) in layers::SCALER_FILTER {
+                    d.regs().write32(off, v);
+                }
+                for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                    d.regs().write32(off, v);
+                }
+                let r = d.regs();
+                let mut v = r.read32(layers::reg::VSCTRL) | vs;
+                if declared != 0 {
+                    v = v & !(0x7FF << 11) | (declared - 1) << 11;
+                }
+                r.write32(layers::reg::VSCTRL, v);
+                let mut v = r.read32(layers::reg::SPOCTRL) | 1 << 29;
+                if !flat_v {
+                    v = v & !0xFFFF | down;
+                }
+                r.write32(layers::reg::SPOCTRL, v);
+                let hc = r.read32(layers::reg::SHCTRL);
+                r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
+                if k == 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "P10N setting {n:02}: VSCTRL {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                        r.read32(layers::reg::VSCTRL),
+                        r.read32(layers::reg::SSSIZE),
+                        r.read32(layers::reg::SPOCTRL),
+                        r.read32(layers::reg::SHCTRL)
+                    );
+                }
+                let _ = snap(d);
+                let _ = rp_drv_mbx_display::ack_events(
+                    d.regs(),
+                    rp_drv_mbx_display::event::UNDER_OVERRUN,
+                );
+                out[n] = snap(d);
+                under[n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
+                    & rp_drv_mbx_display::event::UNDER_OVERRUN;
+            }
+            sig_raw(format_args!("{x},{y}cd"), &out);
+            sig_raw(format_args!("{x},{y}un"), &under);
+            vram[at..at + 2].copy_from_slice(&0xF000u16.to_le_bytes());
+            rt::check_in();
+        }
+        d.hide_video();
+    }
+
     /// P10m ([`super::SIG_RGB5`]).
     fn sig_rgb5<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -4283,7 +4450,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB5 {
+            if super::SIG_RGB6 {
+                sig_rgb6(&mut d, vram);
+            } else if super::SIG_RGB5 {
                 sig_rgb5(&mut d, vram);
             } else if super::SIG_RGB4 {
                 sig_rgb4(&mut d, vram);
@@ -4402,6 +4571,12 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10n: its settings touch only the bits and fields they name.
+        for (vs, across, down, taps, declared, flat_v) in super::SIG_GEOS {
+            assert!(vs & !(1 << 22) == 0 && (0x100..=0x7FFF).contains(&across));
+            assert!(matches!(taps, 1 | 2 | 4) && (declared == 0 || declared == 120));
+            assert!(flat_v == (down == 0) && down <= 0xFFFF);
+        }
         // P10m: the card's red and blue count the source's columns and
         // rows; its pitches are ones the registers hold.
         assert_eq!(super::sig_card(0, 0), 0);
