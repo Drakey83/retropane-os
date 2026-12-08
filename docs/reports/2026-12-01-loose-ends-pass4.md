@@ -579,3 +579,17 @@ exactly 68c318e8; checked with `git ls-remote origin` after the push. The
 full os-0012 video holds only 23 s of the game: its demo reached the card
 cut to 262,161 bytes (open, being traced). Nothing in this push has run on
 the X51v.
+
+**Push record (2026-12-07, the files report; GitHub CI's apps check).**
+Both branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+68c318e8 -> c09c07cf (the last record; a6fac3bb, 5879302e, c09c07cf). In
+it: the game's `files:` line at its end (demos streamed or kept in the
+room and why, writes refused and the first one's place and error; R597,
+the os-0012 demo cut short, waits for the next device run with a game:
+the emulator's recorded game streamed whole, 0 refusals); emu-apps'
+model told that Settings is on its card (GitHub CI failed on c7de9a83:
+the menu-over-app screen 58,079 pixels off, the image right under One
+Settings; emu-apps passed locally on rp-v0.38.0). `cargo xtask ci` failed
+once on 5879302e (the reminder numbered R602, renumbered R597), then
+passed clean on exactly c09c07cf; checked with `git ls-remote origin`
+after the push. Nothing in this push has run on the X51v.

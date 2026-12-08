@@ -12,7 +12,8 @@
 //! - the run log names the game read, Game Mode in and out, the probe's
 //!   own line (its `SYS_LOG`), its report with no failed check, and the
 //!   kernel stacks' margin;
-//! - the screen after the game is the screen before it, pixel for pixel
+//! - the screen after the game is the screen before it (every pixel within
+//!   one RGB565 step: the 3D compose and the 2D path round apart)
 //!   (but the top bar's clock): the shell came back whole.
 //!
 //! The run log is read out of the guest's RAM as the run goes (every line
@@ -24,8 +25,7 @@ use super::apps::{Hands, card_parts};
 use super::*;
 use std::fmt::Write as _;
 
-/// The previews' clock (noon, Monday 1 January 2024), as `emu-apps`.
-const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
+use super::apps::NOON;
 /// The card: room for the loader's card log (32 files of 256 KiB, which
 /// the 8 MiB card of the other checks can't hold) beside the files.
 const CARD_BYTES: usize = 64 * 1024 * 1024;
@@ -278,10 +278,50 @@ pub(super) fn below_bar_differ(got: &[u8], want: &[u8]) -> usize {
         .count()
 }
 
+/// Pixels a screen may be off by more than one RGB565 step and still be
+/// the same screen: a glass panel's corners as the 3D core rounds them
+/// (`rp-graphics`' guard `a_list_over_the_wallpaper_itself_is_composed_as_the_2d_paths`
+/// allows 8 a panel; emu-happy's Classic, 2026-12-07: 6, all at the
+/// weather card's four corners). A picture or a glyph put back wrong is
+/// hundreds.
+pub(super) const CORNER_PX: usize = 32;
+
+/// The same screen drawn by another path, below the top bar: (pixels
+/// more than one RGB565 step apart, pixels one step apart). The shell
+/// draws a still screen by whichever path drew its last change: the 3D
+/// compose for a list or the wallpaper's glass (R594), the 2D path for a
+/// frame drawn whole (after a game); the two round and dither one step
+/// apart by design (`rp-graphics`' `near565`), so a check that the shell
+/// came back as it was holds them to that, not to the bits (emu-happy,
+/// 2026-12-07: Classic before Half-Life by the compose, after it by 2D,
+/// 18,022 pixels one step apart over the glass, icons and words, 6 at
+/// the card's corners).
+pub(super) fn same_screen_differ(got: &[u8], want: &[u8]) -> (usize, usize) {
+    let mut far = 0;
+    let mut step = 0;
+    for (i, (a, b)) in got.chunks(3).zip(want.chunks(3)).enumerate() {
+        if a == b || i / rp_today::W < BAR {
+            continue;
+        }
+        // RGB565's steps: red and blue 8 levels, green 4.
+        let near = a
+            .iter()
+            .zip(b)
+            .zip([3, 2, 3])
+            .all(|((&x, &y), k)| (x >> k).abs_diff(y >> k) <= 1);
+        if near {
+            step += 1;
+        } else {
+            far += 1;
+        }
+    }
+    (far, step)
+}
+
 pub fn game(root: &Path) -> Result<(), String> {
     check(root, &Which::Probe, GAMES, 180, 1200)?;
     eprintln!(
-        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back pixel for pixel"
+        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the card and back encrypted each time, the shell came back as it was (within one RGB565 step)"
     );
     Ok(())
 }
@@ -375,7 +415,7 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Resul
         rates.len()
     );
     eprintln!(
-        "    game --xash OK: Half-Life's icon ran the game under Game Mode (its first map played, a clean end), the shell's store out to the card and back, the 2700G given back, the shell came back pixel for pixel"
+        "    game --xash OK: Half-Life's icon ran the game under Game Mode (its first map played, a clean end), the shell's store out to the card and back, the 2700G given back, the shell came back as it was (within one RGB565 step)"
     );
     Ok(())
 }
@@ -535,10 +575,10 @@ fn check(
             // The shell redrawn after it: the same screen.
             hands.hold(3000)?;
             let after = hands.dump("game-after")?;
-            let n = below_bar_differ(&after, &before);
-            if n != 0 {
+            let (far, step) = same_screen_differ(&after, &before);
+            if far > CORNER_PX {
                 return Err(format!(
-                    "game: the screen after game {round} differs from the one before in {n} pixels below the bar (target/emulator/apps-game-up.ppm, apps-game-after.ppm)"
+                    "game: the screen after game {round} differs from the one before in {far} pixels below the bar ({step} more one RGB565 step apart) (target/emulator/apps-game-up.ppm, apps-game-after.ppm)"
                 ));
             }
             if rec {
@@ -1157,7 +1197,31 @@ fn rec_checks(
 
 #[cfg(test)]
 mod tests {
-    use super::{pack_frame, unpack_frame};
+    use super::{BAR, pack_frame, same_screen_differ, unpack_frame};
+
+    /// The same screen by another path: one RGB565 step apart (red and
+    /// blue 8 levels, green 4, as the screendump widens them) counts as
+    /// the same, two steps in any channel doesn't, either way round; the
+    /// top bar (the clock) is never compared; equal screens are 0 and 0.
+    #[test]
+    fn a_screen_one_step_apart_is_the_same_screen_two_is_not() {
+        let (w, h) = (rp_today::W, rp_today::H);
+        let base = vec![0x40u8; w * h * 3];
+        assert_eq!(same_screen_differ(&base, &base), (0, 0));
+        let at = |x: usize, y: usize| 3 * (y * w + x);
+        let mut got = base.clone();
+        // In the bar: not compared, however far.
+        got[at(5, BAR - 1)] = 0xFF;
+        // One step: red +8, green -4, blue +8 (three pixels).
+        got[at(0, BAR)] += 8;
+        got[at(1, BAR) + 1] -= 4;
+        got[at(2, h - 1) + 2] += 8;
+        // Two steps: green +8; red -16; both ways round (two pixels).
+        got[at(3, 300) + 1] += 8;
+        got[at(4, 300)] -= 16;
+        assert_eq!(same_screen_differ(&got, &base), (2, 3));
+        assert_eq!(same_screen_differ(&base, &got), (2, 3));
+    }
 
     /// A screen-sized frame kept and read back is the screendump's own
     /// pixels: each channel's top bits (5-6-5) kept and widened again as

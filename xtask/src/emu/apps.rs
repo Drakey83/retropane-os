@@ -19,8 +19,12 @@ use rp_shell::{Input, Key, Shell};
 use rp_today::organiser;
 
 /// The previews' clock in local minutes from 1970: 12:00 on Monday
-/// 1 January 2024 (19,723 days).
-const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
+/// 1 January 2024 (19,723 days). Every walk-through card's (apps, game,
+/// happy): a run started at the PC's or the build's time crossed Auto's
+/// night line mid-run in the evening and its look switch dropped the
+/// faces a check waited on (emu-happy 2026-12-07, built 6:02 PM, dark at
+/// 120,000 ms).
+pub(crate) const NOON: i64 = 19_723 * 24 * 60 + 12 * 60;
 /// How long a tap is held and the pause after it, in the image's time.
 const HOLD_MS: u32 = 150;
 const GAP_MS: u32 = 250;

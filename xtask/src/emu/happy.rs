@@ -38,7 +38,7 @@
 //! layout as it is.
 
 use super::apps::{Hands, card_parts};
-use super::game::{HALF_LIFE, below_bar_differ, ram_log};
+use super::game::{CORNER_PX, HALF_LIFE, below_bar_differ, ram_log, same_screen_differ};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use rp_app::Program as _;
@@ -199,6 +199,12 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
             data = emu.into_bytes();
         }
         put(name, &data)?;
+    }
+    // The clock at noon, as every walk-through card's (`apps::NOON`):
+    // without a time file the build's minute started it, and a build made
+    // at 6:02 PM went dark two minutes in, mid-check.
+    for (name, part) in card_parts("RPTIM", &rp_today::clock::card_time(super::apps::NOON, 0)) {
+        put(&name, &part)?;
     }
     if valve.is_empty() {
         let probe = crate::arm_release(root).join("rp-game-probe.pe");
@@ -649,10 +655,11 @@ pub fn happy(root: &Path) -> Result<(), String> {
             l.contains("game: Game Mode out")
         })?;
         let after = at_rest(&hands, "happy-classic-after")?;
-        let n = below_bar_differ(&after, &before);
-        if n != 0 {
+        // The same screen, by either path (`same_screen_differ`).
+        let (far, step) = same_screen_differ(&after, &before);
+        if far > CORNER_PX {
             return Err(format!(
-                "happy: Classic after the game differs from before it in {n} pixels below the bar (target/emulator/apps-happy-classic.ppm, apps-happy-classic-after.ppm)"
+                "happy: Classic after the game differs from before it in {far} pixels below the bar ({step} more one RGB565 step apart) (target/emulator/apps-happy-classic.ppm, apps-happy-classic-after.ppm)"
             ));
         }
         // 5. Back to Modern from Classic's Settings icon.
@@ -771,7 +778,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
         eprintln!("    {}", l.trim());
     }
     eprintln!(
-        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in) and by the orb on Agenda (Open back in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop pixel for pixel; Modern again (screens: target/emulator/apps-happy-*.ppm)"
+        "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in) and by the orb on Agenda (Open back in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the owner's play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop as it was (every pixel within one RGB565 step, the two paths' rounding); Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
 }
