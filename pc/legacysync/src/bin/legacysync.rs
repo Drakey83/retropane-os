@@ -268,7 +268,7 @@ fn game_video(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
         return false;
     };
     eprintln!(
-        "legacysync: its game played in by the emulator, frame by frame (about a second a frame: a minute of play is about half an hour)"
+        "legacysync: its game played in by the emulator, frame by frame (about 0.6 s a frame: a minute of play is about 20 minutes)"
     );
     let ok = std::process::Command::new("cargo")
         .current_dir(&root)
