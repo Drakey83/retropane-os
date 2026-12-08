@@ -291,7 +291,7 @@ pub const fn bands(x: usize, y: usize) -> u8 {
     if y >= 320 {
         2
     } else {
-        ((y / 20 + (x < 40) as usize) % 2 == 0) as u8
+        (y / 20 + (x < 40) as usize).is_multiple_of(2) as u8
     }
 }
 /// P10g's 8-bit picture below the label band: eight bars of one bit
