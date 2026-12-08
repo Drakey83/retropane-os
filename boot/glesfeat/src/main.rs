@@ -3033,6 +3033,40 @@ mod image {
                 dw(vram, 140, 320)
             );
         }
+        // (4) Run -0038 left one thing open: in a store-only scene
+        // "greater" and "not equal" wrote their depth and drew 127 or 128
+        // pixels of 61,600. The same tests with the depth write off, and
+        // where the few red pixels are.
+        for (name, mode, write) in [
+            ("greater, write", m3::depth::GREATER, true),
+            ("greater, no write", m3::depth::GREATER, false),
+            ("not equal, no write", m3::depth::NOT_EQUAL, false),
+            ("greater or equal, no write", m3::depth::GEQUAL, false),
+        ] {
+            rt::check_in();
+            fill(vram, U_DEPTH_FILL);
+            u_grey(e, vram);
+            let quad = m3::depth_test(TSP_SMOOTH, mode, write);
+            let a = scene(e, vram, (quad, 0.3, 240.0, RED), store);
+            let (mut n, mut x0, mut x1, mut y0, mut y1) = (0u32, u32::MAX, 0u32, u32::MAX, 0u32);
+            for y in 100..540 {
+                for x in 100..240 {
+                    if px(vram, x, y) == RED {
+                        n += 1;
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            log!(
+                "  U4 store only, {name}, 0.3: {} {}, red {n} of 61600 (x {x0}..{x1}, y {y0}..{y1}); word at the quad 0x{:08x}",
+                a.0,
+                a.1,
+                dw(vram, 140, 320)
+            );
+        }
         e.regs.write32(MBX + 0x674, 0);
         e.regs.write32(MBX + 0x6D0, 0);
     }
