@@ -58,6 +58,9 @@ enum Which {
         /// R570's check (`--rec`): the screen recorder on before the game,
         /// the game left by Power held 3 s, the recording stopped after.
         rec: bool,
+        /// R570 (b): the game plays a demo for the video's frames
+        /// (`-rpdemoshots`), each read off the screen as it is drawn.
+        render: bool,
     },
 }
 
@@ -322,9 +325,14 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Resul
             game.display()
         ));
     }
-    let log = check(
+    let (log, _) = check(
         root,
-        &Which::Runner { folder, valve, rec },
+        &Which::Runner {
+            folder,
+            valve,
+            rec,
+            render: false,
+        },
         1,
         XASH_LIMIT + 300,
         u64::from(XASH_LIMIT) + 900,
@@ -334,6 +342,11 @@ pub fn game_xash(root: &Path, modules: &[(String, Vec<u8>)], rec: bool) -> Resul
         "out of memory",
         "Xash Error",
         "runner: the program returned 1",
+        // The model refusing the game's scenes (2026-12-07: the strip
+        // word's bit 21 unmodelled, every frame refused and the check
+        // still passed on its frame rates, the map never drawn).
+        "the TA never said done",
+        "the 2700G's full reset and rebuild",
     ] {
         if log.contains(bad) {
             return Err(format!("emu-game --xash: `{bad}` in the run log:{log}"));
@@ -373,14 +386,15 @@ const XASH_LIMIT: u32 = 900;
 
 /// The run: the desktop up, `rounds` taps on Half-Life (each waited for up
 /// to `round_secs`), the screen after each against the one before, then
-/// the checks every game shares. The run log.
+/// the checks every game shares. The run log, and the demo's frames read
+/// (`render`: in [`DEMO_FRAMES`]).
 fn check(
     root: &Path,
     which: &Which,
     rounds: usize,
     round_secs: u32,
     timeout: u64,
-) -> Result<String, String> {
+) -> Result<(String, usize), String> {
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -397,6 +411,8 @@ fn check(
     };
     let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
     let rec = matches!(which, Which::Runner { rec: true, .. });
+    let render = matches!(which, Which::Runner { render: true, .. });
+    let rendered = std::cell::Cell::new(0usize);
     // `--rec`: the screens taken while recording, for the replay.
     let shots: std::cell::RefCell<Vec<(String, Vec<u8>)>> = std::cell::RefCell::new(Vec::new());
     let run = || -> Result<(), String> {
@@ -458,6 +474,9 @@ fn check(
                 shot?;
             }
             hands.play(&mut qmp, &[rp_shell::Input::PenUp { x, y }])?;
+            if render {
+                rendered.set(demo_frames(&hands, &mut qmp, &demo_frames_dir(root))?);
+            }
             if rec {
                 // The map playing with its demo recording (R570: the
                 // port's `record` at the client's first live frame), a
@@ -551,7 +570,13 @@ fn check(
             screenshot: None,
             sd_image: Some(&sd),
             steps: &[],
-            extra: &["-icount", "shift=0"],
+            // A render reports the 2700G model's refusals (a TA scene
+            // refused never says done: the first renders' blank frames).
+            extra: if render {
+                &["-icount", "shift=0", "-d", "guest_errors"]
+            } else {
+                &["-icount", "shift=0"]
+            },
             input: Some((&input, rp_today::MARKER)),
             during: Some(&run),
             then: None,
@@ -698,7 +723,325 @@ game: the run log so far:
     if rec {
         rec_checks(root, &sd, &log, &shots.borrow())?;
     }
-    Ok(log)
+    Ok((log, rendered.get()))
+}
+
+/// Where a rendered demo's frames go (one file each, `NNNNN.f`).
+const DEMO_FRAMES: &str = "demo-frames";
+
+fn demo_frames_dir(root: &Path) -> PathBuf {
+    root.join("target").join("capture").join(DEMO_FRAMES)
+}
+
+/// R570 (b): the demo playing (`-rpdemoshots`): after each frame the game
+/// logs `rp-demoshot: N` and waits for a key; the screen is read (QEMU's
+/// screendump, as the panel shows it), kept, and the key pressed. Until
+/// `rp-demoshot: end`. The frames read.
+/// Frames of one colour in a row from the demo's start that stop a render
+/// (a second of the demo at its 1/30 s step).
+const FLAT_STOP: usize = 30;
+
+fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Result<usize, String> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut n = 0usize;
+    let mut since = Instant::now();
+    let mut pressed = Instant::now();
+    let mut again = 0u32;
+    let mut flat = 0usize;
+    let started = Instant::now();
+    loop {
+        let log = ram_log(hands.root, hands.wsl)?;
+        let last = log
+            .lines()
+            .rev()
+            .find_map(|l| l.split("rp-demoshot: ").nth(1).map(str::trim))
+            .filter(|w| w.starts_with("end") || w.parse::<usize>().is_ok());
+        match last {
+            Some(w) if w.starts_with("end") => {
+                eprintln!(
+                    "    demo: {n} frames read in {:.0} s ({w})",
+                    started.elapsed().as_secs_f32()
+                );
+                return Ok(n);
+            }
+            Some(w) if w.parse::<usize>() == Ok(n + 1) => {
+                let rgb = hands.dump("demo")?;
+                if rgb.len() != rp_today::W * rp_today::H * 3 {
+                    return Err(format!(
+                        "demo: the screen read was {} bytes, not {} x {}",
+                        rgb.len(),
+                        rp_today::W,
+                        rp_today::H
+                    ));
+                }
+                n += 1;
+                // A frame of one colour is a frame the 3D core never drew
+                // (the first renders, 2026-12-07: every frame flat, the
+                // TA hung): a whole second of them stops the render, never
+                // a blank video (a demo may open on a dark frame or two).
+                if n <= FLAT_STOP && rgb.as_chunks::<3>().0.iter().all(|p| *p == rgb[..3]) {
+                    flat += 1;
+                    if flat == FLAT_STOP {
+                        return Err(format!(
+                            "demo: frames 1 to {FLAT_STOP} each one colour: the game draws nothing in the emulator:{log}"
+                        ));
+                    }
+                }
+                let f = dir.join(format!("{n:05}.f"));
+                std::fs::write(&f, pack_frame(&rgb))
+                    .map_err(|e| format!("{}: {e}", f.display()))?;
+                if n.is_multiple_of(300) {
+                    eprintln!(
+                        "    demo: {n} frames ({:.0} s)",
+                        started.elapsed().as_secs_f32()
+                    );
+                }
+                // Held across the keypad's scan, as every check presses
+                // (`apps::press_key`; the first try, 2026-12-07, pressed
+                // and let go at once: never seen, no frame 2).
+                press_ret(qmp)?;
+                // The screen read stood for frame n alone: the game
+                // never went on before it was read.
+                if ram_log(hands.root, hands.wsl)?
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.split("rp-demoshot: ").nth(1).map(str::trim))
+                    .and_then(|w| w.parse::<usize>().ok())
+                    .is_some_and(|m| m > n + 1)
+                {
+                    return Err(format!(
+                        "demo: the game went past frame {n} before it was read"
+                    ));
+                }
+                since = Instant::now();
+                pressed = Instant::now();
+                continue;
+            }
+            _ => {}
+        }
+        // A press the keypad missed (none in the checks' runs, but a
+        // 2,000-frame demo never stalls on one): pressed again; the game
+        // clears a late one before its next wait.
+        if n > 0 && pressed.elapsed() > Duration::from_secs(8) {
+            again += 1;
+            eprintln!(
+                "    demo: frame {} not drawn 8 s after the key: pressed again ({again})",
+                n + 1
+            );
+            press_ret(qmp)?;
+            pressed = Instant::now();
+        }
+        // The map's load before the first; a frame after that.
+        let limit = if n == 0 { u64::from(XASH_LIMIT) } else { 120 };
+        if since.elapsed() > Duration::from_secs(limit) {
+            return Err(format!(
+                "demo: no frame {} in {limit} s (last line {last:?}):{log}",
+                n + 1
+            ));
+        }
+        poll_pause(Duration::from_millis(40));
+    }
+}
+
+/// The key a demo frame waits for, held 120 ms (`apps::press_key`'s).
+fn press_ret(qmp: &mut crate::screen::Qmp) -> Result<(), String> {
+    qmp.key("ret", true)?;
+    poll_pause(Duration::from_millis(120));
+    qmp.key("ret", false)
+}
+
+/// A screen kept small (R570 (b), a minute of play is 1,800 of them):
+/// its RGB 5-6-5 (the panel's own, the screendump's 8 bits narrowed back
+/// exactly) in LZ4 blocks of 64 KiB, each its length (4 bytes) first.
+pub(crate) fn pack_frame(rgb: &[u8]) -> Vec<u8> {
+    let words: Vec<u8> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let w =
+                (u16::from(p[0] >> 3) << 11) | (u16::from(p[1] >> 2) << 5) | u16::from(p[2] >> 3);
+            w.to_le_bytes()
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; rp_lz4::max_compressed(64 * 1024)];
+    for c in words.chunks(64 * 1024) {
+        let n = rp_lz4::compress(c, &mut buf)
+            .unwrap_or_else(|_| unreachable!("a 64 KiB block fits its bound"));
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&buf[..n]);
+    }
+    out
+}
+
+/// [`pack_frame`] undone: RGB, 8 bits a channel as the screendump widens
+/// them (the top bits repeated).
+pub(crate) fn unpack_frame(packed: &[u8]) -> Result<Vec<u8>, String> {
+    let mut words = Vec::new();
+    let mut at = 0;
+    let mut block = vec![0u8; 64 * 1024];
+    while at + 4 <= packed.len() {
+        let n = u32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]])
+            as usize;
+        let src = packed
+            .get(at + 4..at + 4 + n)
+            .ok_or("a kept frame cut short")?;
+        let got = rp_lz4::decompress(src, &mut block).map_err(|_| "a kept frame doesn't unpack")?;
+        words.extend_from_slice(&block[..got]);
+        at += 4 + n;
+    }
+    Ok(words
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|w| {
+            let v = u16::from_le_bytes([w[0], w[1]]);
+            let (r, g, b) = ((v >> 11) as u8, ((v >> 5) & 63) as u8, (v & 31) as u8);
+            [
+                (r << 3) | (r >> 2),
+                (g << 2) | (g >> 4),
+                (b << 3) | (b >> 2),
+            ]
+        })
+        .collect())
+}
+
+/// `cargo xtask rec-video <recording.rpcap> [--dems <folder>] [--out
+/// <video.avi>] [--fps <n>]` (R570 (b), the owner: "RECORDING NEEDS TO BE
+/// FIXED ALL OF THE WAY"): the recording made a video with each game's
+/// span played, not held. Each `GAME` mark names its demo (`<name>.dem`,
+/// `<name>-1.dem` and on, from the card's `rp-xash/game/valve`, found in
+/// `dems`, the recording's own folder unless told); each is played in the
+/// emulator through this X51v image frame by frame ([`demo_frames`]) and
+/// LegacySync puts its frames in at the mark.
+pub fn rec_video(
+    root: &Path,
+    modules: &[(String, Vec<u8>)],
+    rpcap: &Path,
+    dems: &Path,
+    out: &Path,
+    fps: u32,
+) -> Result<(), String> {
+    let file = std::fs::read(rpcap).map_err(|e| format!("{}: {e}", rpcap.display()))?;
+    let games = rp_legacysync::capture::games(&file)?;
+    eprintln!(
+        "    rec-video: {} game span(s) in {}",
+        games.len(),
+        rpcap.display()
+    );
+    let mut spans: Vec<(String, PathBuf, usize)> = Vec::new();
+    for (k, (t, name)) in games.iter().enumerate() {
+        let mut parts = Vec::new();
+        let mut part = 0;
+        loop {
+            let file_name = if part == 0 {
+                format!("{name}.dem")
+            } else {
+                format!("{name}-{part}.dem")
+            };
+            let Ok(bytes) = std::fs::read(dems.join(&file_name)) else {
+                break;
+            };
+            parts.push((
+                format!("{}/game/valve/{file_name}", crate::xashkit::FOLDER),
+                bytes,
+            ));
+            part += 1;
+        }
+        if parts.is_empty() {
+            eprintln!(
+                "    rec-video: the game at {t} ms: no {name}.dem in {}: its span holds the screen before it",
+                dems.display()
+            );
+            continue;
+        }
+        eprintln!(
+            "    rec-video: the game at {t} ms: {} part(s) of {name}, played in the emulator frame by frame",
+            parts.len()
+        );
+        let n = render_demo(root, modules, name, parts)?;
+        let kept = root
+            .join("target")
+            .join("capture")
+            .join(format!("{DEMO_FRAMES}-{k}"));
+        let _ = std::fs::remove_dir_all(&kept);
+        std::fs::rename(demo_frames_dir(root), &kept)
+            .map_err(|e| format!("{}: {e}", kept.display()))?;
+        spans.push((name.clone(), kept, n));
+    }
+    let pics = rp_legacysync::capture::new_pics();
+    let video =
+        rp_legacysync::capture::video_with_games(&file, None, pics, fps, 92, &mut |name| {
+            let (_, dir, n) = spans.iter().find(|s| s.0 == name)?;
+            let dir = dir.clone();
+            Some(rp_legacysync::capture::GameSpan {
+                frames: *n,
+                frame: Box::new(move |k| {
+                    let f = dir.join(format!("{:05}.f", k + 1));
+                    unpack_frame(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)
+                }),
+            })
+        })?;
+    std::fs::write(out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
+    eprintln!(
+        "    rec-video: {} ({} KB), {} game span(s) played in",
+        out.display(),
+        video.len() / 1024,
+        spans.len()
+    );
+    Ok(())
+}
+
+/// One demo (its parts, card path and bytes) played in the emulator for
+/// its frames ([`demo_frames`]): the frames read.
+fn render_demo(
+    root: &Path,
+    modules: &[(String, Vec<u8>)],
+    name: &str,
+    parts: Vec<(String, Vec<u8>)>,
+) -> Result<usize, String> {
+    let game = own_files().ok_or_else(|| {
+        format!(
+            "rec-video: set {} to the folder that holds the game's `valve`, or copy it to {}",
+            super::XASH_GAME_ENV,
+            super::XASH_GAME_COPY
+        )
+    })?;
+    // The CPU feeds the TA (`-rpnochain`): the emulator doesn't carry the
+    // PXA27x's DMA chain into the 2700G (docs/hw/emulator.md, R340), so
+    // every chained frame ended "the TA never said done" and drew nothing
+    // (the first renders, 2026-12-07: every frame one flat colour). The
+    // pictures are the same either way; a frame's time doesn't matter here.
+    let mut folder = crate::xashkit::os_card(
+        root,
+        modules,
+        &game,
+        &format!("-rpnochain -rpdemoshots {name}"),
+    )?;
+    folder.extend(parts);
+    folder.sort();
+    let mut valve = Vec::new();
+    files_under(&game.join("valve"), "Ports/valve/", &mut valve);
+    let (log, n) = check(
+        root,
+        &Which::Runner {
+            folder,
+            valve,
+            rec: false,
+            render: true,
+        },
+        1,
+        XASH_LIMIT + 300,
+        // No end of the run's own: the demo's length decides (a minute of
+        // play, 1,800 frames, about a second each).
+        u64::from(XASH_LIMIT) + 6 * 3600,
+    )?;
+    if n == 0 {
+        return Err(format!("rec-video: {name} gave no frames:{log}"));
+    }
+    Ok(n)
 }
 
 /// R570's check after `--rec`'s run: the game was asked and stopped its
@@ -768,6 +1111,10 @@ fn rec_checks(
     let kept = root.join("target").join("capture");
     std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     std::fs::write(kept.join("emu-game-rec.dem"), &bytes).map_err(|e| e.to_string())?;
+    // Under its card name too: the recording's `GAME` mark names it, so
+    // `cargo xtask rec-video target/capture/emu-game-rec.rpcap` finds it.
+    let card_name = dem.rsplit('/').next().unwrap_or(dem);
+    std::fs::write(kept.join(card_name), &bytes).map_err(|e| e.to_string())?;
     // Xash's own demo (engine/client/cl_demo.c, packed): "IDEM", protocol
     // 3, then at 212 the directory's offset (written only at `stop`): a
     // count, then 88-byte entries, the directory the file's last bytes.
@@ -806,4 +1153,39 @@ fn rec_checks(
     };
     std::fs::write(kept.join("emu-game-rec.rpcap"), file).map_err(|e| e.to_string())?;
     super::rec::compare(root, name, file, shots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pack_frame, unpack_frame};
+
+    /// A screen-sized frame kept and read back is the screendump's own
+    /// pixels: each channel's top bits (5-6-5) kept and widened again as
+    /// the screendump widens them; a cut-short or damaged kept frame is an
+    /// error, never a picture.
+    #[test]
+    fn a_kept_frame_reads_back_as_the_screen_showed_it() {
+        let widen = |v: u8, bits: u32| {
+            let top = v >> (8 - bits);
+            (top << (8 - bits)) | (top >> (2 * bits - 8))
+        };
+        let (w, h) = (rp_today::W, rp_today::H);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as u32, (i / w) as u32);
+                [
+                    widen((x * 7 + y) as u8, 5),
+                    widen((y * 3) as u8, 6),
+                    widen((x ^ y) as u8, 5),
+                ]
+            })
+            .collect();
+        let kept = pack_frame(&rgb);
+        assert!(kept.len() < rgb.len(), "{} bytes kept", kept.len());
+        assert_eq!(unpack_frame(&kept).unwrap(), rgb);
+        assert!(unpack_frame(&kept[..kept.len() - 1]).is_err());
+        let mut bad = kept.clone();
+        bad[0] = bad[0].wrapping_add(1);
+        assert!(unpack_frame(&bad).is_err());
+    }
 }

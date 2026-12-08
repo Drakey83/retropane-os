@@ -204,6 +204,9 @@ watching.
   222-225): TSP bits 19-17 = 2, 9-word corners, unit 1's MODULATE
   `0x8E086E10` (Dell's unit-1 table, bit 27 = take the previous unit's
   colour); a texture times a lightmap in one pass (docs/hw/2700g.md).
+  Also draws under our own table (`0x61C` `0x00020004`, `0x648` 0) with
+  unit 1's bit 27 set (os-0012, 2026-12-07: 0 render hangs); test M's
+  words, bit 27 clear, hung there. Which is needed: open (V9, P5).
 - **3D: the TA and the 3D stage at once** (Half-Life kit 113, X51v,
   2026-11-19): the TA takes scene N + 1 into a second tail buffer and
   region array while the 3D stage renders scene N; one parameter memory
