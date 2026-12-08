@@ -634,3 +634,21 @@ our rebuild too), reminders R609-R614. `cargo xtask ci` passed clean on
 exactly 6398069b and on exactly f995710c; checked with `git ls-remote
 origin` after the push. The OS image's changes in it (the rebuild's GPIO0
 write) have not run on the X51v as an OS kit yet.
+
+**Push record (2026-12-08, the recording's game span and the card log's
+tail).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, f995710c -> dd5f74ed (82c3c973, f995710c's
+record). In it: R570 (b), the game in the recording's video at 1/30 s a
+frame (the port's clock a frame count while the video is made, since the
+engine skips host_framerate in demo playback; rec-video's guard against
+the demo's own play time; os-0012's video rendered whole in the
+emulator, 1,850 frames for 61.6 s; `-rpquiet` for the render's log);
+R615, the card log's 32 KiB tail ring for what its ring can't take,
+spilled after a note at the loader's close; budgets ratcheted for test
+and development images (rp-blend 68 KiB, the cause of GitHub's failure on
+7cbbaae7; rp-hello 40 KiB; rp-loader 258 KiB). `cargo xtask ci` failed
+once on 6a84aef7 (the two budgets), then passed clean on exactly
+dd5f74ed; checked with `git ls-remote origin` after the push. No CI run
+overflowed a log, so R615's tail hasn't run in the emulator or on the
+X51v yet; nothing in this push has run on the X51v.
+
