@@ -554,7 +554,13 @@ pub const BUDGETS: &[Budget] = &[
         // scaler filter computed for any scale (rp_drv_mbx_display::filter,
         // quality audit C73), its stripe pattern and steps; 56.3 KiB
         // measured, +~10%.
-        max_load: 62 * 1024,
+        // Ratcheted 62 -> 68 KiB on 2026-12-08 (test image): the 2700G
+        // unknowns' runs (the register load list, the keys, cursor, gamma
+        // tables and chains, blend-0011 to -0015) grew the filter variant
+        // (RP_BLEND_FILTER with RP_BLEND_SECONDS) to 63,624 B, 136 over,
+        // which only GitHub's emulator job builds (its run on 7cbbaae7);
+        // 62.1 KiB measured, + ~10%.
+        max_load: 68 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
