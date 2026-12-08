@@ -99,6 +99,55 @@ pub const PLANE_STEPS: [(&str, &str); 22] = [
     ("CURSOR SLOT 1, GRAPHICS 2", "CURSOR UNDER THE TEXT BAND?"),
 ];
 
+/// Run P10b (`RP_BLEND_LUT`; device build `RP_BLEND_LUT=1 cargo xtask
+/// codegen-variant rp-blend lut`; R601, gate V6, V16): what P10's photos
+/// (run blend-0008) left open. The look-up table behind `GSCTRL` bit 31
+/// is live (it blanked the indexed plane and darkened ARGB4444) but our
+/// `GPLUT` writes did not load it: five ways of loading it, each read
+/// back; then the 32 x 32 cursor from a 32-wide picture, the cursor half
+/// under the label band with the graphics plane above it, and blend codes
+/// 0-3 over a card of every alpha. Photographed: each step's number is on
+/// screen (on the cursor plane where the table may blank the text).
+pub const LUT: bool = option_env!("RP_BLEND_LUT").is_some();
+
+/// P10b's steps: line 2 on screen (the name) and line 3 (what to see).
+pub const LUT_STEPS: [(&str, &str); 12] = [
+    ("INDEXED, TABLE OFF", "GRAY ROWS, WHITE TEXT"),
+    ("TABLE ON, THEN LOADED", "RED-GREEN GRID?"),
+    ("LOADED IN THE BLANK", "RED-GREEN GRID?"),
+    ("COLOR HIGH, INDEX LOW", "RED-GREEN GRID?"),
+    ("INDEX ONCE, THEN COLORS", "RED-GREEN GRID?"),
+    ("EACH ENTRY TWICE", "RED-GREEN GRID?"),
+    ("CURSOR 32, PICTURE 32 WIDE", "WHOLE SMALL X?"),
+    ("CURSOR HALF UNDER THIS BAND", "ONLY ITS LOWER HALF?"),
+    ("BLEND CODE 0", "BARS: WHICH SHOW?"),
+    ("BLEND CODE 1", "BARS: WHICH SHOW?"),
+    ("BLEND CODE 2 (PLANE ALPHA 128)", "BARS: WHICH SHOW?"),
+    ("BLEND CODE 3 (PIXEL ALPHA)", "BARS FADE LEFT TO RIGHT?"),
+];
+
+/// P10b's blend card (ARGB4444) under the label band: sixteen bars across,
+/// bar `k` with alpha `k`; white in the upper half, red in the lower.
+#[must_use]
+pub const fn alpha_bars(x: usize, y: usize) -> u16 {
+    let a = (x * 16 / 480) as u16;
+    a << 12 | if y < 368 { 0x0FFF } else { 0x0F00 }
+}
+
+/// One way of loading table entry `k` through `GPLUT`: the words to
+/// write, in order (`form` as [`LUT_STEPS`] 1-5 name them; forms 1 and 2
+/// write the same word and differ in when).
+#[must_use]
+pub const fn lut_words(form: usize, k: u32) -> [Option<u32>; 2] {
+    let rgb = palette(k);
+    match form {
+        3 => [Some(rgb << 8 | k), None],
+        4 => [Some(rgb), None],
+        5 => [Some(k << 24 | rgb), Some(k << 24 | rgb)],
+        _ => [Some(k << 24 | rgb), None],
+    }
+}
+
 /// P10's test card on the graphics plane (ARGB4444), below the label
 /// band: six blocks, or `None` where the plane stays clear. Magenta,
 /// white and green are opaque; blue is half see-through; red has alpha 0
@@ -614,6 +663,199 @@ mod image {
         d.hide_video();
     }
 
+    /// Run P10b's steps ([`super::LUT_STEPS`]), each held
+    /// [`super::stage_seconds`] with its registers and `GPLUT` read-backs
+    /// logged; the step's number is drawn on the cursor plane (top right)
+    /// through the table steps, whose text the table may blank.
+    fn lut_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot};
+        use rp_drv_mbx_display::{PixelFormat, Plane, ack_events, event, font};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const CUR32_AT: usize = CUR_AT + 0x2000;
+        let (_, wall) = Stage::A.planes();
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        let extra: [u32; 5] = core::array::from_fn(|k| d.regs().read32(PLANE_EXTRA[k].1));
+        for y in LABEL_BAND..H {
+            let mut row = [0u8; W];
+            for (x, px) in row.iter_mut().enumerate() {
+                let cell = (y - LABEL_BAND) * 16 / (H - LABEL_BAND) * 16 + x * 16 / W;
+                *px = cell.clamp(1, 254) as u8;
+            }
+            vram[IDX_AT + y * W..][..W].copy_from_slice(&row);
+        }
+        for y in 0..32 {
+            for x in 0..32 {
+                let at = CUR32_AT + (y * 32 + x) * 2;
+                vram[at..at + 2].copy_from_slice(&super::cursor(x * 2, y * 2).to_le_bytes());
+            }
+        }
+        let cursor_on =
+            |d: &mut Display<B>, at: usize, (x, y): (u32, u32), size: u32, slot: u32| {
+                let r = d.regs();
+                r.write32(0x2110, slot << 29 | size << 16 | size);
+                r.write32(0x2120, x << 12 | y);
+                r.write32(0x2130, 0xFF00_0000);
+                r.write32(0x2140, 0x00FF_FFFF);
+                r.write32(
+                    layers::reg::HCCTRL,
+                    1 << 31 | 3 << 26 | 4 << 23 | (at / 16) as u32,
+                );
+            };
+        let label_plane = Plane {
+            format: PixelFormat::Argb4444,
+            width: W as u16,
+            height: H as u16,
+            offset: LABEL_AT,
+            stride: W * 2,
+        };
+        let n = super::LUT_STEPS.len();
+        for (i, (name, expect)) in super::LUT_STEPS.iter().enumerate() {
+            let mut head = [0u8; 32];
+            let mut l = Buf(&mut head, 0);
+            let _ = write!(l, "STEP {} OF {n} (P10B)", i + 1);
+            let len = l.1;
+            let head = core::str::from_utf8(&head[..len]).unwrap_or("STEP");
+            label(vram, [head, name, expect]);
+            match i {
+                0..=5 => {
+                    // The step's number on the cursor plane: white on
+                    // black, 64 x 64 at the top right.
+                    for y in 0..64usize {
+                        for x in 0..64usize {
+                            let g = font::glyph((b'1' + i as u8) as char);
+                            let (gx, gy) = (x.wrapping_sub(12) / 8, y.wrapping_sub(4) / 8);
+                            let on = gx < font::WIDTH
+                                && gy < font::HEIGHT
+                                && g[gy] & (1 << (font::WIDTH - 1 - gx)) != 0;
+                            let at = CUR_AT + (y * 64 + x) * 2;
+                            let c: u16 = if on { 0xFFFF } else { 0xF000 };
+                            vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    label8(vram, IDX_AT, [head, name, expect]);
+                    d.hide_video();
+                    d.set_graphics(
+                        &Plane {
+                            format: PixelFormat::Argb4444,
+                            width: W as u16,
+                            height: H as u16,
+                            offset: IDX_AT,
+                            stride: W,
+                        },
+                        Layer {
+                            slot: Slot::Bottom,
+                            blend: Blend::Opaque,
+                        },
+                    );
+                    let r = d.regs();
+                    let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+                    r.write32(reg::GSCTRL, g | u32::from(i != 0) << 31);
+                    let before = r.read32(GPLUT);
+                    if i == 4 {
+                        r.write32(GPLUT, 0);
+                    }
+                    for k in 0..256u32 {
+                        if i == 2 && k % 32 == 0 {
+                            // Wait for the next frame event (the blank).
+                            let _ = ack_events(r, event::VEVENT0);
+                            for _ in 0..40_000 {
+                                if ack_events(r, event::VEVENT0) & event::VEVENT0 != 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        if i != 0 {
+                            for w in super::lut_words(i, k).into_iter().flatten() {
+                                r.write32(GPLUT, w);
+                            }
+                        }
+                    }
+                    let after = [r.read32(GPLUT), r.read32(GPLUT), r.read32(GPLUT)];
+                    r.write32(GPLUT, 0x2F00_0000);
+                    let probe = r.read32(GPLUT);
+                    let _ = writeln!(
+                        RunLog,
+                        "P10B table form {i}: GPLUT before {before:08X}, after the load {:08X} {:08X} {:08X}, after writing 2F000000 {probe:08X} (entry 0x2F is {:06X})",
+                        after[0],
+                        after[1],
+                        after[2],
+                        super::palette(0x2F),
+                    );
+                    if i != 0 {
+                        // The probe write may have set entry 0x2F to 0.
+                        for w in super::lut_words(i, 0x2F).into_iter().flatten() {
+                            r.write32(GPLUT, w);
+                        }
+                    }
+                    cursor_on(d, CUR_AT, (408, 104), 7, 2);
+                }
+                6 | 7 => {
+                    for y in LABEL_BAND..H {
+                        for x in 0..W {
+                            if let Some(c) = super::card(x, y) {
+                                let at = LABEL_AT + (y * W + x) * 2;
+                                vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+                            }
+                        }
+                    }
+                    for y in 0..64 {
+                        for x in 0..64 {
+                            let at = CUR_AT + (y * 64 + x) * 2;
+                            vram[at..at + 2].copy_from_slice(&super::cursor(x, y).to_le_bytes());
+                        }
+                    }
+                    d.show_video(&wall, blendtest::VIDEO);
+                    d.set_graphics(&label_plane, blendtest::GRAPHICS);
+                    if i == 6 {
+                        cursor_on(d, CUR32_AT, (100, 200), 3, 2);
+                    } else {
+                        cursor_on(d, CUR_AT, (208, LABEL_BAND as u32 - 32), 7, 1);
+                        let a = d.regs().read32(reg::GSCADR);
+                        d.regs().write32(reg::GSCADR, a & !(3 << 24) | 2 << 24);
+                    }
+                }
+                _ => {
+                    for y in LABEL_BAND..H {
+                        for x in 0..W {
+                            let at = LABEL_AT + (y * W + x) * 2;
+                            vram[at..at + 2]
+                                .copy_from_slice(&super::alpha_bars(x, y).to_le_bytes());
+                        }
+                    }
+                    d.show_video(&wall, blendtest::VIDEO);
+                    d.set_graphics(&label_plane, blendtest::GRAPHICS);
+                    let r = d.regs();
+                    let b = r.read32(reg::GBBASE);
+                    r.write32(reg::GBBASE, b & 0x00FF_FFFF | 0x80 << 24);
+                    let a = r.read32(reg::GSCADR);
+                    r.write32(reg::GSCADR, a & !(3 << 27) | (i as u32 - 8) << 27);
+                }
+            }
+            record(d.regs(), name);
+            let _ = writeln!(
+                RunLog,
+                "P10B read back: GSCTRL {:08X} GSCADR {:08X} GBBASE {:08X} HCCTRL {:08X} HCSIZE {:08X} HCPOS {:08X}",
+                d.regs().read32(reg::GSCTRL),
+                d.regs().read32(reg::GSCADR),
+                d.regs().read32(reg::GBBASE),
+                d.regs().read32(layers::reg::HCCTRL),
+                d.regs().read32(0x2110),
+                d.regs().read32(0x2120),
+            );
+            hold(d, "P10B", i, n, name);
+            d.regs().write32(layers::reg::HCCTRL, 0);
+            let g = d.regs().read32(reg::GSCTRL);
+            d.regs().write32(reg::GSCTRL, g & !(1 << 31));
+            let b = d.regs().read32(reg::GBBASE);
+            d.regs().write32(reg::GBBASE, b | 0xFF << 24);
+        }
+        for ((_, off), v) in PLANE_EXTRA.iter().zip(extra) {
+            d.regs().write32(*off, v);
+        }
+        d.hide_video();
+    }
+
     /// The P9 steps: the label plane over the scaled wallpaper, the
     /// background dark green so the uncovered screen shows.
     fn scale_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
@@ -837,6 +1079,12 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::LUT {
+            lut_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::PLANES {
             plane_steps(&mut d, vram);
             before.restore(d.regs());
@@ -902,5 +1150,20 @@ mod tests {
             (0xFF00, 0xFFFF, 0xFFF0, 0x8000)
         );
         assert_eq!(super::PLANE_STEPS.len(), 22);
+    }
+
+    /// P10b's card and the five ways of loading a table entry.
+    #[test]
+    fn lut_test_words() {
+        use super::{alpha_bars, lut_words, palette};
+        assert_eq!(alpha_bars(0, 200), 0x0FFF);
+        assert_eq!(alpha_bars(479, 200), 0xFFFF);
+        assert_eq!(alpha_bars(240, 500), 0x8F00);
+        let rgb = palette(0x2F);
+        assert_eq!(lut_words(1, 0x2F), [Some(0x2F00_0000 | rgb), None]);
+        assert_eq!(lut_words(2, 0x2F), lut_words(1, 0x2F));
+        assert_eq!(lut_words(3, 0x2F), [Some(rgb << 8 | 0x2F), None]);
+        assert_eq!(lut_words(4, 0x2F), [Some(rgb), None]);
+        assert_eq!(lut_words(5, 0x2F)[1], Some(0x2F00_0000 | rgb));
     }
 }

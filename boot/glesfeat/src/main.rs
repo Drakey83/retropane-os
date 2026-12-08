@@ -89,12 +89,17 @@ pub const UNIT1_MODES: [(&str, u32); 5] = [
 
 /// Test U's depth cases, from the GLES driver's scene routine with a
 /// depth buffer (`0x0225E5C4`): the TA's `0x85C` gains bit 19, and bit 18
-/// stays only when the depth is loaded; `0x610` is `(tiles - 1) << 7`
-/// with bit 1 (store) and bit 0 when loaded. `(0x85C set, 0x85C clear,
-/// 0x610)` for a scene that clears the depth (`load` false) or loads it.
+/// stays only when the depth is loaded; `0x610` is `field << 7` with bit 1
+/// (store) and bit 0 when loaded. The field is eight bits (`0x0225E8F8`
+/// masks `0x7F80`), the product of two small surface numbers less one
+/// (`0x02261580`), 0 for a plain surface; without a depth buffer the word
+/// is `0x00030001` instead. Run glesfeat-0028 sent the tile count there
+/// (1199, spilling into bits 17-15) and every such render came out white
+/// (R598). `(0x85C set, 0x85C clear, 0x610)` for a scene that clears the
+/// depth (`load` false) or loads it.
 #[must_use]
-pub const fn depth_scene(tiles: u32, load: bool) -> (u32, u32, u32) {
-    let w610 = (tiles - 1) << 7 | 2 | load as u32;
+pub const fn depth_scene(field: u32, load: bool) -> (u32, u32, u32) {
+    let w610 = (field & 0xFF) << 7 | 2 | load as u32;
     if load {
         (1 << 19 | 1 << 18, 0, w610)
     } else {
@@ -1133,6 +1138,10 @@ mod image {
     /// unit 1's combine modes, depth kept across renders, then which of
     /// Dell's table words the second unit needs.
     const TEST_U: bool = option_env!("RP_GLESFEAT_U").is_some();
+    /// Test U's depth step alone (`RP_GLESFEAT_U4=1`; device build
+    /// `RP_GLESFEAT_U4=1 cargo xtask codegen-variant rp-glesfeat u4`):
+    /// R598's run, so the steps run glesfeat-0028 answered aren't run again.
+    const TEST_U4: bool = option_env!("RP_GLESFEAT_U4").is_some();
     /// Test G2 instead of G (`RP_GLESFEAT_G2=1`; device build
     /// `RP_GLESFEAT_G2=1 cargo xtask codegen-variant rp-glesfeat g2`).
     const TEST_G2: bool = option_env!("RP_GLESFEAT_G2").is_some();
@@ -2851,7 +2860,6 @@ mod image {
     /// control: blue on both sides whatever the chip does.
     #[inline(never)]
     fn u_depth(e: &mut Engine<Mmio>, vram: &mut [u8]) {
-        let tiles = COLS * ROWS;
         let tsp = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
         // The driver's first object with a depth buffer: the clear's
         // triangle over twice the target, TSP 0x22206F80 with bit 12.
@@ -2864,19 +2872,19 @@ mod image {
                     (n + 1, lo.min(k), hi.max(k))
                 })
         };
-        // (name, scene A stores, 0x6D0, 0x6DC of scene B)
+        // (name, scene A stores, 0x610's field, B loads). R598: the
+        // field 0 first (Dell's for a plain surface), then two guesses at
+        // what its product counts here, then B clearing instead of
+        // loading after a store, then no store at all.
+        let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
         let cases = [
-            (
-                "A stores, B loads (0x6DC 0x3F800001)",
-                true,
-                1u32,
-                0x3F80_0001u32,
-            ),
-            ("A stores, B loads, 0x6DC bit 0 clear", true, 1, 0x3F80_0000),
-            ("A stores, B loads, 0x6D0 0", true, 0, 0x3F80_0001),
-            ("B without A's store (control)", false, 1, 0x3F80_0001),
+            ("A stores, B loads, field 0", true, 0u32, true),
+            ("A stores, B loads, field columns - 1", true, COLS - 1, true),
+            ("A stores, B loads, field rows - 1", true, ROWS - 1, true),
+            ("A stores, B clears (control)", true, 0, false),
+            ("no store, B clears (control)", false, 0, false),
         ];
-        for (name, store, w6d0, b6dc) in cases {
+        for (name, store, field, load) in cases {
             rt::check_in();
             for k in 0..U_DEPTH_BYTES / 4 {
                 let _ = store32_volatile(vram, U_DEPTH + 4 * k, U_DEPTH_FILL);
@@ -2886,7 +2894,7 @@ mod image {
             let mut over = FULL_TABLE;
             let mut st = [0u32; 64];
             // Scene A.
-            let (set, clear, w610) = depth_scene(tiles, false);
+            let (set, clear, w610) = depth_scene(field, false);
             let n = u_quad(
                 &mut st,
                 0,
@@ -2911,7 +2919,7 @@ mod image {
                 log!("    (scene A failed; recovered with the 3D clock cycled: {ok})");
             }
             // Scene B.
-            let (set, clear, w610) = depth_scene(tiles, true);
+            let (set, clear, w610) = depth_scene(field, load);
             let n = u_quad(
                 &mut st,
                 0,
@@ -6352,6 +6360,12 @@ mod image {
             test_g4(&mut e, vram);
         } else if ready && TEST_G3 {
             test_g3(&mut e, vram);
+        } else if ready && TEST_U4 {
+            say(vram, &["RP-GLESFEAT U4", "STEP 1 OF 1", "U4: DEPTH KEPT"]);
+            log!(
+                "U4: depth kept across renders on the TA path (0x85C bit 19), 0x610 as Dell's with a depth buffer"
+            );
+            u_depth(&mut e, vram);
         } else if ready && TEST_U {
             say(
                 vram,
@@ -6549,10 +6563,13 @@ mod tests {
     #[test]
     fn the_depth_scene_words_are_the_gles_drivers() {
         use super::depth_scene;
-        assert_eq!(depth_scene(1200, false), (1 << 19, 1 << 18, 1199 << 7 | 2));
-        assert_eq!(depth_scene(1200, true), (3 << 18, 0, 1199 << 7 | 3));
+        assert_eq!(depth_scene(0, false), (1 << 19, 1 << 18, 2));
+        assert_eq!(depth_scene(0, true), (3 << 18, 0, 3));
+        // The field is eight bits: nothing reaches bits 17-15.
+        assert_eq!(depth_scene(1199, true).2 >> 15, 0);
+        assert_eq!(depth_scene(29, false).2, 29 << 7 | 2);
         // On the TA table's own word (0x400E1): a clear leaves 0x800E1.
-        let (set, clear, _) = depth_scene(1, false);
+        let (set, clear, _) = depth_scene(0, false);
         assert_eq!((0x0004_00E1 | set) & !clear, 0x0008_00E1);
     }
 

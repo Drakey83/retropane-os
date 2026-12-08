@@ -749,6 +749,43 @@ pub mod mc {
     }
 }
 
+/// What the unit's prediction computes, fitted to run mved-0001's rows on
+/// the X51v (2026-12-07; every logged pixel of cases f-j matches): the
+/// software twin for the emulator and for checking a decoded frame bit for
+/// bit, instead of Dell's way of trusting the chip.
+pub mod model {
+    /// A half-pixel sample between two pixels: the mean, rounded up, or
+    /// down with the set-up word's bit 6 ([`super::mc::FLAG6`], the
+    /// codecs' rounding control).
+    #[must_use]
+    pub const fn half(a: u8, b: u8, flag6: bool) -> u8 {
+        ((a as u32 + b as u32 + !flag6 as u32) >> 1) as u8
+    }
+
+    /// The sample half a pixel across and down: the four neighbours' mean
+    /// with 2 added before the shift (measured without bit 6 only).
+    #[must_use]
+    pub const fn half_both(a: u8, b: u8, c: u8, d: u8) -> u8 {
+        ((a as u32 + b as u32 + c as u32 + d as u32 + 2) >> 2) as u8
+    }
+
+    /// With set-up bits 9-8 ([`super::mc::QUARTER`]) the sample a quarter
+    /// pixel past `p[1]`: WMV9's bicubic taps (-4, 53, 18, -3) / 64,
+    /// clamped. (The rows fit with 32 or 31 added; the other quarter
+    /// positions and the down direction aren't measured.)
+    #[must_use]
+    pub const fn quarter(p: [u8; 4]) -> u8 {
+        let v = (53 * p[1] as i32 + 18 * p[2] as i32 - 4 * p[0] as i32 - 3 * p[3] as i32 + 32) >> 6;
+        if v < 0 {
+            0
+        } else if v > 255 {
+            255
+        } else {
+            v as u8
+        }
+    }
+}
+
 /// A second test luma with no pattern a filter could hide in: a small
 /// hash of the position, 16..=235.
 #[must_use]

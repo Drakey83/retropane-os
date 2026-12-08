@@ -2500,7 +2500,7 @@ mod image {
         let off = cmd::key(0, 0);
         let unblend = cmd::blend(0);
         let (r0, r1) = (cmd::xy(0, 0), cmd::xy(16, 16));
-        let tries: [(&str, &[u32]); 9] = [
+        let tries: [(&str, &[u32]); 11] = [
             (
                 "a fill (control: B10d wrote nothing)",
                 &[0x8000_0000 | bit21 | cmd::ROP_PATCOPY, 0xFF11_1111, r0, r1],
@@ -2577,6 +2577,35 @@ mod image {
                     r1,
                     unblend[0],
                     unblend[1],
+                ],
+            ),
+            (
+                // R599: what does bit 21 change in the one try that wrote?
+                "a source and the blend state, bit 21 CLEAR (R599's control)",
+                &[
+                    blend[0],
+                    blend[1],
+                    s0w,
+                    s1w,
+                    cmd::origin(0, 0),
+                    0x8000_0000 | cmd::OP_BLEND | cmd::ROP_SRCCOPY,
+                    0,
+                    r0,
+                    r1,
+                    unblend[0],
+                    unblend[1],
+                ],
+            ),
+            (
+                "the blend op without a blend state word",
+                &[
+                    s0w,
+                    s1w,
+                    cmd::origin(0, 0),
+                    0x8000_0000 | bit21 | cmd::OP_BLEND | cmd::ROP_SRCCOPY,
+                    0,
+                    r0,
+                    r1,
                 ],
             ),
             (
