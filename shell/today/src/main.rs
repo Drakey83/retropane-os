@@ -512,6 +512,24 @@ mod image {
         }
     }
 
+    /// The last wallpaper load's time by part (`rp_today::WallSplit`,
+    /// backlog rank 1: os-0012 took 290 ms a load; the part to make faster
+    /// is measured first). "convert" is YUV, the look, the dither and the
+    /// frost's sums; the line is short because rp-today is at its budget.
+    #[inline(never)]
+    #[optimize(size)]
+    fn wall_split_line(t: rp_today::WallSplit) {
+        let us = |ticks: u32| ticks / 13 * 4;
+        let _ = writeln!(
+            RunLog,
+            "wallpaper load by part: convert {} us, upload {} us, frost blur {} us, frost written {} us",
+            us(t.convert),
+            us(t.upload),
+            us(t.blur),
+            us(t.frost)
+        );
+    }
+
     /// The ring's next whole sectors written (up to `most` bytes).
     #[inline(never)]
     #[optimize(size)]
@@ -4020,6 +4038,9 @@ mod image {
         let Some(wall) = WALL.put_with(WallScratch::new) else {
             crash(format_args!("started twice"))
         };
+        // The wallpaper's load split by part (backlog rank 1): the OS
+        // timer's ticks, 3.25 MHz.
+        wall.set_clock(rt::ticks);
         // The RAM pool (SDRAM outside the image area, unused by this image
         // otherwise): the weather pictures, then the wallpaper's planes.
         let booted = match booted {
@@ -4236,7 +4257,7 @@ mod image {
             wallpaper.len()
         );
         let t0 = rt::ticks();
-        rp_today::show_gpu(two_d, wallpaper, rt::delay_us, wall);
+        let wall_split = rp_today::show_gpu(two_d, wallpaper, rt::delay_us, wall);
         let shown_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
         // The 16-bit comparison's fact: how the engine widens a 16-bit
         // source into 32 bits (in the pool, which this 2D-only image leaves
@@ -4279,6 +4300,7 @@ mod image {
             RunLog,
             "gpu: wallpaper ({WALL_NAME}) converted to 32 bpp and shown in {shown_us} us"
         );
+        wall_split_line(wall_split);
         // The comparison's frame after a depth switch: its time is logged.
         let mut compare_frame = false;
         // The 3D compose's line's pace (`logpace::Compose`).
@@ -7805,7 +7827,7 @@ mod image {
                         // into it again when it lands.
                         coloured = None;
                     }
-                    rp_today::show_backdrop(
+                    let split = rp_today::show_backdrop(
                         gfx.two_d(),
                         wallpaper,
                         want.map(|_| &*radar_view_map),
@@ -7823,6 +7845,9 @@ mod image {
                         },
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
+                    if let Some(t) = split {
+                        wall_split_line(t);
+                    }
                     backdrop_shown = want;
                 }
             }

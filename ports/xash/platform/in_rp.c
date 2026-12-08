@@ -1315,6 +1315,10 @@ static void RP_DemoKeep( void )
    a second renderer that only looks like ours; this is our renderer's own
    pixels, at no cost on the X51v. */
 #define RP_SHOT_STEP "0.0333333"
+/* the clock that steps 1/30 s a frame (sys_rp.c: host_framerate is
+   skipped while a demo plays) */
+void RP_ShotClockStart( void );
+void RP_ShotClockStep( void );
 
 static int RP_DemoShots( void )
 {
@@ -1330,12 +1334,21 @@ static int RP_DemoShots( void )
 		{
 			COM_SetRandomSeed( 0x5EED );
 			Cvar_Set( "host_framerate", RP_SHOT_STEP );
+			/* no frame held back by the frame limit: 1/30 s is a
+			   frame whatever a saved config's fps_max (0: the soft
+			   most) */
+			Cvar_Set( "fps_max", "0" );
+			RP_ShotClockStart( );
 			Cbuf_AddText( va( "playdemo %s\n", base ));
 			fprintf( stderr, "rp-demoshot: playing %s at %s s a frame\n", base, RP_SHOT_STEP );
 		}
 	}
 	if( !on )
 		return 0;
+	/* one step of the game's clock a frame, loading frames too (the
+	   engine reads the clock once before this call, so the next frame
+	   sees 1/30 s more) */
+	RP_ShotClockStep( );
 	if( !cls.demoplayback )
 	{
 		if( playing )

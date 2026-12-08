@@ -618,7 +618,8 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     window: Option<rp_app::aurora::Backdrop>,
     s: &mut WallScratch,
     id: u32,
-) {
+) -> Option<WallSplit> {
+    let mut split = None;
     match map {
         Some(m) => {
             for (y, row) in m.as_chunks::<W>().0.iter().enumerate().take(MAP_H) {
@@ -632,12 +633,13 @@ pub fn show_backdrop<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
             // whole, as it already did for the map's rows.
             show_window(r, window);
         }
-        None => load_wallpaper(r, wallpaper, Depth::Rgb565, s),
+        None => split = Some(load_wallpaper(r, wallpaper, Depth::Rgb565, s)),
     }
     r.wallpaper_changed();
     if map.is_none() {
         r.wallpaper_is(id);
     }
+    split
 }
 
 /// The radar's window round its map: the rows above and below the map
@@ -838,10 +840,11 @@ pub fn show_gpu<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     wallpaper: &[u8],
     delay_us: fn(u32),
     scratch: &mut WallScratch,
-) {
-    load_wallpaper(r, wallpaper, Depth::Rgb565, scratch);
+) -> WallSplit {
+    let split = load_wallpaper(r, wallpaper, Depth::Rgb565, scratch);
     r.wallpaper_is(WALL_BASE);
     r.show(delay_us);
+    split
 }
 
 /// Whether `stem` names one of the system's own picture files a program
@@ -924,6 +927,33 @@ pub struct WallScratch {
     /// The look's streaks lit into the frost (R542: the light look's at a
     /// quarter of the dark look's).
     look: rp_draw::frost::Streaks,
+    /// The clock [`load_wallpaper`] splits its time by (the image's
+    /// timer, any unit; none on the host): see [`WallSplit`]. The split
+    /// itself is returned, not kept: rp-today's zeroed RAM is at its
+    /// budget.
+    clock: fn() -> u32,
+}
+
+/// Where a wallpaper's load spends its time, in [`WallScratch`]'s clock's
+/// ticks (backlog rank 1, CPU C6: the X51v took 290 ms a load, os-0012,
+/// against ~40 ms for the bus to carry its 1.2 MB; which part to make
+/// faster is measured first, never guessed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WallSplit {
+    /// The conversion: YUV to RGB, the default picture, the dither, the
+    /// frost's sums (the whole row loop less the upload).
+    pub convert: u32,
+    /// The rows handed to the renderer (the bus to the 2700G).
+    pub upload: u32,
+    /// The frost's blur.
+    pub blur: u32,
+    /// The frost lit and written.
+    pub frost: u32,
+}
+
+/// No clock: every part 0.
+fn no_clock() -> u32 {
+    0
 }
 
 impl Default for WallScratch {
@@ -943,7 +973,14 @@ impl WallScratch {
             acc: [[0; 3]; rp_draw::frost::FW],
             hue: rp_app::system::NO_HUE,
             look: rp_draw::frost::Streaks::DARK,
+            clock: no_clock,
         }
+    }
+
+    /// The clock [`load_wallpaper`] splits its time by (the image's
+    /// timer).
+    pub fn set_clock(&mut self, clock: fn() -> u32) {
+        self.clock = clock;
     }
 
     /// Whether the frost is lit by `look` (the look's streaks at the
@@ -982,16 +1019,35 @@ fn quantise(v: i16, bits: u32) -> (u8, i16) {
 
 /// `wallpaper` (planar 4:2:0) into the renderer's wallpaper at `depth`.
 /// The caller then calls `wallpaper_changed` if a frame was drawn before.
+// One copy for every caller (ADR-0005 rule 8: size; rp-today calls it
+// from four places).
+#[inline(never)]
 pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
     wallpaper: &[u8],
     depth: Depth,
     s: &mut WallScratch,
-) {
-    wallpaper_rows(wallpaper, depth, s, |y, row| r.wallpaper_row(y, row));
+) -> WallSplit {
+    let clock = s.clock;
+    let mut upload = 0u32;
+    let t0 = clock();
+    wallpaper_rows(wallpaper, depth, s, |y, row| {
+        let a = clock();
+        r.wallpaper_row(y, row);
+        upload = upload.wrapping_add(clock().wrapping_sub(a));
+    });
+    let t1 = clock();
     s.hue = rp_app::system::leading_hue(&s.small);
     rp_draw::frost::blur(&mut s.small);
+    let t2 = clock();
     write_frost(r, s);
+    let t3 = clock();
+    WallSplit {
+        convert: t1.wrapping_sub(t0).wrapping_sub(upload),
+        upload,
+        blur: t2.wrapping_sub(t1),
+        frost: t3.wrapping_sub(t2),
+    }
 }
 
 /// `wallpaper` (planar 4:2:0) as XRGB8888 rows at `depth`, each handed to
@@ -1008,7 +1064,13 @@ pub fn wallpaper_rows(
     s.err = [[[0; 3]; W + 2]; 2];
     for y in 0..H {
         let (cur, next) = (y % 2, (y + 1) % 2);
-        s.err[next] = [[0; 3]; W + 2];
+        // Floyd-Steinberg with its errors carried (R616: the dither was
+        // ~150 of the pixel's ~236 instructions, four loads and four
+        // stores a channel): `right` the 7/16 for the next pixel, `q0`
+        // and `q1` the row below's sums still open; each of the row
+        // below's entries written once, final, so it needs no clearing.
+        // The same sums as adding into the rows, so the same output.
+        let (mut right, mut q0, mut q1) = ([0i16; 3], [0i16; 3], [0i16; 3]);
         for x in 0..W {
             let c = (y / 2) * (W / 2) + x / 2;
             let (r8, g8, b8) = yuv_to_rgb(
@@ -1027,14 +1089,15 @@ pub fn wallpaper_rows(
                 Depth::Rgb565 => {
                     let mut out = [0u8; 3];
                     for (k, (v8, bits)) in [(r8, 5), (g8, 6), (b8, 5)].into_iter().enumerate() {
-                        let (shown, e) = quantise(i16::from(v8) + s.err[cur][x + 1][k] / 16, bits);
+                        let above = s.err[cur][x + 1][k] + right[k];
+                        let (shown, e) = quantise(i16::from(v8) + above / 16, bits);
                         out[k] = shown;
                         // Floyd-Steinberg: 7 right, 3 below left, 5 below,
                         // 1 below right (sixteenths, divided on use).
-                        s.err[cur][x + 2][k] += e * 7;
-                        s.err[next][x][k] += e * 3;
-                        s.err[next][x + 1][k] += e * 5;
-                        s.err[next][x + 2][k] += e;
+                        right[k] = e * 7;
+                        s.err[next][x][k] = q0[k] + e * 3;
+                        q0[k] = q1[k] + e * 5;
+                        q1[k] = e;
                     }
                     out
                 }
@@ -1046,6 +1109,9 @@ pub fn wallpaper_rows(
             a[1] += u32::from(g8);
             a[2] += u32::from(b8);
         }
+        // The row below's last two: the last pixel's and the margin's.
+        s.err[next][W] = q0;
+        s.err[next][W + 1] = q1;
         f(y as u16, &s.row);
         // A row of blocks done: their means into the frost's small copy.
         let cell = rp_draw::frost::CELL;
@@ -1371,6 +1437,92 @@ pub const KEY_START: u32 = 0x811C_9DC5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dither as it was before its errors were carried (R616): every
+    /// error added into the two rows, the row below cleared each line.
+    fn dithered_in_rows(wall: &[u8]) -> Vec<u32> {
+        use rp_drv_mbx_display::scanout::yuv_to_rgb;
+        let (luma, chroma) = wall.split_at(W * H);
+        let (u, v) = chroma.split_at(W * H / 4);
+        let mut err = vec![[[0i16; 3]; W + 2]; 2];
+        let mut px = Vec::with_capacity(W * H);
+        for y in 0..H {
+            let (cur, next) = (y % 2, (y + 1) % 2);
+            err[next] = [[0; 3]; W + 2];
+            for x in 0..W {
+                let c = (y / 2) * (W / 2) + x / 2;
+                let (r8, g8, b8) = yuv_to_rgb(luma[y * W + x], u[c], v[c]);
+                let (r8, g8, b8) = if rp_draw::look::ON {
+                    rp_draw::look::apply(r8, g8, b8)
+                } else {
+                    (r8, g8, b8)
+                };
+                let mut out = [0u8; 3];
+                for (k, (v8, bits)) in [(r8, 5), (g8, 6), (b8, 5)].into_iter().enumerate() {
+                    let (shown, e) = quantise(i16::from(v8) + err[cur][x + 1][k] / 16, bits);
+                    out[k] = shown;
+                    err[cur][x + 2][k] += e * 7;
+                    err[next][x][k] += e * 3;
+                    err[next][x + 1][k] += e * 5;
+                    err[next][x + 2][k] += e;
+                }
+                px.push(
+                    0xFF00_0000
+                        | u32::from(out[0]) << 16
+                        | u32::from(out[1]) << 8
+                        | u32::from(out[2]),
+                );
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn the_carried_dither_is_the_dither_in_rows_exactly() {
+        // A smooth ramp (long error runs), flat extremes (errors at the
+        // clamps), and noise (every sign of error, every margin).
+        let mut seed = 0x2545_F491_u32;
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        let n = W * H * 3 / 2;
+        let walls: [Vec<u8>; 5] = [
+            (0..n)
+                .map(|i| (16 + (i * 7 + i / W * 3) % 220) as u8)
+                .collect(),
+            vec![0; n],
+            vec![255; n],
+            (0..n).map(|_| noise()).collect(),
+            (0..n)
+                .map(|i| {
+                    if i < W * H {
+                        (i % W * 255 / W) as u8
+                    } else {
+                        128
+                    }
+                })
+                .collect(),
+        ];
+        for (w, wall) in walls.iter().enumerate() {
+            let mut ours = Vec::with_capacity(W * H);
+            wallpaper_rows(wall, Depth::Rgb565, &mut WallScratch::new(), |_, row| {
+                ours.extend_from_slice(row);
+            });
+            let theirs = dithered_in_rows(wall);
+            if let Some(i) = (0..W * H).find(|&i| ours[i] != theirs[i]) {
+                panic!(
+                    "wallpaper {w}: pixel ({}, {}) {:08x}, in rows {:08x}",
+                    i % W,
+                    i / W,
+                    ours[i],
+                    theirs[i]
+                );
+            }
+        }
+    }
 
     /// The Weather app `ms` into Reveal (R470), as the X51v shows it (its
     /// chrome drawn on screen 0 inside the window, its Now page's picture on

@@ -28,9 +28,47 @@ multiply in software floating point a call, where the POSIX backend pays
 a kernel call and two of each. Reading it also wakes the sound's mixer
 and reads the buttons if their time has come.
 */
+/*
+R570 (b), the video's frames (in_rp.c, RP_DemoShots): a demo played for a
+recording's video steps the game exactly 1/30 s a frame. The engine's own
+way, `host_framerate`, is skipped while a demo plays (host.c,
+Host_FilterTime: "allow only ... while demos are not active"), and the
+playback reads the demo's messages by the host's clock (cl_demo.c,
+CL_GetDemoPlaybackClock): in the emulator that clock ran about 1.5 s a
+frame while the PC read each screen, so os-0012's demo (38.4 s on c0a0,
+23.2 s on c0a0a, its own message times) gave 685 frames, the first map
+rushed through. Rule 0: the vendor's playback paces by the real clock and
+a GoldSrc movie capture leans on host_framerate; ours makes the clock
+itself a frame count while the video's frames are made (one step a frame,
+from Platform_RunEvents, which the engine calls once before each frame),
+so every frame is 1/30 s of game time whatever the machine's speed, with
+no change to the engine. Whole microseconds, frames * 1000000 / 30, so the
+steps never drift. The real clock is still read, for the pad, the mixer
+and the OS's sign of life.
+*/
+static int      rp_shot_clock;
+static uint64_t rp_shot_base, rp_shot_frames;
+
+void RP_ShotClockStart( void )
+{
+	rp_shot_base = rp_time_us();
+	rp_shot_frames = 0;
+	rp_shot_clock = 1;
+}
+
+void RP_ShotClockStep( void )
+{
+	if( rp_shot_clock )
+		rp_shot_frames++;
+}
+
 double Platform_DoubleTime( void )
 {
-	return (double)rp_time_us() * 0.000001;
+	uint64_t now = rp_time_us();
+
+	if( rp_shot_clock )
+		now = rp_shot_base + rp_shot_frames * 1000000u / 30u;
+	return (double)now * 0.000001;
 }
 
 /*

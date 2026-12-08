@@ -5486,6 +5486,11 @@ mod image {
         state.reclaim();
         let gone = cardsink::keep_after_reset(&mut |unit, lba, out| cards.read(unit, lba, out));
         cardsink::sync_with(cards);
+        // R615: the newest bytes kept past the dropped ones, after a note,
+        // once the stream is on a card (the ring then has room for them).
+        if cardsink::spill_tail() > 0 {
+            cardsink::sync_with(cards);
+        }
         let state = cardsink::current()?;
         let mut line = Line::new();
         let _ = write!(

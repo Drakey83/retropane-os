@@ -593,3 +593,98 @@ Settings; emu-apps passed locally on rp-v0.38.0). `cargo xtask ci` failed
 once on 5879302e (the reminder numbered R602, renumbered R597), then
 passed clean on exactly c09c07cf; checked with `git ls-remote origin`
 after the push. Nothing in this push has run on the X51v.
+
+**Push record (2026-12-07, emu-happy on rp-v0.38.0).** Both branches,
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, c09c07cf ->
+e24f161e (with c09c07cf's record). In it: the happy card's clock at noon
+(the build's 6:02 PM minute turned Auto dark two minutes in and dropped
+the carousel's faces before the glass check), and the "same screen after
+a game" checks (happy, game) held to the two draw paths' one-step
+rounding with a 32-pixel corner budget (Classic composed by the 3D core
+before the game since R594, by the 2D path after it: 18,021 pixels one
+step apart, 7 at the card's corners). emu-happy passed whole; `cargo
+xtask ci` passed clean on exactly e24f161e; checked with `git ls-remote
+origin` after the push. Nothing in this push runs on the X51v (emulator
+checks only).
+
+**Push record (2026-12-07, the 2700G unknowns branch merged).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+e24f161e -> 7cbbaae7 (2d498133, e24f161e's record; the merge 7cbbaae7 of
+`claude/strange-boyd-a3b13c` at 22cdf992, on the owner's word in this
+session: "Yes, merge it"). In it: the strip header's bit 17 (the port's
+primitive check; a fixed-point emit path behind RP_TA17, off), the
+display's palette loader and the hidden cursor parked, depth kept between
+scenes and per-vertex fog as the bit-17 session measured them on the X51v
+(glesfeat runs to 0041), its reminders R598-R608. `cargo xtask ci` passed
+clean on exactly 7cbbaae7 (and on 22cdf992 in that session); checked with
+`git ls-remote origin` after the push. The OS image's changes in it have
+not run on the X51v as an OS kit yet.
+
+**Push record (2026-12-08, the 2700G unknowns branch merged again).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+7cbbaae7 -> f995710c (1b26f16c, 7cbbaae7's record; three merges of
+`claude/strange-boyd-a3b13c`, made in this checkout by the bit-17 session:
+6398069b at 5daa367b, ab89aa6c at 17f8b54d, f995710c at c1de8ad5; the
+owner's word in this session: "Yes, keep and push"). In it: the display's
+register load list, the video decoder's coded macroblocks and second
+reference (runs mved-0002 to -0008), the keys, cursor, gamma tables and
+chains seen on the panel (runs blend-0011 to -0015, mbx-blend-0052),
+Dell's GPU code swept for unnamed registers (none; GPIO0 held low, now by
+our rebuild too), reminders R609-R614. `cargo xtask ci` passed clean on
+exactly 6398069b and on exactly f995710c; checked with `git ls-remote
+origin` after the push. The OS image's changes in it (the rebuild's GPIO0
+write) have not run on the X51v as an OS kit yet.
+
+**Push record (2026-12-08, the recording's game span and the card log's
+tail).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, f995710c -> dd5f74ed (82c3c973, f995710c's
+record). In it: R570 (b), the game in the recording's video at 1/30 s a
+frame (the port's clock a frame count while the video is made, since the
+engine skips host_framerate in demo playback; rec-video's guard against
+the demo's own play time; os-0012's video rendered whole in the
+emulator, 1,850 frames for 61.6 s; `-rpquiet` for the render's log);
+R615, the card log's 32 KiB tail ring for what its ring can't take,
+spilled after a note at the loader's close; budgets ratcheted for test
+and development images (rp-blend 68 KiB, the cause of GitHub's failure on
+7cbbaae7; rp-hello 40 KiB; rp-loader 258 KiB). `cargo xtask ci` failed
+once on 6a84aef7 (the two budgets), then passed clean on exactly
+dd5f74ed; checked with `git ls-remote origin` after the push. No CI run
+overflowed a log, so R615's tail hasn't run in the emulator or on the
+X51v yet; nothing in this push has run on the X51v.
+
+**Push record (2026-12-08, R615 shown in the emulator).** Both branches,
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, dd5f74ed ->
+eacd9f5b (e5fd6561, dd5f74ed's record; b3fce451 and fb6c0f9b,
+`RETROPANE_REC_LOUD=1` for a render that overflows the log; eacd9f5b,
+R615's row: the tail ring kept all 13,967 bytes past the full ring and
+frames 1,763 to 1,850 reached the harness only through it). `cargo xtask
+ci` passed clean on exactly eacd9f5b; checked with `git ls-remote origin`
+after the push. The loader's spill at a run's close hasn't run yet;
+nothing in this push has run on the X51v.
+
+
+**Push record (2026-12-08, the wallpaper split and the faster frost
+row).** Both branches, `fix/core-apps-2026-11-13` and
+`backup/main-2026-12-06`, eacd9f5b -> e2549637 (b90613d8, eacd9f5b's
+record; 8ff74232, R616's `wallpaper load by part` line; bec8da1d, the
+frost row's vertical blend once per cell column, bit-exact by test, the
+emulator's frost written 94 -> 69.8 ms, the bytes from the two weather
+parsers built for size; e2549637, its test's clippy fix). `cargo xtask
+ci` passed clean on exactly e2549637; checked with `git ls-remote
+origin` after the push. GitHub CI was green on dd5f74ed. Nothing in this
+push has run on the X51v.
+
+**Push record (2026-12-08, the wallpaper dither carried).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+e2549637 -> 00330453 (055a7ef1, e2549637's record; 00330453, the
+Floyd-Steinberg dither's errors carried in registers, equal output by a
+host test on five wallpapers, the emulator's convert 146.2 -> 134.2 ms,
+every Today screen pixel-exact). `cargo xtask ci` passed clean on
+exactly 00330453; checked with `git ls-remote origin` after the push.
+Nothing in this push has run on the X51v.
+
+**Push record (2026-12-08, R616's next step recorded).** Both branches,
+00330453 -> dc4eb2bc (2048649e, 00330453's record; dc4eb2bc, R616: the
+conversion's next step chosen from the X51v's split). Docs only; `cargo
+xtask ci` passed clean on exactly dc4eb2bc; checked with `git ls-remote
+origin` after the push.
