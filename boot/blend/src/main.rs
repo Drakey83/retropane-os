@@ -428,6 +428,41 @@ pub const SIG_FIXES: [SigFix; 14] = [
     // 13: the colour conversion on (`VSCTRL` bit 25).
     (64, 64, 4, 1 << 25, 0, 0, 0x800, None, false),
 ];
+/// P10m (`RP_BLEND_SIGS=7`, variant `rgbs5`; unattended): run blend-0025
+/// found two settings that give an RGB plane its own colours through
+/// the scaler on all four probes: across before down (`SPOCTRL` bit 29)
+/// gave them less each channel's lowest bit, and with `VSCTRL` bit 22
+/// (co-sited) as well, exact. But the first value after each change of
+/// setting read the value before it (black read as the last colour), so
+/// black is not shown, flat colours say nothing of where a source pixel
+/// lands, and the picture was 64 x 64. Before the driver takes it: the
+/// whole screen, 240 x 320 to 480 x 640, read on 16 pixels through
+/// one-pixel holes, a refresh let go by after every change: 32 flat
+/// colours at both settings, then a card whose red counts the source's
+/// columns and whose blue counts its rows (so each output pixel says
+/// which source pixel it shows) at five pitch and tap settings; the
+/// underrun bit read after each; last the card shown whole for six
+/// seconds, its signature read 16 times. *Stop rule:* one run. Colours
+/// exact, the card's counts stepping one source pixel for two output
+/// pixels at one of the pitches, no underrun, one signature: the driver
+/// takes that setting for RGB planes. Any of them not: recorded, the
+/// driver left, and what failed names the next test.
+pub const SIG_RGB5: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'7');
+/// P10m's card: RGB565 at source pixel (x, y): red the column's low 5
+/// bits, blue the row's, green 0.
+#[must_use]
+pub const fn sig_card(x: usize, y: usize) -> u16 {
+    ((x & 31) << 11 | (y & 31)) as u16
+}
+/// P10m's card settings: the across pitch, the down pitch, the taps.
+pub const SIG_CARD_SETS: [(u32, u32, u8); 5] = [
+    (0x800, 0x400, 4),
+    (0x400, 0x400, 4),
+    (0x1000, 0x400, 4),
+    (0x800, 0x400, 1),
+    (0x800, 0x400, 2),
+];
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -2850,6 +2885,175 @@ mod image {
         }
     }
 
+    /// P10m ([`super::SIG_RGB5`]).
+    fn sig_rgb5<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x48_0000;
+        const AT_Y: u16 = 128;
+        const SW: usize = 240;
+        const SH: usize = 320;
+        const DINTRS: usize = 0x2178;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS5 (P10M)",
+                "STEP 1 OF 2: SCALED RGB, 16 PIXELS",
+                "UNATTENDED, ABOUT 2 MINUTES",
+            ],
+        );
+        let mask = |vram: &mut [u8], c: u16| {
+            for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2)
+            {
+                px.copy_from_slice(&c.to_le_bytes());
+            }
+        };
+        mask(vram, 0xF000);
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        let src = VideoPlane::new(VideoFormat::Rgb565, SW as u16, SH as u16, SRC_AT);
+        let flat = |vram: &mut [u8], c: u16| {
+            for px in vram[SRC_AT..SRC_AT + SW * SH * 2].chunks_exact_mut(2) {
+                px.copy_from_slice(&c.to_le_bytes());
+            }
+        };
+        let card = |vram: &mut [u8]| {
+            for y in 0..SH {
+                for x in 0..SW {
+                    let at = SRC_AT + (y * SW + x) * 2;
+                    vram[at..at + 2].copy_from_slice(&super::sig_card(x, y).to_le_bytes());
+                }
+            }
+        };
+        // The whole screen from the 240 x 320 source: `vs` set in
+        // `VSCTRL`, across before down, the pitches as given.
+        let set = |d: &mut Display<B>, vs: u32, across: u32, down: u32, taps: u8| -> u32 {
+            let scale = layers::Scale {
+                out_w: W as u16,
+                out_h: H as u16,
+                taps,
+                ur_c: true,
+                ..layers::Scale::NONE
+            };
+            d.show_video(&src, blendtest::VIDEO);
+            for (off, v) in layers::SCALER_FILTER {
+                d.regs().write32(off, v);
+            }
+            for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                d.regs().write32(off, v);
+            }
+            let r = d.regs();
+            let v = r.read32(layers::reg::VSCTRL);
+            r.write32(layers::reg::VSCTRL, v | vs);
+            let v = r.read32(layers::reg::SPOCTRL);
+            r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down | 1 << 29);
+            let hc = r.read32(layers::reg::SHCTRL);
+            r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
+            r.write32(DINTRS, 0xFFFF_FFFF);
+            r.read32(layers::reg::SPOCTRL)
+        };
+        let _ = writeln!(
+            RunLog,
+            "P10M key: per pixel x,y: b0 = the basis; f3 = 32 flat colours (P10k's) with VSCTRL bit 22 and SPOCTRL bit 29, f2 = with bit 29 alone; cd = the card (red = source column & 31, blue = source row & 31) at across/down/taps 800/400/4, 400/400/4, 1000/400/4, 800/400/1, 800/400/2, bits 22 and 29; un = DINTRS after each of the seven (bit 5 the video stream's underrun)"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..16 {
+            let (x, y) = (px0 + k % 4, py0 + k / 4);
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            let mut under = [0u32; 7];
+            for (n, vs) in [(0usize, 1u32 << 22), (1, 0)] {
+                flat(vram, 0x1863);
+                let spo = set(d, vs, 0x800, 0x400, 4);
+                let _ = snap(d);
+                let mut out = [0u32; 32];
+                for (i, o) in out.iter_mut().enumerate() {
+                    flat(vram, super::SIG_PROBE_565[i]);
+                    *o = snap(d);
+                }
+                under[n] = d.regs().read32(DINTRS);
+                sig_raw(format_args!("{x},{y}f{}", 3 - n), &out);
+                if k == 0 {
+                    let _ = writeln!(
+                        RunLog,
+                        "P10M flat set {n}: VSCTRL {:08X} SSSIZE {:08X} SPOCTRL {spo:08X} SHCTRL {:08X}",
+                        d.regs().read32(layers::reg::VSCTRL),
+                        d.regs().read32(layers::reg::SSSIZE),
+                        d.regs().read32(layers::reg::SHCTRL)
+                    );
+                }
+            }
+            card(vram);
+            let mut out = [0u32; 5];
+            for (n, &(across, down, taps)) in super::SIG_CARD_SETS.iter().enumerate() {
+                let _ = set(d, 1 << 22, across, down, taps);
+                let _ = snap(d);
+                out[n] = snap(d);
+                under[2 + n] = d.regs().read32(DINTRS);
+            }
+            sig_raw(format_args!("{x},{y}cd"), &out);
+            sig_raw(format_args!("{x},{y}un"), &under);
+            vram[at..at + 2].copy_from_slice(&0xF000u16.to_le_bytes());
+            rt::check_in();
+        }
+        // Step 2: the card whole, nothing over it but the label.
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS5 (P10M)",
+                "STEP 2 OF 2: THE CARD AT 2X, 6 SECONDS",
+                "RED RAMPS ACROSS, BLUE DOWN",
+            ],
+        );
+        card(vram);
+        let _ = set(d, 1 << 22, 0x800, 0x400, 4);
+        let _ = snap(d);
+        let mut held = [0u32; 16];
+        for (i, o) in held.iter_mut().enumerate() {
+            rt::delay_us(350_000);
+            *o = snap(d);
+            if i % 4 == 3 {
+                rt::check_in();
+            }
+        }
+        sig_raw("whole card", &held);
+        let _ = writeln!(
+            RunLog,
+            "P10M whole card: DINTRS {:08X} after 6 s",
+            d.regs().read32(DINTRS)
+        );
+        d.hide_video();
+    }
+
     /// P10l ([`super::SIG_RGB4`]).
     fn sig_rgb4<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -4079,7 +4283,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB4 {
+            if super::SIG_RGB5 {
+                sig_rgb5(&mut d, vram);
+            } else if super::SIG_RGB4 {
                 sig_rgb4(&mut d, vram);
             } else if super::SIG_RGB3 {
                 sig_rgb3(&mut d, vram);
@@ -4196,6 +4402,14 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10m: the card's red and blue count the source's columns and
+        // rows; its pitches are ones the registers hold.
+        assert_eq!(super::sig_card(0, 0), 0);
+        assert_eq!(super::sig_card(13, 77), 13 << 11 | 13);
+        assert_eq!(super::sig_card(33, 0), 1 << 11);
+        for (across, down, taps) in super::SIG_CARD_SETS {
+            assert!(across <= 0x7FFF && down <= 0xFFFF && matches!(taps, 1 | 2 | 4));
+        }
         // P10l: every setting keeps the probes inside the picture (32
         // or 64 wide and high), with taps the scaler has, and touches
         // only the bits it names.
