@@ -323,6 +323,53 @@ pub const SIG_RGB: bool =
 /// recorded, and the colours are left to a watched ramp.
 pub const SIG_RGB2: bool =
     matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'4');
+/// P10k (`RP_BLEND_SIGS=5`, variant `rgbs3`; unattended): run blend-0023
+/// proved the signature linear (7 of 7 checks, RGB565's 256 unscaled all
+/// solved to themselves) and found the scaled picture not one flat
+/// colour inside the hole: red comes out in green's place and blue in
+/// its own, each less its lowest bit, and green's part does not solve.
+/// A picture that differs from pixel to pixel cannot be solved through
+/// a 48 x 48 hole (more unknowns than the signature has bits). *Ours:*
+/// the hole made one pixel, so the signature reads that pixel alone:
+/// for each of 16 pixels (4 x 4) the 25-signature basis is taken
+/// through that hole, then the scaler's output there for ARGB8888's
+/// basis and for 32 RGB565 values at 4 taps and at 2. *Stop rule:* one
+/// run. Every probe solves: the scaler's RGB output is known pixel by
+/// pixel and a register or a source layout that undoes it can be
+/// looked for. Probes do not solve: recorded, and the colours go to a
+/// watched ramp.
+pub const SIG_RGB3: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'5');
+/// P10k's probes' first pixel (x, y): 4 x 4 pixels from here, inside the
+/// 64 x 64 video plane at line 128.
+pub const SIG_PROBE: (usize, usize) = (24, 152);
+/// P10k's 32 RGB565 values: black, the 16 one-bit ones, white, then
+/// greens 3, 5, 6, 7, 31, 33, 63, reds 3 and 31, blues 3 and 31, two
+/// greys and a mixed one.
+pub const SIG_PROBE_565: [u16; 32] = {
+    let mut t = [0u16; 32];
+    let mut i = 0;
+    while i < 16 {
+        t[i + 1] = 1 << i;
+        i += 1;
+    }
+    t[17] = 0xFFFF;
+    t[18] = 3 << 5;
+    t[19] = 5 << 5;
+    t[20] = 6 << 5;
+    t[21] = 7 << 5;
+    t[22] = 31 << 5;
+    t[23] = 33 << 5;
+    t[24] = 63 << 5;
+    t[25] = 3 << 11;
+    t[26] = 31 << 11;
+    t[27] = 3;
+    t[28] = 31;
+    t[29] = 0x8410;
+    t[30] = 0x7BEF;
+    t[31] = 0x45EF;
+    t
+};
 /// P10j's basis: black, the 24 one-bit colours, then seven checks.
 pub const SIG_BASIS: [u32; 32] = {
     let mut t = [0u32; 32];
@@ -864,6 +911,7 @@ mod image {
     const LABEL_AT: usize = 0xB0_0000;
     const LABEL_BAND: usize = 96;
 
+    #[inline(never)]
     fn label(vram: &mut [u8], lines: [&str; 3]) {
         use rp_drv_mbx_display::font;
         const W: usize = blendtest::W;
@@ -2383,6 +2431,7 @@ mod image {
     /// P10i ([`super::SIGS`]): one whole refresh's signature after a
     /// change (the refresh the change fell in is passed over); 0 = not
     /// read.
+    #[inline(never)]
     fn snap<B: RegisterBus>(d: &mut Display<B>) -> u32 {
         const FRAME: u32 = 16_600 * 13 / 4;
         let _ = rp_drv_mbx_display::sig::next(d.regs(), rt::ticks, FRAME);
@@ -2732,7 +2781,8 @@ mod image {
     }
 
     /// P10j ([`super::SIG_RGB2`]): raw signatures, eight a line.
-    fn sig_raw(name: &str, s: &[u32]) {
+    #[inline(never)]
+    fn sig_raw(name: impl core::fmt::Display, s: &[u32]) {
         for (k, row) in s.chunks(8).enumerate() {
             let _ = write!(RunLog, "P10J {name} {:02X}:", k * 8);
             for v in row {
@@ -2740,6 +2790,116 @@ mod image {
             }
             let _ = writeln!(RunLog);
         }
+    }
+
+    /// P10k ([`super::SIG_RGB3`]).
+    fn sig_rgb3<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x41_0000;
+        const AT_Y: u16 = 128;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS3 (P10K)",
+                "STEP 1 OF 1: THE SCALER, PIXEL BY PIXEL",
+                "UNATTENDED, ABOUT 2 MINUTES",
+            ],
+        );
+        // Opaque below the label; the hole is one pixel, set per probe.
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let hole = |vram: &mut [u8], x: usize, y: usize, open: bool| {
+            let c: u16 = if open { 0 } else { 0xF000 };
+            let at = LABEL_AT + (y * W + x) * 2;
+            vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+        };
+        let fill16 = |vram: &mut [u8], at: usize, bytes: usize, c: u16| {
+            for px in vram[at..at + bytes].chunks_exact_mut(2) {
+                px.copy_from_slice(&c.to_le_bytes());
+            }
+        };
+        let fill32 = |vram: &mut [u8], at: usize, bytes: usize, v: u32| {
+            let c = (0xFF00_0000 | v).to_le_bytes();
+            for px in vram[at..at + bytes].chunks_exact_mut(4) {
+                px.copy_from_slice(&c);
+            }
+        };
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        let src = VideoPlane::new(VideoFormat::Rgb565, 32, 32, SRC_AT);
+        let src32 = VideoPlane::new(VideoFormat::Argb8888, 32, 32, SRC_AT);
+        let _ = writeln!(
+            RunLog,
+            "P10K key: per pixel x,y: b = the basis (ARGB8888 unscaled: black, bits 0 to 23) through that one-pixel hole; w4 = ARGB8888 scaled 2x at 4 taps, P10j's 32 values; r4, r2 = RGB565 scaled 2x at 4 and at 2 taps, 32 values: black, bits 0 to 15, FFFF, greens 3 5 6 7 31 33 63, reds 3 31, blues 3 31, 8410, 7BEF, 45EF"
+        );
+        let (px0, py0) = super::SIG_PROBE;
+        for k in 0..16 {
+            let (x, y) = (px0 + k % 4, py0 + k / 4);
+            hole(vram, x, y, true);
+            d.show_video(&full32, blendtest::VIDEO);
+            for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+                d.regs().write32(off, v);
+            }
+            let mut basis = [0u32; 25];
+            for (i, out) in basis.iter_mut().enumerate() {
+                fill32(vram, FULL_AT, 64 * 64 * 4, super::SIG_BASIS[i]);
+                *out = snap(d);
+            }
+            sig_raw(format_args!("{x},{y}b0"), &basis);
+            for (tag, wide, taps) in [(b'w', true, 4u8), (b'r', false, 4), (b'r', false, 2)] {
+                let plane = if wide { &src32 } else { &src };
+                let scale = layers::Scale {
+                    out_w: 64,
+                    out_h: 64,
+                    y: AT_Y,
+                    taps,
+                    ..layers::Scale::NONE
+                };
+                d.show_video(plane, blendtest::VIDEO);
+                for (off, v) in layers::SCALER_FILTER {
+                    d.regs().write32(off, v);
+                }
+                for (off, v) in plane.registers_scaled(blendtest::VIDEO, false, scale) {
+                    d.regs().write32(off, v);
+                }
+                let r = d.regs();
+                let v = r.read32(layers::reg::SPOCTRL);
+                r.write32(layers::reg::SPOCTRL, v & !0xFFFF | 0x400);
+                let hc = r.read32(layers::reg::SHCTRL);
+                r.write32(layers::reg::SHCTRL, hc & !0x7FFF | 0x800);
+                let mut out = [0u32; 32];
+                for (i, o) in out.iter_mut().enumerate() {
+                    if wide {
+                        fill32(vram, SRC_AT, 32 * 32 * 4, super::SIG_BASIS[i]);
+                    } else {
+                        fill16(vram, SRC_AT, 32 * 32 * 2, super::SIG_PROBE_565[i]);
+                    }
+                    *o = snap(d);
+                }
+                sig_raw(format_args!("{x},{y}{}{taps}", tag as char), &out);
+            }
+            hole(vram, x, y, false);
+            rt::check_in();
+        }
+        d.hide_video();
     }
 
     /// P10j ([`super::SIG_RGB2`]).
@@ -3744,7 +3904,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB2 {
+            if super::SIG_RGB3 {
+                sig_rgb3(&mut d, vram);
+            } else if super::SIG_RGB2 {
                 sig_rgb2(&mut d, vram);
             } else if super::SIG_RGB {
                 sig_rgb(&mut d, vram);
@@ -3857,6 +4019,17 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10k: its 32 RGB565 values differ, and its 16 probes lie
+        // inside P10j's hole (so inside the video plane).
+        for (i, a) in super::SIG_PROBE_565.iter().enumerate() {
+            assert!(
+                !super::SIG_PROBE_565[..i].contains(a),
+                "probe value {i} twice"
+            );
+        }
+        let (px, py) = super::SIG_PROBE;
+        let (hl, ht, hr, hb) = super::SIG_HOLE;
+        assert!(px >= hl && px + 4 <= hr && py >= ht && py + 4 <= hb);
         // P10j: the basis is black, 24 one-bit colours and seven
         // others, all different; the hole lies inside the video plane.
         for (i, a) in super::SIG_BASIS.iter().enumerate() {
