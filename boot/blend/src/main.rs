@@ -205,6 +205,65 @@ pub const KEY_STEPS: [(&str, &str); 22] = [
     ("CHIP PLAYS: CURSOR GLIDES", "SMOOTH LEFT TO RIGHT, LOOPS?"),
     ("CHIP PLAYS: FADE OUT AND IN", "SMOOTH FADE, NO FLICKER?"),
 ];
+/// Run P10f (`RP_BLEND_KEYS=2`; device build `RP_BLEND_KEYS=2 cargo xtask
+/// codegen-variant rp-blend keys2`): what run blend-0014 left of the
+/// colour keys (R612). That run showed the graphics plane's bits 30 and
+/// 29 keying on the **video** plane's pixel below it, bit 30 alone
+/// showing neither plane, and no form removing a plane's own pixels.
+/// Here: the video plane above the graphics plane with its own bits
+/// (does a key always look at the plane below?), the graphics key under
+/// the two other blends, bit 30 alone over the wallpaper, and the fade
+/// with fewer pairs a frame (the 34-pair fade flashed a little). Watched.
+pub const KEYS2: bool = matches!(option_env!("RP_BLEND_KEYS"), Some(v) if v.as_bytes()[0] == b'2');
+/// P10f's steps: (label, what to look for).
+pub const KEY2_STEPS: [(&str, &str); 8] = [
+    ("CONTROL: CARD OVER 2 HALVES", "6 SOLID BLOCKS ON GREY?"),
+    (
+        "VIDEO ON TOP, KEY BITS 30+29",
+        "A BLOCK GONE, OR RIGHT HALF GONE?",
+    ),
+    ("VIDEO ON TOP, BIT 30 ALONE", "ANYTHING GONE?"),
+    ("GRAPHICS KEY, PLANE ALPHA", "TOP LEFT MAGENTA GONE?"),
+    ("GRAPHICS KEY, OPAQUE PLANE", "TOP LEFT MAGENTA GONE?"),
+    ("BIT 30 ALONE OVER WALLPAPER", "BLOCKS AND WALLPAPER SEEN?"),
+    ("CHIP FADES, 1 TABLE A FRAME", "SMOOTH FADE, NO FLASHING?"),
+    (
+        "CHIP FADES, HALF A TABLE A FRAME",
+        "SMOOTH FADE, NO FLASHING?",
+    ),
+];
+/// P10f's graphics plane under the video plane (steps 1 to 3): yellow on
+/// the left, magenta on the right, opaque. The card's magenta block is on
+/// the left, so a key on the video plane's own pixel opens yellow there,
+/// and a key on the pixel below takes the right half.
+#[must_use]
+pub const fn halves(x: usize) -> u16 {
+    if x < 240 { 0xFFF0 } else { 0xFF0F }
+}
+/// P10f's fades (steps 7 and 8): frame `f`'s pairs out of the two gamma
+/// tables at `level` 64ths, `per` pairs a frame (17: one table a frame,
+/// the planes in turn; 9: half a table a frame, the last pair repeated
+/// where a half has 8).
+#[must_use]
+pub fn fade_pairs(f: u32, level: u32, per: usize) -> [(usize, u32); 17] {
+    const GFXGAM: usize = 0x2250;
+    const VIDGAM: usize = 0x2200;
+    let table = gamma_ramp(level);
+    let (base, from, n) = if per == 17 {
+        (if f.is_multiple_of(2) { GFXGAM } else { VIDGAM }, 0, 17)
+    } else {
+        let base = if f % 4 < 2 { GFXGAM } else { VIDGAM };
+        if f.is_multiple_of(2) {
+            (base, 0, 9)
+        } else {
+            (base, 9, 8)
+        }
+    };
+    core::array::from_fn(|k| {
+        let i = from + if k < n { k } else { n - 1 };
+        (base + 4 * i, table[i])
+    })
+}
 /// P10d's second palette (step 16 of 22, loaded by a register list):
 /// green by column, blue by row, so it cannot be taken for step 15's.
 #[must_use]
@@ -1855,6 +1914,190 @@ mod image {
         d.hide_video();
     }
 
+    /// The P10f steps ([`super::KEY2_STEPS`]): the keys run blend-0014
+    /// left, and two lighter fades.
+    fn key2_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane, reglist};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const GFXGAM: usize = 0x2250;
+        const VIDGAM: usize = 0x2200;
+        const LIST_AT: usize = 0xEA_0000;
+        const KEY: u32 = 0x00F0_00F0;
+        const MASK: u32 = 0x00F0_F0F0;
+        let (_, wall) = Stage::A.planes();
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        let extra: [u32; 5] = core::array::from_fn(|k| d.regs().read32(PLANE_EXTRA[k].1));
+        let found = [
+            d.regs().read32(reg::GBBASE),
+            d.regs().read32(reg::GDRCTRL),
+            d.regs().read32(layers::reg::VBBASE),
+        ];
+        let gamma_found: [[u32; 17]; 2] =
+            [GFXGAM, VIDGAM].map(|base| core::array::from_fn(|k| d.regs().read32(base + 4 * k)));
+        let label_plane = Plane {
+            format: PixelFormat::Argb4444,
+            width: W as u16,
+            height: H as u16,
+            offset: LABEL_AT,
+            stride: W * 2,
+        };
+        let n = super::KEY2_STEPS.len();
+        for (i, (name, expect)) in super::KEY2_STEPS.iter().enumerate() {
+            let mut head = [0u8; 32];
+            let mut l = Buf(&mut head, 0);
+            let _ = write!(l, "STEP {} OF {n} (P10F)", i + 1);
+            let len = l.1;
+            let head = core::str::from_utf8(&head[..len]).unwrap_or("STEP");
+            label(vram, [head, name, expect]);
+            let over = i < 3;
+            if over {
+                // The video plane on top, opaque: the label band and the
+                // card in one picture; the graphics plane below it the
+                // two halves.
+                for y in 0..H {
+                    let mut row = [0u8; W * 2];
+                    for x in 0..W {
+                        let c = if y < LABEL_BAND {
+                            let at = LABEL_AT + (y * W + x) * 2;
+                            u16::from_le_bytes([vram[at], vram[at + 1]])
+                        } else {
+                            super::card(x, y).unwrap_or(0x0333)
+                        } | 0xF000;
+                        row[2 * x..2 * x + 2].copy_from_slice(&c.to_le_bytes());
+                    }
+                    vram[CARD2_AT + y * W * 2..][..W * 2].copy_from_slice(&row);
+                }
+                for y in 0..H {
+                    for x in 0..W {
+                        let at = LABEL_AT + (y * W + x) * 2;
+                        vram[at..at + 2].copy_from_slice(&super::halves(x).to_le_bytes());
+                    }
+                }
+                d.set_graphics(
+                    &label_plane,
+                    Layer {
+                        slot: Slot::Bottom,
+                        blend: Blend::Opaque,
+                    },
+                );
+                let card = VideoPlane::new(VideoFormat::Argb4444, W as u16, H as u16, CARD2_AT);
+                d.show_video(
+                    &card,
+                    Layer {
+                        slot: Slot::Middle,
+                        blend: Blend::Opaque,
+                    },
+                );
+            } else {
+                for y in LABEL_BAND..H {
+                    for x in 0..W {
+                        if let Some(c) = super::card(x, y) {
+                            let at = LABEL_AT + (y * W + x) * 2;
+                            vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                }
+                d.show_video(&wall, blendtest::VIDEO);
+                let blend = match i {
+                    3 => Blend::Global(255),
+                    4 => Blend::Opaque,
+                    _ => Blend::PixelAlpha,
+                };
+                d.set_graphics(
+                    &label_plane,
+                    Layer {
+                        slot: Slot::Middle,
+                        blend,
+                    },
+                );
+            }
+            let r = d.regs();
+            r.write32(0x2110, 2 << 29 | 7 << 16 | 7);
+            match i {
+                1 | 2 => {
+                    let b = r.read32(layers::reg::VBBASE);
+                    r.write32(layers::reg::VBBASE, b & 0xFF00_0000 | KEY);
+                    r.write32(0x2044, MASK);
+                    let a = r.read32(layers::reg::VSCADR);
+                    r.write32(
+                        layers::reg::VSCADR,
+                        a | if i == 1 { 3 << 29 } else { 1 << 30 },
+                    );
+                }
+                3..=5 => {
+                    let b = r.read32(reg::GBBASE);
+                    r.write32(reg::GBBASE, b & 0xFF00_0000 | KEY);
+                    let m = r.read32(reg::GDRCTRL);
+                    r.write32(reg::GDRCTRL, m & 0xFF00_0000 | MASK);
+                    let a = r.read32(reg::GSCADR);
+                    r.write32(reg::GSCADR, a | if i == 5 { 1 << 30 } else { 3 << 29 });
+                }
+                _ => {}
+            }
+            let mut chain = None;
+            if i >= 6 {
+                let per = if i == 6 { 17 } else { 9 };
+                for ctrl in [reg::GSCTRL, layers::reg::VSCTRL] {
+                    let c = r.read32(ctrl);
+                    r.write32(ctrl, c | 1 << 26);
+                }
+                // Out and in over the same 128 frames as blend-0014's
+                // fade; a table is written every second or fourth frame.
+                let mut c = reglist::Chain::new(LIST_AT, per);
+                for f in 0..128u32 {
+                    let level = if f < 64 { 64 - f } else { f - 63 };
+                    c.frame(vram, &super::fade_pairs(f, level, per)[..per]);
+                }
+                let start = c.finish(vram, true);
+                d.regs().write32(reglist::DLLCTRL, start);
+                chain = Some(c);
+            }
+            record(d.regs(), name);
+            let _ = writeln!(
+                RunLog,
+                "P10F read back: GSCADR {:08X} GBBASE {:08X} GDRCTRL {:08X} VSCADR {:08X} VBBASE {:08X} VCMSK {:08X}",
+                d.regs().read32(reg::GSCADR),
+                d.regs().read32(reg::GBBASE),
+                d.regs().read32(reg::GDRCTRL),
+                d.regs().read32(layers::reg::VSCADR),
+                d.regs().read32(layers::reg::VBBASE),
+                d.regs().read32(0x2044)
+            );
+            hold(d, "P10F", i, n, name);
+            if let Some(c) = chain {
+                c.stop(d.regs(), vram);
+                rt::delay_us(40_000);
+                let _ = writeln!(
+                    RunLog,
+                    "P10F chain of {} lists stopped: DLLCTRL {:08X} DLSTS {:08X}",
+                    c.frames(),
+                    d.regs().read32(reglist::DLLCTRL),
+                    d.regs().read32(reglist::DLSTS)
+                );
+            }
+            let r = d.regs();
+            for (base, table) in [GFXGAM, VIDGAM].into_iter().zip(gamma_found) {
+                for (k, v) in table.iter().enumerate() {
+                    r.write32(base + 4 * k, *v);
+                }
+            }
+            let a = r.read32(reg::GSCADR);
+            r.write32(reg::GSCADR, a & !(3 << 29));
+            let a = r.read32(layers::reg::VSCADR);
+            r.write32(layers::reg::VSCADR, a & !(3 << 29));
+            r.write32(reg::GBBASE, found[0]);
+            r.write32(reg::GDRCTRL, found[1]);
+            r.write32(layers::reg::VBBASE, found[2]);
+            r.write32(0x2044, extra[4]);
+        }
+        for ((_, off), v) in PLANE_EXTRA.iter().zip(extra) {
+            d.regs().write32(*off, v);
+        }
+        d.hide_video();
+    }
+
     /// The P9 steps: the label plane over the scaled wallpaper, the
     /// background dark green so the uncovered screen shows.
     fn scale_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
@@ -2084,6 +2327,12 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::KEYS2 {
+            key2_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::KEYS {
             key_steps(&mut d, vram);
             before.restore(d.regs());
@@ -2217,6 +2466,29 @@ mod tests {
         assert_eq!(keys_cursor(13).unwrap()[2], 0x00FE_012C);
         assert_eq!((cursor(30, 30), cursor2(30, 30)), (0xFFF0, 0xF0FF));
         assert_eq!((cursor2(30, 10), cursor2(0, 0)), (0x8F00, 0xFF00));
+    }
+
+    /// P10f: the labels fit, the halves put yellow under the card's
+    /// magenta block, and the fades write every point of both tables.
+    #[test]
+    fn p10f_steps_and_fades() {
+        use super::{KEY2_STEPS, card, fade_pairs, gamma_ramp, halves};
+        for (name, expect) in KEY2_STEPS {
+            assert!(name.len() <= 39 && expect.len() <= 39, "{name}");
+        }
+        assert_eq!(card(100, 150), Some(0xFF0F));
+        assert_eq!((halves(100), halves(300)), (0xFFF0, 0xFF0F));
+        for (per, frames) in [(17usize, 2u32), (9, 4)] {
+            let mut seen = std::collections::BTreeSet::new();
+            for f in 0..frames {
+                for &(reg, v) in &fade_pairs(f, 32, per)[..per] {
+                    let k = (reg - if reg >= 0x2250 { 0x2250 } else { 0x2200 }) / 4;
+                    assert_eq!(v, gamma_ramp(32)[k]);
+                    seen.insert(reg);
+                }
+            }
+            assert_eq!(seen.len(), 34, "{per}");
+        }
     }
 
     /// P10e's words: the pair's two forms and orders, `DLLCTRL`'s
