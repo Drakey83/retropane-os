@@ -673,3 +673,12 @@ parsers built for size; e2549637, its test's clippy fix). `cargo xtask
 ci` passed clean on exactly e2549637; checked with `git ls-remote
 origin` after the push. GitHub CI was green on dd5f74ed. Nothing in this
 push has run on the X51v.
+
+**Push record (2026-12-08, the wallpaper dither carried).** Both
+branches, `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`,
+e2549637 -> 00330453 (055a7ef1, e2549637's record; 00330453, the
+Floyd-Steinberg dither's errors carried in registers, equal output by a
+host test on five wallpapers, the emulator's convert 146.2 -> 134.2 ms,
+every Today screen pixel-exact). `cargo xtask ci` passed clean on
+exactly 00330453; checked with `git ls-remote origin` after the push.
+Nothing in this push has run on the X51v.
