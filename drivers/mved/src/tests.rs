@@ -509,6 +509,67 @@ fn shift_tally_and_noise() {
     assert_eq!(Fifo::from_reg(0).coefficient_room(), 62);
 }
 
+/// S5's words as Dell's decoder forms them (`0x1000FC80`, `0x1000F7F8`,
+/// `0x1000FE70`, `0x1000FAA0`).
+#[test]
+fn the_words_of_the_decoders_other_macroblocks() {
+    use crate::mc::{TWO, block, residuals, select, setup, setup_quarter, vector, vector2};
+    assert_eq!(setup(0, TWO), 0x428);
+    assert_eq!(setup_quarter(0), 0x14);
+    assert_eq!(select(false, false), 0x0800_0000);
+    assert_eq!(select(true, false), 0x0800_0040);
+    assert_eq!(select(true, true), 0x0800_0050);
+    assert_eq!(vector(34, 32) & 0x3FFF_FFFF, vector2(34, 32, false));
+    assert_eq!(vector2(34, 32, true), 0x8008_0022);
+    assert_eq!(vector2(-2, 0, false), 0x3FFE);
+    assert_eq!(residuals(1, -1), 0xFFFF_0001);
+    assert_eq!(block(8, 8, 0, false), 0x1000_0028);
+}
+
+/// The chip's transform against the textbook's (run mved-0004, S5 case
+/// l): five coefficients at raster places 0, 1, 8, 18 and 63 of an intra
+/// block; the X51v's 64 pixels are the ideal inverse DCT, rounded to
+/// nearest and clamped at 0, with no bias.
+#[test]
+fn the_transform_is_the_ideal_one_on_the_x51v() {
+    const GOT: [[u8; 8]; 8] = [
+        [11, 21, 40, 53, 65, 63, 61, 56],
+        [15, 25, 30, 49, 49, 63, 58, 62],
+        [23, 19, 30, 23, 45, 44, 64, 66],
+        [22, 24, 8, 24, 17, 47, 53, 70],
+        [19, 8, 15, 2, 26, 27, 56, 60],
+        [2, 8, 0, 18, 13, 37, 38, 50],
+        [0, 0, 9, 12, 30, 27, 35, 32],
+        [0, 0, 5, 23, 29, 33, 26, 24],
+    ];
+    let mut f = [[0.0f64; 8]; 8];
+    for (place, level) in [
+        (0usize, 240.0),
+        (1, -130.0),
+        (8, 95.0),
+        (18, -60.0),
+        (63, 33.0),
+    ] {
+        f[place / 8][place % 8] = level;
+    }
+    let c = |k: usize| if k == 0 { 0.5f64.sqrt() } else { 1.0 };
+    for (y, row) in GOT.iter().enumerate() {
+        for (x, &got) in row.iter().enumerate() {
+            let mut sum = 0.0;
+            for (v, line) in f.iter().enumerate() {
+                for (u, &level) in line.iter().enumerate() {
+                    let angle = |n: usize, k: usize| {
+                        ((2 * n + 1) as f64 * k as f64 * core::f64::consts::PI / 16.0).cos()
+                    };
+                    sum += c(u) * c(v) * level * angle(x, u) * angle(y, v);
+                }
+            }
+            let want = (sum / 4.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
+            assert_eq!(got, want, "pixel ({x}, {y})");
+        }
+    }
+}
+
 /// [`crate::model::predict`] against rows the X51v decoded in run
 /// mved-0002 (S3 cases j, r, l, o, q and t; the reference is
 /// [`crate::noise`], row 24 from x 16).

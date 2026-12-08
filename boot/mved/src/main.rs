@@ -108,6 +108,57 @@ pub fn conversion(done: bool, guards_intact: bool, matched: bool) -> Outcome {
 /// conversions (S2) passed on 2026-10-25 and aren't run again.
 pub const DECODE: bool = option_env!("RP_MVED_DECODE").is_some();
 
+/// Whether this build runs S5 alone after S0 and S1 (`RP_MVED_S5`; device
+/// build `RP_MVED_S5=1 cargo xtask codegen-variant rp-mved s5`): what a
+/// working decoder still needs that S3 and S4 did not ask. A macroblock
+/// with a prediction and a residual (by the chip's transform and by the
+/// CPU's residuals), an intra block of residuals, two vectors on one
+/// block, four vectors a macroblock, a second reference, and the
+/// transform with several coefficients at once. Unattended.
+pub const S5: bool = option_env!("RP_MVED_S5").is_some();
+
+/// S5's cases: the name, and whether the chip's transform is on.
+pub const S5_CASES: [(&str, bool); 13] = [
+    ("a: prediction + one coefficient 400 in block 0", true),
+    ("b: prediction + one coefficient -400 in block 0", true),
+    ("c: prediction + one header (block 8,8) only", true),
+    ("d: prediction + residuals 0..63 in block 0", false),
+    (
+        "e: intra, residuals 100..163 in block 0, 77 elsewhere",
+        false,
+    ),
+    (
+        "f: two vectors, second +1 pixel, second word with bit 31",
+        true,
+    ),
+    ("g: two vectors, second +1 pixel, second word bare", true),
+    (
+        "i: quarter units, two vectors, second +2 quarters, bit 31",
+        true,
+    ),
+    (
+        "j: quarter units, two vectors, second +2 quarters, bare",
+        true,
+    ),
+    (
+        "k: four vectors (+1 across, +1 down, -1 across, -1 down)",
+        true,
+    ),
+    ("l: intra, five coefficients", true),
+    ("m: intra, six coefficients", true),
+    (
+        "h: as f, with register 0x18 set to a second reference",
+        true,
+    ),
+];
+
+/// S5's two coefficient sets (cases l and m): (place in the block in
+/// raster order, level), ascending.
+pub const S5_COEFFICIENTS: [&[(u32, i16)]; 2] = [
+    &[(0, 240), (1, -130), (8, 95), (18, -60), (63, 33)],
+    &[(0, -300), (3, 77), (9, -45), (27, 120), (36, -88), (54, 29)],
+];
+
 /// One of S3's cases ([`S3_CASES`]).
 pub type S3Case = (&'static str, u32, (i32, i32), (i32, i32), bool);
 
@@ -720,6 +771,227 @@ mod image {
         verdict
     }
 
+    /// A second reference for S5's last case: a plain pattern, not the
+    /// noise.
+    const REF2: usize = 0x0046_0000;
+
+    /// S5 (see [`super::S5`]). Sixteen macroblocks a frame over the noise
+    /// reference; fifteen are predicted whole from their own place, and
+    /// macroblock (1, 1) is the case's. Its 16 luma rows are logged for
+    /// fitting offline, with the count of pixels elsewhere that are not
+    /// the reference's.
+    fn s5(regs: &mut Mmio, vram: &mut [u8], f: &Frame420) -> Outcome {
+        use mv::mc::{
+            SELECT, TWO, block, coefficient, position, residuals, scan, select, setup,
+            setup_quarter, vector, vector2,
+        };
+        draw_reference(vram, f, true);
+        for y in 0..f.height {
+            for x in (0..f.width).step_by(4) {
+                let w = u32::from_le_bytes(core::array::from_fn(|k| {
+                    (40 + 3 * (x + k as u32) + 2 * y) as u8
+                }));
+                let _ = store32_volatile(vram, REF2 + (y * f.stride + x) as usize, w);
+            }
+        }
+        cpu::drain_write_buffer();
+        let job = mv::Decode {
+            frame: *f,
+            out: OUT,
+            reference: REF,
+        };
+        let chroma: [u32; 8] = [
+            setup(1, 0),
+            SELECT,
+            vector(16, 16),
+            position(1, 1, true),
+            setup(2, 0),
+            SELECT,
+            vector(16, 16),
+            position(1, 1, true),
+        ];
+        let mut verdict = Outcome::Passed;
+        for (i, (name, transform)) in super::S5_CASES.into_iter().enumerate() {
+            rt::check_in();
+            let Ok(start) = mv::decode_start(&job, transform, vram.len()) else {
+                log!("S5: the frames were refused");
+                return Outcome::Failed;
+            };
+            clear_out(vram, f);
+            let mut win = decode_reset(regs);
+            for (off, v) in start {
+                write(regs, off, v);
+            }
+            if i == 12 {
+                write(regs, 0x18, (REF2 / 8) as u32);
+            }
+            let mut sent = win.send(regs, 0, &[mv::mc::SESSION])
+                && (!transform || win.send(regs, 1, &[scan(3)]));
+            for mb in 0..16u32 {
+                if mb != 5 {
+                    sent = sent
+                        && win.send(
+                            regs,
+                            0,
+                            &mv::mc::predicted(mb % 4, mb / 4, 0, (0, 0), (0, 0)),
+                        );
+                    continue;
+                }
+                let own = [setup(0, 0), SELECT, vector(32, 32)];
+                let place = position(1, 1, false);
+                let two = |flags: u32, per: i32, marked: bool| {
+                    [
+                        setup(0, flags | TWO),
+                        SELECT,
+                        vector(per, per),
+                        vector2(per + 2, per, marked),
+                        place,
+                    ]
+                };
+                let mut data = [0u32; 192];
+                let mut n = 0;
+                let mut put = |w: u32| {
+                    data[n] = w;
+                    n += 1;
+                };
+                sent = sent
+                    && match i {
+                        0 | 1 => {
+                            put(coefficient(0, if i == 0 { 400 } else { -400 }, true));
+                            for _ in 0..3 {
+                                put(coefficient(0, 0, true));
+                            }
+                            win.send(regs, 0, &own)
+                                && win.send(
+                                    regs,
+                                    0,
+                                    &[
+                                        block(0, 0, 0, false),
+                                        block(8, 0, 0, false),
+                                        block(0, 8, 0, false),
+                                        block(8, 8, 0, false),
+                                        place,
+                                    ],
+                                )
+                        }
+                        2 => {
+                            put(coefficient(0, 400, true));
+                            win.send(regs, 0, &own)
+                                && win.send(regs, 0, &[block(8, 8, 0, false), place])
+                        }
+                        3 => {
+                            for k in (0..64i16).step_by(2) {
+                                put(residuals(k, k + 1));
+                            }
+                            win.send(regs, 0, &own)
+                                && win.send(regs, 0, &[block(0, 0, 0, false), place])
+                        }
+                        4 => {
+                            for b in 0..6i16 {
+                                for k in (0..64i16).step_by(2) {
+                                    let v = |k: i16| if b == 0 { 100 + k } else { 77 };
+                                    put(residuals(v(k), v(k + 1)));
+                                }
+                            }
+                            // Dell's intra residual header: bit 1 and bit 7.
+                            let h = |x: u32, y: u32| block(x, y, 0, true) | 0x80;
+                            win.send(
+                                regs,
+                                0,
+                                &[
+                                    setup(0, 0),
+                                    h(0, 0),
+                                    h(8, 0),
+                                    h(0, 8),
+                                    h(8, 8),
+                                    place,
+                                    setup(1, 0),
+                                    h(0, 0),
+                                    position(1, 1, true),
+                                    setup(2, 0),
+                                    h(0, 0),
+                                    position(1, 1, true),
+                                ],
+                            )
+                        }
+                        5 | 12 => win.send(regs, 0, &two(0, 32, true)),
+                        6 => win.send(regs, 0, &two(0, 32, false)),
+                        7 => win.send(regs, 0, &two(mv::mc::QUARTER, 64, true)),
+                        8 => win.send(regs, 0, &two(mv::mc::QUARTER, 64, false)),
+                        9 => {
+                            let v = [(2, 0), (0, 2), (-2, 0), (0, -2)];
+                            let mut ok = true;
+                            for (q, (vx, vy)) in v.into_iter().enumerate() {
+                                let (right, lower) = (q & 1 != 0, q & 2 != 0);
+                                ok = ok
+                                    && win.send(
+                                        regs,
+                                        0,
+                                        &[
+                                            setup_quarter(0),
+                                            select(right, lower),
+                                            vector(
+                                                32 + 16 * i32::from(right) + vx,
+                                                32 + 16 * i32::from(lower) + vy,
+                                            ),
+                                        ],
+                                    );
+                            }
+                            ok && win.send(regs, 0, &[place])
+                        }
+                        _ => {
+                            let set = super::S5_COEFFICIENTS[i - 10];
+                            // The word's bits 15-1 are the coefficient's
+                            // place in scan order, not a run of zeros (run
+                            // mved-0003: sent as runs, case l decoded as the
+                            // places 0, 0, 6, 9, 44, the second 0 replacing
+                            // the first, 64 of 64 pixels).
+                            for (k, &(pos, level)) in set.iter().enumerate() {
+                                put(coefficient(pos, level, k + 1 == set.len()));
+                            }
+                            for _ in 0..5 {
+                                put(coefficient(0, 0, true));
+                            }
+                            win.send(regs, 0, &mv::mc::intra(1, 1))
+                        }
+                    };
+                // The chroma planes of a predicted macroblock (the intra
+                // cases sent theirs above).
+                if !matches!(i, 4 | 10 | 11) {
+                    sent = sent && win.send(regs, 0, &chroma);
+                }
+                sent = sent && win.send(regs, 1, &data[..n]);
+            }
+            let done = if sent {
+                end_frame(regs, &mut win)
+            } else {
+                None
+            };
+            let (intact, _) = guards(vram, OUT, f.bytes());
+            let mut leak = 0;
+            for y in 0..f.height {
+                for x in 0..f.width {
+                    let inside = (16..32).contains(&x) && (16..32).contains(&y);
+                    let at = (y * f.stride + x) as usize;
+                    leak += u32::from(!inside && byte(vram, OUT + at) != byte(vram, REF + at));
+                }
+            }
+            log!(
+                "S5 {name} (transform {transform}): words sent {sent}; done {done:?} us; guards intact {intact}; {leak} luma pixels outside the macroblock are not the reference's; status 0x{:08x}",
+                read(regs, reg::STATUS)
+            );
+            for y in 16..32 {
+                log_bytes("out", vram, OUT, f, (16, y), 16);
+            }
+            if done.is_none() || !intact {
+                // A case the chip did not finish says nothing of the next:
+                // the reset before each case is the recovery.
+                verdict = Outcome::Surprise;
+            }
+        }
+        verdict
+    }
+
     /// S4 (ADR-0025): the chip's inverse scan and transform. Sixteen
     /// intra macroblocks a frame; every block gets one coefficient of
     /// level 0 except the first luma block of macroblock (1, 1), which
@@ -983,7 +1255,32 @@ mod image {
             stages[1].name()
         );
 
-        if DECODE {
+        if super::S5 {
+            let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
+                width: 64,
+                height: 64,
+                stride: 256,
+            });
+            let mut s5v = Outcome::NotRun;
+            if stages[1].go_on() {
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 1 OF 1: MACROBLOCKS"],
+                );
+                log!("S5: predictions with residuals, two and four vectors, more coefficients");
+                s5v = s5(&mut e.regs, vram, &frame);
+            } else {
+                log!("S1 didn't leave the unit idle: no decode tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S5 {} (measured, not judged: the rows above)",
+                stages[0].name(),
+                stages[1].name(),
+                s5v.name()
+            );
+        } else if DECODE {
             // S3 and S4, unattended: nothing to photograph, no button.
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,

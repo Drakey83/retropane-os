@@ -646,6 +646,46 @@ pub mod mc {
     /// vector a macroblock).
     pub const SELECT: u32 = 0x0800_0000;
 
+    /// Set-up bit 10: a second vector follows the first
+    /// (`0x1000F7F8` sets it when the decoder's two-vector flag is on;
+    /// `0x1000FE70` then sends the second word, the first's x + 2).
+    pub const TWO: u32 = 0x400;
+
+    /// The select word for one 8 x 8 quarter of a luma macroblock with
+    /// four vectors (`0x1000FC80`: `0x40` the right half, `0x10` the
+    /// lower).
+    #[must_use]
+    pub const fn select(right: bool, lower: bool) -> u32 {
+        SELECT | (right as u32) << 6 | (lower as u32) << 4
+    }
+
+    /// The set-up word of an 8 x 8 luma prediction (four vectors a
+    /// macroblock): width and height 8, plane 0.
+    #[must_use]
+    pub const fn setup_quarter(flags: u32) -> u32 {
+        0x14 | flags
+    }
+
+    /// The second vector of a two-vector prediction: the fields of
+    /// [`vector`] with bit 30 clear. `marked` adds bit 31, **which the
+    /// chip needs** (run mved-0003: without it the macroblock is not
+    /// drawn). The block is then the mean of the two predictions, rounded
+    /// up, both read from reference 1 (register `0x18` changes nothing).
+    #[must_use]
+    pub const fn vector2(x: i32, y: i32, marked: bool) -> u32 {
+        (marked as u32) << 31 | (y as u32 & 0x3FFF) << 14 | (x as u32 & 0x3FFF)
+    }
+
+    /// Two residuals in one word of the second window (the transform
+    /// off): signed 16-bit, the first in the low half, a block's 64 in
+    /// rows (run mved-0003). On a predicted block they are added to the
+    /// prediction; in an intra block (header bits 1 and 7) the pixel is
+    /// the residual + 128; both clamped to 0..=255.
+    #[must_use]
+    pub const fn residuals(first: i16, second: i16) -> u32 {
+        (second as u16 as u32) << 16 | first as u16 as u32
+    }
+
     /// The prediction set-up word: the plane (0 luma, 1 and 2 the two
     /// chroma components, in the frame's order), a 16 x 16 block for
     /// luma and 8 x 8 for chroma, and `flags`.
@@ -718,11 +758,16 @@ pub mod mc {
         0x8000 | (mode & 3) << 13
     }
 
-    /// One coefficient on the coefficient window: `run` zeros, then
-    /// `level`; `last` ends the block.
+    /// One coefficient on the coefficient window: its **place in the
+    /// scan order** (0 to 63) and its level; `last` ends the block.
+    /// Dell's library calls the field a run; on the X51v it is the place
+    /// itself (run mved-0003: five coefficients sent as runs 0, 0, 6, 9,
+    /// 44 decoded as those places, the second 0 replacing the first;
+    /// run mved-0004 sent the places and the block is the transform of
+    /// what was meant, 64 of 64 pixels). A place not sent is 0.
     #[must_use]
-    pub const fn coefficient(run: u32, level: i16, last: bool) -> u32 {
-        (level as u16 as u32) << 16 | (run & 0x7FFF) << 1 | last as u32
+    pub const fn coefficient(place: u32, level: i16, last: bool) -> u32 {
+        (level as u16 as u32) << 16 | (place & 0x7FFF) << 1 | last as u32
     }
 
     /// An intra macroblock's command words as the decoder orders them
