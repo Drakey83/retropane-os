@@ -2150,39 +2150,9 @@ mod image {
         tab: u8,
         tap: &mut RecTap<'_>,
     ) -> Page {
-        let t0 = rt::ticks();
         let rows = rp_shell::picture_rows(tab);
-        let mut key = rp_today::KEY_START;
-        let mut top = 0;
-        while top < rows {
-            let n = rp_today::PAGE_BAND.min(rows - top);
-            shell.page_band(tab, f, top, n);
-            // The screen recorder (R554): the band, where it goes first.
-            if tap.r.live.is_some() {
-                let mut d = [0u8; 9];
-                d[0] = tab;
-                d[1..3].copy_from_slice(&top.to_le_bytes());
-                d[3..5].copy_from_slice(&n.to_le_bytes());
-                d[5..7].copy_from_slice(&rows.to_le_bytes());
-                d[7] = u8::from(tab == 1);
-                d[8] = u8::from(tap.streaks);
-                rec_frame_to(
-                    tap.r,
-                    tap.card,
-                    f,
-                    tap.pics,
-                    rp_capture::event::PAGE_BAND,
-                    &d,
-                    tap.now,
-                );
-            }
-            key = rp_today::frame_key(f, key);
-            let _ = cpu.draw(f);
-            top += n;
-            rt::check_in();
-        }
-        let drawn_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-        let t1 = rt::ticks();
+        // The picture first: a refusal costs nothing (R582: Hourly's ~290
+        // ms of CPU drawing was thrown away at each NoMemory).
         // Hourly at 32 bits (ARGB8888): its anti-aliased line stays smooth
         // (at ARGB4444 it banded and dithered: the owner, 2026-10-31). The
         // others at 16: nothing on them needs it, and Hourly's tall picture
@@ -2214,6 +2184,38 @@ mod image {
                 return None;
             }
         };
+        let t0 = rt::ticks();
+        let mut key = rp_today::KEY_START;
+        let mut top = 0;
+        while top < rows {
+            let n = rp_today::PAGE_BAND.min(rows - top);
+            shell.page_band(tab, f, top, n);
+            // The screen recorder (R554): the band, where it goes first.
+            if tap.r.live.is_some() {
+                let mut d = [0u8; 9];
+                d[0] = tab;
+                d[1..3].copy_from_slice(&top.to_le_bytes());
+                d[3..5].copy_from_slice(&n.to_le_bytes());
+                d[5..7].copy_from_slice(&rows.to_le_bytes());
+                d[7] = u8::from(tab == 1);
+                d[8] = u8::from(tap.streaks);
+                rec_frame_to(
+                    tap.r,
+                    tap.card,
+                    f,
+                    tap.pics,
+                    rp_capture::event::PAGE_BAND,
+                    &d,
+                    tap.now,
+                );
+            }
+            key = rp_today::frame_key(f, key);
+            let _ = cpu.draw(f);
+            top += n;
+            rt::check_in();
+        }
+        let drawn_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+        let t1 = rt::ticks();
         let bytes = cpu.plane();
         // The CPU's plane is the page at 32 bits; a 16-bit page's rows go
         // through the dithered conversion on the way out.
@@ -4811,10 +4813,13 @@ mod image {
         // 600 times in ten minutes, 35-52 ms of CPU each, for a picture
         // the return redraws wherever it differs anyway).
         let mut ahead_for: Option<(u64, bool)> = None;
-        // A page whose build found no room, by its draw list's key: not
-        // tried again until that changes (today-0036 retried every pass,
-        // 487 times).
-        let mut no_room: [Option<u32>; 3] = [None; 3];
+        // A page whose build found no room: its draw list's key and the
+        // pool's room then (free bytes, largest block). Not tried again
+        // until one of them changes (today-0036 retried every pass, 487
+        // times; R582, runs os-0012 and emu-happy: a page lent to an app
+        // was tried every still pass while the carousel was open, its
+        // refusals logged 202 times).
+        let mut no_room: [Option<(u32, (u32, u32))>; 3] = [None; 3];
         // The pages' draw lists to check against their pictures (a new
         // minute), rebuilt ahead while the screen is still.
         let mut pages_check = pages_lent != 0;
@@ -8074,12 +8079,14 @@ mod image {
                                 shell.screen(),
                                 rp_shell::Screen::Today | rp_shell::Screen::Weather
                             );
-                        (!shown_now || (layer_on && retire.is_none()))
-                            && (lent
-                                || pages[i].is_some_and(|(_, k)| {
-                                    let key = page_key(shell, frame, t);
-                                    k != key && no_room[i] != Some(key)
-                                }))
+                        if (shown_now && !(layer_on && retire.is_none()))
+                            || !(lent || pages[i].is_some())
+                        {
+                            return false;
+                        }
+                        let key = page_key(shell, frame, t);
+                        no_room[i] != Some((key, gfx.pool_room()))
+                            && (lent || pages[i].is_some_and(|(_, k)| k != key))
                     });
                     match stale {
                         // The page shown: a new picture, swapped in by a
@@ -8116,7 +8123,7 @@ mod image {
                                     page_light[i] = old_light;
                                 }
                                 (None, _) => {
-                                    no_room[i] = Some(page_key(shell, frame, t));
+                                    no_room[i] = Some((page_key(shell, frame, t), gfx.pool_room()));
                                     pages[i] = old;
                                     page_light[i] = old_light;
                                 }
@@ -8146,7 +8153,7 @@ mod image {
                             );
                             page_light[i] = Some(shell.light());
                             if pages[i].is_none() {
-                                no_room[i] = Some(page_key(shell, frame, t));
+                                no_room[i] = Some((page_key(shell, frame, t), gfx.pool_room()));
                             } else if was_lent {
                                 pages_lent &= !(1 << i);
                                 let _ = writeln!(
