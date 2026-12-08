@@ -407,6 +407,143 @@ pub const S6_THIRD_CASES: [S6Second; 14] = [
     ),
 ];
 
+/// S6's fourth run (`RP_MVED_S6=4`, variant `s6d`): what run mved-0007
+/// measured and did not understand (R615): the select word's bit 3
+/// (16 x 8 alone: rows 4-7 right, rows 0-3 not), a vector's bit 29 (as
+/// the first word the macroblock was not drawn), and a whole
+/// field-predicted macroblock, both fields in one macroblock.
+pub const S6_FOURTH: bool = matches!(option_env!("RP_MVED_S6"), Some(v) if v.as_bytes()[0] == b'4');
+
+/// A set-up word's marker (not sent): the macroblock takes a second
+/// group, set-up as the first, its select bits in bits 16-23 and its
+/// vector the case's second.
+pub const S6_GROUP2: u32 = 1 << 31;
+
+/// See [`S6_FOURTH`]. Vector offsets are in half pixels (2 = one line).
+pub const S6_FOURTH_CASES: [S6Second; 16] = [
+    (
+        "select 8, 16 x 16",
+        0,
+        8,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 8, 16 x 8, vector 4 lines down",
+        0x18,
+        8,
+        (0xC, 0, 8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 8, 16 x 8, vector 4 lines up",
+        0x18,
+        8,
+        (0xC, 0, -8),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 8, 16 x 8, vector 4 pixels across",
+        0x18,
+        8,
+        (0xC, 8, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 9, 16 x 8",
+        0x18,
+        9,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select a, 16 x 8",
+        0x18,
+        0xA,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 18 (8 with the lower half), 16 x 8",
+        0x18,
+        0x18,
+        (0xC, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "select 8, 16 x 8, reference 2",
+        0x18,
+        8,
+        (0xD, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "vector e (bit 29), 16 x 8",
+        0x18,
+        0,
+        (0xE, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "vector f (bits 29 and 28)",
+        0,
+        0,
+        (0xF, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "vector c then a (bit 29 in the second)",
+        0x400,
+        0,
+        (0xC, 0, 0),
+        (0xA, 0, 0),
+        false,
+    ),
+    ("vector c then b", 0x400, 0, (0xC, 0, 0), (0xB, 0, 0), false),
+    (
+        "vector e with select 1",
+        0,
+        1,
+        (0xE, 0, 0),
+        (S6_NONE, 0, 0),
+        false,
+    ),
+    (
+        "field macroblock: select 3 then a second group select 7, one line down",
+        0x18 | S6_GROUP2 | 7 << 16,
+        3,
+        (0xC, 0, 0),
+        (0xC, 0, 2),
+        false,
+    ),
+    (
+        "field macroblock: select 3 then a second group select 7, the same vector",
+        0x18 | S6_GROUP2 | 7 << 16,
+        3,
+        (0xC, 0, 0),
+        (0xC, 0, 0),
+        false,
+    ),
+    (
+        "two halves: select 0 then a second group select 10 (lower half), 8 lines down",
+        0x18 | S6_GROUP2 | 0x10 << 16,
+        0,
+        (0xC, 0, 0),
+        (0xC, 0, 16),
+        false,
+    ),
+];
+
 /// S5's cases: the name, and whether the chip's transform is on.
 pub const S5_CASES: [(&str, bool); 13] = [
     ("a: prediction + one coefficient 400 in block 0", true),
@@ -1451,7 +1588,7 @@ mod image {
         let fields = vector(32, 32) & 0x0FFF_FFFF;
         let (cases, n) = super::s6_cases();
         let mut verdict = Outcome::Passed;
-        if super::S6_SECOND || super::S6_THIRD {
+        if super::S6_SECOND || super::S6_THIRD || super::S6_FOURTH {
             // The second reference whole, chroma too.
             for off in (0..f.bytes()).step_by(4) {
                 let (row, col) = (
@@ -1464,10 +1601,19 @@ mod image {
                 let _ = store32_volatile(vram, REF2 + off, w);
             }
             cpu::drain_write_buffer();
+            let fourth = super::S6_FOURTH_CASES;
             let third = super::S6_THIRD_CASES;
             let second = super::S6_SECOND_CASES;
-            let list: &[super::S6Second] = if super::S6_THIRD { &third } else { &second };
+            let list: &[super::S6Second] = if super::S6_FOURTH {
+                &fourth
+            } else if super::S6_THIRD {
+                &third
+            } else {
+                &second
+            };
             for &(name, flags, sel, a, b, in_chroma) in list {
+                let group2 = (flags & super::S6_GROUP2 != 0).then_some(flags >> 16 & 0xFF);
+                let flags = flags & 0xFFFF;
                 rt::check_in();
                 let Ok(start) = mv::decode_start(&job, true, vram.len()) else {
                     return Outcome::Failed;
@@ -1499,7 +1645,9 @@ mod image {
                         continue;
                     }
                     sent = sent && win.send(regs, 0, &[set, SELECT | sel, word(a, per)]);
-                    if b.0 != super::S6_NONE {
+                    if let Some(sel2) = group2 {
+                        sent = sent && win.send(regs, 0, &[set, SELECT | sel2, word(b, per)]);
+                    } else if b.0 != super::S6_NONE {
                         sent = sent && win.send(regs, 0, &[word(b, per)]);
                     }
                     sent = sent && win.send(regs, 0, &[position(1, 1, false)]);
@@ -2024,6 +2172,16 @@ mod image {
                 stages[1].name(),
                 s6v.name()
             );
+            if super::S6_FOURTH {
+                // Unattended: no conversions' picture, no button.
+                for (off, v) in RESET_SEQUENCE {
+                    write(&mut e.regs, off, v);
+                    rt::delay_us(10);
+                }
+                e.regs.write32(M24CLK, clk0);
+                log!("put back: the unit reset, M24CLK 0x{clk0:x}");
+                rp_image::finish()
+            }
         } else if super::S5 {
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,
