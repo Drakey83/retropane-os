@@ -2012,13 +2012,13 @@ pub fn boot_loader_mved(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `rp-mved`'s two unattended runs for R616 and `rp-glesfeat`'s V5
+/// `rp-mved`'s two unattended runs for R618 and `rp-glesfeat`'s V5
 /// (`RP_GLESFEAT_V=2`), before any goes to the device: S6's fifth (`RP_MVED_S6=5`: the set-up word's size code 0 with
 /// select bits 3 and 5) and S8 (`RP_MVED_S8`: what sets `SINTSTAT`'s
 /// bits). The fork models neither the decoder nor the system block's
 /// status bits: a check that each image runs to its end and comes back
 /// to the loader without a crash, no more.
-pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
+pub fn boot_loader_mved_r618(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -2042,7 +2042,7 @@ pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
         ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
-        // V again with the status word read before each case (R616).
+        // V again with the status word read before each case (R618).
         ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
         let bin = variant_image_with(root, image, (flag, value), None)?;

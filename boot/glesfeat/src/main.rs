@@ -1144,7 +1144,7 @@ mod image {
     const TEST_U4: bool = option_env!("RP_GLESFEAT_U4").is_some();
     /// Test V instead of G (`RP_GLESFEAT_V=1`; device build
     /// `RP_GLESFEAT_V=1 cargo xtask codegen-variant rp-glesfeat v`): three
-    /// of the questions the hardware page still asked (R615): what MBX
+    /// of the questions the hardware page still asked (R617): what MBX
     /// status bit 3 is, what TSP bit 15 does, and why a textured render
     /// is slower into another target address. Read back, unattended.
     const TEST_V: bool = option_env!("RP_GLESFEAT_V").is_some();
@@ -2359,7 +2359,7 @@ mod image {
         through_ta(e, vram, &[&st[..n]], 0, over)
     }
 
-    /// Test V (R615; measured, not judged).
+    /// Test V (R617; measured, not judged).
     ///
     /// V1, status bit 3: it set about 20 us before render done in the
     /// first triangle's run and nothing has named it. Flat rectangles of
@@ -2382,7 +2382,7 @@ mod image {
     /// found `SINTSTAT` bit 0 set by any read that times out and bit 4
     /// by none of its bus acts, and bit 4 was not set at its start; runs
     /// FI and glesfeat-0042 found it set, both in this image after 3D
-    /// work (R616). Here the word is read and cleared at the start and
+    /// work (R618). Here the word is read and cleared at the start and
     /// after each kind of 3D act: a plain render, the render that hangs
     /// (TSP bits 14 and 15), its recovery, a textured render. *Stop
     /// rule:* one run; the act after which bit 4 reads set is its
@@ -2447,7 +2447,7 @@ mod image {
         // Run glesfeat-0043 (V5) found no 3D act of its own setting
         // `SINTSTAT`'s bit 4, yet run glesfeat-0042 read 0x11 at V4: the
         // word is read (not cleared) before every case of V1 to V3, so
-        // the case after which it changes is named (R616).
+        // the case after which it changes is named (R618).
         log!("V: SINTSTAT 0x{:08x} at the start", e.regs.read32(0x024));
         log!("V1: status bit 3 against render done");
         for (name, rect) in [
@@ -6992,10 +6992,10 @@ mod image {
                 &["RP-GLESFEAT V", "STEP 1 OF 1", "V: BIT 3, BIT 15, TARGET"],
             );
             if TEST_V5 {
-                log!("V5: SINTSTAT after each kind of 3D act (R616)");
+                log!("V5: SINTSTAT after each kind of 3D act (R618)");
                 v_sint(&mut e, vram);
             } else {
-                log!("V: status bit 3, TSP bit 15, render time by target address (R615)");
+                log!("V: status bit 3, TSP bit 15, render time by target address (R617)");
                 v_tests(&mut e, vram);
             }
         } else if ready && TEST_U4 {

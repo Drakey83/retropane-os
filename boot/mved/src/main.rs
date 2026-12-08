@@ -408,7 +408,7 @@ pub const S6_THIRD_CASES: [S6Second; 14] = [
 ];
 
 /// S6's fourth run (`RP_MVED_S6=4`, variant `s6d`): what run mved-0007
-/// measured and did not understand (R615): the select word's bit 3
+/// measured and did not understand (R617): the select word's bit 3
 /// (16 x 8 alone: rows 4-7 right, rows 0-3 not), a vector's bit 29 (as
 /// the first word the macroblock was not drawn), and a whole
 /// field-predicted macroblock, both fields in one macroblock.
@@ -546,7 +546,7 @@ pub const S6_FOURTH_CASES: [S6Second; 16] = [
 
 /// S6's fifth run (`RP_MVED_S6=5`, variant `s6e`): select bit 3 wrote
 /// four rows and bit 5 stalled the command window under 16- and 8-line
-/// set-ups (runs mved-0007, -0009; R616). The set-up word's two size
+/// set-ups (runs mved-0007, -0009; R618). The set-up word's two size
 /// fields have a code no decoder of Dell's sends (0, below 8's 1 and
 /// 16's 2): if that is a 4, bits 3 and 5 are its "4 lower" and "4 to
 /// the right", as bits 4 and 6 are 8's. Each case's vector is the
@@ -695,7 +695,7 @@ pub const S6_FIFTH_CASES: [S6Second; 16] = [
 /// Whether this build runs S8 alone after S0 and S1 (`RP_MVED_S8`,
 /// variant `s8`; unattended): what sets `SINTSTAT`'s bits. Run
 /// glesfeat-0042 found bits 0 and 4 set at its start (bit 0 is Intel's
-/// "read timeout", bit 4 is in no datasheet; R616), and this page's
+/// "read timeout", bit 4 is in no datasheet; R618), and this page's
 /// oldest rule says a read of an address with no register froze Windows
 /// Mobile yet returned 0 under RetroPane. If such a read is what sets
 /// them, the freeze was the system interrupt nobody answered, not the

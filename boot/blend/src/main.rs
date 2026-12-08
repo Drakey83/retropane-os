@@ -218,7 +218,7 @@ pub const KEYS2: bool = matches!(option_env!("RP_BLEND_KEYS"), Some(v) if v.as_b
 /// P10h (`RP_BLEND_STREAM=1`, variant `stream`; unattended, ends by
 /// itself): run GC2DC found the video plane's first refresh torn when its
 /// stream is turned on, yet whole when it had been off one refresh only,
-/// and left that not understood (R615). The plane turned off and on again
+/// and left that not understood (R617). The plane turned off and on again
 /// from the same scan line, for each time off in [`STREAM_OFF`] and each
 /// line in [`STREAM_LINES`], by the stream bit alone and by the driver's
 /// hide and show (the overlay clock off between); the four refreshes
@@ -234,7 +234,7 @@ pub const STREAM2: bool =
     matches!(option_env!("RP_BLEND_STREAM"), Some(v) if v.as_bytes()[0] == b'2');
 /// P10h's third run (`RP_BLEND_STREAM=3`, variant `stream3`): runs
 /// blend-0016 and -0018 found on-writes on scan lines 643 to 1 mix no
-/// refresh and every other line one, and not why those lines (R616).
+/// refresh and every other line one, and not why those lines (R618).
 /// Here the plane is 400 lines tall and starts on line 100: a window
 /// that moves with the picture is the plane's own fetch; one that stays
 /// is the frame's.
@@ -275,7 +275,7 @@ pub const fn stream_class(sig: Option<u32>, on: u32, off: u32) -> u8 {
 }
 /// P10i (`RP_BLEND_SIGS=1`, variant `sigs`, and `=2`, variant `rows`;
 /// unattended, each ends by itself): what run blend-0017's photographs left
-/// measured and not understood (R616), asked of the display's own
+/// measured and not understood (R618), asked of the display's own
 /// signature instead of an eye. A flat field of every value under each
 /// format code gives that code's 256 signatures; two fields are the same
 /// colour exactly when their signatures are equal, so each value under an
@@ -705,7 +705,7 @@ pub const SIG_PITCHES: [(&[u32], &[u32]); 2] = [
     (&[0x1000, 0x800, 0x400], &[0x800, 0x400]),
 ];
 /// P10g (`RP_BLEND_KEYS=3`, variant `keys3`; watched, 18 steps): three of
-/// the questions the hardware page still asked (R615). The planes'
+/// the questions the hardware page still asked (R617). The planes'
 /// format codes 1, 2 and 3, which Intel's datasheet leaves out and run D
 /// showed as 8, 16 and 8 bits a pixel: a picture whose bars are one bit
 /// each, so a photograph names every bit's colour, beside the same
