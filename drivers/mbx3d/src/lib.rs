@@ -53,6 +53,38 @@ pub const fn alpha_test(func: u32, reference: u32) -> u32 {
 /// vertex's colour (measured 2026-10-14; ISP bit 23, the PowerVR2's place
 /// for it, changed nothing).
 pub const TSP_GOURAUD: u32 = 1 << 22;
+/// TSP bit 23: each corner carries one more word after its colour (the
+/// offset colour's place). With [`TSP_PLAIN`] its low three bytes are
+/// added to the pixel; with [`TSP_FOG`] its top byte fogs it. Dell's
+/// driver sets it with `GL_FOG` (`0x02267D08`). Run glesfeat-0040 on the
+/// X51v; without it a six-word corner loses its triangle (run -0028).
+pub const TSP_CORNER_WORD: u32 = 1 << 23;
+/// TSP bit 24, in place of [`TSP_PLAIN`]: per-vertex fog. The pixel is
+/// the fog colour (register `0x63C`, `0x00RRGGBB`) where the corner
+/// word's top byte is 0 and its own colour where it is 255, the byte
+/// interpolated across the triangle ([`fog_word`]). Needs
+/// [`TSP_CORNER_WORD`]. Run glesfeat-0040.
+pub const TSP_FOG: u32 = 1 << 24;
+/// TSP bit 25, set in every unfogged word seen (Dell's `0x22200E80`):
+/// no fog.
+pub const TSP_PLAIN: u32 = 1 << 25;
+
+/// `tsp` with per-vertex fog: [`TSP_FOG`] for [`TSP_PLAIN`], and
+/// [`TSP_CORNER_WORD`]. Each corner then takes [`fog_word`] after its
+/// colour, and `0x63C` holds the fog colour.
+#[must_use]
+pub const fn fogged(tsp: u32) -> u32 {
+    (tsp & !TSP_PLAIN) | TSP_FOG | TSP_CORNER_WORD
+}
+
+/// A fogged corner's extra word: `clear` 255 leaves the corner's colour,
+/// 0 is all fog colour (the chip's sense, run glesfeat-0040: the word's
+/// top byte; its low bytes change nothing under [`TSP_FOG`]).
+#[must_use]
+pub const fn fog_word(clear: u8) -> u32 {
+    (clear as u32) << 24
+}
+
 /// TSP bit 13: blending on, with the factors of [`blend`] (`rp-mbx3d`
 /// version 23: vertex alpha and ARGB4444 texture alpha both blended
 /// exactly; without it the factors still apply but alpha acts as 1).
@@ -570,14 +602,47 @@ pub mod frame {
         z.to_bits() | 1
     }
 
-    /// `0x610` with a depth buffer (`0x674` its address) of `tiles` tiles:
-    /// `(tiles - 1) << 7`, bit 1 set (store, likely), bit 0 when the depth
-    /// is loaded rather than cleared (the scene routine clears it when the
-    /// frame clears depth). Without a depth buffer the GLES driver writes
-    /// `0x30001` and `0x674 = 0`.
+    /// `0x610` for a scene with a depth buffer (`0x674` its address,
+    /// `0x6D0` = 1) on a grid `cols` tiles wide: `(cols - 1) << 7`, bit 1
+    /// (the buffer is written at the scene's end), bit 0 when the scene
+    /// starts from the buffer's words rather than from depth 0.0. With
+    /// [`TA_DEPTH`] and [`TA_DEPTH_LOAD`] in the TA table's `0x85C`.
+    /// Without a depth buffer the GLES driver writes `0x30001` and
+    /// `0x674 = 0`.
+    ///
+    /// Measured on the X51v (runs glesfeat-0029 to -0038, docs/hw/2700g.md
+    /// "Depth kept: answered"): the field is the columns less one (the
+    /// tiles' count less one never finishes its render); Dell sets the
+    /// load whenever no depth clear is pending (`0x0225E5C4`).
     #[must_use]
-    pub fn depth_setup(tiles: u32, load: bool) -> u32 {
-        tiles.saturating_sub(1) << 7 | 2 | u32::from(load)
+    pub fn depth_setup(cols: u32, load: bool) -> u32 {
+        cols.saturating_sub(1) << 7 | 2 | u32::from(load)
+    }
+
+    /// The TA table's `0x85C` bit for a scene with a depth buffer.
+    pub const TA_DEPTH: u32 = 1 << 19;
+    /// With [`TA_DEPTH`]: the scene loads the buffer's words first.
+    pub const TA_DEPTH_LOAD: u32 = 1 << 18;
+
+    /// Bit 0 of a depth buffer's word: the pixel may be drawn. Every word
+    /// the chip stores has it; a loaded word without it lets nothing draw
+    /// there (run glesfeat-0038).
+    pub const DEPTH_LIVE: u32 = 1;
+
+    /// A depth buffer's word for depth `z` (0.0 the farthest, where a
+    /// scene without the load starts): the float's bits 30-4 and
+    /// [`DEPTH_LIVE`], as the chip stores them (0.3 is `0x3E999991`). For
+    /// a buffer the CPU fills before a scene that loads it; the chip
+    /// drops bit 31 and bits 3-1 of a loaded word itself.
+    #[must_use]
+    pub fn depth_word(z: f32) -> u32 {
+        z.to_bits() & 0x7FFF_FFF0 | DEPTH_LIVE
+    }
+
+    /// The depth a stored word holds (its bits 3-0 are not depth).
+    #[must_use]
+    pub fn depth_of(word: u32) -> f32 {
+        f32::from_bits(word & 0x7FFF_FFF0)
     }
 
     /// `0x860`: the tile grid, `(cols - 1) | (rows - 1) << 16` (from the

@@ -43,6 +43,70 @@ pub const fn alpha_word(func: u32, reference: u32) -> u32 {
 /// the test can fail).
 pub const TSP_ALPHA_TEST: u32 = 1 << 14;
 
+/// Test U: the 3D stage's words Dell's GLES driver renders TA scenes with
+/// (`rp-wmprobe` run 2), under which the second texture unit draws
+/// (Half-Life kit 112, runs 222-225); this image's own table has `0x610`
+/// 0, `0x614`/`0x618` 0, `0x61C` `0x00020004`, `0x648` 0, `0x6D8`
+/// `0x01000000` and `0x6DC` 0, and test M's two-unit renders hung under it.
+pub const FULL_TABLE: [(usize, u32); 7] = [
+    (0x610, 0x0003_0001),
+    (0x614, 0x1E3C_E500),
+    (0x618, 0x1E3C_E500),
+    (0x61C, 0x0002_0007),
+    (0x648, 1),
+    (0x6D8, 0x0900_0000),
+    (0x6DC, 0x3F80_0001),
+];
+
+/// [`FULL_TABLE`] with register `off` at this image's own value instead
+/// (`0x614` takes `0x618` with it: Dell writes the pair alike).
+#[must_use]
+pub fn full_but(off: usize) -> [(usize, u32); 7] {
+    let ours = |o: usize| match o {
+        0x61C => 0x0002_0004,
+        0x6D8 => 0x0100_0000,
+        _ => 0,
+    };
+    let mut t = FULL_TABLE;
+    for p in &mut t {
+        if p.0 == off || (off == 0x614 && p.0 == 0x618) {
+            p.1 = ours(p.0);
+        }
+    }
+    t
+}
+
+/// Unit 1's combine words for an 8-bit grey texture (kind 2), by
+/// `glTexEnv`'s mode: `libGLES_CL.dll`'s unit-1 table (`0x0225D3A0` + 100,
+/// read from the file; docs/hw/2700g.md "Unit 1's table").
+pub const UNIT1_MODES: [(&str, u32); 5] = [
+    ("MODULATE", 0x8E08_4E10),
+    ("DECAL", 0xD608_6E10),
+    ("BLEND", 0x8CE0_4E10),
+    ("REPLACE", 0xD608_7610),
+    ("ADD", 0xCE80_4E10),
+];
+
+/// Test U's depth cases, from the GLES driver's scene routine with a
+/// depth buffer (`0x0225E5C4`): the TA's `0x85C` gains bit 19, and bit 18
+/// stays only when the depth is loaded; `0x610` is `field << 7` with bit 1
+/// (store) and bit 0 when loaded. The field is eight bits (`0x0225E8F8`
+/// masks `0x7F80`), the product of two small surface numbers less one
+/// (`0x02261580`), 0 for a plain surface; without a depth buffer the word
+/// is `0x00030001` instead. Run glesfeat-0028 sent the tile count there
+/// (1199, spilling into bits 17-15) and every such render came out white
+/// (R603). `(0x85C set, 0x85C clear, 0x610)` for a scene that clears the
+/// depth (`load` false) or loads it.
+#[must_use]
+pub const fn depth_scene(field: u32, load: bool) -> (u32, u32, u32) {
+    let w610 = (field & 0xFF) << 7 | 2 | load as u32;
+    if load {
+        (1 << 19 | 1 << 18, 0, w610)
+    } else {
+        (1 << 19, 1 << 18, w610)
+    }
+}
+
 /// Test G (ROADMAP step 3, the give-up audit's item 1): Gouraud at the
 /// cores' divide 1 through the tile accelerator against our hand-written
 /// objects. Dell's driver draws Gouraud right at 74.75 MHz / 1
@@ -993,8 +1057,8 @@ mod image {
     use rp_hal_x51v::vcore::{self, Code};
 
     use super::{
-        DellItem, MARKER, QUAD, SENTINEL, TRIS, TSP_ALPHA_TEST, TSP_SMOOTH, Tally, adopt_flags,
-        alpha_word, ta_draw,
+        DellItem, FULL_TABLE, MARKER, QUAD, SENTINEL, TRIS, TSP_ALPHA_TEST, TSP_SMOOTH, Tally,
+        UNIT1_MODES, adopt_flags, alpha_word, full_but, ta_draw,
     };
 
     use rp_image::crash;
@@ -1068,6 +1132,16 @@ mod image {
     /// Test F alone, the chip's per-vertex fog (`RP_GLESFEAT_F=1`; device
     /// build `RP_GLESFEAT_F=1 cargo xtask codegen-variant rp-glesfeat f`).
     const TEST_F: bool = option_env!("RP_GLESFEAT_F").is_some();
+    /// Test U alone, the 3D core's remaining unknowns in one run
+    /// (`RP_GLESFEAT_U=1`; device build `RP_GLESFEAT_U=1 cargo xtask
+    /// codegen-variant rp-glesfeat u`): fog (test F's cases), TSP bit 14,
+    /// unit 1's combine modes, depth kept across renders, then which of
+    /// Dell's table words the second unit needs.
+    const TEST_U: bool = option_env!("RP_GLESFEAT_U").is_some();
+    /// Test U's depth step alone (`RP_GLESFEAT_U4=1`; device build
+    /// `RP_GLESFEAT_U4=1 cargo xtask codegen-variant rp-glesfeat u4`):
+    /// R603's run, so the steps run glesfeat-0028 answered aren't run again.
+    const TEST_U4: bool = option_env!("RP_GLESFEAT_U4").is_some();
     /// Test G2 instead of G (`RP_GLESFEAT_G2=1`; device build
     /// `RP_GLESFEAT_G2=1 cargo xtask codegen-variant rp-glesfeat g2`).
     const TEST_G2: bool = option_env!("RP_GLESFEAT_G2").is_some();
@@ -2059,6 +2133,24 @@ mod image {
         words: usize,
         over: &[(usize, u32)],
     ) -> TaOut {
+        through_ta_grid(e, vram, draws, words, over, (0, 0))
+    }
+
+    /// Not a register: an `over` pair with this offset carries bits to OR
+    /// into every region header between the TA and the render (test U6).
+    const REGION_KEY: usize = usize::MAX;
+
+    /// [`through_ta`] with bits of the TA's `0x85C` set and cleared for
+    /// the scene (`grid`: test U's depth cases).
+    #[inline(never)]
+    fn through_ta_grid(
+        e: &mut Engine<Mmio>,
+        vram: &mut [u8],
+        draws: &[&[u32]],
+        words: usize,
+        over: &[(usize, u32)],
+        grid: (u32, u32),
+    ) -> TaOut {
         let l = lay();
         let mut out = TaOut {
             ta: false,
@@ -2085,14 +2177,12 @@ mod image {
             size: l.pm_size,
             table: l.pm_table as u32,
         });
-        let fed = m3::ta::feed(
-            &mut e.regs,
-            &ready,
-            &ta,
-            m3::ta::draws(draws),
-            clock,
-            200_000,
-        );
+        let fed = {
+            let mut f =
+                m3::ta::Feed::start_grid(&mut e.regs, &ready, &ta, clock, 200_000, grid.0, grid.1);
+            let _ = m3::ta::draws(draws).all(|item| f.put(item));
+            f.finish()
+        };
         out.ta = fed.done;
         if let Some(s) = fed.stuck {
             log!("    the FIFO stayed full (status 0x{s:08x}): the stream cut short");
@@ -2100,6 +2190,19 @@ mod image {
         if !out.ta {
             log!("    the TA never said done: no render");
             return out;
+        }
+        // U6: Dell's services OR flag bits into every region header
+        // before a render (`ddi_2700g` `0x0211881C`: bit 30 on all of a
+        // target that has attached buffers, bit 29 on a flushed list's).
+        let or = over.iter().find(|p| p.0 == REGION_KEY).map_or(0, |p| p.1);
+        if or != 0 {
+            for k in 0..(COLS * ROWS) as usize {
+                let a = l.ta_regions + 8 * k;
+                if let Some(h) = load32_volatile(vram, a) {
+                    let _ = store32_volatile(vram, a, h | or);
+                }
+            }
+            cpu::drain_write_buffer();
         }
         // The first tile the TA put something in, its list, its objects.
         let tile = (0..(COLS * ROWS) as usize)
@@ -2434,7 +2537,9 @@ mod image {
     /// primitive word don't change, so the TSP alone must tell the TA the
     /// vertex is a word longer. Not read: the word's encoding. The cases
     /// ask the chip: white untextured triangles over grey, fog colour red,
-    /// a plain draw (the control) after each.
+    /// a plain draw (the control) after each. **Answered by run
+    /// glesfeat-0040** (the cases as they stand, with TSP bit 23): fog
+    /// draws; the word's top byte 0 is all fog, 255 none.
     ///
     /// Reading the log: a case is drawn if TA and render are done and the
     /// control after it is white. "fog 00" and "fog FF" tell the word's
@@ -2448,29 +2553,64 @@ mod image {
     fn fog(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         const RED: u32 = 0xFFFF_0000;
         let clip = m3::ta::clip(W, H);
-        let fog_tsp = (TSP_SMOOTH & !(1 << 25)) | 1 << 24;
+        // Run glesfeat-0028: with bit 24 for 25 alone every six-word
+        // corner lost its triangle. Read after it (`0x02267D08`, the
+        // state's rebuild): **`GL_FOG` also sets TSP bit 23**, beside the
+        // shading bit 22 and the units' bits 19-16, the bits that tell
+        // the corner's words; the first run never set it. So: the same
+        // forms with bit 23, and bit 23 with bit 25 kept (which of 24
+        // and 25 is the fog itself).
+        let fog_tsp = (TSP_SMOOTH & !(1 << 25)) | 1 << 24 | 1 << 23;
+        let word_only = TSP_SMOOTH | 1 << 23;
         let corners = [(100.0f32, 100.0f32), (380.0, 100.0), (100.0, 540.0)];
         // (name, TSP, colour, the fog word a corner or none)
         let control = ("control", TSP_SMOOTH, 0xFFFF_FFFFu32, None);
-        let cases: [(&str, u32, u32, Option<[u32; 3]>); 11] = [
+        let cases: [(&str, u32, u32, Option<[u32; 3]>); 13] = [
             control,
-            ("fog 00", fog_tsp, 0xFFFF_FFFF, Some([0; 3])),
-            control,
-            ("fog FF", fog_tsp, 0xFFFF_FFFF, Some([0xFF00_0000; 3])),
+            ("bit 23, fog 00", fog_tsp, 0xFFFF_FFFF, Some([0; 3])),
             control,
             (
-                "ramp 00 FF 00",
+                "bit 23, fog FF",
+                fog_tsp,
+                0xFFFF_FFFF,
+                Some([0xFF00_0000; 3]),
+            ),
+            control,
+            (
+                "bit 23, ramp 00 FF 00",
                 fog_tsp,
                 0xFFFF_FFFF,
                 Some([0, 0xFF00_0000, 0]),
             ),
             control,
-            ("low bytes", fog_tsp, 0xFF40_4040, Some([0x00FF_FFFF; 3])),
+            (
+                "bit 23, low bytes",
+                fog_tsp,
+                0xFF40_4040,
+                Some([0x00FF_FFFF; 3]),
+            ),
             control,
-            ("five words", fog_tsp, 0xFFFF_FFFF, None),
+            (
+                "bit 23, bit 25 kept, fog FF",
+                word_only,
+                0xFFFF_FFFF,
+                Some([0xFF00_0000; 3]),
+            ),
+            control,
+            (
+                "bit 23, bit 25 kept, low bytes",
+                word_only,
+                0xFF40_4040,
+                Some([0x00FF_FFFF; 3]),
+            ),
             control,
         ];
-        for (name, tsp, colour, fog) in cases {
+        // Each form under this image's own 3D table, then under Dell's
+        // full one (the second texture unit needed the full one).
+        for (full, (name, tsp, colour, fog)) in [false, true]
+            .into_iter()
+            .flat_map(|t| cases.map(move |c| (t, c)))
+        {
             rt::check_in();
             let fill = rp_image::need(
                 cmd::fill(
@@ -2509,13 +2649,586 @@ mod image {
             // The fog colour: in the 3D stage's table if it is there, and
             // written before it either way.
             e.regs.write32(MBX + 0x63C, RED);
-            let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 32, &[(0x63C, RED)]);
+            let over: &[(usize, u32)] = if full { &FULL_TABLE } else { &[] };
+            let TaOut { ta, done, .. } = through_ta(e, vram, &[&st[..n]], 32, over);
+            let table = if full { "Dell's table" } else { "our table" };
             log!(
-                "  F {name} (TSP 0x{tsp:08x}, colour 0x{colour:08x}): {n} words, TA done {ta}, render done {done}; left (130,150) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}; 0x63C reads 0x{:08x}",
+                "  F {table}, {name} (TSP 0x{tsp:08x}, colour 0x{colour:08x}): {n} words, TA done {ta}, render done {done}; left (130,150) 0x{:08x}, mid (230,120) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}; 0x63C reads 0x{:08x}",
                 px(vram, 130, 150),
+                px(vram, 230, 120),
                 px(vram, 340, 120),
                 px(vram, 400, 600),
                 e.regs.read32(MBX + 0x63C)
+            );
+        }
+    }
+
+    /// Fog on a textured corner (what the carousel's pages are): run
+    /// glesfeat-0040 showed fog on untextured corners. Dell's layout
+    /// (`0x02272C30`) puts the word after the colour and before the
+    /// texture's u, v: x, y, z, 1/w, colour, the word, u, v. One unit,
+    /// the grey 0x80 texture under a white corner colour, fog colour red.
+    ///
+    /// Reading the log: "fog FF" must read the texture's grey (about
+    /// `0x80`), "fog 00" red, the ramp between them left to right; a form
+    /// that reads the background lost its triangle (the word is not
+    /// there for a textured corner).
+    #[inline(never)]
+    fn fog_textured(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        const RED: u32 = 0xFFFF_0000;
+        u_textures(vram);
+        let mut tex = m3::ta::dell_texture(TEX as u32);
+        tex[0] = m3::tex::tex0(0, 10);
+        tex[2] = 0x8608_4610;
+        let plain = m3::ta::TSP_DELL_TEXTURED;
+        let cases: [(&str, u32, Option<[u32; 3]>); 5] = [
+            ("control, no word", plain, None),
+            ("fog FF", m3::fogged(plain), Some([0xFF00_0000; 3])),
+            ("fog 00", m3::fogged(plain), Some([0; 3])),
+            (
+                "ramp 00 FF 00",
+                m3::fogged(plain),
+                Some([0, 0xFF00_0000, 0]),
+            ),
+            ("control, no word", plain, None),
+        ];
+        for (full, (name, tsp, fog)) in [false, true]
+            .into_iter()
+            .flat_map(|t| cases.map(move |c| (t, c)))
+        {
+            rt::check_in();
+            u_grey(e, vram);
+            let mut st = [0u32; 48];
+            let mut n = 0;
+            let mut put = |v: u32| {
+                st[n] = v;
+                n += 1;
+            };
+            put(0x1000_0057);
+            put(tsp);
+            put(ISP_ALWAYS);
+            tex.iter().for_each(|&v| put(v));
+            put(m3::ta::clip(W, H));
+            put(0);
+            put(m3::ta::STRIP);
+            for (k, (x, y, u, v)) in [
+                (100.0f32, 100.0f32, 0.0f32, 0.0f32),
+                (380.0, 100.0, 1.0, 0.0),
+                (100.0, 540.0, 0.0, 1.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for word in [
+                    x.to_bits(),
+                    y.to_bits(),
+                    1.0f32.to_bits(),
+                    1.0f32.to_bits(),
+                    0xFFFF_FFFF,
+                ] {
+                    put(word);
+                }
+                if let Some(f) = fog {
+                    put(f[k]);
+                }
+                put(u.to_bits());
+                put(v.to_bits());
+            }
+            e.regs.write32(MBX + 0x63C, RED);
+            let over: &[(usize, u32)] = if full { &FULL_TABLE } else { &[] };
+            let out = through_ta(e, vram, &[&st[..n]], 0, over);
+            let table = if full { "Dell's table" } else { "our table" };
+            log!(
+                "  F textured, {table}, {name} (TSP 0x{tsp:08x}): {n} words, TA done {}, render done {}; left (130,150) 0x{:08x}, mid (230,120) 0x{:08x}, right (340,120) 0x{:08x}, outside (400,600) 0x{:08x}",
+                out.ta,
+                out.done,
+                px(vram, 130, 150),
+                px(vram, 230, 120),
+                px(vram, 340, 120),
+                px(vram, 400, 600)
+            );
+            if !(out.ta && out.done) {
+                let ok = u_recover(e, vram);
+                log!("    (recovered with the 3D clock cycled: {ok})");
+            }
+        }
+    }
+
+    /// Test U's recovery after a TA stall or a hung render: the 3D clock
+    /// off 1 ms and on, the core reset, the manager set up (test M2's way
+    /// B, 3 of 3 on the X51v; the reset alone leaves the TA path hung).
+    fn u_recover(e: &mut Engine<Mmio>, vram: &mut [u8]) -> bool {
+        clock::cycle_3d(&mut e.regs, rt::delay_us);
+        e.reset(rt::delay_us);
+        pm_init(e, vram)
+    }
+
+    /// The target filled grey by the 2D engine.
+    fn u_grey(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        let fill = rp_image::need(
+            cmd::fill(
+                Format::BPP32,
+                TARGET,
+                STRIDE,
+                (0, 0, W as u16, H as u16),
+                GREY,
+            ),
+            "a 2D rectangle",
+        );
+        let _ = e.submit(&fill).and_then(|()| e.finish(vram, 200_000));
+    }
+
+    /// An untextured strip of four corners (a rectangle `x0..x1` x
+    /// `y0..y1` at depth `z`, 1/w 1.0) with its state block, into `st`
+    /// from `n`; the words after it.
+    fn u_quad(
+        st: &mut [u32],
+        mut n: usize,
+        tsp: u32,
+        isp: u32,
+        rect: (f32, f32, f32, f32),
+        z: f32,
+        colour: u32,
+    ) -> usize {
+        let (x0, y0, x1, y1) = rect;
+        let clip = m3::ta::clip(W, H);
+        for v in [crate::TA_STATE, tsp, isp, clip, 0, crate::TA_STRIP] {
+            st[n] = v;
+            n += 1;
+        }
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            for word in [
+                x.to_bits(),
+                y.to_bits(),
+                z.to_bits(),
+                1.0f32.to_bits(),
+                colour,
+            ] {
+                st[n] = word;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// U2, TSP bit 14 (the GLES driver sets it, and clears bit 8, when
+    /// `GL_ALPHA_TEST` can fail: `0x022677E0`; test A found the test
+    /// itself works without it). The reading tried: bit 14 is PowerVR's
+    /// punch-through kind, which decides whether a pixel that fails the
+    /// alpha test still writes its depth. A near red rectangle (z 0.3,
+    /// vertex alpha 64, the test "greater 128": every pixel fails; depth
+    /// "less", written) and then a far blue one (z 0.5, "less") over the
+    /// same place, under Dell's full table (depth starts at 1.0).
+    ///
+    /// Reading the log: "blue alone" must be blue and "red passes" red
+    /// (the depth test works as set). Then a case whose pixel is blue: the
+    /// failed pixels left no depth; grey: they wrote it and hid the blue.
+    /// If the cases with bit 14 differ from those without, that is what
+    /// the bit does; if all four agree, the bit is not this.
+    #[inline(never)]
+    fn u_bit14(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        let base = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
+        let rect = (100.0, 100.0, 380.0, 540.0);
+        let fails = alpha_word(4, 128);
+        let cases: [(&str, Option<(u32, u32)>); 6] = [
+            ("blue alone", None),
+            ("red passes (test always)", Some((base, ISP_ALWAYS))),
+            (
+                "red fails, bits 14 and 8 clear",
+                Some((base & !(1 << 8), fails)),
+            ),
+            (
+                "red fails, bit 14 set, bit 8 clear (Dell's)",
+                Some(((base | TSP_ALPHA_TEST) & !(1 << 8), fails)),
+            ),
+            (
+                "red fails, bit 14 clear, bit 8 set",
+                Some((base | 1 << 8, fails)),
+            ),
+            (
+                "red fails, bits 14 and 8 set",
+                Some((base | TSP_ALPHA_TEST | 1 << 8, fails)),
+            ),
+        ];
+        for (name, near) in cases {
+            rt::check_in();
+            u_grey(e, vram);
+            let mut st = [0u32; 64];
+            let mut n = 0;
+            if let Some((tsp, isp)) = near {
+                n = u_quad(&mut st, n, tsp, isp, rect, 0.3, 0x40FF_0000);
+            }
+            let first = n;
+            n = u_quad(&mut st, n, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
+            let draws: [&[u32]; 2] = [&st[..first], &st[first..n]];
+            let draws = if first == 0 { &draws[1..] } else { &draws[..] };
+            let TaOut { ta, done, .. } = through_ta(e, vram, draws, 0, &FULL_TABLE);
+            log!(
+                "  U2 {name}: TA done {ta}, render done {done}; inside (240,320) 0x{:08x}, outside (440,600) 0x{:08x}",
+                px(vram, 240, 320),
+                px(vram, 440, 600)
+            );
+            if !(ta && done) {
+                let ok = u_recover(e, vram);
+                log!("    (recovered with the 3D clock cycled: {ok})");
+            }
+        }
+    }
+
+    /// A two-unit draw (unit 0 the grey 0x80 texture, unit 1 the 0x40 one
+    /// with combine word `tex2b`; `units` 1: unit 0 alone, the control)
+    /// under the 3D stage words `over`; what it did and the pixel inside.
+    #[inline(never)]
+    fn u_two(
+        e: &mut Engine<Mmio>,
+        vram: &mut [u8],
+        units: usize,
+        tex2b: u32,
+        over: &[(usize, u32)],
+    ) -> (TaOut, u32) {
+        let tex = |addr: usize, tex2: u32| {
+            let mut w = m3::ta::dell_texture(addr as u32);
+            w[0] = m3::tex::tex0(0, 10);
+            w[2] = tex2;
+            w
+        };
+        let a = tex(TEX, 0x8608_4610);
+        let b = tex(TEX_B, tex2b);
+        // Half-Life's two-unit TSP (kit 112): bit 16 and bits 19-17 = 2.
+        let tsp = if units == 2 {
+            (m3::ta::TSP_DELL_TEXTURED & !(0xF << 16)) | 2 << 17 | 1 << 16
+        } else {
+            m3::ta::TSP_DELL_TEXTURED
+        };
+        u_grey(e, vram);
+        let mut st = [0u32; 48];
+        let mut n = 0;
+        let mut put = |v: u32| {
+            st[n] = v;
+            n += 1;
+        };
+        put(if units == 2 { 0x1000_005F } else { 0x1000_0057 });
+        put(tsp);
+        put(ISP_ALWAYS);
+        a.iter().for_each(|&v| put(v));
+        if units == 2 {
+            b.iter().for_each(|&v| put(v));
+        }
+        put(m3::ta::clip(W, H));
+        put(0);
+        put(m3::ta::STRIP);
+        for (x, y, u, v) in [
+            (100.0f32, 100.0f32, 0.0f32, 0.0f32),
+            (380.0, 100.0, 1.0, 0.0),
+            (100.0, 540.0, 0.0, 1.0),
+        ] {
+            for word in [
+                x.to_bits(),
+                y.to_bits(),
+                1.0f32.to_bits(),
+                1.0f32.to_bits(),
+                0xFFFF_FFFF,
+                u.to_bits(),
+                v.to_bits(),
+            ] {
+                put(word);
+            }
+            if units == 2 {
+                put(u.to_bits());
+                put(v.to_bits());
+            }
+        }
+        let out = through_ta(e, vram, &[&st[..n]], 0, over);
+        let inside = px(vram, 150, 200);
+        if !(out.ta && out.done) {
+            let ok = u_recover(e, vram);
+            log!("    (recovered with the 3D clock cycled: {ok})");
+        }
+        (out, inside)
+    }
+
+    /// The two grey textures test M drew with (8 x 8, code 10).
+    fn u_textures(vram: &mut [u8]) {
+        for k in 0..16 {
+            let _ = store32_volatile(vram, TEX + 4 * k, 0x8080_8080);
+            let _ = store32_volatile(vram, TEX_B + 4 * k, 0x4040_4040);
+        }
+        cpu::drain_write_buffer();
+    }
+
+    /// U3, unit 1's combine modes on the device (only MODULATE has been
+    /// drawn, by Half-Life): each of the GLES table's five words for a
+    /// grey texture, under Dell's full table, white corners, unit 0 grey
+    /// 0x80 and unit 1 grey 0x40.
+    ///
+    /// Reading the log, the pixel's grey: MODULATE 0x80 x 0x40 = about
+    /// 0x20; REPLACE 0x40; ADD 0xC0; DECAL and BLEND are what the chip
+    /// says (GL's DECAL of a texture without alpha is REPLACE, 0x40; BLEND
+    /// mixes toward the environment colour, not set here).
+    #[inline(never)]
+    fn u_modes(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        u_textures(vram);
+        let (o, p) = u_two(e, vram, 1, 0, &FULL_TABLE);
+        log!(
+            "  U3 one unit (control): TA done {}, render done {}; inside 0x{p:08x}",
+            o.ta,
+            o.done
+        );
+        for (name, word) in UNIT1_MODES {
+            rt::check_in();
+            let (o, p) = u_two(e, vram, 2, word, &FULL_TABLE);
+            log!(
+                "  U3 unit 1 {name} (0x{word:08x}): TA done {}, render done {}; inside 0x{p:08x}",
+                o.ta,
+                o.done
+            );
+        }
+    }
+
+    /// Where test U's depth buffer is: 2 MiB of free 2700G memory between
+    /// the TA's buffers and the region array.
+    const U_DEPTH: usize = 0x00B0_0000;
+    const U_DEPTH_BYTES: usize = 0x0020_0000;
+    const U_DEPTH_FILL: u32 = 0xAAAA_AAAA;
+
+    /// U4, depth kept across renders on the TA path (T11 and T11b found
+    /// nothing stored on the direct path). The GLES driver's scene routine
+    /// with a depth buffer (`0x0225E5C4`) sets the TA's `0x85C` bit 19
+    /// (and bit 18 when the depth is loaded: no clear pending), `0x610`'s
+    /// store and load bits, `0x674` the buffer. Answered by runs
+    /// glesfeat-0036 to -0038 (docs/hw/2700g.md "Depth kept: answered");
+    /// what stays here is the last run's three parts.
+    ///
+    /// Reading the log: "kept" lines: A stores a red quad at 0.3, B a
+    /// blue one at 0.2 over A's place (left) and beside it (right); with
+    /// the load "less" is blue on the left and "greater" is not, and the
+    /// store-only controls show neither. "format" lines: the buffer
+    /// filled with one word, then a load scene: which words let a pixel
+    /// draw and what is stored back. "store only" lines: the tests a
+    /// scene without the load passes (it starts at 0.0).
+    #[inline(never)]
+    fn u_depth(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        let tsp = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
+        let changed = |vram: &[u8]| {
+            (0..U_DEPTH_BYTES / 4)
+                .filter(|k| load32_volatile(vram, U_DEPTH + 4 * k) != Some(U_DEPTH_FILL))
+                .fold((0u32, usize::MAX, 0usize), |(n, lo, hi), k| {
+                    (n + 1, lo.min(k), hi.max(k))
+                })
+        };
+        let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
+        // Runs glesfeat-0036 and -0037, by what the chip did: bit 18 with
+        // `0x610` bit 0 is the **load** (Dell sets them when no depth
+        // clear is pending), bit 19 with `0x610` bit 1 the depth buffer
+        // itself (stored at the scene's end). A store-only scene starts
+        // at depth 0.0, so "less" draws nothing there and "always" does;
+        // a stored word is the depth's float less its low four bits, with
+        // bit 0 set (`0x3E999991` for 0.3, `0x00000001` where nothing
+        // wrote); a loaded word whose low bits are 0 (our old fill's)
+        // lets no pixel draw. Run -0037 kept A's 0.3 through B (the word
+        // stayed, and "greater" at 0.5 replaced it) but its B depths could
+        // not tell a compare against 0.3 from one against 0.0. This run:
+        // (1) B at 0.2, both directions, against controls that store only;
+        // (2) the word's format: the buffer filled with one word, one load
+        // scene over it; (3) the tests a store-only scene passes.
+        const F: u32 = (COLS - 1) << 7;
+        type Scene = ((u32, u32), u32);
+        let store: Scene = ((1 << 19, 1 << 18), F | 2);
+        let load: Scene = ((3 << 18, 0), F | 3);
+        let test = |mode: u32| m3::depth_test(TSP_SMOOTH, mode, true);
+        let aw = test(m3::depth::ALWAYS);
+        let gt = test(m3::depth::GREATER);
+        let dw = |vram: &[u8], x: usize, y: usize| {
+            load32_volatile(vram, U_DEPTH + 4 * (y * W as usize + x)).unwrap_or(0xDEAD_BEEF)
+        };
+        let fill = |vram: &mut [u8], word: u32| {
+            for k in 0..U_DEPTH_BYTES / 4 {
+                let _ = store32_volatile(vram, U_DEPTH + 4 * k, word);
+            }
+            cpu::drain_write_buffer();
+        };
+        // One scene of one quad; (TA done, render done).
+        let scene =
+            |e: &mut Engine<Mmio>, vram: &mut [u8], quad: (u32, f32, f32, u32), mode: Scene| {
+                let mut st = [0u32; 64];
+                let (quad_tsp, z, x1, colour) = quad;
+                let n = u_quad(
+                    &mut st,
+                    0,
+                    quad_tsp,
+                    ISP_ALWAYS,
+                    (100.0, 100.0, x1, 540.0),
+                    z,
+                    colour,
+                );
+                e.regs.write32(MBX + 0x674, U_DEPTH as u32);
+                e.regs.write32(MBX + 0x6D0, w6d0);
+                let t = FULL_TABLE;
+                let mut over = [t[0], t[1], t[2], t[3], t[4], t[5], t[6], (REGION_KEY, 0)];
+                over[0].1 = mode.1;
+                over[1].1 = 0x1E3C_E508;
+                over[2].1 = 0x1E3C_E508;
+                over[6].1 = b6dc;
+                let o = through_ta_grid(e, vram, &[&st[..n]], 0, &over, mode.0);
+                if !(o.ta && o.done) {
+                    let ok = u_recover(e, vram);
+                    log!("    (a scene failed; recovered with the 3D clock cycled: {ok})");
+                }
+                (o.ta, o.done)
+            };
+        // Pixels of `colour` in the quad's columns `x0..x1`.
+        let count = |vram: &[u8], x0: u32, x1: u32, colour: u32| {
+            let mut n = 0u32;
+            for y in 100..540 {
+                for x in x0..x1 {
+                    n += u32::from(px(vram, x, y) == colour);
+                }
+            }
+            n
+        };
+        const RED: u32 = 0xFFFF_0000;
+        const BLUE: u32 = 0xFF00_00FF;
+        let _ = changed;
+        // (1) Both directions against the kept 0.3.
+        let part1: [(&str, Scene, u32); 4] = [
+            ("B loads, less 0.2 (kept: blue on the left)", load, tsp),
+            ("B loads, greater 0.2 (kept: none on the left)", load, gt),
+            ("B stores only, less 0.2 (control: none)", store, tsp),
+            ("B stores only, greater 0.2 (control: blue)", store, gt),
+        ];
+        for (name, mode_b, tsp_b) in part1 {
+            rt::check_in();
+            fill(vram, 1);
+            u_grey(e, vram);
+            let a = scene(e, vram, (aw, 0.3, 240.0, RED), store);
+            let (ra, da) = (count(vram, 100, 240, RED), dw(vram, 140, 320));
+            let b = scene(e, vram, (tsp_b, 0.2, 380.0, BLUE), mode_b);
+            log!(
+                "  U4 kept: A stores always 0.3 ({} {}, red {ra} of 61600, word 0x{da:08x}); {name}: {} {}, blue left {} of 61600, right {} of 61600; words after: left 0x{:08x}, right 0x{:08x}",
+                a.0,
+                a.1,
+                b.0,
+                b.1,
+                count(vram, 100, 240, BLUE),
+                count(vram, 240, 380, BLUE),
+                dw(vram, 140, 320),
+                dw(vram, 340, 320)
+            );
+        }
+        // (2) The word's format: one load scene, "greater" at 0.7, over a
+        // buffer filled with one word.
+        for word in [
+            0x0000_0001u32,
+            0x0000_0000,
+            0x3F00_0001,
+            0x3F00_0000,
+            0x3F00_0002,
+            0x3F00_0004,
+            0x3F00_0008,
+            0x3F4C_CCC1,
+            0xBF00_0001,
+            0x7F00_0001,
+        ] {
+            rt::check_in();
+            fill(vram, word);
+            u_grey(e, vram);
+            let b = scene(e, vram, (gt, 0.7, 240.0, BLUE), load);
+            log!(
+                "  U4 format: filled 0x{word:08x}, a load scene, greater 0.7 with write: {} {}, blue {} of 61600; words after: at the quad 0x{:08x}, beside it (97,97) 0x{:08x}, far (440,600) 0x{:08x}",
+                b.0,
+                b.1,
+                count(vram, 100, 240, BLUE),
+                dw(vram, 140, 320),
+                dw(vram, 97, 97),
+                dw(vram, 440, 600)
+            );
+        }
+        // (3) The tests a store-only scene passes at 0.3 (it starts at 0.0).
+        for (name, mode) in [
+            ("less", m3::depth::LESS),
+            ("greater", m3::depth::GREATER),
+            ("greater or equal", m3::depth::GEQUAL),
+            ("not equal", m3::depth::NOT_EQUAL),
+            ("always", m3::depth::ALWAYS),
+        ] {
+            rt::check_in();
+            fill(vram, U_DEPTH_FILL);
+            u_grey(e, vram);
+            let a = scene(e, vram, (test(mode), 0.3, 240.0, RED), store);
+            log!(
+                "  U4 store only, {name} 0.3 with write: {} {}, red {} of 61600, (140,320) 0x{:08x}; word at the quad 0x{:08x}",
+                a.0,
+                a.1,
+                count(vram, 100, 240, RED),
+                px(vram, 140, 320),
+                dw(vram, 140, 320)
+            );
+        }
+        // (4) Run -0038 left one thing open: in a store-only scene
+        // "greater" and "not equal" wrote their depth and drew 127 or 128
+        // pixels of 61,600. The same tests with the depth write off, and
+        // where the few red pixels are.
+        for (name, mode, write) in [
+            ("greater, write", m3::depth::GREATER, true),
+            ("greater, no write", m3::depth::GREATER, false),
+            ("not equal, no write", m3::depth::NOT_EQUAL, false),
+            ("greater or equal, no write", m3::depth::GEQUAL, false),
+        ] {
+            rt::check_in();
+            fill(vram, U_DEPTH_FILL);
+            u_grey(e, vram);
+            let quad = m3::depth_test(TSP_SMOOTH, mode, write);
+            let a = scene(e, vram, (quad, 0.3, 240.0, RED), store);
+            let (mut n, mut x0, mut x1, mut y0, mut y1) = (0u32, u32::MAX, 0u32, u32::MAX, 0u32);
+            for y in 100..540 {
+                for x in 100..240 {
+                    if px(vram, x, y) == RED {
+                        n += 1;
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+            }
+            log!(
+                "  U4 store only, {name}, 0.3: {} {}, red {n} of 61600 (x {x0}..{x1}, y {y0}..{y1}); word at the quad 0x{:08x}",
+                a.0,
+                a.1,
+                dw(vram, 140, 320)
+            );
+        }
+        e.regs.write32(MBX + 0x674, 0);
+        e.regs.write32(MBX + 0x6D0, 0);
+    }
+
+    /// U5, which of Dell's table words the second unit needs (test M hung
+    /// under this image's table; under the full one it draws, never
+    /// isolated): the MODULATE draw under the full table with one register
+    /// at this image's value, a one-unit control under the full table
+    /// after each. Last in the run: a hang here costs nothing after it.
+    ///
+    /// Reading the log: a case that hangs or draws wrong (not about 0x20)
+    /// names a word the second unit needs; one that draws needs it not.
+    #[inline(never)]
+    fn u_table(e: &mut Engine<Mmio>, vram: &mut [u8]) {
+        u_textures(vram);
+        let word = UNIT1_MODES[0].1;
+        let (o, p) = u_two(e, vram, 2, word, &FULL_TABLE);
+        log!(
+            "  U5 the full table: TA done {}, render done {}; inside 0x{p:08x}",
+            o.ta,
+            o.done
+        );
+        for off in [0x610usize, 0x614, 0x61C, 0x648, 0x6D8, 0x6DC] {
+            rt::check_in();
+            let (o, p) = u_two(e, vram, 2, word, &full_but(off));
+            let (c, cp) = u_two(e, vram, 1, 0, &FULL_TABLE);
+            log!(
+                "  U5 without 0x{off:x}: TA done {}, render done {}; inside 0x{p:08x}; the control after: render done {}, inside 0x{cp:08x}",
+                o.ta,
+                o.done,
+                c.done
             );
         }
     }
@@ -5894,10 +6607,43 @@ mod image {
             test_g4(&mut e, vram);
         } else if ready && TEST_G3 {
             test_g3(&mut e, vram);
+        } else if ready && TEST_U4 {
+            say(vram, &["RP-GLESFEAT U4", "STEP 1 OF 1", "U4: DEPTH KEPT"]);
+            log!(
+                "U4: depth kept across renders on the TA path (0x85C bit 19), 0x610 as Dell's with a depth buffer"
+            );
+            u_depth(&mut e, vram);
+        } else if ready && TEST_U {
+            say(
+                vram,
+                &["RP-GLESFEAT U", "STEP 1 OF 5", "U1: PER-VERTEX FOG"],
+            );
+            log!("U1: per-vertex fog (TSP bit 24 for 25, 0x63C red), white triangles over grey");
+            fog(&mut e, vram);
+            say(vram, &["RP-GLESFEAT U", "STEP 2 OF 5", "U2: TSP BIT 14"]);
+            log!("U2: TSP bit 14: does a pixel failing the alpha test still write its depth?");
+            u_bit14(&mut e, vram);
+            say(
+                vram,
+                &["RP-GLESFEAT U", "STEP 3 OF 5", "U3: UNIT 1'S MODES"],
+            );
+            log!("U3: unit 1's combine modes (grey 0x80 in unit 0, 0x40 in unit 1)");
+            u_modes(&mut e, vram);
+            say(vram, &["RP-GLESFEAT U", "STEP 4 OF 5", "U4: DEPTH KEPT"]);
+            log!("U4: depth kept across renders on the TA path (0x85C bit 19)");
+            u_depth(&mut e, vram);
+            say(
+                vram,
+                &["RP-GLESFEAT U", "STEP 5 OF 5", "U5: THE TABLE'S WORDS"],
+            );
+            log!("U5: Dell's 3D table one word at a time under a two-unit draw");
+            u_table(&mut e, vram);
         } else if ready && TEST_F {
             say(vram, &["RP-GLESFEAT F", "STEP 1 OF 1", "F: PER-VERTEX FOG"]);
             log!("F: per-vertex fog (TSP bit 24 for 25, 0x63C red), white triangles over grey");
             fog(&mut e, vram);
+            log!("F: the same on a textured corner (the word between the colour and u, v)");
+            fog_textured(&mut e, vram);
         } else if ready && TEST_G2 {
             test_g2(&mut e, vram);
         } else if ready && TEST_G {
@@ -6037,6 +6783,62 @@ mod tests {
         assert_eq!(alpha_word(7, 100), 0xEC80_0000);
         // Version 23's depth "less" blue square: "alpha < 0".
         assert_eq!(alpha_word(1, 0), 1 << 29);
+    }
+
+    /// Test U's table cases change exactly the word they name (the
+    /// `0x614` case its pair), to this image's own value.
+    #[test]
+    fn full_but_changes_one_word_to_ours() {
+        use super::{FULL_TABLE, full_but};
+        for off in [0x610usize, 0x61C, 0x648, 0x6D8, 0x6DC] {
+            let t = full_but(off);
+            let differ: Vec<_> = t.iter().zip(&FULL_TABLE).filter(|(a, b)| a != b).collect();
+            assert_eq!(differ.len(), 1, "0x{off:x}");
+            assert_eq!(differ[0].0.0, off);
+        }
+        assert_eq!(full_but(0x61C)[3], (0x61C, 0x0002_0004));
+        assert_eq!(full_but(0x6D8)[5], (0x6D8, 0x0100_0000));
+        let pair = full_but(0x614);
+        assert_eq!((pair[1], pair[2]), ((0x614, 0), (0x618, 0)));
+        assert_eq!(
+            full_but(0x999),
+            FULL_TABLE,
+            "an unknown word changes nothing"
+        );
+    }
+
+    /// Test U's depth scenes as the GLES driver's scene routine sets them:
+    /// bit 19 always, bit 18 only when loading; `0x610` store, and load.
+    #[test]
+    fn the_depth_scene_words_are_the_gles_drivers() {
+        use super::depth_scene;
+        assert_eq!(depth_scene(0, false), (1 << 19, 1 << 18, 2));
+        assert_eq!(depth_scene(0, true), (3 << 18, 0, 3));
+        // The field is eight bits: nothing reaches bits 17-15.
+        assert_eq!(depth_scene(1199, true).2 >> 15, 0);
+        assert_eq!(depth_scene(29, false).2, 29 << 7 | 2);
+        // On the TA table's own word (0x400E1): a clear leaves 0x800E1.
+        let (set, clear, _) = depth_scene(0, false);
+        assert_eq!((0x0004_00E1 | set) & !clear, 0x0008_00E1);
+    }
+
+    /// Unit 1's words are the table's row for a grey texture, bit 27 (the
+    /// previous unit's colour) in MODULATE as Half-Life's proven word.
+    #[test]
+    fn unit_1_modes_are_the_tables_row() {
+        use super::UNIT1_MODES;
+        let words: Vec<u32> = UNIT1_MODES.iter().map(|m| m.1).collect();
+        assert_eq!(
+            words,
+            [
+                0x8E08_4E10,
+                0xD608_6E10,
+                0x8CE0_4E10,
+                0xD608_7610,
+                0xCE80_4E10
+            ]
+        );
+        assert_ne!(words[0] & 1 << 27, 0);
     }
 }
 

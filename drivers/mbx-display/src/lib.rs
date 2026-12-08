@@ -23,6 +23,7 @@ pub mod game_route;
 pub mod handback;
 pub mod heat;
 pub mod layers;
+pub mod palette;
 pub mod pattern;
 pub mod rebuild;
 pub mod scanout;
@@ -46,6 +47,9 @@ pub mod reg {
     /// words `0x00RRGGBB` from here (`GFXGAM0`-`16`), used while `GSCTRL`
     /// bit 26 is set.
     pub const GFXGAM0: usize = 0x2250;
+    /// The look-up table's port: `index << 24 | 0x00RRGGBB`
+    /// ([`super::palette`]).
+    pub const GPLUT: usize = 0x2150;
     /// Display sync control.
     pub const DSCTRL: usize = 0x2154;
     /// The display's memory control (mbxfb's name; Windows Mobile leaves
@@ -1007,8 +1011,10 @@ mod tests {
         assert_eq!(w.first(), Some(&(reg::DSCTRL, 0x0000_0020)));
         assert_eq!(w.last(), Some(&(reg::DSCTRL, 0x8000_0020)));
         // The video plane read 0 (hidden, in the graphics plane's bottom
-        // slot): parked in the middle, one write (GC2DC run 2).
-        assert_eq!(w.len(), 2 + 9 + 5 + 1);
+        // slot): parked in the middle, one write (GC2DC run 2); and the
+        // cursor, which read 0 too, to the top (R606).
+        assert_eq!(w.len(), 2 + 9 + 5 + 1 + 1);
+        assert!(w.contains(&(layers::reg::HCSIZE, 0x4000_0000)));
         assert!(w.contains(&(reg::GSCADR, 0x8000_6000)));
         assert!(w.contains(&(layers::reg::VSCADR, 0x0100_0000)));
     }

@@ -2445,6 +2445,27 @@ mod image {
                 );
             }
         }
+        // ADR-0040 step 7g6: bit 17's own probe (every reading of Dell's
+        // fixed-point draws in one run; docs/hw/2700g.md "Bit 17 read
+        // again"). The CPU's feed only.
+        let ta17 = args[..arg_count]
+            .iter()
+            .any(|a| a.to_bytes() == b"-rpta17x");
+        if ta17 {
+            let nochain = args[..arg_count]
+                .iter()
+                .any(|a| a.to_bytes() == b"-rpnochain");
+            let _ = writeln!(
+                uart,
+                "runner: -rpta17x: the bit 17 probe, {} forms on the game's steady frames{}",
+                super::gfx::TA17_FORMS,
+                if nochain {
+                    ""
+                } else {
+                    ": NOT run (it needs -rpnochain: the CPU's feed)"
+                }
+            );
+        }
         // Step 4f: the DMA chain, if asked for.
         let chain = if args[..arg_count]
             .iter()
@@ -2681,6 +2702,7 @@ mod image {
                 )
                 .with_cpu(cpu_n2)
                 .with_probe(probe)
+                .with_ta17(ta17)
                 .with_chain(chain)
                 .with_overlap(
                     args[..arg_count]

@@ -65,11 +65,11 @@ pub const CORNER_WORDS_NO_Z: usize = 6;
 /// with the header.
 pub const CULL: u32 = 3 << 18;
 
-/// Whether `w` is a strip's or a fan's header (either corner layout, a
-/// cull field of 0, 1 or 2).
+/// Whether `w` is a strip's or a fan's header (either corner layout,
+/// float or fixed-point corners, a cull field of 0, 1 or 2).
 #[must_use]
 pub const fn is_prim(w: u32) -> bool {
-    let k = w & !NO_Z & !CULL & 0xFFFF_FF00;
+    let k = w & !NO_Z & !CULL & !FIXED & 0xFFFF_FF00;
     (k == STRIP || k == FAN) && w & CULL != CULL
 }
 
@@ -88,6 +88,94 @@ pub const fn corner_words(w: u32) -> usize {
 #[must_use]
 pub const fn corner_words_in(w: u32, two: bool) -> usize {
     corner_words(w) + if two { UNIT1_WORDS } else { 0 }
+}
+
+/// A strip's or fan's header bit 17 (ADR-0040 step 7g6; **shown on the
+/// X51v**, run port-runner-0002: docs/hw/2700g.md "Bit 17 answered"):
+/// with the state block's bit 6 word [`FIXED_STATE`] the corners' words
+/// are 16.16 fixed point, as Dell's GLES and D3D drivers send every such
+/// draw. A program may send it (R607: Half-Life's emitter built with
+/// `RETROPANE_XASH_TA17=1`); without the state word the picture is wrong
+/// and nothing worse (the run's form 1: no TA left unfinished).
+pub const FIXED: u32 = 1 << 17;
+/// The state block's bit 6 word as both of Dell's drivers send it with
+/// their fixed-point draws (GLES `0x225DF24`, D3D `0x20AEDE0`); their
+/// float draws send 0, as every frame here does. Meaning unmeasured.
+pub const FIXED_STATE: u32 = 0x8000_0010;
+
+/// A float's bits as a fixed-point word with `frac` fraction bits: by
+/// integers alone (the X51v has no FPU), rounded to nearest, saturated at
+/// +-`0x7FFF_FFFF` (never `0x8000_0000`: Dell's D3D emitter replaces that
+/// word, `0x20BC728`).
+#[must_use]
+pub const fn fixed_bits(w: u32, frac: u32) -> u32 {
+    let e = ((w >> 23) & 0xFF) as i32;
+    if e == 0 {
+        return 0;
+    }
+    let m = (w & 0x007F_FFFF) | 0x0080_0000;
+    // m x 2^(e - 150) is the value: times 2^frac
+    let sh = e - 150 + frac as i32;
+    let mag = if sh >= 8 {
+        0x7FFF_FFFF
+    } else if sh >= 0 {
+        m << sh
+    } else if sh >= -24 {
+        let s = (-sh) as u32;
+        (m + (1 << (s - 1))) >> s
+    } else {
+        0
+    };
+    if w >> 31 != 0 {
+        mag.wrapping_neg()
+    } else {
+        mag
+    }
+}
+
+/// One way of sending a frame's strips and fans as fixed-point words: a
+/// candidate of the runner's bit 17 probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedForm {
+    /// What the probe's log calls it.
+    pub name: &'static str,
+    /// Bits added to every strip's and fan's header ([`FIXED`] or 0).
+    pub header: u32,
+    /// Every state block's bit 6 word (its last), if replaced.
+    pub state: Option<u32>,
+    /// Fraction bits of the corners' words; `None` leaves them floats.
+    pub frac: Option<u32>,
+    /// More fraction bits for the depth words (z and 1/w), which then
+    /// carry 2^`depth_up` times the value: every corner of the frame
+    /// alike, so depth order and perspective (ratios) should not change.
+    pub depth_up: u32,
+}
+
+impl FixedForm {
+    /// The header `w` as sent.
+    #[must_use]
+    pub const fn header(&self, w: u32) -> u32 {
+        w | self.header
+    }
+
+    /// Word `k` of the corners after the header `w` (`two`: after a
+    /// [`STATE2`] block) as sent: x, y, the depth words, u, v as
+    /// fixed-point words, the colour as it is.
+    #[must_use]
+    pub const fn word(&self, w: u32, two: bool, k: usize, word: u32) -> u32 {
+        let Some(frac) = self.frac else {
+            return word;
+        };
+        let colour = corner_words(w) - 3;
+        let i = k % corner_words_in(w, two);
+        if i == colour {
+            word
+        } else if i >= 2 && i < colour {
+            fixed_bits(word, frac + self.depth_up)
+        } else {
+            fixed_bits(word, frac)
+        }
+    }
 }
 
 /// TEX0's texel formats a texture may have here, all 16 bits a texel
@@ -425,6 +513,96 @@ pub const fn bus_timed_out(ticks: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bit 17 probe's conversion against the float arithmetic it
+    /// stands for: exact values, rounding both ways, both signs, zero,
+    /// the smallest and largest that fit, saturation (never Dell's
+    /// avoided `0x8000_0000`), infinities and denormals.
+    #[test]
+    fn fixed_bits_is_the_float_times_two_to_the_frac() {
+        let f = |v: f32, q| fixed_bits(v.to_bits(), q) as i32;
+        assert_eq!(f(1.0, 16), 0x1_0000);
+        assert_eq!(f(-1.0, 16), -0x1_0000);
+        assert_eq!(f(0.0, 16), 0);
+        assert_eq!(f(-0.0, 16), 0);
+        assert_eq!(f(479.5, 16), 479 * 65536 + 32768);
+        assert_eq!(f(0.004, 16), 262);
+        assert_eq!(f(0.027, 16), 1769);
+        assert_eq!(f(0.027, 20), 28312);
+        assert_eq!(f(1.0 / 65536.0, 16), 1);
+        assert_eq!(f(0.5 / 65536.0, 16), 1);
+        assert_eq!(f(0.49 / 65536.0, 16), 0);
+        assert_eq!(f(-0.5 / 65536.0, 16), -1);
+        assert_eq!(f(1.0e-30, 16), 0);
+        assert_eq!(f(32767.0, 16), 0x7FFF_0000);
+        assert_eq!(f(32768.0, 16), 0x7FFF_FFFF);
+        assert_eq!(f(-32768.0, 16), -0x7FFF_FFFF);
+        assert_eq!(f(f32::INFINITY, 16), 0x7FFF_FFFF);
+        assert_eq!(f(f32::NEG_INFINITY, 16), -0x7FFF_FFFF);
+        assert_eq!(fixed_bits(1, 16), 0, "a denormal");
+        let mut x = 0x1234_5678u32;
+        for _ in 0..20_000 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let v = (x as i32 >> 9) as f32 / 4096.0; // +-1024, 12 fraction bits
+            for q in [8, 12, 16, 20] {
+                let want = (f64::from(v) * f64::from(1u32 << q)).round() as i32;
+                assert_eq!(f(v, q), want, "{v} at {q}");
+            }
+        }
+    }
+
+    /// The probe's forms rewrite only what they say: the colour never,
+    /// the depth words (z and 1/w, or 1/w alone under [`NO_Z`]) by
+    /// `depth_up` more bits, a second unit's u1, v1 too, and a form with
+    /// no `frac` nothing.
+    #[test]
+    fn a_fixed_form_rewrites_every_word_but_the_colour() {
+        let form = FixedForm {
+            name: "t",
+            header: FIXED,
+            state: Some(FIXED_STATE),
+            frac: Some(16),
+            depth_up: 4,
+        };
+        let one = 1.0f32.to_bits();
+        let colour = 0x3F80_0000; // a colour whose bits are 1.0's
+        let seven = [one, one, one, one, colour, one, one, one, one];
+        let got: Vec<u32> = (0..14)
+            .map(|k| form.word(STRIP | 2, false, k, seven[k % 7]))
+            .collect();
+        let corner = [
+            0x1_0000, 0x1_0000, 0x10_0000, 0x10_0000, colour, 0x1_0000, 0x1_0000,
+        ];
+        assert_eq!(got, [corner, corner].concat());
+        let got: Vec<u32> = (0..6)
+            .map(|k| {
+                form.word(
+                    STRIP | NO_Z | 1,
+                    false,
+                    k,
+                    [one, one, one, colour, one, one][k],
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [0x1_0000, 0x1_0000, 0x10_0000, colour, 0x1_0000, 0x1_0000]
+        );
+        let got: Vec<u32> = (0..9)
+            .map(|k| form.word(FAN | 1, true, k, seven[k]))
+            .collect();
+        assert_eq!(got[4], colour);
+        assert_eq!(got[5..], [0x1_0000; 4]);
+        assert_eq!(form.header(STRIP | NO_Z), STRIP | NO_Z | FIXED);
+        assert!(
+            is_prim(form.header(STRIP)),
+            "R607: a program may send bit 17"
+        );
+        assert!(is_prim(FAN | FIXED | NO_Z | 3) && !is_prim(STRIP | FIXED | CULL));
+        assert_eq!(corner_words(STRIP | FIXED | NO_Z), CORNER_WORDS_NO_Z);
+        let floats = FixedForm { frac: None, ..form };
+        assert_eq!(floats.word(STRIP, false, 0, one), one);
+    }
 
     /// R340's guard: the time-out on keeps the low byte, is ours (never
     /// the longest, run 280's 8.9 s an access), replaces any field found

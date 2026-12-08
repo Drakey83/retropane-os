@@ -221,12 +221,34 @@ fn a_textured_list_points_like_doomgles() {
     assert_eq!(l[..3], [0x4100_0434, 0x4100_044E, END]);
 }
 
+/// The fog words as run glesfeat-0040 drew them on the X51v: Dell's flat
+/// and our Gouraud TSP fogged, and the corner word's sense.
+#[test]
+fn the_fog_words_are_the_ones_the_x51v_drew() {
+    assert_eq!(fogged(TSP_DELL | TSP_GOURAUD), 0x21E0_0E80);
+    assert_eq!(fogged(TSP_DELL), 0x21A0_0E80);
+    assert_eq!(fogged(fogged(TSP_DELL)), fogged(TSP_DELL));
+    assert_eq!(TSP_DELL & TSP_PLAIN, TSP_PLAIN);
+    assert_eq!(fog_word(0), 0);
+    assert_eq!(fog_word(255), 0xFF00_0000);
+    assert_eq!(fog_word(0x80), 0x8000_0000);
+}
+
 #[test]
 fn the_frame_state_matches_the_gles_drivers_values() {
     // DoomGLES's frame: 60 x 40 tiles, depth cleared to 1.0.
     assert_eq!(frame::clear_depth(1.0), 0x3F80_0001);
-    assert_eq!(frame::depth_setup(60 * 40, false), 2399 << 7 | 2);
-    assert_eq!(frame::depth_setup(60 * 40, true), 2399 << 7 | 3);
+    // The X51v's own answer (run glesfeat-0038): the field is the
+    // columns less one; a stored 0.3 and an untouched pixel as read back.
+    assert_eq!(frame::depth_setup(30, false), 29 << 7 | 2);
+    assert_eq!(frame::depth_setup(30, true), 29 << 7 | 3);
+    assert_eq!(frame::depth_setup(0, true), 3);
+    assert_eq!(frame::TA_DEPTH | frame::TA_DEPTH_LOAD, 3 << 18);
+    assert_eq!(frame::depth_word(0.3), 0x3E99_9991);
+    assert_eq!(frame::depth_word(0.0), 0x0000_0001);
+    assert_eq!(frame::depth_word(-0.5), 0x3F00_0001);
+    assert_eq!(frame::depth_of(0x3F33_3331), f32::from_bits(0x3F33_3330));
+    assert_eq!(frame::depth_of(0xBF00_0001), 0.5);
     assert_eq!(frame::tile_grid(60, 40), 0x0027_003B);
     // The game's last region header: tile (59, 39), bit 29, bit 31.
     let last = region_entry(59, 39, 0, true)[0] | frame::REGION_GAME;
@@ -776,6 +798,35 @@ mod feed {
             bus.writes().iter().filter(|w| w.0 >= ta::END_PORT).count(),
             40
         );
+    }
+
+    /// A test's bits in `0x85C` (`rp-glesfeat` U: bits 19 and 18) are in
+    /// the table's write before the start, and kept at the scene's end and
+    /// after it; `Feed::start` writes the table's own word.
+    #[test]
+    fn start_grid_changes_only_0x85c_and_keeps_it_through_the_end() {
+        let grid = |set, clear| {
+            let mut bus = idle(0);
+            let f = ta::Feed::start_grid(&mut bus, &READY, &GLESFEAT, CLOCK, 200_000, set, clear);
+            assert!(f.finish().done);
+            let w = bus.writes();
+            let at: Vec<u32> = w
+                .iter()
+                .filter(|w| w.0 == MBX + 0x85C)
+                .map(|w| w.1)
+                .collect();
+            let rest: Vec<(usize, u32)> = w.into_iter().filter(|w| w.0 != MBX + 0x85C).collect();
+            (at, rest)
+        };
+        let (plain, plain_rest) = grid(0, 0);
+        let (depth, depth_rest) = grid(1 << 19, 1 << 18);
+        assert_eq!(plain_rest, depth_rest);
+        assert_eq!(plain.len(), depth.len());
+        assert_eq!(plain[0] & 0xC_0000, 1 << 18);
+        for (p, d) in plain.iter().zip(&depth) {
+            assert_eq!(*d, (p | 1 << 19) & !(1 << 18));
+        }
+        assert_eq!(depth[1], depth[0] | ta::SCENE_END);
     }
 
     #[test]

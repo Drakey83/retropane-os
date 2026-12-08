@@ -543,6 +543,298 @@ pub fn convert_rgb3(job: &Convert, vram_len: usize) -> Result<[(usize, u32); 6],
     ])
 }
 
+/// A decode's frames (ADR-0025 S3, S4): the frame being decoded and the
+/// one its predictions read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decode {
+    /// Both frames' layout.
+    pub frame: Frame420,
+    /// The output frame's byte offset in 2700G memory.
+    pub out: usize,
+    /// The reference frame's byte offset in 2700G memory.
+    pub reference: usize,
+}
+
+/// The decode registers (`pvrvadd.dll` `M24VA_FrameDimensions`,
+/// `M24VA_BeginFrame`, `M24VA_SetReferenceFrameAddress`).
+pub mod dreg {
+    /// The output frame's address / 8.
+    pub const OUT: usize = 0x10;
+    /// Reference frame 1's address / 8.
+    pub const REFERENCE: usize = 0x14;
+    /// `width | height << 11`.
+    pub const SIZE: usize = 0x20;
+    /// The frames' stride / 8.
+    pub const STRIDE: usize = 0x24;
+    /// 1: the chip does the inverse scan and transform; 0: the CPU sends
+    /// residuals.
+    pub const TRANSFORM: usize = 0x90;
+}
+
+/// The register writes that begin a frame, in Dell's order (the size
+/// once a stream, then the mode, output, stride and reference). Checked
+/// against `vram_len`: both frames inside 2700G memory, 8-byte aligned,
+/// apart, the stride a multiple of 256.
+pub fn decode_start(
+    job: &Decode,
+    transform: bool,
+    vram_len: usize,
+) -> Result<[(usize, u32); 5], JobError> {
+    let f = &job.frame;
+    if f.width == 0
+        || f.height == 0
+        || !f.width.is_multiple_of(16)
+        || !f.height.is_multiple_of(16)
+        || f.width > MAX_SIZE
+        || f.height > MAX_SIZE
+    {
+        return Err(JobError::Field);
+    }
+    if !job.out.is_multiple_of(8) || !job.reference.is_multiple_of(8) {
+        return Err(JobError::Unaligned);
+    }
+    if !f.stride.is_multiple_of(256) || f.stride < f.width {
+        return Err(JobError::Stride);
+    }
+    let end = |at: usize| at.checked_add(f.bytes()).ok_or(JobError::OutOfMemory);
+    let (out_end, ref_end) = (end(job.out)?, end(job.reference)?);
+    if out_end > vram_len || ref_end > vram_len {
+        return Err(JobError::OutOfMemory);
+    }
+    if job.out < ref_end && job.reference < out_end {
+        return Err(JobError::Overlap);
+    }
+    if out_end / 8 > u32::MAX as usize || ref_end / 8 > u32::MAX as usize {
+        return Err(JobError::Field);
+    }
+    Ok([
+        (dreg::SIZE, size_word(f)),
+        (dreg::TRANSFORM, transform as u32),
+        (dreg::OUT, (job.out / 8) as u32),
+        (dreg::STRIDE, f.stride / 8),
+        (dreg::REFERENCE, (job.reference / 8) as u32),
+    ])
+}
+
+impl Fifo {
+    /// Free coefficient space in words (Dell's rule, as
+    /// [`Self::command_room`]).
+    #[must_use]
+    pub const fn coefficient_room(&self) -> u32 {
+        Self::COEFFICIENT.saturating_sub(self.coefficient) * 2
+    }
+}
+
+/// The decoder's command words, as `wmv9decoder2700G.dll` builds them
+/// (read again 2026-12-07 with Ghidra; docs/hw/2700g.md "The decoder's
+/// words read again"). Claims from code until `rp-mved`'s S3 and S4 show
+/// them on the X51v.
+pub mod mc {
+    /// Once a session, before the first frame's words
+    /// (`M24VA_BeginFrame`): a chroma position word for macroblock 0, 0.
+    pub const SESSION: u32 = 0x1A80_0000;
+    /// The frame's last word; status bit 1 follows.
+    pub const END_FRAME: u32 = 0x7800_0000;
+    /// Set-up bits 9-8: the decoder sets both when its vectors are in
+    /// quarter pixels, and halves the vector first when it leaves them
+    /// clear (`0x1000FC80`).
+    pub const QUARTER: u32 = 0x300;
+    /// Set-up bit 6: a per-picture flag of the decoder (most likely
+    /// WMV9's rounding control; S3 measures it).
+    pub const FLAG6: u32 = 0x40;
+    /// The second word of a prediction: which 8 x 8 quarter (0 with one
+    /// vector a macroblock).
+    pub const SELECT: u32 = 0x0800_0000;
+
+    /// The prediction set-up word: the plane (0 luma, 1 and 2 the two
+    /// chroma components, in the frame's order), a 16 x 16 block for
+    /// luma and 8 x 8 for chroma, and `flags`.
+    #[must_use]
+    pub const fn setup(plane: u32, flags: u32) -> u32 {
+        (plane & 3) | if plane == 0 { 0x28 } else { 0x14 } | flags
+    }
+
+    /// A vector word. The decoder sends the block's **place in the
+    /// reference**, not an offset: the macroblock's own position plus its
+    /// vector, 64 units a luma macroblock with [`QUARTER`], 32 without
+    /// (16 a chroma block), two signed 14-bit fields.
+    #[must_use]
+    pub const fn vector(x: i32, y: i32) -> u32 {
+        0xC000_0000 | (y as u32 & 0x3FFF) << 14 | (x as u32 & 0x3FFF)
+    }
+
+    /// Where the prediction just described goes: macroblock `col`, `row`
+    /// (`0x1000FE3C`: sent after each plane's prediction).
+    #[must_use]
+    pub const fn position(col: u32, row: u32, chroma: bool) -> u32 {
+        0x1800_0000 | (col | (row | 0xA00) << 11) << if chroma { 3 } else { 4 }
+    }
+
+    /// A macroblock predicted whole with no residual, as the decoder
+    /// sends a skipped one (`0x10010914`): luma, then each chroma plane,
+    /// each "set-up, select, vector" and then its position. `luma` and
+    /// `chroma` are the offsets from the macroblock's own place, in the
+    /// vector's units.
+    #[must_use]
+    pub const fn predicted(
+        col: u32,
+        row: u32,
+        flags: u32,
+        luma: (i32, i32),
+        chroma: (i32, i32),
+    ) -> [u32; 12] {
+        let per = if flags & QUARTER != 0 { 64 } else { 32 };
+        let l = vector(col as i32 * per + luma.0, row as i32 * per + luma.1);
+        let c = vector(col as i32 * 16 + chroma.0, row as i32 * 16 + chroma.1);
+        let cf = flags & !QUARTER;
+        [
+            setup(0, flags),
+            SELECT,
+            l,
+            position(col, row, false),
+            setup(1, cf),
+            SELECT,
+            c,
+            position(col, row, true),
+            setup(2, cf),
+            SELECT,
+            c,
+            position(col, row, true),
+        ]
+    }
+
+    /// A block's header: its place in the macroblock (`x`, `y` 0, 4, 8 or
+    /// 12 pixels), the transform size (0 8 x 8, 1 4 x 8, 2 8 x 4, 3 4 x 4)
+    /// and whether it is intra (nothing predicted to add to).
+    #[must_use]
+    pub const fn block(x: u32, y: u32, size: u32, intra: bool) -> u32 {
+        0x1000_0000 | (size & 3) << 8 | (y & 0xC) << 2 | (x & 0xC) | (intra as u32) << 1
+    }
+
+    /// The scan-order word on the coefficient window (modes 0-3; the
+    /// decoder's intra blocks use 3).
+    #[must_use]
+    pub const fn scan(mode: u32) -> u32 {
+        0x8000 | (mode & 3) << 13
+    }
+
+    /// One coefficient on the coefficient window: `run` zeros, then
+    /// `level`; `last` ends the block.
+    #[must_use]
+    pub const fn coefficient(run: u32, level: i16, last: bool) -> u32 {
+        (level as u16 as u32) << 16 | (run & 0x7FFF) << 1 | last as u32
+    }
+
+    /// An intra macroblock's command words as the decoder orders them
+    /// (`0x1001238C`): the luma set-up, the four luma blocks' headers,
+    /// the position, then each chroma plane's set-up, header and
+    /// position. Each header takes one block of coefficients from the
+    /// coefficient window (six blocks a macroblock).
+    #[must_use]
+    pub const fn intra(col: u32, row: u32) -> [u32; 12] {
+        [
+            setup(0, 0),
+            block(0, 0, 0, true),
+            block(8, 0, 0, true),
+            block(0, 8, 0, true),
+            block(8, 8, 0, true),
+            position(col, row, false),
+            setup(1, 0),
+            block(0, 0, 0, true),
+            position(col, row, true),
+            setup(2, 0),
+            block(0, 0, 0, true),
+            position(col, row, true),
+        ]
+    }
+}
+
+/// What the unit's prediction computes, fitted to run mved-0001's rows on
+/// the X51v (2026-12-07; every logged pixel of cases f-j matches): the
+/// software twin for the emulator and for checking a decoded frame bit for
+/// bit, instead of Dell's way of trusting the chip.
+pub mod model {
+    /// A half-pixel sample between two pixels: the mean, rounded up, or
+    /// down with the set-up word's bit 6 ([`super::mc::FLAG6`], the
+    /// codecs' rounding control).
+    #[must_use]
+    pub const fn half(a: u8, b: u8, flag6: bool) -> u8 {
+        ((a as u32 + b as u32 + !flag6 as u32) >> 1) as u8
+    }
+
+    /// The sample half a pixel across and down: the four neighbours' mean
+    /// with 2 added before the shift (measured without bit 6 only).
+    #[must_use]
+    pub const fn half_both(a: u8, b: u8, c: u8, d: u8) -> u8 {
+        ((a as u32 + b as u32 + c as u32 + d as u32 + 2) >> 2) as u8
+    }
+
+    /// With set-up bits 9-8 ([`super::mc::QUARTER`]) the sample a quarter
+    /// pixel past `p[1]`: WMV9's bicubic taps (-4, 53, 18, -3) / 64,
+    /// clamped. (The rows fit with 32 or 31 added; the other quarter
+    /// positions and the down direction aren't measured.)
+    #[must_use]
+    pub const fn quarter(p: [u8; 4]) -> u8 {
+        let v = (53 * p[1] as i32 + 18 * p[2] as i32 - 4 * p[0] as i32 - 3 * p[3] as i32 + 32) >> 6;
+        if v < 0 {
+            0
+        } else if v > 255 {
+            255
+        } else {
+            v as u8
+        }
+    }
+}
+
+/// A second test luma with no pattern a filter could hide in: a small
+/// hash of the position, 16..=235.
+#[must_use]
+pub const fn noise(x: u32, y: u32) -> u8 {
+    let h = (x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B)).wrapping_mul(0xC2B2_AE35);
+    (16 + (h >> 24) * 220 / 256) as u8
+}
+
+/// The differences a decoded plane shows against a reference, as a
+/// tally: how many pixels at each difference from -8 to +8 (index
+/// `d + 8`), and how many beyond.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shift {
+    /// Pixels by `got - want`, -8..=8.
+    pub by: [u32; 17],
+    /// Pixels further off.
+    pub beyond: u32,
+}
+
+impl Shift {
+    /// Adds one pixel.
+    pub fn add(&mut self, got: u8, want: u8) {
+        let d = i32::from(got) - i32::from(want);
+        if (-8..=8).contains(&d) {
+            self.by[(d + 8) as usize] += 1;
+        } else {
+            self.beyond += 1;
+        }
+    }
+
+    /// The commonest difference and how many pixels have it.
+    #[must_use]
+    pub fn commonest(&self) -> (i32, u32) {
+        let mut best = (0, 0);
+        for (k, &n) in self.by.iter().enumerate() {
+            if n > best.1 {
+                best = (k as i32 - 8, n);
+            }
+        }
+        best
+    }
+
+    /// Pixels tallied.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.by.iter().sum::<u32>() + self.beyond
+    }
+}
+
 /// How a read-back destination compares with a reference: bytes that
 /// differ, the largest difference, the first differing byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

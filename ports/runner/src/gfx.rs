@@ -51,6 +51,7 @@ mod framelog;
 mod pmwatch;
 mod probe4f;
 mod regprobe;
+mod ta17;
 use chain::Settled;
 use framelog::Kind as FrameKind;
 pub use framelog::{FILE as FRAME_LOG_FILE, FrameLog, ROOM as FRAME_LOG_ROOM};
@@ -340,10 +341,15 @@ fn ring_break(o: &Open, n: u32) -> Option<(u32, u32)> {
 const PM_SNAP_FROM: u32 = 300;
 pub use chain::{CHAIN_BYTES, Chain};
 pub use probe4f::{Probe, WALK_BYTES};
+pub use ta17::Ta17;
+/// Forms the bit 17 probe tries.
+pub const TA17_FORMS: usize = ta17::FORMS.len();
 
 /// ADR-0040 step 7g6's probe of the strip header's bits: 0 off, 1 bit 17
 /// (16.16 vertex words), 2 bit 21 (no z word), 3 both (`-rpta17`,
-/// `-rpta21`, `-rpta1721`; the CPU feed only: with `-rpnochain`).
+/// `-rpta21`, `-rpta1721`; the CPU feed only: with `-rpnochain`). It
+/// reads seven-word corners, so since bit 21 became the default it needs
+/// `-rpz7` too; bit 17's own question is [`Ta17`]'s (`-rpta17x`).
 pub static TA_PROBE: rt::Global<u32> = rt::Global::new(0);
 
 /// A float word as 16.16 fixed point, rounded, saturated.
@@ -2063,6 +2069,9 @@ pub struct Chip {
     cpu: Option<u16>,
     /// Step 4f's probe (`-rp4f`).
     probe: Option<Probe>,
+    /// ADR-0040 step 7g6: the bit 17 probe (`-rpta17x`), on the CPU's
+    /// feed only.
+    ta17: Option<Ta17>,
     /// Step 4f: the frames fed by one DMA chain each (`None`: by the CPU).
     chain: Option<Chain>,
     /// `-rpchaincheck`: frames left to feed both ways (the CPU's picture
@@ -2145,6 +2154,7 @@ impl Chip {
             bar: false,
             cpu: None,
             probe: None,
+            ta17: None,
             chain: None,
             chain_check: 0,
             overlap: true,
@@ -2479,6 +2489,14 @@ impl Chip {
     #[must_use]
     pub fn with_probe(mut self, probe: Option<Probe>) -> Self {
         self.probe = probe;
+        self
+    }
+
+    /// ADR-0040 step 7g6: the bit 17 probe on the game's steady frames
+    /// (`-rpta17x`; the CPU's feed, so with `-rpnochain`).
+    #[must_use]
+    pub fn with_ta17(mut self, on: bool) -> Self {
+        self.ta17 = on.then(Ta17::new);
         self
     }
 
@@ -4133,6 +4151,18 @@ impl Screen for Chip {
             self.frame = self.frame.wrapping_add(1);
             self.report();
             return r;
+        }
+        // ADR-0040 step 7g6: the bit 17 probe on its frames (not counted
+        // with the others).
+        if self.ladder.is_none()
+            && self.chain.is_none()
+            && let Some(p) = self.ta17.as_mut()
+            && p.due(self.frame, counts.strips)
+        {
+            p.frame(o, regs, parts, &bg, self.log);
+            self.frame = self.frame.wrapping_add(1);
+            self.report();
+            return Ok(());
         }
         // R340's escalation, R344's cure (runs 276-278: after the core's
         // reset, and at Windows Mobile's clock too, every chain stuck
