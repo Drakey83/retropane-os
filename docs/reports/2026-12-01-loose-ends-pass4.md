@@ -593,3 +593,16 @@ Settings; emu-apps passed locally on rp-v0.38.0). `cargo xtask ci` failed
 once on 5879302e (the reminder numbered R602, renumbered R597), then
 passed clean on exactly c09c07cf; checked with `git ls-remote origin`
 after the push. Nothing in this push has run on the X51v.
+
+**Push record (2026-12-07, emu-happy on rp-v0.38.0).** Both branches,
+`fix/core-apps-2026-11-13` and `backup/main-2026-12-06`, c09c07cf ->
+e24f161e (with c09c07cf's record). In it: the happy card's clock at noon
+(the build's 6:02 PM minute turned Auto dark two minutes in and dropped
+the carousel's faces before the glass check), and the "same screen after
+a game" checks (happy, game) held to the two draw paths' one-step
+rounding with a 32-pixel corner budget (Classic composed by the 3D core
+before the game since R594, by the 2D path after it: 18,021 pixels one
+step apart, 7 at the card's corners). emu-happy passed whole; `cargo
+xtask ci` passed clean on exactly e24f161e; checked with `git ls-remote
+origin` after the push. Nothing in this push runs on the X51v (emulator
+checks only).
