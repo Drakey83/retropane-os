@@ -226,6 +226,9 @@ pub struct StationNow {
 /// The station's instruments from `better_forecast`; `None` if the answer
 /// has no current conditions.
 #[must_use]
+// Parsed once a fetch, network-bound (cold): built for size (ADR-0005
+// rule 8).
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn station_now(json: &[u8]) -> Option<StationNow> {
     let mut n = StationNow::default();
     let mut seen = false;

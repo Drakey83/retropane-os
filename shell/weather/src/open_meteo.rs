@@ -32,6 +32,9 @@ pub const FOUND_MAX: usize = 8;
 /// Open-Meteo's `forecast` JSON over `base`, for `place`. `None` if it
 /// carries no current reading.
 #[must_use]
+// Parsed once a fetch, network-bound (cold): built for size (ADR-0005
+// rule 8).
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn forecast(json: &[u8], base: &Forecast, place: Name) -> Option<Forecast> {
     let mut f = *base;
     f.place = place;

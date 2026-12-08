@@ -262,36 +262,65 @@ fn blur_line(c: &mut [u32; WORDS], n: usize, step: usize, lines: usize, next: us
 /// Row `y` of the frost at the screen's size, RGB565: the small copy read
 /// by bilinear steps (cell centres at `CELL / 2`), lit by Vista's streaks
 /// (`streaks`, the look's) when some, then dithered.
+///
+/// R616 (backlog rank 1): the vertical step is done once a cell column
+/// (the two cells above and below each channel blended by `fy`), so a
+/// pixel only blends across: 6 multiplies a pixel instead of 12, and the
+/// streak's row offset once a row. Bit-exact with blending across then
+/// down: `(A(256-fx) + B fx)(256-fy) + (C(256-fx) + D fx) fy` and
+/// `(A(256-fy) + C fy)(256-fx) + (B(256-fy) + D fy) fx` are the same
+/// integers, with no rounding between the steps (guard test
+/// `the_row_is_the_per_pixel_bilinear_s_exactly`). The emulator's split
+/// put the frost's write at 94 of a wallpaper load's 257 ms.
+#[inline(never)]
 pub fn row(small: &[u32; WORDS], y: usize, streaks: Option<Streaks>, out: &mut [u16; W]) {
-    // Positions in 1/256 of a cell, the cell's centre at its middle pixel.
-    let pos = |p: usize, n: usize| -> (usize, usize, u32) {
-        let v = (p * 256 + 128) / CELL;
-        let v = v.saturating_sub(128);
-        let i = (v >> 8).min(n - 1);
-        (i, (i + 1).min(n - 1), (v & 0xFF) as u32)
-    };
     let (y0, y1, fy) = pos(y, FH);
     let b = BAYER[y & 3];
+    let mut col = [[0u32; 3]; FW];
+    for (cx, c) in col.iter_mut().enumerate() {
+        let (top, bottom) = (small[y0 * FW + cx], small[y1 * FW + cx]);
+        for (k, s) in [16u32, 8, 0].into_iter().enumerate() {
+            c[k] = ch(top, s) * (256 - fy) + ch(bottom, s) * fy;
+        }
+    }
+    let off = y * 11 / 20;
+    // No streaks: gain 0 lights nothing, one path for both.
+    let s = streaks.unwrap_or(Streaks {
+        gain: 0,
+        ..Streaks::DARK
+    });
     for (x, o) in out.iter_mut().enumerate() {
         let (x0, x1, fx) = pos(x, FW);
-        let at = |cy: usize, cx: usize| small[cy * FW + cx];
-        let (a, bb, c, d) = (at(y0, x0), at(y0, x1), at(y1, x0), at(y1, x1));
-        // A channel at 8 bits plus 16 of fraction.
-        let mix = |s: u32| {
-            let top = ch(a, s) * (256 - fx) + ch(bb, s) * fx;
-            let bottom = ch(c, s) * (256 - fx) + ch(d, s) * fx;
-            top * (256 - fy) + bottom * fy
-        };
+        let (left, right) = (&col[x0], &col[x1]);
+        let mix = |k: usize| left[k] * (256 - fx) + right[k] * fx;
         let t = b[x & 3] * 2 + 1; // in 1/32 of a step
-        let q = |v: u32, max: u32| ((v / 255 * max + (t << 11)) >> 16).min(max);
+        // No clamp: d255(v) <= 65536 and the dither < 65536, so <= max.
+        let q = |v: u32, max: u32| (d255(v) * max + (t << 11)) >> 16;
         // The streak's light: toward white by its share, at 8 + 16 bits.
-        let k = streaks.map_or(0, |s| u32::from(s.at(x, y)));
-        let lit = |v: u32| v + ((255 << 16) - v) / 255 * k;
-        let r = q(lit(mix(16)), 31);
-        let g = q(lit(mix(8)), 63);
-        let bl = q(lit(mix(0)), 31);
-        *o = (r << 11 | g << 5 | bl) as u16;
+        let k = u32::from(s.share(x + off));
+        let lit = |v: u32| v + d255((255 << 16) - v) * k;
+        let mut px = 0;
+        for (c, (sh, max)) in [(11, 31), (5, 63), (0, 31)].into_iter().enumerate() {
+            px |= q(lit(mix(c)), max) << sh;
+        }
+        *o = px as u16;
     }
+}
+
+/// `x / 255`, exact for every `u32`, as one multiply (what the compiler
+/// makes of `/ 255` for speed, kept whatever the build's mode).
+fn d255(x: u32) -> u32 {
+    ((u64::from(x) * 0x8080_8081) >> 39) as u32
+}
+
+/// A screen position `p` in a small copy of `n` cells: the cell before it,
+/// the one after (both inside), and the fraction between them in 1/256
+/// (cell centres at their middle pixel).
+fn pos(p: usize, n: usize) -> (usize, usize, u32) {
+    let v = (p * 256 + 128) / CELL;
+    let v = v.saturating_sub(128);
+    let i = (v >> 8).min(n - 1);
+    (i, (i + 1).min(n - 1), (v & 0xFF) as u32)
 }
 
 /// Screen pixel (`x`, `y`) of RGB565 `p` lit by Vista's streaks as the
@@ -404,6 +433,77 @@ fn lit_at(k: u8, t: u32, p: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frost's row as it was before R616, pixel by pixel (four cells
+    /// read and blended across then down at each pixel): the reference
+    /// the faster [`row`] must equal.
+    fn row_per_pixel(small: &[u32; WORDS], y: usize, streaks: Option<Streaks>, out: &mut [u16; W]) {
+        let (y0, y1, fy) = pos(y, FH);
+        let b = BAYER[y & 3];
+        for (x, o) in out.iter_mut().enumerate() {
+            let (x0, x1, fx) = pos(x, FW);
+            let at = |cy: usize, cx: usize| small[cy * FW + cx];
+            let (a, bb, c, d) = (at(y0, x0), at(y0, x1), at(y1, x0), at(y1, x1));
+            let mix = |s: u32| {
+                let top = ch(a, s) * (256 - fx) + ch(bb, s) * fx;
+                let bottom = ch(c, s) * (256 - fx) + ch(d, s) * fx;
+                top * (256 - fy) + bottom * fy
+            };
+            let t = b[x & 3] * 2 + 1;
+            let q = |v: u32, max: u32| ((v / 255 * max + (t << 11)) >> 16).min(max);
+            let k = streaks.map_or(0, |s| u32::from(s.at(x, y)));
+            let lit = |v: u32| v + ((255 << 16) - v) / 255 * k;
+            let r = q(lit(mix(16)), 31);
+            let g = q(lit(mix(8)), 63);
+            let bl = q(lit(mix(0)), 31);
+            *o = (r << 11 | g << 5 | bl) as u16;
+        }
+    }
+
+    /// R616: the row with the vertical step once a column equals the
+    /// per-pixel bilinear's bit for bit, on every row of the screen, for
+    /// small copies of extremes (all 0, all 255, a 0/255 checker) and
+    /// noise, with no streaks, either look's, and a look at another
+    /// strength (the gain's own rounding).
+    #[test]
+    fn the_row_is_the_per_pixel_bilinear_s_exactly() {
+        let mut seed = 0x1234_5678u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8 & 0x00FF_FFFF
+        };
+        let mut smalls: Vec<[u32; WORDS]> = vec![[0; WORDS], [0x00FF_FFFF; WORDS]];
+        let mut checker = [0u32; WORDS];
+        for (i, c) in checker.iter_mut().enumerate() {
+            *c = if (i % FW + i / FW) % 2 == 0 {
+                0x00FF_FFFF
+            } else {
+                0
+            };
+        }
+        smalls.push(checker);
+        for _ in 0..2 {
+            let mut n = [0u32; WORDS];
+            n.iter_mut().for_each(|c| *c = noise());
+            smalls.push(n);
+        }
+        let looks = [
+            None,
+            Some(Streaks::DARK),
+            Some(Streaks::LIGHT),
+            Some(Streaks::DARK.at_strength(73)),
+        ];
+        let (mut got, mut want) = ([0u16; W], [0u16; W]);
+        for small in &smalls {
+            for look in looks {
+                for y in 0..H {
+                    row(small, y, look, &mut got);
+                    row_per_pixel(small, y, look, &mut want);
+                    assert_eq!(got, want, "row {y}, look {look:?}");
+                }
+            }
+        }
+    }
 
     /// `p` (straight alpha) over opaque `s`, each channel rounded.
     fn over(p: u32, s: u32) -> u32 {
