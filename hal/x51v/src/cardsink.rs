@@ -33,6 +33,20 @@ pub const CARDLOG_MORE: usize = 0xA852_0000;
 /// the cards haven't taken, seconds of logging at most between syncs.
 pub const MORE_SIZE: usize = 128 * 1024;
 const _: () = assert!(MORE_SIZE.is_power_of_two());
+/// R615: the newest bytes the ring had no room for, kept in a ring of
+/// their own in the reservation's spare 64 KiB (each overwriting the
+/// oldest), so a run whose card log paused (the SD card taken by the
+/// program and no CF card: every emulator render, and any X51v without
+/// a CF card) keeps its start for the card and its end beside it, the
+/// lines a crash or a hang needs, instead of losing the end. The loader
+/// puts them after a note once the stream is on a card ([`spill_tail`]).
+/// Rule 0: a ring log (Windows Mobile's, Linux's dmesg) keeps only the
+/// newest and loses the start unsaid; a stalled reader loses the newest;
+/// ours keeps both ends and says the gap in place.
+pub const TAIL_AT: usize = CARDLOG_MORE + MORE_SIZE;
+/// Size of the tail's ring (a power of two).
+pub const TAIL_SIZE: usize = 32 * 1024;
+const _: () = assert!(TAIL_SIZE.is_power_of_two() && MORE_SIZE + TAIL_SIZE <= 192 * 1024);
 
 /// The state in SDRAM.
 #[allow(clippy::mut_from_ref)]
@@ -72,6 +86,7 @@ pub fn begin(s: State) {
     unsafe {
         extra(0).write_volatile(0);
         extra(1).write_volatile(0);
+        extra(2).write_volatile(0);
     }
 }
 
@@ -106,6 +121,13 @@ pub fn dropped() -> u32 {
     unsafe { extra(1).read_volatile() }
 }
 
+/// Bytes that went into the tail's ring so far ([`TAIL_AT`]; the newest
+/// [`TAIL_SIZE`] of them still there).
+fn tail_len() -> usize {
+    // SAFETY: as in `more_len`.
+    unsafe { extra(2).read_volatile() as usize }
+}
+
 /// Stream bytes so far: the run log's text, then [`CARDLOG_MORE`]'s.
 fn len() -> usize {
     devices::log_len() + more_len()
@@ -135,12 +157,81 @@ pub(crate) fn more(data: &[u8]) {
             );
         }
     }
-    // SAFETY: the two words are the page's (see `state`).
+    // What the ring had no room for: the newest of it into the tail's
+    // ring (R615), only its last TAIL_SIZE bytes when it's longer.
+    let rest = &data[n..];
+    let skip = rest.len().saturating_sub(TAIL_SIZE);
+    let t = tail_len() + skip;
+    for (off, from, k) in crate::cardlog::ring_pieces(t, rest.len() - skip, TAIL_SIZE) {
+        // SAFETY: TAIL_AT..+TAIL_SIZE is inside CARDLOG_MORE's 192 KiB
+        // reservation (the assert above); `off + k <= TAIL_SIZE` and
+        // `skip + from + k <= rest.len()` (`ring_pieces`, the length at
+        // most TAIL_SIZE).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                rest.as_ptr().add(skip + from),
+                (TAIL_AT + off) as *mut u8,
+                k,
+            );
+        }
+    }
+    // SAFETY: the three words are the page's (see `state`).
     unsafe {
         extra(0).write_volatile((at + n) as u32);
-        extra(1).write_volatile(dropped().saturating_add((data.len() - n) as u32));
+        extra(1).write_volatile(dropped().saturating_add(rest.len() as u32));
+        extra(2).write_volatile((t + rest.len() - skip) as u32);
     }
 }
+
+/// R615, the loader at a run's close, after the stream is on a card: the
+/// tail's newest bytes (those past the dropped ones) put into the stream
+/// after a note, so they reach the card and the PC; the bytes put (0
+/// with nothing dropped, or no room yet: the ring holds what the cards
+/// haven't taken, and the tail mustn't be written while it is read).
+pub fn spill_tail() -> usize {
+    let Some(s) = current() else { return 0 };
+    let t = tail_len();
+    if t == 0 || dropped() == 0 {
+        return 0;
+    }
+    let kept = t.min(TAIL_SIZE);
+    let room = crate::cardlog::ring_room(
+        devices::log_text().len(),
+        s.synced as usize,
+        more_len(),
+        MORE_SIZE,
+    );
+    if room < kept + NOTE.len() {
+        return 0;
+    }
+    // SAFETY: as in `more_len`. Emptied first: nothing it holds is read
+    // twice, and the room checked means nothing below lands in it.
+    unsafe { extra(2).write_volatile(0) };
+    devices::log_append(NOTE);
+    let mut buf = [0u8; 256];
+    let mut at = t - kept;
+    while at < t {
+        let k = (t - at).min(buf.len());
+        for (off, to, n) in crate::cardlog::ring_pieces(at, k, TAIL_SIZE) {
+            // SAFETY: inside the tail's ring (`off + n <= TAIL_SIZE`) and
+            // the buffer (`to + n <= k <= 256`).
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (TAIL_AT + off) as *const u8,
+                    buf.as_mut_ptr().add(to),
+                    n,
+                );
+            }
+        }
+        devices::log_append(&buf[..k]);
+        at += k;
+    }
+    kept
+}
+
+/// [`spill_tail`]'s note before the tail (its first line may start
+/// mid-line: the ring keeps bytes, not lines).
+const NOTE: &[u8] = b"\n[the log's newest bytes, kept past the dropped ones (from mid-line):]\n";
 
 /// Stream bytes logged so far (the loader's checks).
 #[must_use]

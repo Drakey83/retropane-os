@@ -216,10 +216,13 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     const LOG_BASE: usize = 0xA850_0000;
     const LOG_SIZE: usize = 64 * 1024;
     // `rp_hal_x51v::cardsink`'s stream past the run log (R563): its
-    // length and dropped count at `EXTRA`, the ring at `CARDLOG_MORE`.
+    // length, dropped count and tail length at `EXTRA`, the ring at
+    // `CARDLOG_MORE`, the tail's ring (R615) at `TAIL_AT`.
     const EXTRA: usize = 0xA851_1400;
     const MORE: usize = 0xA852_0000;
     const MORE_SIZE: usize = 128 * 1024;
+    const TAIL_AT: usize = MORE + MORE_SIZE;
+    const TAIL_SIZE: usize = 32 * 1024;
     let bytes = guest_ram(root, wsl, LOG_BASE, LOG_SIZE, "game-log.bin")?;
     let used = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
     let text = &bytes[16..(16 + used).min(LOG_SIZE)];
@@ -231,9 +234,10 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
     // on the device.
     let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     if flags & 1 != 0 {
-        let extra = guest_ram(root, wsl, EXTRA, 8, "game-log-extra.bin")?;
+        let extra = guest_ram(root, wsl, EXTRA, 12, "game-log-extra.bin")?;
         let more = u32::from_le_bytes([extra[0], extra[1], extra[2], extra[3]]) as usize;
         let dropped = u32::from_le_bytes([extra[4], extra[5], extra[6], extra[7]]);
+        let tail_len = u32::from_le_bytes([extra[8], extra[9], extra[10], extra[11]]) as usize;
         let ring = guest_ram(root, wsl, MORE, MORE_SIZE, "game-log-more.bin")?;
         let from = more.saturating_sub(MORE_SIZE);
         if from > 0 {
@@ -245,6 +249,20 @@ pub(super) fn ram_log(root: &Path, wsl: bool) -> Result<String, String> {
         log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
         if dropped > 0 {
             log.push_str("\n[run log full: later output dropped]\n");
+            // R615: the newest of what was dropped, as the loader puts it
+            // after the stream at the run's close (a render sees its
+            // newest frame lines through it)
+            if tail_len > 0 {
+                let ring = guest_ram(root, wsl, TAIL_AT, TAIL_SIZE, "game-log-tail.bin")?;
+                let from = tail_len.saturating_sub(TAIL_SIZE);
+                let tail: Vec<u8> = (from..tail_len)
+                    .map(|k| ring[k & (TAIL_SIZE - 1)])
+                    .collect();
+                log.push_str(
+                    "[the log's newest bytes, kept past the dropped ones (from mid-line):]\n",
+                );
+                log.push_str(&String::from_utf8_lossy(&tail).replace("\r\n", "\n"));
+            }
         }
     }
     Ok(log)
@@ -860,14 +878,6 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
             }
             _ => {}
         }
-        // The log full: the frames' lines are dropped from here (Game
-        // Mode holds the log off the card), so no frame can be seen
-        // again; said at once, not after two minutes of presses.
-        if log.contains("[run log full") {
-            return Err(format!(
-                "demo: the run log filled after frame {n}: the frames' lines past it are dropped (the game's other lines took the room; `-rpquiet` is on)"
-            ));
-        }
         // A press the keypad missed (none in the checks' runs, but a
         // 2,000-frame demo never stalls on one): pressed again; the game
         // clears a late one before its next wait.
@@ -884,8 +894,13 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
         let limit = if n == 0 { u64::from(XASH_LIMIT) } else { 120 };
         if since.elapsed() > Duration::from_secs(limit) {
             return Err(format!(
-                "demo: no frame {} in {limit} s (last line {last:?}):{log}",
-                n + 1
+                "demo: no frame {} in {limit} s (last line {last:?}{}):{log}",
+                n + 1,
+                if log.contains("[run log full") {
+                    "; the run log filled and its newest lines aren't there: an image before R615's tail?"
+                } else {
+                    ""
+                }
             ));
         }
         poll_pause(Duration::from_millis(40));
