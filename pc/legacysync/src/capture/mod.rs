@@ -854,7 +854,8 @@ pub fn video_with_games<'a>(
     let mut avi = avi::Avi::new(W as u32, H as u32, fps);
     let frames = (end * u64::from(fps)).div_ceil(1000).max(1);
     let mut k = 0;
-    let mut last: Option<(Pick, Vec<u8>)> = None;
+    let mut last: Option<Pick> = None;
+    let mut shown_px: Option<Vec<u8>> = None;
     for n in 0..frames {
         let t = n * 1000 / u64::from(fps);
         while k + 1 < line.len() && line[k + 1].0 <= t {
@@ -863,29 +864,34 @@ pub fn video_with_games<'a>(
         let Some(&(_, shown)) = line.get(k) else {
             break;
         };
-        // A screen held: its picture again (encoded once).
-        let jpg = match &last {
-            Some((i, j)) if *i == shown => j.clone(),
-            _ => {
-                let j = match shown {
-                    Pick::Os(i) => jpeg::encode(&shots[i].1, W, H, quality),
-                    Pick::Game(g, f) => {
-                        let span = spans[g].as_mut().ok_or("a game's span lost")?;
-                        let rgb = (span.frame)(f)?;
-                        if rgb.len() != W * H * 3 {
-                            return Err(format!(
-                                "the game's frame {f} is {} bytes, not a {W} x {H} screen",
-                                rgb.len()
-                            ));
-                        }
-                        jpeg::encode(&rgb, W, H, quality)
-                    }
-                };
-                last = Some((shown, j.clone()));
-                j
+        // A screen held: the frame before held (AVI's empty frame).
+        if last == Some(shown) {
+            avi.repeat();
+            continue;
+        }
+        let rgb = match shown {
+            Pick::Os(i) => std::borrow::Cow::Borrowed(&shots[i].1[..]),
+            Pick::Game(g, f) => {
+                let span = spans[g].as_mut().ok_or("a game's span lost")?;
+                let rgb = (span.frame)(f)?;
+                if rgb.len() != W * H * 3 {
+                    return Err(format!(
+                        "the game's frame {f} is {} bytes, not a {W} x {H} screen",
+                        rgb.len()
+                    ));
+                }
+                std::borrow::Cow::Owned(rgb)
             }
         };
-        avi.frame(&jpg);
+        last = Some(shown);
+        // Another screen with the same pixels (os-0012: 115 of its 637
+        // pictures the one before again): held too.
+        if shown_px.as_deref() == Some(&rgb[..]) {
+            avi.repeat();
+            continue;
+        }
+        avi.frame(&jpeg::encode(&rgb, W, H, quality));
+        shown_px = Some(rgb.into_owned());
     }
     Ok(avi.finish())
 }

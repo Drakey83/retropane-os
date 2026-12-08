@@ -10,7 +10,7 @@ pub struct Avi {
     /// The `movi` list's chunks.
     movi: Vec<u8>,
     /// Each frame's offset (from `movi`'s fourcc) and size.
-    index: Vec<(u32, u32)>,
+    index: Vec<(u32, u32, bool)>,
     biggest: u32,
 }
 
@@ -54,9 +54,20 @@ impl Avi {
     pub fn frame(&mut self, jpeg: &[u8]) {
         // Offsets count from the `movi` fourcc (4 bytes before the chunks).
         self.index
-            .push(((self.movi.len() + 4) as u32, jpeg.len() as u32));
+            .push(((self.movi.len() + 4) as u32, jpeg.len() as u32, true));
         self.biggest = self.biggest.max(jpeg.len() as u32);
         chunk(&mut self.movi, b"00dc", jpeg);
+    }
+
+    /// The next frame the same as the one before: an empty chunk, not a
+    /// key frame (AVI's dropped frame, the last picture held: VirtualDub's,
+    /// read so by DirectShow, Media Foundation, VLC and ffmpeg). A
+    /// recording's OS screen stands for seconds at a time: each second of
+    /// it 8 bytes a frame, not a JPEG each (os-0012's video, 663 MB with
+    /// every frame a JPEG).
+    pub fn repeat(&mut self) {
+        self.index.push(((self.movi.len() + 4) as u32, 0, false));
+        chunk(&mut self.movi, b"00dc", &[]);
     }
 
     /// The frames written.
@@ -112,9 +123,10 @@ impl Avi {
         chunk(&mut hdrl, b"avih", &avih);
         list(&mut hdrl, b"strl", &strl);
         let mut idx = Vec::new();
-        for (at, size) in &self.index {
+        for &(at, size, key) in &self.index {
             idx.extend(b"00dc");
-            le(&mut idx, &[0x10, *at, *size]);
+            // AVIIF_KEYFRAME for a picture, none for a frame held.
+            le(&mut idx, &[if key { 0x10 } else { 0 }, at, size]);
         }
         let mut body = b"AVI ".to_vec();
         list(&mut body, b"hdrl", &hdrl);
@@ -151,6 +163,40 @@ mod tests {
             assert_eq!(&f[c..c + 4], b"00dc");
             let data = &f[c + 8..c + 8 + size];
             assert_eq!(data, if k == 0 { &b"abc"[..] } else { b"wxyz" });
+        }
+    }
+
+    /// A screen held is an empty chunk the index marks as no key frame
+    /// (a player holds the picture before), counted as a frame: the video
+    /// keeps its length.
+    #[test]
+    fn a_held_frame_is_an_empty_chunk_and_no_key_frame() {
+        let mut a = Avi::new(4, 2, 30);
+        a.frame(b"abc");
+        a.repeat();
+        a.repeat();
+        a.frame(b"wxyz");
+        assert_eq!(a.frames(), 4);
+        let f = a.finish();
+        let word = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+        let avih = f.windows(4).position(|w| w == b"avih").unwrap();
+        assert_eq!(word(avih + 8 + 16), 4, "the header's frame count");
+        let movi = f.windows(4).position(|w| w == b"movi").unwrap();
+        let idx = f.windows(4).position(|w| w == b"idx1").unwrap();
+        assert_eq!(word(idx + 4), 4 * 16);
+        for (k, (key, size)) in [(0x10, 3), (0, 0), (0, 0), (0x10, 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let e = idx + 8 + k * 16;
+            assert_eq!(&f[e..e + 4], b"00dc", "entry {k}");
+            assert_eq!((word(e + 4), word(e + 12)), (key, size), "entry {k}");
+            let c = movi + word(e + 8);
+            assert_eq!(
+                (&f[c..c + 4], word(c + 4)),
+                (&b"00dc"[..], size),
+                "entry {k}"
+            );
         }
     }
 }
