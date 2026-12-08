@@ -1981,6 +1981,13 @@ impl Shell {
         // desktop changes with no new forecast, and one more 66 px picture
         // in the store costs less than a widget drawn wrong until the next.
         w.add(Size::Card, id(self.sky_now()));
+        // And at Hourly's 160 px: the large widget's own picture (R544).
+        // It was made only when an hour row had that sky, so with the
+        // station's live sky in no hour (run os-0012: Tempest's Sunny, the
+        // hours' skies cloudier) the widget drew the 66 px one in its place
+        // (the owner, 2026-12-07: "the weather icon on the classic widget
+        // was too small again").
+        w.add(Size::Mid, id(self.sky_now()));
         for d in &self.wx.days[1..6] {
             w.add(Size::Card, id(d.sky));
         }

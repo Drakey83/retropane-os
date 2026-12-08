@@ -2647,6 +2647,38 @@ fn classic_s_widget_sky_is_wanted_even_when_no_forecast_card_shows_it() {
 }
 
 #[test]
+fn classic_s_large_widget_sky_is_wanted_big_even_when_no_hour_shows_it() {
+    // Run os-0012 (the owner, 2026-12-07: "the weather icon on the classic
+    // widget was too small again"): the station's live sky Sunny, no hour
+    // row Sunny, so its 160 px picture was never made and the large widget
+    // drew the 66 px one.
+    let mut s = shell(true);
+    let clear = rp_weather::Sky {
+        wmo: 0,
+        night: false,
+        cover: 0,
+        wind: 0,
+    };
+    let cloudy = rp_weather::Sky {
+        wmo: 3,
+        night: false,
+        cover: 100,
+        wind: 0,
+    };
+    s.wx.now.sky = clear;
+    for h in &mut s.wx.hours {
+        h.sky = cloudy;
+    }
+    let now = Icon::of(s.sky_now());
+    assert!(
+        s.wx.hours.iter().all(|h| Icon::of(h.sky) != now),
+        "no hour shares the sky now"
+    );
+    let k = usize::from(now.id() - 1);
+    assert!(s.wanted().has(Size::Mid, k), "the large widget's picture");
+}
+
+#[test]
 fn the_default_pack_is_asked_by_offset_after_the_forecast_and_kept_by_the_device() {
     // Option C: an image with no card fills its copy of the default icon
     // pack from the PC a piece at a time; the shell only asks.
