@@ -2863,8 +2863,7 @@ mod image {
         let tsp = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
         // The driver's first object with a depth buffer: the clear's
         // triangle over twice the target, TSP 0x22206F80 with bit 12.
-        let mut first = m3::ta::clear_stream(W, H);
-        first[1] |= 1 << 12;
+        let first = m3::ta::clear_stream(W, H);
         let changed = |vram: &[u8]| {
             (0..U_DEPTH_BYTES / 4)
                 .filter(|k| load32_volatile(vram, U_DEPTH + 4 * k) != Some(U_DEPTH_FILL))
@@ -2877,14 +2876,42 @@ mod image {
         // what its product counts here, then B clearing instead of
         // loading after a store, then no store at all.
         let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
+        // Run glesfeat-0029: every render with the store bit and the clear
+        // object read 0 everywhere, and the field decides how much of the
+        // buffer is written (0: 5592 words, columns - 1: all 307200). So
+        // the field stays columns - 1 and the cases part the clear object
+        // (last flag) from the store bit.
         let cases = [
-            ("A stores, B loads, field 0", true, 0u32, true),
-            ("A stores, B loads, field columns - 1", true, COLS - 1, true),
-            ("A stores, B loads, field rows - 1", true, ROWS - 1, true),
-            ("A stores, B clears (control)", true, 0, false),
-            ("no store, B clears (control)", false, 0, false),
+            (
+                "A stores, B loads, no clear object",
+                true,
+                COLS - 1,
+                true,
+                false,
+            ),
+            (
+                "A stores, B clears, no clear object",
+                true,
+                COLS - 1,
+                false,
+                false,
+            ),
+            (
+                "A stores, B loads, clear object without bit 12",
+                true,
+                COLS - 1,
+                true,
+                true,
+            ),
+            (
+                "no store, B clears, no clear object (control)",
+                false,
+                COLS - 1,
+                false,
+                false,
+            ),
         ];
-        for (name, store, field, load) in cases {
+        for (name, store, field, load, clear_object) in cases {
             rt::check_in();
             for k in 0..U_DEPTH_BYTES / 4 {
                 let _ = store32_volatile(vram, U_DEPTH + 4 * k, U_DEPTH_FILL);
@@ -2908,7 +2935,11 @@ mod image {
             e.regs.write32(MBX + 0x6D0, w6d0);
             let a = if store {
                 over[0].1 = w610;
-                through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear))
+                if clear_object {
+                    through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear))
+                } else {
+                    through_ta_grid(e, vram, &[&st[..n]], 0, &over, (set, clear))
+                }
             } else {
                 through_ta(e, vram, &[&st[..n]], 0, &over)
             };
@@ -2933,7 +2964,11 @@ mod image {
             over[6].1 = b6dc;
             e.regs.write32(MBX + 0x674, U_DEPTH as u32);
             e.regs.write32(MBX + 0x6D0, w6d0);
-            let b = through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear));
+            let b = if clear_object {
+                through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear))
+            } else {
+                through_ta_grid(e, vram, &[&st[..n]], 0, &over, (set, clear))
+            };
             log!(
                 "  U4 {name}: A TA {} render {}, red at (140,320) 0x{red:08x}, depth words changed {words} (first {:#x}, last {:#x}); B TA {} render {}: left (140,320) 0x{:08x}, right (340,320) 0x{:08x}, outside (440,600) 0x{:08x}",
                 a.ta,
