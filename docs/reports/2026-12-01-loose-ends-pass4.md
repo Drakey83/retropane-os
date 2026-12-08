@@ -682,3 +682,9 @@ host test on five wallpapers, the emulator's convert 146.2 -> 134.2 ms,
 every Today screen pixel-exact). `cargo xtask ci` passed clean on
 exactly 00330453; checked with `git ls-remote origin` after the push.
 Nothing in this push has run on the X51v.
+
+**Push record (2026-12-08, R616's next step recorded).** Both branches,
+00330453 -> dc4eb2bc (2048649e, 00330453's record; dc4eb2bc, R616: the
+conversion's next step chosen from the X51v's split). Docs only; `cargo
+xtask ci` passed clean on exactly dc4eb2bc; checked with `git ls-remote
+origin` after the push.
