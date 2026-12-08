@@ -1179,10 +1179,12 @@ fn render_demo(
         &format!(
             "-rpnochain {}-rpdemoshots {name}",
             // R615's check: `RETROPANE_REC_LOUD=1` leaves the reports at
-            // 5 s, so a render of a minute's play overflows the log and
-            // its frames are seen only through the card log's tail
+            // 5 s and adds the engine's developer lines (`-dev 2`), so a
+            // render of a minute's play overflows the log and its frames
+            // are seen only through the card log's tail (the reports
+            // alone fitted: 113,163 of the ring's 131,072 bytes)
             if std::env::var_os("RETROPANE_REC_LOUD").is_some() {
-                ""
+                "-dev 2 "
             } else {
                 "-rpquiet "
             }
