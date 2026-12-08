@@ -303,6 +303,46 @@ pub const SIG_ROWS: bool =
 /// maroon, at one tap and the driver's pitch).
 pub const SIG_RGB: bool =
     matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'3');
+/// P10j (`RP_BLEND_SIGS=4`, variant `rgbs2`; unattended): run blend-0022
+/// found RGB565 through the scaler a different colour from the same
+/// value unscaled at every setting, 253 kinds each, and a table of
+/// "same or not" cannot say which colour. *The textbook way* is a ramp
+/// and a photograph. *Ours:* if the display's signature is a CRC it is
+/// linear over the picture's bits, so the signatures of black and of
+/// the 24 one-bit colours (ARGB8888, unscaled) are a basis: any flat
+/// colour's signature then solves, off line, to its 24 bits. The image
+/// logs the raw signatures: the basis and seven colours that check the
+/// linearity, RGB565's 256 unscaled (which must solve to themselves),
+/// the 256 through the scaler at four settings, and ARGB8888's basis
+/// through the scaler. An opaque graphics plane with a 48 x 48 hole
+/// hides the plane's edges, so a filter's edge cannot change a
+/// signature. *Why it wins:* the transform to the bit, in one unattended
+/// minute. *Stop rule:* one run. The checks solve: the transform is read
+/// off and, where a register setting could undo it, that is the next
+/// test. The signature is not linear, or the scaled ones do not solve:
+/// recorded, and the colours are left to a watched ramp.
+pub const SIG_RGB2: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'4');
+/// P10j's basis: black, the 24 one-bit colours, then seven checks.
+pub const SIG_BASIS: [u32; 32] = {
+    let mut t = [0u32; 32];
+    let mut i = 0;
+    while i < 24 {
+        t[i + 1] = 1 << i;
+        i += 1;
+    }
+    t[25] = 0x00FF_FFFF;
+    t[26] = 0x0012_3456;
+    t[27] = 0x00AB_CDEF;
+    t[28] = 0x0080_8080;
+    t[29] = 0x0001_0101;
+    t[30] = 0x00F8_FCF8;
+    t[31] = 0x0000_0003;
+    t
+};
+/// P10j's hole in the opaque graphics plane (left, top, right, bottom):
+/// inside the 64 x 64 video plane at line 128, 8 pixels in.
+pub const SIG_HOLE: (usize, usize, usize, usize) = (8, 136, 56, 184);
 /// P10i's third image: colour `i` of its 256: 32 reds, 64 greens, 32
 /// blues, 32 greys, then mixed ones.
 #[must_use]
@@ -2691,6 +2731,152 @@ mod image {
         d.hide_video();
     }
 
+    /// P10j ([`super::SIG_RGB2`]): raw signatures, eight a line.
+    fn sig_raw(name: &str, s: &[u32]) {
+        for (k, row) in s.chunks(8).enumerate() {
+            let _ = write!(RunLog, "P10J {name} {:02X}:", k * 8);
+            for v in row {
+                let _ = write!(RunLog, " {v:08X}");
+            }
+            let _ = writeln!(RunLog);
+        }
+    }
+
+    /// P10j ([`super::SIG_RGB2`]).
+    fn sig_rgb2<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x40_0000;
+        const FULL_AT: usize = 0x41_0000;
+        const AT_Y: u16 = 128;
+        label(
+            vram,
+            [
+                "RP-BLEND RGBS2 (P10J)",
+                "STEP 1 OF 1: THE SCALER'S COLOURS",
+                "UNATTENDED, ABOUT 1 MINUTE",
+            ],
+        );
+        // Opaque below the label but for the hole.
+        let (l, t, r, b) = super::SIG_HOLE;
+        for y in LABEL_BAND..H {
+            for x in 0..W {
+                let c: u16 = if (l..r).contains(&x) && (t..b).contains(&y) {
+                    0
+                } else {
+                    0xF000
+                };
+                let at = LABEL_AT + (y * W + x) * 2;
+                vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        let fill16 = |vram: &mut [u8], at: usize, bytes: usize, v: u32| {
+            let c = super::sig_rgb_value(v).to_le_bytes();
+            for px in vram[at..at + bytes].chunks_exact_mut(2) {
+                px.copy_from_slice(&c);
+            }
+        };
+        let fill32 = |vram: &mut [u8], at: usize, bytes: usize, v: u32| {
+            let c = (0xFF00_0000 | v).to_le_bytes();
+            for px in vram[at..at + bytes].chunks_exact_mut(4) {
+                px.copy_from_slice(&c);
+            }
+        };
+        let place = layers::Scale {
+            y: AT_Y,
+            ..layers::Scale::NONE
+        };
+        // The basis: ARGB8888 unscaled.
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        d.show_video(&full32, blendtest::VIDEO);
+        for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+            d.regs().write32(off, v);
+        }
+        let mut basis = [0u32; 32];
+        for (i, out) in basis.iter_mut().enumerate() {
+            fill32(vram, FULL_AT, 64 * 64 * 4, super::SIG_BASIS[i]);
+            *out = snap(d);
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10J key: basis = ARGB8888 unscaled: black, bits 0 to 23 (blue 0-7, green 8-15, red 16-23), then FFFFFF 123456 ABCDEF 808080 010101 F8FCF8 000003. The 256 colours as run blend-0022's. All behind an opaque plane with a 48 x 48 hole"
+        );
+        sig_raw("basis", &basis);
+        rt::check_in();
+        // RGB565 unscaled: must solve to its own colours widened.
+        let full = VideoPlane::new(VideoFormat::Rgb565, 64, 64, FULL_AT);
+        d.show_video(&full, blendtest::VIDEO);
+        for (off, v) in full.registers_scaled(blendtest::VIDEO, false, place) {
+            d.regs().write32(off, v);
+        }
+        let plain = sweep(d, vram, |m, v| fill16(m, FULL_AT, 64 * 64 * 2, v));
+        sig_raw("rgb565 unscaled", &plain);
+        let src = VideoPlane::new(VideoFormat::Rgb565, 32, 32, SRC_AT);
+        let src32 = VideoPlane::new(VideoFormat::Argb8888, 32, 32, SRC_AT);
+        for (name, wide, across, down, taps) in [
+            ("rgb565 scaled a800 d400 t4", false, 0x800u32, 0x400u32, 4u8),
+            ("rgb565 scaled a800 d400 t2", false, 0x800, 0x400, 2),
+            ("rgb565 scaled a400 d400 t4", false, 0x400, 0x400, 4),
+            ("rgb565 scaled a800 d400 t1", false, 0x800, 0x400, 1),
+            ("argb8888 scaled a800 d400 t4", true, 0x800, 0x400, 4),
+            ("argb8888 scaled a800 d400 t1", true, 0x800, 0x400, 1),
+        ] {
+            let plane = if wide { &src32 } else { &src };
+            let scale = layers::Scale {
+                out_w: 64,
+                out_h: 64,
+                y: AT_Y,
+                taps,
+                ..layers::Scale::NONE
+            };
+            d.show_video(plane, blendtest::VIDEO);
+            for (off, v) in layers::SCALER_FILTER {
+                d.regs().write32(off, v);
+            }
+            for (off, v) in plane.registers_scaled(blendtest::VIDEO, false, scale) {
+                d.regs().write32(off, v);
+            }
+            let r = d.regs();
+            let v = r.read32(layers::reg::SPOCTRL);
+            r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down);
+            let hc = r.read32(layers::reg::SHCTRL);
+            r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
+            let _ = writeln!(
+                RunLog,
+                "P10J {name}: VSCTRL {:08X} SSSIZE {:08X} SPOCTRL {:08X} SHCTRL {:08X}",
+                r.read32(layers::reg::VSCTRL),
+                r.read32(layers::reg::SSSIZE),
+                r.read32(layers::reg::SPOCTRL),
+                r.read32(layers::reg::SHCTRL)
+            );
+            if wide {
+                let mut out = [0u32; 32];
+                for (i, o) in out.iter_mut().enumerate() {
+                    fill32(vram, SRC_AT, 32 * 32 * 4, super::SIG_BASIS[i]);
+                    *o = snap(d);
+                }
+                sig_raw(name, &out);
+            } else {
+                let s = sweep(d, vram, |m, v| fill16(m, SRC_AT, 32 * 32 * 2, v));
+                sig_raw(name, &s);
+            }
+            rt::check_in();
+        }
+        d.hide_video();
+    }
+
     /// P10i, part 3 ([`super::SIGS`]): the scaler's rows and columns.
     fn sig_scaler<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
@@ -3558,7 +3744,9 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB {
+            if super::SIG_RGB2 {
+                sig_rgb2(&mut d, vram);
+            } else if super::SIG_RGB {
                 sig_rgb(&mut d, vram);
             } else if super::SIG_ROWS {
                 sig_scaler(&mut d, vram);
@@ -3669,6 +3857,15 @@ mod tests {
         assert_eq!(super::rgb332_as_565(0xE0, true), 0xF800);
         assert_eq!(super::rgb332_as_565(0x03, true), 0x001F);
         assert_eq!(super::rgb332_as_565(0x1C, false), 0x0700);
+        // P10j: the basis is black, 24 one-bit colours and seven
+        // others, all different; the hole lies inside the video plane.
+        for (i, a) in super::SIG_BASIS.iter().enumerate() {
+            assert!(*a < 1 << 24);
+            assert!(!super::SIG_BASIS[..i].contains(a), "basis {i} twice");
+            assert!(i == 0 || i > 24 || a.count_ones() == 1);
+        }
+        let (l, t, r, b) = super::SIG_HOLE;
+        assert!(l >= 8 && r <= 56 && t >= 128 + 8 && b <= 128 + 56 && l < r && t < b);
         // P10i's third image: black four times (each ramp's 0), every
         // other colour once.
         let mut seen = [false; 65536];

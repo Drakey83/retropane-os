@@ -2444,6 +2444,11 @@ mod image {
 
     fn v_tests(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         let base = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
+        // Run glesfeat-0043 (V5) found no 3D act of its own setting
+        // `SINTSTAT`'s bit 4, yet run glesfeat-0042 read 0x11 at V4: the
+        // word is read (not cleared) before every case of V1 to V3, so
+        // the case after which it changes is named (R616).
+        log!("V: SINTSTAT 0x{:08x} at the start", e.regs.read32(0x024));
         log!("V1: status bit 3 against render done");
         for (name, rect) in [
             ("8 x 8", (0.0f32, 0.0f32, 8.0f32, 8.0f32)),
@@ -2453,6 +2458,10 @@ mod image {
         ] {
             for _ in 0..2 {
                 rt::check_in();
+                log!(
+                    "    (SINTSTAT 0x{:08x} before this case; read only)",
+                    e.regs.read32(0x024)
+                );
                 u_grey(e, vram);
                 let mut st = [0u32; 32];
                 let n = u_quad(&mut st, 0, base, ISP_ALWAYS, rect, 0.5, 0xFF00_00FF);
@@ -2497,6 +2506,10 @@ mod image {
         ];
         for (name, tsp, isp, blue) in cases {
             rt::check_in();
+            log!(
+                "    (SINTSTAT 0x{:08x} before this case; read only)",
+                e.regs.read32(0x024)
+            );
             u_grey(e, vram);
             let mut st = [0u32; 64];
             let first = u_quad(&mut st, 0, tsp, isp, rect, 0.3, 0x40FF_0000);
@@ -2537,6 +2550,10 @@ mod image {
             let mut all = true;
             for k in 0..3 {
                 rt::check_in();
+                log!(
+                    "    (SINTSTAT 0x{:08x} before this case; read only)",
+                    e.regs.read32(0x024)
+                );
                 let mut st = [0u32; 32];
                 let n = u_quad(&mut st, 0, base, ISP_ALWAYS, full, 0.5, 0xFF00_00FF);
                 let a = through_ta(e, vram, &[&st[..n]], 0, &over);
@@ -2555,6 +2572,7 @@ mod image {
             );
         }
 
+        log!("V: SINTSTAT 0x{:08x} after V3", e.regs.read32(0x024));
         // V4: the system block's interrupt words, by Intel's datasheet
         // (4.4, a claim until shown here): `MINTENABLE` / `MINTSTAT`
         // bit 0 the video decoder, 1 the display, 2 the 2D/3D core, 3

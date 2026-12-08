@@ -2042,6 +2042,8 @@ pub fn boot_loader_mved_r616(root: &Path) -> Result<(), String> {
         ),
         // The fork has no 3D core: V5 is checked to come up and return.
         ("rp-glesfeat", "RP_GLESFEAT_V", "2", "", 1, ""),
+        // V again with the status word read before each case (R616).
+        ("rp-glesfeat", "RP_GLESFEAT_V", "1", "", 1, ""),
     ] {
         let bin = variant_image_with(root, image, (flag, value), None)?;
         let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
