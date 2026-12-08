@@ -126,6 +126,46 @@ pub const LUT_STEPS: [(&str, &str); 12] = [
     ("BLEND CODE 3 (PIXEL ALPHA)", "BARS FADE LEFT TO RIGHT?"),
 ];
 
+/// Run P10c (`RP_BLEND_LUT2`; device build `RP_BLEND_LUT2=1 cargo xtask
+/// codegen-variant rp-blend lut2`), what run blend-0009 left (R601): the
+/// table loaded only for the chunks of the load that waited for a frame
+/// event (three of eight landed), and the blend steps were garbled with
+/// the plane alpha at 0x80 and the (off) cursor in the graphics plane's
+/// slot. Step 1 measures which scan lines take a `GPLUT` write (each
+/// write read back, tallied by `DVLNUM`), then loads the table by write,
+/// read back, retry; the rest part the two suspects of the garble and
+/// show blend codes 0-2.
+pub const LUT2: bool = option_env!("RP_BLEND_LUT2").is_some();
+/// P10c's steps: (label, what to look for).
+pub const LUT2_STEPS: [(&str, &str); 7] = [
+    (
+        "TABLE: WRITE, READ BACK, RETRY",
+        "RED-GREEN GRID, WHITE TEXT?",
+    ),
+    (
+        "CODE 3, ALPHA FF, CURSOR SLOT 2",
+        "BARS FADE LEFT TO RIGHT?",
+    ),
+    ("CODE 3, PLANE ALPHA 80", "GARBLED?"),
+    ("CODE 3, CURSOR (OFF) IN SLOT 1", "GARBLED?"),
+    ("BLEND CODE 0", "BARS: WHICH SHOW?"),
+    ("BLEND CODE 1", "BARS: WHICH SHOW?"),
+    ("BLEND CODE 2, PLANE ALPHA 80", "BARS: WHICH SHOW?"),
+];
+/// P10c's plane alpha, the cursor's slot and the blend code for step `i`
+/// of [`LUT2_STEPS`] (the bar steps, 1-6).
+#[must_use]
+pub const fn lut2_blend(i: usize) -> (u32, u32, u32) {
+    match i {
+        2 => (0x80, 2, 3),
+        3 => (0xFF, 1, 3),
+        4 => (0xFF, 2, 0),
+        5 => (0xFF, 2, 1),
+        6 => (0x80, 2, 2),
+        _ => (0xFF, 2, 3),
+    }
+}
+
 /// P10b's blend card (ARGB4444) under the label band: sixteen bars across,
 /// bar `k` with alpha `k`; white in the upper half, red in the lower.
 #[must_use]
@@ -856,6 +896,169 @@ mod image {
         d.hide_video();
     }
 
+    /// The P10c steps (R601, after run blend-0009).
+    fn lut2_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
+        use rp_drv_mbx_display::layers::{Blend, Layer, Slot};
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        let (_, wall) = Stage::A.planes();
+        d.regs().write32(layers::reg::BGCOLOR, 0x0000_6020);
+        let extra: [u32; 5] = core::array::from_fn(|k| d.regs().read32(PLANE_EXTRA[k].1));
+        for y in LABEL_BAND..H {
+            let mut row = [0u8; W];
+            for (x, px) in row.iter_mut().enumerate() {
+                let cell = (y - LABEL_BAND) * 16 / (H - LABEL_BAND) * 16 + x * 16 / W;
+                *px = cell.clamp(1, 254) as u8;
+            }
+            vram[IDX_AT + y * W..][..W].copy_from_slice(&row);
+        }
+        let label_plane = Plane {
+            format: PixelFormat::Argb4444,
+            width: W as u16,
+            height: H as u16,
+            offset: LABEL_AT,
+            stride: W * 2,
+        };
+        let n = super::LUT2_STEPS.len();
+        for (i, (name, expect)) in super::LUT2_STEPS.iter().enumerate() {
+            let mut head = [0u8; 32];
+            let mut l = Buf(&mut head, 0);
+            let _ = write!(l, "STEP {} OF {n} (P10C)", i + 1);
+            let len = l.1;
+            let head = core::str::from_utf8(&head[..len]).unwrap_or("STEP");
+            label(vram, [head, name, expect]);
+            if i == 0 {
+                label8(vram, IDX_AT, [head, name, expect]);
+                d.hide_video();
+                d.set_graphics(
+                    &Plane {
+                        format: PixelFormat::Argb4444,
+                        width: W as u16,
+                        height: H as u16,
+                        offset: IDX_AT,
+                        stride: W,
+                    },
+                    Layer {
+                        slot: Slot::Bottom,
+                        blend: Blend::Opaque,
+                    },
+                );
+                let r = d.regs();
+                let g = r.read32(reg::GSCTRL) & !(0x1F << 27);
+                r.write32(reg::GSCTRL, g | 1 << 31);
+                // Which scan lines take a write: 40 passes over the table
+                // with a marker colour, 137 us apart so the passes drift
+                // through the frame; each write read back at once.
+                let mut tried = [0u32; 48];
+                let mut took = [0u32; 48];
+                let mut fine_tried = [0u32; 48];
+                let mut fine_took = [0u32; 48];
+                let mut top = 0u32;
+                for pass in 0..40u32 {
+                    for k in 0..256u32 {
+                        let w = k << 24 | (pass * 0x05_0301 + k) & 0x00FF_FFFF;
+                        let line = r.read32(reg::DVLNUM) & 0xFFF;
+                        r.write32(GPLUT, w);
+                        let ok = r.read32(GPLUT) == w;
+                        top = top.max(line);
+                        let b = (line / 16).min(47) as usize;
+                        tried[b] += 1;
+                        took[b] += u32::from(ok);
+                        if (624..672).contains(&line) {
+                            let f = (line - 624) as usize;
+                            fine_tried[f] += 1;
+                            fine_took[f] += u32::from(ok);
+                        }
+                        rt::delay_us(137);
+                    }
+                    rt::check_in();
+                }
+                let _ = writeln!(RunLog, "P10C highest scan line seen {top}");
+                for b in 0..48 {
+                    if tried[b] != 0 {
+                        let _ = writeln!(
+                            RunLog,
+                            "P10C lines {}-{}: {} of {} writes read back",
+                            b * 16,
+                            b * 16 + 15,
+                            took[b],
+                            tried[b]
+                        );
+                    }
+                }
+                for f in 0..48 {
+                    if fine_tried[f] != 0 {
+                        let _ = writeln!(
+                            RunLog,
+                            "P10C line {}: {} of {}",
+                            624 + f,
+                            fine_took[f],
+                            fine_tried[f]
+                        );
+                    }
+                }
+                // The load a driver would ship: write, read back, retry.
+                let t = rt::ticks();
+                let (mut writes, mut lost) = (0u32, 0u32);
+                for k in 0..256u32 {
+                    let w = k << 24 | super::palette(k);
+                    let mut ok = false;
+                    for _ in 0..20_000 {
+                        r.write32(GPLUT, w);
+                        writes += 1;
+                        if r.read32(GPLUT) == w {
+                            ok = true;
+                            break;
+                        }
+                    }
+                    lost += u32::from(!ok);
+                }
+                let us = rt::ticks().wrapping_sub(t) / 13 * 4;
+                let _ = writeln!(
+                    RunLog,
+                    "P10C verified load: 256 entries in {us} us, {writes} writes, {lost} never read back"
+                );
+            } else {
+                for y in LABEL_BAND..H {
+                    for x in 0..W {
+                        let at = LABEL_AT + (y * W + x) * 2;
+                        vram[at..at + 2].copy_from_slice(&super::alpha_bars(x, y).to_le_bytes());
+                    }
+                }
+                let (alpha, slot, code) = super::lut2_blend(i);
+                d.show_video(&wall, blendtest::VIDEO);
+                d.set_graphics(&label_plane, blendtest::GRAPHICS);
+                let r = d.regs();
+                r.write32(0x2110, slot << 29 | 7 << 16 | 7);
+                let b = r.read32(reg::GBBASE);
+                r.write32(reg::GBBASE, b & 0x00FF_FFFF | alpha << 24);
+                let a = r.read32(reg::GSCADR);
+                r.write32(reg::GSCADR, a & !(3 << 27) | code << 27);
+            }
+            record(d.regs(), name);
+            let _ = writeln!(
+                RunLog,
+                "P10C read back: GSCTRL {:08X} GSCADR {:08X} GBBASE {:08X} HCCTRL {:08X} HCSIZE {:08X}",
+                d.regs().read32(reg::GSCTRL),
+                d.regs().read32(reg::GSCADR),
+                d.regs().read32(reg::GBBASE),
+                d.regs().read32(layers::reg::HCCTRL),
+                d.regs().read32(0x2110),
+            );
+            hold(d, "P10C", i, n, name);
+            let g = d.regs().read32(reg::GSCTRL);
+            d.regs().write32(reg::GSCTRL, g & !(1 << 31));
+            let b = d.regs().read32(reg::GBBASE);
+            d.regs().write32(reg::GBBASE, b | 0xFF << 24);
+        }
+        d.regs().write32(0x2110, 2 << 29 | 7 << 16 | 7);
+        for ((_, off), v) in PLANE_EXTRA.iter().zip(extra) {
+            d.regs().write32(*off, v);
+        }
+        d.hide_video();
+    }
+
     /// The P9 steps: the label plane over the scaled wallpaper, the
     /// background dark green so the uncovered screen shows.
     fn scale_steps<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
@@ -1079,6 +1282,12 @@ mod image {
             record(d.regs(), "restored");
             rp_image::finish()
         }
+        if super::LUT2 {
+            lut2_steps(&mut d, vram);
+            before.restore(d.regs());
+            record(d.regs(), "restored");
+            rp_image::finish()
+        }
         if super::LUT {
             lut_steps(&mut d, vram);
             before.restore(d.regs());
@@ -1150,6 +1359,17 @@ mod tests {
             (0xFF00, 0xFFFF, 0xFFF0, 0x8000)
         );
         assert_eq!(super::PLANE_STEPS.len(), 22);
+    }
+
+    /// P10c parts the plane alpha from the cursor's slot, one a step.
+    #[test]
+    fn lut2_steps_change_one_thing() {
+        use super::{LUT2_STEPS, lut2_blend};
+        assert_eq!(lut2_blend(1), (0xFF, 2, 3));
+        assert_eq!(lut2_blend(2), (0x80, 2, 3));
+        assert_eq!(lut2_blend(3), (0xFF, 1, 3));
+        assert_eq!(lut2_blend(6), (0x80, 2, 2));
+        assert_eq!(LUT2_STEPS.len(), 7);
     }
 
     /// P10b's card and the five ways of loading a table entry.

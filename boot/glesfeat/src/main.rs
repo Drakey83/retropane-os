@@ -1058,7 +1058,7 @@ mod image {
 
     use super::{
         DellItem, FULL_TABLE, MARKER, QUAD, SENTINEL, TRIS, TSP_ALPHA_TEST, TSP_SMOOTH, Tally,
-        UNIT1_MODES, adopt_flags, alpha_word, depth_scene, full_but, ta_draw,
+        UNIT1_MODES, adopt_flags, alpha_word, full_but, ta_draw,
     };
 
     use rp_image::crash;
@@ -2861,9 +2861,6 @@ mod image {
     #[inline(never)]
     fn u_depth(e: &mut Engine<Mmio>, vram: &mut [u8]) {
         let tsp = m3::depth_test(TSP_SMOOTH, m3::depth::LESS, true);
-        // The driver's first object with a depth buffer: the clear's
-        // triangle over twice the target, TSP 0x22206F80 with bit 12.
-        let first = m3::ta::clear_stream(W, H);
         let changed = |vram: &[u8]| {
             (0..U_DEPTH_BYTES / 4)
                 .filter(|k| load32_volatile(vram, U_DEPTH + 4 * k) != Some(U_DEPTH_FILL))
@@ -2871,57 +2868,52 @@ mod image {
                     (n + 1, lo.min(k), hi.max(k))
                 })
         };
-        // (name, scene A stores, 0x610's field, B loads). R598: the
-        // field 0 first (Dell's for a plain surface), then two guesses at
-        // what its product counts here, then B clearing instead of
-        // loading after a store, then no store at all.
         let (w6d0, b6dc) = (1u32, 0x3F80_0001u32);
-        // Run glesfeat-0029: every render with the store bit and the clear
-        // object read 0 everywhere, and the field decides how much of the
-        // buffer is written (0: 5592 words, columns - 1: all 307200). So
-        // the field stays columns - 1 and the cases part the clear object
-        // (last flag) from the store bit.
-        let cases = [
+        // Run glesfeat-0030: every render with 0x85C bit 19 set read
+        // 0x00000000 where it drew (scene B too, which always set it, so
+        // B never told loaded depth from cleared), while the depth words
+        // were written. So each case now names both scenes' 0x85C bits
+        // (set, clear) and 0x610 words, `None` for a plain render: B
+        // loads with bit 18 alone, B's own picture as the control, and
+        // which of bit 19 and 0x610 bit 1 takes the colour away.
+        const F: u32 = (COLS - 1) << 7;
+        type Scene = Option<((u32, u32), u32)>;
+        let cases: [(&str, Scene, Scene); 5] = [
             (
-                "A stores, B loads, no clear object",
-                true,
-                COLS - 1,
-                true,
-                false,
+                "A stores, B loads with bit 18 alone and 0x610 bit 0",
+                Some(((1 << 19, 1 << 18), F | 2)),
+                Some(((1 << 18, 1 << 19), F | 1)),
             ),
             (
-                "A stores, B clears, no clear object",
-                true,
-                COLS - 1,
-                false,
-                false,
+                "A stores, B loads with bit 18 alone, 0x610 bits clear",
+                Some(((1 << 19, 1 << 18), F | 2)),
+                Some(((1 << 18, 1 << 19), F)),
             ),
             (
-                "A stores, B loads, clear object without bit 12",
-                true,
-                COLS - 1,
-                true,
-                true,
+                "A stores, B plain (B's own picture)",
+                Some(((1 << 19, 1 << 18), F | 2)),
+                None,
             ),
             (
-                "no store, B clears, no clear object (control)",
-                false,
-                COLS - 1,
-                false,
-                false,
+                "A with 0x610 bit 1 and no bit 19, B plain",
+                Some(((0, 3 << 18), F | 2)),
+                None,
+            ),
+            (
+                "A with bit 19 and 0x610 bit 1 clear, B plain",
+                Some(((1 << 19, 1 << 18), F)),
+                None,
             ),
         ];
-        for (name, store, field, load, clear_object) in cases {
+        for (name, scene_a, scene_b) in cases {
             rt::check_in();
             for k in 0..U_DEPTH_BYTES / 4 {
                 let _ = store32_volatile(vram, U_DEPTH + 4 * k, U_DEPTH_FILL);
             }
             cpu::drain_write_buffer();
             u_grey(e, vram);
-            let mut over = FULL_TABLE;
             let mut st = [0u32; 64];
             // Scene A.
-            let (set, clear, w610) = depth_scene(field, false);
             let n = u_quad(
                 &mut st,
                 0,
@@ -2933,16 +2925,18 @@ mod image {
             );
             e.regs.write32(MBX + 0x674, U_DEPTH as u32);
             e.regs.write32(MBX + 0x6D0, w6d0);
-            let a = if store {
-                over[0].1 = w610;
-                if clear_object {
-                    through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear))
-                } else {
-                    through_ta_grid(e, vram, &[&st[..n]], 0, &over, (set, clear))
+            let run = |e: &mut Engine<Mmio>, vram: &mut [u8], st: &[u32], scene: Scene| {
+                let mut over = FULL_TABLE;
+                over[6].1 = b6dc;
+                match scene {
+                    Some((bits, w610)) => {
+                        over[0].1 = w610;
+                        through_ta_grid(e, vram, &[st], 0, &over, bits)
+                    }
+                    None => through_ta(e, vram, &[st], 0, &over),
                 }
-            } else {
-                through_ta(e, vram, &[&st[..n]], 0, &over)
             };
+            let a = run(e, vram, &st[..n], scene_a);
             let (words, lo, hi) = changed(vram);
             let red = px(vram, 140, 320);
             if !(a.ta && a.done) {
@@ -2950,7 +2944,6 @@ mod image {
                 log!("    (scene A failed; recovered with the 3D clock cycled: {ok})");
             }
             // Scene B.
-            let (set, clear, w610) = depth_scene(field, load);
             let n = u_quad(
                 &mut st,
                 0,
@@ -2960,15 +2953,9 @@ mod image {
                 0.5,
                 0xFF00_00FF,
             );
-            over[0].1 = w610;
-            over[6].1 = b6dc;
             e.regs.write32(MBX + 0x674, U_DEPTH as u32);
             e.regs.write32(MBX + 0x6D0, w6d0);
-            let b = if clear_object {
-                through_ta_grid(e, vram, &[&first, &st[..n]], 0, &over, (set, clear))
-            } else {
-                through_ta_grid(e, vram, &[&st[..n]], 0, &over, (set, clear))
-            };
+            let b = run(e, vram, &st[..n], scene_b);
             log!(
                 "  U4 {name}: A TA {} render {}, red at (140,320) 0x{red:08x}, depth words changed {words} (first {:#x}, last {:#x}); B TA {} render {}: left (140,320) 0x{:08x}, right (340,320) 0x{:08x}, outside (440,600) 0x{:08x}",
                 a.ta,
