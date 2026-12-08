@@ -1434,6 +1434,24 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             .map(|at| at + SCREEN_BYTES)
     }
 
+    /// The wallpaper as the floor of a frame with none of its own (Settings'
+    /// Wallpaper page, the picture itself behind its glass: run os-0012, 72
+    /// of its frames drawn by the CPU, `Floor`): where the 2D paths read it
+    /// (RGB565, the screen's layout) with a generation that changes with
+    /// its pixels, and its frost, where Aero glass over it reads (once
+    /// whole). `None` while the Today ring's page bands stand in for some
+    /// of its rows ([`Self::wallpaper_src`]): those rows read elsewhere.
+    #[must_use]
+    pub fn wallpaper_floor(&self) -> Option<((usize, u32), Option<usize>)> {
+        if self.bands.2.iter().any(Option::is_some) {
+            return None;
+        }
+        // Its generation apart from the backdrop pictures' (another place,
+        // so the two keys never meet).
+        let lit = (self.frost_rows == H).then_some(self.l.frost);
+        Some(((self.l.wallpaper, self.wall_gen), lit))
+    }
+
     /// The register window and memory (the image's own use).
     pub fn parts(&mut self) -> (&mut Engine<R>, &mut M) {
         (&mut self.e, &mut self.mem)

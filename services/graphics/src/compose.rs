@@ -311,10 +311,16 @@ pub fn area_of(win: Rect) -> Option<Rect> {
 pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
     let (win, offset) = frame.moving().ok_or(Why::NoList)?;
     let area = area_of(win).ok_or(Why::Small)?;
-    if !frame.floor_picture()
-        || !frame
-            .floor()
-            .is_some_and(|(r, _, _)| r.intersect(&area) == area)
+    // The backdrop picture over the whole area, or no floor at all: the
+    // wallpaper itself behind the window (Settings' Wallpaper page, run
+    // os-0012), read where the 2D paths read it
+    // (`Mbx2dRenderer::wallpaper_floor`).
+    let wall = frame.floor().is_none() && !frame.floor_picture();
+    if !wall
+        && (!frame.floor_picture()
+            || !frame
+                .floor()
+                .is_some_and(|(r, _, _)| r.intersect(&area) == area))
     {
         return Err(Why::Floor);
     }
@@ -841,11 +847,11 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if want_area != area {
             return None;
         }
-        let floor = self.two_d.floor_picture()?.0;
+        let (floor, lit) = self.floor_of(frame)?;
+        let floor = floor.0;
         // Under the list's Aero panels the lit backdrop, as composed
         // (R536).
         let mut pieces = [Piece::default(); LITS];
-        let lit = self.two_d.floor_lit();
         let n = match lit {
             Some(_) => lit_pieces(frame, area, &mut pieces).ok()?,
             None => 0,
@@ -1071,7 +1077,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.layer().is_some() || self.layer_due() {
             return Err(Why::Layer);
         }
-        let floor = self.two_d.floor_picture().ok_or(Why::Floor)?;
+        let (floor, lit_at) = self.floor_of(frame).ok_or(Why::Floor)?;
         let mine = self.three_d.as_deref().and_then(|t| t.compose.client);
         let ours_same = match self.open() {
             Some(s) if Some(s.owner) != mine.map(|c| c.0) => return Err(Why::Scene),
@@ -1094,7 +1100,6 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         // The list's Aero glass: the lit backdrop under it (R536), where
         // glass in the window reads one; its pieces pick the layout (R592).
         let mut pieces = [Piece::default(); LITS];
-        let lit_at = self.two_d.floor_lit();
         let n = match lit_at {
             Some(_) => lit_pieces(frame, area, &mut pieces)?,
             None => 0,
@@ -1195,6 +1200,17 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 .map_err(|_| Why::Memory)?;
         }
         Ok(())
+    }
+
+    /// What the list is composed over, as the 2D paths read it: the floor
+    /// picture (place, generation) and its lit copy, or, for a frame with
+    /// no floor, the wallpaper and its frost.
+    fn floor_of(&self, frame: &Frame) -> Option<((usize, u32), Option<usize>)> {
+        if frame.floor_picture() {
+            Some((self.two_d.floor_picture()?, self.two_d.floor_lit()))
+        } else {
+            self.two_d.wallpaper_floor()
+        }
     }
 
     /// The backdrop's texture (`lit`: its lit copy's, R536), copied again
@@ -1388,6 +1404,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     // own crate at their level (3.3 KB at 3 in rp-today): held to size
     // (ADR-0005 rule 8, R427's class).
     #[cfg_attr(target_os = "none", optimize(size))]
+    #[allow(clippy::too_many_arguments)]
     fn place(
         &mut self,
         frame: &Frame,

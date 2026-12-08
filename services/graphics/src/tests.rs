@@ -3418,6 +3418,72 @@ mod moving {
         (f, panels)
     }
 
+    /// Settings' Wallpaper page (run os-0012: 72 of its frames drawn by the
+    /// CPU, `Floor`): a list of Aero panels with no floor, the wallpaper
+    /// itself behind it and its frost under the glass, composed by the 3D
+    /// core as the 2D paths draw it, but a few pixels a corner.
+    #[test]
+    fn a_list_over_the_wallpaper_itself_is_composed_as_the_2d_paths() {
+        let back: Vec<u16> = backdrop().iter().map(|p| (p >> 2) & 0x39E7).collect();
+        let rig_wall = || {
+            let mut r = rig();
+            r.g.two_d().dither = true;
+            for (y, row) in back.as_chunks::<480>().0.iter().enumerate() {
+                let wide: std::vec::Vec<u32> = row.iter().map(|&p| m2::widen(p)).collect();
+                r.g.two_d().wallpaper_row(y as u16, &wide);
+                let mut l = *row;
+                rp_draw::frost::light(y, &mut l, rp_draw::frost::Streaks::DARK);
+                r.g.two_d().frost_row(y as u16, &l);
+            }
+            r.g.two_d().wallpaper_changed();
+            let words =
+                std::boxed::Box::leak(std::vec![0x5A5A_5A5Au32; compose::WORDS].into_boxed_slice());
+            assert!(r.g.lend_rows(words));
+            r
+        };
+        let wall_list = |offset| {
+            let (mut f, panels) = glass_list(offset, 58, 66);
+            f.set_floor(None);
+            f.set_floor_picture(false);
+            (f, panels)
+        };
+        let mut r = rig_wall();
+        let mut two = rig_wall();
+        for (n, offset) in [0, 13, 61, -9].into_iter().enumerate() {
+            let (mut f, panels) = wall_list(offset);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!(
+                (st.frames, st.skipped),
+                (n as u32 + 1, 0),
+                "frame {n}: {st:?}"
+            );
+            two.frame(&wall_list(offset).0);
+            let mut off = 0;
+            for y in 0..640 {
+                for x in 0..480 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    if near565(a, b) {
+                        continue;
+                    }
+                    let (px, py) = (x as u16, y as u16);
+                    let corner = panels.iter().any(|p| {
+                        p.contains_point(px, py)
+                            && (px < p.x + 12 || px >= p.right() - 12)
+                            && (py < p.y + 12 || py >= p.bottom() - 12)
+                    });
+                    assert!(corner, "frame {n} ({x}, {y}): 3D {a:06x} vs 2D {b:06x}");
+                    off += 1;
+                }
+            }
+            assert!(off <= 2 * 4 * panels.len(), "frame {n}: {off} off");
+            for _ in 0..AREA.h / 16 / compose::CHECK_TILE_ROWS + 1 {
+                let c = r.g.check_compose(&f).expect("checked");
+                assert_eq!(c.wrong, 0, "frame {n}: {c:?}");
+            }
+        }
+    }
+
     /// [`rig_moving`], the backdrop's copy lit by the glass streaks under
     /// it (`lit`), read by Aero glass: the frost whole.
     fn rig_glass(back: &[u16], lit: bool) -> Rig {
