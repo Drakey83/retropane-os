@@ -50,13 +50,17 @@ pub const WINDOW_BACKDROP_AT: usize = 0xE6_0000;
 
 /// The replay's picture store's classes (width in words, rows, slots):
 /// roomy enough for any picture of the X51v's store (its largest a
-/// program's map), 117 slots, ~16 MB of the PC's memory.
+/// program's map) and for every picture a recording defines at once,
+/// within the store's 256 slots on the PC (~52 MB, the PC's memory no
+/// limit). os-0012's recording (One Settings) defined 90: 29 up to 64
+/// px, 58 up to 128 (the old 32 such slots: "no room for a 38 x 100
+/// picture"), 2 up to 256, 1 up to 512.
 pub const PIC_CLASSES: &[(u16, u16, u8)] = &[
-    (64, 64, 64),
-    (128, 128, 32),
-    (256, 256, 16),
-    (512, 512, 4),
-    (1024, 1024, 1),
+    (64, 64, 96),
+    (128, 128, 96),
+    (256, 256, 40),
+    (512, 512, 16),
+    (1024, 1024, 4),
 ];
 
 /// A picture store of [`PIC_CLASSES`], made for good (a renderer holds its
@@ -610,6 +614,12 @@ pub fn play(
         match item {
             Item::Pic { key } => {
                 let d = p.pic(key).ok_or("a picture lost")?;
+                // Defined again (after a game every picture is, R570's
+                // `lent_back`; the os-0012 recording ran the store out
+                // with both copies kept): the old copy freed first.
+                if let Some(old) = map.remove(&key) {
+                    pics.free(old);
+                }
                 let h = pics
                     .alloc(d.w, d.h)
                     .ok_or_else(|| format!("no room for a {} x {} picture", d.w, d.h))?;
@@ -708,7 +718,9 @@ pub fn play(
 }
 
 /// A recording made a Motion-JPEG `.avi` at `fps` frames a second (each
-/// video frame the screen shown at its time), JPEG quality `quality`.
+/// video frame the screen shown at its time), JPEG quality `quality`. A
+/// game's span (R570) holds the last screen before it: [`video_with_games`]
+/// puts the game in.
 pub fn video(
     file: &[u8],
     wall: Option<&[u8]>,
@@ -716,24 +728,160 @@ pub fn video(
     fps: u32,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
+    video_with_games(file, wall, pics, fps, quality, &mut |_| None)
+}
+
+/// The games a recording went through (R570): each [`event::GAME`]'s time
+/// (ms since the start) and its demo's name (the engine's `.dem` on the
+/// card, `rp-xash/game/valve/<name>.dem`, with `<name>-1.dem` and on after
+/// a level change).
+pub fn games(file: &[u8]) -> Result<Vec<(u64, String)>, String> {
+    let mut p = Player::new(file).map_err(|e| format!("the recording: {e:?}"))?;
+    let mut out = Vec::new();
+    while let Ok(Some(i)) = p.read() {
+        if let Item::Event {
+            kind: event::GAME,
+            data,
+            t,
+        } = i
+        {
+            out.push((t, String::from_utf8_lossy(data).into_owned()));
+        }
+    }
+    Ok(out)
+}
+
+/// A game's span in the video (R570 (b)): its demo played frame by frame,
+/// `frames` of them at the video's rate, `frame(k)` the k-th as the screen
+/// showed it (RGB, [`W`] x [`H`]); read one at a time, never all held.
+pub struct GameSpan<'a> {
+    /// How many.
+    pub frames: usize,
+    /// The k-th.
+    pub frame: Box<dyn FnMut(usize) -> Result<Vec<u8>, String> + 'a>,
+}
+
+/// What a video frame shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pick {
+    /// The OS's screen, the replay's k-th.
+    Os(usize),
+    /// Game g's k-th frame.
+    Game(usize, usize),
+}
+
+/// The video's timeline: the OS's screens at their times until a game, the
+/// game's frames one a video frame from there, then the OS again from its
+/// first screen after the game, moved to follow the game's last frame (the
+/// recording's gap, Game Mode's hand-over and the load, is not in the
+/// video: the game's own frames stand for it). A game without frames
+/// (`spans[g]` 0) keeps the gap, the last screen before it held, as before.
+/// Each entry: its time in the video (ms) and what it shows; the video's end.
+fn timeline(
+    shots: &[u64],
+    end: u64,
+    games: &[u64],
+    spans: &[usize],
+    fps: u32,
+) -> (Vec<(u64, Pick)>, u64) {
+    let mut out = Vec::with_capacity(shots.len());
+    let mut shift: i64 = 0;
+    let mut g = 0;
+    let at = |t: u64, shift: i64| u64::try_from(t as i64 + shift).unwrap_or(0);
+    let each = |n: usize| n as u64 * 1000 / u64::from(fps);
+    for (k, &t) in shots.iter().enumerate() {
+        while g < games.len() && t > games[g] {
+            let n = spans.get(g).copied().unwrap_or(0);
+            if n > 0 {
+                let from = at(games[g], shift);
+                for f in 0..n {
+                    out.push((from + each(f), Pick::Game(g, f)));
+                }
+                shift = (from + each(n)) as i64 - t as i64;
+            }
+            g += 1;
+        }
+        out.push((at(t, shift), Pick::Os(k)));
+    }
+    let mut end = at(end, shift);
+    // A game the recording ended in (it never came back): its frames, then
+    // the end.
+    while g < games.len() {
+        let n = spans.get(g).copied().unwrap_or(0);
+        let from = at(games[g], shift);
+        for f in 0..n {
+            out.push((from + each(f), Pick::Game(g, f)));
+        }
+        end = end.max(from + each(n));
+        g += 1;
+    }
+    (out, end)
+}
+
+/// [`video`] with each game's span played (R570 (b)): `game(name)` the
+/// span of the demo the recording names, `None` if it has none (that span
+/// then holds the last screen before it, and is said).
+pub fn video_with_games<'a>(
+    file: &[u8],
+    wall: Option<&[u8]>,
+    pics: &'static Pics<'static>,
+    fps: u32,
+    quality: u8,
+    game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
+) -> Result<Vec<u8>, String> {
     let mut shots: Vec<(u64, Vec<u8>)> = Vec::new();
     let end = play(file, wall, pics, &mut |t, s| shots.push((t, s)))?;
+    let named = games(file)?;
+    let mut spans: Vec<Option<GameSpan<'a>>> = named
+        .iter()
+        .map(|(t, name)| {
+            let span = game(name);
+            if span.is_none() {
+                eprintln!(
+                    "legacysync: the game at {t} ms ({name}.dem) has no frames: its span holds the screen before it"
+                );
+            }
+            span
+        })
+        .collect();
+    let counts: Vec<usize> = spans
+        .iter()
+        .map(|s| s.as_ref().map_or(0, |s| s.frames))
+        .collect();
+    let times: Vec<u64> = shots.iter().map(|s| s.0).collect();
+    let starts: Vec<u64> = named.iter().map(|g| g.0).collect();
+    let (line, end) = timeline(&times, end, &starts, &counts, fps);
     let mut avi = avi::Avi::new(W as u32, H as u32, fps);
     let frames = (end * u64::from(fps)).div_ceil(1000).max(1);
     let mut k = 0;
-    let mut last: Option<(usize, Vec<u8>)> = None;
+    let mut last: Option<(Pick, Vec<u8>)> = None;
     for n in 0..frames {
         let t = n * 1000 / u64::from(fps);
-        while k + 1 < shots.len() && shots[k + 1].0 <= t {
+        while k + 1 < line.len() && line[k + 1].0 <= t {
             k += 1;
         }
-        let Some((_, rgb)) = shots.get(k) else { break };
+        let Some(&(_, shown)) = line.get(k) else {
+            break;
+        };
         // A screen held: its picture again (encoded once).
         let jpg = match &last {
-            Some((i, j)) if *i == k => j.clone(),
+            Some((i, j)) if *i == shown => j.clone(),
             _ => {
-                let j = jpeg::encode(rgb, W, H, quality);
-                last = Some((k, j.clone()));
+                let j = match shown {
+                    Pick::Os(i) => jpeg::encode(&shots[i].1, W, H, quality),
+                    Pick::Game(g, f) => {
+                        let span = spans[g].as_mut().ok_or("a game's span lost")?;
+                        let rgb = (span.frame)(f)?;
+                        if rgb.len() != W * H * 3 {
+                            return Err(format!(
+                                "the game's frame {f} is {} bytes, not a {W} x {H} screen",
+                                rgb.len()
+                            ));
+                        }
+                        jpeg::encode(&rgb, W, H, quality)
+                    }
+                };
+                last = Some((shown, j.clone()));
                 j
             }
         };
@@ -770,6 +918,61 @@ mod tests {
         let mut shown = Vec::new();
         play(&file.0, None, new_pics(), &mut |_, s| shown.push(s)).unwrap();
         shown
+    }
+
+    /// The replay's store makes every slot its classes list (the store's
+    /// slot cap would drop the rest without a word: os-0012's recording
+    /// ran out with slots listed and never made).
+    #[test]
+    fn the_replay_store_makes_every_slot_it_lists() {
+        let listed: usize = PIC_CLASSES.iter().map(|c| usize::from(c.2)).sum();
+        assert_eq!(new_pics().slots(), listed);
+        assert!(PIC_CLASSES[1].2 >= 58, "os-0012's 58 pictures up to 128 px");
+    }
+
+    /// R570 (b): a game's frames go in at its mark, one a video frame, and
+    /// the OS's screens after it follow its last frame (the recording's
+    /// gap, the hand-over and the load, left out); a game without frames
+    /// keeps the gap, the screen before it held.
+    #[test]
+    fn a_game_s_frames_go_in_at_its_mark_and_the_os_follows_them() {
+        // Screens at 0, 100, 200; the game at 250 ms; the OS back at 9000.
+        let shots = [0, 100, 200, 9000, 9100];
+        let (line, end) = timeline(&shots, 9200, &[250], &[3], 30);
+        assert_eq!(
+            line,
+            vec![
+                (0, Pick::Os(0)),
+                (100, Pick::Os(1)),
+                (200, Pick::Os(2)),
+                (250, Pick::Game(0, 0)),
+                (283, Pick::Game(0, 1)),
+                (316, Pick::Game(0, 2)),
+                (350, Pick::Os(3)),
+                (450, Pick::Os(4)),
+            ]
+        );
+        assert_eq!(end, 550);
+        // No frames: as before, every time where it was.
+        let (line, end) = timeline(&shots, 9200, &[250], &[0], 30);
+        let os: Vec<(u64, Pick)> = shots
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| (t, Pick::Os(k)))
+            .collect();
+        assert_eq!((line, end), (os, 9200));
+        // A game the recording ended in: its frames, the end after them.
+        let (line, end) = timeline(&[0, 100], 300, &[200], &[30], 30);
+        assert_eq!(line.len(), 32);
+        assert_eq!(line[2], (200, Pick::Game(0, 0)));
+        assert_eq!(end, 1200);
+        // Two games: the second's mark moved by the first's shift.
+        let (line, _) = timeline(&[0, 5000, 6000, 12000], 12100, &[100, 6100], &[30, 15], 30);
+        assert_eq!(line[1], (100, Pick::Game(0, 0)));
+        assert_eq!(line[31], (1100, Pick::Os(1)));
+        assert_eq!(line[32], (2100, Pick::Os(2)));
+        assert_eq!(line[33], (2200, Pick::Game(1, 0)));
+        assert_eq!(line[48], (2700, Pick::Os(3)));
     }
 
     /// R573: the wallpaper recorded packed, in pieces, replays exactly as
