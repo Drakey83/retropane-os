@@ -126,6 +126,21 @@ pub const S5: bool = option_env!("RP_MVED_S5").is_some();
 /// word, the second reference a different picture. Unattended.
 pub const S6: bool = option_env!("RP_MVED_S6").is_some();
 
+/// Whether this build runs S7 alone after S0 and S1 (`RP_MVED_S7`; device
+/// build `RP_MVED_S7=1 cargo xtask codegen-variant rp-mved s7`): the two
+/// things the hardware page still called open about the unit outside its
+/// command words. Whether it can raise the 2700G's interrupt line
+/// (GPIO85) and which `MINTENABLE` bit routes it (bit 2 is the MBX
+/// core's and bit 15 the master, run T10; which of bits 0, 1 and 3 is the
+/// display's was never asked one at a time); and what status bit 15 is,
+/// which stayed set after the first conversion's acknowledge.
+/// Unattended.
+pub const S7: bool = option_env!("RP_MVED_S7").is_some();
+
+/// S7's `MINTENABLE` values: each low bit alone under the master bit,
+/// Dell's value, and the low bits without the master.
+pub const S7_ENABLES: [u32; 6] = [0x8001, 0x8002, 0x8004, 0x8008, 0x800F, 0x000F];
+
 /// S6's cases: (set-up word, select word, first vector's top nibble,
 /// second vector's top nibble or `NONE`). The vector fields are always
 /// the macroblock's own place.
@@ -1267,6 +1282,140 @@ mod image {
         verdict
     }
 
+    /// S7 (see [`super::S7`]; measured, not judged).
+    fn s7(regs: &mut Mmio, vram: &mut [u8]) -> Outcome {
+        const MINTENABLE: usize = 0x018;
+        const DINTRS: usize = 0x2178;
+        const DINTRE: usize = 0x217C;
+        const GPDR2: usize = 0x014;
+        const PIN85: u32 = 1 << 21;
+        let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
+            width: 64,
+            height: 64,
+            stride: 256,
+        });
+        for off in (0..frame.bytes()).step_by(4) {
+            let _ = store32_volatile(vram, SRC + off, mv::test_frame_word(&frame, off));
+        }
+        cpu::drain_write_buffer();
+        let job = Convert {
+            frame,
+            src: SRC,
+            dst: DST_YUY2,
+            dst_stride: 128,
+        };
+        let Ok(words) = mv::convert_yuy2(&job, vram.len()) else {
+            log!("S7: the conversion was refused");
+            return Outcome::Failed;
+        };
+        let found = (regs.read32(MINTENABLE), regs.read32(DINTRE));
+        log!(
+            "S7: found MINTENABLE 0x{:08x} DINTRE 0x{:08x} DINTRS 0x{:08x}",
+            found.0,
+            found.1,
+            regs.read32(DINTRS)
+        );
+
+        // (a) Status bit 15: where it sets and what clears it.
+        let s0 = read(regs, reg::STATUS);
+        let done = run_job(regs, &words);
+        let s1 = read(regs, reg::STATUS);
+        write(regs, reg::ACK, 0x8000);
+        let s2 = read(regs, reg::STATUS);
+        write(regs, reg::ACK, 0xFFFF_FFFF);
+        let s3 = read(regs, reg::STATUS);
+        for (off, v) in RESET_SEQUENCE {
+            write(regs, off, v);
+            rt::delay_us(10);
+        }
+        let s4 = read(regs, reg::STATUS);
+        let again = run_job(regs, &words);
+        let s5 = read(regs, reg::STATUS);
+        log!(
+            "S7a status 0x80: before 0x{s0:08x}; after a conversion ({done}) and its ack of bit 0 0x{s1:08x}; after ack 0x8000 0x{s2:08x}; after ack of every bit 0x{s3:08x}; after the reset 0x{s4:08x}; after a second conversion ({again}) and its ack 0x{s5:08x}"
+        );
+
+        // (b) The interrupt line. GPIO85 an input, both edges counted.
+        let gpio = rt::take_gpio();
+        let irq = gpio.map(|mut g| {
+            let d = g.read32(GPDR2);
+            g.write32(GPDR2, d & !PIN85);
+            rt::take_gpio_irq(85, rt::Edge::Both)
+        });
+        let Some(mut line) = irq.flatten() else {
+            log!("S7b GPIO85's interrupt unavailable: not run");
+            return Outcome::Surprise;
+        };
+        let edges_in = |line: &mut rt::IrqLine, us: u32, regs: &mut Mmio, clear_display: bool| {
+            let (mut edges, t0) = (0u32, rt::ticks());
+            while us_since(t0) < us {
+                if line.take() {
+                    edges += 1;
+                    if clear_display {
+                        let s = regs.read32(DINTRS);
+                        if s & 1 << 2 != 0 {
+                            rp_drv_mbx_display::ack_events(regs, 1 << 2);
+                        }
+                    }
+                    line.done();
+                }
+            }
+            edges
+        };
+        regs.write32(DINTRE, 0);
+        rp_drv_mbx_display::ack_events(regs, 0xF);
+        for m in super::S7_ENABLES {
+            rt::check_in();
+            regs.write32(MINTENABLE, m);
+            let _ = line.take();
+            line.done();
+            // Nothing enabled: the line should be still.
+            let idle = edges_in(&mut line, 20_000, regs, false);
+            // The display's frame event (VEVENT0), cleared at each edge.
+            rp_drv_mbx_display::ack_events(regs, 1 << 2);
+            regs.write32(DINTRE, 1 << 2);
+            let display = edges_in(&mut line, 100_000, regs, true);
+            regs.write32(DINTRE, 0);
+            rp_drv_mbx_display::ack_events(regs, 0xF);
+            let _ = line.take();
+            line.done();
+            // A conversion: started, left unacknowledged for 5 ms after
+            // its done bit, then acknowledged.
+            let before = read(regs, reg::STATUS);
+            for &(off, v) in &words {
+                write(regs, off, v);
+            }
+            let t0 = rt::ticks();
+            let mut done_at = None;
+            while us_since(t0) < LIMIT_US {
+                if read(regs, reg::STATUS) & CONVERT_DONE != 0 {
+                    done_at = Some(us_since(t0));
+                    break;
+                }
+            }
+            let held = edges_in(&mut line, 5_000, regs, false);
+            let unacked = read(regs, reg::STATUS);
+            write(regs, reg::ACK, CONVERT_DONE);
+            let after = edges_in(&mut line, 5_000, regs, false);
+            log!(
+                "S7b MINTENABLE 0x{m:04x}: idle edges in 20 ms {idle}; display event enabled, edges in 100 ms {display}; conversion (status before 0x{before:08x}) done at {done_at:?} us, edges in the 5 ms it stayed set {held} (status 0x{unacked:08x}), in the 5 ms after its ack {after}"
+            );
+        }
+        regs.write32(MINTENABLE, found.0);
+        rp_drv_mbx_display::ack_events(regs, 0xF);
+        regs.write32(DINTRE, found.1);
+        log!(
+            "S7: put back MINTENABLE 0x{:08x} DINTRE 0x{:08x}",
+            regs.read32(MINTENABLE),
+            regs.read32(DINTRE)
+        );
+        if done && again {
+            Outcome::Passed
+        } else {
+            Outcome::Surprise
+        }
+    }
+
     /// S6 (see [`super::S6`]). As S5's frame; macroblock (1, 1) is the
     /// case's, predicted from its own place. The log counts its 256 luma
     /// pixels that are reference 1's, reference 2's, the two's mean
@@ -1821,7 +1970,27 @@ mod image {
             stages[1].name()
         );
 
-        if super::S6 {
+        if super::S7 {
+            let mut s7v = Outcome::NotRun;
+            if stages[1].go_on() {
+                label(
+                    vram,
+                    &screen,
+                    ["RP-MVED: VIDEO DECODER", "STEP 1 OF 1: INTERRUPT LINE"],
+                );
+                log!("S7: the unit's interrupt line and status bit 15");
+                s7v = s7(&mut e.regs, vram);
+            } else {
+                log!("S1 didn't leave the unit idle: nothing tried");
+            }
+            label(vram, &screen, ["RP-MVED: DONE", "LOG ON THE CARD"]);
+            log!(
+                "{MARKER}: S0 {}, S1 {}, S7 {} (measured, not judged: the rows above)",
+                stages[0].name(),
+                stages[1].name(),
+                s7v.name()
+            );
+        } else if super::S6 {
             let frame = Frame420::new(64, 64).unwrap_or(Frame420 {
                 width: 64,
                 height: 64,

@@ -186,6 +186,58 @@ pub const B12_ONLY: bool = option_env!("RP_MBX_BLEND_B12").is_some();
 /// through the brush palette.
 pub const B13_ONLY: bool = option_env!("RP_MBX_BLEND_B13").is_some();
 
+/// Whether this build runs B14 alone (`RP_MBX_BLEND_B14`; device build
+/// `RP_MBX_BLEND_B14=1 cargo xtask codegen-variant rp-mbx-blend b14`): the
+/// two things the hardware page still called open in the 2D engine: what
+/// a mask's bit offset does with rows wider than a byte, and what source
+/// format code 4 is. Read back, nothing shown, no button.
+pub const B14_ONLY: bool = option_env!("RP_MBX_BLEND_B14").is_some();
+
+/// B14a's mask rows (32 bits each, bit 31 = the leftmost pixel): no row
+/// is a rotation of another, no row repeats inside itself by bytes, and
+/// every row's rotations differ, so one drawn row names its offset.
+pub const B14_ROWS: [u32; 4] = [0xF0C8_A1E5, 0x8000_0001, 0x1234_5678, 0xFFFE_0D09];
+
+/// What B14a's row `y` would draw (bit 31 = x 0, `width` pixels) at bit
+/// offset `off` under each reading: 0 the offset is the mask's first
+/// bit, bits running on into the row's next bits and wrapping at the
+/// mask's `width`; 1 the same, wrapping at the row's 32-bit stride; 2
+/// each byte rotated by itself (what an 8-wide mask cannot tell from 0);
+/// 3 the bits run on into the next row (a bit stream); 4 no effect.
+#[must_use]
+pub fn mask_reading(reading: u32, y: usize, off: u32, width: u32) -> u32 {
+    let row = |y: usize| B14_ROWS[y % 4];
+    let top = |v: u32| {
+        if width >= 32 {
+            v
+        } else {
+            v & !(u32::MAX >> width)
+        }
+    };
+    let off = off % 32;
+    match reading {
+        0 => {
+            let r = top(row(y));
+            let o = off % width;
+            if o == 0 {
+                r
+            } else {
+                top(r << o | (r >> (width - o)))
+            }
+        }
+        1 => top(row(y).rotate_left(off)),
+        2 => {
+            let b = row(y).to_be_bytes().map(|b| b.rotate_left(off % 8));
+            top(u32::from_be_bytes(b))
+        }
+        3 => {
+            let two = u64::from(row(y)) << 32 | u64::from(row(y + 1));
+            top((two << off >> 32) as u32)
+        }
+        _ => top(row(y)),
+    }
+}
+
 /// The word Dell's display driver writes into the 2D window after a queued
 /// job's own words (`ddi_2700g` `0x02118C00`); its interrupt handler
 /// (`0x021192B4`) then takes status bit 10 as "that job is done"
@@ -465,10 +517,11 @@ mod image {
     use rp_hal_x51v::devices::RunLog;
 
     use super::{
-        ARGB_CODES, B7_ONLY, B8_ONLY, B9_ONLY, B10_ONLY, B11_ONLY, B12_ONLY, B13_ONLY, FENCE,
-        JOB_END, MARK16, MARKER, Narrow, ORIENTATIONS, RAMP, RampStats, SRC16, SRC32, STATUS_JOB,
-        SetStats, brush_index, brush_index_low_first, channels, coverage_row, dither_tries,
-        lerp565, low_brush, mask_bits, near, orientations, ramp_level, rop3, rule_counts, sweep,
+        ARGB_CODES, B7_ONLY, B8_ONLY, B9_ONLY, B10_ONLY, B11_ONLY, B12_ONLY, B13_ONLY, B14_ONLY,
+        B14_ROWS, FENCE, JOB_END, MARK16, MARKER, Narrow, ORIENTATIONS, RAMP, RampStats, SRC16,
+        SRC32, STATUS_JOB, SetStats, brush_index, brush_index_low_first, channels, coverage_row,
+        dither_tries, lerp565, low_brush, mask_bits, mask_reading, near, orientations, ramp_level,
+        rop3, rule_counts, sweep,
     };
 
     use rp_image::crash;
@@ -522,7 +575,8 @@ mod image {
             crash(format_args!("no 2700G"))
         };
         let mut display = Display::new(regs);
-        if B7_ONLY || B8_ONLY || B9_ONLY || B10_ONLY || B11_ONLY || B12_ONLY || B13_ONLY {
+        if B7_ONLY || B8_ONLY || B9_ONLY || B10_ONLY || B11_ONLY || B12_ONLY || B13_ONLY || B14_ONLY
+        {
             b7_only(display.into_inner(), vram);
         }
         let (plane, _) = display.adopt(vram.len());
@@ -1363,7 +1417,11 @@ mod image {
     /// B7 alone (`RP_MBX_BLEND_B7`): no events, no B1-B6, nothing shown,
     /// no button; back to the loader.
     fn b7_only(regs: Mmio, vram: &mut [u8]) -> ! {
-        if B13_ONLY {
+        if B14_ONLY {
+            log!(
+                "{MARKER}: B14 only (the 2D engine's leftovers: a mask's bit offset on rows wider than a byte, source format code 4)"
+            );
+        } else if B13_ONLY {
             log!(
                 "{MARKER}: B13 only (the gate's V17, P13: the job-end word and status bit 10, header bit 21, low-depth brushes)"
             );
@@ -1400,7 +1458,9 @@ mod image {
         e.reset(rt::delay_us);
         let _ = store32_volatile(vram, FENCE, 0);
         cpu::drain_write_buffer();
-        let ok = if B13_ONLY {
+        let ok = if B14_ONLY {
+            b14(&mut e, vram)
+        } else if B13_ONLY {
             b13(&mut e, vram)
         } else if B12_ONLY {
             b12(&mut e, vram)
@@ -1418,7 +1478,9 @@ mod image {
         let verdict = if ok { "PASS" } else { "FAIL (see the log)" };
         log!(
             "{MARKER}: {verdict} - {} done",
-            if B13_ONLY {
+            if B14_ONLY {
+                "B14"
+            } else if B13_ONLY {
                 "B13"
             } else if B12_ONLY {
                 "B12"
@@ -3193,6 +3255,170 @@ mod image {
         ok && back
     }
 
+    /// B14 (measured, not judged; one run; the stop rules in
+    /// docs/hw/2700g.md "The 2D engine's two leftovers").
+    ///
+    /// (a) The mask's bit offset. B11b's 8-wide mask at offset 3 drew each
+    /// row rotated left by 3 inside its byte, which five readings give
+    /// alike. Masks 32, 16 and 12 wide over 32-bit rows tell them apart
+    /// ([`mask_reading`]).
+    ///
+    /// (b) Source format code 4, the one code between the palette
+    /// formats (0-3) and the 4-bit coverage (5) that no run has named.
+    /// A row of 16 known bytes is copied to 32-bit words plainly and
+    /// with the palette, and blended as coverage; code 5 beside it as
+    /// the known case. The words written say how many bits a pixel
+    /// takes and what they are read as.
+    fn b14(e: &mut Engine<Mmio>, vram: &mut [u8]) -> bool {
+        const MARK: u32 = 0x5A5A_5A5A;
+        const MASK: usize = 0x00D5_0000;
+        const INK: u32 = 0xFF00_FF00;
+        const SRC: usize = 0x00D2_1000;
+        const PAL: usize = 0x00D2_3000;
+        let mut base = [0u32; 6];
+        base[0] = cmd::SCALE_1_TO_1;
+        base[1..4].copy_from_slice(&cmd::key(0, 0));
+        base[4..].copy_from_slice(&cmd::blend(0));
+        let mut ok = go(e, vram, &base, "B14 baseline");
+
+        // (a) Four rows of 32 bits, stored so that bit 31 is the first
+        // byte's high bit (B11b: the high bit is the leftmost pixel).
+        let rows: [u32; 5] = core::array::from_fn(|y| B14_ROWS[y % 4].swap_bytes());
+        set(vram, MASK, &rows);
+        const NAMES: [&str; 5] = [
+            "offset wraps at the width",
+            "wraps at the 32-bit row",
+            "each byte rotated",
+            "runs on into the next row",
+            "no effect",
+        ];
+        for width in [32u32, 16, 12] {
+            for off in [0u32, 1, 3, 8, 13, 31] {
+                fill_words(vram, B10_DST, 64 * 4, MARK);
+                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 64);
+                let w = [
+                    d,
+                    da,
+                    0x4000_0000 | off << 14,
+                    0x5000_0000 | width << 14 | 4,
+                    0xE400_0000 | 4,
+                    MASK as u32 & 0x03FF_FFFC,
+                    0x8000_0000 | 0xAAF0,
+                    INK,
+                    cmd::xy(0, 0),
+                    cmd::xy(width as u16, 4),
+                    cmd::FLUSH,
+                ];
+                let ran = go(e, vram, &w, "B14a mask");
+                ok &= ran;
+                let got: [u32; 256] = words(vram, B10_DST);
+                let mut drawn = [0u32; 4];
+                let mut other = 0u32;
+                for (y, row) in drawn.iter_mut().enumerate() {
+                    for x in 0..64usize {
+                        let v = got[64 * y + x];
+                        if v == INK && x < 32 {
+                            *row |= 1 << (31 - x);
+                        } else if v != MARK {
+                            other += 1;
+                        }
+                    }
+                }
+                let _ = write!(
+                    RunLog,
+                    "B14a width {width} offset {off}: ran {ran}; rows {:08x} {:08x} {:08x} {:08x}; other or outside {other}; fits:",
+                    drawn[0], drawn[1], drawn[2], drawn[3]
+                );
+                let mut any = false;
+                for (r, name) in NAMES.iter().enumerate() {
+                    if (0..4).all(|y| drawn[y] == mask_reading(r as u32, y, off, width)) {
+                        let _ = write!(RunLog, " [{name}]");
+                        any = true;
+                    }
+                }
+                log!("{}", if any { "" } else { " none" });
+                rt::check_in();
+            }
+        }
+
+        // (b) Sixteen bytes no two alike, no nibble or bit pair repeating
+        // in step; a palette whose entry k is 0xFF000000 | k * 0x010203,
+        // so a looked-up word names its index.
+        let bytes: [u8; 16] = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69,
+            0x78, 0x87,
+        ];
+        let src: [u32; 4] = core::array::from_fn(|k| {
+            u32::from_le_bytes([
+                bytes[4 * k],
+                bytes[4 * k + 1],
+                bytes[4 * k + 2],
+                bytes[4 * k + 3],
+            ])
+        });
+        let mut pal = [0u32; 256];
+        for (k, p) in pal.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | k as u32 * 0x01_0203;
+        }
+        set(vram, PAL, &pal);
+        for code in [4u32, 5] {
+            for (name, with_pal, blend, flags) in [
+                ("plain copy", false, 0u32, 0u32),
+                ("copy with the source palette", true, 0, 0),
+                (
+                    "Dell's text blend, bit 17",
+                    false,
+                    rp_drv_blit2d::BLEND_DELL_TEXT,
+                    rp_drv_blit2d::OP_BLEND,
+                ),
+            ] {
+                set(vram, SRC, &src);
+                fill_words(vram, B10_DST, 128, 0xFF00_00FF);
+                let [d, da] = cmd::dest(Format::BPP32, B10_DST, 64);
+                let [s0, s1] = cmd::source(Format::code(code), SRC, 16);
+                let [b0, b1] = cmd::blend(blend);
+                let mut w = [0u32; 14];
+                let mut n = 0;
+                let mut put = |v: u32| {
+                    w[n] = v;
+                    n += 1;
+                };
+                put(b0);
+                put(b1);
+                put(d);
+                put(da);
+                if with_pal {
+                    put(0xC000_0000);
+                    put(PAL as u32 & 0x03FF_FFFC);
+                }
+                put(s0);
+                put(s1);
+                put(cmd::origin(0, 0));
+                put(0x8000_0000 | cmd::ROP_SRCCOPY | flags);
+                put(0x00FF_0000);
+                put(cmd::xy(0, 0));
+                put(cmd::xy(32, 1));
+                put(cmd::FLUSH);
+                let ran = go(e, vram, &w[..n], "B14b code");
+                ok &= ran;
+                let got: [u32; 128] = words(vram, B10_DST);
+                let _ = write!(RunLog, "B14b code {code} {name}: ran {ran};");
+                for v in &got[..32] {
+                    let _ = write!(RunLog, " {v:08x}");
+                }
+                let after = got[32..].iter().filter(|&&v| v != 0xFF00_00FF).count();
+                log!("; changed past x 32: {after}");
+                rt::check_in();
+            }
+        }
+        let back = go(e, vram, &base, "B14 state back");
+        log!(
+            "B14 scale, key and blend put back: {}",
+            if back { "yes" } else { "NO" }
+        );
+        ok && back
+    }
+
     /// B10 (measured, not judged).
     fn b10(e: &mut Engine<Mmio>, vram: &mut [u8]) -> bool {
         let mut base = [0u32; 6];
@@ -3432,6 +3658,40 @@ mod tests {
         // One pair fits several; a wrong pair fits none.
         assert_eq!(orientations(&[(0, 0, 0, 0)], sw, sh) & 1, 1);
         assert_eq!(orientations(&[(0, 0, 5, 3)], sw, sh) & 1, 0);
+    }
+
+    #[test]
+    fn b14_mask_readings_differ_where_the_run_needs_them() {
+        // An 8-wide mask cannot tell readings 0 to 2 apart (B11b's
+        // result); a 32-wide one tells all five, at every offset but 0.
+        for off in [1u32, 3, 8, 13, 31] {
+            for a in 0..5u32 {
+                for b in a + 1..5 {
+                    // 0 and 1 are the same thing when the width is the
+                    // row; a byte rotated by 8 is the byte.
+                    if (a, b) == (0, 1) || ((a, b) == (2, 4) && off % 8 == 0) {
+                        continue;
+                    }
+                    assert!(
+                        (0..4).any(|y| mask_reading(a, y, off, 32) != mask_reading(b, y, off, 32)),
+                        "readings {a} and {b} alike at offset {off}"
+                    );
+                }
+            }
+            // Widths 16 and 12 part readings 0 and 1.
+            for width in [16u32, 12] {
+                assert!(
+                    (0..4)
+                        .any(|y| mask_reading(0, y, off, width) != mask_reading(1, y, off, width))
+                );
+            }
+        }
+        // Offset 0 is the mask as stored, cut to the width.
+        assert_eq!(mask_reading(0, 0, 0, 32), B14_ROWS[0]);
+        assert_eq!(mask_reading(3, 1, 0, 16), 0x8000_0000);
+        // Rotation by hand: 0x80000001 one bit left, wrapping at 32.
+        assert_eq!(mask_reading(1, 1, 1, 32), 0x0000_0003);
+        assert_eq!(mask_reading(3, 1, 1, 32), 0x0000_0002);
     }
 
     #[test]
