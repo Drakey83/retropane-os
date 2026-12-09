@@ -7,7 +7,7 @@ device's interface and quirks. It is a summary: each section links the
 page that holds the evidence, and those pages stay the source of truth
 (update them, then this).
 
-*As of 2026-10-22 (the SD card's write programming time, from the card log; the baseline audit's device runs: the 2D FIFO's level, the long count, the SD card's end, a CCCR write alone; texture shapes from Dell's GLES library; Bluetooth and USB host from Dell's ROM, the audio service's jack findings, and the Bluetooth radio's power sequence, 2026-10-18). Facts come from measurements on the owner's X51v (a
+*As of 2026-12-09 (the ACX100's send results, throughput, recovery, power save and protected management frames, R655; before that, 2026-10-22: the SD card's write programming time, from the card log; the baseline audit's device runs: the 2D FIFO's level, the long count, the SD card's end, a CCCR write alone; texture shapes from Dell's GLES library; Bluetooth and USB host from Dell's ROM, the audio service's jack findings, and the Bluetooth radio's power sequence, 2026-10-18). Facts come from measurements on the owner's X51v (a
 replacement X50v front bezel), Windows Mobile's own drivers read for facts
 only (docs/CLEANROOM.md), Intel's manuals, and AxDroid's board code.*
 
@@ -634,7 +634,13 @@ watching.
   bit `0x4000` mid-run is the firmware restarting itself; bit `0x400` the
   info mailbox (address in `0x2A8`, status at `+2` cleared to take it);
   chip memory reads back byte-reversed from the file; under Windows Mobile
-  the dozing chip reads `1` through the slave pair.
+  the dozing chip reads `1` through the slave pair. R655 (2026-12-09):
+  send results (`+0x26`/`+0x27`) accumulate until the host zeroes them;
+  1,400-byte UDP at 11 Mbit/s delivers 3.9 Mbit/s (the air the limit);
+  a firmware restart recovers in 0.4 s with no handshake; power save is
+  the association ID (setting `0x000A`), the power block (`0x0002`) and
+  option bits 0-2 together; protected management frames open under the
+  pairwise key.
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)
   and `0x1C` (`0x10000` steps the address); the MAC image goes to chip
