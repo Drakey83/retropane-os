@@ -117,7 +117,7 @@ mod image {
     /// How long the probe's answers are waited for.
     const ANSWER_US: u32 = 50_000;
     /// Steps shown on the screen (the label-the-screen rule).
-    const STEPS: u32 = 10;
+    const STEPS: u32 = 11;
     /// The networks step 8 joins: the emulator's (a test never joins a
     /// network it doesn't own; on the X51v the step reports them unheard):
     /// RetroPane-AP (open, the model's own) and RetroPane-WPA2 (WPA2, the
@@ -175,10 +175,11 @@ mod image {
         when: &str,
     ) {
         let unread = chip.unread_max();
+        let ([opened, sent], closed) = chip.gate_counts();
         let (n, last) = chip.infos();
         let _ = write!(
             out,
-            "  ring unread at most {} us; firmware messages {when}: {n}",
+            "  ring unread at most {} us, gates opened {opened} (receive) {sent} (send), {closed} closed looks; firmware messages {when}: {n}",
             u64::from(unread) * 1_000_000 / u64::from(rt::TICK_HZ)
         );
         for i in last {
@@ -534,6 +535,11 @@ mod image {
         }
         setup_step(&mut out, &mut chip, &mut pause);
         chip.watch_reads(rt::ticks);
+        // R655 (1): the ring read only when the interrupt status says a
+        // frame landed or a send finished (a register read), as Windows
+        // Mobile reads it from its interrupt, not a descriptor read through
+        // the slave port every 20 us
+        chip.wait_for_interrupts(true);
         // R652: a 40-round stress test ran here (wifistart-63..76): 160
         // rounds read without a pause never restarted the firmware, a
         // 148 ms pause a round did; with the lines held, clean every run.
@@ -750,6 +756,7 @@ mod image {
             (sta, &bss),
             join_t0,
             sae_with,
+            None,
         );
 
         let _ = writeln!(
@@ -776,7 +783,9 @@ mod image {
         // the network key: SAE's, the owner's passphrase's, or the
         // emulator's test passphrase's
         let key_t0 = rt::ticks();
-        let pmk = sae_pmk.or_else(|| rp_crypto::wpa::psk(user.unwrap_or(TEST_PASS), bss.name()));
+        let pmk = sae_pmk
+            .map(|k| k.0)
+            .or_else(|| rp_crypto::wpa::psk(user.unwrap_or(TEST_PASS), bss.name()));
         let Some(pmk) = pmk else {
             let _ = writeln!(out, "  the passphrase refused");
             finish()
@@ -790,17 +799,236 @@ mod image {
             wpa3: sae_pmk.is_some(),
             real: user.is_some(),
         };
-        netf.fill(0);
-        sealed_steps(
+        keys_on(
             &mut out,
             (&mut chip, &mut area, &rings, &mut next),
             &mut buf,
             &mut pause,
             (sta, &bss),
             secret,
+            (&mac, &radio, back),
+            sae_pmk,
+            (user, rng.as_mut()),
         );
+        // the passphrase wiped after its last use (step 11's SAE fallback)
+        netf.fill(0);
         out.release();
         finish()
+    }
+
+    /// Steps 9 to 11 in their own frame (the stack rule: the keys held
+    /// across step 11 would put `main`'s at 4 KiB).
+    #[inline(never)]
+    fn keys_on<B: rp_hal_api::RegisterBus>(
+        out: &mut Tee<'_, '_>,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        secret: Secret,
+        (mac, radio, back): (&Image<'_>, &Image<'_>, &mut [u32]),
+        sae_pmk: Option<([u8; 32], [u8; 16])>,
+        (user, rng): (Option<&[u8]>, Option<&mut Generator>),
+    ) {
+        let addr = sealed_steps(
+            out,
+            (chip, area, rings, next),
+            buf,
+            pause,
+            (sta, bss),
+            secret,
+            (None, None),
+        );
+        // 11. R655 (4): the firmware stopped on purpose, then back and
+        // rejoined from the kept SAE key, timed
+        if let (Some((Some(a), pairwise, group)), Some(keys)) = (addr, sae_pmk) {
+            restart_and_rejoin(
+                out,
+                chip,
+                (mac, radio, back),
+                buf,
+                pause,
+                (sta, bss),
+                (keys, a, (pairwise, group)),
+                (user, rng),
+            );
+        }
+    }
+
+    /// Step 11 (R655 (4)): the firmware stopped on purpose (the ring left
+    /// unread 400 ms: it restarts itself past ~150 ms, R652), then brought
+    /// back and rejoined from the kept SAE key, every phase timed.
+    /// Windows Mobile and Linux's acx reset the card and join from the
+    /// start (scan, SAE or PSK, 4-way, DHCP discover); ours reloads only
+    /// the chip, JOINs the channel it knows, skips SAE with the PMKID
+    /// (`Join::start_cached`), and asks DHCP for the address it had (one
+    /// request, no discover). An access point that dropped the PMKID gets
+    /// SAE after all.
+    #[inline(never)]
+    fn restart_and_rejoin<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        (mac, radio, back): (&Image<'_>, &Image<'_>, &mut [u32]),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        ((pmk, pmkid), addr, held): (([u8; 32], [u8; 16]), [u8; 4], (ccmp::Key, ccmp::Key)),
+        (pass, mut rng): (Option<&[u8]>, Option<&mut Generator>),
+    ) {
+        let _ = writeln!(
+            out,
+            "step 11 of {STEPS}: the firmware stopped, then back and rejoined"
+        );
+        let t = rt::ticks();
+        while us_since(t) < 400_000 {
+            rt::check_in();
+        }
+        let st = chip.read(rp_drv_acx100::reg::IRQ_STATUS);
+        let _ = writeln!(
+            out,
+            "  the ring left unread 400 ms: status {st:#06X} ({})",
+            if st & 0x4000 != 0 {
+                "the firmware restarted itself"
+            } else {
+                "still up"
+            }
+        );
+        let t0 = rt::ticks();
+        let up = chip
+            .start(mac, back, pause)
+            .and_then(|()| chip.memory_map(pause))
+            .and_then(|map| chip.upload_radio(map.code_end, radio, back, pause))
+            .and_then(|()| chip.bring_up(pause));
+        let rings = match up {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = writeln!(out, "  not back: {e:?} after {} us", us_since(t0));
+                return;
+            }
+        };
+        let _ = chip.station_id(sta, pause);
+        for ie in [0x1005u16, 0x1006] {
+            let mut q = [0u8; 6];
+            q[..2].copy_from_slice(&ie.to_le_bytes());
+            q[2..4].copy_from_slice(&2u16.to_le_bytes());
+            q[4] = 7;
+            let _ = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
+        }
+        setup_step(out, chip, pause);
+        chip.watch_reads(rt::ticks);
+        chip.wait_for_interrupts(true);
+        let back_us = us_since(t0);
+        let _ = writeln!(
+            out,
+            "  the chip back (firmware, radio, memory, settings) in {back_us} us"
+        );
+        let mut area = rp_drv_acx100::TxArea::new(&rings);
+        let mut next = 0u16;
+        // the transmitter and receiver on, on the channel kept (the first
+        // bring-up does it in its probes; JOIN alone sent nothing,
+        // wifistart-83)
+        if let Err(e) = chip.enable(bss.channel, pause) {
+            let _ = writeln!(out, "  channel {} not taken: {e:?}", bss.channel);
+            return;
+        }
+        let join_t0 = rt::ticks();
+        if let Err(e) = chip.join(bss, pause) {
+            let _ = writeln!(out, "  JOIN not taken: {e:?}");
+            return;
+        }
+        // first, no rejoin at all: the keys and their packet numbers live
+        // on the host, so the association survived the chip's restart; the
+        // address asked for again (one request) proves it
+        let (resumed, _, _) = address_and_ping(
+            out,
+            (chip, &mut area, &rings, &mut next),
+            buf,
+            pause,
+            (sta, bss),
+            held,
+            Some(addr),
+        );
+        if resumed == Some(addr) {
+            let _ = writeln!(
+                out,
+                "  resumed with no handshake at all: the chip back in {} ms, the address confirmed and the gateway pinged at {} ms",
+                back_us / 1000,
+                us_since(t0) / 1000
+            );
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "  not resumed ({resumed:?}): a rejoin from the kept key"
+        );
+        let join_t0 = rt::ticks();
+        let (mut joined, _) = join_step(
+            out,
+            (chip, &mut area, &rings, &mut next),
+            buf,
+            pause,
+            (sta, bss),
+            join_t0,
+            None,
+            Some(pmkid),
+        );
+        let mut keys = (pmk, Some(pmkid));
+        if !joined {
+            // the access point no longer holds the PMKID: SAE after all
+            let _ = writeln!(out, "  the kept key refused: SAE again");
+            let with = pass.zip(rng.as_deref_mut());
+            let (j, k) = join_step(
+                out,
+                (chip, &mut area, &rings, &mut next),
+                buf,
+                pause,
+                (sta, bss),
+                rt::ticks(),
+                with,
+                None,
+            );
+            joined = j;
+            if let Some((p, _)) = k {
+                keys = (p, None);
+            }
+        }
+        if !joined {
+            let _ = writeln!(out, "  not rejoined");
+            return;
+        }
+        let joined_us = us_since(t0);
+        let cached = frame::sta_rsn_sae_cached(&pmkid);
+        let secret = Secret {
+            pmk: keys.0,
+            pmk_us: 0,
+            snonce: rng.map_or(TEST_SNONCE, |g| g.bytes32()),
+            wpa3: true,
+            real: true,
+        };
+        let back_addr = sealed_steps(
+            out,
+            (chip, &mut area, &rings, &mut next),
+            buf,
+            pause,
+            (sta, bss),
+            secret,
+            (keys.1.map(|_| &cached[..]), Some(addr)),
+        )
+        .and_then(|r| r.0);
+        let _ = writeln!(
+            out,
+            "  rejoined: the chip {} ms, associated at {} ms, address {:?} at {} ms (the same: {})",
+            back_us / 1000,
+            joined_us / 1000,
+            back_addr,
+            us_since(t0) / 1000,
+            back_addr == Some(addr)
+        );
     }
 
     /// Step 8's exchange: authentication and association with the network
@@ -821,21 +1049,30 @@ mod image {
         (sta, bss): ([u8; 6], &frame::Bss),
         join_t0: u32,
         sae_with: Option<(&[u8], &mut Generator)>,
-    ) -> (bool, Option<[u8; 32]>) {
+        cached: Option<[u8; 16]>,
+    ) -> (bool, Option<([u8; 32], [u8; 16])>) {
         let name = core::str::from_utf8(bss.name()).unwrap_or("?");
         // ms since the join began (never across the tick counter's wrap)
         let ms = || (us_since(join_t0) / 1000) as u32;
         let mut req = [0u8; 256];
         let mut commit: Option<sae::Commit> = None;
         let mut exchange: Option<sae::Exchange> = None;
-        let mut pmk: Option<[u8; 32]> = None;
+        let mut pmk: Option<([u8; 32], [u8; 16])> = None;
         let limit = if sae_with.is_some() {
             SAE_JOIN_MS
         } else {
             JOIN_MS
         };
-        let (mut j, mut d) = match sae_with {
-            Some((pass, rng)) => {
+        let (mut j, mut d) = match (cached, sae_with) {
+            (Some(id), _) => {
+                let _ = writeln!(
+                    out,
+                    "  rejoining from the kept SAE key (PMKID {:02X?}..): no SAE",
+                    &id[..4]
+                );
+                Join::start_cached(sta, *bss, ms(), id, &mut req)
+            }
+            (None, Some((pass, rng))) => {
                 let t = rt::ticks();
                 let Some((c, body)) = sae_commit(pass, rng, sta, bss) else {
                     let _ = writeln!(out, "  SAE: no password element found");
@@ -854,7 +1091,7 @@ mod image {
                 );
                 Join::start_sae(sta, *bss, ms(), &body, &mut req)
             }
-            None => Join::start(sta, *bss, ms(), &mut req),
+            (None, None) => Join::start(sta, *bss, ms(), &mut req),
         };
         let mut sent = 0u32;
         let mut waiting = false;
@@ -934,7 +1171,7 @@ mod image {
                     d = match (exchange.as_ref(), peer) {
                         (Some(x), Some(p)) => match sae_accept(x, p) {
                             Ok(k) => {
-                                pmk = Some(k.pmk);
+                                pmk = Some((k.pmk, k.pmkid));
                                 let _ = writeln!(
                                     out,
                                     "  SAE: the access point's confirm checked: both sides hold the password, the network key agreed"
@@ -1026,7 +1263,8 @@ mod image {
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
         secret: Secret,
-    ) {
+        (our_rsn, prev): (Option<&[u8]>, Option<[u8; 4]>),
+    ) -> Option<(Option<[u8; 4]>, ccmp::Key, ccmp::Key)> {
         let keys = if secret.wpa3 {
             keys_and_seal::<B, Wpa3>(
                 out,
@@ -1035,7 +1273,7 @@ mod image {
                 pause,
                 (sta, bss),
                 &secret,
-                &frame::STA_RSN_SAE,
+                our_rsn.unwrap_or(&frame::STA_RSN_SAE),
             )
         } else {
             keys_and_seal::<B, Wpa2>(
@@ -1048,13 +1286,19 @@ mod image {
                 &frame::STA_RSN,
             )
         };
-        let Some(keys) = keys else {
-            return;
-        };
+        let keys = keys?;
         // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
         // every frame sealed.
         let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping");
-        address_and_ping(out, (chip, area, rings, next), buf, pause, (sta, bss), keys);
+        Some(address_and_ping(
+            out,
+            (chip, area, rings, next),
+            buf,
+            pause,
+            (sta, bss),
+            keys,
+            prev,
+        ))
     }
 
     /// Step 9: WPA2-Personal's 4-way handshake (`rp_wlan`) with the
@@ -1089,8 +1333,9 @@ mod image {
         // message 2 is the longest answer: 99 bytes and our 22-byte RSN
         // element; its data frame 24 + 8 more (the stack rule: main's
         // frame under 4 KiB)
-        let mut eapol = [0u8; 128];
-        let mut tx = [0u8; 160];
+        // (a cached rejoin's element is 18 bytes longer: its PMKID)
+        let mut eapol = [0u8; 160];
+        let mut tx = [0u8; 192];
         let mut seq: u16 = 100;
         let mut pairwise: Option<ccmp::Key> = None;
         let mut group: Option<ccmp::Key> = None;
@@ -1262,7 +1507,8 @@ mod image {
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
         (mut pairwise, mut group): (ccmp::Key, ccmp::Key),
-    ) {
+        prev: Option<[u8; 4]>,
+    ) -> (Option<[u8; 4]>, ccmp::Key, ccmp::Key) {
         use rp_net::{arp, dhcp, ip};
         let t0 = rt::ticks();
         let ms = || us_since(t0) / 1000;
@@ -1274,7 +1520,7 @@ mod image {
         let mut id: u16 = 1;
         // any value not repeated soon: it matches answers, it guards nothing
         let xid = u32::from_le_bytes([sta[2], sta[3], sta[4], sta[5]]) ^ rt::ticks();
-        let (mut c, mut d) = dhcp::Client::start(sta, xid, None, ms(), &mut dh);
+        let (mut c, mut d) = dhcp::Client::start(sta, xid, prev, ms(), &mut dh);
         let mut lease: Option<dhcp::Lease> = None;
         let mut gw_mac: Option<[u8; 6]> = None;
         let mut sent_dhcp = 0u32;
@@ -1312,7 +1558,7 @@ mod image {
                     any_n[1],
                     any_n[2]
                 );
-                return;
+                return (lease.map(|l| l.addr), pairwise, group);
             }
             match d {
                 dhcp::Do::Send(n, to) => {
@@ -1378,7 +1624,7 @@ mod image {
                         "the lease ended"
                     };
                     let _ = writeln!(out, "  no address: {why}");
-                    return;
+                    return (lease.map(|l| l.addr), pairwise, group);
                 }
                 dhcp::Do::Wait => {}
             }
@@ -1404,7 +1650,7 @@ mod image {
                 }
                 Err(e) => {
                     let _ = writeln!(out, "  receive: {e:?}");
-                    return;
+                    return (lease.map(|l| l.addr), pairwise, group);
                 }
             };
             let fr = &mut buf[..got];
@@ -1498,7 +1744,7 @@ mod image {
                             "  ping to the gateway answered in {} ms",
                             ms() - ping_at
                         );
-                        return;
+                        return (lease.map(|l| l.addr), pairwise, group);
                     }
                 }
                 _ => {}

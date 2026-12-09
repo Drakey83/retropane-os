@@ -557,6 +557,51 @@ pub fn assoc_request(
     seq: u16,
     out: &mut [u8],
 ) -> Option<usize> {
+    assoc_request_with(sta, bss, wpa3, None, listen, seq, out)
+}
+
+/// [`assoc_request`] for a WPA3 network rejoined from a kept SAE key
+/// (PMKSA caching, 802.11-2020 12.6.10.3): our RSN element carries
+/// `pmkid`, so the access point that still holds it skips SAE (an open
+/// authentication before, the 4-way handshake after). One it no longer
+/// holds answers status 53, and the caller runs SAE.
+#[must_use]
+pub fn assoc_request_cached(
+    sta: &[u8; 6],
+    bss: &Bss,
+    pmkid: &[u8; 16],
+    listen: u16,
+    seq: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    assoc_request_with(sta, bss, true, Some(pmkid), listen, seq, out)
+}
+
+/// SAE's RSN element ([`STA_RSN_SAE`]) with a PMKID list of one after
+/// its capabilities: a cached rejoin's association carries it, and the
+/// 4-way handshake's message 2 must repeat it byte for byte.
+#[must_use]
+pub fn sta_rsn_sae_cached(pmkid: &[u8; 16]) -> [u8; STA_RSN_SAE.len() + 18] {
+    let mut e = [0u8; STA_RSN_SAE.len() + 18];
+    e[..STA_RSN_SAE.len()].copy_from_slice(&STA_RSN_SAE);
+    e[1] += 18;
+    e[STA_RSN_SAE.len()..STA_RSN_SAE.len() + 2].copy_from_slice(&1u16.to_le_bytes());
+    e[STA_RSN_SAE.len() + 2..].copy_from_slice(pmkid);
+    e
+}
+
+/// The access point's status for a PMKID it doesn't hold.
+pub const STATUS_INVALID_PMKID: u16 = 53;
+
+fn assoc_request_with(
+    sta: &[u8; 6],
+    bss: &Bss,
+    wpa3: bool,
+    pmkid: Option<&[u8; 16]>,
+    listen: u16,
+    seq: u16,
+    out: &mut [u8],
+) -> Option<usize> {
     let shared = bss.rates & (rate::R1 | rate::R2 | rate::R5_5 | rate::R11);
     if shared == 0 {
         return None;
@@ -565,9 +610,15 @@ pub fn assoc_request(
     let n_rates = shared.count_ones() as usize;
     // the RSN element after the rates, for a network that offers its key
     // management
+    let cached = sta_rsn_sae_cached(pmkid.unwrap_or(&[0; 16]));
+    let sae_rsn: &[u8] = if pmkid.is_some() {
+        &cached
+    } else {
+        &STA_RSN_SAE
+    };
     let (rsn, rsnxe): (&[u8], &[u8]) = match (bss.protection, wpa3) {
         (Protection::Rsn, true) if bss.sae_ccmp => {
-            (&STA_RSN_SAE, if bss.h2e { &STA_RSNXE } else { &[] })
+            (sae_rsn, if bss.h2e { &STA_RSNXE } else { &[] })
         }
         (Protection::Rsn, false) if bss.psk_ccmp => (&STA_RSN, &[]),
         (Protection::Rsn, _) | (_, true) => return None,
@@ -1096,5 +1147,65 @@ mod tests {
             assoc_request(&[2, 0, 0, 0, 0, 9], &open, true, 10, 1, &mut out),
             None
         );
+    }
+
+    #[test]
+    fn a_cached_rejoin_carries_one_pmkid_after_the_capabilities() {
+        let mut rsn = [0u8; RSN_MAX];
+        rsn[..22].copy_from_slice(&STA_RSN_SAE);
+        let b = Bss {
+            protection: Protection::Rsn,
+            rsn,
+            rsn_len: 22,
+            sae_ccmp: true,
+            ..bss_for_cache()
+        };
+        let id = [0xA5u8; 16];
+        let mut out = [0u8; 160];
+        let n = assoc_request_cached(&[2, 0, 0, 0, 0, 9], &b, &id, 10, 1, &mut out).unwrap();
+        let e = &out[n - 40..n];
+        assert_eq!(e[0], eid::RSN);
+        assert_eq!(e[1], 38, "20 + a count of one and 16 bytes");
+        assert_eq!(&e[2..22], &STA_RSN_SAE[2..], "the rest as SAE's");
+        assert_eq!(&e[22..24], &[1, 0]);
+        assert_eq!(&e[24..40], &id);
+        // the element parses back with its PMKID (our parser skips the list)
+        let plain = assoc_request(&[2, 0, 0, 0, 0, 9], &b, true, 10, 1, &mut [0u8; 160]).unwrap();
+        assert_eq!(n, plain + 18);
+        // not for a WPA2-only or open network
+        let w2 = Bss {
+            sae_ccmp: false,
+            psk_ccmp: true,
+            ..b
+        };
+        assert_eq!(
+            assoc_request_cached(&[2, 0, 0, 0, 0, 9], &w2, &id, 10, 1, &mut out),
+            None
+        );
+    }
+
+    fn bss_for_cache() -> Bss {
+        let mut ssid = [0u8; 32];
+        ssid[..4].copy_from_slice(b"Axim");
+        Bss {
+            bssid: [2, 0x52, 0x50, 0, 0, 1],
+            ssid,
+            ssid_len: 4,
+            channel: 11,
+            top_rate: 22,
+            ofdm: false,
+            b_joins: true,
+            protection: Protection::Open,
+            interval: 100,
+            cap: 0x0021,
+            rates: rate::R1 | rate::R2 | rate::R5_5 | rate::R11,
+            basic: rate::R1 | rate::R2,
+            dtim: 3,
+            rsn: [0; RSN_MAX],
+            rsn_len: 0,
+            psk_ccmp: false,
+            sae_ccmp: false,
+            h2e: false,
+        }
     }
 }

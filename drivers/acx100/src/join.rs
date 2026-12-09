@@ -188,6 +188,8 @@ pub struct Join {
     seq: u16,
     state: State,
     sae: Option<Sae>,
+    /// A kept SAE key's PMKID: the rejoin skips SAE ([`Self::start_cached`]).
+    pmkid: Option<[u8; 16]>,
 }
 
 impl Join {
@@ -200,6 +202,7 @@ impl Join {
             seq: 0,
             state: State::Auth { n: 1, at: now },
             sae: None,
+            pmkid: None,
         };
         let joinable = match bss.protection {
             frame::Protection::Open => true,
@@ -237,12 +240,45 @@ impl Join {
                 confirms: [[0; SAE_CONFIRM]; TRIES as usize],
                 status: if bss.h2e { frame::STATUS_H2E } else { 0 },
             }),
+            pmkid: None,
         };
         if bss.protection != frame::Protection::Rsn || !bss.sae_ccmp {
             let d = j.fail(Why::Unsupported);
             return (j, d);
         }
         let d = j.send_commit(out);
+        (j, d)
+    }
+
+    /// Rejoins a WPA3-Personal network from a kept SAE key (PMKSA
+    /// caching): an open authentication, then an association whose RSN
+    /// element names `pmkid`; the 4-way handshake follows on the kept PMK.
+    /// No SAE: the two elliptic-curve exchanges (about 70 ms of the X51v's
+    /// CPU and two round trips) are skipped. Windows Mobile 5 has no WPA3;
+    /// Linux does this through wpa_supplicant's PMKSA cache. An access
+    /// point that no longer holds the PMKID answers status 53
+    /// ([`frame::STATUS_INVALID_PMKID`]): the join fails and the caller
+    /// runs SAE.
+    pub fn start_cached(
+        sta: [u8; 6],
+        bss: Bss,
+        now: u32,
+        pmkid: [u8; 16],
+        out: &mut [u8],
+    ) -> (Self, Do) {
+        let mut j = Self {
+            sta,
+            bss,
+            seq: 0,
+            state: State::Auth { n: 1, at: now },
+            sae: None,
+            pmkid: Some(pmkid),
+        };
+        if bss.protection != frame::Protection::Rsn || !bss.sae_ccmp {
+            let d = j.fail(Why::Unsupported);
+            return (j, d);
+        }
+        let d = j.send_auth(out);
         (j, d)
     }
 
@@ -331,7 +367,11 @@ impl Join {
     fn send_assoc(&mut self, out: &mut [u8]) -> Do {
         let seq = self.next_seq();
         let wpa3 = self.sae.is_some();
-        match frame::assoc_request(&self.sta, &self.bss, wpa3, LISTEN, seq, out) {
+        let built = match &self.pmkid {
+            Some(id) => frame::assoc_request_cached(&self.sta, &self.bss, id, LISTEN, seq, out),
+            None => frame::assoc_request(&self.sta, &self.bss, wpa3, LISTEN, seq, out),
+        };
+        match built {
             Some(n) => Do::Send(n),
             None => self.fail(Why::NoRate),
         }
@@ -517,6 +557,24 @@ mod tests {
         };
         let q = join_params(&fast);
         assert_eq!((q[8], q[9], q[11]), (1, rate::R11, 110));
+    }
+
+    #[test]
+    fn a_cached_rejoin_authenticates_open_and_names_its_pmkid() {
+        let mut out = [0u8; 160];
+        let id = [0x5Au8; 16];
+        let (mut j, d) = Join::start_cached(STA, wpa3(false), 1000, id, &mut out);
+        assert_eq!(d, Do::Send(30), "open authentication, not SAE's commit");
+        assert_eq!(out[0], AUTH);
+        assert_eq!(&out[24..26], &[0, 0], "algorithm 0, open");
+        assert_eq!(j.on_sent(true, 1002, &mut out), Do::Wait);
+        let d = j.on_frame(&from_ap(AUTH, &[0, 0, 2, 0, 0, 0]), 1010, &mut out);
+        let Do::Send(n) = d else { panic!("{d:?}") };
+        assert_eq!(out[0], ASSOC_REQUEST);
+        assert_eq!(&out[n - 16..n], &id, "the PMKID last in the RSN element");
+        // not for a network without SAE
+        let (_, d) = Join::start_cached(STA, bss(), 0, id, &mut out);
+        assert!(matches!(d, Do::Failed(Why::Unsupported)), "{d:?}");
     }
 
     #[test]
