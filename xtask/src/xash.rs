@@ -1312,6 +1312,26 @@ pub fn modules_as(
 mod tests {
     use super::*;
 
+    /// A patch made with `git diff` while a submodule was changed carries
+    /// a `Subproject commit ...-dirty` line, which no checkout can apply:
+    /// the build then refuses the source as "changed by hand" (R624's
+    /// runner build, 2026-12-08). Each patch here is the sources' own
+    /// files only.
+    #[test]
+    fn no_patch_carries_a_submodule_line() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ports/xash/patches");
+        for (_, _, patch) in SOURCES {
+            if patch.is_empty() {
+                continue;
+            }
+            let text = std::fs::read_to_string(dir.join(patch)).unwrap();
+            assert!(
+                !text.lines().any(|l| l.contains("Subproject commit")),
+                "{patch} carries a submodule's commit"
+            );
+        }
+    }
+
     /// R345, R348-R350's guard: the SDK's options read as its build reads
     /// them (ON defined 1, OFF and settings not defined), the real file's
     /// `CLIENT_WEAPONS` on, a damaged line refused.

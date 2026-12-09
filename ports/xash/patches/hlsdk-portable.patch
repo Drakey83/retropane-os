@@ -2077,12 +2077,6 @@ index 0aa6480..4f634c7 100644
  #else
  static inline int MAKE_STRING(const char *szValue)
  {
-diff --git a/freevgui b/freevgui
---- a/freevgui
-+++ b/freevgui
-@@ -1 +1 @@
--Subproject commit 73bfb4659f3d9eb28b79e5b26baea8c6b888d5eb
-+Subproject commit 73bfb4659f3d9eb28b79e5b26baea8c6b888d5eb-dirty
 diff --git a/public/build.h b/public/build.h
 index 5f4d861..4c70960 100644
 --- a/public/build.h
