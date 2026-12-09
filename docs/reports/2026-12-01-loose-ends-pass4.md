@@ -973,3 +973,11 @@ PMF's IGTK (74967a3b), the driver's WPA3 join and the selector fix
 (f29a4abd), R581's reading under load and R646 (f36b4284), and
 wireless.md's security row with R647 (0564dc02). Not yet pushed:
 83a46c2d (protected management frames), 2cbb6e82 (IPv6's packet layer).
+
+### Push 2026-12-09: 0564dc02 → 7b44d0fe
+
+`cargo xtask ci` passed on 7b44d0fe (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+protected management frames (83a46c2d), IPv6's packet layer (2cbb6e82),
+the last push's record (8bfb515b), Neighbor Discovery and SLAAC
+(5c19398a), DNS's AAAA (7b44d0fe). Not yet pushed: ea076990 (mDNS).
