@@ -824,6 +824,23 @@ pub fn section(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
     });
 }
 
+/// [`section`] laid straight on the wallpaper (Today's ring pages): a
+/// soft shadow a pixel down and right under the label and its hairline,
+/// as Vista and Windows 7 shadow desktop icons' labels, so the name reads
+/// over a bright sky as over a dark one. Rule 0: a plate behind it would
+/// hide the picture the pages are laid over; a shadow costs one more
+/// text run and keeps it.
+pub fn section_on_wall(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
+    let w = cx.fonts.label.width(s);
+    let shade: Argb = 0x9000_0000;
+    text(f, MARGIN + 5, y + 16, cx.fonts.label, shade, s);
+    f.push(Cmd::Fill {
+        r: Rect::new(MARGIN + 13 + w, y + 10, WIDE.saturating_sub(16 + w), 1),
+        color: alpha(shade, 0x60),
+    });
+    section(f, cx, y, s, c);
+}
+
 /// A row of chips across `r`: the chosen one filled in `tint`.
 pub fn chips(f: &mut Frame, cx: &Ctx, r: Rect, labels: &[&[u8]], chosen: usize, tint: Argb) {
     for (i, l) in labels.iter().enumerate() {

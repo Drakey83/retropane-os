@@ -176,16 +176,33 @@ pub enum Hit {
     Event(u8),
     /// Agenda: a task due (Tasks opens).
     Task(u8),
-    /// System: a status key with no driver yet (its name).
+    /// System: a status key (Wi-Fi and Bluetooth open Wireless; the
+    /// others have no driver yet).
     Status(u8),
+    /// System: a SCREEN row (brightness, contrast, look): Settings opens.
+    Screen(u8),
     /// System: all of Settings.
     Settings,
     /// Page dot `n` (0: Today).
     Dot(u8),
 }
 
-/// System's status keys: the parts with no driver yet.
-const STATUS: [&[u8]; 4] = [b"Battery", b"Wi-Fi", b"Bluetooth", b"Sound"];
+/// System's status keys, and each one's state word: Wi-Fi and Bluetooth
+/// open Wireless (its own program, docs/design/wireless.md); the battery
+/// and sound have no driver yet and say so.
+const STATUS: [(&[u8], &[u8]); 4] = [
+    (b"Battery", b"NOT YET"),
+    (b"Wi-Fi", b"WIRELESS"),
+    (b"Bluetooth", b"WIRELESS"),
+    (b"Sound", b"NOT YET"),
+];
+
+/// System's DEVICE rows: what the X51v is (facts, never settings).
+const DEVICE: [(&[u8], &[u8]); 3] = [
+    (b"Device", b"Dell Axim X51v"),
+    (b"Screen", b"480 x 640, 16-bit"),
+    (b"Memory", b"64 MB"),
+];
 /// A card list's state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Got {
@@ -474,9 +491,12 @@ impl Pages {
             Hit::Clock => open(Place::NotYet(Name::of(b"Clock & Alarms"))),
             Hit::Event(_) => open(Place::App(0)),
             Hit::Task(_) => open(Place::App(2)),
+            Hit::Status(1) => open(Place::App(rp_app::system::WIRELESS)),
+            Hit::Status(2) => open(Place::Bluetooth),
             Hit::Status(n) => open(Place::NotYet(Name::of(
-                STATUS.get(usize::from(n)).copied().unwrap_or(b"That"),
+                STATUS.get(usize::from(n)).map_or(b"That", |s| s.0),
             ))),
+            Hit::Screen(_) => open(Place::App(5)),
             Hit::Settings => open(Place::App(5)),
             Hit::Dot(0) => Reply::Close,
             Hit::Dot(n) => {
@@ -705,7 +725,7 @@ impl Pages {
     /// A section's name in content row `y` (on screen at `top + y`).
     fn section(f: &mut Frame, cx: &Ctx, top: i32, y: u16, s: &[u8]) {
         if let Ok(sy) = u16::try_from(top + i32::from(y)) {
-            kit::section(f, cx, sy, s, DIM);
+            kit::section_on_wall(f, cx, sy, s, DIM);
         }
     }
 
@@ -1277,38 +1297,100 @@ impl Pages {
     fn system_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         Self::section(f, cx, top, 0, b"STATUS");
         let w = (WIDE - 3 * 8) / 4;
-        for (k, name) in STATUS.iter().enumerate() {
-            let r = Rect::new(MARGIN + k as u16 * (w + 8), 24, w, 72);
+        for (k, (name, state)) in STATUS.iter().enumerate() {
+            let r = Rect::new(MARGIN + k as u16 * (w + 8), 24, w, 88);
             let h = Hit::Status(k as u8);
             self.spot_at(r, h);
             if let Some(s) = self.screen(r) {
                 kit::key(f, cx, s, self.state(h));
             }
-            let nw = cx.fonts.label.width(name).min(w);
+            let nw = cx.fonts.ui.width(name).min(w);
             Self::text(
                 f,
                 top,
                 r.x + (w - nw) / 2,
-                r.y + 30,
-                cx.fonts.label,
+                r.y + 38,
+                cx.fonts.ui,
                 TEXT,
                 name,
             );
-            let dw = cx.fonts.label.width(b"NOT YET").min(w);
+            let dw = cx.fonts.label.width(state).min(w);
             Self::text(
                 f,
                 top,
                 r.x + (w - dw) / 2,
-                r.y + 54,
+                r.y + 66,
                 cx.fonts.label,
                 DIM,
-                b"NOT YET",
+                state,
             );
         }
-        // One Settings (the owner's pick A for R586, 2026-12-07): the look,
-        // motion, glass and desktop live in Settings' home; this page keeps
-        // its status keys and the one key into Settings.
-        let y = 108;
+        // SCREEN: the picture as it is now, read out (the owner's "fuller"
+        // cards, 2026-12-08); a row opens Settings, where it changes (One
+        // Settings, the owner's pick A for R586: nothing is set here).
+        let mut y = 24 + 88 + 16;
+        Self::section(f, cx, top, y, b"SCREEN");
+        y += 24;
+        let mut level = [0u8; 4];
+        let lv = self.sys.light_level.min(100);
+        let n = if lv == 100 {
+            level[..3].copy_from_slice(b"100");
+            3
+        } else if lv >= 10 {
+            level[0] = b'0' + lv / 10;
+            level[1] = b'0' + lv % 10;
+            2
+        } else {
+            level[0] = b'0' + lv;
+            1
+        };
+        level[n] = b'%';
+        let mut contrast = *b"1.75";
+        let st = 100 + 25 * u16::from(self.sys.contrast.min(rp_app::system::CONTRAST_MAX));
+        contrast[0] = b'0' + (st / 100) as u8;
+        contrast[2] = b'0' + (st / 10 % 10) as u8;
+        contrast[3] = b'0' + (st % 10) as u8;
+        let look: &[u8] = match self.sys.light {
+            rp_app::system::Light::Auto => b"Auto",
+            rp_app::system::Light::Light => b"Light",
+            rp_app::system::Light::Dark => b"Dark",
+        };
+        let cv: &[u8] = if self.sys.original {
+            b"Original"
+        } else {
+            &contrast
+        };
+        let rows: [(&[u8], &[u8]); 3] = [
+            (b"Brightness", &level[..=n]),
+            (b"Contrast", cv),
+            (b"Look", look),
+        ];
+        let card = Rect::new(MARGIN, y, WIDE, 3 * kit::ROW + 8);
+        self.panel(f, cx, card);
+        for (k, (title, value)) in rows.iter().enumerate() {
+            let r = Rect::new(MARGIN, y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
+            let h = Hit::Screen(k as u8);
+            self.spot_at(r, h);
+            if let Some(sr) = self.screen(r).filter(|sr| sr.h == r.h) {
+                if self.fsel == Some(h) {
+                    kit::key(f, cx, sr, KeyState::On);
+                }
+                kit::row_words(f, cx, sr, 12, title, b"", value, DIM);
+            }
+        }
+        y += card.h + 16;
+        // DEVICE: what this is, plainly (facts, no targets).
+        Self::section(f, cx, top, y, b"DEVICE");
+        y += 24;
+        let card = Rect::new(MARGIN, y, WIDE, 3 * kit::ROW + 8);
+        self.panel(f, cx, card);
+        for (k, (title, value)) in DEVICE.iter().enumerate() {
+            let r = Rect::new(MARGIN, y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
+            if let Some(sr) = self.screen(r).filter(|sr| sr.h == r.h) {
+                kit::row_words(f, cx, sr, 12, title, b"", value, DIM);
+            }
+        }
+        y += card.h + 16;
         Self::section(f, cx, top, y, b"SETTINGS");
         self.word_key(
             f,

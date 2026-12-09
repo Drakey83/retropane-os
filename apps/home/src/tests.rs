@@ -117,6 +117,18 @@ fn tap(p: &mut Pages, x: u16, y: u16) -> Reply {
 }
 
 fn tap_on(p: &mut Pages, h: Hit) -> Reply {
+    // Below the screen: the list dragged up, as a user does.
+    for _ in 0..6 {
+        draw(p);
+        if p.spot(h).is_some() {
+            break;
+        }
+        p.event(Event::PenDown { x: 240, y: 500 }, &ctx(0));
+        p.event(Event::PenMove { x: 240, y: 400 }, &ctx(30));
+        p.event(Event::PenMove { x: 240, y: 300 }, &ctx(60));
+        p.event(Event::PenUp { x: 240, y: 300 }, &ctx(90));
+    }
+    draw(p);
     let r = p
         .spot(h)
         .unwrap_or_else(|| panic!("{h:?} not on the screen"));
@@ -502,9 +514,25 @@ fn system_keeps_its_status_keys_and_one_key_into_settings() {
     ));
     let mut p = on(SYSTEM);
     assert_eq!(tap_on(&mut p, Hit::Settings), Reply::Open(Place::App(5)));
+    // Wi-Fi and Bluetooth open Wireless (its Bluetooth page for the
+    // second); the SCREEN rows open Settings, where they change.
+    let mut p = on(SYSTEM);
+    assert_eq!(
+        tap_on(&mut p, Hit::Status(1)),
+        Reply::Open(Place::App(rp_app::system::WIRELESS))
+    );
+    let mut p = on(SYSTEM);
+    assert_eq!(
+        tap_on(&mut p, Hit::Status(2)),
+        Reply::Open(Place::Bluetooth)
+    );
+    for k in 0..3 {
+        let mut p = on(SYSTEM);
+        assert_eq!(tap_on(&mut p, Hit::Screen(k)), Reply::Open(Place::App(5)));
+    }
     // By the D-pad too: Down from the status keys, Enter.
     let mut p = on(SYSTEM);
-    for _ in 0..4 {
+    for _ in 0..12 {
         p.event(Event::Key(Key::Down), &ctx(0));
         draw(&mut p);
         if p.fsel == Some(Hit::Settings) {
