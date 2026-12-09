@@ -1,0 +1,204 @@
+extern crate std;
+
+use super::*;
+use std::vec;
+use std::vec::Vec;
+
+fn cfg(blocks: u8, mode: Mode, alloc: Alloc, bitpool: u8) -> Config {
+    Config {
+        blocks,
+        mode,
+        alloc,
+        bitpool,
+    }
+}
+
+#[test]
+fn frame_lengths_are_the_specifications() {
+    // A2DP's high quality: joint stereo, 16 blocks, bitpool 53
+    assert_eq!(cfg(16, Mode::Joint, Alloc::Loudness, 53).frame_len(), 119);
+    // its middle quality: bitpool 35
+    assert_eq!(cfg(16, Mode::Joint, Alloc::Loudness, 35).frame_len(), 83);
+    assert_eq!(cfg(16, Mode::Stereo, Alloc::Loudness, 53).frame_len(), 118);
+    assert_eq!(cfg(16, Mode::Mono, Alloc::Loudness, 31).frame_len(), 70);
+    assert_eq!(cfg(8, Mode::Dual, Alloc::Snr, 20).frame_len(), 4 + 8 + 40);
+}
+
+#[test]
+fn settings_a_frame_cant_carry_are_refused() {
+    let mut e = Encoder::new();
+    let mut out = [0u8; MAX_FRAME];
+    for c in [
+        cfg(5, Mode::Mono, Alloc::Snr, 30),
+        cfg(16, Mode::Mono, Alloc::Snr, 1),
+        cfg(16, Mode::Mono, Alloc::Snr, 129),
+        cfg(16, Mode::Joint, Alloc::Snr, 255),
+    ] {
+        let pcm = vec![0i16; 128 * c.mode.channels()];
+        assert_eq!(e.encode(&c, &pcm, &mut out), Err(Error::Settings), "{c:?}");
+    }
+    let c = cfg(16, Mode::Joint, Alloc::Loudness, 53);
+    assert_eq!(e.encode(&c, &[0; 100], &mut out), Err(Error::Size));
+    assert_eq!(e.encode(&c, &[0; 256], &mut out[..100]), Err(Error::Size));
+}
+
+#[test]
+fn a2dps_agreed_bytes_become_settings() {
+    assert_eq!(
+        Config::from_a2dp(0x21, 0x15, 53),
+        Some(cfg(16, Mode::Joint, Alloc::Loudness, 53))
+    );
+    assert_eq!(
+        Config::from_a2dp(0x28, 0x86, 20),
+        Some(cfg(4, Mode::Mono, Alloc::Snr, 20))
+    );
+    // 48 kHz, 4 subbands, two modes at once: none
+    assert_eq!(Config::from_a2dp(0x11, 0x15, 53), None);
+    assert_eq!(Config::from_a2dp(0x21, 0x19, 53), None);
+    assert_eq!(Config::from_a2dp(0x23, 0x15, 53), None);
+}
+
+#[test]
+fn silence_is_a_frame_of_middle_levels() {
+    let mut e = Encoder::new();
+    let mut out = [0u8; MAX_FRAME];
+    let c = cfg(16, Mode::Joint, Alloc::Loudness, 53);
+    let n = e.encode(&c, &[0; 256], &mut out).unwrap();
+    assert_eq!(n, 119);
+    assert_eq!(&out[..3], &[0x9C, 0xBD, 53]);
+    // no joins, every scale factor 0
+    assert_eq!(&out[4..13], &[0; 9]);
+}
+
+#[test]
+fn the_header_crc_is_sbcs() {
+    // Recomputed bit by bit here: x^8 + x^4 + x^3 + x^2 + 1 from 0x0F over
+    // header bytes 1 and 2, the join bits and the scale factors.
+    let mut e = Encoder::new();
+    let mut out = [0u8; MAX_FRAME];
+    let c = cfg(8, Mode::Stereo, Alloc::Snr, 40);
+    let pcm: Vec<i16> = (0..128)
+        .map(|i| ((i * 977) % 20000 - 10000) as i16)
+        .collect();
+    e.encode(&c, &pcm, &mut out).unwrap();
+    let mut bits = Vec::new();
+    for byte in [out[1], out[2]] {
+        bits.extend((0..8).rev().map(|i| (byte >> i) & 1));
+    }
+    for byte in &out[4..12] {
+        bits.extend((0..8).rev().map(|i| (byte >> i) & 1));
+    }
+    let mut crc = 0x0Fu8;
+    for b in bits {
+        let top = crc >> 7;
+        crc <<= 1;
+        if top ^ b == 1 {
+            crc ^= 0x1D;
+        }
+    }
+    assert_eq!(out[3], crc);
+}
+
+#[test]
+fn the_bitpool_may_change_every_frame() {
+    let mut e = Encoder::new();
+    let mut out = [0u8; MAX_FRAME];
+    let pcm: Vec<i16> = (0..256).map(|i| ((i * 37) % 4000) as i16).collect();
+    for pool in [53u8, 40, 20, 53, 2] {
+        let c = cfg(16, Mode::Joint, Alloc::Loudness, pool);
+        let n = e.encode(&c, &pcm, &mut out).unwrap();
+        assert_eq!((n, out[2]), (c.frame_len(), pool));
+    }
+}
+
+#[test]
+fn random_input_and_settings_never_panic() {
+    let mut s = 0x8BAD_F00D_u32;
+    let mut rnd = move || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s
+    };
+    let mut e = Encoder::new();
+    let mut out = [0u8; MAX_FRAME];
+    for _ in 0..2_000 {
+        let mode = [Mode::Mono, Mode::Dual, Mode::Stereo, Mode::Joint][(rnd() % 4) as usize];
+        let alloc = if rnd() % 2 == 0 {
+            Alloc::Loudness
+        } else {
+            Alloc::Snr
+        };
+        let blocks = [4u8, 8, 12, 16][(rnd() % 4) as usize];
+        let max = if matches!(mode, Mode::Mono | Mode::Dual) {
+            128
+        } else {
+            250
+        };
+        let c = cfg(blocks, mode, alloc, (2 + rnd() % (max - 1)) as u8);
+        let loud = rnd() % 3;
+        let pcm: Vec<i16> = (0..c.samples() * mode.channels())
+            .map(|_| match loud {
+                0 => rnd() as i16,
+                1 => [i16::MIN, i16::MAX][(rnd() % 2) as usize],
+                _ => (rnd() % 64) as i16 - 32,
+            })
+            .collect();
+        let n = e.encode(&c, &pcm, &mut out).unwrap();
+        assert_eq!(n, c.frame_len());
+    }
+}
+
+/// Writes test streams for `tools/sbc/check.py` (an independent decoder
+/// judges them): `cargo test -p rp-sbc -- --ignored write_streams`.
+#[test]
+#[ignore = "writes files for tools/sbc/check.py"]
+fn write_streams() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sbc-check");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two seconds: a 440 Hz tone left, a sweep right, some noise.
+    let n = 44_100 * 2;
+    let mut s = 1u32;
+    let pcm: Vec<[i16; 2]> = (0..n)
+        .map(|i| {
+            let t = i as f64 / 44_100.0;
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let noise = f64::from(s % 2001) - 1000.0;
+            let l = 12_000.0 * (2.0 * core::f64::consts::PI * 440.0 * t).sin() + noise;
+            let f = 100.0 + 9_000.0 * t / 2.0;
+            let r = 12_000.0 * (2.0 * core::f64::consts::PI * f * t).sin() + noise;
+            [l as i16, r as i16]
+        })
+        .collect();
+    let mut raw = Vec::new();
+    for p in &pcm {
+        raw.extend_from_slice(&p[0].to_le_bytes());
+        raw.extend_from_slice(&p[1].to_le_bytes());
+    }
+    std::fs::write(dir.join("input.raw"), &raw).unwrap();
+    for (name, c) in [
+        ("joint-l-53", cfg(16, Mode::Joint, Alloc::Loudness, 53)),
+        ("joint-l-35", cfg(16, Mode::Joint, Alloc::Loudness, 35)),
+        ("stereo-s-53", cfg(16, Mode::Stereo, Alloc::Snr, 53)),
+        ("dual-l-32", cfg(8, Mode::Dual, Alloc::Loudness, 32)),
+        ("joint-s-250", cfg(16, Mode::Joint, Alloc::Snr, 250)),
+        ("mono-l-31", cfg(12, Mode::Mono, Alloc::Loudness, 31)),
+    ] {
+        let mut e = Encoder::new();
+        let mut out = vec![0u8; MAX_FRAME];
+        let mut stream = Vec::new();
+        let per = c.samples();
+        for chunk in pcm.chunks_exact(per) {
+            let frame: Vec<i16> = if c.mode == Mode::Mono {
+                chunk.iter().map(|p| p[0]).collect()
+            } else {
+                chunk.iter().flat_map(|p| [p[0], p[1]]).collect()
+            };
+            let k = e.encode(&c, &frame, &mut out).unwrap();
+            stream.extend_from_slice(&out[..k]);
+        }
+        std::fs::write(dir.join(format!("{name}.sbc")), &stream).unwrap();
+    }
+}

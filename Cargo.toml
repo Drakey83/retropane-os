@@ -49,6 +49,7 @@ members = [
     "services/net",
     "services/bt",
     "services/hid",
+    "services/sbc",
     "kernel/ipc",
     "kernel/trace",
     "kernel/power",

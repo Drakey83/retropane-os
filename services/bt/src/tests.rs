@@ -1430,10 +1430,10 @@ mod a2dp_signalling {
             .choose(),
             None
         );
-        // Stereo and SNR only, 4 subbands, bitpool 10 to 35.
+        // Stereo and SNR only, 12 blocks, bitpool 10 to 35.
         let some = Sbc {
             freq_mode: 0x22,
-            blocks_bands: 0x2A,
+            blocks_bands: 0x26,
             min: 10,
             max: 35,
         };
@@ -1441,10 +1441,19 @@ mod a2dp_signalling {
             some.choose(),
             Some(Sbc {
                 freq_mode: 0x22,
-                blocks_bands: 0x2A,
+                blocks_bands: 0x26,
                 min: 10,
                 max: 35
             })
+        );
+        // 4 subbands only (no A2DP sink may be): none
+        assert_eq!(
+            Sbc {
+                blocks_bands: 0xFB,
+                ..all
+            }
+            .choose(),
+            None
         );
         // Ranges that don't meet, or past SBC's limits.
         assert_eq!(
@@ -1534,7 +1543,7 @@ mod a2dp_signalling {
         );
         let (caps, _) = ask(&mut src, &[0x20, sig::GET_CAPABILITIES, 1 << 2]);
         assert_eq!(&caps[..2], &[0x22, sig::GET_CAPABILITIES]);
-        assert_eq!(&caps[2..], &[1, 0, 7, 6, 0, 0, 0x2F, 0xFF, 2, HIGH_BITPOOL]);
+        assert_eq!(&caps[2..], &[1, 0, 7, 6, 0, 0, 0x2F, 0xF7, 2, HIGH_BITPOOL]);
         let set = [
             0x30,
             sig::SET_CONFIGURATION,

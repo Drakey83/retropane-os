@@ -103,11 +103,11 @@ pub struct Sbc {
     pub max: u8,
 }
 
-/// What this side can encode: 44.1 kHz, every channel mode, every block
-/// length, both subband counts and both allocations, bitpool 2-53.
+/// What this side can encode (`rp-sbc`): 44.1 kHz, every channel mode,
+/// every block length, 8 subbands, both allocations, bitpool 2-53.
 pub const OUR_SBC: Sbc = Sbc {
     freq_mode: 0x20 | 0x0F,
-    blocks_bands: 0xFF,
+    blocks_bands: 0xF7,
     min: 2,
     max: HIGH_BITPOOL,
 };
@@ -139,7 +139,9 @@ impl Sbc {
         }
         let mode = pick(self.freq_mode & 0x0F, &[1, 2, 4, 8])?;
         let blocks = pick(self.blocks_bands & 0xF0, &[0x10, 0x20, 0x40, 0x80])?;
-        let bands = pick(self.blocks_bands & 0x0C, &[0x04, 0x08])?;
+        // 8 subbands: every A2DP sink takes them, and `rp-sbc` encodes
+        // only those.
+        let bands = pick(self.blocks_bands & 0x0C, &[0x04])?;
         let alloc = pick(self.blocks_bands & 0x03, &[0x01, 0x02])?;
         let min = self.min.max(OUR_SBC.min);
         let max = self.max.min(OUR_SBC.max);

@@ -1232,6 +1232,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-sbc"
+version = "0.0.0"
+
+[[package]]
 name = "rp-scene"
 version = "0.0.0"
 dependencies = [
