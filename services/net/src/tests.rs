@@ -951,6 +951,96 @@ mod tcp {
         assert_eq!(plain.read(&mut b), 3100);
     }
 
+    /// The peer's pure ACK of `ack` with SACK `blocks`.
+    fn peer_ack(ack: u32, blocks: &[(u32, u32)]) -> Vec<u8> {
+        let mut opts = vec![1, 1, 5, (2 + 8 * blocks.len()) as u8];
+        for (l, r) in blocks {
+            opts.extend_from_slice(&l.to_be_bytes());
+            opts.extend_from_slice(&r.to_be_bytes());
+        }
+        let mut b = with_opts(IRS + 1, flag::ACK, &[], &opts);
+        let t = &mut b[HEADER..];
+        t[8..12].copy_from_slice(&ack.to_be_bytes());
+        t[16..18].copy_from_slice(&[0, 0]);
+        let tl = t.len();
+        let c = fold(sum(ip::pseudo(PEER.0, ME.0, 6, tl), t));
+        t[16..18].copy_from_slice(&c.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn sacked_holes_are_resent_one_a_duplicate_ack_and_nothing_held_is_sent_twice() {
+        let mut c = open_sack();
+        let b = ISS.wrapping_add(1);
+        assert_eq!(c.write(&[9u8; 10_000]), 10_000);
+        let s = sent(&mut c, 40);
+        assert_eq!(s.len(), 10);
+        // 1 and 4 lost
+        give(&mut c, 50, &peer_ack(b.wrapping_add(1000), &[]));
+        assert!(sent(&mut c, 50).is_empty());
+        let k = |n: u32| b.wrapping_add(n * 1000);
+        let mut resent: Vec<(u32, usize)> = Vec::new();
+        let steps: [&[(u32, u32)]; 5] = [
+            &[(k(2), k(3))],
+            &[(k(2), k(4))],
+            &[(k(5), k(6)), (k(2), k(4))],
+            &[(k(5), k(7)), (k(2), k(4))],
+            &[(k(5), k(8)), (k(2), k(4))],
+        ];
+        for (i, blocks) in steps.iter().enumerate() {
+            give(&mut c, 60 + i as u64, &peer_ack(k(1), blocks));
+            for x in sent(&mut c, 60 + i as u64) {
+                resent.push((x.0, x.3.len()));
+            }
+        }
+        // the third duplicate resends 1; the fourth, 4 at once (NewReno
+        // would wait a round trip for a partial ACK)
+        assert_eq!(resent, [(k(1), 1000), (k(4), 1000)]);
+        for (seq, len) in &resent {
+            for (l, r) in [(k(2), k(4)), (k(5), k(8))] {
+                let end = seq.wrapping_add(*len as u32);
+                assert!(!(lt_(*seq, r) && lt_(l, end)), "resent SACKed data");
+            }
+        }
+        // both holes in: everything acknowledged, recovery over
+        give(&mut c, 80, &peer_ack(k(10), &[]));
+        assert!(sent(&mut c, 80).is_empty());
+    }
+
+    fn lt_(a: u32, b: u32) -> bool {
+        (a.wrapping_sub(b) as i32) < 0
+    }
+
+    #[test]
+    fn a_resend_is_cut_at_the_next_sacked_edge_and_a_timeout_forgets_the_scoreboard() {
+        let mut c = open_sack();
+        let b = ISS.wrapping_add(1);
+        c.write(&[3u8; 6_000]);
+        sent(&mut c, 40);
+        // the peer has 1500 onward of what it was sent
+        for _ in 0..3 {
+            give(
+                &mut c,
+                50,
+                &peer_ack(b, &[(b.wrapping_add(1500), b.wrapping_add(6000))]),
+            );
+        }
+        let s = sent(&mut c, 50);
+        assert_eq!((s[0].0, s[0].3.len()), (b, 1000));
+        // the fourth: the rest of the hole, 500 bytes, cut at the edge
+        give(
+            &mut c,
+            51,
+            &peer_ack(b, &[(b.wrapping_add(1500), b.wrapping_add(6000))]),
+        );
+        let s = sent(&mut c, 51);
+        assert_eq!((s[0].0, s[0].3.len()), (b.wrapping_add(1000), 500));
+        // silence: a timeout resends a whole segment from the oldest byte
+        let t = c.timer().unwrap();
+        let s = sent(&mut c, t);
+        assert_eq!((s[0].0, s[0].3.len()), (b, 1000));
+    }
+
     #[test]
     fn random_segments_never_panic() {
         let mut seed = 0xC0FF_EE11_u32;

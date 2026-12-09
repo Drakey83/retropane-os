@@ -30,9 +30,14 @@
 //!   everything after the first. A lost segment on 802.11b's lossy air
 //!   costs one segment, not a window.
 //!
-//! Not yet: using the peer's SACK blocks when this side sends (the X51v
-//! mostly receives; NewReno still resends one hole a round trip), window
-//! scaling (the windows here are under 64 KB).
+//! - **Sending after a loss:** CE's Reno, and NewReno alone, resend one
+//!   hole a round trip. Ours keeps the peer's SACK blocks as a scoreboard
+//!   and, once in recovery, sends the next hole on each further duplicate
+//!   ACK (RFC 6675's idea, in a few words of state), every resend cut at
+//!   the next SACKed edge so nothing the peer holds is sent twice: the
+//!   dock relay's uploads lose one round trip a loss, not one a hole.
+//!
+//! Not yet: window scaling (the windows here are under 64 KB).
 
 use crate::ip::{self, HEADER, Packet};
 use crate::{Ip, fold, sum};
@@ -251,6 +256,13 @@ pub struct Tcp<const TX: usize, const RX: usize> {
     /// most recently grown first.
     held: [(u32, u32); HELD],
     held_n: usize,
+    /// The peer's SACKed runs of our data (above `snd_una`).
+    sacked: [(u32, u32); HELD],
+    sacked_n: usize,
+    /// In recovery: holes before this are resent already.
+    rxt_next: u32,
+    /// A duplicate ACK in recovery lets one more hole go.
+    sack_send: bool,
 }
 
 impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
@@ -293,6 +305,10 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
             sack_ok: false,
             held: [(0, 0); HELD],
             held_n: 0,
+            sacked: [(0, 0); HELD],
+            sacked_n: 0,
+            rxt_next: iss,
+            sack_send: false,
         }
     }
 
@@ -503,6 +519,9 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
     }
 
     fn take_ack(&mut self, now: u64, s: &Segment<'_>) {
+        if self.sack_ok {
+            self.score(s);
+        }
         if lt(self.wl.0, s.seq) || (self.wl.0 == s.seq && le(self.wl.1, s.ack)) {
             self.snd_wnd = u32::from(s.window);
             self.wl = (s.seq, s.ack);
@@ -533,6 +552,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 }
                 Some(_) => {
                     self.recover = None;
+                    self.sack_send = false;
                     self.cwnd = self.ssthresh;
                 }
                 None if self.cwnd < self.ssthresh => self.cwnd += acked.min(self.mss),
@@ -570,9 +590,13 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                     self.recover = Some(self.snd_max);
                     self.cwnd = self.ssthresh + 3 * self.mss;
                     self.resend_hole = true;
+                    self.rxt_next = self.snd_una;
                     self.timing = None;
                 }
-                (d, Some(_)) if d > 3 => self.cwnd += self.mss,
+                (d, Some(_)) if d > 3 => {
+                    self.cwnd += self.mss;
+                    self.sack_send = self.sacked_n > 0;
+                }
                 _ => {}
             }
         }
@@ -624,6 +648,87 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 st => st,
             };
         }
+    }
+
+    /// The peer's SACK blocks merged into the scoreboard; runs at or
+    /// below `snd_una`, or past what was sent, dropped.
+    fn score(&mut self, s: &Segment<'_>) {
+        for &(l, r) in &s.sack[..usize::from(s.sacks)] {
+            if !lt(l, r) || !le(r, self.snd_max) || !lt(self.snd_una, r) {
+                continue;
+            }
+            let (mut l, mut r) = (if lt(l, self.snd_una) { self.snd_una } else { l }, r);
+            let mut k = 0;
+            while k < self.sacked_n {
+                let (hl, hr) = self.sacked[k];
+                if le(hl, r) && le(l, hr) {
+                    if lt(hl, l) {
+                        l = hl;
+                    }
+                    if lt(r, hr) {
+                        r = hr;
+                    }
+                    self.sacked.copy_within(k + 1..self.sacked_n, k);
+                    self.sacked_n -= 1;
+                } else {
+                    k += 1;
+                }
+            }
+            if self.sacked_n < HELD {
+                self.sacked[self.sacked_n] = (l, r);
+                self.sacked_n += 1;
+            }
+        }
+        // The cumulative ACK moved past some: those are gone.
+        let ack = s.ack;
+        let mut k = 0;
+        while k < self.sacked_n {
+            if le(self.sacked[k].1, ack) {
+                self.sacked.copy_within(k + 1..self.sacked_n, k);
+                self.sacked_n -= 1;
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// The nearest SACKed run's left edge past `seq`.
+    fn next_sacked_left(&self, seq: u32) -> Option<u32> {
+        self.sacked[..self.sacked_n]
+            .iter()
+            .map(|h| h.0)
+            .filter(|&l| lt(seq, l))
+            .min_by_key(|&l| l.wrapping_sub(seq))
+    }
+
+    /// The next hole to resend: from `rxt_next` (past `snd_una`), skipping
+    /// SACKed runs, up to the next SACKed edge and one segment; none past
+    /// the highest SACKed byte (beyond it nothing is known lost).
+    fn next_hole(&self) -> Option<(u32, u32)> {
+        let highest = self.sacked[..self.sacked_n]
+            .iter()
+            .map(|h| h.1)
+            .max_by_key(|&r| r.wrapping_sub(self.snd_una))?;
+        let mut at = if lt(self.rxt_next, self.snd_una) {
+            self.snd_una
+        } else {
+            self.rxt_next
+        };
+        loop {
+            if !lt(at, highest) {
+                return None;
+            }
+            match self.sacked[..self.sacked_n]
+                .iter()
+                .find(|h| le(h.0, at) && lt(at, h.1))
+            {
+                Some(h) => at = h.1,
+                None => break,
+            }
+        }
+        let end = self.next_sacked_left(at).unwrap_or(highest);
+        let cap = at.wrapping_add(self.mss);
+        Some((at, if lt(cap, end) { cap } else { end }))
     }
 
     /// Out-of-order `data` at `seq` (past `rcv_nxt`) written to its place
@@ -737,6 +842,11 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
                 self.rto = (self.rto * 2).min(RTO_MAX);
             }
             self.timing = None;
+            // After a timeout everything is resent from the oldest byte:
+            // the scoreboard is dropped (the peer may have discarded what
+            // it held, RFC 2018).
+            self.sacked_n = 0;
+            self.sack_send = false;
             // Go back to the oldest unacknowledged byte.
             self.snd_nxt = self.snd_una;
             self.rto_at = Some(now + self.rto);
@@ -757,8 +867,27 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         }
         if self.resend_hole {
             self.resend_hole = false;
-            if let Some(n) = self.segment(now, out, self.snd_una, true) {
+            let upto = self.next_sacked_left(self.snd_una);
+            if let Some(n) = self.segment(now, out, self.snd_una, true, upto) {
+                // That hole is out: SACK's resends go on from its end.
+                let seg = self.snd_una.wrapping_add(self.mss);
+                let end = match upto {
+                    Some(u) if lt(u, seg) => u,
+                    _ => seg,
+                };
+                if lt(self.rxt_next, end) {
+                    self.rxt_next = end;
+                }
                 return Some(n);
+            }
+        }
+        if self.sack_send && self.recover.is_some() {
+            self.sack_send = false;
+            if let Some((a, b)) = self.next_hole() {
+                self.rxt_next = b;
+                if let Some(n) = self.segment(now, out, a, true, Some(b)) {
+                    return Some(n);
+                }
             }
         }
         // New data within the windows.
@@ -776,7 +905,7 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         );
         if open && left > 0 && can > 0 {
             let seq = self.snd_nxt;
-            return self.segment(now, out, seq, false);
+            return self.segment(now, out, seq, false, None);
         }
         // Our FIN, once everything before it is out.
         if let Some(f) = self.fin_seq()
@@ -803,12 +932,26 @@ impl<const TX: usize, const RX: usize> Tcp<TX, RX> {
         None
     }
 
-    fn segment(&mut self, now: u64, out: &mut [u8], seq: u32, resend: bool) -> Option<usize> {
+    /// A segment of our data from `seq` (a resend when `resend`), cut at
+    /// `upto` when given.
+    fn segment(
+        &mut self,
+        now: u64,
+        out: &mut [u8],
+        seq: u32,
+        resend: bool,
+        upto: Option<u32>,
+    ) -> Option<usize> {
         let off = seq.wrapping_sub(self.snd_una) as usize;
         if off >= self.tx_len {
             return None;
         }
-        let n = (self.tx_len - off).min(self.mss as usize);
+        let mut n = (self.tx_len - off).min(self.mss as usize);
+        if let Some(u) = upto
+            && lt(seq, u)
+        {
+            n = n.min(u.wrapping_sub(seq) as usize);
+        }
         let n = if resend {
             n
         } else {
