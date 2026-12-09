@@ -5195,7 +5195,10 @@ impl Shell {
 
     /// The dial's pass over every command from `start` (after the look's):
     /// nothing at the default step, so that frame is byte for byte today's.
+    /// The glass panels' art, which the renderer expands, takes the map
+    /// with the frame ([`Frame::set_dial`], R630).
     fn contrast_pass(&self, f: &mut Frame, start: usize) {
+        f.set_dial(self.dial.as_ref());
         if let Some(m) = &self.dial {
             f.map_colors_from(start, |c, _| dial_color(c, m));
         }

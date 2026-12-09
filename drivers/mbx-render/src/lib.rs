@@ -665,6 +665,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// Uploaded pictures: (key, offset in the cache, bytes, frame last
     /// drawn in).
     images: [Option<(usize, usize, usize, u32)>; IMAGES],
+    /// The contrast dial the kept panel corners were made with
+    /// ([`Frame::dial`]; R630): another drops them.
+    dial_seen: Option<[u8; 256]>,
     /// The RAM store `Cmd::Pic` names pictures in (none: they draw
     /// nothing).
     pics: Option<&'static rp_draw::pics::Pics<'static>>,
@@ -889,6 +892,7 @@ macro_rules! renderer_start {
             fresh: 2,
             row: 0,
             images: [None; IMAGES],
+            dial_seen: None,
             pics: None,
             atlases: [None; ATLASES],
             chunk_owner: [0; GCHUNKS],
@@ -2173,7 +2177,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         clip: Rect,
         dst: usize,
     ) {
-        if art.xf.is_none() {
+        let dial = self.dial_seen;
+        if art.xf.is_none() && dial.is_none() {
             self.command_image(x, y, img, clip, dst);
             return;
         }
@@ -2195,7 +2200,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                     return;
                 };
                 for (d, &c) in px.iter_mut().zip(src) {
-                    *d = art.xf.apply(c);
+                    *d = rp_draw::dialed(art.xf.apply(c), dial.as_ref());
                 }
                 self.upload(key, &px[..n])
             }
@@ -2750,7 +2755,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                                 self.wallpaper(dst, t);
                             }
                         } else {
-                            self.over(dst, t, color);
+                            let c = rp_draw::dialed(color, self.dial_seen.as_ref());
+                            self.over(dst, t, c);
                         }
                     }
                     Cmd::Image { x, y, img } => {
@@ -3216,6 +3222,20 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         self.last = FrameStats::default();
         self.frame_no = self.frame_no.wrapping_add(1);
         self.mark_atlases(frame);
+        if frame.dial() != self.dial_seen.as_ref() {
+            // The corners were made through the old map: kept by the
+            // art's place (`corner`), they would show it. Their keys end
+            // in 2; every other picture stays.
+            self.dial_seen = frame.dial().copied();
+            for e in &mut self.images {
+                if e.is_some_and(|e| e.0 & 3 == 2) {
+                    *e = None;
+                }
+            }
+            // Areas composed under the old map (a corner's piece among them).
+            self.cached_n = 0;
+            self.invalidate_all();
+        }
         self.dropping = false;
         // A held frame nobody flipped: show it now.
         self.flip();

@@ -7781,4 +7781,9 @@ fn the_dial_maps_paint_colors_and_leaves_identities_and_the_default_alone() {
     for id in [rp_draw::CLEAR, WASH] {
         assert_eq!(dial_color(id, &m), id, "{id:08X} is an identity");
     }
+    // R630: the glass panels' art, which the renderer expands, gets the
+    // map with the frame; none at the default (the art as made).
+    assert_eq!(drawn(&mut c).dial(), Some(&m));
+    assert_eq!(drawn(&mut b).dial(), None);
+    assert_eq!(drawn(&mut a).dial(), None);
 }

@@ -543,6 +543,22 @@ impl Xf {
     }
 }
 
+/// `c` through the contrast dial's map `m` (each colour channel; the
+/// alpha kept, so a clear pixel stays clear): [`Frame::set_dial`].
+#[must_use]
+#[inline]
+pub fn dialed(c: Argb, m: Option<&[u8; 256]>) -> Argb {
+    match m {
+        Some(m) if c >> 24 != 0 => {
+            (c & 0xFF00_0000)
+                | u32::from(m[(c >> 16 & 0xFF) as usize]) << 16
+                | u32::from(m[(c >> 8 & 0xFF) as usize]) << 8
+                | u32::from(m[(c & 0xFF) as usize])
+        }
+        _ => c,
+    }
+}
+
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
@@ -813,6 +829,9 @@ pub struct Frame {
     floor_picture: bool,
     /// The glass streaks' strength, the look's ([`Self::set_streak_look`]).
     streak_look: frost::Streaks,
+    /// The contrast dial's map for the glass panels' art
+    /// ([`Self::set_dial`]).
+    dial: Option<[u8; 256]>,
 }
 
 impl Default for Frame {
@@ -836,6 +855,7 @@ impl Frame {
             floor: None,
             floor_picture: false,
             streak_look: frost::Streaks::DARK,
+            dial: None,
         }
     }
 
@@ -855,6 +875,7 @@ impl Frame {
             floor: None,
             floor_picture: false,
             streak_look: frost::Streaks::DARK,
+            dial: None,
         })
     }
 
@@ -920,6 +941,21 @@ impl Frame {
     /// look's (R542): the shell says which with the floor.
     pub fn set_streak_look(&mut self, s: frost::Streaks) {
         self.streak_look = s;
+    }
+
+    /// The contrast dial's map (R629, R630): the glass panels' fills and
+    /// corner pictures drawn through it ([`dialed`]) by every renderer, as
+    /// the shell's pass maps every other colour in the list (that pass
+    /// can't reach a panel's art, which is the renderer's to expand).
+    /// `None`: the art as made. Kept until set again.
+    pub fn set_dial(&mut self, m: Option<&[u8; 256]>) {
+        self.dial = m.copied();
+    }
+
+    /// The contrast dial's map ([`Self::set_dial`]).
+    #[must_use]
+    pub fn dial(&self) -> Option<&[u8; 256]> {
+        self.dial.as_ref()
     }
 
     /// The glass streaks' strength ([`Self::set_streak_look`]).

@@ -398,15 +398,18 @@ impl<'a> CpuRenderer<'a> {
 
     /// A piece of a panel ([`rp_draw::panel_cmds`]): its corners in the
     /// user's glass setting (R560; the fills come transformed).
+    /// Through the frame's contrast dial too ([`Frame::dial`], R630).
     fn panel_part(&mut self, frame: &Frame, p: &Cmd, xf: rp_draw::Xf, clip: Rect) {
         let mut px = [0; 256];
+        let dial = frame.dial();
         match *p {
             Cmd::Image { x, y, img }
-                if !xf.is_none() && usize::from(img.w) * usize::from(img.h) <= px.len() =>
+                if (!xf.is_none() || dial.is_some())
+                    && usize::from(img.w) * usize::from(img.h) <= px.len() =>
             {
                 let n = usize::from(img.w) * usize::from(img.h);
                 for (d, &c) in px.iter_mut().zip(&img.px[..n.min(img.px.len())]) {
-                    *d = xf.apply(c);
+                    *d = rp_draw::dialed(xf.apply(c), dial);
                 }
                 let src = ArgbImage {
                     px: &px[..n],
@@ -415,6 +418,13 @@ impl<'a> CpuRenderer<'a> {
                 };
                 self.layer
                     .draw_over_in(&src, i32::from(x), i32::from(y), clip);
+            }
+            Cmd::Fill { r, color } if dial.is_some() => {
+                let c = Cmd::Fill {
+                    r,
+                    color: rp_draw::dialed(color, dial),
+                };
+                self.command(frame, &c, clip);
             }
             _ => self.command(frame, p, clip),
         }

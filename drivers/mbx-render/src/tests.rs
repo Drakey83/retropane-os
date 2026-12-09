@@ -2797,3 +2797,63 @@ fn an_opening_in_depth_mixes_the_two_layers_on_the_planes() {
     assert_eq!(solo(&mut r), (0, 0, 0xFF));
     assert_eq!(mixed(&mut r, &mem), app);
 }
+
+static SOLID_PX: [u32; 16] = [0xFF33_6699; 16];
+static SOLID: Image = Image {
+    w: 4,
+    h: 4,
+    px: &SOLID_PX,
+};
+static SOLID_ROWS: [u32; 64] = [0xFF33_6699; 64];
+static SOLID_ART: PanelArt = PanelArt {
+    radius: 4,
+    rows: &SOLID_ROWS,
+    top: [0xFF33_6699; 2],
+    bottom: [0xFF33_6699; 2],
+    side: 0xFF33_6699,
+    corners: [&SOLID, &SOLID, &SOLID, &SOLID],
+    frost: false,
+    xf: rp_draw::Xf::NONE,
+};
+
+/// R630: the contrast dial reaches a panel's fills and its corner
+/// pictures, and a change of dial never shows a corner kept from the old
+/// one (the corners are kept by the art's place, which the dial doesn't
+/// change): set, changed back, set again, each frame's corner is the
+/// body's colour through that frame's map.
+#[test]
+fn the_contrast_dial_maps_a_panel_and_a_new_dial_drops_its_kept_corners() {
+    let (mut r, mem) = gpu();
+    let mut invert = [0u8; 256];
+    for (i, v) in invert.iter_mut().enumerate() {
+        *v = 255 - i as u8;
+    }
+    let near = |a: u32, b: u32| {
+        (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 8)
+    };
+    let mut f = Frame::new();
+    for (k, dial) in [None, Some(&invert), None, Some(&invert)]
+        .into_iter()
+        .enumerate()
+    {
+        f.clear();
+        f.set_dial(dial);
+        f.push(Cmd::Panel {
+            r: Rect::new(100, 100, 200, 120),
+            art: &SOLID_ART,
+            cut: 0,
+        });
+        f.damage(Rect::new(0, 0, W, H));
+        r.draw(&f);
+        assert!(r.poll());
+        let v = shown(&mut r, &mem);
+        let want = rp_draw::dialed(0xFF33_6699, dial) & 0xFF_FFFF;
+        for (x, y, what) in [(101, 101, "corner"), (150, 150, "body"), (101, 160, "side")] {
+            let got = v[y * 480 + x];
+            assert!(
+                near(got, want),
+                "frame {k} ({what}): {got:06X}, want {want:06X}"
+            );
+        }
+    }
+}

@@ -524,3 +524,54 @@ fn window_glass_on_the_cpu_is_the_backdrop_lit_by_the_streaks_under_it() {
         );
     }
 }
+
+/// R630: the contrast dial reaches the glass panels' art. With the
+/// frame's map set, every pixel a panel draws, its fills and its corner
+/// pictures, is the undialed pixel through the map (the alpha kept); with
+/// none, the art as made.
+#[test]
+fn the_contrast_dial_maps_a_panels_fills_and_corners() {
+    use rp_draw::Rect as R;
+    static PLAIN: rp_draw::PanelArt = rp_draw::PanelArt {
+        frost: false,
+        ..AERO
+    };
+    let mut m = [0u8; 256];
+    for (i, v) in m.iter_mut().enumerate() {
+        *v = 255 - i as u8;
+    }
+    let draw = |dial: Option<&[u8; 256]>| {
+        let mut f = Frame::new();
+        f.damage(R::new(0, 0, W as u16, H as u16));
+        f.push(Cmd::Panel {
+            r: R::new(4, 3, 36, 24),
+            art: &PLAIN,
+            cut: 0,
+        });
+        f.set_dial(dial);
+        let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
+        let mut r = renderer(&mut px, &mut plane);
+        r.draw(&f);
+        (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .map(|(x, y)| r.layer().get(x, y).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (made, dialed) = (draw(None), draw(Some(&m)));
+    let mut seen = 0;
+    for (i, (&a, &b)) in made.iter().zip(&dialed).enumerate() {
+        assert_eq!(
+            b,
+            rp_draw::dialed(a, Some(&m)),
+            "pixel {i}: {a:08X} -> {b:08X}"
+        );
+        seen += u32::from(a >> 24 != 0);
+    }
+    assert!(seen > 500, "the panel drew: {seen} pixels");
+    // the corner's drawn pixel too (its first is clear, the curve)
+    let corner = (3 * W + 5) as usize;
+    assert_eq!(
+        dialed[corner], 0x667F_7F7F,
+        "a corner pixel through the map"
+    );
+}

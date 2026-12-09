@@ -414,3 +414,27 @@ fn a_glyph_moved_by_quarters_mixes_its_neighbours() {
     assert!(!g(1).row_into(0, &mut [0u8; 3]));
     assert!(!g(1).row_into(2, &mut [0u8; 8]));
 }
+
+/// R630: a colour through the dial's map: each channel mapped, the alpha
+/// kept, a clear pixel left clear, and no map the colour as it is.
+#[test]
+fn dialed_maps_each_channel_and_keeps_alpha_and_clear() {
+    let mut m = [0u8; 256];
+    for (i, v) in m.iter_mut().enumerate() {
+        *v = (i as u8).wrapping_add(1);
+    }
+    assert_eq!(dialed(0x8010_2030, Some(&m)), 0x8011_2131);
+    assert_eq!(
+        dialed(0xFFFF_FFFF, Some(&m)),
+        0xFF00_0000,
+        "each channel wraps by the map"
+    );
+    assert_eq!(dialed(CLEAR, Some(&m)), CLEAR);
+    assert_eq!(dialed(0x0012_3456, Some(&m)), 0x0012_3456, "clear by alpha");
+    assert_eq!(dialed(0x8010_2030, None), 0x8010_2030);
+    let mut f = Frame::new();
+    assert_eq!(f.dial(), None);
+    f.set_dial(Some(&m));
+    f.clear();
+    assert_eq!(f.dial(), Some(&m), "kept across frames until set again");
+}
