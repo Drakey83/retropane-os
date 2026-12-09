@@ -13,6 +13,7 @@
 pub mod aead;
 pub mod aes;
 pub mod chacha;
+pub mod hkdf;
 pub mod poly1305;
 pub mod sha1;
 pub mod wpa;
