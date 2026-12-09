@@ -931,10 +931,11 @@ mod image {
         (pmk, pmkid): ([u8; 32], [u8; 16]),
         (pass, mut rng): (Option<&[u8]>, Option<&mut Generator>),
     ) {
-        let Some((addr, p, g)) = KEPT.with(Option::take) else {
+        // the keys stay in `KEPT` until `resume` takes them (the stack
+        // rule: two CCMP keys, ~700 B, out of this frame)
+        let Some(addr) = KEPT.with(|k| k.as_ref().map(|x| x.0)) else {
             return;
         };
-        let held = (p, g);
         let _ = writeln!(
             out,
             "step 11 of {STEPS}: the firmware stopped, then back and rejoined"
@@ -954,34 +955,9 @@ mod image {
             }
         );
         let t0 = rt::ticks();
-        let up = chip
-            .start(mac, back, pause)
-            .and_then(|()| chip.memory_map(pause))
-            .and_then(|map| chip.upload_radio(map.code_end, radio, back, pause))
-            .and_then(|()| chip.bring_up(pause));
-        let rings = match up {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = writeln!(out, "  not back: {e:?} after {} us", us_since(t0));
-                return;
-            }
+        let Some((rings, back_us)) = reload(out, chip, (mac, radio, back), pause, sta, t0) else {
+            return;
         };
-        let _ = chip.station_id(sta, pause);
-        for ie in [0x1005u16, 0x1006] {
-            let mut q = [0u8; 6];
-            q[..2].copy_from_slice(&ie.to_le_bytes());
-            q[2..4].copy_from_slice(&2u16.to_le_bytes());
-            q[4] = 7;
-            let _ = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
-        }
-        setup_step(out, chip, pause);
-        chip.watch_reads(rt::ticks);
-        chip.wait_for_interrupts(true);
-        let back_us = us_since(t0);
-        let _ = writeln!(
-            out,
-            "  the chip back (firmware, radio, memory, settings) in {back_us} us"
-        );
         let mut area = rp_drv_acx100::TxArea::new(&rings);
         let mut next = 0u16;
         // the transmitter and receiver on, on the channel kept (the first
@@ -998,14 +974,13 @@ mod image {
         // first, no rejoin at all: the keys and their packet numbers live
         // on the host, so the association survived the chip's restart; the
         // address asked for again (one request) proves it
-        let (resumed, _, _) = address_and_ping(
+        let resumed = resume(
             out,
             (chip, &mut area, &rings, &mut next),
             buf,
             pause,
             (sta, bss),
-            held,
-            Some(addr),
+            addr,
         );
         if resumed == Some(addr) {
             let _ = writeln!(
@@ -1056,24 +1031,16 @@ mod image {
             return;
         }
         let joined_us = us_since(t0);
-        let cached = frame::sta_rsn_sae_cached(&pmkid);
-        let secret = Secret {
-            pmk: keys.0,
-            pmk_us: 0,
-            snonce: rng.map_or(TEST_SNONCE, |g| g.bytes32()),
-            wpa3: true,
-            real: true,
-        };
-        let back_addr = sealed_steps(
+        let back_addr = seal_again(
             out,
             (chip, &mut area, &rings, &mut next),
             buf,
             pause,
             (sta, bss),
-            secret,
-            (keys.1.map(|_| &cached[..]), Some(addr)),
-        )
-        .and_then(|r| r.0);
+            (keys, pmkid),
+            rng,
+            addr,
+        );
         let _ = writeln!(
             out,
             "  rejoined: the chip {} ms, associated at {} ms, address {:?} at {} ms (the same: {})",
@@ -1083,6 +1050,111 @@ mod image {
             us_since(t0) / 1000,
             back_addr == Some(addr)
         );
+    }
+
+    /// Step 11 after the rejoin: the 4-way handshake again with the key
+    /// the rejoin holds, in its own frame (the stack rule: its secret and
+    /// RSN element stay out of the rejoin's frame under SAE); the address
+    /// asked for again.
+    #[inline(never)]
+    fn seal_again<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        (keys, pmkid): (([u8; 32], Option<[u8; 16]>), [u8; 16]),
+        rng: Option<&mut Generator>,
+        addr: [u8; 4],
+    ) -> Option<[u8; 4]> {
+        let cached = frame::sta_rsn_sae_cached(&pmkid);
+        let secret = Secret {
+            pmk: keys.0,
+            pmk_us: 0,
+            snonce: rng.map_or(TEST_SNONCE, |g| g.bytes32()),
+            wpa3: true,
+            real: true,
+        };
+        sealed_steps(
+            out,
+            (chip, area, rings, next),
+            buf,
+            pause,
+            (sta, bss),
+            secret,
+            (keys.1.map(|_| &cached[..]), Some(addr)),
+        )
+        .and_then(|r| r.0)
+    }
+
+    /// Step 11's resume: the kept keys taken from `KEPT` here, in their
+    /// own frame, and the address asked for again under them (one DHCP
+    /// request, the gateway pinged); the address it got.
+    #[inline(never)]
+    fn resume<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        link: (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        at: ([u8; 6], &frame::Bss),
+        addr: [u8; 4],
+    ) -> Option<[u8; 4]> {
+        let (_, p, g) = KEPT.with(Option::take)?;
+        address_and_ping(out, link, buf, pause, at, (p, g), Some(addr)).0
+    }
+
+    /// Step 11's reload: the firmware, the radio image, the memory map and
+    /// the settings, in its own frame (the stack rule: its inlined loads
+    /// would otherwise sit under the SAE fallback's frames). The rings
+    /// and the time taken.
+    #[inline(never)]
+    fn reload<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        chip: &mut Window<B>,
+        (mac, radio, back): (&Image<'_>, &Image<'_>, &mut [u32]),
+        pause: &mut dyn FnMut(),
+        sta: [u8; 6],
+        t0: u32,
+    ) -> Option<(rp_drv_acx100::Rings, u64)> {
+        let up = chip
+            .start(mac, back, pause)
+            .and_then(|()| chip.memory_map(pause))
+            .and_then(|map| chip.upload_radio(map.code_end, radio, back, pause))
+            .and_then(|()| chip.bring_up(pause));
+        let rings = match up {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = writeln!(out, "  not back: {e:?} after {} us", us_since(t0));
+                return None;
+            }
+        };
+        let _ = chip.station_id(sta, pause);
+        for ie in [0x1005u16, 0x1006] {
+            let mut q = [0u8; 6];
+            q[..2].copy_from_slice(&ie.to_le_bytes());
+            q[2..4].copy_from_slice(&2u16.to_le_bytes());
+            q[4] = 7;
+            let _ = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause);
+        }
+        setup_step(out, chip, pause);
+        chip.watch_reads(rt::ticks);
+        chip.wait_for_interrupts(true);
+        let back_us = us_since(t0);
+        let _ = writeln!(
+            out,
+            "  the chip back (firmware, radio, memory, settings) in {back_us} us"
+        );
+        Some((rings, back_us))
     }
 
     /// Step 8's exchange: authentication and association with the network
