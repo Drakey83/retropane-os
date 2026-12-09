@@ -577,7 +577,8 @@ fn a_frame_is_sent_along_a_chain_and_its_result_read() {
         done,
         TxDone {
             result: [0, 2, 0, 1],
-            rate: 10
+            rate: 10,
+            asked: 10
         }
     );
     assert_eq!(
@@ -587,6 +588,8 @@ fn a_frame_is_sent_along_a_chain_and_its_result_read() {
     );
     let chip = w.into_inner();
     assert_eq!(mem_bytes(&chip, d0 + tx::CTL as u32, 1), [tx::FREE]);
+    // the results zeroed: the firmware adds to them, never clears them
+    assert_eq!(mem_bytes(&chip, d0 + tx::RESULT as u32, 4), [0; 4]);
 }
 
 #[test]

@@ -67,7 +67,9 @@ const INV_SBOX: [u8; 256] = {
 /// AES-128 with its round keys.
 #[derive(Clone)]
 pub struct Aes128 {
-    rk: [[u8; 16]; 11],
+    /// The round keys as columns (little-endian words): 176 bytes, as the
+    /// byte keys were (the cipher sits in callers' stack frames).
+    rkw: [[u32; 4]; 11],
 }
 
 impl Aes128 {
@@ -92,33 +94,63 @@ impl Aes128 {
                 }
             }
         }
-        Self { rk }
+        let mut rkw = [[0u32; 4]; 11];
+        for (w, k) in rkw.iter_mut().zip(&rk) {
+            for (c, col) in w.iter_mut().zip(k.as_chunks::<4>().0) {
+                *c = u32::from_le_bytes(*col);
+            }
+        }
+        rk.iter_mut().for_each(|k| *k = core::hint::black_box([0; 16]));
+        Self { rkw }
     }
 
-    /// One block encrypted in place.
+    /// Round key `r` as bytes.
+    fn rk(&self, r: usize) -> [u8; 16] {
+        let mut k = [0u8; 16];
+        for (col, w) in k.as_chunks_mut::<4>().0.iter_mut().zip(self.rkw[r]) {
+            *col = w.to_le_bytes();
+        }
+        k
+    }
+
+    /// One block encrypted in place, a column (32-bit word) at a time
+    /// (R655 (6)): the S-box and ShiftRows in one gather of four bytes per
+    /// column, MixColumns as four word operations (`mix`), the round key
+    /// one XOR a column. The same 256-byte S-box as before, read at the
+    /// same 16 places a round (so the cache argument above holds), about a
+    /// fifth of the byte version's instructions: CCMP's sealing was the
+    /// X51v's send ceiling (wifistart-87: 1,155 us for a 1,400-byte frame).
     pub fn encrypt(&self, b: &mut [u8; 16]) {
-        xor(b, &self.rk[0]);
-        for (r, k) in self.rk.iter().enumerate().skip(1) {
-            for x in b.iter_mut() {
-                *x = SBOX[usize::from(*x)];
+        let w = &self.rkw;
+        let mut s = [0u32; 4];
+        for ((x, col), k) in s.iter_mut().zip(b.as_chunks::<4>().0).zip(&w[0]) {
+            *x = u32::from_le_bytes(*col) ^ k;
+        }
+        for (r, k) in w.iter().enumerate().skip(1) {
+            let t = [
+                sub_shift(s[0], s[1], s[2], s[3]),
+                sub_shift(s[1], s[2], s[3], s[0]),
+                sub_shift(s[2], s[3], s[0], s[1]),
+                sub_shift(s[3], s[0], s[1], s[2]),
+            ];
+            for ((x, t), k) in s.iter_mut().zip(t).zip(k) {
+                *x = if r < 10 { mix(t) } else { t } ^ k;
             }
-            shift_rows(b);
-            if r < 10 {
-                mix_columns(b);
-            }
-            xor(b, k);
+        }
+        for (col, x) in b.as_chunks_mut::<4>().0.iter_mut().zip(s) {
+            *col = x.to_le_bytes();
         }
     }
 
     /// One block decrypted in place.
     pub fn decrypt(&self, b: &mut [u8; 16]) {
-        xor(b, &self.rk[10]);
+        xor(b, &self.rk(10));
         for r in (0..10).rev() {
             inv_shift_rows(b);
             for x in b.iter_mut() {
                 *x = INV_SBOX[usize::from(*x)];
             }
-            xor(b, &self.rk[r]);
+            xor(b, &self.rk(r));
             if r > 0 {
                 inv_mix_columns(b);
             }
@@ -129,8 +161,8 @@ impl Aes128 {
 impl Drop for Aes128 {
     fn drop(&mut self) {
         // The round keys don't outlive the cipher.
-        for k in &mut self.rk {
-            *k = core::hint::black_box([0; 16]);
+        for k in &mut self.rkw {
+            *k = core::hint::black_box([0; 4]);
         }
     }
 }
@@ -141,6 +173,25 @@ fn xor(b: &mut [u8; 16], k: &[u8; 16]) {
     }
 }
 
+/// One column after SubBytes and ShiftRows: row `i`'s byte from the
+/// column `i` to the right (`a`, then `b`, `c`, `d`).
+#[inline(always)]
+fn sub_shift(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let s = |x: u32| u32::from(SBOX[(x & 0xFF) as usize]);
+    s(a) | s(b >> 8) << 8 | s(c >> 16) << 16 | s(d >> 24) << 24
+}
+
+/// MixColumns on one column (row `i` in byte `i`): `2a_i ^ 3a_{i+1} ^
+/// a_{i+2} ^ a_{i+3}`, doubling all four bytes at once.
+#[inline(always)]
+fn mix(w: u32) -> u32 {
+    let x = ((w & 0x7F7F_7F7F) << 1) ^ (((w >> 7) & 0x0101_0101) * 0x1B);
+    x ^ (w ^ x).rotate_right(8) ^ w.rotate_right(16) ^ w.rotate_right(24)
+}
+
+/// The byte-at-a-time round steps: the reference the word version is
+/// tested against.
+#[cfg(test)]
 fn shift_rows(b: &mut [u8; 16]) {
     let s = *b;
     for c in 0..4 {
@@ -159,6 +210,7 @@ fn inv_shift_rows(b: &mut [u8; 16]) {
     }
 }
 
+#[cfg(test)]
 fn mix_columns(b: &mut [u8; 16]) {
     for c in b.as_chunks_mut::<4>().0 {
         let [a0, a1, a2, a3] = [c[0], c[1], c[2], c[3]];
@@ -438,6 +490,41 @@ mod tests {
 
     fn a16(v: &[u8]) -> [u8; 16] {
         v.try_into().unwrap()
+    }
+
+    #[test]
+    fn the_column_cipher_is_the_byte_cipher() {
+        // FIPS 197's rounds byte by byte, against `encrypt`, for many keys
+        let mut x = 0x2545_F491_u32;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        };
+        for _ in 0..500 {
+            let key: [u8; 16] = core::array::from_fn(|_| next());
+            let block: [u8; 16] = core::array::from_fn(|_| next());
+            let aes = Aes128::new(&key);
+            let mut want = block;
+            xor(&mut want, &aes.rk(0));
+            for r in 1..11 {
+                let k = &aes.rk(r);
+                for b in &mut want {
+                    *b = SBOX[usize::from(*b)];
+                }
+                shift_rows(&mut want);
+                if r < 10 {
+                    mix_columns(&mut want);
+                }
+                xor(&mut want, k);
+            }
+            let mut got = block;
+            aes.encrypt(&mut got);
+            assert_eq!(got, want);
+            aes.decrypt(&mut got);
+            assert_eq!(got, block);
+        }
     }
 
     #[test]

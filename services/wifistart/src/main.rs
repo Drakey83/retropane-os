@@ -1520,6 +1520,13 @@ mod image {
         let mut id: u16 = 1;
         // any value not repeated soon: it matches answers, it guards nothing
         let xid = u32::from_le_bytes([sta[2], sta[3], sta[4], sta[5]]) ^ rt::ticks();
+        RATE.with(|r| {
+            *r = Some(rp_drv_acx100::ratectl::RateCtl::new(
+                bss.rates,
+                bss.cap & 0x20 != 0,
+                xid,
+            ));
+        });
         let (mut c, mut d) = dhcp::Client::start(sta, xid, prev, ms(), &mut dh);
         let mut lease: Option<dhcp::Lease> = None;
         let mut gw_mac: Option<[u8; 6]> = None;
@@ -1630,6 +1637,7 @@ mod image {
             }
             d = dhcp::Do::Wait;
             if let Ok(Some(t)) = chip.tx_done(area, pause) {
+                rate_done(&t);
                 tx_n[0] += 1;
                 if t.result != [0; 4] {
                     tx_n[1] += 1;
@@ -1744,11 +1752,175 @@ mod image {
                             "  ping to the gateway answered in {} ms",
                             ms() - ping_at
                         );
+                        // R655 (2, 6): the first join measures its sends
+                        if prev.is_none()
+                            && let (Some(g), Some(m)) = (l.router, gw_mac)
+                        {
+                            burst(
+                                out,
+                                (chip, area, rings, next),
+                                pause,
+                                (sta, bss),
+                                &mut pairwise,
+                                (l.addr, g, m),
+                                &mut seq,
+                            );
+                        }
                         return (lease.map(|l| l.addr), pairwise, group);
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// R655 (2, 6): UDP datagrams of 1,400 bytes sent sealed to the
+    /// gateway's discard port as fast as the ring takes them, 2 s each way:
+    /// at 1 Mbit/s (every frame before R655), at 11 Mbit/s fixed, and by
+    /// the rate chooser; delivered (acknowledged) bytes over the time, the
+    /// sealing's CPU time beside it. iperf's UDP test measured at the
+    /// sender's radio: the access point's ACK is the delivery, so no
+    /// program is needed on the far side.
+    #[inline(never)]
+    fn burst<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        key: &mut ccmp::Key,
+        (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
+        seq: &mut u16,
+    ) {
+        use rp_net::ip;
+        const PAYLOAD: usize = 1400;
+        const EACH_US: u64 = 2_000_000;
+        // the datagram's bytes from flash, the packet and the sealed frame
+        // in this frame (3 KiB: the shared receive buffer is 1,400)
+        static DATA: [u8; PAYLOAD] = [0x52; PAYLOAD];
+        let mut pkt = [0u8; PAYLOAD + 28];
+        let mut tx = [0u8; PAYLOAD + 28 + 24 + 8 + ccmp::OVERHEAD];
+        let _ = writeln!(
+            out,
+            "  sends of {PAYLOAD}-byte UDP datagrams to the gateway, 2 s each:"
+        );
+        for (label, fixed) in [
+            ("at 1 Mbit/s (before R655)", Some(10u8)),
+            ("at 11 Mbit/s fixed", Some(110)),
+            ("by the rate chooser", None),
+        ] {
+            let t0 = rt::ticks();
+            let (mut sent, mut acked, mut failed, mut tries) = (0u32, 0u32, 0u32, 0u32);
+            let (mut id, mut seal_us) = (0u16, 0u64);
+            let mut pending: Option<usize> = None;
+            let mut went = [0u32; 4];
+            // where the time goes: in tx_send, in tx_done, the ring full
+            let (mut send_us, mut done_us, mut full) = (0u64, 0u64, 0u32);
+            loop {
+                let open = us_since(t0) < EACH_US;
+                let d0 = rt::ticks();
+                while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                    if fixed.is_none() {
+                        rate_done(&t);
+                    }
+                    if t.result[0] == 0 {
+                        acked += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    tries += u32::from(t.result[1]) + 1;
+                    if let Some(i) = rp_drv_acx100::ratectl::CODES
+                        .iter()
+                        .position(|&c| c == t.rate)
+                    {
+                        went[i] += 1;
+                    }
+                }
+                done_us += us_since(d0);
+                if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                }
+                if !open {
+                    if area.in_flight() == 0 || us_since(t0) > EACH_US + 500_000 {
+                        break;
+                    }
+                    rt::check_in();
+                    continue;
+                }
+                let l = match pending {
+                    Some(l) => l,
+                    None => {
+                        let s0 = rt::ticks();
+                        id = id.wrapping_add(1);
+                        *seq = (*seq + 1) & 0xFFF;
+                        let Some(l) = ip::udp(&mut pkt, (me, 5250), (gw, 9), id, &DATA)
+                            .and_then(|p| {
+                                ccmp::to_ds(
+                                    &sta,
+                                    &bss.bssid,
+                                    &gw_mac,
+                                    *seq,
+                                    ccmp::snap::IPV4,
+                                    &pkt[..p],
+                                    &mut tx,
+                                )
+                            })
+                            .and_then(|l| key.seal(&mut tx, l).ok())
+                        else {
+                            let _ = writeln!(out, "  a datagram wouldn't build or seal");
+                            return;
+                        };
+                        seal_us += us_since(s0);
+                        l
+                    }
+                };
+                let (rate, short) = match fixed {
+                    Some(r) => (r, RATE.with(|c| c.as_ref().is_some_and(|c| c.short()))),
+                    None => data_rate(l),
+                };
+                let s1 = rt::ticks();
+                let r = chip.tx_send(area, &tx[..l], rate, short, pause);
+                send_us += us_since(s1);
+                match r {
+                    Ok(true) => {
+                        sent += 1;
+                        pending = None;
+                    }
+                    Ok(false) => {
+                        full += 1;
+                        pending = Some(l);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "  send: {e:?}");
+                        return;
+                    }
+                }
+                rt::check_in();
+            }
+            let el = us_since(t0).max(1);
+            let _ = writeln!(
+                out,
+                "   {label}: {acked} of {sent} delivered ({failed} not, {tries} tries), {} kbit/s of UDP; went at 1/2/5.5/11: {went:?}; sealing {} us a datagram",
+                u64::from(acked) * PAYLOAD as u64 * 8 * 1000 / el,
+                seal_us / u64::from(sent.max(1))
+            );
+            let _ = writeln!(
+                out,
+                "    tx_send {} us a frame ({full} times the ring full), tx_done {} us in all",
+                send_us / u64::from(sent.max(1)),
+                done_us
+            );
+        }
+        if let Some(t) = RATE.with(|c| c.map(|c| c.table())) {
+            let _ = writeln!(
+                out,
+                "  the chooser per rate (1/2/5.5/11: success %, tries, delivered): {t:?}"
+            );
         }
     }
 
@@ -1765,7 +1937,10 @@ mod image {
         let sealed = ccmp::to_ds(sta, bssid, da, *seq, ethertype, payload, tx)
             .and_then(|l| key.seal(tx, l).ok());
         match sealed {
-            Some(l) => matches!(chip.tx_send(area, &tx[..l], 10, false, pause), Ok(true)),
+            Some(l) => {
+                let (rate, short) = data_rate(l);
+                matches!(chip.tx_send(area, &tx[..l], rate, short, pause), Ok(true))
+            }
             None => false,
         }
     }
@@ -2518,6 +2693,25 @@ mod image {
         /// table.
         short: u32,
         over: u32,
+    }
+
+    /// R655 (2): the association's rate chooser (`rp_drv_acx100::ratectl`),
+    /// set once joined; every data frame's rate from it, every result to it.
+    static RATE: rt::Global<Option<rp_drv_acx100::ratectl::RateCtl>> = rt::Global::new(None);
+
+    /// A data frame of `len` bytes: its rate and preamble (1 Mbit/s, long,
+    /// before the join).
+    fn data_rate(len: usize) -> (u8, bool) {
+        RATE.with(|r| r.as_mut().map_or((10, false), |c| (c.pick(len), c.short())))
+    }
+
+    /// A finished send's result, to the rate chooser.
+    fn rate_done(t: &rp_drv_acx100::TxDone) {
+        RATE.with(|r| {
+            if let Some(c) = r {
+                c.report(t.asked, t.result[0] == 0, t.result[1], t.rate);
+            }
+        });
     }
 
     /// The scan's table, kept off `main`'s stack (the stack rule).

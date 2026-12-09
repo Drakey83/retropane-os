@@ -35,6 +35,7 @@ use rp_hal_api::RegisterBus;
 
 pub mod frame;
 pub mod join;
+pub mod ratectl;
 
 /// Register offsets in the chip's space (acx100.md "Checked against
 /// acx-mac80211": Likely where named there).
@@ -457,6 +458,8 @@ pub struct TxArea {
     in_flight: u16,
     /// Blocks each descriptor's send took.
     held: [u8; TX_WANT as usize],
+    /// Each send's asked rate, for its [`TxDone`] (rate control).
+    asked: [u8; TX_WANT as usize],
 }
 
 impl TxArea {
@@ -476,6 +479,7 @@ impl TxArea {
             done_at: 0,
             in_flight: 0,
             held: [0; TX_WANT as usize],
+            asked: [0; TX_WANT as usize],
         }
     }
 
@@ -651,6 +655,8 @@ pub struct TxDone {
     pub result: [u8; 4],
     /// The rate it went at.
     pub rate: u8,
+    /// The rate it was given ([`Window::tx_send`]'s).
+    pub asked: u8,
 }
 
 /// What went wrong.
@@ -1859,6 +1865,7 @@ impl<B: RegisterBus> Window<B> {
         area.head = (area.head + n) % area.blocks;
         area.free -= n;
         area.held[usize::from(area.send_at)] = n as u8;
+        area.asked[usize::from(area.send_at)] = rate;
         area.send_at = (area.send_at + 1) % area.tx_n;
         area.in_flight += 1;
         self.write_bytes(desc + tx::CTL as u32, &[c & !tx::HOST_OWNS], pause)?;
@@ -1899,8 +1906,19 @@ impl<B: RegisterBus> Window<B> {
         let done = TxDone {
             result,
             rate: d[tx::RATE2],
+            asked: area.asked[usize::from(area.done_at)],
         };
-        self.write_bytes(desc + tx::CTL as u32, &[tx::FREE], pause)?;
+        // free again, its results zeroed in the same burst: the firmware
+        // adds a send's ACK failures and ORs its error into these bytes
+        // and never clears them (`FUN_00002cf4`), so a reused descriptor
+        // reported every earlier send's too (wifistart-87: 1.7, 5.8, then
+        // 11.3 "failures" a frame at full speed; acx-mac80211 clears them
+        // the same way)
+        self.write_bytes(
+            desc + tx::CTL as u32,
+            &[tx::FREE, d[tx::CTL + 1], 0, 0, 0, 0],
+            pause,
+        )?;
         let i = usize::from(area.done_at);
         area.free += u16::from(area.held[i]);
         area.held[i] = 0;
