@@ -174,6 +174,27 @@ const APPLETS: [Applet; 14] = [
     },
 ];
 
+/// A wallpaper's tile from the card (`xtask/src/wallpacks.rs`: RGB565,
+/// two pixels a word, LZ4) into `words` ([`THUMB`]'s width / 2 x height,
+/// `Cmd::Pic16`'s rows), through `scratch` (the tile's bytes, kept in the
+/// program, never on its stack); `false` if it isn't one. A copy, not a
+/// decode: the deflate planes it replaced cost about a second of the
+/// X51v's CPU for the eleven (the owner, 2026-12-08: "they should load
+/// instantly").
+pub fn unpack_tile(body: &[u8], scratch: &mut [u8], words: &mut [u32]) -> bool {
+    const BYTES: usize = THUMB_BYTES;
+    let Some(px) = scratch.get_mut(..BYTES) else {
+        return false;
+    };
+    if words.len() * 4 < BYTES || rp_lz4::decompress(body, px) != Ok(BYTES) {
+        return false;
+    }
+    for (w, b) in words.iter_mut().zip(px.as_chunks::<4>().0) {
+        *w = u32::from_le_bytes(*b);
+    }
+    true
+}
+
 /// The Wi-Fi row's applet (it opens Wireless; the emulator's happy path
 /// taps it).
 pub const WIFI_APPLET: u8 = 9;
@@ -200,9 +221,9 @@ pub const WALLPAPERS: [&[u8]; 11] = [
 /// A wallpaper tile's picture (3:4, the screen's shape), made on the PC
 /// at this size (`cargo xtask os-build`: `WPT<n>` on the card).
 pub const THUMB: (u16, u16) = kit::THUMB;
-/// A tile's picture as the card keeps it: red, green and blue planes,
-/// packed (`rp_inflate::plane`).
-const THUMB_BYTES: usize = THUMB.0 as usize * THUMB.1 as usize * 3;
+/// A tile's picture unpacked: RGB565, two bytes a pixel
+/// (`unpack_tile`).
+const THUMB_BYTES: usize = THUMB.0 as usize * THUMB.1 as usize * 2;
 /// A tile's height: the picture and its name.
 const TILE_H: u16 = 176 + 30;
 /// The gap between tiles.
@@ -927,7 +948,7 @@ impl Settings {
                 kit::centred(f, pic, pic.y + 122, cx.fonts.label, TEXT, b"YOUR OWN");
                 kit::centred(f, pic, pic.y + 142, cx.fonts.label, DIM, b"FROM SD OR CF");
             } else if let Some(p) = self.thumbs[n].filter(|_| there) {
-                f.push(Cmd::Pic {
+                f.push(Cmd::Pic16 {
                     x: pic.x,
                     y: pic.y as i16,
                     pic: p,
@@ -1686,23 +1707,17 @@ impl Settings {
     fn take_thumb(&mut self, body: &[u8], cx: &Ctx) {
         let n = usize::from(self.thumb_next);
         self.thumb_next += 1;
-        let (w, h) = (usize::from(THUMB.0), usize::from(THUMB.1));
         let Some(pics) = cx.pics else { return };
-        if rp_inflate::unpack_planes(body, &[(w, h), (w, h), (w, h)], &mut self.thumb_buf).is_err()
-        {
-            return;
-        }
-        let Some(p) = pics.alloc(THUMB.0, THUMB.1) else {
+        let Some(p) = pics.alloc(THUMB.0 / 2, THUMB.1) else {
             return;
         };
-        let buf = &self.thumb_buf;
-        pics.write(p, |px| {
-            let (r, rest) = buf.split_at(w * h);
-            let (g, b) = rest.split_at(w * h);
-            for (i, o) in px.iter_mut().enumerate().take(w * h) {
-                *o = 0xFF00_0000 | u32::from(r[i]) << 16 | u32::from(g[i]) << 8 | u32::from(b[i]);
-            }
-        });
+        let mut ok = false;
+        let scratch = &mut self.thumb_buf;
+        pics.write(p, |px| ok = unpack_tile(body, scratch, px));
+        if !ok {
+            pics.free(p);
+            return;
+        }
         if let Some(slot) = self.thumbs.get_mut(n) {
             *slot = Some(p);
         }

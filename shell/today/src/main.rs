@@ -1357,8 +1357,10 @@ mod image {
     const WARM_CAP_MS: u64 = 4000;
 
     /// The card's answers kept in RAM (R541, `rp_today::askcache`): a
-    /// page's icon pack (~110 KB), its folders' lists and its pictures.
-    const ASK_CACHE: usize = 512 * 1024;
+    /// page's icon pack (~110 KB), its folders' lists and its pictures,
+    /// and Settings' eleven wallpaper tiles (364 KB, 2026-12-08: at 512 KB
+    /// the pages' packs pushed them out, so every visit read them again).
+    const ASK_CACHE: usize = 1024 * 1024;
 
     /// The window's backdrop painted straight into the renderer's picture
     /// `h` (and, when `lit`, the same rows lit by the glass streaks into its

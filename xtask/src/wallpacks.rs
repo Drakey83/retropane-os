@@ -14,6 +14,13 @@
 //!   so a 3.6x reduction keeps the picture's brightness (a plain average
 //!   of gamma-coded values darkens fine bright detail such as stars and
 //!   ripples) and Settings reads ~30 KB a tile, not ~400 KB a wallpaper.
+//! - **A tile's format (2026-12-08):** the screen's own pixels, not planes
+//!   to unpack: RGB565 with the default picture's look and the screen's
+//!   ordered dither, two pixels a word (`Cmd::Pic16`), LZ4 over it. The
+//!   planes were deflate, 18 ms for the eleven on the PC, about a second
+//!   of the X51v's CPU in one held pass (the owner: "the pictures take
+//!   forever to load"); LZ4 is copied out, not decoded bit by bit
+//!   (`rp_app_settings::unpack_tile`).
 
 use std::path::Path;
 
@@ -138,13 +145,33 @@ pub fn thumb(yuv: &[u8]) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let (r, gb) = planes.split_at(TW * TH);
-    let (g, b) = gb.split_at(TW * TH);
-    Ok(rp_inflate::plane::pack::pack_planes(&[
-        (r, TW, TH),
-        (g, TW, TH),
-        (b, TW, TH),
-    ]))
+    // The screen's pixels: the picture's look (as a wallpaper gets it as
+    // it loads), then RGB565 through the screen's 4 x 4 order (so the
+    // tile's gradients don't band), little-endian words of two.
+    const ORDER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let mut px = Vec::with_capacity(TW * TH * 2);
+    for ty in 0..TH {
+        for tx in 0..TW {
+            let i = ty * TW + tx;
+            let (r, g, b) = (planes[i], planes[TW * TH + i], planes[2 * TW * TH + i]);
+            let (r, g, b) = if rp_draw::look::ON {
+                rp_draw::look::apply(r, g, b)
+            } else {
+                (r, g, b)
+            };
+            let d = u32::from(ORDER[ty & 3][tx & 3]);
+            let q = |v: u8, lost: u32| {
+                let v = u32::from(v) * 16 + (d << lost);
+                ((v / 16).min(255) >> lost) as u16
+            };
+            let w = (q(r, 3) << 11) | (q(g, 2) << 5) | q(b, 3);
+            px.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+    let mut out = vec![0u8; rp_lz4::max_compressed(px.len())];
+    let n = rp_lz4::compress(&px, &mut out).map_err(|_| "a tile doesn't pack")?;
+    out.truncate(n);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -157,10 +184,27 @@ mod tests {
         let mut yuv = vec![126u8; W * H];
         yuv.extend(vec![128u8; W * H / 2]);
         let t = thumb(&yuv).unwrap();
-        let mut out = vec![0u8; TW * TH * 3];
-        rp_inflate::unpack_planes(&t, &[(TW, TH), (TW, TH), (TW, TH)], &mut out).unwrap();
-        let (r, _, _) = yuv_to_rgb(126, 128, 128);
-        assert!(out.iter().all(|&c| c.abs_diff(r) <= 1), "flat stays flat");
+        let mut words = vec![0u32; TW / 2 * TH];
+        let mut scratch = vec![0u8; TW * TH * 2];
+        assert!(
+            rp_app_settings::unpack_tile(&t, &mut scratch, &mut words),
+            "Settings unpacks it"
+        );
+        let (r, g, b) = yuv_to_rgb(126, 128, 128);
+        let (r, g, b) = if rp_draw::look::ON {
+            rp_draw::look::apply(r, g, b)
+        } else {
+            (r, g, b)
+        };
+        // Each pixel within a dither step of the flat colour.
+        for w in &words {
+            for p in [*w & 0xFFFF, *w >> 16] {
+                let (pr, pg, pb) = (p >> 11, (p >> 5) & 63, p & 31);
+                assert!(pr.abs_diff(u32::from(r) >> 3) <= 1, "red");
+                assert!(pg.abs_diff(u32::from(g) >> 2) <= 1, "green");
+                assert!(pb.abs_diff(u32::from(b) >> 3) <= 1, "blue");
+            }
+        }
     }
 
     #[test]
