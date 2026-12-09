@@ -14,6 +14,11 @@
 //!   app's Refresh), then asks names one at a time with each device's own
 //!   page-scan mode and clock offset (a short page), and a name already
 //!   known by its address is shown at once without asking.
+//! - **Channels** ([`acl`], [`l2cap`], [`allow`]): reassembled in place
+//!   into a fixed buffer, a frame longer than it refused at its first
+//!   piece; a channel to a protocol the radio may not run refused at
+//!   L2CAP's connection request by one table (ADR-0033 R11), where
+//!   Windows Mobile opens any PSM an installed profile registered.
 //! - **Events** ([`event`]): every length checked against the packet, an
 //!   event this host doesn't use passed over, never a read past a buffer
 //!   (the radio's bytes are input like any other: security first).
@@ -21,8 +26,11 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod acl;
+pub mod allow;
 pub mod event;
 pub mod inquiry;
+pub mod l2cap;
 
 /// A device's address (BD_ADDR), in the order HCI carries it (least
 /// significant byte first).

@@ -257,3 +257,278 @@ fn a_crowded_room_keeps_the_nearest_and_names_are_cut_whole() {
     let names: Vec<_> = q.devices().map(|d| d.name().map(str::to_owned)).collect();
     assert_eq!(names, [Some("Ä".repeat(16)), Some("Car".to_owned())]);
 }
+
+mod channels {
+    use crate::acl::{self, Reassembly};
+    use crate::allow::{Transport, psm, psm_allowed};
+    use crate::l2cap::{Error, FIRST_CID, IN_MTU, Link, Note, code, result};
+
+    fn cmd(c: u8, id: u8, d: &[u8]) -> Vec<u8> {
+        let mut v = vec![c, id];
+        v.extend_from_slice(&(d.len() as u16).to_le_bytes());
+        v.extend_from_slice(d);
+        v
+    }
+
+    fn le(parts: &[u16]) -> Vec<u8> {
+        parts.iter().flat_map(|p| p.to_le_bytes()).collect()
+    }
+
+    fn signal<const C: usize>(l: &mut Link<C>, p: &[u8]) -> (Vec<u8>, Vec<Note>) {
+        let mut out = [0u8; 256];
+        let mut notes = Vec::new();
+        let n = l.signal(p, &mut out, &mut |n| notes.push(n)).unwrap();
+        (out[..n].to_vec(), notes)
+    }
+
+    #[test]
+    fn the_built_in_radio_runs_only_the_owners_profiles() {
+        for p in [
+            psm::SDP,
+            psm::RFCOMM,
+            psm::HID_CONTROL,
+            psm::HID_INTERRUPT,
+            psm::AVCTP,
+            psm::AVDTP,
+        ] {
+            assert!(psm_allowed(Transport::BuiltIn, p), "{p:#x}");
+        }
+        // Networking, OBEX's L2CAP PSMs, anything dynamic: refused.
+        for p in [psm::BNEP, 0x0005, 0x0007, 0x1001, 0x1003, 0xFFFF, 0] {
+            assert!(!psm_allowed(Transport::BuiltIn, p), "{p:#x}");
+        }
+    }
+
+    #[test]
+    fn a_remotes_channel_is_answered_configured_and_opened() {
+        let mut l: Link<4> = Link::new(Transport::BuiltIn);
+        let (out, notes) = signal(
+            &mut l,
+            &cmd(code::CONN_REQ, 7, &le(&[psm::HID_CONTROL, 0x0050])),
+        );
+        assert!(notes.is_empty());
+        // Our answer (CID 0x40, success), then our configuration: MTU 672.
+        assert_eq!(
+            out[..12],
+            cmd(code::CONN_RSP, 7, &le(&[FIRST_CID, 0x0050, 0, 0]))[..]
+        );
+        let our_id = out[13];
+        let ours = [&le(&[0x50, 0])[..], &[1, 2], &le(&[IN_MTU])].concat();
+        assert_eq!(out[12..], cmd(code::CONF_REQ, our_id, &ours)[..]);
+        // The remote's configuration (MTU 185), then its yes to ours.
+        let theirs = [&le(&[FIRST_CID, 0])[..], &[1, 2], &le(&[185])].concat();
+        let (out, notes) = signal(&mut l, &cmd(code::CONF_REQ, 8, &theirs));
+        assert_eq!(out, cmd(code::CONF_RSP, 8, &le(&[0x50, 0, 0])));
+        assert!(notes.is_empty());
+        let (_, notes) = signal(
+            &mut l,
+            &cmd(code::CONF_RSP, our_id, &le(&[FIRST_CID, 0, 0])),
+        );
+        assert_eq!(
+            notes,
+            [Note::Opened {
+                cid: FIRST_CID,
+                psm: psm::HID_CONTROL,
+                mtu: 185
+            }]
+        );
+        assert_eq!(l.remote(FIRST_CID), Some((0x50, 185)));
+        // The remote closes it.
+        let (out, notes) = signal(&mut l, &cmd(code::DISC_REQ, 9, &le(&[FIRST_CID, 0x50])));
+        assert_eq!(out, cmd(code::DISC_RSP, 9, &le(&[FIRST_CID, 0x50])));
+        assert_eq!(notes, [Note::Closed { cid: FIRST_CID }]);
+        assert_eq!(l.open().count(), 0);
+    }
+
+    #[test]
+    fn a_protocol_off_the_list_is_refused_before_anything_opens() {
+        let mut l: Link<4> = Link::new(Transport::BuiltIn);
+        let (out, notes) = signal(&mut l, &cmd(code::CONN_REQ, 3, &le(&[psm::BNEP, 0x0041])));
+        assert_eq!(
+            out,
+            cmd(code::CONN_RSP, 3, &le(&[0, 0x41, result::NO_PSM, 0]))
+        );
+        assert_eq!(
+            notes,
+            [Note::Refused {
+                psm: psm::BNEP,
+                result: result::NO_PSM
+            }]
+        );
+        let mut buf = [0u8; 32];
+        assert_eq!(l.connect(psm::BNEP, &mut buf), Err(Error::NotAllowed));
+        assert_eq!(l.open().count(), 0);
+    }
+
+    #[test]
+    fn our_channel_opens_when_the_remote_says_yes_and_goes_when_it_says_no() {
+        let mut l: Link<2> = Link::new(Transport::BuiltIn);
+        let mut buf = [0u8; 32];
+        let (cid, n) = l.connect(psm::SDP, &mut buf).unwrap();
+        assert_eq!(
+            buf[..n],
+            cmd(code::CONN_REQ, buf[1], &le(&[psm::SDP, cid]))[..]
+        );
+        let (out, _) = signal(
+            &mut l,
+            &cmd(code::CONN_RSP, buf[1], &le(&[0x77, cid, 0, 0])),
+        );
+        assert_eq!(out[0], code::CONF_REQ);
+        let our = out[1];
+        signal(&mut l, &cmd(code::CONF_REQ, 4, &le(&[cid, 0])));
+        let (_, notes) = signal(&mut l, &cmd(code::CONF_RSP, our, &le(&[cid, 0, 0])));
+        assert_eq!(
+            notes,
+            [Note::Opened {
+                cid,
+                psm: psm::SDP,
+                mtu: 672
+            }]
+        );
+        // A second refused by the remote: its slot is given back.
+        let (c2, _) = l.connect(psm::AVDTP, &mut buf).unwrap();
+        let (_, notes) = signal(&mut l, &cmd(code::CONN_RSP, buf[1], &le(&[0, c2, 4, 0])));
+        assert_eq!(
+            notes,
+            [Note::Refused {
+                psm: psm::AVDTP,
+                result: 4
+            }]
+        );
+        assert!(l.connect(psm::AVDTP, &mut buf).is_ok());
+        assert_eq!(l.connect(psm::AVCTP, &mut buf), Err(Error::Full));
+        // Ours closed: the remote's answer frees it.
+        let n = l.disconnect(cid, &mut buf).unwrap();
+        assert_eq!(buf[..n], cmd(code::DISC_REQ, buf[1], &le(&[0x77, cid]))[..]);
+        let (_, notes) = signal(&mut l, &cmd(code::DISC_RSP, buf[1], &le(&[0x77, cid])));
+        assert_eq!(notes, [Note::Closed { cid }]);
+    }
+
+    #[test]
+    fn a_full_table_says_no_resources_and_a_tiny_mtu_is_raised() {
+        let mut l: Link<1> = Link::new(Transport::BuiltIn);
+        signal(&mut l, &cmd(code::CONN_REQ, 1, &le(&[psm::SDP, 0x50])));
+        let (out, _) = signal(&mut l, &cmd(code::CONN_REQ, 2, &le(&[psm::SDP, 0x51])));
+        assert_eq!(
+            out,
+            cmd(code::CONN_RSP, 2, &le(&[0, 0x51, result::NO_ROOM, 0]))
+        );
+        let tiny = [&le(&[FIRST_CID, 0])[..], &[1, 2], &le(&[20])].concat();
+        let (out, _) = signal(&mut l, &cmd(code::CONF_REQ, 3, &tiny));
+        let raised = [&le(&[0x50, 0, 1])[..], &[1, 2], &le(&[48])].concat();
+        assert_eq!(out, cmd(code::CONF_RSP, 3, &raised));
+        // An option it must know and doesn't: "unknown option"; a hint is
+        // passed over.
+        let must = [&le(&[FIRST_CID, 0])[..], &[0x09, 1, 0]].concat();
+        let (out, _) = signal(&mut l, &cmd(code::CONF_REQ, 4, &must));
+        let unknown = [&le(&[0x50, 0, 3])[..], &[9, 0]].concat();
+        assert_eq!(out, cmd(code::CONF_RSP, 4, &unknown));
+        let hint = [&le(&[FIRST_CID, 0])[..], &[0x89, 1, 0]].concat();
+        let (out, _) = signal(&mut l, &cmd(code::CONF_REQ, 5, &hint));
+        assert_eq!(out, cmd(code::CONF_RSP, 5, &le(&[0x50, 0, 0])));
+    }
+
+    #[test]
+    fn echo_info_and_unknown_commands_are_answered() {
+        let mut l: Link<1> = Link::new(Transport::BuiltIn);
+        let (out, _) = signal(&mut l, &cmd(code::ECHO_REQ, 6, b"hi"));
+        assert_eq!(out, cmd(code::ECHO_RSP, 6, b"hi"));
+        let (out, _) = signal(&mut l, &cmd(code::INFO_REQ, 7, &le(&[2])));
+        let none = [&le(&[2, 0])[..], &[0; 4]].concat();
+        assert_eq!(out, cmd(code::INFO_RSP, 7, &none));
+        let (out, _) = signal(&mut l, &cmd(code::INFO_REQ, 8, &le(&[1])));
+        assert_eq!(out, cmd(code::INFO_RSP, 8, &le(&[1, 1])));
+        let (out, _) = signal(&mut l, &cmd(0x55, 9, &[]));
+        assert_eq!(out, cmd(code::REJECT, 9, &le(&[0])));
+        // A close for a channel that isn't there: invalid CID.
+        let (out, _) = signal(&mut l, &cmd(code::DISC_REQ, 10, &le(&[0x41, 0x50])));
+        assert_eq!(out, cmd(code::REJECT, 10, &le(&[2, 0x41, 0x50])));
+    }
+
+    #[test]
+    fn a_command_longer_than_its_packet_is_rejected_and_reading_stops() {
+        let mut l: Link<2> = Link::new(Transport::BuiltIn);
+        let mut p = cmd(code::ECHO_REQ, 1, b"ok");
+        p.extend_from_slice(&[code::CONN_REQ, 2, 40, 0, 1, 0]);
+        let (out, notes) = signal(&mut l, &p);
+        assert_eq!(
+            out,
+            [
+                cmd(code::ECHO_RSP, 1, b"ok"),
+                cmd(code::REJECT, 2, &le(&[0]))
+            ]
+            .concat()
+        );
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn random_signalling_never_panics_or_opens_a_refused_protocol() {
+        let mut seed = 0x9E37_79B9_u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..20_000 {
+            let mut l: Link<3> = Link::new(Transport::BuiltIn);
+            for _ in 0..4 {
+                let n = (rnd() % 24) as usize;
+                let mut p: Vec<u8> = (0..n).map(|_| rnd() as u8).collect();
+                if n > 0 {
+                    p[0] = (rnd() % 12) as u8;
+                }
+                let mut out = [0u8; 64];
+                let _ = l.signal(&p, &mut out, &mut |_| {});
+                for (_, ps) in l.open() {
+                    assert!(psm_allowed(Transport::BuiltIn, ps));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frames_are_put_back_together_and_refused_when_too_long_or_stray() {
+        let payload: Vec<u8> = (0..300u16).map(|i| i as u8).collect();
+        let mut pk = Vec::new();
+        let mut buf = [0u8; 64];
+        let n = acl::pieces(payload.len(), 27);
+        assert_eq!(n, 12);
+        for k in 0..n {
+            let m = acl::piece(0x0ABC, 0x0040, &payload, 27, k, &mut buf).unwrap();
+            pk.push(buf[..m].to_vec());
+        }
+        assert!(acl::piece(0x0ABC, 0x40, &payload, 27, n, &mut buf).is_none());
+        let mut r: Reassembly<{ 4 + 672 }> = Reassembly::new();
+        for (k, p) in pk.iter().enumerate() {
+            let a = acl::read(p).unwrap();
+            assert_eq!((a.handle, a.first), (0x0ABC, k == 0));
+            let got = r.push(&a).unwrap();
+            if k + 1 < n {
+                assert!(got.is_none());
+            } else {
+                assert_eq!(got, Some((0x40, &payload[..])));
+            }
+        }
+        // A continuing piece with nothing begun.
+        assert_eq!(r.push(&acl::read(&pk[1]).unwrap()), Err(acl::Error::Stray));
+        // A frame claiming more than the buffer: refused at its first piece,
+        // its continuations dropped quietly.
+        let mut small: Reassembly<64> = Reassembly::new();
+        assert_eq!(
+            small.push(&acl::read(&pk[0]).unwrap()),
+            Err(acl::Error::TooLong)
+        );
+        assert_eq!(small.push(&acl::read(&pk[1]).unwrap()), Ok(None));
+        // More bytes than the frame said: refused.
+        let mut r2: Reassembly<64> = Reassembly::new();
+        let bad = [2, 0x01, 0x20, 6, 0, 1, 0, 0x40, 0, 0xAA, 0xBB];
+        assert_eq!(r2.push(&acl::read(&bad).unwrap()), Err(acl::Error::Overrun));
+        // A length that disagrees with the packet.
+        assert_eq!(
+            acl::read(&[2, 1, 0x20, 9, 0, 1]),
+            Err(acl::Error::Malformed)
+        );
+    }
+}

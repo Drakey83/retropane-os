@@ -1,6 +1,6 @@
 [package]
 name = "rp-bt"
-description = "Bluetooth's host above HCI (Phase 9): events read, inquiry with signal strength and names, no allocation, no I/O"
+description = "Bluetooth's host above HCI (Phase 9): events, inquiry with signal strength and names, ACL reassembly, L2CAP signalling and the profile allowlist; no allocation, no I/O"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

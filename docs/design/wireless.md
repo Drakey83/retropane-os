@@ -110,6 +110,14 @@ only, so notes use commas, not middle dots.
    Step 10 runs `rp-net` over the sealed link: an address by DHCP with
    Rapid Commit (two messages, not Windows Mobile's four), announced by
    gratuitous ARP rather than probed, the gateway found by ARP and pinged.
+   **Built 2026-12-09 (the host):** Wi-Fi and Bluetooth sharing the air
+   (Windows Mobile's coexistence read from both drivers; ours on only
+   while Bluetooth is on the air, plus Bluetooth 1.2's channel map), and
+   `rp-bt`'s channels: ACL reassembled in place, L2CAP's signalling both
+   ways, the profile allowlist refusing any other PSM at the connection
+   request (ADR-0033 R11), 20,000 random signalling packets in the tests.
+   Next on Bluetooth: HCI connections and PIN pairing (ADR-0033 P3's
+   notice), SDP, then HID.
    Next: TCP, DNS and the dock relay's traffic over the air (ROADMAP Phase
    6's TCP/IP line), and the radio's power-on in test images (the owner's
    answer on the recorded sequences).
