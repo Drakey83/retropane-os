@@ -51,6 +51,21 @@ and the BTUART clock are left as they were.
 | GPIO10 (function 1, with `OSCC` TOUT_EN) feeds the radio a 32.768 kHz clock | likely (code; the PXA27x manual's GPIO10 output function) | (D), (M) |
 | The BTUART on GPIO42-45 with hardware flow control (CTS, RTS) | confirmed (code) | (D) |
 
+### TI's set-up script, read whole (2026-12-08)
+
+`TIInit_3_3_48.bts` (9,177 bytes, the same in ROMs A08, L11 and L16)
+parses whole by TI's published BTS layout: the magic `BTSB`, a version
+word (1), 24 bytes to the first action, then actions of a 16-bit type and
+a 16-bit length each: 47 HCI commands (type 1; 30 of them the vendor
+command `0xFF05`, the rest `0xFF88` x3, `0xFE30` x3, `0xFF01` x2 and one
+each of `0xFF36`, `0xFE37`, `0xFE21`, `0xFF61`, `0xFF83`, `0xFF90`,
+`0xFE38`, `0xFE08` and the standard `0x0C26`), 47 waits for the chip's
+answer (type 2), one serial change (type 3: 921,600 baud, flow control
+on) and 52 comments. **Confirmed (the file).** So our host runs the
+user's own copy as it is: the script checked whole before a byte goes to
+the chip (its lengths must end at the file's end), each command sent and
+its answer waited for, the port raised when the script says.
+
 ## USB host
 
 | Fact | Confidence | Evidence |

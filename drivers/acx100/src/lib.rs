@@ -20,6 +20,10 @@
 //!   block back once and compares it word for word, rewriting only on a
 //!   mismatch and at most [`DOWNLOAD_TRIES`] times: a torn write found at
 //!   the download, not as a silent failure at RADIOINIT later.
+//! - **The rings** (acx100.md "Receive and transmit"). Windows Mobile reads
+//!   a descriptor byte by byte, four register accesses each; ours reads its
+//!   52 bytes in one auto-increment block ([`Window::rx_take`]) and writes
+//!   the control byte alone, about a ninth of the bus accesses.
 //! - **Every wait is bounded and reads for a missing chip** (`0xFFFFFFFF`
 //!   from the window: the card's bus with nothing driving it), so a chip
 //!   that is off or gone is an error at once, never a hang.
@@ -120,6 +124,134 @@ pub mod cmd {
     pub const INIT_MEMORY: u16 = 0x12;
     /// The radio's firmware started.
     pub const RADIOINIT: u16 = 0x18;
+}
+
+/// Information types read with [`cmd::INTERROGATE`] and set with
+/// [`cmd::CONFIGURE`] (acx100.md "The memory map and the queues").
+pub mod ie {
+    /// The firmware's memory map: 40 bytes (Likely: both sources).
+    pub const MEMORY_MAP: u16 = 0x0008;
+    /// The memory map's length.
+    pub const MEMORY_MAP_LEN: u16 = 0x28;
+    /// The queue configuration, written by the host (Likely).
+    pub const QUEUE_CONFIG: u16 = 0x0003;
+}
+
+/// The doorbells in [`reg::INT_TRIGGER`] (acx100.md "The doorbells":
+/// Windows Mobile's three writers; Likely).
+pub mod bell {
+    /// A command is in the mailbox.
+    pub const COMMAND: u32 = 0x1;
+    /// Frames are ready to send.
+    pub const TX: u32 = 0x4;
+    /// Receive descriptors are given back.
+    pub const RX: u32 = 0x8;
+}
+
+/// The receive descriptor in chip memory (acx100.md "The receive
+/// descriptor": Windows Mobile's offsets; Claim until the X51v answers).
+pub mod rx {
+    /// The descriptor's length as the host reads it.
+    pub const LEN: usize = 52;
+    /// The frame buffer's chip address (32 bits).
+    pub const BUF: usize = 0x08;
+    /// The frame's length (16 bits).
+    pub const FRAME_LEN: usize = 0x10;
+    /// The control byte.
+    pub const CTL: usize = 0x28;
+    /// The rate the frame came at.
+    pub const RATE: usize = 0x29;
+    /// The frame's status.
+    pub const STATUS: usize = 0x2A;
+    /// The signal byte.
+    pub const SIGNAL: usize = 0x2E;
+    /// The control's bits that mean a frame for the host.
+    pub const READY: u8 = 0xC0;
+    /// The reclaim bit: a ready descriptor with it is skipped.
+    pub const RECLAIM: u8 = 0x08;
+    /// What a used descriptor's control keeps: `(ctl & KEEP) | DONE`.
+    pub const KEEP: u8 = 0x57;
+    /// Host done and reclaim.
+    pub const DONE: u8 = 0x28;
+    /// Where the 802.11 frame starts in its buffer: a 4-byte link and a
+    /// 12-byte header first (Windows Mobile reads the header at `+4`;
+    /// Claim).
+    pub const FRAME_AT: u32 = 16;
+}
+
+/// The transmit descriptor in chip memory (acx100.md "The transmit
+/// descriptor"; Claim until the X51v answers).
+pub mod tx {
+    /// The frame buffer's chip address (32 bits).
+    pub const BUF: usize = 0x08;
+    /// The frame's length (16 bits).
+    pub const FRAME_LEN: usize = 0x10;
+    /// The rate, in 100 kbit/s (also at [`RATE2`]).
+    pub const RATE: usize = 0x18;
+    /// The control byte.
+    pub const CTL: usize = 0x24;
+    /// The results: four bytes from here.
+    pub const RESULT: usize = 0x26;
+    /// The rate again.
+    pub const RATE2: usize = 0x2A;
+    /// The host owns the descriptor (cleared hands it to the chip).
+    pub const HOST_OWNS: u8 = 0x80;
+    /// Sent: both top bits set.
+    pub const DONE: u8 = 0xC0;
+    /// The control's first-fragment bit.
+    pub const FIRST_FRAG: u8 = 0x02;
+    /// The control's short-preamble bit.
+    pub const SHORT_PREAMBLE: u8 = 0x01;
+    /// A free descriptor's control after its reset.
+    pub const FREE: u8 = 0x82;
+    /// The frame's bytes start here in its buffer (Claim).
+    pub const FRAME_AT: u32 = 4;
+    /// The descriptor's length as the host reads it.
+    pub const LEN: usize = 0x2C;
+}
+
+/// The firmware's memory map (acx-mac80211's order for its words; Claim
+/// until read from the X51v's chip): each a chip address.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct MemoryMap {
+    /// Where the firmware's code ends (the radio's image goes here).
+    pub code_end: u32,
+    /// The queues' area.
+    pub queue_start: u32,
+    /// Its end.
+    pub queue_end: u32,
+    /// The buffer pool.
+    pub pool_start: u32,
+    /// Its end.
+    pub pool_end: u32,
+}
+
+/// A received frame's descriptor, read in one block ([`Window::rx_take`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RxFrame {
+    /// The descriptor's chip address.
+    pub desc: u32,
+    /// Its control byte as read.
+    pub ctl: u8,
+    /// The frame buffer's chip address.
+    pub buf: u32,
+    /// The frame's length.
+    pub len: u16,
+    /// Its rate.
+    pub rate: u8,
+    /// Its status.
+    pub status: u8,
+    /// Its signal.
+    pub signal: u8,
+}
+
+/// A sent frame's results ([`Window::tx_done`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TxDone {
+    /// The four result bytes, as the chip reports them.
+    pub result: [u8; 4],
+    /// The rate it went at.
+    pub rate: u8,
 }
 
 /// What went wrong.
@@ -481,6 +613,212 @@ impl<B: RegisterBus> Window<B> {
         p[..4].copy_from_slice(&at.to_le_bytes());
         p[4..].copy_from_slice(&radio.len().saturating_sub(4).to_le_bytes());
         self.command(cmd::RADIOINIT, &p, &mut [], 100, pause)
+    }
+}
+
+impl<B: RegisterBus> Window<B> {
+    /// `out.len()` bytes of chip memory from `addr` (any alignment), in
+    /// block reads of the words that hold them: a byte at `a` is byte
+    /// `a & 3` of its word, low first (Windows Mobile's `FUN_024f38a0`).
+    pub fn read_bytes(
+        &mut self,
+        addr: u32,
+        out: &mut [u8],
+        pause: &mut dyn FnMut(),
+    ) -> Result<(), Error> {
+        let lead = (addr & 3) as usize;
+        let first = addr & !3;
+        let total = (lead + out.len()).div_ceil(4);
+        let mut words = [0u32; 16];
+        let mut w0 = 0;
+        while w0 < total {
+            let n = (total - w0).min(words.len());
+            self.read_mem(first + 4 * w0 as u32, &mut words[..n], pause)?;
+            for (i, w) in words[..n].iter().enumerate() {
+                for (j, b) in w.to_le_bytes().into_iter().enumerate() {
+                    let k = (w0 + i) * 4 + j;
+                    if k >= lead && k - lead < out.len() {
+                        out[k - lead] = b;
+                    }
+                }
+            }
+            w0 += n;
+        }
+        Ok(())
+    }
+
+    /// `bytes` written into chip memory at `addr` (any alignment): the
+    /// whole words in one block, the partial words at its ends read first
+    /// and merged.
+    pub fn write_bytes(
+        &mut self,
+        addr: u32,
+        bytes: &[u8],
+        pause: &mut dyn FnMut(),
+    ) -> Result<(), Error> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let lead = (addr & 3) as usize;
+        let first = addr & !3;
+        let total = (lead + bytes.len()).div_ceil(4);
+        let mut head = [0u32; 1];
+        let mut tail = [0u32; 1];
+        if lead != 0 {
+            self.read_mem(first, &mut head, pause)?;
+        }
+        if !(lead + bytes.len()).is_multiple_of(4) {
+            self.read_mem(first + 4 * (total as u32 - 1), &mut tail, pause)?;
+        }
+        let word = |i: usize| {
+            let old = if i == 0 && lead != 0 {
+                head[0]
+            } else if i == total - 1 {
+                tail[0]
+            } else {
+                0
+            };
+            let mut w = old.to_le_bytes();
+            for (j, b) in w.iter_mut().enumerate() {
+                let k = i * 4 + j;
+                if k >= lead && k - lead < bytes.len() {
+                    *b = bytes[k - lead];
+                }
+            }
+            u32::from_le_bytes(w)
+        };
+        self.write_mem(first, (0..total).map(word));
+        Ok(())
+    }
+
+    /// The firmware's memory map ([`ie::MEMORY_MAP`] through
+    /// INTERROGATE): its type and length first, then its words (Claim:
+    /// acx-mac80211's order: code start and end, WEP cache start and end,
+    /// templates' start and end, queues' start and end, pool start and
+    /// end).
+    pub fn memory_map(&mut self, pause: &mut dyn FnMut()) -> Result<MemoryMap, Error> {
+        let mut p = [0u8; 4 + ie::MEMORY_MAP_LEN as usize];
+        p[..2].copy_from_slice(&ie::MEMORY_MAP.to_le_bytes());
+        p[2..4].copy_from_slice(&ie::MEMORY_MAP_LEN.to_le_bytes());
+        let mut a = [0u32; 1 + ie::MEMORY_MAP_LEN as usize / 4];
+        self.command(cmd::INTERROGATE, &p, &mut a, 100, pause)?;
+        Ok(MemoryMap {
+            code_end: a[2],
+            queue_start: a[7],
+            queue_end: a[8],
+            pool_start: a[9],
+            pool_end: a[10],
+        })
+    }
+
+    /// The receive descriptor at `desc`, read in one block: `Some` when it
+    /// holds a frame for the host ([`rx::READY`] set, [`rx::RECLAIM`] not),
+    /// `None` while the chip owns it.
+    pub fn rx_take(
+        &mut self,
+        desc: u32,
+        pause: &mut dyn FnMut(),
+    ) -> Result<Option<RxFrame>, Error> {
+        let mut d = [0u8; rx::LEN];
+        self.read_bytes(desc, &mut d, pause)?;
+        if d.iter().all(|&b| b == 0xFF) {
+            return Err(Error::Gone);
+        }
+        let ctl = d[rx::CTL];
+        if ctl & rx::READY != rx::READY || ctl & rx::RECLAIM != 0 {
+            return Ok(None);
+        }
+        Ok(Some(RxFrame {
+            desc,
+            ctl,
+            buf: u32::from_le_bytes([d[rx::BUF], d[rx::BUF + 1], d[rx::BUF + 2], d[rx::BUF + 3]]),
+            len: u16::from_le_bytes([d[rx::FRAME_LEN], d[rx::FRAME_LEN + 1]]),
+            rate: d[rx::RATE],
+            status: d[rx::STATUS],
+            signal: d[rx::SIGNAL],
+        }))
+    }
+
+    /// The frame `f` names (the 802.11 frame, from [`rx::FRAME_AT`] in its
+    /// buffer), at most `out.len()` bytes: how many were read.
+    pub fn rx_frame(
+        &mut self,
+        f: &RxFrame,
+        out: &mut [u8],
+        pause: &mut dyn FnMut(),
+    ) -> Result<usize, Error> {
+        let n = usize::from(f.len).min(out.len());
+        self.read_bytes(f.buf + rx::FRAME_AT, &mut out[..n], pause)?;
+        Ok(n)
+    }
+
+    /// `f`'s descriptor given back to the chip: its control
+    /// `(ctl & 0x57) | 0x28` written alone, then the doorbell.
+    pub fn rx_give_back(&mut self, f: &RxFrame, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let ctl = (f.ctl & rx::KEEP) | rx::DONE;
+        self.write_bytes(f.desc + rx::CTL as u32, &[ctl], pause)?;
+        self.set(reg::INT_TRIGGER, bell::RX);
+        Ok(())
+    }
+
+    /// `frame` sent through the free transmit descriptor at `desc` (its
+    /// buffer's address read from it): the frame into the buffer, its
+    /// length and rate (in 100 kbit/s), the control's preamble bit, then
+    /// the control without [`tx::HOST_OWNS`] (the chip's now) and the
+    /// doorbell. `Ok(false)`: the descriptor isn't free.
+    pub fn tx_send(
+        &mut self,
+        desc: u32,
+        frame: &[u8],
+        rate: u8,
+        short_preamble: bool,
+        pause: &mut dyn FnMut(),
+    ) -> Result<bool, Error> {
+        let Ok(len) = u16::try_from(frame.len()) else {
+            return Ok(false);
+        };
+        let mut d = [0u8; tx::LEN];
+        self.read_bytes(desc, &mut d, pause)?;
+        let ctl = d[tx::CTL];
+        if ctl & tx::HOST_OWNS == 0 || ctl & tx::DONE == tx::DONE {
+            return Ok(false);
+        }
+        let buf = u32::from_le_bytes([d[tx::BUF], d[tx::BUF + 1], d[tx::BUF + 2], d[tx::BUF + 3]]);
+        self.write_bytes(buf + tx::FRAME_AT, frame, pause)?;
+        self.write_bytes(desc + tx::FRAME_LEN as u32, &len.to_le_bytes(), pause)?;
+        self.write_bytes(desc + tx::RATE as u32, &[rate], pause)?;
+        self.write_bytes(desc + tx::RATE2 as u32, &[rate], pause)?;
+        let mut c = ctl | tx::FIRST_FRAG;
+        if short_preamble {
+            c |= tx::SHORT_PREAMBLE;
+        } else {
+            c &= !tx::SHORT_PREAMBLE;
+        }
+        self.write_bytes(desc + tx::CTL as u32, &[c & !tx::HOST_OWNS], pause)?;
+        self.set(reg::INT_TRIGGER, bell::TX);
+        Ok(true)
+    }
+
+    /// The transmit descriptor at `desc` once the chip is done with it
+    /// ([`tx::DONE`]): its results, and the descriptor made free again
+    /// (control [`tx::FREE`]). `None`: not done yet.
+    pub fn tx_done(&mut self, desc: u32, pause: &mut dyn FnMut()) -> Result<Option<TxDone>, Error> {
+        let mut d = [0u8; tx::LEN];
+        self.read_bytes(desc, &mut d, pause)?;
+        if d.iter().all(|&b| b == 0xFF) {
+            return Err(Error::Gone);
+        }
+        if d[tx::CTL] & tx::DONE != tx::DONE {
+            return Ok(None);
+        }
+        let mut result = [0u8; 4];
+        result.copy_from_slice(&d[tx::RESULT..tx::RESULT + 4]);
+        let done = TxDone {
+            result,
+            rate: d[tx::RATE2],
+        };
+        self.write_bytes(desc + tx::CTL as u32, &[tx::FREE], pause)?;
+        Ok(Some(done))
     }
 }
 

@@ -36,7 +36,15 @@ struct Chip {
     commands: Vec<(u16, Vec<u32>)>,
     fail: Option<u16>,
     went_direct_past: bool,
+    /// Every write to the doorbells.
+    bells: Vec<u32>,
 }
+
+/// The model's memory map: code start and end, WEP cache start and end,
+/// templates' start and end, queues' start and end, pool start and end.
+const MAP: [u32; 10] = [
+    0, 0xA000, 0xA000, 0xA400, 0xA400, 0xB000, 0xB000, 0xC000, 0xC000, 0xF000,
+];
 
 impl Chip {
     fn new(direct_below: u32) -> Self {
@@ -55,6 +63,7 @@ impl Chip {
             commands: Vec::new(),
             fail: None,
             went_direct_past: false,
+            bells: Vec::new(),
         }
     }
 
@@ -110,13 +119,23 @@ impl Chip {
                 }
                 self.regs.insert(r, v);
             }
-            reg::INT_TRIGGER if v & 1 != 0 => {
-                let m = (MAILBOX / 4) as usize;
-                let code = (self.mem[m] & 0xFFFF) as u16;
-                self.commands.push((code, self.mem[m + 1..m + 3].to_vec()));
-                let status = if self.fail == Some(code) { 2 } else { 1 };
-                self.mem[m] = u32::from(code) | status << 16;
-                self.irq |= IRQ_CMD_DONE;
+            reg::INT_TRIGGER => {
+                self.bells.push(v);
+                if v & bell::COMMAND != 0 {
+                    let m = (MAILBOX / 4) as usize;
+                    let code = (self.mem[m] & 0xFFFF) as u16;
+                    self.commands.push((code, self.mem[m + 1..m + 3].to_vec()));
+                    let status = if self.fail == Some(code) { 2 } else { 1 };
+                    // INTERROGATE of the memory map: its type and length,
+                    // then MAP's words
+                    if code == cmd::INTERROGATE
+                        && self.mem[m + 1] & 0xFFFF == u32::from(ie::MEMORY_MAP)
+                    {
+                        self.mem[m + 2..m + 2 + MAP.len()].copy_from_slice(&MAP);
+                    }
+                    self.mem[m] = u32::from(code) | status << 16;
+                    self.irq |= IRQ_CMD_DONE;
+                }
             }
             _ => {
                 self.regs.insert(r, v);
@@ -322,5 +341,176 @@ fn a_command_the_firmware_refuses_says_its_status() {
             code: cmd::WAKE,
             status: 2
         })
+    );
+}
+
+/// The model's memory as bytes, low byte first in each word.
+fn mem_bytes(chip: &Chip, addr: u32, n: usize) -> Vec<u8> {
+    (0..n)
+        .map(|i| {
+            let a = addr as usize + i;
+            chip.mem[a / 4].to_le_bytes()[a % 4]
+        })
+        .collect()
+}
+
+fn put_bytes(chip: &mut Chip, addr: u32, bytes: &[u8]) {
+    for (i, b) in bytes.iter().enumerate() {
+        let a = addr as usize + i;
+        let mut w = chip.mem[a / 4].to_le_bytes();
+        w[a % 4] = *b;
+        chip.mem[a / 4] = u32::from_le_bytes(w);
+    }
+}
+
+#[test]
+fn bytes_go_and_come_at_every_alignment_leaving_their_neighbours() {
+    for at in 0x4000u32..0x4004 {
+        for n in [1usize, 2, 3, 4, 5, 7, 63, 64, 65, 130] {
+            let mut chip = Chip::new(0x20);
+            let fill: Vec<u8> = (0..200u32).map(|i| (i * 13 + 1) as u8).collect();
+            put_bytes(&mut chip, 0x3FF0, &fill);
+            let mut w = Window::new(chip, 0x20);
+            let data: Vec<u8> = (0..n as u32).map(|i| (i * 31 + 7) as u8).collect();
+            w.write_bytes(at, &data, &mut || {}).unwrap();
+            let mut back = vec![0u8; n];
+            w.read_bytes(at, &mut back, &mut || {}).unwrap();
+            assert_eq!(back, data, "at {at:#x} n {n}");
+            let chip = w.into_inner();
+            let all = mem_bytes(&chip, 0x3FF0, 200);
+            for (i, b) in all.iter().enumerate() {
+                let a = 0x3FF0 + i as u32;
+                if a < at || a >= at + n as u32 {
+                    assert_eq!(*b, fill[i], "neighbour {a:#x} at {at:#x} n {n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_memory_map_is_asked_for_and_read() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    let m = w.memory_map(&mut || {}).unwrap();
+    assert_eq!(
+        m,
+        MemoryMap {
+            code_end: 0xA000,
+            queue_start: 0xB000,
+            queue_end: 0xC000,
+            pool_start: 0xC000,
+            pool_end: 0xF000,
+        }
+    );
+    let chip = w.into_inner();
+    assert_eq!(chip.commands[0].0, cmd::INTERROGATE);
+    assert_eq!(chip.commands[0].1[0], 0x0028_0008, "type 8, 40 bytes");
+}
+
+const RXD: u32 = 0xB000;
+const RXBUF: u32 = 0xC000;
+
+fn rx_desc(chip: &mut Chip, ctl: u8, frame: &[u8]) {
+    let mut d = [0u8; rx::LEN];
+    d[rx::BUF..rx::BUF + 4].copy_from_slice(&RXBUF.to_le_bytes());
+    d[rx::FRAME_LEN..rx::FRAME_LEN + 2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+    d[rx::CTL] = ctl;
+    d[rx::RATE] = 110;
+    d[rx::STATUS] = 1;
+    d[rx::SIGNAL] = 42;
+    put_bytes(chip, RXD, &d);
+    put_bytes(chip, RXBUF + rx::FRAME_AT, frame);
+}
+
+#[test]
+fn a_received_frame_is_taken_read_and_given_back_with_its_doorbell() {
+    let beacon: Vec<u8> = (0..77u32).map(|i| (i * 3) as u8).collect();
+    let mut chip = Chip::new(0x20);
+    rx_desc(&mut chip, 0xC1, &beacon);
+    let mut w = Window::new(chip, 0x20);
+    let f = w.rx_take(RXD, &mut || {}).unwrap().expect("a frame");
+    assert_eq!(
+        (f.buf, f.len, f.rate, f.status, f.signal),
+        (RXBUF, 77, 110, 1, 42)
+    );
+    let mut out = [0u8; 2400];
+    let n = w.rx_frame(&f, &mut out, &mut || {}).unwrap();
+    assert_eq!(&out[..n], &beacon[..]);
+    w.rx_give_back(&f, &mut || {}).unwrap();
+    let chip = w.into_inner();
+    assert_eq!(
+        mem_bytes(&chip, RXD + rx::CTL as u32, 1),
+        [(0xC1 & rx::KEEP) | rx::DONE]
+    );
+    assert_eq!(
+        mem_bytes(&chip, RXD + rx::RATE as u32, 1),
+        [110],
+        "the control alone written"
+    );
+    assert!(chip.bells.iter().any(|b| b & bell::RX != 0));
+}
+
+#[test]
+fn a_descriptor_the_chip_owns_or_reclaims_is_left_and_a_gone_chip_said() {
+    for ctl in [0x00u8, 0x40, 0x80, 0xC8] {
+        let mut chip = Chip::new(0x20);
+        rx_desc(&mut chip, ctl, &[1, 2, 3]);
+        let mut w = Window::new(chip, 0x20);
+        assert_eq!(w.rx_take(RXD, &mut || {}), Ok(None), "ctl {ctl:#x}");
+    }
+    let mut chip = Chip::new(0x20);
+    chip.gone = true;
+    let mut w = Window::new(chip, 0x20);
+    assert!(w.rx_take(RXD, &mut || {}).is_err());
+}
+
+const TXD: u32 = 0xB400;
+const TXBUF: u32 = 0xD000;
+
+fn tx_desc(chip: &mut Chip, ctl: u8) {
+    let mut d = [0u8; tx::LEN];
+    d[tx::BUF..tx::BUF + 4].copy_from_slice(&TXBUF.to_le_bytes());
+    d[tx::CTL] = ctl;
+    put_bytes(chip, TXD, &d);
+}
+
+#[test]
+fn a_frame_is_sent_through_a_free_descriptor_and_its_result_read() {
+    let probe: Vec<u8> = (0..50u32).map(|i| (i ^ 0x33) as u8).collect();
+    let mut chip = Chip::new(0x20);
+    tx_desc(&mut chip, tx::FREE);
+    let mut w = Window::new(chip, 0x20);
+    assert_eq!(w.tx_done(TXD, &mut || {}), Ok(None));
+    assert_eq!(w.tx_send(TXD, &probe, 10, false, &mut || {}), Ok(true));
+    // the chip's now: a second send through it is refused
+    assert_eq!(w.tx_send(TXD, &probe, 10, false, &mut || {}), Ok(false));
+    let mut chip = w.into_inner();
+    assert_eq!(mem_bytes(&chip, TXBUF + tx::FRAME_AT, 50), probe);
+    assert_eq!(mem_bytes(&chip, TXD + tx::FRAME_LEN as u32, 2), [50, 0]);
+    assert_eq!(mem_bytes(&chip, TXD + tx::RATE as u32, 1), [10]);
+    assert_eq!(mem_bytes(&chip, TXD + tx::CTL as u32, 1), [tx::FIRST_FRAG]);
+    assert!(chip.bells.iter().any(|b| b & bell::TX != 0));
+    // the chip sends it and reports
+    put_bytes(
+        &mut chip,
+        TXD + tx::CTL as u32,
+        &[tx::DONE | tx::FIRST_FRAG],
+    );
+    put_bytes(&mut chip, TXD + tx::RESULT as u32, &[0, 2, 0, 1]);
+    let mut w = Window::new(chip, 0x20);
+    let done = w.tx_done(TXD, &mut || {}).unwrap().expect("done");
+    assert_eq!(
+        done,
+        TxDone {
+            result: [0, 2, 0, 1],
+            rate: 10
+        }
+    );
+    assert_eq!(w.tx_done(TXD, &mut || {}), Ok(None), "free again");
+    assert_eq!(w.tx_send(TXD, &probe, 110, true, &mut || {}), Ok(true));
+    let chip = w.into_inner();
+    assert_eq!(
+        mem_bytes(&chip, TXD + tx::CTL as u32, 1),
+        [tx::FIRST_FRAG | tx::SHORT_PREAMBLE]
     );
 }

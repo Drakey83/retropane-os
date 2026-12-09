@@ -1,0 +1,63 @@
+# Wireless: Wi-Fi, Bluetooth and their app (rule 0)
+
+The owner, 2026-12-08: "start on reverse engineering the WiFi/bluetooth
+chip and make a WiFi/bluetooth app for it, rule 0 it!" Wi-Fi is Phase 6
+(ROADMAP, R569); Bluetooth is Phase 9's line, started now with it. The
+chips' facts: [hw/acx100.md](../hw/acx100.md) (TI ACX100, 802.11b) and
+[hw/bluetooth.md](../hw/bluetooth.md) (TI BRF6150, Bluetooth 1.2).
+Bluetooth's peripherals design is ADR-0033 (P1-P5 accepted 2026-10-18).
+
+## Rule 0, part by part
+
+Each row: what Windows Mobile (Dell's drivers, Microsoft's stack) does, a
+finding; what we build; why ours wins. What only a measurement on the
+X51v can settle is said so.
+
+### Wi-Fi
+
+| Part | Windows Mobile | Ours | Why ours wins |
+|---|---|---|---|
+| Descriptor reads | byte by byte through the slave registers, four register accesses each (nine reads per sent frame's result) | a descriptor's 52 bytes in one auto-increment block read, the control byte written alone | the same facts in about a ninth of the bus accesses; measured on the X51v |
+| Receive interrupts | one per Nth frame (`ACXUseInterruptThreshold`), up to 10 passes per interrupt | every ready descriptor taken in one pass, the interrupt left masked while the ring is being emptied (as NAPI does) | no frame waits for the Nth; no interrupt per frame under load |
+| Security | WEP and WPA-TKIP (2005) | WPA2-CCMP in software (`rp-crypto`, built, IEEE and RFC vectors pass), WPA3-SAE where the firmware lets the host build management frames | modern networks; WEP and TKIP never offered |
+| 802.11b only | silent failure on an access point that refuses 802.11b rates | the scan reads each network's basic rates: a network that refuses 1-11 Mbit/s is shown with why ("this network doesn't let 802.11b devices join") and what fixes it | nothing fails silently; the user knows to turn on the router's legacy rates or use the dock |
+| Scanning | an active scan each time | passive listening with the last results kept, a probe only for the user's hidden networks, channels in order of where each known network was last seen | joins a known network sooner, sends less |
+| Power | HTC's power save by fixed thresholds | the radio woken once for every app's questions (apps-and-packs.md), power save by the network's DTIM between | the radio asleep whenever nothing needs it |
+| Fallback | none | the dock's relay (R132) whenever Wi-Fi isn't joined | apps always have the internet when the dock is there |
+| Firmware | read from `\\Windows` | the user's own copy (tools/romdump), checked whole before a byte reaches the chip, read back after the download | a damaged file is refused, never half-loaded |
+
+### Bluetooth
+
+| Part | Windows Mobile | Ours | Why ours wins |
+|---|---|---|---|
+| The radio's set-up | TI's script run by Microsoft's transport | the same script (the user's copy, TI's own commands for this chip and ROM), checked whole, each answer waited for, the port raised to 921,600 with flow control as it says | TI's patches are the chip's own; nothing guessed |
+| Host stack | Microsoft's (2005), profiles as Dell shipped them | our own small stack in Rust: HCI over the UART (H4, with TI's sleep protocol), L2CAP, SDP, RFCOMM, then HID (keyboards, mice), A2DP (SBC encoded on the CPU), HFP/HSP and AVRCP (ADR-0033) | no Microsoft code; one stack checked against the specification's tests; only the profiles ADR-0033 allows |
+| Pairing | Bluetooth 1.2: the PIN (E0) only, often `0000` | the PIN still (the radio has no Secure Simple Pairing, a hardware fact), but a keyboard is paired with a random 16-digit PIN typed on it; the app says plainly when a device can only use a fixed PIN | as strong as this radio allows, said honestly |
+| Sharing the air with Wi-Fi | Dell's combo settings (`BThWlanCombo*`) | Bluetooth 1.2's adaptive frequency hopping told the Wi-Fi channel (the host's channel classification): Bluetooth stays off the 22 MHz Wi-Fi uses | both work at once without the radios' fixed timing split |
+| Low Energy | none (the radio predates it) | none: a hardware fact, said in the app | |
+
+### The app
+
+| Part | Windows Mobile | Ours | Why ours wins |
+|---|---|---|---|
+| Where it lives | three places: Connections, Network Cards and Dell's WLAN Utility for Wi-Fi; a separate Bluetooth applet | one program, **Wireless** (`rp-app-wireless`), its Wi-Fi and Bluetooth pages, opened from Settings' two applets and from the status bar's Wi-Fi mark | one place for both radios |
+| Networks | a list of names | each network's signal, security, and whether it lets this X51v join (802.11b, WPA2 or WPA3), the known ones first | the user sees why before trying |
+| Devices | a list of names | each device's kind (keyboard, headset, mouse), what it can do here, and its battery where it reports one | |
+| Both radios' state | separate switches | one screen: each radio on or off, what it is joined to, the dock's relay as the fallback | |
+
+The look is the owner's: mock-ups drawn by the app itself (`cargo xtask
+ui-preview`, light and dark together) before it's built further.
+
+## Order
+
+1. **Wi-Fi's chip on the PC:** the memory map read, the queue
+   configuration, the receive and transmit rings in `drivers/acx100` and
+   the emulator's model (the fork), checked by a frame sent and one
+   received in `emu-wifistart`.
+2. **Bluetooth on the PC:** the TI script checked and run, HCI over the
+   UART (`drivers/brf6150`), a model of the chip's HCI answers in the
+   emulator, the controller's address read.
+3. **The app:** `rp-app-wireless`, its two pages with sample networks and
+   devices, the mock-ups for the owner.
+4. **The X51v:** one step per kit (the firmware up; a scan; Bluetooth's
+   address), each with the owner's ready.
