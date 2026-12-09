@@ -3475,13 +3475,17 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // Started from the kept picture (`seed`): its copy is the frame's
         // base, so nothing is brought forward and only the damage (where
         // the list differs from the kept screen's) is drawn. Asked for but
-        // unusable now, or the pictures' contents unknown (a reset, a new
-        // wallpaper): drawn whole, as the caller's damage assumed the base.
-        // (A captured frame too: an app closing in depth captures Today,
-        // and Today's kept picture is its base in layer B, whatever the
-        // screens hold: one copy, not Today drawn again.)
+        // unusable now (a new wallpaper, a keep cut short, memory lost:
+        // `kept_ok`): drawn whole, as the caller's damage assumed the base.
+        // What the two screens hold doesn't matter: the copy is whole, so
+        // a frame after another engine drew them (a scene closed, the 3D
+        // list's compose ended) starts from it too (R589: the ring opened
+        // from Agenda's orb drew Today whole, 307,200 pixels converted,
+        // refused for `fresh` alone). The same for a captured frame (an
+        // app closing in depth captures Today, its kept picture the base
+        // in layer B).
         let asked = core::mem::take(&mut self.seed_next);
-        let seeded = asked && self.kept_ok() && (self.fresh <= 1 || capture);
+        let seeded = asked && self.kept_ok();
         if asked && !seeded {
             self.fresh = 2;
         }

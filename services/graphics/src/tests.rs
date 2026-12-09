@@ -844,6 +844,39 @@ fn a_return_starts_from_the_kept_screen_for_its_keeper_only() {
     assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF);
 }
 
+/// R589 (emu-happy 2026-12-06 and 2026-12-09: the ring opened from
+/// Agenda's orb, "the kept picture turned unusable: drawn whole", 307,200
+/// pixels converted): the screens' contents unknown (another engine's area
+/// back: a scene closed, the 3D list's compose ended) never made the kept
+/// picture unusable. A seeded frame copies it whole as its base, so what
+/// the screens held before doesn't matter; only the kept picture's own
+/// state (its wallpaper, a keep cut short, memory lost) does.
+#[test]
+fn a_return_starts_from_the_kept_screen_after_another_engine_drew() {
+    let mut r = rig();
+    let a = r.g.client(4096).unwrap();
+    let mut today = scene_2d(false, Some(Rect::new(0, 0, 480, 640)));
+    today.push(Cmd::Fill {
+        r: Rect::new(0, 100, 480, 40),
+        color: BLUE,
+    });
+    r.frame(&today);
+    r.g.keep_screen(a).unwrap();
+    let away = fill(Rect::new(0, 0, 480, 640), GREY);
+    r.frame(&away);
+    r.frame(&away);
+    // Another engine drew the screens (the 3D list's compose, a scene).
+    r.g.two_d().invalidate_all();
+    r.g.seed_next_frame(a).unwrap();
+    r.frame(&scene_2d(false, None));
+    assert!(r.g.two_d().last.seeded, "the kept picture is as it was");
+    assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF);
+    // The frame after brings the whole screen forward: still Today.
+    r.frame(&scene_2d(false, None));
+    assert_eq!(r.on_screen(10, 110), BLUE & 0xFF_FFFF);
+}
+
 #[test]
 fn the_service_stays_small() {
     // It lives next to the 2D renderer and a frame (rp-today overflowed its
