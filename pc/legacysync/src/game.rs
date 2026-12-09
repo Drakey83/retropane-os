@@ -580,10 +580,15 @@ mod win {
                 f(c"rp_2700g_advance"),
             ) {
                 (Ok(a), Ok(b), Ok(c), Ok(d)) => Model {
-                    start: std::mem::transmute(a),
-                    write: std::mem::transmute(b),
-                    read: std::mem::transmute(c),
-                    advance: std::mem::transmute(d),
+                    start: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(
+                            Option<unsafe extern "C" fn(*const c_char)>,
+                        ) -> *mut u8,
+                    >(a),
+                    write: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, u32)>(b),
+                    read: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> u32>(c),
+                    advance: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i64)>(d),
                 },
                 _ => return fail(EIO),
             }
@@ -898,10 +903,7 @@ mod win {
                 if let Some(rx) = self.done.as_ref() {
                     loop {
                         let got = if wait && !self.shots.is_empty() {
-                            match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-                                Ok(d) => Some(d),
-                                Err(_) => None,
-                            }
+                            rx.recv_timeout(std::time::Duration::from_secs(60)).ok()
                         } else {
                             rx.try_recv().ok()
                         };
@@ -1285,6 +1287,7 @@ mod win {
         // SAFETY: the face's contract; the block is the DLL's until the
         // play ends, then freed here.
         let me = unsafe { me(ctx) };
+        // SAFETY: a fresh allocation of the process's own.
         let p = unsafe {
             VirtualAlloc(
                 std::ptr::null_mut(),
@@ -1477,6 +1480,7 @@ mod win {
             look: if me.look.is_null() {
                 rp_port::gfx::PICTURE_MID
             } else {
+                // SAFETY: the face's own int, alive while its DLL is loaded.
                 unsafe { std::ptr::read_volatile(me.look) }.clamp(0, 8) as u8
             },
         };
@@ -1572,6 +1576,7 @@ mod win {
             // SAFETY: `rp_pc_attach`'s own signature (face_pc.c).
             let f: unsafe extern "C" fn(*const Host) -> c_int =
                 unsafe { std::mem::transmute(attach) };
+            // SAFETY: the table outlives every module of the play.
             unsafe { f(table as *const Host) == 0 }
         };
         if !ok {
@@ -1757,6 +1762,8 @@ mod win {
             std::thread::spawn(move || sampler(id, &SHOTS, &SAMPLER_STOP))
         });
         say("running the engine");
+        // SAFETY: the table outlives the run (dropped after it); argv's
+        // strings too. The engine runs on this thread to its end.
         let code = unsafe {
             run(
                 &raw const table,
@@ -1768,6 +1775,7 @@ mod win {
         if let Some(t) = sampling {
             let _ = t.join();
         }
+        // SAFETY: `me` is alive; the engine, its only other user, is done.
         let me = &mut *unsafe { &mut *me_ptr };
         me.finish_drawing();
         let played = Played {
