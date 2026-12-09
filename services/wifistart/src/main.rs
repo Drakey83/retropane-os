@@ -353,28 +353,43 @@ mod image {
         // The probe grown with vendor elements to PROBE_LEN bytes (six
         // blocks), so the one send also proves the transmit chains (R627):
         // an access point skips elements it doesn't know.
-        let mut probe = [0u8; PROBE_LEN];
-        let Some(n) = frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 0, &mut probe)
-            .and_then(|n| frame::pad_vendor(&mut probe, n, PROBE_LEN))
-        else {
-            finish()
-        };
+        // A wildcard probe for each channel (R650's proof): every access
+        // point that can hear the X51v answers one, hidden ones excepted,
+        // at its lowest basic rate; an answer we can't decode says the
+        // access point sends no 802.11b rate.
         let mut area = rp_drv_acx100::TxArea::new(&rings);
+        let mut tx = Transmitters::new();
+        let mut probes_ok = 0u32;
         let mut seen = [[0u8; 6]; 16];
         let mut target: Option<rp_drv_acx100::frame::Bss> = None;
         let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
-        let mut buf = [0u8; 512];
+        // one buffer for received frames and the probes (the frame's 4 KiB)
+        let mut buf = [0u8; PROBE_LEN];
         let mut passive = 0;
         let scan_t0 = rt::ticks();
-        // Phases 1-11 listen on each channel; phase 12 probes on the last.
-        for phase in 1..=CHANNELS + 1 {
-            let channel = phase.min(CHANNELS);
+        // Odd phases listen on a channel, even ones probe it; the last
+        // sends the grown probe on channel 11 (R627's chained blocks).
+        for phase in 1..=2 * CHANNELS + 1 {
+            let channel = phase.div_ceil(2).min(CHANNELS);
             let mut us = DWELL_US;
-            if phase <= CHANNELS {
+            while let Ok(Some(d)) = chip.tx_done(&mut area, &mut pause) {
+                if d.result == [0; 4] {
+                    probes_ok += 1;
+                }
+            }
+            if phase <= 2 * CHANNELS && phase % 2 == 1 {
                 if let Err(e) = chip.enable(channel, &mut pause) {
                     let _ = writeln!(out, "  channel {channel} not taken: {e:?}");
                     finish()
                 }
+            } else if phase <= 2 * CHANNELS {
+                // built in the receive buffer, free between frames
+                let sent = frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 1, &mut buf)
+                    .map(|n| chip.tx_send(&mut area, &buf[..n], 10, false, &mut pause));
+                if !matches!(sent, Some(Ok(true))) {
+                    let _ = writeln!(out, "  channel {channel}'s probe not sent");
+                }
+                us = ANSWER_US;
             } else {
                 passive = heard;
                 let _ = writeln!(
@@ -382,7 +397,13 @@ mod image {
                     "  listened on {CHANNELS} channels in {} us: {heard} networks, {other} other frames",
                     us_since(scan_t0)
                 );
-                match chip.tx_send(&mut area, &probe[..n], 10, false, &mut pause) {
+                let Some(n) =
+                    frame::probe_request(&sta, b"", &[0x82, 0x84, 0x8B, 0x96], 0, &mut buf)
+                        .and_then(|n| frame::pad_vendor(&mut buf, n, PROBE_LEN))
+                else {
+                    finish()
+                };
+                match chip.tx_send(&mut area, &buf[..n], 10, false, &mut pause) {
                     Ok(true) => {}
                     other => {
                         let _ = writeln!(out, "  the probe request not sent: {other:?}");
@@ -410,6 +431,7 @@ mod image {
                     }
                 };
                 let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
+                tx.note(&buf[..got], channel, &f);
                 match frame::parse_bss(&buf[..got]) {
                     Ok(b) if seen[..heard].contains(&b.bssid) => {}
                     Ok(b) => {
@@ -474,10 +496,11 @@ mod image {
         }
         let _ = writeln!(
             out,
-            "  scan done: {heard} networks ({} new from the probe), {other} other frames, in {} us",
+            "  scan done: {heard} networks ({} new from the last probe), {other} other frames, {probes_ok} channel probes sent, in {} us",
             heard - passive,
             us_since(scan_t0)
         );
+        tx.report(&mut out);
 
         // 8. Joining (acx100.md "Joining"): JOIN, then open authentication
         // and association, the machine in `rp_drv_acx100::join`.
@@ -1113,6 +1136,98 @@ mod image {
             Ok(have)
         } else {
             Err("larger than any ACX100 firmware: refused")
+        }
+    }
+
+    /// Every transmitter the scan heard, by its address (the frame's
+    /// second address): how many frames, on which channels, of which
+    /// kinds, at which rates, and the first one's descriptor tail (R648,
+    /// R650).
+    struct Transmitters {
+        a: [[u8; 6]; 16],
+        n: [u16; 16],
+        channels: [u16; 16],
+        /// Bit `type * 16 + subtype` for each kind seen.
+        kinds: [u64; 16],
+        rates: [[u8; 2]; 16],
+        tail: [[u8; 12]; 16],
+        used: usize,
+        /// Frames with no second address (ACK, CTS) and frames past the
+        /// table.
+        short: u32,
+        over: u32,
+    }
+
+    impl Transmitters {
+        fn new() -> Self {
+            Self {
+                a: [[0; 6]; 16],
+                n: [0; 16],
+                channels: [0; 16],
+                kinds: [0; 16],
+                rates: [[0xFF, 0]; 16],
+                tail: [[0; 12]; 16],
+                used: 0,
+                short: 0,
+                over: 0,
+            }
+        }
+
+        fn note(&mut self, f: &[u8], channel: u8, d: &rp_drv_acx100::RxFrame) {
+            if f.len() < 16 {
+                self.short += 1;
+                return;
+            }
+            let mut a = [0u8; 6];
+            a.copy_from_slice(&f[10..16]);
+            let i = match self.a[..self.used].iter().position(|x| *x == a) {
+                Some(i) => i,
+                None if self.used < self.a.len() => {
+                    self.a[self.used] = a;
+                    self.tail[self.used] = d.tail;
+                    self.used += 1;
+                    self.used - 1
+                }
+                None => {
+                    self.over += 1;
+                    return;
+                }
+            };
+            self.n[i] = self.n[i].saturating_add(1);
+            self.channels[i] |= 1 << channel;
+            self.kinds[i] |= 1 << (((f[0] >> 2) & 3) * 16 + (f[0] >> 4));
+            self.rates[i][0] = self.rates[i][0].min(d.rate);
+            self.rates[i][1] = self.rates[i][1].max(d.rate);
+        }
+
+        fn report(&self, out: &mut impl Write) {
+            let _ = writeln!(
+                out,
+                "  transmitters heard: {} (and {} frames without a sender, {} past the table)",
+                self.used, self.short, self.over
+            );
+            for i in 0..self.used {
+                let a = self.a[i];
+                let _ = write!(
+                    out,
+                    "  tx {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {} frames, channels",
+                    a[0], a[1], a[2], a[3], a[4], a[5], self.n[i]
+                );
+                for c in 1..15 {
+                    if self.channels[i] & 1 << c != 0 {
+                        let _ = write!(out, " {c}");
+                    }
+                }
+                let _ = write!(
+                    out,
+                    ", kinds {:012X}, rate {}-{}, tail",
+                    self.kinds[i], self.rates[i][0], self.rates[i][1]
+                );
+                for b in self.tail[i] {
+                    let _ = write!(out, " {b:02X}");
+                }
+                let _ = writeln!(out);
+            }
         }
     }
 

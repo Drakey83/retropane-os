@@ -1607,9 +1607,12 @@ pub const BUDGETS: &[Budget] = &[
     // confirm tries, the token, the RSN offers and selectors) linked in
     // ahead of the image trying it (R643); 137,028 B measured. WPA3's
     // CMAC and SHA-256 KDF stay out (rp-wlan's key management is a type).
+    // 140 KiB (2026-12-09, test image; Claude's call): a wildcard probe
+    // on each channel and the table of every transmitter heard (R650's
+    // proof, R648's descriptor tail); 141,512 B measured.
     Budget {
         image: "rp-wifistart",
-        max_load: 136 * 1024,
+        max_load: 140 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

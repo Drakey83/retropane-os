@@ -936,3 +936,34 @@ fn the_firmwares_own_fallback_is_asked_for() {
     assert_eq!(chip.commands[0].0, cmd::INTERROGATE);
     assert_eq!(chip.commands[0].1[0], 0x0002_0006, "type 6, 2 bytes");
 }
+
+#[test]
+fn a_frame_past_its_first_block_is_read_along_the_chain() {
+    // a 600-byte beacon in three blocks: 240 bytes after the first
+    // block's link word and header, then 252 and 108 after the link words
+    let beacon: Vec<u8> = (0..600u32).map(|i| (i * 7 + 1) as u8).collect();
+    let (b2, b3) = (RXBUF + 0x300, RXBUF + 0x100);
+    let mut chip = Chip::new(0x20);
+    rx_desc(&mut chip, 0xC1, &beacon[..240]);
+    let mut d = [0u8; rx::LEN];
+    d[rx::BUF..rx::BUF + 4].copy_from_slice(&RXBUF.to_le_bytes());
+    d[rx::FRAME_LEN..rx::FRAME_LEN + 2].copy_from_slice(&600u16.to_le_bytes());
+    d[rx::CTL] = 0xC1;
+    put_bytes(&mut chip, RXD, &d);
+    put_bytes(&mut chip, RXBUF, &link(b2).to_le_bytes());
+    put_bytes(&mut chip, b2, &link(b3).to_le_bytes());
+    put_bytes(&mut chip, b2 + 4, &beacon[240..492]);
+    put_bytes(&mut chip, b3, &CHAIN_END.to_le_bytes());
+    put_bytes(&mut chip, b3 + 4, &beacon[492..]);
+    let mut w = Window::new(chip, 0x20);
+    let f = w.rx_take(RXD, &mut || {}).unwrap().expect("a frame");
+    let mut out = [0u8; 2400];
+    let n = w.rx_frame(&f, &mut out, &mut || {}).unwrap();
+    assert_eq!(&out[..n], &beacon[..]);
+    // a chain that ends early gives what it holds, never another block
+    let mut chip = w.into_inner();
+    put_bytes(&mut chip, b2, &CHAIN_END.to_le_bytes());
+    let mut w = Window::new(chip, 0x20);
+    let n = w.rx_frame(&f, &mut out, &mut || {}).unwrap();
+    assert_eq!(&out[..n], &beacon[..492]);
+}

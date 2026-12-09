@@ -548,6 +548,9 @@ pub struct RxFrame {
     pub status: u8,
     /// Its signal.
     pub signal: u8,
+    /// The descriptor's bytes from its control on (`+0x28` to `+0x33`),
+    /// as read: the received signal's field is still being found (R648).
+    pub tail: [u8; 12],
 }
 
 /// A sent frame's results ([`Window::tx_done`]).
@@ -1252,6 +1255,11 @@ impl<B: RegisterBus> Window<B> {
             rate: d[rx::RATE],
             status: d[rx::STATUS],
             signal: d[rx::SIGNAL],
+            tail: {
+                let mut t = [0u8; 12];
+                t.copy_from_slice(&d[rx::CTL..rx::CTL + 12]);
+                t
+            },
         }))
     }
 
@@ -1263,8 +1271,29 @@ impl<B: RegisterBus> Window<B> {
         out: &mut [u8],
         pause: &mut dyn FnMut(),
     ) -> Result<usize, Error> {
+        // Rule 0 (R650, kit os-0014): the frame lies in the pool's
+        // 256-byte blocks, chained by each block's link word as a send's
+        // are; read as one run, a frame past its first block came back
+        // torn (every UniFi beacon, 300 bytes and more, refused while the
+        // short ones parsed). Each block after the first carries
+        // BLOCK_ROOM bytes from its +4; a chain that ends early, or a link
+        // out of the chip's memory, stops the read where it is.
         let n = usize::from(f.len).min(out.len());
-        self.read_bytes(f.buf + rx::FRAME_AT, &mut out[..n], pause)?;
+        let first = (BLOCK - rx::FRAME_AT) as usize;
+        let mut done = n.min(first);
+        self.read_bytes(f.buf + rx::FRAME_AT, &mut out[..done], pause)?;
+        let mut block = f.buf;
+        while done < n {
+            let mut w = [0u8; 4];
+            self.read_bytes(block, &mut w, pause)?;
+            match linked(u32::from_le_bytes(w)) {
+                Some(next) if next != 0 && next != block => block = next,
+                _ => return Ok(done),
+            }
+            let take = (n - done).min(BLOCK_ROOM);
+            self.read_bytes(block + tx::FRAME_AT, &mut out[done..done + take], pause)?;
+            done += take;
+        }
         Ok(n)
     }
 
