@@ -1,0 +1,308 @@
+//! Keyboards and mice to the OS's input (ADR-0033 P5, option A; R1): the
+//! states [`crate::read`] gives, for USB and Bluetooth alike, turned into
+//! actions: arrows and Enter as the D-pad, Esc as back, the Windows key
+//! for Start, Alt+Tab, Ctrl+C/X/V/Z for the focused program, the media
+//! keys for the audio service, typing in the US layout with Shift and
+//! Caps Lock (its light sent back), key repeat, and the mouse's motion.
+//!
+//! Rule 0. Windows Mobile maps a Bluetooth keyboard's keys to its virtual
+//! keys and nothing more: no Start key, no program switching, no media
+//! keys, Caps Lock's light left dark. Ours follows P5's two tiers (the
+//! shell takes the global shortcuts whatever has focus; the contextual
+//! ones go to the program) and works from whole states, not key events,
+//! so a report lost or repeated can't leave a key stuck down: each
+//! report's held set is compared with the last.
+
+use crate::State;
+
+/// Key repeat: the wait before the first repeat, ms.
+pub const REPEAT_DELAY: u32 = 500;
+/// Key repeat: the time between repeats, ms (30 a second).
+pub const REPEAT_EVERY: u32 = 33;
+
+/// A media key (the consumer page).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Media {
+    /// Play or pause.
+    PlayPause,
+    /// Next track.
+    Next,
+    /// Previous track.
+    Previous,
+    /// Stop.
+    Stop,
+    /// Volume up.
+    VolumeUp,
+    /// Volume down.
+    VolumeDown,
+    /// Mute.
+    Mute,
+}
+
+/// What a key or the mouse asks of the OS.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    /// The D-pad's up.
+    Up,
+    /// The D-pad's down.
+    Down,
+    /// The D-pad's left.
+    Left,
+    /// The D-pad's right.
+    Right,
+    /// Enter: the D-pad's centre, or Done in a text field (the shell's
+    /// call, by focus).
+    Enter,
+    /// Esc: back or cancel (global).
+    Back,
+    /// The Windows key alone: Start (global).
+    Start,
+    /// Alt+Tab: the next program (global).
+    SwitchApps,
+    /// A character typed (ASCII).
+    Char(u8),
+    /// Backspace.
+    Delete,
+    /// Tab: the next field.
+    Tab,
+    /// Ctrl+C (contextual).
+    Copy,
+    /// Ctrl+X.
+    Cut,
+    /// Ctrl+V.
+    Paste,
+    /// Ctrl+Z.
+    Undo,
+    /// A media key (global, to the audio service).
+    Media(Media),
+    /// The mouse: motion and wheel since the last, and the buttons held.
+    Pointer {
+        /// Across.
+        dx: i32,
+        /// Down.
+        dy: i32,
+        /// The wheel.
+        wheel: i32,
+        /// Buttons held (bit 0 the first).
+        buttons: u32,
+    },
+}
+
+/// Keyboard usages used here (the HID usage tables' keyboard page).
+mod u {
+    pub const A: u8 = 0x04;
+    pub const Z: u8 = 0x1D;
+    pub const ONE: u8 = 0x1E;
+    pub const ZERO: u8 = 0x27;
+    pub const ENTER: u8 = 0x28;
+    pub const ESC: u8 = 0x29;
+    pub const BACKSPACE: u8 = 0x2A;
+    pub const TAB: u8 = 0x2B;
+    pub const SPACE: u8 = 0x2C;
+    pub const SLASH: u8 = 0x38;
+    pub const CAPS: u8 = 0x39;
+    pub const RIGHT: u8 = 0x4F;
+    pub const LEFT: u8 = 0x50;
+    pub const DOWN: u8 = 0x51;
+    pub const UP: u8 = 0x52;
+    pub const KP_ENTER: u8 = 0x58;
+    pub const LCTRL: u8 = 0xE0;
+    pub const LSHIFT: u8 = 0xE1;
+    pub const LALT: u8 = 0xE2;
+    pub const LGUI: u8 = 0xE3;
+    pub const RCTRL: u8 = 0xE4;
+    pub const RSHIFT: u8 = 0xE5;
+    pub const RALT: u8 = 0xE6;
+    pub const RGUI: u8 = 0xE7;
+}
+
+/// The US layout's punctuation, usages 0x2D-0x38: plain, then shifted
+/// (0x32, the non-US key, as backslash).
+const PUNCT: [(u8, u8); 12] = [
+    (b'-', b'_'),
+    (b'=', b'+'),
+    (b'[', b'{'),
+    (b']', b'}'),
+    (b'\\', b'|'),
+    (b'\\', b'|'),
+    (b';', b':'),
+    (b'\'', b'"'),
+    (b'`', b'~'),
+    (b',', b'<'),
+    (b'.', b'>'),
+    (b'/', b'?'),
+];
+const SHIFTED_DIGITS: &[u8; 10] = b"!@#$%^&*()";
+
+/// The keyboard's lights output report byte: Num Lock (bit 0), Caps Lock
+/// (bit 1).
+pub const LED_CAPS: u8 = 0x02;
+
+/// One keyboard (or mouse): the last state and what repeats.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keys {
+    last: State,
+    caps: bool,
+    /// The Windows key went down with nothing else pressed since.
+    gui_alone: bool,
+    /// The key that repeats, its action, and when it next fires.
+    repeat: Option<(u8, Action, u32)>,
+}
+
+impl Keys {
+    /// Nothing held.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The lights to send the keyboard now (its output report).
+    #[must_use]
+    pub fn leds(&self) -> u8 {
+        if self.caps { LED_CAPS } else { 0 }
+    }
+
+    fn held(s: &State, a: u8, b: u8) -> bool {
+        s.key(a) || s.key(b)
+    }
+
+    /// A new state from the device at `ms`: the actions, in order; returns
+    /// whether the lights changed (send [`Self::leds`]).
+    pub fn report(&mut self, now: &State, ms: u32, out: &mut dyn FnMut(Action)) -> bool {
+        let before = self.last;
+        let mut leds = false;
+        let shift = Self::held(now, u::LSHIFT, u::RSHIFT);
+        let ctrl = Self::held(now, u::LCTRL, u::RCTRL);
+        let alt = Self::held(now, u::LALT, u::RALT);
+        let gui_now = Self::held(now, u::LGUI, u::RGUI);
+        let gui_before = Self::held(&before, u::LGUI, u::RGUI);
+        for (usage, pressed) in crate::changes(&before, now) {
+            if !pressed {
+                if self.repeat.is_some_and(|r| r.0 == usage) {
+                    self.repeat = None;
+                }
+                continue;
+            }
+            if matches!(usage, u::LGUI | u::RGUI) {
+                self.gui_alone = true;
+                continue;
+            }
+            if (u::LCTRL..=u::RGUI).contains(&usage) {
+                continue;
+            }
+            self.gui_alone = false;
+            if usage == u::CAPS {
+                self.caps = !self.caps;
+                leds = true;
+                continue;
+            }
+            let action = if alt && usage == u::TAB {
+                Some(Action::SwitchApps)
+            } else if ctrl {
+                match usage {
+                    0x06 => Some(Action::Copy),
+                    0x1B => Some(Action::Cut),
+                    0x19 => Some(Action::Paste),
+                    0x1D => Some(Action::Undo),
+                    _ => None,
+                }
+            } else if gui_now || alt {
+                // Other Windows- and Alt-chords: nothing yet.
+                None
+            } else {
+                self.plain(usage, shift)
+            };
+            if let Some(a) = action {
+                out(a);
+                if !matches!(
+                    a,
+                    Action::Back
+                        | Action::SwitchApps
+                        | Action::Copy
+                        | Action::Cut
+                        | Action::Paste
+                        | Action::Undo
+                ) {
+                    self.repeat = Some((usage, a, ms.wrapping_add(REPEAT_DELAY)));
+                }
+            }
+        }
+        if gui_before && !gui_now && self.gui_alone {
+            out(Action::Start);
+        }
+        if !gui_now {
+            self.gui_alone = false;
+        }
+        if now.media != 0 && now.media != before.media {
+            let m = match now.media {
+                0xCD => Some(Media::PlayPause),
+                0xB5 => Some(Media::Next),
+                0xB6 => Some(Media::Previous),
+                0xB7 => Some(Media::Stop),
+                0xE9 => Some(Media::VolumeUp),
+                0xEA => Some(Media::VolumeDown),
+                0xE2 => Some(Media::Mute),
+                _ => None,
+            };
+            if let Some(m) = m {
+                out(Action::Media(m));
+            }
+        }
+        if now.dx != 0 || now.dy != 0 || now.wheel != 0 || now.buttons != before.buttons {
+            out(Action::Pointer {
+                dx: now.dx,
+                dy: now.dy,
+                wheel: now.wheel,
+                buttons: now.buttons,
+            });
+        }
+        self.last = *now;
+        leds
+    }
+
+    /// Time passing (`ms`): a held key's repeats.
+    pub fn tick(&mut self, ms: u32, out: &mut dyn FnMut(Action)) {
+        if let Some((usage, a, next)) = self.repeat {
+            if !self.last.key(usage) {
+                self.repeat = None;
+            } else if ms.wrapping_sub(next) < u32::MAX / 2 {
+                out(a);
+                self.repeat = Some((usage, a, next.wrapping_add(REPEAT_EVERY)));
+            }
+        }
+    }
+
+    /// A key with no Ctrl, Alt or Windows key held.
+    fn plain(&self, usage: u8, shift: bool) -> Option<Action> {
+        Some(match usage {
+            u::UP => Action::Up,
+            u::DOWN => Action::Down,
+            u::LEFT => Action::Left,
+            u::RIGHT => Action::Right,
+            u::ENTER | u::KP_ENTER => Action::Enter,
+            u::ESC => Action::Back,
+            u::BACKSPACE => Action::Delete,
+            u::TAB => Action::Tab,
+            u::SPACE => Action::Char(b' '),
+            u::A..=u::Z => {
+                let upper = shift != self.caps;
+                let c = b'a' + (usage - u::A);
+                Action::Char(if upper { c.to_ascii_uppercase() } else { c })
+            }
+            u::ONE..=u::ZERO => {
+                let i = usize::from(usage - u::ONE);
+                let plain = if usage == u::ZERO {
+                    b'0'
+                } else {
+                    b'1' + i as u8
+                };
+                Action::Char(if shift { SHIFTED_DIGITS[i] } else { plain })
+            }
+            0x2D..=u::SLASH => {
+                let (p, s) = PUNCT[usize::from(usage - 0x2D)];
+                Action::Char(if shift { s } else { p })
+            }
+            _ => return None,
+        })
+    }
+}

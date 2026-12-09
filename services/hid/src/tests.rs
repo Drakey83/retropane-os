@@ -145,3 +145,169 @@ fn random_descriptors_and_reports_never_panic() {
         }
     }
 }
+
+mod keymap_tests {
+    use crate::keymap::{Action, Keys, LED_CAPS, Media, REPEAT_DELAY, REPEAT_EVERY};
+    use crate::{Layout, State, read};
+    use std::vec::Vec;
+
+    /// A boot keyboard report: modifiers, then up to six keys.
+    fn kb(mods: u8, keys: &[u8]) -> State {
+        let mut r = [0u8; 8];
+        r[0] = mods;
+        r[2..2 + keys.len()].copy_from_slice(keys);
+        read(&Layout::boot_keyboard(), &r).unwrap()
+    }
+
+    fn feed(k: &mut Keys, s: &State, ms: u32) -> Vec<Action> {
+        let mut v = Vec::new();
+        k.report(s, ms, &mut |a| v.push(a));
+        v
+    }
+
+    const SHIFT: u8 = 0x02;
+    const CTRL: u8 = 0x01;
+    const ALT: u8 = 0x04;
+    const GUI: u8 = 0x08;
+
+    #[test]
+    fn typing_in_the_us_layout_with_shift_and_caps_lock() {
+        let mut k = Keys::new();
+        let mut typed = Vec::new();
+        // "Hi!" then caps lock, "ok", shift "x" under caps
+        for (mods, key) in [
+            (SHIFT, 0x0B),
+            (0, 0x0C),
+            (SHIFT, 0x1E),
+            (0, 0x39),
+            (0, 0x12),
+            (0, 0x0E),
+            (SHIFT, 0x1B),
+            (0, 0x36),
+            (SHIFT, 0x38),
+        ] {
+            typed.extend(feed(&mut k, &kb(mods, &[key]), 0));
+            typed.extend(feed(&mut k, &kb(0, &[]), 0));
+        }
+        let chars: Vec<u8> = typed
+            .iter()
+            .filter_map(|a| {
+                if let Action::Char(c) = a {
+                    Some(*c)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(chars, b"Hi!OKx,?");
+        assert_eq!(k.leds(), LED_CAPS);
+    }
+
+    #[test]
+    fn arrows_enter_esc_and_backspace_drive_the_dpad_and_fields() {
+        let mut k = Keys::new();
+        let mut got = Vec::new();
+        for key in [0x52, 0x51, 0x50, 0x4F, 0x28, 0x58, 0x29, 0x2A, 0x2B] {
+            got.extend(feed(&mut k, &kb(0, &[key]), 0));
+            got.extend(feed(&mut k, &kb(0, &[]), 0));
+        }
+        use Action::*;
+        assert_eq!(
+            got,
+            [Up, Down, Left, Right, Enter, Enter, Back, Delete, Tab]
+        );
+    }
+
+    #[test]
+    fn the_windows_key_alone_is_start_and_chords_are_shortcuts() {
+        let mut k = Keys::new();
+        assert!(feed(&mut k, &kb(GUI, &[]), 0).is_empty());
+        assert_eq!(feed(&mut k, &kb(0, &[]), 0), [Action::Start]);
+        // Windows key with another key: no Start
+        feed(&mut k, &kb(GUI, &[]), 0);
+        feed(&mut k, &kb(GUI, &[0x07]), 0);
+        assert!(feed(&mut k, &kb(0, &[]), 0).is_empty());
+        assert_eq!(feed(&mut k, &kb(ALT, &[0x2B]), 0), [Action::SwitchApps]);
+        feed(&mut k, &kb(0, &[]), 0);
+        let mut got = Vec::new();
+        for key in [0x06, 0x1B, 0x19, 0x1D] {
+            got.extend(feed(&mut k, &kb(CTRL, &[key]), 0));
+            feed(&mut k, &kb(0, &[]), 0);
+        }
+        assert_eq!(
+            got,
+            [Action::Copy, Action::Cut, Action::Paste, Action::Undo]
+        );
+        // Ctrl with another letter types nothing
+        assert!(feed(&mut k, &kb(CTRL, &[0x04]), 0).is_empty());
+    }
+
+    #[test]
+    fn a_held_key_repeats_and_stops_when_released() {
+        let mut k = Keys::new();
+        let mut got = Vec::new();
+        k.report(&kb(0, &[0x51]), 1000, &mut |a| got.push(a));
+        for ms in (1000..1000 + REPEAT_DELAY + 3 * REPEAT_EVERY + 1).step_by(1) {
+            k.tick(ms, &mut |a| got.push(a));
+        }
+        assert_eq!(got, [Action::Down; 5], "the press, then four repeats");
+        k.report(&kb(0, &[]), 2000, &mut |a| got.push(a));
+        k.tick(5000, &mut |a| got.push(a));
+        assert_eq!(got.len(), 5);
+        // Esc never repeats
+        let mut got = Vec::new();
+        k.report(&kb(0, &[0x29]), 0, &mut |a| got.push(a));
+        k.tick(REPEAT_DELAY * 4, &mut |a| got.push(a));
+        assert_eq!(got, [Action::Back]);
+    }
+
+    #[test]
+    fn a_report_lost_or_repeated_never_leaves_a_key_stuck() {
+        let mut k = Keys::new();
+        // the press seen twice: one character
+        let a = feed(&mut k, &kb(0, &[0x04]), 0);
+        let b = feed(&mut k, &kb(0, &[0x04]), 0);
+        assert_eq!((a.len(), b.len()), (1, 0));
+        // the release lost, then another key alone: a released, b typed
+        assert_eq!(feed(&mut k, &kb(0, &[0x05]), 0), [Action::Char(b'b')]);
+        let mut got = Vec::new();
+        k.tick(10_000, &mut |x| got.push(x));
+        assert!(got.iter().all(|x| *x == Action::Char(b'b')));
+    }
+
+    #[test]
+    fn media_keys_and_the_mouse() {
+        let mut k = Keys::new();
+        let play = State {
+            media: 0xCD,
+            ..State::default()
+        };
+        assert_eq!(feed(&mut k, &play, 0), [Action::Media(Media::PlayPause)]);
+        assert!(feed(&mut k, &play, 0).is_empty(), "held: once");
+        feed(&mut k, &State::default(), 0);
+        let mut k = Keys::new();
+        let m = read(&Layout::boot_mouse(), &[0x01, 5, 0xFD]).unwrap();
+        assert_eq!(
+            feed(&mut k, &m, 0),
+            [Action::Pointer {
+                dx: 5,
+                dy: -3,
+                wheel: 0,
+                buttons: 1
+            }]
+        );
+        // still, button held: nothing new
+        let still = read(&Layout::boot_mouse(), &[0x01, 0, 0]).unwrap();
+        assert!(feed(&mut k, &still, 0).is_empty());
+        let up = read(&Layout::boot_mouse(), &[0x00, 0, 0]).unwrap();
+        assert_eq!(
+            feed(&mut k, &up, 0),
+            [Action::Pointer {
+                dx: 0,
+                dy: 0,
+                wheel: 0,
+                buttons: 0
+            }]
+        );
+    }
+}

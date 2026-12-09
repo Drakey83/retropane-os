@@ -25,6 +25,8 @@ pub const DEPTH: usize = 8;
 /// The longest report (bytes, the report ID included) read.
 pub const MAX_REPORT: usize = 64;
 
+pub mod keymap;
+
 /// Usage pages this OS acts on.
 pub mod page {
     /// Generic desktop (X, Y, wheel).
