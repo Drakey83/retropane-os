@@ -733,3 +733,167 @@ mod tcp {
         }
     }
 }
+
+mod dns {
+    use crate::dns::{self, Error, HOPS};
+
+    /// The server's answer to `q`: the question echoed, then `records`
+    /// (each already in wire form).
+    fn reply(q: &[u8], rcode: u8, records: &[Vec<u8>]) -> Vec<u8> {
+        let mut m = q.to_vec();
+        m[2] = 0x81;
+        m[3] = 0x80 | rcode;
+        m[6..8].copy_from_slice(&(records.len() as u16).to_be_bytes());
+        for r in records {
+            m.extend_from_slice(r);
+        }
+        m
+    }
+
+    /// An A record named by a pointer to the question's name (offset 12).
+    fn a(ip: [u8; 4], ttl: u32) -> Vec<u8> {
+        [
+            &[0xC0, 12, 0, 1, 0, 1][..],
+            &ttl.to_be_bytes(),
+            &[0, 4],
+            &ip,
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn the_query_mixes_case_and_the_answer_must_echo_it() {
+        let mut q = [0u8; 64];
+        let n = dns::query("Api.Example.com.", 0xBEEF, 0b1010_0101, &mut q).unwrap();
+        let q = &q[..n];
+        assert_eq!(q[..6], [0xBE, 0xEF, 1, 0, 0, 1]);
+        assert_eq!(&q[12..16], b"\x03ApI");
+        let m = reply(
+            q,
+            0,
+            &[a([93, 184, 216, 34], 300), a([93, 184, 216, 35], 60)],
+        );
+        let mut out = [[0u8; 4]; 4];
+        assert_eq!(dns::answer(q, &m, &mut out), Ok((2, 60)));
+        assert_eq!(out[1], [93, 184, 216, 35]);
+        // The case changed (a forger who didn't know it): refused.
+        let mut forged = m.clone();
+        forged[13] ^= 0x20;
+        assert_eq!(dns::answer(q, &forged, &mut out), Err(Error::NotOurs));
+        // Another ID; not a response.
+        let mut other = m.clone();
+        other[1] ^= 1;
+        assert_eq!(dns::answer(q, &other, &mut out), Err(Error::NotOurs));
+        let mut asked = m.clone();
+        asked[2] &= 0x7F;
+        assert_eq!(dns::answer(q, &asked, &mut out), Err(Error::NotOurs));
+        // No such name.
+        assert_eq!(
+            dns::answer(q, &reply(q, 3, &[]), &mut out),
+            Err(Error::Server(3))
+        );
+    }
+
+    #[test]
+    fn bad_names_are_refused() {
+        let mut q = [0u8; 300];
+        assert_eq!(dns::query("", 1, 0, &mut q), Err(Error::BadName));
+        assert_eq!(dns::query("a..b", 1, 0, &mut q), Err(Error::BadName));
+        assert_eq!(
+            dns::query(&"x".repeat(64), 1, 0, &mut q),
+            Err(Error::BadName)
+        );
+        assert_eq!(
+            dns::query(&"a.".repeat(130), 1, 0, &mut q),
+            Err(Error::BadName)
+        );
+        assert_eq!(
+            dns::query("ok.example", 1, 0, &mut [0u8; 10]),
+            Err(Error::NoRoom)
+        );
+    }
+
+    #[test]
+    fn a_cname_is_passed_over_and_pointers_may_not_loop_or_point_ahead() {
+        let mut q = [0u8; 64];
+        let n = dns::query("www.example.com", 7, 0, &mut q).unwrap();
+        let q = &q[..n];
+        // A CNAME record (type 5) and then the A record.
+        let cname = [&[0xC0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 2][..], &[0xC0, 16]].concat();
+        let m = reply(q, 0, &[cname, a([1, 2, 3, 4], 30)]);
+        let mut out = [[0u8; 4]; 2];
+        assert_eq!(dns::answer(q, &m, &mut out), Ok((1, 30)));
+        // A pointer to itself (a loop), and one pointing ahead.
+        let at = q.len() as u8;
+        let looped = reply(
+            q,
+            0,
+            &[[&[0xC0, at][..], &[0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 1, 1, 1, 1]].concat()],
+        );
+        assert_eq!(dns::answer(q, &looped, &mut out), Err(Error::NotOurs));
+        let ahead = reply(
+            q,
+            0,
+            &[[
+                &[0xC0, at + 10][..],
+                &[0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 1, 1, 1, 1],
+            ]
+            .concat()],
+        );
+        assert_eq!(dns::answer(q, &ahead, &mut out), Err(Error::NotOurs));
+        // A record whose length runs past the message.
+        let short = reply(q, 0, &[vec![0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 40, 1]]);
+        assert_eq!(dns::answer(q, &short, &mut out), Err(Error::NotOurs));
+        // A chain of more than HOPS backward pointers.
+        let mut chain = reply(q, 0, &[]);
+        chain[7] = 1;
+        let start = chain.len();
+        for i in 0..=HOPS {
+            let to = if i == 0 { 12 } else { start + 2 * (i - 1) };
+            chain.extend_from_slice(&[0xC0 | (to >> 8) as u8, to as u8]);
+        }
+        let last = chain.len() - 2;
+        let mut m = chain[..start].to_vec();
+        m.extend_from_slice(&chain[start..]);
+        m.extend_from_slice(&[
+            0xC0 | (last >> 8) as u8,
+            last as u8,
+            0,
+            1,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            4,
+            1,
+            1,
+            1,
+            1,
+        ]);
+        let _ = dns::answer(q, &m, &mut out);
+    }
+
+    #[test]
+    fn random_answers_never_panic() {
+        let mut seed = 0x5EED_1234_u32;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut q = [0u8; 64];
+        let n = dns::query("a.example.org", 42, 0, &mut q).unwrap();
+        let q = &q[..n];
+        for _ in 0..50_000 {
+            let k = (rnd() % 80) as usize;
+            let mut m = reply(q, 0, &[]);
+            m[7] = (rnd() % 6) as u8;
+            m.extend((0..k).map(|_| rnd() as u8));
+            let _ = dns::answer(q, &m, &mut [[0u8; 4]; 4]);
+        }
+    }
+}
