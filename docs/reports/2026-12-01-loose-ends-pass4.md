@@ -958,3 +958,18 @@ rp-crypto's TLS 1.3 pieces: Poly1305 and the AEAD (a7b84e65), HKDF
 (14069aad), RSA PKCS #1 and PSS (cee6c60f), and rp-audio-s2's frame
 reviewed (8687c66e). Not yet pushed: dc498391 (owner sheet item 10,
 R642), 2441e648 (the headset chain and the bitpool's persistence rule).
+
+### Push 2026-12-09: 8687c66e → 0564dc02
+
+`cargo xtask ci` passed on 0564dc02 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+owner sheet item 10 and R642 (dc498391), the last push's record
+(ca5f08f8), the headset chain and the bitpool's persistence rule
+(2441e648), the ACX100 firmware's reading (75953998, e3604c9c), WPA3:
+constant-time P-256 (b321bf3e), RFC 9380's SWU map (3d1b6420), SAE with
+hash-to-element (7c09f50b) and hunting and pecking (dcaec879), AES-CMAC
+and the SHA-256 KDF (4074648d), the 4-way handshake under AKM 8 with
+PMF's IGTK (74967a3b), the driver's WPA3 join and the selector fix
+(f29a4abd), R581's reading under load and R646 (f36b4284), and
+wireless.md's security row with R647 (0564dc02). Not yet pushed:
+83a46c2d (protected management frames), 2cbb6e82 (IPv6's packet layer).
