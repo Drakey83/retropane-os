@@ -945,3 +945,16 @@ pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 TCP's SACK on the sending side (2b9e2289), the shell taking a keyboard's
 actions (6b9b4dde), and the record of the push before. Not yet pushed:
 f3f099b0 (the mouse's pointer), 6d316aaf (a headset as an audio output).
+
+### Push 2026-12-09: ecd82d15 → 8687c66e
+
+`cargo xtask ci` passed on 8687c66e (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the mouse's pointer on the cursor plane (f3f099b0), a headset as an audio
+output (6d316aaf), compose's room refusals named (8eb8be23, R581), owner
+sheet item 9 (da1cce33), the tone's in-place save (ac938f4b, a61c8db5),
+rp-crypto's TLS 1.3 pieces: Poly1305 and the AEAD (a7b84e65), HKDF
+(206191c7), X25519 (390528e1), SHA-512/384 (9620769a), ECDSA P-256/P-384
+(14069aad), RSA PKCS #1 and PSS (cee6c60f), and rp-audio-s2's frame
+reviewed (8687c66e). Not yet pushed: dc498391 (owner sheet item 10,
+R642), 2441e648 (the headset chain and the bitpool's persistence rule).
