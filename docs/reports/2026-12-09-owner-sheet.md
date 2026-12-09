@@ -71,3 +71,14 @@ own code.
    This is needed before `rp-wifistart` and `rp-btstart` (R628, R631) can
    run without you switching each radio on in Windows Mobile first. Until
    you say yes, nothing switches a radio on by itself.
+
+9. **"Yes, install Bumble."** ADR-0033 R8 tests every Bluetooth layer in
+   the emulator against Google's Bumble (its open Bluetooth stack in
+   Python, Apache 2.0), playing a keyboard, a mouse and a headset over
+   the emulated radio, so pairing, typing, the pointer and A2DP sound
+   are checked on every CI run without a real radio. It is not on this
+   PC: it needs `python3-pip` from Ubuntu's own packages in WSL, then the
+   `bumble` package and its dependencies from PyPI (a few MB). Nothing is
+   downloaded until you say yes. Until then the emulator's own model of
+   the BRF6150 (start-up, inquiry, names) is what the radio's tests run
+   against.
