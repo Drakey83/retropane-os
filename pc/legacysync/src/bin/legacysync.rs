@@ -3,8 +3,9 @@
 //!
 //! `legacysync capture <recording.rpcap> [--out <video.avi or .mp4>]
 //! [--wallpaper <file>] [--fps <n>] [--quality <1-100>]`: the screen
-//! recorder's recording (R554) made a Motion-JPEG video, beside it unless
-//! told where.
+//! recorder's recording (R554) made a video beside it unless told where:
+//! H.264 MP4 by default (R557: a quarter of the Motion-JPEG `.avi`'s
+//! size), the `.avi` when `--out` names one.
 //!
 //! `legacysync receive [--from <drive>] [--to <folder>]` (the owner,
 //! 2026-12-07: "so that i can manually receive screen recording"): the
@@ -13,7 +14,7 @@
 //! each recording not yet received copied to `Videos\RetroPane` (or
 //! `--to`) with the game demos it names, every copy read back and
 //! compared (a drive's copy can be lost: the 2026-11-25 runs), and its
-//! video made beside it. A recording that went through a game: its demo
+//! video made beside it as MP4 (the `.avi` if Windows' encoder can't). A recording that went through a game: its demo
 //! played into the video frame by frame when this PC has the RetroPane
 //! checkout and emulator (`cargo xtask rec-video`), else the span holds
 //! the screen before the game, and that is said.
@@ -65,7 +66,7 @@ fn capture(args: &[String]) -> Result<(), String> {
         Some(p) => Some(std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
     };
-    let out = out.unwrap_or_else(|| input.with_extension("avi"));
+    let out = out.unwrap_or_else(|| input.with_extension("mp4"));
     let started = std::time::Instant::now();
     if let Some(card) = card {
         // its games played in from the card's own files (`receive` does
@@ -175,12 +176,31 @@ fn receive(args: &[String]) -> Result<(), String> {
                 copy_checked(&src, &to.join(&tape))?;
             }
         }
-        let avi = rpcap.with_extension("avi");
+        // MP4 (R557: the owner's 4-minute recording 12.0 MB, against the
+        // .avi's 50.2 MB); the .avi if Windows' encoder can't make it.
+        let mut avi = rpcap.with_extension("mp4");
         let started = std::time::Instant::now();
         let played = !games.is_empty() && demos > 0 && game_video(&rpcap, &avi, &from);
         if !played {
             let pics = rp_legacysync::capture::new_pics();
-            let video = rp_legacysync::capture::video(&bytes, None, pics, 30, 92)?;
+            let format = rp_legacysync::capture::Format::for_path(&avi, 92);
+            let video =
+                match rp_legacysync::capture::video_as(&bytes, None, pics, 30, format, &mut |_| {
+                    None
+                }) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
+                        avi = rpcap.with_extension("avi");
+                        rp_legacysync::capture::video(
+                            &bytes,
+                            None,
+                            rp_legacysync::capture::new_pics(),
+                            30,
+                            92,
+                        )?
+                    }
+                };
             std::fs::write(&avi, &video).map_err(|e| format!("{}: {e}", avi.display()))?;
             if !games.is_empty() {
                 eprintln!(
