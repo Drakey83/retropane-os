@@ -434,7 +434,20 @@ fn dialed_maps_each_channel_and_keeps_alpha_and_clear() {
     assert_eq!(dialed(0x8010_2030, None), 0x8010_2030);
     let mut f = Frame::new();
     assert_eq!(f.dial(), None);
-    f.set_dial(Some(&m));
+    f.set_dial(Some((9, false)));
     f.clear();
-    assert_eq!(f.dial(), Some(&m), "kept across frames until set again");
+    assert_eq!(
+        f.dial(),
+        Some((9, false)),
+        "kept across frames until set again"
+    );
+    // a renderer's map: made when the setting changes, and only then
+    let mut d = DialMap::NONE;
+    assert!(!d.follow(None));
+    assert_eq!(d.map(), None);
+    assert!(d.follow(Some((9, false))));
+    assert_eq!(d.map(), Some(&look::from_default(9, false)));
+    assert!(!d.follow(Some((9, false))));
+    assert!(d.follow(None));
+    assert_eq!(d.map(), None);
 }

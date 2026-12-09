@@ -536,11 +536,9 @@ fn the_contrast_dial_maps_a_panels_fills_and_corners() {
         frost: false,
         ..AERO
     };
-    let mut m = [0u8; 256];
-    for (i, v) in m.iter_mut().enumerate() {
-        *v = 255 - i as u8;
-    }
-    let draw = |dial: Option<&[u8; 256]>| {
+    const DIAL_STEP: u8 = 9;
+    let m = rp_draw::look::from_default(DIAL_STEP, false);
+    let draw = |dial: Option<rp_draw::DialKey>| {
         let mut f = Frame::new();
         f.damage(R::new(0, 0, W as u16, H as u16));
         f.push(Cmd::Panel {
@@ -557,7 +555,7 @@ fn the_contrast_dial_maps_a_panels_fills_and_corners() {
             .map(|(x, y)| r.layer().get(x, y).unwrap())
             .collect::<Vec<_>>()
     };
-    let (made, dialed) = (draw(None), draw(Some(&m)));
+    let (made, dialed) = (draw(None), draw(Some((DIAL_STEP, false))));
     let mut seen = 0;
     for (i, (&a, &b)) in made.iter().zip(&dialed).enumerate() {
         assert_eq!(
@@ -571,7 +569,12 @@ fn the_contrast_dial_maps_a_panels_fills_and_corners() {
     // the corner's drawn pixel too (its first is clear, the curve)
     let corner = (3 * W + 5) as usize;
     assert_eq!(
-        dialed[corner], 0x667F_7F7F,
+        dialed[corner],
+        rp_draw::dialed(0x6680_8080, Some(&m)),
         "a corner pixel through the map"
+    );
+    assert_ne!(
+        dialed[corner], made[corner],
+        "step 9 moves the glass's grey"
     );
 }

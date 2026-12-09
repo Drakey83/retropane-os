@@ -138,6 +138,8 @@ pub struct CpuRenderer<'a> {
     streak_floor: bool,
     /// The look's streaks, the frame's (R542).
     streak_look: rp_draw::frost::Streaks,
+    /// The contrast dial's map for panels ([`Frame::dial`], R630).
+    dial: rp_draw::DialMap,
 }
 
 impl<'a> CpuRenderer<'a> {
@@ -165,6 +167,7 @@ impl<'a> CpuRenderer<'a> {
             streaks: None,
             streak_floor: false,
             streak_look: rp_draw::frost::Streaks::DARK,
+            dial: rp_draw::DialMap::NONE,
         }
     }
 
@@ -401,7 +404,7 @@ impl<'a> CpuRenderer<'a> {
     /// Through the frame's contrast dial too ([`Frame::dial`], R630).
     fn panel_part(&mut self, frame: &Frame, p: &Cmd, xf: rp_draw::Xf, clip: Rect) {
         let mut px = [0; 256];
-        let dial = frame.dial();
+        let dial = self.dial.map();
         match *p {
             Cmd::Image { x, y, img }
                 if (!xf.is_none() || dial.is_some())
@@ -649,6 +652,7 @@ impl Renderer for CpuRenderer<'_> {
         self.set_floor(frame.floor());
         self.floor_is_pic = frame.floor_picture() && self.floor_px.is_some();
         self.streak_look = frame.streak_look();
+        self.dial.follow(frame.dial());
         for d in frame.dirty() {
             let clip = rect(*d).intersect(&self.layer.bounds());
             if clip.is_empty() {

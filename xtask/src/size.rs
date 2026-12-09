@@ -964,8 +964,12 @@ pub const BUDGETS: &[Budget] = &[
         // reaching the icons and the theme's colors (R629: the icon maker's
         // map as each big picture inflates, the keeper's remake, the
         // shell's color pass after the look's); 1,379,388 B measured
-        // (+1,836), with room for the variant.
-        max_load: 1348 * 1024,
+        // (+1,836), with room for the variant. 1352 KiB on 2026-12-09
+        // (Claude's call, the same delegation): the dial reaching the
+        // glass panels (R630: both renderers' `rp_draw::DialMap` and the
+        // panels' fills and corners through it, the 2700G renderer's
+        // corners dropped on a change); 1,382,372 B measured (+2,984).
+        max_load: 1352 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
@@ -1144,8 +1148,10 @@ pub const BUDGETS: &[Budget] = &[
         // 218,292 B measured. 216 KiB the same day (test image; Claude's
         // call): a steady scene's plan and its put-off carry in the
         // graphics service, and the 3D list's 2D frames counted by reason
-        // (R571); 220,472 B measured.
-        max_load: 216 * 1024,
+        // (R571); 220,472 B measured. 222 KiB on 2026-12-09 (test image;
+        // Claude's call): the contrast dial on the glass panels (R630);
+        // 224,528 B measured.
+        max_load: 222 * 1024,
         max_zero: 56 * 1024,
         device: OnDevice::Returns,
     },
