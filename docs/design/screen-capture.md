@@ -360,11 +360,12 @@ times), fonts 190 KB. **Cut first (2026-12-09):** after a game
 (`lent_back`) every picture was defined again, 15 of them the same words
 under the same key (about 14% of that file); each picture's words are now
 hashed when defined and checked when next used after a game, sent again
-only if they changed. **Next:** a store on the PC by hash: LegacySync
-keeps every definition it has seen and writes the list of hashes it holds
-to the card when docked; the X51v then sends a definition's hash alone
-when the PC has it (fonts, icons, the wallpaper: about 60% of that file)
-and every definition once a recording.
+only if they changed. **Weighed and not built:** a store on the
+PC by hash (the X51v sending a definition's hash alone when the PC holds
+it) would cut about 60% of that file, but a recording would no longer play
+on its own: on another PC, or with the store lost, its fonts and pictures
+would be missing. 2.4 MB for four minutes costs nothing on the card or the
+dock, so every recording stays whole.
 
 **LegacySync's job** (`pc/legacysync/src/capture`, `legacysync capture
 <file>`): the recording replayed through the 2D engine's model and the
