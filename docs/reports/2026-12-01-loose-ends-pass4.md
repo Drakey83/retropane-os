@@ -830,3 +830,14 @@ moved from 4f4e13ca to d57f0be4. New in them: the 4f4e13ca push record
 hypothesis (c3b16c58), and R476's mock-ups laid over the glass as tints
 (d57f0be4). `cargo xtask ci` passed and recorded d57f0be4 clean. Checked
 with `git ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: cf290011 → 52493045
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from d57f0be4 to 52493045. New in them: the d57f0be4 push record
+(cf290011); R634 closed by its stop rule (4dbaf830); LegacySync's receive
+and capture make MP4 by default (R593, 848ff499); the owner's sheet of
+2026-12-09 with R558's notice sheet (52493045). The three were made in a
+side worktree (`night/2026-12-09`) while CI ran here and cherry-picked.
+`cargo xtask ci` passed and recorded 52493045 clean. Checked with
+`git ls-remote origin` after the push. Nothing has run on the X51v.
