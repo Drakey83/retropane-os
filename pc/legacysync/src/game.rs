@@ -383,7 +383,7 @@ mod win {
 
     /// With `LEGACYSYNC_TRACE`: a fault in the game's code said with its
     /// DLL and offset (read against `llvm-objdump` of that DLL).
-    unsafe extern "system" fn on_fault(p: *mut Pointers) -> i32 {
+    unsafe extern "system" fn windows_fault_note(p: *mut Pointers) -> i32 {
         // SAFETY: Windows hands the handler a live record.
         let r = unsafe { &*(*p).record };
         if r.code == 0xC000_0005 || r.code == 0xC000_001D || r.code == 0xC000_0094 {
@@ -1669,7 +1669,7 @@ mod win {
         };
         if trace {
             // SAFETY: a handler of this module's own, for the process.
-            unsafe { AddVectoredExceptionHandler(1, on_fault) };
+            unsafe { AddVectoredExceptionHandler(1, windows_fault_note) };
         }
         // The model's copies, one a drawing thread (each its own chip).
         let threads = std::env::var("LEGACYSYNC_THREADS")
