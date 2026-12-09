@@ -907,3 +907,15 @@ Windows Mobile's table (e5d3e418). `cargo xtask ci` passed and recorded
 e5d3e418 clean, run in `../rp-night` on that exact commit; the push went
 from there. Checked with `git ls-remote origin` after the push. Nothing
 has run on the X51v.
+
+### Push 2026-12-09: e5d3e418 → 5a688e10
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from e5d3e418 to 5a688e10. New in them: A2DP's media packets and
+the bitpool steered by the radio's queue (4854d4f1), AVRCP's media keys
+and absolute volume (89a205f2), keyboards and mice to input actions
+(a7eade43), the e5d3e418 push record (6570d679), and A2DP's stream from
+the mixer's samples to packets (5a688e10). `cargo xtask ci` passed and
+recorded 5a688e10 clean, run in `../rp-night` on that exact commit; the
+push went from there. Checked with `git ls-remote origin` after the
+push. Nothing has run on the X51v.
