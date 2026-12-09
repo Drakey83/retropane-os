@@ -1027,3 +1027,21 @@ pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it
 Windows Mobile reader rp-wmwifi (registers, pins, 64 KiB of chip memory),
 rp-wifistart's memory diff with the firmware file, and the USB restart
 task's rescan when no Axim entry is left (2a6acd79).
+
+### Push 2026-12-09: 2a6acd79 → ac08bb1e
+
+`cargo xtask ci` passed on ac08bb1e (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the ACX100's send blocks on the chip's 32-byte grid and the radio phase's
+log lines held in memory, the two causes of R652 (the X51v's first
+association with the owner's access point), and the push record for
+2a6acd79 (ac08bb1e).
+
+### Push 2026-12-09: ac08bb1e → 9835db40
+
+`cargo xtask ci` passed on 9835db40 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the memory read out and held lines written a line at a time (08cf23d3),
+and the option word's host-crypto bits, frames from the access point
+matched by their transmitter and the driver's ring timing (9835db40):
+the X51v's first WPA3 join, DHCP address and gateway ping (wifistart-81).
