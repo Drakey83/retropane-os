@@ -66,6 +66,20 @@ user's own copy as it is: the script checked whole before a byte goes to
 the chip (its lengths must end at the file's end), each command sent and
 its answer waited for, the port raised when the script says.
 
+**Each record's layout** (read 2026-12-08): a command is a whole H4
+packet (`01`, opcode, length, parameters); a wait is a timeout in ms
+(5000), the answer's length, then the exact H4 event expected (Command
+Complete naming the command, status 0); the serial record is the baud
+then flow control. The script's first command, TI's vendor `0xFF36`,
+sets the radio to 921,600 before the port follows. **One finding:** the
+waits expect Command Complete's command credit (the count of commands
+the radio will take next, HCI's flow control) as 0 where a radio may
+send 1; `drivers/brf6150` compares every byte but that credit, so a good
+set-up is never failed by it. **Built:** `rp-drv-brf6150` (the script
+checked whole, run answer by answer, H4 framed in any split, TI's
+script-name numbers); 9 tests, TI's own script run whole against a model
+radio when the owner's ROM dump is on the PC.
+
 ## USB host
 
 | Fact | Confidence | Evidence |

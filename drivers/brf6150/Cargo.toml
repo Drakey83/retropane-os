@@ -1,0 +1,13 @@
+[package]
+name = "rp-drv-brf6150"
+description = "TI BRF6150 Bluetooth: TI's set-up script checked and run, HCI over the UART (H4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

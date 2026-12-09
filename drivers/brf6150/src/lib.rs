@@ -1,0 +1,408 @@
+//! TI BRF6150 Bluetooth (Bluetooth 1.2) on the PXA27x BTUART: TI's set-up
+//! script checked whole and run, and HCI's packets framed over the UART
+//! (H4). Phase 9's line, started with Wi-Fi (the owner, 2026-12-08).
+//!
+//! Written from `docs/hw/bluetooth.md` (Dell's ROM read for facts, TI's
+//! published script layout; nothing copied). The script is the user's own
+//! (`TIInit_3_3_48.bts` from their ROM by `tools/romdump`); the OS never
+//! ships it.
+//!
+//! Rule 0, per part (vendor way; ours; why it wins):
+//! - **The script.** Microsoft's transport sends TI's script action by
+//!   action and finds a bad one only when it reaches it, the chip already
+//!   half set up. Ours checks the whole file first ([`Script::parse`]: the
+//!   header, every length ending at the file's end, every command a whole
+//!   HCI command, every wait's answer whole), so a damaged or foreign file
+//!   is refused before a byte reaches the radio.
+//! - **The answers.** Each command's answer is compared with the one the
+//!   script waits for, byte for byte; a different answer stops the set-up
+//!   and says which command and what came ([`Error::Answer`]), never
+//!   carried on past.
+//! - **The framing** ([`Framer`]): bytes in any pieces, packets out whole;
+//!   an unknown packet type or a length past the room is an error, the
+//!   stream resynchronised by the caller (a reset), never a read past a
+//!   buffer (security first: the radio's bytes are input like any other).
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+/// H4's packet types: the first byte of each packet on the UART.
+pub mod h4 {
+    /// A command, host to radio.
+    pub const COMMAND: u8 = 0x01;
+    /// ACL data, both ways.
+    pub const ACL: u8 = 0x02;
+    /// SCO (voice) data, both ways.
+    pub const SCO: u8 = 0x03;
+    /// An event, radio to host.
+    pub const EVENT: u8 = 0x04;
+}
+
+/// HCI commands and events this driver names (the Bluetooth
+/// specification's, version 1.2).
+pub mod hci {
+    /// HCI_Reset.
+    pub const RESET: u16 = 0x0C03;
+    /// HCI_Read_Local_Version_Information.
+    pub const READ_LOCAL_VERSION: u16 = 0x1001;
+    /// HCI_Read_BD_ADDR.
+    pub const READ_BD_ADDR: u16 = 0x1009;
+    /// The Command Complete event.
+    pub const EV_COMMAND_COMPLETE: u8 = 0x0E;
+    /// The Command Status event.
+    pub const EV_COMMAND_STATUS: u8 = 0x0F;
+}
+
+/// What went wrong.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// The script isn't TI's layout, or an action runs past its end, or a
+    /// command or answer in it isn't whole (the byte offset of the action).
+    BadScript(usize),
+    /// The radio answered a script's command with something else: the
+    /// command's opcode, and the event's first bytes as they came.
+    Answer {
+        /// The command's opcode.
+        opcode: u16,
+        /// The event's code (0: no event before the timeout).
+        event: u8,
+        /// Its status byte, if it carried one.
+        status: u8,
+    },
+    /// The port: a send or a read failed, or nothing came in time.
+    Port,
+    /// A packet from the radio of an unknown type, or longer than the room.
+    Framing(u8),
+}
+
+/// The script's header: `BTSB`, a version, then 24 bytes to the first
+/// action (TI's published layout; bluetooth.md "TI's set-up script").
+const MAGIC: [u8; 4] = *b"BTSB";
+const HEADER: usize = 32;
+
+/// The action types in the script.
+mod action {
+    pub const SEND: u16 = 1;
+    pub const WAIT: u16 = 2;
+    pub const SERIAL: u16 = 3;
+    pub const DELAY: u16 = 4;
+    pub const REMARKS: u16 = 5;
+    pub const COMMENT: u16 = 6;
+}
+
+/// One step of the script.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action<'a> {
+    /// A whole HCI command packet (H4: `01`, opcode, length, parameters).
+    Send(&'a [u8]),
+    /// The answer to wait for, whole (an H4 event packet), and how long.
+    Wait {
+        /// The time allowed, in milliseconds.
+        ms: u32,
+        /// The event expected.
+        event: &'a [u8],
+    },
+    /// The port's speed and flow control from here on.
+    Serial {
+        /// Baud.
+        baud: u32,
+        /// Hardware flow control (CTS and RTS) on.
+        flow: bool,
+    },
+    /// A pause, in milliseconds.
+    Delay(u32),
+}
+
+/// A script checked whole ([`Script::parse`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Script<'a> {
+    body: &'a [u8],
+}
+
+fn u16_at(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+
+fn u32_at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+
+impl<'a> Script<'a> {
+    /// The file checked: TI's header, then every action whole and of a
+    /// known type, every command a whole HCI command, every wait's event a
+    /// whole HCI event of the length it says, the last action ending at the
+    /// file's end.
+    pub fn parse(file: &'a [u8]) -> Result<Self, Error> {
+        if file.len() < HEADER || file[..4] != MAGIC {
+            return Err(Error::BadScript(0));
+        }
+        let body = &file[HEADER..];
+        let mut o = 0;
+        while o < body.len() {
+            let at = HEADER + o;
+            if body.len() - o < 4 {
+                return Err(Error::BadScript(at));
+            }
+            let kind = u16_at(body, o);
+            let len = usize::from(u16_at(body, o + 2));
+            let Some(d) = body.get(o + 4..o + 4 + len) else {
+                return Err(Error::BadScript(at));
+            };
+            let whole = match kind {
+                action::SEND => is_command(d),
+                action::WAIT => {
+                    d.len() >= 8 && {
+                        let n = u32_at(d, 4) as usize;
+                        d.len() == 8 + n && is_event(&d[8..])
+                    }
+                }
+                action::SERIAL => d.len() == 8,
+                action::DELAY => d.len() == 4,
+                action::REMARKS | action::COMMENT => true,
+                _ => false,
+            };
+            if !whole {
+                return Err(Error::BadScript(at));
+            }
+            o += 4 + len;
+        }
+        Ok(Self { body })
+    }
+
+    /// The script's steps in order (comments left out).
+    pub fn actions(&self) -> impl Iterator<Item = Action<'a>> + 'a {
+        let body = self.body;
+        let mut o = 0;
+        core::iter::from_fn(move || {
+            while o < body.len() {
+                let kind = u16_at(body, o);
+                let len = usize::from(u16_at(body, o + 2));
+                let d = &body[o + 4..o + 4 + len];
+                o += 4 + len;
+                match kind {
+                    action::SEND => return Some(Action::Send(d)),
+                    action::WAIT => {
+                        return Some(Action::Wait {
+                            ms: u32_at(d, 0),
+                            event: &d[8..],
+                        });
+                    }
+                    action::SERIAL => {
+                        return Some(Action::Serial {
+                            baud: u32_at(d, 0),
+                            flow: u32_at(d, 4) != 0,
+                        });
+                    }
+                    action::DELAY => return Some(Action::Delay(u32_at(d, 0))),
+                    _ => {}
+                }
+            }
+            None
+        })
+    }
+}
+
+/// A whole H4 command: `01`, the opcode, the parameters' length, them.
+fn is_command(d: &[u8]) -> bool {
+    d.len() >= 4 && d[0] == h4::COMMAND && usize::from(d[3]) == d.len() - 4
+}
+
+/// A whole H4 event: `04`, the code, the parameters' length, them.
+fn is_event(d: &[u8]) -> bool {
+    d.len() >= 3 && d[0] == h4::EVENT && usize::from(d[2]) == d.len() - 3
+}
+
+/// The UART to the radio, as the set-up needs it.
+pub trait Port {
+    /// Sends `bytes` whole.
+    fn send(&mut self, bytes: &[u8]) -> Result<(), Error>;
+    /// The next packet from the radio into `out` (its H4 type first), in
+    /// at most `ms` milliseconds: its length, or [`Error::Port`] on time
+    /// out.
+    fn packet(&mut self, out: &mut [u8], ms: u32) -> Result<usize, Error>;
+    /// The port's speed and flow control from now on.
+    fn serial(&mut self, baud: u32, flow: bool) -> Result<(), Error>;
+    /// A pause.
+    fn delay(&mut self, ms: u32);
+}
+
+/// The script run on `port`: each command sent, each answer compared with
+/// the one the script waits for (packets that aren't events, and events
+/// the script doesn't wait for such as a vendor's notice, are let pass
+/// until the time is up), the port changed when it says. The number of
+/// commands sent.
+pub fn run(script: &Script<'_>, port: &mut dyn Port) -> Result<u32, Error> {
+    let mut sent = 0;
+    let mut last = 0u16;
+    let mut buf = [0u8; 260];
+    for a in script.actions() {
+        match a {
+            Action::Send(c) => {
+                last = u16_at(c, 1);
+                port.send(c)?;
+                sent += 1;
+            }
+            Action::Wait { ms, event } => {
+                let mut tries = 0;
+                loop {
+                    tries += 1;
+                    let n = match port.packet(&mut buf, ms) {
+                        Ok(n) => n,
+                        Err(_) => {
+                            return Err(Error::Answer {
+                                opcode: last,
+                                event: 0,
+                                status: 0,
+                            });
+                        }
+                    };
+                    let got = &buf[..n];
+                    if same_answer(got, event) {
+                        break;
+                    }
+                    // the answer to this command, but not the one wanted
+                    if answers(got, last) || tries > 16 {
+                        return Err(Error::Answer {
+                            opcode: last,
+                            event: got.get(1).copied().unwrap_or(0),
+                            status: status_of(got),
+                        });
+                    }
+                }
+            }
+            Action::Serial { baud, flow } => port.serial(baud, flow)?,
+            Action::Delay(ms) => port.delay(ms),
+        }
+    }
+    Ok(sent)
+}
+
+/// Whether `got` is the answer `want`: every byte the same but the
+/// command credit (Command Complete's and Command Status's count of
+/// commands the radio takes next: HCI's flow control, not the answer;
+/// TI's script waits for 0 where a radio may say 1).
+fn same_answer(got: &[u8], want: &[u8]) -> bool {
+    let credit = match want {
+        [h4::EVENT, hci::EV_COMMAND_COMPLETE, ..] => Some(3),
+        [h4::EVENT, hci::EV_COMMAND_STATUS, ..] => Some(4),
+        _ => None,
+    };
+    got.len() == want.len()
+        && got
+            .iter()
+            .zip(want)
+            .enumerate()
+            .all(|(i, (a, b))| a == b || Some(i) == credit)
+}
+
+/// Whether event packet `e` answers the command `opcode` (Command
+/// Complete or Command Status naming it).
+fn answers(e: &[u8], opcode: u16) -> bool {
+    match e {
+        [h4::EVENT, hci::EV_COMMAND_COMPLETE, _, _, lo, hi, ..] => {
+            u16::from_le_bytes([*lo, *hi]) == opcode
+        }
+        [h4::EVENT, hci::EV_COMMAND_STATUS, _, _, _, lo, hi, ..] => {
+            u16::from_le_bytes([*lo, *hi]) == opcode
+        }
+        _ => false,
+    }
+}
+
+/// The status an answering event carries (0 if none).
+fn status_of(e: &[u8]) -> u8 {
+    match e {
+        [h4::EVENT, hci::EV_COMMAND_COMPLETE, _, _, _, _, s, ..] => *s,
+        [h4::EVENT, hci::EV_COMMAND_STATUS, _, s, ..] => *s,
+        _ => 0,
+    }
+}
+
+/// An HCI command packet for `opcode` with `params`, into `out`: its
+/// length.
+pub fn command(opcode: u16, params: &[u8], out: &mut [u8]) -> Option<usize> {
+    let n = 4 + params.len();
+    if params.len() > 255 || out.len() < n {
+        return None;
+    }
+    out[0] = h4::COMMAND;
+    out[1..3].copy_from_slice(&opcode.to_le_bytes());
+    out[3] = params.len() as u8;
+    out[4..n].copy_from_slice(params);
+    Some(n)
+}
+
+/// TI's script name for a radio from its LMP subversion (HCI's local
+/// version): `TIInit_<chip>_<major>_<minor>.bts`, the numbers packed in
+/// the subversion's bits (TI's published convention; Claim on the X51v
+/// until its radio answers): chip bits 10-14, major bits 7-9 (8 more with
+/// bit 15), minor bits 0-6.
+#[must_use]
+pub fn script_numbers(lmp_subversion: u16) -> (u16, u16, u16) {
+    let chip = (lmp_subversion >> 10) & 0x1F;
+    let major = ((lmp_subversion >> 7) & 0x7) | if lmp_subversion & 0x8000 != 0 { 8 } else { 0 };
+    let minor = lmp_subversion & 0x7F;
+    (chip, major, minor)
+}
+
+/// H4's framer: the UART's bytes in any pieces, whole packets out.
+pub struct Framer<const N: usize> {
+    buf: [u8; N],
+    n: usize,
+}
+
+impl<const N: usize> Default for Framer<N> {
+    fn default() -> Self {
+        Self { buf: [0; N], n: 0 }
+    }
+}
+
+impl<const N: usize> Framer<N> {
+    /// One byte in; `Ok(Some(len))` when a whole packet is in
+    /// [`Framer::packet`] (taken by the next byte), [`Error::Framing`] on
+    /// an unknown type or a packet longer than `N` (the framer starts over).
+    pub fn push(&mut self, b: u8) -> Result<Option<usize>, Error> {
+        if self.n == N {
+            self.n = 0;
+        }
+        if let Some(whole) = self.whole()
+            && self.n == whole
+        {
+            self.n = 0;
+        }
+        if self.n == 0 && !matches!(b, h4::ACL | h4::SCO | h4::EVENT) {
+            return Err(Error::Framing(b));
+        }
+        self.buf[self.n] = b;
+        self.n += 1;
+        match self.whole() {
+            Some(w) if w > N => {
+                let t = self.buf[0];
+                self.n = 0;
+                Err(Error::Framing(t))
+            }
+            Some(w) if w == self.n => Ok(Some(w)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The whole packet just framed (its H4 type first).
+    #[must_use]
+    pub fn packet(&self) -> &[u8] {
+        &self.buf[..self.n]
+    }
+
+    /// The whole packet's length, once its header is in.
+    fn whole(&self) -> Option<usize> {
+        let b = &self.buf[..self.n];
+        match *b.first()? {
+            h4::EVENT if b.len() >= 3 => Some(3 + usize::from(b[2])),
+            h4::SCO if b.len() >= 4 => Some(4 + usize::from(b[3])),
+            h4::ACL if b.len() >= 5 => Some(5 + usize::from(u16::from_le_bytes([b[3], b[4]]))),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

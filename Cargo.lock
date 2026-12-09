@@ -403,6 +403,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-brf6150"
+version = "0.0.0"
+
+[[package]]
 name = "rp-drv-cf"
 version = "0.0.0"
 dependencies = [
