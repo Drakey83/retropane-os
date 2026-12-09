@@ -353,39 +353,75 @@ fn dbl(b: &[u8; 16]) -> [u8; 16] {
     out
 }
 
-/// AES-CMAC (RFC 4493; NIST SP 800-38B): WPA3's EAPOL-Key MIC (AKM 8,
-/// key descriptor version 0) and protected management frames' BIP. The
-/// last block's subkey and padding are chosen by the message's length
-/// (public), never by its bytes.
+/// AES-CMAC (RFC 4493; NIST SP 800-38B) taken in pieces: WPA3's
+/// EAPOL-Key MIC (AKM 8) and protected management frames' BIP, whose
+/// AAD and body are fed separately with no copy. The last block is held
+/// back until [`Self::finish`] (it takes the subkey); its subkey and
+/// padding are chosen by the message's length (public), never its bytes.
+pub struct Cmac<'k> {
+    aes: &'k Aes128,
+    x: [u8; 16],
+    last: [u8; 16],
+    n: usize,
+}
+
+impl<'k> Cmac<'k> {
+    /// A MAC under `aes`'s key.
+    #[must_use]
+    pub fn new(aes: &'k Aes128) -> Self {
+        Self {
+            aes,
+            x: [0; 16],
+            last: [0; 16],
+            n: 0,
+        }
+    }
+
+    /// More of the message.
+    pub fn update(&mut self, mut data: &[u8]) {
+        while !data.is_empty() {
+            // a full held block with more to come: it wasn't the last
+            if self.n == 16 {
+                for (a, b) in self.x.iter_mut().zip(&self.last) {
+                    *a ^= b;
+                }
+                self.aes.encrypt(&mut self.x);
+                self.n = 0;
+            }
+            let k = (16 - self.n).min(data.len());
+            self.last[self.n..self.n + k].copy_from_slice(&data[..k]);
+            self.n += k;
+            data = &data[k..];
+        }
+    }
+
+    /// The MAC.
+    #[must_use]
+    pub fn finish(mut self) -> [u8; 16] {
+        let mut l = [0u8; 16];
+        self.aes.encrypt(&mut l);
+        let k1 = dbl(&l);
+        let k = if self.n == 16 {
+            k1
+        } else {
+            self.last[self.n] = 0x80;
+            self.last[self.n + 1..].fill(0);
+            dbl(&k1)
+        };
+        for i in 0..16 {
+            self.x[i] ^= self.last[i] ^ k[i];
+        }
+        self.aes.encrypt(&mut self.x);
+        self.x
+    }
+}
+
+/// AES-CMAC of one message ([`Cmac`] in one piece).
 #[must_use]
 pub fn cmac(aes: &Aes128, msg: &[u8]) -> [u8; 16] {
-    let mut l = [0u8; 16];
-    aes.encrypt(&mut l);
-    let k1 = dbl(&l);
-    let k2 = dbl(&k1);
-    let full = !msg.is_empty() && msg.len().is_multiple_of(16);
-    let blocks = msg.len().div_ceil(16).max(1);
-    let mut x = [0u8; 16];
-    for chunk in msg.chunks(16).take(blocks - 1) {
-        for (a, b) in x.iter_mut().zip(chunk) {
-            *a ^= b;
-        }
-        aes.encrypt(&mut x);
-    }
-    let tail = &msg[(blocks - 1) * 16..];
-    let mut last = [0u8; 16];
-    last[..tail.len()].copy_from_slice(tail);
-    let k = if full {
-        k1
-    } else {
-        last[tail.len()] = 0x80;
-        k2
-    };
-    for i in 0..16 {
-        x[i] ^= last[i] ^ k[i];
-    }
-    aes.encrypt(&mut x);
-    x
+    let mut c = Cmac::new(aes);
+    c.update(msg);
+    c.finish()
 }
 
 #[cfg(test)]

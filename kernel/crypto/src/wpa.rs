@@ -172,6 +172,19 @@ mod tests {
         for (n, want) in vectors::CMAC {
             assert_eq!(mic_cmac(&k, &msg[..*n]).to_vec(), unhex(want), "length {n}");
         }
+        // in pieces at every split of every length: the same MAC
+        let aes = crate::aes::Aes128::new(&k);
+        for (n, want) in vectors::CMAC {
+            for cut in 0..=*n {
+                for cut2 in [cut, (cut + 17).min(*n)] {
+                    let mut c = crate::aes::Cmac::new(&aes);
+                    c.update(&msg[..cut]);
+                    c.update(&msg[cut..cut2]);
+                    c.update(&msg[cut2..*n]);
+                    assert_eq!(c.finish().to_vec(), unhex(want), "{n} cut {cut} {cut2}");
+                }
+            }
+        }
     }
 
     #[test]

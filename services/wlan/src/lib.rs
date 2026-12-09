@@ -24,6 +24,7 @@
 #[cfg(any(test, feature = "authenticator"))]
 pub mod authenticator;
 pub mod ccmp;
+pub mod pmf;
 pub mod rate;
 pub mod sae;
 

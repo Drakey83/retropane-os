@@ -1,6 +1,10 @@
 //! CCMP (IEEE 802.11-2020 §12.5.3): WPA2's data frames sealed and opened
 //! in place under the handshake's temporal key, and the LLC/SNAP header
-//! that carries EAPOL and IP inside them.
+//! that carries EAPOL and IP inside them; with protected management frames
+//! (WPA3), the robust management frames too (a deauthentication,
+//! disassociation or action frame sent to this station alone: the nonce's
+//! management flag set, the subtype kept in the AAD, their own replay
+//! counter).
 //!
 //! Rule 0 (vendor way; ours; why it wins): the ACX100 has no AES engine
 //! (its firmware does WEP and TKIP), so Windows Mobile's driver offered no
@@ -48,10 +52,27 @@ pub enum Refused {
     NoRoom,
 }
 
-/// A data frame's MAC header length (24, 30 with a fourth address, +2
-/// with QoS), and its TID (16 for a frame without QoS).
+/// The replay counters' slot for robust management frames.
+const MGMT: usize = 17;
+
+/// Whether frame control's first byte is a robust management frame's
+/// (802.11-2020 12.6.19: disassociation, deauthentication, action, action
+/// no-ack).
+fn robust_mgmt(fc0: u8) -> bool {
+    fc0 & 0x0C == 0 && matches!(fc0 & 0xF0, 0xA0 | 0xC0 | 0xD0 | 0xE0)
+}
+
+/// A frame's MAC header length (a data frame's 24, 30 with a fourth
+/// address, +2 with QoS; a robust management frame's 24), and its replay
+/// slot (the TID, 16 for data without QoS, [`MGMT`]).
 fn layout(f: &[u8]) -> Option<(usize, usize)> {
-    if f.len() < 24 || f[0] & 0x0C != 0x08 {
+    if f.len() < 24 {
+        return None;
+    }
+    if robust_mgmt(f[0]) {
+        return Some((24, MGMT));
+    }
+    if f[0] & 0x0C != 0x08 {
         return None;
     }
     let mut n = 24;
@@ -72,9 +93,11 @@ fn layout(f: &[u8]) -> Option<(usize, usize)> {
 /// The additional authenticated data (§12.5.3.3.3) and the nonce for a
 /// frame whose MAC header is `h` (length `n`, TID `tid`).
 fn aad_nonce(h: &[u8], tid: usize, pn: u64, aad: &mut [u8; 30]) -> (usize, [u8; 13]) {
-    // frame control: subtype bits 4-6 zeroed for data, retry, power
-    // management and more data zeroed, protected set
-    aad[0] = h[0] & 0x8F;
+    let mgmt = tid == MGMT;
+    // frame control: subtype bits 4-6 zeroed for data (a management
+    // frame's kept), retry, power management and more data zeroed,
+    // protected set
+    aad[0] = if mgmt { h[0] } else { h[0] & 0x8F };
     aad[1] = (h[1] & !0x38) | fc1::PROTECTED;
     aad[2..20].copy_from_slice(&h[4..22]);
     // sequence control: only the fragment number
@@ -82,18 +105,28 @@ fn aad_nonce(h: &[u8], tid: usize, pn: u64, aad: &mut [u8; 30]) -> (usize, [u8; 
     aad[21] = 0;
     let mut k = 22;
     let mut at = 24;
-    if h[1] & (fc1::TO_DS | fc1::FROM_DS) == fc1::TO_DS | fc1::FROM_DS {
+    // a fourth address and QoS: data frames' only (an action frame's
+    // subtype also sets bit 7)
+    if !mgmt && h[1] & (fc1::TO_DS | fc1::FROM_DS) == fc1::TO_DS | fc1::FROM_DS {
         aad[k..k + 6].copy_from_slice(&h[24..30]);
         k += 6;
         at = 30;
     }
-    if h[0] & 0x80 != 0 {
+    if !mgmt && h[0] & 0x80 != 0 {
         aad[k] = h[at] & 0x0F;
         aad[k + 1] = 0;
         k += 2;
     }
+    // the nonce's flags: the priority (TID) for data, the management bit
+    // (4) for a management frame
     let mut nonce = [0u8; 13];
-    nonce[0] = if tid < 16 { tid as u8 } else { 0 };
+    nonce[0] = if mgmt {
+        0x10
+    } else if tid < 16 {
+        tid as u8
+    } else {
+        0
+    };
     nonce[1..7].copy_from_slice(&h[10..16]);
     nonce[7..].copy_from_slice(&pn.to_be_bytes()[2..]);
     (k, nonce)
@@ -106,8 +139,9 @@ pub struct Key {
     id: u8,
     /// The last packet number sent.
     sent: u64,
-    /// The last received, per TID (16: frames without QoS).
-    seen: [Option<u64>; 17],
+    /// The last received, per TID (16: frames without QoS; 17: robust
+    /// management frames).
+    seen: [Option<u64>; 18],
 }
 
 impl Key {
@@ -119,7 +153,7 @@ impl Key {
             aes: Aes128::new(tk),
             id: id & 3,
             sent: 0,
-            seen: [None; 17],
+            seen: [None; 18],
         }
     }
 
