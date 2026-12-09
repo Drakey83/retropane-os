@@ -167,6 +167,29 @@ mod image {
     }
 
     /// Microseconds since `t0` (the OS timer's ticks).
+    /// The firmware's messages taken so far (R652), each with the
+    /// interrupt status read with it, under `when`.
+    fn log_infos<B: rp_hal_api::RegisterBus>(out: &mut impl Write, chip: &Window<B>, when: &str) {
+        let (n, last) = chip.infos();
+        let _ = write!(out, "  firmware messages {when}: {n}");
+        for i in last {
+            let _ = write!(
+                out,
+                " [type {:#06X} status {:#06X} detail {:#06X} irq {:#06X}]",
+                i.kind, i.status, i.detail, i.irq
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    /// The owner's network can be joined: WPA3 or WPA2 (ADR-0029), or open
+    /// (R652: his Axim set open for a moment proves our sends reach an
+    /// access point with one open authentication, no keys in the way).
+    fn joinable(b: &frame::Bss) -> bool {
+        b.protection == Protection::Open
+            || (b.protection == Protection::Rsn && (b.sae_ccmp || b.psk_ccmp))
+    }
+
     fn us_since(t0: u32) -> u64 {
         u64::from(rt::ticks().wrapping_sub(t0)) * 1_000_000 / u64::from(rt::TICK_HZ)
     }
@@ -188,13 +211,37 @@ mod image {
         );
         let mut out = Tee(&mut con);
         let _ = writeln!(out, "RetroPane Wi-Fi start (the MAC firmware)");
-        let (Some(gpio_bus), Some((bus, table))) = (rt::take_gpio(), devices::take_cpld()) else {
+        let (Some(mut gpio_bus), Some((bus, table))) = (rt::take_gpio(), devices::take_cpld())
+        else {
             let _ = writeln!(out, "GPIO or CPLD unavailable");
             rp_image::fail("GPIO or CPLD unavailable")
         };
+        // R652: the CPU's pins as the image finds them (levels, directions,
+        // functions: 0x00-0x70 and 0x100-0x12C), to set beside rp-wmwifi's
+        // read under Windows Mobile's working Wi-Fi
+        {
+            use rp_hal_api::RegisterBus as _;
+            for row in [0x00usize, 0x20, 0x40, 0x60, 0x100, 0x120] {
+                let _ = write!(out, "  gpio {row:03X}:");
+                for r in (row..row + 0x20).step_by(4) {
+                    if row >= 0x100 && r > 0x12C {
+                        break;
+                    }
+                    let _ = write!(out, " {:08X}", gpio_bus.read32(r));
+                }
+                let _ = writeln!(out);
+            }
+        }
         let mut gpio = Gpio::new(gpio_bus);
         let (cpld, _) = Cpld::adopt(bus, table);
 
+        let _ = write!(out, "  cpld");
+        for reg in [
+            0x02usize, 0x10, 0x12, 0x14, 0x16, 0x18, 0x1A, 0x1C, 0x1E, 0x08,
+        ] {
+            let _ = write!(out, " {reg:02X}={:04X}", cpld.shadow(reg));
+        }
+        let _ = writeln!(out);
         // 1. Power as found: nothing is switched here.
         let _ = writeln!(out, "step 1 of {STEPS}: power as found");
         let all_on = POWER_BITS
@@ -420,26 +467,19 @@ mod image {
                 let _ = writeln!(out, "  station address refused: {e:?}");
             }
         }
-        // only the frames this station uses (a busy channel's others
-        // overflowed the ring and stopped the firmware, wifistart-28)
-        match chip.rx_config(rp_drv_acx100::scan::RX_FILTER, &mut pause) {
-            Ok(()) => {
-                let _ = writeln!(
-                    out,
-                    "  receive filter {:04X?} set",
-                    rp_drv_acx100::scan::RX_FILTER
-                );
-            }
-            Err(e) => {
-                let _ = writeln!(out, "  receive filter refused: {e:?}");
-            }
-        }
+        // R652: no receive filter. Set ([0010, 0E54]) the firmware stopped
+        // within seconds in every run (wifistart-41..48: commands answered
+        // with status 0, every descriptor left at 0x68, status 0x4000);
+        // refused (run 40) it ran the whole step. The ring jam it was put
+        // in for is fixed by `rx_unfill`.
         // the retry limits (settings 0x1005 and 0x1006, Windows Mobile's
         // `FUN_024f1d34`/`FUN_024f1d9c` from its configuration): the
         // chip's own gave a join frame up after one missed ACK
         // (wifistart-32: result 0x20, one ACK failure, each of 3); set to
         // 802.11's dot11ShortRetryLimit, 7, both read before and after
-        for ie in [0x1005u16, 0x1006] {
+        // (setting 0x1010 = 1 tried, wifistart-54: no change; by acx-mac80211's
+        // names it is the default WEP key, not the power, so left alone)
+        for (ie, v) in [(0x1005u16, 7u8), (0x1006, 7)] {
             let mut q = [0u8; 6];
             q[..2].copy_from_slice(&ie.to_le_bytes());
             q[2..4].copy_from_slice(&2u16.to_le_bytes());
@@ -447,7 +487,7 @@ mod image {
             let was = chip
                 .command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, &mut pause)
                 .map(|()| a[1] & 0xFF);
-            q[4] = 7;
+            q[4] = v;
             let set = chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, &mut pause);
             q[4] = 0;
             let now = chip
@@ -455,7 +495,7 @@ mod image {
                 .map(|()| a[1] & 0xFF);
             let _ = writeln!(
                 out,
-                "  retry limit {ie:#06X}: was {was:?}, set 7 {set:?}, reads {now:?}"
+                "  setting {ie:#06X}: was {was:?}, set {v} {set:?}, reads {now:?}"
             );
         }
         let mut rng = None;
@@ -574,11 +614,7 @@ mod image {
                             || (b.name() == TEST_WPA2
                                 && b.protection == Protection::Rsn
                                 && b.psk_ccmp);
-                        let users = net.is_some_and(|(n, _)| {
-                            b.name() == n
-                                && b.protection == Protection::Rsn
-                                && (b.sae_ccmp || b.psk_ccmp)
-                        });
+                        let users = net.is_some_and(|(n, _)| b.name() == n && joinable(&b));
                         if (ours || users) && b.b_joins {
                             target = Some(b);
                         }
@@ -689,6 +725,55 @@ mod image {
             "  frames given back unread to keep commands off a full ring: {}",
             chip.rx_dropped()
         );
+        log_infos(&mut out, &chip, "by the join's end");
+        // R652: the chip's whole memory 0x0000-0xFFFF, to diff with
+        // rp-wmwifi's rp-wm-mem.bin (read under Windows Mobile's working
+        // Wi-Fi): every setting it makes and ours doesn't shows up at once.
+        // After the join, so the firmware's state matches Windows Mobile's
+        // joined one (before it, wifistart-60: the mode words couldn't be
+        // compared). Below the firmware's end only the words it has
+        // changed from the file we downloaded (its live variables), as
+        // "chg ADDR: now (file)"; above, the lines of eight words not all
+        // zero. The chip returns each word byte-reversed from the file
+        // (wifistart-56: every word differed read as stored). The run limit
+        // is paused for it (2,048 lines read).
+        {
+            let limit = rt::run_limit_ms();
+            rt::disarm_run_limit();
+            let fw = &file[8..mac_len.unwrap_or(8).max(8)];
+            let mut w = [0u32; 8];
+            let mut changed = 0u32;
+            for a in (0..0x1_0000u32).step_by(32) {
+                if chip.read_mem(a, &mut w, &mut pause).is_err() {
+                    let _ = writeln!(out, "  mem {a:04X}: not read");
+                    break;
+                }
+                let base = a as usize;
+                if base + 32 <= fw.len() {
+                    for (i, &x) in w.iter().enumerate() {
+                        let k = base + 4 * i;
+                        let f = u32::from_be_bytes([fw[k], fw[k + 1], fw[k + 2], fw[k + 3]]);
+                        if x != f {
+                            changed += 1;
+                            let _ = writeln!(out, "  chg {:04X}: {x:08X} ({f:08X})", k);
+                        }
+                    }
+                } else if w.iter().any(|&x| x != 0) {
+                    let _ = writeln!(
+                        out,
+                        "  mem {a:04X}: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+                        w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
+                    );
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  memory dumped: {changed} words of the firmware's changed"
+            );
+            if let Some(ms) = limit {
+                rt::arm_run_limit(ms);
+            }
+        }
 
         // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
         // frame sealed each way with CCMP and one from the group key.
@@ -1600,6 +1685,9 @@ mod image {
         // the radio's PHY registers 0x00-0x3F (Windows Mobile's read,
         // `FUN_024efa38`: 0x268 the address, 0x270 = 2, wait, 0x26C the
         // value); 0x11 is the transmit power in acx-mac80211
+        // R652: the whole direct window (0x000-0x3FC) was read here once
+        // for rp-wmwifi's comparison (wifistart-43); kept out since, the
+        // firmware stopped in every run that read it (43-51)
         let _ = write!(out, "  PHY 00-3F:");
         for r in 0..0x40u32 {
             chip.write(0x268, r);
@@ -1648,11 +1736,16 @@ mod image {
             chip.read(0x288),
             chip.read(0x298)
         );
+        // R652: Windows Mobile's steady register and PHY values (rp-wmwifi,
+        // its Wi-Fi working) written in: no answer either (wifistart-44),
+        // taken out again.
         for ch in [1u8, 6, 11] {
             if chip.enable(ch, pause).is_err() {
                 continue;
             }
             let mut probe = [0u8; 64];
+            // R652: control bit 0 set (channels 6 and 11, wifistart-45..50)
+            // stopped the firmware at the next command every time; clear
             let queued = frame::probe_request(
                 &sta,
                 b"",
@@ -1690,6 +1783,10 @@ mod image {
                 "  wildcard probe on {ch}: queued {queued:?}, sent {sent:02X?}, {answers} answers to us in {frames} frames"
             );
         }
+        log_infos(out, chip, "after the probes");
+        // R652's outside receiver (2026-12-09): 293 beacons for "RetroPane
+        // TX test" on channel 6 through this send path, all finished; the
+        // owner's phone never listed it (wifistart-46.txt)
         // R652's decisive test: channel 11 taken once, then 8 s of listening
         // with no command at all, frames counted each second (does the
         // radio stop by time, or after a command sent while frames land?)
@@ -1729,7 +1826,10 @@ mod image {
         };
         let _ = writeln!(out, "  antennas: the chip starts at {was:#04X}");
         let mut best = (was, (0u32, 0u32, false));
-        for v in [0x00u8, 0x20, 0x40, 0x60, 0x80, 0xA0] {
+        // R652: the sweep (0x00-0xA0 over the low bits) stopped the firmware
+        // at its second value every run (0x2D after 0x0D, wifistart-46..52,
+        // status 0 then 0x4000): the chip's own setting only, from here
+        for v in [was & 0xE0] {
             let v = (was & 0x1F) | v;
             let t = rt::ticks();
             while area.in_flight() > 0 && us_since(t) < 300_000 {
@@ -1789,11 +1889,7 @@ mod image {
                         && b.name() == ssid
                     {
                         axim += 1;
-                        if found.is_none()
-                            && b.protection == Protection::Rsn
-                            && (b.sae_ccmp || b.psk_ccmp)
-                            && b.b_joins
-                        {
+                        if found.is_none() && joinable(&b) && b.b_joins {
                             found = Some(b);
                             // its rates as sent (elements 1 and 50; the
                             // 0x80 bit marks a basic rate, the ones an
@@ -1943,8 +2039,7 @@ mod image {
                     }
                     if let Ok(b) = frame::parse_bss(&buf[..got])
                         && b.name() == ssid
-                        && b.protection == Protection::Rsn
-                        && (b.sae_ccmp || b.psk_ccmp)
+                        && joinable(&b)
                     {
                         let _ = writeln!(
                             out,

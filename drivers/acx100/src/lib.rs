@@ -721,6 +721,32 @@ pub struct Window<B> {
     /// Frames given back unread because the ring was full when a command
     /// was sent ([`Self::rx_dropped`]).
     dropped: u32,
+    /// The firmware's messages taken from the info mailbox
+    /// ([`Self::info_take`]): how many, and the last [`INFO_KEPT`].
+    infos: (u32, [Info; INFO_KEPT]),
+}
+
+/// How many of the firmware's last messages a [`Window`] keeps.
+pub const INFO_KEPT: usize = 8;
+
+/// The firmware has a message in the info mailbox (Windows Mobile's
+/// interrupt service `FUN_024f1488`, bit 0x400: its handler
+/// `FUN_024f0b5c`).
+pub const IRQ_INFO: u32 = 0x400;
+
+/// One of the firmware's messages (the info mailbox: a 16-bit type, a
+/// 16-bit status the host clears to take it, two bytes of detail), with
+/// the interrupt status it came with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    /// The message's type.
+    pub kind: u16,
+    /// Its status word as found (the host writes 0 to take it).
+    pub status: u16,
+    /// Its detail (the mailbox's `+4`).
+    pub detail: u16,
+    /// The interrupt status read with it.
+    pub irq: u32,
 }
 
 impl<B: RegisterBus> Window<B> {
@@ -734,7 +760,50 @@ impl<B: RegisterBus> Window<B> {
             rx_ring: (0, 0),
             rx_reclaim: (0, 0),
             dropped: 0,
+            infos: (0, [Info::default(); INFO_KEPT]),
         }
+    }
+
+    /// The firmware's message, taken (Windows Mobile's `FUN_024f0b5c`, on
+    /// interrupt bit 0x400 in `FUN_024f1488`): its type and status from
+    /// the mailbox [`reg::INFO_MAILBOX`] names, the status cleared to hand
+    /// the mailbox back, the detail read, the bit acknowledged. Left
+    /// untaken, the firmware has nowhere to post its next message: ours
+    /// never took one, and the firmware stopped and restarted itself within
+    /// seconds of the first sends (wifistart-41..49, R652). `None` when the
+    /// firmware has nothing waiting.
+    pub fn info_take(&mut self, pause: &mut dyn FnMut()) -> Result<Option<Info>, Error> {
+        let irq = self.read(reg::IRQ_STATUS);
+        if irq == GONE {
+            return Err(Error::Gone);
+        }
+        if irq & IRQ_INFO == 0 {
+            return Ok(None);
+        }
+        let at = self.read(reg::INFO_MAILBOX);
+        let mut m = [0u8; 6];
+        self.read_bytes(at, &mut m, pause)?;
+        self.write_bytes(at + 2, &[0, 0], pause)?;
+        self.write(reg::IRQ_ACK, IRQ_INFO);
+        let info = Info {
+            kind: u16::from_le_bytes([m[0], m[1]]),
+            status: u16::from_le_bytes([m[2], m[3]]),
+            detail: u16::from_le_bytes([m[4], m[5]]),
+            irq,
+        };
+        let (n, kept) = &mut self.infos;
+        kept[*n as usize % INFO_KEPT] = info;
+        *n += 1;
+        Ok(Some(info))
+    }
+
+    /// How many of the firmware's messages were taken, and the last ones
+    /// (oldest first).
+    pub fn infos(&self) -> (u32, impl Iterator<Item = Info> + '_) {
+        let (n, kept) = &self.infos;
+        let shown = (*n as usize).min(INFO_KEPT);
+        let start = *n as usize - shown;
+        (*n, (start..*n as usize).map(move |i| kept[i % INFO_KEPT]))
     }
 
     /// The bus back.
@@ -1125,6 +1194,7 @@ impl<B: RegisterBus> Window<B> {
             return Err(Error::Gone);
         }
         self.ack_served();
+        self.info_take(pause)?;
         self.rx_unfill(pause)?;
         // the last command still out: its end waited for first, never
         // written over (a channel change sent over a timed-out one left
@@ -1495,6 +1565,7 @@ impl<B: RegisterBus> Window<B> {
         // (R633, the emulator's lost answers). A chip gone reads 0xFF
         // everywhere: the whole read below says so.
         self.rx_reclaim_walk(pause)?;
+        self.info_take(pause)?;
         let mut c = [0u8; 1];
         self.read_bytes(desc + rx::CTL as u32, &mut c, pause)?;
         // Windows Mobile's walker (`FUN_024f4d70`): a descriptor reading

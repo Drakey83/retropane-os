@@ -630,6 +630,11 @@ watching.
   2026-12-09), interrupt GPIO107, two firmware files (the
   MAC's 43,532 B and a Maxim radio's 1,976 B, each a summed checksum and a
   length before the image, verified 2026-11-30: [acx100.md](acx100.md)).
+  On the X51v 2026-12-09 (acx100.md "Later on 2026-12-09"): interrupt
+  bit `0x4000` mid-run is the firmware restarting itself; bit `0x400` the
+  info mailbox (address in `0x2A8`, status at `+2` cleared to take it);
+  chip memory reads back byte-reversed from the file; under Windows Mobile
+  the dozing chip reads `1` through the slave pair.
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v
   run): chip memory through `0x14` (address), the word at `0x18` (data)
   and `0x1C` (`0x10000` steps the address); the MAC image goes to chip

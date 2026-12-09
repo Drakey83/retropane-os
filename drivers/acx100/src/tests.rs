@@ -1044,3 +1044,33 @@ fn the_station_address_is_configured_last_byte_first() {
     assert_eq!(p[1].to_le_bytes(), [0x78, 0x65, 0x94, 0xBF]);
     assert_eq!((p[2] & 0xFFFF).to_le_bytes()[..2], [0x52, 0x02]);
 }
+
+/// The firmware's message is taken as Windows Mobile's `FUN_024f0b5c`
+/// takes it: type, status and detail read from the mailbox the register
+/// names, the status cleared, the bit acknowledged; nothing when the bit is
+/// clear.
+#[test]
+fn the_firmware_s_message_is_taken_and_its_mailbox_handed_back() {
+    let mut chip = Chip::new(0x20);
+    chip.regs.insert(reg::INFO_MAILBOX, 0x2000);
+    chip.mem[0x2000 / 4] = 0x0001_0006;
+    chip.mem[0x2004 / 4] = 0x0000_1234;
+    let mut w = Window::new(chip, 0x20);
+    assert_eq!(w.info_take(&mut || {}), Ok(None));
+    let mut chip = w.into_inner();
+    chip.irq = IRQ_INFO | 0x80;
+    let mut w = Window::new(chip, 0x20);
+    let got = w.info_take(&mut || {}).unwrap().unwrap();
+    assert_eq!(
+        (got.kind, got.status, got.detail, got.irq),
+        (6, 1, 0x1234, IRQ_INFO | 0x80)
+    );
+    {
+        let (n, mut kept) = w.infos();
+        assert_eq!(n, 1);
+        assert_eq!(kept.next(), Some(got));
+    }
+    let chip = w.into_inner();
+    assert_eq!(chip.mem[0x2000 / 4], 0x0000_0006, "status cleared");
+    assert_eq!(chip.irq, 0x80, "only the info bit acknowledged");
+}

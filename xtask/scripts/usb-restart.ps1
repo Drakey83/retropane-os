@@ -12,3 +12,10 @@ $ids = (Get-PnpDevice | Where-Object {
 foreach ($id in $ids) {
     pnputil /restart-device "$id" | Out-Null
 }
+# No entry present (2026-12-09: the port's enumeration failed, "Port Reset
+# Failed", and Windows dropped it): nothing above to restart, so Windows
+# rescans every bus for new hardware, which retries the port. The root hub
+# itself is never restarted: it would drop the owner's other devices.
+if (-not $ids) {
+    pnputil /scan-devices | Out-Null
+}
