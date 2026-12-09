@@ -270,6 +270,7 @@ version = "0.0.0"
 name = "rp-btstart"
 version = "0.0.0"
 dependencies = [
+ "rp-bt",
  "rp-drv-brf6150",
  "rp-drv-cpld",
  "rp-drv-mbx-display",

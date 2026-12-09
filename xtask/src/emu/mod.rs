@@ -32,7 +32,9 @@ const WAV_VOICE: &str = ",out.buffer-length=250000";
 // (R627) and RetroPane-AP's JOIN, authentication and association.
 // rp-v0.42.0 (2026-12-09): the radio's air, a chardev to a host program
 // (xtask's RetroPane-WPA2 in emu/air.rs).
-pub const QEMU_RELEASE: &str = "rp-v0.42.0";
+// rp-v0.43.0 (2026-12-09): the BRF6150's inquiry with signal, three
+// devices in range and their names (emu-btstart step 7, rp-bt).
+pub const QEMU_RELEASE: &str = "rp-v0.43.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.

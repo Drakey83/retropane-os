@@ -542,6 +542,16 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
                 "6 actions, checked whole",
                 "set up: 2 commands answered as the script waits",
                 "the radio's address 00:52:50:42:54:01",
+                // rp-bt against the fork's three devices (rp-v0.43.0): each
+                // listed as it answers, nearest first, names after; the
+                // phone never answers its page
+                "step 7 of 7: devices in range",
+                "  1 listed at ",
+                "  3 listed at ",
+                ", signal measured",
+                "  02:52:50:42:4B:01 class 002540 -45 dBm: \"RetroPane Keyboard\"
+  02:52:50:53:48:02 class 200404 -62 dBm: \"RetroPane Headset\"
+  02:52:50:48:50:03 class 5A020C -78 dBm: no name (no answer)",
             ],
         ),
         (
@@ -606,7 +616,7 @@ pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    bt start OK: Bluetooth off, the radio untouched; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read; a cut script refused whole; back at the loader each time"
+        "    bt start OK: Bluetooth off, the radio untouched; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read, devices in range listed nearest first and named; a cut script refused whole; back at the loader each time"
     );
     Ok(())
 }
