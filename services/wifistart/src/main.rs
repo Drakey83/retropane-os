@@ -806,10 +806,21 @@ mod image {
             &mut pause,
             (sta, &bss),
             secret,
-            (&mac, &radio, back),
-            sae_pmk,
-            (user, rng.as_mut()),
         );
+        // 11. R655 (4): the firmware stopped on purpose, then back and
+        // rejoined from the kept keys, timed
+        if let Some(keys) = sae_pmk {
+            restart_and_rejoin(
+                &mut out,
+                &mut chip,
+                (&mac, &radio, back),
+                &mut buf,
+                &mut pause,
+                (sta, &bss),
+                keys,
+                (user, rng.as_mut()),
+            );
+        }
         // the passphrase wiped after its last use (step 11's SAE fallback)
         netf.fill(0);
         out.release();
@@ -831,9 +842,6 @@ mod image {
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
         secret: Secret,
-        (mac, radio, back): (&Image<'_>, &Image<'_>, &mut [u32]),
-        sae_pmk: Option<([u8; 32], [u8; 16])>,
-        (user, rng): (Option<&[u8]>, Option<&mut Generator>),
     ) {
         let addr = sealed_steps(
             out,
@@ -844,19 +852,11 @@ mod image {
             secret,
             (None, None),
         );
-        // 11. R655 (4): the firmware stopped on purpose, then back and
-        // rejoined from the kept SAE key, timed
-        if let (Some((Some(a), pairwise, group)), Some(keys)) = (addr, sae_pmk) {
-            restart_and_rejoin(
-                out,
-                chip,
-                (mac, radio, back),
-                buf,
-                pause,
-                (sta, bss),
-                (keys, a, (pairwise, group)),
-                (user, rng),
-            );
+        // kept for step 11 off the stack (called from `main`, so its
+        // rejoin's frames don't stack on this one's: wifistart-93 reached
+        // 15,644 of 16,384 bytes)
+        if let Some((Some(a), pairwise, group)) = addr {
+            KEPT.with(|k| *k = Some((a, pairwise, group)));
         }
     }
 
@@ -877,9 +877,13 @@ mod image {
         buf: &mut [u8],
         pause: &mut dyn FnMut(),
         (sta, bss): ([u8; 6], &frame::Bss),
-        ((pmk, pmkid), addr, held): (([u8; 32], [u8; 16]), [u8; 4], (ccmp::Key, ccmp::Key)),
+        (pmk, pmkid): ([u8; 32], [u8; 16]),
         (pass, mut rng): (Option<&[u8]>, Option<&mut Generator>),
     ) {
+        let Some((addr, p, g)) = KEPT.with(Option::take) else {
+            return;
+        };
+        let held = (p, g);
         let _ = writeln!(
             out,
             "step 11 of {STEPS}: the firmware stopped, then back and rejoined"
@@ -1290,7 +1294,7 @@ mod image {
         // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
         // every frame sealed.
         let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping");
-        Some(address_and_ping(
+        let (addr, mut pairwise, group) = address_and_ping(
             out,
             (chip, area, rings, next),
             buf,
@@ -1298,7 +1302,18 @@ mod image {
             (sta, bss),
             keys,
             prev,
-        ))
+        );
+        if prev.is_none() && addr.is_some() {
+            sa_query_step(
+                out,
+                (chip, area, rings, next),
+                buf,
+                pause,
+                (sta, bss),
+                &mut pairwise,
+            );
+        }
+        Some((addr, pairwise, group))
     }
 
     /// Step 9: WPA2-Personal's 4-way handshake (`rp_wlan`) with the
@@ -1510,6 +1525,12 @@ mod image {
         prev: Option<[u8; 4]>,
     ) -> (Option<[u8; 4]>, ccmp::Key, ccmp::Key) {
         use rp_net::{arp, dhcp, ip};
+        // a resume asks for the address it had: answered in tens of ms
+        // (wifistart-85..90), so 1.5 s before the rejoin
+        let limit_ms = if prev.is_some() { 1500 } else { 6000 };
+        // R655 (5): an SA Query of ours under way after an unprotected
+        // deauthentication: (transaction, first sent, last sent) in ms
+        let mut sa_pending: Option<(u16, u64, u64)> = None;
         let t0 = rt::ticks();
         let ms = || us_since(t0) / 1000;
         let all = [0xFFu8; 6];
@@ -1542,7 +1563,28 @@ mod image {
         let (mut any_n, mut any_fc) = ([0u32; 3], 0u16);
         let mut kinds = [(0u16, 0u32); 10];
         loop {
-            if ms() > 6000 {
+            // 802.11-2020 11.13: retried every 201 TU, the link given up
+            // after 1000 TU unanswered
+            if let Some((id, first, last)) = sa_pending {
+                if ms() - first > 1024 {
+                    let _ = writeln!(
+                        out,
+                        "  SA Query {id:#06X} unanswered in 1 s: the network let us go"
+                    );
+                    return (None, pairwise, group);
+                }
+                if ms() - last > 206 {
+                    sa_pending = Some((id, first, ms()));
+                    let _ = sa_query_out(
+                        (chip, area, pause),
+                        &mut pairwise,
+                        &mut tx,
+                        (&sta, bss, &mut seq),
+                        (false, id),
+                    );
+                }
+            }
+            if ms() > limit_ms {
                 let stage = match c.state() {
                     dhcp::State::Selecting { .. } => "selecting",
                     dhcp::State::Requesting { .. } => "requesting",
@@ -1552,7 +1594,7 @@ mod image {
                 };
                 let _ = writeln!(
                     out,
-                    "  no end in 6000 ms: DHCP {stage}, gateway found {}, {sent_dhcp} DHCP messages; from the access point: {} to us, {} broadcast, {} in the clear, {} opened, {} refused; sends: {} finished, {} with a nonzero result (last {tx_last:02X?}); frames taken {}, from the access point {} (last frame control {any_fc:#06X}, kinds {kinds:04X?}), protected from anyone {}",
+                    "  no end in {limit_ms} ms: DHCP {stage}, gateway found {}, {sent_dhcp} DHCP messages; from the access point: {} to us, {} broadcast, {} in the clear, {} opened, {} refused; sends: {} finished, {} with a nonzero result (last {tx_last:02X?}); frames taken {}, from the access point {} (last frame control {any_fc:#06X}, kinds {kinds:04X?}), protected from anyone {}",
                     gw_mac.is_some(),
                     rx_n[0],
                     rx_n[1],
@@ -1677,6 +1719,64 @@ mod image {
             }
             if got >= 2 && fr[1] & 0x40 != 0 {
                 any_n[2] += 1;
+            }
+            // R655 (5): a deauthentication or disassociation from the
+            // network obeyed only when it opens under the pairwise key (PMF:
+            // a forged one is ignored, wifistart-93's real one ends the step)
+            if got >= 24
+                && matches!(fr[0], 0xA0 | 0xC0)
+                && fr[4..10] == sta
+                && fr[10..16] == bss.bssid
+            {
+                if fr[1] & 0x40 != 0
+                    && let Ok(r) = pairwise.open(fr)
+                {
+                    let _ = writeln!(
+                        out,
+                        "  the network let us go (reason {:02X?}, its frame proven)",
+                        &fr[r]
+                    );
+                    return (None, pairwise, group);
+                }
+                // unprotected: perhaps forged; the network asked (SA Query)
+                if sa_pending.is_none() {
+                    let id = ms() as u16 | 1;
+                    sa_pending = Some((id, ms(), ms()));
+                    let ok = sa_query_out(
+                        (chip, area, pause),
+                        &mut pairwise,
+                        &mut tx,
+                        (&sta, bss, &mut seq),
+                        (false, id),
+                    );
+                    let _ = writeln!(
+                        out,
+                        "  an unprotected deauthentication: not obeyed; SA Query {id:#06X} sent ({ok})"
+                    );
+                }
+                continue;
+            }
+            if let Some((true, q)) = sa_query_in(fr, &sta, bss, &mut pairwise)
+                && sa_pending.is_some_and(|p| p.0 == q)
+            {
+                sa_pending = None;
+                let _ = writeln!(
+                    out,
+                    "  SA Query {q:#06X} answered: the deauthentication was forged, the link kept"
+                );
+                continue;
+            }
+            // R655 (5): the access point's SA Query answered
+            if let Some((false, q)) = sa_query_in(fr, &sta, bss, &mut pairwise) {
+                let ok = sa_query_out(
+                    (chip, area, pause),
+                    &mut pairwise,
+                    &mut tx,
+                    (&sta, bss, &mut seq),
+                    (true, q),
+                );
+                let _ = writeln!(out, "  the access point's SA Query {q:#06X} answered: {ok}");
+                continue;
             }
             let Some((da, ap)) = ccmp::from_ds(fr) else {
                 continue;
@@ -1922,6 +2022,187 @@ mod image {
                 "  the chooser per rate (1/2/5.5/11: success %, tries, delivered): {t:?}"
             );
         }
+    }
+
+    /// R655 (5): a protected SA Query (802.11w) from the network to us in
+    /// `fr`, opened in place with the pairwise key: (response, transaction).
+    /// Anything else, or one that doesn't open, `None`.
+    fn sa_query_in(
+        fr: &mut [u8],
+        sta: &[u8; 6],
+        bss: &frame::Bss,
+        pairwise: &mut ccmp::Key,
+    ) -> Option<(bool, u16)> {
+        if fr.len() < 24 || fr[0] != 0xD0 || fr[1] & 0x40 == 0 {
+            return None;
+        }
+        if fr[4..10] != *sta || fr[10..16] != bss.bssid {
+            return None;
+        }
+        let r = pairwise.open(fr).ok()?;
+        rp_wlan::pmf::sa_query_of(&fr[r])
+    }
+
+    /// An SA Query request or response, sealed with the pairwise key, sent
+    /// at the network's lowest basic rate (a management frame); whether it
+    /// went.
+    fn sa_query_out<B: rp_hal_api::RegisterBus>(
+        (chip, area, pause): (&mut Window<B>, &mut rp_drv_acx100::TxArea, &mut dyn FnMut()),
+        key: &mut ccmp::Key,
+        tx: &mut [u8],
+        (sta, bss, seq): (&[u8; 6], &frame::Bss, &mut u16),
+        (response, id): (bool, u16),
+    ) -> bool {
+        *seq = (*seq + 1) & 0xFFF;
+        let sealed = rp_wlan::pmf::sa_query(sta, &bss.bssid, *seq, response, id, tx)
+            .and_then(|n| key.seal(tx, n).ok());
+        match sealed {
+            Some(l) => matches!(chip.tx_send(area, &tx[..l], 10, false, pause), Ok(true)),
+            None => false,
+        }
+    }
+
+    /// R655 (5): our own SA Query to the access point, protected, and its
+    /// protected answer awaited (500 ms): PMF's management frames proven
+    /// both ways on the air. Requests from the access point met meanwhile
+    /// are answered.
+    #[inline(never)]
+    fn sa_query_step<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        pairwise: &mut ccmp::Key,
+    ) {
+        let mut tx = [0u8; 192];
+        let mut seq = 3000u16;
+        let id = (rt::ticks() as u16) | 1;
+        let t0 = rt::ticks();
+        if !sa_query_out(
+            (chip, area, pause),
+            pairwise,
+            &mut tx,
+            (&sta, bss, &mut seq),
+            (false, id),
+        ) {
+            let _ = writeln!(out, "  SA Query: ours not sent");
+            return;
+        }
+        // what came back: our frame's result, the network's action frames
+        // (frame control, length, opened or why not)
+        let mut done: Option<[u8; 4]> = None;
+        let mut actions = 0u32;
+        // after 500 ms unanswered, an association request while associated:
+        // the access point refuses it (status 30) and queries us itself
+        let mut reassoc = false;
+        while us_since(t0) < 2_000_000 {
+            if !reassoc && us_since(t0) > 500_000 {
+                reassoc = true;
+                let _ = writeln!(
+                    out,
+                    "  SA Query {id:#06X}: no answer in 500 ms; associating again to draw the access point's"
+                );
+                seq = (seq + 1) & 0xFFF;
+                if let Some(n) = frame::assoc_request(&sta, bss, true, 10, seq, &mut tx) {
+                    let _ = chip.tx_send(area, &tx[..n], 10, false, pause);
+                }
+            }
+            while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                rate_done(&t);
+                if t.asked == 10 && done.is_none() {
+                    done = Some(t.result);
+                    let _ = writeln!(
+                        out,
+                        "  SA Query: ours went, result {:02X?}, at {} us",
+                        t.result,
+                        us_since(t0)
+                    );
+                }
+            }
+            let got = match chip.rx_take(rings.rx_desc(*next), pause) {
+                Ok(Some(f)) => {
+                    let got = chip.rx_frame(&f, buf, pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                    got
+                }
+                Ok(None) => {
+                    pause();
+                    continue;
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  receive: {e:?}");
+                    return;
+                }
+            };
+            if got >= 24 && buf[0] & 0x0C == 0 && buf[10..16] == bss.bssid && buf[4..10] == sta {
+                actions += 1;
+                if actions <= 6 {
+                    let _ = writeln!(
+                        out,
+                        "  from the access point: management {:02X} {:02X}, {got} bytes, body {:02X?}",
+                        buf[0],
+                        buf[1],
+                        &buf[24..got.min(40)]
+                    );
+                }
+            }
+            // a protected deauthentication or disassociation: opened with
+            // the pairwise key (PMF's receive side proven on the air)
+            if got >= 32
+                && matches!(buf[0], 0xA0 | 0xC0)
+                && buf[1] & 0x40 != 0
+                && buf[10..16] == bss.bssid
+                && buf[4..10] == sta
+            {
+                match pairwise.open(&mut buf[..got]) {
+                    Ok(r) => {
+                        let _ = writeln!(
+                            out,
+                            "  the access point's protected {} opened: reason {:02X?}",
+                            if buf[0] == 0xA0 {
+                                "disassociation"
+                            } else {
+                                "deauthentication"
+                            },
+                            &buf[r]
+                        );
+                    }
+                    Err(e) => {
+                        let _ = writeln!(out, "  its protected frame not opened: {e:?}");
+                    }
+                }
+                continue;
+            }
+            match sa_query_in(&mut buf[..got], &sta, bss, pairwise) {
+                Some((true, q)) if q == id => {
+                    let _ = writeln!(
+                        out,
+                        "  SA Query {id:#06X}: the access point's protected answer in {} us",
+                        us_since(t0)
+                    );
+                    return;
+                }
+                Some((false, q)) => {
+                    let ok = sa_query_out(
+                        (chip, area, pause),
+                        pairwise,
+                        &mut tx,
+                        (&sta, bss, &mut seq),
+                        (true, q),
+                    );
+                    let _ = writeln!(out, "  the access point's SA Query {q:#06X} answered: {ok}");
+                }
+                _ => {}
+            }
+        }
+        let _ = writeln!(out, "  SA Query: 2 s over");
     }
 
     /// `payload` of `ethertype` to `da`, in a data frame sealed with `key`
@@ -2694,6 +2975,9 @@ mod image {
         short: u32,
         over: u32,
     }
+
+    /// Step 10's address and keys, kept for step 11 (off the stack).
+    static KEPT: rt::Global<Option<([u8; 4], ccmp::Key, ccmp::Key)>> = rt::Global::new(None);
 
     /// R655 (2): the association's rate chooser (`rp_drv_acx100::ratectl`),
     /// set once joined; every data frame's rate from it, every result to it.
