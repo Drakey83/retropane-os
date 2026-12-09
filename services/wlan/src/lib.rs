@@ -25,6 +25,7 @@
 pub mod authenticator;
 pub mod ccmp;
 pub mod rate;
+pub mod sae;
 
 use rp_crypto::{aes, ct_eq, wpa};
 
