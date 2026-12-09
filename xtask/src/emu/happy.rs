@@ -179,18 +179,15 @@ fn card(root: &Path, sd: &Path) -> Result<&'static str, String> {
         vol.put(name, data, &mut work)
             .map_err(|e| format!("happy: {name} onto the card: {}", e.name()))
     };
-    // The owner's play line (no end: he leaves by Power) but for the two
-    // words the emulator can't play: its TA model never finishes the
-    // 2700G's frames of Half-Life (R490), so the software renderer draws
-    // (`+rp_emit 0`), from the first map (the menu's banner in software
-    // fills the 64 KiB run log a frame at a time). The picture on the
-    // owner's line is the X51v's to show and `os_args`' test's to hold.
+    // The owner's play line (no end: he leaves by Power), from the first
+    // map, drawn by the 2700G as on the X51v (`+rp_emit 2`): the TA model
+    // finishes its frames since the primitive word's bit 21 was modelled
+    // (rp-v0.38.0; R490, the software renderer stood in until then).
     for (name, path) in files.iter().chain(&valve) {
         let mut data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if name == "rp-xash/args.txt" {
             let play = String::from_utf8_lossy(&data).trim().to_string();
-            let emu = crate::xashkit::os_args(&format!("+map {}", crate::xashkit::MAP))
-                .replace("+rp_emit 2", "+rp_emit 0");
+            let emu = crate::xashkit::os_args(&format!("+map {}", crate::xashkit::MAP));
             if crate::xashkit::os_args("") != play {
                 return Err(format!(
                     "happy: the card's play line isn't os_args': {play}"
