@@ -44,6 +44,7 @@ pub mod chime;
 pub mod mixer;
 pub mod resample;
 pub mod role;
+pub mod tone;
 
 use rp_drv_pxa_i2s::{PxaI2s, Rate, StreamError, Streamed, stream};
 use rp_drv_wm8750::{Output, SampleRate, Wm8750};
