@@ -866,3 +866,13 @@ for USB and Bluetooth (7a061254); `rp-bt`'s HIDP channels (79a5d30e);
 45058f33 clean, run in `../rp-night` on that exact commit while rate
 control was built here; the push went from there. Checked with `git
 ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 45058f33 → 399340ec
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 45058f33 to 399340ec. New in them: `rp-wlan`'s transmit rate
+control, with Windows Mobile's read from `tiacxwln.dll` (22087de5), and
+the 45058f33 push record (399340ec). `cargo xtask ci` passed and
+recorded 399340ec clean, run in `../rp-night` on that exact commit; the
+push went from there. Checked with `git ls-remote origin` after the
+push. Nothing has run on the X51v.
