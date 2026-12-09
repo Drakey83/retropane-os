@@ -24,6 +24,7 @@
 #[cfg(any(test, feature = "authenticator"))]
 pub mod authenticator;
 pub mod ccmp;
+pub mod rate;
 
 use rp_crypto::{aes, ct_eq, wpa};
 
