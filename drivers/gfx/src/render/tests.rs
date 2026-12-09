@@ -591,29 +591,30 @@ fn columns_in_runs_match_the_whole_row() {
         .collect();
     let draw = |kind: u8, cuts: &[u32]| {
         let mut px = vec![0x8040_2010u32; (WW * HH) as usize];
-        let mut plane = vec![0u8; (WW * HH * 4) as usize];
-        let layer = Layer::new(&mut px, WW, HH, WW as usize).unwrap();
-        let mut r = CpuRenderer::new(layer, &mut plane, WW as usize * 4, PlaneFormat::Argb8888);
-        r.set_floor(Some((
-            rp_draw::Rect::new(37, 1, 233, 4),
-            0xFF10_2030,
-            0xFFE0_C0A0,
-        )));
-        r.streak_floor = kind == 1;
-        if kind == 2 {
-            r.set_floor_picture(Some(&pic));
-            r.floor_is_pic = true;
+        {
+            let mut plane = vec![0u8; (WW * HH * 4) as usize];
+            let layer = Layer::new(&mut px, WW, HH, WW as usize).unwrap();
+            let mut r = CpuRenderer::new(layer, &mut plane, WW as usize * 4, PlaneFormat::Argb8888);
+            r.set_floor(Some((
+                rp_draw::Rect::new(37, 1, 233, 4),
+                0xFF10_2030,
+                0xFFE0_C0A0,
+            )));
+            r.streak_floor = kind == 1;
+            if kind == 2 {
+                r.set_floor_picture(Some(&pic));
+                r.floor_is_pic = true;
+            }
+            let (x0, span) = (5u32, 290u32);
+            let mut at = x0;
+            for &c in cuts.iter().chain(&[x0 + span]) {
+                r.set_columns(
+                    Rect::new(at, 0, c - at, HH),
+                    (0x7FFF_0000, 0x7F00_00FF, x0, span),
+                );
+                at = c;
+            }
         }
-        let (x0, span) = (5u32, 290u32);
-        let mut at = x0;
-        for &c in cuts.iter().chain(&[x0 + span]) {
-            r.set_columns(
-                Rect::new(at, 0, c - at, HH),
-                (0x7FFF_0000, 0x7F00_00FF, x0, span),
-            );
-            at = c;
-        }
-        drop(r);
         px
     };
     // the plain floor against the two gradients' own columns
