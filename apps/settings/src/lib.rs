@@ -32,8 +32,8 @@ use rp_app::aurora::{self, Style};
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{
-    AppBackground, Change, Color, Desktop, LIGHT_LEVEL_MIN, Light, Motion, Name, Place, SWATCHES,
-    System, Wallpaper,
+    AppBackground, CONTRAST_DEFAULT, CONTRAST_MAX, Change, Color, Desktop, LIGHT_LEVEL_MIN, Light,
+    Motion, Name, Place, SWATCHES, System, Wallpaper,
 };
 use rp_app::{
     Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
@@ -281,6 +281,11 @@ pub enum Hit {
     Lightness,
     /// The light look's level slider (Themes & desktop).
     LightLevel,
+    /// The picture's contrast slider, beside the brightness
+    /// (display-calibration.md, the owner 2026-10-17).
+    Contrast,
+    /// The picture's chips: 0 RetroPane's, 1 the original.
+    Picture(u8),
 }
 
 /// The style tiles' size, and the room between them.
@@ -368,6 +373,8 @@ pub struct Settings {
     drag_tile: Option<AppBackground>,
     /// The light level's slider under the pen.
     level_sliding: bool,
+    /// Whether the pen is on the contrast slider.
+    contrast_sliding: bool,
     /// The scratch a tile's planes are unpacked into.
     thumb_buf: [u8; THUMB_BYTES],
 }
@@ -415,6 +422,7 @@ macro_rules! settings_start {
             drag: None,
             drag_tile: None,
             level_sliding: false,
+            contrast_sliding: false,
             thumb_buf: @each 0,
         })
     };
@@ -499,6 +507,7 @@ impl Settings {
         self.lightness_sliding = false;
         self.drag = None;
         self.level_sliding = false;
+        self.contrast_sliding = false;
         if p == Page::Home {
             self.draft_glass = glass_shown(&self.sys);
         }
@@ -847,12 +856,24 @@ impl Settings {
             kit::section(f, cx, sy, b"SCREEN", DIM);
         }
         y += 24;
-        let g = Rect::new(MARGIN, 0, WIDE, kit::ROW + 8);
-        if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
-            kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
-            slider(f, cx, slider_track(r0), self.sys.light_level);
+        let g = Rect::new(MARGIN, 0, WIDE, 2 * kit::ROW + 8);
+        if let Some(c) = self.card_at(f, cx, y, 2) {
+            if let Some(r0) = c.row(0) {
+                kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
+                slider(f, cx, slider_track(r0), self.sys.light_level);
+            }
+            if let Some(r1) = c.row(1) {
+                let word = if self.sys.original { DIM } else { TEXT };
+                kit::text(f, r1.x + 12, r1.y + 32, cx.fonts.ui, word, b"Contrast");
+                slider(f, cx, slider_track(r1), contrast_shown(self.sys.contrast));
+            }
         }
         self.target(Hit::LightLevel, Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        self.target(
+            Hit::Contrast,
+            Rect::new(MARGIN, 0, WIDE, kit::ROW),
+            y + 4 + i32::from(kit::ROW),
+        );
         y += i32::from(g.h) + CAPTION;
         if let Ok(sy) = u16::try_from(y)
             && self.list.shows(view, y - 16, 20)
@@ -863,8 +884,44 @@ impl Settings {
                 sy,
                 cx.fonts.label,
                 DIM,
-                b"THE SCREEN'S BACKLIGHT, IN EVERY LOOK",
+                b"THE BACKLIGHT, AND THE PICTURE'S CURVE",
             );
+        }
+        y += 24;
+        // The picture: RetroPane's (the owner's curve and color) or
+        // Windows Mobile's own (display-calibration.md: "Original stays a
+        // choice").
+        let chips = Rect::new(MARGIN, 0, WIDE, 44);
+        if let Some(r) = at(chips, y, view) {
+            kit::chips(
+                f,
+                cx,
+                r,
+                &[b"RetroPane", b"Original"],
+                usize::from(self.sys.original),
+                tint::WEATHER,
+            );
+        }
+        for i in 0..2 {
+            self.target(Hit::Picture(i as u8), kit::chip(chips, 2, i), y);
+        }
+        y += i32::from(chips.h) + CAPTION;
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(view, y - 16, 20)
+        {
+            let mut note = *b"CONTRAST 1.75, THE DEFAULT";
+            let st = 100 + 25 * u16::from(self.sys.contrast.min(CONTRAST_MAX));
+            note[9] = b'0' + (st / 100) as u8;
+            note[11] = b'0' + (st / 10 % 10) as u8;
+            note[12] = b'0' + (st % 10) as u8;
+            let text: &[u8] = if self.sys.original {
+                b"ORIGINAL: WINDOWS MOBILE'S PICTURE, NO CURVE"
+            } else if self.sys.contrast == CONTRAST_DEFAULT {
+                &note
+            } else {
+                &note[..13]
+            };
+            kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, text);
         }
         y + 24
     }
@@ -1473,6 +1530,35 @@ impl Settings {
         Reply::Redraw
     }
 
+    /// The contrast under the pen at `x`, asked for at its nearest step
+    /// (the dial's quarter steps; each shows at once, the shell loading the
+    /// wallpaper through the new curve).
+    fn contrast_to(&mut self, x: u16) -> Reply {
+        let Some(r) = self.nav.find(Hit::Contrast) else {
+            return Reply::Nothing;
+        };
+        let t = slider_track(r);
+        let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * u32::from(CONTRAST_MAX);
+        let v = ((v + u32::from(t.w) / 2) / u32::from(t.w)) as u8;
+        self.set_contrast(v)
+    }
+
+    /// Contrast step `v` asked for (and RetroPane's picture, if the
+    /// original was on: moving the dial means a curve is wanted).
+    fn set_contrast(&mut self, v: u8) -> Reply {
+        let v = v.min(CONTRAST_MAX);
+        if v == self.sys.contrast && !self.sys.original {
+            return Reply::Nothing;
+        }
+        if self.sys.original {
+            self.queue(Change::Original(false));
+        }
+        if v != self.sys.contrast {
+            self.queue(Change::Contrast(v));
+        }
+        Reply::Redraw
+    }
+
     /// Leaving App background without Done: what it opened with, back.
     fn cancel_backdrop(&mut self) {
         let (now, was) = (self.sys.backdrop, self.was_backdrop);
@@ -1584,7 +1670,16 @@ impl Settings {
                 }
                 Reply::Redraw
             }
-            Hit::Glass(_) | Hit::Hue | Hit::Lightness | Hit::LightLevel => Reply::Nothing,
+            Hit::Glass(_) | Hit::Hue | Hit::Lightness | Hit::LightLevel | Hit::Contrast => {
+                Reply::Nothing
+            }
+            Hit::Picture(i) => {
+                let original = i == 1;
+                if original != self.sys.original {
+                    self.queue(Change::Original(original));
+                }
+                Reply::Redraw
+            }
             Hit::Dim => {
                 self.draft_dim = !self.draft_dim;
                 self.queue(Change::DimAtNight(self.draft_dim));
@@ -1788,6 +1883,18 @@ impl Settings {
             }
             Key::Left | Key::Right
                 if self.focus.rect().is_some()
+                    && self.focus.rect() == self.nav.find(Hit::Contrast) =>
+            {
+                let v = if k == Key::Left {
+                    self.sys.contrast.saturating_sub(1)
+                } else {
+                    self.sys.contrast + 1
+                };
+                self.set_contrast(v);
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
+                if self.focus.rect().is_some()
                     && self.focus.rect() == self.nav.find(Hit::Lightness) =>
             {
                 let step: i16 = if k == Key::Left { -10 } else { 10 };
@@ -1888,6 +1995,19 @@ impl Settings {
                 self.level_sliding = true;
                 self.focus.clear();
                 return self.level_to(x);
+            }
+            Event::PenDown { x, y }
+                if self.hits.at(x, y) == Some(Hit::Contrast)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.contrast_sliding = true;
+                self.focus.clear();
+                return self.contrast_to(x);
+            }
+            Event::PenMove { x, .. } if self.contrast_sliding => return self.contrast_to(x),
+            Event::PenUp { x, .. } if self.contrast_sliding => {
+                self.contrast_sliding = false;
+                return self.contrast_to(x);
             }
             Event::PenMove { x, .. } if self.level_sliding => return self.level_to(x),
             Event::PenUp { x, .. } if self.level_sliding => {
@@ -2047,6 +2167,11 @@ fn folder(f: &mut Frame, r: Rect) {
 /// sliders' tracks.
 fn look_chips(row: Rect) -> Rect {
     Rect::new(row.x + 150, row.y + (row.h - 36) / 2, row.w - 150 - 12, 36)
+}
+
+/// The contrast step shown on a 0-100 slider.
+fn contrast_shown(step: u8) -> u8 {
+    (u16::from(step.min(CONTRAST_MAX)) * 100 / u16::from(CONTRAST_MAX)) as u8
 }
 
 /// The slider's track in a row.

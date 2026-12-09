@@ -932,6 +932,10 @@ pub struct WallScratch {
     /// itself is returned, not kept: rp-today's zeroed RAM is at its
     /// budget.
     clock: fn() -> u32,
+    /// The picture's contrast step and Original (Settings > Display,
+    /// `System::contrast` and `original`): the curve a wallpaper loads
+    /// through, made once a load (256 bytes of stack, not kept).
+    picture: (u8, bool),
 }
 
 /// Where a wallpaper's load spends its time, in [`WallScratch`]'s clock's
@@ -974,7 +978,15 @@ impl WallScratch {
             hue: rp_app::system::NO_HUE,
             look: rp_draw::frost::Streaks::DARK,
             clock: no_clock,
+            picture: (rp_draw::look::DEFAULT_STEP, false),
         }
+    }
+
+    /// The picture the next load uses; whether it differs from the last.
+    pub fn set_picture(&mut self, step: u8, original: bool) -> bool {
+        let changed = self.picture != (step, original);
+        self.picture = (step, original);
+        changed
     }
 
     /// The clock [`load_wallpaper`] splits its time by (the image's
@@ -1062,6 +1074,10 @@ pub fn wallpaper_rows(
     let (luma, chroma) = wallpaper.split_at((W * H).min(wallpaper.len()));
     let (u, v) = chroma.split_at((W * H / 4).min(chroma.len()));
     s.err = [[[0; 3]; W + 2]; 2];
+    // The picture (Settings > Display; a build with RP_PICTURE_ORIGINAL is
+    // the original whatever the setting), before the dither.
+    let original = s.picture.1 || !rp_draw::look::ON;
+    let curve = rp_draw::look::curve(s.picture.0, original);
     for y in 0..H {
         let (cur, next) = (y % 2, (y + 1) % 2);
         // Floyd-Steinberg with its errors carried (R616: the dither was
@@ -1078,12 +1094,9 @@ pub fn wallpaper_rows(
                 u.get(c).copied().unwrap_or(128),
                 v.get(c).copied().unwrap_or(128),
             );
-            // The default picture (the owner, 2026-10-22), before the dither.
-            let (r8, g8, b8) = if rp_draw::look::ON {
-                rp_draw::look::apply(r8, g8, b8)
-            } else {
-                (r8, g8, b8)
-            };
+            // The picture (the owner's default 2026-10-22, or the dial's),
+            // before the dither.
+            let (r8, g8, b8) = rp_draw::look::apply_with(&curve, original, r8, g8, b8);
             let px = match depth {
                 Depth::Full => [r8, g8, b8],
                 Depth::Rgb565 => {

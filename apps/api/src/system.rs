@@ -235,6 +235,37 @@ pub struct System {
     /// The glass's streaks' strength, 0 (none) to 100 (twice the
     /// approved), 50 the approved art (R560).
     pub streaks: u8,
+    /// The picture's contrast: the S-curve's strength `1 + contrast / 4`
+    /// (0: no curve, 1.00, to [`CONTRAST_MAX`]: 4.00), [`CONTRAST_DEFAULT`]
+    /// (1.75) the owner's pick (display-calibration.md, "Settings > Display
+    /// gets a contrast slider next to the brightness slider", 2026-10-17).
+    pub contrast: u8,
+    /// Windows Mobile's own picture: no curve and no added saturation
+    /// (display-calibration.md: "Original stays a choice").
+    pub original: bool,
+}
+
+/// The contrast slider's last step (strength 4.00).
+pub const CONTRAST_MAX: u8 = 12;
+/// The owner's pick, strength 1.75 (looks strength run 4, 2026-10-17).
+pub const CONTRAST_DEFAULT: u8 = 3;
+
+/// The picture's contrast and Original as kept beside the settings (four
+/// bytes: a mark, the contrast step, Original, a spare); `None` for
+/// anything else (a record from before the setting: the default stands).
+#[must_use]
+pub const fn picture_record(contrast: u8, original: bool) -> [u8; 4] {
+    [0xD5, contrast, original as u8, 0]
+}
+
+/// The contrast and Original [`picture_record`] kept, if whole and in
+/// range.
+#[must_use]
+pub fn picture_of(b: &[u8]) -> Option<(u8, bool)> {
+    match *b.get(..4)? {
+        [0xD5, c, o, 0] if c <= CONTRAST_MAX && o <= 1 => Some((c, o == 1)),
+        _ => None,
+    }
 }
 
 /// Each look's glass shade at the tint slider's ends (dark look, light
@@ -489,6 +520,8 @@ impl System {
         tints: [50, 50],
         lit: false,
         streaks: 50,
+        contrast: CONTRAST_DEFAULT,
+        original: false,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -540,6 +573,9 @@ impl System {
             Change::Tint(v) | Change::Streaks(v) if v > 100 => return None,
             Change::Tint(v) => s.tints[usize::from(s.lit)] = v,
             Change::Streaks(v) => s.streaks = v,
+            Change::Contrast(v) if v > CONTRAST_MAX => return None,
+            Change::Contrast(v) => s.contrast = v,
+            Change::Original(v) => s.original = v,
         }
         Some(s)
     }
@@ -606,6 +642,8 @@ impl System {
             tints: [50, 50],
             lit: false,
             streaks: 50,
+            contrast: CONTRAST_DEFAULT,
+            original: false,
         })
     }
 }
@@ -649,11 +687,37 @@ pub enum Change {
     Tint(u8),
     /// The glass's streaks' strength, 0-100.
     Streaks(u8),
+    /// The picture's contrast step, 0-[`CONTRAST_MAX`].
+    Contrast(u8),
+    /// Windows Mobile's own picture on or off.
+    Original(bool),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_is_checked_and_kept_in_its_own_record() {
+        let s = System::DEFAULT;
+        assert_eq!((s.contrast, s.original), (CONTRAST_DEFAULT, false));
+        assert_eq!(s.with(Change::Contrast(CONTRAST_MAX + 1)), None);
+        assert_eq!(s.with(Change::Contrast(0)).map(|s| s.contrast), Some(0));
+        assert_eq!(
+            s.with(Change::Original(true)).map(|s| s.original),
+            Some(true)
+        );
+        for c in 0..=CONTRAST_MAX {
+            for o in [false, true] {
+                assert_eq!(picture_of(&picture_record(c, o)), Some((c, o)));
+            }
+        }
+        assert_eq!(picture_of(&[0; 4]), None, "from before the setting");
+        assert_eq!(picture_of(&[0xD5, CONTRAST_MAX + 1, 0, 0]), None);
+        assert_eq!(picture_of(&[0xD5, 3, 2, 0]), None);
+        assert_eq!(picture_of(&[0xD5, 3, 0, 1]), None);
+        assert_eq!(picture_of(&[0xD5, 3]), None);
+    }
 
     #[test]
     fn the_light_level_is_checked_and_kept_in_its_own_record() {

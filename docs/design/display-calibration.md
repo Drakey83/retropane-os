@@ -601,6 +601,19 @@ times better than it was". Design notes for when Settings is built:
   table made at build time (`rp-looks`' `build.rs` is the reference).
 - Games keep their own per-game curve (apps-and-packs §6a) on top.
 
+**Built 2026-12-08 (Settings > Themes & desktop, SCREEN):** a Contrast
+slider under Brightness, the dial's 13 steps (1.00 to 4.00, the caption
+naming the strength, "THE DEFAULT" at 1.75), by D-pad (left/right a step)
+and pen (the nearest step), and two chips, **RetroPane** and **Original**
+(Windows Mobile's picture: no curve, no added saturation); moving the dial
+while Original is on brings the curve back at that step. Kept on the card
+in its own record (`System::contrast`, `original`; mark `0xD5`). The shell
+loads the wallpaper and its frost again through the chosen curve
+(`rp_draw::look::curve`: step 3 is `CURVE` itself, the picture proven on
+the X51v; the others the owner's 17 points joined, as `rp-looks` showed
+them), before the dither as ruled. Icons and the theme's colors keep the
+default curve until R629 (`look::from_default`).
+
 ## Measured with a colorimeter (2026-10-17)
 
 The owner has a Datacolor Spyder4, which takes the eye out of the readings

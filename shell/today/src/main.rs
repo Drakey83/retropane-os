@@ -3246,7 +3246,7 @@ mod image {
         let b = s.encode();
         let _ = writeln!(
             RunLog,
-            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} shade {} dark {} light streaks {}",
+            "system: {what}: desktop {} motion {} light {} wallpaper {} {} glass {} dim {} light level {} shade {} dark {} light streaks {} contrast {} original {}",
             b[1],
             b[2],
             b[3],
@@ -3257,7 +3257,9 @@ mod image {
             s.light_level,
             s.tints[0],
             s.tints[1],
-            s.streaks
+            s.streaks,
+            s.contrast,
+            u8::from(s.original)
         );
     }
 
@@ -4695,6 +4697,7 @@ mod image {
                 }
             }
             while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+            wall.set_picture(system.contrast, system.original);
             rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
             shell.set_wall_hue(wall.hue());
             gfx.two_d().wallpaper_changed();
@@ -5924,7 +5927,12 @@ mod image {
                 Action::Changed(c) => {
                     use rp_app::system::{Change, Desktop};
                     match c {
-                        Change::Wallpaper(_) | Change::DimAtNight(_) => sys.wall = true,
+                        // The picture: the wallpaper loads again through
+                        // the new curve (Settings > Display's contrast).
+                        Change::Wallpaper(_)
+                        | Change::DimAtNight(_)
+                        | Change::Contrast(_)
+                        | Change::Original(_) => sys.wall = true,
                         Change::OwnWallpaper(n) => sys.own = Some(n),
                         Change::Desktop(Desktop::Classic) => sys.load_desk = true,
                         // The apps' background: the next frame paints the
@@ -6656,6 +6664,7 @@ mod image {
                     }
                     sys.dimmed = dim;
                     while matches!(gfx.poll(&mut gclock), Step::Wait(_)) {}
+                    wall.set_picture(s.contrast, s.original);
                     rp_today::load_wallpaper(gfx.two_d(), wallpaper, Depth::Rgb565, wall);
                     shell.set_wall_hue(wall.hue());
                     gfx.two_d().wallpaper_changed();

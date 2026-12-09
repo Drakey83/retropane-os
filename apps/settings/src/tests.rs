@@ -310,7 +310,12 @@ fn every_target_on_every_page_is_reached_by_the_d_pad() {
                 .chain((0..3).map(Hit::Look))
                 .chain((0..3).map(Hit::Glass))
                 .chain((0..3).map(Hit::Motion))
-                .chain([Hit::LightLevel])
+                .chain([
+                    Hit::LightLevel,
+                    Hit::Contrast,
+                    Hit::Picture(0),
+                    Hit::Picture(1),
+                ])
                 .collect(),
             _ => (0..TILES as u8).map(Hit::Tile).chain([Hit::Dim]).collect(),
         };
@@ -911,4 +916,93 @@ fn the_wi_fi_and_bluetooth_rows_open_wireless() {
         tap_hit(&mut s, Hit::Applet(BLUETOOTH_APPLET)),
         Reply::Open(Place::Bluetooth)
     );
+}
+
+#[test]
+fn the_contrast_follows_the_d_pad_and_the_pen_in_quarter_steps_and_original_is_a_chip() {
+    let mut s = app();
+    draw(&mut s);
+    let cx = ctx();
+    for _ in 0..80 {
+        if s.focus.rect().is_some() && s.focus.rect() == s.nav.find(Hit::Contrast) {
+            break;
+        }
+        s.event(Event::Key(Key::Down), &cx);
+        draw(&mut s);
+    }
+    assert_eq!(
+        s.focus.rect(),
+        s.nav.find(Hit::Contrast),
+        "reached by the D-pad"
+    );
+    assert_eq!(s.sys.contrast, CONTRAST_DEFAULT);
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), [Change::Contrast(CONTRAST_DEFAULT + 1)]);
+    let mut sys = s.sys;
+    sys.contrast = 0;
+    s.system(&sys);
+    s.event(Event::Key(Key::Left), &cx);
+    assert_eq!(settle(&mut s), [], "not under 1.00");
+    sys.contrast = CONTRAST_MAX;
+    s.system(&sys);
+    s.event(Event::Key(Key::Right), &cx);
+    assert_eq!(settle(&mut s), [], "not over 4.00");
+    // The pen: the track's start is 1.00, its end 4.00, its middle 2.50.
+    draw(&mut s);
+    let row = s.hits.find(Hit::Contrast).expect("drawn");
+    let t = slider_track(row);
+    let y = row.y + row.h / 2;
+    s.event(Event::PenDown { x: t.x, y }, &cx);
+    s.event(Event::PenUp { x: t.x, y }, &cx);
+    assert_eq!(settle(&mut s), [Change::Contrast(0)]);
+    s.event(
+        Event::PenDown {
+            x: t.x + t.w / 2,
+            y,
+        },
+        &cx,
+    );
+    s.event(
+        Event::PenUp {
+            x: t.x + t.w / 2,
+            y,
+        },
+        &cx,
+    );
+    assert_eq!(settle(&mut s), [Change::Contrast(6)]);
+    // Original: a chip; the dial moved while it is on brings the curve back.
+    draw(&mut s);
+    tap_hit(&mut s, Hit::Picture(1));
+    assert_eq!(settle(&mut s), [Change::Original(true)]);
+    tap_hit(&mut s, Hit::Picture(1));
+    assert_eq!(settle(&mut s), [], "already on");
+    // back up to the slider, as a user drags the list
+    let r = s.nav.find(Hit::Contrast).expect("on the page");
+    s.list.scroll.set(i32::from(r.y) - 40);
+    draw(&mut s);
+    let row = s.hits.find(Hit::Contrast).expect("drawn");
+    let t = slider_track(row);
+    s.event(
+        Event::PenDown {
+            x: t.x + t.w / 2,
+            y: row.y + row.h / 2,
+        },
+        &cx,
+    );
+    s.event(
+        Event::PenUp {
+            x: t.x + t.w / 2,
+            y: row.y + row.h / 2,
+        },
+        &cx,
+    );
+    assert_eq!(
+        settle(&mut s),
+        [Change::Original(false)],
+        "the same step, the curve back"
+    );
+    tap_hit(&mut s, Hit::Picture(1));
+    assert_eq!(settle(&mut s), [Change::Original(true)]);
+    tap_hit(&mut s, Hit::Picture(0));
+    assert_eq!(settle(&mut s), [Change::Original(false)]);
 }
