@@ -77,21 +77,8 @@ fn model_pieces(root: &Path, dir: &Path) -> Result<(), String> {
     let text = String::from_utf8(out.stdout).map_err(|e| format!("{MODEL_FILE}: {e}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (file, start, end) in MODEL_PIECES {
-        let mut piece = model_piece(&text, start, end)
-            .ok_or_else(|| format!("{MODEL_FILE} at {tag}: no piece from {start:?} to {end:?}"))?
-            .to_string();
-        for (from, to) in MODEL_FAST {
-            if piece.contains(from) {
-                if piece.matches(from).count() != 1 {
-                    return Err(format!("{MODEL_FILE} at {tag}: {from:?} isn't there once"));
-                }
-                piece = piece.replacen(from, to, 1);
-            } else if file == "mbx_3d.inc" {
-                return Err(format!(
-                    "{MODEL_FILE} at {tag}: {from:?} has changed: the PC's speed-up needs looking at again"
-                ));
-            }
-        }
+        let piece = model_piece(&text, start, end)
+            .ok_or_else(|| format!("{MODEL_FILE} at {tag}: no piece from {start:?} to {end:?}"))?;
         let at = dir.join(file);
         std::fs::write(
             &at,
@@ -101,30 +88,6 @@ fn model_pieces(root: &Path, dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// The model's per-pixel loop, a pixel tested only inside its triangle's
-/// bounds and one pixel more (R620). A pixel outside them fails the
-/// inside test anyway (the triangle is the hull of its corners, and the
-/// edge sums of floats' differences in doubles are exact to far below a
-/// pixel), and a pixel that fails it changes nothing: the same picture,
-/// fewer tests. A corner that isn't a finite number keeps the whole tile.
-/// To go into the fork itself, the emulator faster too (R620's note).
-const MODEL_FAST: [(&str, &str); 1] = [(
-    "    for (py = 0; py < M3_TILE_H; py++) {\n        for (px = 0; px < M3_TILE_W; px++) {",
-    "    int px0 = 0, px1 = M3_TILE_W, py0 = 0, py1 = M3_TILE_H;\n\
-     \x20   if (isfinite(v[0].x) && isfinite(v[1].x) && isfinite(v[2].x) &&\n\
-     \x20       isfinite(v[0].y) && isfinite(v[1].y) && isfinite(v[2].y)) {\n\
-     \x20       double lx = fmin(fmin(v[0].x, v[1].x), v[2].x) - t->x - 1.5;\n\
-     \x20       double hx = fmax(fmax(v[0].x, v[1].x), v[2].x) - t->x + 1.0;\n\
-     \x20       double ly = fmin(fmin(v[0].y, v[1].y), v[2].y) - t->y - 1.5;\n\
-     \x20       double hy = fmax(fmax(v[0].y, v[1].y), v[2].y) - t->y + 1.0;\n\
-     \x20       px0 = lx <= 0 ? 0 : lx >= M3_TILE_W ? M3_TILE_W : (int)lx;\n\
-     \x20       px1 = hx <= 0 ? 0 : hx >= M3_TILE_W ? M3_TILE_W : (int)ceil(hx);\n\
-     \x20       py0 = ly <= 0 ? 0 : ly >= M3_TILE_H ? M3_TILE_H : (int)ly;\n\
-     \x20       py1 = hy <= 0 ? 0 : hy >= M3_TILE_H ? M3_TILE_H : (int)ceil(hy);\n\
-     \x20   }\n\
-     \x20   for (py = py0; py < py1; py++) {\n        for (px = px0; px < px1; px++) {",
-)];
 
 /// `text` from the line `start` begins to the line `end` begins, once each.
 fn model_piece<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -147,17 +110,15 @@ pub fn build(root: &Path) -> Result<(), String> {
     cc::program(root, &tc, &libc, "rpcxx", &root.join("ports/libc"))?;
     let out = root.join("target").join("xash-pc");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    // The X51v's parts, as its build lists them, but the two a demo's
-    // playing never loads: the server (a demo is the client's alone) and
-    // the menu (no menu is drawn into a video).
+    // The X51v's parts, every one as its build lists them: a game replayed
+    // from its tape (R624) runs whole, its server and menu with it (a
+    // demo's playing alone never loaded them).
     let mut lists: Vec<(&str, PathBuf)> = Vec::new();
     for mut part in crate::xash::parts(root, 0) {
-        if matches!(part.name, "server" | "menu") {
-            continue;
-        }
         if part.name == "mpg123" {
             // The MP3 decoder's ARM routines are the ARM's: the generic C
-            // ones here (a video's game is silent; R620 notes the sound).
+            // ones here (the video's sound is the engine's mix, not the decoder's
+            // speed).
             for f in &mut part.flags {
                 if f == "-DOPT_ARM=1" {
                     *f = "-DOPT_GENERIC=1".into();
@@ -219,13 +180,16 @@ pub fn build(root: &Path) -> Result<(), String> {
     let dlls = out.join("dll");
     std::fs::create_dir_all(&dlls).map_err(|e| format!("{}: {e}", dlls.display()))?;
     link_dll(&tc, &libc, &engine, &dlls.join("engine.dll"))?;
-    // The client: its own module, as on the X51v.
-    link_dll(
-        &tc,
-        &libc,
-        &[face, list_of("client")?],
-        &dlls.join("client.dll"),
-    )?;
+    // The client, the server and the menu: each its own module, as on the
+    // X51v (R624: a tape's replay runs the whole game).
+    for part in ["client", "server", "menu"] {
+        link_dll(
+            &tc,
+            &libc,
+            &[face.clone(), list_of(part)?],
+            &dlls.join(format!("{part}.dll")),
+        )?;
+    }
     // The 2700G model: the fork's tile accelerator and 3D core.
     let mdir = out.join("mbx");
     std::fs::create_dir_all(&mdir).map_err(|e| format!("{}: {e}", mdir.display()))?;
