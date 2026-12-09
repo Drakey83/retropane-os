@@ -18,6 +18,20 @@ pub const PROBE_REQUEST: u8 = 0x40;
 pub const PROBE_RESPONSE: u8 = 0x50;
 /// A beacon.
 pub const BEACON: u8 = 0x80;
+/// An association request.
+pub const ASSOC_REQUEST: u8 = 0x00;
+/// An association response.
+pub const ASSOC_RESPONSE: u8 = 0x10;
+/// A disassociation.
+pub const DISASSOC: u8 = 0xA0;
+/// An authentication.
+pub const AUTH: u8 = 0xB0;
+/// A deauthentication.
+pub const DEAUTH: u8 = 0xC0;
+/// The capability field's ESS bit (a station of an access point's network).
+pub const CAP_ESS: u16 = 0x0001;
+/// The capability field's short-preamble bit.
+pub const CAP_SHORT_PREAMBLE: u16 = 0x0020;
 /// The broadcast address.
 pub const BROADCAST: [u8; 6] = [0xFF; 6];
 
@@ -26,6 +40,7 @@ mod eid {
     pub const SSID: u8 = 0;
     pub const RATES: u8 = 1;
     pub const DS: u8 = 3;
+    pub const TIM: u8 = 5;
     pub const RSN: u8 = 48;
     pub const EXT_RATES: u8 = 50;
     pub const VENDOR: u8 = 221;
@@ -73,6 +88,116 @@ pub struct Bss {
     pub protection: Protection,
     /// The beacon interval, in time units (1.024 ms).
     pub interval: u16,
+    /// The capability field as sent.
+    pub cap: u16,
+    /// The 802.11b rates offered ([`rate`] bits: 1, 2, 5.5, 11 Mbit/s).
+    pub rates: u8,
+    /// Those of them the network requires (its basic rates).
+    pub basic: u8,
+    /// The DTIM period from a beacon's TIM element (0: none heard).
+    pub dtim: u8,
+    /// The network's RSN element whole, as it advertised it (message 3 of
+    /// the handshake must repeat it byte for byte); `rsn_len` bytes.
+    pub rsn: [u8; RSN_MAX],
+    /// Its length (0: none, or longer than [`RSN_MAX`]).
+    pub rsn_len: u8,
+    /// Whether this station can join it as WPA2-Personal: pairwise and
+    /// group CCMP, PSK, and management frame protection not required.
+    pub psk_ccmp: bool,
+}
+
+/// The longest RSN element kept (a network's with PMKIDs or more suites
+/// is longer; such a network isn't offered).
+pub const RSN_MAX: usize = 64;
+
+/// This station's RSN element: version 1, group CCMP, pairwise CCMP, PSK,
+/// no capabilities (IEEE 802.11-2020 §9.4.2.24).
+pub const STA_RSN: [u8; 22] = [
+    eid::RSN,
+    20,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    4,
+    1,
+    0,
+    0x00,
+    0x0F,
+    0xAC,
+    2,
+    0,
+    0,
+];
+
+/// Whether an RSN element's body offers what [`STA_RSN`] asks: a CCMP
+/// group cipher, CCMP among the pairwise ciphers, PSK among the key
+/// managements, and no requirement of management frame protection.
+fn rsn_psk_ccmp(b: &[u8]) -> bool {
+    const CCMP: [u8; 4] = [0x00, 0x0F, 0xAC, 4];
+    const PSK: [u8; 4] = [0x00, 0x0F, 0xAC, 2];
+    let list = |at: usize| -> Option<(usize, &[u8])> {
+        let n = usize::from(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]));
+        let l = b.get(at + 2..at + 2 + 4 * n)?;
+        Some((at + 2 + 4 * n, l))
+    };
+    if b.len() < 6 || b[..2] != [1, 0] || b[2..6] != CCMP {
+        return false;
+    }
+    let Some((at, pairwise)) = list(6) else {
+        return false;
+    };
+    let Some((at, akm)) = list(at) else {
+        return false;
+    };
+    // RSN capabilities bit 6: management frame protection required
+    let mfp_required = b.get(at).is_some_and(|c| c & 0x40 != 0);
+    pairwise.chunks(4).any(|s| s == CCMP) && akm.chunks(4).any(|s| s == PSK) && !mfp_required
+}
+
+/// The 802.11b rates as one bit each (the ACX100's JOIN masks: Windows
+/// Mobile's `FUN_024f07cc`, acx-mac80211's `RATE111_*`).
+pub mod rate {
+    /// 1 Mbit/s.
+    pub const R1: u8 = 0x01;
+    /// 2 Mbit/s.
+    pub const R2: u8 = 0x02;
+    /// 5.5 Mbit/s.
+    pub const R5_5: u8 = 0x04;
+    /// 11 Mbit/s.
+    pub const R11: u8 = 0x08;
+
+    /// The bit for a rate in 500 kbit/s (as an element carries it, its
+    /// basic bit off), or 0 for a rate this radio lacks.
+    #[must_use]
+    pub const fn bit(r: u8) -> u8 {
+        match r {
+            2 => R1,
+            4 => R2,
+            11 => R5_5,
+            22 => R11,
+            _ => 0,
+        }
+    }
+
+    /// A bit's rate in 500 kbit/s (`bit`'s inverse; 0 for none).
+    #[must_use]
+    pub const fn of(bit: u8) -> u8 {
+        match bit {
+            R1 => 2,
+            R2 => 4,
+            R5_5 => 11,
+            R11 => 22,
+            _ => 0,
+        }
+    }
 }
 
 impl Bss {
@@ -80,6 +205,12 @@ impl Bss {
     #[must_use]
     pub fn name(&self) -> &[u8] {
         &self.ssid[..usize::from(self.ssid_len)]
+    }
+
+    /// Its RSN element as advertised (empty: none kept).
+    #[must_use]
+    pub fn rsn(&self) -> &[u8] {
+        &self.rsn[..usize::from(self.rsn_len)]
     }
 }
 
@@ -192,6 +323,13 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
         b_joins: true,
         protection: Protection::Open,
         interval: u16::from_le_bytes([f[HEADER + 8], f[HEADER + 9]]),
+        cap: u16::from_le_bytes([f[HEADER + 10], f[HEADER + 11]]),
+        rates: 0,
+        basic: 0,
+        dtim: 0,
+        rsn: [0; RSN_MAX],
+        rsn_len: 0,
+        psk_ccmp: false,
     };
     b.bssid.copy_from_slice(&f[16..22]);
     let cap = u16::from_le_bytes([f[HEADER + 10], f[HEADER + 11]]);
@@ -218,6 +356,10 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
                     if raw & 0x80 != 0 && !matches!(r, 2 | 4 | 11 | 22) {
                         b.b_joins = false;
                     }
+                    b.rates |= rate::bit(r);
+                    if raw & 0x80 != 0 {
+                        b.basic |= rate::bit(r);
+                    }
                 }
             }
             eid::DS => {
@@ -226,7 +368,16 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
                 }
                 b.channel = body[0];
             }
-            eid::RSN => rsn = true,
+            // count, period, ...: the period
+            eid::TIM if len >= 2 => b.dtim = body[1],
+            eid::RSN => {
+                rsn = true;
+                if 2 + len <= RSN_MAX {
+                    b.rsn[..2 + len].copy_from_slice(&f[at..at + 2 + len]);
+                    b.rsn_len = (2 + len) as u8;
+                    b.psk_ccmp = rsn_psk_ccmp(body);
+                }
+            }
             eid::VENDOR if body.starts_with(&WPA_OUI) => wpa = true,
             _ => {}
         }
@@ -244,9 +395,228 @@ pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
     Ok(b)
 }
 
+/// A management frame's header into `f` (at least [`HEADER`] bytes):
+/// `fc`, to `da`, from `sa`, of network `bssid`, sequence number `seq`.
+fn header(f: &mut [u8], fc: u8, da: &[u8; 6], sa: &[u8; 6], bssid: &[u8; 6], seq: u16) {
+    f[..HEADER].fill(0);
+    f[0] = fc;
+    f[4..10].copy_from_slice(da);
+    f[10..16].copy_from_slice(sa);
+    f[16..22].copy_from_slice(bssid);
+    f[22..24].copy_from_slice(&(seq << 4).to_le_bytes());
+}
+
+/// An open-system authentication request (802.11-2020 9.3.3.12: algorithm
+/// 0, transaction 1, status 0) from `sta` to `bssid` into `out`: its
+/// length (30), or `None` if `out` is shorter.
+#[must_use]
+pub fn auth_request(sta: &[u8; 6], bssid: &[u8; 6], seq: u16, out: &mut [u8]) -> Option<usize> {
+    let f = out.get_mut(..HEADER + 6)?;
+    header(f, AUTH, bssid, sta, bssid, seq);
+    f[HEADER..].copy_from_slice(&[0, 0, 1, 0, 0, 0]);
+    Some(HEADER + 6)
+}
+
+/// An association request (9.3.3.6) from `sta` to `bss` into `out`: the
+/// capability (ESS, and short preamble when the network offers it), the
+/// listen interval in beacons, the network's name, and the 802.11b rates
+/// both sides have, each marked basic as the network marks it. Its length,
+/// or `None` if `out` is too small or no rate is shared.
+#[must_use]
+pub fn assoc_request(
+    sta: &[u8; 6],
+    bss: &Bss,
+    listen: u16,
+    seq: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    let shared = bss.rates & (rate::R1 | rate::R2 | rate::R5_5 | rate::R11);
+    if shared == 0 {
+        return None;
+    }
+    let name = bss.name();
+    let n_rates = shared.count_ones() as usize;
+    // WPA2-Personal's element after the rates, for a network that offers it
+    let rsn: &[u8] = if bss.protection == Protection::Rsn {
+        if !bss.psk_ccmp {
+            return None;
+        }
+        &STA_RSN
+    } else {
+        &[]
+    };
+    let n = HEADER + 4 + 2 + name.len() + 2 + n_rates + rsn.len();
+    let f = out.get_mut(..n)?;
+    header(f, ASSOC_REQUEST, &bss.bssid, sta, &bss.bssid, seq);
+    let cap = CAP_ESS | (bss.cap & CAP_SHORT_PREAMBLE);
+    f[HEADER..HEADER + 2].copy_from_slice(&cap.to_le_bytes());
+    f[HEADER + 2..HEADER + 4].copy_from_slice(&listen.to_le_bytes());
+    let mut at = HEADER + 4;
+    f[at] = eid::SSID;
+    f[at + 1] = name.len() as u8;
+    f[at + 2..at + 2 + name.len()].copy_from_slice(name);
+    at += 2 + name.len();
+    f[at] = eid::RATES;
+    f[at + 1] = n_rates as u8;
+    at += 2;
+    for bit in [rate::R1, rate::R2, rate::R5_5, rate::R11] {
+        if shared & bit != 0 {
+            f[at] = rate::of(bit) | if bss.basic & bit != 0 { 0x80 } else { 0 };
+            at += 1;
+        }
+    }
+    f[at..at + rsn.len()].copy_from_slice(rsn);
+    Some(n)
+}
+
+/// What an access point said to a station joining it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Answer {
+    /// An authentication's second transaction: its status (0: success).
+    Auth(u16),
+    /// An association response: its status and, on success, the
+    /// association ID (its top two bits cleared).
+    Assoc(u16, u16),
+    /// A deauthentication: its reason.
+    Deauth(u16),
+    /// A disassociation: its reason.
+    Disassoc(u16),
+}
+
+/// Frame `f` read as `bssid`'s answer to `sta` ([`Answer`]); `None` for
+/// any other frame (another sender, another station, another kind, or
+/// shorter than its fixed fields: never read past its end).
+#[must_use]
+pub fn parse_answer(f: &[u8], sta: &[u8; 6], bssid: &[u8; 6]) -> Option<Answer> {
+    if f.len() < HEADER + 2 || &f[4..10] != sta || &f[10..16] != bssid {
+        return None;
+    }
+    let u = |at: usize| -> Option<u16> {
+        let b = f.get(HEADER + at..HEADER + at + 2)?;
+        Some(u16::from_le_bytes([b[0], b[1]]))
+    };
+    match f[0] {
+        // open system's second transaction only
+        AUTH if u(0)? == 0 && u(2)? == 2 => Some(Answer::Auth(u(4)?)),
+        ASSOC_RESPONSE => Some(Answer::Assoc(u(2)?, u(4)? & 0x3FFF)),
+        DEAUTH => Some(Answer::Deauth(u(0)?)),
+        DISASSOC => Some(Answer::Disassoc(u(0)?)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heard(rates: &[u8], cap: u16) -> Bss {
+        let mut el = vec![0, 4];
+        el.extend_from_slice(b"Home");
+        el.push(1);
+        el.push(rates.len() as u8);
+        el.extend_from_slice(rates);
+        el.extend_from_slice(&[3, 1, 6, 5, 4, 0, 3, 0, 0]);
+        parse_bss(&beacon(cap, &el)).unwrap()
+    }
+
+    #[test]
+    fn a_beacon_gives_the_join_its_rates_capability_and_dtim() {
+        let b = heard(&[0x82, 0x84, 0x0B, 0x16, 0x0C], 0x0021);
+        assert_eq!(b.rates, rate::R1 | rate::R2 | rate::R5_5 | rate::R11);
+        assert_eq!(b.basic, rate::R1 | rate::R2);
+        assert_eq!(b.cap, 0x0021);
+        assert_eq!(b.dtim, 3);
+        assert_eq!((rate::bit(22), rate::of(rate::R5_5)), (rate::R11, 11));
+        assert_eq!(rate::bit(12), 0, "6 Mbit/s: not this radio's");
+    }
+
+    #[test]
+    fn an_auth_request_is_open_system_transaction_one() {
+        let (sta, ap) = ([2, 0x52, 0, 0, 0, 9], [2, 0x52, 0x50, 0, 0, 1]);
+        let mut f = [0u8; 40];
+        assert_eq!(auth_request(&sta, &ap, 3, &mut f), Some(30));
+        assert_eq!(f[0], AUTH);
+        assert_eq!(
+            (&f[4..10], &f[10..16], &f[16..22]),
+            (&ap[..], &sta[..], &ap[..])
+        );
+        assert_eq!(&f[22..24], &[0x30, 0], "sequence 3");
+        assert_eq!(&f[24..30], &[0, 0, 1, 0, 0, 0]);
+        assert_eq!(auth_request(&sta, &ap, 0, &mut [0u8; 29]), None);
+    }
+
+    #[test]
+    fn an_assoc_request_offers_the_shared_rates_marked_as_the_network_marks_them() {
+        let sta = [2, 0x52, 0, 0, 0, 9];
+        // 1 and 2 basic, 5.5 and 11 offered, 6 (802.11g) not ours
+        let b = heard(&[0x82, 0x84, 0x0B, 0x16, 0x0C], 0x0021);
+        let mut f = [0u8; 80];
+        let n = assoc_request(&sta, &b, 10, 1, &mut f).unwrap();
+        assert_eq!(f[0], ASSOC_REQUEST);
+        assert_eq!(&f[4..10], &b.bssid);
+        assert_eq!(&f[24..26], &(CAP_ESS | CAP_SHORT_PREAMBLE).to_le_bytes());
+        assert_eq!(&f[26..28], &[10, 0], "listen every 10 beacons");
+        assert_eq!(&f[28..34], &[0, 4, b'H', b'o', b'm', b'e']);
+        assert_eq!(&f[34..n], &[1, 4, 0x82, 0x84, 0x0B, 0x16]);
+        assert_eq!(n, 40);
+        // no short preamble offered: none asked for
+        let long = heard(&[0x82], 0x0001);
+        let n = assoc_request(&sta, &long, 10, 1, &mut f).unwrap();
+        assert_eq!(&f[24..26], &CAP_ESS.to_le_bytes());
+        assert_eq!(&f[n - 3..n], &[1, 1, 0x82]);
+        // nothing shared: nothing to ask
+        let g = heard(&[0x8C, 0x12], 0x0001);
+        assert_eq!(assoc_request(&sta, &g, 10, 1, &mut f), None);
+        assert_eq!(assoc_request(&sta, &b, 10, 1, &mut [0u8; 39]), None);
+    }
+
+    #[test]
+    fn answers_are_read_only_from_the_network_to_this_station() {
+        let (sta, ap) = ([2, 0x52, 0, 0, 0, 9], [2, 0x52, 0x50, 0, 0, 1]);
+        let frame = |fc: u8, da: [u8; 6], sa: [u8; 6], body: &[u8]| {
+            let mut f = vec![0u8; HEADER];
+            f[0] = fc;
+            f[4..10].copy_from_slice(&da);
+            f[10..16].copy_from_slice(&sa);
+            f[16..22].copy_from_slice(&sa);
+            f.extend_from_slice(body);
+            f
+        };
+        let ok = frame(AUTH, sta, ap, &[0, 0, 2, 0, 0, 0]);
+        assert_eq!(parse_answer(&ok, &sta, &ap), Some(Answer::Auth(0)));
+        let refused = frame(AUTH, sta, ap, &[0, 0, 2, 0, 13, 0]);
+        assert_eq!(parse_answer(&refused, &sta, &ap), Some(Answer::Auth(13)));
+        // our own request echoed, or shared key's transactions: not an answer
+        assert_eq!(
+            parse_answer(&frame(AUTH, sta, ap, &[0, 0, 1, 0, 0, 0]), &sta, &ap),
+            None
+        );
+        assert_eq!(
+            parse_answer(&frame(AUTH, sta, ap, &[1, 0, 2, 0, 0, 0]), &sta, &ap),
+            None
+        );
+        let assoc = frame(ASSOC_RESPONSE, sta, ap, &[0x21, 0, 0, 0, 0x01, 0xC0, 1, 4]);
+        assert_eq!(parse_answer(&assoc, &sta, &ap), Some(Answer::Assoc(0, 1)));
+        assert_eq!(
+            parse_answer(&frame(DEAUTH, sta, ap, &[7, 0]), &sta, &ap),
+            Some(Answer::Deauth(7))
+        );
+        assert_eq!(
+            parse_answer(&frame(DISASSOC, sta, ap, &[8, 0]), &sta, &ap),
+            Some(Answer::Disassoc(8))
+        );
+        // to another station, from another network, or cut short
+        assert_eq!(
+            parse_answer(&frame(AUTH, ap, ap, &[0, 0, 2, 0, 0, 0]), &sta, &ap),
+            None
+        );
+        assert_eq!(
+            parse_answer(&frame(AUTH, sta, sta, &[0, 0, 2, 0, 0, 0]), &sta, &ap),
+            None
+        );
+        assert_eq!(parse_answer(&ok[..28], &sta, &ap), None);
+        assert_eq!(parse_answer(&assoc[..28], &sta, &ap), None);
+    }
 
     fn beacon(cap: u16, elements: &[u8]) -> Vec<u8> {
         let mut f = vec![0u8; HEADER + 12];
@@ -354,6 +724,64 @@ mod tests {
         // a basic g rate in the extended rates counts too
         let ext = [1, 4, 0x82, 0x84, 0x8B, 0x96, 50, 1, 0x8C];
         assert!(!parse_bss(&beacon(0, &ext)).unwrap().b_joins);
+    }
+
+    #[test]
+    fn wpa2_personal_is_offered_only_for_ccmp_and_psk_without_mfp_required() {
+        let ok = parse_bss(&beacon(CAP_PRIVACY, &STA_RSN)).unwrap();
+        assert!(ok.psk_ccmp);
+        assert_eq!(ok.rsn(), &STA_RSN[..], "kept whole for message 3");
+        let with = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut e = STA_RSN.to_vec();
+            f(&mut e);
+            e[1] = (e.len() - 2) as u8;
+            parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap().psk_ccmp
+        };
+        // a TKIP group (mixed WPA/WPA2): its broadcasts would need TKIP
+        assert!(!with(&|e| e[7] = 2));
+        // SAE only (WPA3-Personal): no PSK
+        assert!(!with(&|e| e[19] = 8));
+        // management frame protection required
+        assert!(!with(&|e| e[20] = 0x40));
+        // capable but not required: joinable
+        assert!(with(&|e| e[20] = 0x80));
+        // two pairwise ciphers, CCMP second; two AKMs, PSK second
+        assert!(with(&|e| {
+            e.splice(8..14, [2, 0, 0x00, 0x0F, 0xAC, 2, 0x00, 0x0F, 0xAC, 4]);
+            e.splice(18..24, [2, 0, 0x00, 0x0F, 0xAC, 8, 0x00, 0x0F, 0xAC, 2]);
+        }));
+        // a list longer than the element
+        assert!(!with(&|e| e[8] = 9));
+        // an element longer than kept: shown, never offered
+        let mut long = STA_RSN.to_vec();
+        long.extend_from_slice(&[0; 50]);
+        long[1] = (long.len() - 2) as u8;
+        let b = parse_bss(&beacon(CAP_PRIVACY, &long)).unwrap();
+        assert_eq!(
+            (b.protection, b.rsn_len, b.psk_ccmp),
+            (Protection::Rsn, 0, false)
+        );
+    }
+
+    #[test]
+    fn the_association_carries_our_rsn_element_only_to_a_wpa2_network() {
+        let mut out = [0u8; 128];
+        let mut e = vec![1, 1, 0x82];
+        e.extend_from_slice(&STA_RSN);
+        let b = parse_bss(&beacon(CAP_PRIVACY, &e)).unwrap();
+        let n = assoc_request(&[2, 0, 0, 0, 0, 9], &b, 10, 1, &mut out).unwrap();
+        assert_eq!(&out[n - STA_RSN.len()..n], &STA_RSN[..]);
+        let open = parse_bss(&beacon(0, &[1, 1, 0x82])).unwrap();
+        let m = assoc_request(&[2, 0, 0, 0, 0, 9], &open, 10, 1, &mut out).unwrap();
+        assert_eq!(m, n - STA_RSN.len());
+        let tkip = Bss {
+            psk_ccmp: false,
+            ..b
+        };
+        assert_eq!(
+            assoc_request(&[2, 0, 0, 0, 0, 9], &tkip, 10, 1, &mut out),
+            None
+        );
     }
 
     #[test]

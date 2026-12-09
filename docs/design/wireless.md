@@ -96,6 +96,23 @@ only, so notes use commas, not middle dots.
    read; every wait in the ROM's script is a plain Command Complete, as
    the model answers. Step 1 likewise: Windows Mobile's whole bring-up
    and a passive scan (acx100.md "The bring-up", `emu-wifistart`).
+   **Built 2026-12-09 (the emulator):** joining (`rp_drv_acx100::join`:
+   JOIN in Windows Mobile's layout, open authentication, association),
+   WPA2-Personal's join (the network's RSN element kept and judged, ours
+   in the association, `Unsupported` for WEP, WPA and RSN networks
+   without CCMP and PSK), CCMP in place (`rp_wlan::ccmp`, the IEEE's
+   Annex J.6.4 vector) and the access point's side of the handshake
+   (`rp_wlan::authenticator`, xtask only). `emu-wifistart` step 8 joins
+   the model's open RetroPane-AP; over the model's air (the fork's `air`
+   chardev) xtask plays RetroPane-WPA2 in Rust and step 9 agrees the keys
+   and sends and opens frames sealed each way and by the group key. The
+   station's nonce is a test constant until ADR-0029's generator (R632).
+   Step 10 runs `rp-net` over the sealed link: an address by DHCP with
+   Rapid Commit (two messages, not Windows Mobile's four), announced by
+   gratuitous ARP rather than probed, the gateway found by ARP and pinged.
+   Next: TCP, DNS and the dock relay's traffic over the air (ROADMAP Phase
+   6's TCP/IP line), and the radio's power-on in test images (the owner's
+   answer on the recorded sequences).
 3. **The app:** `rp-app-wireless`, its two pages with sample networks and
    devices, the mock-ups for the owner.
 4. **The X51v:** one step per kit (the firmware up; a scan; Bluetooth's

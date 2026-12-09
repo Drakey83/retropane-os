@@ -10,5 +10,10 @@ publish.workspace = true
 [dependencies]
 rp-crypto = { path = "../../kernel/crypto" }
 
+[features]
+# The access point's side of the handshake: the emulator's WPA2 access
+# point (xtask) only, never an OS image.
+authenticator = []
+
 [lints]
 workspace = true

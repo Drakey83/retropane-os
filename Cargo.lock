@@ -1036,6 +1036,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-net"
+version = "0.0.0"
+
+[[package]]
 name = "rp-nightlight"
 version = "0.0.0"
 dependencies = [
@@ -1461,6 +1465,7 @@ dependencies = [
 name = "rp-wifistart"
 version = "0.0.0"
 dependencies = [
+ "rp-crypto",
  "rp-drv-acx100",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
@@ -1473,6 +1478,8 @@ dependencies = [
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
+ "rp-net",
+ "rp-wlan",
 ]
 
 [[package]]
@@ -1576,6 +1583,7 @@ dependencies = [
  "rp-looks",
  "rp-lz4",
  "rp-mbx-render",
+ "rp-net",
  "rp-pim",
  "rp-port",
  "rp-screen-measure",
@@ -1584,6 +1592,7 @@ dependencies = [
  "rp-usb-mtp",
  "rp-vram-map",
  "rp-weather",
+ "rp-wlan",
  "serde_json",
 ]
 

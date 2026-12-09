@@ -21,6 +21,10 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "authenticator"))]
+pub mod authenticator;
+pub mod ccmp;
+
 use rp_crypto::{aes, ct_eq, wpa};
 
 /// EAPOL's header: version, type (3: Key), the body's length.

@@ -299,7 +299,9 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         .iter()
         .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
     radio[..4].copy_from_slice(&rsum.to_le_bytes());
-    let runs: [(&str, bool, &[u8], &[&str]); 3] = [
+    // (name, Wi-Fi on, the firmware, the lines wanted, over the air)
+    type Run<'a> = (&'a str, bool, &'a [u8], &'a [&'a str], bool);
+    let runs: [Run; 4] = [
         (
             "off",
             false,
@@ -308,6 +310,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 "power bits not all set",
                 "Wi-Fi is off: the chip is not touched",
             ],
+            false,
         ),
         (
             "on",
@@ -331,16 +334,49 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 // (result FF), the chain's format Windows Mobile's (R627)
                 "  the probe's send finished: result [00, 00, 00, 00], 32 blocks free again",
                 "  scan done: 1 networks (0 new from the probe), 0 other frames",
+                // JOIN in Windows Mobile's layout, open authentication and
+                // association answered by the model's access point
+                "step 8 of 10: joining RetroPane-AP",
+                "  joined RetroPane-AP on channel 6: association ID 1, 2 requests",
+                "step 9 of 10: the keys and a sealed frame",
+                "  open network: no keys, nothing sealed",
             ],
+            false,
+        ),
+        (
+            // the model's air to xtask's RetroPane-WPA2 (air.rs): WPA2's
+            // whole join, the handshake by `rp_wlan` on both sides, then
+            // CCMP each way and the group key
+            "on, over the air",
+            true,
+            &file,
+            &[
+                "  heard \"RetroPane-WPA2\" listening on 6: channel 6, WPA2, up to 11000 kbit/s, signal 60",
+                "step 8 of 10: joining RetroPane-WPA2",
+                "  joined RetroPane-WPA2 on channel 6: association ID 1, 2 requests",
+                "step 9 of 10: the keys and a sealed frame",
+                "  keys agreed in ",
+                ", group key 1",
+                "  sealed ping answered sealed, a group frame opened",
+                // rp-net over the sealed link: DHCP with Rapid Commit (two
+                // messages), the address announced, the gateway by ARP, a ping
+                "step 10 of 10: an address and a ping",
+                "  address 192.168.80.23/24 in ",
+                " us (1 DHCP messages sent)",
+                "  gateway 192.168.80.1 at 02:52:50:00:00:02",
+                "  ping to the gateway answered in ",
+            ],
+            true,
         ),
         (
             "on, the file damaged",
             true,
             &torn,
             &["RetroPane/wifi/acx100_dl.bin: refused whole (BadImage), nothing sent"],
+            false,
         ),
     ];
-    for (name, wifi, firmware, wants) in runs {
+    for (name, wifi, firmware, wants, over_air) in runs {
         let blank = rp_fat::format::build(&rp_fat::format::Image {
             total_sectors: (SD_IMAGE_BYTES / 512) as u32,
             sectors_per_cluster: 8,
@@ -368,6 +404,11 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         if wifi {
             args.extend(["-global".to_string(), "x51v-cpld.wifi-on=true".to_string()]);
         }
+        // the access point listens before the emulator starts
+        let ap = over_air.then(|| {
+            args.extend(super::air::air_args());
+            std::thread::spawn(|| super::air::wpa2_ap(Duration::from_secs(150)))
+        });
         let extra: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = boot(
             root,
@@ -384,10 +425,31 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 timeout: BOOT_TIMEOUT + Duration::from_secs(30),
             },
         )?;
+        let seen = ap.map(|t| t.join().unwrap_or_default());
         let log = output
             .rsplit_once("RPL LOG")
             .map(|(_, l)| l)
             .ok_or("wifistart: no run log after the image returned")?;
+        if let Some(seen) = &seen
+            && !seen.done
+        {
+            return Err(format!(
+                "wifistart ({name}): RetroPane-WPA2 never finished: {:?}{log}",
+                seen.lines
+            ));
+        }
+        // the handshake's first message resent means one was lost on the
+        // way in (a real access point resends too): shown, not failed, so
+        // a pattern across runs can be read
+        if let Some(seen) = &seen {
+            let ones = seen.lines.iter().filter(|l| *l == "message 1 sent").count();
+            if ones > 1 {
+                eprintln!(
+                    "    note: RetroPane-WPA2 sent message 1 {ones} times: {:?}",
+                    seen.lines
+                );
+            }
+        }
         for want in wants.iter().chain(&["RETROPANE-WIFISTART-OK"]) {
             if !log.contains(want) {
                 return Err(format!(
@@ -395,14 +457,14 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 ));
             }
         }
-        if name != "on" && log.contains("the ACX100's ID") {
+        if name != "on" && !over_air && log.contains("the ACX100's ID") {
             return Err(format!(
                 "wifistart (Wi-Fi {name}): the chip was asked:{log}"
             ));
         }
     }
     eprintln!(
-        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain; a damaged file refused whole before the chip; back at the loader each time"
+        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid, a scan hearing the modelled RetroPane-AP and a six-block probe sent along its chain, RetroPane-AP joined (JOIN, authentication, association); over the air, RetroPane-WPA2 joined, the 4-way handshake checked on both sides and frames sealed each way and by the group key, then an address by DHCP (Rapid Commit), the gateway by ARP and a ping, all sealed; a damaged file refused whole before the chip; back at the loader each time"
     );
     Ok(())
 }

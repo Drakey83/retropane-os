@@ -1,0 +1,13 @@
+[package]
+name = "rp-net"
+description = "IPv4 above the link (Phase 6): ARP, IPv4, ICMP echo, UDP and a DHCP client, no allocation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
