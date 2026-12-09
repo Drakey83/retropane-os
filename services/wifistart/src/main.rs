@@ -269,6 +269,13 @@ mod image {
             .iter()
             .all(|&(reg, bit)| cpld.shadow(reg) & bit != 0);
         let reset_high = gpio.read(WIFI_RESET);
+        // the GPIO and CPLD aren't used past here: kept for the battery
+        // meter (R655 (3)), with SSP1 for the touch chip
+        let mut meter = if METER_ON {
+            rt::take_ssp1().map(|ssp| Meter::new(gpio, cpld, ssp))
+        } else {
+            None
+        };
         let _ = writeln!(
             out,
             "  power bits {}, GPIO89 (reset) {}",
@@ -807,6 +814,15 @@ mod image {
             (sta, &bss),
             secret,
         );
+        // R655 (3, 6, 5): power save, the sends, PMF's SA Query
+        measures(
+            &mut out,
+            (&mut chip, &mut area, &rings, &mut next),
+            &mut buf,
+            &mut pause,
+            (sta, &bss),
+            &mut meter,
+        );
         // 11. R655 (4): the firmware stopped on purpose, then back and
         // rejoined from the kept keys, timed
         if let Some(keys) = sae_pmk {
@@ -940,7 +956,6 @@ mod image {
             let _ = writeln!(out, "  channel {} not taken: {e:?}", bss.channel);
             return;
         }
-        let join_t0 = rt::ticks();
         if let Err(e) = chip.join(bss, pause) {
             let _ = writeln!(out, "  JOIN not taken: {e:?}");
             return;
@@ -1124,6 +1139,7 @@ mod image {
                     }
                 },
                 Do::Joined(aid) => {
+                    AID.with(|a| *a = aid);
                     let _ = writeln!(
                         out,
                         "  joined {name} on channel {}: association ID {aid}, {sent} requests, in {} us",
@@ -1294,7 +1310,7 @@ mod image {
         // 10. An address (DHCP, `rp_net`), the gateway (ARP) and a ping,
         // every frame sealed.
         let _ = writeln!(out, "step 10 of {STEPS}: an address and a ping");
-        let (addr, mut pairwise, group) = address_and_ping(
+        let (addr, pairwise, group) = address_and_ping(
             out,
             (chip, area, rings, next),
             buf,
@@ -1303,16 +1319,6 @@ mod image {
             keys,
             prev,
         );
-        if prev.is_none() && addr.is_some() {
-            sa_query_step(
-                out,
-                (chip, area, rings, next),
-                buf,
-                pause,
-                (sta, bss),
-                &mut pairwise,
-            );
-        }
         Some((addr, pairwise, group))
     }
 
@@ -1852,25 +1858,263 @@ mod image {
                             "  ping to the gateway answered in {} ms",
                             ms() - ping_at
                         );
-                        // R655 (2, 6): the first join measures its sends
+                        // R655 (2, 3, 5, 6): the first join's gateway, for
+                        // the measures `main` runs next
                         if prev.is_none()
                             && let (Some(g), Some(m)) = (l.router, gw_mac)
                         {
-                            burst(
-                                out,
-                                (chip, area, rings, next),
-                                pause,
-                                (sta, bss),
-                                &mut pairwise,
-                                (l.addr, g, m),
-                                &mut seq,
-                            );
+                            GW.with(|x| *x = Some((g, m)));
                         }
                         return (lease.map(|l| l.addr), pairwise, group);
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// R655 (3, 6, 5) after step 10, in their own frame with step 10's keys
+    /// and gateway: the firmware's power save (with the battery's current
+    /// if the meter is on), the sends measured, then PMF's SA Query (last:
+    /// it ends the association on purpose).
+    #[inline(never)]
+    fn measures<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        buf: &mut [u8],
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        meter: &mut Option<Meter>,
+    ) {
+        let (Some((a, mut p, g)), Some((gw, gw_mac))) =
+            (KEPT.with(Option::take), GW.with(Option::take))
+        else {
+            return;
+        };
+        let mut seq = 1500u16;
+        let mut ma = || meter.as_mut().map(Meter::ma);
+        ps_step(
+            out,
+            (chip, area, rings, next),
+            pause,
+            (sta, bss),
+            &mut p,
+            (a, gw, gw_mac),
+            &mut seq,
+            &mut ma,
+        );
+        burst(
+            out,
+            (chip, area, rings, next),
+            pause,
+            (sta, bss),
+            &mut p,
+            (a, gw, gw_mac),
+            &mut seq,
+        );
+        sa_query_step(
+            out,
+            (chip, area, rings, next),
+            buf,
+            pause,
+            (sta, bss),
+            &mut p,
+        );
+        KEPT.with(|k| *k = Some((a, p, g)));
+    }
+
+    /// The firmware's option word set to `word` (setting 0x15), read back.
+    fn set_options<B: rp_hal_api::RegisterBus>(
+        chip: &mut Window<B>,
+        pause: &mut dyn FnMut(),
+        word: u32,
+    ) -> Option<u32> {
+        let mut q = [0u8; 8];
+        q[..2].copy_from_slice(&rp_drv_acx100::ie::FEATURE_CONFIG.to_le_bytes());
+        q[2..4].copy_from_slice(&4u16.to_le_bytes());
+        q[4..8].copy_from_slice(&word.to_le_bytes());
+        chip.command(rp_drv_acx100::cmd::CONFIGURE, &q, &mut [], 100, pause)
+            .ok()?;
+        q[4..8].fill(0);
+        let mut a = [0u32; 2];
+        chip.command(rp_drv_acx100::cmd::INTERROGATE, &q, &mut a, 100, pause)
+            .ok()?;
+        Some(a[1])
+    }
+
+    /// R655 (3): the firmware's own power save (option word bits 0-2, as
+    /// Windows Mobile's `FUN_024efd78` sets them once joined; the
+    /// firmware's handler at `0x65EC` arms bit 0 only when joined and puts
+    /// bits 1-3 in its doze mode at `0x9E0C`), seen without a meter: a
+    /// dozing station's frames wait at the access point for the next
+    /// beacon (102.4 ms here), so ping times rise toward it. Ten pings 300
+    /// ms apart with it off, on, and off again. The option word alone
+    /// (wifistart-96..98) dozed but lost frames and never woke cleanly:
+    /// Windows Mobile also gives the firmware the association ID (setting
+    /// `0x000A`) and its power block (setting `0x0002`).
+    #[inline(never)]
+    fn ps_step<B: rp_hal_api::RegisterBus>(
+        out: &mut impl Write,
+        (chip, area, rings, next): (
+            &mut Window<B>,
+            &mut rp_drv_acx100::TxArea,
+            &rp_drv_acx100::Rings,
+            &mut u16,
+        ),
+        pause: &mut dyn FnMut(),
+        (sta, bss): ([u8; 6], &frame::Bss),
+        key: &mut ccmp::Key,
+        (me, gw, gw_mac): ([u8; 4], [u8; 4], [u8; 6]),
+        seq: &mut u16,
+        battery_ma: &mut dyn FnMut() -> Option<(u32, u16)>,
+    ) {
+        use rp_net::ip;
+        let mut rx = [0u8; 1600];
+        let mut pkt = [0u8; 64];
+        let mut tx = [0u8; 128];
+        let base = rp_drv_acx100::coexist::options(false);
+        let mut n: u16 = 100;
+        // the association ID (setting 0x000A, Windows Mobile's
+        // `FUN_024f2354` from `FUN_024ef894`), once
+        let aid = AID.with(|a| *a);
+        let aid_set = configure(chip, pause, 0x000A, &aid.to_le_bytes());
+        let _ = writeln!(
+            out,
+            "  the association ID {aid} given to the firmware: {aid_set}"
+        );
+        for (label, word) in [
+            ("power save off", base),
+            ("power save on", base | 7),
+            ("off again", base),
+        ] {
+            // the power block (setting 0x0002, Windows Mobile's
+            // `FUN_024ef398`/`FUN_024f23b8`): 0x80 on (0 off), listen
+            // interval 0, options 1, hangover 30, then the option word
+            let on = word & 7 != 0;
+            let pm = configure(
+                chip,
+                pause,
+                0x0002,
+                &[if on { 0x80 } else { 0 }, 0, 1, 0x1E, 0, 0],
+            );
+            let read = set_options(chip, pause, word);
+            // the access point told which: a null-data frame to it with the
+            // power-management bit as the mode (802.11-2020 11.2.3: a
+            // station's mode changes only by a frame it sends; the
+            // firmware sends none when the word clears, wifistart-96: 4 of
+            // 10 pings after)
+            *seq = (*seq + 1) & 0xFFF;
+            let mut null = [0u8; 24];
+            null[0] = 0x48;
+            null[1] = 0x01 | if word & 7 != 0 { 0x10 } else { 0 };
+            null[4..10].copy_from_slice(&bss.bssid);
+            null[10..16].copy_from_slice(&sta);
+            null[16..22].copy_from_slice(&bss.bssid);
+            null[22..24].copy_from_slice(&(*seq << 4).to_le_bytes());
+            let told = chip.tx_send(area, &null, 10, false, pause);
+            let t_set = rt::ticks();
+            while us_since(t_set) < 300_000 {
+                while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                    rate_done(&t);
+                }
+                if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                }
+                rt::check_in();
+            }
+            let mut rtt = [0u32; 10];
+            let mut got = 0usize;
+            for _ in 0..10 {
+                n += 1;
+                let t0 = rt::ticks();
+                let sent = ip::echo(&mut pkt, (me, gw), false, (0x5250, n), n, b"RetroPane")
+                    .is_some_and(|p| {
+                        send_sealed(
+                            (chip, area, pause),
+                            key,
+                            &mut tx,
+                            (&sta, &bss.bssid, seq),
+                            (&gw_mac, ccmp::snap::IPV4, &pkt[..p]),
+                        )
+                    });
+                let mut answered = false;
+                while sent && us_since(t0) < 300_000 {
+                    while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                        rate_done(&t);
+                    }
+                    let len = match chip.rx_take(rings.rx_desc(*next), pause) {
+                        Ok(Some(f)) => {
+                            let len = chip.rx_frame(&f, &mut rx, pause).unwrap_or(0);
+                            let _ = chip.rx_give_back(&f, pause);
+                            *next = (*next + 1) % rings.rx_n;
+                            len
+                        }
+                        Ok(None) => {
+                            rt::check_in();
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    if answered {
+                        continue;
+                    }
+                    let fr = &mut rx[..len];
+                    let Some((da, ap)) = ccmp::from_ds(fr) else {
+                        continue;
+                    };
+                    if da != sta || ap != bss.bssid || fr[1] & 0x40 == 0 {
+                        continue;
+                    }
+                    let Ok(r) = key.open(fr) else {
+                        continue;
+                    };
+                    if let Some((ccmp::snap::IPV4, p)) = ccmp::snap::parse(&fr[r])
+                        && let Ok(p) = ip::parse(p)
+                        && let Ok((true, 0x5250, s, _)) = ip::parse_echo(&p)
+                        && s == n
+                    {
+                        rtt[got] = us_since(t0) as u32;
+                        got += 1;
+                        answered = true;
+                    }
+                }
+            }
+            // the battery's current with the link idle (five readings over
+            // about a second), if the meter is on
+            let mut ma = [0u32; 5];
+            for m in &mut ma {
+                *m = battery_ma().map_or(0, |(a, _)| a);
+                while let Ok(Some(t)) = chip.tx_done(area, pause) {
+                    rate_done(&t);
+                }
+                if let Ok(Some(f)) = chip.rx_take(rings.rx_desc(*next), pause) {
+                    let _ = chip.rx_give_back(&f, pause);
+                    *next = (*next + 1) % rings.rx_n;
+                }
+            }
+            if METER_ON {
+                let _ = writeln!(out, "  {label}: battery current, the link idle: {ma:?} mA");
+            }
+            let r = &mut rtt[..got];
+            r.sort_unstable();
+            let avg = if got > 0 {
+                r.iter().map(|&x| u64::from(x)).sum::<u64>() / got as u64
+            } else {
+                0
+            };
+            let _ = writeln!(
+                out,
+                "  {label}: power block {pm}, option word {read:08X?}, the access point told {told:?}; pings answered {got} of 10, us min {} median {} max {} mean {avg}",
+                r.first().copied().unwrap_or(0),
+                r.get(got / 2).copied().unwrap_or(0),
+                r.last().copied().unwrap_or(0),
+            );
         }
     }
 
@@ -2974,6 +3218,100 @@ mod image {
         /// table.
         short: u32,
         over: u32,
+    }
+
+    /// R655 (3): whether step 10 reads the battery's current. It switches
+    /// CPLD `0x1E`'s AUX mux (Dell's `battdrvr` owns those bits), so by the
+    /// board-bit rule it runs only with the owner watching (R656).
+    const METER_ON: bool = false;
+    /// The touch chip's select (GPIO24, a plain output: audio-s1's way).
+    const TS_CS: u8 = 24;
+
+    /// The battery's current, read as Windows Mobile's `battdrvr` reads it
+    /// (docs/hw/cpld.md `0x1E`, touch.md "The AUX input"): the AUX mux set
+    /// to the current sense (bits 1, 2, 4 = 1, 0, 0), 100 ms to settle,
+    /// the TSC2046's AUX input single-ended, and Dell's scale
+    /// (`0x023dec30`): mA = (raw x 30000 / 4096) x 0.4019.
+    struct Meter {
+        gpio: Gpio<rp_hal_pxa27x::Mmio>,
+        cpld: Cpld<rp_hal_pxa27x::Mmio, rp_drv_cpld::handover::Table<'static>>,
+        ssp: rp_drv_pxa_ssp::Ssp<rp_hal_pxa27x::Mmio>,
+    }
+
+    impl Meter {
+        fn new(
+            mut gpio: Gpio<rp_hal_pxa27x::Mmio>,
+            cpld: Cpld<rp_hal_pxa27x::Mmio, rp_drv_cpld::handover::Table<'static>>,
+            ssp: rp_hal_pxa27x::Mmio,
+        ) -> Self {
+            gpio.make_output(TS_CS, true);
+            gpio.set_function(TS_CS, 0);
+            let mut ssp = rp_drv_pxa_ssp::Ssp::new(ssp);
+            ssp.configure_spi(2_600_000);
+            Self { gpio, cpld, ssp }
+        }
+
+        /// One conversion: the command, then the two result bytes.
+        fn convert(&mut self, cmd: u8) -> u16 {
+            use rp_hal_api::SpiBus as _;
+            self.gpio.write(TS_CS, false);
+            let _ = self.ssp.transfer(cmd);
+            let hi = self.ssp.transfer(0);
+            let lo = self.ssp.transfer(0);
+            self.gpio.write(TS_CS, true);
+            rp_drv_tsc2046::decode(hi, lo)
+        }
+
+        /// The battery's current in mA and the mean raw reading (eight
+        /// conversions), the mux put back as found.
+        fn ma(&mut self) -> (u32, u16) {
+            let was = self.cpld.shadow(0x1E) & 7;
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, 1);
+            let t = rt::ticks();
+            while us_since(t) < 100_000 {
+                rt::check_in();
+            }
+            let cmd = rp_drv_tsc2046::command_single(
+                rp_drv_tsc2046::single::AUX,
+                rp_drv_tsc2046::PD_REF_ON,
+            );
+            let _ = self.convert(cmd);
+            let mut sum = 0u32;
+            for _ in 0..8 {
+                sum += u32::from(self.convert(cmd));
+            }
+            // powered down, the pen interrupt armed again
+            let _ = self.convert(rp_drv_tsc2046::command(rp_drv_tsc2046::channel::X));
+            self.cpld.clear(0x1E, 7);
+            self.cpld.set(0x1E, was);
+            let raw = (sum / 8) as u16;
+            ((u32::from(raw) * 30000 >> 12) * 4019 / 10000, raw)
+        }
+    }
+
+    /// The gateway (address, hardware address) step 10 found, for the
+    /// measures after it.
+    static GW: rt::Global<Option<([u8; 4], [u8; 6])>> = rt::Global::new(None);
+
+    /// The association ID the access point gave (R655 (3): the firmware
+    /// needs it to find us in a beacon's traffic map while dozing).
+    static AID: rt::Global<u16> = rt::Global::new(0);
+
+    /// One setting written (CONFIGURE `ie` with `body`); whether taken.
+    fn configure<B: rp_hal_api::RegisterBus>(
+        chip: &mut Window<B>,
+        pause: &mut dyn FnMut(),
+        ie: u16,
+        body: &[u8],
+    ) -> bool {
+        let mut q = [0u8; 16];
+        let n = 4 + body.len().min(12);
+        q[..2].copy_from_slice(&ie.to_le_bytes());
+        q[2..4].copy_from_slice(&(body.len().min(12) as u16).to_le_bytes());
+        q[4..n].copy_from_slice(&body[..n - 4]);
+        chip.command(rp_drv_acx100::cmd::CONFIGURE, &q[..n], &mut [], 100, pause)
+            .is_ok()
     }
 
     /// Step 10's address and keys, kept for step 11 (off the stack).
