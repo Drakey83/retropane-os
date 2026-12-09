@@ -1281,10 +1281,17 @@ mod image {
     const BURST_OPENING: u8 = 2;
     /// A movement's frames a fling, rebound or entrance.
     const BURST_ANIM: u8 = 4;
+    /// Frames while something moves by itself unasked: the living sky, a
+    /// notice. Without this or the bits above a burst is no movement but
+    /// repaints as content arrives (start-up's icons, a desktop's files):
+    /// R580, they had read as slow unattended movements.
+    const BURST_LIVE: u8 = 8;
 
     /// A movement's kind as the log names it, and its frame period's
     /// target (us): 60 fps under the finger, 30 the floor for the rest
-    /// (interaction.md, Motion). Unattended: the sky, a notice.
+    /// (interaction.md, Motion). Unattended: the sky, a notice. A
+    /// "repaint" (nothing moving, content arriving) has no target: it is
+    /// counted, not graded (R580).
     ///
     /// The finger's only when most of its frames had the stylus down
     /// (`finger`): one tap's frame made a whole closing "finger" and
@@ -1297,8 +1304,10 @@ mod image {
             ("opening", 33_333)
         } else if bits & BURST_ANIM != 0 {
             ("animation", 33_333)
-        } else {
+        } else if bits & BURST_LIVE != 0 {
             ("unattended", 33_333)
+        } else {
+            ("repaint", u32::MAX)
         }
     }
 
@@ -4849,6 +4858,8 @@ mod image {
         // Movements not given a line of their own (smooth, or a tap's two
         // frames).
         let mut movements_quiet = 0u32;
+        // Bursts of frames with nothing moving, content arriving (R580).
+        let mut repaints = 0u32;
         // Slow moving frames left out of the log as like the last one
         // logged (the same screen, nothing uploaded, words within 64, time
         // within a tenth): the living sky's steady frames after a return to
@@ -6397,7 +6408,7 @@ mod image {
                 }
                 let _ = writeln!(
                     RunLog,
-                    "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one)"
+                    "movement: {movements_quiet} more at 30 fps or better, or of a frame or two (not logged one by one); {repaints} bursts of repaints as content arrived, nothing moving (not movements)"
                 );
                 if slow_alike > 0 {
                     let _ = writeln!(
@@ -9197,7 +9208,12 @@ mod image {
                     } else {
                         0
                     }
-                    | if shell.animating() { BURST_ANIM } else { 0 };
+                    | if shell.animating() { BURST_ANIM } else { 0 }
+                    | if shell.sky_live() || shell.notice().is_some() {
+                        BURST_LIVE
+                    } else {
+                        0
+                    };
                 burst_bg_px += u64::from(s.background_px);
                 burst_rows += s.rows_written;
                 burst_reused += s.rows_reused;
@@ -9329,7 +9345,9 @@ mod image {
                 // end. `cargo xtask cardlog` grades every line (R562).
                 let (kind, target) = burst_kind_name(burst_kind, burst_down * 2 > n);
                 let slow = periods >= 4 && per_med > target;
-                if n > 1 && !slow {
+                if kind == "repaint" {
+                    repaints += 1;
+                } else if n > 1 && !slow {
                     movements_quiet += 1;
                 }
                 if n > 1 && slow {

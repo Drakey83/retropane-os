@@ -10,7 +10,10 @@
 //! The image logs a movement only when it misses its target (the log's
 //! room), as `movement at <ms> ms (<kind>): <n> frames in <ms> ms, period
 //! median <us> us ...`; logs before the kind was written are graded at
-//! the 30 fps floor as `untagged`.
+//! the 30 fps floor as `untagged`. Bursts with nothing moving, content
+//! arriving (start-up's icons, a desktop's files), are no movements: the
+//! image counts them in its closing line and the verdict says how many,
+//! ungraded (R580; logs before that graded them as `unattended`).
 
 use std::fmt::Write as _;
 
@@ -97,6 +100,19 @@ pub fn verdict(log: &str) -> (String, usize) {
     let quiet = log
         .lines()
         .any(|l| l.starts_with("movement: ") && l.contains("more at"));
+    // the closing line's count of repaints as content arrived (R580)
+    if let Some(n) = log
+        .lines()
+        .rev()
+        .filter_map(|l| l.strip_prefix("movement: "))
+        .filter_map(|l| l.split_once("; ")?.1.split(' ').next()?.parse::<u32>().ok())
+        .next()
+    {
+        let _ = writeln!(
+            out,
+            "  {n} bursts of repaints as content arrived, nothing moving: not movements, not graded"
+        );
+    }
     if full || !quiet {
         let _ = writeln!(
             out,
@@ -164,5 +180,25 @@ mod tests {
         let (text, fails) = verdict("nothing moved\nmovement: 0 more at 30 fps");
         assert_eq!(fails, 0);
         assert!(text.contains("PASS"), "{text}");
+        assert!(
+            !text.contains("repaints"),
+            "an older log has no count: {text}"
+        );
+    }
+
+    /// R580: the image's closing line counts repaints apart; the verdict
+    /// says how many and grades none of them.
+    #[test]
+    fn repaints_are_counted_not_graded() {
+        let log = format!(
+            "{OK}\nmovement: 4 more at 30 fps or better, or of a frame or two (not logged one by one); 7 bursts of repaints as content arrived, nothing moving (not movements)\n"
+        );
+        let (text, fails) = verdict(&log);
+        assert_eq!(fails, 0, "{text}");
+        assert!(
+            text.contains("  7 bursts of repaints as content arrived"),
+            "{text}"
+        );
+        assert!(!text.contains("NOTE"), "{text}");
     }
 }
