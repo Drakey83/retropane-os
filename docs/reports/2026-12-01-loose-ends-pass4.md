@@ -796,3 +796,15 @@ passed clean on exactly 961bf6d7 (the run before, on f7dc9ddc, failed the
 mutants test: the counter split a mutant's anchor, moved in 961bf6d7);
 checked with `git ls-remote origin` after the push. Nothing has run on
 the X51v.
+
+### Push 2026-12-09: 2530e728 → d4aee545
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 961bf6d7 (and its push record 2530e728) to d4aee545. New in
+them: emu-apps' Tasks import tap waits for the card's list (R506, R556:
+the step had never passed in the emulator; emu-apps passes locally), and
+R542's highlight variants sheet with its script. `cargo xtask ci` passed
+and recorded d4aee545; it began on 5949316f, and d4aee545 landed during it
+(the sheet image, `tools/looks/r542_sheet.py` and a reminders row, none
+read by CI's steps). Checked with `git ls-remote origin` after the push.
+Nothing has run on the X51v.
