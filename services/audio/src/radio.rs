@@ -108,6 +108,30 @@ impl SoftRing {
     }
 }
 
+/// Frames [`SoftRing::feed`] hands over at a time (one SBC frame's worth
+/// at 8 subbands and 16 blocks; 512 bytes of stack).
+pub const FEED: usize = 128;
+
+impl SoftRing {
+    /// Everything due by `now_ms`, read and handed to `sink` in blocks of
+    /// at most [`FEED`] frames (interleaved stereo), so a late wake
+    /// catches up without a buffer sized for the longest gap. The device's
+    /// audio loop gives `rp_bt::a2dp::Stream::push` as the sink (R640).
+    /// Returns the frames handed over.
+    pub fn feed(&mut self, ring: &[u8], now_ms: u32, sink: &mut dyn FnMut(&[i16])) -> u64 {
+        let mut block = [0i16; 2 * FEED];
+        let mut total = 0;
+        loop {
+            let n = self.pull(ring, now_ms, &mut block);
+            if n == 0 {
+                return total;
+            }
+            sink(&block[..2 * n]);
+            total += n as u64;
+        }
+    }
+}
+
 impl DmaRing for SoftRing {
     fn start(&mut self, _port: Port, ring: &[u8]) -> bool {
         if ring.is_empty() || !ring.len().is_multiple_of(PIECE) {
@@ -188,6 +212,38 @@ mod tests {
             got as u64 + r.owed(5 + 10_000 - 1),
             10_000 / 3 * 3 * 441 / 10
         );
+    }
+
+    #[test]
+    fn feed_hands_over_what_pull_would_in_blocks_at_any_wake() {
+        let mut ring = [0u8; 4 * PIECE];
+        for (i, f) in ring.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *f = [i as u8, (i >> 8) as u8, !(i as u8), 0];
+        }
+        let (mut a, mut b) = (SoftRing::new(), SoftRing::new());
+        for r in [&mut a, &mut b] {
+            r.clock_from(100);
+            assert!(r.start(PORT, &ring));
+        }
+        // a: woken unevenly (a 250 ms stall among them); b: one big pull
+        let mut fed = vec::Vec::new();
+        let mut biggest = 0;
+        for ms in [101, 104, 105, 130, 380, 381, 399, 1_100] {
+            a.feed(&ring, ms, &mut |pcm| {
+                biggest = biggest.max(pcm.len() / 2);
+                fed.extend_from_slice(pcm);
+            });
+        }
+        let mut all = vec![0i16; 2 * 44_100];
+        let n = b.pull(&ring, 1_100, &mut all);
+        assert_eq!(n, 44_100);
+        assert_eq!(fed.len(), 2 * n);
+        assert_eq!(fed, all[..2 * n]);
+        assert_eq!(biggest, super::FEED);
+        // nothing more due, nothing handed over; nothing before start
+        assert_eq!(a.feed(&ring, 1_100, &mut |_| panic!("nothing due")), 0);
+        let mut c = SoftRing::new();
+        assert_eq!(c.feed(&ring, 5_000, &mut |_| panic!("not started")), 0);
     }
 
     #[test]

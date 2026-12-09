@@ -10,5 +10,11 @@ publish.workspace = true
 [dependencies]
 rp-sbc = { path = "../sbc" }
 
+[dev-dependencies]
+# the headset chain's test: the mixer's ring read by software into a stream
+rp-audio = { path = "../audio" }
+rp-hal-api = { path = "../../hal/api" }
+rp-drv-pxa-i2s = { path = "../../drivers/pxa-i2s" }
+
 [lints]
 workspace = true

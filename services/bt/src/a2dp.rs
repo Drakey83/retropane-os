@@ -70,14 +70,31 @@ impl Packer {
     }
 }
 
-/// Packets queued at the radio past which the bitpool steps down.
+/// Packets queued at the radio past which the bitpool may step down.
 pub const BACKLOG: u16 = 2;
 /// A clear queue this long (ms) climbs one step.
 pub const CLIMB_MS: u32 = 1000;
+/// A queue past [`BACKLOG`] this long (ms) is congestion: longer than the
+/// BRF6150 needs to send the catch-up a quarter-second stall of the audio
+/// loop hands it (about 12 packets of 880 bytes, 120 to 140 ms of air at
+/// its 600 to 700 kbit/s), shorter than a headset's buffer.
+pub const PERSIST_MS: u32 = 200;
+/// While it stays past [`BACKLOG`], one more step this often (ms): the
+/// whole range, 53 to 18, in about half a second.
+pub const REPEAT_MS: u32 = 50;
 /// One step of the bitpool.
 pub const STEP: u8 = 4;
 
-/// The bitpool, steered by the radio's queue.
+/// The bitpool, steered by how long the radio's queue stays long.
+///
+/// Rule 0. Bluedroid's and PulseAudio's sources lower the bitpool when a
+/// packet is handed over to a queue already long (or a send would block),
+/// so a burst after a late wake (the audio loop catching up 250 ms in one
+/// go) reads as a congested radio and costs seconds of lower quality while
+/// the radio is fine. Ours judges persistence: a queue past [`BACKLOG`]
+/// for [`PERSIST_MS`] (the radio slower than the music, or stalled while
+/// Wi-Fi holds the air) steps down, then a step every [`REPEAT_MS`] while
+/// it stays; a burst the radio drains in time costs nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct Steer {
     min: u8,
@@ -87,6 +104,9 @@ pub struct Steer {
     queued: u16,
     /// Since when the queue has been clear (ms), if it is.
     clear_since: Option<u32>,
+    /// Since when it has been past [`BACKLOG`] (ms), and the next step's
+    /// time.
+    long_since: Option<(u32, u32)>,
 }
 
 impl Steer {
@@ -99,6 +119,7 @@ impl Steer {
             now: max,
             queued: 0,
             clear_since: None,
+            long_since: None,
         }
     }
 
@@ -108,14 +129,10 @@ impl Steer {
         self.now
     }
 
-    /// A packet handed to the radio: each one that finds the queue past
-    /// [`BACKLOG`] steps the bitpool down.
-    pub fn sent(&mut self) {
+    /// A packet handed to the radio.
+    pub const fn sent(&mut self) {
         self.queued = self.queued.saturating_add(1);
         self.clear_since = None;
-        if self.queued > BACKLOG {
-            self.now = self.now.saturating_sub(STEP).max(self.min);
-        }
     }
 
     /// Packets at the radio now.
@@ -125,20 +142,34 @@ impl Steer {
     }
 
     /// The radio reported `n` packets sent (HCI's Number Of Completed
-    /// Packets for this link) at `ms`.
+    /// Packets for this link) at `ms`; the audio loop also calls it with
+    /// `n` 0 at each wake, so a radio that reports nothing is noticed.
     pub fn completed(&mut self, n: u16, ms: u32) {
         self.queued = self.queued.saturating_sub(n);
-        if self.queued == 0 {
-            match self.clear_since {
-                None => self.clear_since = Some(ms),
-                Some(t) if ms.wrapping_sub(t) >= CLIMB_MS => {
-                    self.now = self.now.saturating_add(STEP).min(self.max);
-                    self.clear_since = Some(ms);
+        if self.queued > BACKLOG {
+            self.clear_since = None;
+            match self.long_since {
+                None => self.long_since = Some((ms, ms.wrapping_add(PERSIST_MS))),
+                Some((t, next)) if ms.wrapping_sub(next) < u32::MAX / 2 => {
+                    self.now = self.now.saturating_sub(STEP).max(self.min);
+                    self.long_since = Some((t, ms.wrapping_add(REPEAT_MS)));
                 }
                 Some(_) => {}
             }
-        } else {
+            return;
+        }
+        self.long_since = None;
+        if self.queued > 0 {
             self.clear_since = None;
+            return;
+        }
+        match self.clear_since {
+            None => self.clear_since = Some(ms),
+            Some(t) if ms.wrapping_sub(t) >= CLIMB_MS => {
+                self.now = self.now.saturating_add(STEP).min(self.max);
+                self.clear_since = Some(ms);
+            }
+            Some(_) => {}
         }
     }
 }

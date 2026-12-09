@@ -1676,7 +1676,7 @@ mod a2dp_signalling {
 }
 
 mod a2dp_media {
-    use crate::a2dp::{BACKLOG, CLIMB_MS, HEADER, Packer, STEP, Steer};
+    use crate::a2dp::{BACKLOG, CLIMB_MS, HEADER, PERSIST_MS, Packer, REPEAT_MS, STEP, Steer};
 
     #[test]
     fn packets_carry_rtp_and_the_frame_count_and_fill_the_channel() {
@@ -1704,7 +1704,26 @@ mod a2dp_media {
     }
 
     #[test]
-    fn a_growing_queue_steps_the_bitpool_down_and_a_clear_one_climbs_back() {
+    fn a_burst_the_radio_drains_keeps_the_top_bitpool() {
+        let mut s = Steer::new(18, 53);
+        // a late wake hands over twelve packets at once; the radio sends
+        // three every 10 ms while one new packet comes every 20 ms
+        for _ in 0..12 {
+            s.sent();
+        }
+        let mut t = 0;
+        for k in 0..12u32 {
+            t += 10;
+            if k % 2 == 0 {
+                s.sent();
+            }
+            s.completed(3.min(s.queued()), t);
+        }
+        assert_eq!(s.bitpool(), 53, "a drained burst is not congestion");
+    }
+
+    #[test]
+    fn a_radio_slower_than_the_music_steps_down_and_a_clear_one_climbs_back() {
         let mut s = Steer::new(18, 53);
         let mut t = 0u32;
         // The radio keeps up: two packets out, two back; the top stays.
@@ -1715,13 +1734,20 @@ mod a2dp_media {
             s.completed(2, t);
         }
         assert_eq!(s.bitpool(), 53);
-        // Wi-Fi takes the air: nothing comes back for a while.
-        for _ in 0..(BACKLOG + 3) {
+        // Wi-Fi takes half the air: two out, one back, the queue grows;
+        // past the backlog for longer than PERSIST_MS, it steps down.
+        for _ in 0..(PERSIST_MS / 20 + 5) {
             s.sent();
+            s.sent();
+            t += 20;
+            s.completed(1, t);
         }
-        assert_eq!(s.bitpool(), 53 - 3 * STEP);
-        for _ in 0..20 {
+        assert!(s.bitpool() < 53, "a growing queue steps down");
+        for _ in 0..40 {
             s.sent();
+            s.sent();
+            t += 20;
+            s.completed(1, t);
         }
         assert_eq!(s.bitpool(), 18, "never under the agreed range");
         // The air clears: the queue drains, then a step a second.
@@ -1735,6 +1761,40 @@ mod a2dp_media {
             s.completed(0, t + k * CLIMB_MS);
         }
         assert_eq!(s.bitpool(), 53, "never over it");
+    }
+
+    #[test]
+    fn a_stalled_radio_steps_down_after_the_wait_then_each_repeat() {
+        let mut s = Steer::new(18, 53);
+        for _ in 0..(BACKLOG + 1) {
+            s.sent();
+        }
+        // nothing comes back: the loop's wakes report none
+        s.completed(0, 1_000);
+        s.completed(0, 1_000 + PERSIST_MS - 1);
+        assert_eq!(s.bitpool(), 53);
+        s.completed(0, 1_000 + PERSIST_MS);
+        assert_eq!(s.bitpool(), 53 - STEP);
+        s.completed(0, 1_000 + PERSIST_MS + REPEAT_MS - 1);
+        assert_eq!(s.bitpool(), 53 - STEP);
+        s.completed(0, 1_000 + PERSIST_MS + REPEAT_MS);
+        assert_eq!(s.bitpool(), 53 - 2 * STEP);
+        // the clock wrapping mid-stall changes nothing
+        let mut w = Steer::new(18, 53);
+        for _ in 0..(BACKLOG + 1) {
+            w.sent();
+        }
+        w.completed(0, u32::MAX - 50);
+        w.completed(0, (u32::MAX - 50).wrapping_add(PERSIST_MS));
+        assert_eq!(w.bitpool(), 53 - STEP);
+        // within the backlog a quiet radio is fine
+        let mut q = Steer::new(18, 53);
+        q.sent();
+        q.sent();
+        for k in 0..10 {
+            q.completed(0, k * PERSIST_MS);
+        }
+        assert_eq!(q.bitpool(), 53);
     }
 
     #[test]
@@ -1960,10 +2020,15 @@ mod a2dp_stream {
     fn a_backed_up_radio_shrinks_the_frames_inside_the_range() {
         let mut s = Stream::new(&JOINT, 895, 7).unwrap();
         let mut lens = Vec::new();
-        s.push(&tone(128 * 200), &mut |p| lens.push(p.len()));
+        // a second of music in 10 ms wakes; the radio sends nothing
+        let pcm = tone(441 * 100);
+        for (k, c) in pcm.chunks(2 * 441).enumerate() {
+            s.push(c, &mut |p| lens.push(p.len()));
+            s.completed(0, k as u32 * 10);
+        }
         assert_eq!(s.bitpool(), 18, "nothing came back: down to the floor");
         // more frames a packet at the floor
-        assert!(lens.len() < 200 / 7);
+        assert!(lens.len() < 345 / 7, "{} packets", lens.len());
         for t in 0..10 {
             s.completed(100, t * 1000);
         }
