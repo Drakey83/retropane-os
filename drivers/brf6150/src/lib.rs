@@ -22,6 +22,12 @@
 //!   an unknown packet type or a length past the room is an error, the
 //!   stream resynchronised by the caller (a reset), never a read past a
 //!   buffer (security first: the radio's bytes are input like any other).
+//! - **Sleep** ([`ll`], TI's low-power protocol, HCILL: the single bytes
+//!   `0x30`-`0x33` between packets, read from Dell's `BTHCI.dll`,
+//!   docs/hw/bluetooth.md). Dell's transport keeps a wake timer; ours
+//!   answers the radio's "going to sleep" at once, never holds it awake,
+//!   and sends everything queued while it slept on one wake, so the radio
+//!   is asleep whenever nothing is being said.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -36,6 +42,114 @@ pub mod h4 {
     pub const SCO: u8 = 0x03;
     /// An event, radio to host.
     pub const EVENT: u8 = 0x04;
+}
+
+/// TI's low-power UART protocol (HCILL): single bytes between packets
+/// that put the radio to sleep and wake it, each side answering the other
+/// (docs/hw/bluetooth.md). [`Framer`] hands each one on as a one-byte
+/// packet; [`ll::Link`] says what to answer and when a packet may go.
+pub mod ll {
+    /// The radio (or host) going to sleep.
+    pub const SLEEP_IND: u8 = 0x30;
+    /// Going to sleep answered.
+    pub const SLEEP_ACK: u8 = 0x31;
+    /// Waking the other side.
+    pub const WAKE_IND: u8 = 0x32;
+    /// Waking answered.
+    pub const WAKE_ACK: u8 = 0x33;
+    /// The bytes' range.
+    pub const FIRST: u8 = SLEEP_IND;
+    /// The bytes' range's end.
+    pub const LAST: u8 = WAKE_ACK;
+
+    /// The link's state.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum State {
+        /// Packets go both ways.
+        Awake,
+        /// The radio sleeps: a packet waits for a wake.
+        Asleep,
+        /// The host sent [`WAKE_IND`] and waits for its answer.
+        Waking,
+    }
+
+    /// The link's sleep, both sides.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Link {
+        state: State,
+    }
+
+    impl Default for Link {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Link {
+        /// Awake (as after the radio's reset).
+        #[must_use]
+        pub const fn new() -> Self {
+            Self {
+                state: State::Awake,
+            }
+        }
+
+        /// The state.
+        #[must_use]
+        pub const fn state(&self) -> State {
+            self.state
+        }
+
+        /// A sleep byte from the radio: the byte to answer with, if any.
+        /// Going to sleep is answered at once (never held awake); a wake
+        /// is answered while asleep, and is the answer itself when both
+        /// sides woke the link at once.
+        pub fn on_byte(&mut self, b: u8) -> Option<u8> {
+            match (self.state, b) {
+                (State::Awake, SLEEP_IND) => {
+                    self.state = State::Asleep;
+                    Some(SLEEP_ACK)
+                }
+                (State::Asleep, WAKE_IND) => {
+                    self.state = State::Awake;
+                    Some(WAKE_ACK)
+                }
+                (State::Waking, WAKE_IND | WAKE_ACK) => {
+                    self.state = State::Awake;
+                    None
+                }
+                // the radio's ack of a sleep the host asked for
+                (_, SLEEP_ACK) => {
+                    self.state = State::Asleep;
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        /// Before a packet goes: `Ok(())` to send it now; `Err(Some(b))`
+        /// to send `b` (the wake) first and wait; `Err(None)` to wait
+        /// (the wake already sent). Packets queued meanwhile all go on
+        /// the one wake.
+        pub fn before_send(&mut self) -> Result<(), Option<u8>> {
+            match self.state {
+                State::Awake => Ok(()),
+                State::Asleep => {
+                    self.state = State::Waking;
+                    Err(Some(WAKE_IND))
+                }
+                State::Waking => Err(None),
+            }
+        }
+
+        /// The wake went unanswered (the caller's timeout): asleep again,
+        /// so the next send wakes it afresh.
+        pub fn wake_lost(&mut self) {
+            if self.state == State::Waking {
+                self.state = State::Asleep;
+            }
+        }
+    }
 }
 
 /// HCI commands and events this driver names (the Bluetooth
@@ -370,7 +484,7 @@ impl<const N: usize> Framer<N> {
         {
             self.n = 0;
         }
-        if self.n == 0 && !matches!(b, h4::ACL | h4::SCO | h4::EVENT) {
+        if self.n == 0 && !matches!(b, h4::ACL | h4::SCO | h4::EVENT | ll::FIRST..=ll::LAST) {
             return Err(Error::Framing(b));
         }
         self.buf[self.n] = b;
@@ -396,6 +510,8 @@ impl<const N: usize> Framer<N> {
     fn whole(&self) -> Option<usize> {
         let b = &self.buf[..self.n];
         match *b.first()? {
+            // a sleep byte is a whole packet (TI's HCILL)
+            ll::FIRST..=ll::LAST => Some(1),
             h4::EVENT if b.len() >= 3 => Some(3 + usize::from(b[2])),
             h4::SCO if b.len() >= 4 => Some(4 + usize::from(b[3])),
             h4::ACL if b.len() >= 5 => Some(5 + usize::from(u16::from_le_bytes([b[3], b[4]]))),

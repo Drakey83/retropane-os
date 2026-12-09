@@ -31,7 +31,7 @@ code read but not run), **guess** (an inference worth testing),
 | Wolfson **WM8750** | audio codec: DAC, headphone and speaker outputs, jack detect | I2C (control, `0x1A`), I2S (data) | [audio.md](audio.md) |
 | TI **TSC2046** | touch screen controller | SSP1 | [touch.md](touch.md) |
 | TI **TNETW1100B (ACX100)** | Wi-Fi, 802.11b | PC Card socket 0 (`0x2C000000`) | [cf.md](cf.md), [../research/hardware-inventory.md](../research/hardware-inventory.md) |
-| TI **BRF6150** | Bluetooth **1.2** (no Low Energy, PIN pairing only), firmware 3.0.48, 921,600 baud | BTUART | [bluetooth.md](bluetooth.md) |
+| TI **BRF6150** | Bluetooth **1.2** (no Low Energy, PIN pairing only), firmware 3.0.48, 921,600 baud, TI's low-power UART protocol (HCILL: the single bytes 0x30-0x33 between packets) | BTUART | [bluetooth.md](bluetooth.md) |
 
 ## 2. Memory map (physical)
 

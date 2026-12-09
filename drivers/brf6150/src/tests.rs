@@ -301,3 +301,53 @@ fn ti_s_script_name_numbers_come_from_the_subversion_s_bits() {
     assert_eq!(script_numbers(sub), (3, 3, 48));
     assert_eq!(script_numbers(0x8000 | (1 << 7) | 2), (0, 9, 2));
 }
+
+/// TI's sleep protocol as Dell's transport keeps it (docs/hw/bluetooth.md,
+/// `BTHCI.dll` 0x021D65CC-0x021D666C): the radio's "going to sleep" answered
+/// at once, a packet while asleep sent only after the wake's answer, both
+/// sides waking at once settled, a lost wake retried.
+#[test]
+fn the_sleep_bytes_are_framed_alone_and_answered_as_ti_lays_them() {
+    use ll::{Link, State};
+    // framed one byte each, between packets
+    let mut f = Framer::<64>::default();
+    assert_eq!(f.push(0x30), Ok(Some(1)));
+    assert_eq!(f.packet(), [0x30]);
+    for b in [4u8, 0x0E, 1] {
+        assert_eq!(f.push(b), Ok(None));
+    }
+    assert_eq!(f.push(0), Ok(Some(4)));
+    assert_eq!(f.push(0x33), Ok(Some(1)));
+    assert_eq!(f.push(0x34), Err(Error::Framing(0x34)));
+
+    let mut l = Link::new();
+    assert_eq!(l.before_send(), Ok(()));
+    assert_eq!(l.on_byte(ll::SLEEP_IND), Some(ll::SLEEP_ACK));
+    assert_eq!(l.state(), State::Asleep);
+    // a packet while asleep: the wake first, the packet after its answer;
+    // a second packet meanwhile waits for the same wake
+    assert_eq!(l.before_send(), Err(Some(ll::WAKE_IND)));
+    assert_eq!(l.before_send(), Err(None));
+    assert_eq!(l.on_byte(ll::WAKE_ACK), None);
+    assert_eq!(l.before_send(), Ok(()));
+    // the radio wakes the host: answered
+    l.on_byte(ll::SLEEP_IND);
+    assert_eq!(l.on_byte(ll::WAKE_IND), Some(ll::WAKE_ACK));
+    assert_eq!(l.state(), State::Awake);
+    // both at once: the radio's wake is the answer, nothing sent back
+    l.on_byte(ll::SLEEP_IND);
+    assert_eq!(l.before_send(), Err(Some(ll::WAKE_IND)));
+    assert_eq!(l.on_byte(ll::WAKE_IND), None);
+    assert_eq!(l.state(), State::Awake);
+    // a wake lost: asleep again, the next send wakes afresh
+    l.on_byte(ll::SLEEP_IND);
+    l.before_send().unwrap_err();
+    l.wake_lost();
+    assert_eq!(l.before_send(), Err(Some(ll::WAKE_IND)));
+    // stray bytes change nothing: an ack of nothing while awake, a wake
+    // while awake
+    let mut l = Link::new();
+    assert_eq!(l.on_byte(ll::WAKE_ACK), None);
+    assert_eq!(l.on_byte(ll::WAKE_IND), None);
+    assert_eq!(l.state(), State::Awake);
+}
