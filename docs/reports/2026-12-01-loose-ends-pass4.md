@@ -808,3 +808,16 @@ and recorded d4aee545; it began on 5949316f, and d4aee545 landed during it
 (the sheet image, `tools/looks/r542_sheet.py` and a reminders row, none
 read by CI's steps). Checked with `git ls-remote origin` after the push.
 Nothing has run on the X51v.
+
+### Push 2026-12-09: 6e2db574 → 4f4e13ca
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from d4aee545 (and its push record 6e2db574) to 4f4e13ca. New in
+them: R624's emulator tape notes; R473's measurements and the slow answer
+line's engine pixel counts (rp-today's load budget 1353 KiB, ADR-0005);
+the recording replay of an app opening in depth (R557, its test); R476's
+day page mock-ups with their sheet and `Shell::card_icon`. `cargo xtask
+ci` passed and recorded 4f4e13ca clean (an earlier run on f9ce56d4 failed
+on the budget, read by a stale xtask; the next on 435337d1 failed on
+`cargo fmt` for a `mod` line out of order, fixed in 4f4e13ca). Checked
+with `git ls-remote origin` after the push. Nothing has run on the X51v.
