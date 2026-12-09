@@ -1,8 +1,9 @@
 extern crate std;
 
-use super::{Point, ecdh, public, scalar_add, scalar_mul, scalar_ok};
+use super::{Point, ecdh, public, scalar_add, scalar_from_hash, scalar_mul, scalar_ok};
 use std::vec::Vec;
 
+mod sswu;
 mod vectors;
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -71,4 +72,21 @@ fn bad_keys_and_points_are_refused() {
     atp.extend_from_slice(&pa[33..]);
     assert!(ecdh(&a, &atp).is_none());
     assert!(Point::from_sec1(&pa).is_some());
+}
+
+#[test]
+fn the_swu_map_matches_rfc_9380_step_by_step() {
+    for (w, x, y) in sswu::MAP {
+        let w: [u8; 48] = unhex(w).try_into().unwrap();
+        let (gx, gy) = Point::map_to_curve(&w).to_affine().unwrap();
+        assert_eq!((gx.to_vec(), gy.to_vec()), (unhex(x), unhex(y)), "{w:02x?}");
+    }
+}
+
+#[test]
+fn a_hash_becomes_a_scalar_in_range() {
+    for (v, want) in sswu::VAL {
+        assert_eq!(scalar_from_hash(&k32(v)).to_vec(), unhex(want));
+        assert!(scalar_ok(&scalar_from_hash(&k32(v))));
+    }
 }

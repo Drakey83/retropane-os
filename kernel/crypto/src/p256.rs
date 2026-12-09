@@ -156,6 +156,19 @@ impl Mont {
         self.mul(a, &one)
     }
 
+    /// `a^e` for a public exponent `e` (its bits may steer), Montgomery
+    /// form in and out.
+    fn pow(&self, a: &L, e: &L) -> L {
+        let mut r = self.to_mont(&[1, 0, 0, 0, 0, 0, 0, 0]);
+        for i in (0..256).rev() {
+            r = self.mul(&r, &r);
+            if (e[i / 32] >> (i % 32)) & 1 == 1 {
+                r = self.mul(&r, a);
+            }
+        }
+        r
+    }
+
     /// `a^(m - 2)` (the inverse for a prime m; 0 for 0), Montgomery form
     /// in and out; the exponent public, so its bits may steer.
     fn inv(&self, a: &L) -> L {
@@ -426,6 +439,94 @@ impl Point {
         }
         r
     }
+}
+
+/// `(p + 1) / 4`: a square root's exponent (p is 3 mod 4).
+const SQRT_E: L = hex("3fffffffc0000000400000000000000000000000400000000000000000000000");
+
+/// `x` (any 48 bytes, big-endian) mod p, in Montgomery form:
+/// `hi 2^256 + lo` with `hi` under 2^128, so `hi R + lo` reduced.
+fn wide_mod_p(x: &[u8; 48]) -> L {
+    let mut hi = [0u8; 32];
+    hi[16..].copy_from_slice(&x[..16]);
+    let lo = from_be(x[16..].try_into().unwrap_or(&[0; 32]));
+    // lo < 2^256 < 2p: one subtraction by mask
+    let (t, borrow) = sub_b(&lo, &P.m);
+    let lo = pick(mask(borrow), &lo, &t);
+    // mul(hi, R^2) = hi 2^256 mod p as a plain value; added to lo, then
+    // into Montgomery form once
+    let hi_r = P.mul(&from_be(&hi), &P.r2);
+    P.to_mont(&P.add(&hi_r, &lo))
+}
+
+/// Field helpers on Montgomery elements.
+fn fe_eq(a: &L, b: &L) -> u32 {
+    let mut d = 0u32;
+    for i in 0..8 {
+        d |= a[i] ^ b[i];
+    }
+    zero(&[d, 0, 0, 0, 0, 0, 0, 0])
+}
+
+impl Point {
+    /// RFC 9380's simplified SWU map for P-256 (section 6.6.2, Z = -10),
+    /// straight-line: `u` is the 48 bytes reduced mod p (as WPA3's
+    /// hash-to-element takes them, IEEE 802.11-2020 12.4.4.2.3); every
+    /// choice by mask, so the time is the same for any input.
+    #[must_use]
+    pub fn map_to_curve(u_wide: &[u8; 48]) -> Self {
+        let f = &P;
+        let one = f.to_mont(&[1, 0, 0, 0, 0, 0, 0, 0]);
+        let three = f.to_mont(&[3, 0, 0, 0, 0, 0, 0, 0]);
+        let z = f.sub(&[0; 8], &f.to_mont(&[10, 0, 0, 0, 0, 0, 0, 0]));
+        let a = f.sub(&[0; 8], &three);
+        // c1 = -B / A, c2 = B / (Z A)
+        let c1 = f.mul(&f.sub(&[0; 8], &B), &f.inv(&a));
+        let c2 = f.mul(&B, &f.inv(&f.mul(&z, &a)));
+        let u = wide_mod_p(u_wide);
+        let tv = f.mul(&z, &f.mul(&u, &u));
+        let tv1 = f.inv(&f.add(&f.mul(&tv, &tv), &tv));
+        let x1 = pick(zero(&tv1), &c2, &f.mul(&c1, &f.add(&one, &tv1)));
+        let g = |x: &L| f.add(&f.sub(&f.mul(&f.mul(x, x), x), &f.mul(&three, x)), &B);
+        let gx1 = g(&x1);
+        let x2 = f.mul(&tv, &x1);
+        let gx2 = g(&x2);
+        let y1 = f.pow(&gx1, &SQRT_E);
+        let y2 = f.pow(&gx2, &SQRT_E);
+        let square = fe_eq(&f.mul(&y1, &y1), &gx1);
+        let x = pick(square, &x1, &x2);
+        let mut y = pick(square, &y1, &y2);
+        // sgn0: the canonical value's lowest bit
+        let flip = (f.leave_mont(&u)[0] ^ f.leave_mont(&y)[0]) & 1;
+        y = pick(mask(flip), &f.sub(&[0; 8], &y), &y);
+        Self { x, y, z: one }
+    }
+
+    /// Whether this is the identity (public: may be told).
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        zero(&self.z) != 0
+    }
+}
+
+/// `val mod (n - 1) + 1` for a 32-byte hash `val` (big-endian), a scalar
+/// in [1, n - 1] (WPA3's `val` for the password element), by mask.
+#[must_use]
+pub fn scalar_from_hash(val: &[u8; 32]) -> [u8; 32] {
+    let mut n1 = N.m;
+    n1[0] -= 1;
+    let v = from_be(val);
+    // v < 2^256 < 2 (n - 1): one subtraction by mask
+    let (t, borrow) = sub_b(&v, &n1);
+    let r = pick(mask(borrow), &v, &t);
+    let (r, _) = add_c(&r, &[1, 0, 0, 0, 0, 0, 0, 0]);
+    to_be(&r)
+}
+
+/// The x coordinate's 32 bytes (SAE's `F`), `None` for the identity.
+#[must_use]
+pub fn x_of(p: &Point) -> Option<[u8; 32]> {
+    p.to_affine().map(|(x, _)| x)
 }
 
 /// A scalar in [1, n - 1] as big-endian bytes: `true` when `k` is one.
