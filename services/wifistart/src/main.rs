@@ -103,8 +103,10 @@ mod image {
     /// Step 7's probe request, grown to this many bytes (six chained
     /// blocks; R627).
     const PROBE_LEN: usize = 1400;
-    /// A channel's listen: a beacon interval (102.4 ms) and a margin.
-    const DWELL_US: u32 = 110_000;
+    /// A channel's listen: two beacon intervals (102.4 ms each) and a
+    /// margin, so a beacon missed once is heard (the X51v 2026-12-09: one
+    /// interval heard 2 networks one run, 5 the next).
+    const DWELL_US: u32 = 215_000;
     /// How long the probe's answers are waited for.
     const ANSWER_US: u32 = 50_000;
     /// Steps shown on the screen (the label-the-screen rule).
@@ -427,8 +429,11 @@ mod image {
                             Protection::Open => "open",
                             Protection::Wep => "WEP",
                             Protection::Wpa => "WPA",
+                            Protection::Rsn if b.sae_ccmp && b.psk_ccmp => "WPA2/WPA3",
+                            Protection::Rsn if b.sae_ccmp => "WPA3",
                             Protection::Rsn => "WPA2",
                         };
+                        let a = b.bssid;
                         let join = if b.b_joins {
                             ""
                         } else {
@@ -436,7 +441,13 @@ mod image {
                         };
                         let _ = writeln!(
                             out,
-                            "  heard \"{name}\" listening on {channel}: channel {}, {lock}, up to {} kbit/s{join}, signal {}",
+                            "  heard \"{name}\" {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} listening on {channel}: channel {}, {lock}, up to {} kbit/s{join}, signal {}",
+                            a[0],
+                            a[1],
+                            a[2],
+                            a[3],
+                            a[4],
+                            a[5],
                             b.channel,
                             u32::from(b.top_rate) * 500,
                             f.signal,
