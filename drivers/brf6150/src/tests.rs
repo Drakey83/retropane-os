@@ -351,3 +351,53 @@ fn the_sleep_bytes_are_framed_alone_and_answered_as_ti_lays_them() {
     assert_eq!(l.on_byte(ll::WAKE_IND), None);
     assert_eq!(l.state(), State::Awake);
 }
+
+#[test]
+fn the_radio_is_told_wifis_state_in_dells_bytes() {
+    let on = coexist::wifi_state(true);
+    let off = coexist::wifi_state(false);
+    assert_eq!(
+        on,
+        [
+            1, 0xE9, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0,
+            0xFF, 0
+        ]
+    );
+    assert_eq!(off[0], 0);
+    assert!(off[3..].iter().all(|&b| b == 0xFF));
+    let mut out = [0u8; 22];
+    assert_eq!(command(coexist::WIFI_STATE, &on, &mut out), Some(22));
+    assert_eq!(out[..4], [1, 0x15, 0xFE, 18], "Dell's packet head");
+}
+
+fn bad(m: &[u8; 10]) -> Vec<u16> {
+    (0..80u16)
+        .filter(|&k| m[usize::from(k / 8)] & (1 << (k % 8)) == 0)
+        .collect()
+}
+
+#[test]
+fn hopping_is_kept_off_wifis_channel_and_nowhere_else() {
+    // Off: every channel unknown, the reserved bit 79 clear.
+    let none = coexist::afh_map(None);
+    assert_eq!(bad(&none), [79]);
+    // Channel 1 (2412): 2401-2423, Bluetooth's 0-21 (2401 is no channel).
+    let one = bad(&coexist::afh_map(Some(1)));
+    assert_eq!(one.first(), Some(&0));
+    assert_eq!(one[one.len() - 2], 21);
+    // Channel 6 (2437): 2426-2448, channels 24-46, 23 of them.
+    let six = bad(&coexist::afh_map(Some(6)));
+    assert_eq!(six[..six.len() - 1], (24..=46).collect::<Vec<_>>()[..]);
+    // Channel 13 (2472): 2461-2480, channels 59-78; 14 (2484): 71-78.
+    let th = bad(&coexist::afh_map(Some(13)));
+    assert_eq!((th[0], th.len() - 1), (59, 20));
+    let ft = bad(&coexist::afh_map(Some(14)));
+    assert_eq!((ft[0], ft.len() - 1), (71, 8));
+    // Not a 2.4 GHz channel: nothing marked.
+    assert_eq!(coexist::afh_map(Some(0)), none);
+    assert_eq!(coexist::afh_map(Some(15)), none);
+    // Never fewer than 20 unknown (the specification's floor).
+    for ch in 0..=15 {
+        assert!(79 - (bad(&coexist::afh_map(Some(ch))).len() - 1) >= 20);
+    }
+}

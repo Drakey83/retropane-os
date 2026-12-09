@@ -520,5 +520,76 @@ impl<const N: usize> Framer<N> {
     }
 }
 
+/// Sharing the air with Wi-Fi (bluetooth.md, acx100.md "Sharing the air
+/// with Bluetooth"). Rule 0 is written on `rp_drv_acx100::coexist`: the
+/// radio is told whether Wi-Fi is on as Windows Mobile tells it, and also
+/// which channel Wi-Fi is on, by Bluetooth 1.2's own channel map, so
+/// adaptive hopping stays off Wi-Fi's 22 MHz.
+pub mod coexist {
+    /// TI's vendor command Dell's `BTHCI.dll` sends on each Wi-Fi power
+    /// change (`FUN_021d6b78`; not in TI's script).
+    pub const WIFI_STATE: u16 = 0xFE15;
+    /// HCI's Set_AFH_Host_Channel_Classification (OGF 3, OCF 0x3F;
+    /// Bluetooth 1.2, which this radio is).
+    pub const AFH_HOST_CLASSIFICATION: u16 = 0x0C3F;
+
+    /// `WIFI_STATE`'s 18 bytes as Windows Mobile builds them: Wi-Fi on,
+    /// `0xE9`, `1`, eleven `0xFF`, then `m, m, 0xFF, m` with `m` zero while
+    /// Wi-Fi is on and `0xFF` while it is off (the bytes' meanings are
+    /// TI's and not named in anything read; sent exactly as Dell sends
+    /// them).
+    #[must_use]
+    pub const fn wifi_state(wifi_on: bool) -> [u8; 18] {
+        let m = if wifi_on { 0 } else { 0xFF };
+        let mut p = [0xFF; 18];
+        p[0] = wifi_on as u8;
+        p[1] = 0xE9;
+        p[2] = 1;
+        p[14] = m;
+        p[15] = m;
+        p[17] = m;
+        p
+    }
+
+    /// Wi-Fi channel `ch`'s centre in MHz (2.4 GHz: 1-13 every 5 MHz from
+    /// 2412, 14 at 2484), `None` outside 1-14.
+    #[must_use]
+    pub const fn wifi_centre(ch: u8) -> Option<u16> {
+        match ch {
+            1..=13 => Some(2407 + 5 * ch as u16),
+            14 => Some(2484),
+            _ => None,
+        }
+    }
+
+    /// The channel map for `AFH_HOST_CLASSIFICATION`: Bluetooth's 79
+    /// channels (channel `k` at 2402 + `k` MHz), bit `k` 1 (unknown) or 0
+    /// (bad): bad within 11 MHz of Wi-Fi's centre (802.11b's 22 MHz
+    /// channel), all unknown with Wi-Fi off or on no 2.4 GHz channel. Bit
+    /// 79 is reserved, 0. At most 23 channels are marked, leaving the 20
+    /// unknown the specification asks for many times over.
+    #[must_use]
+    pub const fn afh_map(wifi_channel: Option<u8>) -> [u8; 10] {
+        let centre = match wifi_channel {
+            Some(ch) => wifi_centre(ch),
+            None => None,
+        };
+        let mut m = [0u8; 10];
+        let mut k = 0;
+        while k < 79 {
+            let f = 2402 + k as u16;
+            let bad = match centre {
+                Some(c) => f + 11 >= c && f <= c + 11,
+                None => false,
+            };
+            if !bad {
+                m[k / 8] |= 1 << (k % 8);
+            }
+            k += 1;
+        }
+        m
+    }
+}
+
 #[cfg(test)]
 mod tests;

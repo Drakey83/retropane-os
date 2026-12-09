@@ -905,3 +905,34 @@ fn a_frame_landing_mid_read_is_never_paired_with_the_last_laps_buffer() {
         assert_eq!((f.buf, f.len), (RXBUF, 77), "landing after {after} reads");
     }
 }
+
+#[test]
+fn bluetooth_on_the_air_stops_fallback_and_turns_combo_on_and_off_gives_both_back() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    w.share_air(true, 3, &mut || {}).unwrap();
+    w.share_air(false, 3, &mut || {}).unwrap();
+    let chip = w.into_inner();
+    let c: Vec<(u16, u32, u32)> = chip
+        .commands
+        .iter()
+        .map(|(code, p)| (*code, p[0], p[1]))
+        .collect();
+    assert_eq!(
+        c,
+        [
+            (cmd::CONFIGURE, 0x0002_0006, 0xFF),
+            (cmd::CONFIGURE, 0x0004_0015, 0x410),
+            (cmd::CONFIGURE, 0x0002_0006, 3),
+            (cmd::CONFIGURE, 0x0004_0015, 0x10),
+        ]
+    );
+}
+
+#[test]
+fn the_firmwares_own_fallback_is_asked_for() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    let _ = w.rate_fallback(&mut || {}).unwrap();
+    let chip = w.into_inner();
+    assert_eq!(chip.commands[0].0, cmd::INTERROGATE);
+    assert_eq!(chip.commands[0].1[0], 0x0002_0006, "type 6, 2 bytes");
+}

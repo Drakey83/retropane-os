@@ -146,6 +146,41 @@ pub mod ie {
     pub const MEMORY_CONFIG: u16 = 0x0005;
     /// WEP's options (`FUN_024f2624`: 4 bytes).
     pub const WEP_OPTIONS: u16 = 0x0007;
+    /// Rate fallback: one byte, sent with a length of 2 as Windows Mobile
+    /// sends it (`FUN_024f1e0c`; acx-mac80211's name, Likely).
+    pub const RATE_FALLBACK: u16 = 0x0006;
+    /// The firmware's option word, 4 bytes (`FUN_024f246c`;
+    /// acx-mac80211's FEATURE_CONFIG, Likely).
+    pub const FEATURE_CONFIG: u16 = 0x0015;
+}
+
+/// Sharing the air with Bluetooth (acx100.md "Sharing the air with
+/// Bluetooth").
+///
+/// Rule 0. Windows Mobile turns the firmware's combo mode on, stops rate
+/// fallback and fixes both contention windows at 15 whenever Bluetooth's
+/// stack is open, though an idle Bluetooth radio only listens: Wi-Fi pays
+/// for Bluetooth all the time it is switched on. Ours turns them on only
+/// while Bluetooth is on the air (a link up, an inquiry or a page), and
+/// the Bluetooth side is told the Wi-Fi channel by Bluetooth 1.2's own
+/// channel map (`rp_drv_brf6150::coexist`), which Windows Mobile never
+/// sends, so the two collide less while both are busy.
+pub mod coexist {
+    /// The option word's bit Windows Mobile always sets.
+    pub const ALWAYS: u32 = 0x10;
+    /// The option word's bit for Bluetooth on the air: the firmware's
+    /// combo mode.
+    pub const COMBO: u32 = 0x400;
+    /// Rate fallback while Bluetooth is on the air: frames lost to its
+    /// hops are not a weak link.
+    pub const NO_FALLBACK: u8 = 0xFF;
+
+    /// The firmware's option word (power save, bits 0-2, is not used by
+    /// this driver yet; bit 5 follows a setting whose meaning is not
+    /// found, left clear).
+    pub const fn options(bt_on_air: bool) -> u32 {
+        ALWAYS | if bt_on_air { COMBO } else { 0 }
+    }
 }
 
 /// The packet templates Windows Mobile reserves at bring-up
@@ -1123,6 +1158,46 @@ impl<B: RegisterBus> Window<B> {
         self.command(cmd::CONFIGURE, &m, &mut [], 100, pause)?;
         self.command(cmd::INIT_MEMORY, &[], &mut [], 100, pause)?;
         Ok(rings)
+    }
+
+    /// The firmware's rate fallback as it stands (INTERROGATE of
+    /// [`ie::RATE_FALLBACK`]), read once at bring-up and given back by
+    /// [`Self::share_air`] when Bluetooth leaves the air: the firmware's own
+    /// value kept, not a guessed one.
+    pub fn rate_fallback(&mut self, pause: &mut dyn FnMut()) -> Result<u8, Error> {
+        let mut p = [0u8; 6];
+        p[..2].copy_from_slice(&ie::RATE_FALLBACK.to_le_bytes());
+        p[2..4].copy_from_slice(&2u16.to_le_bytes());
+        // The answer from `+4`: the type and length, then the byte.
+        let mut a = [0u32; 2];
+        self.command(cmd::INTERROGATE, &p, &mut a, 100, pause)?;
+        Ok(a[1] as u8)
+    }
+
+    /// Tells the firmware whether Bluetooth is on the air ([`coexist`]):
+    /// rate fallback off and combo mode on while it is, `fallback` (the
+    /// firmware's own, [`Self::rate_fallback`]) and combo mode off when it
+    /// isn't. Windows Mobile's two CONFIGUREs, in its order.
+    pub fn share_air(
+        &mut self,
+        bt_on_air: bool,
+        fallback: u8,
+        pause: &mut dyn FnMut(),
+    ) -> Result<(), Error> {
+        let mut rf = [0u8; 6];
+        rf[..2].copy_from_slice(&ie::RATE_FALLBACK.to_le_bytes());
+        rf[2..4].copy_from_slice(&2u16.to_le_bytes());
+        rf[4] = if bt_on_air {
+            coexist::NO_FALLBACK
+        } else {
+            fallback
+        };
+        self.command(cmd::CONFIGURE, &rf, &mut [], 100, pause)?;
+        let mut fc = [0u8; 8];
+        fc[..2].copy_from_slice(&ie::FEATURE_CONFIG.to_le_bytes());
+        fc[2..4].copy_from_slice(&4u16.to_le_bytes());
+        fc[4..].copy_from_slice(&coexist::options(bt_on_air).to_le_bytes());
+        self.command(cmd::CONFIGURE, &fc, &mut [], 100, pause)
     }
 
     /// Transmit and receive on `channel` (1-14; Windows Mobile's
