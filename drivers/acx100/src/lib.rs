@@ -34,6 +34,7 @@
 use rp_hal_api::RegisterBus;
 
 pub mod frame;
+pub mod join;
 
 /// Register offsets in the chip's space (acx100.md "Checked against
 /// acx-mac80211": Likely where named there).
@@ -1129,6 +1130,13 @@ impl<B: RegisterBus> Window<B> {
     pub fn enable(&mut self, channel: u8, pause: &mut dyn FnMut()) -> Result<(), Error> {
         self.command(cmd::ENABLE_TX, &[channel], &mut [], 100, pause)?;
         self.command(cmd::ENABLE_RX, &[channel], &mut [], 100, pause)
+    }
+
+    /// JOIN `bss` ([`join::join_params`]: Windows Mobile's 48 bytes): the
+    /// chip takes the network's address, channel and rates, then the
+    /// caller authenticates and associates ([`join::Join`]).
+    pub fn join(&mut self, bss: &frame::Bss, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        self.command(cmd::JOIN, &join::join_params(bss), &mut [], 100, pause)
     }
 
     /// The receive descriptor at `desc`, read in one block: `Some` when it

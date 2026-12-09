@@ -52,6 +52,7 @@ mod image {
     use core::fmt::Write;
 
     use rp_drv_acx100::frame::{self, Protection};
+    use rp_drv_acx100::join::{Do, Join};
     use rp_drv_acx100::{Image, Window};
     use rp_drv_cpld::Cpld;
     use rp_drv_mbx_display::Display;
@@ -105,7 +106,12 @@ mod image {
     /// How long the probe's answers are waited for.
     const ANSWER_US: u32 = 50_000;
     /// Steps shown on the screen (the label-the-screen rule).
-    const STEPS: u32 = 7;
+    const STEPS: u32 = 8;
+    /// The one network step 8 joins: the emulator's (a test never joins a
+    /// network it doesn't own; on the X51v the step reports it unheard).
+    const TEST_AP: &[u8] = b"RetroPane-AP";
+    /// How long step 8 tries before it gives up, in ms.
+    const JOIN_MS: u32 = 1500;
 
     struct Fed<'a>(&'a mut Sd);
 
@@ -330,6 +336,7 @@ mod image {
         };
         let mut area = rp_drv_acx100::TxArea::new(&rings);
         let mut seen = [[0u8; 6]; 16];
+        let mut target: Option<rp_drv_acx100::frame::Bss> = None;
         let (mut heard, mut other, mut next) = (0usize, 0u32, 0u16);
         let mut buf = [0u8; 512];
         let mut passive = 0;
@@ -385,6 +392,9 @@ mod image {
                             seen[heard] = b.bssid;
                             heard += 1;
                         }
+                        if b.name() == TEST_AP && b.protection == Protection::Open && b.b_joins {
+                            target = Some(b);
+                        }
                         let name = core::str::from_utf8(b.name()).unwrap_or("(not UTF-8)");
                         let lock = match b.protection {
                             Protection::Open => "open",
@@ -430,6 +440,89 @@ mod image {
             heard - passive,
             us_since(scan_t0)
         );
+
+        // 8. Joining (acx100.md "Joining"): JOIN, then open authentication
+        // and association, the machine in `rp_drv_acx100::join`.
+        let _ = writeln!(out, "step 8 of {STEPS}: joining RetroPane-AP");
+        let Some(bss) = target else {
+            let _ = writeln!(out, "  RetroPane-AP not heard: nothing to join");
+            finish()
+        };
+        let join_t0 = rt::ticks();
+        // ms since the join began (never across the tick counter's wrap)
+        let ms = || (us_since(join_t0) / 1000) as u32;
+        if let Err(e) = chip.join(&bss, &mut pause) {
+            let _ = writeln!(out, "  JOIN not taken: {e:?}");
+            finish()
+        }
+        let mut req = [0u8; 128];
+        let (mut j, mut d) = Join::start(sta, bss, ms(), &mut req);
+        let mut sent = 0u32;
+        let mut waiting = false;
+        let start_ms = ms();
+        loop {
+            match d {
+                Do::Send(n) => match chip.tx_send(&mut area, &req[..n], 10, false, &mut pause) {
+                    Ok(true) => {
+                        sent += 1;
+                        waiting = true;
+                    }
+                    other => {
+                        let _ = writeln!(out, "  request not sent: {other:?}");
+                        finish()
+                    }
+                },
+                Do::Joined(aid) => {
+                    let _ = writeln!(
+                        out,
+                        "  joined RetroPane-AP on channel {}: association ID {aid}, {sent} requests, in {} us",
+                        bss.channel,
+                        us_since(join_t0)
+                    );
+                    break;
+                }
+                Do::Failed(why) => {
+                    let _ = writeln!(out, "  the join failed: {why:?} after {sent} requests");
+                    break;
+                }
+                Do::Wait => {}
+            }
+            d = Do::Wait;
+            if ms().wrapping_sub(start_ms) > JOIN_MS {
+                let _ = writeln!(out, "  no answer in {JOIN_MS} ms: {:?}", j.state());
+                break;
+            }
+            if waiting {
+                match chip.tx_done(&mut area, &mut pause) {
+                    Ok(Some(r)) => {
+                        waiting = false;
+                        d = j.on_sent(r.result[0] == 0, ms(), &mut req);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let _ = writeln!(out, "  send: {e:?}");
+                        break;
+                    }
+                }
+            }
+            match chip.rx_take(rings.rx_desc(next), &mut pause) {
+                Ok(Some(f)) => {
+                    let got = chip.rx_frame(&f, &mut buf, &mut pause).unwrap_or(0);
+                    let _ = chip.rx_give_back(&f, &mut pause);
+                    next = (next + 1) % rings.rx_n;
+                    d = j.on_frame(&buf[..got], ms(), &mut req);
+                }
+                Ok(None) => {
+                    d = j.on_tick(ms(), &mut req);
+                    pause();
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "  receive: {e:?}");
+                    break;
+                }
+            }
+        }
         finish()
     }
 
