@@ -32,6 +32,10 @@ pub mod reg {
     pub const HCCTRL: usize = 0x2100;
     /// Hardware cursor size, and its layer slot in bits 30-29.
     pub const HCSIZE: usize = 0x2110;
+    /// Hardware cursor position: blink 29-24, x 23-12, y 11-0.
+    pub const HCPOS: usize = 0x2120;
+    /// Hardware cursor plane alpha (31-24) and key.
+    pub const HCBADR: usize = 0x2130;
     /// Background colour, `0x00RRGGBB`, behind every plane.
     pub const BGCOLOR: usize = 0x2174;
     /// Scaler: pitch and order control.
@@ -662,6 +666,62 @@ pub fn park_hidden_video<B: RegisterBus>(regs: &mut B) {
     regs.write32(reg::HCSIZE, HCSIZE_SLOT.insert(size, free));
 }
 
+/// The hardware cursor's picture (ADR-0033 P4, the mouse's pointer):
+/// ARGB4444, `side` pixels square with rows `side` pixels long, at `at`
+/// bytes into the chip's memory (16-byte aligned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorPic {
+    /// Its place in the chip's memory, bytes.
+    pub at: u32,
+    /// Its side: 8 to 64 pixels, a multiple of 8.
+    pub side: u16,
+}
+
+/// Shows the hardware cursor `pic` with its top left at `(x, y)` and
+/// plane alpha `alpha`, over every other plane. The fields as run
+/// blend-0008 showed them on the X51v (steps 16-21): `HCCTRL` enable 31,
+/// blend 27-26 (3, the pixel's alpha), format 25-23 (4, ARGB4444), the
+/// picture's place 22-0 in 16 bytes; `HCSIZE` slot 30-29, width 18-16 and
+/// height 2-0 in 8 pixels less one, the rows as long as the width (step
+/// 17); `HCPOS` x 23-12, y 11-0; `HCBADR` the plane alpha in 31-24 (step
+/// 18). Dell's driver and Windows Mobile never use the cursor plane.
+pub fn cursor_show<B: RegisterBus>(regs: &mut B, pic: CursorPic, x: u16, y: u16, alpha: u8) {
+    let code = u32::from(pic.side / 8).clamp(1, 8) - 1;
+    // the slot neither the graphics plane nor the video plane holds, the
+    // top one first: a shared slot garbles a plane (R606)
+    let g = SCADR_BLEND_POS.extract(regs.read32(crate::reg::GSCADR));
+    let v = SCADR_BLEND_POS.extract(regs.read32(reg::VSCADR));
+    let slot = [Slot::Top, Slot::Middle, Slot::Bottom]
+        .into_iter()
+        .map(|s| s as u32)
+        .find(|&s| s != g && s != v)
+        .unwrap_or(Slot::Top as u32);
+    regs.write32(reg::HCSIZE, slot << 29 | code << 16 | code);
+    cursor_move(regs, x, y, alpha);
+    regs.write32(
+        reg::HCCTRL,
+        1 << 31 | 3 << 26 | 4 << 23 | (pic.at / 16) & 0x7F_FFFF,
+    );
+}
+
+/// Moves the shown cursor to `(x, y)` with plane alpha `alpha` (its fade):
+/// two register writes, nothing redrawn.
+pub fn cursor_move<B: RegisterBus>(regs: &mut B, x: u16, y: u16, alpha: u8) {
+    regs.write32(
+        reg::HCPOS,
+        u32::from(x & 0xFFF) << 12 | u32::from(y & 0xFFF),
+    );
+    regs.write32(reg::HCBADR, u32::from(alpha) << 24);
+}
+
+/// Hides the cursor, its slot kept clear of the other planes'.
+pub fn cursor_hide<B: RegisterBus>(regs: &mut B) {
+    if regs.read_field(reg::HCCTRL, HCCTRL_CUR_EN) != 0 {
+        regs.modify(reg::HCCTRL, HCCTRL_CUR_EN, 0);
+    }
+    park_hidden_video(regs);
+}
+
 /// Switches the video stream on (with its overlay clock) or off.
 pub(crate) fn video_clock<B: RegisterBus>(regs: &mut B, on: bool) {
     regs.modify(reg::VOVRCLK, VOVRCLK_EN, u32::from(on));
@@ -669,7 +729,7 @@ pub(crate) fn video_clock<B: RegisterBus>(regs: &mut B, on: bool) {
 
 /// Every register the layer code may change, in the order to put them
 /// back: the video stream off first, the graphics plane last.
-pub const TOUCHED: [usize; 32] = [
+pub const TOUCHED: [usize; 35] = [
     reg::VSCADR,
     reg::VOVRCLK,
     reg::VUBASE,
@@ -695,6 +755,9 @@ pub const TOUCHED: [usize; 32] = [
     reg::HSCOEFF0 + 24,
     reg::HSCOEFF0 + 28,
     reg::HSCOEFF0 + 32,
+    reg::HCSIZE,
+    reg::HCPOS,
+    reg::HCBADR,
     reg::HCCTRL,
     reg::BGCOLOR,
     crate::reg::GSCTRL,
@@ -1330,6 +1393,51 @@ mod tests {
         let mut v = VideoPlane::new(VideoFormat::Uyvy, 480, 640, 0x40_0000);
         v.offset += 8;
         let _ = v.registers(Layer::SOLO, false);
+    }
+
+    #[test]
+    fn the_cursor_is_written_as_run_blend_0008_showed_it() {
+        // step 16's cursor: 64 square ARGB4444 with pixel alpha at
+        // (100, 200), HCCTRL 0x8E0E8000, HCSIZE 0x40070007, HCPOS
+        // 0x000640C8, plane alpha 0xFF; the graphics plane solo in the
+        // bottom slot, the video plane parked in the middle
+        let mut bus = MockBus::new();
+        bus.preset(crate::reg::GSCADR, 0x8000_0000);
+        bus.preset(reg::VSCADR, 0x0100_0000);
+        let pic = CursorPic {
+            at: 0x0E_8000 * 16,
+            side: 64,
+        };
+        cursor_show(&mut bus, pic, 100, 200, 0xFF);
+        assert_eq!(bus.value(reg::HCCTRL), 0x8E0E_8000);
+        assert_eq!(bus.value(reg::HCSIZE), 0x4007_0007);
+        assert_eq!(bus.value(reg::HCPOS), 0x0006_40C8);
+        assert_eq!(bus.value(reg::HCBADR), 0xFF00_0000);
+        // the pointer's 32 square: code 3 (step 17's size)
+        cursor_show(&mut bus, CursorPic { at: 0x40, side: 32 }, 0, 0, 0x80);
+        assert_eq!(bus.value(reg::HCSIZE), 0x4003_0003);
+        assert_eq!(bus.value(reg::HCCTRL) & 0x7F_FFFF, 4);
+        // moving: the place and the alpha, nothing else
+        let before = bus.writes().len();
+        cursor_move(&mut bus, 479, 639, 0x40);
+        let w = &bus.writes()[before..];
+        assert_eq!(w.len(), 2);
+        assert_eq!(bus.value(reg::HCPOS), 479 << 12 | 639);
+        assert_eq!(bus.value(reg::HCBADR), 0x4000_0000);
+        // hidden: off, its slot (top) clear of the others' already
+        cursor_hide(&mut bus);
+        assert_eq!(bus.value(reg::HCCTRL) >> 31, 0);
+        assert_eq!(bus.value(reg::HCSIZE) >> 29, 2);
+        // a graphics plane on top: the cursor takes the slot left free
+        let mut bus = MockBus::new();
+        bus.preset(crate::reg::GSCADR, 0x8000_0000 | 2 << 24);
+        bus.preset(reg::VSCADR, 0x0100_0000);
+        cursor_show(&mut bus, pic, 1, 1, 0xFF);
+        assert_eq!(bus.value(reg::HCSIZE) >> 29, 0);
+        // every cursor register is put back on the way out
+        for o in [reg::HCCTRL, reg::HCSIZE, reg::HCPOS, reg::HCBADR] {
+            assert!(TOUCHED.contains(&o), "{o:#x}");
+        }
     }
 
     #[test]

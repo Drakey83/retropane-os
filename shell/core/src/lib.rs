@@ -39,6 +39,7 @@ pub mod motion;
 mod orb_art;
 pub mod panel;
 mod panel_art;
+pub mod pointer;
 pub mod prog_map;
 pub mod recorder;
 pub mod shade;
@@ -1186,6 +1187,10 @@ pub struct Shell {
     /// The last program opened ([`Action::OpenProgram`]'s number), for a
     /// keyboard's Alt+Tab back to it ([`hwkeys`]).
     last_app: Option<u8>,
+    /// A mouse's pointer ([`pointer`]).
+    ptr: pointer::Pointer,
+    /// The strokes now going in are the pointer's (not the stylus's).
+    ptr_pen: bool,
     /// The field the program's keyboard was set for, and the last
     /// character typed (the automatic capitals).
     prog_field: Option<rp_app::Field>,
@@ -1548,6 +1553,8 @@ macro_rules! shell_start {
             open_from: None,
             left_app: false,
             last_app: None,
+            ptr: pointer::Pointer::new(),
+            ptr_pen: false,
             prog_field: None,
             prog_last: b' ',
             kb_touch: None,
@@ -2814,6 +2821,20 @@ impl Shell {
     /// Advances time to `now_ms` (any monotonic millisecond count): a
     /// notice past its time goes.
     pub fn tick(&mut self, now_ms: u32) -> Action {
+        // A mouse's right-button hold lifting (ADR-0033 P4).
+        let lifted = self.ptr.tick(now_ms).map(|s| {
+            self.now = now_ms;
+            self.stroke(s)
+        });
+        let a = self.tick_inner(now_ms);
+        match lifted {
+            Some(l) if !matches!(l, Action::Nothing | Action::Redraw) => l,
+            Some(Action::Redraw) if a == Action::Nothing => Action::Redraw,
+            _ => a,
+        }
+    }
+
+    fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
         if self.carousel.is_some() && self.screen != Screen::Today {
             self.close_carousel();
@@ -4465,6 +4486,10 @@ impl Shell {
 
     /// Handles one input event.
     pub fn input(&mut self, e: Input) -> Action {
+        // The stylus touching hides a mouse's pointer (ADR-0033 P4).
+        if !self.ptr_pen && matches!(e, Input::PenDown { .. }) {
+            self.ptr.touched();
+        }
         let a = self.input_inner(e);
         if let Action::OpenProgram(n) = a {
             self.last_app = Some(n);

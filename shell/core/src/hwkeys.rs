@@ -115,6 +115,49 @@ impl Shell {
         }
     }
 
+    /// A mouse's report (ADR-0033 P4): its motion, wheel and buttons held.
+    pub fn pointed(&mut self, dx: i32, dy: i32, wheel: i32, buttons: u32) -> Action {
+        let mut strokes = [crate::pointer::Stroke::Wheel(true); 12];
+        let mut n = 0;
+        let now = self.now;
+        self.ptr.report(dx, dy, wheel, buttons, now, &mut |s| {
+            if n < strokes.len() {
+                strokes[n] = s;
+                n += 1;
+            }
+        });
+        let mut out = Action::Nothing;
+        for &s in &strokes[..n] {
+            let a = self.stroke(s);
+            if !matches!(a, Action::Nothing) {
+                out = a;
+            }
+        }
+        out
+    }
+
+    /// Where a mouse's pointer shows now, and its alpha (the cursor
+    /// plane's place and plane alpha); `None`: off.
+    #[must_use]
+    pub fn pointer(&self) -> Option<(u16, u16, u8)> {
+        self.ptr.shown(self.now)
+    }
+
+    /// One of the pointer's strokes, as the stylus's or the D-pad's.
+    pub(crate) fn stroke(&mut self, s: crate::pointer::Stroke) -> Action {
+        use crate::pointer::Stroke;
+        let e = match s {
+            Stroke::Down(x, y) => Input::PenDown { x, y },
+            Stroke::Move(x, y) => Input::PenMove { x, y },
+            Stroke::Up(x, y) => Input::PenUp { x, y },
+            Stroke::Wheel(up) => Input::Key(if up { Key::Up } else { Key::Down }),
+        };
+        self.ptr_pen = true;
+        let a = self.input(e);
+        self.ptr_pen = false;
+        a
+    }
+
     /// Esc: closes the Start menu; in a program presses its right
     /// softkey when that leaves (Done, Cancel, Back), else goes Home; on
     /// the shell's own screens goes back; on Today, nothing.
@@ -296,6 +339,74 @@ mod tests {
         s.settle();
         assert_eq!(s.screen(), Screen::Today);
         assert_eq!(s.typed(Typed::SwitchApps), Action::OpenProgram(0));
+    }
+
+    /// The pointer moved to `(x, y)` from the screen's middle, with fast
+    /// reports and then single counts.
+    fn point_to(s: &mut crate::Shell, x: u16, y: u16) {
+        for _ in 0..400 {
+            let (px, py) = s.ptr.at();
+            if (px, py) == (x, y) {
+                return;
+            }
+            let d = |a: u16, b: u16| i32::from(b > a) - i32::from(b < a);
+            s.pointed(d(px, x), d(py, y), 0, 0);
+        }
+        panic!("never reached ({x}, {y}): {:?}", s.ptr.at());
+    }
+
+    #[test]
+    fn a_mouse_click_is_the_stylus_tap() {
+        let mut s = shell(true);
+        s.use_programs(true);
+        assert_eq!(s.pointer(), None, "no pointer until the mouse moves");
+        let (x, y) = (SOFT_LEFT.x + 20, SOFT_LEFT.y + 20);
+        for _ in 0..80 {
+            s.pointed(-12, 12, 0, 0);
+        }
+        point_to(&mut s, x, y);
+        assert_eq!(s.pointer().map(|p| (p.0, p.1, p.2)), Some((x, y, 255)));
+        s.pointed(0, 0, 0, 1);
+        assert_eq!(s.pointed(0, 0, 0, 0), Action::OpenProgram(0));
+        assert!(s.pointer().is_some(), "its own taps leave it shown");
+        // the stylus touching: gone
+        s.input(Input::PenDown { x: 10, y: 300 });
+        s.input(Input::PenUp { x: 10, y: 300 });
+        assert_eq!(s.pointer(), None);
+    }
+
+    #[test]
+    fn a_right_click_holds_and_lifts_in_the_ticks() {
+        let mut s = with(false, "Done");
+        s.tick(1_000);
+        s.pointed(0, 0, 0, 2);
+        s.pointed(0, 0, 0, 0);
+        let (x, y) = s.ptr.at();
+        let ev = seen();
+        assert_eq!(ev.first(), Some(&rp_app::Event::PenDown { x, y }));
+        assert!(!ev.iter().any(|e| matches!(e, rp_app::Event::PenUp { .. })));
+        s.tick(1_000 + crate::pointer::HOLD_MS);
+        assert!(seen().contains(&rp_app::Event::PenUp { x, y }), "lifted");
+    }
+
+    #[test]
+    fn the_wheel_moves_as_the_dpad() {
+        let mut s = with(false, "Done");
+        s.pointed(0, 0, -2, 0);
+        s.pointed(0, 0, 1, 0);
+        let keys: Vec<_> = seen()
+            .into_iter()
+            .filter(|e| matches!(e, rp_app::Event::Key(_)))
+            .collect();
+        use rp_app::Event::Key as K;
+        assert_eq!(
+            keys,
+            [
+                K(rp_app::Key::Down),
+                K(rp_app::Key::Down),
+                K(rp_app::Key::Up)
+            ]
+        );
     }
 
     #[test]

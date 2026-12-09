@@ -55,6 +55,15 @@ own code.
    (most pair with no typing), and only then asks for its own on a
    keypad. Is this look right, or should it change?
 
+8. **A mouse's pointer (ADR-0033 P4).** With a mouse connected, a small
+   arrow shows while the mouse moves and fades after two seconds still;
+   it goes when you touch the screen. It is drawn on the graphics chip's
+   own cursor layer, the one run D showed working, so moving it redraws
+   nothing. The draft is a white arrow with a dark blue edge, 32 pixels,
+   shown enlarged on white, dark blue and light blue in
+   `docs/design/mockups/wireless/pointer-arrow.png`. Is this look right,
+   or should it be glass with a blue glow, larger, or something else?
+
 ## A go-ahead only you can give
 
 7. **"Yes, power them."** Should test images switch the Wi-Fi and
