@@ -72,8 +72,10 @@ pub const MARGIN: u64 = 221;
 /// the margin allows.
 pub const SNAP: u64 = 128;
 const SNAPS: usize = (RING_FRAMES / SNAP) as usize;
-/// One kept state: its output frame, then the chain's state.
-const SNAP_BYTES: usize = 8 + chain::STATE_BYTES;
+/// One kept state: its output frame, the chain's state, then the
+/// Bluetooth tone's ([`Mixer::set_tone`]), so a mix rewritten ahead joins
+/// the filters' state where it left off.
+const SNAP_BYTES: usize = 8 + chain::STATE_BYTES + crate::tone::STATE_BYTES;
 /// The memory a mixer is given ([`Mixer::new`]): the DMA ring, then the
 /// chain's state at every rewrite point. Kept out of the mixer itself (a
 /// few hundred bytes) so it can live wherever its owner puts it.
@@ -778,6 +780,10 @@ pub struct Mixer<'a> {
     /// as bytes ([`SNAP_BYTES`] each), in the memory given.
     snaps: &'a mut [u8],
     speaker: bool,
+    /// The user's two tone bands in software, for a Bluetooth output only
+    /// (ADR-0032 condition 12: the codec does them on wired outputs),
+    /// after the sum and before the limiter (the chain's step 5).
+    tone: Option<crate::tone::Tone>,
     /// A closed stream's sound must come out of the mix.
     dirty_all: bool,
     /// The last write to an interactive stream (ms): the short interval
@@ -821,6 +827,7 @@ impl<'a> Mixer<'a> {
             state: chain::State::default(),
             snaps,
             speaker,
+            tone: None,
             dirty_all: false,
             last_interactive_ms: None,
             starting: false,
@@ -1153,6 +1160,29 @@ impl<'a> Mixer<'a> {
         })
     }
 
+    /// The user's tone bands in software (`Some`: the output is a
+    /// Bluetooth headset, ADR-0032 condition 12) or none (a wired output,
+    /// whose codec does them); from the next block mixed. A tone already
+    /// running keeps its filters' state, only its setting changes.
+    pub fn set_tone(&mut self, s: Option<crate::tone::Setting>) {
+        match (s, self.tone.as_mut()) {
+            (None, _) => self.tone = None,
+            (Some(s), Some(t)) => t.set(s),
+            (Some(s), None) => {
+                let mut t = crate::tone::Tone::new();
+                t.set(s);
+                self.tone = Some(t);
+            }
+        }
+    }
+
+    /// The ring the mixer writes, for an output read by software (a
+    /// Bluetooth headset: [`crate::radio::SoftRing`]) rather than by DMA.
+    #[must_use]
+    pub fn ring(&self) -> &[u8] {
+        self.ring
+    }
+
     /// The speaker's filter on (to the speaker) or off; from the next block
     /// mixed (the service re-routes at a wake).
     pub fn set_speaker(&mut self, speaker: bool) {
@@ -1460,14 +1490,18 @@ impl<'a> Mixer<'a> {
             return false;
         };
         let (when, st) = b.split_at(8);
+        let (st, tone) = st.split_at(chain::STATE_BYTES);
         let when = u64::from_le_bytes(when.try_into().unwrap_or([0xFF; 8]));
-        let Ok(st) = st.try_into() else {
+        let (Ok(st), Ok(tone)) = (st.try_into(), tone.try_into()) else {
             return false;
         };
         if when != at {
             return false;
         }
         self.state = chain::State::load(st);
+        if let Some(t) = self.tone.as_mut() {
+            t.load(tone);
+        }
         true
     }
 
@@ -1476,7 +1510,10 @@ impl<'a> Mixer<'a> {
         let i = (at / SNAP) as usize % SNAPS * SNAP_BYTES;
         if let Some(b) = self.snaps.get_mut(i..i + SNAP_BYTES) {
             b[..8].copy_from_slice(&at.to_le_bytes());
-            b[8..].copy_from_slice(&self.state.save());
+            b[8..8 + chain::STATE_BYTES].copy_from_slice(&self.state.save());
+            let tone = self.tone.as_ref().map(crate::tone::Tone::save);
+            b[8 + chain::STATE_BYTES..]
+                .copy_from_slice(&tone.unwrap_or([0; crate::tone::STATE_BYTES]));
         }
     }
 
@@ -1493,6 +1530,9 @@ impl<'a> Mixer<'a> {
             for s in self.slots.iter_mut().flatten() {
                 s.add(b, &mut acc, fresh);
                 fresh = false;
+            }
+            if let Some(t) = self.tone.as_mut() {
+                t.run(&mut acc);
             }
             let t1 = self.now();
             let at = ring_rem(b) as usize * 4;

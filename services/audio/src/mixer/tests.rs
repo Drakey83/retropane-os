@@ -1568,3 +1568,159 @@ fn half_life_s_writes_are_mixed_about_once() {
     );
     assert_eq!(st.late, 0);
 }
+
+/// A mixer whose output is a Bluetooth headset: the ring read by
+/// [`crate::radio::SoftRing`] each millisecond, then the programs and the
+/// mixer's wake (as [`Sim`]'s engine plays before them).
+struct Radio {
+    m: Mixer<'static>,
+    ring: crate::radio::SoftRing,
+    ms: u32,
+    heard: Vec<(i16, i16)>,
+    next_wake: u32,
+}
+
+impl Radio {
+    fn new(tone: Option<crate::tone::Setting>) -> Self {
+        let mut m = Mixer::new(leak(MIXER_BYTES), false);
+        m.set_tone(tone);
+        let mut ring = crate::radio::SoftRing::new();
+        ring.clock_from(0);
+        let t = m.start(&mut ring, 0).unwrap();
+        Self {
+            m,
+            ring,
+            ms: 0,
+            heard: Vec::new(),
+            next_wake: t.next_ms,
+        }
+    }
+
+    fn run(&mut self, ms: u32, act: &mut dyn FnMut(&mut Mixer<'static>, u32) -> bool) {
+        let mut out = [0i16; 2 * 64];
+        for _ in 0..ms {
+            self.ms += 1;
+            let n = self.ring.pull(self.m.ring(), self.ms, &mut out);
+            self.heard
+                .extend(out[..2 * n].as_chunks::<2>().0.iter().map(|f| (f[0], f[1])));
+            let acted = act(&mut self.m, self.ms);
+            if acted || self.ms >= self.next_wake {
+                let t = self.m.tick(&mut self.ring, self.ms);
+                self.next_wake = self.ms + t.next_ms;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_headset_hears_a_lone_stream_bit_exact_at_exactly_44_1_khz() {
+    let mut r = Radio::new(None);
+    let mut sim = Sim::new(false);
+    let mut f = music(&mut sim, 1, 30_000, 2);
+    let cfg = StreamConfig::new(Role::Media, 44_100, 2, 4_410);
+    f.id =
+        r.m.open(cfg, leak(min_ring_bytes(&cfg).unwrap()), 0)
+            .unwrap();
+    r.run(2_500, &mut |m, now| f.feed(m, now));
+    assert_eq!(r.heard.len(), 2_500 * 441 / 10, "the pace: 44.1 a ms");
+    let st = r.m.status(f.id, r.ms).unwrap();
+    let start = st.actual_start.unwrap() as usize;
+    assert!(st.drained);
+    for (n, &(l, rr)) in r.heard[start..start + f.total as usize].iter().enumerate() {
+        assert_eq!(
+            (l, rr),
+            (f.sample(n as u64, 0), f.sample(n as u64, 1)),
+            "frame {n}"
+        );
+    }
+    assert!(r.heard[..start].iter().all(|&s| s == (0, 0)));
+    assert!(
+        r.heard[start + f.total as usize..]
+            .iter()
+            .all(|&s| s == (0, 0))
+    );
+    assert_eq!(r.m.stats().late, 0);
+    assert_eq!(r.m.stats().starved, 0);
+    // a flat tone leaves it alone, bit for bit
+    let mut flat = Radio::new(Some(crate::tone::Setting::default()));
+    let mut g = music(&mut sim, 1, 30_000, 2);
+    g.id = flat
+        .m
+        .open(cfg, leak(min_ring_bytes(&cfg).unwrap()), 0)
+        .unwrap();
+    flat.run(2_500, &mut |m, now| g.feed(m, now));
+    assert_eq!(flat.heard, r.heard);
+}
+
+#[test]
+fn a_headset_hears_a_click_mixed_into_music_as_the_codec_would() {
+    // Music with a click started mid-way (the rewrite ahead), bass and
+    // treble on: the soft engine hears exactly what the DMA engine plays
+    // from the same mixer.
+    let tone = crate::tone::Setting {
+        bass: 4,
+        bass_high: false,
+        treble: -2,
+        treble_low: true,
+    };
+    let click_cfg = StreamConfig::new(Role::System, 22_050, 1, 441);
+    let samples: Vec<i16> = (0..4_410).map(|n| noise(9, n, 0, 12_000)).collect();
+    let play = |soft: bool| -> Vec<(i16, i16)> {
+        let mut sim = Sim::new(false);
+        sim.m.set_tone(Some(tone));
+        let mut f = music(&mut sim, 4, 9_000, 2);
+        let mut r = Radio::new(Some(tone));
+        if soft {
+            let cfg = StreamConfig::new(Role::Media, 44_100, 2, 4_410);
+            f.id =
+                r.m.open(cfg, leak(min_ring_bytes(&cfg).unwrap()), 0)
+                    .unwrap();
+        }
+        let mut act = |m: &mut Mixer<'static>, now: u32| {
+            let mut acted = f.feed(m, now);
+            if now == 700 {
+                let id = m
+                    .open(click_cfg, leak(min_ring_bytes(&click_cfg).unwrap()), now)
+                    .unwrap();
+                m.write(id, &samples, now).unwrap();
+                m.end(id);
+                acted = true;
+            }
+            acted
+        };
+        if soft {
+            r.run(2_400, &mut act);
+            r.heard
+        } else {
+            sim.run(2_400, &mut act);
+            sim.heard
+        }
+    };
+    let (dma, radio) = (play(false), play(true));
+    let n = dma.len().min(radio.len());
+    assert!(n > 100_000);
+    assert_eq!(dma[..n], radio[..n]);
+    assert!(radio.iter().any(|&s| s != (0, 0)));
+}
+
+#[test]
+fn the_headsets_bass_is_the_users_setting_in_software() {
+    // A steady low tone (DC) under the most bass: raised by the shelf's
+    // gain at DC, +9 dB (10^(9/20) = 2.818), once it has settled.
+    let tone = crate::tone::Setting {
+        bass: crate::tone::MAX_STEP,
+        ..Default::default()
+    };
+    let mut r = Radio::new(Some(tone));
+    let mut sim = Sim::new(false);
+    let mut f = steady(&mut sim, Role::Media, false, 2_000, 2);
+    let cfg = StreamConfig::new(Role::Media, 44_100, f.ch as u8, 4_410);
+    f.id =
+        r.m.open(cfg, leak(min_ring_bytes(&cfg).unwrap()), 0)
+            .unwrap();
+    r.run(1_500, &mut |m, now| f.feed(m, now));
+    let start = r.m.status(f.id, r.ms).unwrap().actual_start.unwrap() as usize;
+    let settled = r.heard[start + 30_000].0;
+    let want = 2_000.0 * 2.818;
+    assert!((f64::from(settled) - want).abs() < want * 0.02, "{settled}");
+}

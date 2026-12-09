@@ -42,6 +42,7 @@
 pub mod chain;
 pub mod chime;
 pub mod mixer;
+pub mod radio;
 pub mod resample;
 pub mod role;
 pub mod tone;
