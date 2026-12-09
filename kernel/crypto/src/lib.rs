@@ -12,7 +12,9 @@
 
 pub mod aead;
 pub mod aes;
+pub mod bignum;
 pub mod chacha;
+pub mod ecdsa;
 pub mod hkdf;
 pub mod poly1305;
 pub mod sha1;
