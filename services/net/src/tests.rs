@@ -1134,6 +1134,38 @@ mod dns {
     }
 
     #[test]
+    fn an_aaaa_query_takes_only_ipv6_records_of_sixteen_bytes() {
+        let mut q = [0u8; 64];
+        let n = dns::query_kind("example.com", dns::kind::AAAA, 7, 0, &mut q).unwrap();
+        let q = &q[..n];
+        assert_eq!(q[n - 4..], [0, 28, 0, 1]);
+        let v6 = |ip: [u8; 16], ttl: u32| {
+            [
+                &[0xC0, 12, 0, 28, 0, 1][..],
+                &ttl.to_be_bytes(),
+                &[0, 16],
+                &ip,
+            ]
+            .concat()
+        };
+        let mut ip = [0u8; 16];
+        ip[..4].copy_from_slice(&[0x20, 0x01, 0x0D, 0xB8]);
+        ip[15] = 1;
+        // an A record in the answer, and an AAAA of the wrong length:
+        // both passed over
+        let mut short = v6(ip, 5);
+        short[11] = 4;
+        short.truncate(16);
+        let m = reply(q, 0, &[a([1, 2, 3, 4], 9), short, v6(ip, 120)]);
+        let mut out = [[0u8; 16]; 2];
+        assert_eq!(dns::answer6(q, &m, &mut out), Ok((1, 120)));
+        assert_eq!(out[0], ip);
+        // and the A reader ignores the AAAA
+        let mut out4 = [[0u8; 4]; 2];
+        assert_eq!(dns::answer(q, &m, &mut out4), Ok((1, 9)));
+    }
+
+    #[test]
     fn bad_names_are_refused() {
         let mut q = [0u8; 300];
         assert_eq!(dns::query("", 1, 0, &mut q), Err(Error::BadName));
