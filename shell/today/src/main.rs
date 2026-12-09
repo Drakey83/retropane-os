@@ -5419,8 +5419,18 @@ mod image {
                 if total > SLOW_ANSWER_US && (!REPLAY || LOOK_CHECK) {
                     let _ = writeln!(
                         RunLog,
-                        "slow answer at {} ms: {total} us; its frame's CPU {last_frame_us} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded",
-                        now_ms, s.wait_us, s.engine_us, s.atlases, s.glyphs, s.images
+                        "slow answer at {} ms: {total} us; its frame's CPU {last_frame_us} us, wait {} us, engine {} us; {} glyph atlases begun, {} glyphs and {} pictures uploaded; the engine's pixels {} copied, {} blended, {} text, {} converted, in {} blits",
+                        now_ms,
+                        s.wait_us,
+                        s.engine_us,
+                        s.atlases,
+                        s.glyphs,
+                        s.images,
+                        s.px_copy,
+                        s.px_blend,
+                        s.px_text,
+                        s.px_convert,
+                        s.blits
                     );
                 }
                 engine_worst = engine_worst.max(s.engine_us);

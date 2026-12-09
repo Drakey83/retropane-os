@@ -969,7 +969,13 @@ pub const BUDGETS: &[Budget] = &[
         // glass panels (R630: both renderers' `rp_draw::DialMap` and the
         // panels' fills and corners through it, the 2700G renderer's
         // corners dropped on a change); 1,382,372 B measured (+2,984).
-        max_load: 1352 * 1024,
+        // 1353 KiB the same day (Claude's call, the same delegation): the
+        // look's cross-fade noted in a recording (R557), the frames that
+        // land on the shown screen mid-opening counted (R489), and the
+        // slow answer line's engine pixels (R473: what the 2D engine
+        // spends Reveal's 32 ms on, the measurement the owner's 30 fps
+        // floor needs); 1,384,556 B measured (+2,184 since 1,382,372).
+        max_load: 1353 * 1024,
         // 100 KiB since 2026-11-14: the stack 24 -> 40 KiB (the app
         // programs run on it; shell/today/build.rs). 101 KiB on
         // 2026-11-23 (test image): Today's calendar panel keeps its feed
