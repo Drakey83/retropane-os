@@ -876,3 +876,13 @@ the 45058f33 push record (399340ec). `cargo xtask ci` passed and
 recorded 399340ec clean, run in `../rp-night` on that exact commit; the
 push went from there. Checked with `git ls-remote origin` after the
 push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 399340ec → 1ec77731
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 399340ec to 1ec77731. New in them: the Wireless app taking
+the radios' real reports (b0b76959), the 399340ec push record
+(3ebaa33b) and `rp-bt`'s RFCOMM for the headset profiles (1ec77731).
+`cargo xtask ci` passed and recorded 1ec77731 clean, run in
+`../rp-night` on that exact commit; the push went from there. Checked
+with `git ls-remote origin` after the push. Nothing has run on the X51v.
