@@ -1,0 +1,337 @@
+//! 802.11 management frames for a scan: the probe request out, beacons and
+//! probe responses in (IEEE 802.11-2020 9.3.3, 9.4.2; facts from the
+//! standard, nothing copied).
+//!
+//! Rule 0 (vendor way; ours; why it wins): Windows Mobile's driver and
+//! Linux's mac80211 copy each received beacon's elements into an allocated
+//! table and parse them again as they are asked for; ours reads a frame
+//! once, in place, into a fixed [`Bss`] (no allocation, so a flood of
+//! beacons cannot grow memory), and refuses a frame whose elements run
+//! past its end rather than reading what it can (security.md: a parser
+//! answers whole or not at all).
+
+/// A management frame's header length (frame control to sequence control).
+pub const HEADER: usize = 24;
+/// Frame control, first byte: a probe request.
+pub const PROBE_REQUEST: u8 = 0x40;
+/// A probe response.
+pub const PROBE_RESPONSE: u8 = 0x50;
+/// A beacon.
+pub const BEACON: u8 = 0x80;
+/// The broadcast address.
+pub const BROADCAST: [u8; 6] = [0xFF; 6];
+
+/// Element IDs read or written.
+mod eid {
+    pub const SSID: u8 = 0;
+    pub const RATES: u8 = 1;
+    pub const DS: u8 = 3;
+    pub const RSN: u8 = 48;
+    pub const EXT_RATES: u8 = 50;
+    pub const VENDOR: u8 = 221;
+}
+
+/// The capability field's privacy bit (WEP or better).
+const CAP_PRIVACY: u16 = 0x0010;
+/// Microsoft's WPA vendor element: OUI 00:50:F2, type 1.
+const WPA_OUI: [u8; 4] = [0x00, 0x50, 0xF2, 0x01];
+
+/// How a network protects itself, as its beacon says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protection {
+    /// Open.
+    Open,
+    /// The privacy bit alone: WEP.
+    Wep,
+    /// A WPA element (TKIP era).
+    Wpa,
+    /// An RSN element: WPA2 or later.
+    Rsn,
+}
+
+/// One network heard: a beacon or a probe response read whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Bss {
+    /// The access point's address.
+    pub bssid: [u8; 6],
+    /// The network's name (up to 32 bytes; `ssid_len` of them).
+    pub ssid: [u8; 32],
+    /// Its length; 0 for a hidden network.
+    pub ssid_len: u8,
+    /// The channel from the DS element; 0 if none was sent.
+    pub channel: u8,
+    /// The fastest rate offered, in 500 kbit/s (22 = 11 Mbit/s).
+    pub top_rate: u8,
+    /// Whether any rate above 11 Mbit/s is offered (802.11g).
+    pub ofdm: bool,
+    /// Its protection.
+    pub protection: Protection,
+    /// The beacon interval, in time units (1.024 ms).
+    pub interval: u16,
+}
+
+impl Bss {
+    /// The name's bytes.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        &self.ssid[..usize::from(self.ssid_len)]
+    }
+}
+
+/// Why a frame was refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refused {
+    /// Neither a beacon nor a probe response.
+    NotABeacon,
+    /// Shorter than its fixed fields.
+    Short,
+    /// An element runs past the frame's end.
+    Torn,
+    /// An element longer than the standard allows (an SSID over 32, a DS
+    /// element not 1 byte).
+    Oversized,
+}
+
+/// A broadcast probe request from `sta` for `ssid` (empty: any network)
+/// into `out`, offering `rates` (500 kbit/s each, basic bit as sent);
+/// its length, or `None` if `out` is too small or a field too long.
+#[must_use]
+pub fn probe_request(
+    sta: &[u8; 6],
+    ssid: &[u8],
+    rates: &[u8],
+    seq: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    if ssid.len() > 32 || rates.is_empty() || rates.len() > 8 {
+        return None;
+    }
+    let n = HEADER + 2 + ssid.len() + 2 + rates.len();
+    let f = out.get_mut(..n)?;
+    f.fill(0);
+    f[0] = PROBE_REQUEST;
+    f[4..10].copy_from_slice(&BROADCAST);
+    f[10..16].copy_from_slice(sta);
+    f[16..22].copy_from_slice(&BROADCAST);
+    f[22..24].copy_from_slice(&(seq << 4).to_le_bytes());
+    let mut at = HEADER;
+    f[at] = eid::SSID;
+    f[at + 1] = ssid.len() as u8;
+    f[at + 2..at + 2 + ssid.len()].copy_from_slice(ssid);
+    at += 2 + ssid.len();
+    f[at] = eid::RATES;
+    f[at + 1] = rates.len() as u8;
+    f[at + 2..at + 2 + rates.len()].copy_from_slice(rates);
+    Some(n)
+}
+
+/// A beacon or probe response read whole into a [`Bss`].
+///
+/// # Errors
+/// [`Refused`] for anything else or anything malformed; nothing of a
+/// refused frame is kept.
+pub fn parse_bss(f: &[u8]) -> Result<Bss, Refused> {
+    let fc = *f.first().ok_or(Refused::Short)?;
+    if fc != BEACON && fc != PROBE_RESPONSE {
+        return Err(Refused::NotABeacon);
+    }
+    // header, timestamp 8, interval 2, capability 2
+    let fixed = HEADER + 12;
+    if f.len() < fixed {
+        return Err(Refused::Short);
+    }
+    let mut b = Bss {
+        bssid: [0; 6],
+        ssid: [0; 32],
+        ssid_len: 0,
+        channel: 0,
+        top_rate: 0,
+        ofdm: false,
+        protection: Protection::Open,
+        interval: u16::from_le_bytes([f[HEADER + 8], f[HEADER + 9]]),
+    };
+    b.bssid.copy_from_slice(&f[16..22]);
+    let cap = u16::from_le_bytes([f[HEADER + 10], f[HEADER + 11]]);
+    let (mut rsn, mut wpa) = (false, false);
+    let mut at = fixed;
+    while at < f.len() {
+        let id = f[at];
+        let len = usize::from(*f.get(at + 1).ok_or(Refused::Torn)?);
+        let body = f.get(at + 2..at + 2 + len).ok_or(Refused::Torn)?;
+        match id {
+            eid::SSID => {
+                if len > 32 {
+                    return Err(Refused::Oversized);
+                }
+                b.ssid[..len].copy_from_slice(body);
+                b.ssid_len = len as u8;
+            }
+            eid::RATES | eid::EXT_RATES => {
+                for r in body {
+                    let r = r & 0x7F;
+                    b.top_rate = b.top_rate.max(r);
+                    b.ofdm |= r > 22;
+                }
+            }
+            eid::DS => {
+                if len != 1 {
+                    return Err(Refused::Oversized);
+                }
+                b.channel = body[0];
+            }
+            eid::RSN => rsn = true,
+            eid::VENDOR if body.starts_with(&WPA_OUI) => wpa = true,
+            _ => {}
+        }
+        at += 2 + len;
+    }
+    b.protection = if rsn {
+        Protection::Rsn
+    } else if wpa {
+        Protection::Wpa
+    } else if cap & CAP_PRIVACY != 0 {
+        Protection::Wep
+    } else {
+        Protection::Open
+    };
+    Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn beacon(cap: u16, elements: &[u8]) -> Vec<u8> {
+        let mut f = vec![0u8; HEADER + 12];
+        f[0] = BEACON;
+        f[16..22].copy_from_slice(&[2, 0x52, 0x50, 0, 0, 1]);
+        f[HEADER + 8] = 100;
+        f[HEADER + 10..HEADER + 12].copy_from_slice(&cap.to_le_bytes());
+        f.extend_from_slice(elements);
+        f
+    }
+
+    #[test]
+    fn a_probe_request_is_broadcast_with_its_name_and_rates() {
+        let mut out = [0u8; 64];
+        let n = probe_request(
+            &[1, 2, 3, 4, 5, 6],
+            b"",
+            &[0x82, 0x84, 0x8B, 0x96],
+            7,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(n, HEADER + 2 + 2 + 4);
+        assert_eq!(out[0], PROBE_REQUEST);
+        assert_eq!(&out[4..10], &BROADCAST);
+        assert_eq!(&out[10..16], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(u16::from_le_bytes([out[22], out[23]]), 7 << 4);
+        assert_eq!(&out[HEADER..n], &[0, 0, 1, 4, 0x82, 0x84, 0x8B, 0x96]);
+        assert_eq!(
+            probe_request(&[0; 6], &[b'x'; 33], &[2], 0, &mut out),
+            None,
+            "name over 32"
+        );
+        assert_eq!(
+            probe_request(&[0; 6], b"", &[2], 0, &mut out[..20]),
+            None,
+            "no room"
+        );
+        assert_eq!(
+            probe_request(&[0; 6], b"", &[], 0, &mut out),
+            None,
+            "no rates"
+        );
+    }
+
+    #[test]
+    fn a_beacon_is_read_whole() {
+        let mut e = vec![0, 4];
+        e.extend_from_slice(b"Home");
+        e.extend_from_slice(&[1, 4, 0x82, 0x84, 0x8B, 0x96, 3, 1, 11]);
+        e.extend_from_slice(&[50, 4, 0x0C, 0x12, 0x18, 0x6C]);
+        let b = parse_bss(&beacon(0x0001, &e)).unwrap();
+        assert_eq!(b.name(), b"Home");
+        assert_eq!(b.channel, 11);
+        assert_eq!(b.top_rate, 108, "54 Mbit/s from the extended rates");
+        assert!(b.ofdm);
+        assert_eq!(b.protection, Protection::Open);
+        assert_eq!(b.interval, 100);
+        assert_eq!(b.bssid, [2, 0x52, 0x50, 0, 0, 1]);
+    }
+
+    #[test]
+    fn protection_is_rsn_over_wpa_over_wep() {
+        let wpa = [221, 4, 0x00, 0x50, 0xF2, 0x01];
+        let rsn = [48, 2, 1, 0];
+        assert_eq!(
+            parse_bss(&beacon(0, &[])).unwrap().protection,
+            Protection::Open
+        );
+        assert_eq!(
+            parse_bss(&beacon(CAP_PRIVACY, &[])).unwrap().protection,
+            Protection::Wep
+        );
+        assert_eq!(
+            parse_bss(&beacon(CAP_PRIVACY, &wpa)).unwrap().protection,
+            Protection::Wpa
+        );
+        let both: Vec<u8> = wpa.iter().chain(rsn.iter()).copied().collect();
+        assert_eq!(
+            parse_bss(&beacon(CAP_PRIVACY, &both)).unwrap().protection,
+            Protection::Rsn
+        );
+        // another vendor's element is not WPA
+        let other = [221, 4, 0x00, 0x10, 0x18, 0x01];
+        assert_eq!(
+            parse_bss(&beacon(0, &other)).unwrap().protection,
+            Protection::Open
+        );
+    }
+
+    #[test]
+    fn a_malformed_frame_is_refused_whole() {
+        assert_eq!(parse_bss(&[]), Err(Refused::Short));
+        assert_eq!(parse_bss(&[PROBE_REQUEST; 40]), Err(Refused::NotABeacon));
+        assert_eq!(parse_bss(&beacon(0, &[])[..30]), Err(Refused::Short));
+        assert_eq!(
+            parse_bss(&beacon(0, &[0, 5, b'a'])),
+            Err(Refused::Torn),
+            "runs past"
+        );
+        assert_eq!(parse_bss(&beacon(0, &[0])), Err(Refused::Torn), "no length");
+        let mut long = vec![0, 33];
+        long.extend_from_slice(&[b'a'; 33]);
+        assert_eq!(parse_bss(&beacon(0, &long)), Err(Refused::Oversized));
+        assert_eq!(
+            parse_bss(&beacon(0, &[3, 2, 6, 6])),
+            Err(Refused::Oversized)
+        );
+    }
+
+    #[test]
+    fn every_cut_of_a_good_beacon_is_refused_or_read_never_a_panic() {
+        let mut e = vec![0, 4];
+        e.extend_from_slice(b"Home");
+        e.extend_from_slice(&[1, 2, 0x82, 0x84, 3, 1, 6, 48, 2, 1, 0]);
+        let f = beacon(0, &e);
+        for n in 0..=f.len() {
+            let r = parse_bss(&f[..n]);
+            if n == f.len() {
+                assert!(r.is_ok());
+            } else if n > HEADER + 12 {
+                // a cut inside an element is torn; at an element's end, read
+                assert!(r.is_ok() || r == Err(Refused::Torn), "cut {n}: {r:?}");
+            }
+        }
+        // every byte flipped to each extreme: never a panic
+        for i in 0..f.len() {
+            for v in [0u8, 0xFF] {
+                let mut g = f.clone();
+                g[i] = v;
+                let _ = parse_bss(&g);
+            }
+        }
+    }
+}

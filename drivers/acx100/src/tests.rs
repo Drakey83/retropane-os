@@ -43,7 +43,7 @@ struct Chip {
 /// The model's memory map: code start and end, WEP cache start and end,
 /// templates' start and end, queues' start and end, pool start and end.
 const MAP: [u32; 10] = [
-    0, 0xA000, 0xA000, 0xA400, 0xA400, 0xB000, 0xB000, 0xC000, 0xC000, 0xF000,
+    0, 0xA000, 0xA000, 0xA400, 0xA400, 0xB000, 0xB000, 0xC000, 0xC000, 0x14000,
 ];
 
 impl Chip {
@@ -124,7 +124,7 @@ impl Chip {
                 if v & bell::COMMAND != 0 {
                     let m = (MAILBOX / 4) as usize;
                     let code = (self.mem[m] & 0xFFFF) as u16;
-                    self.commands.push((code, self.mem[m + 1..m + 3].to_vec()));
+                    self.commands.push((code, self.mem[m + 1..m + 9].to_vec()));
                     let status = if self.fail == Some(code) { 2 } else { 1 };
                     // INTERROGATE of the memory map: its type and length,
                     // then MAP's words
@@ -324,7 +324,7 @@ fn the_radio_goes_up_by_sleep_download_wake_and_radioinit() {
     let chip = w.into_inner();
     let codes: Vec<u16> = chip.commands.iter().map(|c| c.0).collect();
     assert_eq!(codes, [cmd::SLEEP, cmd::WAKE, cmd::RADIOINIT]);
-    assert_eq!(chip.commands[2].1, [at, 1968 - 4]);
+    assert_eq!(chip.commands[2].1[..2], [at, 1968 - 4]);
     let words: Vec<u32> = img.words().collect();
     let a = (at / 4) as usize;
     assert_eq!(&chip.mem[a..a + words.len()], &words[..]);
@@ -399,7 +399,7 @@ fn the_memory_map_is_asked_for_and_read() {
             queue_start: 0xB000,
             queue_end: 0xC000,
             pool_start: 0xC000,
-            pool_end: 0xF000,
+            pool_end: 0x14000,
         }
     );
     let chip = w.into_inner();
@@ -512,5 +512,132 @@ fn a_frame_is_sent_through_a_free_descriptor_and_its_result_read() {
     assert_eq!(
         mem_bytes(&chip, TXD + tx::CTL as u32, 1),
         [tx::FIRST_FRAG | tx::SHORT_PREAMBLE]
+    );
+}
+
+#[test]
+fn the_rings_fit_the_queue_area_and_shrink_when_it_is_small() {
+    let map = MemoryMap {
+        code_end: 0xA000,
+        queue_start: 0xB000,
+        queue_end: 0xC000,
+        pool_start: 0xC000,
+        pool_end: 0x14000,
+    };
+    let r = Rings::plan(&map).expect("fits");
+    assert_eq!((r.tx, r.tx_n, r.rx_n), (0xB000, TX_WANT, RX_WANT));
+    assert_eq!(r.rx, 0xB000 + 16 * TX_STRIDE);
+    assert_eq!(r.end, r.rx + 32 * RX_STRIDE);
+    assert!(r.end + POOL_RECORDS <= map.queue_end);
+    assert_eq!(r.tx_desc(16), r.tx, "wraps");
+    assert_eq!(r.rx_desc(33), r.rx + RX_STRIDE);
+    // a small area: both halved until they fit
+    let small = MemoryMap {
+        queue_end: 0xB000 + 8 * TX_STRIDE + 16 * RX_STRIDE + POOL_RECORDS,
+        ..map
+    };
+    let s = Rings::plan(&small).expect("fits halved");
+    assert_eq!((s.tx_n, s.rx_n), (8, 16));
+    assert_eq!(
+        Rings::plan(&MemoryMap {
+            queue_end: 0xB010,
+            ..map
+        }),
+        None
+    );
+    assert_eq!(
+        Rings::plan(&MemoryMap {
+            queue_end: 0xA000,
+            ..map
+        }),
+        None,
+        "backwards"
+    );
+    assert_eq!(r.tx_buf, 0x14000 - 16 * TX_BLOCK, "the pool's end");
+    // a small pool: fewer transmit blocks
+    let tight = Rings::plan(&MemoryMap {
+        pool_end: 0xC000 + 16 * TX_BLOCK,
+        ..map
+    })
+    .unwrap();
+    assert_eq!(tight.tx_n, 8);
+}
+
+#[test]
+fn the_rings_are_laid_linked_and_configured_as_windows_mobile_does() {
+    let mut w = Window::new(Chip::new(0x400), 0x400);
+    let map = w.memory_map(&mut || {}).unwrap();
+    let r = Rings::plan(&map).unwrap();
+    w.lay_rings(&r, &mut || {}).unwrap();
+    let chip = w.into_inner();
+    let word = |a: u32| u32::from_le_bytes(mem_bytes(&chip, a, 4).try_into().unwrap());
+    for i in 0..r.tx_n {
+        let d = r.tx_desc(i);
+        assert_eq!(word(d), r.tx_desc(i + 1), "tx {i} linked");
+        assert_eq!(mem_bytes(&chip, d + tx::CTL as u32, 1), [tx::FREE]);
+        assert_eq!(mem_bytes(&chip, d + tx::RATE2 as u32, 1), [10]);
+        assert_eq!(
+            word(d + tx::BUF as u32),
+            r.tx_block(i),
+            "tx {i}'s own block"
+        );
+        assert_eq!(word(r.tx_block(i)), 0, "its chain ends");
+        assert!(
+            r.tx_block(i) >= 0xC000 && r.tx_block(i) + TX_BLOCK <= 0x14000,
+            "in the pool"
+        );
+    }
+    assert_eq!(word(r.tx_desc(r.tx_n - 1)), r.tx, "the last to the first");
+    for i in 0..r.rx_n {
+        let d = r.rx_desc(i);
+        assert_eq!(word(d), r.rx_desc(i + 1), "rx {i} linked");
+        assert!(
+            mem_bytes(&chip, d + 4, RX_STRIDE as usize - 4)
+                .iter()
+                .all(|b| *b == 0)
+        );
+    }
+    let (code, p) = chip.commands.last().unwrap();
+    assert_eq!(*code, cmd::CONFIGURE);
+    assert_eq!(p[0], 0x001C_0003, "type 3, one queue's 0x1C bytes");
+    assert_eq!(
+        p[1],
+        16 * TX_STRIDE + 32 * RX_STRIDE + POOL_RECORDS,
+        "area size"
+    );
+    assert_eq!(p[2], r.rx);
+    assert_eq!(p[3] & 0xFFFF, 0x0101, "options 1, one transmit queue");
+    assert_eq!((p[4], p[5], p[6]), (r.end, r.end + 8, r.tx));
+}
+
+#[test]
+fn a_send_never_writes_through_a_zero_buffer_or_past_its_block() {
+    let mut chip = Chip::new(0x400);
+    let mut d = [0u8; tx::LEN];
+    d[tx::CTL] = tx::FREE;
+    put_bytes(&mut chip, TXD, &d);
+    let mut w = Window::new(chip, 0x400);
+    assert_eq!(
+        w.tx_send(TXD, &[0x40; 30], 10, false, &mut || {}),
+        Ok(false),
+        "buffer 0"
+    );
+    let mut chip = w.into_inner();
+    assert!(
+        mem_bytes(&chip, 0, 40).iter().all(|b| *b == 0),
+        "address 0 untouched"
+    );
+    tx_desc(&mut chip, tx::FREE);
+    let mut w = Window::new(chip, 0x400);
+    let big = vec![0u8; (TX_BLOCK - tx::FRAME_AT) as usize + 1];
+    assert_eq!(
+        w.tx_send(TXD, &big, 10, false, &mut || {}),
+        Ok(false),
+        "past its block"
+    );
+    assert_eq!(
+        w.tx_send(TXD, &big[1..], 10, false, &mut || {}),
+        Ok(true),
+        "a full block"
     );
 }

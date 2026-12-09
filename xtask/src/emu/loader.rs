@@ -288,6 +288,17 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
     file[..4].copy_from_slice(&sum.to_le_bytes());
     let mut torn = file.clone();
     torn[20_000] ^= 0x10;
+    // The radio's, the same shape at its ROM size (1,976 B).
+    let rbody: Vec<u8> = (0..1_968u32)
+        .map(|i| (i.wrapping_mul(40_503) >> 8) as u8)
+        .collect();
+    let mut radio = vec![0u8; 4];
+    radio.extend_from_slice(&(rbody.len() as u32).to_le_bytes());
+    radio.extend_from_slice(&rbody);
+    let rsum = radio[4..]
+        .iter()
+        .fold(0u32, |s, &b| s.wrapping_add(u32::from(b)));
+    radio[..4].copy_from_slice(&rsum.to_le_bytes());
     let runs: [(&str, bool, &[u8], &[&str]); 3] = [
         (
             "off",
@@ -307,6 +318,12 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
                 "RetroPane/wifi/acx100_dl.bin: 43532 bytes, image 43524 bytes, checksum and length true",
                 "  the ACX100's ID",
                 "  firmware up: reset, 43524 bytes downloaded and read back the same",
+                "  code ends 0xA000, queues 0xB000-0xC000, pool 0xC000-0x14000",
+                "  radio up: 1968 bytes at 0xA000, read back the same",
+                "  rings: 16 to send at 0xB000, 32 to receive at 0xB300",
+                "  probe request sent (32 bytes, 1 Mbit/s)",
+                "  heard \"RetroPane-AP\": channel 6, open, up to 11000 kbit/s, signal 60",
+                "  scan done: 1 networks heard, 0 other frames",
             ],
         ),
         (
@@ -329,6 +346,12 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         vol.put(
             "RetroPane/wifi/acx100_dl.bin",
             firmware,
+            &mut vec![0u8; 64 * 1024],
+        )
+        .map_err(|e| format!("wifistart card: {}", e.name()))?;
+        vol.put(
+            "RetroPane/wifi/maxim_radio_dl.bin",
+            &radio,
             &mut vec![0u8; 64 * 1024],
         )
         .map_err(|e| format!("wifistart card: {}", e.name()))?;
@@ -372,7 +395,7 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
         }
     }
     eprintln!(
-        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID and the MAC firmware started (downloaded, read back the same, \"up\"); a damaged file refused whole before the chip; back at the loader each time"
+        "    wifi start OK: Wi-Fi off, the chip untouched; on, the ACX100's ID, the MAC firmware started, the memory map read, the radio's firmware up, the rings laid and a scan hearing the modelled RetroPane-AP; a damaged file refused whole before the chip; back at the loader each time"
     );
     Ok(())
 }

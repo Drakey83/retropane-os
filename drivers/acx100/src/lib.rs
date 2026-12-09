@@ -33,6 +33,8 @@
 
 use rp_hal_api::RegisterBus;
 
+pub mod frame;
+
 /// Register offsets in the chip's space (acx100.md "Checked against
 /// acx-mac80211": Likely where named there).
 pub mod reg {
@@ -224,6 +226,124 @@ pub struct MemoryMap {
     pub pool_start: u32,
     /// Its end.
     pub pool_end: u32,
+}
+
+/// The rings laid out in the memory map's queue area (Windows Mobile's
+/// `FUN_024ef0c4`, acx100.md "The rings' layout"): the transmit ring from
+/// the area's start (descriptors [`TX_STRIDE`] apart), the receive ring
+/// after it ([`RX_STRIDE`] apart), each closed into a loop by its first
+/// word, then the pool's two 8-byte records. Each transmit descriptor owns
+/// one [`TX_BLOCK`] buffer from the pool's end (see [`Window::lay_rings`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rings {
+    /// The transmit ring's first descriptor.
+    pub tx: u32,
+    /// Its descriptors.
+    pub tx_n: u16,
+    /// The receive ring's first descriptor.
+    pub rx: u32,
+    /// Its descriptors.
+    pub rx_n: u16,
+    /// The pool's records (the queues' end).
+    pub end: u32,
+    /// The first transmit buffer (descriptor `i`'s at `+ i * TX_BLOCK`).
+    pub tx_buf: u32,
+}
+
+/// A transmit buffer: a 4-byte link (0: the chain's end) and up to 508
+/// bytes of frame. Claim: Windows Mobile chains blocks from the pool at
+/// send time (`FUN_024feeb0`'s records); ours gives each descriptor one
+/// block at the start, so a send never allocates and a descriptor never
+/// points at chip address 0 (the firmware's code). Frames longer than one
+/// block are refused until chains are built (reminders).
+pub const TX_BLOCK: u32 = 0x200;
+
+/// Transmit descriptors' spacing (`FUN_024f2b44`: 0x30 each).
+pub const TX_STRIDE: u32 = 0x30;
+/// Receive descriptors' spacing (`FUN_024f4ccc`: 0x34 each).
+pub const RX_STRIDE: u32 = 0x34;
+/// The pool's records after the rings (`FUN_024feeb0`: two of 8 bytes).
+pub const POOL_RECORDS: u32 = 0x10;
+/// Receive descriptors wanted (rule 0, wireless.md): 32, a burst of ~35 ms
+/// at 802.11b's 11 Mbit/s full-size frames served late; a descriptor is 52
+/// bytes of the chip's queue area, its buffer the firmware's pool's, so
+/// depth costs almost nothing. Windows Mobile reads its count from the
+/// registry (`NumACXRxDescriptors`).
+pub const RX_WANT: u16 = 32;
+/// Transmit descriptors wanted: 16 (the host sends far less than it
+/// receives; `NumACXTxDescriptors` in Windows Mobile).
+pub const TX_WANT: u16 = 16;
+
+impl Rings {
+    /// The rings for `map`'s queue area: [`TX_WANT`] and [`RX_WANT`],
+    /// halved together until they fit; `None` if not even two each fit.
+    #[must_use]
+    pub fn plan(map: &MemoryMap) -> Option<Self> {
+        let room = map.queue_end.checked_sub(map.queue_start)?;
+        let pool = map.pool_end.checked_sub(map.pool_start)?;
+        let (mut tx_n, mut rx_n) = (TX_WANT, RX_WANT);
+        loop {
+            let need = u32::from(tx_n) * TX_STRIDE + u32::from(rx_n) * RX_STRIDE + POOL_RECORDS;
+            // the transmit blocks take at most half the pool, from its end
+            if need <= room && u32::from(tx_n) * TX_BLOCK * 2 <= pool {
+                let tx = map.queue_start;
+                let rx = tx + u32::from(tx_n) * TX_STRIDE;
+                return Some(Self {
+                    tx,
+                    tx_n,
+                    rx,
+                    rx_n,
+                    end: rx + u32::from(rx_n) * RX_STRIDE,
+                    tx_buf: map.pool_end - u32::from(tx_n) * TX_BLOCK,
+                });
+            }
+            if tx_n <= 2 || rx_n <= 2 {
+                return None;
+            }
+            (tx_n, rx_n) = (tx_n / 2, rx_n / 2);
+        }
+    }
+
+    /// Transmit descriptor `i` (wrapping).
+    #[must_use]
+    pub fn tx_desc(&self, i: u16) -> u32 {
+        self.tx + u32::from(i % self.tx_n) * TX_STRIDE
+    }
+
+    /// Transmit descriptor `i`'s buffer (wrapping).
+    #[must_use]
+    pub fn tx_block(&self, i: u16) -> u32 {
+        self.tx_buf + u32::from(i % self.tx_n) * TX_BLOCK
+    }
+
+    /// Receive descriptor `i` (wrapping).
+    #[must_use]
+    pub fn rx_desc(&self, i: u16) -> u32 {
+        self.rx + u32::from(i % self.rx_n) * RX_STRIDE
+    }
+
+    /// The queue configuration's bytes ([`ie::QUEUE_CONFIG`], Windows
+    /// Mobile's `FUN_024f1a84`): type and length, the area's size (rings
+    /// and pool), the receive queue's start, options 1, one transmit
+    /// queue, the queues' end, the host's end (8 past it), then the
+    /// transmit queue's start and priority 0 (Claim: Windows Mobile's
+    /// priority comes from a table not yet read).
+    #[must_use]
+    pub fn queue_config(&self) -> [u8; 0x20] {
+        let mut b = [0u8; 0x20];
+        b[0..2].copy_from_slice(&ie::QUEUE_CONFIG.to_le_bytes());
+        b[2..4].copy_from_slice(&(8u16 + 0x14).to_le_bytes());
+        let size =
+            u32::from(self.tx_n) * TX_STRIDE + u32::from(self.rx_n) * RX_STRIDE + POOL_RECORDS;
+        b[4..8].copy_from_slice(&size.to_le_bytes());
+        b[8..12].copy_from_slice(&self.rx.to_le_bytes());
+        b[12] = 1;
+        b[13] = 1;
+        b[16..20].copy_from_slice(&self.end.to_le_bytes());
+        b[20..24].copy_from_slice(&(self.end + 8).to_le_bytes());
+        b[24..28].copy_from_slice(&self.tx.to_le_bytes());
+        b
+    }
 }
 
 /// A received frame's descriptor, read in one block ([`Window::rx_take`]).
@@ -711,6 +831,53 @@ impl<B: RegisterBus> Window<B> {
         })
     }
 
+    /// `rings` written into chip memory and given to the firmware
+    /// (Windows Mobile's `FUN_024ef0c4` order): each transmit descriptor
+    /// free (control [`tx::FREE`], rate 10 at `+0x2A`) with its own
+    /// [`TX_BLOCK`] (its link word 0), each receive
+    /// descriptor zero, every one linked to the next by its first word, the
+    /// last to the first; the pool's records zero; then CONFIGURE of the
+    /// queue configuration. Ours writes each ring as one block (Windows
+    /// Mobile writes descriptor by descriptor, a link at a time).
+    pub fn lay_rings(&mut self, rings: &Rings, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let tx_words = TX_STRIDE as usize / 4;
+        let rx_words = RX_STRIDE as usize / 4;
+        let tx_n = usize::from(rings.tx_n);
+        let rx_n = usize::from(rings.rx_n);
+        self.write_mem(
+            rings.tx,
+            (0..tx_n * tx_words).map(|k| {
+                let (i, w) = (k / tx_words, k % tx_words);
+                match w {
+                    0 => rings.tx_desc(i as u16 + 1),
+                    // the buffer (+0x08)
+                    2 => rings.tx_block(i as u16),
+                    // control (+0x24) in its low byte
+                    9 => u32::from(tx::FREE),
+                    // rate (+0x2A) in the high half
+                    10 => 10 << 16,
+                    _ => 0,
+                }
+            }),
+        );
+        self.write_mem(
+            rings.rx,
+            (0..rx_n * rx_words).map(|k| {
+                let (i, w) = (k / rx_words, k % rx_words);
+                if w == 0 {
+                    rings.rx_desc(i as u16 + 1)
+                } else {
+                    0
+                }
+            }),
+        );
+        for i in 0..rings.tx_n {
+            self.write_mem(rings.tx_block(i), core::iter::once(0));
+        }
+        self.write_mem(rings.end, (0..POOL_RECORDS / 4).map(|_| 0));
+        self.command(cmd::CONFIGURE, &rings.queue_config(), &mut [], 100, pause)
+    }
+
     /// The receive descriptor at `desc`, read in one block: `Some` when it
     /// holds a frame for the host ([`rx::READY`] set, [`rx::RECLAIM`] not),
     /// `None` while the chip owns it.
@@ -765,7 +932,9 @@ impl<B: RegisterBus> Window<B> {
     /// buffer's address read from it): the frame into the buffer, its
     /// length and rate (in 100 kbit/s), the control's preamble bit, then
     /// the control without [`tx::HOST_OWNS`] (the chip's now) and the
-    /// doorbell. `Ok(false)`: the descriptor isn't free.
+    /// doorbell. `Ok(false)`: the descriptor isn't free, has no buffer
+    /// (address 0: never written over the firmware's code), or the frame
+    /// is longer than one [`TX_BLOCK`].
     pub fn tx_send(
         &mut self,
         desc: u32,
@@ -784,6 +953,9 @@ impl<B: RegisterBus> Window<B> {
             return Ok(false);
         }
         let buf = u32::from_le_bytes([d[tx::BUF], d[tx::BUF + 1], d[tx::BUF + 2], d[tx::BUF + 3]]);
+        if buf == 0 || frame.len() > (TX_BLOCK - tx::FRAME_AT) as usize {
+            return Ok(false);
+        }
         self.write_bytes(buf + tx::FRAME_AT, frame, pause)?;
         self.write_bytes(desc + tx::FRAME_LEN as u32, &len.to_le_bytes(), pause)?;
         self.write_bytes(desc + tx::RATE as u32, &[rate], pause)?;
