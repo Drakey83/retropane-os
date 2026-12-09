@@ -22,6 +22,34 @@
 | `BTHCI.dll`'s `WakeUpTimer` and `ResetDelay` registry values: a wake wait and a reset wait (their use not yet read) | guess | (D) strings |
 | Profiles in Dell's ROM: A2DP stereo (`bta2dp.dll`), headset/hands-free audio gateway (`bthasplugin.dll`), HID keyboards and mice (`bthhid.dll`, `bthidsvc.dll`, `kbdhid.dll`), phone book (`bthpbap.dll`), serial ports | confirmed (files) | (D) |
 
+### On the X51v (2026-12-09, kit os-0014, `rp-btstart`, card logs btstart-0001 to -0009)
+
+- **As Windows Mobile leaves it** (Bluetooth on): the power bits and the
+  reset bit set, GPIO42-45 in their BTUART functions, the 32 kHz clock on
+  (`OSCC` `0x0F`, GPIO10 function 1), the radio's CTS asserted; yet it
+  answered **nothing at any speed** (HCI Reset at 115,200 and 921,600, awake
+  and woken by HCILL, with and without flow control: not one byte back).
+  **Confirmed (device).** So the host must not rely on the radio's state at
+  hand-over.
+- **Its own reset fixes it:** CPLD `0x18` bit 0 cleared 10 ms then set,
+  300 ms (Dell's wait): HCI Reset answered at 115,200 at once; HCI 2, LMP 2,
+  maker 13 (TI), subversion `0x0DB0`, which names `TIInit_3_3_48.bts`.
+  Confirms `0x18` bit 0 as the reset, active low. **Confirmed (device).**
+- **The first command after the script's speed change is lost:** after
+  `0xFF36`'s answer both sides move to 921,600, and the next command
+  (`0xFE37`, the VLDO voltage; with it left out, `0xFF01`) is answered by
+  **HCI Hardware Error, code `0x06`**, never its Command Complete; the same
+  command alone at 115,200 is answered (status 0), and commands sent later at
+  921,600 are answered. **Confirmed (device).** `rp-drv-brf6150` now lets
+  the line settle after a speed change (50 ms with nothing heard, a fault
+  report passed over) and sends a command once more when a Hardware Error
+  comes while it waits (Dell's `BTHCI.dll` has a `ResetDelay` value, likely
+  for the same wait).
+- **Then the whole script:** 47 commands answered as it waits in 241 ms;
+  the radio's address read (a TI block, `00:12:D2`); an inquiry found three
+  devices in 6.3 s, names and signal read, the first at 391 ms; the link
+  stayed awake when idle for 400 ms. **Confirmed (device).**
+
 ### The radio's power-up and power-down (static, `BTuartDMA.dll` `0x023C234C`, facts only)
 
 Three small functions switch one CPLD bit each through Windows Mobile's
@@ -98,6 +126,6 @@ radio when the owner's ROM dump is on the PC.
    interface, already used by I2S) or unused?
 3. ~~The BRF6150's power and reset lines~~ **answered (static, above):**
    CPLD `0x16` bit 3, `0x10` bit 2, reset `0x18` bit 0, the 32 kHz clock on
-   GPIO10; to confirm on the device with the owner watching (board bits).
+   GPIO10; the reset bit confirmed on the X51v 2026-12-09 (above).
 4. HCI transport framing (H4, or TI's HCILL on top) and the baud rate
    before the script runs.

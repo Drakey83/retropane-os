@@ -27,6 +27,8 @@ pub mod reg {
     pub const MCR: usize = 0x10;
     /// Line status.
     pub const LSR: usize = 0x14;
+    /// Modem status (bit 4: CTS asserted).
+    pub const MSR: usize = 0x18;
 }
 
 /// IER: UART unit enable (PXA-specific).
@@ -110,6 +112,18 @@ impl<B: RegisterBus> PxaUart<B> {
     pub fn read_byte(&mut self) -> Option<u8> {
         (self.bus.read_field(reg::LSR, LSR_DR) != 0)
             .then(|| (self.bus.read32(reg::THR) & 0xFF) as u8)
+    }
+
+    /// The line status register (bit 0 a byte waiting, bit 5 room to
+    /// send, bit 6 the transmitter empty): for diagnostics.
+    pub fn line_status(&mut self) -> u32 {
+        self.bus.read32(reg::LSR)
+    }
+
+    /// The modem status register (bit 4: the other side's CTS asserted):
+    /// for diagnostics.
+    pub fn modem_status(&mut self) -> u32 {
+        self.bus.read32(reg::MSR)
     }
 
     /// Whether the transmitter has been responding.

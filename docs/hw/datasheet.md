@@ -31,7 +31,7 @@ code read but not run), **guess** (an inference worth testing),
 | Wolfson **WM8750** | audio codec: DAC, headphone and speaker outputs, jack detect | I2C (control, `0x1A`), I2S (data) | [audio.md](audio.md) |
 | TI **TSC2046** | touch screen controller | SSP1 | [touch.md](touch.md) |
 | TI **TNETW1100B (ACX100)** | Wi-Fi, 802.11b; with Bluetooth on, Windows Mobile turns on the firmware's combo mode (FEATURE_CONFIG bit `0x400`), stops rate fallback (`0xFF`) and fixes both contention windows at 15; Bluetooth is told Wi-Fi's state by TI's `0xFE15`; Windows Mobile's rate control steps one rate at a time, at most once a second (acx100.md "Rate control") | PC Card socket 0 (`0x2C000000`) | [cf.md](cf.md), [../research/hardware-inventory.md](../research/hardware-inventory.md) |
-| TI **BRF6150** | Bluetooth **1.2** (no Low Energy, PIN pairing only), firmware 3.0.48, 921,600 baud, TI's low-power UART protocol (HCILL: the single bytes 0x30-0x33 between packets) | BTUART | [bluetooth.md](bluetooth.md) |
+| TI **BRF6150** | Bluetooth **1.2** (no Low Energy, PIN pairing only), firmware 3.0.48, 921,600 baud (the first command after the change is lost to a Hardware Error 0x06: the host settles the line, the X51v 2026-12-09), reset by CPLD `0x18` bit 0 before use (as Windows Mobile hands it over it answers nothing), TI's low-power UART protocol (HCILL: the single bytes 0x30-0x33 between packets) | BTUART | [bluetooth.md](bluetooth.md) |
 
 ## 2. Memory map (physical)
 
@@ -626,7 +626,8 @@ watching.
   the **TI BRF6150** Bluetooth 1.2 radio at 921,600 baud, its PCM voice port
   and its own I2C possibly wired to the codec ([bluetooth.md](bluetooth.md));
   Wi-Fi: the ACX100
-  on socket 0, reset GPIO89, interrupt GPIO107, two firmware files (the
+  on socket 0, reset GPIO89 (active high: low while the chip runs, the X51v
+  2026-12-09), interrupt GPIO107, two firmware files (the
   MAC's 43,532 B and a Maxim radio's 1,976 B, each a summed checksum and a
   length before the image, verified 2026-11-30: [acx100.md](acx100.md)).
   From Windows Mobile's driver (2026-12-01, Likely/Claim until the X51v

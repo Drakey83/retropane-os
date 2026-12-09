@@ -198,8 +198,11 @@ wait ~1 ms → clear bit 3.
 uses offset `0x02` where AxDroid writes `0x00`): Wi-Fi reset GPIO89 high →
 ~1 ms → `0x02 |= 0x0040` → ~1 ms → `0x1C |= 0x0001` → ~5 ms (D; AxDroid
 waits 50 ms) → `0x16 |= 0x0004` → ~1 ms → `0x10 |= 0x2000` → ~1 ms →
-`0x10 |= 0x0008`. The ACX100 then responds at `0x2C000000` (PC Card socket
-0 common memory), interrupting on GPIO107.
+`0x10 |= 0x0008` → ~100 ms → **GPIO89 low: the reset released**
+(AxDroid's board file; GPIO89 is active high, the X51v 2026-12-09 read 0
+with Wi-Fi on and the chip answered). The ACX100 then responds at
+`0x2C000000` (PC Card socket 0 common memory), interrupting on GPIO107.
+AxDroid's power-down ends with GPIO89 high again; Dell's (below) leaves it.
 
 **Wi-Fi power-down** (D): `0x02 |= 0x0040` → clear `0x10` bit 3 → clear
 `0x10` bit 13 → clear `0x16` bit 2 → ~5 ms → clear `0x1C` bit 0, ~1 ms

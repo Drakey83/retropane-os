@@ -94,6 +94,16 @@ pub mod ll {
             }
         }
 
+        /// Asleep, as another system may have left the radio (Windows
+        /// Mobile's driver lets it sleep when idle): the first send wakes
+        /// it.
+        #[must_use]
+        pub const fn asleep() -> Self {
+            Self {
+                state: State::Asleep,
+            }
+        }
+
         /// The state.
         #[must_use]
         pub const fn state(&self) -> State {
@@ -163,6 +173,8 @@ pub mod hci {
     pub const READ_BD_ADDR: u16 = 0x1009;
     /// The Command Complete event.
     pub const EV_COMMAND_COMPLETE: u8 = 0x0E;
+    /// Hardware Error (its code the radio's own).
+    pub const EV_HARDWARE_ERROR: u8 = 0x10;
     /// The Command Status event.
     pub const EV_COMMAND_STATUS: u8 = 0x0F;
 }
@@ -346,18 +358,37 @@ pub trait Port {
 /// until the time is up), the port changed when it says. The number of
 /// commands sent.
 pub fn run(script: &Script<'_>, port: &mut dyn Port) -> Result<u32, Error> {
+    run_except(script, port, None)
+}
+
+/// [`run`] with the command `skip` (and its wait) left out: for a device
+/// test that isolates one command, never for the OS's own set-up.
+pub fn run_except(
+    script: &Script<'_>,
+    port: &mut dyn Port,
+    skip: Option<u16>,
+) -> Result<u32, Error> {
     let mut sent = 0;
     let mut last = 0u16;
+    let mut last_cmd: &[u8] = &[];
+    let mut skipping = false;
     let mut buf = [0u8; 260];
     for a in script.actions() {
         match a {
             Action::Send(c) => {
                 last = u16_at(c, 1);
+                skipping = Some(last) == skip;
+                if skipping {
+                    continue;
+                }
                 port.send(c)?;
+                last_cmd = c;
                 sent += 1;
             }
+            Action::Wait { .. } if skipping => skipping = false,
             Action::Wait { ms, event } => {
                 let mut tries = 0;
+                let mut resent = false;
                 loop {
                     tries += 1;
                     let n = match port.packet(&mut buf, ms) {
@@ -374,6 +405,14 @@ pub fn run(script: &Script<'_>, port: &mut dyn Port) -> Result<u32, Error> {
                     if same_answer(got, event) {
                         break;
                     }
+                    // the radio's Hardware Error while a command waits:
+                    // that command was lost (the X51v 2026-12-09, the first
+                    // after the speed change): sent once more
+                    if got.get(1) == Some(&hci::EV_HARDWARE_ERROR) && !resent {
+                        resent = true;
+                        port.send(last_cmd)?;
+                        continue;
+                    }
                     // the answer to this command, but not the one wanted
                     if answers(got, last) || tries > 16 {
                         return Err(Error::Answer {
@@ -384,12 +423,34 @@ pub fn run(script: &Script<'_>, port: &mut dyn Port) -> Result<u32, Error> {
                     }
                 }
             }
-            Action::Serial { baud, flow } => port.serial(baud, flow)?,
+            Action::Serial { baud, flow } => {
+                port.serial(baud, flow)?;
+                settle(port);
+            }
             Action::Delay(ms) => port.delay(ms),
         }
     }
     Ok(sent)
 }
+
+/// After a speed change: the line left to settle ([`SETTLE_MS`] with
+/// nothing heard, at most [`SETTLE_MAX`] tries), what the radio said
+/// meanwhile (a Hardware Error, the X51v 2026-12-09) passed over, so the
+/// next command meets a radio at the new speed.
+fn settle(port: &mut dyn Port) {
+    port.delay(SETTLE_MS);
+    let mut buf = [0u8; 260];
+    for _ in 0..SETTLE_MAX {
+        if port.packet(&mut buf, SETTLE_MS).is_err() {
+            return;
+        }
+    }
+}
+
+/// The quiet a speed change waits for, ms.
+pub const SETTLE_MS: u32 = 50;
+/// The most packets passed over while settling.
+const SETTLE_MAX: usize = 4;
 
 /// Whether `got` is the answer `want`: every byte the same but the
 /// command credit (Command Complete's and Command Status's count of

@@ -1587,10 +1587,13 @@ pub const BUDGETS: &[Budget] = &[
     // checked and run, HCI's version and the radio's address. Set at its
     // first build (2026-12-08, test image): 65,368 B measured, +~10%.
     // 80 KiB (2026-12-09, test image; Claude's call): step 7, rp-bt's
-    // inquiry and names; 77,520 B measured.
+    // inquiry and names; 77,520 B measured. 88 KiB (2026-12-09, test
+    // image; Claude's call): step 3's tries, the line's state as found
+    // and the radio's own reset, from the X51v's first run; 82,176 B
+    // measured.
     Budget {
         image: "rp-btstart",
-        max_load: 80 * 1024,
+        max_load: 88 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },

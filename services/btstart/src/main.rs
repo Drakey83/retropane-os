@@ -57,9 +57,23 @@ mod image {
     const POWER_BITS: [(usize, u16); 3] = [(0x16, 0x0008), (0x10, 0x0004), (0x18, 0x0001)];
     /// The BTUART's pins and functions (bluetooth.md step 6): RXD, TXD,
     /// CTS, RTS.
+    /// The radio's reset line in the CPLD (bit set: running).
+    const RESET_REG: usize = 0x18;
+    const RESET_BIT: u16 = 0x0001;
     const PINS: [(u8, u8); 4] = [(42, 1), (43, 2), (44, 1), (45, 2)];
     /// HCI's speed before TI's script raises it.
     const BAUD: u32 = 115_200;
+    /// Step 3's tries: (baud, asleep, flow control), the reset's state
+    /// first; without flow control last (a radio holding CTS keeps every
+    /// byte in our FIFO).
+    const TRIES: [(u32, bool, bool); 6] = [
+        (BAUD, false, true),
+        (921_600, false, true),
+        (921_600, true, true),
+        (BAUD, true, true),
+        (BAUD, false, false),
+        (921_600, false, false),
+    ];
     /// How long a plain command's answer is waited for.
     const ANSWER_MS: u32 = 500;
     /// Room for a script (9,177 B in ROMs A08, L11 and L16).
@@ -96,6 +110,11 @@ mod image {
         link: rp_drv_brf6150::ll::Link,
         /// Sleep bytes seen, for the step's line.
         slept: u32,
+        /// Every byte read from the line, for the diagnostics.
+        heard: u32,
+        /// The last packets handed on (their first 12 bytes and length),
+        /// for the diagnostics.
+        last: [([u8; 12], usize); 4],
     }
 
     /// How long a wake is waited for before it is sent again (TI's
@@ -109,6 +128,7 @@ mod image {
             let t0 = rt::ticks();
             loop {
                 while let Some(b) = self.uart.read_byte() {
+                    self.heard += 1;
                     if let Some(n) = self.framer.push(b)? {
                         let p = self.framer.packet();
                         if n == 1 {
@@ -120,6 +140,10 @@ mod image {
                         }
                         let n = n.min(out.len()).min(p.len());
                         out[..n].copy_from_slice(&p[..n]);
+                        self.last.rotate_left(1);
+                        let k = n.min(12);
+                        self.last[3] = ([0; 12], n);
+                        self.last[3].0[..k].copy_from_slice(&p[..k]);
                         return Ok(Some(n));
                     }
                 }
@@ -233,7 +257,7 @@ mod image {
             rp_image::fail("GPIO or CPLD unavailable")
         };
         let mut gpio = Gpio::new(gpio_bus);
-        let (cpld, _) = Cpld::adopt(bus, table);
+        let (mut cpld, _) = Cpld::adopt(bus, table);
 
         // 1. Power as found: nothing is switched here.
         let _ = writeln!(out, "step 1 of {STEPS}: power as found");
@@ -259,6 +283,21 @@ mod image {
             let _ = writeln!(out, "  the BTUART is taken");
             finish()
         };
+        // as found (the X51v, 2026-12-09: no answer at any speed): the
+        // pins' functions and directions, the 32 kHz clock's pin, OSCC
+        {
+            let _ = write!(out, "  as found:");
+            for pin in [10u8, 42, 43, 44, 45] {
+                let _ = write!(
+                    out,
+                    " GPIO{pin} fn {} {} {}",
+                    gpio.function(pin),
+                    if gpio.is_output(pin) { "out" } else { "in" },
+                    u8::from(gpio.read(pin))
+                );
+            }
+            let _ = writeln!(out, ", OSCC 0x{:08X}", rt::oscc());
+        }
         for (pin, f) in PINS {
             gpio.set_function(pin, f);
         }
@@ -267,16 +306,76 @@ mod image {
             framer: Framer::default(),
             link: rp_drv_brf6150::ll::Link::new(),
             slept: 0,
+            heard: 0,
+            last: [([0; 12], 0); 4],
         };
         let _ = port.serial(BAUD, true);
         let _ = writeln!(out, "  {BAUD} baud, 8N1, flow control, FIFO on");
 
         // 3. The radio's version.
         let _ = writeln!(out, "step 3 of {STEPS}: the radio's version");
+        // The radio reset by its own line (CPLD 0x18 bit 0, active low,
+        // bluetooth.md: Dell's power-down holds it, its power-up releases
+        // it and waits 300 ms), its power left as found: Windows Mobile's
+        // radio answered nothing at any speed (the X51v, 2026-12-09), and
+        // after a reset a BRF6150 speaks at 115,200, awake.
+        cpld.clear(RESET_REG, RESET_BIT);
+        rt::delay_us(10_000);
+        cpld.set(RESET_REG, RESET_BIT);
+        rt::delay_us(300_000);
+        let _ = writeln!(
+            out,
+            "  the radio reset (CPLD 0x18 bit 0 held 10 ms), 300 ms"
+        );
         let mut buf = [0u8; 260];
         let t0 = rt::ticks();
-        if let Err(e) = ask(&mut port, hci::RESET, &mut buf) {
-            let _ = writeln!(out, "  no answer to HCI Reset: {e:?}");
+        // The radio as Windows Mobile left it: at the reset's 115,200 baud,
+        // or at the 921,600 its script set, awake or in HCILL's sleep (the
+        // X51v, 2026-12-09: no answer at 115,200 awake with Bluetooth on).
+        // HCI Reset is harmless at each; the first answer wins, each try
+        // logged.
+        let mut answered = None;
+        for (baud, asleep, flow) in TRIES {
+            let _ = port.serial(baud, true);
+            port.link = if asleep {
+                rp_drv_brf6150::ll::Link::asleep()
+            } else {
+                rp_drv_brf6150::ll::Link::new()
+            };
+            port.uart.flow(flow);
+            port.framer = Framer::default();
+            while port.uart.read_byte().is_some() {}
+            let how = if asleep { "woken first" } else { "as found" };
+            let fl = if flow { "flow" } else { "no flow" };
+            let msr = port.uart.modem_status();
+            let r = ask(&mut port, hci::RESET, &mut buf);
+            // what the line did: CTS before, the transmitter after, bytes
+            // heard (a sleep byte counts; a packet that isn't the answer
+            // shows as a wrong answer)
+            let lsr = port.uart.line_status();
+            let _ = writeln!(
+                out,
+                "  HCI Reset at {baud} baud, {fl}, {how}: {}; CTS {}, sent {}, sleep bytes {}",
+                match r {
+                    Ok(_) => "answered",
+                    Err(Error::Port) => "no answer",
+                    Err(_) => "a wrong answer",
+                },
+                u8::from(msr & (1 << 4) != 0),
+                if lsr & (1 << 6) != 0 {
+                    "all"
+                } else {
+                    "not all (held)"
+                },
+                port.slept,
+            );
+            if r.is_ok() {
+                answered = Some(baud);
+                break;
+            }
+        }
+        if answered.is_none() {
+            let _ = writeln!(out, "  no answer to HCI Reset at any speed");
             finish()
         }
         let v = match ask(&mut port, hci::READ_LOCAL_VERSION, &mut buf) {
@@ -344,7 +443,47 @@ mod image {
                 );
             }
             Err(e) => {
-                let _ = writeln!(out, "  stopped: {e:?}, after {} us", us_since(t0));
+                let _ = writeln!(
+                    out,
+                    "  stopped: {e:?}, after {} us; CTS {}, {} bytes heard in all",
+                    us_since(t0),
+                    u8::from(port.uart.modem_status() & (1 << 4) != 0),
+                    port.heard
+                );
+                for (p, n) in port.last {
+                    if n != 0 {
+                        let _ = write!(out, "  heard {n} bytes:");
+                        for b in &p[..n.min(12)] {
+                            let _ = write!(out, " {b:02X}");
+                        }
+                        let _ = writeln!(out);
+                    }
+                }
+                // where the radio is now (the X51v 2026-12-09: no answer
+                // to the first command after the script's 921,600): its
+                // version asked at the new speed at once, after a pause,
+                // then at the old one; harmless at each
+                for (baud, pause) in [(921_600u32, 0u32), (921_600, 50), (BAUD, 0)] {
+                    let _ = port.serial(baud, true);
+                    port.framer = Framer::default();
+                    port.delay(pause);
+                    while port.uart.read_byte().is_some() {
+                        port.heard += 1;
+                    }
+                    let before = port.heard;
+                    let r = ask(&mut port, hci::READ_LOCAL_VERSION, &mut buf);
+                    let _ = writeln!(
+                        out,
+                        "  version at {baud} baud after {pause} ms: {}; CTS {}, {} bytes heard",
+                        match r {
+                            Ok(_) => "answered",
+                            Err(Error::Port) => "no answer",
+                            Err(_) => "a wrong answer",
+                        },
+                        u8::from(port.uart.modem_status() & (1 << 4) != 0),
+                        port.heard - before
+                    );
+                }
                 finish()
             }
         }

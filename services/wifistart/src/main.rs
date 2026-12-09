@@ -188,7 +188,10 @@ mod image {
             if all_on { "all set" } else { "not all set" },
             u8::from(reset_high)
         );
-        if !(all_on && reset_high) {
+        // GPIO89 is the chip's reset, held high while it powers up and
+        // low while it runs (AxDroid's board file; the X51v 2026-12-09:
+        // 0 with Wi-Fi on): powered and low is running
+        if !(all_on && !reset_high) {
             let _ = writeln!(
                 out,
                 "  Wi-Fi is off: the chip is not touched. Switch Wi-Fi on in Windows Mobile before starting the run."

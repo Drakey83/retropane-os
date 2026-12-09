@@ -9,7 +9,7 @@
 //! 1. The five Wi-Fi power bits from the CPLD's shared shadow (what Windows
 //!    Mobile wrote; no bus read) and the reset line GPIO89's level.
 //! 2. The memory controller's socket-0 timings and `MECR` as found.
-//! 3. Only if every power bit is set and GPIO89 is high: the window's first
+//! 3. Only if every power bit is set and GPIO89 is low (the reset released): the window's first
 //!    eight words read directly, then the chip ID through the address/data
 //!    pair (the register's address to the window's `+4`, the answer at
 //!    `+8`; `0x900` as Windows Mobile's driver reads it, `0x24` as
@@ -120,7 +120,10 @@ mod image {
 
         // 3. The chip, only when powered and out of reset.
         let _ = writeln!(out, "step 3 of {STEPS}: the chip");
-        if !(all_on && reset_high) {
+        // GPIO89 is the chip's reset, held high while it powers up and
+        // low while it runs (AxDroid's board file; the X51v 2026-12-09:
+        // 0 with Wi-Fi on): powered and low is running
+        if !(all_on && !reset_high) {
             let _ = writeln!(
                 out,
                 "  Wi-Fi is off: the socket is not touched. For the read, switch Wi-Fi on in Windows Mobile before starting the run."

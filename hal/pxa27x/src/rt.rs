@@ -603,6 +603,16 @@ pub fn enable_clock(bit: u32) {
     unsafe { cken.write_volatile(cken.read_volatile() | (1 << bit)) }
 }
 
+/// The oscillator configuration register (`OSCC`) as found: bit 1 the
+/// 32.768 kHz oscillator on, bit 2 its output (GPIO10's clock, the
+/// Bluetooth radio's slow clock) enabled. Read only.
+#[must_use]
+pub fn oscc() -> u32 {
+    // SAFETY: OSCC (0x4130_0008) is the clock manager's oscillator
+    // configuration register, mapped as CKEN is; a read has no effect.
+    unsafe { (va(0x4130_0008) as *const u32).read_volatile() }
+}
+
 /// The peripheral clock enables (`CKEN`) set to `value` whole: to put back
 /// what [`clock_enables`] read, after a measurement turned some off
 /// (`rp-glesfeat` test G12: Windows Mobile's set during a render).
