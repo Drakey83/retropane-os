@@ -1110,7 +1110,6 @@ pub fn wallpaper_rows(
     s: &mut WallScratch,
     mut f: impl FnMut(u16, &[u32]),
 ) {
-    use rp_drv_mbx_display::scanout::yuv_to_rgb;
     let (luma, chroma) = wallpaper.split_at((W * H).min(wallpaper.len()));
     let (u, v) = chroma.split_at((W * H / 4).min(chroma.len()));
     s.err = [[[0; 3]; W + 2]; 2];
@@ -1127,13 +1126,31 @@ pub fn wallpaper_rows(
         // below's entries written once, final, so it needs no clearing.
         // The same sums as adding into the rows, so the same output.
         let (mut right, mut q0, mut q1) = ([0i16; 3], [0i16; 3], [0i16; 3]);
+        // The row's planes copied once (R616: three bounds-checked reads a
+        // pixel before), black and grey where a short file ends, as
+        // `yuv_to_rgb` was given them.
+        let fill = |dst: &mut [u8], src: &[u8], at: usize, none: u8| {
+            let have = src.get(at..).unwrap_or(&[]);
+            let n = have.len().min(dst.len());
+            dst[..n].copy_from_slice(&have[..n]);
+            dst[n..].fill(none);
+        };
+        let (mut yr, mut ur, mut vr) = ([0u8; W], [0u8; W / 2], [0u8; W / 2]);
+        fill(&mut yr, luma, y * W, 16);
+        fill(&mut ur, u, (y / 2) * (W / 2), 128);
+        fill(&mut vr, v, (y / 2) * (W / 2), 128);
+        // BT.601 (`rp_drv_mbx_display::scanout::yuv_to_rgb`'s sums, equal
+        // by test), its chroma terms once a pixel pair: 4:2:0 shares them.
+        let (mut tr, mut tg, mut tb) = (0i32, 0i32, 0i32);
+        let clamp = |x: i32| x.clamp(0, 255) as u8;
         for x in 0..W {
-            let c = (y / 2) * (W / 2) + x / 2;
-            let (r8, g8, b8) = yuv_to_rgb(
-                luma.get(y * W + x).copied().unwrap_or(16),
-                u.get(c).copied().unwrap_or(128),
-                v.get(c).copied().unwrap_or(128),
-            );
+            if x % 2 == 0 {
+                let d = i32::from(ur[x / 2]) - 128;
+                let e = i32::from(vr[x / 2]) - 128;
+                (tr, tg, tb) = (409 * e + 128, -100 * d - 208 * e + 128, 516 * d + 128);
+            }
+            let c = 298 * (i32::from(yr[x]) - 16);
+            let (r8, g8, b8) = (clamp((c + tr) >> 8), clamp((c + tg) >> 8), clamp((c + tb) >> 8));
             // The picture (the owner's default 2026-10-22, or the dial's),
             // before the dither.
             let (r8, g8, b8) = rp_draw::look::apply_with(&curve, original, r8, g8, b8);
