@@ -72,10 +72,7 @@ pub use win::play;
 /// # Errors
 /// Always.
 #[cfg(not(windows))]
-pub fn play(
-    _p: &Play,
-    _frame: &mut dyn FnMut(u32, &[u8]) -> bool,
-) -> Result<Played, String> {
+pub fn play(_p: &Play, _frame: &mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Played, String> {
     Err("the game's PC build runs on Windows".into())
 }
 
@@ -118,7 +115,11 @@ pub fn screen_rgb_look(vram: &[u8], look: u8) -> Vec<u8> {
 
 fn widen(v: u16) -> [u8; 3] {
     let (r, g, b) = ((v >> 11) as u8, ((v >> 5) & 63) as u8, (v & 31) as u8);
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
 }
 
 /// A screen kept small (R570 (b), a minute of play is 1,800 of them):
@@ -340,7 +341,10 @@ mod win {
                 }
                 let q = |o: usize| usize::from_le_bytes(c.0[o..o + 8].try_into().unwrap_or([0; 8]));
                 let (rip, rsp) = (q(0xF8), q(0x98));
-                let mut line = format!("legacysync game: stuck at frame {n}: {}", where_in(rip).unwrap_or(format!("{rip:#x}")));
+                let mut line = format!(
+                    "legacysync game: stuck at frame {n}: {}",
+                    where_in(rip).unwrap_or(format!("{rip:#x}"))
+                );
                 for k in 0..256 {
                     // SAFETY: the thread's own stack, readable in this process.
                     let v = unsafe { std::ptr::read_volatile((rsp + 8 * k) as *const usize) };
@@ -415,10 +419,17 @@ mod win {
         open: unsafe extern "C" fn(*mut c_void, *const c_char, u32, *mut c_int) -> c_int,
         close: unsafe extern "C" fn(*mut c_void, c_int, *mut c_int) -> c_int,
         seek: unsafe extern "C" fn(*mut c_void, c_int, i64, c_int, *mut c_int) -> i64,
-        stat: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_int, *mut i64, *mut i64) -> c_int,
+        stat: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_char,
+            *mut c_int,
+            *mut i64,
+            *mut i64,
+        ) -> c_int,
         remove: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_int) -> c_int,
         mkdir: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_int) -> c_int,
-        rename: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *mut c_int) -> c_int,
+        rename:
+            unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, *mut c_int) -> c_int,
         dir_open: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_int) -> c_int,
         dir_next: unsafe extern "C" fn(*mut c_void, c_int, *mut c_char, usize, *mut c_int) -> c_int,
         dir_close: unsafe extern "C" fn(*mut c_void, c_int),
@@ -582,7 +593,10 @@ mod win {
         let mut c = Chip { m, us: 0 };
         CHIP.with(|x| x.set(&raw mut c));
         let mut regs = Regs;
-        regs.write32(rp_drv_mbx_display::clock::MBXCLK, rp_drv_mbx_display::clock::with_3d(0));
+        regs.write32(
+            rp_drv_mbx_display::clock::MBXCLK,
+            rp_drv_mbx_display::clock::with_3d(0),
+        );
         // SAFETY: the model's 16 MiB.
         let mem = unsafe { std::slice::from_raw_parts_mut(vram, 16 << 20) };
         let delay = |us: u32| {
@@ -596,7 +610,9 @@ mod win {
         };
         loop {
             let job = {
-                let rx = jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let rx = jobs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 rx.recv()
             };
             let Ok(job) = job else { break };
@@ -628,7 +644,11 @@ mod win {
     /// One frame's words drawn by this thread's chip, as the runner draws
     /// them: the background, each part's runs, the 3D core started on the
     /// tile accelerator's lists. Its time in the feed and in the render.
-    fn render(ready: &ta::Ready, vram: &mut [u8], parts: &[&[u32]]) -> (Result<(), c_int>, u64, u64) {
+    fn render(
+        ready: &ta::Ready,
+        vram: &mut [u8],
+        parts: &[&[u32]],
+    ) -> (Result<(), c_int>, u64, u64) {
         let t0 = std::time::Instant::now();
         let _ = ta::clear(vram, &TA);
         let mut regs = Regs;
@@ -852,6 +872,16 @@ mod win {
         /// Frame `n` (the engine's count) is the last one handed over: its
         /// picture goes on when its drawing thread has drawn it.
         fn take(&mut self, n: u32) {
+            // R620's lead: the texture memory at frame N, beside the
+            // emulator's (`RETROPANE_DEMO_TEXDUMP`)
+            if let Some(to) = std::env::var_os("LEGACYSYNC_TEXDUMP_TO")
+                && std::env::var("LEGACYSYNC_TEXDUMP")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    == Some(n)
+            {
+                let _ = std::fs::write(PathBuf::from(to), &self.tex);
+            }
             if self.seq > 0 {
                 self.shots.push_back((self.seq - 1, n));
             }
@@ -883,7 +913,11 @@ mod win {
                             continue;
                         }
                         self.drawn.insert(d.seq, d.screen);
-                        if self.shots.front().is_some_and(|f| self.drawn.contains_key(&f.0)) {
+                        if self
+                            .shots
+                            .front()
+                            .is_some_and(|f| self.drawn.contains_key(&f.0))
+                        {
                             break;
                         }
                     }
@@ -940,7 +974,13 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_write(ctx: *mut c_void, fd: c_int, buf: *const u8, n: usize, err: *mut c_int) -> i64 {
+    unsafe extern "C" fn h_write(
+        ctx: *mut c_void,
+        fd: c_int,
+        buf: *const u8,
+        n: usize,
+        err: *mut c_int,
+    ) -> i64 {
         // SAFETY: the face's contract: the play's player, `n` bytes at `buf`.
         let (me, bytes) = unsafe { (me(ctx), std::slice::from_raw_parts(buf, n)) };
         if fd == 1 || fd == 2 {
@@ -960,7 +1000,13 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_read(ctx: *mut c_void, fd: c_int, buf: *mut u8, n: usize, err: *mut c_int) -> i64 {
+    unsafe extern "C" fn h_read(
+        ctx: *mut c_void,
+        fd: c_int,
+        buf: *mut u8,
+        n: usize,
+        err: *mut c_int,
+    ) -> i64 {
         // SAFETY: as `h_write`, `n` writable bytes.
         let (me, bytes) = unsafe { (me(ctx), std::slice::from_raw_parts_mut(buf, n)) };
         match me.files.get_mut(&fd).map(|f| f.read(bytes)) {
@@ -977,7 +1023,12 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_open(ctx: *mut c_void, path: *const c_char, flags: u32, err: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_open(
+        ctx: *mut c_void,
+        path: *const c_char,
+        flags: u32,
+        err: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract.
         let (me, path) = unsafe { (me(ctx), text(path)) };
         let Some(path) = path else {
@@ -1011,7 +1062,14 @@ mod win {
                 fd
             }
             Err(e) => {
-                set(err, if e.kind() == std::io::ErrorKind::NotFound { ENOENT } else { EIO });
+                set(
+                    err,
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        ENOENT
+                    } else {
+                        EIO
+                    },
+                );
                 -1
             }
         }
@@ -1028,7 +1086,13 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_seek(ctx: *mut c_void, fd: c_int, by: i64, whence: c_int, err: *mut c_int) -> i64 {
+    unsafe extern "C" fn h_seek(
+        ctx: *mut c_void,
+        fd: c_int,
+        by: i64,
+        whence: c_int,
+        err: *mut c_int,
+    ) -> i64 {
         // SAFETY: the face's contract.
         let me = unsafe { me(ctx) };
         let to = match whence {
@@ -1049,13 +1113,25 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_stat(ctx: *mut c_void, path: *const c_char, kind: *mut c_int, size: *mut i64, mtime: *mut i64) -> c_int {
+    unsafe extern "C" fn h_stat(
+        ctx: *mut c_void,
+        path: *const c_char,
+        kind: *mut c_int,
+        size: *mut i64,
+        mtime: *mut i64,
+    ) -> c_int {
         // SAFETY: the face's contract: its own ints' addresses.
         let (me, path) = unsafe { (me(ctx), text(path)) };
         if std::env::var("LEGACYSYNC_TRACE").is_ok_and(|v| v == "files") {
-            eprintln!("  stat {path:?} -> {:?}", path.and_then(|p| me.read_path(p)));
+            eprintln!(
+                "  stat {path:?} -> {:?}",
+                path.and_then(|p| me.read_path(p))
+            );
         }
-        let Some(md) = path.and_then(|p| me.read_path(p)).and_then(|p| std::fs::metadata(p).ok()) else {
+        let Some(md) = path
+            .and_then(|p| me.read_path(p))
+            .and_then(|p| std::fs::metadata(p).ok())
+        else {
             // SAFETY: as above.
             unsafe { *kind = 0 };
             return -1;
@@ -1077,7 +1153,10 @@ mod win {
     unsafe extern "C" fn h_remove(ctx: *mut c_void, path: *const c_char, err: *mut c_int) -> c_int {
         // SAFETY: the face's contract.
         let (me, path) = unsafe { (me(ctx), text(path)) };
-        match path.and_then(|p| me.write_path(p)).map(std::fs::remove_file) {
+        match path
+            .and_then(|p| me.write_path(p))
+            .map(std::fs::remove_file)
+        {
             Some(Ok(())) => 0,
             _ => {
                 set(err, ENOENT);
@@ -1096,7 +1175,12 @@ mod win {
                 -1
             }
             // a read-only folder is there already (`-rpbase`'s parent)
-            None if path.and_then(|p| me.read_path(p)).is_some_and(|p| p.is_dir()) => 0,
+            None if path
+                .and_then(|p| me.read_path(p))
+                .is_some_and(|p| p.is_dir()) =>
+            {
+                0
+            }
             None => {
                 set(err, EACCES);
                 -1
@@ -1104,10 +1188,18 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_rename(ctx: *mut c_void, from: *const c_char, to: *const c_char, err: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_rename(
+        ctx: *mut c_void,
+        from: *const c_char,
+        to: *const c_char,
+        err: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract.
         let (me, from, to) = unsafe { (me(ctx), text(from), text(to)) };
-        match (from.and_then(|p| me.write_path(p)), to.and_then(|p| me.write_path(p))) {
+        match (
+            from.and_then(|p| me.write_path(p)),
+            to.and_then(|p| me.write_path(p)),
+        ) {
             (Some(a), Some(b)) if std::fs::rename(&a, &b).is_ok() => 0,
             _ => {
                 set(err, EACCES);
@@ -1116,7 +1208,11 @@ mod win {
         }
     }
 
-    unsafe extern "C" fn h_dir_open(ctx: *mut c_void, path: *const c_char, err: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_dir_open(
+        ctx: *mut c_void,
+        path: *const c_char,
+        err: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract.
         let (me, path) = unsafe { (me(ctx), text(path)) };
         let Some(path) = path else {
@@ -1129,7 +1225,10 @@ mod win {
         // the base's entries and the mount's, as one folder
         let mut names: Vec<(String, bool)> = Vec::new();
         let base = [(me.play.base.0.clone(), me.play.base.1.clone())];
-        for dir in [map_path(&base, path), map_path(&me.play.mounts, path)].into_iter().flatten() {
+        for dir in [map_path(&base, path), map_path(&me.play.mounts, path)]
+            .into_iter()
+            .flatten()
+        {
             if let Ok(rd) = std::fs::read_dir(dir) {
                 for e in rd.flatten() {
                     let name = e.file_name().to_string_lossy().into_owned();
@@ -1150,7 +1249,13 @@ mod win {
         h
     }
 
-    unsafe extern "C" fn h_dir_next(ctx: *mut c_void, dir: c_int, name: *mut c_char, cap: usize, is_dir: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_dir_next(
+        ctx: *mut c_void,
+        dir: c_int,
+        name: *mut c_char,
+        cap: usize,
+        is_dir: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract: `cap` writable bytes at `name`.
         let me = unsafe { me(ctx) };
         let Some((names, at)) = me.dirs.get_mut(&dir) else {
@@ -1180,7 +1285,14 @@ mod win {
         // SAFETY: the face's contract; the block is the DLL's until the
         // play ends, then freed here.
         let me = unsafe { me(ctx) };
-        let p = unsafe { VirtualAlloc(std::ptr::null_mut(), bytes, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null_mut(),
+                bytes,
+                MEM_COMMIT_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
         if !p.is_null() {
             me.heaps.push((p as usize, bytes));
         }
@@ -1199,7 +1311,12 @@ mod win {
         me.clock_us
     }
 
-    unsafe extern "C" fn h_snd_open(ctx: *mut c_void, rate: u32, channels: c_int, err: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_snd_open(
+        ctx: *mut c_void,
+        rate: u32,
+        channels: c_int,
+        err: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract.
         let me = unsafe { me(ctx) };
         let ch = match channels {
@@ -1239,7 +1356,8 @@ mod win {
             return -1;
         }
         // SAFETY: as above.
-        me.samples.extend_from_slice(unsafe { std::slice::from_raw_parts(samples, count) });
+        me.samples
+            .extend_from_slice(unsafe { std::slice::from_raw_parts(samples, count) });
         (count / ch) as c_int
     }
 
@@ -1248,7 +1366,9 @@ mod win {
         let me = unsafe { me(ctx) };
         let rate = me.snd.map_or(0, |f| u64::from(f.0));
         // never past what was written (a device plays only what it has)
-        let written = me.snd.map_or(0, |f| (me.samples.len() / usize::from(f.1)) as u64);
+        let written = me
+            .snd
+            .map_or(0, |f| (me.samples.len() / usize::from(f.1)) as u64);
         (me.snd_shots * rate / 30).min(written) as i64
     }
 
@@ -1300,7 +1420,8 @@ mod win {
             let jrx = std::sync::Arc::new(Mutex::new(jrx));
             for dll in &me.model_dlls {
                 let (dll, jrx, dtx) = (dll.clone(), jrx.clone(), dtx.clone());
-                me.workers.push(std::thread::spawn(move || worker(dll, jrx, dtx)));
+                me.workers
+                    .push(std::thread::spawn(move || worker(dll, jrx, dtx)));
             }
             me.jobs = Some(jtx);
             me.done = Some(drx);
@@ -1320,7 +1441,12 @@ mod win {
         0
     }
 
-    unsafe extern "C" fn h_gfx_frame(ctx: *mut c_void, parts: *const Part, n: usize, err: *mut c_int) -> c_int {
+    unsafe extern "C" fn h_gfx_frame(
+        ctx: *mut c_void,
+        parts: *const Part,
+        n: usize,
+        err: *mut c_int,
+    ) -> c_int {
         // SAFETY: the face's contract: `n` parts, each `count` words.
         let me = unsafe { me(ctx) };
         if n > 32 || parts.is_null() {
@@ -1355,7 +1481,10 @@ mod win {
             },
         };
         me.seq += 1;
-        me.clock_us += std::env::var("LEGACYSYNC_FRAME_US").ok().and_then(|v| v.parse().ok()).unwrap_or(33_333);
+        me.clock_us += std::env::var("LEGACYSYNC_FRAME_US")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(33_333);
         if me.jobs.as_ref().is_none_or(|j| j.send(job).is_err()) {
             set(err, EIO);
             return -1;
@@ -1436,16 +1565,20 @@ mod win {
         }
         // SAFETY: as above; the attach takes the play's table.
         let attach = unsafe { GetProcAddress(h, c"rp_pc_attach".as_ptr()) };
-        let table = *HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let table = *HOST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ok = !attach.is_null() && {
             // SAFETY: `rp_pc_attach`'s own signature (face_pc.c).
-            let f: unsafe extern "C" fn(*const Host) -> c_int = unsafe { std::mem::transmute(attach) };
+            let f: unsafe extern "C" fn(*const Host) -> c_int =
+                unsafe { std::mem::transmute(attach) };
             unsafe { f(table as *const Host) == 0 }
         };
         if !ok {
             // SAFETY: loaded above.
             unsafe { FreeLibrary(h) };
-            me.error = CString::new(format!("{}: not one of the port's DLLs", file.display())).unwrap_or_default();
+            me.error = CString::new(format!("{}: not one of the port's DLLs", file.display()))
+                .unwrap_or_default();
             return std::ptr::null_mut();
         }
         me.modules.push((h as usize, base.to_string()));
@@ -1458,7 +1591,11 @@ mod win {
         0
     }
 
-    unsafe extern "C" fn h_module_find(_ctx: *mut c_void, module: *mut c_void, name: *const c_char) -> *mut c_void {
+    unsafe extern "C" fn h_module_find(
+        _ctx: *mut c_void,
+        module: *mut c_void,
+        name: *const c_char,
+    ) -> *mut c_void {
         if module.is_null() || name.is_null() {
             return std::ptr::null_mut();
         }
@@ -1466,7 +1603,11 @@ mod win {
         unsafe { GetProcAddress(module, name) }
     }
 
-    unsafe extern "C" fn h_module_name(_ctx: *mut c_void, _module: *mut c_void, _f: *const c_void) -> *const c_char {
+    unsafe extern "C" fn h_module_name(
+        _ctx: *mut c_void,
+        _module: *mut c_void,
+        _f: *const c_void,
+    ) -> *const c_char {
         // a function's name (saved games): no game is saved in a video
         std::ptr::null()
     }
@@ -1487,7 +1628,9 @@ mod win {
         // SAFETY: a loaded DLL, a NUL-ended name.
         let p = unsafe { GetProcAddress(h, name.as_ptr()) };
         if p.is_null() {
-            Err(format!("{name:?} isn't in the game's DLLs (built again by `cargo xtask xash-pc`?)"))
+            Err(format!(
+                "{name:?} isn't in the game's DLLs (built again by `cargo xtask xash-pc`?)"
+            ))
         } else {
             Ok(p)
         }
@@ -1500,7 +1643,9 @@ mod win {
     /// The DLLs aren't there or aren't this build's, or the engine stopped
     /// before its first frame (its last lines in the message).
     pub fn play(p: &Play, frame: &mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Played, String> {
-        let _one = ONE_PLAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = ONE_PLAY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let load = |name: &str| {
             let f = p.dlls.join(name);
             // SAFETY: the play's own DLL, by its full path.
@@ -1536,10 +1681,13 @@ mod win {
         let mut model_dlls = Vec::new();
         for k in 0..threads {
             let to = copies.join(format!("rp-2700g-{k}.dll"));
-            std::fs::copy(p.dlls.join("rp-2700g.dll"), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            std::fs::copy(p.dlls.join("rp-2700g.dll"), &to)
+                .map_err(|e| format!("{}: {e}", to.display()))?;
             model_dlls.push(to);
         }
-        say(&format!("{threads} drawing threads, each its own 2700G model"));
+        say(&format!(
+            "{threads} drawing threads, each its own 2700G model"
+        ));
         std::fs::create_dir_all(&p.base.1).map_err(|e| format!("{}: {e}", p.base.1.display()))?;
         let mut me = Player {
             play: p,
@@ -1579,15 +1727,21 @@ mod win {
         };
         let me_ptr: *mut Player<'_> = &raw mut me;
         let table = host(me_ptr.cast());
-        *HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (&raw const table) as usize;
+        *HOST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (&raw const table) as usize;
         say("loading the engine");
         let engine = load("engine.dll")?;
         // SAFETY: `me` outlives the run; the face's export (face_pc.c).
-        unsafe { (*me_ptr).look = proc(engine, c"rp_pc_look").map_or(std::ptr::null(), |a| a.cast_const().cast()) };
+        unsafe {
+            (*me_ptr).look =
+                proc(engine, c"rp_pc_look").map_or(std::ptr::null(), |a| a.cast_const().cast())
+        };
         say("the engine loaded");
         let run = proc(engine, c"rp_pc_run")?;
         // SAFETY: `rp_pc_run`'s own signature (face_pc.c).
-        let run: unsafe extern "C" fn(*const Host, c_int, *mut *mut c_char) -> c_int = unsafe { std::mem::transmute(run) };
+        let run: unsafe extern "C" fn(*const Host, c_int, *mut *mut c_char) -> c_int =
+            unsafe { std::mem::transmute(run) };
         let mut argv: Vec<CString> = std::iter::once("engine".to_string())
             .chain(p.args.split_whitespace().map(str::to_string))
             .filter_map(|a| CString::new(a).ok())
@@ -1603,7 +1757,13 @@ mod win {
             std::thread::spawn(move || sampler(id, &SHOTS, &SAMPLER_STOP))
         });
         say("running the engine");
-        let code = unsafe { run(&raw const table, (ptrs.len() - 1) as c_int, ptrs.as_mut_ptr()) };
+        let code = unsafe {
+            run(
+                &raw const table,
+                (ptrs.len() - 1) as c_int,
+                ptrs.as_mut_ptr(),
+            )
+        };
         SAMPLER_STOP.store(true, Ordering::Relaxed);
         if let Some(t) = sampling {
             let _ = t.join();
@@ -1633,7 +1793,9 @@ mod win {
             unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) };
         }
         let _ = std::fs::remove_dir_all(&copies);
-        *HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+        *HOST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
         if played.frames == 0 {
             return Err(format!(
                 "the game drew no frame (code {code}, {refused} frames refused); its last lines:\n{}",
@@ -1655,10 +1817,22 @@ mod tests {
             ("/rp-xash".to_string(), PathBuf::from("X")),
             ("/rp-xash/game".to_string(), PathBuf::from("G")),
         ];
-        assert_eq!(map_path(&m, "/Ports/valve/a.wad"), Some(PathBuf::from("P/valve/a.wad")));
-        assert_eq!(map_path(&m, "/rp-xash/tex-pvrtc.bin"), Some(PathBuf::from("X/tex-pvrtc.bin")));
-        assert_eq!(map_path(&m, "/rp-xash/game/valve/x.dem"), Some(PathBuf::from("G/valve/x.dem")));
-        assert_eq!(map_path(&m, "/rp-xash/gamex"), None.or(Some(PathBuf::from("X/gamex"))));
+        assert_eq!(
+            map_path(&m, "/Ports/valve/a.wad"),
+            Some(PathBuf::from("P/valve/a.wad"))
+        );
+        assert_eq!(
+            map_path(&m, "/rp-xash/tex-pvrtc.bin"),
+            Some(PathBuf::from("X/tex-pvrtc.bin"))
+        );
+        assert_eq!(
+            map_path(&m, "/rp-xash/game/valve/x.dem"),
+            Some(PathBuf::from("G/valve/x.dem"))
+        );
+        assert_eq!(
+            map_path(&m, "/rp-xash/gamex"),
+            None.or(Some(PathBuf::from("X/gamex")))
+        );
         assert_eq!(map_path(&m, "/Ports/../secret"), None);
         assert_eq!(map_path(&m, "/elsewhere"), None);
         assert_eq!(map_path(&m, "/Ports"), Some(PathBuf::from("P")));
@@ -1668,11 +1842,20 @@ mod tests {
     fn the_engines_shot_lines_are_read_and_nothing_else() {
         assert_eq!(shot_of("rp-demoshot: 12\n"), Some(Shot::Frame(12)));
         assert_eq!(shot_of("rp-demoshot: end 1900"), Some(Shot::End));
-        assert_eq!(shot_of("rp-demoshot: playing x at 0.0333333 s a frame"), None);
+        assert_eq!(
+            shot_of("rp-demoshot: playing x at 0.0333333 s a frame"),
+            None
+        );
         assert_eq!(shot_of("rp-demoshot: on to x-1"), None);
         assert_eq!(shot_of("demo 12"), None);
-        assert_eq!(shot_of("\u{1b}[0mrp-demoshot: 1155"), Some(Shot::Frame(1155)));
-        assert_eq!(shot_of("\u{1b}[1;32mrp-demoshot: end 9\u{1b}[0m"), Some(Shot::End));
+        assert_eq!(
+            shot_of("\u{1b}[0mrp-demoshot: 1155"),
+            Some(Shot::Frame(1155))
+        );
+        assert_eq!(
+            shot_of("\u{1b}[1;32mrp-demoshot: end 9\u{1b}[0m"),
+            Some(Shot::End)
+        );
     }
 
     #[test]
@@ -1683,7 +1866,10 @@ mod tests {
             v[2 * k..2 * k + 2].copy_from_slice(&p.to_le_bytes());
         }
         let rgb = screen_rgb(&v);
-        assert_eq!(&rgb[..15], &[255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
+        assert_eq!(
+            &rgb[..15],
+            &[255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]
+        );
         assert_eq!(unpack_frame(&pack_frame(&rgb)).unwrap(), rgb);
         assert_eq!(rgb.len(), (W * H * 3) as usize);
     }

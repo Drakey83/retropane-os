@@ -350,7 +350,10 @@ fn game_video_pc(
             }
             if let Some(dir) = &compare {
                 let f = dir.join(format!("{n:05}.f"));
-                if let Some(theirs) = std::fs::read(&f).ok().and_then(|b| game::unpack_frame(&b).ok()) {
+                if let Some(theirs) = std::fs::read(&f)
+                    .ok()
+                    .and_then(|b| game::unpack_frame(&b).ok())
+                {
                     let ours = game::unpack_frame(&packed).unwrap_or_default();
                     let d = ours
                         .chunks(3)
@@ -358,7 +361,9 @@ fn game_video_pc(
                         .filter(|(a, b)| a != b)
                         .count();
                     if let Some(out) = std::env::var_os("LEGACYSYNC_DUMP").map(PathBuf::from)
-                        && std::env::var("LEGACYSYNC_DUMP_FRAMES").ok().is_some_and(|l| l.split(',').any(|x| x.parse() == Ok(n)))
+                        && std::env::var("LEGACYSYNC_DUMP_FRAMES")
+                            .ok()
+                            .is_some_and(|l| l.split(',').any(|x| x.parse() == Ok(n)))
                     {
                         let _ = std::fs::create_dir_all(&out);
                         let _ = std::fs::write(out.join(format!("{n:05}-pc.rgb")), &ours);
@@ -370,7 +375,9 @@ fn game_video_pc(
                         differ += 1;
                         pixels += d as u64;
                         if differ <= 5 || std::env::var_os("LEGACYSYNC_TRACE").is_some() {
-                            eprintln!("legacysync: frame {n}: {d} pixels differ from the emulator's");
+                            eprintln!(
+                                "legacysync: frame {n}: {d} pixels differ from the emulator's"
+                            );
                         }
                     }
                 }
@@ -436,7 +443,10 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String>
     for e in rd.flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         // a game's demos are copied by name, never the card's whole pile
-        if src.extension().is_some_and(|x| x.eq_ignore_ascii_case("dem")) {
+        if src
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("dem"))
+        {
             continue;
         }
         if src.is_dir() {

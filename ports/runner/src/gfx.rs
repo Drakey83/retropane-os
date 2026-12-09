@@ -1088,7 +1088,6 @@ pub use rp_port::gfx::{PICTURE_STEPS, picture_table};
 /// The step's table, once the game has asked for one ([`picture_table`]).
 static PICTURE: rt::Global<Option<[u8; 17]>> = rt::Global::new(None);
 
-
 /// R341/R343: the backlight while a game plays and its registers as found
 /// (`CR`, `PCR`, `DCR`, put back at the close): each look of [`CURVES`]
 /// sets its level.

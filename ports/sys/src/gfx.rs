@@ -569,7 +569,11 @@ mod tests {
         assert_eq!(picture_table(0), LOOK_STRAIGHT);
         assert_eq!(picture_table(PICTURE_MID), LOOK_M75);
         assert_eq!(picture_table(PICTURE_STEPS), PICTURE_DAY);
-        assert_eq!(picture_table(200), PICTURE_DAY, "a step past the end is the end");
+        assert_eq!(
+            picture_table(200),
+            PICTURE_DAY,
+            "a step past the end is the end"
+        );
         for i in 0..17 {
             let (a, b, c) = (picture_table(2)[i], LOOK_STRAIGHT[i], LOOK_M75[i]);
             assert!(b.min(c) <= a && a <= b.max(c), "point {i}");

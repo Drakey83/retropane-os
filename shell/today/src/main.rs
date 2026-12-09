@@ -6220,7 +6220,12 @@ mod image {
                 // R620: the recording's sound, rebuilt by LegacySync
                 rec_with(&mut *recording, card, |rec, sink| {
                     let [lo, hi] = level.to_le_bytes();
-                    rec.event(now_ms, rp_capture::event::SOUND, &[sound.tone.min(5), lo, hi], sink);
+                    rec.event(
+                        now_ms,
+                        rp_capture::event::SOUND,
+                        &[sound.tone.min(5), lo, hi],
+                        sink,
+                    );
                 });
                 let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
                 let frames = chime.frames();

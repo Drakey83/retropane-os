@@ -856,6 +856,23 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
                 t_game += t_mark.elapsed();
                 let t0 = Instant::now();
                 let rgb = hands.dump_now("demo")?;
+                // R620's lead: the texture memory at frame N (the 2700G's
+                // memory at CS3, its texture part as the runner lays it)
+                // beside LegacySync's own (`LEGACYSYNC_TEXDUMP`)
+                if std::env::var("RETROPANE_DEMO_TEXDUMP")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    == Some(n + 1)
+                {
+                    let tex = guest_ram(hands.root, hands.wsl, 0x0C80_0000, 0x70_0000, "demo-tex")?;
+                    let to = hands
+                        .root
+                        .join("target")
+                        .join("capture")
+                        .join(format!("tex-emu-{}.bin", n + 1));
+                    std::fs::write(&to, &tex[..0x70_0000])
+                        .map_err(|e| format!("{}: {e}", to.display()))?;
+                }
                 t_screen += t0.elapsed();
                 let t0 = Instant::now();
                 if rgb.len() != rp_today::W * rp_today::H * 3 {
@@ -871,7 +888,9 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
                 // (the first renders, 2026-12-07: every frame flat, the
                 // TA hung): a whole second of them stops the render, never
                 // a blank video (a demo may open on a dark frame or two).
-                if n + 1 - first <= FLAT_STOP && rgb.as_chunks::<3>().0.iter().all(|p| *p == rgb[..3]) {
+                if n + 1 - first <= FLAT_STOP
+                    && rgb.as_chunks::<3>().0.iter().all(|p| *p == rgb[..3])
+                {
                     flat += 1;
                     if flat == FLAT_STOP {
                         return Err(format!(
@@ -1499,7 +1518,10 @@ const SLICE_MIN: usize = 120;
 fn slice_count(frames: usize) -> usize {
     // `RETROPANE_REC_SLICES=1`: one emulator, the path that never stalled
     // (os-0013's split render stuck two slices at once, cause not found)
-    if let Some(n) = std::env::var("RETROPANE_REC_SLICES").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+    if let Some(n) = std::env::var("RETROPANE_REC_SLICES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
         return n.clamp(1, 20);
     }
     let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
@@ -1542,7 +1564,11 @@ fn slice_bounds(frames: usize, n: usize) -> Vec<(usize, usize, usize)> {
     (0..n)
         .map(|k| {
             let own = cuts[k];
-            let last = if k + 1 == n { usize::MAX } else { cuts[k + 1] - 1 };
+            let last = if k + 1 == n {
+                usize::MAX
+            } else {
+                cuts[k + 1] - 1
+            };
             (own.saturating_sub(WARM).max(1), own, last)
         })
         .collect()
@@ -1642,9 +1668,10 @@ fn render_split(
             let (mut same, mut all, mut last_same) = (0, 0, false);
             for f in *from..*own {
                 let name_f = format!("{f:05}.f");
-                if let (Ok(a), Ok(b)) =
-                    (std::fs::read(dir.join(&name_f)), std::fs::read(prev.join(&name_f)))
-                {
+                if let (Ok(a), Ok(b)) = (
+                    std::fs::read(dir.join(&name_f)),
+                    std::fs::read(prev.join(&name_f)),
+                ) {
                     all += 1;
                     last_same = a == b;
                     same += usize::from(last_same);

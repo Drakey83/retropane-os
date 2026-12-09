@@ -93,8 +93,11 @@ fn model_pieces(root: &Path, dir: &Path) -> Result<(), String> {
             }
         }
         let at = dir.join(file);
-        std::fs::write(&at, format!("/* {MODEL_FILE} at {tag}, our QEMU fork */\n{piece}"))
-            .map_err(|e| format!("{}: {e}", at.display()))?;
+        std::fs::write(
+            &at,
+            format!("/* {MODEL_FILE} at {tag}, our QEMU fork */\n{piece}"),
+        )
+        .map_err(|e| format!("{}: {e}", at.display()))?;
     }
     Ok(())
 }
@@ -201,7 +204,12 @@ pub fn build(root: &Path) -> Result<(), String> {
     let mut libs = Vec::new();
     for (part, asked, exports) in INNER {
         let prefix = format!("rp_{part}_");
-        let objs = renamed(&tc, &list_of(part)?, &out.join(format!("{part}-inner")), &prefix)?;
+        let objs = renamed(
+            &tc,
+            &list_of(part)?,
+            &out.join(format!("{part}-inner")),
+            &prefix,
+        )?;
         engine.push(objs);
         libs.push((asked, prefix, exports));
     }
@@ -212,13 +220,25 @@ pub fn build(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dlls).map_err(|e| format!("{}: {e}", dlls.display()))?;
     link_dll(&tc, &libc, &engine, &dlls.join("engine.dll"))?;
     // The client: its own module, as on the X51v.
-    link_dll(&tc, &libc, &[face, list_of("client")?], &dlls.join("client.dll"))?;
+    link_dll(
+        &tc,
+        &libc,
+        &[face, list_of("client")?],
+        &dlls.join("client.dll"),
+    )?;
     // The 2700G model: the fork's tile accelerator and 3D core.
     let mdir = out.join("mbx");
     std::fs::create_dir_all(&mdir).map_err(|e| format!("{}: {e}", mdir.display()))?;
     model_pieces(root, &mdir)?;
     let inc = format!("-I{}", mdir.display());
-    let mbx = c_file(root, &tc, &libc, &mdir, &root.join("ports/xash/pc/mbx_pc.c"), &[&inc])?;
+    let mbx = c_file(
+        root,
+        &tc,
+        &libc,
+        &mdir,
+        &root.join("ports/xash/pc/mbx_pc.c"),
+        &[&inc],
+    )?;
     link_dll(&tc, &libc, &[mbx], &dlls.join("rp-2700g.dll"))?;
     eprintln!("    xash-pc: the game's DLLs are in {}", dlls.display());
     Ok(())
@@ -228,7 +248,11 @@ pub fn build(root: &Path) -> Result<(), String> {
 /// them by, and the functions each gives it (the X51v's build finds the
 /// same ones by their export marks: its `engine-inner.S`).
 const INNER: [(&str, &str, &[&str]); 2] = [
-    ("filesystem", "filesystem_stdio", &["CreateInterface", "GetFSAPI"]),
+    (
+        "filesystem",
+        "filesystem_stdio",
+        &["CreateInterface", "GetFSAPI"],
+    ),
     ("ref_soft", "ref_soft", &["GetRefAPI"]),
 ];
 
@@ -282,7 +306,10 @@ fn renamed(tc: &cc::Toolchain, list: &Path, dir: &Path, prefix: &str) -> Result<
         if !st.success() {
             return Err(format!("{}: not renamed", o.display()));
         }
-        out_list.push_str(&format!("\"{}\"\n", to.display().to_string().replace('\\', "/")));
+        out_list.push_str(&format!(
+            "\"{}\"\n",
+            to.display().to_string().replace('\\', "/")
+        ));
     }
     let rsp = dir.join("objects.rsp");
     std::fs::write(&rsp, out_list).map_err(|e| format!("{}: {e}", rsp.display()))?;
@@ -304,7 +331,9 @@ fn inner_c(libs: &[(&str, String, &[&str])]) -> String {
         for n in &names {
             s.push_str(&format!("extern char {prefix}{n}[];\n"));
         }
-        s.push_str(&format!("static const struct rp_export exports{i}[] = {{\n"));
+        s.push_str(&format!(
+            "static const struct rp_export exports{i}[] = {{\n"
+        ));
         for n in &names {
             s.push_str(&format!("\t{{ \"{n}\", {prefix}{n} }},\n"));
         }
@@ -312,7 +341,10 @@ fn inner_c(libs: &[(&str, String, &[&str])]) -> String {
     }
     s.push_str("const struct rp_inner rp_inner_libraries[] = {\n");
     for (i, (asked, _, names)) in libs.iter().enumerate() {
-        s.push_str(&format!("\t{{ \"{asked}\", exports{i}, {} }},\n", names.len()));
+        s.push_str(&format!(
+            "\t{{ \"{asked}\", exports{i}, {} }},\n",
+            names.len()
+        ));
     }
     s.push_str("\t{ 0, 0, 0 }\n};\n");
     s
@@ -358,7 +390,12 @@ fn c_file(
 /// A DLL linked by lld's MinGW mode: every function exported (the engine
 /// asks a module for its entry points by name), its entry the face's
 /// `DllMainCRTStartup`, its own picolibc and C++ runtime inside.
-fn link_dll(tc: &cc::Toolchain, libc: &cc::Libc, objs: &[PathBuf], dll: &Path) -> Result<(), String> {
+fn link_dll(
+    tc: &cc::Toolchain,
+    libc: &cc::Libc,
+    objs: &[PathBuf],
+    dll: &Path,
+) -> Result<(), String> {
     let mut c = Command::new(tc.tool("ld.lld"));
     c.args(["-m", "i386pep", "--shared", "--entry", "DllMainCRTStartup"])
         .args(["--export-all-symbols", "--gc-sections"])
@@ -374,16 +411,27 @@ fn link_dll(tc: &cc::Toolchain, libc: &cc::Libc, objs: &[PathBuf], dll: &Path) -
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);
         let head: Vec<&str> = err.lines().take(40).collect();
-        return Err(format!("{}: didn't link:
-{}", dll.display(), head.join("
-")));
+        return Err(format!(
+            "{}: didn't link:
+{}",
+            dll.display(),
+            head.join(
+                "
+"
+            )
+        ));
     }
     Ok(())
 }
 
 /// Clang's own helper routines for x86-64, from the pinned toolchain.
 fn builtins(tc: &cc::Toolchain) -> Option<PathBuf> {
-    let lib = tc.tool("clang").parent()?.parent()?.join("lib").join("clang");
+    let lib = tc
+        .tool("clang")
+        .parent()?
+        .parent()?
+        .join("lib")
+        .join("clang");
     std::fs::read_dir(lib).ok()?.flatten().find_map(|v| {
         let f = v.path().join("lib/windows/clang_rt.builtins-x86_64.lib");
         f.is_file().then_some(f)

@@ -812,7 +812,11 @@ fn track(
         // from it kept
         let k = times.partition_point(|&x| x <= t).checked_sub(1);
         let at = k
-            .and_then(|k| line.iter().find(|e| e.1 == Pick::Os(k)).map(|e| e.0 + (t - times[k])))
+            .and_then(|k| {
+                line.iter()
+                    .find(|e| e.1 == Pick::Os(k))
+                    .map(|e| e.0 + (t - times[k]))
+            })
             .unwrap_or(t);
         put(at, &chime(tone, amp, rate));
     }
@@ -950,15 +954,22 @@ pub fn video_with_games<'a>(
     // The sound (R620): a track when a game played with sound or the OS
     // played a chime; the first game's rate, else the device's link rate.
     let chimes = sounds(file)?;
-    let game_sounds: Vec<Option<&crate::game::Sound>> =
-        spans.iter().map(|s| s.as_ref().and_then(|s| s.sound.as_ref())).collect();
+    let game_sounds: Vec<Option<&crate::game::Sound>> = spans
+        .iter()
+        .map(|s| s.as_ref().and_then(|s| s.sound.as_ref()))
+        .collect();
     let rate = game_sounds
         .iter()
         .flatten()
         .map(|s| s.rate)
         .next()
         .or((!chimes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
-    let sound = rate.map(|r| (r, track(&line, &times, &game_sounds, &chimes, r, frames, fps)));
+    let sound = rate.map(|r| {
+        (
+            r,
+            track(&line, &times, &game_sounds, &chimes, r, frames, fps),
+        )
+    });
     if let Some((r, _)) = &sound {
         avi.with_sound(*r, 2);
     }
@@ -1115,7 +1126,15 @@ mod tests {
             samples: vec![100; 10],
         };
         let frames = end * 30 / 1000;
-        let t = track(&line, &shots, &[Some(&game)], &[(9050, 0, 8000)], 8000, frames, 30);
+        let t = track(
+            &line,
+            &shots,
+            &[Some(&game)],
+            &[(9050, 0, 8000)],
+            8000,
+            frames,
+            30,
+        );
         assert_eq!(t.len(), 2 * (frames * 8000 / 30) as usize);
         // the game at 250 ms: sample frame 2000, both channels
         assert_eq!((t[3998], t[3999], t[4000], t[4001]), (0, 0, 100, 100));

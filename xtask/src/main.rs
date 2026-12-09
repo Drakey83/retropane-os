@@ -1200,7 +1200,11 @@ fn run_step(step: &str) -> Result {
         "xash-pc" => xashpc::build(&workspace_root()),
         "rec-slice" => {
             let a: Vec<String> = args().skip(2).collect();
-            match (a.first(), a.get(1).and_then(|v| v.parse().ok()), a.get(2).and_then(|v| v.parse().ok())) {
+            match (
+                a.first(),
+                a.get(1).and_then(|v| v.parse().ok()),
+                a.get(2).and_then(|v| v.parse().ok()),
+            ) {
                 (Some(card), Some(from), Some(to)) => {
                     emu::rec_slice(&workspace_root(), Path::new(card), from, to)
                 }
@@ -2394,7 +2398,8 @@ mod tests {
         for line in body.lines() {
             let t = line.trim_start();
             // An arm at match depth: `"name" =>` or `"a" | "b" =>`, 8 spaces in.
-            if line.starts_with("        \"") && !line.starts_with("         ") && t.contains("=>") {
+            if line.starts_with("        \"") && !line.starts_with("         ") && t.contains("=>")
+            {
                 let head = &t[..t.find("=>").unwrap_or(0)];
                 // a guard's own words (`"emu-game" if ... == Some("--xash")`) aren't names
                 let head = head.find(" if ").map_or(head, |i| &head[..i]);
@@ -2406,7 +2411,10 @@ mod tests {
             }
         }
         assert!(list.len() > 20, "main's list read short: {list:?}");
-        assert!(missing.is_empty(), "run_step answers these but main never sends them: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "run_step answers these but main never sends them: {missing:?}"
+        );
     }
 
     /// Class guard for the relay's PowerShell (2026-11-14: `"ICAL $n: ..."`
