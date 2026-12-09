@@ -173,6 +173,83 @@ Worked out reading the engine and the port (2026-12-07):
   Mobile had none. The engine's demo is a few KB/s of the server's
   messages, so the game's frame budget pays only the copy into a buffer.
 
+## Sound and the game's counter: rule 0 (the owner, 2026-12-08: "make sure you are rule 0 the best solution, and the cheapest solution, for the screen recorder+audio")
+
+- **What others do (a finding):** Windows' Game Bar, NVIDIA ShadowPlay,
+  Android's screen recorder and the consoles tap the mixer's output and
+  encode it live (AAC or Opus, 128-192 kb/s) beside a hardware video
+  encoder, and a game's counter is whatever pixels were on screen. The
+  X51v has no encoder: AAC on a CPU with no FPU would take a large share
+  of the 624 MHz, and even raw PCM (44.1 kHz stereo, 176 KB/s) is a tenth
+  of the card's 1.7 MB/s, written for the whole game.
+- **Ours: record the cause, make the effect on the PC.** Nothing of the
+  sound is recorded where it can be made again:
+  - **A game's sound costs 0 bytes:** the engine's own demo (os-0012:
+    3.97 KB/s, no frame cost seen) already holds every event that makes
+    a sound; the same engine built for the PC (LegacySync) plays it and
+    mixes it, the sound landing under the frames it belongs to (the play
+    clock is the frames' 1/30 s, `snd_shots`).
+  - **An OS chime costs 3 bytes** (`event::SOUND`: tone, level), made
+    again by the same `rp_audio::chime` code at its time. The OS makes no
+    other sound today.
+  - **The game's frame counter costs 0 bytes:** the demo writes one
+    player-input record a frame, stamped (the engine's `dem_usercmd`), so
+    the replay's counter counts the X51v's records by their stamps, not
+    the PC's frames: rec-20261208-155835's 5-second windows from the demo
+    21.6, 22.6, 24.8, 35.2, 20.2 against the X51v's own log 21.5, 22.5,
+    25.3, 34.3, 20.5. A counter of the PC's speed would read a flat 30.
+- **Why ours wins:** the X51v spends about 4 KB/s and no measured frame
+  time where the usual way would spend the card's bandwidth or the CPU;
+  the video's sound is the engine's own full-quality mix, not a lossy
+  encode of it; the counter says what the X51v did.
+- **What it can't do, and its answer:** a sound not made from recorded
+  causes (a legacy program's own PCM, R625) must be recorded as samples:
+  measured first, compressed (ADPCM 4:1 is a few % of the CPU), only
+  while that program plays. A demo that drifts (R620's light slices)
+  changes pixels by a step, never the sound's timing.
+
+## One recorder for every program, never changed per game (the owner, 2026-12-08: "I don't want to have to update the screen recorder app every time we add more WM legacy game support, I want it to just work with all game options for both audio and video and also WM apps too")
+
+The recorder records at the layers every program has to go through, and
+LegacySync replays those layers: a new game, port or Windows Mobile
+program is recorded with no change to either. A per-game shortcut (an
+engine's demo) is used when a program offers one, never needed.
+
+- **What others do (a finding):** the final screen and the mixed sound,
+  encoded live in hardware (Game Bar, ShadowPlay, Android); or a graphics
+  API trace (apitrace, RenderDoc, GFXReconstruct) replayed on the same API.
+- **Measured here first (rule 0, 2026-12-08, `LEGACYSYNC_STREAMSTAT`, the
+  1,911 frames of rec-20261208-155835):** Half-Life recorded at the
+  2700G driver (its jobs, screen-space) is 82 KB a frame, 39 KB LZ4'd,
+  about 1.1 MB/s at the X51v's 28 fps: two thirds of the card's 1.7 MB/s.
+  Against the last frame it is worse (44 KB: every corner moves when the
+  view turns). Its new texture pages by hash are about 3 KB a frame. So 3D
+  is never recorded after its transform; the layers chosen are the ones
+  before it:
+
+| Program | Pictures | Sound | Per-program work |
+| --- | --- | --- | --- |
+| Our apps and shell | the compositor's command lists (built) | chimes as events (built); a future app's sound at the mixer | none |
+| Our game ports (any) | the port layer's inputs replayed: every key, touch, clock read and random seed through `rp_port`, the files read named by their path and hash; the port's PC build plays them (the virtual clock made two plays identical, R620) | made again by the replay (0 bytes) | its PC build, made by the port template; the engine's demo used where it has one |
+| Windows Mobile apps (GDI) | the GDI calls as our command lists | the mixer's inputs | none: the compatibility layer records |
+| Windows Mobile 2D games (GAPI, DirectDraw) | the screen buffer's changed tiles, compressed | the mixer's inputs | none |
+| Windows Mobile 3D games (Direct3D Mobile, OpenGL ES) | the API calls before their transform (matrices, draws), each buffer and texture once by its hash, replayed through the same API on the PC (our own 2700G model drawing it) | the mixer's inputs | none |
+
+- **The mixer's inputs** (every sound on the device passes our mixer): a
+  sound played from a file recorded as the file (path and hash) and its
+  time, a few bytes; a program's own generated samples as IMA ADPCM (4:1,
+  a few % of the CPU), only while that program makes them. LegacySync
+  mixes them again as the device did.
+- **Why ours wins:** each program costs the X51v a few KB/s where the
+  usual way would cost the card's bandwidth or the CPU; nothing is
+  encoded lossily on the device; and the PC makes the pictures and sound at
+  full quality from the causes. The recorder app has one job, writing the
+  layers' records, and never learns about a game.
+- **Its limit, and the answer:** a replay drifts if something the program
+  read isn't recorded (a network answer, a hardware value): the layers
+  record those reads too, and LegacySync says so in the video's log if a
+  replay leaves the recorded path rather than guessing.
+
 ## Legacy Windows Mobile programs (the owner, 2026-12-06: "will this still work?")
 
 Old programs reach the screen three ways (apps-and-packs.md section 4);

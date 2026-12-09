@@ -81,6 +81,59 @@ index 6f81732..65310e7 100644
  	switch( type )
  	{
  	case scrshot_envshot:
+diff --git a/engine/client/cl_demo.c b/engine/client/cl_demo.c
+index e1c46ca..962e3b2 100644
+--- a/engine/client/cl_demo.c
++++ b/engine/client/cl_demo.c
+@@ -556,6 +556,11 @@ CL_ReadDemoCmdHeader
+ read the demo command
+ =================
+ */
++int rp_demo_frames;
++double rp_demo_clock;
++static const file_t *rp_demo_file;
++static fs_offset_t rp_demo_seen = -1;
++
+ static qboolean CL_ReadDemoCmdHeader( byte *cmd, float *dt )
+ {
+ 	// read the command
+@@ -575,6 +580,27 @@ static qboolean CL_ReadDemoCmdHeader( byte *cmd, float *dt )
+ 	// read the timestamp
+ 	FS_Read( cls.demofile, dt, sizeof( float ));
+ 
++	// RetroPane: a played demo's counter (cl_showfps) counts the recorded
++	// machine's frames, one player-input record each, by their stamps;
++	// each record once, by its place in the file (the reader puts one back
++	// and reads it again)
++	if( *cmd == dem_usercmd )
++	{
++		fs_offset_t at = FS_Tell( cls.demofile );
++
++		if( cls.demofile != rp_demo_file )
++		{
++			rp_demo_file = cls.demofile;
++			rp_demo_seen = -1;
++		}
++		if( at > rp_demo_seen )
++		{
++			rp_demo_seen = at;
++			rp_demo_frames++;
++			rp_demo_clock = *dt;
++		}
++	}
++
+ 	return true;
+ }
+ 
+@@ -1498,6 +1524,8 @@ void CL_PlayDemo_f( void )
+ 	char	demoname[MAX_QPATH];
+ 	int	ident;
+ 
++	rp_demo_file = NULL; // RetroPane: the counter's records from this demo's start
++
+ 	if( Cmd_Argc() < 2 )
+ 	{
+ 		Con_Printf( S_USAGE "%s <demoname>\n", Cmd_Argv( 0 ));
 diff --git a/engine/client/cl_efrag.c b/engine/client/cl_efrag.c
 index ec7fdeb..f1bf3ce 100644
 --- a/engine/client/cl_efrag.c
@@ -134,6 +187,59 @@ index 39e4f9c..bbb2eaf 100644
  	Cmd_AddCommand ("notarget", NULL, "notarget mode (monsters do not see you)" );
  	Cmd_AddCommand ("fullupdate", NULL, "re-init HUD on start demo recording" );
  	Cmd_AddCommand ("give", NULL, "give specified item or weapon" );
+diff --git a/engine/client/cl_scrn.c b/engine/client/cl_scrn.c
+index 602ee24..91e2499 100644
+--- a/engine/client/cl_scrn.c
++++ b/engine/client/cl_scrn.c
+@@ -41,6 +41,10 @@ typedef struct
+ } dirty_t;
+ 
+ static dirty_t	scr_dirty, scr_old_dirty[2];
++
++// RetroPane: the recorded machine's frames and their clock (cl_demo.c)
++extern int rp_demo_frames;
++extern double rp_demo_clock;
+ static qboolean	scr_init = false;
+ 
+ /*
+@@ -72,6 +76,27 @@ void SCR_DrawFPS( int height )
+ 	}
+ 
+ 	double newtime = Platform_DoubleTime();
++
++	// RetroPane: a played demo's counter is the recorded machine's, its
++	// frames counted by the demo's stamps (cl_demo.c), not the frames this
++	// machine draws in playing it
++	if( cls.demoplayback )
++	{
++		static int at;
++
++		newtime = rp_demo_clock;
++		if( newtime < lasttime || rp_demo_frames < at )
++		{
++			// a level's jump puts the stamps back: a new window
++			lasttime = newtime;
++			nexttime = newtime + 1.0;
++			at = rp_demo_frames;
++		}
++		framecount = rp_demo_frames - at;
++		if( newtime >= nexttime )
++			at = rp_demo_frames;
++	}
++
+ 	if( newtime >= nexttime )
+ 	{
+ 		framerate = framecount / (newtime - lasttime);
+@@ -81,7 +106,8 @@ void SCR_DrawFPS( int height )
+ 	}
+ 
+ 	float calc = framerate;
+-	framecount++;
++	if( !cls.demoplayback )
++		framecount++;
+ 
+ 	if( calc < 1.0f )
+ 	{
 diff --git a/engine/client/cl_tent.c b/engine/client/cl_tent.c
 index 95c85f7..2d906ca 100644
 --- a/engine/client/cl_tent.c

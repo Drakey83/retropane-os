@@ -1472,6 +1472,9 @@ mod win {
             set(err, EINVAL);
             return -1;
         }
+        if std::env::var_os("LEGACYSYNC_STREAMSTAT").is_some() {
+            stream_stat(&list, &me.tex);
+        }
         let job = Job {
             seq: me.seq,
             parts: list,
@@ -1495,6 +1498,76 @@ mod win {
         }
         me.hand_on(false);
         0
+    }
+
+    /// `LEGACYSYNC_STREAMSTAT` (the owner, 2026-12-08: one recorder for every
+    /// game and app): what recording this game at the 2700G driver would
+    /// write, a frame's job words and its texture pages (4 KiB) never seen
+    /// before by their hash, raw and LZ4'd 64 KiB at a time; printed every
+    /// 300 frames.
+    fn stream_stat(parts: &[Vec<u32>], tex: &[u8]) {
+        use std::collections::HashSet;
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        struct St {
+            seen: HashSet<u64>,
+            n: u64,
+            raw: [u64; 2],
+            lz: [u64; 3],
+            last: Vec<u8>,
+        }
+        static ST: std::sync::Mutex<Option<St>> = std::sync::Mutex::new(None);
+        let lz = |b: &[u8]| -> u64 {
+            let mut out = vec![0u8; rp_lz4::max_compressed(64 * 1024)];
+            b.chunks(64 * 1024)
+                .map(|c| rp_lz4::compress(c, &mut out).map_or(c.len(), |k| k) as u64)
+                .sum()
+        };
+        let words: Vec<u8> = parts
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let mut g = ST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let st = g.get_or_insert_with(|| St {
+            seen: HashSet::new(),
+            n: 0,
+            raw: [0; 2],
+            lz: [0; 3],
+            last: Vec::new(),
+        });
+        let mut fresh = Vec::new();
+        for page in tex.chunks(4096) {
+            if st
+                .seen
+                .insert(BuildHasherDefault::<DefaultHasher>::default().hash_one(page))
+            {
+                fresh.extend_from_slice(page);
+            }
+        }
+        st.n += 1;
+        st.raw[0] += words.len() as u64;
+        st.lz[0] += lz(&words);
+        st.raw[1] += fresh.len() as u64;
+        st.lz[1] += lz(&fresh);
+        // the words against the last frame's (a byte that didn't change is 0)
+        let delta: Vec<u8> = words
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ st.last.get(i).copied().unwrap_or(0))
+            .collect();
+        st.lz[2] += lz(&delta);
+        st.last = words;
+        if st.n % 300 == 0 {
+            eprintln!(
+                "legacysync: stream: {} frames: jobs {} KB ({} KB LZ4, {} KB LZ4 against the last frame), new texture pages {} KB ({} KB LZ4)",
+                st.n,
+                st.raw[0] / 1024,
+                st.lz[0] / 1024,
+                st.lz[2] / 1024,
+                st.raw[1] / 1024,
+                st.lz[1] / 1024
+            );
+        }
     }
 
     unsafe extern "C" fn h_gfx_wait(_ctx: *mut c_void) -> c_int {
