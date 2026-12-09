@@ -782,3 +782,17 @@ recorder re-sends a picture after a game only when its hash changed, R557).
 `cargo xtask ci` passed clean on exactly 492bb1cb (an earlier run on
 ab977856 stopped at `cargo fmt`, fixed in 492bb1cb); checked with
 `git ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 40744ae7 → 961bf6d7
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 40744ae7 to 961bf6d7. New in them: R589 (a return seeds from
+the kept picture whatever the screens hold, test first; proved in
+emu-happy r589-happy3), R557's cross-fade recorded and replayed with the
+display's curve, emu-happy reaching System's All settings by the D-pad
+(the fuller page put it below the screen), and R489's counter, whose run
+closed it (0 frames onto the shown screen mid-opening). `cargo xtask ci`
+passed clean on exactly 961bf6d7 (the run before, on f7dc9ddc, failed the
+mutants test: the counter split a mutant's anchor, moved in 961bf6d7);
+checked with `git ls-remote origin` after the push. Nothing has run on
+the X51v.
