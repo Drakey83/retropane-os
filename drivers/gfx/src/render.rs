@@ -14,6 +14,10 @@ use crate::Rect;
 use crate::layer::{self, Argb, ArgbImage, CLEAR, Layer, Mask, PlaneFormat};
 
 /// The widest gradient (the screen in either orientation).
+/// Columns made at a time (a gradient's run on the stack: the stack
+/// rule, docs/design/weather-rule0.md P6).
+const RUN: usize = 128;
+/// The widest picture row widened at once (`Cmd::Pic16`).
 const MAX_W: usize = 640;
 
 /// An `rp_draw` rectangle as `rp-gfx`'s.
@@ -188,9 +192,9 @@ impl<'a> CpuRenderer<'a> {
 
     /// Sets `to` to `col(x)` per column, over the floor where there is one
     /// (the rule every fill and gradient takes; outside it, as before).
-    /// One row of columns on the stack: the rows outside the floor take it
-    /// as it is, then it is blended over the floor in place for the rows
-    /// inside (the device's stack, emu-apps' measurement).
+    /// A run of columns at a time on the stack ([`RUN`]): the rows outside
+    /// the floor take it as it is, then it is blended over the floor for
+    /// the rows inside (the device's stack, emu-apps' measurement).
     #[inline(never)]
     /// `(left, right, x0, span)`: column `x` takes the gradient's
     /// `x - x0` of `span` (`left == right`: one colour). One copy of it,
@@ -199,46 +203,48 @@ impl<'a> CpuRenderer<'a> {
         if to.is_empty() {
             return;
         }
-        let mut cols = [0; MAX_W];
-        let w = (to.w as usize).min(MAX_W);
-        if left == right {
-            cols[..w].fill(left);
-        } else {
-            let mut g = Gradient::new(left, right, to.x - x0, span);
-            g.fill(&mut cols[..w]);
-        }
         let Some((fr, d, a, b)) = self.floor else {
-            self.layer.fill_columns(to, &cols[..w]);
+            self.columns_plain(to, (left, right, x0, span));
             return;
         };
         let inside = fr.intersect(&to);
         if inside.is_empty() {
-            self.layer.fill_columns(to, &cols[..w]);
+            self.columns_plain(to, (left, right, x0, span));
             return;
         }
         let (top, bottom) = (inside.y, inside.bottom());
-        for y in [to.y..top, bottom..to.bottom()] {
-            if !y.is_empty() {
-                self.layer
-                    .fill_columns(Rect::new(to.x, y.start, to.w, y.end - y.start), &cols[..w]);
+        let pic = self.floor_px.filter(|_| self.floor_is_pic);
+        let stride = self.layer.bounds().w as usize;
+        // In runs of RUN columns, each run's gradient started at its own
+        // column (exact: `Gradient::new` computes any column directly), so
+        // no whole row sits on the stack (the stack rule, R630).
+        let mut g = Gradient::new(left, right, to.x - x0, span);
+        let mut cols = [0; RUN];
+        let mut run = [0; RUN];
+        for k0 in (0..to.w).step_by(RUN) {
+            let n = (to.w - k0).min(RUN as u32);
+            let (x, cols) = (to.x + k0, &mut cols[..n as usize]);
+            g.fill(cols);
+            for y in [to.y..top, bottom..to.bottom()] {
+                if !y.is_empty() {
+                    self.layer
+                        .fill_columns(Rect::new(x, y.start, n, y.end - y.start), cols);
+                }
             }
-        }
-        if let Some(px) = self.floor_px.filter(|_| self.floor_is_pic) {
-            // The backdrop picture: each row its own pixels under the
-            // columns (widened as the engine widens RGB565: the top bits).
-            let stride = self.layer.bounds().w as usize;
-            // In runs of 64 columns: a small row on the stack (the device
-            // runs this renderer too).
-            let mut run = [0; 64];
-            for y in top..bottom {
-                for k0 in (0..w).step_by(64) {
-                    let n = (w - k0).min(64);
-                    for (i, c) in run.iter_mut().take(n).enumerate() {
-                        let x = to.x + (k0 + i) as u32;
-                        *c = cols[k0 + i];
-                        if x >= fr.x
-                            && x < fr.right()
-                            && let Some(&p) = px.get(y as usize * stride + x as usize)
+            // The floor's own gradient from this run's first floor column
+            // (`x - fr.x`, as the whole row stepped it).
+            let floor_at = |x: u32| Gradient::new(a, b, x.max(fr.x) - fr.x, u32::from(d.w));
+            let in_floor = |x: u32| x >= fr.x && x < fr.right();
+            if let Some(px) = pic {
+                // The backdrop picture: each row its own pixels under the
+                // columns (widened as the engine widens RGB565: the top
+                // bits).
+                for y in top..bottom {
+                    for (i, c) in run.iter_mut().take(n as usize).enumerate() {
+                        let xi = x + i as u32;
+                        *c = cols[i];
+                        if in_floor(xi)
+                            && let Some(&p) = px.get(y as usize * stride + xi as usize)
                         {
                             // Widened as the engine widens RGB565: each
                             // channel's top bits repeated below it.
@@ -249,59 +255,67 @@ impl<'a> CpuRenderer<'a> {
                                 | ((g << 2) | (g >> 4)) << 8
                                 | ((b << 3) | (b >> 2));
                             let under = if self.streak_floor {
-                                rp_draw::frost::lit(under, x as usize, y as usize, self.streak_look)
+                                rp_draw::frost::lit(
+                                    under,
+                                    xi as usize,
+                                    y as usize,
+                                    self.streak_look,
+                                )
                             } else {
                                 under
                             };
-                            *c = layer::over(cols[k0 + i], under);
+                            *c = layer::over(cols[i], under);
                         }
                     }
                     self.layer
-                        .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
+                        .fill_columns(Rect::new(x, y, n, 1), &run[..n as usize]);
                 }
-            }
-            return;
-        }
-        if self.streak_floor {
-            // The streaks are per pixel: row by row, each over its floor
-            // pixel lit.
-            // In runs of 64 columns, as the picture's (the stack rule:
-            // a whole row here made this frame 5.3 KB).
-            let mut run = [0; 64];
-            for y in top..bottom {
-                let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
-                for k0 in (0..w).step_by(64) {
-                    let n = (w - k0).min(64);
-                    for (i, c) in run.iter_mut().take(n).enumerate() {
-                        let k = k0 + i;
-                        let x = to.x + k as u32;
-                        *c = if x >= fr.x && x < fr.right() {
+            } else if self.streak_floor {
+                // The streaks are per pixel: row by row, each over its
+                // floor pixel lit.
+                for y in top..bottom {
+                    let mut f = floor_at(x);
+                    for (i, c) in run.iter_mut().take(n as usize).enumerate() {
+                        let xi = x + i as u32;
+                        *c = if in_floor(xi) {
                             let under = rp_draw::frost::lit(
-                                g.step(),
-                                x as usize,
+                                f.step(),
+                                xi as usize,
                                 y as usize,
                                 self.streak_look,
                             );
-                            layer::over(cols[k], under)
+                            layer::over(cols[i], under)
                         } else {
-                            cols[k]
+                            cols[i]
                         };
                     }
                     self.layer
-                        .fill_columns(Rect::new(to.x + k0 as u32, y, n as u32, 1), &run[..n]);
+                        .fill_columns(Rect::new(x, y, n, 1), &run[..n as usize]);
                 }
+            } else {
+                let mut f = floor_at(x);
+                for (i, c) in cols.iter_mut().enumerate() {
+                    if in_floor(x + i as u32) {
+                        *c = layer::over(*c, f.step());
+                    }
+                }
+                self.layer
+                    .fill_columns(Rect::new(x, top, n, bottom - top), cols);
             }
-            return;
         }
-        let mut g = Gradient::new(a, b, to.x.saturating_sub(fr.x), u32::from(d.w));
-        for (k, c) in cols.iter_mut().take(w).enumerate() {
-            let x = to.x + k as u32;
-            if x >= fr.x && x < fr.right() {
-                *c = layer::over(*c, g.step());
-            }
+    }
+
+    /// Columns with no floor under them, in runs ([`Self::set_columns`]).
+    fn columns_plain(&mut self, to: Rect, (left, right, x0, span): (Argb, Argb, u32, u32)) {
+        let mut g = Gradient::new(left, right, to.x - x0, span);
+        let mut cols = [0; RUN];
+        for k0 in (0..to.w).step_by(RUN) {
+            let n = (to.w - k0).min(RUN as u32);
+            let cols = &mut cols[..n as usize];
+            g.fill(cols);
+            self.layer
+                .fill_columns(Rect::new(to.x + k0, to.y, n, to.h), cols);
         }
-        self.layer
-            .fill_columns(Rect::new(to.x, top, to.w, bottom - top), &cols[..w]);
     }
 
     /// The picture store `Cmd::Pic` reads from (none: they draw nothing).
@@ -495,11 +509,7 @@ impl<'a> CpuRenderer<'a> {
                     self.set_columns(to, (left, right, full.x, full.w));
                     return;
                 }
-                let mut cols = [0; MAX_W];
-                let mut g = Gradient::new(left, right, to.x - full.x, full.w);
-                g.fill(&mut cols[..(to.w as usize).min(MAX_W)]);
-                self.layer
-                    .fill_columns(to, &cols[..(to.w as usize).min(MAX_W)]);
+                self.columns_plain(to, (left, right, full.x, full.w));
             }
             Cmd::Tint { r, color } => {
                 self.layer.fill_over(rect(r).intersect(&clip), color);

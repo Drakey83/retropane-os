@@ -525,8 +525,23 @@ impl<D: BlockDevice> ExVolume<D> {
             }
             return Ok(());
         };
-        // One pass over the (compressed) table: each unit's mapping is
-        // picked up as its index goes by.
+        self.upcase_pass(name, up, first, len)
+    }
+
+    /// One pass over the card's (compressed) up-case table from cluster
+    /// `first`, `len` bytes: each unit's mapping picked up as its index
+    /// goes by. Its own frame, so the sector it reads into is never on the
+    /// stack while the table is looked for (the stack rule: R588's claims
+    /// walk was rp-today's deepest path).
+    #[inline(never)]
+    #[optimize(size)]
+    fn upcase_pass(
+        &mut self,
+        name: &[u16],
+        up: &mut [u16; NAME_UNITS],
+        first: u32,
+        len: u64,
+    ) -> Result<(), Error> {
         let mut idx: u32 = 0;
         let mut want_count = false;
         let mut done = 0u64;
