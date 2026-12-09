@@ -480,6 +480,23 @@ mod image {
         });
     }
 
+    /// One event into the recording (nothing while none runs): the one
+    /// copy every single-event site calls (R620: the chime's event paid
+    /// for by the closures it replaced).
+    #[inline(never)]
+    #[optimize(size)]
+    fn rec_event(
+        r: &mut Recording,
+        card: &mut Option<(Card, u32)>,
+        now_ms: u64,
+        kind: u8,
+        data: &[u8],
+    ) {
+        rec_with_dyn(r, card, &mut |rec, sink| {
+            rec.event(now_ms, kind, data, sink)
+        });
+    }
+
     /// [`rec_with`]'s body, once for all its callers.
     #[inline(never)]
     #[optimize(size)]
@@ -698,9 +715,7 @@ mod image {
             );
             return false;
         }
-        rec_with(r, card, |rec, sink| {
-            rec.event(now_ms, rp_capture::event::GAME, &demo[..len], sink);
-        });
+        rec_event(r, card, now_ms, rp_capture::event::GAME, &demo[..len]);
         let t0 = rt::ticks();
         let synced = card.as_mut().is_some_and(|(c, start)| {
             let start = *start;
@@ -3539,9 +3554,7 @@ mod image {
         match w {
             Wallpaper::BuiltIn => {
                 for part in WALLPAPER_PACKED.chunks(PACK_CHUNK as usize) {
-                    rec_with(r, card, |rec, sink| {
-                        rec.event(now_ms, event::WALLPAPER_PACKED, part, sink);
-                    });
+                    rec_event(r, card, now_ms, event::WALLPAPER_PACKED, part);
                 }
                 sent = WALLPAPER_PACKED.len();
             }
@@ -3556,9 +3569,7 @@ mod image {
                         Some(0) => (part, off) = (part + 1, 0),
                         Some(k) => {
                             let piece = &scratch[..k];
-                            rec_with(r, card, |rec, sink| {
-                                rec.event(now_ms, event::WALLPAPER_PACKED, piece, sink);
-                            });
+                            rec_event(r, card, now_ms, event::WALLPAPER_PACKED, piece);
                             off += k as u64;
                             sent += k;
                         }
@@ -3569,9 +3580,7 @@ mod image {
             Wallpaper::Own => {}
         }
         if sent == 0 {
-            rec_with(r, card, |rec, sink| {
-                rec.event(now_ms, event::WALLPAPER, raw, sink);
-            });
+            rec_event(r, card, now_ms, event::WALLPAPER, raw);
         }
         let _ = writeln!(
             RunLog,
@@ -6217,16 +6226,18 @@ mod image {
                     / 100)
                     .max(1) as u16;
                 let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
-                // R620: the recording's sound, rebuilt by LegacySync
-                rec_with(&mut *recording, card, |rec, sink| {
-                    let [lo, hi] = level.to_le_bytes();
-                    rec.event(
-                        now_ms,
-                        rp_capture::event::SOUND,
-                        &[sound.tone.min(5), lo, hi],
-                        sink,
-                    );
-                });
+                // R620: the recording's sound, rebuilt by LegacySync (3
+                // bytes; through the recorder's one shared path, no copy
+                // of its own)
+                let [lo, hi] = level.to_le_bytes();
+                let what = [sound.tone.min(5), lo, hi];
+                rec_event(
+                    &mut *recording,
+                    card,
+                    now_ms,
+                    rp_capture::event::SOUND,
+                    &what,
+                );
                 let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
                 let frames = chime.frames();
                 let played = a
