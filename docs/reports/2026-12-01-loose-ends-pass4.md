@@ -929,3 +929,11 @@ in software for a Bluetooth output (fb891d41), Wireless's pairing flow
 passed and recorded be1dc464 clean, run in `../rp-night` on that exact
 commit; the push went from there. Checked with `git ls-remote origin`
 after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: be1dc464 → 76a36303
+
+`cargo xtask ci` passed on 76a36303 (clean, in the night worktree); pushed
+to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it: TCP's
+SACK on the receive side (f72e7afc), the Wireless pairing page (e2f8b6ae)
+and its push record. Not yet pushed: 2b9e2289 (SACK sends), 6b9b4dde (the
+shell taking a keyboard's actions).
