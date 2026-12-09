@@ -11,6 +11,8 @@
 
 pub mod avi;
 pub mod jpeg;
+#[cfg(windows)]
+pub mod mp4;
 pub mod ring;
 
 use std::collections::BTreeMap;
@@ -614,9 +616,10 @@ pub fn play(
         match item {
             Item::Pic { key } => {
                 let d = p.pic(key).ok_or("a picture lost")?;
-                // Defined again (after a game every picture is, R570's
-                // `lent_back`; the os-0012 recording ran the store out
-                // with both copies kept): the old copy freed first.
+                // Defined again (after a game a picture whose words
+                // changed is, R570's `lent_back`, R557's hash; the os-0012
+                // recording ran the store out with both copies kept): the
+                // old copy freed first.
                 if let Some(old) = map.remove(&key) {
                     pics.free(old);
                 }
@@ -916,6 +919,102 @@ fn timeline(
     (out, end)
 }
 
+/// What a video is made as (R557 (2)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Motion-JPEG `.avi` at this JPEG quality: no encoder needed.
+    Avi(u8),
+    /// H.264 and AAC `.mp4` by Windows' Media Foundation, at this many
+    /// bits a second: about a tenth of the `.avi`.
+    Mp4(u32),
+}
+
+/// H.264's rate for the X51v's 480 x 640 screen at 30 fps: the menus'
+/// small text sharp (Media Foundation's encoder, High profile).
+pub const MP4_BITRATE: u32 = 4_000_000;
+
+impl Format {
+    /// By the file's name: `.mp4` the `.mp4`, else the `.avi` at `quality`.
+    #[must_use]
+    pub fn for_path(path: &std::path::Path, quality: u8) -> Self {
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+        {
+            Format::Mp4(MP4_BITRATE)
+        } else {
+            Format::Avi(quality)
+        }
+    }
+}
+
+/// The writer a [`Format`] makes.
+enum Out {
+    Avi(avi::Avi, u8),
+    #[cfg(windows)]
+    Mp4(mp4::Mp4),
+}
+
+impl Out {
+    fn new(format: Format, fps: u32) -> Result<Self, String> {
+        match format {
+            Format::Avi(q) => Ok(Out::Avi(avi::Avi::new(W as u32, H as u32, fps), q)),
+            #[cfg(windows)]
+            Format::Mp4(rate) => Ok(Out::Mp4(mp4::Mp4::new(W as u32, H as u32, fps, rate)?)),
+            #[cfg(not(windows))]
+            Format::Mp4(_) => Err(
+                "an .mp4 is made by Windows' Media Foundation: make the .avi on this system".into(),
+            ),
+        }
+    }
+
+    fn with_sound(&mut self, rate: u32, channels: u16) -> Result<(), String> {
+        match self {
+            Out::Avi(a, _) => {
+                a.with_sound(rate, channels);
+                Ok(())
+            }
+            #[cfg(windows)]
+            Out::Mp4(m) => m.with_sound(rate, channels),
+        }
+    }
+
+    fn frame(&mut self, rgb: &[u8]) -> Result<(), String> {
+        match self {
+            Out::Avi(a, q) => {
+                a.frame(&jpeg::encode(rgb, W, H, *q));
+                Ok(())
+            }
+            #[cfg(windows)]
+            Out::Mp4(m) => m.frame(rgb),
+        }
+    }
+
+    fn repeat(&mut self) {
+        match self {
+            Out::Avi(a, _) => a.repeat(),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.repeat(),
+        }
+    }
+
+    fn sound(&mut self, s: &[i16]) {
+        match self {
+            Out::Avi(a, _) => a.sound(s),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.sound(s),
+        }
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        match self {
+            Out::Avi(a, _) => Ok(a.finish()),
+            #[cfg(windows)]
+            Out::Mp4(m) => m.finish(),
+        }
+    }
+}
+
 /// [`video`] with each game's span played (R570 (b)): `game(name)` the
 /// span of the demo the recording names, `None` if it has none (that span
 /// then holds the last screen before it, and is said).
@@ -925,6 +1024,22 @@ pub fn video_with_games<'a>(
     pics: &'static Pics<'static>,
     fps: u32,
     quality: u8,
+    game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
+) -> Result<Vec<u8>, String> {
+    video_as(file, wall, pics, fps, Format::Avi(quality), game)
+}
+
+/// [`video_with_games`] made as `format`.
+///
+/// # Errors
+/// The recording can't be read, a game's frame is wrong, or the `.mp4`'s
+/// encoder failed.
+pub fn video_as<'a>(
+    file: &[u8],
+    wall: Option<&[u8]>,
+    pics: &'static Pics<'static>,
+    fps: u32,
+    format: Format,
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
 ) -> Result<Vec<u8>, String> {
     let mut shots: Vec<(u64, Vec<u8>)> = Vec::new();
@@ -949,7 +1064,7 @@ pub fn video_with_games<'a>(
     let times: Vec<u64> = shots.iter().map(|s| s.0).collect();
     let starts: Vec<u64> = named.iter().map(|g| g.0).collect();
     let (line, end) = timeline(&times, end, &starts, &counts, fps);
-    let mut avi = avi::Avi::new(W as u32, H as u32, fps);
+    let mut avi = Out::new(format, fps)?;
     let frames = (end * u64::from(fps)).div_ceil(1000).max(1);
     // The sound (R620): a track when a game played with sound or the OS
     // played a chime; the first game's rate, else the device's link rate.
@@ -971,7 +1086,7 @@ pub fn video_with_games<'a>(
         )
     });
     if let Some((r, _)) = &sound {
-        avi.with_sound(*r, 2);
+        avi.with_sound(*r, 2)?;
     }
     // video frame n's sound: sample frames n * rate / fps on
     let sound_of = |n: u64, _: Pick| -> &[i16] {
@@ -1021,11 +1136,11 @@ pub fn video_with_games<'a>(
             avi.sound(sound_of(n, shown));
             continue;
         }
-        avi.frame(&jpeg::encode(&rgb, W, H, quality));
+        avi.frame(&rgb)?;
         avi.sound(sound_of(n, shown));
         shown_px = Some(rgb.into_owned());
     }
-    Ok(avi.finish())
+    avi.finish()
 }
 
 #[cfg(test)]

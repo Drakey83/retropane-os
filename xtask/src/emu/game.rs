@@ -981,7 +981,7 @@ pub(crate) fn unpack_frame(packed: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// `cargo xtask rec-video <recording.rpcap> [--dems <folder>] [--out
-/// <video.avi>] [--fps <n>]` (R570 (b), the owner: "RECORDING NEEDS TO BE
+/// <video.avi or .mp4>] [--fps <n>]` (R570 (b), the owner: "RECORDING NEEDS TO BE
 /// FIXED ALL OF THE WAY"): the recording made a video with each game's
 /// span played, not held. Each `GAME` mark names its demo (`<name>.dem`,
 /// `<name>-1.dem` and on, from the card's `rp-xash/game/valve`, found in
@@ -1050,20 +1050,20 @@ pub fn rec_video(
         spans.push((name.clone(), kept, n));
     }
     let pics = rp_legacysync::capture::new_pics();
-    let video =
-        rp_legacysync::capture::video_with_games(&file, None, pics, fps, 92, &mut |name| {
-            let (_, dir, n) = spans.iter().find(|s| s.0 == name)?;
-            let dir = dir.clone();
-            Some(rp_legacysync::capture::GameSpan {
-                frames: *n,
-                frame: Box::new(move |k| {
-                    let f = dir.join(format!("{:05}.f", k + 1));
-                    unpack_frame(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)
-                }),
-                // the emulator plays the game without its sound
-                sound: None,
-            })
-        })?;
+    let format = rp_legacysync::capture::Format::for_path(out, 92);
+    let video = rp_legacysync::capture::video_as(&file, None, pics, fps, format, &mut |name| {
+        let (_, dir, n) = spans.iter().find(|s| s.0 == name)?;
+        let dir = dir.clone();
+        Some(rp_legacysync::capture::GameSpan {
+            frames: *n,
+            frame: Box::new(move |k| {
+                let f = dir.join(format!("{:05}.f", k + 1));
+                unpack_frame(&std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?)
+            }),
+            // the emulator plays the game without its sound
+            sound: None,
+        })
+    })?;
     std::fs::write(out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!(
         "    rec-video: {} ({} KB), {} game span(s) played in",

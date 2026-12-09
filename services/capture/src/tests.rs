@@ -425,3 +425,75 @@ fn a_squeezed_event_comes_back_byte_for_byte_after_its_head() {
     assert_eq!(player::unsqueeze(short, PIC_PART), None);
     assert_eq!(player::unsqueeze(&got[0].1, PIC_PART + 1), None);
 }
+
+/// R557: back from a game (`lent_back`), a picture whose words are the
+/// same is not defined again (the player still holds it); one whose words
+/// changed under the same key is, and the player gets the new words.
+#[test]
+fn after_a_game_only_a_changed_picture_is_defined_again() {
+    let (w, h) = (16u16, 8u16);
+    let mut block = alloc::vec![0u32; Pics::words(&[(w, h, 2)])];
+    let pics = Pics::new(&mut block, &[(w, h, 2)]);
+    let (a, b) = (pics.alloc(w, h).unwrap(), pics.alloc(w, h).unwrap());
+    for (p, seed) in [(a, 1u32), (b, 2)] {
+        pics.write(p, |px| {
+            for (i, x) in px.iter_mut().enumerate() {
+                *x = (i as u32 ^ seed).wrapping_mul(2_654_435_761);
+            }
+        });
+    }
+    // The game overwrites b's memory under the same key (a sealed
+    // picture can't be written: the store's own rule), as the 2700G's
+    // memory can be while a game has it.
+    let overwritten = core::cell::Cell::new(false);
+    let words = |p: Pic, f: &mut dyn FnMut(&[u32])| {
+        if p == b && overwritten.get() {
+            f(&[0x00AB_CDEF; 16 * 8]);
+            return true;
+        }
+        pics.read(p, |w| f(w)).is_some()
+    };
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+    let frame = |n: u32| {
+        let mut f = Frame::new();
+        f.push(Cmd::Pic { x: 0, y: 0, pic: a });
+        f.push(Cmd::Pic {
+            x: 20,
+            y: 0,
+            pic: b,
+        });
+        f.push(Cmd::Fill {
+            r: rp_draw::Rect::new(0, 0, 4, 4),
+            color: 0xFF00_0000 | n,
+        });
+        f
+    };
+    rec.frame(0, &frame(0), 0..0, &words, &mut file);
+    let before = rec.def_bytes;
+    // the game had the 2700G; b's words changed meanwhile
+    rec.lent_back();
+    overwritten.set(true);
+    rec.frame(33, &frame(1), 0..0, &words, &mut file);
+    rec.frame(66, &frame(2), 0..0, &words, &mut file);
+    assert!(
+        rec.def_bytes > before,
+        "b defined again ({before} -> {}, a {:#x} b {:#x}, {:?})",
+        rec.def_bytes,
+        a.key(),
+        b.key(),
+        rec.stopped()
+    );
+    rec.end(1000, &mut file);
+    let mut p = Player::new(&file).unwrap();
+    let mut defined = Vec::new();
+    while let Some(item) = p.read().unwrap() {
+        if let Item::Pic { key } = item {
+            defined.push((key, p.pic(key).unwrap().words.clone()));
+        }
+    }
+    let keys: Vec<u32> = defined.iter().map(|d| d.0).collect();
+    assert_eq!(keys, [a.key(), b.key(), b.key()], "a once, b twice");
+    assert!(defined[2].1.iter().all(|&x| x == 0x00AB_CDEF));
+}

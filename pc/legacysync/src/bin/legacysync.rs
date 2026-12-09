@@ -1,7 +1,7 @@
 //! LegacySync's commands, run by hand until its dock service runs them
 //! itself (ADR-0028).
 //!
-//! `legacysync capture <recording.rpcap> [--out <video.avi>]
+//! `legacysync capture <recording.rpcap> [--out <video.avi or .mp4>]
 //! [--wallpaper <file>] [--fps <n>] [--quality <1-100>]`: the screen
 //! recorder's recording (R554) made a Motion-JPEG video, beside it unless
 //! told where.
@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync capture <recording.rpcap> [--out <video.avi>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -79,7 +79,9 @@ fn capture(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let pics = rp_legacysync::capture::new_pics();
-    let video = rp_legacysync::capture::video(&file, wall.as_deref(), pics, fps, quality)?;
+    let format = rp_legacysync::capture::Format::for_path(&out, quality);
+    let video =
+        rp_legacysync::capture::video_as(&file, wall.as_deref(), pics, fps, format, &mut |_| None)?;
     std::fs::write(&out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
     eprintln!(
         "legacysync: {} made from {} ({} KB) in {:.1} s: {} KB",
@@ -444,7 +446,8 @@ fn game_video_pc(
     let pics = rp_legacysync::capture::new_pics();
     let mut sounds: Vec<Option<game::Sound>> = spans.iter_mut().map(|s| s.2.take()).collect();
     let spans = &spans;
-    let video = rp_legacysync::capture::video_with_games(&file, None, pics, 30, 92, &mut |name| {
+    let format = rp_legacysync::capture::Format::for_path(avi, 92);
+    let video = rp_legacysync::capture::video_as(&file, None, pics, 30, format, &mut |name| {
         let k = spans.iter().position(|s| s.0 == name)?;
         let sound = sounds[k].take();
         let frames = &spans[k].1;

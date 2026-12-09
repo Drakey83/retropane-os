@@ -353,9 +353,19 @@ screens pixel-exact.** Measured:
 | Events (the wallpaper 460 KB, the look, the backdrop) | 460,844 | |
 
 2.9 KB/s is 0.2% of the card's measured 1.7 MB/s write speed. The
-one-time part is the next to cut (R557): pictures and the wallpaper the
-X51v read from its card can be named by file and checked by hash
-(LegacySync reads them from the card when docked) instead of carried.
+one-time part is the next to cut (R557). **Measured on the owner's 251 s
+recording of 2026-12-08 (2.43 MB):** frames 112 KB (5%); pictures' data
+1.05 MB, the carousel's faces 822 KB, the wallpaper 208 KB (sent 7
+times), fonts 190 KB. **Cut first (2026-12-09):** after a game
+(`lent_back`) every picture was defined again, 15 of them the same words
+under the same key (about 14% of that file); each picture's words are now
+hashed when defined and checked when next used after a game, sent again
+only if they changed. **Weighed and not built:** a store on the
+PC by hash (the X51v sending a definition's hash alone when the PC holds
+it) would cut about 60% of that file, but a recording would no longer play
+on its own: on another PC, or with the store lost, its fonts and pictures
+would be missing. 2.4 MB for four minutes costs nothing on the card or the
+dock, so every recording stays whole.
 
 **LegacySync's job** (`pc/legacysync/src/capture`, `legacysync capture
 <file>`): the recording replayed through the 2D engine's model and the
@@ -363,9 +373,17 @@ image's own set-up code (`rp_today`), then a Motion-JPEG `.avi` at 30 fps
 (`jpeg.rs`, `avi.rs`; Windows' own players open it). The JPEG encoder
 counts each frame's symbols and writes its own Huffman tables (Annex
 K.2, as `cjpeg -optimize`) instead of the 1992 photographic examples.
-The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. Motion-JPEG
-is the plain first step: Windows' H.264 encoder (Media Foundation) for
-MP4s a tenth the size is the next (R557).
+The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. **MP4
+(R557 (2), 2026-12-09):** an `--out` ending `.mp4` makes H.264 (High
+profile, 4 Mbit/s) and AAC by Windows' own Media Foundation sink writer
+(`mp4.rs`: the DLLs loaded when asked, nothing linked or installed; the
+GPU's encoder when it takes system-memory frames, else Windows' own). The
+colour is converted here (BT.601's limited range, what players assume
+for a screen this size); a held screen is one sample of the held length;
+sound at a rate the AAC encoder lacks (it takes 44.1 and 48 kHz) is
+resampled to 48 kHz by a windowed sinc. The owner's 251 s recording of
+2026-12-08: 12.0 MB against the `.avi`'s 50.2 MB, made in 12.4 s against
+15.2 s, its frames 39 dB from the `.avi`'s (the menus' text alike at 2x).
 
  (the owner, 2026-12-06: "think of a workflow")
 

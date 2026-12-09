@@ -32,7 +32,7 @@ const SECTOR: usize = 512;
 /// (`rp_capture::Room`, ~33 KB) and the ring.
 pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING) / 4
     + rp_capture::lz::TABLE / 2
-    + rp_capture::PIC_SLOTS;
+    + rp_capture::PIC_ROOM;
 
 /// The run reserved for a recording, tried largest first (a card with no
 /// free run that long tries the next): 64 MiB is about five hours of a
@@ -46,7 +46,7 @@ pub const FOLDER: &str = "Recordings";
 #[must_use]
 #[optimize(size)]
 pub fn carve(words: &mut [u32]) -> Option<(rp_capture::Room<'_>, &mut [u8])> {
-    let (pics, rest) = words.split_at_mut_checked(rp_capture::PIC_SLOTS)?;
+    let (pics, rest) = words.split_at_mut_checked(rp_capture::PIC_ROOM)?;
     let (table, rest) = rest.split_at_mut_checked(rp_capture::lz::TABLE / 2)?;
     let table = rp_hal_mem::bytes_as_pixels_mut(rp_hal_mem::words_as_bytes_mut(table))?;
     let bytes = rp_hal_mem::words_as_bytes_mut(rest);
