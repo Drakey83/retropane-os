@@ -821,3 +821,12 @@ ci` passed and recorded 4f4e13ca clean (an earlier run on f9ce56d4 failed
 on the budget, read by a stale xtask; the next on 435337d1 failed on
 `cargo fmt` for a `mod` line out of order, fixed in 4f4e13ca). Checked
 with `git ls-remote origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 00d07253 → d57f0be4
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 4f4e13ca to d57f0be4. New in them: the 4f4e13ca push record
+(00d07253), R473's read of the band's engine work and its two-plane
+hypothesis (c3b16c58), and R476's mock-ups laid over the glass as tints
+(d57f0be4). `cargo xtask ci` passed and recorded d57f0be4 clean. Checked
+with `git ls-remote origin` after the push. Nothing has run on the X51v.
