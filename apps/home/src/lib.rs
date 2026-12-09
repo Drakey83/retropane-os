@@ -1529,6 +1529,15 @@ impl Program for Pages {
         Some(TINTS[usize::from(self.page)])
     }
 
+    /// The ring's pages are the home's cards, not full-screen apps: the
+    /// wallpaper behind their glass, as Today's (the owner, 2026-12-08:
+    /// "the different category cards in the modern theme ... should show
+    /// the wallpaper right, not the different full screen app
+    /// background"; spb-pages.md R2/R3 drew them over the wallpaper).
+    fn over_wallpaper(&self) -> bool {
+        true
+    }
+
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         let mut sum = Text::<48>::EMPTY;
         self.summary(cx, &mut sum);
