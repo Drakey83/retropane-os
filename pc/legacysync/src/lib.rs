@@ -14,9 +14,12 @@
 //! docs/legacysync/activesync-interfaces.md (facts from the owner's discs
 //! and PC; no Microsoft code).
 
-#![forbid(unsafe_code)]
+// No unsafe code but the game player's DLL face (`game`'s Windows
+// part, R620): its one allowance, each block's reason written beside it.
+#![deny(unsafe_code)]
 
 pub mod capture;
+pub mod game;
 pub mod ini;
 pub mod registration;
 pub mod select;

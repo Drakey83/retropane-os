@@ -1320,10 +1320,31 @@ static void RP_DemoKeep( void )
 void RP_ShotClockStart( void );
 void RP_ShotClockStep( void );
 
+/* R620: a render split across emulators, each a slice of the frames:
+   `-rpdemofrom F` plays frames before F at the same 1/30 s step without
+   drawing them (`r_norefresh`, no screen read, no key), and `-rpdemoto T`
+   ends after frame T. The random seed is set again each frame from its
+   number, so a frame's effects depend on its number and the demo, not on
+   how many frames before it were drawn (the PC starts each slice a
+   couple of seconds early and checks its frames meet the slice before
+   it exactly). */
+static uint RP_ShotParm( const char *name )
+{
+	char v[16];
+	int  k;
+
+	if( !Sys_GetParmFromCmdLine( name, v ))
+		return 0;
+	k = Q_atoi( v );
+	/* the PC's own argument, kept in range all the same (ADR-0039 rule
+	   10): an hour of frames at most */
+	return k > 0 && k <= 30 * 3600 ? (uint)k : 0;
+}
+
 static int RP_DemoShots( void )
 {
 	static int  on = -1, playing, part;
-	static uint n;
+	static uint n, from, to;
 	static char base[64];
 	struct rp_event ev;
 
@@ -1332,6 +1353,10 @@ static int RP_DemoShots( void )
 		on = Sys_GetParmFromCmdLine( "-rpdemoshots", base ) && base[0];
 		if( on )
 		{
+			from = RP_ShotParm( "-rpdemofrom" );
+			to = RP_ShotParm( "-rpdemoto" );
+			if( from > 1 )
+				Cvar_Set( "r_norefresh", "1" );
 			COM_SetRandomSeed( 0x5EED );
 			Cvar_Set( "host_framerate", RP_SHOT_STEP );
 			/* no frame held back by the frame limit: 1/30 s is a
@@ -1376,9 +1401,27 @@ static int RP_DemoShots( void )
 	playing = 1;
 	if( cls.state != ca_active || !in_rp.open )
 		return 1;
+	/* the frame just played (drawn or not) */
+	++n;
+	COM_SetRandomSeed( 0x5EED + (int)n );
+	if( n + 1 < from )
+		return 1;
+	if( n + 1 == from )
+	{
+		/* the next frame is the slice's first: drawn */
+		Cvar_Set( "r_norefresh", "0" );
+		return 1;
+	}
+	if( to && n > to )
+	{
+		fprintf( stderr, "rp-demoshot: end %u\n", n - 1 );
+		Cbuf_AddText( "quit\n" );
+		on = 0;
+		return 1;
+	}
 	// the last frame drawn whole and shown
 	rp_gfx_wait( );
-	fprintf( stderr, "rp-demoshot: %u\n", ++n );
+	fprintf( stderr, "rp-demoshot: %u\n", n );
 	/* a press left over from the frame before (the harness's second
 	   press, a first one seen late) never advances this one unread */
 	rp_time_us( );

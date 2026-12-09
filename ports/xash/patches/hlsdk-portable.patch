@@ -2064,6 +2064,25 @@ index 27c7ffe..bd54792 100644
  #else
  	return (char *)header.pData;
  #endif
+diff --git a/dlls/util.h b/dlls/util.h
+index 0aa6480..4f634c7 100644
+--- a/dlls/util.h
++++ b/dlls/util.h
+@@ -36,7 +36,7 @@ extern globalvars_t				*gpGlobals;
+ #define STRING(offset)		(const char *)(gpGlobals->pStringBase + (int)offset)
+ 
+ #if !XASH_64BIT || CLIENT_DLL
+-#define MAKE_STRING(str)	((int)(long int)str - (int)(long int)STRING(0))
++#define MAKE_STRING(str)	((int)(__INTPTR_TYPE__)str - (int)(__INTPTR_TYPE__)STRING(0))
+ #else
+ static inline int MAKE_STRING(const char *szValue)
+ {
+diff --git a/freevgui b/freevgui
+--- a/freevgui
++++ b/freevgui
+@@ -1 +1 @@
+-Subproject commit 73bfb4659f3d9eb28b79e5b26baea8c6b888d5eb
++Subproject commit 73bfb4659f3d9eb28b79e5b26baea8c6b888d5eb-dirty
 diff --git a/public/build.h b/public/build.h
 index 5f4d861..4c70960 100644
 --- a/public/build.h

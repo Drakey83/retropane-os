@@ -57,6 +57,7 @@ mod userimg;
 mod wallpacks;
 mod xash;
 mod xashkit;
+mod xashpc;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -567,6 +568,9 @@ fn main() -> ExitCode {
         | "worktree-remove"
         | "emu-game"
         | "rec-video"
+        | "rec-slice"
+        | "xash-pc"
+        | "forecast-convert"
         | "emu-happy"
         | "emu-rec"
         | "cc"
@@ -1191,6 +1195,18 @@ fn run_step(step: &str) -> Result {
         }
         "emu-game" => cross().and_then(|()| emu::game(&workspace_root())),
         "rec-video" => rec_video(),
+        // R620: one slice of rec-video's split render (run by it).
+        // R620: the port built for the PC (LegacySync's game videos).
+        "xash-pc" => xashpc::build(&workspace_root()),
+        "rec-slice" => {
+            let a: Vec<String> = args().skip(2).collect();
+            match (a.first(), a.get(1).and_then(|v| v.parse().ok()), a.get(2).and_then(|v| v.parse().ok())) {
+                (Some(card), Some(from), Some(to)) => {
+                    emu::rec_slice(&workspace_root(), Path::new(card), from, to)
+                }
+                _ => Err("usage: cargo xtask rec-slice <card folder> <from> <to>".into()),
+            }
+        }
         "emu-happy" => cross().and_then(|()| emu::happy(&workspace_root())),
         "emu-rec" => cross().and_then(|()| emu::rec(&workspace_root())),
         "cc" => cc::ready(&workspace_root()).map(|_| ()),
@@ -2345,6 +2361,53 @@ fn build_images(crates: &[Crate], stack_dir: Option<&str>) -> Result {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// Class guard (R620, 2026-12-08: `rec-slice` was given a `run_step`
+    /// arm but not a place in `main`'s list of steps, so every slice the
+    /// split render started printed the usage and failed): each command
+    /// `run_step` answers is in `main`'s list that sends commands to it.
+    #[test]
+    fn every_command_run_step_answers_is_reachable_from_main() {
+        let src = include_str!("main.rs");
+        let quoted = |s: &str| -> Vec<String> {
+            s.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let list_end = src
+            .find("=> run_step(&cmd)")
+            .expect("main's list ends at run_step(&cmd)");
+        let list_start = src[..list_end].rfind("\n        \"").unwrap_or(0);
+        let mut list = Vec::new();
+        for line in src[list_start..list_end].lines() {
+            let t = line.trim();
+            if t.starts_with('"') || t.starts_with("| \"") {
+                list.extend(quoted(t));
+            }
+        }
+        let body_at = src.find("\nfn run_step(").expect("fn run_step");
+        let body = &src[body_at..];
+        let body = &body[..body.find("\n}\n").expect("run_step's end")];
+        let mut missing = Vec::new();
+        for line in body.lines() {
+            let t = line.trim_start();
+            // An arm at match depth: `"name" =>` or `"a" | "b" =>`, 8 spaces in.
+            if line.starts_with("        \"") && !line.starts_with("         ") && t.contains("=>") {
+                let head = &t[..t.find("=>").unwrap_or(0)];
+                // a guard's own words (`"emu-game" if ... == Some("--xash")`) aren't names
+                let head = head.find(" if ").map_or(head, |i| &head[..i]);
+                for name in quoted(head) {
+                    if !list.contains(&name) {
+                        missing.push(name);
+                    }
+                }
+            }
+        }
+        assert!(list.len() > 20, "main's list read short: {list:?}");
+        assert!(missing.is_empty(), "run_step answers these but main never sends them: {missing:?}");
+    }
 
     /// Class guard for the relay's PowerShell (2026-11-14: `"ICAL $n: ..."`
     /// stopped the whole relay script from parsing, so the device run had

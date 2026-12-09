@@ -137,6 +137,13 @@ pub mod event {
     /// where [`WALLPAPER`]'s planes are 460,800): the pieces, in order and
     /// all before the first frame, joined are the packed file.
     pub const WALLPAPER_PACKED: u8 = 18;
+    /// A sound the OS played (R620, the owner: "i want the screen capture
+    /// to capture the audio too"): a chime's tone (1 byte, its index in
+    /// `rp_audio::chime::TONES`) and its amplitude as played (2 bytes,
+    /// little-endian). The replay makes the same notes with the same code
+    /// (`rp_audio::chime::Chime`): 3 bytes where the speaker's samples
+    /// would be 60 KB a chime, and no tap on the device's sound.
+    pub const SOUND: u8 = 19;
 }
 
 /// A draw list's largest body ([`body`]): 256 commands of at most ~20

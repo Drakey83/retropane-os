@@ -243,11 +243,11 @@ const MENU_LEFT_OUT: &[&str] = &["FreeTypeFont.cpp", "WinAPIFont.cpp"];
 
 /// One part: a library the engine loads, the engine itself, or a library
 /// built to be linked inside one of those (`inside`).
-struct Part {
-    name: &'static str,
-    sources: Vec<PathBuf>,
+pub(crate) struct Part {
+    pub(crate) name: &'static str,
+    pub(crate) sources: Vec<PathBuf>,
     /// Include folders, in order, and defines.
-    flags: Vec<String>,
+    pub(crate) flags: Vec<String>,
     /// Libraries beside the C library to link it against for the check.
     cxx: bool,
     /// Built with run-time type information: FreeVGUI asks what kind of
@@ -346,7 +346,7 @@ fn prepare(root: &Path, dir: &str, commit: &str, patch: &str) -> Result<(), Stri
 }
 
 /// The parts of the port, with their sources and flags.
-fn parts(root: &Path, low_memory: u8) -> Vec<Part> {
+pub(crate) fn parts(root: &Path, low_memory: u8) -> Vec<Part> {
     let src = root.join("target").join("ports-src");
     let x = src.join("xash3d-fwgs");
     let sdk = src.join("hlsdk-portable");
@@ -758,7 +758,7 @@ struct Built {
 /// Compiles `part` and links its objects (and the parts inside it) into
 /// one object, `<out>/<name>.o`: what a library of its own would hold.
 /// The object and how many files went into it.
-fn compile(
+pub(crate) fn compile(
     root: &Path,
     tc: &Toolchain,
     libc: &Libc,
@@ -774,7 +774,7 @@ fn compile(
     // `memcpy` from a misaligned `uint32_t *` inlined as a word load; the
     // emulator does not trap misaligned loads, R280). Small copies that
     // matter are `__builtin_memcpy` from aligned locals instead.
-    let mut common = cc::flag_strings(cc::TARGET_FLAGS);
+    let mut common = libc.target_flags.clone();
     // R324 run 90 (2026-11-18): the cascade's heavy frames lose 44.5% of
     // their cycles to the I-cache (the code each debris piece runs through
     // is far past its 32 KiB), so the game's optimisation level is an
@@ -856,10 +856,23 @@ fn compile(
         .collect();
     // The parts linked inside this one, as built before it.
     for inner in part.with {
-        let o = out.join(format!("{inner}.o"));
-        text.push_str(&format!("\"{}\"\n", o.to_string_lossy().replace('\\', "/")));
+        let o = if cc::is_pc(libc) {
+            out.join(format!("{inner}.rsp"))
+        } else {
+            out.join(format!("{inner}.o"))
+        };
+        let at = if cc::is_pc(libc) { "@" } else { "" };
+        text.push_str(&format!(
+            "{at}\"{}\"\n",
+            o.to_string_lossy().replace('\\', "/")
+        ));
     }
     std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+    // The PC's objects (R620) are Windows' own, which lld doesn't join
+    // into one (`-r` is ELF's): the part is its list, read by the link.
+    if cc::is_pc(libc) {
+        return Ok((list, jobs.len()));
+    }
     crate::emu::run(
         Command::new(tc.tool("ld.lld"))
             .arg("-r")

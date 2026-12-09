@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync capture <recording.rpcap> [--out <video.avi>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync capture <recording.rpcap> [--out <video.avi>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +45,7 @@ fn capture(args: &[String]) -> Result<(), String> {
     let mut wall = None;
     let mut fps = 30;
     let mut quality = 92;
+    let mut card = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().ok_or_else(|| format!("{a} needs a value"));
@@ -53,6 +54,7 @@ fn capture(args: &[String]) -> Result<(), String> {
             "--wallpaper" => wall = Some(PathBuf::from(val()?)),
             "--fps" => fps = val()?.parse().map_err(|_| "--fps: a number")?,
             "--quality" => quality = val()?.parse().map_err(|_| "--quality: 1-100")?,
+            "--card" => card = Some(PathBuf::from(val()?)),
             _ if input.is_none() => input = Some(PathBuf::from(a)),
             _ => return Err(format!("what is {a}? {USAGE}")),
         }
@@ -65,6 +67,17 @@ fn capture(args: &[String]) -> Result<(), String> {
     };
     let out = out.unwrap_or_else(|| input.with_extension("avi"));
     let started = std::time::Instant::now();
+    if let Some(card) = card {
+        // its games played in from the card's own files (`receive` does
+        // this with the card it reads)
+        game_video_pc(&input, &out, &card)?;
+        eprintln!(
+            "legacysync: {} made with its games played in, in {:.1} s",
+            out.display(),
+            started.elapsed().as_secs_f32()
+        );
+        return Ok(());
+    }
     let pics = rp_legacysync::capture::new_pics();
     let video = rp_legacysync::capture::video(&file, wall.as_deref(), pics, fps, quality)?;
     std::fs::write(&out, &video).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -155,7 +168,7 @@ fn receive(args: &[String]) -> Result<(), String> {
         }
         let avi = rpcap.with_extension("avi");
         let started = std::time::Instant::now();
-        let played = !games.is_empty() && demos > 0 && game_video(&rpcap, &avi);
+        let played = !games.is_empty() && demos > 0 && game_video(&rpcap, &avi, &from);
         if !played {
             let pics = rp_legacysync::capture::new_pics();
             let video = rp_legacysync::capture::video(&bytes, None, pics, 30, 92)?;
@@ -253,7 +266,189 @@ fn copy_checked(src: &std::path::Path, dst: &std::path::Path) -> Result<Vec<u8>,
 /// emulator (`cargo xtask rec-video`), when this PC has one
 /// (`RETROPANE_ROOT`, or the checkout this program was built in): true if
 /// it made `avi`.
-fn game_video(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
+/// A recording's video with its games played in (R620): on this PC, by
+/// the game's own code built for it (`cargo xtask xash-pc`'s DLLs beside
+/// LegacySync, or this checkout's), its files read from the card;
+/// without them, by the emulator (a checkout's `cargo xtask rec-video`).
+fn game_video(rpcap: &std::path::Path, avi: &std::path::Path, card: &std::path::Path) -> bool {
+    match game_video_pc(rpcap, avi, card) {
+        Ok(()) => return true,
+        Err(e) => eprintln!("legacysync: the game's PC build couldn't play it in: {e}"),
+    }
+    game_video_emu(rpcap, avi)
+}
+
+/// The game's PC build plays each game span's demo, its frames kept
+/// packed until the video takes them.
+fn game_video_pc(
+    rpcap: &std::path::Path,
+    avi: &std::path::Path,
+    card: &std::path::Path,
+) -> Result<(), String> {
+    use rp_legacysync::game;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dlls = game::dll_dir(&exe).ok_or("no game DLLs (cargo xtask xash-pc)")?;
+    let xash = card.join("rp-xash");
+    let args = std::fs::read_to_string(xash.join("args.txt"))
+        .map_err(|e| format!("{}: {e}", xash.join("args.txt").display()))?;
+    // the game's own files: the card's, else this checkout's copy
+    let ports = [card.join("Ports")]
+        .into_iter()
+        .chain(exe.ancestors().map(|a| a.join("local").join("hl")))
+        .find(|p| p.join("valve").is_dir())
+        .ok_or("the game's files aren't on the card")?;
+    let file = std::fs::read(rpcap).map_err(|e| format!("{}: {e}", rpcap.display()))?;
+    let dems = rpcap.parent().unwrap_or(std::path::Path::new("."));
+    let scratch = std::env::temp_dir().join("legacysync-game");
+    let mut spans: Vec<(String, Vec<Vec<u8>>, Option<game::Sound>)> = Vec::new();
+    for (_, name) in rp_legacysync::capture::games(&file)? {
+        let _ = std::fs::remove_dir_all(&scratch);
+        copy_tree(&xash.join("game"), &scratch)?;
+        let valve = scratch.join("valve");
+        std::fs::create_dir_all(&valve).map_err(|e| format!("{}: {e}", valve.display()))?;
+        for part in 0.. {
+            let f = if part == 0 {
+                format!("{name}.dem")
+            } else {
+                format!("{name}-{part}.dem")
+            };
+            if std::fs::copy(dems.join(&f), valve.join(&f)).is_err() {
+                break;
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut frames = Vec::new();
+        let play = game::Play {
+            dlls: dlls.clone(),
+            mounts: vec![
+                ("/Ports".into(), ports.clone()),
+                ("/rp-xash".into(), xash.clone()),
+            ],
+            base: ("/rp-xash/game".into(), scratch.clone()),
+            // more words for a look inside (`-dev 2`), by hand
+            args: format!(
+                "{} {}",
+                demo_args(&args, &name),
+                std::env::var("LEGACYSYNC_GAME_ARGS").unwrap_or_default()
+            ),
+        };
+        // With LEGACYSYNC_COMPARE (a folder of the emulator's kept frames,
+        // `00001.f` and on): each frame checked against the emulator's, the
+        // pixels that differ counted (R620's proof the PC draws the same).
+        let compare = std::env::var_os("LEGACYSYNC_COMPARE").map(PathBuf::from);
+        let (mut same, mut differ, mut pixels) = (0u32, 0u32, 0u64);
+        // With LEGACYSYNC_HASHES (a file): each frame's number and a hash
+        // of its pixels, a line each, so two plays can be diffed.
+        let mut hashes = std::env::var_os("LEGACYSYNC_HASHES").map(|_| String::new());
+        let played = game::play(&play, &mut |n, rgb| {
+            let packed = game::pack_frame(rgb);
+            if let Some(h) = hashes.as_mut() {
+                use std::hash::{Hash, Hasher};
+                let mut s = std::collections::hash_map::DefaultHasher::new();
+                rgb.hash(&mut s);
+                h.push_str(&format!("{n} {:016x}\n", s.finish()));
+            }
+            if let Some(dir) = &compare {
+                let f = dir.join(format!("{n:05}.f"));
+                if let Some(theirs) = std::fs::read(&f).ok().and_then(|b| game::unpack_frame(&b).ok()) {
+                    let ours = game::unpack_frame(&packed).unwrap_or_default();
+                    let d = ours
+                        .chunks(3)
+                        .zip(theirs.chunks(3))
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    if let Some(out) = std::env::var_os("LEGACYSYNC_DUMP").map(PathBuf::from)
+                        && [1, 300, 900, 1500].contains(&n)
+                    {
+                        let _ = std::fs::create_dir_all(&out);
+                        let _ = std::fs::write(out.join(format!("{n:05}-pc.rgb")), &ours);
+                        let _ = std::fs::write(out.join(format!("{n:05}-emu.rgb")), &theirs);
+                    }
+                    if d == 0 {
+                        same += 1;
+                    } else {
+                        differ += 1;
+                        pixels += d as u64;
+                        if differ <= 5 || std::env::var_os("LEGACYSYNC_TRACE").is_some() {
+                            eprintln!("legacysync: frame {n}: {d} pixels differ from the emulator's");
+                        }
+                    }
+                }
+            }
+            frames.push(packed);
+            true
+        })?;
+        if let (Some(h), Some(to)) = (hashes, std::env::var_os("LEGACYSYNC_HASHES")) {
+            std::fs::write(&to, h).map_err(|e| format!("{}: {e}", PathBuf::from(&to).display()))?;
+        }
+        if compare.is_some() {
+            eprintln!(
+                "legacysync: against the emulator's frames: {same} the same, {differ} differ ({pixels} pixels in all)"
+            );
+        }
+        eprintln!(
+            "legacysync: {name}: {} frames played on this PC in {:.1} s",
+            played.frames,
+            started.elapsed().as_secs_f32()
+        );
+        spans.push((name, frames, played.sound));
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let pics = rp_legacysync::capture::new_pics();
+    let mut sounds: Vec<Option<game::Sound>> = spans.iter_mut().map(|s| s.2.take()).collect();
+    let spans = &spans;
+    let video = rp_legacysync::capture::video_with_games(&file, None, pics, 30, 92, &mut |name| {
+        let k = spans.iter().position(|s| s.0 == name)?;
+        let sound = sounds[k].take();
+        let frames = &spans[k].1;
+        Some(rp_legacysync::capture::GameSpan {
+            frames: frames.len(),
+            frame: Box::new(move |k| game::unpack_frame(&frames[k])),
+            sound,
+        })
+    })?;
+    std::fs::write(avi, &video).map_err(|e| format!("{}: {e}", avi.display()))
+}
+
+/// The card's command line for playing a demo into frames: its own words
+/// but the ones a play's own run sets (the chain to the OS, the quiet
+/// console, an earlier demo).
+fn demo_args(card: &str, name: &str) -> String {
+    let mut out = vec!["-rpnochain", "-rpquiet", "-rpdemoshots", name];
+    let mut it = card.split_whitespace();
+    while let Some(w) = it.next() {
+        match w {
+            "-rpnochain" | "-rpquiet" => {}
+            "-rpdemoshots" | "-rpdemofrom" | "-rpdemoto" => {
+                let _ = it.next();
+            }
+            _ => out.push(w),
+        }
+    }
+    out.join(" ")
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let Ok(rd) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    for e in rd.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        // a game's demos are copied by name, never the card's whole pile
+        if src.extension().is_some_and(|x| x.eq_ignore_ascii_case("dem")) {
+            continue;
+        }
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
     let root = std::env::var_os("RETROPANE_ROOT")
         .map(PathBuf::from)
         .or_else(|| {

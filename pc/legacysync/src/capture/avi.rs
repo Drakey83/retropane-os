@@ -1,6 +1,8 @@
 //! A Motion-JPEG `.avi` (RIFF AVI 1.0, one video stream, an `idx1`
-//! index): what Windows' own players open with nothing installed. Under
-//! 1 GB a file (AVI 1.0's limit: about an hour of a busy screen at 30 fps).
+//! index), with a PCM sound stream when it has sound (16-bit, its chunks
+//! after each frame's): what Windows' own players open with nothing
+//! installed. Under 1 GB a file (AVI 1.0's limit: about an hour of a busy
+//! screen at 30 fps).
 
 /// A video being written in memory.
 pub struct Avi {
@@ -12,6 +14,12 @@ pub struct Avi {
     /// Each frame's offset (from `movi`'s fourcc) and size.
     index: Vec<(u32, u32, bool)>,
     biggest: u32,
+    /// The sound: its rate and channels, its sample frames written, which
+    /// of `index`'s chunks are sound, its biggest chunk.
+    sound: Option<(u32, u16)>,
+    sound_frames: u64,
+    kinds: Vec<bool>,
+    sound_biggest: u32,
 }
 
 fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
@@ -47,7 +55,33 @@ impl Avi {
             movi: Vec::new(),
             index: Vec::new(),
             biggest: 0,
+            sound: None,
+            sound_frames: 0,
+            kinds: Vec::new(),
+            sound_biggest: 0,
         }
+    }
+
+    /// The video has sound: 16-bit PCM at `rate`, `channels` 1 or 2.
+    /// Called before the first frame.
+    pub fn with_sound(&mut self, rate: u32, channels: u16) {
+        self.sound = Some((rate, channels));
+    }
+
+    /// The sound that goes with the frame just written: interleaved
+    /// samples (sample frames times channels). Nothing without
+    /// [`Self::with_sound`].
+    pub fn sound(&mut self, samples: &[i16]) {
+        let Some((_, ch)) = self.sound else {
+            return;
+        };
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.index
+            .push(((self.movi.len() + 4) as u32, bytes.len() as u32, true));
+        self.kinds.push(true);
+        self.sound_frames += (samples.len() / usize::from(ch.max(1))) as u64;
+        self.sound_biggest = self.sound_biggest.max(bytes.len() as u32);
+        chunk(&mut self.movi, b"01wb", &bytes);
     }
 
     /// The next frame, a JPEG.
@@ -55,6 +89,7 @@ impl Avi {
         // Offsets count from the `movi` fourcc (4 bytes before the chunks).
         self.index
             .push(((self.movi.len() + 4) as u32, jpeg.len() as u32, true));
+        self.kinds.push(false);
         self.biggest = self.biggest.max(jpeg.len() as u32);
         chunk(&mut self.movi, b"00dc", jpeg);
     }
@@ -67,19 +102,21 @@ impl Avi {
     /// every frame a JPEG).
     pub fn repeat(&mut self) {
         self.index.push(((self.movi.len() + 4) as u32, 0, false));
+        self.kinds.push(false);
         chunk(&mut self.movi, b"00dc", &[]);
     }
 
     /// The frames written.
     #[must_use]
     pub fn frames(&self) -> usize {
-        self.index.len()
+        self.kinds.iter().filter(|k| !**k).count()
     }
 
     /// The file.
     #[must_use]
     pub fn finish(self) -> Vec<u8> {
-        let n = self.index.len() as u32;
+        let n = self.frames() as u32;
+        let streams = if self.sound.is_some() { 2 } else { 1 };
         let us = 1_000_000 / self.fps.max(1);
         let mut avih = Vec::new();
         le(
@@ -91,7 +128,7 @@ impl Avi {
                 0x10, // AVIF_HASINDEX
                 n,
                 0,
-                1,
+                streams,
                 self.biggest,
                 self.w,
                 self.h,
@@ -122,10 +159,48 @@ impl Avi {
         let mut hdrl = Vec::new();
         chunk(&mut hdrl, b"avih", &avih);
         list(&mut hdrl, b"strl", &strl);
+        if let Some((rate, ch)) = self.sound {
+            // PCM: a block is one sample frame; the stream's rate in them
+            let block = 2 * u32::from(ch);
+            let mut strh = Vec::new();
+            strh.extend(b"auds");
+            le(
+                &mut strh,
+                &[
+                    0,
+                    0,
+                    0,
+                    0,
+                    block,
+                    rate * block,
+                    0,
+                    self.sound_frames as u32,
+                    self.sound_biggest,
+                    u32::MAX,
+                    block,
+                ],
+            );
+            for v in [0u16; 4] {
+                strh.extend(v.to_le_bytes());
+            }
+            // WAVEFORMATEX
+            let mut strf = Vec::new();
+            strf.extend(1u16.to_le_bytes());
+            strf.extend(ch.to_le_bytes());
+            le(&mut strf, &[rate, rate * block]);
+            strf.extend((block as u16).to_le_bytes());
+            strf.extend(16u16.to_le_bytes());
+            strf.extend(0u16.to_le_bytes());
+            let mut strl = Vec::new();
+            chunk(&mut strl, b"strh", &strh);
+            chunk(&mut strl, b"strf", &strf);
+            list(&mut hdrl, b"strl", &strl);
+        }
         let mut idx = Vec::new();
-        for &(at, size, key) in &self.index {
-            idx.extend(b"00dc");
-            // AVIIF_KEYFRAME for a picture, none for a frame held.
+        for (&(at, size, key), &sound) in self.index.iter().zip(&self.kinds) {
+            idx.extend(if sound { b"01wb" } else { b"00dc" });
+            // AVIIF_KEYFRAME for a picture or a sound chunk, none for a
+            // frame held.
             le(&mut idx, &[if key { 0x10 } else { 0 }, at, size]);
         }
         let mut body = b"AVI ".to_vec();
@@ -164,6 +239,36 @@ mod tests {
             let data = &f[c + 8..c + 8 + size];
             assert_eq!(data, if k == 0 { &b"abc"[..] } else { b"wxyz" });
         }
+    }
+
+    /// With sound: a second stream (`auds`, 16-bit PCM), its chunks
+    /// `01wb` after their frames, each in the index; the frame count the
+    /// pictures' alone.
+    #[test]
+    fn its_sound_is_a_second_stream_of_pcm_chunks_after_their_frames() {
+        let mut a = Avi::new(4, 2, 30);
+        a.with_sound(48_000, 2);
+        a.frame(b"abc");
+        a.sound(&[1, -1, 2, -2]);
+        a.repeat();
+        a.sound(&[3, -3]);
+        assert_eq!(a.frames(), 2);
+        let f = a.finish();
+        let word = |at: usize| u32::from_le_bytes(f[at..at + 4].try_into().unwrap()) as usize;
+        let avih = f.windows(4).position(|w| w == b"avih").unwrap();
+        assert_eq!(word(avih + 8 + 16), 2, "frames");
+        assert_eq!(word(avih + 8 + 24), 2, "streams");
+        let auds = f.windows(4).position(|w| w == b"auds").unwrap();
+        assert_eq!(word(auds + 20), 4, "a block: a stereo sample frame");
+        assert_eq!(word(auds + 24), 48_000 * 4, "bytes a second");
+        assert_eq!(word(auds + 32), 3, "sample frames");
+        let idx = f.windows(4).position(|w| w == b"idx1").unwrap();
+        let movi = f.windows(4).position(|w| w == b"movi").unwrap();
+        let e = idx + 8 + 16;
+        assert_eq!(&f[e..e + 4], b"01wb");
+        let c = movi + word(e + 8);
+        assert_eq!(&f[c..c + 4], b"01wb");
+        assert_eq!(&f[c + 8..c + 16], &[1, 0, 255, 255, 2, 0, 254, 255]);
     }
 
     /// A screen held is an empty chunk the index marks as no key frame

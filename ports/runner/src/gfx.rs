@@ -1040,13 +1040,7 @@ fn render_limit_us(rung: Option<clock::Rung>) -> u32 {
 /// own clock ([`curve_key`], `-rpcurves`; the name in [`LAY_PICK`]'s
 /// band).
 const CURVES: [(&str, u32, [u8; 17]); 4] = [
-    (
-        "NOW",
-        100,
-        [
-            0, 16, 32, 48, 64, 80, 96, 112, 128, 143, 159, 175, 191, 207, 223, 239, 255,
-        ],
-    ),
+    ("NOW", 100, rp_port::gfx::LOOK_STRAIGHT),
     (
         "M70",
         100,
@@ -1061,13 +1055,7 @@ const CURVES: [(&str, u32, [u8; 17]); 4] = [
             0, 36, 61, 82, 100, 117, 133, 147, 161, 174, 187, 199, 211, 222, 233, 244, 255,
         ],
     ),
-    (
-        "M75",
-        100,
-        [
-            0, 26, 49, 69, 87, 104, 120, 135, 150, 164, 178, 192, 205, 218, 230, 243, 255,
-        ],
-    ),
+    ("M75", 100, rp_port::gfx::LOOK_M75),
 ];
 
 /// R343: the look a game gets without the picker: M75 with Half-Life's
@@ -1093,28 +1081,13 @@ const LOOK_DEFAULT: usize = 3;
 /// and costs no frame time. The game lifts its light with the same step
 /// (ref_rp: `rp_picture`). The two ends are a first fit: the owner's eye
 /// on the X51v judges them.
-pub const PICTURE_STEPS: u8 = 8;
-const PICTURE_MID: u8 = 4;
-const PICTURE_DAY: [u8; 17] = [
-    0, 55, 81, 102, 119, 134, 149, 162, 174, 186, 197, 208, 218, 227, 237, 246, 255,
-];
+/// The path's tables and steps are `rp_port::gfx`'s, shared with
+/// LegacySync's PC player (R620), which draws a recording's game frames
+/// through the same curve.
+pub use rp_port::gfx::{PICTURE_STEPS, picture_table};
 /// The step's table, once the game has asked for one ([`picture_table`]).
 static PICTURE: rt::Global<Option<[u8; 17]>> = rt::Global::new(None);
 
-/// Step `level`'s table: between the straight table and the default
-/// look's below the middle, between the default look's and the daylight
-/// one's above it.
-#[must_use]
-pub fn picture_table(level: u8) -> [u8; 17] {
-    let level = level.min(PICTURE_STEPS);
-    let (a, b, t) = if level <= PICTURE_MID {
-        (&CURVES[0].2, &CURVES[LOOK_DEFAULT].2, level)
-    } else {
-        (&CURVES[LOOK_DEFAULT].2, &PICTURE_DAY, level - PICTURE_MID)
-    };
-    let (t, n) = (u32::from(t), u32::from(PICTURE_MID));
-    core::array::from_fn(|i| ((u32::from(a[i]) * (n - t) + u32::from(b[i]) * t + n / 2) / n) as u8)
-}
 
 /// R341/R343: the backlight while a game plays and its registers as found
 /// (`CR`, `PCR`, `DCR`, put back at the close): each look of [`CURVES`]

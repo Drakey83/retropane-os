@@ -6217,6 +6217,11 @@ mod image {
                     / 100)
                     .max(1) as u16;
                 let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
+                // R620: the recording's sound, rebuilt by LegacySync
+                rec_with(&mut *recording, card, |rec, sink| {
+                    let [lo, hi] = level.to_le_bytes();
+                    rec.event(now_ms, rp_capture::event::SOUND, &[sound.tone.min(5), lo, hi], sink);
+                });
                 let mut chime = rp_audio::chime::Chime::new(tone, rate, level);
                 let frames = chime.frames();
                 let played = a

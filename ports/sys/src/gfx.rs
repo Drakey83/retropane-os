@@ -21,6 +21,52 @@ use rp_hal_cabi::{Errno, Gfx};
 /// texture unit 0's three words, the clip word, the bit 6 word), as P4's
 /// textured draw and Dell's GLES send it (`ta_quads::TEXTURED_MASK`).
 pub const STATE: u32 = 0x1000_0057;
+
+/// R343: the screen's picture path's straight table (the picture as the
+/// game made it), the owner's default look (M75, run 292) and the
+/// daylight end (gamma 0.55): 17 points, `16 * i` in, out. The runner
+/// writes step `level`'s table into the 2700G's gamma (`rp_gfx_look`);
+/// LegacySync's PC player applies the same table to a recording's game
+/// frames, so the video's picture is the screen's.
+pub const LOOK_STRAIGHT: [u8; 17] = [
+    0, 16, 32, 48, 64, 80, 96, 112, 128, 143, 159, 175, 191, 207, 223, 239, 255,
+];
+/// See [`LOOK_STRAIGHT`].
+pub const LOOK_M75: [u8; 17] = [
+    0, 26, 49, 69, 87, 104, 120, 135, 150, 164, 178, 192, 205, 218, 230, 243, 255,
+];
+const PICTURE_DAY: [u8; 17] = [
+    0, 55, 81, 102, 119, 134, 149, 162, 174, 186, 197, 208, 218, 227, 237, 246, 255,
+];
+/// The path's steps (0 dark .. 8 bright) and its middle, the default.
+pub const PICTURE_STEPS: u8 = 8;
+/// See [`PICTURE_STEPS`].
+pub const PICTURE_MID: u8 = 4;
+
+/// Step `level`'s table: between the straight table and the default
+/// look's below the middle, between the default look's and the daylight
+/// one's above it.
+#[must_use]
+pub fn picture_table(level: u8) -> [u8; 17] {
+    let level = level.min(PICTURE_STEPS);
+    let (a, b, t) = if level <= PICTURE_MID {
+        (&LOOK_STRAIGHT, &LOOK_M75, level)
+    } else {
+        (&LOOK_M75, &PICTURE_DAY, level - PICTURE_MID)
+    };
+    let (t, n) = (u32::from(t), u32::from(PICTURE_MID));
+    core::array::from_fn(|i| ((u32::from(a[i]) * (n - t) + u32::from(b[i]) * t + n / 2) / n) as u8)
+}
+
+/// One 8-bit lane through a picture table, as the 2700G's scan-out does
+/// (the fork's `gamma_lane`, `scanout::gamma`): linear between the points
+/// at `16 * i`, truncated toward zero.
+#[must_use]
+pub fn picture_lane(t: &[u8; 17], v: u8) -> u8 {
+    let (i, f) = (usize::from(v >> 4), i32::from(v & 15));
+    let (lo, hi) = (i32::from(t[i]), i32::from(t[i + 1]));
+    (lo + (hi - lo) * f / 16) as u8
+}
 /// Words after [`STATE`].
 pub const STATE_WORDS: usize = 7;
 /// A two-texture state block's first word (Half-Life kit 112, the world in
@@ -513,6 +559,29 @@ pub const fn bus_timed_out(ticks: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R343/R620: the picture path's ends and middle are its three
+    /// tables; a step between is between its neighbours at every point;
+    /// a lane follows the scan-out's interpolation (the fork's
+    /// `gamma_lane`: linear, truncated).
+    #[test]
+    fn the_picture_path_is_its_tables_at_the_ends_and_between_them_between() {
+        assert_eq!(picture_table(0), LOOK_STRAIGHT);
+        assert_eq!(picture_table(PICTURE_MID), LOOK_M75);
+        assert_eq!(picture_table(PICTURE_STEPS), PICTURE_DAY);
+        assert_eq!(picture_table(200), PICTURE_DAY, "a step past the end is the end");
+        for i in 0..17 {
+            let (a, b, c) = (picture_table(2)[i], LOOK_STRAIGHT[i], LOOK_M75[i]);
+            assert!(b.min(c) <= a && a <= b.max(c), "point {i}");
+        }
+        // straight below its 128 point: the lane is the value
+        for v in 0..=128u8 {
+            assert_eq!(picture_lane(&LOOK_STRAIGHT, v), v);
+        }
+        // M75 between its points 8 (150) and 9 (164): 4/16 of the way, truncated
+        assert_eq!(picture_lane(&LOOK_M75, 132), 153);
+        assert_eq!(picture_lane(&LOOK_M75, 255), 243 + (255 - 243) * 15 / 16);
+    }
 
     /// The bit 17 probe's conversion against the float arithmetic it
     /// stands for: exact values, rounding both ways, both signs, zero,

@@ -751,6 +751,74 @@ pub fn games(file: &[u8]) -> Result<Vec<(u64, String)>, String> {
     Ok(out)
 }
 
+/// The sounds the OS played (R620, [`event::SOUND`]): each one's time (ms
+/// since the start), its tone and its amplitude as played.
+pub fn sounds(file: &[u8]) -> Result<Vec<(u64, u8, u16)>, String> {
+    let mut p = Player::new(file).map_err(|e| format!("the recording: {e:?}"))?;
+    let mut out = Vec::new();
+    while let Ok(Some(i)) = p.read() {
+        if let Item::Event {
+            kind: event::SOUND,
+            data: &[tone, lo, hi],
+            t,
+        } = i
+        {
+            out.push((t, tone, u16::from_le_bytes([lo, hi])));
+        }
+    }
+    Ok(out)
+}
+
+/// A chime as the device made it (`rp_audio::chime::Chime`, the tone its
+/// index in `TONES`): stereo frames at `rate`.
+fn chime(tone: u8, amplitude: u16, rate: u32) -> Vec<i16> {
+    let notes = &rp_audio::chime::TONES[usize::from(tone).min(5)];
+    rp_audio::chime::Chime::new(notes, rate, amplitude.min(16_383))
+        .flat_map(|f| [(f >> 16) as u16 as i16, f as u16 as i16])
+        .collect()
+}
+
+/// The video's sound (R620): each game's under its span (from its first
+/// frame's time), each OS chime at its time (moved as the OS's screens
+/// are, after a game), silence elsewhere: stereo at `rate`, `frames`
+/// video frames' worth at `fps`.
+fn track(
+    line: &[(u64, Pick)],
+    times: &[u64],
+    games: &[Option<&crate::game::Sound>],
+    chimes: &[(u64, u8, u16)],
+    rate: u32,
+    frames: u64,
+    fps: u32,
+) -> Vec<i16> {
+    let r = u64::from(rate);
+    let len = (frames * r / u64::from(fps)) as usize;
+    let mut out = vec![0i16; 2 * len];
+    let mut put = |from_ms: u64, s: &[i16]| {
+        let at = 2 * (from_ms * r / 1000) as usize;
+        for (o, v) in out.iter_mut().skip(at).zip(s) {
+            *o = o.saturating_add(*v);
+        }
+    };
+    for (g, snd) in games.iter().enumerate() {
+        if let Some(snd) = snd
+            && let Some(&(from, _)) = line.iter().find(|e| e.1 == Pick::Game(g, 0))
+        {
+            put(from, &stereo_at(snd, rate));
+        }
+    }
+    for &(t, tone, amp) in chimes {
+        // the OS screen shown at t: its place in the video, t's offset
+        // from it kept
+        let k = times.partition_point(|&x| x <= t).checked_sub(1);
+        let at = k
+            .and_then(|k| line.iter().find(|e| e.1 == Pick::Os(k)).map(|e| e.0 + (t - times[k])))
+            .unwrap_or(t);
+        put(at, &chime(tone, amp, rate));
+    }
+    out
+}
+
 /// A game's span in the video (R570 (b)): its demo played frame by frame,
 /// `frames` of them at the video's rate, `frame(k)` the k-th as the screen
 /// showed it (RGB, [`W`] x [`H`]); read one at a time, never all held.
@@ -759,6 +827,32 @@ pub struct GameSpan<'a> {
     pub frames: usize,
     /// The k-th.
     pub frame: Box<dyn FnMut(usize) -> Result<Vec<u8>, String> + 'a>,
+    /// The game's sound under its frames (R620), if it was played with it.
+    pub sound: Option<crate::game::Sound>,
+}
+
+/// A game's sound as the video's: stereo at `rate` (a mono one doubled,
+/// another rate stepped through linearly).
+fn stereo_at(s: &crate::game::Sound, rate: u32) -> Vec<i16> {
+    let ch = usize::from(s.channels.max(1));
+    let n = s.samples.len() / ch;
+    let at = |i: usize, c: usize| s.samples[i * ch + c.min(ch - 1)];
+    if s.rate == rate {
+        return (0..n).flat_map(|i| [at(i, 0), at(i, 1)]).collect();
+    }
+    let out_n = (n as u64 * u64::from(rate) / u64::from(s.rate.max(1))) as usize;
+    (0..out_n)
+        .flat_map(|j| {
+            let x = j as u64 * u64::from(s.rate);
+            let (i, f) = ((x / u64::from(rate)) as usize, (x % u64::from(rate)) as i64);
+            let lerp = |c: usize| {
+                let a = i64::from(at(i.min(n - 1), c));
+                let b = i64::from(at((i + 1).min(n - 1), c));
+                (a + (b - a) * f / i64::from(rate)) as i16
+            };
+            [lerp(0), lerp(1)]
+        })
+        .collect()
 }
 
 /// What a video frame shows.
@@ -853,6 +947,30 @@ pub fn video_with_games<'a>(
     let (line, end) = timeline(&times, end, &starts, &counts, fps);
     let mut avi = avi::Avi::new(W as u32, H as u32, fps);
     let frames = (end * u64::from(fps)).div_ceil(1000).max(1);
+    // The sound (R620): a track when a game played with sound or the OS
+    // played a chime; the first game's rate, else the device's link rate.
+    let chimes = sounds(file)?;
+    let game_sounds: Vec<Option<&crate::game::Sound>> =
+        spans.iter().map(|s| s.as_ref().and_then(|s| s.sound.as_ref())).collect();
+    let rate = game_sounds
+        .iter()
+        .flatten()
+        .map(|s| s.rate)
+        .next()
+        .or((!chimes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
+    let sound = rate.map(|r| (r, track(&line, &times, &game_sounds, &chimes, r, frames, fps)));
+    if let Some((r, _)) = &sound {
+        avi.with_sound(*r, 2);
+    }
+    // video frame n's sound: sample frames n * rate / fps on
+    let sound_of = |n: u64, _: Pick| -> &[i16] {
+        let Some((r, s)) = &sound else {
+            return &[];
+        };
+        let r = u64::from(*r);
+        let (a, b) = (n * r / u64::from(fps), (n + 1) * r / u64::from(fps));
+        s.get(2 * a as usize..2 * b as usize).unwrap_or(&[])
+    };
     let mut k = 0;
     let mut last: Option<Pick> = None;
     let mut shown_px: Option<Vec<u8>> = None;
@@ -867,6 +985,7 @@ pub fn video_with_games<'a>(
         // A screen held: the frame before held (AVI's empty frame).
         if last == Some(shown) {
             avi.repeat();
+            avi.sound(sound_of(n, shown));
             continue;
         }
         let rgb = match shown {
@@ -888,9 +1007,11 @@ pub fn video_with_games<'a>(
         // pictures the one before again): held too.
         if shown_px.as_deref() == Some(&rgb[..]) {
             avi.repeat();
+            avi.sound(sound_of(n, shown));
             continue;
         }
         avi.frame(&jpeg::encode(&rgb, W, H, quality));
+        avi.sound(sound_of(n, shown));
         shown_px = Some(rgb.into_owned());
     }
     Ok(avi.finish())
@@ -979,6 +1100,31 @@ mod tests {
         assert_eq!(line[32], (2100, Pick::Os(2)));
         assert_eq!(line[33], (2200, Pick::Game(1, 0)));
         assert_eq!(line[48], (2700, Pick::Os(3)));
+    }
+
+    /// R620: the video's sound: a game's under its first frame, a chime
+    /// after the game where its OS screen went (moved with the screens),
+    /// silence between.
+    #[test]
+    fn the_track_puts_a_game_s_sound_at_its_span_and_a_chime_where_its_screen_went() {
+        let shots = [0, 100, 200, 9000, 9100];
+        let (line, end) = timeline(&shots, 9200, &[250], &[3], 30);
+        let game = crate::game::Sound {
+            rate: 8000,
+            channels: 1,
+            samples: vec![100; 10],
+        };
+        let frames = end * 30 / 1000;
+        let t = track(&line, &shots, &[Some(&game)], &[(9050, 0, 8000)], 8000, frames, 30);
+        assert_eq!(t.len(), 2 * (frames * 8000 / 30) as usize);
+        // the game at 250 ms: sample frame 2000, both channels
+        assert_eq!((t[3998], t[3999], t[4000], t[4001]), (0, 0, 100, 100));
+        assert_eq!(t[4020], 0, "the game's 10 frames, then nothing");
+        // the chime at 9050 ms, its screen (9000) at 350 in the video: 400
+        assert!(t[4022..6400].iter().all(|&v| v == 0));
+        assert!(t[6400..6800].iter().any(|&v| v != 0));
+        // the same on both channels, as the device's chime
+        assert!(t[6400..6800].chunks(2).all(|p| p[0] == p[1]));
     }
 
     /// R573: the wallpaper recorded packed, in pieces, replays exactly as

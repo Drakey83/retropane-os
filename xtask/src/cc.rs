@@ -77,6 +77,77 @@ pub(crate) const TARGET_FLAGS: &[&str] = &[
     "-nostdinc",
 ];
 
+/// What every C file for the PC is compiled with (R620: the game's demo
+/// played into a video inside LegacySync): x86-64 Windows' own object
+/// format and calling convention (the DLLs Windows loads for LegacySync),
+/// but none of Windows' macros: `_WIN32` and its kin undefined, so the
+/// engine takes the RetroPane platform (`build.h` tests `_WIN32` first)
+/// and every file the X51v's path. `long` is 32 bits as on the X51v
+/// (LLP64); floats are SSE's, IEEE single and double rounded to nearest as
+/// the X51v's software floats are, with no fused multiply-add (x86-64's
+/// baseline has none), so the same C makes the same numbers.
+pub(crate) const PC_FLAGS: &[&str] = &[
+    "--target=x86_64-w64-windows-gnu",
+    "-U_WIN32",
+    "-U_WIN64",
+    "-U__WIN32",
+    "-U__WIN64",
+    "-U__WIN32__",
+    "-U__WIN64__",
+    "-U__WINNT",
+    "-U__WINNT__",
+    "-UWIN32",
+    "-UWIN64",
+    "-UWINNT",
+    "-U__MINGW32__",
+    "-U__MINGW64__",
+    "-U__MSVCRT__",
+    "-O2",
+    "-ffreestanding",
+    "-fno-common",
+    "-fno-stack-protector",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-nostdinc",
+];
+
+/// A target the C is built for.
+pub(crate) struct CTarget {
+    /// Said in the build's lines.
+    pub(crate) name: &'static str,
+    pub(crate) flags: &'static [&'static str],
+    /// picolibc's machine folder, taken first.
+    machine: &'static str,
+    /// The folder under `target/` its library goes to.
+    out: &'static str,
+    /// picolibc's sources left out (another library has them).
+    ours: &'static [&'static str],
+    /// A folder of the repository's headers taken before picolibc's (a
+    /// machine header this target's own, as the PC's `jmp_buf`), or "".
+    headers: &'static str,
+}
+
+/// The X51v (every image and port).
+pub(crate) const X51V: CTarget = CTarget {
+    name: "the X51v",
+    flags: TARGET_FLAGS,
+    machine: "arm",
+    out: "c",
+    ours: OURS,
+    headers: "",
+};
+
+/// The PC: LegacySync's game videos (R620), with picolibc's own memory
+/// routines (no `rp-hal-mem` on the PC).
+pub(crate) const PC: CTarget = CTarget {
+    name: "the PC",
+    flags: PC_FLAGS,
+    machine: "x86_64",
+    out: "c-pc",
+    ours: &[],
+    headers: "ports/xash/pc/include",
+};
+
 /// What C++ is compiled with: the language the Half-Life SDK is written
 /// in (no exceptions, no run-time type information, no standard C++
 /// library: `ports/libc/cxxrt.cpp` is the whole runtime), one thread.
@@ -335,8 +406,20 @@ fn cmake_calls(text: &str, name: &str) -> Vec<Vec<String>> {
 /// versions first (a later file of the same name is the generic one, and
 /// dropped, as picolibc's own build does), every option's branch taken
 /// (each file guards itself), [`SKIP_DIRS`] and [`OURS`] left out.
+#[cfg(test)]
 fn sources(src: &Path) -> Result<Vec<Source>, String> {
-    fn walk(dir: &Path, seen: &mut Vec<String>, out: &mut Vec<Source>) -> Result<(), String> {
+    sources_for(src, X51V.machine, X51V.ours)
+}
+
+/// [`sources`] with a machine folder and a list of ours.
+fn sources_for(src: &Path, machine: &str, ours: &[&str]) -> Result<Vec<Source>, String> {
+    fn walk(
+        dir: &Path,
+        machine: &str,
+        ours: &[&str],
+        seen: &mut Vec<String>,
+        out: &mut Vec<Source>,
+    ) -> Result<(), String> {
         let list = dir.join("CMakeLists.txt");
         let Ok(text) = std::fs::read_to_string(&list) else {
             return Ok(());
@@ -346,7 +429,7 @@ fn sources(src: &Path) -> Result<Vec<Source>, String> {
             .filter_map(|w| w.into_iter().next())
             .collect();
         if subs.iter().any(|s| s == "machine") {
-            walk(&dir.join("machine").join("arm"), seen, out)?;
+            walk(&dir.join("machine").join(machine), machine, ours, seen, out)?;
         }
         for (flagged, calls) in [
             (false, cmake_calls(&text, "picolibc_sources")),
@@ -367,7 +450,7 @@ fn sources(src: &Path) -> Result<Vec<Source>, String> {
                         continue;
                     }
                     seen.push(base.clone());
-                    if !OURS.contains(&base.as_str()) {
+                    if !ours.contains(&base.as_str()) {
                         out.push(Source {
                             path: dir.join(w),
                             no_builtin,
@@ -380,14 +463,14 @@ fn sources(src: &Path) -> Result<Vec<Source>, String> {
             .iter()
             .filter(|s| *s != "machine" && !SKIP_DIRS.contains(&s.as_str()))
         {
-            walk(&dir.join(s), seen, out)?;
+            walk(&dir.join(s), machine, ours, seen, out)?;
         }
         Ok(())
     }
     let mut out = Vec::new();
     let mut seen = Vec::new();
-    walk(&src.join("libc"), &mut seen, &mut out)?;
-    walk(&src.join("libm"), &mut seen, &mut out)?;
+    walk(&src.join("libc"), machine, ours, &mut seen, &mut out)?;
+    walk(&src.join("libm"), machine, ours, &mut seen, &mut out)?;
     if out.len() < 500 {
         return Err(format!(
             "picolibc's source lists gave {} files: its layout is not the pinned one's",
@@ -472,6 +555,13 @@ pub struct Libc {
     pub lib_dir: PathBuf,
     /// What a C program is compiled with to find its headers.
     pub include_flags: Vec<String>,
+    /// The target's own flags ([`CTarget::flags`]).
+    pub target_flags: Vec<String>,
+}
+
+/// Whether `libc` is the PC's ([`PC`]).
+pub(crate) fn is_pc(libc: &Libc) -> bool {
+    libc.target_flags.first().map(String::as_str) == PC_FLAGS.first().copied()
 }
 
 pub(crate) fn flag_strings(flags: &[&str]) -> Vec<String> {
@@ -486,8 +576,16 @@ pub(crate) fn flag_strings(flags: &[&str]) -> Vec<String> {
 /// A download failed or was not the pinned file, or a source did not
 /// compile.
 pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
+    libc_for(root, tc, &X51V)
+}
+
+/// picolibc built for `t`, as [`libc`] builds it for the X51v.
+///
+/// # Errors
+/// As [`libc`].
+pub(crate) fn libc_for(root: &Path, tc: &Toolchain, t: &CTarget) -> Result<Libc, String> {
     let src = picolibc_source(root)?;
-    let out = root.join("target").join("c");
+    let out = root.join("target").join(t.out);
     let inc = out.join("include");
     let obj = out.join("libc-obj");
     let lib = out.join("libc.a");
@@ -497,9 +595,13 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
     let own = tc.own_headers()?;
     let s = |p: PathBuf| p.to_string_lossy().into_owned();
     let mut include_flags = Vec::new();
+    if !t.headers.is_empty() {
+        include_flags.push("-isystem".to_string());
+        include_flags.push(s(root.join(t.headers)));
+    }
     for dir in [
         inc.clone(),
-        src.join("libc/machine/arm"),
+        src.join("libc/machine").join(t.machine),
         src.join("libc/include"),
         own,
     ] {
@@ -507,13 +609,15 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
         include_flags.push(s(dir));
     }
     let key = format!(
-        "llvm {LLVM}\npicolibc {PICOLIBC}\nflags {TARGET_FLAGS:?}\nskip {SKIP_DIRS:?}\nours {OURS:?}\n{config}"
+        "llvm {LLVM}\npicolibc {PICOLIBC}\nflags {:?}\nskip {SKIP_DIRS:?}\nours {:?}\nmachine {}\n{config}",
+        t.flags, t.ours, t.machine
     );
     let stamp = out.join("libc.stamp");
     if lib.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|k| k == key) {
         return Ok(Libc {
             lib_dir: out,
             include_flags,
+            target_flags: flag_strings(t.flags),
         });
     }
     let _ = std::fs::remove_dir_all(&obj);
@@ -521,7 +625,7 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     std::fs::write(inc.join("picolibc.h"), &config).map_err(|e| e.to_string())?;
-    let mut common = flag_strings(TARGET_FLAGS);
+    let mut common = flag_strings(t.flags);
     common.extend(flag_strings(&[
         "-nostdlib",
         "-D_LIBC",
@@ -548,7 +652,7 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
         common.push("-I".into());
         common.push(s(src.join(dir)));
     }
-    let list = sources(&src)?;
+    let list = sources_for(&src, t.machine, t.ours)?;
     let jobs: Vec<Job> = list
         .iter()
         .enumerate()
@@ -570,7 +674,8 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
         })
         .collect();
     eprintln!(
-        "    building picolibc {PICOLIBC} for the X51v ({} files) ...",
+        "    building picolibc {PICOLIBC} for {} ({} files) ...",
+        t.name,
         jobs.len()
     );
     compile(tc, &common, &jobs)?;
@@ -580,6 +685,7 @@ pub fn libc(root: &Path, tc: &Toolchain) -> Result<Libc, String> {
     Ok(Libc {
         lib_dir: out,
         include_flags,
+        target_flags: flag_strings(t.flags),
     })
 }
 
@@ -608,7 +714,7 @@ pub fn program(
     if files.is_empty() {
         return Err(format!("{}: no C or C++ sources", dir.display()));
     }
-    let mut common = flag_strings(TARGET_FLAGS);
+    let mut common = libc.target_flags.clone();
     common.extend(flag_strings(&["-Wall", "-Wextra", "-Werror"]));
     common.extend(libc.include_flags.iter().cloned());
     // The port layer's own header, <retropane.h>.

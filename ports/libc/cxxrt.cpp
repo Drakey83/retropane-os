@@ -121,7 +121,9 @@ public:
     unsigned count_;
     struct {
         const __class_type_info *type;
-        long offset_flags; // bit 0: virtual; bit 1: public; the rest: the offset
+        // pointer-sized (the ABI's `long`: 32 bits on the X51v, 64 on the
+        // PC's MinGW ABI, R620), as each line here that reads an offset
+        __PTRDIFF_TYPE__ offset_flags; // bit 0: virtual; bit 1: public; the rest: the offset
     } bases_[1];
 };
 __vmi_class_type_info::~__vmi_class_type_info() {}
@@ -129,15 +131,15 @@ const __class_type_info *__vmi_class_type_info::base(unsigned i, const char *at,
 {
     // A base that is not public is skipped: a cast may not go through it.
     for (unsigned n = 0; n < count_; n++) {
-        long of = bases_[n].offset_flags;
+        __PTRDIFF_TYPE__ of = bases_[n].offset_flags;
         if (!(of & 2))
             continue;
         if (i-- != 0)
             continue;
-        long offset = of >> 8;
+        __PTRDIFF_TYPE__ offset = of >> 8;
         if (of & 1) {
             const char *table = *reinterpret_cast<const char *const *>(at);
-            offset = *reinterpret_cast<const long *>(table + offset);
+            offset = *reinterpret_cast<const __PTRDIFF_TYPE__ *>(table + offset);
         }
         *base_at = at + offset;
         return bases_[n].type;
@@ -201,7 +203,7 @@ void find(const __class_type_info *t, const char *at, Search &s, int depth)
 } // namespace
 
 extern "C" void *__dynamic_cast(const void *from, const __class_type_info *src, const __class_type_info *dst,
-                                long /* the compiler's hint, not needed */)
+                                __PTRDIFF_TYPE__ /* the compiler's hint, not needed */)
 {
     // The object's table: its real class one word before, and how far
     // `from` is from the whole object's start one word before that.
@@ -210,7 +212,7 @@ extern "C" void *__dynamic_cast(const void *from, const __class_type_info *src, 
     // Built without type information (the SDK's own classes): no cast.
     if (!real)
         return nullptr;
-    const char *whole = static_cast<const char *>(from) + reinterpret_cast<long>(table[-2]);
+    const char *whole = static_cast<const char *>(from) + reinterpret_cast<__PTRDIFF_TYPE__>(table[-2]);
     Search s = { src, static_cast<const char *>(from), dst, nullptr, nullptr, 0 };
     find(real, whole, s, 0);
     // Down to a class that holds us; else across, if there is exactly one

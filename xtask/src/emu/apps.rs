@@ -198,6 +198,41 @@ impl Hands<'_> {
         Ok(img.rgb)
     }
 
+    /// The screen as [`Self::dump`] reads it, with no settling wait
+    /// (R620): QEMU's monitor answers `screendump` once the file is
+    /// written, so the file is read as soon as it parses whole at the
+    /// screen's size, tried again every 2 ms only while it doesn't (the
+    /// general dump waits 200 ms for the file to stop growing, which a
+    /// demo's 2,000 frames paid every frame).
+    pub(crate) fn dump_now(&self, name: &str) -> Result<Vec<u8>, String> {
+        let shot = scratch(self.root, &format!("apps-{name}.ppm"))?;
+        let guest = if self.wsl {
+            to_wsl_path(&shot)
+        } else {
+            shot.display().to_string()
+        };
+        let _ = std::fs::remove_file(&shot);
+        let answer = crate::screen::Monitor::connect(monitor_port())?
+            .query(&format!("screendump {guest} mbx2700g"))?;
+        if !answer.trim().is_empty() {
+            return Err(format!("QEMU screendump {guest}: {}", answer.trim()));
+        }
+        let want = rp_today::W * rp_today::H * 3;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(b) = std::fs::read(&shot)
+                && let Ok(img) = crate::screen::parse_ppm(&b)
+                && img.rgb.len() == want
+            {
+                return Ok(img.rgb);
+            }
+            if Instant::now() > deadline {
+                return Err(format!("no whole screenshot at {}", shot.display()));
+            }
+            poll_pause(Duration::from_millis(2));
+        }
+    }
+
     pub(crate) fn hold(&self, ms: u32) -> Result<(), String> {
         guest_hold(
             &mut crate::screen::Monitor::connect(monitor_port())?,

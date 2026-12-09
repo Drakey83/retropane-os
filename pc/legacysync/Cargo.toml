@@ -36,6 +36,16 @@ rp-vram-map = { path = "../../drivers/vram-map" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-gfx = { path = "../../drivers/gfx" }
 rp-shell = { path = "../../shell/core" }
+# A recording's game played on the PC (R620): the X51v's own frame
+# checks and runs (rp-port), the 2700G driver's set-up and feed, into the
+# emulator's 2700G model built as a DLL.
+rp-port = { path = "../../ports/sys" }
+rp-hal-cabi = { path = "../../hal/cabi" }
+rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
+rp-drv-blit2d = { path = "../../drivers/blit2d" }
+# A played frame kept small until the video takes it (pack_frame).
+rp-lz4 = { path = "../../kernel/lz4" }
+rp-audio = { path = "../../services/audio" }
 
 [dev-dependencies]
 # The wallpaper packed as the build packs it (R573's replay test).

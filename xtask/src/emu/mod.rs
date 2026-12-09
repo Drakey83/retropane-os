@@ -150,7 +150,7 @@ pub(crate) use today::*;
 mod apps;
 pub use apps::apps;
 mod game;
-pub use game::{game, game_xash, rec_video};
+pub use game::{game, game_xash, rec_slice, rec_video};
 mod happy;
 pub use happy::happy;
 mod rec;
@@ -576,14 +576,30 @@ fn emulator_dir(root: &Path) -> PathBuf {
 /// release path). Every check's scratch file goes through here; a test
 /// keeps it that way.
 fn scratch(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let dir = emulator_dir(root);
+    let dir = slice_dir(emulator_dir(root));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir.join(name))
 }
 
+/// R620: a slice of a demo's render runs as its own process beside the
+/// others (`RETROPANE_EMU_SLICE`, set by `rec-video` for each): its
+/// scratch files and raw binaries in a folder of its own under `dir`, so
+/// two emulators never write one file. Ports are each process's already
+/// (`monitor_port`'s reserved block).
+pub(crate) const SLICE_ENV: &str = "RETROPANE_EMU_SLICE";
+
+fn slice_dir(dir: PathBuf) -> PathBuf {
+    match std::env::var(SLICE_ENV) {
+        Ok(k) if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) => {
+            dir.join(format!("slice-{k}"))
+        }
+        _ => dir,
+    }
+}
+
 /// The raw-binary folder (`target/emu`), created here.
 fn emu_dir(root: &Path) -> Result<PathBuf, String> {
-    let dir = root.join("target").join("emu");
+    let dir = slice_dir(root.join("target").join("emu"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
