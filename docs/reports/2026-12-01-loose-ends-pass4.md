@@ -855,3 +855,14 @@ client (1ee8463c). `cargo xtask ci` passed and recorded 1ee8463c clean,
 run in the side worktree `../rp-night` on that exact commit while work
 went on here; the push went from there. Checked with `git ls-remote
 origin` after the push. Nothing has run on the X51v.
+
+### Push 2026-12-09: 1ee8463c → 45058f33
+
+Both `fix/core-apps-2026-11-13` and `backup/main-2026-12-06` on `origin`
+moved from 1ee8463c to 45058f33. New in them: `rp-hid`, one HID parser
+for USB and Bluetooth (7a061254); `rp-bt`'s HIDP channels (79a5d30e);
+`rp-net`'s TCP client (81624c9e) and DNS stub resolver (730bd4de); the
+1ee8463c push record (45058f33). `cargo xtask ci` passed and recorded
+45058f33 clean, run in `../rp-night` on that exact commit while rate
+control was built here; the push went from there. Checked with `git
+ls-remote origin` after the push. Nothing has run on the X51v.
