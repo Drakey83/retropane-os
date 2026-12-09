@@ -137,6 +137,9 @@ pub mod ie {
     pub const MEMORY_MAP_LEN: u16 = 0x28;
     /// The queue configuration, written by the host (Likely).
     pub const QUEUE_CONFIG: u16 = 0x0003;
+    /// The pool's block size (`FUN_024f1b94`, 2 bytes): the host's to
+    /// choose; Windows Mobile sends its setting at the rings' start.
+    pub const BLOCK_SIZE: u16 = 0x0004;
     /// The memory pools' split (Windows Mobile's `FUN_024f1a0c`: 20
     /// bytes).
     pub const MEMORY_CONFIG: u16 = 0x0005;
@@ -151,9 +154,14 @@ pub mod ie {
 pub const TEMPLATES: [(u16, u16); 4] = [(0x16, 92), (0x15, 24), (0x14, 108), (0x13, 108)];
 /// CONFIG_TIM, sent with its fixed 258 bytes of parameters.
 pub const CONFIG_TIM: u16 = 0x0A;
-/// The firmware's memory block (Claim: acx-mac80211's ACX100 value; the
-/// X51v's is read in `rp-wifistart`'s bring-up step).
+/// The pool's block size this driver sets ([`ie::BLOCK_SIZE`], sent as
+/// the rings are laid, where Windows Mobile sends its own): 256 bytes,
+/// acx-mac80211's ACX100 value. Each block starts with a link word to the
+/// next (0 ends a chain), so a block carries 252 bytes of a frame.
 pub const BLOCK: u32 = 0x100;
+/// The most one transmit descriptor sends: its [`TX_BLOCK`] area laid as
+/// linked [`BLOCK`]s, each less its link word (504 bytes).
+pub const TX_ROOM: u32 = TX_BLOCK / BLOCK * (BLOCK - tx::FRAME_AT);
 
 /// The doorbells in [`reg::INT_TRIGGER`] (acx100.md "The doorbells":
 /// Windows Mobile's three writers; Likely).
@@ -886,6 +894,11 @@ impl<B: RegisterBus> Window<B> {
     /// queue configuration. Ours writes each ring as one block (Windows
     /// Mobile writes descriptor by descriptor, a link at a time).
     pub fn lay_rings(&mut self, rings: &Rings, pause: &mut dyn FnMut()) -> Result<(), Error> {
+        let mut bs = [0u8; 6];
+        bs[..2].copy_from_slice(&ie::BLOCK_SIZE.to_le_bytes());
+        bs[2..4].copy_from_slice(&2u16.to_le_bytes());
+        bs[4..6].copy_from_slice(&(BLOCK as u16).to_le_bytes());
+        self.command(cmd::CONFIGURE, &bs, &mut [], 100, pause)?;
         let tx_words = TX_STRIDE as usize / 4;
         let rx_words = RX_STRIDE as usize / 4;
         let tx_n = usize::from(rings.tx_n);
@@ -917,8 +930,16 @@ impl<B: RegisterBus> Window<B> {
                 }
             }),
         );
+        // Each descriptor's area as linked blocks, the last ending it.
+        let per = TX_BLOCK / BLOCK;
         for i in 0..rings.tx_n {
-            self.write_mem(rings.tx_block(i), core::iter::once(0));
+            for b in 0..per {
+                let at = rings.tx_block(i) + b * BLOCK;
+                self.write_mem(
+                    at,
+                    core::iter::once(if b + 1 < per { at + BLOCK } else { 0 }),
+                );
+            }
         }
         self.write_mem(rings.end, (0..POOL_RECORDS / 4).map(|_| 0));
         self.command(cmd::CONFIGURE, &rings.queue_config(), &mut [], 100, pause)
@@ -1102,10 +1123,13 @@ impl<B: RegisterBus> Window<B> {
             return Ok(false);
         }
         let buf = u32::from_le_bytes([d[tx::BUF], d[tx::BUF + 1], d[tx::BUF + 2], d[tx::BUF + 3]]);
-        if buf == 0 || frame.len() > (TX_BLOCK - tx::FRAME_AT) as usize {
+        if buf == 0 || frame.len() > TX_ROOM as usize {
             return Ok(false);
         }
-        self.write_bytes(buf + tx::FRAME_AT, frame, pause)?;
+        // Across the area's linked blocks, each after its link word.
+        for (k, part) in frame.chunks((BLOCK - tx::FRAME_AT) as usize).enumerate() {
+            self.write_bytes(buf + k as u32 * BLOCK + tx::FRAME_AT, part, pause)?;
+        }
         self.write_bytes(desc + tx::FRAME_LEN as u32, &len.to_le_bytes(), pause)?;
         self.write_bytes(desc + tx::RATE as u32, &[rate], pause)?;
         self.write_bytes(desc + tx::RATE2 as u32, &[rate], pause)?;

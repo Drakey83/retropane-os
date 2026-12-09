@@ -581,7 +581,12 @@ fn the_rings_are_laid_linked_and_configured_as_windows_mobile_does() {
             r.tx_block(i),
             "tx {i}'s own block"
         );
-        assert_eq!(word(r.tx_block(i)), 0, "its chain ends");
+        assert_eq!(
+            word(r.tx_block(i)),
+            r.tx_block(i) + BLOCK,
+            "its blocks linked"
+        );
+        assert_eq!(word(r.tx_block(i) + BLOCK), 0, "its chain ends");
         assert!(
             r.tx_block(i) >= 0xC000 && r.tx_block(i) + TX_BLOCK <= 0x14000,
             "in the pool"
@@ -629,16 +634,29 @@ fn a_send_never_writes_through_a_zero_buffer_or_past_its_block() {
     );
     tx_desc(&mut chip, tx::FREE);
     let mut w = Window::new(chip, 0x400);
-    let big = vec![0u8; (TX_BLOCK - tx::FRAME_AT) as usize + 1];
+    let big: Vec<u8> = (0..=TX_ROOM).map(|i| (i * 7 + 1) as u8).collect();
     assert_eq!(
         w.tx_send(TXD, &big, 10, false, &mut || {}),
         Ok(false),
-        "past its block"
+        "past its area"
     );
     assert_eq!(
         w.tx_send(TXD, &big[1..], 10, false, &mut || {}),
         Ok(true),
-        "a full block"
+        "a full area"
+    );
+    // Split across the linked blocks, each after its link word.
+    let chip = w.into_inner();
+    let buf = u32::from_le_bytes(
+        mem_bytes(&chip, TXD + tx::BUF as u32, 4)
+            .try_into()
+            .unwrap(),
+    );
+    let part = (BLOCK - tx::FRAME_AT) as usize;
+    assert_eq!(mem_bytes(&chip, buf + tx::FRAME_AT, part), big[1..=part]);
+    assert_eq!(
+        mem_bytes(&chip, buf + BLOCK + tx::FRAME_AT, part),
+        big[1 + part..]
     );
 }
 
@@ -672,11 +690,12 @@ fn bring_up_follows_windows_mobiles_order_and_ends_with_init_memory() {
             c,
             c,
             c,
+            c,
             cmd::INIT_MEMORY,
             cmd::ENABLE_TX,
             cmd::ENABLE_RX
         ],
-        "map, WEP, map, templates, map, rings, map, pools, memory, on"
+        "map, WEP, map, templates, map, block size, rings, map, pools, memory, on"
     );
     let ies: Vec<u16> = sent.iter().filter(|s| s.0 == c).map(|s| s.1).collect();
     assert_eq!(
@@ -686,6 +705,7 @@ fn bring_up_follows_windows_mobiles_order_and_ends_with_init_memory() {
             ie::WEP_OPTIONS,
             ie::MEMORY_MAP,
             ie::MEMORY_MAP,
+            ie::BLOCK_SIZE,
             ie::QUEUE_CONFIG,
             ie::MEMORY_MAP,
             ie::MEMORY_CONFIG
