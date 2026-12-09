@@ -168,9 +168,15 @@ fn every_row_is_reached_by_the_stylus_and_the_switches_work() {
     let mut w = Wireless::sample(Layout::OnePage);
     for h in every_target(&w, &[Radio::WiFi, Radio::Bluetooth]) {
         assert_eq!(tap_hit(&mut w, h), Reply::Redraw, "{h:?}");
-        // the radios back on for the next row
+        // the radios back on for the next row, and out of a pairing an
+        // unpaired device's row opened
         w.wifi = true;
         w.bt = true;
+        if let Hit::Dev(i) = h {
+            let unpaired = w.devs[usize::from(i)].is_some_and(|d| !d.paired);
+            assert_eq!(w.pairing.is_some(), unpaired, "{h:?}");
+        }
+        w.pairing = None;
     }
     let mut w = Wireless::sample(Layout::OnePage);
     tap_hit(&mut w, Hit::Switch(Radio::WiFi));
@@ -348,6 +354,150 @@ fn every_new_reason_is_drawn_without_a_panic() {
         w.open = Some(i);
         draw(&mut w);
     }
+}
+
+/// The Bluetooth page of layout B with an unpaired keyboard added
+/// (place 4): the sample's travel mouse is 2, the car stereo 3.
+fn bt_page() -> Wireless {
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.show_tab(Radio::Bluetooth);
+    w.found(Dev::new(b"Pocket keys", Kind::Keyboard, false, false, None));
+    w
+}
+
+/// Every target the D-pad reaches on the pairing page, by all four ways.
+fn walk_all(w: &mut Wireless) -> Vec<Hit> {
+    draw(w);
+    let mut seen = Vec::new();
+    let mut s = 7u32;
+    for _ in 0..400 {
+        s = s.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let k = [Key::Up, Key::Down, Key::Left, Key::Right][(s >> 16) as usize % 4];
+        w.event(Event::Key(k), &ctx());
+        draw(w);
+        if let Some(p) = w.focus.point()
+            && let Some(h) = w.nav.at(p.0, p.1)
+            && !seen.contains(&h)
+        {
+            assert!(w.hits.find(h).is_some(), "{h:?} focused off screen");
+            seen.push(h);
+        }
+    }
+    seen
+}
+
+fn stage(w: &Wireless) -> pair::Stage {
+    w.pairing().expect("pairing").2
+}
+
+#[test]
+fn a_keyboard_pairs_through_the_notice_and_a_fresh_pin_each_try() {
+    let mut w = bt_page();
+    tap_hit(&mut w, Hit::Dev(4));
+    assert_eq!(stage(&w), pair::Stage::Notice);
+    assert_eq!(w.softkeys(), ("", "Cancel"));
+    // the D-pad and the stylus both reach both keys
+    let seen = walk_all(&mut w);
+    for k in [PairKey::Cancel, PairKey::Continue] {
+        assert!(seen.contains(&Hit::PairKey(k)), "{k:?}");
+    }
+    // no fresh bytes yet: it waits on the notice
+    tap_hit(&mut w, Hit::PairKey(PairKey::Continue));
+    assert_eq!(stage(&w), pair::Stage::Notice);
+    w.random([7; 32]);
+    tap_hit(&mut w, Hit::PairKey(PairKey::Continue));
+    assert_eq!(stage(&w), pair::Stage::Typing);
+    let first = w.pairing().unwrap().1.to_vec();
+    assert_eq!(first.len(), 16);
+    w.pair_result(PairResult::WrongPin);
+    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::WrongPin));
+    // the next try waits for new bytes too, then has a new PIN
+    tap_hit(&mut w, Hit::PairKey(PairKey::Again));
+    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::WrongPin));
+    w.random([93; 32]);
+    tap_hit(&mut w, Hit::PairKey(PairKey::Again));
+    assert_eq!(stage(&w), pair::Stage::Typing);
+    assert_ne!(w.pairing().unwrap().1, &first[..]);
+    w.pair_result(PairResult::Paired);
+    assert_eq!(stage(&w), pair::Stage::Paired);
+    assert!(w.devs[4].unwrap().paired);
+    assert_eq!(w.softkeys(), ("", "Done"));
+    tap_hit(&mut w, Hit::PairKey(PairKey::Done));
+    assert!(w.pairing().is_none());
+    assert_eq!(w.softkeys(), ("Find", "Done"));
+}
+
+#[test]
+fn a_mouse_tries_the_fixed_pins_then_the_owner_types_its_own() {
+    let mut w = bt_page();
+    tap_hit(&mut w, Hit::Dev(2));
+    tap_hit(&mut w, Hit::PairKey(PairKey::Continue));
+    assert_eq!(stage(&w), pair::Stage::Trying(0));
+    assert_eq!(w.pairing().unwrap().1, b"0000");
+    for _ in 0..4 {
+        w.pair_result(PairResult::WrongPin);
+    }
+    assert_eq!(stage(&w), pair::Stage::AskPin);
+    assert!(w.pairing().unwrap().1.is_empty(), "nothing sent yet");
+    // every key of the pad by the D-pad, left and right included
+    let seen = walk_all(&mut w);
+    for d in b"0123456789" {
+        assert!(
+            seen.contains(&Hit::PairKey(PairKey::Digit(*d))),
+            "{}",
+            *d as char
+        );
+    }
+    for k in [PairKey::Erase, PairKey::Cancel, PairKey::Send] {
+        assert!(seen.contains(&Hit::PairKey(k)), "{k:?}");
+    }
+    // by the stylus: 1, 2, 9, DEL, 3, then PAIR
+    for k in *b"129" {
+        tap_hit(&mut w, Hit::PairKey(PairKey::Digit(k)));
+    }
+    tap_hit(&mut w, Hit::PairKey(PairKey::Erase));
+    tap_hit(&mut w, Hit::PairKey(PairKey::Digit(b'3')));
+    assert!(w.pairing().unwrap().1.is_empty());
+    tap_hit(&mut w, Hit::PairKey(PairKey::Send));
+    assert_eq!(w.pairing().unwrap().1, b"123");
+    w.pair_result(PairResult::TimedOut);
+    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::TimedOut));
+    assert!(!w.devs[2].unwrap().paired);
+}
+
+#[test]
+fn the_softkey_cancels_then_goes_back_and_other_devices_are_refused() {
+    let mut w = bt_page();
+    tap_hit(&mut w, Hit::Dev(2));
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::Cancelled));
+    w.event(Event::Key(Key::SoftRight), &ctx());
+    assert!(w.pairing().is_none());
+    // a device with no profile here: refused, with only Done
+    tap_hit(&mut w, Hit::Dev(3));
+    assert_eq!(stage(&w), pair::Stage::Failed(pair::Why::NotOffered));
+    let seen = walk_all(&mut w);
+    assert_eq!(seen, [Hit::PairKey(PairKey::Done)]);
+    // a paired device's row starts nothing
+    tap_hit(&mut w, Hit::PairKey(PairKey::Done));
+    tap_hit(&mut w, Hit::Dev(0));
+    assert!(w.pairing().is_none());
+}
+
+#[test]
+fn pairing_holds_left_and_right_on_layout_b() {
+    let mut w = bt_page();
+    tap_hit(&mut w, Hit::Dev(2));
+    for _ in 0..6 {
+        w.event(Event::Key(Key::Left), &ctx());
+    }
+    assert_eq!(w.tab, Radio::Bluetooth);
+    // and layout A's one page shows the switch above the pairing
+    let mut a = Wireless::sample(Layout::OnePage);
+    a.start_pairing(2);
+    draw(&mut a);
+    assert!(a.nav.find(Hit::Switch(Radio::Bluetooth)).is_some());
+    assert!(a.nav.find(Hit::PairKey(PairKey::Continue)).is_some());
 }
 
 mod pairing {

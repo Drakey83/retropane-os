@@ -392,6 +392,40 @@ fn backdrop_mocks() -> Vec<Mock> {
     all
 }
 
+/// A step of a pairing mock-up.
+enum Step {
+    Continue,
+    Wrong,
+    Paired,
+    Digit(u8),
+}
+
+/// Wireless's Bluetooth page (layout B, the owner's pick) pairing device
+/// `dev` (the sample's travel mouse is 2; 4 an unpaired keyboard added
+/// here), after `steps`.
+fn pairing(dev: u8, steps: &[Step]) -> rp_app_wireless::Wireless {
+    use rp_app_wireless::{Dev, Kind, Layout, PairKey, PairResult, Radio, Wireless};
+    let mut w = Wireless::sample(Layout::Tabs);
+    w.show_tab(Radio::Bluetooth);
+    w.found(Dev::new(b"Pocket keys", Kind::Keyboard, false, false, None));
+    w.start_pairing(dev);
+    // the mock-up's PIN bytes (the device draws them from its generator)
+    w.random([
+        0x5A, 0x13, 0xC7, 0x2E, 0x91, 0x48, 0x06, 0xBD, 0x74, 0xE2, 0x39, 0x8F, 0x20, 0x65, 0xDA,
+        0x1C, 0xA3, 0x57, 0x0B, 0xF4, 0x86, 0x2D, 0x69, 0xC0, 0x3E, 0x92, 0x47, 0xEB, 0x15, 0x78,
+        0xBF, 0x04,
+    ]);
+    for st in steps {
+        match st {
+            Step::Continue => w.pair_key(PairKey::Continue),
+            Step::Wrong => w.pair_result(PairResult::WrongPin),
+            Step::Paired => w.pair_result(PairResult::Paired),
+            Step::Digit(d) => w.pair_key(PairKey::Digit(*d)),
+        }
+    }
+    w
+}
+
 fn open(shell: &mut rp_shell::Shell, c: impl rp_app::Program + 'static) {
     shell.give_pics(crate::emu::preview_pics());
     forecast(shell);
@@ -1227,6 +1261,54 @@ fn base_apps() -> Vec<Mock> {
                 w.show_tab(rp_app_wireless::Radio::Bluetooth);
                 open(s, w);
             }),
+        },
+        // R638: pairing (ADR-0033 P3), the real page at each stage.
+        Mock {
+            name: "wireless-pair-1-notice",
+            what: "Pairing, 1: the owner's notice before every PIN pairing (a keyboard)",
+            prepare: Box::new(|s| open(s, pairing(4, &[]))),
+        },
+        Mock {
+            name: "wireless-pair-2-keyboard-pin",
+            what: "Pairing, 2: a keyboard's 16-digit PIN, fresh each try, typed on the keyboard",
+            prepare: Box::new(|s| open(s, pairing(4, &[Step::Continue]))),
+        },
+        Mock {
+            name: "wireless-pair-3-trying",
+            what: "Pairing, 3: a mouse tried on the common fixed PINs (here the second, 1234)",
+            prepare: Box::new(|s| open(s, pairing(2, &[Step::Continue, Step::Wrong]))),
+        },
+        Mock {
+            name: "wireless-pair-4-its-pin",
+            what: "Pairing, 4: the fixed PINs all failed: its own PIN on the keypad",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    pairing(
+                        2,
+                        &[
+                            Step::Continue,
+                            Step::Wrong,
+                            Step::Wrong,
+                            Step::Wrong,
+                            Step::Wrong,
+                            Step::Digit(b'5'),
+                            Step::Digit(b'2'),
+                            Step::Digit(b'7'),
+                        ],
+                    ),
+                )
+            }),
+        },
+        Mock {
+            name: "wireless-pair-5-paired",
+            what: "Pairing, 5: paired",
+            prepare: Box::new(|s| open(s, pairing(4, &[Step::Continue, Step::Paired]))),
+        },
+        Mock {
+            name: "wireless-pair-6-wrong",
+            what: "Pairing, 6: a keyboard's PIN didn't match: try again for a new one",
+            prepare: Box::new(|s| open(s, pairing(4, &[Step::Continue, Step::Wrong]))),
         },
         // R476: a day's own page, three ways (day_mockups.rs).
         Mock {

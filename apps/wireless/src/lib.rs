@@ -207,6 +207,8 @@ enum Hit {
     Dev(u8),
     /// Find new devices.
     Pair,
+    /// A key on the pairing page.
+    PairKey(PairKey),
 }
 
 /// Networks and devices kept at most.
@@ -233,6 +235,12 @@ pub struct Wireless {
     hits: Hits<Hit, 32>,
     nav: Hits<Hit, 32>,
     focus: Focus,
+    /// The device being paired (its place) and the pairing's flow.
+    pairing: Option<(u8, pair::Flow)>,
+    /// Random bytes for a keyboard's next PIN.
+    fresh: Option<[u8; 32]>,
+    /// The owner's own PIN sent (PAIR pressed).
+    sent: bool,
 }
 
 fn name32(s: &[u8]) -> ([u8; 32], u8) {
@@ -337,6 +345,9 @@ impl Wireless {
             hits: Hits::new(),
             nav: Hits::new(),
             focus: Focus::default(),
+            pairing: None,
+            fresh: None,
+            sent: false,
         }
     }
 
@@ -840,7 +851,13 @@ impl Wireless {
                 }
             }
             Hit::Net(i) => self.open = if self.open == Some(i) { None } else { Some(i) },
-            Hit::Dock | Hit::Dev(_) | Hit::Pair => {}
+            Hit::Dev(i) => {
+                if self.devs[usize::from(i)].is_some_and(|d| !d.paired) {
+                    self.start_pairing(i);
+                }
+            }
+            Hit::PairKey(k) => self.pair_key(k),
+            Hit::Dock | Hit::Pair => {}
         }
         Reply::Redraw
     }
@@ -848,7 +865,12 @@ impl Wireless {
     fn key(&mut self, k: Key) -> Reply {
         match k {
             Key::Up | Key::Down | Key::Left | Key::Right => {
-                if self.layout == Layout::Tabs && matches!(k, Key::Left | Key::Right) {
+                // Pairing holds the page: left and right move across its
+                // keypad instead of changing the page.
+                if self.layout == Layout::Tabs
+                    && self.pairing.is_none()
+                    && matches!(k, Key::Left | Key::Right)
+                {
                     let r = if k == Key::Left {
                         Radio::WiFi
                     } else {
@@ -883,6 +905,14 @@ impl Wireless {
                     Some(h) => self.tap(h),
                     None => Reply::Nothing,
                 }
+            }
+            Key::SoftRight if self.pairing.is_some() => {
+                self.pair_key(if self.pairing_over() {
+                    PairKey::Done
+                } else {
+                    PairKey::Cancel
+                });
+                Reply::Redraw
             }
             Key::SoftRight => Reply::Close,
             Key::SoftLeft | Key::App => Reply::Nothing,
@@ -938,6 +968,16 @@ impl Program for Wireless {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
+        if self.pairing.is_some() {
+            return (
+                "",
+                if self.pairing_over() {
+                    "Done"
+                } else {
+                    "Cancel"
+                },
+            );
+        }
         match (self.layout, self.tab) {
             (Layout::Tabs, Radio::Bluetooth) => ("Find", "Done"),
             _ => ("Scan", "Done"),
@@ -999,6 +1039,15 @@ impl Program for Wireless {
                 );
                 y += 24;
             }
+            if r == Radio::Bluetooth && self.pairing.is_some() {
+                // Pairing takes the Bluetooth page (its switch stays on
+                // layout A's one page).
+                if self.layout == Layout::OnePage {
+                    y = self.radio_part(f, cx, y, r);
+                }
+                y = self.pair_part(f, cx, y);
+                continue;
+            }
             y = self.radio_part(f, cx, y, r);
             y = match r {
                 Radio::WiFi => self.nets_part(f, cx, y),
@@ -1033,6 +1082,344 @@ impl Program for Wireless {
             Answer::Nothing | Answer::Not => Reply::Nothing,
         }
     }
+}
+
+/// A key on the pairing page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PairKey {
+    /// Past the notice.
+    Continue,
+    /// Stop pairing.
+    Cancel,
+    /// Back to the devices.
+    Done,
+    /// A keyboard's next try (a new PIN).
+    Again,
+    /// Send the PIN typed.
+    Send,
+    /// A digit of the device's PIN.
+    Digit(u8),
+    /// Take the last digit back.
+    Erase,
+}
+
+/// The pairing page's keypad: three across, four down.
+const PAD: [&[u8]; 11] = [
+    b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"DEL", b"0",
+];
+const PAD_H: u16 = 40;
+const PAD_GAP: u16 = 6;
+
+impl Wireless {
+    /// Fresh random bytes from the OS's generator, for a keyboard's next
+    /// PIN (the radio service gives them when a pairing starts and after
+    /// each try).
+    pub fn random(&mut self, b: [u8; 32]) {
+        self.fresh = Some(b);
+    }
+
+    /// Starts pairing device `i` (the notice first).
+    pub fn start_pairing(&mut self, i: u8) {
+        if let Some(d) = self.devs.get(usize::from(i)).copied().flatten() {
+            self.pairing = Some((i, pair::Flow::new(d.kind)));
+            self.sent = false;
+            self.focus.clear();
+            self.list.top();
+        }
+    }
+
+    /// The pairing now: the device's name, the PIN to give the radio (empty
+    /// while the owner is still typing the device's own) and the stage
+    /// (the radio service's view).
+    #[must_use]
+    pub fn pairing(&self) -> Option<(&[u8], &[u8], pair::Stage)> {
+        let (i, flow) = self.pairing.as_ref()?;
+        let d = self.devs[usize::from(*i)].as_ref()?;
+        // The owner's own PIN only once PAIR is pressed.
+        let pin = if flow.stage() == pair::Stage::AskPin && !self.sent {
+            &[][..]
+        } else {
+            flow.pin()
+        };
+        Some((d.name(), pin, flow.stage()))
+    }
+
+    /// The radio's word on the pairing: paired (the device marked
+    /// paired), the PIN refused, or no answer.
+    pub fn pair_result(&mut self, r: PairResult) {
+        let Some((i, flow)) = self.pairing.as_mut() else {
+            return;
+        };
+        match r {
+            PairResult::Paired => {
+                flow.paired();
+                if flow.stage() == pair::Stage::Paired
+                    && let Some(d) = self.devs[usize::from(*i)].as_mut()
+                {
+                    d.paired = true;
+                }
+            }
+            PairResult::WrongPin => {
+                flow.wrong_pin();
+                self.sent = false;
+            }
+            PairResult::TimedOut => flow.timed_out(),
+        }
+    }
+
+    /// A key on the pairing page.
+    pub fn pair_key(&mut self, k: PairKey) {
+        let Some((i, _)) = self.pairing else {
+            return;
+        };
+        let keyboard = self.devs[usize::from(i)].is_some_and(|d| d.kind == Kind::Keyboard);
+        let fresh = self.fresh.take();
+        let mut used = false;
+        let Some((_, flow)) = self.pairing.as_mut() else {
+            return;
+        };
+        match k {
+            PairKey::Continue | PairKey::Again => match (keyboard, fresh.as_ref()) {
+                (true, Some(b)) => {
+                    flow.proceed(b);
+                    used = true;
+                }
+                // A keyboard waits for the radio service's fresh bytes: no
+                // PIN is ever drawn from anything else.
+                (true, None) => {}
+                // A fixed-PIN kind draws nothing.
+                (false, _) => flow.proceed(&[0; 32]),
+            },
+            PairKey::Cancel => flow.cancel(),
+            PairKey::Done => {
+                self.pairing = None;
+                self.focus.clear();
+            }
+            PairKey::Send => self.sent = flow.ready(),
+            PairKey::Digit(d) => {
+                flow.digit(d);
+                self.sent = false;
+            }
+            PairKey::Erase => {
+                flow.erase();
+                self.sent = false;
+            }
+        }
+        if !used {
+            self.fresh = fresh;
+        }
+    }
+
+    fn pairing_over(&self) -> bool {
+        self.pairing
+            .is_some_and(|(_, f)| matches!(f.stage(), pair::Stage::Paired | pair::Stage::Failed(_)))
+    }
+
+    /// Text at list row `y` (the baseline), when it is on the screen.
+    fn line(f: &mut Frame, x: u16, y: i32, font: &'static rp_app::Font, c: Argb, s: &[u8]) {
+        if let Ok(sy) = u16::try_from(y) {
+            f.text(x, sy, font, c, s);
+        }
+    }
+
+    /// The pairing page: the device and where it is, the body by stage,
+    /// then its keys. The next row's top.
+    fn pair_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
+        use pair::{Stage, Why};
+        let Some((i, flow)) = self.pairing else {
+            return y;
+        };
+        let Some(dev) = self.devs[usize::from(i)] else {
+            return y;
+        };
+        self.head(f, cx, y, b"PAIRING");
+        y += 24;
+        let card = self.card(f, cx, y, 1);
+        let mut s = [0u8; 64];
+        let note: &[u8] = match flow.stage() {
+            Stage::Notice => b"Read this first",
+            Stage::Typing => b"Type this on the keyboard, then Enter",
+            Stage::Trying(k) => {
+                let n = join(
+                    &mut s,
+                    &[
+                        b"Trying the PIN it most likely has, ",
+                        &[b'1' + k],
+                        b" of 4",
+                    ],
+                );
+                &s[..n]
+            }
+            Stage::AskPin => b"Type the PIN from its manual",
+            Stage::Paired => b"Paired: it connects by itself when on",
+            Stage::Failed(Why::NotOffered) => b"Can't pair: no use for it here yet",
+            Stage::Failed(Why::Cancelled) => b"Not paired: cancelled",
+            Stage::Failed(Why::TimedOut) => b"Not paired: it stopped answering",
+            Stage::Failed(Why::WrongPin) => b"Not paired: the PIN didn't match",
+        };
+        if let Some(r) = card.and_then(|c| c.row(0)) {
+            kit::row_words(f, cx, r, 0, dev.name(), note, b"", DIM);
+        }
+        y += i32::from(kit::ROW + 8) + 10;
+        let inner = WIDE - 24;
+        let x = MARGIN + 12;
+        let big = cx.fonts.num;
+        match flow.stage() {
+            Stage::Notice => {
+                let rows = kit::wrap(cx.fonts.ui, pair::NOTICE.as_bytes(), inner, &mut |_| {});
+                let h = rows * 24 + 20;
+                let _ = kit::panel_at(f, cx, MARGIN, y, WIDE, h);
+                let mut ly = y + 30;
+                kit::wrap(cx.fonts.ui, pair::NOTICE.as_bytes(), inner, &mut |l| {
+                    Self::line(f, x, ly, cx.fonts.ui, kit::TEXT, l);
+                    ly += 24;
+                });
+                y += i32::from(h) + 10;
+            }
+            Stage::Typing | Stage::Trying(_) => {
+                // The groups laid out with drawn gaps (the numerals' font
+                // has no space): one line when they fit, else two of two.
+                let groups = flow.groups();
+                let groups: &[&[u8]] = match groups.iter().position(|g| g.is_empty()) {
+                    Some(k) => &groups[..k],
+                    None => &groups,
+                };
+                let gap = 18;
+                let width = |gs: &[&[u8]]| {
+                    gs.iter().map(|g| big.width(g)).sum::<u16>()
+                        + gap * gs.len().saturating_sub(1) as u16
+                };
+                let one = width(groups) <= inner;
+                let h: u16 = if one { 92 } else { 132 };
+                let _ = kit::panel_at(f, cx, MARGIN, y, WIDE, h);
+                let r = Rect::new(MARGIN, 0, WIDE, 0);
+                let mut by = y + 48;
+                let line = |f: &mut Frame, gs: &[&[u8]], by: i32| {
+                    let Ok(sy) = u16::try_from(by) else { return };
+                    let mut gx = MARGIN + WIDE.saturating_sub(width(gs)) / 2;
+                    for g in gs {
+                        f.text(gx, sy, big, kit::TEXT, g);
+                        gx += big.width(g) + gap;
+                    }
+                };
+                if one {
+                    line(f, groups, by);
+                } else {
+                    let half = groups.len().div_ceil(2);
+                    line(f, &groups[..half], by);
+                    by += 40;
+                    line(f, &groups[half..], by);
+                }
+                let tip: &[u8] = if flow.stage() == Stage::Typing {
+                    b"A new PIN on every try; nobody else needs it"
+                } else {
+                    b"Headphones and mice come with a fixed PIN"
+                };
+                if let Ok(sy) = u16::try_from(by + 30) {
+                    kit::centred(f, r, sy, cx.fonts.label, DIM, tip);
+                }
+                y += i32::from(h) + 10;
+            }
+            Stage::AskPin => {
+                let h = 64;
+                let _ = kit::panel_at(f, cx, MARGIN, y, WIDE, h);
+                let r = Rect::new(MARGIN, 0, WIDE, 0);
+                if let Ok(sy) = u16::try_from(y + 46) {
+                    if flow.pin().is_empty() {
+                        kit::centred(
+                            f,
+                            r,
+                            sy - 8,
+                            cx.fonts.label,
+                            DIM,
+                            b"ITS PIN: 1 TO 16 DIGITS",
+                        );
+                    } else {
+                        kit::centred(f, r, sy, big, kit::TEXT, flow.pin());
+                    }
+                }
+                y += i32::from(h) + 10;
+                let w = (WIDE - 2 * PAD_GAP) / 3;
+                for (k, label) in PAD.iter().enumerate() {
+                    let (col, row) = ((k % 3) as u16, (k / 3) as u16);
+                    let kx = MARGIN + col * (w + PAD_GAP);
+                    let ky = y + i32::from(row * (PAD_H + PAD_GAP));
+                    let key = if *label == b"DEL" {
+                        PairKey::Erase
+                    } else {
+                        PairKey::Digit(label[0])
+                    };
+                    self.gel_key(
+                        f,
+                        cx,
+                        Rect::new(kx, 0, w, PAD_H),
+                        ky,
+                        label,
+                        false,
+                        Hit::PairKey(key),
+                    );
+                }
+                y += i32::from(4 * (PAD_H + PAD_GAP)) + 4;
+            }
+            Stage::Paired | Stage::Failed(_) => {}
+        }
+        // The keys: the safe one on the left, the step on the right.
+        let keys: [Option<(&[u8], PairKey, bool)>; 2] = match flow.stage() {
+            Stage::Notice => [
+                Some((b"CANCEL", PairKey::Cancel, false)),
+                Some((b"CONTINUE", PairKey::Continue, true)),
+            ],
+            Stage::Typing | Stage::Trying(_) => [Some((b"CANCEL", PairKey::Cancel, false)), None],
+            Stage::AskPin => [
+                Some((b"CANCEL", PairKey::Cancel, false)),
+                Some((b"PAIR", PairKey::Send, flow.ready())),
+            ],
+            Stage::Failed(Why::WrongPin) if dev.kind == Kind::Keyboard => [
+                Some((b"DONE", PairKey::Done, false)),
+                Some((b"TRY AGAIN", PairKey::Again, true)),
+            ],
+            Stage::Paired | Stage::Failed(_) => [None, Some((b"DONE", PairKey::Done, true))],
+        };
+        let w = (WIDE - PAD_GAP) / 2;
+        for (k, key) in keys.iter().enumerate() {
+            if let Some((word, pk, on)) = *key {
+                let kx = MARGIN + k as u16 * (w + PAD_GAP);
+                self.gel_key(
+                    f,
+                    cx,
+                    Rect::new(kx, 0, w, 44),
+                    y,
+                    word,
+                    on,
+                    Hit::PairKey(pk),
+                );
+            }
+        }
+        y + 44 + 10
+    }
+
+    /// A gel key at list row `y` (`r`'s `y` ignored), a target for the
+    /// stylus and the D-pad.
+    #[allow(clippy::too_many_arguments)]
+    fn gel_key(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, y: i32, word: &[u8], on: bool, h: Hit) {
+        if self.list.shows(self.view(), y, i32::from(r.h))
+            && let Ok(sy) = u16::try_from(y)
+        {
+            kit::gel(f, cx, Rect::new(r.x, sy, r.w, r.h), word, on);
+        }
+        self.target(h, Rect::new(r.x, 0, r.w, r.h), y);
+    }
+}
+
+/// The radio's word on a pairing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PairResult {
+    /// Paired and bonded.
+    Paired,
+    /// The PIN was refused.
+    WrongPin,
+    /// The device stopped answering.
+    TimedOut,
 }
 
 pub mod pair;

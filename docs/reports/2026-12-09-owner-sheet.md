@@ -46,10 +46,18 @@ own code.
 5. **The Games page (R493).**
    [mockups/games/games-sheet.jpg](../design/mockups/games/games-sheet.jpg),
    still waiting on your pick.
+6. **Pairing a keyboard, mouse or headset in Wireless (R638).**
+   [mockups/wireless/pairing-sheet.jpg](../design/mockups/wireless/pairing-sheet.jpg):
+   the app itself at each step, in your pick B (two chips), light above,
+   dark below. Your notice comes first every time, word for word. A
+   keyboard then shows 16 fresh digits in four groups to type on it. A
+   mouse or headset is tried on the four common fixed PINs by itself
+   (most pair with no typing), and only then asks for its own on a
+   keypad. Is this look right, or should it change?
 
 ## A go-ahead only you can give
 
-6. **"Yes, power them."** Should test images switch the Wi-Fi and
+7. **"Yes, power them."** Should test images switch the Wi-Fi and
    Bluetooth radios on themselves, using Dell's own power-up sequences?
    This is needed before `rp-wifistart` and `rp-btstart` (R628, R631) can
    run without you switching each radio on in Windows Mobile first. Until

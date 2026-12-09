@@ -654,6 +654,45 @@ pub const fn group_row(g: Rect, k: u16) -> Rect {
     Rect::new(g.x, g.y + 4 + k * ROW, g.w, ROW)
 }
 
+/// `t` wrapped to `max` pixels in `font` (at spaces, or anywhere in a word
+/// longer than the line), each row given to `f`: how many rows (one at
+/// least, for an empty line).
+pub fn wrap(font: &Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
+    if t.is_empty() {
+        f(t);
+        return 1;
+    }
+    let (mut start, mut rows) = (0usize, 0u16);
+    while start < t.len() {
+        let (mut end, mut w, mut space) = (start, 0u16, None);
+        while end < t.len() {
+            let cw = font.width(&t[end..end + 1]);
+            if w + cw > max && end > start {
+                break;
+            }
+            w += cw;
+            if t[end] == b' ' {
+                space = Some(end);
+            }
+            end += 1;
+        }
+        let cut = if end < t.len() {
+            space.filter(|&s| s > start).map_or(end, |s| s + 1)
+        } else {
+            end
+        };
+        // A wrapped row starts on a character, never inside one.
+        let mut cut = cut;
+        while cut < t.len() && cut > start + 1 && t[cut] & 0xC0 == 0x80 {
+            cut -= 1;
+        }
+        f(&t[start..cut]);
+        rows = rows.saturating_add(1);
+        start = cut;
+    }
+    rows
+}
+
 /// A grouped row's words: `title` (with `note` under it in the label
 /// font, if any) from `lead` px in, and `value` at the right in `vc`; each
 /// cut to its room, never past the row.

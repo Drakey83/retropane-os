@@ -1663,7 +1663,7 @@ impl Notes {
                     }
                     None if l.starts_with(b"[ ] ") => (Item::Check(false), 1),
                     None if l.starts_with(b"[x] ") => (Item::Check(true), 1),
-                    None => (Item::Text, wrap(font, l, PAPER.w - 48, &mut |_| {})),
+                    None => (Item::Text, kit::wrap(font, l, PAPER.w - 48, &mut |_| {})),
                 };
                 if cursor == Some(k) {
                     cursor_at = Some((row, rows));
@@ -2335,7 +2335,7 @@ impl Notes {
                         let t = l.strip_prefix(&[doc::CONT]).unwrap_or(l);
                         let mut r = v.row;
                         let mut end_x = x0;
-                        wrap(font, t, max, &mut |part| {
+                        kit::wrap(font, t, max, &mut |part| {
                             let y = row_y(r) + i32::from(ROW);
                             if y > i32::from(TOP) && y <= i32::from(bottom) {
                                 kit::text(f, x0, y as u16, font, ink, part);
@@ -2643,45 +2643,6 @@ impl Notes {
 pub const fn menu_key(k: u16, n: u16) -> Rect {
     let w = (STRIP.w - 12) / n;
     Rect::new(STRIP.x + 6 + k * w, STRIP.y + 6, w - 4, 36)
-}
-
-/// `t` wrapped to `max` pixels in `font` (at spaces, or anywhere in a word
-/// longer than the line), each row given to `f`: how many rows (one at
-/// least, for an empty line).
-fn wrap(font: &rp_app::Font, t: &[u8], max: u16, f: &mut dyn FnMut(&[u8])) -> u16 {
-    if t.is_empty() {
-        f(t);
-        return 1;
-    }
-    let (mut start, mut rows) = (0usize, 0u16);
-    while start < t.len() {
-        let (mut end, mut w, mut space) = (start, 0u16, None);
-        while end < t.len() {
-            let cw = font.width(&t[end..end + 1]);
-            if w + cw > max && end > start {
-                break;
-            }
-            w += cw;
-            if t[end] == b' ' {
-                space = Some(end);
-            }
-            end += 1;
-        }
-        let cut = if end < t.len() {
-            space.filter(|&s| s > start).map_or(end, |s| s + 1)
-        } else {
-            end
-        };
-        // A wrapped row starts on a character, never inside one.
-        let mut cut = cut;
-        while cut < t.len() && cut > start + 1 && t[cut] & 0xC0 == 0x80 {
-            cut -= 1;
-        }
-        f(&t[start..cut]);
-        rows = rows.saturating_add(1);
-        start = cut;
-    }
-    rows
 }
 
 impl Notes {
