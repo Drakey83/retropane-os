@@ -29,6 +29,7 @@ pub mod arp;
 pub mod dhcp;
 pub mod dns;
 pub mod ip;
+pub mod ip6;
 pub mod tcp;
 
 /// An IPv4 address.
@@ -42,6 +43,8 @@ pub mod ethertype {
     pub const IPV4: u16 = 0x0800;
     /// ARP.
     pub const ARP: u16 = 0x0806;
+    /// IPv6.
+    pub const IPV6: u16 = 0x86DD;
 }
 
 /// RFC 1071's sum of `data` (16-bit words, big-endian, an odd byte padded)
