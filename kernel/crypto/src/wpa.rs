@@ -97,9 +97,96 @@ pub fn mic(kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
     out
 }
 
+/// IEEE 802.11's KDF-Hash-Length with SHA-256 (12.7.1.6.2): blocks of
+/// HMAC(key, i || label || context || length in bits), i and the length
+/// 16-bit little-endian (SAE's keys, WPA3's PTK).
+pub fn kdf_sha256(key: &[u8], label: &[u8], context: &[u8], out: &mut [u8]) {
+    let bits = (out.len() * 8) as u16;
+    for (i, chunk) in out.chunks_mut(32).enumerate() {
+        let mut h = crate::HmacSha256::new(key);
+        h.update(&(i as u16 + 1).to_le_bytes());
+        h.update(label);
+        h.update(context);
+        h.update(&bits.to_le_bytes());
+        let block = h.finish();
+        chunk.copy_from_slice(&block[..chunk.len()]);
+    }
+}
+
+/// The pairwise keys under AKM 8 (SAE): the same 76 bytes of addresses
+/// and nonces as [`ptk`], through [`kdf_sha256`] (12.7.1.3) instead of
+/// the SHA-1 PRF; 48 bytes (KCK, KEK, TK for CCMP).
+#[must_use]
+pub fn ptk_sha256(
+    pmk: &[u8; 32],
+    aa: &[u8; 6],
+    spa: &[u8; 6],
+    anonce: &[u8; 32],
+    snonce: &[u8; 32],
+) -> [u8; 48] {
+    let mut data = [0u8; 76];
+    let (lo, hi) = if aa <= spa { (aa, spa) } else { (spa, aa) };
+    data[..6].copy_from_slice(lo);
+    data[6..12].copy_from_slice(hi);
+    let (lo, hi) = if anonce <= snonce {
+        (anonce, snonce)
+    } else {
+        (snonce, anonce)
+    };
+    data[12..44].copy_from_slice(lo);
+    data[44..].copy_from_slice(hi);
+    let mut out = [0u8; 48];
+    kdf_sha256(pmk, b"Pairwise key expansion", &data, &mut out);
+    out
+}
+
+/// The EAPOL-Key MIC under AKM 8 (key descriptor version 0): AES-128-CMAC
+/// under the confirmation key over the frame with its MIC field zeroed.
+#[must_use]
+pub fn mic_cmac(kck: &[u8; 16], frame: &[u8]) -> [u8; 16] {
+    crate::aes::cmac(&crate::aes::Aes128::new(kck), frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod vectors;
+
+    fn unhex(s: &str) -> std::vec::Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn cmac_matches_openssl_at_every_length() {
+        let k: [u8; 16] = unhex("2b7e151628aed2a6abf7158809cf4f3c")
+            .try_into()
+            .unwrap();
+        let msg = unhex(concat!(
+            "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+        ));
+        for (n, want) in vectors::CMAC {
+            assert_eq!(mic_cmac(&k, &msg[..*n]).to_vec(), unhex(want), "length {n}");
+        }
+    }
+
+    #[test]
+    fn wpa3s_ptk_matches_the_kdf_written_separately() {
+        for (pmk, aa, spa, an, sn, want) in vectors::PTK {
+            let got = ptk_sha256(
+                &unhex(pmk).try_into().unwrap(),
+                &unhex(aa).try_into().unwrap(),
+                &unhex(spa).try_into().unwrap(),
+                &unhex(an).try_into().unwrap(),
+                &unhex(sn).try_into().unwrap(),
+            );
+            assert_eq!(got.to_vec(), unhex(want));
+        }
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()

@@ -341,6 +341,53 @@ pub fn wrap(kek: &[u8; 16], plain: &[u8], out: &mut [u8]) -> bool {
     true
 }
 
+/// A block doubled in GF(2^128) (RFC 4493 2.3's subkey step), the
+/// reduction chosen by mask.
+fn dbl(b: &[u8; 16]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let carry = b[0] >> 7;
+    for i in 0..16 {
+        out[i] = (b[i] << 1) | b.get(i + 1).map_or(0, |n| n >> 7);
+    }
+    out[15] ^= 0x87 & carry.wrapping_neg();
+    out
+}
+
+/// AES-CMAC (RFC 4493; NIST SP 800-38B): WPA3's EAPOL-Key MIC (AKM 8,
+/// key descriptor version 0) and protected management frames' BIP. The
+/// last block's subkey and padding are chosen by the message's length
+/// (public), never by its bytes.
+#[must_use]
+pub fn cmac(aes: &Aes128, msg: &[u8]) -> [u8; 16] {
+    let mut l = [0u8; 16];
+    aes.encrypt(&mut l);
+    let k1 = dbl(&l);
+    let k2 = dbl(&k1);
+    let full = !msg.is_empty() && msg.len().is_multiple_of(16);
+    let blocks = msg.len().div_ceil(16).max(1);
+    let mut x = [0u8; 16];
+    for chunk in msg.chunks(16).take(blocks - 1) {
+        for (a, b) in x.iter_mut().zip(chunk) {
+            *a ^= b;
+        }
+        aes.encrypt(&mut x);
+    }
+    let tail = &msg[(blocks - 1) * 16..];
+    let mut last = [0u8; 16];
+    last[..tail.len()].copy_from_slice(tail);
+    let k = if full {
+        k1
+    } else {
+        last[tail.len()] = 0x80;
+        k2
+    };
+    for i in 0..16 {
+        x[i] ^= last[i] ^ k[i];
+    }
+    aes.encrypt(&mut x);
+    x
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

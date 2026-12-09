@@ -133,21 +133,7 @@ pub fn pwe_hunting(
     (found != 0).then_some(pwe)
 }
 
-/// 802.11's KDF-Hash-Length with SHA-256 (12.7.1.6.2): blocks of
-/// HMAC(key, i || label || context || length in bits), i and the length
-/// 16-bit little-endian.
-fn kdf(key: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) {
-    let bits = (out.len() * 8) as u16;
-    for (i, chunk) in out.chunks_mut(32).enumerate() {
-        let mut h = HmacSha256::new(key);
-        h.update(&(i as u16 + 1).to_le_bytes());
-        h.update(label);
-        h.update(context);
-        h.update(&bits.to_le_bytes());
-        let block = h.finish();
-        chunk.copy_from_slice(&block[..chunk.len()]);
-    }
-}
+use rp_crypto::wpa::kdf_sha256 as kdf;
 
 /// An element as the frames carry it: x then y, 32 bytes each.
 fn element_bytes(p: &Point) -> Option<[u8; 64]> {
