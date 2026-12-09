@@ -455,9 +455,16 @@ fn download_release(root: &Path) -> Result<PathBuf, String> {
             .arg(&archive)
             .arg(&url))?;
         // bsdtar (Windows 10+) and GNU tar both handle .zip / .tar.gz here.
-        run(Command::new("tar").arg("-xf").arg(&archive).arg("-C").arg(&own))?;
+        run(Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&own))?;
         if !own.join(p.dir).join(p.exe).exists() {
-            return Err(format!("emulator archive did not contain {}", exe.display()));
+            return Err(format!(
+                "emulator archive did not contain {}",
+                exe.display()
+            ));
         }
         match std::fs::rename(own.join(p.dir), &dir) {
             Ok(()) => Ok(()),

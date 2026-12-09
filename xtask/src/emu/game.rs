@@ -901,6 +901,17 @@ fn demo_frames(hands: &Hands, qmp: &mut crate::screen::Qmp, dir: &Path) -> Resul
                 let f = dir.join(format!("{n:05}.f"));
                 std::fs::write(&f, pack_frame(&rgb))
                     .map_err(|e| format!("{}: {e}", f.display()))?;
+                // R626: the frame's light state beside it (`rp-demostate`),
+                // so a slice's first frames can be set against slice 0's
+                let tag = format!("rp-demostate: {n} ");
+                if let Some(line) = log.lines().rev().find(|l| l.contains(&tag)) {
+                    use std::io::Write as _;
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("state.txt"))
+                        .and_then(|mut o| writeln!(o, "{}", line.trim()));
+                }
                 if n.is_multiple_of(300) {
                     eprintln!(
                         "    demo: {n} frames ({:.0} s; waiting for the game {:.0} s, reading the screen {:.0} s, keeping the frames {:.0} s)",

@@ -1421,6 +1421,19 @@ static int RP_DemoShots( void )
 	}
 	// the last frame drawn whole and shown
 	rp_gfx_wait( );
+	/* R626: the state a slice may start without, beside each frame, so a
+	   slice's first frames can be set against slice 0's same frames: the
+	   light styles' values (hashed), the screen fade, the client's clock */
+	{
+		uint32_t h = 2166136261u;
+		int      k;
+
+		for( k = 0; k < MAX_LIGHTSTYLES; k++ )
+			h = ( h ^ (uint32_t)ref.dllFuncs.RefGetParm( PARM_LIGHTSTYLEVALUE, k )) * 16777619u;
+		fprintf( stderr, "rp-demostate: %u styles %08x fade %d %d %.3f %.3f time %.4f\n", n, h,
+			clgame.fade.fadealpha, clgame.fade.fadeFlags, (double)clgame.fade.fadeEnd,
+			(double)clgame.fade.fadeReset, cl.time );
+	}
 	fprintf( stderr, "rp-demoshot: %u\n", n );
 	/* a press left over from the frame before (the harness's second
 	   press, a first one seen late) never advances this one unread */
