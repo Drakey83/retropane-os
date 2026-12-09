@@ -60,6 +60,10 @@ pub(crate) fn today_output(release: &Path, name: &str) -> Result<Vec<u8>, String
 /// Texts drawn past what holds them, one a screen drawn
 /// ([`rp_app::kit::clipped_text`], R469): ui-preview reports them.
 pub(crate) static CLIPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Each screen [`today_screens`] drew with a translucent fill or gradient
+/// over a panel before it (`Frame::fill_through_panel`, R487): the
+/// command, which shows the wallpaper through the panel.
+pub(crate) static THROUGH: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// For each screen [`today_screens`] drew since this was last emptied: the
 /// lit backdrop's pieces of its moving list, were the 3D core to compose
 /// it (R536; none without a list it would).
@@ -140,6 +144,17 @@ pub(crate) fn today_screens(
                 ink,
                 within
             ));
+        }
+        if let Some(i) = frame.fill_through_panel() {
+            THROUGH
+                .lock()
+                .unwrap()
+                .push(format!("{:?}", frame.cmds_clipped().nth(i).map(|(c, _)| c)));
+        }
+        // `RP_PREVIEW_TINT=1`: those fills drawn as tints over the panel,
+        // the after-pictures of R487's look sheet.
+        if std::env::var_os("RP_PREVIEW_TINT").is_some() {
+            frame.fills_over_panels_as_tints();
         }
         window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
         // The lit backdrop's pieces under the Aero panels of a list the

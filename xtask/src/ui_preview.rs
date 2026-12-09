@@ -243,6 +243,9 @@ pub fn run(root: &Path) -> Result<(), String> {
             for c in crate::emu::CLIPPED.lock().unwrap().drain(..) {
                 eprintln!("    clipped in {}: {c}", m.name);
             }
+            for c in crate::emu::THROUGH.lock().unwrap().drain(..) {
+                eprintln!("    through a panel in {}: {c}", m.name);
+            }
         }
         eprintln!(
             "    ui-preview: {n} mock-ups holding `{only}` in {}",
@@ -260,6 +263,9 @@ pub fn run(root: &Path) -> Result<(), String> {
         Some(crate::emu::NWS_ALERTS),
         &crate::emu::empty_organiser,
     );
+    for c in crate::emu::THROUGH.lock().unwrap().drain(..) {
+        eprintln!("    through a panel in the screens: {c}");
+    }
     let out = root.join("target").join("ui-preview");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // Screen k of `all` is after k inputs; each shot shows the screen after
@@ -292,6 +298,9 @@ pub fn run(root: &Path) -> Result<(), String> {
     );
     for m in crate::app_mockups::mocks() {
         let all = crate::emu::today_screens(&wall, map.as_deref(), &[], true, None, &*m.prepare);
+        for c in crate::emu::THROUGH.lock().unwrap().drain(..) {
+            eprintln!("    through a panel in {}: {c}", m.name);
+        }
         let rgb = all.first().ok_or("ui-preview: a mock-up missing")?;
         let file = format!("{}.png", m.name);
         std::fs::write(out.join(&file), png_rgb(480, 640, rgb))
