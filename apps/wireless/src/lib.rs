@@ -54,10 +54,15 @@ pub enum Security {
     Open,
     /// WEP: broken since 2001, never joined.
     Wep,
+    /// WPA (TKIP, 2003): broken, never joined.
+    Wpa,
     /// WPA2-Personal.
     Wpa2,
     /// WPA3-Personal.
     Wpa3,
+    /// Another RSN network: an account sign-in (802.1X) or ciphers this
+    /// X51v lacks.
+    Other,
 }
 
 /// Whether this X51v can join a network, and if not why.
@@ -69,6 +74,31 @@ pub enum Fit {
     No11b,
     /// WEP: refused (not safe).
     WepRefused,
+    /// WPA with TKIP: refused (not safe).
+    WpaRefused,
+    /// Its security is one this X51v doesn't have (an account sign-in,
+    /// WPA3 only until SAE is built, other ciphers).
+    NoSuite,
+}
+
+impl Fit {
+    /// Judged as the driver judges (`rp_drv_acx100::frame::Bss`): its
+    /// required rates against 802.11b's (`b_joins`), then its security
+    /// (WPA2 only where its RSN element offers CCMP with a password,
+    /// `psk_ccmp`; else [`Security::Other`] or WPA3).
+    #[must_use]
+    pub const fn judge(security: Security, b_joins: bool) -> Self {
+        if !b_joins {
+            return Self::No11b;
+        }
+        match security {
+            Security::Open | Security::Wpa2 => Self::Joins,
+            Security::Wep => Self::WepRefused,
+            Security::Wpa => Self::WpaRefused,
+            // SAE isn't built yet (wireless.md's security row).
+            Security::Wpa3 | Security::Other => Self::NoSuite,
+        }
+    }
 }
 
 /// A network seen.
@@ -88,6 +118,22 @@ pub struct Net {
     pub saved: bool,
     /// Joined now.
     pub joined: bool,
+    /// When it was joined, minutes since midnight.
+    pub since: Option<u16>,
+}
+
+/// Signal bars from the received strength in dBm: 4 at -55 or better, 3
+/// to -67, 2 to -75, 1 to -85, else 0 (802.11b's sensitivity is about
+/// -85 dBm at 11 Mbit/s and -94 at 1: no bars still joins, slowly).
+#[must_use]
+pub const fn bars_of(dbm: i16) -> u8 {
+    match dbm {
+        -55.. => 4,
+        -67..=-56 => 3,
+        -75..=-68 => 2,
+        -85..=-76 => 1,
+        _ => 0,
+    }
 }
 
 /// A Bluetooth device's kind (ADR-0033's allowed profiles).
@@ -101,6 +147,32 @@ pub enum Kind {
     Headset,
     /// Something this X51v has no profile for.
     Other,
+}
+
+impl Kind {
+    /// From the Class of Device an inquiry reports (Bluetooth's assigned
+    /// numbers: the major class in bits 12-8, the minor in 7-2).
+    /// Peripherals: a keyboard (with or without a pointer) or a pointing
+    /// device; audio: the kinds A2DP or the headset profiles serve
+    /// (headset, hands-free, loudspeaker, headphones, portable or car
+    /// audio, hi-fi). Anything else has no profile here.
+    #[must_use]
+    pub const fn from_class(class: u32) -> Self {
+        let major = (class >> 8) & 0x1F;
+        let minor = (class >> 2) & 0x3F;
+        match major {
+            5 => match minor >> 4 {
+                1 | 3 => Self::Keyboard,
+                2 => Self::Mouse,
+                _ => Self::Other,
+            },
+            4 => match minor {
+                1 | 2 | 5 | 6 | 7 | 8 | 10 => Self::Headset,
+                _ => Self::Other,
+            },
+            _ => Self::Other,
+        }
+    }
 }
 
 /// A Bluetooth device, paired or found.
@@ -183,6 +255,7 @@ impl Net {
             fit,
             saved: false,
             joined: false,
+            since: None,
         }
     }
 
@@ -277,6 +350,7 @@ impl Wireless {
         let mut home = Net::new(b"Home", 4, Security::Wpa2, Fit::Joins);
         home.saved = true;
         home.joined = true;
+        home.since = Some(9 * 60 + 12);
         let mut office = Net::new(b"Office", 2, Security::Wpa3, Fit::Joins);
         office.saved = true;
         let nets = [
@@ -313,6 +387,119 @@ impl Wireless {
     pub fn show_tab(&mut self, r: Radio) {
         self.tab = r;
         self.list.top();
+    }
+
+    /// A scan begins: the networks neither saved nor joined are forgotten
+    /// (what the scan hears again comes back; what moved away goes).
+    pub fn scan_begins(&mut self) {
+        for s in &mut self.nets {
+            if s.is_some_and(|n| !n.saved && !n.joined) {
+                *s = None;
+            }
+        }
+        if self
+            .open
+            .is_some_and(|o| self.nets[usize::from(o)].is_none())
+        {
+            self.open = None;
+        }
+    }
+
+    /// A network the scan heard (one access point's beacon): merged by
+    /// name, the strongest access point's signal kept; a hidden network
+    /// (no name) is passed over. With every place taken, it replaces the
+    /// weakest network neither saved nor joined, if it is stronger.
+    pub fn heard(&mut self, net: Net) {
+        if net.len == 0 {
+            return;
+        }
+        if let Some(n) = self
+            .nets
+            .iter_mut()
+            .flatten()
+            .find(|n| n.name() == net.name())
+        {
+            n.bars = n.bars.max(net.bars);
+            // One of its access points refusing 802.11b doesn't stop the
+            // others: the network fits if any does.
+            if net.fit == Fit::Joins || n.fit == Fit::No11b {
+                n.fit = net.fit;
+                n.security = net.security;
+            }
+            return;
+        }
+        if let Some(s) = self.nets.iter_mut().find(|s| s.is_none()) {
+            *s = Some(net);
+            return;
+        }
+        let weakest = self
+            .nets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.filter(|n| !n.saved && !n.joined).map(|n| (n.bars, i)))
+            .min();
+        if let Some((b, i)) = weakest
+            && b < net.bars
+        {
+            self.nets[i] = Some(net);
+            if self.open == Some(i as u8) {
+                self.open = None;
+            }
+        }
+    }
+
+    /// The network named `name` is joined now (`at`, minutes since
+    /// midnight), or none is (`name` empty); joining saves it.
+    pub fn joined(&mut self, name: &[u8], at: u16) {
+        for n in self.nets.iter_mut().flatten() {
+            let me = !name.is_empty() && n.name() == name;
+            if me && !n.joined {
+                n.since = Some(at);
+            } else if !me {
+                n.since = None;
+            }
+            n.joined = me;
+            n.saved |= me;
+        }
+    }
+
+    /// A device an inquiry found, or one paired: merged by name (its
+    /// address is the radio service's), its kind from its class.
+    pub fn found(&mut self, dev: Dev) {
+        if let Some(d) = self
+            .devs
+            .iter_mut()
+            .flatten()
+            .find(|d| d.name() == dev.name())
+        {
+            d.kind = dev.kind;
+            d.paired |= dev.paired;
+            d.connected = dev.connected;
+            d.battery = dev.battery.or(d.battery);
+            return;
+        }
+        if let Some(s) = self.devs.iter_mut().find(|s| s.is_none()) {
+            *s = Some(dev);
+        } else if let Some(s) = self.devs.iter_mut().find(|s| s.is_some_and(|d| !d.paired)) {
+            // Every place taken: a found device replaces one only found.
+            *s = Some(dev);
+        }
+    }
+
+    /// The radios switched on or off (the radio service's word).
+    pub fn radios(&mut self, wifi: bool, bt: bool) {
+        self.wifi = wifi;
+        self.bt = bt;
+    }
+
+    /// The networks kept now.
+    pub fn nets(&self) -> impl Iterator<Item = &Net> {
+        self.nets.iter().flatten()
+    }
+
+    /// The devices kept now.
+    pub fn devs(&self) -> impl Iterator<Item = &Dev> {
+        self.devs.iter().flatten()
     }
 
     /// The list's window.
@@ -488,13 +675,20 @@ impl Wireless {
         let sec: &[u8] = match net.security {
             Security::Open => b"Open",
             Security::Wep => b"WEP",
+            Security::Wpa => b"WPA",
             Security::Wpa2 => b"WPA2",
             Security::Wpa3 => b"WPA3",
+            Security::Other => b"Account sign-in or other",
         };
         let mut s = [0u8; 64];
         let n = match (net.fit, net.joined, net.saved) {
             (Fit::No11b, ..) => join(&mut s, &[b"Can't join: it needs 802.11g or newer"]),
             (Fit::WepRefused, ..) => join(&mut s, &[b"Not joined: WEP isn't safe"]),
+            (Fit::WpaRefused, ..) => join(&mut s, &[b"Not joined: WPA (TKIP) isn't safe"]),
+            (Fit::NoSuite, ..) if net.security == Security::Wpa3 => {
+                join(&mut s, &[b"Can't join yet: WPA3 only"])
+            }
+            (Fit::NoSuite, ..) => join(&mut s, &[b"Can't join: it needs an account sign-in"]),
             (Fit::Joins, true, _) => join(&mut s, &[b"Joined, ", sec]),
             (Fit::Joins, false, true) => join(&mut s, &[b"Saved, ", sec]),
             (Fit::Joins, false, false) if net.security == Security::Open => {
@@ -523,10 +717,19 @@ impl Wireless {
 
     /// An open network's details: what joining it means, and the key.
     fn net_detail(&self, f: &mut Frame, cx: &Ctx, r: Rect, net: &Net) {
+        let mut since = [0u8; 24];
+        let k = match net.since {
+            Some(m) => join(
+                &mut since,
+                &[b"Joined since ", rp_app::clock::time(m, cx.clock12).get()],
+            ),
+            None => join(&mut since, &[b"Joined"]),
+        };
         let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
             (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates", b"HOW"),
-            (Fit::WepRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
-            (Fit::Joins, true, _) => (b"Joined since 9:12 AM", b"LEAVE"),
+            (Fit::WepRefused | Fit::WpaRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
+            (Fit::NoSuite, ..) => (b"Set its router to WPA2 (or WPA2/WPA3) to join", b"HOW"),
+            (Fit::Joins, true, _) => (&since[..k], b"LEAVE"),
             (Fit::Joins, false, true) => (b"Joins by itself when near", b"FORGET"),
             (Fit::Joins, false, false) => (b"Its password once; kept on this X51v", b"JOIN"),
         };

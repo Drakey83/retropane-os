@@ -121,7 +121,7 @@ only, so notes use commas, not middle dots.
    channel, unit keys refused, the PIN given only while pairing that
    device. SDP's client (`rp_bt::sdp`): a service's records in one request, its PSM and HID report descriptor read. `rp-hid`, the one HID parser for USB and Bluetooth (ADR-0033 R1): a fixed table of the fields the OS uses, the HID specification's keyboard and mouse read as the boot layouts read them, ErrorRollOver passed over, hostile descriptors refused. Next on Bluetooth: HIDP's two channels carrying those reports to the input layer; the pairing screen with
    ADR-0033 P3's notice and a random 16-digit PIN in the Wireless app.
-   TCP's client and DNS's stub resolver in `rp-net` (2026-12-09, host-tested). Next: the dock relay's traffic over the air (ROADMAP Phase
+   TCP's client and DNS's stub resolver in `rp-net` (2026-12-09, host-tested). Transmit rate control in `rp_wlan::rate` (Windows Mobile's read from `tiacxwln.dll`; ours chooses on decayed counts with a confidence bound). The app's side of the radios (2026-12-09): a scan's beacons merged into one row a name with the strongest signal, each judged as the driver judges it (WPA with TKIP refused, WPA3-only and account sign-in networks said plainly), a device's kind from its Class of Device, the join time shown; the radio service that feeds it waits on the radios' power-on. Next: the dock relay's traffic over the air (ROADMAP Phase
    6's TCP/IP line), and the radio's power-on in test images (the owner's
    answer on the recorded sequences).
 3. **The app:** `rp-app-wireless`, its two pages with sample networks and

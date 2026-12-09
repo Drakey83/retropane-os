@@ -213,3 +213,139 @@ fn the_right_softkey_closes() {
     let mut w = Wireless::sample(Layout::OnePage);
     assert_eq!(w.event(Event::Key(Key::SoftRight), &ctx()), Reply::Close);
 }
+
+#[test]
+fn a_network_is_judged_as_the_driver_judges_it() {
+    assert_eq!(Fit::judge(Security::Wpa2, true), Fit::Joins);
+    assert_eq!(Fit::judge(Security::Open, true), Fit::Joins);
+    // g-only rates come first: it can't join whatever its security
+    assert_eq!(Fit::judge(Security::Wpa2, false), Fit::No11b);
+    assert_eq!(Fit::judge(Security::Wep, true), Fit::WepRefused);
+    assert_eq!(Fit::judge(Security::Wpa, true), Fit::WpaRefused);
+    assert_eq!(Fit::judge(Security::Wpa3, true), Fit::NoSuite);
+    assert_eq!(Fit::judge(Security::Other, true), Fit::NoSuite);
+}
+
+#[test]
+fn signal_bars_follow_the_strength_at_each_edge() {
+    for (dbm, b) in [
+        (-30, 4),
+        (-55, 4),
+        (-56, 3),
+        (-67, 3),
+        (-68, 2),
+        (-75, 2),
+        (-76, 1),
+        (-85, 1),
+        (-86, 0),
+        (-120, 0),
+    ] {
+        assert_eq!(bars_of(dbm), b, "{dbm} dBm");
+    }
+}
+
+#[test]
+fn a_device_kind_comes_from_its_class() {
+    // peripheral, keyboard; keyboard and pointer; pointer
+    assert_eq!(Kind::from_class(0x00_0540), Kind::Keyboard);
+    assert_eq!(Kind::from_class(0x00_05C0), Kind::Keyboard);
+    assert_eq!(Kind::from_class(0x00_0580), Kind::Mouse);
+    // a joystick (peripheral, no keyboard or pointer) has no profile here
+    assert_eq!(Kind::from_class(0x00_0504), Kind::Other);
+    // audio: headset (with the service bits set), headphones, car audio
+    assert_eq!(Kind::from_class(0x24_0404), Kind::Headset);
+    assert_eq!(Kind::from_class(0x24_0418), Kind::Headset);
+    assert_eq!(Kind::from_class(0x24_0420), Kind::Headset);
+    // audio's microphone, a phone, a computer
+    assert_eq!(Kind::from_class(0x00_0410), Kind::Other);
+    assert_eq!(Kind::from_class(0x5A_020C), Kind::Other);
+    assert_eq!(Kind::from_class(0x10_010C), Kind::Other);
+}
+
+#[test]
+fn a_scan_merges_access_points_by_name_and_keeps_the_strongest() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    w.heard(Net::new(b"Home", 2, Security::Wpa2, Fit::No11b));
+    w.heard(Net::new(b"Home", 3, Security::Wpa2, Fit::Joins));
+    w.heard(Net::new(b"Home", 1, Security::Wpa2, Fit::No11b));
+    w.heard(Net::new(b"", 4, Security::Open, Fit::Joins));
+    let nets: Vec<_> = w.nets().collect();
+    assert_eq!(nets.len(), 1, "one row a name, the hidden passed over");
+    assert_eq!((nets[0].bars, nets[0].fit), (3, Fit::Joins));
+}
+
+#[test]
+fn a_new_scan_forgets_what_moved_away_but_keeps_the_saved_and_joined() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    w.heard(Net::new(b"Home", 4, Security::Wpa2, Fit::Joins));
+    w.heard(Net::new(b"Office", 2, Security::Wpa2, Fit::Joins));
+    w.heard(Net::new(b"Cafe", 2, Security::Open, Fit::Joins));
+    w.joined(b"Home", 9 * 60 + 12);
+    w.joined(b"Office", 13 * 60);
+    w.joined(b"Home", 14 * 60);
+    let home = w.nets().find(|n| n.name() == b"Home").copied().unwrap();
+    assert!(home.joined && home.saved);
+    assert_eq!(home.since, Some(14 * 60), "joined again: the new time");
+    w.scan_begins();
+    let left: Vec<&[u8]> = w.nets().map(|n| n.name()).collect();
+    assert_eq!(left, [&b"Home"[..], &b"Office"[..]]);
+    w.joined(b"", 15 * 60);
+    assert!(w.nets().all(|n| !n.joined && n.since.is_none() && n.saved));
+}
+
+#[test]
+fn a_full_list_gives_way_only_to_a_stronger_network() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    for i in 0..NETS as u8 {
+        let mut net = Net::new(&[b'A' + i], 2, Security::Wpa2, Fit::Joins);
+        net.saved = i == 0;
+        w.heard(net);
+    }
+    w.heard(Net::new(b"weak", 1, Security::Wpa2, Fit::Joins));
+    assert!(w.nets().all(|n| n.name() != b"weak"));
+    w.heard(Net::new(b"strong", 4, Security::Wpa2, Fit::Joins));
+    assert!(w.nets().any(|n| n.name() == b"strong"));
+    assert!(w.nets().any(|n| n.name() == b"A"), "the saved one stays");
+    assert_eq!(w.nets().count(), NETS);
+}
+
+#[test]
+fn devices_merge_by_name_and_a_full_list_keeps_the_paired() {
+    let mut w = Wireless::new(Layout::Tabs, true, true);
+    w.found(Dev::new(
+        b"Keys",
+        Kind::from_class(0x540),
+        true,
+        false,
+        Some(70),
+    ));
+    w.found(Dev::new(b"Keys", Kind::Keyboard, false, true, None));
+    let d = w.devs().next().copied().unwrap();
+    assert!(d.paired && d.connected, "pairing isn't lost by an inquiry");
+    assert_eq!(d.battery, Some(70), "the battery kept until a new one");
+    for i in 0..DEVS as u8 {
+        w.found(Dev::new(&[b'a' + i], Kind::Other, false, false, None));
+    }
+    assert!(w.devs().any(|d| d.name() == b"Keys"));
+    assert_eq!(w.devs().count(), DEVS);
+}
+
+#[test]
+fn every_new_reason_is_drawn_without_a_panic() {
+    let mut w = Wireless::new(Layout::OnePage, true, true);
+    for (i, sec) in [Security::Wpa, Security::Wpa3, Security::Other]
+        .into_iter()
+        .enumerate()
+    {
+        w.heard(Net::new(
+            &[b'N', b'0' + i as u8],
+            3,
+            sec,
+            Fit::judge(sec, true),
+        ));
+    }
+    for i in 0..3u8 {
+        w.open = Some(i);
+        draw(&mut w);
+    }
+}
