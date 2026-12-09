@@ -82,3 +82,16 @@ own code.
    downloaded until you say yes. Until then the emulator's own model of
    the BRF6150 (start-up, inquiry, names) is what the radio's tests run
    against.
+
+10. **"Yes, fetch rustls."** The secure web connections the Weather app
+    and the browser need (TLS 1.3) were planned on 2026-10-30 as
+    `rustls` with `rustls-webpki` (the open-source Rust TLS library and
+    its certificate checker, Apache 2.0 / MIT / ISC), with Mozilla's list
+    of trusted certificate authorities built in. Tonight I wrote and
+    tested every piece of cryptography it needs, fitted to the X51v's
+    processor (ChaCha20-Poly1305, X25519, HKDF, SHA-384/512, ECDSA and RSA
+    signature checks, each checked against OpenSSL), so rustls would use
+    ours instead of a generic set. Getting rustls itself means
+    downloading it and its few dependencies from crates.io (Rust's
+    package site, about 2 MB of source), plus Mozilla's certificate list.
+    Nothing is downloaded until you say yes.
