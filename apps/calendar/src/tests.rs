@@ -1076,7 +1076,7 @@ fn the_calendar_is_exported_a_piece_at_a_time_and_reads_back_whole() {
             .contains("BEGIN:VTIMEZONE\r\nTZID:Europe/London")
     );
     c.net_answer(true, b"", &cx);
-    assert_eq!(c.status, b"Saved in the card's RetroPane folder");
+    assert_eq!(c.status_text.get(), b"Saved in the card's RetroPane folder");
 }
 
 #[test]

@@ -1695,27 +1695,29 @@ fn the_import_list_reaches_every_file_by_its_pages() {
     // every file comes into the window, and a still tap takes one.
     let mut seen = std::vec::Vec::new();
     for _ in 0..20 {
-        for &(_, k) in &c.io.rows_at[..c.io.n_at] {
+        for &(_, k) in c.io.files.shown() {
             if !seen.contains(&k) {
                 seen.push(k);
             }
         }
-        let before = c.io.scroll.offset();
+        let before = c.io.files.scroll.offset();
         c.event(Event::PenDown { x: 200, y: 400 }, &cx);
         c.event(Event::PenMove { x: 200, y: 350 }, &cx);
         c.event(Event::PenMove { x: 200, y: 300 }, &cx);
         c.event(Event::PenUp { x: 200, y: 300 }, &cx);
         draw(&mut c, &cx);
-        if c.io.scroll.offset() == before {
+        if c.io.files.scroll.offset() == before {
             break;
         }
     }
-    assert_eq!(seen.len(), c.io.n_rows, "every file reached");
+    assert_eq!(seen.len(), c.io.files.len(), "every file reached");
     assert!(!seen.contains(&u8::MAX), "no MORE key");
-    let &(r, k) = c.io.rows_at[..c.io.n_at]
-        .iter()
-        .find(|(r, _)| r.h == 46)
-        .expect("a whole row");
+    let &(r, k) =
+        c.io.files
+            .shown()
+            .iter()
+            .find(|(r, _)| r.h == 46)
+            .expect("a whole row");
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
     c.event(Event::PenDown { x, y }, &cx);
     c.event(Event::PenUp { x, y }, &cx);

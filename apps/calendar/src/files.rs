@@ -15,6 +15,8 @@
 //! each zone it uses. The device's zone is the one the owner picked, else
 //! guessed from the dock PC's offset, a US zone first.
 
+pub use rp_app::files::From;
+use rp_app::files::{self, Files, Got};
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::{Ctx, Event, Frame, Key, MARGIN, Rect, Reply, WIDE};
 use rp_pim::date;
@@ -23,15 +25,6 @@ use rp_pim::store::{Kind, tag};
 use rp_pim::zone::{self, Zone};
 
 use super::{Asked, Buf, Calendar, Text, View, clock};
-
-/// Where a file comes from or goes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum From {
-    /// The device's own card.
-    Card,
-    /// The PC on the dock.
-    Pc,
-}
 
 /// What the files' screen is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,40 +35,21 @@ pub enum Mode {
     Export,
 }
 
-/// A question about files, to the card or the PC.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Want {
-    /// The calendar files there.
-    List,
-    /// File `n` of the list.
-    File(u8),
-    /// The calendar written there.
-    Put,
-}
-
-/// The calendar being written: its length, the zones it uses, how far it
-/// has been sent (the record and the byte it starts at), and the store's
-/// change count it was counted at (a change in between stops it).
+/// The calendar being written (its length is the file list's): the zones
+/// it uses, how far it has been sent (the record and the byte it starts
+/// at), and the store's change count it was counted at (a change in
+/// between stops it).
 #[derive(Clone, Copy, Debug)]
 pub struct Export {
-    len: usize,
     zones: [Short<40>; 8],
     n_zones: usize,
     rec: usize,
     rec_at: usize,
     changes: u32,
-    /// The day its name carries (today).
-    day: i32,
 }
 
-/// The rows a files' screen lists.
-/// The files' rows a page lists (MORE after them turns the page).
-const ROWS: usize = 9;
-/// The files' list window's foot: the words under it start here.
+/// The files' list window's foot.
 const FILES_FOOT: u16 = 520;
-/// The files kept from the card's and the PC's lists: every one each
-/// lists (40 a side, R408: the list stopped at ten).
-const LIST: usize = 80;
 /// The zone picker's rows.
 const ZONE_ROWS: usize = 9;
 /// The time zone's row on the calendars' screen.
@@ -90,30 +64,14 @@ const fn zone_view() -> Rect {
     let top = FIELD.y + FIELD.h + 8;
     Rect::new(0, top, rp_app::W, kit::CONTENT.y + kit::CONTENT.h - top)
 }
-/// The export's two keys.
-const TO_CARD: Rect = Rect::new(MARGIN, 220, WIDE, 52);
-const TO_PC: Rect = Rect::new(MARGIN, 284, WIDE, 52);
-
 /// The import and export state's one field list (`rp_hal_mem::in_place!`):
 /// [`Io::new`] and [`Io::new_in`].
 macro_rules! io_start {
     ($($how:tt)*) => {
         rp_hal_mem::in_place!($($how)* Io {
                 mode: Mode::Import,
-                rows: @each (From::Card, 0, Text::EMPTY),
-                page: 0,
-                scroll: rp_app::scroll::List::new(),
-                view: Rect::new(0, 0, 0, 0),
-                n_rows: 0,
-                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 2],
-                n_at: 0,
-                want_card: None,
-                want_pc: None,
-                card_asked: None,
-                pc_asked: None,
-                chosen: Text::EMPTY,
+                files: @with |s| Files::new_in(s, b"ics"),
                 export: None,
-                status: b"",
                 query: [0; 24],
                 query_n: 0,
                 typing: false,
@@ -129,26 +87,12 @@ macro_rules! io_start {
 }
 
 /// The state of the files' and the zones' screens.
-#[derive(Clone, Copy, Debug)]
 pub struct Io {
     pub mode: Mode,
-    rows: [(From, u8, Text); LIST],
-    /// The page of the files shown (R414: one list now, always 0).
-    page: usize,
-    /// The files' kinetic scroll and its window (R414).
-    scroll: rp_app::scroll::List,
-    view: Rect,
-    n_rows: usize,
-    rows_at: [(Rect, u8); ROWS + 2],
-    n_at: usize,
-    want_card: Option<Want>,
-    want_pc: Option<Want>,
-    card_asked: Option<Want>,
-    pc_asked: Option<Want>,
-    /// The file chosen (its name, a new calendar's).
-    chosen: Text,
+    /// The card's and the PC's .ics files, read and written (R506: the
+    /// apps' one list).
+    files: Files,
     export: Option<Export>,
-    pub status: &'static [u8],
     /// The zone picker's search, its rows on screen and each one's place
     /// in the list, how many the list holds, and its scroll (R475: the
     /// stylus scrolls it; it was paged by the D-pad).
@@ -168,7 +112,7 @@ pub struct Io {
 impl Io {
     /// Nothing under way.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         io_start!(value)
     }
 
@@ -183,11 +127,14 @@ impl Io {
         let files = view == View::Files;
         let zones = view == View::Zones;
         let export = files && self.mode == Mode::Export;
-        self.rows_at[..self.n_at]
-            .iter()
-            .map(|r| r.0)
+        self.files
+            .targets()
             .filter(move |_| files && !export)
-            .chain([TO_CARD, TO_PC].into_iter().filter(move |_| export))
+            .chain(
+                [files::TO_CARD, files::TO_PC]
+                    .into_iter()
+                    .filter(move |_| export),
+            )
             .chain(core::iter::once(FIELD).filter(move |_| zones))
             .chain(
                 self.zones_at[..self.n_zones]
@@ -304,17 +251,13 @@ impl Calendar {
         }
         if IMPORT_KEY.contains_point(x, y) {
             self.io.mode = Mode::Import;
-            self.io.n_rows = 0;
-            self.io.page = 0;
-            self.io.want_card = Some(Want::List);
-            self.io.want_pc = Some(Want::List);
-            self.io.status = b"Looking on the card and your PC...";
+            self.io.files.list();
             self.view = View::Files;
             return true;
         }
         if EXPORT_KEY.contains_point(x, y) {
             self.io.mode = Mode::Export;
-            self.io.status = b"";
+            self.io.files.status = rp_app::Text::EMPTY;
             self.view = View::Files;
             return true;
         }
@@ -324,142 +267,29 @@ impl Calendar {
     // ---- The files' screen -------------------------------------------
 
     pub(crate) fn files_view(&mut self, f: &mut Frame, cx: &Ctx) {
-        self.io.n_at = 0;
-        let import = self.io.mode == Mode::Import;
-        kit::large_title(
-            f,
-            cx,
-            36,
-            if import {
-                b"Import a calendar"
-            } else {
-                b"Export the calendar"
-            },
-            if import {
-                b".ics files on the card and your PC"
-            } else {
-                b"Every appointment, one .ics file"
-            },
-            tint::CALENDAR,
-        );
-        let mut y = FIELD.y;
-        if import {
-            // Every file in one list the stylus moves (R414: it paged with
-            // a MORE key), clipped to its window.
-            let view = Rect::new(0, y, rp_app::W, FILES_FOOT - y);
-            self.io.view = view;
-            let outer = self.io.scroll.window(f, view);
-            let base = i32::from(y) - self.io.scroll.offset();
-            for k in 0..self.io.n_rows {
-                let at = base + k as i32 * 50;
-                if at + 46 <= i32::from(view.y) || !(0..i32::from(FILES_FOOT)).contains(&at) {
-                    continue;
-                }
-                if self.io.n_at >= self.io.rows_at.len() {
-                    break;
-                }
-                let (from, _, name) = self.io.rows[k];
-                let r = Rect::new(MARGIN, at as u16, WIDE, 46);
-                kit::panel(f, cx, r);
-                kit::fitted(
-                    f,
-                    r.x + 14,
-                    r.y + 29,
-                    cx.fonts.ui,
-                    TEXT,
-                    name.get(),
-                    r.w - 110,
-                );
-                kit::right(
-                    f,
-                    r.right() - 14,
-                    r.y + 29,
-                    cx.fonts.label,
-                    tint::CALENDAR,
-                    match from {
-                        From::Card => b"CARD",
-                        From::Pc => b"PC",
-                    },
-                );
-                self.io.rows_at[self.io.n_at] = (r.intersect(&view), k as u8);
-                self.io.n_at += 1;
-            }
-            f.push(rp_app::Cmd::Clip { r: outer });
-            let content = (self.io.n_rows as u16).saturating_mul(50);
-            self.io.scroll.fit(content, view.h);
-            y += content.min(view.h);
-            if self.io.n_rows == 0 && self.io.want_card.is_none() && self.io.card_asked.is_none() {
-                kit::text(
-                    f,
-                    MARGIN + 8,
-                    y + 26,
-                    cx.fonts.ui,
-                    DIM,
-                    b"No .ics file on the card or the PC yet",
-                );
-                kit::text(
-                    f,
-                    MARGIN + 8,
-                    y + 50,
-                    cx.fonts.ui,
-                    DIM,
+        if self.io.mode == Mode::Import {
+            self.io.files.draw(
+                f,
+                cx,
+                b"Import a calendar",
+                b".ics files on the card and your PC",
+                tint::CALENDAR,
+                &[
+                    b"No .ics file on the card or the PC yet.",
                     b"Put one in the card's RetroPane folder,",
-                );
-                kit::text(
-                    f,
-                    MARGIN + 8,
-                    y + 74,
-                    cx.fonts.ui,
-                    DIM,
-                    b"or Documents\\RetroPane on your PC",
-                );
-            }
+                    b"or in Documents\\RetroPane on your PC.",
+                ],
+                FILES_FOOT,
+            );
         } else {
-            let mut name = Buf::<40>::new();
-            export_name(cx.now.day, &mut name);
-            kit::text(
+            let name = files::export_name(b"Calendar", cx.now.day, b"ics");
+            self.io.files.draw_export(
                 f,
-                MARGIN + 8,
-                FIELD.y + 26,
-                cx.fonts.label,
-                DIM,
-                b"THE FILE",
-            );
-            kit::fitted(
-                f,
-                MARGIN + 100,
-                FIELD.y + 27,
-                cx.fonts.ui,
-                TEXT,
+                cx,
+                b"Export the calendar",
+                b"Every appointment, one .ics file",
+                tint::CALENDAR,
                 name.get(),
-                WIDE - 110,
-            );
-            for (r, word, sub) in [
-                (
-                    TO_CARD,
-                    &b"Save to the card"[..],
-                    &b"In its RetroPane folder"[..],
-                ),
-                (
-                    TO_PC,
-                    b"Save to your PC",
-                    b"Documents\\RetroPane, over the dock",
-                ),
-            ] {
-                kit::key(f, cx, r, kit::KeyState::On);
-                kit::text(f, r.x + 16, r.y + 24, cx.fonts.ui, TEXT, word);
-                kit::text(f, r.x + 16, r.y + 44, cx.fonts.label, DIM, sub);
-            }
-            y = TO_PC.bottom() + 8;
-        }
-        if !self.io.status.is_empty() {
-            kit::text(
-                f,
-                MARGIN + 8,
-                y + 26,
-                cx.fonts.ui,
-                kit::FOCUS,
-                self.io.status,
             );
         }
     }
@@ -469,19 +299,12 @@ impl Calendar {
         if self.view == View::Zones {
             return self.zones_event(e, cx);
         }
-        // The files' list follows the stylus and flies on (R414).
-        if self.io.mode != Mode::Export {
-            match self.io.scroll.event(e, self.io.view, cx.ms) {
-                rp_app::scroll::Answer::Moved => {
-                    return if self.io.scroll.moving() {
-                        Reply::Animate
-                    } else {
-                        Reply::Redraw
-                    };
-                }
-                rp_app::scroll::Answer::Nothing => return Reply::Nothing,
-                _ => {}
-            }
+        // The files' list follows the stylus and flies on (R414); a tap
+        // on a row asks for that file.
+        if self.io.mode != Mode::Export
+            && let Some(r) = self.io.files.event(e, cx)
+        {
+            return r;
         }
         match e {
             Event::Key(Key::SoftLeft) => {
@@ -489,36 +312,13 @@ impl Calendar {
                 Reply::Redraw
             }
             Event::PenUp { x, y } if self.io.mode == Mode::Export => {
-                let to = if TO_CARD.contains_point(x, y) {
-                    From::Card
-                } else if TO_PC.contains_point(x, y) {
-                    From::Pc
-                } else {
-                    return Reply::Nothing;
-                };
-                self.start_export(cx, to);
-                Reply::Redraw
-            }
-            Event::PenUp { x, y } => {
-                let Some(&(_, k)) = self.io.rows_at[..self.io.n_at]
-                    .iter()
-                    .find(|(r, _)| r.contains_point(x, y))
-                else {
-                    return Reply::Nothing;
-                };
-                // The MORE key: the next page (the first after the last).
-                if k == u8::MAX {
-                    self.io.page = (self.io.page + 1) % kit::pages(self.io.n_rows, ROWS);
-                    return Reply::Redraw;
+                match Files::export_tap(x, y) {
+                    Some(to) if self.io.files.putting().is_none() => {
+                        self.start_export(cx, to);
+                        Reply::Redraw
+                    }
+                    _ => Reply::Nothing,
                 }
-                let (from, n, name) = self.io.rows[usize::from(k)];
-                self.io.chosen = name;
-                match from {
-                    From::Card => self.io.want_card = Some(Want::File(n)),
-                    From::Pc => self.io.want_pc = Some(Want::File(n)),
-                }
-                self.io.status = b"Reading the file...";
-                Reply::Redraw
             }
             _ => Reply::Nothing,
         }
@@ -528,123 +328,40 @@ impl Calendar {
 
     /// The card's question, if one waits.
     pub(crate) fn files_card_ask(&mut self) -> Option<rp_app::NetAsk> {
-        let want = self.io.want_card.take()?;
-        self.io.card_asked = Some(want);
-        Some(self.files_ask(want, true))
+        self.io.files.card_ask()
     }
 
     /// The PC's question, if one waits.
     pub(crate) fn files_net_ask(&mut self) -> Option<rp_app::NetAsk> {
-        let want = self.io.want_pc.take()?;
-        self.io.pc_asked = Some(want);
+        let a = self.io.files.net_ask()?;
         self.asked = Asked::Nothing;
-        Some(self.files_ask(want, false))
-    }
-
-    fn files_ask(&self, want: Want, card: bool) -> rp_app::NetAsk {
-        let mut arg = Buf::<64>::new();
-        let what: &'static [u8] = match (want, card) {
-            (Want::List, true) => {
-                arg.s(b"ics");
-                b"CARDFILES"
-            }
-            (Want::List, false) => {
-                arg.s(b"ics");
-                b"FILES"
-            }
-            (Want::File(n), c) => {
-                arg.num(u32::from(n)).s(b" ics");
-                if c { b"CARDFILE" } else { b"FILE" }
-            }
-            (Want::Put, c) => {
-                let len = self.io.export.map_or(0, |x| x.len);
-                arg.num(len as u32).s(b" ");
-                let mut name = Buf::<40>::new();
-                export_name(self.io.export.map_or(0, |x| x.day), &mut name);
-                arg.s(name.get());
-                if c { b"CARDPUT" } else { b"PUT" }
-            }
-        };
-        rp_app::NetAsk {
-            what,
-            arg: rp_app::Text::of(arg.get()),
-        }
+        Some(a)
     }
 
     /// Whether an answer is the files' (the card's, or the PC's).
     pub(crate) const fn files_asking(&self) -> bool {
-        self.io.card_asked.is_some() || self.io.pc_asked.is_some()
+        self.io.files.asking()
     }
 
-    /// An answer to a files' question.
+    /// An answer to a files' question: a file read in, or the export's
+    /// result said on the calendars' screen.
     pub(crate) fn files_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        let (want, from) = match (self.io.card_asked.take(), self.io.pc_asked) {
-            (Some(w), _) => (w, From::Card),
-            (None, Some(w)) => {
-                self.io.pc_asked = None;
-                (w, From::Pc)
-            }
-            (None, None) => return Reply::Nothing,
-        };
-        match want {
-            Want::List => {
-                if ok {
-                    self.take_files(body, from);
-                }
-                if self.io.want_card.is_none()
-                    && self.io.card_asked.is_none()
-                    && self.io.want_pc.is_none()
-                    && self.io.pc_asked.is_none()
-                {
-                    self.io.status = if self.io.n_rows == 0 {
-                        b""
-                    } else {
-                        b"Choose a file"
-                    };
-                }
-            }
-            Want::File(_) if !ok => {
-                self.io.status = match from {
-                    From::Card => b"The card's file couldn't be read",
-                    From::Pc => b"No connection to your PC (the dock)",
-                };
-            }
-            Want::File(_) => {
-                self.import(body, cx);
+        let putting = self.io.files.putting().is_some();
+        match self.io.files.answer(ok, body) {
+            Got::Listed => {}
+            Got::File(b) => {
+                self.import(b, cx);
                 self.view = View::Calendars;
             }
-            Want::Put => {
+            Got::Said if putting => {
                 self.io.export = None;
-                self.status = match (ok, from) {
-                    (true, From::Card) => b"Saved in the card's RetroPane folder",
-                    (true, From::Pc) => b"Saved in Documents\\RetroPane on your PC",
-                    (false, From::Card) => b"The card didn't take the file",
-                    (false, From::Pc) => b"No connection to your PC (the dock)",
-                };
+                let said = self.io.files.status;
+                self.set_status(said.get());
                 self.view = View::Calendars;
             }
+            Got::Said => {}
         }
         Reply::Redraw
-    }
-
-    /// A list of "n|name" lines added to the rows.
-    fn take_files(&mut self, body: &[u8], from: From) {
-        for line in body.split(|&c| c == b'\n') {
-            let Some(bar) = line.iter().position(|&c| c == b'|') else {
-                continue;
-            };
-            let Some(n) = line[..bar].iter().try_fold(0u8, |v, &c| {
-                c.is_ascii_digit()
-                    .then(|| v.checked_mul(10)?.checked_add(c - b'0'))
-                    .flatten()
-            }) else {
-                continue;
-            };
-            if self.io.n_rows < LIST {
-                self.io.rows[self.io.n_rows] = (from, n, Text::of(&line[bar + 1..]));
-                self.io.n_rows += 1;
-            }
-        }
     }
 
     // ---- Import --------------------------------------------------------
@@ -658,7 +375,7 @@ impl Calendar {
             return;
         };
         let Some(store) = guard.as_mut() else { return };
-        let name = self.io.chosen;
+        let name = self.io.files.chosen;
         let stem = {
             let n = name.get();
             &n[..n.iter().rposition(|&c| c == b'.').unwrap_or(n.len())]
@@ -715,7 +432,7 @@ impl Calendar {
                 b" appointments"
             });
         }
-        self.io.status = b"";
+        self.io.files.status = rp_app::Text::EMPTY;
         self.set_status(b.get());
     }
 
@@ -736,13 +453,11 @@ impl Calendar {
         };
         let Some(store) = guard.as_ref() else { return };
         let mut x = Export {
-            len: 0,
             zones: [Short::new(); 8],
             n_zones: 0,
             rec: 0,
             rec_at: 0,
             changes: store.changes(),
-            day: cx.now.day,
         };
         let device = self.io.device;
         for r in store.all(Kind::Appointment) {
@@ -757,19 +472,15 @@ impl Calendar {
         }
         let mut len = 0;
         emit(store, &x, device, cx, &mut |b| len += b.len());
-        x.len = len;
         drop(guard);
         self.io.export = Some(x);
-        match to {
-            From::Card => self.io.want_card = Some(Want::Put),
-            From::Pc => self.io.want_pc = Some(Want::Put),
-        }
-        self.io.status = b"Saving...";
+        let name = files::export_name(b"Calendar", cx.now.day, b"ics");
+        self.io.files.put(to, len, name.get());
     }
 
     /// The export's bytes from `at` into `out`.
     pub(crate) fn files_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
-        let Some(mut x) = self.io.export else {
+        let (Some(mut x), Some(len)) = (self.io.export, self.io.files.putting()) else {
             return 0;
         };
         let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
@@ -778,7 +489,7 @@ impl Calendar {
         let Some(store) = guard.as_ref() else {
             return 0;
         };
-        if store.changes() != x.changes || at >= x.len {
+        if store.changes() != x.changes || at >= len {
             return 0;
         }
         // From the record the last piece ended in (pieces come in order).
@@ -1059,19 +770,6 @@ fn zone_of(r: &rp_pim::store::Rec<'_>, device: Option<Zone>) -> Short<40> {
 }
 
 /// "Calendar 2026-11-23.ics".
-fn export_name(day: i32, out: &mut Buf<40>) {
-    let d = date::date_of(day);
-    out.s(b"Calendar ").num(d.year.unsigned_abs()).s(b"-");
-    if d.month < 10 {
-        out.s(b"0");
-    }
-    out.num(u32::from(d.month)).s(b"-");
-    if d.day < 10 {
-        out.s(b"0");
-    }
-    out.num(u32::from(d.day)).s(b".ics");
-}
-
 /// The whole file to `sink`.
 fn emit(
     store: &rp_pim::store::Store<'_>,
@@ -1164,7 +862,7 @@ impl Calendar {
         self.keep_zone(cx, z);
     }
     pub(crate) fn io_row(&self, k: usize) -> Option<Rect> {
-        self.io.rows_at[..self.io.n_at].get(k).map(|r| r.0)
+        self.io.files.shown().get(k).map(|r| r.0)
     }
     pub(crate) fn zone_row(&self, k: usize) -> Option<Rect> {
         let j = self.io.zone_k[..self.io.n_zones]
@@ -1181,4 +879,4 @@ impl Calendar {
 
 /// The export's key to the card (the tests tap it).
 #[cfg(test)]
-pub const TO_CARD_FOR_TEST: Rect = TO_CARD;
+pub const TO_CARD_FOR_TEST: Rect = files::TO_CARD;

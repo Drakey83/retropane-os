@@ -108,7 +108,17 @@ tick it off with a satisfying tap.
   status and Outlook's own lines, in `KEEP` (`rp_pim::todo`).
 - **Proof:** `a_windows_mobile_task_reads_into_the_stores_fields_and_keeps_the_rest`,
   `tasks_go_through_the_store_and_a_written_file_unchanged`.
-- **Not yet:** Tasks' own Import and Export (R506).
+- **Import and Export (R506, 2026-12-09):** the three-dot menu's
+  *Import tasks* lists the card's and the PC's `.ics` files together (the
+  apps' one file list, `rp_app::files`, which Calendar and Contacts now
+  use too); the chosen file goes into a list named after it (made if
+  there is room, eight lists at most, else into the first), a task kept
+  already (its UID, or with none its title and due day) is left out and
+  counted, and each step is joined to its task by `RELATED-TO` whatever
+  the file's order. *Export every task* writes `Tasks YYYY-MM-DD.ics` to
+  the card or the PC a piece at a time, a step's `RELATED-TO` naming its
+  task's UID. Proof: `tasks_are_imported_from_the_cards_list_and_exported_whole_in_pieces`;
+  on the emulator, `emu-apps` exports to the card and reads the file back.
 
 ## What would overturn it
 

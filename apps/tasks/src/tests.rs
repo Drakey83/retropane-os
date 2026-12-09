@@ -1215,3 +1215,120 @@ fn a_made_task_takes_a_repeat_from_its_row() {
         "the line after a cancelled Typed... adds a task"
     );
 }
+
+/// An Outlook file with a step before its task (a file's order is its
+/// own): the step is joined by RELATED-TO whatever comes first.
+const OUTLOOK: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:step-1@x\r\nSUMMARY:Call the bank\r\nRELATED-TO:task-1@x\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:task-1@x\r\nSUMMARY:File the report\r\nDUE;VALUE=DATE:20261210\r\nPRIORITY:1\r\nX-MS-OLK-MILEAGE:12 miles\r\nEND:VTODO\r\nBEGIN:VTODO\r\nSUMMARY:No uid here\r\nDUE;VALUE=DATE:20261211\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+
+/// R506: a file chosen from the card's list goes into a list named after
+/// it, its step joined to its task, a second read adds nothing; every
+/// task goes out again as one file, sent in pieces, with all it came
+/// with.
+#[test]
+fn tasks_are_imported_from_the_cards_list_and_exported_whole_in_pieces() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut t = Tasks::new(&FIRST_LISTS);
+    draw(&mut t, &cx);
+    let open = |t: &mut Tasks, cx: &Ctx| {
+        t.picked(menu::Pick::Action(2));
+        let a = t.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDFILES"[..], &b"ics"[..]));
+        t.net_answer(true, b"0|Work.ics\n", cx);
+        let a = t.net_ask().unwrap();
+        assert_eq!(a.what, b"FILES");
+        t.net_answer(false, rp_app::NO_LINK, cx);
+        draw(t, cx);
+        let row = t
+            .files_targets_for_test()
+            .next()
+            .expect("the card's file listed");
+        tap(t, cx, row);
+        let a = t.card_ask().unwrap();
+        assert_eq!((a.what, a.arg.get()), (&b"CARDFILE"[..], &b"0 ics"[..]));
+        t.net_answer(true, OUTLOOK, cx);
+        t.files.status
+    };
+    assert_eq!(open(&mut t, &cx).get(), b"3 tasks added");
+    {
+        let g = pim.borrow();
+        let s = g.as_ref().unwrap();
+        let work = s
+            .all(Kind::List)
+            .find(|r| r.text(tag::NAME) == b"Work")
+            .expect("a list named after the file")
+            .id;
+        let all: std::vec::Vec<_> = s.all(Kind::Task).collect();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|r| r.num(tag::LIST) == Some(work)));
+        let task = all
+            .iter()
+            .find(|r| r.text(tag::UID) == b"task-1@x")
+            .unwrap();
+        let step = all
+            .iter()
+            .find(|r| r.text(tag::UID) == b"step-1@x")
+            .unwrap();
+        assert_eq!(
+            step.num(tag::PARENT),
+            Some(task.id),
+            "the step joined to its task"
+        );
+    }
+    // The same file again: nothing doubled (by UID, and by title and day
+    // for the one without).
+    assert_eq!(open(&mut t, &cx).get(), b"0 tasks added, 3 kept already");
+    assert_eq!(tasks(pim).len(), 3);
+
+    // Export to the PC, read back in 97-byte pieces (a piece ends inside
+    // a record: the next starts mid-way).
+    t.event(Event::Key(Key::SoftLeft), &cx);
+    t.picked(menu::Pick::Action(3));
+    draw(&mut t, &cx);
+    tap(&mut t, &cx, rp_app::files::TO_PC);
+    let a = t.net_ask().unwrap();
+    assert_eq!(a.what, b"PUT");
+    let arg = std::string::String::from_utf8_lossy(a.arg.get()).into_owned();
+    let (len, name) = arg.split_once(' ').unwrap();
+    assert!(
+        name.starts_with("Tasks ") && name.ends_with(".ics"),
+        "{name}"
+    );
+    let len: usize = len.parse().unwrap();
+    let mut file = std::vec::Vec::new();
+    let mut piece = [0u8; 97];
+    loop {
+        let n = t.net_body(file.len(), &mut piece, &cx);
+        if n == 0 {
+            break;
+        }
+        file.extend_from_slice(&piece[..n]);
+    }
+    assert_eq!(file.len(), len, "every byte counted is sent");
+    let text = std::string::String::from_utf8_lossy(&file);
+    assert!(text.starts_with("BEGIN:VCALENDAR") && text.ends_with("END:VCALENDAR\r\n"));
+    let mut back = std::vec::Vec::new();
+    rp_pim::todo::each(&file, 0, |x| {
+        back.push((
+            x.title.get().to_vec(),
+            x.uid.get().to_vec(),
+            x.parent.get().to_vec(),
+        ));
+        true
+    });
+    assert_eq!(back.len(), 3, "{text}");
+    assert!(back.contains(&(
+        b"Call the bank".to_vec(),
+        b"step-1@x".to_vec(),
+        b"task-1@x".to_vec()
+    )));
+    assert!(
+        text.contains("X-MS-OLK-MILEAGE:12 miles"),
+        "kept lines go out: {text}"
+    );
+    t.net_answer(true, b"", &cx);
+    assert_eq!(
+        t.files.status.get(),
+        b"Saved in Documents\\RetroPane on your PC"
+    );
+}

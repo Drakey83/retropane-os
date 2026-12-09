@@ -17,6 +17,9 @@ use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, T
 use rp_pim::date;
 use rp_pim::store::{Kind, tag};
 
+mod files;
+pub use files::Screen as FilesScreen;
+
 /// The add line under a list's title (public for the emulator's walk of
 /// the apps kit's step 11, R400).
 pub const ADD_LINE: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 40);
@@ -142,13 +145,21 @@ const SETTINGS: [Setting; 2] = [
     },
 ];
 /// The three-dot menu's actions (R412), before Settings and About.
-const ACTIONS: [menu::Action; 2] = [
+const ACTIONS: [menu::Action; 4] = [
     menu::Action::new(b"Lists", b"make, rename, recolor"),
     menu::Action::new(b"Find", b"across every list"),
+    menu::Action::new(b"Import tasks", b".ics from the card or your PC"),
+    menu::Action::new(b"Export every task", b"to the card or your PC"),
 ];
 
 /// The Tasks program.
 pub struct Tasks {
+    /// The card's and the PC's files (R506), its screen when one shows,
+    /// the export under way and the to-do it reads each task into.
+    files: rp_app::files::Files,
+    files_screen: Option<files::Screen>,
+    export: Option<files::Export>,
+    work: rp_pim::todo::Todo,
     lists: [ListRow; 8],
     /// What the last DONE added, for the run log ([`Program::log`]).
     said: &'static str,
@@ -399,23 +410,33 @@ fn num(out: &mut [u8], v: u32) -> usize {
     n
 }
 
-impl Tasks {
-    /// No tasks yet.
-    #[must_use]
-    pub fn new(lists: &'static [List]) -> Self {
-        let mut rows = [ListRow {
-            id: 0,
-            name: Text::EMPTY,
-            colour: kit::IDENTITY[4],
-        }; 8];
-        for (r, l) in rows.iter_mut().zip(lists) {
-            r.name = Text::of(l.name);
-            r.colour = l.colour;
-        }
-        Self {
-            lists: rows,
+/// The lists a new Tasks starts with, as rows.
+fn first_rows(lists: &'static [List]) -> [ListRow; 8] {
+    let mut rows = [ListRow {
+        id: 0,
+        name: Text::EMPTY,
+        colour: kit::IDENTITY[4],
+    }; 8];
+    for (r, l) in rows.iter_mut().zip(lists) {
+        r.name = Text::of(l.name);
+        r.colour = l.colour;
+    }
+    rows
+}
+
+/// Every field's start, made as a value or straight into a slot
+/// (`rp_hal_mem::in_place!`, the stack rule: the file list is 3.6 KB):
+/// one list for [`Tasks::new`] and [`Tasks::new_in`].
+macro_rules! tasks_start {
+    ($lists:expr, $($how:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Tasks {
+            files: @with |s| rp_app::files::Files::new_in(s, b"ics"),
+            files_screen: None,
+            export: None,
+            work: rp_pim::todo::Todo::new(),
+            lists: first_rows($lists),
             said: "",
-            n_lists: lists.len().clamp(1, 8),
+            n_lists: $lists.len().clamp(1, 8),
             tasks: [None; MAX],
             seen: None,
             boxes: [(Rect::new(0, 0, 0, 0), 0); 12],
@@ -473,7 +494,23 @@ impl Tasks {
             n_keys: 0,
             steps_at: [(Rect::new(0, 0, 0, 0), 0, false); 6],
             n_steps: 0,
-        }
+        })
+    };
+}
+
+impl Tasks {
+    /// No tasks yet.
+    #[must_use]
+    pub fn new(lists: &'static [List]) -> Self {
+        tasks_start!(lists, value)
+    }
+
+    /// [`Tasks::new`] made in its slot.
+    pub fn new_in<'a>(
+        slot: &'a mut core::mem::MaybeUninit<Self>,
+        lists: &'static [List],
+    ) -> &'a mut Self {
+        tasks_start!(lists, slot,)
     }
 
     /// The lists and tasks copied again from the store when its records
@@ -680,6 +717,8 @@ impl Tasks {
                 self.renaming = None;
                 self.ask_delete = None;
             }
+            menu::Pick::Action(2) => self.open_files(files::Screen::Import),
+            menu::Pick::Action(3) => self.open_files(files::Screen::Export),
             menu::Pick::Action(_) => {
                 self.find = true;
                 self.typing = true;
@@ -2010,9 +2049,34 @@ pub fn opened(_today: i32) -> Tasks {
     Tasks::new(&FIRST_LISTS)
 }
 
+/// Tasks made in the program's slot (the shell's call: off the stack).
+pub fn opened_in(slot: &mut core::mem::MaybeUninit<Tasks>, _today: i32) -> &mut Tasks {
+    Tasks::new_in(slot, &FIRST_LISTS)
+}
+
 impl Program for Tasks {
     fn accent(&self) -> Option<rp_app::Argb> {
         Some(rp_app::kit::tint::TASKS)
+    }
+
+    // The files' questions and answers (R506): the card's and the PC's.
+    fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        self.files.net_ask()
+    }
+
+    fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        self.files.card_ask()
+    }
+
+    fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        if self.files.asking() {
+            return self.files_answer(ok, body, cx);
+        }
+        Reply::Nothing
+    }
+
+    fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
+        self.files_body(at, out, cx)
     }
 
     fn title(&self) -> &'static str {
@@ -2032,6 +2096,7 @@ impl Program for Tasks {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
+            _ if self.files_screen.is_some() => ("Back", ""),
             _ if self.pad.is_some() => ("Cancel", "Set"),
             _ if self.page.is_some() => ("Back", ""),
             _ if self.alert_pick.is_some() => ("Back", "Done"),
@@ -2069,6 +2134,9 @@ impl Program for Tasks {
         if !self.prefs_read {
             self.prefs_read = true;
             menu::load(cx, b"Tasks", &mut self.prefs);
+        }
+        if let Some(s) = self.files_screen {
+            return self.files_draw(f, cx, s);
         }
         match self.page {
             Some(menu::Pick::About) => {
@@ -2158,6 +2226,9 @@ impl Program for Tasks {
         }
         if self.page.is_some() {
             return self.settings_event(e, cx);
+        }
+        if let Some(s) = self.files_screen {
+            return self.files_event(e, cx, s);
         }
         if let Some((id, at)) = self.repeat_pick {
             return self.repeat_event(e, cx, id, at);

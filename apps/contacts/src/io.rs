@@ -15,6 +15,8 @@
 //! picture file on the card is read in pieces a camera's 4 MB needs (its
 //! own thumbnail first: rp_pim::jpeg).
 
+pub use rp_app::files::From;
+use rp_app::files::{Files, Got};
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::{Ctx, Event, Frame, Key, MARGIN, Pic, Rect, Reply, Text, WIDE};
 use rp_pim::jpeg::{self, Decoder, Progress};
@@ -23,24 +25,10 @@ use rp_pim::vcard::{self, Card, Version};
 
 use super::{Contacts, PHOTO_PAGES, View, photo};
 
-/// Where a file comes from or goes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum From {
-    /// The device's own card.
-    Card,
-    /// The PC on the dock.
-    Pc,
-}
-
-/// A question about files, to the card or the PC.
+/// A question of Contacts' own to the card (the files' are
+/// [`rp_app::files`]').
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Want {
-    /// The .vcf files there.
-    List,
-    /// File `n` of the list.
-    File(u8),
-    /// Every person written there.
-    Put,
     /// The card's pictures.
     Pics,
     /// Picture `n` of the card's from byte `at`.
@@ -58,16 +46,14 @@ enum Tool {
     Doubles,
 }
 
-/// The export under way: its length, how far it has been sent (the
-/// record and the byte it starts at), the store's change count it was
-/// counted at, the day its name carries.
+/// The export under way (its length is the file list's): how far it has
+/// been sent (the record and the byte it starts at), the store's change
+/// count it was counted at.
 #[derive(Clone, Copy, Debug)]
 struct Export {
-    len: usize,
     rec: usize,
     rec_at: usize,
     changes: u32,
-    day: i32,
 }
 
 /// A card picture being read into the chooser's grid: the card's file
@@ -78,13 +64,8 @@ struct PicJob {
     pic: Pic,
 }
 
-/// The files' rows a page lists (MORE after them turns the page).
-const ROWS: usize = 9;
 /// The files' list window's foot: the words under it start here.
 const FILES_FOOT: u16 = 520;
-/// The files kept from the card's and the PC's lists: every one each
-/// lists (40 a side, R408: the list stopped at ten).
-const LIST: usize = 80;
 /// Doubles found at most.
 const PAIRS: usize = 12;
 /// The pairs "Keep both" remembers (a `Kind::Data` record "apart").
@@ -100,20 +81,11 @@ const APART_KEY: Rect = Rect::new(MARGIN + WIDE / 2 + 4, 532, WIDE / 2 - 4, 52);
 macro_rules! io_start {
     ($($how:tt)*) => {
         rp_hal_mem::in_place!($($how)* Io {
-                rows: @each (From::Card, 0, Text::EMPTY),
-                page: 0,
-                scroll: rp_app::scroll::List::new(),
-                view: Rect::new(0, 0, 0, 0),
-                n_rows: 0,
-                rows_at: [(Rect::new(0, 0, 0, 0), 0); ROWS + 2],
-                n_at: 0,
+                files: @with |s| Files::new_in(s, b"vcf"),
                 tools_at: [(Rect::new(0, 0, 0, 0), Tool::Import); 6],
                 n_tools: 0,
                 want_card: None,
-                want_pc: None,
                 card_asked: None,
-                pc_asked: None,
-                chosen: Text::EMPTY,
                 export: None,
                 v4: false,
                 status: Text::EMPTY,
@@ -128,22 +100,14 @@ macro_rules! io_start {
 
 /// The tools', the files' and the merge screen's state.
 pub struct Io {
-    rows: [(From, u8, Text<40>); LIST],
-    /// The page of the files shown (R414: one list now, always 0).
-    page: usize,
-    /// The files' kinetic scroll and its window (R414).
-    pub(crate) scroll: rp_app::scroll::List,
-    pub(crate) view: Rect,
-    pub(crate) n_rows: usize,
-    pub(crate) rows_at: [(Rect, u8); ROWS + 2],
-    pub(crate) n_at: usize,
+    /// The card's and the PC's .vcf files, read and written (R506: the
+    /// apps' one list).
+    pub(crate) files: Files,
     tools_at: [(Rect, Tool); 6],
     n_tools: usize,
+    /// Contacts' own card question (the pictures), waiting or out.
     want_card: Option<Want>,
-    want_pc: Option<Want>,
     card_asked: Option<Want>,
-    pc_asked: Option<Want>,
-    chosen: Text<40>,
     export: Option<Export>,
     /// Export as vCard 4.0 (3.0 when false).
     pub v4: bool,
@@ -160,7 +124,7 @@ pub struct Io {
 impl Io {
     /// Nothing under way.
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         io_start!(value)
     }
 
@@ -173,7 +137,7 @@ impl Io {
     /// Whether the answer coming is the files' (the card's, or the PC's).
     #[must_use]
     pub const fn asking(&self) -> bool {
-        self.card_asked.is_some() || self.pc_asked.is_some()
+        self.card_asked.is_some() || self.files.asking()
     }
 
     /// The rows a stylus or the D-pad can choose on the screen shown.
@@ -185,12 +149,7 @@ impl Io {
             .iter()
             .map(|t| t.0)
             .filter(move |_| tools)
-            .chain(
-                self.rows_at[..self.n_at]
-                    .iter()
-                    .map(|r| r.0)
-                    .filter(move |_| files),
-            )
+            .chain(self.files.targets().filter(move |_| files))
             .chain([MERGE_KEY, APART_KEY].into_iter().filter(move |_| merge))
     }
 }
@@ -322,11 +281,7 @@ impl Contacts {
 
     /// The import's files asked for, as its key does (the previews).
     pub fn ask_import(&mut self) {
-        self.io.n_rows = 0;
-        self.io.page = 0;
-        self.io.want_card = Some(Want::List);
-        self.io.want_pc = Some(Want::List);
-        self.io.status = Text::of(b"Looking on the card and your PC...");
+        self.io.files.list();
         self.go(View::Files);
     }
 
@@ -464,100 +419,30 @@ impl Contacts {
     // ---- The files' screen ---------------------------------------------
 
     pub(crate) fn files_view(&mut self, f: &mut Frame, cx: &Ctx) {
-        self.io.n_at = 0;
-        let mut y = kit::large_title(
+        self.io.files.draw(
             f,
             cx,
-            36,
             b"Import contacts",
             b".vcf files on the card and your PC",
             tint::CONTACTS,
-        ) + 8;
-        // Every file in one list the stylus moves (R414: it paged with a
-        // MORE key), clipped to its window; the words under it.
-        let view = Rect::new(0, y, rp_app::W, FILES_FOOT - y);
-        self.io.view = view;
-        let outer = self.io.scroll.window(f, view);
-        let base = i32::from(y) - self.io.scroll.offset();
-        for k in 0..self.io.n_rows {
-            let at = base + k as i32 * 50;
-            if at + 46 <= i32::from(view.y) || at >= i32::from(FILES_FOOT) || at < 0 {
-                continue;
-            }
-            if self.io.n_at >= self.io.rows_at.len() {
-                break;
-            }
-            let (from, _, name) = self.io.rows[k];
-            let r = Rect::new(MARGIN, at as u16, WIDE, 46);
-            kit::panel(f, cx, r);
-            kit::fitted(
-                f,
-                r.x + 14,
-                r.y + 29,
-                cx.fonts.ui,
-                TEXT,
-                name.get(),
-                r.w - 110,
-            );
-            kit::right(
-                f,
-                r.right() - 14,
-                r.y + 29,
-                cx.fonts.label,
-                tint::CONTACTS,
-                match from {
-                    From::Card => b"CARD",
-                    From::Pc => b"PC",
-                },
-            );
-            self.io.rows_at[self.io.n_at] = (r.intersect(&view), k as u8);
-            self.io.n_at += 1;
-        }
-        f.push(rp_app::Cmd::Clip { r: outer });
-        let content = (self.io.n_rows as u16).saturating_mul(50);
-        self.io.scroll.fit(content, view.h);
-        y += content.min(view.h);
-        if self.io.n_rows == 0 && self.io.want_pc.is_none() && self.io.pc_asked.is_none() {
-            for (k, l) in [
-                &b"No .vcf file on the card or the PC yet."[..],
+            &[
+                b"No .vcf file on the card or the PC yet.",
                 b"Put one in the card's RetroPane folder,",
                 b"or in Documents\\RetroPane on your PC.",
-            ]
-            .iter()
-            .enumerate()
-            {
-                kit::text(f, MARGIN + 8, y + 26 + k as u16 * 24, cx.fonts.ui, DIM, l);
-            }
-            y += 80;
-        }
-        if !self.io.status.is_empty() {
-            kit::text(
-                f,
-                MARGIN + 8,
-                y + 26,
-                cx.fonts.ui,
-                kit::FOCUS,
-                self.io.status.get(),
-            );
-        }
+            ],
+            FILES_FOOT,
+        );
     }
 
     // ---- Events on the new screens -----------------------------------
 
     pub(crate) fn io_event(&mut self, e: Event, cx: &Ctx) -> Reply {
-        // The files' list follows the stylus and flies on (R414).
-        if self.view == View::Files {
-            match self.io.scroll.event(e, self.io.view, cx.ms) {
-                rp_app::scroll::Answer::Moved => {
-                    return if self.io.scroll.moving() {
-                        Reply::Animate
-                    } else {
-                        Reply::Redraw
-                    };
-                }
-                rp_app::scroll::Answer::Nothing => return Reply::Nothing,
-                _ => {}
-            }
+        // The files' list follows the stylus and flies on (R414); a tap
+        // on a row asks for that file.
+        if self.view == View::Files
+            && let Some(r) = self.io.files.event(e, cx)
+        {
+            return r;
         }
         let Event::PenUp { x, y } = e else {
             if e == Event::Key(Key::SoftLeft) {
@@ -588,27 +473,6 @@ impl Contacts {
                 }
                 Reply::Redraw
             }
-            View::Files => {
-                let Some(&(_, k)) = self.io.rows_at[..self.io.n_at]
-                    .iter()
-                    .find(|(r, _)| r.contains_point(x, y))
-                else {
-                    return Reply::Nothing;
-                };
-                // The MORE key: the next page (the first after the last).
-                if k == u8::MAX {
-                    self.io.page = (self.io.page + 1) % kit::pages(self.io.n_rows, ROWS);
-                    return Reply::Redraw;
-                }
-                let (from, n, name) = self.io.rows[usize::from(k)];
-                self.io.chosen = name;
-                match from {
-                    From::Card => self.io.want_card = Some(Want::File(n)),
-                    From::Pc => self.io.want_pc = Some(Want::File(n)),
-                }
-                self.io.status = Text::of(b"Reading the file...");
-                Reply::Redraw
-            }
             View::Merge => {
                 if MERGE_KEY.contains_point(x, y) {
                     self.merge_pair(cx);
@@ -626,90 +490,43 @@ impl Contacts {
 
     // ---- The questions -----------------------------------------------
 
-    /// The card's question, if one waits.
+    /// The card's question, if one waits: the files' first.
     pub(crate) fn io_card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        if let Some(a) = self.io.files.card_ask() {
+            return Some(a);
+        }
         let want = self.io.want_card.take()?;
         self.io.card_asked = Some(want);
-        Some(self.io_ask(want, true))
-    }
-
-    /// The PC's question, if one waits.
-    pub(crate) fn io_net_ask(&mut self) -> Option<rp_app::NetAsk> {
-        let want = self.io.want_pc.take()?;
-        self.io.pc_asked = Some(want);
-        Some(self.io_ask(want, false))
-    }
-
-    fn io_ask(&self, want: Want, card: bool) -> rp_app::NetAsk {
         let mut n = [0u8; 8];
-        let (what, arg): (&'static [u8], Text<64>) = match (want, card) {
-            (Want::List, true) => (b"CARDFILES", Text::of(b"vcf")),
-            (Want::List, false) => (b"FILES", Text::of(b"vcf")),
-            (Want::Pics, _) => (b"CARDFILES", Text::of(b"pic")),
-            (Want::File(k), c) => {
-                let l = digits(usize::from(k), &mut n);
-                (
-                    if c { b"CARDFILE" } else { b"FILE" },
-                    join(&[&n[..l], b" vcf"]),
-                )
-            }
-            (Want::Pic(k, at), _) => {
+        let (what, arg): (&'static [u8], Text<64>) = match want {
+            Want::Pics => (b"CARDFILES", Text::of(b"pic")),
+            Want::Pic(k, at) => {
                 let l = digits(usize::from(k), &mut n);
                 let mut a = [0u8; 8];
                 let al = digits(at as usize, &mut a);
                 (b"CARDFILE", join(&[&n[..l], b" pic ", &a[..al]]))
             }
-            (Want::Put, c) => {
-                let x = self.io.export.map_or((0, 0), |x| (x.len, x.day));
-                let l = digits(x.0, &mut n);
-                (
-                    if c { b"CARDPUT" } else { b"PUT" },
-                    join(&[&n[..l], b" ", export_name(x.1).get()]),
-                )
-            }
         };
-        rp_app::NetAsk { what, arg }
+        Some(rp_app::NetAsk { what, arg })
     }
 
-    /// An answer to a files' question.
+    /// The PC's question, if one waits.
+    pub(crate) fn io_net_ask(&mut self) -> Option<rp_app::NetAsk> {
+        self.io.files.net_ask()
+    }
+
+    /// An answer to a files' question, or to the card's pictures' (asked
+    /// only while the list has no card question: [`Files::card_free`]).
     pub(crate) fn io_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        let (want, from) = match (self.io.card_asked.take(), self.io.pc_asked) {
-            (Some(w), _) => (w, From::Card),
-            (None, Some(w)) => {
-                self.io.pc_asked = None;
-                (w, From::Pc)
+        let Some(want) = self.io.card_asked.take() else {
+            match self.io.files.answer(ok, body) {
+                Got::File(b) => self.import(b, cx),
+                Got::Said => self.io.status = self.io.files.status,
+                Got::Listed => {}
             }
-            (None, None) => return Reply::Nothing,
+            return Reply::Redraw;
         };
         match want {
-            Want::List => {
-                if ok {
-                    self.take_files(body, from);
-                }
-                if self.io.want_card.is_none() && self.io.want_pc.is_none() && !self.io.asking() {
-                    self.io.status = Text::of(if self.io.n_rows == 0 {
-                        b""
-                    } else {
-                        b"Choose a file"
-                    });
-                }
-            }
-            Want::File(_) if !ok => {
-                self.io.status = Text::of(match from {
-                    From::Card => b"The card's file couldn't be read",
-                    From::Pc => b"No connection to your PC (the dock)",
-                });
-            }
-            Want::File(_) => self.import(body, cx),
-            Want::Put => {
-                self.io.export = None;
-                self.io.status = Text::of(match (ok, from) {
-                    (true, From::Card) => b"Saved in the card's RetroPane folder",
-                    (true, From::Pc) => b"Saved in Documents\\RetroPane on your PC",
-                    (false, From::Card) => b"The card didn't take the file",
-                    (false, From::Pc) => b"No connection to your PC (the dock)",
-                });
-            }
             Want::Pics => {
                 self.io.n_card_pics = 0;
                 if ok {
@@ -736,26 +553,6 @@ impl Contacts {
             Want::Pic(_, at) => self.pic_piece(ok, body, at, cx),
         }
         Reply::Redraw
-    }
-
-    /// A list of "n|name" lines added to the rows.
-    fn take_files(&mut self, body: &[u8], from: From) {
-        for line in body.split(|&c| c == b'\n') {
-            let Some(bar) = line.iter().position(|&c| c == b'|') else {
-                continue;
-            };
-            let Some(n) = line[..bar].iter().try_fold(0u8, |v, &c| {
-                c.is_ascii_digit()
-                    .then(|| v.checked_mul(10)?.checked_add(c - b'0'))
-                    .flatten()
-            }) else {
-                continue;
-            };
-            if self.io.n_rows < LIST {
-                self.io.rows[self.io.n_rows] = (from, n, Text::of(&line[bar + 1..]));
-                self.io.n_rows += 1;
-            }
-        }
     }
 
     // ---- Import ------------------------------------------------------
@@ -824,6 +621,7 @@ impl Contacts {
             self.go(View::Tools);
         }
         self.io.status = status;
+        self.io.files.status = status;
     }
 
     // ---- Export ------------------------------------------------------
@@ -833,12 +631,10 @@ impl Contacts {
             return;
         };
         let Some(store) = guard.as_ref() else { return };
-        let mut x = Export {
-            len: 0,
+        let x = Export {
             rec: 0,
             rec_at: 0,
             changes: store.changes(),
-            day: cx.now.day,
         };
         let v = if self.io.v4 { Version::V4 } else { Version::V3 };
         let mut len = 0;
@@ -853,19 +649,15 @@ impl Contacts {
                 true
             },
         );
-        x.len = len;
         drop(guard);
         self.io.export = Some(x);
-        match to {
-            From::Card => self.io.want_card = Some(Want::Put),
-            From::Pc => self.io.want_pc = Some(Want::Put),
-        }
+        self.io.files.put(to, len, export_name(cx.now.day).get());
         self.io.status = Text::of(b"Saving...");
     }
 
     /// The export's bytes from `at` into `out`.
     pub(crate) fn io_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
-        let Some(mut x) = self.io.export else {
+        let (Some(mut x), Some(len)) = (self.io.export, self.io.files.putting()) else {
             return 0;
         };
         let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
@@ -874,7 +666,7 @@ impl Contacts {
         let Some(store) = guard.as_ref() else {
             return 0;
         };
-        if store.changes() != x.changes || at >= x.len {
+        if store.changes() != x.changes || at >= len {
             return 0;
         }
         if at < x.rec_at {
@@ -1213,7 +1005,10 @@ impl Contacts {
 
     /// Whether the card is free for the chooser's next thumbnail.
     pub(crate) const fn card_idle(&self) -> bool {
-        self.io.job.is_none() && self.io.want_card.is_none() && self.io.card_asked.is_none()
+        self.io.job.is_none()
+            && self.io.want_card.is_none()
+            && self.io.card_asked.is_none()
+            && self.io.files.card_free()
     }
 
     /// Card picture `n` read for the chooser's grid (its Exif thumbnail
@@ -1408,7 +1203,7 @@ impl Contacts {
     }
     /// The files' row `k` as last drawn.
     pub(crate) fn io_row_for_test(&self, k: usize) -> Option<Rect> {
-        self.io.rows_at[..self.io.n_at].get(k).map(|r| r.0)
+        self.io.files.shown().get(k).map(|r| r.0)
     }
     /// The merge screen's Merge key (else Keep both).
     pub(crate) const fn io_merge_key_for_test(&self, merge: bool) -> Rect {

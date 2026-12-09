@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 rp-draw = { path = "../../drivers/draw" }
 rp-pim = { path = "../../shell/pim" }
+# The file list made in place (`in_place!`, the stack rule).
+rp-hal-mem = { path = "../../hal/mem" }
 
 [lints]
 workspace = true

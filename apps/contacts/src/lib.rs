@@ -2577,12 +2577,13 @@ impl Program for Contacts {
                 self.focus = focus;
                 // Past the files shown: the list moves a row (R414).
                 if !moved && self.view == View::Files && matches!(k, Key::Up | Key::Down) {
-                    let off = self.io.scroll.offset();
-                    self.io
-                        .scroll
-                        .scroll
-                        .set(if k == Key::Down { off + 50 } else { off - 50 });
-                    if self.io.scroll.offset() != off {
+                    let off = self.io.files.scroll.offset();
+                    self.io.files.scroll.scroll.set(if k == Key::Down {
+                        off + 50
+                    } else {
+                        off - 50
+                    });
+                    if self.io.files.scroll.offset() != off {
                         return Reply::Redraw;
                     }
                 }

@@ -33,7 +33,7 @@ they keep and exchange.
 
 | Way | What it is | State |
 |---|---|---|
-| **Files** | vCard 3/4, iCalendar (events and to-dos), text/Markdown notes, on the card or over the dock | vCard and iCal events both ways in the apps; iCal to-dos both ways in `rp_pim::todo` (Tasks' menu for them: R506); every line a file brings is kept (W1, 2026-12-05) |
+| **Files** | vCard 3/4, iCalendar (events and to-dos), text/Markdown notes, on the card or over the dock | vCard and iCal events both ways in the apps; iCal to-dos both ways in Tasks' menu (R506, 2026-12-09; `rp_pim::todo`); every line a file brings is kept (W1, 2026-12-05) |
 | **ActiveSync / WMDC** | A PC (Windows XP's ActiveSync 4.5, Vista/7's Windows Mobile Device Center, and WMDC where it still runs on Windows 10/11) sees the X51v as a Windows Mobile device and syncs Outlook's contacts, calendar, tasks, notes and mail with it | Not started. See "The ActiveSync way" below |
 | **LegacySync** | Our Windows program doing ActiveSync's jobs on today's Windows over our own secure link (ADR-0028) | Research and the CAB/setup parsers are done; the link waits on the random number generator (ADR-0029) and `rp-crypto` |
 

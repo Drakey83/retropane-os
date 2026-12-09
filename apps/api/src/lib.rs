@@ -26,6 +26,7 @@
 pub mod aurora;
 pub mod clock;
 pub mod desktop;
+pub mod files;
 pub mod kit;
 pub mod menu;
 pub mod scroll;
@@ -330,6 +331,13 @@ impl<const N: usize> Text<N> {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.n == 0
+    }
+
+    /// `s` added after what it holds, cut at `N` bytes.
+    pub fn push(&mut self, s: &[u8]) {
+        let k = s.len().min(N - self.n);
+        self.b[self.n..self.n + k].copy_from_slice(&s[..k]);
+        self.n += k;
     }
 }
 

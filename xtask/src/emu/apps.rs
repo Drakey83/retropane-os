@@ -381,6 +381,49 @@ fn notes_exported(sd: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The file Tasks exported on the image (R506), found in the card's
+/// RetroPane folder by its name (`Tasks YYYY-MM-DD.ics`, the image's day)
+/// and read by the device's own parser: a whole calendar of to-dos.
+fn tasks_exported(sd: &Path) -> Result<(), String> {
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(card::Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("card image: {}", e.name()))?;
+    let mut name = None;
+    vol.list("RetroPane", &mut |n, dir, _| {
+        let n = String::from_utf8_lossy(n).into_owned();
+        if !dir && n.starts_with("Tasks ") && n.ends_with(".ics") {
+            name = Some(n);
+        }
+    })
+    .map_err(|e| format!("tasks export: the card's RetroPane folder: {}", e.name()))?;
+    let name = name.ok_or("tasks export: no `Tasks <day>.ics` in the card's RetroPane folder")?;
+    let mut out = Vec::new();
+    vol.read_range(
+        &format!("RetroPane/{name}"),
+        0,
+        u64::MAX,
+        &mut [0u8; 4096],
+        &mut |b| out.extend_from_slice(b),
+    )
+    .map_err(|e| format!("tasks export: {name}: {}", e.name()))?;
+    let text = String::from_utf8_lossy(&out);
+    if !(text.starts_with("BEGIN:VCALENDAR") && text.ends_with("END:VCALENDAR\r\n")) {
+        return Err(format!(
+            "tasks export: {name} is not a whole calendar: {text}"
+        ));
+    }
+    let mut n = 0;
+    rp_pim::todo::each(&out, 0, |_| {
+        n += 1;
+        true
+    });
+    eprintln!(
+        "    tasks export: {name} ({} B, {n} to-dos) on the card, read back by Tasks",
+        out.len()
+    );
+    Ok(())
+}
+
 /// `cargo xtask emu-apps`.
 pub fn apps(root: &Path) -> Result<(), String> {
     // The apps' lists are composed by the 3D core into the RGB565 screen
@@ -505,6 +548,23 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.extend(tap(rp_app::menu::MORE));
     steps.extend(tap(rp_app::menu::Menu::row(6, 3)));
     at.push(("kit12-menu".into(), steps.len()));
+    steps.push(Input::Key(Key::Home));
+    // R506: Tasks writes every task to the card through the apps' file
+    // list, then reads that file back from the card's list (nothing
+    // doubled); the file is read off the card after the run and the
+    // import's run-log line is asked for. The D-pad's Down after the read
+    // is the event the program's line rides on (Program::log).
+    let left_softkey = rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40);
+    steps.extend(tap(rp_shell::START));
+    steps.extend(tap(Shell::menu_entry(3)));
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(4, 3)));
+    steps.extend(tap(rp_app::files::TO_CARD));
+    steps.extend(tap(left_softkey));
+    steps.extend(tap(rp_app::menu::MORE));
+    steps.extend(tap(rp_app::menu::Menu::row(4, 2)));
+    steps.extend(tap(rp_app::files::row(0)));
+    steps.push(Input::Key(Key::Down));
     steps.push(Input::Key(Key::Home));
     let prepare = |s: &mut Shell| {
         s.give_pics(preview_pics());
@@ -651,6 +711,12 @@ pub fn apps(root: &Path) -> Result<(), String> {
     }
     // (With the image's log: why it refused a file is said there.)
     notes_exported(&sd).map_err(|e| format!("{e}:{log}"))?;
+    tasks_exported(&sd).map_err(|e| format!("{e}:{log}"))?;
+    if !log.contains("program: Tasks: import: done") {
+        return Err(format!(
+            "apps: Tasks never said its import was done (R506: the card's file read back):{log}"
+        ));
+    }
     // The stack's depth is required, not only checked when present: a run
     // whose image never reported it proves nothing about the programs'
     // stack (the overflow of 2026-11-14 was found here).
