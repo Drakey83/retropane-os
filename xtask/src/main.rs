@@ -408,6 +408,7 @@ commands:
   emu-cfdetect only the CF detect diagnostic's check (rp-cfdetect)
   emu-wifiprobe only Wi-Fi's first step's check (rp-wifiprobe, R444)
   emu-wifistart only Wi-Fi's second step's check (rp-wifistart, R569)
+  emu-btstart   only Bluetooth's first step's check (rp-btstart, TI's script)
   emu-kernel-loader the kernel's device build (G5) under the loader
   emu-screen-measure the colorimeter patches' check (rp-screen-measure driven
             by a measurement program: steps on time, the table switched, a
@@ -632,6 +633,7 @@ fn main() -> ExitCode {
         | "emu-cfdetect"
         | "emu-wifiprobe"
         | "emu-wifistart"
+        | "emu-btstart"
         | "emu-kernel-loader"
         | "emu-display-cal"
         | "emu-looks"
@@ -1292,6 +1294,7 @@ fn run_step(step: &str) -> Result {
         "emu-cfdetect" => cross().and_then(|()| emu::boot_loader_cfdetect(&workspace_root())),
         "emu-wifiprobe" => cross().and_then(|()| emu::boot_loader_wifiprobe(&workspace_root())),
         "emu-wifistart" => cross().and_then(|()| emu::boot_loader_wifistart(&workspace_root())),
+        "emu-btstart" => cross().and_then(|()| emu::boot_loader_btstart(&workspace_root())),
         "emu-kernel-loader" => cross().and_then(|()| emu::boot_loader_kernel(&workspace_root())),
         "emu-display-cal" => cross().and_then(|()| emu::boot_loader_display_cal(&workspace_root())),
         "emu-looks" => cross().and_then(|()| emu::boot_loader_looks(&workspace_root())),
@@ -1370,6 +1373,7 @@ fn run_step(step: &str) -> Result {
                 ("boot_loader_cfdetect", emu::boot_loader_cfdetect),
                 ("boot_loader_wifiprobe", emu::boot_loader_wifiprobe),
                 ("boot_loader_wifistart", emu::boot_loader_wifistart),
+                ("boot_loader_btstart", emu::boot_loader_btstart),
                 ("boot_loader_kernel", emu::boot_loader_kernel),
                 ("boot_loader_display_cal", emu::boot_loader_display_cal),
                 ("boot_loader_looks", emu::boot_loader_looks),

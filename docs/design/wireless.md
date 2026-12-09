@@ -90,6 +90,12 @@ only, so notes use commas, not middle dots.
 2. **Bluetooth on the PC:** the TI script checked and run, HCI over the
    UART (`drivers/brf6150`), a model of the chip's HCI answers in the
    emulator, the controller's address read.
+   **Built 2026-12-08:** `rp-btstart` (six steps, power as found) and
+   `emu-btstart` on the fork's BRF6150 chardev (rp-v0.40.0): the version
+   names the script, the script runs answer by answer, the address is
+   read; every wait in the ROM's script is a plain Command Complete, as
+   the model answers. Step 1 likewise: Windows Mobile's whole bring-up
+   and a passive scan (acx100.md "The bring-up", `emu-wifistart`).
 3. **The app:** `rp-app-wireless`, its two pages with sample networks and
    devices, the mock-ups for the owner.
 4. **The X51v:** one step per kit (the firmware up; a scan; Bluetooth's

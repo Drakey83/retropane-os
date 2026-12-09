@@ -263,6 +263,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-btstart"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-brf6150",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-mmc",
+ "rp-drv-pxa-uart",
+ "rp-drv-sdcard",
+ "rp-fat",
+ "rp-hal-api",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
 name = "rp-cab"
 version = "0.0.0"
 

@@ -1,0 +1,25 @@
+[package]
+name = "rp-btstart"
+description = "Bluetooth's first device step (wireless.md step 4): TI's BRF6150 set up by RetroPane's own driver on a radio Windows Mobile handed over powered: the BTUART, HCI's version, TI's script from the card checked whole and run answer by answer, the radio's address"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-api = { path = "../../hal/api" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
+rp-drv-brf6150 = { path = "../../drivers/brf6150" }
+rp-fat = { path = "../../kernel/fat" }
+
+[lints]
+workspace = true

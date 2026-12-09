@@ -404,6 +404,148 @@ pub fn boot_loader_wifistart(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Bluetooth's first device step (`rp-btstart`) under the loader, on the
+/// fork's BRF6150 model (a chardev behind the BTUART, rp-v0.40.0): a FAT
+/// card holding a script made here in TI's format (the real one is the
+/// user's, never in the repository). Three runs:
+///
+/// - Bluetooth handed over off: the radio is not touched.
+/// - On, the script true: HCI's version names TIInit_3_3_48.bts, the
+///   script checked whole and run answer by answer, the address read.
+/// - On, the script cut short: refused whole before a byte is sent.
+pub fn boot_loader_btstart(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "btstart: the emulator has no BRF6150 (the CPLD's `bt-on`, fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-btstart.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-btstart"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    // A script in TI's format: a vendor command and its answer, the serial
+    // change to 921,600 with flow control, a pause, HCI Reset and its
+    // answer, and a comment.
+    let action = |kind: u16, d: &[u8]| {
+        let mut a = kind.to_le_bytes().to_vec();
+        a.extend_from_slice(&(d.len() as u16).to_le_bytes());
+        a.extend_from_slice(d);
+        a
+    };
+    let wait = |opcode: u16| {
+        let ev = [4u8, 0x0E, 4, 1, opcode as u8, (opcode >> 8) as u8, 0];
+        let mut d = 1000u32.to_le_bytes().to_vec();
+        d.extend_from_slice(&(ev.len() as u32).to_le_bytes());
+        d.extend_from_slice(&ev);
+        d
+    };
+    let mut script = b"BTSB".to_vec();
+    script.resize(32, 0);
+    script.extend(action(1, &[1, 0x36, 0xFF, 4, 0x00, 0x10, 0x0E, 0x00]));
+    script.extend(action(2, &wait(0xFF36)));
+    let mut serial = 921_600u32.to_le_bytes().to_vec();
+    serial.extend_from_slice(&1u32.to_le_bytes());
+    script.extend(action(3, &serial));
+    script.extend(action(4, &10u32.to_le_bytes()));
+    script.extend(action(1, &[1, 0x03, 0x0C, 0]));
+    script.extend(action(2, &wait(0x0C03)));
+    script.extend(action(6, b"a comment, never sent"));
+    let cut = &script[..script.len() - 30];
+    let runs: [(&str, bool, &[u8], &[&str]); 3] = [
+        (
+            "off",
+            false,
+            &script,
+            &[
+                "power bits and reset not all set",
+                "Bluetooth is off: the radio is not touched",
+            ],
+        ),
+        (
+            "on",
+            true,
+            &script,
+            &[
+                "115200 baud, 8N1, flow control, FIFO on",
+                "maker 13, subversion 0x0DB0: TIInit_3_3_48.bts",
+                "RetroPane/bt/TIInit_3_3_48.bts:",
+                "6 actions, checked whole",
+                "set up: 2 commands answered as the script waits",
+                "the radio's address 00:52:50:42:54:01",
+            ],
+        ),
+        (
+            "on, the script cut short",
+            true,
+            cut,
+            &["refused whole", "nothing sent"],
+        ),
+    ];
+    for (name, bt, file, wants) in runs {
+        let blank = rp_fat::format::build(&rp_fat::format::Image {
+            total_sectors: (SD_IMAGE_BYTES / 512) as u32,
+            sectors_per_cluster: 8,
+            files: &[],
+            blocked_clusters: &[],
+            ballast: 0,
+        });
+        let mut vol = rp_fat::AnyVolume::mount(Disk(blank), rp_fat::format::PARTITION_START)
+            .map_err(|e| format!("btstart card: {}", e.name()))?;
+        vol.put(
+            "RetroPane/bt/TIInit_3_3_48.bts",
+            file,
+            &mut vec![0u8; 64 * 1024],
+        )
+        .map_err(|e| format!("btstart card: {}", e.name()))?;
+        let sd = scratch(root, "btstart-card.img")?;
+        std::fs::write(&sd, &vol.device().0).map_err(|e| format!("{}: {e}", sd.display()))?;
+        let mut args = super::wm_cpld_table_args_radios(false, bt);
+        if bt {
+            args.extend(["-global".to_string(), "x51v-cpld.bt-on=true".to_string()]);
+        }
+        args.extend(["-chardev", "x51v-brf6150,id=bt", "-serial", "chardev:bt"].map(String::from));
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: Some((&frame, "RPL END")),
+                during: None,
+                then: None,
+                timeout: BOOT_TIMEOUT + Duration::from_secs(30),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or("btstart: no run log after the image returned")?;
+        for want in wants.iter().chain(&["RETROPANE-BTSTART-OK"]) {
+            if !log.contains(want) {
+                return Err(format!(
+                    "btstart (Bluetooth {name}): no {want:?} in the run log:{log}"
+                ));
+            }
+        }
+        if name != "on" && log.contains("set up:") {
+            return Err(format!("btstart (Bluetooth {name}): the script ran:{log}"));
+        }
+    }
+    eprintln!(
+        "    bt start OK: Bluetooth off, the radio untouched; on, HCI's version naming TI's script, the script checked whole and run answer by answer, the radio's address read; a cut script refused whole; back at the loader each time"
+    );
+    Ok(())
+}
+
 /// The night-light experiment (item 76) under the loader: every step runs
 /// and the channel is put back. The emulator's 2700G applies the graphics
 /// gamma table at scan-out (Windows Mobile's grey ramp at reset, gamma off

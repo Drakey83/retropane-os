@@ -60,6 +60,7 @@ members = [
     "boot/cfdetect",
     "boot/wifiprobe",
     "boot/wifistart",
+    "boot/btstart",
     "boot/tone",
     "boot/crash",
     "boot/hang",

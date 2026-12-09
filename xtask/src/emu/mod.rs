@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 const WAV_VOICE: &str = ",out.buffer-length=250000";
 
 /// Emulator release this checkout is tested against. Bump deliberately.
-pub const QEMU_RELEASE: &str = "rp-v0.39.0";
+// rp-v0.40.0 (2026-12-08): the ACX100 bring-up model and RetroPane-AP's
+// beacons (emu-wifistart), the BRF6150 chardev and `bt-on` (emu-btstart).
+pub const QEMU_RELEASE: &str = "rp-v0.40.0";
 const RELEASE_URL: &str = "https://github.com/Drakey83/retropane-qemu/releases/download";
 
 /// How long an image gets to print its success marker.
@@ -2943,6 +2945,14 @@ fn wm_cpld_table_args() -> Vec<String> {
 /// emulated CPLD's `wifi-on` does: a Claim until a run with the radio on
 /// reads it (R444).
 fn wm_cpld_table_args_wifi(wifi: bool) -> Vec<String> {
+    wm_cpld_table_args_radios(wifi, false)
+}
+
+/// [`wm_cpld_table_args_wifi`] with Bluetooth on as well: its two power
+/// stages (`0x16` bit 3, `0x10` bit 2) and its reset released (`0x18` bit
+/// 0), as Dell's power-up leaves them (bluetooth.md), as the emulated
+/// CPLD's `bt-on` does.
+fn wm_cpld_table_args_radios(wifi: bool, bt: bool) -> Vec<String> {
     const TABLE: u32 = 0xA800_1320;
     let mut slots: [u32; 10] = [
         0x00FD, 0x1000, 0x000F, 0x0008, 0x0003, 0x0004, 0x0006, 0x000C, 0, 0,
@@ -2952,6 +2962,11 @@ fn wm_cpld_table_args_wifi(wifi: bool) -> Vec<String> {
         slots[1] |= 0x2008; // 0x10
         slots[4] |= 0x0004; // 0x16
         slots[7] |= 0x0001; // 0x1C
+    }
+    if bt {
+        slots[1] |= 0x0004; // 0x10
+        slots[4] |= 0x0008; // 0x16
+        slots[5] |= 0x0001; // 0x18
     }
     slots
         .iter()
@@ -4059,7 +4074,10 @@ fn boot(root: &Path, cfg: &Boot<'_>) -> Result<String, String> {
                 .unwrap_or_default();
             let wsl_qemu = wsl_qemu();
             wsl_bash(&format!(
-                "exec timeout {} {wsl_qemu} {} {} -serial {serial_arg} -monitor {monitor} -qmp {qmp} -kernel '{}'{sd}",
+                // The extras after the harness's own port, as the Windows
+                // command has them: a second `-serial` (the BTUART's radio,
+                // emu-btstart) must be serial port 1, never port 0.
+                "exec timeout {} {wsl_qemu} {} -serial {serial_arg} -monitor {monitor} -qmp {qmp} {} -kernel '{}'{sd}",
                 timeout.as_secs() + 10,
                 emu_args(),
                 extra.join(" "),

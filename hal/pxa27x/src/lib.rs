@@ -64,6 +64,8 @@ use rp_hal_mem as _;
 
 /// Physical base of the full-function UART (FFUART).
 pub const FFUART_BASE: usize = 0x4010_0000;
+/// The Bluetooth UART's registers (PXA27x memory map).
+pub const BTUART_BASE: usize = 0x4020_0000;
 /// Size of each UART's register window.
 pub const UART_WINDOW: usize = 0x30;
 

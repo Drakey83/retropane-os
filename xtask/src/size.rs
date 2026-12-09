@@ -1564,6 +1564,15 @@ pub const BUDGETS: &[Budget] = &[
     // images ratchet freely): Windows Mobile's bring-up (the map laid
     // area by area, WEP options, the templates, the pools, INIT_MEMORY)
     // and the passive scan of channels 1-11; 76,496 B measured.
+    // Bluetooth's first device step (wireless.md step 4): TI's script
+    // checked and run, HCI's version and the radio's address. Set at its
+    // first build (2026-12-08, test image): 65,368 B measured, +~10%.
+    Budget {
+        image: "rp-btstart",
+        max_load: 72 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
     Budget {
         image: "rp-wifistart",
         max_load: 76 * 1024,

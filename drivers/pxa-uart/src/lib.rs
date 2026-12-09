@@ -19,8 +19,12 @@ pub mod reg {
     pub const THR: usize = 0x00;
     /// Interrupt enable / divisor high (DLAB=1).
     pub const IER: usize = 0x04;
+    /// FIFO control (write) / interrupt identification (read).
+    pub const FCR: usize = 0x08;
     /// Line control.
     pub const LCR: usize = 0x0C;
+    /// Modem control.
+    pub const MCR: usize = 0x10;
     /// Line status.
     pub const LSR: usize = 0x14;
 }
@@ -112,6 +116,21 @@ impl<B: RegisterBus> PxaUart<B> {
     #[must_use]
     pub fn is_alive(&self) -> bool {
         self.alive
+    }
+
+    /// The 64-byte FIFOs on (emptied) or off: at 921,600 baud a byte comes
+    /// every 11 us, more than a polled loop can promise between reads.
+    pub fn fifo(&mut self, on: bool) {
+        // FCR: TRFIFOE (bit 0), RESETRF (1), RESETTF (2)
+        self.bus.write32(reg::FCR, if on { 0b111 } else { 0 });
+    }
+
+    /// Hardware flow control (CTS and RTS by the UART itself: MCR's AFE,
+    /// bit 5, with RTS, bit 1) on or off: the radio holds its bytes while
+    /// the FIFO is full, so none is lost.
+    pub fn flow(&mut self, on: bool) {
+        self.bus
+            .write32(reg::MCR, if on { 1 << 5 | 1 << 1 } else { 0 });
     }
 
     /// Gives the register bank back.

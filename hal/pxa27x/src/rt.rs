@@ -17,7 +17,7 @@ use core::ptr::NonNull;
 use rp_hal_api::RegisterBus;
 
 use crate::devmap::va;
-use crate::{FFUART_BASE, Mmio, UART_WINDOW};
+use crate::{BTUART_BASE, FFUART_BASE, Mmio, UART_WINDOW};
 
 /// The exception entries' frame-pointer work, in a frame-pointer build only
 /// (`--cfg rp_frame_pointers`, ADR-0001; backtrace.rs): `start` clears r11
@@ -452,6 +452,8 @@ pub fn since_start() -> u32 {
 static mut FFUART_TAKEN: bool = false;
 /// Single-use guard for the keypad controller.
 static mut KEYPAD_TAKEN: bool = false;
+/// Single-use guard for the BTUART.
+static mut BTUART_TAKEN: bool = false;
 /// Single-use guard for the GPIO controller.
 static mut GPIO_TAKEN: bool = false;
 /// Single-use guard for SSP1.
@@ -480,6 +482,23 @@ pub fn take_ffuart() -> Option<Mmio> {
     let base = NonNull::new(va(FFUART_BASE) as *mut u32)?;
     // SAFETY: FFUART_BASE..+UART_WINDOW is the FFUART register window (PXA27x
     // memory map), identity-mapped with the MMU off, and the flag above
+    // guarantees a single owner.
+    Some(unsafe { Mmio::new(base, UART_WINDOW) })
+}
+
+/// Hands out the BTUART register bank once, its clock on (the Bluetooth
+/// radio's port; `rp-btstart`). The same rules as [`take_ffuart`].
+pub fn take_btuart() -> Option<Mmio> {
+    // SAFETY: single core, IRQs masked by `_start` and not yet re-enabled, so
+    // nothing can race this read-modify-write of the flag.
+    let taken = unsafe { core::ptr::addr_of_mut!(BTUART_TAKEN).replace(true) };
+    if taken {
+        return None;
+    }
+    enable_clock(CKEN_BTUART);
+    let base = NonNull::new(va(BTUART_BASE) as *mut u32)?;
+    // SAFETY: BTUART_BASE..+UART_WINDOW is the BTUART register window (PXA27x
+    // memory map), mapped as the other peripherals are, and the flag above
     // guarantees a single owner.
     Some(unsafe { Mmio::new(base, UART_WINDOW) })
 }
@@ -563,6 +582,9 @@ const KEYPAD_BASE: usize = 0x4150_0000;
 
 /// `CKEN` bit for the FFUART.
 pub const CKEN_FFUART: u32 = 6;
+/// `CKEN` bit for the BTUART (bluetooth.md: Dell's power-up sets it
+/// first).
+pub const CKEN_BTUART: u32 = 7;
 
 /// The peripheral clock enables (`CKEN`), read only (for logs).
 #[must_use]
