@@ -760,54 +760,9 @@ mod image {
             chip.rx_dropped()
         );
         log_infos(&mut out, &chip, "by the join's end");
-        // R652: the chip's whole memory 0x0000-0xFFFF, to diff with
-        // rp-wmwifi's rp-wm-mem.bin (read under Windows Mobile's working
-        // Wi-Fi): every setting it makes and ours doesn't shows up at once.
-        // After the join, so the firmware's state matches Windows Mobile's
-        // joined one (before it, wifistart-60: the mode words couldn't be
-        // compared). Below the firmware's end only the words it has
-        // changed from the file we downloaded (its live variables), as
-        // "chg ADDR: now (file)"; above, the lines of eight words not all
-        // zero. The chip returns each word byte-reversed from the file
-        // (wifistart-56: every word differed read as stored). The run limit
-        // is paused for it (2,048 lines read).
-        {
-            let limit = rt::run_limit_ms();
-            rt::disarm_run_limit();
-            let fw = &file[8..mac_len.unwrap_or(8).max(8)];
-            let mut w = [0u32; 8];
-            let mut changed = 0u32;
-            for a in (0..0x1_0000u32).step_by(32) {
-                if chip.read_mem(a, &mut w, &mut pause).is_err() {
-                    let _ = writeln!(out, "  mem {a:04X}: not read");
-                    break;
-                }
-                let base = a as usize;
-                if base + 32 <= fw.len() {
-                    for (i, &x) in w.iter().enumerate() {
-                        let k = base + 4 * i;
-                        let f = u32::from_be_bytes([fw[k], fw[k + 1], fw[k + 2], fw[k + 3]]);
-                        if x != f {
-                            changed += 1;
-                            let _ = writeln!(out, "  chg {:04X}: {x:08X} ({f:08X})", k);
-                        }
-                    }
-                } else if w.iter().any(|&x| x != 0) {
-                    let _ = writeln!(
-                        out,
-                        "  mem {a:04X}: {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
-                        w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
-                    );
-                }
-            }
-            let _ = writeln!(
-                out,
-                "  memory dumped: {changed} words of the firmware's changed"
-            );
-            if let Some(ms) = limit {
-                rt::arm_run_limit(ms);
-            }
-        }
+        // R652: the chip's whole memory was read here (wifistart-60..73)
+        // to diff with Windows Mobile's; its findings are in acx100.md, and
+        // it held up the 4-way handshake's first message, so it's out.
 
         // 9. The keys (WPA2-Personal's 4-way handshake, `rp_wlan`), then a
         // frame sealed each way with CCMP and one from the group key.
@@ -2497,10 +2452,23 @@ mod image {
         rp_hal_x51v::cardsink::hold(on);
     }
 
+    /// Held lines out a line at a time, to the screen (`con`) and the run
+    /// log, checking in between lines: 32 KiB written at once ran past the
+    /// run limit (wifistart-73, after the WPA3 join).
+    fn emit(mut con: Option<&mut Console<'_>>, bytes: &[u8]) {
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            if let Some(c) = con.as_deref_mut() {
+                let _ = c.write_str(core::str::from_utf8(line).unwrap_or(""));
+            }
+            devices::log_write(line);
+            rt::check_in();
+        }
+    }
+
     fn finish() -> ! {
         // the radio done with: the held lines go out
         HELD.with(|h| {
-            devices::log_write(&h.buf[..h.len]);
+            emit(None, &h.buf[..h.len]);
             h.len = 0;
             h.on = false;
         });
@@ -2522,8 +2490,7 @@ mod image {
         fn release(&mut self) {
             let con = &mut *self.0;
             HELD.with(|h| {
-                let _ = con.write_str(core::str::from_utf8(&h.buf[..h.len]).unwrap_or(""));
-                devices::log_write(&h.buf[..h.len]);
+                emit(Some(&mut *con), &h.buf[..h.len]);
                 h.len = 0;
                 h.on = false;
             });
@@ -2539,8 +2506,7 @@ mod image {
                     return false;
                 }
                 if h.len + s.len() > HELD_BYTES {
-                    let _ = con.write_str(core::str::from_utf8(&h.buf[..h.len]).unwrap_or(""));
-                    devices::log_write(&h.buf[..h.len]);
+                    emit(Some(&mut *con), &h.buf[..h.len]);
                     h.len = 0;
                 }
                 h.buf[h.len..h.len + s.len()].copy_from_slice(s.as_bytes());
