@@ -17,6 +17,7 @@ pub mod hkdf;
 pub mod poly1305;
 pub mod sha1;
 pub mod wpa;
+pub mod x25519;
 
 /// SHA-256 round constants (FIPS 180-4 §4.2.2).
 const K: [u32; 64] = [
