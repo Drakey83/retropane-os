@@ -563,6 +563,10 @@ pub fn apps(root: &Path) -> Result<(), String> {
     steps.extend(tap(left_softkey));
     steps.extend(tap(rp_app::menu::MORE));
     steps.extend(tap(rp_app::menu::Menu::row(4, 2)));
+    // The list's rows come with the card's answer: the tap on the first
+    // waits for it (the run log's `CARDFILES ics -> done`), or it lands on
+    // a list not drawn yet and nothing is read (the first runs, 2026-12-09).
+    let listed_at = steps.len();
     steps.extend(tap(rp_app::files::row(0)));
     steps.push(Input::Key(Key::Down));
     steps.push(Input::Key(Key::Home));
@@ -621,7 +625,23 @@ pub fn apps(root: &Path) -> Result<(), String> {
             from = *k;
         }
         if failed.borrow().is_none() {
-            hands.play(&mut qmp, &steps[from..])?;
+            let split = listed_at.max(from);
+            hands.play(&mut qmp, &steps[from..split])?;
+            let mut listed = false;
+            for _ in 0..60 {
+                if super::game::ram_log(hands.root, hands.wsl)?.contains("CARDFILES ics -> done") {
+                    listed = true;
+                    break;
+                }
+                hands.hold(1000)?;
+            }
+            if !listed {
+                *failed.borrow_mut() =
+                    Some("apps: Tasks' import list never had the card's answer (`CARDFILES ics`) in 60 s".into());
+            } else {
+                hands.hold(500)?;
+                hands.play(&mut qmp, &steps[split..])?;
+            }
         }
         if failed.borrow().is_none()
             && let Err(e) = hands.until("today-again", &all[steps.len()], &today_differ)
