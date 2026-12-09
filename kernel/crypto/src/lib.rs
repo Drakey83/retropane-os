@@ -17,6 +17,7 @@ pub mod chacha;
 pub mod ecdsa;
 pub mod hkdf;
 pub mod poly1305;
+pub mod rsa;
 pub mod sha1;
 pub mod sha512;
 pub mod wpa;
