@@ -7783,7 +7783,7 @@ fn the_dial_maps_paint_colors_and_leaves_identities_and_the_default_alone() {
     }
     // R630: the glass panels' art, which the renderer expands, gets the
     // map with the frame; none at the default (the art as made).
-    assert_eq!(drawn(&mut c).dial(), Some(&m));
+    assert_eq!(drawn(&mut c).dial(), Some((9, false)));
     assert_eq!(drawn(&mut b).dial(), None);
     assert_eq!(drawn(&mut a).dial(), None);
 }

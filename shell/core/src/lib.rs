@@ -1395,6 +1395,8 @@ pub struct Shell {
     /// The contrast dial's map from the default picture's colors to the
     /// chosen step's ([`Self::set_dial`]); `None` at the default.
     dial: Option<[u8; 256]>,
+    /// Its setting, for the frame ([`Frame::set_dial`]).
+    dial_key: Option<rp_draw::DialKey>,
     /// How a notice shows ([`NoticeStyle`], R558: the owner's pick).
     notice_style: NoticeStyle,
     /// What fills an app's window behind it ([`WindowBody`]).
@@ -1653,6 +1655,7 @@ macro_rules! shell_start {
             sky_forced: false,
             light_style: LightStyle::Frosted,
             dial: None,
+            dial_key: None,
             notice_style: NoticeStyle::Slot,
             window_body: WindowBody::Tinted,
             floor_was: None,
@@ -5189,6 +5192,7 @@ impl Shell {
             .then(|| rp_draw::look::from_default(step, original));
         if dial != self.dial {
             self.dial = dial;
+            self.dial_key = dial.map(|_| (step, original));
             self.restated = true;
         }
     }
@@ -5198,7 +5202,7 @@ impl Shell {
     /// The glass panels' art, which the renderer expands, takes the map
     /// with the frame ([`Frame::set_dial`], R630).
     fn contrast_pass(&self, f: &mut Frame, start: usize) {
-        f.set_dial(self.dial.as_ref());
+        f.set_dial(self.dial_key);
         if let Some(m) = &self.dial {
             f.map_colors_from(start, |c, _| dial_color(c, m));
         }

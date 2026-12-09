@@ -2824,18 +2824,13 @@ static SOLID_ART: PanelArt = PanelArt {
 #[test]
 fn the_contrast_dial_maps_a_panel_and_a_new_dial_drops_its_kept_corners() {
     let (mut r, mem) = gpu();
-    let mut invert = [0u8; 256];
-    for (i, v) in invert.iter_mut().enumerate() {
-        *v = 255 - i as u8;
-    }
+    let key = (9u8, false);
+    let m = rp_draw::look::from_default(key.0, key.1);
     let near = |a: u32, b: u32| {
         (0..3).all(|k| ((a >> (8 * k)) & 0xFF).abs_diff((b >> (8 * k)) & 0xFF) <= 8)
     };
     let mut f = Frame::new();
-    for (k, dial) in [None, Some(&invert), None, Some(&invert)]
-        .into_iter()
-        .enumerate()
-    {
+    for (k, dial) in [None, Some(key), None, Some(key)].into_iter().enumerate() {
         f.clear();
         f.set_dial(dial);
         f.push(Cmd::Panel {
@@ -2847,7 +2842,7 @@ fn the_contrast_dial_maps_a_panel_and_a_new_dial_drops_its_kept_corners() {
         r.draw(&f);
         assert!(r.poll());
         let v = shown(&mut r, &mem);
-        let want = rp_draw::dialed(0xFF33_6699, dial) & 0xFF_FFFF;
+        let want = rp_draw::dialed(0xFF33_6699, dial.map(|_| &m)) & 0xFF_FFFF;
         for (x, y, what) in [(101, 101, "corner"), (150, 150, "body"), (101, 160, "side")] {
             let got = v[y * 480 + x];
             assert!(

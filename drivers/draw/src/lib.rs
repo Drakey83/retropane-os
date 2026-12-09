@@ -559,6 +559,51 @@ pub fn dialed(c: Argb, m: Option<&[u8; 256]>) -> Argb {
     }
 }
 
+/// The contrast dial's setting: its step and whether the original curve
+/// ([`look::from_default`]).
+pub type DialKey = (u8, bool);
+
+/// A renderer's copy of the dial's map, made again only when a frame
+/// brings another setting ([`Frame::dial`]).
+#[derive(Clone, Copy)]
+pub struct DialMap {
+    key: Option<DialKey>,
+    map: [u8; 256],
+}
+
+impl Default for DialMap {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl DialMap {
+    /// No dial: the art as made.
+    pub const NONE: Self = Self {
+        key: None,
+        map: [0; 256],
+    };
+
+    /// Follows `key`; `true` when it changed (what was made through the
+    /// old map is stale).
+    pub fn follow(&mut self, key: Option<DialKey>) -> bool {
+        if key == self.key {
+            return false;
+        }
+        self.key = key;
+        if let Some((step, original)) = key {
+            self.map = look::from_default(step, original);
+        }
+        true
+    }
+
+    /// The map, `None` for no dial.
+    #[must_use]
+    pub fn map(&self) -> Option<&[u8; 256]> {
+        self.key.map(|_| &self.map)
+    }
+}
+
 /// A panel's clear (fully see-through): see [`panel_cmds`].
 pub const CLEAR: Argb = 0;
 
@@ -829,9 +874,9 @@ pub struct Frame {
     floor_picture: bool,
     /// The glass streaks' strength, the look's ([`Self::set_streak_look`]).
     streak_look: frost::Streaks,
-    /// The contrast dial's map for the glass panels' art
+    /// The contrast dial's setting for the glass panels' art
     /// ([`Self::set_dial`]).
-    dial: Option<[u8; 256]>,
+    dial: Option<DialKey>,
 }
 
 impl Default for Frame {
@@ -943,19 +988,21 @@ impl Frame {
         self.streak_look = s;
     }
 
-    /// The contrast dial's map (R629, R630): the glass panels' fills and
-    /// corner pictures drawn through it ([`dialed`]) by every renderer, as
-    /// the shell's pass maps every other colour in the list (that pass
-    /// can't reach a panel's art, which is the renderer's to expand).
-    /// `None`: the art as made. Kept until set again.
-    pub fn set_dial(&mut self, m: Option<&[u8; 256]>) {
-        self.dial = m.copied();
+    /// The contrast dial's setting (R629, R630): the glass panels' fills
+    /// and corner pictures drawn through its map ([`DialMap`], [`dialed`])
+    /// by every renderer, as the shell's pass maps every other colour in
+    /// the list (that pass can't reach a panel's art, which is the
+    /// renderer's to expand). Two bytes on the frame, the map made once by
+    /// each renderer when the setting changes. `None`: the art as made.
+    /// Kept until set again.
+    pub fn set_dial(&mut self, key: Option<DialKey>) {
+        self.dial = key;
     }
 
-    /// The contrast dial's map ([`Self::set_dial`]).
+    /// The contrast dial's setting ([`Self::set_dial`]).
     #[must_use]
-    pub fn dial(&self) -> Option<&[u8; 256]> {
-        self.dial.as_ref()
+    pub fn dial(&self) -> Option<DialKey> {
+        self.dial
     }
 
     /// The glass streaks' strength ([`Self::set_streak_look`]).
