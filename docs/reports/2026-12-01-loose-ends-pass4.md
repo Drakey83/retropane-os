@@ -987,3 +987,10 @@ the last push's record (8bfb515b), Neighbor Discovery and SLAAC
 `cargo xtask ci` passed on a8a9fc23 (clean, in the night worktree);
 pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
 multicast DNS (ea076990) and the last push's record (a8a9fc23).
+
+### Push 2026-12-09: a8a9fc23 → 335112f0
+
+`cargo xtask ci` passed on 335112f0 (clean, in the night worktree);
+pushed to `fix/core-apps-2026-11-13` and `backup/main-2026-12-06`. In it:
+the last push's record (5fa315cf) and Wi-Fi and Bluetooth up on the X51v
+with our own drivers, kit os-0014 (335112f0).
