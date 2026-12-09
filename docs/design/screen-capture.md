@@ -363,9 +363,17 @@ image's own set-up code (`rp_today`), then a Motion-JPEG `.avi` at 30 fps
 (`jpeg.rs`, `avi.rs`; Windows' own players open it). The JPEG encoder
 counts each frame's symbols and writes its own Huffman tables (Annex
 K.2, as `cjpeg -optimize`) instead of the 1992 photographic examples.
-The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. Motion-JPEG
-is the plain first step: Windows' H.264 encoder (Media Foundation) for
-MP4s a tenth the size is the next (R557).
+The tour's 4.5 s made a 7.9 MB video at quality 85 in 0.6 s. **MP4
+(R557 (2), 2026-12-09):** an `--out` ending `.mp4` makes H.264 (High
+profile, 4 Mbit/s) and AAC by Windows' own Media Foundation sink writer
+(`mp4.rs`: the DLLs loaded when asked, nothing linked or installed; the
+GPU's encoder when it takes system-memory frames, else Windows' own). The
+colour is converted here (BT.601's limited range, what players assume
+for a screen this size); a held screen is one sample of the held length;
+sound at a rate the AAC encoder lacks (it takes 44.1 and 48 kHz) is
+resampled to 48 kHz by a windowed sinc. The owner's 251 s recording of
+2026-12-08: 12.0 MB against the `.avi`'s 50.2 MB, made in 12.4 s against
+15.2 s, its frames 39 dB from the `.avi`'s (the menus' text alike at 2x).
 
  (the owner, 2026-12-06: "think of a workflow")
 

@@ -366,7 +366,7 @@ commands:
             --xash --rec: the recorder on through the game (R570): Power
             held 3 s asks the game to end, its demo closed whole, the
             recording replayed and matched with the screens around it
-  rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi>]
+  rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi or .mp4>]
             [--fps <n>]: the screen recording made a video with each
             game's span played (R570 b): its demo run in the emulator
             through the X51v image frame by frame, put in at its mark
@@ -2014,7 +2014,7 @@ fn rec_video() -> Result {
             _ => return Err(format!("rec-video: what is {a}?")),
         }
     }
-    let input: PathBuf = input.ok_or("usage: cargo xtask rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi>] [--fps <n>]")?;
+    let input: PathBuf = input.ok_or("usage: cargo xtask rec-video <recording.rpcap> [--dems <folder>] [--out <video.avi or .mp4>] [--fps <n>]")?;
     let dems = dems.unwrap_or_else(|| input.parent().map(PathBuf::from).unwrap_or_default());
     let out = out.unwrap_or_else(|| input.with_extension("avi"));
     cross()?;
