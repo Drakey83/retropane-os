@@ -146,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-wireless"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+]
+
+[[package]]
 name = "rp-audio"
 version = "0.0.0"
 dependencies = [
@@ -1527,6 +1536,7 @@ dependencies = [
  "rp-app-notes",
  "rp-app-settings",
  "rp-app-tasks",
+ "rp-app-wireless",
  "rp-capture",
  "rp-crypto",
  "rp-display-cal",

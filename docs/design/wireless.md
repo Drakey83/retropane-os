@@ -48,6 +48,27 @@ X51v can settle is said so.
 The look is the owner's: mock-ups drawn by the app itself (`cargo xtask
 ui-preview`, light and dark together) before it's built further.
 
+**Built 2026-12-08** (`apps/wireless`, 6 tests: every row reached by the
+D-pad and the stylus in both layouts, the networks' order, a network's
+details opened and closed). The two layouts for the owner's pick, sheet
+[mockups/wireless/sheet.jpg](mockups/wireless/sheet.jpg) (light above,
+dark below; `RP_PREVIEW_ONLY=wireless cargo xtask ui-preview` draws them
+again):
+
+- **A, one page:** Wi-Fi (its switch, the dock's row, the networks), then
+  Bluetooth (its switch, the devices, Find devices), scrolled 1:1 on the
+  shared list. Left and right on the D-pad move between columns, as
+  everywhere.
+- **B, two chips:** WI-FI | BLUETOOTH under the title; each page shorter,
+  the left softkey Scan or Find by the page; the D-pad's left and right
+  change page.
+
+Both: a network row shows its signal bars (dim when it can't be joined),
+its security and its fit in words ("Can't join: it needs 802.11g or
+newer", "Not joined: WEP isn't safe"); a tap opens the row under it with
+the one thing to do (JOIN, FORGET, LEAVE or HOW). The fonts carry ASCII
+only, so notes use commas, not middle dots.
+
 ## Order
 
 1. **Wi-Fi's chip on the PC:** the memory map read, the queue

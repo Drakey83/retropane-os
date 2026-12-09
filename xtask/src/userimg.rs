@@ -33,6 +33,8 @@ pub const IMAGES: &[&str] = &[
     "rp-app-classic",
     // The ring's pages beside Today (spb-pages.md SPB-7f).
     "rp-app-home",
+    // Wireless (docs/design/wireless.md): Wi-Fi and Bluetooth.
+    "rp-app-wireless",
 ];
 
 const SHT_REL: u32 = 9;

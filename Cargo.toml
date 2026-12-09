@@ -118,6 +118,7 @@ members = [
     "apps/settings",
     "apps/classic",
     "apps/home",
+    "apps/wireless",
     "shell/scene",
     "drivers/ring",
     "personality/ce/cab",

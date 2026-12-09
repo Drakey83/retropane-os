@@ -1,0 +1,836 @@
+//! Wireless: the X51v's Wi-Fi and Bluetooth in one program
+//! (docs/design/wireless.md, the owner 2026-12-08: "make a WiFi/bluetooth
+//! app for it, rule 0 it!").
+//!
+//! Windows Mobile spread this over three places (Connections, Network
+//! Cards, Dell's WLAN Utility) and a Bluetooth applet, each a list of
+//! names. Ours is one program, opened from Settings' two applets and the
+//! status bar's Wi-Fi mark, and each row says what matters before a tap:
+//! a network's signal and security and whether this X51v can join it
+//! (802.11b only, WEP refused, with why); a device's kind, its state and
+//! its battery where it reports one.
+//!
+//! Two layouts for the owner's pick ([`Layout`]): A, both radios on one
+//! page; B, a page each behind two chips. Every row is the D-pad's and the
+//! stylus's alike, and the page scrolls 1:1 on the shared list.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+
+use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, tint};
+use rp_app::scroll::{Answer, List};
+use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, MARGIN, Program, Rect, Reply, W, WIDE};
+
+/// The list's window: under the large title (and the chips in B).
+const VIEW_A: Rect = Rect::new(0, 112, W, 600 - 112);
+const VIEW_B: Rect = Rect::new(0, 160, W, 600 - 160);
+/// The chips' place in layout B.
+const CHIPS: Rect = Rect::new(MARGIN, 116, WIDE, 36);
+/// The room at a network row's right for its signal.
+const BARS_W: u16 = 40;
+
+/// The owner's pick of layouts (wireless.md "The app").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    /// A: Wi-Fi, then Bluetooth, on one page.
+    OnePage,
+    /// B: a page each, behind two chips.
+    Tabs,
+}
+
+/// A radio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Radio {
+    /// Wi-Fi (the ACX100).
+    WiFi,
+    /// Bluetooth (the BRF6150).
+    Bluetooth,
+}
+
+/// A network's security, as its beacon says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Security {
+    /// None: anyone near can read what is sent.
+    Open,
+    /// WEP: broken since 2001, never joined.
+    Wep,
+    /// WPA2-Personal.
+    Wpa2,
+    /// WPA3-Personal.
+    Wpa3,
+}
+
+/// Whether this X51v can join a network, and if not why.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fit {
+    /// It can.
+    Joins,
+    /// The network doesn't let 802.11b devices join (its basic rates).
+    No11b,
+    /// WEP: refused (not safe).
+    WepRefused,
+}
+
+/// A network seen.
+#[derive(Clone, Copy, Debug)]
+pub struct Net {
+    /// Its name (SSID), at most 32 bytes.
+    pub name: [u8; 32],
+    /// The name's length.
+    pub len: u8,
+    /// Signal, 0 to 4 bars.
+    pub bars: u8,
+    /// Security.
+    pub security: Security,
+    /// Whether this X51v can join it.
+    pub fit: Fit,
+    /// Saved (joined before).
+    pub saved: bool,
+    /// Joined now.
+    pub joined: bool,
+}
+
+/// A Bluetooth device's kind (ADR-0033's allowed profiles).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// A keyboard (HID).
+    Keyboard,
+    /// A mouse (HID).
+    Mouse,
+    /// Headphones or a headset (A2DP, HFP/HSP, AVRCP).
+    Headset,
+    /// Something this X51v has no profile for.
+    Other,
+}
+
+/// A Bluetooth device, paired or found.
+#[derive(Clone, Copy, Debug)]
+pub struct Dev {
+    /// Its name, at most 32 bytes.
+    pub name: [u8; 32],
+    /// The name's length.
+    pub len: u8,
+    /// Its kind.
+    pub kind: Kind,
+    /// Paired.
+    pub paired: bool,
+    /// Connected now.
+    pub connected: bool,
+    /// Battery percent, where it reports one.
+    pub battery: Option<u8>,
+}
+
+/// What a tap or the D-pad's centre can hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    /// A radio's switch.
+    Switch(Radio),
+    /// Layout B's chip.
+    Chip(Radio),
+    /// The dock's relay row.
+    Dock,
+    /// A network.
+    Net(u8),
+    /// A device.
+    Dev(u8),
+    /// Find new devices.
+    Pair,
+}
+
+/// Networks and devices kept at most.
+pub const NETS: usize = 12;
+/// Devices kept at most.
+pub const DEVS: usize = 8;
+
+/// The program.
+pub struct Wireless {
+    layout: Layout,
+    tab: Radio,
+    wifi: bool,
+    bt: bool,
+    /// The dock's relay is carrying the internet now.
+    dock: bool,
+    nets: [Option<Net>; NETS],
+    devs: [Option<Dev>; DEVS],
+    /// The network whose details are open under its row.
+    open: Option<u8>,
+    list: List,
+    /// Where the list opens, applied at the first draw (its height known).
+    start: Option<i32>,
+    top: i32,
+    hits: Hits<Hit, 32>,
+    nav: Hits<Hit, 32>,
+    focus: Focus,
+}
+
+fn name32(s: &[u8]) -> ([u8; 32], u8) {
+    let mut n = [0u8; 32];
+    let k = s.len().min(32);
+    n[..k].copy_from_slice(&s[..k]);
+    (n, k as u8)
+}
+
+impl Net {
+    /// A network.
+    #[must_use]
+    pub fn new(name: &[u8], bars: u8, security: Security, fit: Fit) -> Self {
+        let (name, len) = name32(name);
+        Self {
+            name,
+            len,
+            bars: bars.min(4),
+            security,
+            fit,
+            saved: false,
+            joined: false,
+        }
+    }
+
+    fn name(&self) -> &[u8] {
+        &self.name[..usize::from(self.len)]
+    }
+}
+
+impl Dev {
+    /// A device.
+    #[must_use]
+    pub fn new(
+        name: &[u8],
+        kind: Kind,
+        paired: bool,
+        connected: bool,
+        battery: Option<u8>,
+    ) -> Self {
+        let (name, len) = name32(name);
+        Self {
+            name,
+            len,
+            kind,
+            paired,
+            connected,
+            battery,
+        }
+    }
+
+    fn name(&self) -> &[u8] {
+        &self.name[..usize::from(self.len)]
+    }
+}
+
+/// `text` then `more` into `out`: the bytes written.
+fn join(out: &mut [u8], parts: &[&[u8]]) -> usize {
+    let mut n = 0;
+    for p in parts {
+        let k = p.len().min(out.len() - n);
+        out[n..n + k].copy_from_slice(&p[..k]);
+        n += k;
+    }
+    n
+}
+
+/// A percent as digits.
+fn percent(v: u8, out: &mut [u8; 4]) -> &[u8] {
+    let v = v.min(100);
+    let mut n = 0;
+    if v >= 100 {
+        out[n] = b'1';
+        n += 1;
+    }
+    if v >= 10 {
+        out[n] = b'0' + (v / 10) % 10;
+        n += 1;
+    }
+    out[n] = b'0' + v % 10;
+    out[n + 1] = b'%';
+    &out[..n + 2]
+}
+
+impl Wireless {
+    /// Wireless with nothing seen yet, both radios as `wifi` and `bt`.
+    #[must_use]
+    pub fn new(layout: Layout, wifi: bool, bt: bool) -> Self {
+        Self {
+            layout,
+            tab: Radio::WiFi,
+            wifi,
+            bt,
+            dock: false,
+            nets: [None; NETS],
+            devs: [None; DEVS],
+            open: None,
+            list: List::new(),
+            start: None,
+            top: 0,
+            hits: Hits::new(),
+            nav: Hits::new(),
+            focus: Focus::default(),
+        }
+    }
+
+    /// The sample networks and devices the mock-ups show (and the tests
+    /// read): one joined, one saved, open, one that refuses 802.11b, one
+    /// WEP; a connected keyboard with its battery, a paired headset, a
+    /// mouse found, a device with no profile here.
+    #[must_use]
+    pub fn sample(layout: Layout) -> Self {
+        let mut w = Self::new(layout, true, true);
+        let mut home = Net::new(b"Home", 4, Security::Wpa2, Fit::Joins);
+        home.saved = true;
+        home.joined = true;
+        let mut office = Net::new(b"Office", 2, Security::Wpa3, Fit::Joins);
+        office.saved = true;
+        let nets = [
+            home,
+            Net::new(b"Neighbors 2.4", 3, Security::Wpa2, Fit::Joins),
+            office,
+            Net::new(b"Cafe Wi-Fi", 2, Security::Open, Fit::Joins),
+            Net::new(b"Fast-5G only", 3, Security::Wpa2, Fit::No11b),
+            Net::new(b"Old router", 1, Security::Wep, Fit::WepRefused),
+        ];
+        for (i, n) in nets.into_iter().enumerate() {
+            w.nets[i] = Some(n);
+        }
+        let devs = [
+            Dev::new(b"Folding keyboard", Kind::Keyboard, true, true, Some(80)),
+            Dev::new(b"Headphones", Kind::Headset, true, false, None),
+            Dev::new(b"Travel mouse", Kind::Mouse, false, false, None),
+            Dev::new(b"Car stereo", Kind::Other, false, false, None),
+        ];
+        for (i, d) in devs.into_iter().enumerate() {
+            w.devs[i] = Some(d);
+        }
+        w.open = Some(1);
+        w
+    }
+
+    /// The page opened scrolled down `px` (the mock-ups' look further
+    /// down).
+    pub fn start_at(&mut self, px: i32) {
+        self.start = Some(px);
+    }
+
+    /// The Bluetooth page shown first (layout B), for its mock-up.
+    pub fn show_tab(&mut self, r: Radio) {
+        self.tab = r;
+        self.list.top();
+    }
+
+    /// The list's window.
+    fn view(&self) -> Rect {
+        match self.layout {
+            Layout::OnePage => VIEW_A,
+            Layout::Tabs => VIEW_B,
+        }
+    }
+
+    /// The summary under the title.
+    fn summary<'a>(&self, out: &'a mut [u8; 64]) -> &'a [u8] {
+        let joined = self.nets.iter().flatten().find(|n| n.joined);
+        let n = match (self.wifi, joined) {
+            (false, _) => join(out, &[b"Wi-Fi off"]),
+            (true, Some(j)) => join(out, &[b"On ", j.name()]),
+            (true, None) if self.dock => join(out, &[b"The dock's internet"]),
+            (true, None) => join(out, &[b"Wi-Fi on, not joined"]),
+        };
+        let n = n + join(
+            &mut out[n..],
+            &[if self.bt {
+                b", Bluetooth on" as &[u8]
+            } else {
+                b", Bluetooth off"
+            }],
+        );
+        &out[..n]
+    }
+
+    /// A target `h` at `r` (its `y` ignored) drawn at screen row `y`.
+    fn target(&mut self, h: Hit, r: Rect, y: i32) {
+        if let Ok(cy) = u16::try_from(y - self.top) {
+            self.nav.add(Rect::new(r.x, cy, r.w, r.h), h);
+        }
+        let view = self.view();
+        let bottom = i32::from(view.y) + i32::from(view.h);
+        if y + i32::from(r.h) > i32::from(view.y)
+            && y < bottom
+            && let Ok(sy) = u16::try_from(y.max(0))
+        {
+            self.hits
+                .add(Rect::new(r.x, sy, r.w, r.h).intersect(&view), h);
+        }
+    }
+
+    /// A section head at `y` in the list.
+    fn head(&self, f: &mut Frame, cx: &Ctx, y: i32, s: &[u8]) {
+        if let Ok(sy) = u16::try_from(y)
+            && self.list.shows(self.view(), y, 22)
+        {
+            kit::section(f, cx, sy, s, DIM);
+        }
+    }
+
+    /// A card of `rows` at `y` in the list, cut at the window's top.
+    fn card(&self, f: &mut Frame, cx: &Ctx, y: i32, rows: u16) -> Option<kit::Group> {
+        let h = i32::from(rows * kit::ROW + 8);
+        if self.list.shows(self.view(), y, h) {
+            kit::group_at(f, cx, MARGIN, y, WIDE, rows, 0)
+        } else {
+            None
+        }
+    }
+
+    /// A radio's part: its switch row (and the dock's under Wi-Fi). The
+    /// next row's top.
+    fn radio_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32, r: Radio) -> i32 {
+        let on = match r {
+            Radio::WiFi => self.wifi,
+            Radio::Bluetooth => self.bt,
+        };
+        let rows = if r == Radio::WiFi { 2 } else { 1 };
+        let card = self.card(f, cx, y, rows);
+        let mut s = [0u8; 64];
+        let (title, note): (&[u8], &[u8]) = match r {
+            Radio::WiFi => (
+                b"Wi-Fi",
+                if on {
+                    let j = self.nets.iter().flatten().find(|n| n.joined);
+                    match j {
+                        Some(j) => {
+                            let n = join(&mut s, &[b"Joined ", j.name(), b", 802.11b"]);
+                            &s[..n]
+                        }
+                        None => b"Looking for your networks",
+                    }
+                } else {
+                    b"Off: the radio sleeps"
+                },
+            ),
+            Radio::Bluetooth => (
+                b"Bluetooth",
+                if on {
+                    b"Visible while this page is open"
+                } else {
+                    b"Off: the radio sleeps"
+                },
+            ),
+        };
+        if let Some(row) = card.and_then(|c| c.row(0)) {
+            let words = Rect::new(row.x, row.y, row.w - 92, row.h);
+            kit::row_words(f, cx, words, 0, title, note, b"", DIM);
+            let sw = Rect::new(row.x + row.w - 88, row.y + 9, 76, 34);
+            kit::gel(f, cx, sw, if on { b"ON" } else { b"OFF" }, on);
+        }
+        self.target(Hit::Switch(r), Rect::new(MARGIN, 0, WIDE, kit::ROW), y + 4);
+        if r == Radio::WiFi {
+            if let Some(row) = card.and_then(|c| c.row(1)) {
+                let (note, value): (&[u8], &[u8]) = if self.dock {
+                    (b"The internet through your PC now", b"IN USE")
+                } else {
+                    (b"The internet through your PC when docked", b"READY")
+                };
+                kit::row_words(f, cx, row, 0, b"The dock", note, value, DIM);
+            }
+            self.target(
+                Hit::Dock,
+                Rect::new(MARGIN, 0, WIDE, kit::ROW),
+                y + 4 + i32::from(kit::ROW),
+            );
+        }
+        y += i32::from(rows * kit::ROW + 8) + 10;
+        y
+    }
+
+    /// The networks: the joined and saved first, then by signal.
+    fn nets_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
+        if !self.wifi {
+            return y;
+        }
+        self.head(f, cx, y, b"NETWORKS");
+        y += 24;
+        let mut order = [0u8; NETS];
+        let mut n = 0;
+        for (i, s) in self.nets.iter().enumerate() {
+            if s.is_some() {
+                order[n] = i as u8;
+                n += 1;
+            }
+        }
+        let rank = |i: u8| {
+            let s = self.nets[usize::from(i)].as_ref().map_or((0, 0, 0), |s| {
+                (u8::from(s.joined), u8::from(s.saved), s.bars)
+            });
+            core::cmp::Reverse(s)
+        };
+        order[..n].sort_unstable_by_key(|&i| (rank(i), i));
+        let rows = n as u16 + u16::from(self.open.is_some_and(|o| order[..n].contains(&o)));
+        let card = self.card(f, cx, y, rows.max(1));
+        let mut row = 0u16;
+        for &i in &order[..n] {
+            let Some(net) = self.nets[usize::from(i)] else {
+                continue;
+            };
+            let ry = y + 4 + i32::from(row * kit::ROW);
+            if let Some(r) = card.and_then(|c| c.row(row)) {
+                self.net_row(f, cx, r, &net);
+            }
+            self.target(Hit::Net(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+            row += 1;
+            if self.open == Some(i) {
+                if let Some(r) = card.and_then(|c| c.row(row)) {
+                    self.net_detail(f, cx, r, &net);
+                }
+                row += 1;
+            }
+        }
+        y + i32::from(rows.max(1) * kit::ROW + 8) + 10
+    }
+
+    fn net_row(&self, f: &mut Frame, cx: &Ctx, r: Rect, net: &Net) {
+        let sec: &[u8] = match net.security {
+            Security::Open => b"Open",
+            Security::Wep => b"WEP",
+            Security::Wpa2 => b"WPA2",
+            Security::Wpa3 => b"WPA3",
+        };
+        let mut s = [0u8; 64];
+        let n = match (net.fit, net.joined, net.saved) {
+            (Fit::No11b, ..) => join(&mut s, &[b"Can't join: it needs 802.11g or newer"]),
+            (Fit::WepRefused, ..) => join(&mut s, &[b"Not joined: WEP isn't safe"]),
+            (Fit::Joins, true, _) => join(&mut s, &[b"Joined, ", sec]),
+            (Fit::Joins, false, true) => join(&mut s, &[b"Saved, ", sec]),
+            (Fit::Joins, false, false) if net.security == Security::Open => {
+                join(&mut s, &[b"Open: others nearby can see it"])
+            }
+            (Fit::Joins, false, false) => join(&mut s, &[sec]),
+        };
+        let words = Rect::new(r.x, r.y, r.w - BARS_W - 8, r.h);
+        let can = net.fit == Fit::Joins;
+        kit::row_words(f, cx, words, 0, net.name(), &s[..n], b"", DIM);
+        if net.joined {
+            // The joined network's mark: a glow bar at its row's left.
+            f.push(Cmd::Fill {
+                r: Rect::new(r.x + 3, r.y + 10, 3, r.h - 20),
+                color: FOCUS,
+            });
+        }
+        bars(
+            f,
+            cx,
+            Rect::new(r.x + r.w - BARS_W - 12, r.y + 14, BARS_W, 24),
+            net.bars,
+            can,
+        );
+    }
+
+    /// An open network's details: what joining it means, and the key.
+    fn net_detail(&self, f: &mut Frame, cx: &Ctx, r: Rect, net: &Net) {
+        let (note, key): (&[u8], &[u8]) = match (net.fit, net.joined, net.saved) {
+            (Fit::No11b, ..) => (b"Turn on its router's 802.11b rates", b"HOW"),
+            (Fit::WepRefused, ..) => (b"Set its router to WPA2 to join", b"HOW"),
+            (Fit::Joins, true, _) => (b"Joined since 9:12 AM", b"LEAVE"),
+            (Fit::Joins, false, true) => (b"Joins by itself when near", b"FORGET"),
+            (Fit::Joins, false, false) => (b"Its password once; kept on this X51v", b"JOIN"),
+        };
+        kit::row_words(
+            f,
+            cx,
+            Rect::new(r.x, r.y, r.w - 112, r.h),
+            12,
+            note,
+            b"",
+            b"",
+            DIM,
+        );
+        kit::gel(
+            f,
+            cx,
+            Rect::new(r.x + r.w - 108, r.y + 9, 96, 34),
+            key,
+            key == b"JOIN",
+        );
+    }
+
+    /// The devices: paired first, then found; and "find devices".
+    fn devs_part(&mut self, f: &mut Frame, cx: &Ctx, mut y: i32) -> i32 {
+        if !self.bt {
+            return y;
+        }
+        self.head(f, cx, y, b"DEVICES");
+        y += 24;
+        let mut order = [0u8; DEVS];
+        let mut n = 0;
+        for paired in [true, false] {
+            for (i, d) in self.devs.iter().enumerate() {
+                if d.is_some_and(|d| d.paired == paired) {
+                    order[n] = i as u8;
+                    n += 1;
+                }
+            }
+        }
+        let rows = n as u16 + 1;
+        let card = self.card(f, cx, y, rows);
+        for (row, &i) in order[..n].iter().enumerate() {
+            let Some(d) = self.devs[usize::from(i)] else {
+                continue;
+            };
+            let ry = y + 4 + row as i32 * i32::from(kit::ROW);
+            if let Some(r) = card.and_then(|c| c.row(row as u16)) {
+                let kind: &[u8] = match d.kind {
+                    Kind::Keyboard => b"Keyboard",
+                    Kind::Mouse => b"Mouse",
+                    Kind::Headset => b"Headphones",
+                    Kind::Other => b"No use here yet",
+                };
+                let state: &[u8] = match (d.connected, d.paired) {
+                    (true, _) => b", connected",
+                    (false, true) => b", paired",
+                    (false, false) => b", found",
+                };
+                let mut s = [0u8; 64];
+                let mut p = [0u8; 4];
+                let bat: &[u8] = match d.battery {
+                    Some(v) => percent(v, &mut p),
+                    None => b"",
+                };
+                let k = join(
+                    &mut s,
+                    &[kind, if d.kind == Kind::Other { b"" } else { state }],
+                );
+                let value: &[u8] = if d.paired { bat } else { b"PAIR" };
+                kit::row_words(
+                    f,
+                    cx,
+                    r,
+                    0,
+                    d.name(),
+                    &s[..k],
+                    value,
+                    if d.paired { DIM } else { FOCUS },
+                );
+            }
+            self.target(Hit::Dev(i), Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+        }
+        let ry = y + 4 + n as i32 * i32::from(kit::ROW);
+        if let Some(r) = card.and_then(|c| c.row(n as u16)) {
+            kit::row_words(
+                f,
+                cx,
+                r,
+                0,
+                b"Find devices",
+                b"Keyboards, mice, headphones",
+                b">",
+                DIM,
+            );
+        }
+        self.target(Hit::Pair, Rect::new(MARGIN, 0, WIDE, kit::ROW), ry);
+        y + i32::from(rows * kit::ROW + 8) + 10
+    }
+
+    fn tap(&mut self, h: Hit) -> Reply {
+        match h {
+            Hit::Switch(Radio::WiFi) => self.wifi = !self.wifi,
+            Hit::Switch(Radio::Bluetooth) => self.bt = !self.bt,
+            Hit::Chip(r) => {
+                if self.tab != r {
+                    self.show_tab(r);
+                    self.focus.clear();
+                }
+            }
+            Hit::Net(i) => self.open = if self.open == Some(i) { None } else { Some(i) },
+            Hit::Dock | Hit::Dev(_) | Hit::Pair => {}
+        }
+        Reply::Redraw
+    }
+
+    fn key(&mut self, k: Key) -> Reply {
+        match k {
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                if self.layout == Layout::Tabs && matches!(k, Key::Left | Key::Right) {
+                    let r = if k == Key::Left {
+                        Radio::WiFi
+                    } else {
+                        Radio::Bluetooth
+                    };
+                    if r != self.tab {
+                        return self.tap(Hit::Chip(r));
+                    }
+                }
+                if !self.focus.step(k, self.nav.rects()) {
+                    return Reply::Nothing;
+                }
+                if let Some(r) = self.focus.rect() {
+                    let lift = 30_000;
+                    let y = i32::from(r.y) + self.top + lift;
+                    let view = self.view();
+                    if let Ok(sy) = u16::try_from(y) {
+                        let screen = Rect::new(r.x, sy, r.w, r.h);
+                        let v = Rect::new(view.x, view.y + lift as u16, view.w, view.h);
+                        let d = self.list.reveal(screen, v);
+                        self.top -= d;
+                    }
+                }
+                Reply::Redraw
+            }
+            Key::Enter => {
+                let Some((x, y)) = self.focus.point() else {
+                    self.focus.step(Key::Down, self.nav.rects());
+                    return Reply::Redraw;
+                };
+                match self.nav.at(x, y) {
+                    Some(h) => self.tap(h),
+                    None => Reply::Nothing,
+                }
+            }
+            Key::SoftRight => Reply::Close,
+            Key::SoftLeft | Key::App => Reply::Nothing,
+        }
+    }
+
+    /// The focus ring, where the focused target shows.
+    fn ring(&self, f: &mut Frame) {
+        let Some(r) = self.focus.rect() else { return };
+        let y = i32::from(r.y) + self.top;
+        let view = self.view();
+        let Ok(sy) = u16::try_from(y) else { return };
+        if y + i32::from(r.h) <= i32::from(view.y) || y >= i32::from(view.y + view.h) {
+            return;
+        }
+        let s = Rect::new(r.x, sy, r.w, r.h);
+        let outer = f.clip_now();
+        f.clip(Some(view.intersect(&outer)));
+        for g in [1u16, 2] {
+            f.push(Cmd::Outline {
+                r: Rect::new(
+                    s.x.saturating_sub(g),
+                    s.y.saturating_sub(g),
+                    s.w + 2 * g,
+                    s.h + 2 * g,
+                ),
+                color: FOCUS,
+            });
+        }
+        f.clip(Some(outer));
+    }
+}
+
+/// A signal's bars in `r`: four, rising, the first `n` lit (in the
+/// focus's blue when the network can be joined, dim when it can't).
+fn bars(f: &mut Frame, cx: &Ctx, r: Rect, n: u8, can: bool) {
+    let lit: Argb = if can { FOCUS } else { DIM };
+    for k in 0..4u16 {
+        let h = 6 + k * 6;
+        let b = Rect::new(r.x + k * 10, r.y + r.h - h, 7, h);
+        let c = if k < u16::from(n) {
+            lit
+        } else {
+            kit::track(cx)
+        };
+        f.push(Cmd::Fill { r: b, color: c });
+    }
+}
+
+impl Program for Wireless {
+    fn title(&self) -> &'static str {
+        "Wireless"
+    }
+
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        match (self.layout, self.tab) {
+            (Layout::Tabs, Radio::Bluetooth) => ("Find", "Done"),
+            _ => ("Scan", "Done"),
+        }
+    }
+
+    fn accent(&self) -> Option<Argb> {
+        Some(tint::WEATHER)
+    }
+
+    fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.hits.clear();
+        self.nav.clear();
+        let mut s = [0u8; 64];
+        let summary = self.summary(&mut s);
+        kit::large_title(f, cx, 36, b"Wireless", summary, tint::WEATHER);
+        if self.layout == Layout::Tabs {
+            let chosen = usize::from(self.tab == Radio::Bluetooth);
+            kit::chips(
+                f,
+                cx,
+                CHIPS,
+                &[b"WI-FI", b"BLUETOOTH"],
+                chosen,
+                tint::WEATHER,
+            );
+            for (i, r) in [Radio::WiFi, Radio::Bluetooth].into_iter().enumerate() {
+                let c = kit::chip(CHIPS, 2, i);
+                self.hits.add(c, Hit::Chip(r));
+            }
+        }
+        let view = self.view();
+        if let Some(px) = self.start.take() {
+            // room for the offset until this draw fits the list to its
+            // height (which clamps it)
+            self.list.scroll.set_max(u16::MAX);
+            self.list.scroll.set(px);
+        }
+        let outer = self.list.window(f, view);
+        let top = i32::from(view.y) - self.list.offset();
+        self.top = top;
+        let mut y = top + 4;
+        let radios: &[Radio] = match self.layout {
+            Layout::OnePage => &[Radio::WiFi, Radio::Bluetooth],
+            Layout::Tabs if self.tab == Radio::WiFi => &[Radio::WiFi],
+            Layout::Tabs => &[Radio::Bluetooth],
+        };
+        for &r in radios {
+            if self.layout == Layout::OnePage {
+                self.head(
+                    f,
+                    cx,
+                    y,
+                    if r == Radio::WiFi {
+                        b"WI-FI"
+                    } else {
+                        b"BLUETOOTH"
+                    },
+                );
+                y += 24;
+            }
+            y = self.radio_part(f, cx, y, r);
+            y = match r {
+                Radio::WiFi => self.nets_part(f, cx, y),
+                Radio::Bluetooth => self.devs_part(f, cx, y),
+            };
+        }
+        f.push(Cmd::Clip { r: outer });
+        self.list.fit((y - top) as u16, view.h);
+
+        self.ring(f);
+    }
+
+    fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        if let Event::Key(k) = e {
+            return self.key(k);
+        }
+        if let Event::PenDown { x, y } = e
+            && let Some(h @ Hit::Chip(_)) = self.hits.at(x, y)
+        {
+            return self.tap(h);
+        }
+        match self.list.event(e, self.view(), cx.ms) {
+            Answer::Tap(x, y) => {
+                self.focus.clear();
+                match self.hits.at(x, y) {
+                    Some(h) => self.tap(h),
+                    None => Reply::Nothing,
+                }
+            }
+            Answer::Moved if self.list.moving() => Reply::Animate,
+            Answer::Moved => Reply::Redraw,
+            Answer::Nothing | Answer::Not => Reply::Nothing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
