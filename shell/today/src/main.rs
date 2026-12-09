@@ -169,6 +169,9 @@ mod image {
     /// composed by the 3D core (R414, `docs/design/list-3d-compose.md`).
     static THREE_D: rt::Slot<ThreeD> = rt::Slot::new();
     static SHELL: rt::Slot<Shell> = rt::Slot::new();
+    /// The icon maker (its contrast map, R629, kept out of `main`'s frame:
+    /// the stack rule).
+    static MAKER: rt::Slot<rp_today::Maker<'static>> = rt::Slot::new();
     static FRAME: rt::Slot<Frame> = rt::Slot::new();
     /// Touch to flush, then its parts: landing to verdict, frame + queueing,
     /// queue to flip; then the loop's period while the pen is down (the
@@ -4359,7 +4362,11 @@ mod image {
         pics.wall(&PIC_CLASSES[..rp_today::SHELL_PIC_CLASSES]);
         gfx.two_d().set_pics(pics);
         let mut keeper = rp_today::Keeper::new();
-        let mut maker = rp_today::Maker::new(big_px, shrink_px).timed(|| rt::ticks() / 13 * 4);
+        let Some(maker) = MAKER
+            .put_with(|| rp_today::Maker::new(big_px, shrink_px).timed(|| rt::ticks() / 13 * 4))
+        else {
+            crash(format_args!("started twice"))
+        };
         // The default pack's file: being read, read (its table), or none.
         let mut def_load: Option<FileLoad> = None;
         let mut def_index: Option<rp_today::PackIndex> = None;
